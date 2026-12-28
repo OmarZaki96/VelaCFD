@@ -122,6 +122,33 @@ public:
     void correctSu13(bool finalIter, const fv::surfaceScalarField& phiSt, const fv::volScalarField& Db,
                      const fv::volScalarField& mgb, const fv::volVectorField& n, const fv::surfaceScalarField& nf);
 
+    // OpenFOAM 14 XiFluid (a Foundation 14 case): the ubRhoThermo of an
+    // unburnt and a burnt gas (CompressibleSolver's makeUbThermo14), the
+    // bounded implicit b predictor with a MULES corrector (burn), then the
+    // unburnt and burnt gas enthalpies h.u and h.b.
+    void readFoundation14();
+    void step14();
+    void thermophysicalPredictor14(bool finalIter);
+    void burn14(bool finalIter);
+    // Public: they hold device lambdas (CUDA's extended-lambda rule).
+    void correctXi14();
+    void correctSu14();
+    void solveXi14(const fv::volVectorField& n, const fv::surfaceScalarField& phiSt, const fv::volScalarField& Db,
+                   bool finalIter);
+    void addIgnition14(const fv::volScalarField& mgb, Array<scalar>& srcDiag);
+    void correctAlphat14();
+    const fv::volScalarField* nut14() const;
+    // HuSolve (unburnt) / HbSolve: stab is bStab or cStab, bSource the b
+    // equation's source.
+    void solveH14(bool unburnt, bool finalIter, const Array<scalar>& stab, const Array<scalar>& bSource);
+    // fvmStab: stab (Euler ddt(rho, f) + upwind div(phi, f) -
+    // uncorrected laplacian(interpolate(D), f)), row by row.
+    fv::fvScalarMatrix stabMatrix14(const Array<scalar>& stab, const fv::volScalarField& D, fv::volScalarField& f,
+                                    const TimeLevels<scalar>& f0);
+    // ubRhoThermo's alphau = rho b/rho_u and alphab = rho c/rho_b, set
+    // when the thermo is corrected.
+    void updateAlphaUb14();
+
 protected:
     // Xi and Su besides the compressible fields (XiReactionRate).
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
@@ -141,7 +168,7 @@ protected:
     Array<scalar> rpP_, rpEqR_, rpA_, rpB_;
     Array<label> rpAOff_, rpALen_, rpBOff_, rpBLen_;
     scalar rpTRef_ = 1;
-    void readRaviPetersen(const io::Dictionary& d);
+    void readRaviPetersen(const io::Dictionary& d, const char* eqKey = "EqRPoints");
     bool ignite_ = false;
     std::vector<IgnitionSite> sites_;
     io::Dictionary combustionDict_;
@@ -160,6 +187,46 @@ protected:
     scalar shape13_ = 1, geta13_ = scalar(0.28), gin13_ = -1, sigmaExt13_ = 0;
     bool writeXi13_ = false, writeSu13_ = false;
     std::vector<Ignition13> ign13_;
+    // OpenFOAM 14 XiFluid.
+    bool foundation14_ = false, ignited14_ = false;
+    scalar bMin14_ = scalar(1e-3), mgbCoeff14_ = scalar(1e-3);
+    // OpenFOAM 14 Xi model: 0 uniformConstant, 1 equilibrium, 2 transport;
+    // XiEq 0 constant, 1 Gulder; profile uniform (0), linear (1), cubic (2).
+    int xiModel14_ = 0, xiProfile14_ = 0, xiEqModel14_ = 0;
+    scalar XiEq14_ = 1, xiShape14_ = 1, XiEqCoeff14_ = scalar(0.62), SuMin14_ = 0, Geta14_ = scalar(0.28);
+    bool strainReduction14_ = true;
+    bool predictTransport14_ = true;
+    io::FieldData Xi14Data_;
+    TimeLevels<scalar> Xi0_14_;
+    // Unstrained laminar flame speed: constant (0), Gulder (1) or RaviPetersen (2).
+    int suModel14_ = 0;
+    scalar gW14_ = 0, gEta14_ = 0, gXi14_ = 0, gF14_ = 0, gAlpha14_ = 0, gBeta14_ = 0, Phi14_ = 1;
+    // constantbXiIgnition (timed) and bXiKernelCorr.
+    struct Ign14 {
+        std::string name;
+        bool always = false;
+        std::vector<label> cells;
+        double start = 0, duration = 0;
+        scalar strength = 0;
+    };
+    struct KernelCorr14 {
+        std::vector<label> cells;
+        std::size_t ignition = 0;
+        double duration = 0;
+        scalar bMin = 0, thickness = 0, fraction = 1, area = 0;
+        int shape = 0;  // 0 cylindrical, 1 spherical, 2 planar
+    };
+    std::vector<Ign14> ign14_;
+    std::vector<KernelCorr14> kernel14_;
+    bool igniting14(const Ign14& g, double duration) const;
+    bool ignited14() const;
+    // RAS: each gas's unityLewisEddyDiffusivity alphat = rho_gas nut/Prt.
+    io::FieldData alphatU14Data_, alphatB14Data_;
+    std::unique_ptr<fv::volScalarField> alphatU14_, alphatB14_;
+    scalar PrtU14_ = 1, PrtB14_ = 1;
+    std::unique_ptr<fv::surfaceScalarField> alphaPhiu14_, alphaPhib14_;
+    Array<scalar> alphau14_, alphab14_;  // cells
+    TimeLevels<scalar> b0_14_, hu0_14_, hb0_14_;
 };
 
 // XiDyMFoam: XiFoam on a moving mesh.

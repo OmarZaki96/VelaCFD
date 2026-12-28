@@ -29,6 +29,14 @@
 #     nu = mu/rho of the thermo, the chemistry over tauStar from the old time.
 #   radiation: the EulerImplicit run with P1 radiation from OpenFOAM 13's
 #     radiation fvModel, 3 steps, to 1e-9 (G compared too).
+#   of14: the seulex run as an OpenFOAM 14 case (banner Version 14,
+#     chemistryProperties without chemistryType and with an `ode`
+#     dictionary, reactionProperties for combustionProperties), 3 steps,
+#     against stored OpenFOAM 14 results, to 1e-4. OpenFOAM 14 integrates
+#     the chemistry as 13's chemistryModel with the ode solver. seulex at
+#     absTol 1e-16, relTol 1e-10: at the seulex run's tolerances OpenFOAM 14
+#     and 13 themselves differ by 1e-3 in OH after 3 steps (their step
+#     choices); converged, Vela and OpenFOAM 14 agree to 4e-7.
 #   ltsdac: the DAC run with local time stepping (localEuler, smoothed
 #     rDeltaT), decomposed on 2 processes, 3 steps, against OpenFOAM 13's
 #     decomposed run (reconstructed), to 5e-4 (the radicals move with
@@ -45,7 +53,8 @@
 # the seulex14 run with OpenFOAM 13's banner and forms against the OpenFOAM
 # 14 results.
 #
-# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
+# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference
+# (ONLY=<run> rewrites one run: of14 with OpenFOAM 14 sourced).
 #
 # Usage: tests/io/foundation_chemistry13_validation.sh <build-dir> [work-dir]
 
@@ -115,7 +124,18 @@ writeFormat ascii; writePrecision 17; writeCompression off;
 timeFormat general; timePrecision 6; runTimeModifiable false; adjustTimeStep no;
 EOF
     } > "$c/system/controlDict"
-    if [ "${6:-}" = lts ]; then
+    if [ "${6:-}" = of14 ]; then
+        # The banner OpenFOAM 14 writes: Vela reads the case as OpenFOAM 14's.
+        { printf '/*---------------------------------------------------------------------------*\\\n'
+          printf '  =========                 |\n'
+          printf '  \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox\n'
+          printf '   \\\\    /   O peration     | Website:  https://openfoam.org\n'
+          printf '    \\\\  /    A nd           | Version:  14\n'
+          printf '     \\\\/     M anipulation  |\n'
+          printf '\\*---------------------------------------------------------------------------*/\n'
+          cat "$c/system/controlDict"; } > "$c/system/controlDict.tmp"
+        mv "$c/system/controlDict.tmp" "$c/system/controlDict"
+    elif [ "${6:-}" = lts ]; then
         sed -i 's/deltaT 1e-06;/deltaT 1;/' "$c/system/controlDict"
         { header dictionary decomposeParDict
           printf 'numberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); }\n'
@@ -171,7 +191,13 @@ EOF
     fi
     { header dictionary chemistryProperties
       if [ "$solver" = ode14 ]; then
-          printf 'initialChemicalTimeStep 1e-08;\node { solver seulex; absTol 1e-12; relTol 1e-6; }\n'
+          # OpenFOAM 14: no chemistryType, the ODE solver in `ode` (the of14
+          # run at tight tolerances, seulex14 at the seulex run's).
+          if [ "${6:-}" = of14 ]; then
+              printf 'initialChemicalTimeStep 1e-08;\node { solver seulex; absTol 1e-16; relTol 1e-10; }\n'
+          else
+              printf 'initialChemicalTimeStep 1e-08;\node { solver seulex; absTol 1e-12; relTol 1e-6; }\n'
+          fi
       elif [ "${solver#ode}" != "$solver" ]; then
           printf 'chemistryType { solver ode; }\nchemistry on;\ninitialChemicalTimeStep 1e-08;\n'
           printf 'odeCoeffs { solver seulex; absTol 1e-12; relTol 1e-6; }\n'
@@ -217,6 +243,9 @@ EOF
         sed -i 's/^    div(phi,K) Gauss linear;/&\n    div(phi,k) Gauss upwind;\n    div(phi,epsilon) Gauss upwind;/' \
             "$c/system/fvSchemes"
         sed -i 's/"(U|h|Yi)(Final)?"/"(U|h|Yi|k|epsilon)(Final)?"/' "$c/system/fvSolution"
+    elif [ "${6:-}" = of14 ]; then
+        { header dictionary reactionProperties; echo 'reactionModel laminar;'; } > "$c/constant/reactionProperties"
+        { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
     else
         if [ "$solver" = ode14 ]; then
             { header dictionary reactionProperties; echo 'reactionModel laminar;'; } > "$c/constant/reactionProperties"
@@ -261,7 +290,7 @@ EOF
     } > "$c/0/U"
 }
 
-RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20 dac:ode-dac:2e-05:20 tdac:ode-tdac:2e-05:20 edc:EulerImplicit:3e-06:3:edc radiation:EulerImplicit:3e-06:3:radiation ltsdac:ode-dac:3:3:lts seulex14:ode14:2e-05:20"
+RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20 dac:ode-dac:2e-05:20 tdac:ode-tdac:2e-05:20 edc:EulerImplicit:3e-06:3:edc radiation:EulerImplicit:3e-06:3:radiation of14:ode14:3e-06:3:of14 ltsdac:ode-dac:3:3:lts seulex14:ode14:2e-05:20"
 
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced writes the runs other than
 # seulex14; with OpenFOAM 14 sourced and REF_RUNS=seulex14:ode14:2e-05:20,
@@ -271,6 +300,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         IFS=: read -r name solver end steps mode <<< "$run"
         # MAKE_ONLY=<name>: rewrite that run's reference only.
         [ -n "${MAKE_ONLY:-}" ] && [ "$MAKE_ONLY" != "$name" ] && continue
+        [ -n "${ONLY:-}" ] && [ "$ONLY" != "$name" ] && continue
         rm -rf "${DATA:?}/$name"; mkdir -p "$DATA/$name"
         setUp "$WORK/ref-$name" "$solver" "$end" "$steps" "" "$mode"
         if [ "$mode" = lts ]; then

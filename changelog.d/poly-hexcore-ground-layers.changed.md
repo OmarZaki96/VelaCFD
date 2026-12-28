@@ -1,0 +1,1 @@
+- `vela polyHexcoreMesh` now grows wall layers on domain box sides, such as the ground under a body, when the layers are grown from the surface. Before, those sides got no layers because no surface lies under them. On motorBike this raises layer coverage from 61% to 74% of the layered wall faces. Drag stays the same (Cd 0.4252 against 0.4255), and the skewed faces are the same 2.

@@ -67,6 +67,11 @@ public:
     // writeInterval of runTime writes, maxDeltaT) are then in user time and
     // converted; value() is in seconds, timeName() in user time.
     RunTime(const io::ControlDict& control, double startTime, long long startIndex = 0, double userScale = 1);
+    // OpenFOAM 13/14 Time::beginTime (controlDict, else the start time's
+    // uniform/time, else the start time, in user time): runTime writes count
+    // from it, so a restart keeps the first run's write schedule.
+    void setBeginTime(double userBegin);
+    double beginTime() const { return begin_ * userScale_; }
     // A restart with adjustTimeStep: the time step and the previous one, as
     // written in <time>/uniform/time.
     void setRestartDeltaT(double dt, double dt0) {
@@ -138,6 +143,7 @@ private:
     double userScale_ = 1;
     int basePrecision_ = 6;  // controlDict timePrecision (OpenFOAM 13's tolerance)
     double start_, t_, dt_, dt0_, lastDt_ = 0;
+    double begin_ = 0;  // write-schedule origin (start_ unless setBeginTime)
     double initDt_ = 0, writtenDt0_ = 0;
     long long index_, startIndex_;
     long long writeTimeIndex_ = 0;
@@ -293,6 +299,10 @@ struct CnDdt0 {
     // use in a step other than this one (the creation step; the run's start
     // step for a field read on a restart, whose start is -2).
     long long index = -1;
+    // OpenFOAM v2412 also stamps the DDt0Field with the time index when it
+    // evaluates it, so ddt0 advances once per step, at its first use; this
+    // is the step of that evaluation (v2412 cases only).
+    mutable long long evaluated = -1;
 };
 // An old-old time level kept outside a VolField: OpenFOAM creates it as a
 // copy of the old level when a ddt scheme first asks for it, and shifts it
@@ -487,6 +497,11 @@ public:
     // and the coefficients of a use of ddt scheme `term` in this step.
     bool crankNicolson(const std::string& term) const;
     CnStep cnStep(const std::string& term, long long start, long long index) const;
+    // The same for a kept ddt0: in v2412 cases `evaluate` is true at most
+    // once per time step, and a call with `evaluates` (the caller advances
+    // ddt0 when `evaluate` is true) uses it up.
+    template <class T>
+    CnStep cnStep(const std::string& term, const CnDdt0<T>& z, bool evaluates = true) const;
     // (a flux key, ddtCorrDdt0(phi) or ddtCorrDdt0(phi.<phase>), lives on
     // all faces).
     CnDdt0<scalar>& cnScalar(const std::string& key, label nb);

@@ -184,6 +184,15 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
             of13_ = true;
             // OpenFOAM 13's heThermo keeps Cp and kappa from correct().
             for (Phase& ph : phases_) ph.thermo->setStoreCpKappa(true);
+            for (Phase& ph : phases_) {
+                if (ph.stationary) continue;
+                ph.contErrField = std::make_unique<fv::volScalarField>(calculated(*ctx_, "continuityError." + ph.name));
+                ctx_->registry().add(*ph.contErrField);
+            }
+            ctx_->registry().setPhaseWallHeatFlux(
+                [this](const std::string& n, Array<scalar>& coef, const fv::volScalarField*& field) {
+                    return of13PhaseWallHeatFlux(n, coef, field);
+                });
             of13ReadControls();
             of13ReadExternalWalls();
             markIsothermalEnergySolversUsed();
@@ -210,10 +219,9 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
                                    ": runs only in OpenFOAM 13's multiphaseEuler forms");
             if (ph.alphat)
                 for (const io::PatchFieldData& pd : ph.alphatData.patches)
-                    if (pd.type == "alphatBoilingWallFunction")
-                        io::refuse("alphatBoilingWallFunction",
-                                   ph.alphat->name() + " patch " + pd.name +
-                                       ": runs only in OpenFOAM 13's multiphaseEuler forms");
+                    if (fv::isWallBoilingAlphatType(pd.type))
+                        io::refuse(pd.type, ph.alphat->name() + " patch " + pd.name +
+                                                ": runs only in OpenFOAM 13's multiphaseEuler forms");
         }
     if (!of13_)
         for (const auto& o : fvOptions_->options())
@@ -702,6 +710,14 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& phaseDict) 
         if (!c && io::foundationDialect()) c = &d;
         if (!c) throw std::runtime_error(d.sourceName() + ": " + ph.name + ": constantCoeffs not found");
         ph.d = entryValue(*c, "d");
+    } else if (dm == "residualDiameter" && io::foundationDialect()) {
+        // OpenFOAM 13 residualDiameter: d where alpha >= residualAlpha,
+        // dResidual elsewhere (cells and boundary faces).
+        const io::Dictionary* c = d.findDict("residualDiameterCoeffs");
+        if (!c) c = &d;
+        ph.residualDiameter = true;
+        ph.d = entryValue(*c, "d");
+        ph.dResidual = entryValue(*c, "dResidual");
     } else if (dm == "isothermal") {
         // OpenFOAM 13 diameterModel: optionalSubDict("isothermalCoeffs").
         const io::Dictionary* c = d.findDict("isothermalCoeffs");
@@ -858,11 +874,12 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& phaseDict) 
             popBal_.groups.push_back(std::move(gr));
         }
     } else {
-        io::refuse("diameterModel", d.sourceName() + ": " + ph.name + ": diameterModel " + dm +
-                                        (reacting_ ? " in reactingTwoPhaseEulerFoam cases is not implemented yet "
-                                                     "(constant, isothermal, linearTsub, IATE; velocityGroup in "
-                                                     "populationBalanceTwoPhaseSystem)"
-                                                   : " is not implemented (constant, isothermal, IATE)"));
+        io::refuse("diameterModel",
+                   d.sourceName() + ": " + ph.name + ": diameterModel " + dm +
+                       (reacting_ ? " in reactingTwoPhaseEulerFoam cases is not implemented yet "
+                                    "(constant, isothermal, linearTsub, IATE, residualDiameter; velocityGroup in "
+                                    "populationBalanceTwoPhaseSystem)"
+                                  : " is not implemented (constant, isothermal, IATE)"));
     }
     // The phase's momentum transport: laminar Stokes, or a RAS model of the
     // ones implemented for phases (the model is built once the fields are).
@@ -1473,6 +1490,20 @@ void TwoPhaseEulerSolver::initFields() {
             // objects read it).
             if (io::foundationDialect())
                 ctx_->registry().add(thermo::energyName(ph.thermo->properties()) + "." + ph.name, ph.thermo->he());
+            // OpenFOAM 13's stored thermo fields mu.<phase>, psi.<phase> and
+            // kappa.<phase> (writeObjects writes them).
+            if (io::foundationDialect()) {
+                ctx_->registry().add("mu." + ph.name, ph.thermo->mu());
+                ctx_->registry().add("psi." + ph.name, ph.thermo->psi());
+                thermo::FluidThermo* th = ph.thermo.get();
+                const std::string kn = "kappa." + ph.name;
+                ctx_->registry().addComputed(kn, [this, th, kn]() -> const fv::volScalarField* {
+                    auto& k = of13PhaseKappa_[kn];
+                    if (!k) k = std::make_unique<fv::volScalarField>(*ctx_, kn, scalar(0), "calculated");
+                    th->kappaInto(*k);
+                    return k.get();
+                });
+            }
             // OpenFOAM 13: the phase species (<specie>.<phase>), which
             // function objects (sets, probes) read.
             if (io::foundationDialect())
@@ -1564,6 +1595,13 @@ void TwoPhaseEulerSolver::phaseDiameter(int i, fv::volScalarField& d) const {
         // d_ starts at d1.
         const scalar dc = ph.tsubD1;
         cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = dc; });
+        return;
+    }
+    if (ph.residualDiameter) {
+        // pos0(alpha - residualAlpha) d + neg(alpha - residualAlpha) dResidual
+        const SP a = rd(*ph.alpha);
+        const scalar dc = ph.d, dr = ph.dResidual, ra = ph.residualAlpha;
+        cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = a(k, b) - ra >= 0 ? dc : dr; });
         return;
     }
     if (!ph.isothermal) {
@@ -1685,10 +1723,10 @@ void TwoPhaseEulerSolver::correctIATE(int i, bool finalIter) {
     Array<scalar> R;
     iateSource(i, R);
     const std::string n = k.name();
-    const fv::GradScheme gs = schemes_.grad("grad(" + n + ")");
     fv::fvScalarMatrix M = fv::fvm::ddt(k, static_cast<scalar>(time_->deltaT()), schemes_.ddt("ddt(" + n + ")"),
                                         static_cast<scalar>(time_->deltaT0()));
-    M += fv::fvm::div(*ph.phi, k, schemes_.div("div(" + ph.phi->name() + "," + n + ")"), gs);
+    const fv::DivScheme kds = schemes_.div("div(" + ph.phi->name() + "," + n + ")");
+    M += fv::fvm::div(*ph.phi, k, kds, schemes_.divGrad(kds, n));
     {
         const auto dp = fv::fvc::div(*ph.phi);
         Array<scalar> sp = dp.internal().clone();
@@ -2480,7 +2518,9 @@ void TwoPhaseEulerSolver::movingAlphaSum(Array<scalar>& cells, Array<scalar>& fa
         if (ph.stationary) continue;
         const SP a = rd(*ph.alpha);
         if (first) {
-            upd = reactingArithmeticFaces(*ph.alpha).data();
+            // (OpenFOAM 13's sumAlphaMoving() copies it with calculated
+            // patches: every face takes the sum.)
+            upd = of13_ ? nullptr : reactingArithmeticFaces(*ph.alpha).data();
             cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = a(k, b); });
             first = false;
             continue;
@@ -2488,7 +2528,7 @@ void TwoPhaseEulerSolver::movingAlphaSum(Array<scalar>& cells, Array<scalar>& fa
         const scalar* u = upd;
         cellsAndFaces(
             ctx, VELA_LAMBDA(label k, bool b) {
-                if (b && u[k] == 0) return;
+                if (b && u && u[k] == 0) return;
                 o(k, b) = o(k, b) + a(k, b);
             });
     }
@@ -2575,8 +2615,7 @@ void TwoPhaseEulerSolver::substantiveDerivative(int i, bool mrf, const Array<Vec
     }
     const std::string un = ph.U->name();
     const fv::DivScheme ds = schemes_.div("div(" + ph.phi->name() + "," + un + ")");
-    const fv::GradScheme gs = schemes_.grad("grad(" + un + ")");
-    const auto divPhiU = fv::fvc::div(*ph.phi, *ph.U, ds, gs);
+    const auto divPhiU = fv::fvc::div(*ph.phi, *ph.U, ds, schemes_.divGrad(ds, un));
     const auto divPhi = fv::fvc::div(*ph.phi);
     const RDt rDt = rdt();
     Vec3* o = ph.DDtU.data();
@@ -2588,7 +2627,7 @@ void TwoPhaseEulerSolver::substantiveDerivative(int i, bool mrf, const Array<Vec
         // fvc::ddt(U) = rDtCoef (U - U0) - oc ddt0(U) (createDDtU.H creates
         // ddt0 at the set-up, so it is advanced from the first step on).
         CnDdt0<Vec3>& z = cnVector("ddt0(" + un + ")", 0);
-        const CnStep st = cnStep("ddt(" + un + ")", z.start, z.index);
+        const CnStep st = cnStep("ddt(" + un + ")", z);
         if (st.evaluate)
             euler::cnAdvanceProduct<Vec3>(z.c, nc, st.rDtCoef0, st.oc, nullptr, nullptr, u0, nullptr, nullptr,
                                           ph.U00.use(ph.U->oldTime()));
@@ -2644,7 +2683,7 @@ void TwoPhaseEulerSolver::lazyFirstKinematics() {
             for (int k = 0; k < pos[ui]; ++k) {
                 const std::string un = ph.U->name();
                 CnDdt0<Vec3>& z = cnVector("ddt0(" + un + ")", 0);
-                const CnStep st = cnStep("ddt(" + un + ")", z.start, z.index);
+                const CnStep st = cnStep("ddt(" + un + ")", z);
                 if (st.evaluate)
                     euler::cnAdvanceProduct<Vec3>(z.c, nc, st.rDtCoef0, st.oc, nullptr, nullptr, ph.U->oldTime().data(),
                                                   nullptr, nullptr, ph.U00.use(ph.U->oldTime()));
@@ -2782,9 +2821,9 @@ void TwoPhaseEulerSolver::solveAlpha(bool finalIter_) {
                 const SW o = wr(oneMinus);
                 cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = scalar(1) - a(k, b); });
             }
-            const auto i1 = fv::fvc::interpolate(*phi_, alpha1, alphaScheme.interp, gs);
+            const auto i1 = fv::fvc::interpolate(*phi_, alpha1, alphaScheme.interp, schemes_.divGrad(alphaScheme, an));
             const auto i2 = fv::fvc::interpolate(mphir, oneMinus, alpharScheme.interp,
-                                                 schemes_.grad("grad(" + oneMinus.name() + ")"));
+                                                 schemes_.divGrad(alpharScheme, oneMinus.name()));
             fv::surfaceScalarField inner(ctx, "phirAlpha2", scalar(0));
             {
                 scalar* o = inner.values().data();
@@ -2792,7 +2831,8 @@ void TwoPhaseEulerSolver::solveAlpha(bool finalIter_) {
                 const scalar* w = i2.values().data();
                 parallel_for(nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? -(mp[f] * w[f]) : scalar(0); });
             }
-            const auto i3 = fv::fvc::interpolate(inner, alpha1, alpharScheme.interp, gs);
+            const auto i3 =
+                fv::fvc::interpolate(inner, alpha1, alpharScheme.interp, schemes_.divGrad(alpharScheme, an));
             scalar* o = alphaPhic1.values().data();
             const scalar* ph = phi_->values().data();
             const scalar* w1 = i1.values().data();
@@ -3034,7 +3074,7 @@ void TwoPhaseEulerSolver::continuityErrors(int i) {
     if (cn_) {
         // fvc::ddt(alpha, rho) = rDtCoef (alpha rho - alpha0 rho0) - oc ddt0
         CnDdt0<scalar>& z = cnScalar("ddt0(" + ph.alpha->name() + ",thermo:rho." + ph.name + ")", 0);
-        const CnStep st = cnStep("ddt(" + ph.alpha->name() + ",thermo:rho." + ph.name + ")", z.start, z.index);
+        const CnStep st = cnStep("ddt(" + ph.alpha->name() + ",thermo:rho." + ph.name + ")", z);
         if (st.evaluate)
             euler::cnAdvanceProduct<scalar>(z.c, nc, st.rDtCoef0, st.oc, nullptr, a0, r0, nullptr,
                                             ph.alpha00.use(ph.alpha0), ph.rho00.use(ph.rho0));
@@ -3184,7 +3224,7 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
             if (cn_) {
                 const std::string k = ph.alpha->name() + ",thermo:rho." + ph.name + "," + un;
                 CnDdt0<Vec3>& z = cnVector("ddt0(" + k + ")", 0);
-                st = cnStep("ddt(" + k + ")", z.start, z.index);
+                st = cnStep("ddt(" + k + ")", z);
                 const Vec3* u00 = ph.U00.use(U.oldTime());
                 const scalar* a00 = ph.alpha00.use(ph.alpha0);
                 const scalar* r00 = ph.rho00.use(ph.rho0);
@@ -3209,7 +3249,7 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
             // (rDtCoef alpha0 rho0 U0 + oc ddt0) V.
             const std::string k = ph.alpha->name() + ",thermo:rho." + ph.name + "," + un;
             CnDdt0<Vec3>& z = cnVector("ddt0(" + k + ")", 0);
-            const CnStep st = cnStep("ddt(" + k + ")", z.start, z.index);
+            const CnStep st = cnStep("ddt(" + k + ")", z);
             const Vec3* u00 = ph.U00.use(U.oldTime());
             const scalar* a00 = ph.alpha00.use(ph.alpha0);
             const scalar* r00 = ph.rho00.use(ph.rho0);
@@ -3325,7 +3365,7 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
             const Vec3* cd0 = nullptr;
             if (cn_ && !faceMomentum_) {
                 CnDdt0<Vec3>& z = cnVector("ddt0(" + un + ")", 0);
-                cst = cnStep("ddt(" + un + ")", z.start, z.index);
+                cst = cnStep("ddt(" + un + ")", z);
                 const Vec3* u00 = ph.U00.use(U.oldTime());
                 const std::size_t ui = static_cast<std::size_t>(i);
                 const bool snaps = ui < cnZSnap_.size() && !cnZSnap_[ui].empty();
@@ -3606,11 +3646,11 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
         if (!heUpdated[static_cast<std::size_t>(i)]) updatePhaseEnergyBoundaries(i);
         if (k2412()) createK2412(i);
         const fv::GradScheme gs = schemes_.grad("grad(" + hn + ")");
-        auto M = std::make_unique<fv::fvScalarMatrix>(
-            fv::fvm::div(*ph.alphaRhoPhi, he, schemes_.div("div(" + ph.alphaRhoPhi->name() + "," + hn + ")"), gs));
-        const auto divK =
-            fv::fvc::div(*ph.alphaRhoPhi, *ph.K, schemes_.div("div(" + ph.alphaRhoPhi->name() + ",K." + ph.name + ")"),
-                         schemes_.grad("grad(K." + ph.name + ")"));
+        const fv::DivScheme hds = schemes_.div("div(" + ph.alphaRhoPhi->name() + "," + hn + ")");
+        auto M =
+            std::make_unique<fv::fvScalarMatrix>(fv::fvm::div(*ph.alphaRhoPhi, he, hds, schemes_.divGrad(hds, hn)));
+        const fv::DivScheme Kds = schemes_.div("div(" + ph.alphaRhoPhi->name() + ",K." + ph.name + ")");
+        const auto divK = fv::fvc::div(*ph.alphaRhoPhi, *ph.K, Kds, schemes_.divGrad(Kds, "K." + ph.name));
         const auto divP = fv::fvc::div(*ph.alphaPhi, *pStatic_, schemes_.div("div(" + ph.alphaPhi->name() + ",p)"),
                                        schemes_.grad("grad(p)"));
         {
@@ -3656,7 +3696,7 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
                 const scalar* r00 = ph.rho00.use(ph.rho0);
                 {
                     CnDdt0<scalar>& z = cnScalar("ddt0(" + ar + hn + ")", 0);
-                    sh = cnStep("ddt(" + ar + hn + ")", z.start, z.index);
+                    sh = cnStep("ddt(" + ar + hn + ")", z);
                     const scalar* h00 = ph.he00.use(he.oldTime());
                     if (sh.evaluate)
                         euler::cnAdvanceProduct<scalar>(z.c, nc, sh.rDtCoef0, sh.oc, a0, r0, h0, a00, r00, h00);
@@ -3665,7 +3705,7 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
                 {
                     const std::string kn = ar + ph.K->name();
                     CnDdt0<scalar>& z = cnScalar("ddt0(" + kn + ")", 0);
-                    sk = cnStep("ddt(" + kn + ")", z.start, z.index);
+                    sk = cnStep("ddt(" + kn + ")", z);
                     if (sk.evaluate)
                         // reactingEulerFoam's K is a new field at every
                         // use: its old and old-old levels are copies of it.
@@ -3678,7 +3718,7 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
                     // ddt(alpha) (reactingEulerFoam).
                     Phase& p1 = ownAlpha ? ph : phases_[0];
                     CnDdt0<scalar>& z = cnScalar("ddt0(" + p1.alpha->name() + ")", 0);
-                    sa = cnStep("ddt(" + p1.alpha->name() + ")", z.start, z.index);
+                    sa = cnStep("ddt(" + p1.alpha->name() + ")", z);
                     if (sa.evaluate)
                         euler::cnAdvanceProduct<scalar>(z.c, nc, sa.rDtCoef0, sa.oc, nullptr, nullptr, b10, nullptr,
                                                         nullptr, p1.alpha00.use(p1.alpha0));
@@ -3901,7 +3941,7 @@ void TwoPhaseEulerSolver::phaseCompressibility(int i, Array<scalar>& diag, Array
     if (cn_) {
         {
             CnDdt0<scalar>& z = self.cnScalar("ddt0(" + ph.alpha->name() + ")", 0);
-            sa = cnStep("ddt(" + ph.alpha->name() + ")", z.start, z.index);
+            sa = cnStep("ddt(" + ph.alpha->name() + ")", z);
             if (sa.evaluate)
                 euler::cnAdvanceProduct<scalar>(z.c, nc, sa.rDtCoef0, sa.oc, nullptr, nullptr, a0, nullptr, nullptr,
                                                 ph.alpha00.use(ph.alpha0));
@@ -3909,7 +3949,7 @@ void TwoPhaseEulerSolver::phaseCompressibility(int i, Array<scalar>& diag, Array
         }
         {
             CnDdt0<scalar>& z = self.cnScalar("ddt0(" + p_->name() + ")", 0);
-            sp = cnStep("ddt(" + p_->name() + ")", z.start, z.index);
+            sp = cnStep("ddt(" + p_->name() + ")", z);
             const scalar* p00 = self.pRgh00_.use(pRghOld_);
             if (sp.evaluate)
                 euler::cnAdvanceProduct<scalar>(z.c, nc, sp.rDtCoef0, sp.oc, nullptr, nullptr, p0, nullptr, nullptr,
@@ -5041,7 +5081,7 @@ void TwoPhaseEulerSolver::updateDpdt() {
     scalar* o = dpdt_.data();
     if (cn_) {
         CnDdt0<scalar>& z = cnScalar("ddt0(" + pStatic_->name() + ")", 0);
-        const CnStep st = cnStep("ddt(" + pStatic_->name() + ")", z.start, z.index);
+        const CnStep st = cnStep("ddt(" + pStatic_->name() + ")", z);
         if (st.evaluate)
             euler::cnAdvanceProduct<scalar>(z.c, nc, st.rDtCoef0, st.oc, nullptr, nullptr, p0, nullptr, nullptr,
                                             p00_.use(pOld_));
@@ -5139,7 +5179,7 @@ void TwoPhaseEulerSolver::createPhaseAlphat(int i) {
             ph.of13JayWalls.push_back({p, static_cast<scalar>(pd.dict.getOrDefault<double>("Prt", 0.85))});
             const fv::PatchField<scalar>& pf = ph.alphat->patchField(p);
             for (label j = 0; j < pf.size(); ++j) wallPrt[static_cast<std::size_t>(pf.boundaryStart() + j)] = -1;
-        } else if (io::foundationDialect() && pd.type == "alphatBoilingWallFunction") {
+        } else if (io::foundationDialect() && fv::isWallBoilingAlphatType(pd.type)) {
             // OpenFOAM 13: the wallBoiling fvModel's alphat of this phase.
             if (const io::Entry* e = pd.dict.findEntry("libs")) e->markUsed();
             const fv::PatchField<scalar>& pf = ph.alphat->patchField(p);
@@ -5796,6 +5836,8 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
         }
         if (pc.kind == 2)
             of13WallBoilingWrite(pc, data);
+        else if (pc.kind == 5)
+            of13SurfaceBoilingWrite(pc, data);
         else if (pc.kind != 3)
             internalField(pc.mDot, pc.name + ":mDot", dimensions(1, -3, -1));
     }

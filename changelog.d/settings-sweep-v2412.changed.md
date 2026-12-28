@@ -1,0 +1,2 @@
+- ESI cases (v2412 and later) whose turbulence model needs the wall distance but whose `fvSchemes` has no `wallDist { method ...; }` now get a notice: OpenFOAM stops there, VelaCFD uses meshWave.
+- `smoothSolver` with the `DIC`, `DILU`, `FDIC`, `DICGaussSeidel` or `DILUGaussSeidel` smoothers now gives a notice that these run as Gauss-Seidel sweeps, so with `relTol` or a loose tolerance the solution stops at a different point than OpenFOAM's.

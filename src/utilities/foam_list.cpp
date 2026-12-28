@@ -371,6 +371,8 @@ LibraryPatchType libraryPatchType(const std::string& cls, const std::string& typ
         static const std::set<std::string> thermoTools = {"compressible::alphatJayatillekeWallFunction",
                                                           "compressible::alphatWallFunction",
                                                           "compressible::thermalBaffle1D",
+                                                          "compressible::thermalBaffle1D<hConstSolidThermoPhysics>",
+                                                          "compressible::thermalBaffle1D<hPowerSolidThermoPhysics>",
                                                           "compressible::turbulentTemperatureCoupledBaffleMixed",
                                                           "compressible::turbulentTemperatureRadCoupledMixed",
                                                           "convectiveHeatTransfer",
@@ -513,6 +515,7 @@ LibraryPatchType libraryPatchType(const std::string& cls, const std::string& typ
     }
     // Libraries defining no patch fields.
     static const std::set<std::string> none = {"fusedFiniteVolume",
+                                               "fusedTurbulenceModels",
                                                "sampling",
                                                "forces",
                                                "utilityFunctionObjects",

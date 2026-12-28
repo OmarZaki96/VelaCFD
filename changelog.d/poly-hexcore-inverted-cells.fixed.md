@@ -1,0 +1,2 @@
+- `vela polyHexcoreMesh`: a cell left with an inverted face pyramid before the layers (seen on windAroundBuildings with mitred layer corners, at a building's foot) is now dropped, so checkMesh passes.
+- `vela polyHexcoreMesh`: `layerControls { mitreEdges true; }` now also sets `convexFeatureAngle 120` and `sharpEdgeAngle 45` unless they are given, and an empty `layerControls` block no longer changes the mesh (the offset surface's thickness smoothing used a different count without one).

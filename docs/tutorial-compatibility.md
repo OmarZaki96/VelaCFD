@@ -10,7 +10,7 @@ Counts include the cases in each release's tutorial tree, one row per case folde
 |---|---:|---:|---:|---:|---:|---:|
 | OpenFOAM v1912 | 345 | 0 | 0 | 0 | 48 | 393 |
 | OpenFOAM v2412 | 386 | 72 | 1 | 59 | 41 | 559 |
-| OpenFOAM 13 (Foundation) | 215 | 8 | 5 | 25 | 12 | 265 |
+| OpenFOAM 13 (Foundation) | 218 | 9 | 4 | 22 | 12 | 265 |
 | OpenFOAM 14 (Foundation, early support) | 138 | 16 | 6 | 98 | 22 | 280 |
 | OpenFOAM v2606 (ESI, early support) | 74 | 8 | 4 | 8 | 53 | 147 |
 
@@ -529,15 +529,15 @@ Foundation `foamRun` cases, compared against OpenFOAM 13.
 
 | Status | Tutorials |
 |---|---:|
-| Matches OpenFOAM | 215 |
-| Coming: matches OpenFOAM once changes in review are released | 25 |
-| Runs; differences explained | 8 |
+| Matches OpenFOAM | 218 |
+| Coming: matches OpenFOAM once changes in review are released | 22 |
+| Runs; differences explained | 9 |
 | Mesh-only tutorial (the mesh is compared, no solver runs) | 10 |
 | Not a case on its own | 1 |
-| Refused (VelaCFD stops with a message) | 5 |
+| Refused (VelaCFD stops with a message) | 4 |
 | Not checked | 1 |
 
-### Matches OpenFOAM (215)
+### Matches OpenFOAM (218)
 
 <details><summary>Show the list</summary>
 
@@ -568,14 +568,14 @@ Foundation `foamRun` cases, compared against OpenFOAM 13.
 | multiRegion/CHT | VoFcoolingCylinder2D, circuitBoardCooling, coolingCylinder2D, engine2Valve2D, heatExchanger, heatedDuct, misalignedDuct, notchedRoller, reverseBurner, shellAndTubeHeatExchanger |
 | multiRegion/film | VoFToFilm, cylinder, cylinderDripping, cylinderVoF, hotBoxes, rivuletBox, rivuletPanel, splashPanel |
 | multicomponentFluid | aachenBomb, counterFlowFlame2D, counterFlowFlame2DLTS, counterFlowFlame2DLTS_GRI_TDAC, counterFlowFlame2D_GRI, counterFlowFlame2D_GRI_TDAC, filter, lockExchange, membrane, nc7h16, simplifiedSiwek, smallPoolFire2D, smallPoolFire3D, verticalChannel, verticalChannelLTS, verticalChannelSteady |
-| multiphaseEuler | bed, bubbleColumnEvaporating, bubbleColumnEvaporatingDissolving, bubbleColumnEvaporatingReacting, bubblePipe, hydrofoil, mixerVessel2D, pipeBend, steamInjection, titaniaSynthesis, titaniaSynthesisSurface |
+| multiphaseEuler | Grossetete, bed, bubbleColumnEvaporating, bubbleColumnEvaporatingDissolving, bubbleColumnEvaporatingReacting, bubblePipe, fluidisedBedLaminar, hydrofoil, mixerVessel2D, mixerVessel2DMRF, pipeBend, steamInjection, titaniaSynthesis, titaniaSynthesisSurface |
 | potentialFoam | cylinder, pitzDaily |
 | shockFluid | LadenburgJet60psi, biconic25-55Run35, diffuserIntake, forwardStep, obliqueShock, shockTube, wedge15Ma5 |
 | solidDisplacement | beamEndLoad, plateHole |
 
 </details>
 
-### Coming: matches OpenFOAM once changes in review are released (25)
+### Coming: matches OpenFOAM once changes in review are released (22)
 
 | Tutorial | Reason |
 |---|---|
@@ -587,7 +587,6 @@ Foundation `foamRun` cases, compared against OpenFOAM 13.
 | incompressibleVoF/rotatingCube | Runs serial and decomposed with the mesh mover and refiner together, with changes in review. |
 | multiRegion/CHT/multiphaseCoolingCylinder2D | Matches OpenFOAM 13 to 1e-12 with upwind (the tutorial's limitedLinear ties on the uniform start move the wall k), with changes in review. |
 | multiRegion/CHT/wallBoiling | Matches OpenFOAM 13 to 4e-9 over 6 steps serially and its 4-processor run to 1e-11, with changes in review. |
-| multiphaseEuler/Grossetete | Matches OpenFOAM 13 (3 steps: U 3e-11) with changes in review. |
 | multiphaseEuler/LBend | Matches OpenFOAM 13 (1.4e-10 over 3 steps, faceMomentum) with changes in review. |
 | multiphaseEuler/aeratedStirredTankMRF | Matches OpenFOAM 13 to 1e-11 over 2 steps with its own MULESCorr, with changes in review. |
 | multiphaseEuler/boilingBed | Surface boiling on a stationary bed comes with changes in review. |
@@ -597,20 +596,19 @@ Foundation `foamRun` cases, compared against OpenFOAM 13.
 | multiphaseEuler/bubbleColumnLaminar | Matches OpenFOAM 13 with changes in review. |
 | multiphaseEuler/damBreak4phase | Matches OpenFOAM 13 with changes in review. |
 | multiphaseEuler/fluidisedBed | Matches OpenFOAM 13 (U 3e-9 over 5 steps, kineticTheory with Johnson-Jackson walls) with changes in review. |
-| multiphaseEuler/fluidisedBedLaminar | Matches OpenFOAM 13 (2e-11 with a converged alpha solve) with changes in review. |
 | multiphaseEuler/injection | Matches OpenFOAM 13 with changes in review. |
-| multiphaseEuler/mixerVessel2DMRF | Matches OpenFOAM 13 with changes in review. |
 | multiphaseEuler/wallBoilingIATE | Matches OpenFOAM 13 at 3e-10 from a cold start with changes in review (the IATE equation's linearUpwind gradient). |
 | multiphaseEuler/wallBoilingPolydisperse | Fields match OpenFOAM 13 to 1e-10 over 5 steps with changes in review. |
 | multiphaseEuler/wallBoilingPolydisperseTwoGroups | Wall boiling into a two-group population balance comes with changes in review. |
 | shockFluid/movingCone | Matches OpenFOAM 13 (1e-13) up to the mesh swap with changes in review; after it the boundary mapping differs by 1e-5, which the log reports. |
 
-### Runs; differences explained (8)
+### Runs; differences explained (9)
 
 | Tutorial | Reason |
 |---|---|
 | XiFluid/stratified | OpenFOAM 13's own result moves as much when its mesh is perturbed by 1e-15 (limiter ties in the uniform mixture). |
 | compressibleVoF/angledDuct | OpenFOAM 13's own result moves as much when its solver tolerance is tightened. |
+| compressibleVoF/ballValve | OpenFOAM 13's own result moves more (3e-4) when its mesh is perturbed by 1e-12 than Vela differs from it (1.7e-6). |
 | compressibleVoF/climbingRod | Only fluxes of 1e-21 at the open top differ (round-off). |
 | compressibleVoF/throttle | OpenFOAM 13's own result moves as much when its mesh is perturbed by 1e-16. |
 | incompressibleVoF/angledDuct | OpenFOAM 13's own result moves as much when its mesh is perturbed by 1e-16. |
@@ -639,13 +637,12 @@ Foundation `foamRun` cases, compared against OpenFOAM 13.
 |---|---|
 | incompressibleFluid/cylinder | Part of a multi-case tutorial. |
 
-### Refused (VelaCFD stops with a message) (5)
+### Refused (VelaCFD stops with a message) (4)
 
 | Tutorial | Reason |
 |---|---|
 | XiFluid/engine2Valve2D | The multiValveEngineState function object with crank-angle time is not supported yet. |
 | XiFluid/kivaTest | The multiValveEngineState function object with crank-angle time is not supported yet. |
-| compressibleVoF/ballValve | Surface function objects on non-conformal couples stop the run (a fix is written). |
 | incompressibleVoF/DTCHullMoving | The rigidBodyForces function object is not supported yet (a port is in review). |
 | multicomponentFluid/SandiaD_LTS | ISAT tabulation (on hold). |
 

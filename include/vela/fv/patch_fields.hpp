@@ -222,18 +222,19 @@ public:
     // value for the pressure-reference decision.
     // (v1912's externalWallHeatFluxTemperature does not: the thermo then
     // takes its wall temperature from the energy after each solve.)
-    bool fixesValue() const override {
-        if (kind_ == Kind::mixed && typeName_ == "externalWallHeatFluxTemperature") return false;
-        if (freeCalculated_) return false;
-        return kind_ == Kind::fixedValue || kind_ == Kind::calculated || kind_ == Kind::mixed ||
-               kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet;
+    // ESI's externalWallHeatFluxTemperature does not fix its value (the
+    // thermo then takes the wall temperature from the energy after each
+    // solve); the Foundation's (externalTemperature and its alias) does.
+    bool fixesValue() const override;
+    // As OpenFOAM, a plain mixed condition is not assignable, inletOutlet is;
+    // outletInlet is not either (no assignable() or operator= override in
+    // any OpenFOAM version): HbyA keeps its value, assignment overwrites.
+    bool assignable() const override {
+        return kind_ != Kind::fixedValue && kind_ != Kind::mixed && kind_ != Kind::outletInlet;
     }
-    // As OpenFOAM, a plain mixed condition is not assignable (inletOutlet and
-    // outletInlet are).
-    bool assignable() const override { return kind_ != Kind::fixedValue && kind_ != Kind::mixed; }
     bool valueSetOnUpdate() const override { return kind_ == Kind::fixedValue; }
-    // inletOutlet and outletInlet keep refValue where the value fraction is
-    // 1 (OpenFOAM inletOutletFvPatchField::operator=).
+    // inletOutlet keeps refValue where the value fraction is 1 (OpenFOAM
+    // inletOutletFvPatchField::operator=); outletInlet takes the values.
     void assign(const T* values, T* boundary) const override;
     // inletOutlet and outletInlet (and freestream) start from the file's
     // "value" entry, as OpenFOAM's: the flux that selects the inflow faces
@@ -446,6 +447,12 @@ void setSingleRegionExternalTemperatureActive(bool active);
 // OpenFOAM 13 multiphaseEuler cases: multiphaseExternalTemperature and
 // alphatBoilingWallFunction patches.
 void setMultiphaseExternalTemperatureActive(bool active);
+// The wall boiling fvModel's alphat condition: OpenFOAM 13's
+// alphatBoilingWallFunction, renamed alphatPhaseChangeWallFunction in
+// OpenFOAM 14 (unchanged for one wall phase-change model).
+inline bool isWallBoilingAlphatType(const std::string& t) {
+    return t == "alphatBoilingWallFunction" || t == "alphatPhaseChangeWallFunction";
+}
 inline const char* coupledTemperatureType() { return "compressible::turbulentTemperatureCoupledBaffleMixed"; }
 // The same with radiative fluxes (qr, qrNbr) in the energy balance.
 inline const char* radCoupledTemperatureType() { return "compressible::turbulentTemperatureRadCoupledMixed"; }
