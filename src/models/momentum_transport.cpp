@@ -242,11 +242,28 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
         return std::make_unique<LaminarStokes>(mc);
     }
     if (mc.services.rho()) {
-        static const char* const ok[] = {
-            "kEpsilon",      "PDRkEpsilon",   "buoyantKEpsilon",      "kOmegaSST",       "kOmegaSSTSato", "RNGkEpsilon",
-            "kOmega",        "realizableKE",  "LaunderSharmaKE",      "SpalartAllmaras", "kOmegaSSTSAS",  "v2f",
-            "kEpsilonPhitF", "kOmegaSSTLM",   "mixtureKEpsilon",      "phasePressure",   "kineticTheory", "LRR",
-            "SSG",           "LaheyKEpsilon", "continuousGasKEpsilon"};
+        static const char* const ok[] = {"kEpsilon",
+                                         "PDRkEpsilon",
+                                         "buoyantKEpsilon",
+                                         "kOmegaSST",
+                                         "kOmegaSSTSato",
+                                         "RNGkEpsilon",
+                                         "kOmega",
+                                         "kOmega2006",
+                                         "realizableKE",
+                                         "LaunderSharmaKE",
+                                         "SpalartAllmaras",
+                                         "kOmegaSSTSAS",
+                                         "v2f",
+                                         "kEpsilonPhitF",
+                                         "kOmegaSSTLM",
+                                         "mixtureKEpsilon",
+                                         "phasePressure",
+                                         "kineticTheory",
+                                         "LRR",
+                                         "SSG",
+                                         "LaheyKEpsilon",
+                                         "continuousGasKEpsilon"};
         bool found = false;
         for (const char* m : ok) found = found || props.model == m;
         static const char* const les[] = {"Smagorinsky",
@@ -314,6 +331,9 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
     }
     if (props.simulationType == "RAS" && props.model == "kOmega") {
         return std::make_unique<KOmega>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && props.model == "kOmega2006") {
+        return std::make_unique<KOmega2006>(mc, props.coeffs);
     }
     if (props.simulationType == "RAS" && props.model == "kOmegaSST") {
         return std::make_unique<KOmegaSST>(mc, props.coeffs);

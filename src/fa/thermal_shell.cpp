@@ -16,6 +16,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::fa {
 
@@ -90,7 +91,8 @@ public:
     std::vector<ShellOption> list;
 };
 
-std::shared_ptr<ThermalShellOptions> ThermalShell::readOptions(const std::string& dataDir) {
+std::shared_ptr<ThermalShellOptions> ThermalShell::readOptions(const std::string& dataDirIn) {
+    const std::string dataDir = caseRoot(dataDirIn);
     auto r = std::make_shared<ThermalShellOptions>();
     // As v2412 (v2606 looks under finite-area/ first): constant/, then
     // system/.
@@ -215,8 +217,9 @@ ThermalShell::ThermalShell(const std::string& dataDir, const std::string& startT
     }
     s.mesh = std::make_unique<FaMesh>(FaMesh::read(dataDir));
     const FaMesh& m = *s.mesh;
+    const std::string root = caseRoot(dataDir);
     for (const char* name : {"faSchemes", "faSolution"}) {
-        const std::string path = dataDir + "/system/finite-area/" + name;
+        const std::string path = root + "/system/finite-area/" + name;
         io::Dictionary& d = std::string(name) == "faSchemes" ? s.faSchemes : s.faSolution;
         d = io::readDictionary(path, po);
         io::notices().watch(d, path);
@@ -230,7 +233,7 @@ ThermalShell::ThermalShell(const std::string& dataDir, const std::string& startT
         if (const io::Entry* e = s.faSolution.findEntry(sec)) markUsedTree(*e);
     s.nNonOrthCorr = s.faSolution.get<int>("nNonOrthCorr");
     {
-        const std::string controlPath = dataDir + "/system/controlDict";
+        const std::string controlPath = root + "/system/controlDict";
         const io::Dictionary cd = io::readDictionary(controlPath, po);
         s.writeOpts.binary = cd.getOrDefault<std::string>("writeFormat", "ascii") == "binary";
         s.writeOpts.compress = cd.getOrDefault<bool>("writeCompression", false);
@@ -320,6 +323,7 @@ void ThermalShell::Impl::solveEnergy(const Inputs& in) {
                 if (o.kind == ShellOption::Kind::power) {
                     double A = 0;
                     for (std::size_t i = 0; i < nf; ++i) A += m.S[i];
+                    A = reduceSum(A);  // (gSum over the processors)
                     q = q / (A + 1e-300);
                 }
                 for (std::size_t i = 0; i < nf; ++i) opt.source[i] -= m.S[i] * q;  // eqn += Q

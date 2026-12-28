@@ -28,7 +28,10 @@ enum VelaCodedKind {
     VELA_CODED_FUNCTION1 = 11,  // value(x), x = time for a time Function1
     // coded PatchFunction1: value(x) on the patch (nFaces values)
     VELA_CODED_PATCH_FUNCTION1 = 12,
-    VELA_CODED_MOTION = 13  // coded motion solver: curPoints()
+    VELA_CODED_MOTION = 13,  // coded motion solver: curPoints()
+    // OpenFOAM 14 coded field function: evaluate() on nCells locations C
+    // (cell or face centres) into psi (nComponents per location)
+    VELA_CODED_FIELD_FUNCTION = 14
 };
 
 struct VelaCodedContext {

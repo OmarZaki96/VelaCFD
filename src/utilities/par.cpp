@@ -2706,7 +2706,7 @@ void decomposeFaMesh2412(const fs::path& root, const PolyMesh& mesh, const std::
             const bool constraint = gPatches[q].type != "patch";
             if (constraint ? ty != gPatches[q].type
                            : !(ty == "fixedValue" || ty == "calculated" || ty == "zeroGradient" || ty == "slip" ||
-                               ty == "inletOutlet"))
+                               ty == "inletOutlet" || ty == "clampedPlate"))
                 io::refuse(tool, where + ": finite-area patch field type " + ty);
             std::vector<double> v, iv;
             if (ty == "fixedValue" || ty == "calculated" || ty == "inletOutlet") {
@@ -2714,6 +2714,13 @@ void decomposeFaMesh2412(const fs::path& root, const PolyMesh& mesh, const std::
                 v = r.f.patchValues(q, n);
             }
             if (ty == "inletOutlet") iv = io::readPatchEntry(pd.dict, "inletValue", nc, n);
+            if (ty == "clampedPlate") {
+                // (its dictionary constructor evaluates: the edge faces' values)
+                for (std::size_t i = 0; i < n; ++i) {
+                    const label own = eOwn[static_cast<std::size_t>(gStart[q]) + i];
+                    for (int k = 0; k < nc; ++k) v.push_back(r.internal[static_cast<std::size_t>(own * nc + k)]);
+                }
+            }
             r.value.push_back(std::move(v));
             r.inletValue.push_back(std::move(iv));
         }
@@ -2918,7 +2925,7 @@ bool reconstructFa2412(const fs::path& root, int nProcs, const std::string& t, c
                     const bool constraint = gPatches[ugq].type != "patch";
                     if (constraint ? ty != gPatches[ugq].type
                                    : !(ty == "fixedValue" || ty == "calculated" || ty == "zeroGradient" ||
-                                       ty == "slip" || ty == "inletOutlet"))
+                                       ty == "slip" || ty == "inletOutlet" || ty == "clampedPlate"))
                         io::refuse(tool, where + ": finite-area patch field type " + ty);
                     if (firstProc[ugq] < 0) {
                         firstProc[ugq] = p;
@@ -2926,7 +2933,8 @@ bool reconstructFa2412(const fs::path& root, int nProcs, const std::string& t, c
                     } else if (ty != first[ugq].type) {
                         io::refuse(tool, where + ": patch field type differs between processors");
                     }
-                    const bool hasV = ty == "fixedValue" || ty == "calculated" || ty == "inletOutlet";
+                    const bool hasV =
+                        ty == "fixedValue" || ty == "calculated" || ty == "inletOutlet" || ty == "clampedPlate";
                     if (hasV && !pd.hasValue) io::refuse(tool, where + ": " + ty + " without a value");
                     const auto un = static_cast<std::size_t>(ty == "empty" ? 0 : n);
                     const std::vector<double> v = hasV ? f.patchValues(q, un) : std::vector<double>();
@@ -2970,7 +2978,8 @@ bool reconstructFa2412(const fs::path& root, int nProcs, const std::string& t, c
                     if (phi != "phi") pd.dict.setText("phi", phi);
                     pd.dict.setText("inletValue", dictFieldText(inletValue[q], nc, lt, opts));
                 }
-                if (src.type == "fixedValue" || src.type == "calculated" || src.type == "inletOutlet") {
+                if (src.type == "fixedValue" || src.type == "calculated" || src.type == "inletOutlet" ||
+                    src.type == "clampedPlate") {
                     pd.hasValue = true;
                     pd.value = value[q];
                 }
@@ -4103,8 +4112,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 if (!io::foundationDialect())
                     writeLabelList(pmDir / "boundaryProcAddressing", "labelList", "boundaryProcAddressing", loc,
                                    pm.patchAddr, opts);
-                // (v2412 writes it only when it differs from the poly
-                // patches: when there are extra meshPoint patches.)
+                // (Only when the point mesh has meshPoint patches of its own:
+                // otherwise a processor's point boundary is its poly
+                // boundary's and v2412/v2606 write none.)
                 if (hasPointBoundary && !extraPointPatches.empty())
                     writePointBoundary2412(pmDir / "pointMesh", loc + "/pointMesh", pm, extraPointPatches,
                                            std::max(control.writePrecision, 10), opts, tool);

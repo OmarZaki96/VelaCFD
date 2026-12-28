@@ -54,9 +54,11 @@ SpalartAllmaras::SpalartAllmaras(const ModelContext& mc, const io::Dictionary& c
 
     readNutWallFunctions("SpalartAllmaras");
     if (!nutkPatches_.empty()) {
-        // OpenFOAM's SpalartAllmaras has no k (k() is a zero field), so
-        // nutkWallFunction gives nut = 0 on these walls, here as there.
-        svc_.log() << "SpalartAllmaras: nutkWallFunction evaluates with k = 0 (nut = 0 on the wall)\n";
+        // v1912's and OpenFOAM 13's SpalartAllmaras have no k (k() is a zero
+        // field), so nutkWallFunction gives nut = 0 on these walls; v2412
+        // estimates k from nuTilda and the strain rate (correctNut).
+        if (!io::v2412Dialect())
+            svc_.log() << "SpalartAllmaras: nutkWallFunction evaluates with k = 0 (nut = 0 on the wall)\n";
     }
     const auto& patches = mc.U.context().patches();
     for (std::size_t i = 0; i < patches.size(); ++i) {
@@ -127,6 +129,20 @@ void SpalartAllmaras::correctNut(bool lagged) {
         parallel_for(
             v.nBoundaryFaces, VELA_LAMBDA(label b) {
                 nb[b] = v.boundaryActive[b] != 0 ? tb[b] * fv1(tb[b] / (vf ? vf[b] : nu), Cv1) : scalar(0);
+            });
+    }
+    if ((!nutkPatches_.empty() || !nutkRoughPatches_.empty() || !nutkAtmRoughPatches_.empty()) && io::v2412Dialect()) {
+        // v2412 SpalartAllmarasBase::k() is an estimate (Bredberg eq. 4.50):
+        // cbrt(fv1) nuTilda sqrt(2/Cmu) |symm(grad(U))| with Cmu 0.09, of the
+        // nuTilda nut was just made from (v1912 and OpenFOAM 13: zero).
+        const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
+        const Tensor* gu = gradU.internal().data();
+        scalar* kc = kZero_.internal().data();
+        const scalar s2c = std::sqrt(scalar(2) / scalar(0.09));
+        parallel_for(
+            v.m.nCells, VELA_LAMBDA(label c) {
+                const scalar f1 = fv1(ti[c] / (vc ? vc[c] : nu), Cv1);
+                kc[c] = std::cbrt(f1) * ti[c] * s2c * std::sqrt(magSqr(symm(gu[c])));
             });
     }
     nutWallFunctions(kZero_);
