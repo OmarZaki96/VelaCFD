@@ -252,7 +252,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     // Legacy applications on OpenFOAM 13 cases: OpenFOAM 13's momentum
     // transport library (its stress form), with the application's own
     // energy equation.
-    if (io::foundationLegacy()) foundationStress_ = true;
+    // (OpenFOAM 14's legacy applications the same: library-only.)
+    if (io::foundationLegacy() || io::foundationLibraryOnly()) foundationStress_ = true;
     buoyant_ = buoyant;
     cnMotion_ = crankNicolsonMotion;
     rhoIO_ = rhoIO;
@@ -277,7 +278,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     // OpenFOAM 13: alphaEff = kappa/Cpv + alphat (v1912 scales alphat by Cp/Cv too).
     // (A thermophysical transport library rule: legacy applications on
     // OpenFOAM 13 cases too.)
-    thermo_->setUnscaledAlphat(foundationPressureWork_ || io::foundationLegacy());
+    thermo_->setUnscaledAlphat(foundationPressureWork_ || io::foundationLegacy() || io::foundationLibraryOnly());
     // Refinement is checked against v1912 for single-component flow,
     // laminar or with these RAS models.
     if (refinement_) {

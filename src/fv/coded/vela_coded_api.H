@@ -1152,16 +1152,6 @@ private:
     scalarField magSf_, deltaCoeffs_;
 };
 
-// fvMesh::boundary(): the patches, with findIndex(name) (-1 if none).
-class fvBoundaryMesh : public std::vector<fvPatch> {
-public:
-    label findIndex(const word& name) const {
-        for (std::size_t i = 0; i < size(); ++i)
-            if ((*this)[i].name() == name) return static_cast<label>(i);
-        return -1;
-    }
-};
-
 namespace detail {
 template <class T>
 T read(const double* p, label i) {

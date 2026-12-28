@@ -86,6 +86,8 @@ void setFoundationLegacy(bool on);
 // (v1912-like) equations (rhoPorousSimpleFoam, ...): the case is read in
 // the Foundation dialect, but the solver forms are not the modules'.
 void setFoundationLibraryOnly(bool on);
+// Whether setFoundationLibraryOnly is on (an OpenFOAM 14 legacy application).
+bool foundationLibraryOnly();
 bool foundationLegacy();
 // OpenFOAM Foundation libraries (boundary conditions, models) apply: a
 // Foundation case run by its solver module or by a legacy application.

@@ -518,6 +518,7 @@ CaseLocal<bool> libraryOnlyFlagValue(false);  // per case (vela ensemble)
 bool& libraryOnlyFlag() { return libraryOnlyFlagValue.get(); }
 }  // namespace
 void setFoundationLibraryOnly(bool on) { libraryOnlyFlag() = on; }
+bool foundationLibraryOnly() { return libraryOnlyFlag(); }
 int bannerVersion(const std::string& path) {
     std::ifstream in(path);
     std::string line;

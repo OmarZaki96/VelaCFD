@@ -114,15 +114,17 @@ AreaField<P3> leastSquaresGrad(const AreaField<double>& f) {
     const double minLenSqr = kSmall * kSmall;
     // faPatch::delta of a non-coupled patch: the edge normal part of the
     // edge centre minus the face centre.
+    // Processor edges: the neighbouring face's centre minus this face's
+    // (processorFaPatch::delta), with the neighbour's value (the patch value
+    // after exchangeProcessor) in the difference below.
     const auto patchDelta = [&](std::size_t p, std::size_t i) {
         const std::size_t e = f.edgeOf(p, i);
+        if (f.coupled(p)) return m.nbrCf[e] - m.Cf[f.edgeFace(p, i)];
         const P3 nHat = f.nHat(p, i);
         P3 pn = m.Ce[e] - m.Cf[f.edgeFace(p, i)];
         if (dot(pn, pn) < minLenSqr) pn = P3{0.57735 * kSmall, 0.57735 * kSmall, 0.57735 * kSmall};
         return nHat * dot(nHat, pn);
     };
-    for (std::size_t p = 0; p < f.bf.size(); ++p)
-        if (f.coupled(p)) throw std::runtime_error("finite-area leastSquares gradient on a coupled patch");
     std::vector<S6> dd(nf, S6{});
     for (std::size_t e = 0; e < ni; ++e) {
         const auto o = std::size_t(m.owner[e]), n = std::size_t(m.neighbour[e]);
