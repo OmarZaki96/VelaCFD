@@ -109,7 +109,7 @@ std::string Host::regionName() const { return caseRef().region(); }
 
 bool RegionHost::supports(const std::string& type) {
     return type == "fieldExtents" || type == "fieldMinMax" || type == "probes" || type == "volFieldValue" ||
-           type == "surfaceFieldValue" || type == "filmFlux" ||
+           type == "surfaceFieldValue" || type == "filmFlux" || type == "wallHeatFlux" ||
            // The region's own solves (solid energy).
            type == "residuals" || type == "solverInfo";
 }

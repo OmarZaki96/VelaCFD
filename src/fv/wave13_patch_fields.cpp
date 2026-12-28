@@ -220,17 +220,26 @@ std::vector<P3> cellVelocity(const FvContext& ctx, double t) {
 
 namespace {
 
-// OpenFOAM 14 starts a patch without a value entry from its cells (see
-// the constructor); OpenFOAM 13 is refused there.
+// OpenFOAM 14's waveAlpha and waveVelocity without a value entry start from the cell
+// values (operator==(patchInternalField())); 13 refuses it (run setWaves).
+template <class T>
+bool valueFromCells14(const PatchFieldSpec<T>& spec, const char* type) {
+    const std::string t(type);
+    return spec.value.empty() && io::foundationVersion() >= 14 && (t == "waveVelocity" || t == "waveAlpha");
+}
+
 template <class T>
 PatchFieldSpec<T> needValue13(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, const char* type) {
-    if (!spec.value.empty() || ctx.patches()[patchi].size == 0) return spec;
-    if (io::foundationBannerVersion(io::notices().caseDir().empty() ? "." : io::notices().caseDir()) < 14)
+    if (valueFromCells14(spec, type)) {
+        // A placeholder until the cell values are copied in on construction.
+        PatchFieldSpec<T> s = spec;
+        s.value.assign(1, T{});
+        return s;
+    }
+    if (spec.value.empty() && ctx.patches()[patchi].size > 0)
         io::refuse(type, "patch " + ctx.patches()[patchi].name +
                              ": without a value entry (OpenFOAM 13 takes the cell values; run setWaves first)");
-    PatchFieldSpec<T> s = spec;
-    s.value = {FieldTraits<T>::uniform(0)};
-    return s;
+    return spec;
 }
 
 }  // namespace
@@ -239,7 +248,8 @@ template <class T>
 Wave13PatchField<T>::Wave13PatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec,
                                       const char* typeName)
     : MixedPatchField<T>(ctx, patchi, MixedPatchField<T>::Kind::fixedValue, needValue13(ctx, patchi, spec, typeName),
-                         typeName) {
+                         typeName),
+      fromCells_(valueFromCells14(spec, typeName)) {
     if (spec.dict) {
         if constexpr (std::is_same_v<T, scalar>) liquid_ = spec.dict->template getOrDefault<bool>("liquid", true);
         phiName_ = spec.dict->template getOrDefault<std::string>("phi", "phi");
@@ -249,7 +259,6 @@ Wave13PatchField<T>::Wave13PatchField(const FvContext& ctx, label patchi, const 
         if (const io::Entry* e = spec.dict->findEntry("libs")) e->markUsed();
     }
     fillArray(outflow_, this->size_, scalar(0));
-    fromCells_ = spec.value.empty() && this->size_ > 0;
 }
 
 template <class T>
@@ -259,14 +268,16 @@ template <class T>
 void Wave13PatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
     if (this->size_ == 0) return;
     if (fromCells_) {
-        // The construction-time update: the cell values, as OpenFOAM 14's
-        // operator==(patchInternalField()).
+        // Construction (updateOnConstruction): the patch starts at its cell
+        // values; the waves are computed at the first use.
         fromCells_ = false;
-        const FvMeshView m = this->ctx_.mesh().view();
-        const label start = this->start_;
-        const T* in = static_cast<const T*>(args.internal);
-        T* r = this->refValue().data();
-        parallel_for(this->size_, VELA_LAMBDA(label i) { r[i] = in[m.owner[start + i]]; });
+        if (args.internal) {
+            const FvMeshView m = this->ctx_.mesh().view();
+            const T* cells = static_cast<const T*>(args.internal);
+            const label start = this->start_;
+            T* r = this->refValue().data();
+            parallel_for(this->size_, VELA_LAMBDA(label i) { r[i] = cells[m.owner[start + i]]; });
+        }
         return;
     }
     const double t = this->ctx_.registry().time();

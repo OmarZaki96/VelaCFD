@@ -68,6 +68,7 @@ set(VELA_HOST_SOURCES
   src/mesh/refined_base_mesh.cpp
   src/mesh/dynamic_refinement.cpp
   src/mesh/cell_volume_weights.cpp
+  src/mesh/gather_mesh.cpp
   src/mesh/overset.cpp
   src/mesh/overset_cell_volume_weight.cpp
   src/io/lexer.cpp
@@ -345,6 +346,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/fire.cpp
   src/solvers/pyrolysis.cpp
   src/solvers/xi.cpp
+  src/solvers/xi14.cpp
   src/solvers/pdr.cpp
   src/solvers/active_baffles.cpp
   src/thermo/chemistry.cpp

@@ -1047,7 +1047,11 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
         }
         // OpenFOAM limits vector fields on magSqr(vf) and tensor fields on
         // tr(vf) by default (limitFuncs::magSqr).
-        auto l = derivedField<scalar>(ctx, "magSqr(" + vf.name() + ")");
+        // The limited field has calculated patches, as OpenFOAM's
+        // magSqr(U)/tr(sigma) result: they fix the value, so faceLimited and
+        // faceMDLimited gradients of it limit on those boundary faces too.
+        volScalarField l(ctx, std::string(std::is_same_v<T, Vec3> ? "magSqr(" : "tr(") + vf.name() + ")",
+                         volScalarField::Unset{}, "calculated");
         magSqrField(vf, l);
         // v2412: the result of a field function corrects its local
         // boundary conditions, and the overset patch's initEvaluate then
@@ -2634,7 +2638,8 @@ const typename VolField<T>::CrankNicolson& crankNicolsonState(VolField<T>& f, sc
         return cn_;
     }
     // OpenFOAM 13 and v2412 advance ddt0 once per time step, at its first
-    // use (CrankNicolsonDdtScheme::evaluate sets ddt0's time index).
+    // use (v2412's evaluate() stamps it with the time index; v1912's does
+    // not).
     const bool once = io::foundationDialect() || io::v2412Dialect();
     if (once && cn_.evaluated == timeIndex_) return cn_;
     cn_.evaluated = timeIndex_;

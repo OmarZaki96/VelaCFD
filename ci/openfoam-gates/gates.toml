@@ -244,6 +244,13 @@ script = "tests/functionObjects/v2412_function_objects_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "meshedSurfaceV2412"
+title = "v2412 meshedSurface sampling (maxDistance, defaultValue, point values) and surfaceFieldValue weightFields against stored v2412 output"
+shard = "solvers-2"
+script = "tests/functionObjects/meshed_surface_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412Atmospheric"
 title = "v2412 atmospheric boundary layer, atmNutkWallFunction and actuationDiskSource against stored v2412 output"
 shard = "solvers-2"
@@ -1207,8 +1214,31 @@ script = "tests/multiphase/of13_euler_stationary_bed_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of14EulerStationaryBed"
+title = "OpenFOAM 14 multiphaseEuler stationary bed (the of13EulerStationaryBed case as an OpenFOAM 14 case: AttouFerschneider gas-liquid viscous term with E1) against stored OpenFOAM 14 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_stationary_bed_validation.sh"
+env = { VELA_FOUNDATION = "14" }
+estimate = 1
+
+[[gate]]
+name = "of13EulerSurfaceBoiling"
+title = "OpenFOAM 13 multiphaseEuler phaseSurfaceBoiling fvModel (boiling on a stationary solid bed: surface temperature from the two-resistance heat transfer, Lavieville, TolubinskiKostanchuk, KocamustafaogullariIshii, LemmertChawla, quenching), residualDiameter, Gunn and nonSpherical heat transfer against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_surface_boiling_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14EulerSurfaceBoiling"
+title = "OpenFOAM 14 multiphaseEuler phaseSurfaceBoiling (the of13EulerSurfaceBoiling case as an OpenFOAM 14 case: latent heat at the saturation temperature) against stored OpenFOAM 14 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_surface_boiling_validation.sh"
+env = { VELA_FOUNDATION = "14" }
+estimate = 1
+
+[[gate]]
 name = "of13EulerWallBoiling"
-title = "OpenFOAM 13 multiphaseEuler wallBoiling fvModel (Lavieville, LemmertChawla, TolubinskiKostanchuk, KocamustafaogullariIshii; alphatBoilingWallFunction), multiphaseExternalTemperature walls, phase thermophysicalTransport files and tabulated properties against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 multiphaseEuler wallBoiling fvModel (Lavieville, LemmertChawla, TolubinskiKostanchuk, KocamustafaogullariIshii; alphatBoilingWallFunction), multiphaseExternalTemperature walls, phase thermophysicalTransport files, tabulated properties and wall boiling into a population balance (nucleationSizeGroup), also across two velocity groups, against stored OpenFOAM 13 results"
 shard = "compressible-1"
 script = "tests/multiphase/of13_euler_wall_boiling_validation.sh"
 estimate = 1
@@ -1502,9 +1532,16 @@ estimate = 1
 
 [[gate]]
 name = "v2412HotRoomThermalShell"
-title = "OpenFOAM v2412 hotRoomWithThermalShell (finite-area thermal shell, faOptions heat flux sources) against stored v2412 results"
+title = "OpenFOAM v2412 hotRoomWithThermalShell (finite-area thermal shell, faOptions heat flux sources), serial and on 2 processors, against stored v2412 results"
 shard = "heat-a"
 script = "tests/heatTransfer/v2412_hot_room_thermal_shell_validation.sh"
+estimate = 2
+
+[[gate]]
+name = "v2412Baffle1DDecomposed"
+title = "OpenFOAM v2412 circuitBoardCooling 1D thermal baffle (thermalBaffle1D), serial and on 10 processors with the baffle's sides on different processors, against stored v2412 results"
+shard = "heat-a"
+script = "tests/heatTransfer/v2412_baffle1d_decomposed_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -1761,7 +1798,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationChemistry13"
-title = "OpenFOAM 13 chemistryModel (mass-fraction ODE, analytic jacobian, every rate form, reaction Tlow/Thigh; EulerImplicit and seulex) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 chemistryModel (mass-fraction ODE, analytic jacobian, every rate form, reaction Tlow/Thigh; EulerImplicit and seulex) against stored OpenFOAM 13 results, and the OpenFOAM 14 chemistry layout against stored OpenFOAM 14 results"
 shard = "heat-b"
 script = "tests/io/foundation_chemistry13_validation.sh"
 estimate = 1
@@ -1810,7 +1847,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationSteadyHeatTransfer"
-title = "OpenFOAM 13 steady buoyant heat transfer (Boussinesq room with Jayatilleke walls; circuit-board foamMultiRun with a 3-D solid baffle and thermalBaffle1D; heat exchanger with inter-region heat transfer, porosity and MRF) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 steady buoyant heat transfer (Boussinesq room with Jayatilleke walls; circuit-board foamMultiRun with a 3-D solid baffle and thermalBaffle1D; heat exchanger with inter-region heat transfer, porosity and MRF) against stored OpenFOAM 13 results; the exchanger also on 2 processors"
 shard = "heat-b"
 script = "tests/io/foundation_steady_heat_transfer_validation.sh"
 estimate = 1
@@ -2762,10 +2799,10 @@ estimate = 30
 
 [[gate]]
 name = "v2412TutorialRules"
-title = "OpenFOAM v2412 rules that v2412 tutorials rely on (wall functions, baffles, engine and PDR kEpsilon), run on four v1912 tutorials with a v2412 banner against stored v2412 results"
+title = "OpenFOAM v2412 rules that v2412 tutorials rely on (wall functions, baffles, engine and PDR kEpsilon, inletOutlet start, CrankNicolson once per step, SpalartAllmaras k for k wall functions), run on v1912 tutorials with a v2412 banner against stored v2412 results"
 shard = "solvers-2"
 script = "tests/solvers/v2412_tutorial_rules_validation.sh"
-estimate = 15
+estimate = 16
 
 [[gate]]
 name = "adjointTopologyV2412"
@@ -2783,10 +2820,10 @@ estimate = 120
 
 [[gate]]
 name = "v2412VibrationShell"
-title = "vibrationShell (v2412 KirchhoffShell plate, clampedPlate, externalFileSource ensight samples) vs stored v2412 references"
+title = "vibrationShell (v2412 KirchhoffShell plate, clampedPlate, externalFileSource ensight samples; serial and 2 processors) vs stored v2412 references"
 shard = "solvers-2"
 script = "tests/finiteArea/vibration_shell_validation.sh"
-estimate = 1
+estimate = 2
 
 [[gate]]
 name = "avalanche"
@@ -3066,6 +3103,48 @@ name = "of14CaseSyntax"
 title = "OpenFOAM 14 case syntax (named dimensions, units, #codeBlock, zonal internalField and functionalFixedValue, renamed turbulence inlets) against stored OpenFOAM 14 results"
 shard = "heat-b"
 script = "tests/io/of14_case_syntax_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2606FusedModels"
+title = "OpenFOAM v2606 fused incompressible models and schemes (incompressibleKOmegaSST, incompressibleKEpsilon, fusedGauss, fusedLeastSquares) against stored v2606 fields"
+shard = "solvers-1"
+script = "tests/solvers/v2606_fused_models_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14Wave"
+title = "OpenFOAM 14 waveAlpha and waveVelocity field functions and value-less wave conditions on a 2-D wave channel against stored OpenFOAM 14 fields"
+shard = "solvers-1"
+script = "tests/solvers/of14_wave_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14CodedField"
+title = "OpenFOAM 14 coded field functions (internalField and functionalFixedValue, named dimensions, $variables in the code) against stored OpenFOAM 14 fields"
+shard = "solvers-1"
+script = "tests/io/of14_coded_field_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14Atmospheric"
+title = "OpenFOAM 14 atmospheric boundary layer (field functions, atmosphericBoundaryLayer* inlets with Ulower offsets, nutAtmosphericBoundaryLayerWallFunction) against stored OpenFOAM 14 fields"
+shard = "solvers-1"
+script = "tests/io/of14_atmospheric_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14SurfacesField"
+title = "OpenFOAM 14 surfaces field function (cylinder, sphere and plane inside fractions, internalField and functionalFixedValue) against stored OpenFOAM 14 fields"
+shard = "solvers-1"
+script = "tests/io/of14_surfaces_field_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14XiFluid"
+title = "OpenFOAM 14 XiFluid (ubRhoThermo unburnt/burnt gases, bounded b predictor with MULES, h.u and h.b; RAS, transported Gulder/KTS Xi, Gulder flame speed, timed ignition and kernel correction) on a 1-D flame and a 2-D turbulent kernel against stored OpenFOAM 14 fields"
+shard = "solvers-1"
+script = "tests/solvers/of14_xifluid_validation.sh"
 estimate = 1
 
 [[gate]]

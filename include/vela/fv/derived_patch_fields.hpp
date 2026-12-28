@@ -1252,6 +1252,11 @@ private:
     bool initialValueFromFile() const override { return !initProfile_ && MixedPatchField<T>::initialValueFromFile(); }
     scalar kappa_ = scalar(0.41), Cmu_ = scalar(0.09), C1_ = 0, C2_ = 1;
     bool v2412_ = false, initProfile_ = false;
+    // OpenFOAM 14's atmosphericBoundaryLayer* conditions: U from
+    // max(z - zGround + z0, z0), and with Ulower the offsets (Ulower added
+    // to U; kLower and epsilonLower below the ground).
+    bool of14_ = false, offset_ = false;
+    scalar Ulower_ = 0, kLower_ = 0, epsilonLower_ = 0;
     std::vector<double> z0_, zGround_;
     std::vector<Vec3> Cf_;
     Vec3 ppMin_{};
@@ -1900,8 +1905,7 @@ public:
 
 private:
     void updateValues(double t);
-    // OpenFOAM 14: without a value entry the patch starts from its cells.
-    bool fromCells_ = false;
+    bool fromCells_ = false;  // OpenFOAM 14 waveAlpha/waveVelocity without a value
     bool liquid_ = true;
     std::string phiName_ = "phi";
     Array<scalar> outflow_;  // pos0(phi) per face

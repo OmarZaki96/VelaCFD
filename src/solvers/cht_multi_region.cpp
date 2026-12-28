@@ -46,6 +46,7 @@
 #include "vela/mesh/cell_volume_weights.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/fv_mesh.hpp"
+#include "vela/mesh/gather_mesh.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/geometry_kernels.hpp"
 #include "vela/mesh/mesh_to_mesh.hpp"
@@ -267,6 +268,9 @@ struct ChtMultiRegionSolver::Region {
     // solver; thermo/T below are those of the phase with the coupled walls.
     std::unique_ptr<TwoPhaseEulerSolver> euler;
     int coupledPhase = 0;
+    // The solver that runs the region's function objects: a fluid region's
+    // buoyant solver or an OpenFOAM 13 multiphaseEuler region's solver.
+    IncompressibleSolver* functionSolver() const;
     // An OpenFOAM 13 film region (foamMultiRun `film` module).
     std::unique_ptr<IsothermalFilmSolver> film13;
     // An OpenFOAM 13 compressibleVoF region (foamMultiRun): the two-phase
@@ -282,6 +286,9 @@ struct ChtMultiRegionSolver::Region {
     thermo::FluidThermo* thermo = nullptr;
     const fv::volScalarField* p = nullptr;
     Array<scalar> kappaB;  // conductivity on the boundary faces (coupled conditions)
+    // OpenFOAM 13 solids: the temperature as read, before the set-up update
+    // of the coupled walls (function objects executed at the start see it).
+    std::unique_ptr<fv::volScalarField> startT;
     // Solid regions.
     std::unique_ptr<io::Case> cs;
     std::unique_ptr<FvMesh> mesh;
@@ -586,6 +593,11 @@ private:
     std::vector<double> wH_;
     Array<label> offsets_, cells_;
     Array<scalar> weights_;
+    // Decomposed runs (OpenFOAM 13 form): the weights index the neighbour
+    // region's cells of every processor (in rank order); its temperatures
+    // and the master's htc*Av are gathered before use.
+    bool global_ = false;
+    Array<scalar> TnbrAll_;
     std::vector<double> AoV_, htcHost_;
     std::vector<double> htcAvHost_;  // OpenFOAM 13 master: htc*Av without the overlap mask
     Array<scalar> htc_;
@@ -1339,7 +1351,7 @@ InterRegionHeatTransfer::InterRegionHeatTransfer(ChtMultiRegionSolver::Region& r
     const io::Dictionary& c = coeffs();
     const std::string where = "fvOptions " + name + ": ";
     kind_ = type == "variableHeatTransfer" ? variable : type == "tabulatedHeatTransfer" ? tabulated : constant;
-    if (parallel::active())
+    if (parallel::active() && type != "foundationInterRegionHeatTransfer")
         io::refuse("parallel", where + type + " is not supported in decomposed runs yet; run the case serially");
     nbrRegionName_ = c.get<std::string>("nbrRegion");
     if (type == "foundationInterRegionHeatTransfer") {
@@ -1518,7 +1530,16 @@ void InterRegionHeatTransfer::initialise() {
     }
     // Weights of the neighbour cells for each of this region's cells.
     const PolyMesh& me = host_.polyMesh;
-    const PolyMesh& other = nbrModel_->host().polyMesh;
+    // Decomposed: this processor's cells against the neighbour region's
+    // cells of every processor (each cell whole, so the weights are the
+    // serial ones). Collective.
+    global_ = foundation_ && parallel::active();
+    PolyMesh gathered;
+    if (global_) {
+        MeshGeometry go;
+        gatherMesh(nbrModel_->host().polyMesh, nbrModel_->host().ctx.mesh().hostGeometry(), gathered, go);
+    }
+    const PolyMesh& other = global_ ? gathered : nbrModel_->host().polyMesh;
     // OpenFOAM 13: the master's mesh is the intersection's source, whose
     // cell volumes set the tolerance.
     const CellVolumeWeights w = cellVolumeWeights(me, other,
@@ -1528,6 +1549,11 @@ void InterRegionHeatTransfer::initialise() {
     if (master_) {
         double V = 0;
         for (double v : w.volumes) V += v;
+        if (global_) {  // (collective: master_ is the same on every processor)
+            double all = 0;
+            for (double v : parallel::allGathervOf(std::vector<double>{V})) all += v;
+            V = all;
+        }
         char buf[64];
         std::snprintf(buf, sizeof(buf), "%.*g", 15, V);
         host_.log << "Creating mesh-to-mesh addressing for " << r_.name << " and " << nbr_->name
@@ -1656,15 +1682,20 @@ void InterRegionHeatTransfer::addSup(fv::fvScalarMatrix& eqn, label /*fieldi*/) 
         // mapped values are copied to the device only once.
         nbrModel_->correctHtc();
         if (!(nbrModel_->kind_ == constant && slaveMapped_)) {
-            const std::vector<double> h = mapped(foundation_ ? nbrModel_->htcAvHost_ : nbrModel_->htcHost_);
+            const std::vector<double>& own = foundation_ ? nbrModel_->htcAvHost_ : nbrModel_->htcHost_;
+            const std::vector<double> h = mapped(global_ ? parallel::allGathervOf(own) : own);
             htc_.assign(std::vector<scalar>(h.begin(), h.end()));
             slaveMapped_ = true;
         }
     }
     const fv::volScalarField& T = r_.temperature();
-    interRegionHeatKernel(eqn, offsets_.data(), cells_.data(), weights_.data(), htc_.data(), T.internal().data(),
-                          nbr_->temperature().internal().data(), semiImplicit_, r_.thermo->properties(),
-                          r_.p->internal().data(), foundation_);
+    const scalar* Tnbr = nbr_->temperature().internal().data();
+    if (global_) {
+        TnbrAll_.assign(parallel::allGathervOf(nbr_->temperature().internalToHost()));
+        Tnbr = TnbrAll_.data();
+    }
+    interRegionHeatKernel(eqn, offsets_.data(), cells_.data(), weights_.data(), htc_.data(), T.internal().data(), Tnbr,
+                          semiImplicit_, r_.thermo->properties(), r_.p->internal().data(), foundation_);
 }
 
 // interRegionExplicitPorositySource: a porosity model (DarcyForchheimer)
@@ -1693,10 +1724,10 @@ public:
         : FvOption(name, type, dict, host), r_(r), regions_(regions) {
         const io::Dictionary& c = coeffs();
         const std::string where = "fvOptions " + name + ": ";
-        if (parallel::active())
-            io::refuse("parallel", where + type + " is not supported in decomposed runs yet; run the case serially");
         nbrRegionName_ = c.get<std::string>("nbrRegion");
         foundation_ = type == "foundationInterRegionPorosityForce";
+        if (parallel::active() && !foundation_)
+            io::refuse("parallel", where + type + " is not supported in decomposed runs yet; run the case serially");
         const std::string method = c.getOrDefault<std::string>("interpolationMethod", "direct");
         const char* wanted = foundation_ ? "intersection" : "cellVolumeWeight";
         if (method != wanted)
@@ -1842,7 +1873,14 @@ private:
             // cell's volume) of the neighbour's cells.
             // (The porosity force is its own master: this region's mesh is
             // the intersection's source.)
-            const CellVolumeWeights w = cellVolumeWeights(me, other, OverlapTolerance::target);
+            // Decomposed: against the neighbour's cells of every processor.
+            PolyMesh gathered;
+            if (parallel::active()) {
+                MeshGeometry go;
+                gatherMesh(other, nbr->ctx->mesh().hostGeometry(), gathered, go);
+            }
+            const CellVolumeWeights w =
+                cellVolumeWeights(me, parallel::active() ? gathered : other, OverlapTolerance::target);
             const std::size_t n = w.offsets.size() - 1;
             filter_.assign(n, 0);
             for (std::size_t c = 0; c < n; ++c) {
@@ -2826,12 +2864,20 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     log_ << "\nStarting time loop\n\n";
 }
 
+IncompressibleSolver* ChtMultiRegionSolver::Region::functionSolver() const {
+    if (fluid) return fluid;
+    if (vof) return vof.get();
+    if (euler && euler->of13()) return euler.get();
+    return nullptr;
+}
+
 // controlDict functions: externalCoupled runs; function objects with
-// `region <name>` run in that region (fluid regions: by the region's solver;
-// solid regions: probes, volFieldValue, fieldMinMax and fieldExtents of the
-// solid's fields, run by the first fluid region's solver). Other function
-// objects (the default region, two-phase Euler and film regions, other
-// types in solids) are not run (reported as ignored).
+// `region <name>` run in that region (fluid and OpenFOAM 13 multiphaseEuler
+// regions: by the region's solver; solid regions: probes, volFieldValue,
+// fieldMinMax and fieldExtents of the solid's fields, run by the first such
+// region's solver). Other function objects (the default region, v1912
+// two-phase Euler and film regions, other types in solids) are not run
+// (reported as ignored).
 void ChtMultiRegionSolver::createFunctionObjects() {
     const io::Dictionary* fos = case_->control().dict.findDict("functions");
     if (!fos) return;
@@ -2840,7 +2886,7 @@ void ChtMultiRegionSolver::createFunctionObjects() {
     for (auto& r : regions_)
         if (r->fluid && !firstFluid) firstFluid = r.get();
     for (auto& r : regions_)
-        if (r->vof && !firstFluid) firstFluid = r.get();
+        if (r->functionSolver() && !firstFluid) firstFluid = r.get();
     std::map<std::string, io::Dictionary> regionFunctions;
     const auto addTo = [&](const std::string& region, const std::string& name, std::unique_ptr<io::Dictionary> d) {
         auto [it, inserted] = regionFunctions.try_emplace(region, "controlDict");
@@ -2879,7 +2925,7 @@ void ChtMultiRegionSolver::createFunctionObjects() {
                 copy->remove("regions");
                 copy->set("vtkWriteRegion", io::tokenize(rn));
                 copy->set("vtkWriteGroup", io::tokenize(e->keyword()));
-                if (rp->fluid) {
+                if (rp->functionSolver()) {
                     addTo(rn, e->keyword(), std::move(copy));
                 } else if (rp->solid && rp->cs && firstFluid) {
                     copy->set("region", io::tokenize(rn));
@@ -2901,7 +2947,7 @@ void ChtMultiRegionSolver::createFunctionObjects() {
         if (!rp)
             io::refuse("functionObjectRegion",
                        "functions/" + e->keyword() + ": region " + region + " is not a region of this case");
-        if (rp->fluid || rp->vof) {
+        if (rp->functionSolver()) {
             auto copy = std::make_unique<io::Dictionary>(d);
             copy->remove("region");
             addTo(region, e->keyword(), std::move(copy));
@@ -2917,9 +2963,9 @@ void ChtMultiRegionSolver::createFunctionObjects() {
         regionEntries.insert(e->keyword());
     }
     for (auto& r : regions_) {
-        if (!r->fluid && !r->vof) continue;
-        functionObjectSolver(*r)->regionHostHook = [this](functionObjects::Host& primary,
-                                                          const std::string& region) -> functionObjects::Host* {
+        if (!r->functionSolver()) continue;
+        r->functionSolver()->regionHostHook = [this](functionObjects::Host& primary,
+                                                     const std::string& region) -> functionObjects::Host* {
             for (auto& o : regions_) {
                 if (o->name != region || !o->solid || !o->cs) continue;
                 auto& h = solidFunctionHosts_[region];
@@ -2937,6 +2983,7 @@ void ChtMultiRegionSolver::createFunctionObjects() {
                         if (sr->thermo && io::foundationDialect() && n == "e") return &sr->thermo->he();
                         if (sr->p && n == sr->p->name()) return sr->p;
                         if (sr->rho && n == sr->rho->name()) return sr->rho.get();
+                        if (sr->startT && n == sr->startT->name()) return sr->startT.get();
                         return nullptr;
                     };
                     rr.performance = [sr]() { return &sr->performance; };
@@ -2949,7 +2996,7 @@ void ChtMultiRegionSolver::createFunctionObjects() {
     }
     for (auto& [region, dict] : regionFunctions) {
         for (auto& r : regions_)
-            if (r->name == region) functionObjectSolver(*r)->startFunctionObjects(dict);
+            if (r->name == region) r->functionSolver()->startFunctionObjects(dict);
     }
     for (const io::Entry* e : fos->entries()) {
         if (!e->isDict()) continue;
@@ -2972,11 +3019,12 @@ void ChtMultiRegionSolver::createFunctionObjects() {
             continue;
         }
         if (type != "externalCoupled") {
-            io::notices().ignored(*fos, e->keyword(),
-                                  "function object " + e->keyword() + " (" + type +
-                                      "): multi-region cases run externalCoupled, function objects of a "
-                                      "fluid region, and probes, volFieldValue, fieldMinMax and fieldExtents "
-                                      "of a solid region");
+            io::notices().ignored(
+                *fos, e->keyword(),
+                "function object " + e->keyword() + " (" + type +
+                    "): multi-region cases run externalCoupled, function objects of a "
+                    "fluid region, and probes, volFieldValue, surfaceFieldValue, fieldMinMax, fieldExtents and "
+                    "wallHeatFlux of a solid region");
             continue;
         }
         if (external_)
@@ -4668,11 +4716,7 @@ void ChtMultiRegionSolver::moveSolidMesh(Region& r, bool finalIter) {
 
 // The solver that runs a region's function objects: its fluid solver
 // (buoyant or OpenFOAM 13 compressibleVoF), none for solids and films.
-IncompressibleSolver* ChtMultiRegionSolver::functionObjectSolver(Region& r) {
-    if (r.fluid) return r.fluid;
-    if (r.vof) return r.vof.get();
-    return nullptr;
-}
+IncompressibleSolver* ChtMultiRegionSolver::functionObjectSolver(Region& r) { return r.functionSolver(); }
 
 // A solid solve for the region's residuals function objects (OpenFOAM 13
 // names the solid energy e).
@@ -5197,7 +5241,7 @@ int ChtMultiRegionSolver::run() {
         // Function objects run after the step (OpenFOAM: at the start of the
         // next loop, and once more with end() after the last step).
         for (auto& rp : regions_)
-            if (rp->fluid) rp->fluid->executeFunctionObjects();
+            if (IncompressibleSolver* f = rp->functionSolver()) f->executeFunctionObjects();
         if (syncObjects_ && parallel::multiWorld()) fv::syncMappedDatabases();
         if (external_) {
             external_->execute(time_->timeIndex());
@@ -5219,7 +5263,7 @@ int ChtMultiRegionSolver::run() {
         log_ << "\n";
     }
     for (auto& rp : regions_)
-        if (rp->fluid) rp->fluid->endFunctionObjects();
+        if (IncompressibleSolver* f = rp->functionSolver()) f->endFunctionObjects();
     if (external_) external_->end();
     log_ << "End\n\n" << std::flush;
     // Notices recorded during the run (a linear-solver fallback, say).
@@ -5440,14 +5484,14 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
         std::snprintf(buf, sizeof(buf), "ExecutionTime = %g s  ClockTime = %d s\n\n", cpuSeconds() - cpu0_, 0);
         log_ << buf;
         for (Region* r : order)
-            if (IncompressibleSolver* s = functionObjectSolver(*r)) s->executeFunctionObjects();
+            if (IncompressibleSolver* f = r->functionSolver()) f->executeFunctionObjects();
         if (converged) {
             log_ << "\nPIMPLE solution converged in " << time_->timeName() << " iterations\n\n";
             break;
         }
     }
     for (Region* r : order)
-        if (IncompressibleSolver* s = functionObjectSolver(*r)) s->endFunctionObjects();
+        if (IncompressibleSolver* f = r->functionSolver()) f->endFunctionObjects();
     log_ << "End\n\n" << std::flush;
     // Notices recorded during the run (a linear-solver fallback, say).
     io::notices().print(std::cerr, io::notices().showAll());

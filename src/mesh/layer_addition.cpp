@@ -417,6 +417,30 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
             t[p] = m;
             grownFrom[p] = 1;
         }
+        // Points with no surface below (the domain box's sides, such as a
+        // ground plane under a body, which the cut does not offset) grow
+        // their layers into the fluid as without a surface: the box side
+        // stays and the cells above it give way.
+        std::vector<char> plain(nPoints, 0);
+        for (std::size_t p = 0; p < nPoints; ++p)
+            if (isWallPoint[p] && !fixed[p] && !std::isfinite((*bottom)[p][0])) {
+                plain[p] = 1;
+                t[p] = totalRel * h[p];
+            }
+        for (std::size_t fi = 0; fi < nFaces; ++fi) {
+            const VSpan fv = F.v(fi);
+            for (std::size_t k = 0; k < fv.size(); ++k) {
+                const auto a = static_cast<std::size_t>(fv[k]);
+                const auto b = static_cast<std::size_t>(fv[(k + 1) % fv.size()]);
+                if (isWallPoint[a] == isWallPoint[b]) continue;
+                const std::size_t w = isWallPoint[a] ? a : b, o = isWallPoint[a] ? b : a;
+                if (!plain[w]) continue;
+                const D3 d = sub(P[o], P[w]);
+                t[w] = std::min(t[w], s.maxEdgeFraction * std::sqrt(dot(d, d)));
+            }
+        }
+        for (std::size_t p = 0; p < nPoints; ++p)
+            if (plain[p] && t[p] < s.minThickness * h[p]) t[p] = 0;
     }
     if (!bottom)
         for (std::size_t p = 0; p < nPoints; ++p)
@@ -683,29 +707,45 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
             }
             if (any) {
                 // Compacted: kept faces in order, joined ones with their new
-                // outline (owner, neighbour and patch in place).
-                std::vector<std::size_t> off2{0};
-                std::vector<label> vs2;
-                off2.reserve(faces.size() + 1);
-                vs2.reserve(faces.vs.size());
-                std::size_t w = 0;
-                for (std::size_t i = 0; i < faces.size(); ++i) {
-                    if (drop[i]) continue;
-                    const auto r = repl.find(i);
-                    if (r != repl.end())
-                        vs2.insert(vs2.end(), r->second.begin(), r->second.end());
-                    else
-                        vs2.insert(vs2.end(), faces.v(i).begin(), faces.v(i).end());
-                    off2.push_back(vs2.size());
-                    faces.o[w] = faces.o[i];
-                    faces.n[w] = faces.n[i];
-                    faces.pa[w] = faces.pa[i];
-                    ++w;
+                // outline (owner, neighbour and patch in place). Sizes and
+                // places first, then the copy, in parallel.
+                const std::size_t nf = faces.size();
+                std::vector<char> hasRepl(nf, 0);
+                for (const auto& [i, jv] : repl) hasRepl[i] = 1;
+                std::vector<std::size_t> off2(nf + 1, 0), at(nf + 1, 0);
+                for (std::size_t i = 0; i < nf; ++i) {
+                    const std::size_t len = drop[i]      ? 0
+                                            : hasRepl[i] ? repl.find(i)->second.size()
+                                                         : faces.off[i + 1] - faces.off[i];
+                    off2[i + 1] = off2[i] + len;
+                    at[i + 1] = at[i] + (drop[i] ? 0 : 1);
                 }
-                faces.o.resize(w);
-                faces.n.resize(w);
-                faces.pa.resize(w);
-                faces.off.swap(off2);
+                const std::size_t w = at[nf];
+                std::vector<label> vs2(off2[nf]);
+                std::vector<std::size_t> offW(w + 1, 0);
+                std::vector<label> o2(w), n2(w), pa2(w);
+#pragma omp parallel for schedule(static) firstprivate(velaOmpFrame_)
+                for (long long ii = 0; ii < static_cast<long long>(nf); ++ii) {
+                    const auto i = static_cast<std::size_t>(ii);
+                    if (drop[i]) continue;
+                    const std::size_t k = at[i];
+                    if (hasRepl[i]) {
+                        const std::vector<label>& jv = repl.find(i)->second;
+                        std::copy(jv.begin(), jv.end(), vs2.begin() + static_cast<std::ptrdiff_t>(off2[i]));
+                    } else {
+                        std::copy(faces.vs.begin() + static_cast<std::ptrdiff_t>(faces.off[i]),
+                                  faces.vs.begin() + static_cast<std::ptrdiff_t>(faces.off[i + 1]),
+                                  vs2.begin() + static_cast<std::ptrdiff_t>(off2[i]));
+                    }
+                    offW[k + 1] = off2[i + 1];
+                    o2[k] = faces.o[i];
+                    n2[k] = faces.n[i];
+                    pa2[k] = faces.pa[i];
+                }
+                faces.o.swap(o2);
+                faces.n.swap(n2);
+                faces.pa.swap(pa2);
+                faces.off.swap(offW);
                 faces.vs.swap(vs2);
             }
         }

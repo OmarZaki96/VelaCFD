@@ -2,7 +2,7 @@
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
-# Validation gate of an OpenFOAM 14 Crank-Nicolson restart. OpenFOAM 14
+# Validation gate of OpenFOAM 14 (and 13) restarts. OpenFOAM 14
 # writes the scheme's state under the scheme's name
 # (CrankNicolson:ddt0(U), CrankNicolson:ddt0(sigma),
 # CrankNicolson:ddtCorrDdt0(U), CrankNicolson:ddtCorrDdt0(phi)); a restart
@@ -28,11 +28,20 @@
 # deltaT0_(vf) is GREAT while a field has fewer than two old levels).
 # 1e-4: the fluid's written rho is read only with PR 634 (1e-12 with it,
 # 2e-5 without; 2e-3 without these rules). Control: no U_0 must FAIL.
+# Fifth case: OpenFOAM 13's cavity (incompressibleFluid, kEpsilon,
+# CrankNicolson 0.9, tight solvers) restarted from 0.015 to 0.03.
+# OpenFOAM 13 also writes the scheme's state under its typedName
+# (CrankNicolson:ddt0(k), ...); VelaCFD read those names only for
+# OpenFOAM 14 and restarted OpenFOAM 13 cases cold (p 6e-2 off). Control:
+# no CrankNicolson:* files must FAIL.
 # Fourth case: OpenFOAM 14's damBreak (incompressibleVoF, CrankNicolson
 # 0.9) from 0.003 to 0.006: the mixture density has no stored old level on
 # a restart, so ddt0(rho,U) advances with rho00 = rho0 = the density after
 # the first alpha solve (5e-2 off before). Control: no
 # CrankNicolson:ddt0(rho,U) must FAIL.
+# Also: capillaryRise with 2 alpha sub-cycles for one step, where the
+# written alphaPhi.water must be the sub-cycles' mean, as OpenFOAM 13/14
+# keep it (VelaCFD wrote the last sub-cycle's). Control: 3 sub-cycles.
 #
 # Usage: tests/solvers/of14_restart_validation.sh <build-dir> [work-dir]
 set -eo pipefail
@@ -120,13 +129,38 @@ else
     echo "   control: FAILED as it must"
 fi
 
+# Same stored case with 2 alpha sub-cycles, one step: OpenFOAM 13/14 keep
+# the sub-cycles' time-weighted mean alpha flux (and write it); VelaCFD
+# wrote the last sub-cycle's (2e-3 off on the faces at the walls).
+echo "== OpenFOAM 14's capillaryRise, 2 alpha sub-cycles: the written alphaPhi.water is the sub-cycle mean"
+REF="$HERE/data/of14CapillaryRestart"
+unpack "$WORK/capSub"
+REF="$HERE/data/of14CapillarySubcycle"
+FIELDS="U alpha.water alphaPhi.water"
+END=4e-05
+sed -i "s/^endTime .*/endTime $END;/; s/^writeInterval .*/writeInterval 1;/" "$WORK/capSub/system/controlDict"
+sed -i "s/nSubCycles      polynomial (0 4);/nSubCycles      2;/" "$WORK/capSub/system/fvSolution"
+grep -q "nSubCycles      2;" "$WORK/capSub/system/fvSolution" || { echo "   could not set 2 sub-cycles"; FAILED="$FAILED capSubData"; }
+if run "$WORK/capSub" && compare "$WORK/capSub"; then echo "   PASS"; else echo "   FAILED"; FAILED="$FAILED capSub"; fi
+echo "-- control: 3 sub-cycles (must FAIL)"
+cp -r "$WORK/capSub" "$WORK/capSubControl"
+rm -rf "${WORK:?}/capSubControl/$END"
+sed -i "s/nSubCycles      2;/nSubCycles      3;/" "$WORK/capSubControl/system/fvSolution"
+if ! run "$WORK/capSubControl"; then
+    FAILED="$FAILED capSubControl"
+elif compare "$WORK/capSubControl" > "$WORK/capSubControl.log" 2>&1; then
+    echo "   control: the comparison passed with 3 sub-cycles"; FAILED="$FAILED capSubControl"
+else
+    echo "   control: FAILED as it must"
+fi
+
 # restartCase <name> <end> <tol> <fields> <control description> <control command on $1>
 restartCase() {
     local name=$1 end=$2 tol=$3 fields=$4 what=$5 ctl=$6
     REF="$HERE/data/$name"
     FIELDS=$fields
     END=$end
-    echo "== VelaCFD restarts OpenFOAM 14's $name, compared at $end"
+    echo "== VelaCFD restarts OpenFOAM ${VER:-14}'s $name, compared at $end"
     unpack "$WORK/$name"
     if run "$WORK/$name" && TOL=$tol compare "$WORK/$name"; then echo "   PASS"; else echo "   FAILED"; FAILED="$FAILED $name"; fi
     echo "-- control: $what (must FAIL)"
@@ -142,6 +176,7 @@ restartCase() {
 }
 restartCase of14HotRoomRestart 12 1e-4 "U p_rgh T k epsilon" "no U_0" 'rm -f 6/U_0'
 restartCase of14DamBreakRestart 0.006 1e-9 "U p_rgh alpha.water" "no CrankNicolson:ddt0(rho,U)" 'rm -f "0.003/CrankNicolson:ddt0(rho,U)"'
+VER=13 restartCase of13CavityCnRestart 0.03 1e-9 "U p k epsilon" "no CrankNicolson:* files" 'rm -f 0.015/CrankNicolson:*'
 
 if [ -n "$FAILED" ]; then echo "== OpenFOAM 14 restart validation: FAILED:$FAILED"; exit 1; fi
 echo "== OpenFOAM 14 restart validation: PASS"
