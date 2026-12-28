@@ -22,7 +22,6 @@ DsmcSolver::DsmcSolver(const std::string& caseDir, std::ostream& log, bool initi
           s.readU = false;
           return s;
       }()) {
-    if (parallel::active()) io::refuse("parallel", "DSMC clouds in decomposed (-parallel) runs are not supported yet");
     // Nothing is solved on the mesh: fvSolution's solvers are not used.
     (void)case_.fvSolution().findDict("solvers");
     polyGeometry_ = computeGeometry(*polyMesh_);
@@ -135,7 +134,9 @@ int DsmcInitialiseSolver::run() {
     io::notices().watch(dict, file, {});
     log_ << "Initialising dsmc for Time = " << startTimeName_ << "\n\n";
     cloud_->initialise(dict);
-    log_ << "\nTotal number of molecules added: " << cloud_->size() << "\n\n";
+    long long added = static_cast<long long>(cloud_->size());
+    if (parallel::active()) added = parallel::sum(added);
+    log_ << "\nTotal number of molecules added: " << added << "\n\n";
     // mesh.write() with IOstream::defaultPrecision(15): the cloud and
     // dsmcSigmaTcRMax in the start time.
     const std::string dir = case_.dataDir() + "/" + startTimeName_;

@@ -1319,7 +1319,7 @@ bool switchValue(const io::Entry* e, std::string& word) {
 
 int runCollapseEdges(const std::vector<std::string>& argv) {
     std::string caseDir = ".", dictFile, faceSetName = "indirectPatchFaces";
-    bool overwrite = false, collapseFaces = false, collapseFaceSet = false;
+    bool overwrite = false, noOverwrite = false, collapseFaces = false, collapseFaceSet = false;
     TimeOptions topt;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
@@ -1330,6 +1330,8 @@ int runCollapseEdges(const std::vector<std::string>& argv) {
                 dictFile = argv[++i];
             } else if (s == "-overwrite") {
                 overwrite = true;
+            } else if (s == "-noOverwrite") {
+                noOverwrite = true;
             } else if (s == "-collapseFaces") {
                 collapseFaces = true;
             } else if (s == "-collapseFaceSet" && i + 1 < argv.size()) {
@@ -1343,7 +1345,8 @@ int runCollapseEdges(const std::vector<std::string>& argv) {
             } else if (s == "-noZero") {
                 topt.noZero = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela collapseEdges [-case <dir>] [-overwrite] [-dict <file>] [-collapseFaces]\n"
+                std::cout << "Usage: vela collapseEdges [-case <dir>] [-overwrite] [-noOverwrite] [-dict <file>] "
+                             "[-collapseFaces]\n"
                              "       [-collapseFaceSet <faceSet>] [-latestTime] [-time <ranges>] [-noZero]\n"
                              "Collapses small edges (and small or sliver faces) as OpenFOAM's collapseEdges does.\n";
                 return 0;
@@ -1357,6 +1360,8 @@ int runCollapseEdges(const std::vector<std::string>& argv) {
                 "of:\n    -collapseFaces\n    -collapseFaceSet <faceSet>");
         const fs::path root(caseDir);
         const io::ControlDict control = io::readControlDict(caseDir);
+        // OpenFOAM 13/14 write over the mesh unless -noOverwrite is given.
+        if (io::foundationDialect()) overwrite = !noOverwrite;
         io::WriteOptions wo = control.writeOptions();
         wo.pointsMinPrecision = 0;  // polyMesh::write at writePrecision
         // timeSelector::selectIfPresent: the mesh is read at the first
@@ -1521,12 +1526,13 @@ int runCollapseEdges(const std::vector<std::string>& argv) {
         ox.cellZones = mf.zones.cellZones;
         ox.faceZones = mf.zones.faceZones;
         ox.pointZones = mf.zones.pointZones;
+        ox.topoChangeNote = io::foundationDialect();  // (OpenFOAM 13's compact note)
         io::writePolyMesh(mf.mesh, outDir.string(), wo, &ox, location);
-        if (ox.cellZones.empty())
+        if (ox.cellZones.empty() && !io::foundationDialect())  // (OpenFOAM 13/14 write no empty zones)
             io::writeZones({}, (outDir / "cellZones").string(), "regIOobject", "cellLabels", wo, location);
-        if (ox.faceZones.empty())
+        if (ox.faceZones.empty() && !io::foundationDialect())  // (OpenFOAM 13/14 write no empty zones)
             io::writeZones({}, (outDir / "faceZones").string(), "regIOobject", "faceLabels", wo, location);
-        if (ox.pointZones.empty())
+        if (ox.pointZones.empty() && !io::foundationDialect())  // (OpenFOAM 13/14 write no empty zones)
             io::writeZones({}, (outDir / "pointZones").string(), "regIOobject", "pointLabels", wo, location);
         // The set held in memory goes with the mesh (constant meshes keep
         // it in constant/polyMesh/sets).

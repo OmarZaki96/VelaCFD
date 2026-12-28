@@ -44,6 +44,7 @@
 #include "topo_change.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
+#include "vela/io/file_handler.hpp"
 #include "vela/io/lexer.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
@@ -1049,11 +1050,12 @@ ReconstructedMesh reconstructProcessorMeshes13(const std::vector<std::string>& p
             master[static_cast<std::size_t>(next)] = Mesh();
         }
     Mesh& out = master[0];
-    // Processor patches go (they must be empty by now).
+    // Processor patches go (they must be empty by now), OpenFOAM 13's
+    // nonConformalProcessorCyclic ones too (they have no poly faces).
     {
         std::vector<MPatch> kept;
         for (const MPatch& pp : out.patches) {
-            if (isProcessorType(pp.type)) {
+            if (isProcessorType(pp.type) || pp.type == "nonConformalProcessorCyclic") {
                 if (pp.size != 0)
                     throw std::runtime_error("Non-empty processor patch \"" + pp.name +
                                              "\" found in reconstructed mesh");
@@ -1118,6 +1120,10 @@ ReconstructedMesh reconstructProcessorMeshes13(const std::vector<std::string>& p
     R.pointAddr = std::move(pointAddr);
     return R;
 }
+
+// (par.cpp: v2412's reading of a collated case.)
+int uncollateProcessors(const fs::path& root, const char* tool);
+void removeUncollated();
 
 int runReconstructParMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".", region, timeRanges;
@@ -1203,6 +1209,18 @@ int runReconstructParMesh(const std::vector<std::string>& argv) {
         std::error_code ec;
         int nProcs = 0;
         while (fs::is_directory(root / ("processor" + std::to_string(nProcs)), ec)) ++nProcs;
+        // v2412 -fileHandler collated: processors<N>/ read as processor
+        // directories (uncollated copies, removed at the end).
+        struct Uncollated {
+            bool on = false;
+            ~Uncollated() {
+                if (on) removeUncollated();
+            }
+        } uncollated;
+        if (nProcs == 0 && esi2412 && io::fileHandler::hasCollated(root.string())) {
+            nProcs = uncollateProcessors(root, kTool);
+            uncollated.on = true;
+        }
         if (esi2412) {
             if (nProcs == 0) throw std::runtime_error("No processor* directories found");
             const std::string cn = fs::weakly_canonical(fs::absolute(root)).filename().string();

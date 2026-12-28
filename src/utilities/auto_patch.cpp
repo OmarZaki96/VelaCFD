@@ -1,7 +1,7 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
-// `vela autoPatch [-overwrite] <featureAngle>`: OpenFOAM v1912's autoPatch,
+// `vela autoPatch [-overwrite] [-noOverwrite] <featureAngle>`: OpenFOAM v1912's autoPatch,
 // matched black-box:
 //  - all boundary faces (patch order) form one PrimitivePatch; an edge is a
 //    feature edge when it does not have exactly two faces, or when the dot
@@ -44,6 +44,7 @@ constexpr const char* kTool = "autoPatch";
 int runAutoPatch(const std::vector<std::string>& argv) {
     std::string caseDir = ".";
     const std::string region;
+    bool noOverwrite = false;
     bool overwrite = false;
     std::vector<std::string> args;
     try {
@@ -51,6 +52,8 @@ int runAutoPatch(const std::vector<std::string>& argv) {
             const std::string& s = argv[i];
             if (s == "-case" && i + 1 < argv.size()) {
                 caseDir = argv[++i];
+            } else if (s == "-noOverwrite") {
+                noOverwrite = true;
             } else if (s == "-overwrite") {
                 overwrite = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
@@ -71,6 +74,12 @@ int runAutoPatch(const std::vector<std::string>& argv) {
         const double featureAngle = tok[0].number();
 
         const fs::path root(caseDir);
+        // OpenFOAM 13 overwrites by default; -noOverwrite writes the mesh to
+        // the next time.
+        if (io::isFoundationCase(caseDir))
+            overwrite = !noOverwrite;
+        else if (noOverwrite)
+            io::refuse(kTool, "-noOverwrite outside OpenFOAM 13 cases");
         const fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
         const io::ControlDict control = io::readControlDict(caseDir);
         const io::WriteOptions wo = control.writeOptions();

@@ -1,0 +1,1 @@
+- `vela polyHexcoreMesh`: the cut cells' face output and agglomeration run more on threads, with the same mesh (6M-cell motorBike with layers, 4 threads: face output 30 to 22 s, agglomeration 22 to 17 s).

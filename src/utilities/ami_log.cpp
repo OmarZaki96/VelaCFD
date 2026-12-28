@@ -37,7 +37,9 @@ void logAmiCreation(const PolyMesh& mesh, const MeshGeometry& geo, std::size_t i
     }
     // advancingFrontAMI::checkPatches (requireMatch): the target patch's
     // box, inflated by 0.05 of its diagonal, must hold the source patch's.
-    if (p.coupling.AMIRequireMatch) {
+    // (cyclicACMI switches requireMatch off.)
+    const bool acmi = p.type == "cyclicACMI";
+    if (p.coupling.AMIRequireMatch && !acmi) {
         const auto box = [&](const Patch& q, Vec3& lo, Vec3& hi) {
             const scalar big = std::numeric_limits<scalar>::max();
             lo = Vec3{big, big, big};
@@ -104,6 +106,23 @@ void logAmiCreation(const PolyMesh& mesh, const MeshGeometry& geo, std::size_t i
     };
     report("source", srcStats);
     report("target", tgtStats);
+    if (acmi && esi24) {
+        // cyclicACMIPolyPatch::reportCoverage (tolerance 1e-10).
+        const auto coverage = [](const char* side, const std::vector<double>& w) {
+            const double tolerance = 1e-10;
+            label nUncovered = 0, nCovered = 0;
+            for (const double x : w) {
+                if (x < tolerance)
+                    ++nUncovered;
+                else if (x > 1 - tolerance)
+                    ++nCovered;
+            }
+            std::cout << "ACMI: Patch " << side << " uncovered/blended/covered = " << nUncovered << ", "
+                      << static_cast<label>(w.size()) - nUncovered - nCovered << ", " << nCovered << "\n";
+        };
+        coverage("source", srcStats.weightSum);
+        coverage("target", tgtStats.weightSum);
+    }
     if (src) *src = srcStats.weightSum;
     if (tgt) *tgt = tgtStats.weightSum;
 }
@@ -111,10 +130,9 @@ void logAmiCreation(const PolyMesh& mesh, const MeshGeometry& geo, std::size_t i
 void logAllAmiCreation(const PolyMesh& mesh, const MeshGeometry& geo, const std::string& utility) {
     for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
         const Patch& p = mesh.patches[i];
-        if (p.type == "cyclicACMI" || p.type == "cyclicPeriodicAMI" ||
-            (p.type == "cyclicAMI" && !p.coupling.periodicPatch.empty()))
+        if (p.type == "cyclicPeriodicAMI" || (p.type == "cyclicAMI" && !p.coupling.periodicPatch.empty()))
             io::refuse(utility, "AMI creation log of " + p.type + " patch " + p.name + " (OpenFOAM v2412)");
-        if (p.type != "cyclicAMI") continue;
+        if (p.type != "cyclicAMI" && p.type != "cyclicACMI") continue;
         const auto it = std::find_if(mesh.patches.begin(), mesh.patches.end(),
                                      [&](const Patch& q) { return q.name == p.coupling.neighbourPatch; });
         if (it == mesh.patches.end()) throw std::runtime_error("patch " + p.name + ": neighbourPatch not found");

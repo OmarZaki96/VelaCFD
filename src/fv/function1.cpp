@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -86,7 +87,7 @@ class TableF : public Function1<T> {
 public:
     enum class Bounds { clamp, error, warn, repeat };
     TableF(std::vector<std::pair<double, T>> pts, Bounds b, bool step, std::string ctx)
-        : pts_(std::move(pts)), bounds_(b), step_(step), ctx_(std::move(ctx)) {
+        : pts_(std::move(pts)), bounds_(b), step_(step), ctx_(std::move(ctx)), foundation_(io::foundationDialect()) {
         if (pts_.empty()) throw std::runtime_error(ctx_ + ": table has no entries");
         for (std::size_t i = 1; i < pts_.size(); ++i) {
             if (!(pts_[i].first > pts_[i - 1].first))
@@ -104,8 +105,13 @@ public:
                     throw std::runtime_error(ctx_ + ": " + std::to_string(x) + " is outside the table range");
                 case Bounds::repeat: {
                     const double span = x1 - x0;
-                    x = x0 + std::fmod(x - x0, span);
-                    if (x < x0) x += span;
+                    if (foundation_) {
+                        // OpenFOAM 13 Table: shifted by whole periods.
+                        x -= std::floor((x - x0) / span) * span;
+                    } else {
+                        x = x0 + std::fmod(x - x0, span);
+                        if (x < x0) x += span;
+                    }
                     break;
                 }
                 case Bounds::clamp:
@@ -121,10 +127,17 @@ public:
         const auto& hi = *it;
         const auto& lo = *(it - 1);
         if (step_) return lo.second;
-        // OpenFOAM's linearInterpolationWeights: w0 = (x1 - x)/(x1 - x0),
-        // w1 = 1 - w0, value w0 y0 + w1 y1.
-        const scalar w0 = static_cast<scalar>((hi.first - x) / (hi.first - lo.first));
-        const scalar w1 = scalar(1.0) - w0;
+        // OpenFOAM's linearInterpolationWeights: v1912 w0 = (x1 - x)/(x1 -
+        // x0), w1 = 1 - w0; OpenFOAM 13 w1 = (x - x0)/(x1 - x0), w0 = 1 - w1;
+        // value w0 y0 + w1 y1.
+        scalar w0, w1;
+        if (foundation_) {
+            w1 = static_cast<scalar>((x - lo.first) / (hi.first - lo.first));
+            w0 = scalar(1.0) - w1;
+        } else {
+            w0 = static_cast<scalar>((hi.first - x) / (hi.first - lo.first));
+            w1 = scalar(1.0) - w0;
+        }
         T v = w0 * lo.second;
         v = v + w1 * hi.second;
         return v;
@@ -164,6 +177,7 @@ private:
     Bounds bounds_;
     bool step_;
     std::string ctx_;
+    bool foundation_ = false;  // OpenFOAM 13 weights and repeat
 };
 
 template <class T>
@@ -521,10 +535,22 @@ std::string caseFile(std::string file, const io::Dictionary& owner) {
         const std::string name =
             file.substr(braced ? 2 : 1, end == std::string::npos ? std::string::npos : end - (braced ? 2 : 1));
         const char* v = std::getenv(name.c_str());
-        if (!v)
+        std::string value = v ? v : "";
+        // $FOAM_TUTORIALS as OpenFOAM's bashrc sets it, from WM_PROJECT_DIR.
+        if (!v && name == "FOAM_TUTORIALS")
+            if (const char* w = std::getenv("WM_PROJECT_DIR")) value = std::string(w) + "/tutorials";
+        if (value.empty())
             throw std::runtime_error(owner.sourceName() + ": file " + file + ": environment variable " + name +
                                      " is not set");
-        file = std::string(v) + (end == std::string::npos ? std::string() : file.substr(end + (braced ? 1 : 0)));
+        file = value + (end == std::string::npos ? std::string() : file.substr(end + (braced ? 1 : 0)));
+    }
+    // A relative name is opened from OpenFOAM's working directory, the case
+    // itself, so a decomposed run's processorN/ is not part of it.
+    if (!file.empty() && file[0] != '/') {
+        const std::size_t k = src.find_last_of('/');
+        const std::string last = k == std::string::npos ? src : src.substr(k + 1);
+        if (last.rfind("processor", 0) == 0 && last.size() > 9 && std::isdigit(static_cast<unsigned char>(last[9])))
+            src = k == std::string::npos ? std::string(".") : src.substr(0, k);
     }
     if (file.empty() || file[0] != '/') file = src + "/" + file;
     return file;
@@ -677,7 +703,7 @@ std::vector<std::pair<double, T>> readCsv(const io::Dictionary& coeffs, const io
     if (!is) throw std::runtime_error(ctx + ": cannot open CSV file " + file);
     std::string line;
     for (int i = 0; i < nHeader; ++i) std::getline(is, line);
-    int nEntries = 0;
+    int nEntries = refCol;  // the reference column may follow the value's (columns (1 0))
     for (int c : cols) nEntries = std::max(nEntries, c);
     std::vector<std::pair<double, T>> out;
     while (std::getline(is, line)) {
@@ -1135,7 +1161,8 @@ std::unique_ptr<Function1<T>> Function1<T>::New(const std::string& key, const io
     if (!ts.peek().isWord()) fail(dict, key, "expected a Function1 type or value");
     const std::string type = ts.next().text;
     // Coefficients: "<key>Coeffs" if present, else the enclosing dictionary.
-    const io::Dictionary* coeffs = dict.findDict(key + "Coeffs");
+    // OpenFOAM 14 no longer reads <key>Coeffs: always the enclosing one.
+    const io::Dictionary* coeffs = io::foundation14Case() ? nullptr : dict.findDict(key + "Coeffs");
     auto f = build<T>(key, type, &ts, coeffs ? *coeffs : dict, dict);
     if (!ts.eof()) fail(dict, key, "unexpected tokens after the " + type + " definition");
     return f;

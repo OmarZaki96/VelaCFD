@@ -47,6 +47,11 @@ public:
         label patch = -1;
         label nbrPatch = -1;
         Array<label> nbrFace;  // mesh face of the other side, per face
+        // Decomposed runs: the other side's face, as an index into its faces
+        // gathered from every processor (in rank order), and the gathered
+        // face temperatures picked for this processor's faces.
+        std::vector<label> globalNbr;
+        Array<scalar> Tnbr;
         Array<scalar> KDs;     // kappa_solid/thickness, per face
         Array<scalar> halfQs;  // qs/(2 KDs), per face (power solid: qs/2)
         // hPowerSolidThermoPhysics: KDs holds kappa0/thickness, and kappa

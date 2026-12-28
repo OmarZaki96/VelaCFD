@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <limits>
 #include <ostream>
 #include <set>
 #include <stdexcept>
@@ -89,13 +90,22 @@ RunTime::RunTime(const io::ControlDict& control, double startTime, long long sta
         start_ = t_ = startTime / userScale_;
         dt_ = dt0_ = control_.deltaT;
     }
+    begin_ = start_;
     initDt_ = writtenDt0_ = dt_;
+    basePrecision_ = control_.timePrecision;
     name_ = io::timeName(t_ * userScale_, control_);
     fv::setRelaxationTime(t_ * userScale_);
     const std::string& sa = control_.stopAt;
     if (sa != "endTime" && sa != "writeNow" && sa != "noWriteNow" && sa != "nextWrite")
         throw std::runtime_error("controlDict: stopAt " + sa +
                                  " is not valid (endTime, writeNow, noWriteNow, nextWrite)");
+}
+
+void RunTime::setBeginTime(double userBegin) {
+    begin_ = userBegin / userScale_;
+    const std::string& wc = control_.writeControl;
+    if ((wc == "runTime" || wc == "adjustableRunTime" || wc == "adjustable") && control_.writeInterval > 0)
+        writeTimeIndex_ = static_cast<long long>(((t_ - begin_) + 0.5 * dt_) / control_.writeInterval);
 }
 
 bool RunTime::running() const { return t_ < control_.endTime - 0.5 * dt_; }
@@ -127,7 +137,7 @@ void RunTime::setDeltaT(double dt, bool adjustToWrite) {
 void RunTime::adjustDeltaTForWrite() {
     const double wi = control_.writeInterval;
     if (wi <= 0) return;
-    double toNext = std::max(0.0, double(writeTimeIndex_ + 1) * wi - (t_ - start_));
+    double toNext = std::max(0.0, double(writeTimeIndex_ + 1) * wi - (t_ - begin_));
     if (nextAction_ && io::foundationDialect()) toNext = std::min(toNext, nextAction_(t_));
     const double nSteps = toNext / dt_;
     if (nSteps < 2147483647.0 && io::foundationDialect()) {
@@ -163,7 +173,7 @@ void RunTime::increment() {
         const long long wi = std::max<long long>(1, static_cast<long long>(control_.writeInterval));
         writeTime_ = index_ % wi == 0;
     } else if (wc == "runTime" || wc == "adjustableRunTime" || wc == "adjustable") {
-        const long long wIndex = static_cast<long long>(((t_ - start_) + 0.5 * dt_) / control_.writeInterval);
+        const long long wIndex = static_cast<long long>(((t_ - begin_) + 0.5 * dt_) / control_.writeInterval);
         if (wIndex > writeTimeIndex_) {
             writeTime_ = true;
             writeTimeIndex_ = wIndex;
@@ -185,13 +195,18 @@ void RunTime::increment() {
             control_.endTime = t_;
         }
     }
-    // OpenFOAM Time::operator++: at a write time, raise timePrecision until
-    // the name read back differs from the previous time by deltaT (within
-    // max(min(10^-precision, 0.1 deltaT), SMALL)); the raised precision stays.
-    if (writeTime_) {
-        const int maxPrecision = 3 + 15;  // 3 - log10(SMALL)
+    // OpenFOAM Time::operator++: at a write time (v1912; every step in
+    // OpenFOAM 13), raise timePrecision until the name read back differs
+    // from the previous time by deltaT (within max(min(10^-precision,
+    // 0.1 deltaT), small), OpenFOAM 13 with the controlDict precision and
+    // small = epsilon); the raised precision stays.
+    const bool foundation = io::foundationDialect();
+    if (writeTime_ || foundation) {
+        const int maxPrecision = 3 + 15;  // 3 - log10(small), both versions
+        const int tolPrecision = foundation ? basePrecision_ : control_.timePrecision;
+        const double small = foundation ? std::numeric_limits<double>::epsilon() : 1e-15;
         // In user time (crank-angle degrees on an engine), as the name is.
-        const double tol = std::max(std::min(std::pow(10.0, -control_.timePrecision), 0.1 * dt_ * userScale_), 1e-15);
+        const double tol = std::max(std::min(std::pow(10.0, -tolPrecision), 0.1 * dt_ * userScale_), small);
         auto off = [&] {
             char* end = nullptr;
             const double v = std::strtod(name_.c_str(), &end);
@@ -281,6 +296,7 @@ public:
     const io::Case& caseRef() const override { return s().case_; }
     bool runsCloudsModel() const override { return s().runsCloudsModel(); }
     const BodyMotion* bodyMotion() const override { return s().bodyMotion_.get(); }
+    const LaplacianMotion* laplacianMotion() const override { return s().laplacianMotion_.get(); }
     bool interfaceTrackingMesh() const override { return s().interfaceTracking_ != nullptr; }
     std::vector<Vec3> freeSurfaceControlPoints() const override {
         return s().interfaceTracking_ ? s().interfaceTracking_->controlPointsFaOrder() : std::vector<Vec3>{};
@@ -362,6 +378,13 @@ public:
     bool phaseForces(const std::string& phase, std::vector<io::FieldData>& out) override {
         return s().phaseForceFields(phase, out);
     }
+    bool wallBoilingProperty(const std::string& property, io::FieldData& out) const override {
+        return s().wallBoilingPropertyField(property, out);
+    }
+    bool phaseMap(io::FieldData& out) const override { return s().phaseMapField(out); }
+    bool phaseYPlus(const std::string& phase, label patchi, scalar* out) const override {
+        return s().phaseYPlusPatch(phase, patchi, out);
+    }
     bool populationBalance(const std::string& name, functionObjects::PopulationBalanceView& out) const override {
         return s().populationBalanceView(name, out);
     }
@@ -437,7 +460,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     allowAcmiScale(setup.acmiScale);
     const io::ControlDict& control = case_.control();
     io::checkCaseSupport(caseDir, control.dict, setup.movingMesh, setup.refiningMesh, setup.interfaceTracking,
-                         setup.meshToMesh);
+                         setup.meshToMesh, algorithm == "potentialFlow");
     const io::TimeDir t0 = io::startTimeDir(case_.dataDir(), control);
     functionsModule_ = io::foundationDialect() && control.dict.getOrDefault<std::string>("solver", "") == "functions";
     if (functionsModule_ && control.dict.found("subSolverTime") &&
@@ -450,6 +473,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     log_ << "Create time\n\n";
     const long long startIndex = std::max(0LL, uniformTimeIndex(t0.name));
     double restartDt = 0, restartDt0 = 0;
+    double beginTime = t0.value;
     {
         const std::string tf = case_.dataDir() + "/" + t0.name + "/uniform/time";
         if (io::fileExists(tf)) {
@@ -458,8 +482,12 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             const io::Dictionary d = io::readDictionary(tf, po);
             d.readIfPresent("deltaT", restartDt);
             d.readIfPresent("deltaT0", restartDt0);
+            if (io::foundationDialect()) d.readIfPresent("beginTime", beginTime);
         }
     }
+    // OpenFOAM 13/14 Time::setControls: controlDict's beginTime, else the
+    // start time's uniform/time, else the start time.
+    if (io::foundationDialect()) control.dict.readIfPresent("beginTime", beginTime);
     restartDeltaT0_ = restartDt0;
     // Engine solvers: crankConRod runs in crank-angle degrees.
     double userScale = 1;
@@ -485,10 +513,18 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             for (const io::Entry* e : fos->entries()) {
                 if (!e->isDict() || !e->dict().getOrDefault<bool>("enabled", true)) continue;
                 const std::string type = e->dict().getOrDefault<std::string>("type", "");
-                if (type != "coded" && type != "momentum" && type != "setTimeStep" && type != "fluidMaxDeltaT")
+                // Checked in user time: these and, in OpenFOAM 13 cases
+                // (tables write the time name), the ones below.
+                static const std::set<std::string> checked = {"coded", "momentum", "setTimeStep", "fluidMaxDeltaT"};
+                static const std::set<std::string> checked13 = {"multiValveEngineState", "bXiProgress",
+                                                                "volFieldValue",         "checkMesh",
+                                                                "stopAtTimeStep",        "writeObjects"};
+                if (!checked.count(type) && !(io::foundationDialect() && checked13.count(type)))
                     io::refuse("functions", "function object " + e->keyword() + " (" + type +
                                                 ") with a crank-angle engine time (engineType crankConRod): "
-                                                "only coded, momentum, setTimeStep and fluidMaxDeltaT are supported");
+                                                "only coded, momentum, setTimeStep, fluidMaxDeltaT and (OpenFOAM 13) "
+                                                "multiValveEngineState, bXiProgress, volFieldValue, checkMesh, "
+                                                "stopAtTimeStep and writeObjects are supported");
             }
         }
     }
@@ -504,6 +540,10 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // (a fixed time step comes from controlDict, as edited).
     if (control.adjustTimeStep && restartDt > 0) {
         time_->setRestartDeltaT(restartDt, restartDt0 > 0 ? restartDt0 : restartDt);
+    }
+    if (io::foundationDialect()) {
+        time_->setBeginTime(beginTime);
+        io::setFoundationBeginTime(beginTime);
     }
     startTimeName_ = t0.name;
     startTimeValue_ = t0.value;
@@ -530,11 +570,14 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             pm.points = std::move(pts);
         }
     }
+    readAcmiScales(time_->value());
     // A moving mesh: the solver and its models see the moved points
     // (movedMesh_), at the start time's positions on a restart.
     if (setup_.movingMesh) createMeshMotion(time_->value());
     if (setup_.refiningMesh && (!motion_ || motion_->refiner() || motion_->refining())) createRefinement();
     if (motion_ && motion_->meshToMesh()) createMeshToMesh();
+    if (!acmiScales_.empty() && meshDynamic())
+        io::refuse("cyclicACMIScale", "a time-varying cyclicACMI scale on a moving or refining mesh");
     const PolyMesh& pm = *polyMesh_;
     // Decomposed runs: processor patches become coupled faces to ghost
     // cells filled from the neighbouring processors.
@@ -633,8 +676,17 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // Transient compressible runs never need a reference level (the
     // pressure equation has a time derivative).
     // The buoyant solvers (p_rgh) set a reference level in both cases.
+    // OpenFOAM 13/14 (pressureReference): a transient run reads the level
+    // too, and applies it when the thermo is incompressible.
+    // (Looked up without marking anything read: solvers that never use the
+    // algorithm dictionary leave it to the unread-entry report.)
+    const io::Entry* refEntry = fvSol.findEntry(algorithm_, false, false, false);
+    const io::Dictionary* refDict = refEntry && refEntry->isDict() ? &refEntry->dict() : nullptr;
+    const bool foundationTransientRef =
+        io::foundationDialect() && compressible_ && !setup_.twoPhase && setup_.pressureName == "p" && refDict &&
+        (refDict->findEntry("pRefCell", false, false, false) || refDict->findEntry("pRefPoint", false, false, false));
     if (hasPressure() && !setup_.noPressureReference && p_->needReference() &&
-        (setup_.pressureReference ||
+        (setup_.pressureReference || foundationTransientRef ||
          !(compressible_ && algorithm_ != "SIMPLE" && (setup_.pressureName == "p" || setup_.twoPhase)))) {
         const io::Dictionary* ad = fvSol.findDict(algorithm_);
         if (!ad) throw std::runtime_error("fvSolution: missing " + algorithm_ + " dictionary");
@@ -787,6 +839,11 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             // interpolate(rAU) and the ddtCorr old-time flux add OpenFOAM's
             // skewness correction.
             if (e->keyword() == "default" && ctx_->skewCorrectedInterpolation()) continue;
+            // OpenFOAM 13 multiphaseEuler: "fi" is the fractal size groups'
+            // flux interpolation, which the population balance reads.
+            if (e->keyword() == "fi" && io::foundationDialect() &&
+                io::fileExists(case_.constantDir() + "/phaseProperties"))
+                continue;
             if (!e->isStream() || io::toString(e->stream()) != "linear")
                 io::notices().approximated(is->sourceName(), "interpolationSchemes/" + e->keyword(),
                                            "face interpolation is always linear");
@@ -865,8 +922,22 @@ void IncompressibleSolver::logSolve(const std::vector<linalg::SolverPerformance>
     if (!perfs.empty()) {
         // Field name without component suffix.
         std::string n = perfs.front().fieldName;
-        if (perfs.size() > 1 || (n.size() > 1 && (n.back() == 'x' || n.back() == 'y' || n.back() == 'z') &&
-                                 n.substr(0, n.size() - 1) == U_->name())) {
+        if (perfs.size() > 1) {
+            // A vector or tensor solve (Ux Uy, sigmaxx sigmaxy ...): the
+            // name its components share.
+            for (const auto& p : perfs) {
+                std::size_t k = 0;
+                while (k < n.size() && k < p.fieldName.size() && n[k] == p.fieldName[k]) ++k;
+                n.resize(k);
+            }
+            // (Uxx Uxy: the components' common start may run into them.)
+            while (!n.empty() && n.size() < perfs.front().fieldName.size() &&
+                   (n.back() == 'x' || n.back() == 'y' || n.back() == 'z') && !ctx_->registry().vectorField(n) &&
+                   !ctx_->registry().symmTensorField(n) && !ctx_->registry().tensorField(n))
+                n.pop_back();
+            if (n.empty()) n = U_->name();
+        } else if (n.size() > 1 && (n.back() == 'x' || n.back() == 'y' || n.back() == 'z') &&
+                   n.substr(0, n.size() - 1) == U_->name()) {
             n = U_->name();
         }
         if (record) residuals_.emplace(n, maxInit);
@@ -943,6 +1014,7 @@ void IncompressibleSolver::startFunctionObjects(const io::Dictionary& controlDic
     readRestartOldTimes();
     if (!foHost_) foHost_ = std::make_unique<FunctionObjectHost>(*this);
     functionObjects_ = std::make_unique<functionObjects::FunctionObjectList>(*foHost_, controlDict);
+    functionObjectsStarted();
     if (refinement_) {
         std::string list;
         for (const auto& n : functionObjects_->withoutMeshChange()) list += (list.empty() ? "" : ", ") + n;
@@ -1152,6 +1224,7 @@ void IncompressibleSolver::logTimingSummary() {
 
 std::unique_ptr<fv::fvVectorMatrix> IncompressibleSolver::assembleMomentum(bool transient, bool finalIter) {
     updateActiveBaffles();
+    updateAcmiScales();
     fv::volVectorField& U = *U_;
     if (!mrf_->empty()) mrf_->correctBoundaryVelocity(U);
     refreshMovingWallsCN(false);  // the fvMatrix constructor updates U's coefficients
@@ -1289,6 +1362,22 @@ CnStep IncompressibleSolver::cnStep(const std::string& term, long long start, lo
     }
     return st;
 }
+
+template <class T>
+CnStep IncompressibleSolver::cnStep(const std::string& term, const CnDdt0<T>& z, bool evaluates) const {
+    CnStep st = cnStep(term, z.start, z.index);
+    if (st.evaluate && io::v2412Dialect()) {
+        const long long ti = time_->timeIndex();
+        if (z.evaluated == ti) {
+            st.evaluate = false;
+        } else if (evaluates) {
+            z.evaluated = ti;
+        }
+    }
+    return st;
+}
+template CnStep IncompressibleSolver::cnStep(const std::string&, const CnDdt0<scalar>&, bool) const;
+template CnStep IncompressibleSolver::cnStep(const std::string&, const CnDdt0<Vec3>&, bool) const;
 
 namespace {
 template <class T>
@@ -1526,7 +1615,8 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
     if (cnCorrSteps_ == 1) return;
     // OpenFOAM 13 assigns ddt0 with its time index, so advances it once per
     // step (v1912: at every pressure corrector).
-    if (io::foundationDialect()) {
+    if (io::foundationDialect() || io::v2412Dialect()) {
+        // (v2412 too: its evaluate() stamps ddt0 with the time index.)
         if (cnCorrEvaluated_ == U.timeIndex()) return;
         cnCorrEvaluated_ = U.timeIndex();
     }

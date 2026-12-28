@@ -1,0 +1,2 @@
+- `wallHeatFlux` of an OpenFOAM 13 phase takes the wall's snGrad from a mixed condition's coefficients, as OpenFOAM does (a coupled wall's coefficients change after its last evaluation): the wall boiling tutorial's flux was off by 4e-5.
+- `writeObjects` writes a phase's thermo field found by its OpenFOAM name (`h.liquid`, `rho.liquid`) under that name and with its dimensions; it wrote both phases to `h` and `thermo:rho`.

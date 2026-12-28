@@ -47,9 +47,12 @@ namespace vela::solvers {
 
 namespace {
 
-constexpr double kGreat13 = 1e15;   // OpenFOAM great (double)
-constexpr double kSmall13 = 1e-15;  // OpenFOAM small
-constexpr double kRootVSmall13 = 1e-150;
+// OpenFOAM 13's double constants: small = epsilon, great = 1/small,
+// vSmall = the smallest normal double.
+constexpr double kSmall13 = std::numeric_limits<double>::epsilon();
+constexpr double kGreat13 = 1.0 / kSmall13;
+constexpr double kVSmall13 = std::numeric_limits<double>::min();
+const double kRootVSmall13 = std::sqrt(kVSmall13);
 constexpr double kPi = 3.14159265358979323846;
 
 // Whether `name` is selected by an OpenFOAM wordRe list entry (a regular
@@ -193,6 +196,18 @@ protected:
         if (executionCount_ == 0 || std::abs(position - position0_) > travelInterval_) {
             const std::vector<scalar> dMoving = pointDist(mesh, own_, movingZonePoints_, X);
             const std::vector<scalar> dStatic = pointDist(mesh, static_, staticZonePoints_, X);
+            // The piston's clearance: the smallest distance from it to a
+            // point of the static patches.
+            clearance_ = kGreat13;
+            for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+                if (!static_[p]) continue;
+                const Patch& pp = mesh.patches[p];
+                for (label f = pp.start; f < pp.start + pp.size; ++f) {
+                    const label* v = mesh.face(f);
+                    for (label k = 0; k < mesh.faceSize(f); ++k)
+                        clearance_ = std::min(clearance_, double(dMoving[static_cast<std::size_t>(v[k])]));
+                }
+            }
             calcScale(dMoving, dStatic);
             position0_ = position;
         }
@@ -222,11 +237,22 @@ protected:
     std::vector<double> scale_;
     long executionCount_ = 0;
     double position0_ = -kGreat13;
+    double clearance_ = 0;
 };
 
 class Piston : public MovingObject {
 public:
     using MovingObject::MovingObject;
+    // OpenFOAM 13 pistonObject: position below TDC, displacement over the
+    // step (old minus new position), speed (per second) and clearance
+    // (the last distance estimate, less the displacement since, while the
+    // piston is within travelInterval of where it was taken).
+    void state(double theta, double dTheta, double deltaT, MultiValveEngineState& st) const {
+        st.position = motion(theta);
+        st.displacement = motion(theta - dTheta) - st.position;
+        st.speed = st.displacement / (deltaT + kVSmall13);
+        st.clearance = std::abs(st.position - position0_) > travelInterval_ ? clearance_ : clearance_ - st.displacement;
+    }
     void updatePoints(const PolyMesh& mesh, std::vector<Vec3>& newPoints, double theta, double dTheta) {
         updateScale(mesh, mesh.points, motion(theta));
         transformPoints(newPoints, motion(theta - dTheta) - motion(theta));
@@ -238,6 +264,17 @@ public:
     Valve(const std::string& name, const io::Dictionary& d, const PolyMesh& mesh, const io::MeshExtras& extras,
           const std::vector<char>& sliding, const std::vector<std::string>& globalFrozen)
         : MovingObject(name, d, mesh, extras, sliding, globalFrozen), minLift_(d.get<double>("minLift")) {}
+    // OpenFOAM 13 valveObject: lift (0 when closed, below minLift), speed
+    // from the lifts clipped at minLift, displacement of the raw lifts.
+    EngineValveState state(double theta, double dTheta, double deltaT) const {
+        EngineValveState v;
+        v.name = name();
+        const double lift = std::max(motion(theta), minLift_);
+        v.lift = motion(theta) >= minLift_ ? lift : 0.0;
+        v.speed = -(lift - std::max(motion(theta - dTheta), minLift_)) / (deltaT + kVSmall13);
+        v.displacement = motion(theta - dTheta) - motion(theta);
+        return v;
+    }
     void updatePoints(const PolyMesh& mesh, std::vector<Vec3>& newPoints, double theta, double dTheta) {
         if (!(motion(theta) >= minLift_)) return;
         updateScale(mesh, mesh.points, std::max(motion(theta), minLift_));
@@ -273,11 +310,20 @@ public:
                                 const MotionSolveServices&) override {
         // OpenFOAM Time::userTimeValue and userDeltaTValue.
         const double theta = t * userScale_;
-        const double dTheta = theta - (t - deltaT) * userScale_;
+        const double dTheta = deltaT * userScale_;  // userDeltaTValue
         std::vector<Vec3> p = mesh.points;
         piston_->updatePoints(mesh, p, theta, dTheta);
         for (auto& v : valves_) v->updatePoints(mesh, p, theta, dTheta);
         return p;
+    }
+
+    bool engineState(double t, double deltaT, MultiValveEngineState& st) const override {
+        const double theta = t * userScale_;
+        const double dTheta = deltaT * userScale_;  // userDeltaTValue
+        piston_->state(theta, dTheta, deltaT, st);
+        st.valves.clear();
+        for (const auto& v : valves_) st.valves.push_back(v->state(theta, dTheta, deltaT));
+        return true;
     }
 
     std::vector<io::FieldData> writeData() const override { return {}; }

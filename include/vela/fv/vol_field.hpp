@@ -51,6 +51,8 @@ public:
 
     const FvContext& context() const { return *ctx_; }
     const std::string& name() const { return name_; }
+    // Renames the field (before it is registered or written).
+    void setName(std::string name) { name_ = std::move(name); }
 
     Array<T>& internal() { return internal_; }
     const Array<T>& internal() const { return internal_; }
@@ -184,6 +186,16 @@ public:
     };
     // Restart state: ddt0 values on the cells and boundary faces.
     void setCrankNicolsonRestart(Array<T> ddt0, Array<T> ddt0Boundary) {
+        // Decomposed: the read values are the owned cells; the state has the
+        // ghost slots too (the advance re-sizes, and so zeroes, an array of
+        // another size).
+        const auto n = static_cast<std::size_t>(ctx_->nCellsWithGhosts());
+        if (ddt0.size() < static_cast<label>(n)) {
+            std::vector<T> h = ddt0.toHost();
+            h.resize(n, T{});
+            ddt0.assign(h);
+            if (ctx_->nGhosts() > 0) ctx_->fillGhosts(ddt0.data());
+        }
         cn_.ddt0 = std::move(ddt0);
         cn_.ddt0Boundary = std::move(ddt0Boundary);
         cn_.steps = 2;
