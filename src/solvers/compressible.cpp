@@ -968,6 +968,15 @@ io::FieldData oldLevelData(const fv::FvContext& ctx, const TimeLevels<T>& levels
 void CompressibleSolver::readExtraRestartOldTimes() {
     const std::string& t = startTimeName_;
     readCrankNicolsonMaps();
+    // OpenFOAM 13/14 write <specie>_0 for the species they solve with a
+    // backward ddt (multicomponent and XiFluid's b, ft, fu, ...): a restart
+    // reads it as the old level, as for the other fields.
+    if (io::foundationDialect()) {
+        for (label i = 0; i < thermo_->nSpecies(); ++i) {
+            fv::volScalarField& Y = thermo_->Y(i);
+            if (case_.hasField(Y.name() + "_0", t)) seedOldTime(Y, case_.readField(Y.name() + "_0", t));
+        }
+    }
     const bool hasU0 = seedLevels(*ctx_, case_, t, U0_, *U_);
     // (OpenFOAM 13/14: K makes its old level lazily, as K itself when the
     // energy equation first asks for it.)
@@ -980,6 +989,8 @@ void CompressibleSolver::readExtraRestartOldTimes() {
     const bool hasPt0 = buoyant_ && pt_ ? seedLevels(*ctx_, case_, t, pt0_, *pt_) : hasP0;
     if (time_->timeIndex() >= 1) {
         restartLazy13_ = {&thermo_->he(), K_.get()};
+        // XiFluid's unburnt energy is not written either (heheuPsiThermo).
+        if (thermo_->unburnt()) restartLazy13_.push_back(&thermo_->heu());
         if (!hasU0) restartLazy13_.push_back(U_.get());
         if (!hasP0) restartLazy13_.push_back(p_.get());
         if (!hasRho0) restartLazy13_.push_back(rho_.get());
@@ -1167,6 +1178,19 @@ void CompressibleSolver::appendOldTimeData(std::vector<io::FieldData>& data) con
             io::FieldData d = toFieldData(phi0, data[i].dimensions);
             d.name = name + "_0";
             data.push_back(std::move(d));
+        }
+    }
+    if (io::foundationDialect()) {
+        const label inert = thermo_->inertIndex();
+        for (label s = 0; s < thermo_->nSpecies(); ++s) {
+            if (s == inert) continue;
+            const fv::volScalarField& Y = thermo_->Y(s);
+            if (Y.nOldTimes() < 1 || !ddtBackward(Y.name()) || has(Y.name() + "_0")) continue;
+            for (std::size_t i = 0; i < n; ++i)
+                if (data[i].name == Y.name()) {
+                    data.push_back(toOldTimeFieldData(Y, data[i]));
+                    break;
+                }
         }
     }
     appendCrankNicolsonMaps(data);

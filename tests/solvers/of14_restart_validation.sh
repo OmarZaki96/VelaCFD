@@ -16,6 +16,15 @@
 # can restart from it.
 # Must-fail control: the restart without the CrankNicolson:* files must
 # FAIL the comparison.
+# OpenFOAM 13 species with a backward ddt: OpenFOAM 13 writes <specie>_0
+# and reads it on a restart. VelaCFD neither wrote nor read it
+# (counterFlowFlame2D-type flameChem: phi 1e-1 off). Case
+# of13FlameChemRestart restarts from 3e-06 to 6e-06 (1e-9); control: no
+# species _0 files must FAIL. Case of13Xi1DRestart is XiFluid's b_0 plus
+# the unburnt energy hau, which OpenFOAM 13 does not write and so steps
+# with Euler first on a restart (Tu 9e-2 off before): one step from 3e-05,
+# to 1e-5 (the case's own solver noise is 1e-7 after one step). Control:
+# no b_0 must FAIL.
 # Second case: OpenFOAM 14's capillaryRise (incompressibleVoF) restarted
 # from 3e-05 to 6e-05. OpenFOAM 13/14 write the contact-angle wall back as
 # contactAngle { type constant; theta0 45; } with the gradient it reached,
@@ -175,6 +184,8 @@ restartCase() {
     fi
 }
 restartCase of14HotRoomRestart 12 1e-4 "U p_rgh T k epsilon" "no U_0" 'rm -f 6/U_0'
+VER=13 restartCase of13FlameChemRestart 6e-06 1e-9 "U p T CH4 O2" "no species _0 files" 'rm -f 3e-06/CH4_0 3e-06/CO2_0 3e-06/H2O_0 3e-06/O2_0'
+VER=13 restartCase of13Xi1DRestart 4e-05 1e-5 "U p Tu b" "no b_0" 'rm -f 3e-05/b_0'
 restartCase of14DamBreakRestart 0.006 1e-9 "U p_rgh alpha.water" "no CrankNicolson:ddt0(rho,U)" 'rm -f "0.003/CrankNicolson:ddt0(rho,U)"'
 VER=13 restartCase of13CavityCnRestart 0.03 1e-9 "U p k epsilon" "no CrankNicolson:* files" 'rm -f 0.015/CrankNicolson:*'
 
