@@ -1,0 +1,1 @@
+- `refineMesh -parallel` now numbers the processor meshes like OpenFOAM when only one processor refines the cells next to a processor boundary: the other processor's faces are split to match (v2412, OpenFOAM 13 and 14).
