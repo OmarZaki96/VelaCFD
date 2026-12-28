@@ -294,14 +294,15 @@ int runPerProcessor(const std::string& tool, const std::vector<std::string>& arg
             else
                 fs::create_symlink(e.path(), work / "constant" / e.path().filename());
         }
-    for (const auto& e : fs::directory_iterator(root / "constant")) {
-        const std::string n = e.path().filename().string();
-        if (n == "polyMesh" || procConstant.count(n)) continue;
-        if (e.is_directory())
-            fs::create_directory_symlink(e.path(), work / "constant" / n);
-        else
-            fs::create_symlink(e.path(), work / "constant" / n);
-    }
+    if (fs::is_directory(root / "constant"))
+        for (const auto& e : fs::directory_iterator(root / "constant")) {
+            const std::string n = e.path().filename().string();
+            if (n == "polyMesh" || procConstant.count(n)) continue;
+            if (e.is_directory())
+                fs::create_directory_symlink(e.path(), work / "constant" / n);
+            else
+                fs::create_symlink(e.path(), work / "constant" / n);
+        }
     std::set<std::string> procEntries;
     for (const auto& e : fs::directory_iterator(proc)) {
         const std::string n = e.path().filename().string();

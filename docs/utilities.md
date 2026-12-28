@@ -5048,7 +5048,11 @@ coupled checks do: non-orthogonality, skewness, face tets, cell
 determinant, face weights and volume ratios treat processor faces as
 coupled, and `-allGeometry` runs on decomposed meshes. The patch topology
 check leaves processor patches out and sums each edge's faces over the
-processors (OpenFOAM's parallel check, without the point check). Rank 0
+copies of the edge coupled through processor faces, on to further
+processors (OpenFOAM's parallel check, without the point check; doubled
+points at the same position are not coupled). The number of regions is
+that of the whole mesh (cells joined across processor faces); a
+decomposed mesh of more than one region is refused. Rank 0
 checks every processor in turn, so that a set found on some processors is
 written, empty, on the others. Collated processor data (processors<n>/,
 v2412 and later cases) is checked the same way: each processor's view is

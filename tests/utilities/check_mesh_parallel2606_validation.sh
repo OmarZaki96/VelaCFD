@@ -21,6 +21,11 @@
 # nonManifoldPoints sets take OpenFOAM's parallel insertion order.
 # "multi": two cells sharing two faces, serial: "multiple inbetween faces"
 # in the upper triangular check (log from "Checking topology" on, sets).
+# "slit": a hand-decomposed 2x3 block with a wall slit whose points are
+# doubled: the slit's edge copies at one position sit on processor faces of
+# processors not coupled there (edge faces are summed only over coupled
+# copies), and processor 0's two cells meet only through other processors
+# (one region: no region sets, no cellToRegion).
 # Must-fail control: the graded case with the grading 2000 -> 1000 must FAIL.
 # MAKE_REFERENCE=1 with v2606 sourced rewrites the reference.
 #
@@ -132,6 +137,12 @@ runCube() {  # case dir
         "${V[@]}" snappyHexMesh -overwrite > log.snappyHexMesh 2>&1 && "${V[@]}" decomposePar > log.decomposePar 2>&1 &&
         OMP_NUM_THREADS=1 $MPIRUN -np 4 "${V[@]}" checkMesh -parallel -allTopology > log.checkMesh 2>&1 < /dev/null)
 }
+runSlit() {  # case dir
+    # shellcheck disable=SC2086
+    (cd "$1" && OMP_NUM_THREADS=1 $MPIRUN -np 4 "${V[@]}" checkMesh -parallel -allTopology -allGeometry \
+        > log.checkMesh 2>&1 < /dev/null)
+}
+slitFiles() { (cd "$1" && find processor* constant -path '*/sets/*' -type f -o -name cellToRegion 2> /dev/null | sort); }
 runMulti() { (cd "$1" && "${V[@]}" checkMesh -allTopology -allGeometry > log.checkMesh 2>&1); }
 cubeFiles() { (cd "$1" && find processor*/constant/polyMesh/sets -type f | sort); }
 multiFiles() { (cd "$1" && find constant/polyMesh/sets -type f | sort); }
@@ -160,6 +171,13 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         body "$WORK/multi/$f" > "$REF/multi/$f"
     done
     topologyLog "$WORK/multi/log.checkMesh" > "$REF/multi/log"
+    rm -rf "$WORK/slit"
+    python3 "$MAKE" slit "$WORK/slit"
+    runSlit "$WORK/slit" || { echo "OpenFOAM failed (slit)"; exit 1; }
+    for f in $(slitFiles "$WORK/slit"); do
+        mkdir -p "$REF/slit/$(dirname "$f")"
+        body "$WORK/slit/$f" > "$REF/slit/$f"
+    done
     echo "reference written to $REF"
     exit 0
 fi
@@ -200,6 +218,13 @@ if runMulti "$WORK/multi" && compareFiles "$REF/multi" "$(multiFiles "$WORK/mult
     echo "PASS multi (two faces between two cells)"
 else
     echo "FAIL multi"; diff "$REF/multi/log" <(topologyLog "$WORK/multi/log.checkMesh") | head -20; fail=1
+fi
+rm -rf "$WORK/slit"
+python3 "$MAKE" slit "$WORK/slit"
+if runSlit "$WORK/slit" && compareFiles "$REF/slit" "$(slitFiles "$WORK/slit")" plainOf "$WORK/slit"; then
+    echo "PASS slit (coupled edge copies, regions across processors)"
+else
+    echo "FAIL slit"; tail -n 20 "$WORK/slit/log.checkMesh"; fail=1
 fi
 makeCase "$WORK/control" 1000
 if ! run "$WORK/control"; then

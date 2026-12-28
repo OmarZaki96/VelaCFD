@@ -322,50 +322,31 @@ void writeSetInOrder(const fs::path& dir, const std::string& cls, const std::str
 }
 
 // checkMesh -parallel on one processor mesh: OpenFOAM's parallel surface
-// check sums each edge's faces over the processors (syncEdgeList). The
-// other processors' faces of each surface (a patch by name, "\".*\"" for all
-// non-processor boundary faces, a faceZone by name) at the edges of this
-// processor's processor faces, read from their meshes; edges are matched by
-// their points' positions (copies of the same points).
+// check sums each edge's faces over the processors (syncEdgeList): over the
+// edges coupled through processor patches, a processor face's edges matched
+// with those of the same face on the neighbour processor (and on through
+// further processors). The other processors' faces of each surface (a patch
+// by name, "\".*\"" for all non-processor boundary faces, a faceZone by name)
+// at this processor's coupled edges, read from their meshes. Also the number
+// of regions of the whole mesh (cells joined across processor faces too).
 struct ProcessorEdges {
-    std::map<std::pair<label, label>, std::array<Vec3, 2>> keyOf;        // this mesh's edges on processor faces
-    std::map<std::string, std::map<std::array<double, 6>, int>> others;  // surface -> edge -> faces elsewhere
+    std::map<std::pair<label, label>, std::map<std::string, int>>
+        othersAt;  // this mesh's coupled edge -> surface -> faces elsewhere
+    label nRegions = 0;
     int extra(const std::string& surface, label a, label b) const {
         if (a > b) std::swap(a, b);
-        const auto k = keyOf.find({a, b});
-        if (k == keyOf.end()) return 0;
-        const auto s = others.find(surface);
-        if (s == others.end()) return 0;
-        const auto e = s->second.find(key(k->second[0], k->second[1]));
-        return e == s->second.end() ? 0 : e->second;
-    }
-    static std::array<double, 6> key(const Vec3& p, const Vec3& q) {
-        std::array<double, 3> x{p.x, p.y, p.z}, y{q.x, q.y, q.z};
-        if (y < x) std::swap(x, y);
-        return {x[0], x[1], x[2], y[0], y[1], y[2]};
+        const auto k = othersAt.find({a, b});
+        if (k == othersAt.end()) return 0;
+        const auto s = k->second.find(surface);
+        return s == k->second.end() ? 0 : s->second;
     }
 };
 
 bool isProcessorType(const std::string& t) { return t == "processor" || t == "processorCyclic"; }
 
-// The edges of the processor faces of a mesh.
-std::set<std::pair<label, label>> processorFaceEdges(const PolyMesh& mesh) {
-    std::set<std::pair<label, label>> r;
-    for (const Patch& p : mesh.patches) {
-        if (!isProcessorType(p.type)) continue;
-        for (label f = p.start; f < p.start + p.size; ++f) {
-            const label* v = mesh.face(f);
-            const label n = mesh.faceSize(f);
-            for (label k = 0; k < n; ++k) r.insert({std::min(v[k], v[(k + 1) % n]), std::max(v[k], v[(k + 1) % n])});
-        }
-    }
-    return r;
-}
-
 ProcessorEdges processorEdges(const PolyMesh& mesh, const io::MeshExtras& extras, const std::string& pmDir,
                               const std::string& pointsDir) {
     ProcessorEdges r;
-    for (const auto& e : processorFaceEdges(mesh)) r.keyOf[e] = {mesh.points[e.first], mesh.points[e.second]};
     int my = -1;
     for (std::size_t i = 0; i < mesh.patches.size() && my < 0; ++i)
         if (isProcessorType(mesh.patches[i].type))
@@ -378,23 +359,125 @@ ProcessorEdges processorEdges(const PolyMesh& mesh, const io::MeshExtras& extras
         procDir = procDir.parent_path();
     if (my < 0 || ec || procDir.filename() != "processor" + std::to_string(my))
         io::refuse("checkMesh", "-parallel: the other processors' meshes were not found");
+    // Every processor's mesh (this one's as given).
+    std::vector<PolyMesh> meshes;
+    std::vector<io::MeshExtras> ex;
     for (int q = 0;; ++q) {
         const fs::path qDir = procDir.parent_path() / ("processor" + std::to_string(q));
         if (!fs::is_directory(qDir, ec)) break;
-        if (q == my) continue;
+        if (q == my) {
+            meshes.push_back(mesh);
+            ex.push_back(extras);
+            continue;
+        }
         const fs::path qMesh = qDir / fs::relative(real, procDir), qPoints = qDir / fs::relative(realPoints, procDir);
         io::MeshExtras qx;
         PolyMesh m = io::readPolyMesh(qMesh.string(), &qx, false);
         if (qPoints != qMesh)
             m.points =
                 io::readPoints((fs::exists(qPoints / "points") ? qPoints / "points" : qPoints / "points.gz").string());
-        const std::set<std::pair<label, label>> pe = processorFaceEdges(m);
+        meshes.push_back(std::move(m));
+        ex.push_back(std::move(qx));
+    }
+    const int nProcs = static_cast<int>(meshes.size());
+    if (my >= nProcs) io::refuse("checkMesh", "-parallel: the other processors' meshes were not found");
+    // Nodes: (processor, edge) for the edges of processor faces.
+    std::vector<std::map<std::pair<label, label>, label>> node(static_cast<std::size_t>(nProcs));
+    std::vector<label> parent;
+    auto nodeOf = [&](int q, label a, label b) {
+        if (a > b) std::swap(a, b);
+        const auto [it, added] = node[q].emplace(std::make_pair(a, b), static_cast<label>(parent.size()));
+        if (added) parent.push_back(it->second);
+        return it->second;
+    };
+    auto find = [&](label x) {
+        while (parent[x] != x) x = parent[x] = parent[parent[x]];
+        return x;
+    };
+    // Cells of all processors, for the regions.
+    std::vector<label> cellOffset(static_cast<std::size_t>(nProcs) + 1, 0);
+    for (int q = 0; q < nProcs; ++q) cellOffset[q + 1] = cellOffset[q] + meshes[q].nCells;
+    std::vector<label> cellParent(static_cast<std::size_t>(cellOffset[nProcs]));
+    std::iota(cellParent.begin(), cellParent.end(), 0);
+    auto findCell = [&](label x) {
+        while (cellParent[x] != x) x = cellParent[x] = cellParent[cellParent[x]];
+        return x;
+    };
+    for (int q = 0; q < nProcs; ++q)
+        for (label f = 0; f < meshes[q].nInternalFaces(); ++f)
+            cellParent[findCell(cellOffset[q] + meshes[q].owner[f])] = findCell(cellOffset[q] + meshes[q].neighbour[f]);
+    for (int q = 0; q < nProcs; ++q) {
+        const PolyMesh& m = meshes[q];
+        for (std::size_t i = 0; i < m.patches.size(); ++i) {
+            const Patch& p = m.patches[i];
+            if (!isProcessorType(p.type)) continue;
+            for (label f = p.start; f < p.start + p.size; ++f) {
+                const label* v = m.face(f);
+                const label n = m.faceSize(f);
+                for (label k = 0; k < n; ++k) nodeOf(q, v[k], v[(k + 1) % n]);
+            }
+            // Each processor pair once, from the lower processor's side.
+            const io::Dictionary& d = ex[q].patches.at(i).dict;
+            const int nbr = static_cast<int>(d.get<label>("neighbProcNo"));
+            if (nbr <= q || nbr >= nProcs) continue;
+            const PolyMesh& nm = meshes[nbr];
+            const Patch* np = nullptr;
+            for (std::size_t j = 0; j < nm.patches.size() && !np; ++j) {
+                if (nm.patches[j].type != p.type) continue;
+                const io::Dictionary& nd = ex[nbr].patches.at(j).dict;
+                if (nd.get<label>("neighbProcNo") != q) continue;
+                const std::string ref = d.found("referPatch") ? d.get<std::string>("referPatch") : "";
+                const std::string nref = nd.found("referPatch") ? nd.get<std::string>("referPatch") : "";
+                if (ref == nref) np = &nm.patches[j];
+            }
+            if (!np || np->size != p.size)
+                io::refuse("checkMesh", "-parallel: processor patch " + p.name + " has no matching neighbour patch");
+            for (label i2 = 0; i2 < p.size; ++i2) {
+                const label f = p.start + i2, g = np->start + i2;
+                cellParent[findCell(cellOffset[q] + m.owner[f])] = findCell(cellOffset[nbr] + nm.owner[g]);
+                const label* v = m.face(f);
+                const label* w = nm.face(g);
+                const label n = m.faceSize(f);
+                if (nm.faceSize(g) != n)
+                    io::refuse("checkMesh", "-parallel: processor faces of " + p.name + " do not match");
+                // The neighbour's copy of each point: the nearest of its face's points.
+                std::vector<label> match(static_cast<std::size_t>(n));
+                for (label k = 0; k < n; ++k) {
+                    double best = -1;
+                    for (label l = 0; l < n; ++l) {
+                        const Vec3 dv = m.points[v[k]] - nm.points[w[l]];
+                        const double d2 = dv.x * dv.x + dv.y * dv.y + dv.z * dv.z;
+                        if (best < 0 || d2 < best) {
+                            best = d2;
+                            match[k] = w[l];
+                        }
+                    }
+                }
+                for (label k = 0; k < n; ++k) {
+                    const label x = find(nodeOf(q, v[k], v[(k + 1) % n]));
+                    const label y = find(nodeOf(nbr, match[k], match[(k + 1) % n]));
+                    parent[x] = y;
+                }
+            }
+        }
+    }
+    {
+        std::set<label> roots;
+        for (label c = 0; c < cellOffset[nProcs]; ++c) roots.insert(findCell(c));
+        r.nRegions = static_cast<label>(roots.size());
+    }
+    // Faces of each surface at the coupled edges of the other processors.
+    std::map<label, std::map<std::string, int>> total;
+    for (int q = 0; q < nProcs; ++q) {
+        if (q == my) continue;
+        const PolyMesh& m = meshes[q];
         auto addFace = [&](const std::string& surface, label f) {
             const label* v = m.face(f);
             const label n = m.faceSize(f);
             for (label k = 0; k < n; ++k) {
                 const label a = std::min(v[k], v[(k + 1) % n]), b = std::max(v[k], v[(k + 1) % n]);
-                if (pe.count({a, b})) ++r.others[surface][ProcessorEdges::key(m.points[a], m.points[b])];
+                const auto it = node[q].find({a, b});
+                if (it != node[q].end()) ++total[find(it->second)][surface];
             }
         };
         for (const Patch& p : m.patches) {
@@ -404,8 +487,12 @@ ProcessorEdges processorEdges(const PolyMesh& mesh, const io::MeshExtras& extras
                 addFace("\".*\"", f);
             }
         }
-        for (const auto& z : qx.faceZones)
+        for (const auto& z : ex[q].faceZones)
             for (label f : z.labels) addFace("zone " + z.name, f);
+    }
+    for (const auto& [e, id] : node[my]) {
+        const auto t = total.find(find(id));
+        if (t != total.end()) r.othersAt[e] = t->second;
     }
     return r;
 }
@@ -1649,6 +1736,14 @@ int runCheckMesh(const std::vector<std::string>& argv) {
 
                 // ------------------------------------------------------- topology
                 int failed = 0;
+                // A processor mesh (checkMesh -parallel): OpenFOAM's parallel
+                // topology check, processor patches left out.
+                label nNonProc = nFaces;
+                for (const Patch& p : mesh.patches)
+                    if (isProcessorType(p.type)) nNonProc = std::min(nNonProc, p.start);
+                const bool decomposed = nNonProc < nFaces;
+                const ProcessorEdges procEdges =
+                    decomposed ? processorEdges(mesh, extras, pmDir, pointsDir) : ProcessorEdges{};
                 std::cout << "Checking topology...\n";
                 {
                     bool ok = true;
@@ -1952,6 +2047,10 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     for (label f = 0; f < nInt; ++f) parent[find(mesh.owner[f])] = find(mesh.neighbour[f]);
                     std::set<label> roots;
                     for (label c = 0; c < nCells; ++c) roots.insert(find(c));
+                    // A processor mesh: the regions of the whole mesh.
+                    if (decomposed && procEdges.nRegions > 1)
+                        io::refuse("checkMesh", "-parallel on a mesh of more than one region");
+                    if (decomposed) roots = {0};
                     if (roots.size() <= 1) {
                         std::cout << "    Number of regions: " << roots.size() << " (OK).\n";
                     } else {
@@ -2055,14 +2154,6 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 std::set<label> nonManifold;
                 // v2412: the set's labels in insertion order (hash-table order on write).
                 std::vector<label> nonManifoldOrder;
-                // A processor mesh (checkMesh -parallel): OpenFOAM's parallel
-                // topology check, processor patches left out.
-                label nNonProc = nFaces;
-                for (const Patch& p : mesh.patches)
-                    if (p.type == "processor" || p.type == "processorCyclic") nNonProc = std::min(nNonProc, p.start);
-                const bool decomposed = nNonProc < nFaces;
-                const ProcessorEdges procEdges =
-                    decomposed ? processorEdges(mesh, extras, pmDir, pointsDir) : ProcessorEdges{};
                 const ProcessorEdges* procEdgesP = decomposed ? &procEdges : nullptr;
                 for (const Patch& p : mesh.patches) {
                     if (p.type == "processor" || p.type == "processorCyclic") continue;
