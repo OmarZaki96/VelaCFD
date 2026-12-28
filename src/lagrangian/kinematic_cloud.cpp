@@ -3497,6 +3497,20 @@ bool KinematicCloud::breakupDraws() const {
            (reacting_.breakup == 2 || reacting_.breakup == 6 || reacting_.atomization == 2);
 }
 
+namespace {
+void dbgDumpParcels(const char* tag, const ParcelArrays& P, int call) {
+    const auto st = P.state.toHost();
+    const auto U = P.U.toHost();
+    const auto d = P.d.toHost();
+    for (std::size_t k = 0; k < st.size(); ++k)
+        std::fprintf(stderr, "DBGP %d %s %zu c %ld tf %ld tp %ld f %ld sf %.17g y %.17g %.17g %.17g %.17g U %.17g %.17g %.17g d %.17g\n",
+                     call, tag, k, long(st[k].cell), long(st[k].tetFace), long(st[k].tetPt), long(st[k].face),
+                     double(st[k].stepFraction), double(st[k].y.a), double(st[k].y.b), double(st[k].y.c),
+                     double(st[k].y.d), double(U[k].x), double(U[k].y), double(U[k].z), double(d[k]));
+}
+int dbgCalls = 0;
+}  // namespace
+
 bool KinematicCloud::sequentialMove(bool correct) const {
     // One thread moves the parcels in order (OpenFOAM's), adding their
     // sources to the cells as it goes, when the carrier a parcel sees
@@ -3523,6 +3537,15 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const int kPostHits = postSlots_, kTrackHits = trackSlots_, kWallHits = wallSlots_, kCollectHits = collectSlots_;
     const label n = P.size();
     if (n == 0) return;
+    const bool dbgDump = std::getenv("VELA_DEBUG_FILM") != nullptr && dbgCalls < 40;
+    if (dbgDump) {
+        std::fprintf(stderr, "DBGMOVE %d n %ld seq %d\n", dbgCalls, long(n), int(sequentialMove(correct)));
+        dbgDumpParcels("pre", P, dbgCalls);
+    }
+    struct DbgPost {
+        bool on; ParcelArrays& P; int& c;
+        ~DbgPost() { if (on) dbgDumpParcels("post", P, c++); }
+    } dbgPost{dbgDump, P, dbgCalls};
     const TrackMeshView m = onHost.active() ? mesh_.hostView() : mesh_.view();
     TrackState* st = P.state.data();
     Vec3* U = P.U.data();
