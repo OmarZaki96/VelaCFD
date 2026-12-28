@@ -1212,6 +1212,13 @@ void Case::reloadSystem() {
     const std::string schemes = (sys / "fvSchemes").string();
     const std::string solution = (sys / "fvSolution").string();
     fvSchemes_ = fileExists(schemes) ? readDictionary(schemes, parse_) : Dictionary();
+    // fvSchemes geometry (OpenFOAM v2006 and later: fvGeometryScheme)
+    // changes the face and cell centres; only basic is OpenFOAM's
+    // geometry. (v1912 and the Foundation releases have no such entry.)
+    if (const Dictionary* g = fvSchemes_.findDict("geometry"); g && !foundationDialect() && esiVersion() >= 2006) {
+        const std::string type = g->getOrDefault<std::string>("type", "basic");
+        if (type != "basic") refuse("fvSchemes", "geometry type " + type + " (fvGeometryScheme)");
+    }
     // OpenFOAM v2412's fusedGauss grad, div and laplacian schemes are Gauss
     // with the loops fused (libfusedFiniteVolume): the same discretisation.
     // fusedLeastSquares is leastSquares the same way.

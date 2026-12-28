@@ -933,6 +933,18 @@ patch faces; minPyrVolume takes each patch face's own pyramid; gate
 checkMesh2606). Meshes with AMI, ACMI, processor or overset patches, other
 wallDist methods and `-writeAllSurfaceFields` on older cases are refused.
 
+fvSchemes `geometry` (OpenFOAM v2006 and later) sets the face and cell
+centres every check uses. `highAspectRatio` is ported: each centre is
+blended towards an average (a face: its edge midpoints weighted by edge
+length, a triangle its centroid; a cell: its face averages weighted by face
+area, empty and wedge faces left out) by a weight that goes from 0 at
+`minAspect` to 1 at `maxAspect` of the cell's aspect ratio (a face takes the
+larger of its cells'); areas and volumes stay (gate checkMesh2606 case
+aspect; airfoilWithLayers' log, sets and fields are identical to v2606's).
+It is refused with coupled patches, and the other geometry types are
+refused; snappyHexMesh and the solvers refuse any geometry other than
+`basic`.
+
 Times are picked as OpenFOAM's timeSelector does: constant with
 `-constant`, then every time directory (or those of `-time` /
 `-latestTime`), without time 0 under `-noZero`; with none, constant and

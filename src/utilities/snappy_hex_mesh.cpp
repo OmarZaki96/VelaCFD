@@ -5282,6 +5282,16 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         popts.caseDir = root.string();
         popts.foundation = of13;
         const io::Dictionary dict = io::readDictionary(dictFile.string(), popts);
+        // fvSchemes geometry other than basic (v2006 and later) changes the
+        // mesh's face and cell centres, which the refinement, snap and layer
+        // checks use (airfoilWithLayers' highAspectRatio adds other layers).
+        if (const fs::path schemes = root / "system" / "fvSchemes";
+            !of13 && io::esiVersion() >= 2006 && fs::exists(schemes)) {
+            const io::Dictionary d = io::readDictionary(schemes.string(), popts);
+            if (const io::Dictionary* g = d.findDict("geometry"))
+                if (const std::string type = g->getOrDefault<std::string>("type", "basic"); type != "basic")
+                    io::refuse(kTool, "fvSchemes geometry type " + type + " (fvGeometryScheme)");
+        }
         auto sub = [&](const io::Dictionary& d, const char* k) -> const io::Dictionary& {
             if (!d.isDict(k)) fatal(std::string("Entry '") + k + "' not found in dictionary " + dictFile.string());
             return d.subDict(k);
