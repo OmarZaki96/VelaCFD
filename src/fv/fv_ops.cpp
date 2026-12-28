@@ -1766,6 +1766,10 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
     // stored patch value (stale after the mesh update's interpolation).
     // Derived fields (magSqr(U) of the limiters, ...) have the overset
     // patch too, since it is a constraint type: go by the mesh patch.
+    // leastSquares instead takes the patch field's patchNeighbourField,
+    // which v2412's overset condition returns as zero, with the face
+    // vectors of an uncoupled patch (the weights' patch is calculated).
+    const bool lsZero = s.kind == GradScheme::Kind::leastSquares && !std::getenv("VELA_OVERSET_LS_CELL");
     Array<T> vbOverset;
     if (io::v2412Dialect() && ctx.overset()) {
         const auto& mp = ctx.mesh().patches();
@@ -1781,7 +1785,7 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
                 parallel_for(
                     pf.size(), VELA_LAMBDA(label j) {
                         const label f = start + j;
-                        ob[f - v.m.nInternalFaces] = vi[v.m.owner[f]];
+                        ob[f - v.m.nInternalFaces] = lsZero ? FieldTraits<T>::uniform(0) : vi[v.m.owner[f]];
                     });
             }
             vb = vbOverset.data();
@@ -1880,9 +1884,26 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
             io::refuse("gradSchemes", std::string(s.multiDirectional ? "faceMDLimited" : "faceLimited") +
                                           " gradient of " + vf.name() + " (scalars and vectors are supported)");
         }
-    } else if (s.cellLimited && s.multiDirectional) {
+    }
+    // v2412: the limiters bound by the coupled patches' patchNeighbourField,
+    // which the overset condition returns as zero.
+    Array<T> vbLimit;
+    const T* vl = vb;
+    if (s.cellLimited && vbOverset.size() > 0 && !lsZero && !std::getenv("VELA_OVERSET_LIMIT_CELL")) {
+        vbLimit = vbOverset.clone();
+        T* lb = vbLimit.data();
+        const auto& mp = ctx.mesh().patches();
+        for (label i = 0; i < vf.nPatches(); ++i) {
+            const PatchField<T>& pf = vf.patchField(i);
+            if (pf.size() == 0 || mp[i].type != "overset") continue;
+            const label off = pf.start() - v.m.nInternalFaces;
+            parallel_for(pf.size(), VELA_LAMBDA(label j) { lb[off + j] = FieldTraits<T>::uniform(0); });
+        }
+        vl = vbLimit.data();
+    }
+    if (s.cellLimited && s.multiDirectional) {
         // OpenFOAM returns the unlimited gradient for k < SMALL.
-        if (s.limitCoeff >= smallNum) cellMDLimitKernel(v, vi, vb, s.limitCoeff, g.internal().data());
+        if (s.limitCoeff >= smallNum) cellMDLimitKernel(v, vi, vl, s.limitCoeff, g.internal().data());
         interp();
     } else if (s.cellLimited) {
         // OpenFOAM's small: DBL_EPSILON in OpenFOAM 13, SMALL (1e-15) in
@@ -1890,7 +1911,7 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
         const scalar small = io::foundationDialect()
                                  ? std::numeric_limits<scalar>::epsilon()
                                  : (sizeof(scalar) == sizeof(double) ? scalar(1e-15) : scalar(1e-6));
-        cellLimitKernel(v, vi, vb, s.limitCoeff, small, g.internal().data());
+        cellLimitKernel(v, vi, vl, s.limitCoeff, small, g.internal().data());
         interp();
     }
     // Coupled patches: the gradient across the coupling (OpenFOAM evaluates

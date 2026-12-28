@@ -489,6 +489,42 @@ rotatingSquare "$C" "Gauss limitedLinear 1" 2
 run "$C" overPimpleDyMFoam
 check "$C" 0.04 U p cellTypes
 
+# leastSquares and the cell limiters take the overset patch's
+# patchNeighbourField, which v2412's overset condition returns as zero
+# (leastSquares with the vectors of an uncoupled patch). One Gauss linear
+# step first (the uniform start ties), then one step with the gradient
+# scheme. Controls: VELA_OVERSET_LS_CELL=1 / VELA_OVERSET_LIMIT_CELL=1 (the
+# cell value, as the Gauss interpolation uses) fail.
+rsqGradLegs() {
+    local c=$1 grad=$2
+    rotatingSquare "$c" "Gauss linear" 1
+    run "$c" overPimpleDyMFoam
+    sed -i "s/^gradSchemes { default Gauss linear; }/gradSchemes { default $grad; }/" "$c/system/fvSchemes"
+    sed -i 's/^startFrom startTime;/startFrom latestTime;/; s/^endTime .*/endTime 0.04;/' "$c/system/controlDict"
+    run "$c" overPimpleDyMFoam
+}
+for gc in "rotatingSquareLeastSquares:cellLimited leastSquares 1:VELA_OVERSET_LS_CELL" \
+    "rotatingSquareCellLimited:cellLimited Gauss linear 1:VELA_OVERSET_LIMIT_CELL"; do
+    IFS=: read -r name grad control <<< "$gc"
+    echo "== $name ($grad)"
+    rsqGradLegs "$WORK/$name" "$grad"
+    check "$WORK/$name" 0.04 U p cellTypes
+    if [ "${MAKE_REFERENCE:-0}" != 1 ]; then
+        echo "== $name control ($control=1, must fail)"
+        SAVED=$FAILED
+        FAILED=0
+        (export "$control=1"; rsqGradLegs "$WORK/$name-control" "$grad")
+        CHECK_NAME=$name check "$WORK/$name-control" 0.04 U p cellTypes
+        if [ $FAILED = 0 ]; then
+            echo "  control: PASSED BUT SHOULD FAIL"
+            FAILED=1
+        else
+            echo "  control: fails as it should"
+            FAILED=$SAVED
+        fi
+    fi
+done
+
 # Crank-Nicolson with cellCoBlended (linearUpwind below Co 1, upwind above
 # 10), 3 steps, then the same restarted after its first step. v2412:
 # fvc::surfaceIntegrate of the explicit correction and fvc::surfaceSum of
