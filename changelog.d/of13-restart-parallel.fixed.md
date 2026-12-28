@@ -1,0 +1,3 @@
+- OpenFOAM 13/14 fluid regions read their written `rho` on a restart and write it at every write time, as OpenFOAM 13's fluid modules do. A restarted run used the thermo's density of the written p and T instead, which shifted the pressure level by about 1e-9 of p in the first step. With `hydrostaticInitialisation`, a restart also keeps `p_rgh` as read.
+- OpenFOAM 13/14 reacting parcels restart without a `mass0` file, which OpenFOAM 13 does not write for them; `mass0` starts from the parcel mass.
+- Decomposed TDAC runs (chemistry `reduction`): a specie that the reduction makes active on any processor is now active on all of them, as over the whole mesh in a serial run. Each processor kept its own set, so processors solved different species equations and the run hung.
