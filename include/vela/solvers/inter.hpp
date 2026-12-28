@@ -345,7 +345,13 @@ protected:
     // OpenFOAM 13/14 alphaPhi.<phase2> = phi - alphaPhi1 at the alpha solve
     // (made when a function object asks for it).
     mutable std::unique_ptr<fv::surfaceScalarField> alphaPhi20_;
+
+public:
+    // (Public: nvcc refuses extended __device__ lambdas inside non-public
+    // member functions.)
     void updateAlphaPhi2(const scalar* alphaPhi1) const;
+
+protected:
     // How the alpha sources enter the MULES limiter and the explicit
     // update: compressibleInterFoam's (Su = -Sp alpha1 in a correction,
     // Su + divU min(alpha1, 1) explicitly) or interPhaseChangeFoam's

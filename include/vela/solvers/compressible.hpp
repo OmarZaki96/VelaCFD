@@ -403,7 +403,13 @@ protected:
         if (!thermo_ || thermo_->nSpecies() == 0) return nullptr;
         return std::make_unique<fv::volScalarField>(speciesDiffusivity());
     }
+
+public:
+    // (Public: nvcc refuses extended __device__ lambdas inside non-public
+    // member functions.)
     std::unique_ptr<fv::surfaceScalarField> heatFluxField() const override;
+
+protected:
     void reloadExtraFields(const std::string& t) override;
     bool keepsOldTime(const std::string& name) const override;
     // Adaptive refinement: the fields the rebuilt solver takes over.
