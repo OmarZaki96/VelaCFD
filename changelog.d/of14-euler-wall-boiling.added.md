@@ -1,0 +1,1 @@
+- OpenFOAM 14 multiphaseEuler wall boiling: OpenFOAM 14's name for the wall boiling alphat condition, `alphatPhaseChangeWallFunction`, is read (and written back as given). `wallBoilingIATE` runs and matches OpenFOAM 14.

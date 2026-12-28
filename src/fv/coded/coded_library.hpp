@@ -43,7 +43,7 @@ struct Source {
     Kind kind = Kind::fixedValue;
     std::string name;                                                 // "name" (library and directory name)
     std::string fieldType;                                            // "scalar" or "vector"
-    std::string code;                                                 // body of updateCoeffs() (conditions)
+    std::string code;  // body of updateCoeffs() (conditions), of evaluate() (field functions)
     std::string codeAddSup, codeSetValue, codeCorrect;                // sources
     std::string codeData, codeRead, codeExecute, codeWrite, codeEnd;  // function objects
     std::string codeInclude;                                          // file-scope includes

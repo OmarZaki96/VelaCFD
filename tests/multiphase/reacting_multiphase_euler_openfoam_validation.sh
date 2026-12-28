@@ -309,6 +309,12 @@ linearEnergy "$c"
 python3 "$HERE/euler_cyclic_variant.py" --symmetry "$c" && (cd "$c" && blockMesh > log.blockMesh 2>&1) ||
     { echo "$c: symmetry variant failed"; exit 1; }
 cases+=("bubbleColumnSymmetry 0.02")
+# Round-off growth, not a gap: one ulp more water density (rho0 1027 +
+# 2.3e-13) moves OpenFOAM v1912's own U.air by 7.5e-8 at 0.02 s (1.8e-8 at
+# 0.01 s), and Vela's results at 1, 2 and 4 threads (different summation
+# orders) lie 4e-8, 1.6e-7 and 4e-8 from the reference. The must-fail
+# control (0.1% water density) is 1e-5 off in alpha.
+gate[bubbleColumnSymmetry]=5e-7
 # v1912 re-advects alpha from the previous outer corrector on every
 # sub-cycle (see the header), which amplifies round-off: phi.water and
 # U.water sit near 1e-7 relative with 2 sub-cycles, 2e-9 with one.

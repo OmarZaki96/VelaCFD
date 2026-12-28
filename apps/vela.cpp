@@ -859,10 +859,10 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
         if (type == "hePsiThermo" && !steady && fs::exists(caseDir + "/0/p_rgh")) {
             try {
                 const std::string f = io::combustionPropertiesFile(caseDir + "/constant");
-                const io::Dictionary cp = io::readDictionary(f.empty() ? caseDir + "/constant/combustionProperties" : f);
+                const io::Dictionary cp =
+                    io::readDictionary(f.empty() ? caseDir + "/constant/combustionProperties" : f);
                 const std::string m = io::combustionModelName(cp, "none");
-                if (m == "infinitelyFastChemistry" || m == "EDM" || m == "FSD" || m == "diffusion")
-                    return "fireFoam";
+                if (m == "infinitelyFastChemistry" || m == "EDM" || m == "FSD" || m == "diffusion") return "fireFoam";
             } catch (const std::exception&) {
             }
         }
@@ -968,13 +968,9 @@ std::string applicationOf(const std::string& caseDir) {
         throw std::runtime_error(caseDir + "/system/controlDict: no `application` entry; pass -solver <name>");
     if (c.application.empty() || c.application == "foamRun") {
         if (module.empty()) throw std::runtime_error(caseDir + "/system/controlDict: foamRun needs a `solver` entry");
-        // OpenFOAM 14 rewrote XiFluid (unburnt and burnt phases with
-        // MULES, flame wrinkling off by default): OpenFOAM 13's XiFluid
-        // forms would give a different answer.
-        if (module == "XiFluid" && io::foundationBannerVersion(caseDir) >= 14)
-            io::refuse("foundationDialect",
-                       "OpenFOAM 14's XiFluid (two-phase unburnt/burnt rewrite) is not supported; Vela has "
-                       "OpenFOAM 13's XiFluid, which gives different results");
+        // OpenFOAM 14 rewrote XiFluid (unburnt and burnt gas thermos with
+        // MULES): the XiFluid solver takes its OpenFOAM 14 form for these
+        // cases and refuses the models it does not have yet.
         // Before foundationApplication, which reads case files (0/U, ...)
         // that may use the Foundation's syntax (values with units).
         io::setFoundationDialect(true);
@@ -1069,8 +1065,7 @@ void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
             } catch (const std::exception&) {
                 continue;
             }
-            if (text.find("AnIso") == std::string::npos && text.find("pureZoneMixture") == std::string::npos)
-                continue;
+            if (text.find("AnIso") == std::string::npos && text.find("pureZoneMixture") == std::string::npos) continue;
             const std::string rel = fs::relative(f, caseDir, ec).string();
             io::notices().approximated(rel, "thermoType",
                                        "v" + std::to_string(version) +
@@ -1516,10 +1511,14 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && std::string(argv[1]) == "setFields")
         return utilities::runSetFields(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "decomposePar")
+    if (argc > 1 && std::string(argv[1]) == "decomposePar") {
+        io::setKeepOf14PatchForms(true);
         return utilities::runDecomposePar(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "reconstructPar")
+    }
+    if (argc > 1 && std::string(argv[1]) == "reconstructPar") {
+        io::setKeepOf14PatchForms(true);
         return utilities::runReconstructPar(std::vector<std::string>(argv + 2, argv + argc));
+    }
     if (argc > 1 && std::string(argv[1]) == "mapFields")
         return utilities::runMapFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "checkMesh") {

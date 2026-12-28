@@ -1,0 +1,1 @@
+- OpenFOAM 13 `interRegionHeatTransfer` and `interRegionPorosityForce` run in decomposed cases (such as multiRegion/CHT/heatExchanger): each processor's cells are intersected with the other region's cells of every processor. The decomposed exchanger equals the serial one to 1e-13 (gate `foundationSteadyHeatTransfer`). The v1912 forms still run serially only.

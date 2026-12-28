@@ -1,0 +1,1 @@
+- `vela polyHexcoreMesh`: skewed faces on a zone surface (a rotating zone's cylinder) can now have a short edge collapsed, since both sides share the point; the two propeller tutorials pass checkMesh (survey 37 of 42).

@@ -15,7 +15,7 @@ of them give the same `vela` as a build from source (see the
 
 ## Linux package (Ubuntu 24.04)
 
-From 0.8.0, each [release](https://github.com/OmarZaki96/VelaCFD/releases) has two packages, built on Ubuntu 24.04 for x86-64:
+From 0.8.0, each [release](https://github.com/OmarZaki96/VelaCFD/releases) has two packages, built on Ubuntu 24.04 for x86-64 (for 0.10.0 the NVIDIA package and its container image are still to come: use 0.9.0 or a source build for a GPU until they are attached):
 
 | Package | Runs on | Needs |
 |---|---|---|
