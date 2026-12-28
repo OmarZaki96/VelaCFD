@@ -58,6 +58,11 @@ struct RDt {
     scalar dt = 1;
 };
 
+// backwardDdtScheme's weights for one ddt call (TwoPhaseEulerSolver::bwCoef).
+struct EulerBackwardWeights {
+    scalar c = 1, c0 = 1, c00 = 0;
+};
+
 class TwoPhaseEulerSolver : public IncompressibleSolver {
 public:
     // region: a fluid region of a chtMultiRegionTwoPhaseEulerFoam case
@@ -1322,9 +1327,9 @@ private:
     // the field the call is for has a single old level (OpenFOAM's
     // nOldTimes() < 2, here: its old-old level not created yet), else
     // c = 1 + dt/(dt + dt0), c00 = dt^2/(dt0 (dt + dt0)), c0 = c + c00.
-    struct BwCoef {
-        scalar c = 1, c0 = 1, c00 = 0;
-    };
+    // (A namespace-scope type: nvcc refuses private member types in the
+    // captures of device lambdas.)
+    using BwCoef = EulerBackwardWeights;
     BwCoef bwCoef(bool fieldHasOldOld) const {
         BwCoef w;
         if (!bw_ || !fieldHasOldOld) return w;
