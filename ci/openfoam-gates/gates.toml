@@ -1846,6 +1846,13 @@ script = "tests/heatTransfer/v2412_view_factors_parallel_validation.sh"
 estimate = 20
 
 [[gate]]
+name = "v1912ViewFactorsParallel"
+title = "OpenFOAM v1912 faceAgglomerate -parallel and viewFactorsGen -parallel on a room around a pillar (serial, 2 and 3 processors; finalAgglom, F, globalFaceFaces, visibleFaceFaces, mapDist bytes, viewFactorField and facesAgglomeration values) against stored v1912 files"
+shard = "heat-b"
+script = "tests/heatTransfer/v1912_view_factors_parallel_validation.sh"
+estimate = 20
+
+[[gate]]
 name = "v2412WallHeatFlux"
 title = "externalWallHeatFluxTemperature in rhoSimpleFoam (flux, power, coefficient with layers) and v2412 wall distance on non-wall patches, against stored OpenFOAM v2412 results"
 shard = "heat-b"
