@@ -273,6 +273,9 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
         if (areaFilmPatch_ < 0)
             io::refuse("surfaceFilmModel",
                        app + ": thermoSurfaceFilm needs a surface film region or a velocityFilmShell wall");
+        if (parallel::active())
+            io::refuse("surfaceFilmModel",
+                       app + ": a cloud's surface film on a velocityFilmShell wall in decomposed runs");
         if (lts_)
             io::refuse("ddtSchemes",
                        app + ": local time stepping (localEuler) with a surface film is not supported yet");
@@ -1132,11 +1135,14 @@ void ReactingParcelSolver::foundationStep() {
             }
         }
     }
+    // OpenFOAM 13 stores the previous iterate at the top of the PIMPLE loop,
+    // before prePredictor solves rhoEqn in the first iteration.
+    storePrevIterRho();
     solveContinuity();
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
-        storePrevIterRho();
+        if (outer > 1) storePrevIterRho();
         if (alphatAtPredict_ && alphat_ && (outer == 1 || !d.getOrDefault<bool>("transportPredictionFirst", true)))
             updateAlphat();
         auto UEqn = assembleMomentumRho(final);

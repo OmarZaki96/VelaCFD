@@ -1,0 +1,11 @@
+FoamFile
+{
+    version 2.0;
+    format ascii;
+    class dictionary;
+    object physicalProperties;
+}
+thermoType constSolidThermo;
+rho { type uniform; value 8940; }
+Cv { type uniform; value 385; }
+kappa { type uniform; value 380; }

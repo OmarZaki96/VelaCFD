@@ -15,6 +15,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/tracking.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/utilities/cloud_files.hpp"
 
 namespace vela::lagrangian {
@@ -310,7 +311,9 @@ label readParticleCount(const std::string& caseDir, const std::string& timeDir, 
     io::ParseOptions po;
     po.caseDir = caseDir;
     const io::Dictionary d = io::readDictionary(up, po);
-    if (const io::Dictionary* p0 = d.findDict("processor0")) return p0->getOrDefault<label>("particleCount", 0);
+    // A decomposed run: this processor's count under its own name.
+    const std::string key = "processor" + std::to_string(parallel::active() ? parallel::myRank() : 0);
+    if (const io::Dictionary* p0 = d.findDict(key)) return p0->getOrDefault<label>("particleCount", 0);
     return 0;
 }
 
@@ -320,8 +323,19 @@ void writeCloudProperties(const std::string& timeDir, const std::string& cloud, 
     std::filesystem::create_directories(udir);
     std::ofstream os(udir + "/cloudProperties");
     writeFoamHeader(os, "dictionary", time + "/uniform/lagrangian/" + cloud, "cloudProperties");
-    os << "geometry        coordinates;\n\nprocessor0\n{\n    particleCount   " << particleCount
-       << ";\n}\n\n\n// ************************************************************************* //\n";
+    if (!parallel::active()) {
+        if (!io::foundationDialect()) os << "geometry        coordinates;\n\n";
+        os << "processor0\n{\n    particleCount   " << particleCount
+           << ";\n}\n\n\n// ************************************************************************* //\n";
+        return;
+    }
+    // Decomposed: every processor's count, in each processor's file.
+    const std::vector<long long> counts = parallel::allGather(static_cast<long long>(particleCount));
+    // (OpenFOAM 13 writes no geometry entry.)
+    if (!io::foundationDialect()) os << "geometry        coordinates;\n\n";
+    for (std::size_t q = 0; q < counts.size(); ++q)
+        os << (q ? "\n" : "") << "processor" << q << "\n{\n    particleCount   " << counts[q] << ";\n}\n";
+    os << "\n\n// ************************************************************************* //\n";
 }
 
 bool positionsAreBarycentric(const std::string& path) {

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/solvers/case_fields.hpp"
 
+#include <array>
 #include <cstdio>
 #include <memory>
 #include <stdexcept>
@@ -108,7 +109,7 @@ fv::VolField<T> makeVolField(const fv::FvContext& ctx, const io::FieldData& data
         // Other conditions use these keywords with their own meaning (e.g.
         // surfaceNormalFixedValue's scalar refValue) and read them themselves.
         if (s.type == "mixed" || s.type == "exprMixed" || s.type == "externalCoupled" ||
-            s.type == "externalCoupledTemperature") {
+            s.type == "externalCoupledTemperature" || s.type == "multiphaseExternalTemperature") {
             s.refValue = patchEntry<T>(pd.dict, "refValue", n);
             s.refGradient = patchEntry<T>(pd.dict, "refGradient", n);
             if (pd.dict.found("valueFraction")) s.valueFraction = patchEntry<scalar>(pd.dict, "valueFraction", n);
@@ -146,6 +147,74 @@ std::vector<T> writtenBoundary(const fv::VolField<T>& field) {
             b[static_cast<std::size_t>(patches[i].start - nInt + f)] = x[g0 + static_cast<std::size_t>(f)];
     }
     return b;
+}
+
+// v2412/v2606 externalWallHeatFluxTemperature write(): mode, the
+// temperatureCoupledBase entries, Q/q/h/Ta, the coefficient mode's
+// relaxation (< 1), emissivity (> 0) and layers, qr (with qrRelaxation and
+// qrPrevious when not none), then refValue, refGradient and valueFraction.
+// Entries it does not write are left out.
+void writeV2412ExternalWall(io::PatchFieldData& pd, const fv::MixedPatchField<scalar>& m) {
+    const io::Dictionary& in = pd.dict;
+    io::Dictionary out;
+    const auto copy = [&](const char* key) {
+        const io::Entry* e = in.findEntry(key, false, false, false);
+        if (!e) return false;
+        if (e->isDict())
+            out.set(key, e->dict());
+        else
+            out.set(key, e->stream());
+        return true;
+    };
+    const auto number = [&](const char* key, double deflt) {
+        const io::Entry* e = in.findEntry(key, false, false, false);
+        return e ? in.get<double>(key) : deflt;
+    };
+    copy("type");
+    copy("patchType");
+    std::string mode;
+    if (const io::Entry* e = in.findEntry("mode", false, false, false); e && e->isStream())
+        mode = in.get<std::string>("mode");
+    else
+        mode = in.findEntry("Q", false, false, false)   ? "power"
+               : in.findEntry("q", false, false, false) ? "flux"
+                                                        : "coefficient";
+    out.setText("mode", mode);
+    for (const char* k : {"kappaMethod", "kappa", "alphaAni", "alpha", "kappaValue", "alphaValue", "Q", "q", "h", "Ta"})
+        copy(k);
+    if (mode == "coefficient") {
+        if (number("relaxation", 1) < 1) copy("relaxation");
+        if (number("emissivity", 0) > 0) copy("emissivity");
+        copy("thicknessLayers");
+        copy("kappaLayers");
+    }
+    std::string qr = "none";
+    if (const io::Entry* e = in.findEntry("qr", false, false, false); e && e->isStream())
+        qr = in.get<std::string>("qr");
+    out.setText("qr", qr);
+    if (qr != "none") {
+        if (!copy("qrRelaxation")) out.setText("qrRelaxation", "1");
+        copy("qrPrevious");
+    }
+    const auto text = [](const std::vector<scalar>& v) {
+        char buf[64];
+        bool same = true;
+        for (std::size_t k = 1; k < v.size(); ++k) same = same && v[k] == v[0];
+        if (v.empty() || same) {
+            std::snprintf(buf, sizeof(buf), "uniform %.17g", v.empty() ? 0.0 : static_cast<double>(v[0]));
+            return std::string(buf);
+        }
+        std::string t = "nonuniform List<scalar> " + std::to_string(v.size()) + "(";
+        for (std::size_t k = 0; k < v.size(); ++k) {
+            std::snprintf(buf, sizeof(buf), k ? " %.17g" : "%.17g", static_cast<double>(v[k]));
+            t += buf;
+        }
+        return t + ")";
+    };
+    out.setText("refValue", text(m.refValue().toHost()));
+    out.setText("refGradient", text(m.refGrad().toHost()));
+    out.setText("valueFraction", text(m.valueFraction().toHost()));
+    pd.dict = std::move(out);
 }
 
 template <class T>
@@ -186,9 +255,17 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
                 pd.dict.setText("plenumTemperature", buf);
             }
         }
+        // OpenFOAM 13's codedFixedValue writes fixedValue's part (type,
+        // value) before its code entries.
+        pd.valueAfterType = io::foundationDialect() && pd.type == "codedFixedValue";
         // State written back by the condition (syringePressure's ams).
         for (const auto& [key, text] : pf.stateEntries()) pd.dict.setText(key, text);
         for (const std::string& key : pf.droppedEntries()) pd.dict.remove(key);
+        if constexpr (std::is_same_v<T, scalar>) {
+            if (pd.type == "externalWallHeatFluxTemperature" && io::v2412Dialect() && !io::foundationDialect())
+                if (const auto* m = dynamic_cast<const fv::MixedPatchField<scalar>*>(&pf))
+                    writeV2412ExternalWall(pd, *m);
+        }
         // Gradient set by the solver (fixedFluxPressure; fixedGradient set by
         // humidityTemperatureCoupledMixed) is written back.
         if (pd.type == "fixedFluxPressure" || pd.type == "fixedGradient" ||
@@ -315,6 +392,14 @@ io::FieldData surfaceFieldData(const fv::FvContext& ctx, const std::string& name
     out.className = FieldTraits<T>::nComponents == 1 ? "surfaceScalarField" : "surfaceVectorField";
     out.nComponents = FieldTraits<T>::nComponents;
     out.dimensions = dims;
+    // OpenFOAM (v1712 on) marks fluxes oriented, and v2412's decomposePar
+    // negates only oriented fields on the processor faces whose owner
+    // side changes: without it a decomposed restart reads phi and meshPhi
+    // with the wrong sign there.
+    if (FieldTraits<T>::nComponents == 1 && !io::foundationDialect()) {
+        static const std::array<double, 7> vol{0, 3, -1, 0, 0, 0, 0}, mass{1, 0, -1, 0, 0, 0, 0};
+        if (dims.exponents == vol || dims.exponents == mass) out.extra.setText("oriented", "oriented");
+    }
     out.internalUniform = false;
     // Internal faces of the polyMesh only; coupled faces are written as
     // their patches' values.
@@ -436,7 +521,10 @@ io::FieldData cellFieldData(const fv::FvContext& ctx, const std::string& name, c
                             const std::vector<T>& cells, const std::vector<T>& boundary) {
     io::FieldData out;
     out.name = name;
-    out.className = FieldTraits<T>::nComponents == 1 ? "volScalarField" : "volVectorField";
+    out.className = FieldTraits<T>::nComponents == 1   ? "volScalarField"
+                    : FieldTraits<T>::nComponents == 3 ? "volVectorField"
+                    : FieldTraits<T>::nComponents == 6 ? "volSymmTensorField"
+                                                       : "volTensorField";
     out.nComponents = FieldTraits<T>::nComponents;
     out.dimensions = dims;
     out.internalUniform = false;
@@ -493,6 +581,10 @@ template void readCellFieldValues<scalar>(const fv::FvContext&, const io::FieldD
                                           std::vector<scalar>&);
 template void readCellFieldValues<Vec3>(const fv::FvContext&, const io::FieldData&, std::vector<Vec3>&,
                                         std::vector<Vec3>&);
+template io::FieldData cellFieldData<SymmTensor>(const fv::FvContext&, const std::string&, const io::DimensionSet&,
+                                                 const std::vector<SymmTensor>&, const std::vector<SymmTensor>&);
+template void readCellFieldValues<SymmTensor>(const fv::FvContext&, const io::FieldData&, std::vector<SymmTensor>&,
+                                              std::vector<SymmTensor>&);
 template fv::VolField<scalar> makeVolField<scalar>(const fv::FvContext&, const io::FieldData&);
 template fv::VolField<scalar> makeOldTimeField<scalar>(const fv::FvContext&, const io::FieldData&);
 template fv::VolField<Vec3> makeOldTimeField<Vec3>(const fv::FvContext&, const io::FieldData&);
@@ -506,6 +598,9 @@ template io::FieldData toFieldData<Vec3>(const fv::VolField<Vec3>&, const io::Fi
 template io::FieldData toFieldData<scalar>(const fv::VolField<scalar>&, const io::DimensionSet&, const std::string&);
 template io::FieldData toFieldData<Vec3>(const fv::VolField<Vec3>&, const io::DimensionSet&, const std::string&);
 template fv::VolField<SymmTensor> makeVolField<SymmTensor>(const fv::FvContext&, const io::FieldData&);
+template fv::VolField<SymmTensor> makeOldTimeField<SymmTensor>(const fv::FvContext&, const io::FieldData&);
+template void seedOldTime<SymmTensor>(fv::VolField<SymmTensor>&, const io::FieldData&);
+template io::FieldData toOldTimeFieldData<SymmTensor>(const fv::VolField<SymmTensor>&, const io::FieldData&);
 template io::FieldData toFieldData<SymmTensor>(const fv::VolField<SymmTensor>&, const io::FieldData&);
 template io::FieldData toFieldData<SymmTensor>(const fv::VolField<SymmTensor>&, const io::DimensionSet&,
                                                const std::string&);

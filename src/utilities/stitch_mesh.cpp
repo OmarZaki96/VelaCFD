@@ -129,6 +129,7 @@ double faceSweptVol(const std::vector<label>& f, const std::vector<PPoint>& o, c
 
 int runStitchMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".", dictPath, tolDict;
+    bool noOverwrite = false;
     bool overwrite = false, intermediate = false, integral = false, partial = false, perfect = false;
     std::vector<std::string> args;
     try {
@@ -140,6 +141,8 @@ int runStitchMesh(const std::vector<std::string>& argv) {
                 dictPath = argv[++i];
             } else if (s == "-toleranceDict" && i + 1 < argv.size()) {
                 tolDict = argv[++i];
+            } else if (s == "-noOverwrite") {
+                noOverwrite = true;
             } else if (s == "-overwrite") {
                 overwrite = true;
             } else if (s == "-intermediate") {
@@ -151,7 +154,8 @@ int runStitchMesh(const std::vector<std::string>& argv) {
             } else if (s == "-perfect") {
                 perfect = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela stitchMesh [-case <dir>] [-overwrite] [-intermediate] [-dict <file>]\n"
+                std::cout << "Usage: vela stitchMesh [-case <dir>] [-overwrite] [-noOverwrite] [-intermediate] [-dict "
+                             "<file>]\n"
                              "                       [-toleranceDict <file>] [-perfect | -integral | -partial]\n"
                              "                       [<masterPatch> <slavePatch>]\n"
                              "Couple patch pairs into internal faces, as OpenFOAM's stitchMesh does\n"
@@ -175,6 +179,12 @@ int runStitchMesh(const std::vector<std::string>& argv) {
             throw std::runtime_error("Can only specify one of -integral | -partial | -perfect.");
 
         const fs::path root(caseDir);
+        // OpenFOAM 13 overwrites by default; -noOverwrite writes the mesh to
+        // the next time.
+        if (io::isFoundationCase(caseDir))
+            overwrite = !noOverwrite;
+        else if (noOverwrite)
+            io::refuse(kTool, "-noOverwrite outside OpenFOAM 13 cases");
         const io::ControlDict control = io::readControlDict(caseDir);
         // OpenFOAM v2412: the sliding interface's face zones are <merge>Side0Zone
         // and Side1Zone; meshPhi, meshModifiers and uniform/time in v2412's layout.

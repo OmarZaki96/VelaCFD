@@ -29,6 +29,12 @@
 # Must-fail controls: the evaporation coefficient C 0.1 -> 0.11, and
 # nAlphaSubCycles 3 -> 1, must FAIL against the references.
 #
+# Case "gn": the same mixer, its mesh at rest, with the laminar generalizedNewtonian model
+# (powerLaw: nu = max(nuMin, min(nuMax, nu pow(max(strain rate, SMALL),
+# n - 1)))), as inertMultiphaseMultiComponent uses it: the momentum
+# equation's viscosity is the model's, not the mixture's. Must-fail control:
+# n 0.4 -> 1 (the mixture viscosity) must FAIL.
+#
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference
 # (the mesh still comes from the v1912 tutorial: set TUTORIALS to its
 # examples directory, e.g. /usr/share/doc/openfoam-examples/examples).
@@ -112,7 +118,7 @@ mixture
 EOF
 }
 
-makeCase() {  # dir
+makeCase() {  # dir [gn]
     local c=$1
     rm -rf "${c:?}"; mkdir -p "$c/0" "$c/constant" "$c/system"
     cp "$MIXER/system/blockMeshDict.m4" "$MIXER/system/topoSetDict" "$c/system/"
@@ -201,6 +207,8 @@ axis (0 0 1);
 omega 1.2832;
 EOF
     } > "$c/constant/dynamicMeshDict"
+    # gn: a static mesh (Vela refuses generalizedNewtonian on a moving one).
+    [ "${2:-}" = gn ] && rm -f "$c/constant/dynamicMeshDict"
     { header dictionary phaseProperties
       cat <<'EOF'
 type massTransferMultiphaseSystem;
@@ -232,7 +240,9 @@ massTransferModel
 EOF
     } > "$c/constant/phaseProperties"
     for p in $PHASES; do thermoDict "$p" > "$c/constant/thermophysicalProperties.$p"; done
-    { header dictionary turbulenceProperties; echo "simulationType laminar;"; } > "$c/constant/turbulenceProperties"
+    { header dictionary turbulenceProperties; echo "simulationType laminar;"
+      [ "${2:-}" = gn ] && echo "laminar { model generalizedNewtonian; viscosityModel powerLaw;
+    powerLawCoeffs { n 0.4; nuMin 1e-7; nuMax 1e-2; } }"; } > "$c/constant/turbulenceProperties"
     { header uniformDimensionedVectorField g
       echo "dimensions [0 1 -2 0 0 0 0]; value (0 -9.81 0);"; } > "$c/constant/g"
     for p in $PHASES; do
@@ -268,21 +278,27 @@ EOF
 }
 
 makeCase "$WORK/mixer"
+makeCase "$WORK/gn" gn
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v icoReactingMultiphaseInterFoam >/dev/null || { echo "source OpenFOAM v2412 first"; exit 1; }
-    of="$WORK/mixer_v2412"
-    rm -rf "${of:?}"; cp -r "$WORK/mixer" "$of"
-    (cd "$of" && icoReactingMultiphaseInterFoam > log.icoReactingMultiphaseInterFoam 2>&1)
-    rm -rf "${REF:?}"; mkdir -p "$REF/mixer"
-    for f in $FIELDLIST; do gzip -c "$of/$TEND/$f" > "$REF/mixer/$f.gz"; done
+    rm -rf "${REF:?}"
+    for k in mixer gn; do
+        of="$WORK/${k}_v2412"
+        rm -rf "${of:?}"; cp -r "$WORK/$k" "$of"
+        (cd "$of" && icoReactingMultiphaseInterFoam > log.icoReactingMultiphaseInterFoam 2>&1)
+        mkdir -p "$REF/$k"
+        for f in $FIELDLIST; do gzip -c "$of/$TEND/$f" > "$REF/$k/$f.gz"; done
+    done
     echo "reference written to $REF ($WM_PROJECT_VERSION)"
     exit 0
 fi
 
+for k in mixer gn; do
+    rm -rf "${WORK:?}/ref_$k"; mkdir -p "$WORK/ref_$k"
+    for f in $FIELDLIST; do gunzip -c "$REF/$k/$f.gz" > "$WORK/ref_$k/$f"; done
+done
 ref="$WORK/ref_mixer"
-rm -rf "${ref:?}"; mkdir -p "$ref"
-for f in $FIELDLIST; do gunzip -c "$REF/mixer/$f.gz" > "$ref/$f"; done
 
 fail=0
 vela() {  # case-dir
@@ -311,10 +327,11 @@ else
     fail=1
 fi
 
-control() {  # sed-expression file label
-    local ctl=$WORK/mixer_control
+control() {  # sed-expression file label [case]
+    local src=${4:-mixer}
+    local ctl=$WORK/${src}_control
     rm -rf "${ctl:?}"; mkdir -p "$ctl"
-    cp -r "$WORK/mixer/constant" "$WORK/mixer/system" "$WORK/mixer/0" "$ctl/"
+    cp -r "$WORK/$src/constant" "$WORK/$src/system" "$WORK/$src/0" "$ctl/"
     cp "$ctl/$2" "$ctl/$2.orig"
     sed -i "$1" "$ctl/$2"
     if cmp -s "$ctl/$2" "$ctl/$2.orig"; then
@@ -330,6 +347,16 @@ control() {  # sed-expression file label
 }
 control 's/C 0.1;/C 0.11;/' constant/phaseProperties "evaporation C x 1.1"
 control 's/nAlphaSubCycles 3;/nAlphaSubCycles 1;/' system/fvSolution "1 alpha sub-cycle"
+
+ref="$WORK/ref_gn"
+if vela "$WORK/gn"; then
+    grep -q "generalizedNewtonian" "$WORK/gn/log.vela" ||
+        { echo "gn: the log does not name the generalizedNewtonian model"; fail=1; }
+    compare "gn (generalizedNewtonian powerLaw)" "$WORK/gn/$TEND" || fail=1
+else
+    fail=1
+fi
+control 's/n 0.4;/n 1;/' constant/turbulenceProperties "powerLaw n 0.4 -> 1" gn
 
 [ $fail = 0 ] && echo "icoReactingMultiphaseInterFoam (v2412) validation: PASS" ||
     { echo "icoReactingMultiphaseInterFoam (v2412) validation: FAIL"; exit 1; }
