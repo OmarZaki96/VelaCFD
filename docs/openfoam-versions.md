@@ -155,6 +155,9 @@ cases (the atmFlatTerrain kL setups) only match where T varies.
 | `cuttingPlane`, `isoSurface` and `distanceSurface` surfaces (and surfaceFieldValue `sampledSurface` cuttingPlanes, and `isoSurfaceTopo`) with `isoMethod topo`, v2412's default | cut as v2412: marching tetrahedra over the face-triangle/cell-centre decomposition (tet cells as they are), cut points snapped to an edge end within 1% of the edge (`snap`, default true), and with `regularise` (default diagcell) each cell's triangles merged into the polygons of their outer loops (diagcell also drops the points on face diagonals; `cell`, `partial` and `full` keep them; `clean` also erodes open edges; `none` keeps the triangles); `offsets` (cuttingPlane) or `isoValues` (isoSurface, cut from the field and its volPointInterpolation point values), distanceSurface's `distance` (default 0) and `signed` (default true; at distance 0 the cells whose bounding box grown by a tenth of its diagonal misses their nearest surface point are not cut; `topology` other than none is refused), `bounds` (cells whose centre is outside are not cut). Point values (`interpolate`) are cellPoint in the cell of the point's first face. Decomposed runs, coupled patches, `zones`, `average` and isoSurface `triangulate true` are refused; `isoMethod cell` is cut with the point algorithm (approximated). |
 | Coordinate systems with `rotation axisAngle;` (and `axis`, `angle`, `degrees`) in the system itself; fluxSummary `mode cellZoneAndDirection`; a surface's own `surfaceFormat` and `formatOptions`, the writers' `scale` and `transform` (with `rotationCentre`), the cuttingPlane `transform` (or `coordinateSystem`) | as v2412: the axisAngle rotation is the quaternion's (identity for a zero angle or axis); fluxSummary takes the faces between the cellZone and the rest whose normal is within `tolerance` of the direction (or its opposite, flipped) and splits them into connected regions `<zone>:faceZone<i>` (decomposed runs and coupled patches are refused); formatOptions are merged as v2412 (every `default`, then every format entry, the surface's last), points are rotated about `rotationCentre`, moved by `origin` and scaled, vector fields rotated; the ensight writer is binary by default and writes v2412's `fieldsDict` state file. A surface format other than vtk or ensight under a vtk or ensight function object is written in the function object's format (ignored notice). |
 | SpalartAllmarasDES/DDES/IDDES and the `vanDriest` delta | run as v2412: the `ft2` term is a switch, off by default (v1912 always has it), and `lowReCorrection false` leaves psi at 0, as v2412; vanDriest takes the y* of every cell's nearest wall face and treats y+ above 500 as undamped (v1912 stops its wave there). `useSigma true` and DDES `shielding` other than standard are refused. |
+| `SpalartAllmaras` with `nutkWallFunction`, `nutkRoughWallFunction` or `nutkAtmRoughWallFunction` walls | runs as v2412: the wall functions take v2412's k estimate, cbrt(fv1) nuTilda sqrt(2/0.09) \|symm(grad(U))\| (v1912 and OpenFOAM 13 have k = 0 there). |
+| `CrankNicolson` | runs as v2412: the old-time `ddt0` fields (and `ddtCorr`'s) advance once per time step, at their first use (v1912 re-evaluates them at each use, which changes the second and later steps). |
+| interFoam's alpha equation with `CrankNicolson` | runs as v2412: the high-order alpha flux takes phi and alpha (v1912: the Crank-Nicolson blends of both); MPPICInterFoam keeps the blends, as in v2412. |
 | `speciesSorption` (mass fraction) and `enthalpySorption` (temperature) conditions with the `patchCellsSource` fvOptions (rhoReactingFoam) | run as v2412: Langmuir equilibrium (cEq = max kl X p/(1 + kl X p)) with PseudoFirstOrder kinetics, the adsorbed mass integrated at every update of the condition (once per species equation), and its enthalpy (table or Hvap estimate, plus the specie Hs with `includeHs`); the sources go to the face cells once per time step. `absorbedMass<specie>` is written. Other equilibrium and kinematic models are refused, as is `patchCellsSource` of U. |
 | `laminar { model generalizedNewtonian; viscosityModel powerLaw; n ..; nuMin ..; nuMax ..; }` | runs as v2412: nu = max(nuMin, min(nuMax, nu sr^(n-1))) with sr = sqrt(2)\|symm(grad(U))\| and the transport nu (mu/rho in compressible solvers), written as `generalizedNewtonian:nu`; the other viscosity models are refused. |
 | `rhoCentralFoam` with a moving mesh (`constant/dynamicMeshDict`; v2412 merged `rhoCentralDyMFoam` into it) | runs as `rhoCentralDyMFoam` when the controlDict banner says v2412 (the same algorithm). |
@@ -183,16 +186,67 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   than 95% are walked again from the nearest target of each of their
   vertices, keeping the overlaps already found. The `AMIWeights` sums of
   the rotatingFanInRoom tutorial are identical to v2412's.
+- **Implicit cyclicAMI** (`useImplicit true` on a scalar field's cyclicAMI
+  pair): the field's matrices couple the two sides as v2412's assembled
+  matrix does. Each overlap of an owner-side face (the patch with the
+  lower index) with a neighbour-side face is a matrix face with the owner
+  side's coefficient times its AMI weight in both rows, the neighbour
+  cells' diagonals take those instead of their own faces' coefficients,
+  and the flux through the neighbour-side faces comes from the same
+  overlap coefficients. Symmetric matrices only (the pressure equations);
+  refused with lowWeightCorrection, on one side only, in decomposed runs,
+  on vector fields and outside v2412 cases. The simpleFoam implicitAMI
+  tutorial matches v2412 to 3e-11.
+- **cyclicACMI**: v2412 splits a face's area between the coupled face,
+  max(tol, mask), and its nonOverlapPatch face, 1 - min(max(mask, tol),
+  1 - tol), with the mask the overlap clamped to [0, 1] (v1912 clamps the
+  mask to [tol, 1 - tol] for both). A `scale` entry on the owner patch (a
+  Function1 of time) multiplies the mask, kept within [tol, 1 - tol]; it is
+  evaluated at the start time and once each time step at the first
+  momentum matrix, and the face areas of both halves and their
+  nonOverlapPatches follow (pimpleFoam and simpleFoam on static meshes;
+  refused elsewhere). The meshWave wall distance skips nonOverlapPatch
+  faces with at most half of their area as wall ("more cyclic than wall":
+  no seed, no near-wall correction, no value across the AMI). The
+  TJunctionSwitching tutorial matches v2412 to 1e-10 through its switch
+  with upwind convection (its limitedLinear schemes add the round-off of
+  a uniform start field, 3e-4 in k after one step).
 - **Near-wall distance** (wall functions, `wallDist` corrections): all wall
   patches are taken as one patch, so a cell in a corner between two wall
   patches measures to the nearest face of either (v2412
   `useCombinedWallPatch`).
+- **omegaWallFunction `blending`**: v2412's `stepwise`, `binomial` (with
+  exponent `n`, default 2; the default blending), `max`, `exponential` and
+  `tanh` forms of the wall-cell omega; G is set by the wall function except
+  in the viscous sublayer of `stepwise`. Gate `omegaBlending2412`.
 - **nutUSpaldingWallFunction `tolerance`** other than 0.01, and
   **`wallDist { method exactDistance; }`** (the exact distance to the wall
   faces' triangles), which v1912 does not have.
 - **AMIWeights `writeFields true`**: the weight sums of each face of both
   sides as `<patch>_src.vtp` / `<patch>_tgt.vtp` in
   `postProcessing/<name>/<time>/` (serial runs), as v2412.
+- **propellerInfo** function object (v2412 only): the forces of the
+  propeller patches as J, KT, 10 KQ and eta0 in `propellerPerformance.dat`
+  each execution, and at write times the velocity on a sample disk
+  (`sampleDisk` rings r1..r2 about `axis`, angles from `alphaAxis`) in
+  `wake.dat`, `axialWake.dat` and a vtk disk
+  (`surfaces/<time>/disk.vtp`). As v2412: the disk's cells are found once,
+  at the first execution, and kept while the mesh moves; the
+  `interpolationScheme` read is the object's own (`cell` by default), not
+  the one inside `sampleDisk`; velocities on the disk are written as
+  cylindrical (r, angle, axial) triples. For a disk from the centre (r1 0)
+  v2412's wake files take each ring's values from the next ring and read
+  past the last point; Vela writes the rows that exist. `rotationMode MRF`
+  is refused (gate `propellerInfo2412`).
+- **cyclicAMI `useImplicit true`** (scalar fields, v2412 only): the
+  equation is solved as one matrix in which each AMI overlap (source face
+  i, target face j) is a face between their cells with coefficient
+  w_ij times the source face's coefficient, faces in upper-triangular
+  order, as v2412's lduPrimitiveMeshAssembly builds it; the flux on the
+  target side is the sum over those faces. Converged answers equal the
+  explicit coupling; the solver's path differs. Refused by name:
+  decomposed runs, GAMG (solver or preconditioner), non-symmetric
+  equations and vector fields (gate `implicitAMI2412`).
 - **SpalartAllmarasDES / DDES / IDDES**: v2412 builds them on its
   Spalart-Allmaras base, where the ft2 trip term is the switch `ft2`
   (default off; v1912 always has it), and `turbulenceFields` can write the
@@ -201,9 +255,13 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   `useSigma` (all but kOmegaSSTIDDES) replaces the strain by the sigma
   strain (`Ctrans`) where the model is in LES mode, and the DDES models
   then read `Cd1Sigma` instead of `Cd1`; SpalartAllmarasIDDES takes
-  `fe false` (Gritskevich et al. 2011). `shielding ZDES2020` is refused.
-  Gates `des2412` and `les2412`; the vortexShed tutorial matches v2412 to
-  2e-9.
+  `fe false` (Gritskevich et al. 2011). `shielding ZDES2020` (the ZDES
+  mode 2 shielding, which needs the wall normals: `wallDist { method
+  exactDistance; nRequired yes; }` gives each cell the unit normal of its
+  nearest wall triangle) and the DEShybrid scheme's optional eighth number,
+  the nut limiter, as v2412 reads it (an integer such as `10` reads as 0,
+  no limiter; `10.0` limits). Gates `des2412`, `les2412` and `zdes2412`;
+  the vortexShed tutorial matches v2412 to 2e-9.
 - **LES deltas `DeltaOmegaTilde` and `SLADelta`** (DES models): the largest
   vorticity-normal extent of the cell, recomputed at every turbulence
   correction; SLADelta scales it by the shear-layer function of the
@@ -213,10 +271,62 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   (v2412 ends with `y.correctBoundaryConditions()`), which kOmegaSST's F2,
   and so nut on inlets and outlets, uses. wingMotion2D_simpleFoam matches
   v2412 to 9e-10. Gate `les2412`.
+- **vanDriest LES delta**: y* comes from each cell's nearest wall
+  (v2412's wallDistAddressing; a cell with a face on a wall takes it from
+  mesh face i + j, i the position of its first wall face in the list of
+  all wall faces and j that of its nearest one, as v2412's
+  correctBoundaryCells does), the wave is not cut at y+ = 500, and beyond
+  y+ = 500 the damping is off. Gate `turbulentInflow2412`.
+- **propellerInfo** function object (`rotationMode specified`):
+  propellerPerformance.dat, the sampled disk (wake.dat, axialWake.dat and
+  the vtk surface) and the results in functionObjectProperties, as v2412
+  writes them, including v2412's shifted ring index for a disk that
+  starts at the axis (`r1` 0). Gate `propellerInfo2412`.
 - **yPlus `writeFields`** (default true) and `useWallFunction` (`false` is
   refused).
 - **interfaceTrackingFvMesh**: the v2412 finite-area layout
   (`constant/finite-area/faMesh`, area fields in `<time>/finite-area`).
+- **Mesh motion**: `surfaceDisplacement` clips each point's move to the
+  length of `deltaT*velocity` (v1912: each component to that component),
+  and `displacementSBRStress` updates the cellMotion boundary values before
+  it takes the gradient of the cell displacement (v1912 uses the previous
+  solve's values). Gate `moveDynamicMesh2412` (SnakeRiverCanyon).
+- **dynamicMotionSolverFvMeshAMI** (pimpleFoam, a solidBody motion, one
+  cyclicAMI pair; the mixerVesselAMI2D-topologyChange tutorial): at every
+  update, the first included, the AMI of the original faces at the new
+  points splits the pair's faces 1-to-1: each face with more than one
+  overlap gets a copy per further overlap (same points and cell), the
+  copies after the original faces. As in v2412, a source face's area is
+  its original's at the old points times the AMI weight, the target's the
+  opposite; the face centres stay those of the points (v2412 reads
+  `moveFaceCentres` only from a mesh that it wrote with `createAMIFaces`);
+  the cells keep the volumes and centres the copies give them (v2412
+  builds the cell geometry before it sets the split areas, so the cells
+  next to the AMI come out larger); V0 is the previous mesh's volumes;
+  the mesh fluxes of the source side scale by the split area over the
+  face's geometric area and the target's are the opposite of their
+  partner's; U is interpolated to Uf before CorrectPhi. The mesh is
+  written at write times with `createAMIFaces`, `srcSize`, `tgtSize` and
+  `moveFaceCentres 0`. The tutorial's first steps match v2412 to 1e-11.
+  Decomposed runs follow v2412's distributed AMI: the AMI of the pair
+  gathered over the processors splits each processor's own faces (its
+  originals, then its copies), and a face's partner may sit on another
+  processor (one-donor halo; the target side's mesh fluxes come from the
+  gathered source side). The tutorial on 2 and 4 processors matches
+  v2412's decomposed runs to 2e-11 over 10 steps. The gathered pair is
+  walked in the undecomposed face order (from faceProcAddressing), so each
+  processor's split is the serial run's split restricted to it (v2412's
+  distributed AMI orders some faces' overlaps differently, which only
+  permutes the copies of those faces). `vela reconstructPar` puts the
+  split processor meshes together as the serial run splits them and
+  reconstructs the fields onto that mesh (v2412's reconstructPar stops on
+  the missing pointProcAddressing, and its reconstructParMesh aborts on
+  such a case); the reconstructed 2- and 4-processor runs match the serial
+  v2412 run, mesh and AMI face values included.
+  A restart from such a mesh, other motion solvers,
+  cyclicACMI or periodic AMI, `lowWeightCorrection` and faces that
+  overlap nothing are refused. Gate `amiTopology2412` (a 2-D annulus, 5
+  steps, 1e-13; the same case without the split fails it).
 
 Gate `ami2412` (stored v2412 results of an annular-sector case with a
 curved non-conformal AMI and corner wall cells) checks the first two; the
@@ -253,12 +363,20 @@ is `cellLimited Gauss linear k` (`cellMDLimited` and the face limiters still
 iterate). A bare `iterativeGauss` gradient listed in fvSolution `cache` is
 updated the same way, so it iterates only the first time it is computed.
 
+v2606's fused incompressible models `incompressibleKOmegaSST` and
+`incompressibleKEpsilon` (`libs (fusedTurbulenceModels)`) run as kOmegaSST
+and kEpsilon, and `fusedLeastSquares` runs as `leastSquares`: v2606 gives
+bit-identical fields for them (pitzDaily_fused).
+
 OpenFOAM 14 cases (`| Version:  14 |` in the banner of `system/controlDict`)
 are run with OpenFOAM 13's solver forms: the log says `OpenFOAM 14 case: run
 with OpenFOAM 13 forms (controlDict header)` and an approximated notice is
 recorded, since results can differ where 14 changed a solver or a default.
-OpenFOAM 14's `XiFluid` (rewritten with unburnt and burnt phases) is
-refused. OpenFOAM 14's case syntax is read:
+OpenFOAM 14's `XiFluid` (rewritten with unburnt and burnt gas thermos) runs
+in its OpenFOAM 14 form, so far for laminar flow and RAS with turbulence
+off, uHomogeneous and bHomogeneous gases, the unstrained constant laminar
+flame speed, uniformConstant or equilibrium Xi and bXiIgnited ignition; other models are refused (see
+"XiFluid (OpenFOAM 14)" below). OpenFOAM 14's case syntax is read:
 
 - named dimension sets (`[velocity]`, `[turbulentViscosity]`,
   `[turbulentKineticEnergy]`, `[turbulentEpsilon]`, `[turbulentOmega]`,
@@ -272,8 +390,8 @@ refused. OpenFOAM 14's case syntax is read:
   OpenFOAM writes them once its Time exists (OpenFOAM 13 cases too);
 - `internalField { type zonal; defaultValue ...; zones { ... } }`: the zone
   generators (`box`, `cylinder`, `lookup`, ...) are run on the case mesh;
-  other field functions (`coded`, `surfaces`, wave and atmospheric
-  functions) are refused;
+  the `coded`, `surfaces`, wave and atmospheric field functions are read
+  too (below);
 - `functionalFixedValue` patches with a `zonal` value (evaluated once, when
   the field is read; written back as `fixedValue`);
 - the renamed turbulence inlets `turbulentKineticEnergy`,
@@ -295,8 +413,38 @@ refused. OpenFOAM 14's case syntax is read:
   `combustionProperties` and `combustionModel`).
 
 OpenFOAM 14's chemistry (`chemistryProperties` without `chemistryType`, the
-solver in its own dictionary such as `ode { solver seulex; }`) is refused:
-VelaCFD has OpenFOAM 13's EulerImplicit chemistry.
+solver in its own dictionary such as `ode { solver seulex; }`, an optional
+`type standard`) is OpenFOAM 13's chemistryModel with the ode solver, and is
+run as that; `reduction` (DAC) is read as in 13. ISAT `tabulation` is
+refused for OpenFOAM 14 cases. Gate `foundationChemistry13` (run `of14`)
+checks it against stored OpenFOAM 14 results.
+
+`waveAlpha` and `waveVelocity` as an `internalField` (the field functions
+that replace OpenFOAM 13's setWaves) are read, and so are those conditions
+without a `value` entry, which OpenFOAM 14 starts from the cell values.
+A `coded` field function (`evaluate #{ ... #}` with `field`, `C`, `t` and
+the named dimensions such as `velocity(1, 0, 0)`) is compiled like other
+coded entries and evaluated once, on the cells or, as the value of
+`functionalFixedValue`, on the patch faces; one with `update` code is
+refused. `$name` in coded code is expanded from the dictionary, as
+OpenFOAM does. Gates `of14Wave` and `of14CodedField`.
+
+The `atmosphericBoundaryLayer` field functions (`internalField` of U, k and
+epsilon), the `atmosphericBoundaryLayerVelocity`, `...TurbulentKineticEnergy`
+and `...TurbulentEpsilon` inlets and `nutAtmosphericBoundaryLayerWallFunction`
+read `constant/atmosphericBoundaryLayerProperties` (`z0` and `zGround` as
+constants). The inlets run as OpenFOAM 13's `atmBoundaryLayerInlet*` with
+OpenFOAM 14's profile: U from `max(z - zGround + z0, z0)` and, with
+`Ulower`, `Ulower` added to U and `kLower`/`epsilonLower` below the ground.
+Gate `of14Atmospheric`.
+
+A `surfaces` field function starts from `defaultValue` and, for each
+cylinder, sphere or plane in turn, blends the field towards the surface's
+`value` by the fraction of each cell inside it (of each face, for a
+`functionalFixedValue` patch). The fraction is OpenFOAM 14's: the cell cut
+on its edges at the zero level of the points' signed distances to the
+surface. Other surface types (box, triSurface) are refused. Gate
+`of14SurfacesField`.
 
 Gate `of14CaseSyntax` checks the syntax on a small channel against stored
 OpenFOAM 14 results.
@@ -947,6 +1095,81 @@ Checked against OpenFOAM 13: SnakeRiverCanyon with tight solvers, 3 steps,
 1e-11 (with the tutorial's GAMG at 1e-8 the two codes' solver paths
 differ by 2 cm out of 50 m); gate foundationMovingMesh (SBRStress and
 Laplacian solvers on a box pressed onto a wavy terrain) 1e-15.
+
+### XiFluid (OpenFOAM 14)
+
+OpenFOAM 14's XiFluid holds two gas thermos, the unburnt gas
+(`physicalProperties.u`, `T.u`, `h.u`) and the burnt gas
+(`physicalProperties.b`, `T.b`, `h.b`), and their mixture by the regress
+variable b (c = 1 - b): rho = 1/(b/rho_u + c/rho_b), psi alike, mu = b mu_u
++ c mu_b. The momentum and pressure equations are isothermalFluid's with the
+mixture; the pressure corrector's `correctRho(p - p0)` adds psi dp to each
+gas's density. Each step's thermophysical predictor:
+
+- at ignition (bXiIgnited: the first step) the burnt gas takes h.b = h.u +
+  hf_u - hf_b;
+- b: an implicit predictor, upwind on alphaPhi.u = phi + phiSt (phiSt =
+  interpolate(rho_u Su Xi) nf), with the stabilising sink rho_u Su Xi mgbStab
+  max(bMin - b, 0), then OpenFOAM 14's MULES corrector with a density, the
+  `div(phi,b)` scheme's flux corrections of phi and phiSt limited together;
+- alphaPhi.u becomes the corrected b flux and alphaPhi.b = phi - alphaPhi.u;
+- h.u and h.b: ddt(b rho h) + div(alphaPhi, h) + the stabilisation where b
+  (or c) is below bMin + the kinetic energy and pressure work terms, with the
+  b equation's source moving enthalpy (h.u + hf_u - hf_b) from one gas to
+  the other;
+- the thermo correction (both gases, then the mixture).
+
+With RAS the flame diffusivity is rho nut (b's laplacian), the
+stabilisation uses rho (nut + nu_gas), and each gas's heat flux is its
+unityLewisEddyDiffusivity (the default; `Prt` from
+`constant/thermophysicalTransport.u` or `.b`, default 1): alphat.u =
+rho_u nut/Prt, computed at the start of each step, with alphaEff = kappa/Cp
++ alphat. The `equilibrium` Xi model sets Xi = 1 + profile (XiEq - 1) after
+the b solve, with a `constant` XiEq and the `uniform`, `linear` (1 + 2 s
+(0.5 - b)) or `cubic` (1 + s (2 (0.5 - b))^3) profile, s = `XiShapeCoeff`
+(default 1).
+
+The `transport` Xi model solves ddt(rho, Xi) + div(phi + phiSt, Xi) -
+Sp(div(phiSt), Xi) - laplacian(Db, Xi) = rho R - Sp(rho (R - G), Xi), with R
+= GEta XiEqEta/(XiEqEta - 0.999), XiEq* = R/(R - GEta), XiEq = 1 + profile
+(XiEq* - 1) and G = R (XiEq - 1)/XiEq, the strain-rate reduction rho max((n
+& n) tr(grad U) - n & grad U & n, 0) (default on), then Xi >= 1 and Xi <= 2
+XiEqEta. It reads `0/Xi` and writes Xi. The `Gulder` XiEq is 1 + XiEqCoeff
+(0.62) sqrt(u'/max(Su, SuMin)) Re_eta, with u' = sqrt(2/3 k) and the
+Kolmogorov time sqrt(|mu_u/(rho_u epsilon)|) (`SuMin` defaults to 1% of the
+initial mean Su); the `KTS` generation rate is GEtaCoeff (0.28) over that
+time. The `Gulder` unstrained flame speed is W Phi^eta exp(-xi (Phi -
+1.075)^2) (T_u/300)^alpha (p/1.013e5)^beta, on cells and patches, its
+coefficients from the `fuel` sub-dictionary and Phi from
+`physicalProperties.u`; the `RaviPetersen` speed is v1912's correlation
+(its equivalence-ratio points named `PhiPoints`), also on cells and patches. `constantbXiIgnition` adds the sink rho_u
+strength/(duration (b + 0.001)) on its cell zone while igniting, and
+`bXiKernelCorr` the kernel-propagation sink rho_u Su Xi max(Ak f(b)/Vkd -
+mgb/max(b, bMin), 0) with a `cylindrical`, `spherical` or `planar` kernel
+area, both as OpenFOAM 14. The heat of formation that moves with the b
+source is each gas's ha - hs at standard conditions (janaf keeps it in its
+polynomial).
+
+Supported so far: laminar flow and RAS models (turbulence on or off),
+uHomogeneous/bHomogeneous gases, the `unstrained` laminar flame speed with
+the `constant`, `Gulder` and `RaviPetersen` models, `uniformConstant`, `equilibrium` and
+`transport` Xi (constant or Gulder XiEq, KTS generation), `bXiIgnited`,
+`constantbXiIgnition` and `bXiKernelCorr` ignition, Euler time stepping,
+serial runs. Periodic ignition (`period`, `combustionDuration`), the
+curvature and differential-propagation Xi reductions and other models are
+refused. The 1Dlaminar, 1D and moriyoshiHomogeneous (propane and hydrogen)
+tutorials match OpenFOAM 14: their first step to round-off; later steps of 1Dlaminar within OpenFOAM
+14's own spread when its initial pressure is perturbed by 1e-15, 1D to 1e-9
+over 20 steps with linear schemes (its limitedLinear schemes on
+near-uniform temperatures amplify round-off, in OpenFOAM 14 too), and
+moriyoshiHomogeneous to 2e-7 over 20 steps with OpenFOAM's sequential DILU
+order (`VELA_NATURAL_DIC=1`), below OpenFOAM 14's own spread after one step
+(1.7e-6 with the pressure perturbed by 1e-12; the hydrogen case 1e-6, equal
+to OpenFOAM 14's own spread over the same 20 steps). Gate `of14XiFluid` (a
+laminar flame, a RAS flame with turbulence off, and a turbulent kernel in a
+closed 2-D box with LaunderSharmaKE, transported Gulder/KTS Xi, the Gulder
+or RaviPetersen flame speed, janaf gases, timed ignition and the kernel
+correction).
 
 ### XiFluid (OpenFOAM 13)
 
@@ -1657,7 +1880,30 @@ overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
   notice on a static mesh (v2412 stops there). The movingCone tutorial
   matches v2412 to 8e-13 over its 600 steps (gate
   `v2412SolidMovingCone`), and with its mesh held still to 1e-13 with
-  PIMPLE, SIMPLE and a `betavSolid`.
+  PIMPLE, SIMPLE and a `betavSolid`. A steady run ends, as OpenFOAM's
+  `simpleControl`, after the first iteration in which the first initial
+  residual of every field named in `SIMPLE` `residualControl` is below its
+  tolerance (that iteration is written).
+- **Multi-material solids (OpenFOAM v2606 `pureZoneMixture`)** in solidFoam:
+  `thermoType { type heSolidThermo; mixture pureZoneMixture; ... }` with one
+  sub-dictionary of `mixture` per cellZone (and `none` for cells in no
+  zone; a later zone wins where zones overlap), isotropic or `constAnIso`
+  transport. The energy equation is v2606's: `fvm::laplacian(alpha, h) -
+  fvc::laplacian(alpha, h) + fvc::laplacian(kappa, T)`, anisotropic solids
+  with face tensors whose normal part is the harmonic mean of the two cells'
+  `n & aniAlpha & n` (times Cp for kappa). Its boundary flux follows the
+  walls' just-updated coefficients, as OpenFOAM's. Walls with
+  `externalWallHeatFluxTemperature` take `kappaMethod
+  directionalSolidThermo` (`alphaAni aniAlpha`, the conductivity along the
+  wall normal) and `h`/`q` as constant PatchFunction1s. Serial runs on a
+  static mesh without `betavSolid`; refused otherwise. The v2606
+  multiSolidWithAnisoConduction tutorial matches v2606 to 5e-15 with tight
+  linear solves (its GAMG solves stop at slightly different points, so
+  SIMPLE converges one iteration later), and gate `v2606MultiSolidAniso`
+  (four materials with different Cp on skewed blocks) to 5e-15 and the
+  same converged iteration. A case needs a v2412-or-later banner in
+  `system/controlDict` (the tutorials have one) so `hConst` takes v2412's
+  `Tref` default of Tstd.
 
 - **acousticFoam** (the acoustic pressure wave equation
   `d2dt2(pa) - c0^2 laplacian(pa) = 0`, `c0` from
@@ -1919,6 +2165,28 @@ overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
   sub-dictionary of `faSolution` is read (v2412 recalculates a cached area
   gradient whenever its field changed, so it changes nothing). The
   liquidFilmFoam cylinder tutorial matches v2412.
+- **Immersed moving bodies on a film (OpenFOAM v2606
+  `kinematicThinFilmIBM`)**: `liquidFilmModel kinematicThinFilmIBM` reads
+  the bodies from `constant/regionFaIBMProperties`, one sub-dictionary per
+  body with a closed `surface` (Wavefront OBJ, `<constant>/...`), a
+  `solidBodyMotionFunction` and optional `solveType` (`direct`, the
+  default, or `invDistance`) and `stencilRadiusFactor` (1.5). Each step
+  the bodies move, film faces whose centres lie inside a body take its
+  velocity, the faces next to them a blend of the body velocity at the
+  nearest surface point and the film velocity interpolated from the film
+  faces within the stencil radius of a point outside it, and the momentum
+  equation gets v2606's forcing `(UEqn(Ustar) - rhs) & Ustar` on those
+  faces. Writes `Ustar` under `<time>/finite-area/` and `faceType` (the
+  last body's 0 film, 1 forcing, 2 inside) in the time directory, as
+  v2606. v2606's `sine` and `cosine` Function1s are integrable (it takes
+  the other wave form at the two ends, without the 1/(2 pi frequency)
+  factor), which `rotatingMotion` uses; earlier releases refuse them there.
+  The windshield tutorial matches v2606 to the 6 written digits over its
+  first 500 steps, and gate `filmIbmV2606` (two bodies, sine and constant
+  rotation, both stencil weightings, rain absorbed by the film) to 5e-11.
+  `makeFaMesh` matches `polyMeshPatches` against patch groups too, as
+  OpenFOAM does (the tutorial lists the group `wall`). Refused: decomposed
+  runs, surfaces with line elements and paths not under the case.
 
 ## Where newer releases compute something else
 

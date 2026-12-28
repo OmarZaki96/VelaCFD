@@ -27,6 +27,7 @@
 #include "vela/lagrangian/random.hpp"
 #include "vela/lagrangian/random13.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
+#include "vela/parallel/processor_patches.hpp"
 
 namespace vela::lagrangian {
 
@@ -104,6 +105,11 @@ private:
 
     void inflow(double deltaT);
     void move(double deltaT);
+    // The rest of a parcel's step; transfer: it stopped on a processor face.
+    void track(DsmcParcel& p, double deltaT, bool& keep, bool& transfer);
+    void transferParcels(std::vector<DsmcParcel>& onProcessorFaces, double deltaT);
+    // Processor patch values: the neighbouring processor's cell values.
+    void swapProcessorValues(DsmcField& f) const;
     void hitWallPatch(DsmcParcel& p, double deltaT);
     void wallInteraction(DsmcParcel& p, label patch, label patchFace);
     void collisions(double deltaT);
@@ -161,6 +167,8 @@ private:
     // arrives on the patch is rotated by it)
     std::vector<Tensor> cyclicForwardT_;
     std::vector<char> cyclicRotational_;
+    // Decomposed runs: the processor patches.
+    std::vector<parallel::ProcessorPatch> procPatches_;
 };
 
 }  // namespace vela::lagrangian

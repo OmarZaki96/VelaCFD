@@ -1,1 +1,0 @@
-- `vela checkMesh -writeAllFields` and `-writeFields` with any of OpenFOAM v2412's mesh-quality fields (faceWeight, skewness, cellDeterminant, aspect ratios, cellShapes, volumes, tet and pyramid volumes, cellRegion, wallDistance, cellZone, faceZone), plus `-time` / `-latestTime` (moved points included).

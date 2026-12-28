@@ -1,1 +1,0 @@
-- `VELA_NATURAL_DIC=1` (CPU builds) now also runs the `GaussSeidel`/`symGaussSeidel` sweeps of `smoothSolver` in natural cell order, as OpenFOAM: pimpleFoam pitzDaily (49k cells) U, k and epsilon solves take OpenFOAM's sweep counts instead of about twice as many.

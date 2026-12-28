@@ -1,1 +1,0 @@
-- v2412 cases that set `useImplicit true` on a cyclicAMI or cyclicACMI patch field (the implicitAMI tutorial) are now refused by name, instead of running with the interpolated coupling and differing from OpenFOAM.

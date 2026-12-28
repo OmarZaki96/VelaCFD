@@ -1,1 +1,0 @@
-- OpenFOAM v2412 surface film forms: the contact angle `normal` distribution with v2412's keys (`mu`, `sigma`) and sampling, `RosinRammler` with `lambda` in the film's `drippingInjection`, the `filmFlux` function object, and `surfaceFieldValue` in the film region. v2412's rivuletPanel tutorial now runs and matches v2412.

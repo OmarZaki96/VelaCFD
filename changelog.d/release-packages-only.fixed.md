@@ -1,0 +1,1 @@
+- The release workflow gives the package builds 150 minutes (the CUDA build of v0.10.0 was cancelled at 90) and takes a `packages_only` input (`cpu` or `cuda`) that builds one flavour from an existing tag and attaches it to that release.

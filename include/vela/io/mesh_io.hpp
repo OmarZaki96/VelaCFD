@@ -112,6 +112,12 @@ void writePointMeshBoundary(const std::string& path, const std::vector<PointBoun
 std::vector<label> parseLabelList(const TokenList& tokens, const std::string& where);
 std::vector<std::pair<label, Vec3>> parsePointConstraints(const TokenList& tokens, const std::string& where);
 
+// Whether a cyclicAMI patch written with v2412's createAMIFaces (split
+// faces) may be read: as its faces only (PatchCoupling::amiSplitRead,
+// srcSize/tgtSize kept, no partners), for reconstructPar. Off by default:
+// the solvers refuse such meshes. Per thread.
+void setReadSplitAmiFaces(bool on);
+
 // Read only the boundary file.
 std::vector<PatchInfo> readBoundary(const std::string& polyMeshDirectory, std::vector<Patch>* patches = nullptr);
 

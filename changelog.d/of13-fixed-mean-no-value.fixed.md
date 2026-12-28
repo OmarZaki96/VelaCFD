@@ -1,1 +1,0 @@
-- `fixedMean` without a `value` entry starts from the scaled cell values, as OpenFOAM 13 evaluates it at construction (it started from zero, which set `limitPressure`'s factors to zero and gave NaN in OpenFOAM 13's `helmholtzResonance`, which now matches).

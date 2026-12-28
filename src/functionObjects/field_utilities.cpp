@@ -19,17 +19,19 @@
 #include <limits>
 #include <map>
 #include <ostream>
+#include <regex>
 #include <stdexcept>
 
 #include "types.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/core/platform.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/fv/mrf.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
-#include "vela/core/platform.hpp"
 
 namespace vela::functionObjects {
 
@@ -350,6 +352,136 @@ void ZeroGradient::write() {
     if (log_) host_.log() << "\n";
 }
 
+// ============================================================== relativeVelocity
+
+namespace {
+
+// Angular velocity vector from axis and omega [rad/s] | rpm | n [rev/s].
+Vec3 specifiedOmega(const io::Dictionary& d) {
+    Vec3 axis = d.get<Vec3>("axis");
+    const scalar len = mag(axis);
+    if (len > 0) axis = axis / len;
+    scalar w = 0;
+    if (d.readIfPresent("omega", w)) {
+    } else if (d.readIfPresent("rpm", w)) {
+        w *= 2 * M_PI / 60;
+    } else if (d.readIfPresent("n", w)) {
+        w *= 2 * M_PI;
+    } else {
+        w = d.get<scalar>("omega");  // the missing-entry error names omega
+    }
+    return w * axis;
+}
+
+}  // namespace
+
+RelativeVelocity::RelativeVelocity(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    const std::string bg = dict.getOrDefault<std::string>("backgroundMode", "zero");
+    if (bg == "specified") {
+        background_ = Background::specified;
+        refVelocity_ = dict.get<Vec3>("refVelocity");
+    } else if (bg == "copy") {
+        background_ = Background::copy;
+    } else if (bg != "zero") {
+        // OpenFOAM warns and keeps zero for an unknown name.
+        io::notices().ignored(dict, "backgroundMode",
+                              "relativeVelocity: unknown backgroundMode " + bg + ", using zero");
+    }
+    UName_ = dict.getOrDefault<std::string>("U", "U");
+    resultName_ = dict.getOrDefault<std::string>("result", "U_relative");
+    const std::string mode = dict.get<std::string>("rotationMode");
+    if (mode == "MRF") {
+        mrf_ = true;
+        if (!fv::activeMrfZones())
+            throw std::runtime_error(dict.path() + ": rotationMode MRF but the case has no MRF zones");
+    } else if (mode == "specified") {
+        const io::Dictionary& spec = dict.subDict("specified");
+        if (spec.findEntry("origin")) {
+            specs_.push_back(
+                {spec.get<Vec3>("origin"), specifiedOmega(spec), spec.getOrDefault<std::string>("zone", "")});
+        } else {
+            for (const io::Entry* e : spec.entries()) {
+                if (!e->isDict()) {
+                    io::notices().ignored(spec, e->keyword(), "relativeVelocity: not a dictionary");
+                    continue;
+                }
+                const io::Dictionary& c = e->dict();
+                specs_.push_back(
+                    {c.get<Vec3>("origin"), specifiedOmega(c), c.getOrDefault<std::string>("zone", e->keyword())});
+            }
+        }
+        if (specs_.empty()) throw std::runtime_error(dict.path() + ": no entries in the 'specified' sub-dictionary");
+    } else if (mode == "solidBodyRotation") {
+        io::refuse("functionObjects",
+                   dict.path() + ": relativeVelocity rotationMode solidBodyRotation is not supported");
+    } else {
+        throw std::runtime_error(dict.path() + ": rotationMode " + mode + " (specified | MRF | solidBodyRotation)");
+    }
+    if (log_) {
+        host_.log() << "relativeVelocity " << name_ << ":\n    mode:" << mode << "\n    background:"
+                    << (background_ == Background::zero   ? "zero"
+                        : background_ == Background::copy ? "copy"
+                                                          : "specified")
+                    << "\n\n";
+    }
+}
+
+void RelativeVelocity::execute() {
+    const fv::FvContext& ctx = host_.context();
+    const fv::volVectorField* U = vectorField(UName_);
+    if (!U) throw std::runtime_error("function object " + name_ + ": field " + UName_ + " not found");
+    if (!result_) {
+        result_ = std::make_unique<fv::volVectorField>(ctx, resultName_, Vec3{}, "calculated");
+        dims_ = dimensionsOf(UName_);
+        publish(*result_, &dims_);
+    }
+    const std::vector<Vec3> u = U->internal().toHost();
+    const std::vector<Vec3> cc = computeGeometry(host_.polyMesh()).cellCentres;
+    const std::size_t n = u.size();
+    std::vector<Vec3> r(n, background_ == Background::specified ? refVelocity_ : Vec3{});
+    if (background_ == Background::copy) r = u;
+    auto apply = [&](label c, const Vec3& o, const Vec3& w) { r[c] = u[c] - cross(w, cc[c] - o); };
+    if (mrf_) {
+        const auto frames = fv::activeMrfZones()->frames(host_.time());
+        for (const auto& f : frames)
+            for (label c : f.cells) apply(c, f.origin, f.Omega);
+        if (frames.empty())
+            host_.log() << "--> FOAM Warning : relativeVelocity " << name_ << ": No MRF zones applied\n";
+    } else {
+        const auto& zones = host_.caseRef().meshExtras().cellZones;
+        for (const Spec& sp : specs_) {
+            if (sp.zone.empty()) {
+                for (std::size_t c = 0; c < n; ++c) apply(static_cast<label>(c), sp.origin, sp.omega);
+                continue;
+            }
+            // wordRe: a regular expression when it has regex characters.
+            const bool isRe = sp.zone.find_first_of(".*+?|()[]{}^$\\") != std::string::npos;
+            std::regex re;
+            if (isRe) re = std::regex(sp.zone);
+            bool any = false;
+            for (const io::Zone& z : zones) {
+                if (!(z.name == sp.zone || (isRe && std::regex_match(z.name, re)))) continue;
+                any = true;
+                for (label c : z.labels) apply(c, sp.origin, sp.omega);
+            }
+            if (!any)
+                host_.log() << "--> FOAM Warning : relativeVelocity " << name_
+                            << ": No cellZones matches for name: " << sp.zone << "\n";
+        }
+    }
+    result_->setInternal(r);
+    const FvMeshView m = ctx.mesh().view();
+    ownerCopy(m, ctx.nInternalFaces(), result_->boundary().size(), result_->internal().data(),
+              result_->boundary().data());
+}
+
+void RelativeVelocity::write() {
+    if (!result_) return;
+    if (log_) host_.log() << "relativeVelocity " << name_ << " write: " << resultName_ << "\n";
+    writeField(solvers::toFieldData(*result_, dims_, "zeroGradient"));
+}
+
 // ============================================================== surfaceInterpolate
 
 SurfaceInterpolate::SurfaceInterpolate(Host& host, std::string name, const io::Dictionary& dict)
@@ -535,6 +667,18 @@ TimeInfo::TimeInfo(Host& host, std::string name, const io::Dictionary& dict, boo
 }
 
 void TimeInfo::execute() {}
+
+void TimeStep13::write() {
+    DatFile& f = file("timeStep");
+    if (!headerWritten_) {
+        f.header("Time step");
+        f.columnsUnpadded({"deltaT"});
+        headerWritten_ = true;
+    }
+    f.time(host_.timeName());
+    f << host_.deltaT();
+    f.endRow();
+}
 
 void TimeInfo::write() {
     if (foundation_) {

@@ -4,17 +4,18 @@ VelaCFD is a single executable, `vela`. Pick one of the ways below; all
 of them give the same `vela` as a build from source (see the
 [README](../README.md#building)).
 
-> **Tested so far (0.8.0):** the CPU `.deb` is installed and run on the
-> icoFoam cavity. The CUDA `.deb` is installed and run on that case on an
-> NVIDIA A100, and every output file is byte-identical to a source build.
-> The released Windows zip runs that case on Windows (GitHub's
-> `windows-latest` runner) with the same fields as Linux, and every release
-> now repeats that check. The images only start `vela -help`. Please report problems on the
+> **Tested for 0.9.0:** the CPU `.deb` is installed and runs the icoFoam
+> cavity with the same fields as a source build. The CUDA `.deb` is installed on an
+> NVIDIA A100 and gives solver output identical, line for line, to a source build on
+> pitzDailyLaminar, at about 1M cells and on a small mesh. The Windows zip runs
+> the cavity on Windows (GitHub's `windows-latest` runner) with the same fields as Linux,
+> and every release repeats that check. The images only start `vela -help`.
+> Please report problems on the
 > [issue tracker](https://github.com/OmarZaki96/VelaCFD/issues).
 
 ## Linux package (Ubuntu 24.04)
 
-From 0.8.0, each [release](https://github.com/OmarZaki96/VelaCFD/releases) has two packages, built on Ubuntu 24.04 for x86-64:
+From 0.8.0, each [release](https://github.com/OmarZaki96/VelaCFD/releases) has two packages, built on Ubuntu 24.04 for x86-64 (for 0.10.0 the NVIDIA package and its container image are still to come: use 0.9.0 or a source build for a GPU until they are attached):
 
 | Package | Runs on | Needs |
 |---|---|---|
@@ -22,7 +23,7 @@ From 0.8.0, each [release](https://github.com/OmarZaki96/VelaCFD/releases) has t
 | `velacfd-<version>-linux-x86_64-cpu.deb` | any x86-64 CPU (OpenMP) | nothing |
 
 ```bash
-sudo apt install ./velacfd-0.8.0-linux-x86_64-cuda.deb
+sudo apt install ./velacfd-0.9.0-linux-x86_64-cuda.deb
 vela -help
 ```
 

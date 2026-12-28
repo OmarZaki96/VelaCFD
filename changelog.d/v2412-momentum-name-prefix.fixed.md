@@ -1,1 +1,0 @@
-- The momentum function object reads OpenFOAM v2412's `useNamePrefix` (it only renames fields that neither OpenFOAM nor Vela writes), so `-strict` no longer refuses the kivaTest, pipeCyclic and pisoFoam cavity tutorials over it.

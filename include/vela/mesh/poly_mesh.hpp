@@ -31,7 +31,14 @@ struct PatchCoupling {
     // cyclicAMI options
     scalar lowWeightCorrection{-1};  // < 0: off (OpenFOAM default)
     std::string nonOverlapPatch;     // cyclicACMI: the blockage patch
-    bool hasScale{false};            // cyclicACMI (v2412): a `scale` PatchFunction1
+    // cyclicACMI (OpenFOAM v2412): the boundary-file entry of a `scale`
+    // PatchFunction1 of time (the patch dictionary), which multiplies the
+    // overlap mask; the owner's scales both halves. acmiScaleValue is its
+    // value at the current time, set by the solver (fv::AcmiScales); < 0
+    // while unset (the geometry refuses then).
+    std::shared_ptr<const io::Dictionary> acmiScale;
+    mutable scalar acmiScaleValue{-1};
+    bool hasScale{false};  // cyclicACMI (v2412): a `scale` PatchFunction1
     // The boundary-file entry holding `scale` (its PatchFunction1 is built
     // by the solvers that rescale the overlap in time, fv/acmi_scaling).
     std::shared_ptr<const io::Dictionary> scaleOwner;
@@ -56,6 +63,25 @@ struct PatchCoupling {
     mutable bool hasGeometryHash{false};
     int nSectors{0};
     int maxIter{36};
+    // OpenFOAM v2412 createAMIFaces (dynamicMotionSolverFvMeshAMI): the
+    // faces of a cyclicAMI pair are split so that each face meets one face
+    // of the neighbour (a copy of a face per extra overlap, after the
+    // original faces). amiPartner gives, per face, the neighbour patch face
+    // it meets; amiFaceAreas the face's area vector, which replaces the
+    // one from its points once the cells are built (the cells keep the
+    // copies' raw geometry, as v2412's). Empty: not split.
+    std::vector<label> amiPartner;
+    std::vector<Vec3> amiFaceAreas;
+    // Decomposed runs: amiPartner indexes the neighbour patch gathered over
+    // all processes (process order, each process's faces in its order), and
+    // the patch is split on every process (also where it has no faces).
+    bool amiPartnerGlobal{false};
+    // Read from a mesh written with createAMIFaces (reconstructPar only).
+    bool amiSplitRead{false};
+    // The number of original faces, and srcSize/tgtSize as v2412 writes
+    // them (the owner side's source and target sizes, 0 on the neighbour).
+    label amiOriginalSize{0};
+    label amiSrcSize{0}, amiTgtSize{0};
 };
 
 // Sampling settings of a mappedPatch / mappedWall patch (boundary-file
@@ -75,6 +101,10 @@ struct PatchMapping {
     std::string sampleRegion;
     std::string samplePatch;
     std::string offsetMode;  // uniform / nonuniform / normal
+    // OpenFOAM 13 mappedInternal (meshSearch::findCell, indexedOctree
+    // findInside): a point on a face shared by two cells samples the
+    // lower-numbered one, not the one with the nearer centre.
+    bool lowestCell{false};
     Vec3 offset{};
     std::vector<Vec3> offsets;
     scalar distance{0};

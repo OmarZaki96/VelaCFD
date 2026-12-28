@@ -53,7 +53,9 @@ inline std::vector<PairEntry> pairTable(const io::Dictionary& d, const std::stri
         p.first = t[i + 1].text;
         p.kind = t[i + 2].text;
         p.second = t[i + 3].text;
-        if (p.kind != "in" && p.kind != "and") bad();
+        // "disp": an OpenFOAM 13 displaced interface (its dict names the
+        // displacing phase); only the drag table has them.
+        if (p.kind != "in" && p.kind != "and" && p.kind != "disp") bad();
         i += 5;
         if (values) {
             if (i >= t.size() || !t[i].isNumber()) bad();

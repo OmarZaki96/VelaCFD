@@ -1,1 +1,0 @@
-- OpenFOAM v2412's `vibrationShell` acoustic pressure condition with its `KirchhoffShell` plate on a finite-area mesh (`clampedPlate` edges, sub-cycling, `f0`/`f1`/`f2` damping), and the `externalFileSource` finite-area option reading an ensight pressure series with filtering and planar mapping (the obliqueAirJet main tutorial). Gate `v2412VibrationShell`.

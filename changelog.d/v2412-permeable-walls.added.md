@@ -1,1 +1,0 @@
-- OpenFOAM v2412 interFoam phase-permeable walls: `prghPermeableAlphaTotalPressure` (p_rgh) and `permeableAlphaPressureInletOutletVelocity` (U), as in the damBreakPermeable tutorial.

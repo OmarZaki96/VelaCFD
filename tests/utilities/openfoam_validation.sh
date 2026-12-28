@@ -858,6 +858,23 @@ EOF
     write_dpd "$D/pitzDaily/system/decomposeParDict" hierarchical "2 2 1"
     decompose_pair decompose_pitzDaily "$D/pitzDaily" pass
 
+    # A value entry that differs from the Function1 at the start time:
+    # uniformFixedValue keeps it (its mapping constructor maps the value),
+    # uniformTotalPressure takes p0 at the start time (it does not map).
+    rm -rf "$D/pitzValue" && cp -r "$D/pitzDaily" "$D/pitzValue" && rm -rf "$D/pitzValue"/processor*
+    python3 - "$D/pitzValue" <<'PVEOF'
+import re, sys
+d = sys.argv[1]
+for f, patch, rep in (('0/U', 'inlet', 'type uniformFixedValue; uniformValue table ((0 (5 0 0)) (10 (15 0 0))); '
+                       'value uniform (10 0 0);'),
+                      ('0/p', 'outlet', 'type uniformTotalPressure; p0 table ((0 40) (10 60)); value uniform 50;')):
+    s = open(d + '/' + f).read()
+    s, n = re.subn(r'(\n\s*' + patch + r'\s*\{)[^}]*\}', r'\1 ' + rep + ' }', s, count=1)
+    assert n == 1, f
+    open(d + '/' + f, 'w').write(s)
+PVEOF
+    decompose_pair decompose_valueEntries "$D/pitzValue" pass
+
     # Time-varying Function1 entries, written in their v1912 form with the
     # value evaluated at the field's time: uniformTotalPressure p0 table
     # (gamma 1 without psi), uniformFixedValue sine, csvFile (dictionary and
@@ -12150,8 +12167,8 @@ pd_pair() {  # name input-dir expect args... (PD_VELA_ARGS replaces vela's args)
         echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
     local ok=1 res
     res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.pd) || ok=0
-    # The log from "Feature:" on (OpenFOAM's banner and "Create mesh" lines dropped).
-    if ! diff <(sed -n '/^Feature:/,$p' "$WORK/$name.of/log.pd") "$WORK/$name.vela/log.pd" >/dev/null; then
+    # The log from "Create time" on (OpenFOAM's banner dropped).
+    if ! diff <(sed -n '/^Create time/,$p' "$WORK/$name.of/log.pd") <(sed -n '/^Create time/,$p' "$WORK/$name.vela/log.pd") >/dev/null; then
         ok=0; res="$res
 log differs"
     fi

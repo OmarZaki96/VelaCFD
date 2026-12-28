@@ -67,6 +67,11 @@ public:
     // writeInterval of runTime writes, maxDeltaT) are then in user time and
     // converted; value() is in seconds, timeName() in user time.
     RunTime(const io::ControlDict& control, double startTime, long long startIndex = 0, double userScale = 1);
+    // OpenFOAM 13/14 Time::beginTime (controlDict, else the start time's
+    // uniform/time, else the start time, in user time): runTime writes count
+    // from it, so a restart keeps the first run's write schedule.
+    void setBeginTime(double userBegin);
+    double beginTime() const { return begin_ * userScale_; }
     // A restart with adjustTimeStep: the time step and the previous one, as
     // written in <time>/uniform/time.
     void setRestartDeltaT(double dt, double dt0) {
@@ -136,7 +141,9 @@ private:
 
     io::ControlDict control_;
     double userScale_ = 1;
+    int basePrecision_ = 6;  // controlDict timePrecision (OpenFOAM 13's tolerance)
     double start_, t_, dt_, dt0_, lastDt_ = 0;
+    double begin_ = 0;  // write-schedule origin (start_ unless setBeginTime)
     double initDt_ = 0, writtenDt0_ = 0;
     long long index_, startIndex_;
     long long writeTimeIndex_ = 0;
@@ -157,6 +164,9 @@ private:
 // solver's initial points, kept across rebuilds (layer_topology.cpp).
 struct LayerTopology;
 struct MeshToMeshChanger;
+// dynamicMotionSolverFvMeshAMI: the original mesh and the motion's
+// reference points, kept across rebuilds (mesh_refinement.cpp).
+struct AmiTopology;
 
 struct ResumeState {
     ResumeState();
@@ -165,6 +175,7 @@ struct ResumeState {
     std::shared_ptr<MeshRefinement> refinement;
     std::shared_ptr<LayerTopology> layers;
     std::shared_ptr<MeshToMeshChanger> meshToMesh;
+    std::shared_ptr<AmiTopology> amiTopology;
     std::shared_ptr<const io::CaseOverlay> overlay;
     long long nIterations = 0;
     scalar cumulativeContErr = 0;
@@ -288,6 +299,10 @@ struct CnDdt0 {
     // use in a step other than this one (the creation step; the run's start
     // step for a field read on a restart, whose start is -2).
     long long index = -1;
+    // OpenFOAM v2412 also stamps the DDt0Field with the time index when it
+    // evaluates it, so ddt0 advances once per step, at its first use; this
+    // is the step of that evaluation (v2412 cases only).
+    mutable long long evaluated = -1;
 };
 // An old-old time level kept outside a VolField: OpenFOAM creates it as a
 // copy of the old level when a ddt scheme first asks for it, and shifts it
@@ -357,6 +372,9 @@ public:
     void mppicImplicitPacking(lagrangian::ImplicitPackingData& d, const fv::volScalarField& rhoc,
                               const std::string& cloudName);
     virtual int run() = 0;
+    // Frees what only the set-up needed before the time loop starts: the
+    // mesh's host copy of its geometry (FvMesh::releaseHostGeometry).
+    void releaseSetupMemory();
 
     // Public only because it holds extended __device__ lambdas (nvcc
     // refuses those in private or protected member functions).
@@ -479,6 +497,11 @@ public:
     // and the coefficients of a use of ddt scheme `term` in this step.
     bool crankNicolson(const std::string& term) const;
     CnStep cnStep(const std::string& term, long long start, long long index) const;
+    // The same for a kept ddt0: in v2412 cases `evaluate` is true at most
+    // once per time step, and a call with `evaluates` (the caller advances
+    // ddt0 when `evaluate` is true) uses it up.
+    template <class T>
+    CnStep cnStep(const std::string& term, const CnDdt0<T>& z, bool evaluates = true) const;
     // (a flux key, ddtCorrDdt0(phi) or ddtCorrDdt0(phi.<phase>), lives on
     // all faces).
     CnDdt0<scalar>& cnScalar(const std::string& key, label nb);
@@ -512,6 +535,9 @@ public:
     // The same from another dictionary's `functions` (the entries of one
     // region of a multi-region case).
     void startFunctionObjects(const io::Dictionary& controlDict);
+    // After the function objects' start-time execution (OpenFOAM 13/14
+    // executeAtStart), before the first time step.
+    virtual void functionObjectsStarted() {}
     void executeFunctionObjects();
     // Adaptive refinement: hands the function objects (released from this
     // mesh, their fields mapped by `map`) to the rebuilt solver, which
@@ -573,6 +599,10 @@ public:
     Array<scalar> correctedMeshPhi_;
     void remapStitchedFaceFields(const NonConformalStitchLayout& before, const NonConformalStitchLayout& after,
                                  double deltaT);
+    // The derived solver's own face fields mapped across a new stitch (the
+    // fluxes conservatively, the face velocities by value): the Euler
+    // phases' fluxes and face velocities.
+    virtual void remapSolverStitchedFaceFields(const NonConformalStitchLayout&, const NonConformalStitchLayout&) {}
     // OpenFOAM CorrectPhi: phi made divergence free by a pcorr Laplacian
     // (the compressible solvers: by a pcorr equation with psi ddt(pcorr)).
     virtual void correctPhiAfterMotion();
@@ -606,7 +636,8 @@ public:
     // fvc::meshPhi(U) once). With a Crank-Nicolson ddt(U) the solvers call it
     // wherever OpenFOAM updates U's boundary coefficients.
     // Returns whether U has such a patch.
-    bool updateMovingWallVelocity(bool atRest = false);
+    // (field: another velocity than U, e.g. an Euler phase's)
+    bool updateMovingWallVelocity(bool atRest = false, fv::volVectorField* field = nullptr);
     bool stitchedOriginalPatch(label i) const;
     void stitchedWallVelocity(label i, double dt, Array<Vec3>& up);
     // OpenFOAM's updateCoeffs/evaluate cycle of movingWallVelocity with a
@@ -683,6 +714,13 @@ public:
     bool meshToMeshActive() const { return meshToMesh_ != nullptr; }
     // Writes the swapped mesh at the first write time after a swap.
     void writeMeshToMeshMesh() const;
+    // ---- split cyclicAMI faces (v2412 dynamicMotionSolverFvMeshAMI) ----
+    void createAmiTopology();
+    // Start of a time step: the AMI of the original faces at the new
+    // points, the mesh with the faces split 1-to-1 (at the current points).
+    // True: run() must return (the solver is rebuilt as for refinement).
+    bool changeAmiTopology();
+    void writeAmiMesh() const;
     // Fields of the snapshot a rebuilt solver starts from (the written
     // fields plus solver state that is not written, e.g. interFoam's rAU).
     virtual void snapshotExtraData(std::vector<io::FieldData>& /*data*/) const {}
@@ -806,6 +844,15 @@ protected:
     // The phaseForces function object's fields of one phase (reacting
     // Euler solvers); false if the solver has none.
     virtual bool phaseForceFields(const std::string& /*phase*/, std::vector<io::FieldData>& /*out*/) { return false; }
+    // The wallBoilingProperty function object's field (OpenFOAM 13
+    // multiphaseEuler); false if the solver has none.
+    virtual bool phaseYPlusPatch(const std::string& /*phase*/, label /*patchi*/, scalar* /*out*/) const {
+        return false;
+    }
+    virtual bool wallBoilingPropertyField(const std::string& /*property*/, io::FieldData& /*out*/) const {
+        return false;
+    }
+    virtual bool phaseMapField(io::FieldData& /*out*/) const { return false; }
     // A population balance for the sizeDistribution function object.
     virtual bool populationBalanceView(const std::string& /*name*/,
                                        functionObjects::PopulationBalanceView& /*out*/) const {
@@ -988,6 +1035,7 @@ protected:
     std::shared_ptr<MeshRefinement> refinement_;
     std::shared_ptr<LayerTopology> layers_;
     std::shared_ptr<MeshToMeshChanger> meshToMesh_;
+    std::shared_ptr<AmiTopology> amiTopo_;
     bool topoChanged_ = false;
     bool resuming_ = false;
     std::unique_ptr<ResumeState> resumeOut_;
@@ -1060,6 +1108,21 @@ protected:
     std::vector<ActiveBaffle> activeBaffles_;
     void readActiveBaffles();
     void updateActiveBaffles();
+    // OpenFOAM v2412 cyclicACMI `scale` (a Function1 of time on the owner
+    // patch): readAcmiScales evaluates it at the start time before the
+    // geometry is built; once per time step, at the first momentum matrix,
+    // updateAcmiScales evaluates it at the new time and, when it changed,
+    // rescales the face areas of both halves and their nonOverlapPatches
+    // (cyclicACMIPolyPatch::updateAreas; cell volumes, weights and delta
+    // coefficients are kept, and so is the wall distance).
+    struct AcmiScale {
+        label patch = -1;
+        std::unique_ptr<fv::Function1<scalar>> fn;
+    };
+    std::vector<AcmiScale> acmiScales_;
+    long long acmiScaleTimeIndex_ = -1;
+    void readAcmiScales(double t0);
+    void updateAcmiScales();
     std::unique_ptr<fv::volVectorField> U_;
     // OpenFOAM 13 isothermalFluid's netForce: the relaxed net
     // pressure-buoyancy force of the last p_rgh corrector, which the next

@@ -30,7 +30,9 @@
 #   movingBox        overBuoyantPimpleDyMFoam movingBox, 5 steps
 #   rotatingSquare   overPimpleDyMFoam rotatingSquare (v2412 tutorial; stored
 #                    mesh, own dictionaries), 3 steps; rotatingSquareLimited
-#                    the same with limitedLinear, 2 steps
+#                    the same with limitedLinear, 2 steps; rotatingSquareSymmetry
+#                    with the walls a symmetry patch, 3 steps;
+#                    rotatingSquareRestart: 1 step, then 2 restarted from it
 # (The tutorial meshes: on coarser ones acceptors tie between donors.)
 # The listed fields must agree within 1e-8 of their largest reference value
 # (they agree to ~1e-11). VelaCFD runs with -strict.
@@ -340,6 +342,54 @@ rotatingSquare "$C" "Gauss linear" 3
 run "$C" overPimpleDyMFoam
 check "$C" 0.06 U p cellTypes
 
+# A restart: one step written, then two more from it. v2412's stencil reads
+# the start time's cellTypes as its old-time cell types (former holes that
+# become calculated turn interpolated or stay holes, as in a run that never
+# stopped). Must-fail control: the same restart without 0.02/cellTypes.
+C="$WORK/rotatingSquareRestart"
+echo "== rotatingSquareRestart"
+rotatingSquare "$C" "Gauss linear" 1
+run "$C" overPimpleDyMFoam
+sed -i 's/^startFrom .*/startFrom latestTime;/; s/^endTime .*/endTime 0.06;/; s/^writeInterval .*/writeInterval 1;/' \
+    "$C/system/controlDict"
+if [ "${MAKE_REFERENCE:-0}" != 1 ]; then
+    rm -rf "$WORK/rotatingSquareRestartNoTypes"
+    cp -r "$C" "$WORK/rotatingSquareRestartNoTypes"
+    rm -f "$WORK/rotatingSquareRestartNoTypes/0.02/cellTypes"
+fi
+run "$C" overPimpleDyMFoam
+check "$C" 0.06 U p cellTypes
+if [ "${MAKE_REFERENCE:-0}" != 1 ]; then
+    D="$WORK/rotatingSquareRestartNoTypes"
+    run "$D" overPimpleDyMFoam
+    mkdir -p "$WORK/ref/rotatingSquareRestart/0.06"
+    if python3 "$COMPARE" "$D/0.06" "$WORK/ref/rotatingSquareRestart/0.06" "$TOL" U p cellTypes > "$D/compare.txt"; then
+        echo "  must-fail control (restart without cellTypes): PASSED, so the gate cannot see them"
+        cat "$D/compare.txt"
+        FAILED=1
+    else
+        echo "  must-fail control (restart without cellTypes): detected (as required)"
+    fi
+fi
+
+# The same on 2 processors, against the same v2412 results: holes next to
+# live cells copy their value on one processor only (the ghost exchange
+# after it must run on every processor).
+if [ "${MAKE_REFERENCE:-0}" != 1 ] && command -v mpirun > /dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    D="$WORK/rotatingSquareParallel"
+    echo "== rotatingSquareParallel"
+    rotatingSquare "$D" "Gauss linear" 3
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+        'numberOfSubdomains 2;' 'method simple;' 'coeffs { n (2 1 1); }' > "$D/system/decomposeParDict"
+    (cd "$D" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+        "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+        { echo "decomposed vela failed in $D"; tail -20 "$D"/log.*; exit 1; }
+    CHECK_NAME=rotatingSquare check "$D" 0.06 U p cellTypes
+fi
+
 # limitedLinear limits on magSqr(U), a field result that v2412 interpolates
 # at the acceptors; 2 steps (from the 3rd a limiter flips on round-off).
 C="$WORK/rotatingSquareLimited"
@@ -347,6 +397,15 @@ echo "== rotatingSquareLimited"
 rotatingSquare "$C" "Gauss limitedLinear 1" 2
 run "$C" overPimpleDyMFoam
 check "$C" 0.04 U p cellTypes
+
+# The walls as a symmetry patch: HbyA is a copy of U assigned rAU*H, so the
+# symmetry condition evaluates and carries no normal flux.
+C="$WORK/rotatingSquareSymmetry"
+echo "== rotatingSquareSymmetry"
+rotatingSquare "$C" "Gauss linear" 3
+python3 "$HERE/make_symmetry_patch.py" "$C" walls
+run "$C" overPimpleDyMFoam
+check "$C" 0.06 U p cellTypes
 
 # ---- overInterDyMFoam / overInterPhaseChangeDyMFoam twoSimpleRotors
 C="$WORK/twoRotorsInter"

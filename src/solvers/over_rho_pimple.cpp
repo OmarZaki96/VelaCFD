@@ -416,6 +416,7 @@ void OverRhoPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, const
             const label b0 = pf.boundaryStart();
             parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = ub[b0 + k]; });
         }
+        detail::assignHbyAThroughU(U, HbyA);
     }
 
     // phiHbyA = interpolate(rho)*flux(HbyA) (+ faceMaskOld*rhorAUf*ddtCorr)

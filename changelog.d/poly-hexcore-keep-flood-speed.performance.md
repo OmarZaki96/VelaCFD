@@ -1,0 +1,1 @@
+- `vela polyHexcoreMesh`: the flood that keeps the cubes connected to locationInMesh uses the same threaded neighbour table (6M-cell motorBike, 4 threads: 6.5 to 3.3 s each, twice per run), with the same mesh.

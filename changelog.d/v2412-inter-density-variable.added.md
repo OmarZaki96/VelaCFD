@@ -1,1 +1,0 @@
-- OpenFOAM v2412 interFoam, interIsoFoam and overInterDyMFoam cases with `density variable` in turbulenceProperties: the turbulence model is solved density-weighted (mixture density, convected by `rhoPhi`) as v2412 does, and like v2412 the first step uses `nut` as read. The v2412 damBreak RAS tutorial now runs and matches v2412.

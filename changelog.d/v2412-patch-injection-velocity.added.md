@@ -1,1 +1,0 @@
-- OpenFOAM v2412 `patchInjection` `velocityType` (`fixedValue`, `patchValue`, `zeroGradient`); in v2412 cases the random injection point is drawn in v2412's order.

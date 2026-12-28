@@ -100,6 +100,7 @@ class ViscosityModel;
 // Registry name of the model's effective viscosity (read by
 // fixedShearStress).
 inline constexpr const char* kNuEffRegistryName = "turbulence:nuEff";
+inline constexpr const char* kNutRegistryName = "turbulence:nut";
 
 class IncompressibleMomentumTransport {
 public:
@@ -116,6 +117,9 @@ public:
     // validate() for a model rebuilt on a refined mesh from mapped fields:
     // OpenFOAM validates once, on the starting mesh, and maps nut after.
     virtual void validateMapped() { validate(); }
+    // OpenFOAM 13's constructor bounds (kOmegaSST's boundOmega), for
+    // solvers that never call validate() (multiphaseEuler's phase models).
+    virtual void constructionBounds() {}
     // Update the model (solve transport equations) after the pressure
     // corrector, as OpenFOAM turbulence->correct(). `finalIter` selects the
     // "<field>Final" solver and relaxation settings in PIMPLE.
@@ -131,6 +135,10 @@ public:
     // of its mesh-dependent data (wall distances) after the points moved.
     virtual bool supportsMeshMotion() const { return false; }
     virtual void meshMoved() {}
+    // The cyclicACMI masks changed on a static mesh (v2412 `scale`): the
+    // wall-function weights of the nonOverlapPatch faces follow them (the
+    // wall distance, as OpenFOAM's wallDist, does not).
+    virtual void acmiAreasChanged() {}
     // The wall distance computed again from scratch (as at construction,
     // no warm start), its equation's sources now set up.
     virtual void recomputeWallDistance() { meshMoved(); }
@@ -165,6 +173,9 @@ public:
     // its boundary value to *boundary; false for other models. Models
     // without a delayed form give 0, as v2412.
     virtual bool desFd(scalar* /*out*/, scalar* /*boundary*/) const { return false; }
+    // fd on every uncoupled boundary face (boundary, device), where it is
+    // not one value; false when desFd's single value holds.
+    virtual bool desFdBoundary(scalar* /*boundary*/) const { return false; }
     // An LES delta (cell values) by OpenFOAM field name ("delta", and
     // "hmax" of IDDESDelta), or null (read by the DEShybrid scheme).
     virtual const Array<scalar>* lesDeltaField(const std::string& /*name*/) const { return nullptr; }
@@ -183,8 +194,14 @@ public:
     // laminarTransport.correct(), which the solvers call just before
     // turbulence->correct()). Nothing for a Newtonian fluid.
     // Compressible: nu = mu/rho from the current density and viscosity
-    // (OpenFOAM compressible nu()). Two-phase: nu is the mixture's.
-    void correctViscosity();
+    // (OpenFOAM compressible nu()); rhoNu, when given, is the density of
+    // that ratio (OpenFOAM 13/14: the thermo's, not the solver's). Two-phase:
+    // nu is the mixture's.
+    void correctViscosity(const fv::volScalarField* rhoNu = nullptr);
+    // correctViscosity plus whatever the model derives from nu (nuEff), for
+    // stress terms built between turbulence corrections: OpenFOAM's nu() and
+    // nuEff() are always the current thermo's.
+    virtual void refreshViscosity(const fv::volScalarField* rhoNu) { correctViscosity(rhoNu); }
     bool compressible() const { return svc_.rho() != nullptr; }
     // The laminar viscosity field, or null for a constant nu().
     const fv::volScalarField* nuField() const { return nuField_.get(); }
@@ -262,8 +279,15 @@ public:
     void correct(bool finalIter) override;
     std::vector<io::FieldData> writeData() const override;
     const fv::volScalarField* findField(const std::string& name) const override {
-        if (name == "generalizedNewtonian:nu") return &gnNu_;
+        if (name == "generalizedNewtonian:nu") {
+            used_ = true;
+            return &gnNu_;
+        }
         return LaminarStokes::findField(name);
+    }
+    fv::fvVectorMatrix divDevReff(fv::volVectorField& U) const override {
+        used_ = true;
+        return LaminarStokes::divDevReff(U);
     }
 
     // Public: nvcc needs an extended __device__ lambda's enclosing function to be.
@@ -272,6 +296,10 @@ public:
 private:
     fv::volScalarField gnNu_;
     scalar n_ = 1, nuMin_ = 0, nuMax_ = 0;
+    // Set when a momentum equation takes the model's viscosity (divDevReff,
+    // or a solver that looks up generalizedNewtonian:nu). correct() refuses
+    // a solver that never does, which would run with the fluid viscosity.
+    mutable bool used_ = false;
 };
 
 // simulationType laminar, laminarModel Maxwell (OpenFOAM v1912

@@ -64,7 +64,8 @@ constexpr bool mixedAvailable = !std::is_same_v<scalar, float>;
 // are visited in reverse order when !forward (OpenFOAM alternates the
 // direction from level to level, which gives better-shaped aggregates).
 std::vector<label> pairMatch(label nCells, const std::vector<label>& lower, const std::vector<label>& upper,
-                             const std::vector<scalar>& weight, label& nCoarse, bool forward) {
+                             const std::vector<scalar>& weight, label& nCoarse, bool forward,
+                             const std::vector<label>* order = nullptr) {
     std::vector<label> rowOff(nCells + 1, 0);
     for (std::size_t f = 0; f < lower.size(); ++f) {
         ++rowOff[lower[f] + 1];
@@ -83,7 +84,8 @@ std::vector<label> pairMatch(label nCells, const std::vector<label>& lower, cons
     std::vector<label> agg(nCells, -1);
     nCoarse = 0;
     for (label cc = 0; cc < nCells; ++cc) {
-        const label c = forward ? cc : nCells - 1 - cc;
+        const label c0 = forward ? cc : nCells - 1 - cc;
+        const label c = order ? (*order)[c0] : c0;
         if (agg[c] >= 0) continue;
         label bestFree = -1, bestAny = -1;
         scalar wFree = -1, wAny = -1;
@@ -428,21 +430,25 @@ inline void dicFactor(const LduMatrixView& M, const BlockSchedule& S, scalar* rD
     const label* cells = S.cells.data();
     const label* waveStart = S.waveStart.data();
     const label* blockWaves = S.blockWaves.data();
+    const label* entStart = S.entStart.data();
+    const label* upperStart = S.upperStart.data();
+    const label* entPos = S.entPos.data();
+    const label* entRow = S.entRow.data();
     const label B = S.blockSize;
+    // The in-block lower neighbours from the schedule's entry lists (row
+    // order, as a scan of the row would take them).
     parallel_blocks(
         S.nBlocks, VELA_LAMBDA(const BlockContext& ctx, label j) {
-            const label lo = j * B;
+            const label* bc = cells + j * B;
             for (label w = blockWaves[j]; w < blockWaves[j + 1]; ++w) {
                 const label p0 = waveStart[w];
                 ctx.forEach(waveStart[w + 1] - p0, [&](label i) {
-                    const label c = cells[p0 + i];
+                    const label p = p0 + i;
+                    const label c = cells[p];
                     scalar d = M.diag[c];
-                    for (label k = M.addr.rowOffsets[c]; k < M.addr.rowOffsets[c + 1]; ++k) {
-                        const label col = M.addr.rowCols[k];
-                        if (col >= lo && col < c && M.addr.rowEntries[k] < M.addr.nFaces) {
-                            const scalar a = M.rowCoeff(k);
-                            d -= a * a * rD[col];
-                        }
+                    for (label k = entStart[p]; k < upperStart[p]; ++k) {
+                        const scalar a = M.rowCoeff(entRow[k]);
+                        d -= a * a * rD[bc[entPos[k]]];
                     }
                     rD[c] = 1 / d;
                 });
@@ -467,22 +473,25 @@ void dicSweep(const CycleLevel<V>& L, V* r) {
     const label* cells = L.dicCells;
     const label* waveStart = L.dicWaveStart;
     const label* blockWaves = L.dicBlockWaves;
+    const label* entStart = L.dicEntStart;
+    const label* upperStart = L.dicUpperStart;
+    const label* entPos = L.dicEntPos;
+    const V* coef = L.dicCoef;
     const label n = M.addr.nCells;
     const label B = L.dicBlockSize;
     parallel_blocks(
         L.dicBlocks, VELA_LAMBDA(const BlockContext& ctx, label j) {
             const label lo = j * B, hi = lo + B < n ? lo + B : n;
+            const label* bc = cells + lo;
             const label w0 = blockWaves[j], w1 = blockWaves[j + 1];
             // Forward substitution (lower neighbours), wavefront by wavefront.
             for (label w = w0; w < w1; ++w) {
                 const label p0 = waveStart[w];
                 ctx.forEach(waveStart[w + 1] - p0, [&](label i) {
-                    const label c = cells[p0 + i];
+                    const label p = p0 + i;
                     V s = 0;
-                    for (label k = M.addr.rowOffsets[c]; k < M.addr.rowOffsets[c + 1]; ++k) {
-                        const label col = M.addr.rowCols[k];
-                        if (col >= lo && col < c && M.addr.rowEntries[k] < M.addr.nFaces) s += M.rowCoeff(k) * r[col];
-                    }
+                    for (label k = entStart[p]; k < upperStart[p]; ++k) s += coef[k] * r[bc[entPos[k]]];
+                    const label c = cells[p];
                     r[c] -= rD[c] * s;
                 });
             }
@@ -490,16 +499,14 @@ void dicSweep(const CycleLevel<V>& L, V* r) {
             for (label w = w1 - 1; w >= w0; --w) {
                 const label p0 = waveStart[w];
                 ctx.forEach(waveStart[w + 1] - p0, [&](label i) {
-                    const label c = cells[p0 + i];
+                    const label p = p0 + i;
                     V s = 0;
-                    for (label k = M.addr.rowOffsets[c]; k < M.addr.rowOffsets[c + 1]; ++k) {
-                        const label col = M.addr.rowCols[k];
-                        if (col > c && col < hi && M.addr.rowEntries[k] < M.addr.nFaces) s += M.rowCoeff(k) * r[col];
-                    }
+                    for (label k = upperStart[p]; k < entStart[p + 1]; ++k) s += coef[k] * r[bc[entPos[k]]];
+                    const label c = cells[p];
                     r[c] -= rD[c] * s;
                 });
             }
-            ctx.forEach(hi - lo, [&](label i) { x[lo + i] += r[lo + i]; });
+            ctx.forEach(hi - lo, [&](label i) { x[bc[i]] += r[bc[i]]; });
         });
 }
 
@@ -541,7 +548,7 @@ void dicSweepHost(const CycleLevel<V>& L, V* r) {
                 const label c = cells[p];
                 r[c] -= rD[c] * s;
             }
-            for (label c = lo; c < hi; ++c) x[c] += r[c];
+            for (label p = lo; p < hi; ++p) x[cells[p]] += r[cells[p]];
         });
 }
 #endif
@@ -1372,6 +1379,53 @@ label dicBlockSize() {
     return b;
 }
 
+// Locality order (VELA_GAMG_LOCAL_ORDER): 0 off, 1 on levels whose cell
+// numbering scatters neighbours (see LduAddressing::numberingScattered),
+// 2 on every level. Default: 1 on CPU builds, 0 on GPU builds (in GPU-style
+// colour order it costs time on some meshes, so it stays opt-in there). Such a level's DIC
+// smoother blocks are cut from its Cuthill-McKee order instead of its cell
+// numbers, and the finest level is agglomerated in that order (coarse
+// cells are numbered as they are made, so the coarser levels follow).
+// refineMesh, extrudeMesh and some imported meshes number cells far from
+// their neighbours; there 1024-cell blocks drop most couplings and the
+// pairing makes poor aggregates (OpenFOAM's pairing too). Results do not
+// depend on the thread count either way.
+int localOrderMode() {
+    const char* e = std::getenv("VELA_GAMG_LOCAL_ORDER");
+#if defined(VELA_ENABLE_CUDA)
+    constexpr int dflt = 0;
+#else
+    constexpr int dflt = 1;
+#endif
+    return e && *e ? std::atoi(e) : dflt;
+}
+bool useLocalOrder(const LduAddressing& a) {
+    const int m = localOrderMode();
+    return m >= 2 || (m == 1 && a.numberingScattered());
+}
+// DIC block size of a level. On a large 3-D mesh a block of 1024 cells
+// can be a small part of one front of cells (cells at the same distance
+// from where a Cuthill-McKee order starts; the cell numbering of a well
+// numbered mesh advances front by front too), so the couplings from front
+// to front fall between blocks and the smoother barely couples them. The
+// finest level's blocks are doubled until they hold the widest front, but
+// stay at most a sixteenth of the level. OpenFOAM 14 wave3D (3.2M cells,
+// widest front 37k): 155 V-cycles in the first step's pressure solves with
+// 1024-cell blocks, 30 with 64k; v2412 DTCHull (846k cells, 19k): 317 in
+// 3 steps, 70 with 32k (OpenFOAM 72). This depends only on the mesh;
+// VELA_GAMG_DIC_BLOCK, when set, is used as given.
+label levelDicBlock(label level, const LduAddressing& a) {
+    const label b = dicBlockSize();
+    static const bool fixed = [] {
+        const char* e = std::getenv("VELA_GAMG_DIC_BLOCK");
+        return e && *e;
+    }();
+    if (fixed || b <= 0 || level != 0) return b;
+    label w = b;
+    while (w < a.cuthillMcKeeMaxFront() && 2 * w <= a.nCells() / 16) w *= 2;
+    return w;
+}
+
 // DIC sweeps from shared memory (dicSweepShared) where a block's data fits
 // (VELA_GAMG_DIC_SHARED=0: always from global memory).
 bool dicSharedKernel() {
@@ -1410,7 +1464,8 @@ void GAMGHierarchy::updateDic() {
         const LduMatrix& A = matrix(l);
         Level& lev = *levels_[l];
         ensureSize(lev.rD, A.nCells());
-        const BlockSchedule& bs = A.addressing().blockSchedule(dicBlockSize());
+        const BlockSchedule& bs =
+            A.addressing().blockSchedule(levelDicBlock(l, A.addressing()), useLocalOrder(A.addressing()));
         dicFactor(A.view(), bs, lev.rD.data());
         const label nE = bs.entStart.size() > 0 ? static_cast<label>(bs.entPos.size()) : 0;
         ensureSize(lev.dicCoef, nE);
@@ -1431,9 +1486,10 @@ struct AgglomerationKey {
     std::uint64_t id;
     label target, maxLevels;
     bool magnitude;
+    bool localOrder;
     bool operator<(const AgglomerationKey& o) const {
-        return std::tie(addr, id, target, maxLevels, magnitude) <
-               std::tie(o.addr, o.id, o.target, o.maxLevels, o.magnitude);
+        return std::tie(addr, id, target, maxLevels, magnitude, localOrder) <
+               std::tie(o.addr, o.id, o.target, o.maxLevels, o.magnitude, o.localOrder);
     }
 };
 }  // namespace
@@ -1483,7 +1539,8 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
     // face has one.
     const bool ifcAreaWeights = areaWeights && areas.size() == static_cast<std::size_t>(fineAddr_->nCoeffs());
     const bool shareable = !dist::active() && areaWeights && (!fineAddr_->hasInterfaces() || ifcAreaWeights);
-    const AgglomerationKey key{fineAddr_, fineId_, target, controls_.maxLevels, magWeights};
+    const AgglomerationKey key{fineAddr_,           fineId_,    target,
+                               controls_.maxLevels, magWeights, !dist::active() && useLocalOrder(*fineAddr_)};
     if (shareable) {
         if (auto shared = agglomerationCache().find(key)) {
             sharedLevels_ = shared;
@@ -1586,7 +1643,10 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
         // two passes per level save levels but cost 1.4-2x more cycles.
         label nCoarse = 0;
         std::vector<label> agg;
-        if (want) agg = pairMatch(nFine, lower, upper, weight, nCoarse, forward);
+        const std::vector<label>* order = levels_.size() == 1 && !dist::active() && useLocalOrder(*fineAddr_)
+                                              ? &fineAddr_->cuthillMcKeeOrder()
+                                              : nullptr;
+        if (want) agg = pairMatch(nFine, lower, upper, weight, nCoarse, forward, order);
         forward = !forward;
         const bool coarsens = want && !(nCoarse >= nFine * 0.9 || nCoarse < 1);  // else stagnation
         if (!dist::active() && !coarsens) break;
@@ -2463,7 +2523,8 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
 #endif
         d.postForward = !symmetric;
         if (dicActive_ && l < std::min({fuseStart_, L, dicLevels()})) {
-            const BlockSchedule& bs = A.addressing().blockSchedule(dicBlockSize());
+            const BlockSchedule& bs =
+                A.addressing().blockSchedule(levelDicBlock(l, A.addressing()), useLocalOrder(A.addressing()));
             d.dic = true;
             d.dicOnly = dicMode_ == 2;
             if constexpr (std::is_same_v<V, scalar>) {

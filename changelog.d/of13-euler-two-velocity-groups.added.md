@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 multiphaseEuler: wall boiling and phase change with a population balance that spans several velocity groups (wallBoilingPolydisperseTwoGroups). Bubble growth that crosses from one velocity group to the next now moves mass, momentum and enthalpy between the two phases, as OpenFOAM's populationBalanceSystem does.

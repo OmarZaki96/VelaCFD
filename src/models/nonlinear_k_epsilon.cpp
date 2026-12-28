@@ -74,23 +74,25 @@ VELA_HD inline scalar ddotST(const SymmTensor& a, const Tensor& t) {
 struct NLCoeffs {
     bool cubic;
     scalar nu0, Cmu0, Cmu1, Cmu2, Cbeta, Cbeta1, Cbeta2, Cbeta3, Cgamma1, Cgamma2, Cgamma4, kappa, Anu;
+    scalar small;  // SMALL (v1912) or small (DBL_EPSILON, OpenFOAM 13/14) in yStar + small
 };
 
 // LienCubicKE fMu.
 VELA_HD inline scalar cubicFMu(const NLCoeffs& c, scalar k, scalar nu, scalar y) {
     const scalar yStar = std::sqrt(k) * y / nu;
     const scalar a = scalar(2) * c.kappa / std::pow(c.Cmu0, scalar(0.75));
-    return (scalar(1) - std::exp(-c.Anu * yStar)) * (scalar(1) + a / (yStar + kSmall));
+    return (scalar(1) - std::exp(-c.Anu * yStar)) * (scalar(1) + a / (yStar + c.small));
 }
 
-// nut and the nonlinear stress at one point.
-VELA_HD inline void nonlinearPoint(const NLCoeffs& c, scalar k, scalar eps, scalar nu, scalar y, const Tensor& g,
-                                   scalar& nut, SymmTensor& tau) {
+// nut and the nonlinear stress at one point. eps0 gives sBar, wBar and Cmu
+// (OpenFOAM 13/14 take them before boundEpsilon; v1912: eps0 = eps).
+VELA_HD inline void nonlinearPoint(const NLCoeffs& c, scalar k, scalar eps0, scalar eps, scalar nu, scalar y,
+                                   const Tensor& g, scalar& nut, SymmTensor& tau) {
     const SymmTensor S = symm(g);
     const Tensor W = skewT(g);
     const scalar sqrt2 = std::sqrt(scalar(2));
-    const scalar sBar = (k / eps) * sqrt2 * std::sqrt(magSqr(S));
-    const scalar wBar = (k / eps) * sqrt2 * std::sqrt(magSqr(W));
+    const scalar sBar = (k / eps0) * sqrt2 * std::sqrt(magSqr(S));
+    const scalar wBar = (k / eps0) * sqrt2 * std::sqrt(magSqr(W));
     const scalar Cmu = (scalar(2.0) / scalar(3.0)) / (c.Cmu1 + sBar + c.Cmu2 * wBar);
     const SymmTensor Q =
         c.Cbeta1 * dev(innerSqrS(S)) + c.Cbeta2 * twoSymmT(dotST(S, W)) + c.Cbeta3 * dev(symm(dotTT(W, W)));
@@ -125,6 +127,8 @@ NonlinearKEpsilon::NonlinearKEpsilon(const ModelContext& mc, const io::Dictionar
     Cbeta1_ = coeff(coeffs, "Cbeta1", Cbeta1_);
     Cbeta2_ = coeff(coeffs, "Cbeta2", Cbeta2_);
     Cbeta3_ = coeff(coeffs, "Cbeta3", Cbeta3_);
+    // OpenFOAM 13/14 read Cmu for ShihQuadraticKE too (boundEpsilon).
+    if (foundation_) Cmu_ = coeff(coeffs, "Cmu", Cmu_);
     if (kind == Kind::LienCubic) {
         Cgamma1_ = coeff(coeffs, "Cgamma1", Cgamma1_);
         Cgamma2_ = coeff(coeffs, "Cgamma2", Cgamma2_);
@@ -146,6 +150,7 @@ NonlinearKEpsilon::NonlinearKEpsilon(const ModelContext& mc, const io::Dictionar
 }
 
 void NonlinearKEpsilon::validate() {
+    if (foundation_) boundEpsilon13();  // OpenFOAM 13/14 construction
     const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
     correctNonlinearStress(gradU);
 }
@@ -165,7 +170,8 @@ void NonlinearKEpsilon::correctNonlinearStress(const fv::volTensorField& gradU) 
                      Cgamma2_,
                      Cgamma4_,
                      kappa_,
-                     Anu_};
+                     Anu_,
+                     yStarSmall()};
     const scalar* vc = nuCells();
     const scalar* vf = nuFaces();
     const scalar* ki = k_.internal().data();
@@ -180,9 +186,21 @@ void NonlinearKEpsilon::correctNonlinearStress(const fv::volTensorField& gradU) 
     scalar* nb = nut_.boundary().data();
     SymmTensor* ti = nonlinearStress_.internal().data();
     SymmTensor* tb = nonlinearStress_.boundary().data();
+    // OpenFOAM 13/14: sBar, wBar and Cmu from epsilon before boundEpsilon,
+    // nut and the stress after it.
+    Array<scalar> e0i, e0b;
+    const scalar* ei0 = ei;
+    const scalar* eb0 = eb;
+    if (foundation_) {
+        e0i = epsilon_.internal().clone();
+        e0b = epsilon_.boundary().clone();
+        ei0 = e0i.data();
+        eb0 = e0b.data();
+        boundEpsilon13();
+    }
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label i) {
-            nonlinearPoint(c, ki[i], ei[i], vc ? vc[i] : c.nu0, yc ? yc[i] : 0, gi[i], ni[i], ti[i]);
+            nonlinearPoint(c, ki[i], ei0[i], ei[i], vc ? vc[i] : c.nu0, yc ? yc[i] : 0, gi[i], ni[i], ti[i]);
         });
     parallel_for(
         v.nBoundaryFaces, VELA_LAMBDA(label b) {
@@ -191,7 +209,7 @@ void NonlinearKEpsilon::correctNonlinearStress(const fv::volTensorField& gradU) 
                 tb[b] = SymmTensor{};
                 return;
             }
-            nonlinearPoint(c, kb[b], eb[b], vf ? vf[b] : c.nu0, yb ? yb[b] : 0, gb[b], nb[b], tb[b]);
+            nonlinearPoint(c, kb[b], eb0[b], eb[b], vf ? vf[b] : c.nu0, yb ? yb[b] : 0, gb[b], nb[b], tb[b]);
         });
     nonlinearStress_.updateGhosts();
     nutWallFunctions(k_);
@@ -216,6 +234,7 @@ void NonlinearKEpsilon::epsilonSources(const Array<scalar>& G, Array<scalar>& su
     const scalar nu0 = nu_, C1 = C1_, C2 = C2_, kappa = kappa_, AE = AE_;
     const scalar cmu34 = std::pow(Cmu_, scalar(0.75));
     const scalar a = scalar(2) * kappa_ / std::pow(Cmu_, scalar(0.75));
+    const scalar small = yStarSmall();
     const scalar* vc = nuCells();
     const scalar* ki = k_.internal().data();
     const scalar* ei = epsilon_.internal().data();
@@ -237,7 +256,7 @@ void NonlinearKEpsilon::epsilonSources(const Array<scalar>& G, Array<scalar>& su
             const scalar Rt = k * k / (nu * eps);
             const scalar f2 = scalar(1) - scalar(0.3) * std::exp(-(Rt * Rt));
             const scalar yStar = std::sqrt(k) * yc[c] / nu;
-            const scalar le = kappa * yc[c] / (scalar(1) + a / (yStar + kSmall));
+            const scalar le = kappa * yc[c] / (scalar(1) + a / (yStar + small));
             spp[c] = C2 * f2 * eps / k;
             ep[c] = (C2 * cmu34) * (f2 * std::sqrt(k) * eps / le) * std::exp(-AE * (yStar * yStar));
         });
@@ -264,7 +283,10 @@ void NonlinearKEpsilon::correct(bool finalIter) {
         relax(eqn, finalIter);
         if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
         solve(eqn, finalIter);
-        bound(epsilon_, epsilonMin_);
+        if (foundation_)
+            boundEpsilon13();
+        else
+            bound(epsilon_, epsilonMin_);
     }
 
     // Turbulent kinetic energy equation.

@@ -1,1 +1,0 @@
-- OpenFOAM 13 cases read numbers as OpenFOAM 13 does (correctly rounded, where v1912 rounds through long double), so mesh points and field values agree with OpenFOAM 13 to the last bit.

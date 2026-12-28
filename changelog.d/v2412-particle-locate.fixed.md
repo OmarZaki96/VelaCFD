@@ -1,1 +1,0 @@
-- OpenFOAM v2412 cases now locate injected parcels the way v2412 does (tracking from the exact cell centre through each tet of the cell) and use v2412's tet-face hit test, so parcels no longer take a near-zero first step that resets their heat capacity; coalChemistryFoam simplifiedSiwek now matches v2412.
