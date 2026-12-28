@@ -75,6 +75,10 @@ void setStartTimeOverride(const std::string& name);
 // differently, Foundation's rules apply.
 void setFoundationDialect(bool on);
 bool foundationDialect();
+// VELA_FOUNDATION_CN_V1912=1 (validation only): Crank-Nicolson in OpenFOAM
+// 13/14 cases with v1912's rules (ddt0 advanced at every use, dpdt's ddt0(p)
+// started before the first step).
+bool foundationCnV1912();
 // A legacy application on an OpenFOAM Foundation case (no foamRun module):
 // OpenFOAM 13's libraries (geometry, number reading, fvModels and
 // fvConstraints files) without the solver modules' forms.

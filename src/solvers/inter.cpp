@@ -431,8 +431,8 @@ void InterSolver::readAlphaControls() {
     } else {
         nAlphaSubCycles_ = foundation ? ad.getOrDefault<label>("nAlphaSubCycles", 1) : ad.get<label>("nAlphaSubCycles");
     }
-    if ((nAlphaSubCycles_ > 1 || nAlphaSubCyclesFn_) &&
-        schemes_.ddt("ddt(alpha)").kind == fv::DdtScheme::Kind::CrankNicolson)
+    // (A Function1 is checked when it is evaluated, at each step.)
+    if (nAlphaSubCycles_ > 1 && schemes_.ddt("ddt(alpha)").kind == fv::DdtScheme::Kind::CrankNicolson)
         throw std::runtime_error(case_.fvSolution().sourceName() + ": " + alphaName +
                                  ": sub-cycling (nAlphaSubCycles > 1) is not supported with the "
                                  "CrankNicolson ddt scheme");
@@ -471,8 +471,10 @@ void InterSolver::readFoundationAlphaControls(const io::Dictionary& ad) {
     } else {
         nAlphaSubCycles_ = static_cast<label>(std::ceil(ad.getOrDefault<scalar>(subKey, 1)));
     }
-    if ((nAlphaSubCycles_ > 1 || nAlphaSubCyclesFn_) &&
-        schemes_.ddt("ddt(alpha)").kind == fv::DdtScheme::Kind::CrankNicolson)
+    // A Function1 (nSubCycles polynomial ...) is checked when it is
+    // evaluated, at each step, as OpenFOAM 13/14's alphaSolve does: the
+    // capillaryRise tutorial's polynomial (0 4) gives no sub-cycles.
+    if (nAlphaSubCycles_ > 1 && schemes_.ddt("ddt(alpha)").kind == fv::DdtScheme::Kind::CrankNicolson)
         throw std::runtime_error(src + ": sub-cycling is not supported with the CrankNicolson ddt scheme");
     MULESCorr_ = ad.getOrDefault<bool>("MULESCorr", false);
     alphaApplyPrevCorr_ = ad.getOrDefault<bool>("alphaApplyPrevCorr", false);
@@ -931,6 +933,11 @@ void InterSolver::updateAlphaSubCycles() {
         co0 = double(co) * time_->deltaT0() / time_->deltaT();
     }
     nAlphaSubCycles_ = std::max<label>(1, static_cast<label>(std::ceil(nAlphaSubCyclesFn_->value(co0))));
+    if (nAlphaSubCycles_ > 1 && schemes_.ddt("ddt(alpha)").kind == fv::DdtScheme::Kind::CrankNicolson)
+        throw std::runtime_error(case_.fvSolution().sourceName() + ": solvers/alpha." + phase1_ + ": " +
+                                 std::to_string(nAlphaSubCycles_) +
+                                 " sub-cycles this step: sub-cycling is not supported with the CrankNicolson "
+                                 "ddt scheme");
 }
 
 void InterSolver::solveAlpha(bool finalIter) {
