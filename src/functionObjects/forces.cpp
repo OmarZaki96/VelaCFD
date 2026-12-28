@@ -1376,8 +1376,8 @@ void Forces::write() {
     if (!coeffs_) {
         writeField(
             vectorFieldData(fieldPrefix_ + "force", fieldForceCells_, fieldForceFaces_, solvers::dimensions(1, 1, -2)));
-        writeField(
-            vectorFieldData(fieldPrefix_ + "moment", fieldMomentCells_, fieldMomentFaces_, solvers::dimensions(1, 2, -2)));
+        writeField(vectorFieldData(fieldPrefix_ + "moment", fieldMomentCells_, fieldMomentFaces_,
+                                   solvers::dimensions(1, 2, -2)));
         return;
     }
     const scalar pDyn = scalar(0.5) * rhoInf_ * magUInf_ * magUInf_;
@@ -1388,8 +1388,8 @@ void Forces::write() {
     };
     writeField(vectorFieldData(fieldPrefix_ + "forceCoeff", scaled(fieldForceCells_, f0), scaled(fieldForceFaces_, f0),
                                solvers::dimensions(0, 0, 0)));
-    writeField(vectorFieldData(fieldPrefix_ + "momentCoeff", scaled(fieldMomentCells_, m0), scaled(fieldMomentFaces_, m0),
-                               solvers::dimensions(0, 0, 0)));
+    writeField(vectorFieldData(fieldPrefix_ + "momentCoeff", scaled(fieldMomentCells_, m0),
+                               scaled(fieldMomentFaces_, m0), solvers::dimensions(0, 0, 0)));
 }
 
 // ------------------------------------------------------ sixDoFRigidBodyState

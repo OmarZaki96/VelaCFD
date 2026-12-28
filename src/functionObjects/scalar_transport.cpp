@@ -375,8 +375,8 @@ PhaseScalarTransport::PhaseScalarTransport(Host& host, std::string name, const i
     if (!alpha) throw std::runtime_error(dict.path() + ": no phase fraction field " + alphaName_);
     if (!host.findSurfaceField(alphaPhiName_))
         io::refuse("functionObjects", dict.path() + ": phaseScalarTransport: no phase flux " + alphaPhiName_);
-    if (!host.transient() || host.schemes().ddt("ddt(" + alphaName_ + "," + schemesField_ + ")").kind !=
-                                 fv::DdtScheme::Kind::Euler)
+    if (!host.transient() ||
+        host.schemes().ddt("ddt(" + alphaName_ + "," + schemesField_ + ")").kind != fv::DdtScheme::Kind::Euler)
         io::refuse("functionObjects", dict.path() + ": phaseScalarTransport needs a transient Euler ddt scheme");
     const io::Case& c = host.caseRef();
     if (!c.hasField(fieldName_, host.startTimeName()))
@@ -429,8 +429,8 @@ void PhaseScalarTransport::execute() {
     for (label i = 0; i <= nCorr; ++i) {
         fv::fvScalarMatrix M = fv::fvm::div(*alphaPhi, s, ds, gs);
         Array<scalar> sp(n), su(n);
-        phaseDdtCoeffs(sp, su, alpha.internal().data(), alpha0_.data(), s0.data(), s.internal().data(),
-                       residualAlpha_, rDt, n);
+        phaseDdtCoeffs(sp, su, alpha.internal().data(), alpha0_.data(), s0.data(), s.internal().data(), residualAlpha_,
+                       rDt, n);
         M.addSp(sp);
         M.addSource(su);
         if (gamma)

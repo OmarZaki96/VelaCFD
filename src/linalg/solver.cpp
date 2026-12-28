@@ -271,8 +271,7 @@ private:
         const bool atMax = !p.converged && !p.singular && controls_.maxIter > 0 && p.nIterations >= controls_.maxIter;
         // GAMG only when the cycle diverged: a fixed cycle count (tolerance 0,
         // maxIter n) is a deliberate setting and stays GAMG.
-        if (controls_.solver == "GAMG")
-            return atMax && !(p.finalResidual <= p.initialResidual);
+        if (controls_.solver == "GAMG") return atMax && !(p.finalResidual <= p.initialResidual);
         return atMax;
     }
     SolverPerformance retry(const LduMatrix& A, Span<scalar> x, Span<const scalar> b, const SolverPerformance& first) {
@@ -302,17 +301,18 @@ private:
         SolverPerformance out = sequential_->solve(A, x, b);
         io::notices().approximated(
             controls_.noticeFile, controls_.noticeKey.empty() ? "solver" : controls_.noticeKey + "/solver",
-            gamg ? first.solverName + " diverged in " +
-                       std::to_string(static_cast<long long>(controls_.maxIter)) +
-                       " cycles (VelaCFD's GAMG smooths with multicolour Gauss-Seidel, weaker than "
-                       "OpenFOAM's " +
-                       controls_.smoother + " smoother): such solves are repeated with " +
-                       (A.asymmetric() ? "PBiCGStab" : "PCG") + " and OpenFOAM's sequential " + pre +
-                       " (one thread; VELA_DIC_SEQUENTIAL_FALLBACK=0: never)"
-                 : first.solverName + " stopped at maxIter " +
-                       std::to_string(static_cast<long long>(controls_.maxIter)) + " without converging (VelaCFD's " +
-                       pre + " is multicolour, weaker than OpenFOAM's): such solves are repeated with OpenFOAM's sequential " +
-                       pre + " (one thread; VELA_DIC_SEQUENTIAL_FALLBACK=0: never)");
+            gamg
+                ? first.solverName + " diverged in " + std::to_string(static_cast<long long>(controls_.maxIter)) +
+                      " cycles (VelaCFD's GAMG smooths with multicolour Gauss-Seidel, weaker than "
+                      "OpenFOAM's " +
+                      controls_.smoother + " smoother): such solves are repeated with " +
+                      (A.asymmetric() ? "PBiCGStab" : "PCG") + " and OpenFOAM's sequential " + pre +
+                      " (one thread; VELA_DIC_SEQUENTIAL_FALLBACK=0: never)"
+                : first.solverName + " stopped at maxIter " +
+                      std::to_string(static_cast<long long>(controls_.maxIter)) + " without converging (VelaCFD's " +
+                      pre +
+                      " is multicolour, weaker than OpenFOAM's): such solves are repeated with OpenFOAM's sequential " +
+                      pre + " (one thread; VELA_DIC_SEQUENTIAL_FALLBACK=0: never)");
         out.solverName = first.solverName;
         return out;
     }

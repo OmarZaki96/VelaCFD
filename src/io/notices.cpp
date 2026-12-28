@@ -289,8 +289,7 @@ void Notices::printSummary(std::ostream& os) {
     for (const auto& x : notices_)
         if (!x.quiet) ++c[static_cast<int>(x.kind)];
     if (c[0] + c[1] + c[3] == 0) return;
-    os << "Notices: " << c[0] << " ignored, " << c[1] << " approximated, " << c[3]
-       << " unread (listed above)\n";
+    os << "Notices: " << c[0] << " ignored, " << c[1] << " approximated, " << c[3] << " unread (listed above)\n";
 }
 
 std::size_t Notices::strictCount() const {

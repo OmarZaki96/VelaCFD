@@ -216,11 +216,10 @@ scalar readFoundationContactH(const io::Dictionary& pd, const std::string& where
         // (per face from the displacement: Coupling::hType)
         if (type == "displacementGapHeatTransferCoefficient") return 0;
         if (type != "wallLayersHeatTransferCoefficient")
-            io::refuse(
-                "coupledTemperature",
-                where + "h of type " + type +
-                    " (wallLayersHeatTransferCoefficient, displacementGapHeatTransferCoefficient or a uniform "
-                    "value is supported)");
+            io::refuse("coupledTemperature",
+                       where + "h of type " + type +
+                           " (wallLayersHeatTransferCoefficient, displacementGapHeatTransferCoefficient or a uniform "
+                           "value is supported)");
         std::vector<double> thick, kap;
         for (const char* key : {"thicknessLayers", "kappaLayers"}) {
             std::vector<double>& v = key[0] == 't' ? thick : kap;
@@ -2572,9 +2571,9 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                 // (per face, from the displacement; other h types: hOwn above).
                 int hType = 0;
                 scalar hKappa = 0;
-                if (const io::Dictionary* hd = pd.findDict("h"); hd && io::foundationDialect() &&
-                                                                hd->get<std::string>("type") ==
-                                                                    "displacementGapHeatTransferCoefficient") {
+                if (const io::Dictionary* hd = pd.findDict("h");
+                    hd && io::foundationDialect() &&
+                    hd->get<std::string>("type") == "displacementGapHeatTransferCoefficient") {
                     if (!r.disp)
                         throw std::runtime_error(where +
                                                  "h displacementGapHeatTransferCoefficient needs a "

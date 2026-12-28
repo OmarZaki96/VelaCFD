@@ -2435,7 +2435,6 @@ void SetFlow::write() {
 
 namespace vela::functionObjects {
 
-
 // ------------------------------------------------------------------ binField
 namespace {
 // OpenFOAM's Info default: 6 significant digits (%g).
@@ -2479,8 +2478,9 @@ BinField::BinField(Host& host, std::string name, const io::Dictionary& dict)
     // v2412 binModel::setCoordinateSystem: a coordinateSystem, else CofR,
     // else a cartesian system from the dictionary itself (origin required).
     if (!dict.found("coordinateSystem") && !dict.found("CofR") && !dict.found("origin"))
-        throw std::runtime_error("functions/" + name_ +
-                                 ": binField needs CofR or a coordinateSystem (OpenFOAM v2412: entry 'origin' not found)");
+        throw std::runtime_error(
+            "functions/" + name_ +
+            ": binField needs CofR or a coordinateSystem (OpenFOAM v2412: entry 'origin' not found)");
     (void)dict.found("e1");
     (void)dict.found("e3");
     const io::Dictionary& bd = dict.subDict("binData");
@@ -2500,9 +2500,8 @@ BinField::BinField(Host& host, std::string name, const io::Dictionary& dict)
         if (bd.found("min")) log << "    - min        : " << g6(min_) << "\n";
         if (bd.found("max")) log << "    - max        : " << g6(max_) << "\n";
         log << "    - cumulative    : " << (cumulative_ ? 1 : 0)
-            << "\n    - decomposePatchValues    : " << (decompose_ ? 1 : 0) << "\n    - direction     : ("
-            << g6(dir_.x) << " " << g6(dir_.y) << " " << g6(dir_.z)
-            << ")\n\n";
+            << "\n    - decomposePatchValues    : " << (decompose_ ? 1 : 0) << "\n    - direction     : (" << g6(dir_.x)
+            << " " << g6(dir_.y) << " " << g6(dir_.z) << ")\n\n";
     }
     initialise();
 }
@@ -2613,7 +2612,8 @@ void BinField::execute() {
         if (cumulative_)
             for (auto& d : data)
                 for (std::size_t b = 1; b < d.size(); ++b)
-                    for (int c = 0; c < 3; ++c) d[b][static_cast<std::size_t>(c)] += d[b - 1][static_cast<std::size_t>(c)];
+                    for (int c = 0; c < 3; ++c)
+                        d[b][static_cast<std::size_t>(c)] += d[b - 1][static_cast<std::size_t>(c)];
         if (!toFile_) continue;
         DatFile& f = file(fname + "Bin");
         if (!headerWritten_) {

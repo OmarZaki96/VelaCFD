@@ -16,9 +16,9 @@
 
 #include "cell_shapes.hpp"
 #include "ensight_file.hpp"
-#include "vela/io/case.hpp"
 #include "point_interpolation.hpp"
 #include "types.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
 

@@ -10,8 +10,8 @@
 // face by face, sets and zones keep the members on each processor, and
 // <time>/uniform/ is copied.
 #include <algorithm>
-#include <cctype>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -1740,9 +1740,9 @@ void decomposeCloud2412(const fs::path& cloudDir, const std::string& cloud, cons
             std::vector<std::string> items;
             items.reserve(picked.size());
             for (std::size_t k : picked) items.push_back(f.e[k]);
-            io::writeFileContents((out / f.name).string(),
-                                  io::fileHeader(f.cls, loc, f.name, opts) + cloudFieldFieldText(items) + io::fileFooter(),
-                                  false);
+            io::writeFileContents(
+                (out / f.name).string(),
+                io::fileHeader(f.cls, loc, f.name, opts) + cloudFieldFieldText(items) + io::fileFooter(), false);
         }
     }
 }

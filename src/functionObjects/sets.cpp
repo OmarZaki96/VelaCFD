@@ -31,9 +31,9 @@
 #include "vela/functionObjects/tet_base_points13.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/io/case.hpp"
-#include "vela/io/writer.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/io/writer.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/utilities/foam_hash.hpp"
@@ -3760,8 +3760,10 @@ void Surfaces::writeBoundaryData(const std::string& surface, const std::string& 
     const bool v2412 = io::v2412Dialect();
     const auto head = [&](const fs::path& dir, const std::string& object, std::size_t ncomp) {
         if (!v2412) return std::string();
-        const std::string cls = ncomp == 1 ? "scalarField" : ncomp == 3 ? "vectorField" : ncomp == 6 ? "symmTensorField"
-                                                                                               : "tensorField";
+        const std::string cls = ncomp == 1   ? "scalarField"
+                                : ncomp == 3 ? "vectorField"
+                                : ncomp == 6 ? "symmTensorField"
+                                             : "tensorField";
         return io::fileHeader(cls, fs::absolute(dir).lexically_normal().string(), object, io::WriteOptions{},
                               "face data");
     };

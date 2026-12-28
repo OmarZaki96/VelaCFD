@@ -998,7 +998,7 @@ void InterSolver::solveAlpha(bool finalIter) {
     }
     if (alphaPhi20_)
         updateAlphaPhi2(nAlphaSubCycles_ > 1 && trackAlphaPhiMean_ ? alphaPhiMean_.data()
-                                                                    : alphaPhi10_->values().data());
+                                                                   : alphaPhi10_->values().data());
     updateRho();
     profileMark("alpha equation");
 }

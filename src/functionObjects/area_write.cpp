@@ -272,9 +272,9 @@ AreaFunctionObjects::AreaFunctionObjects(const io::Case& c, const char* app, boo
         }
         item->active = matches(areas, areaName());
         if (!item->active)
-            io::notices().ignored(item->sourceFile, scope + "/area",
-                                  "areaWrite: no area mesh of that name (the area mesh is " + areaName() +
-                                      "); nothing is written");
+            io::notices().ignored(
+                item->sourceFile, scope + "/area",
+                "areaWrite: no area mesh of that name (the area mesh is " + areaName() + "); nothing is written");
 
         item->fields = d.get<std::vector<std::string>>("fields");
         {
@@ -738,8 +738,7 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
             std::ofstream os(dataDir / "time");
             os << "#   timestep time\n" << dirName(static_cast<long long>(ti)) << " " << num(time, P) << "\n";
         }
-        const std::string rel =
-            "<case>/" + fs::relative(dir / (areaName() + ".case"), case_.dir()).generic_string();
+        const std::string rel = "<case>/" + fs::relative(dir / (areaName() + ".case"), case_.dir()).generic_string();
         for (const AreaFieldValues* f : selected) {
             auto p = std::find_if(it.props.begin(), it.props.end(), [&](const auto& x) { return x.first == f->name; });
             if (p == it.props.end()) it.props.emplace_back(f->name, rel);

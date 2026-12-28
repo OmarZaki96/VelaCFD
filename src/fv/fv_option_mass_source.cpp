@@ -220,8 +220,7 @@ private:
     // rho of constant/physicalProperties.<phase> (OpenFOAM reads it there).
     static scalar phaseDensity(const OptionsHost& host, const std::string& phase) {
         const fs::path p = fs::path(host.dir("constant")) / ("physicalProperties." + phase);
-        if (!fs::exists(p))
-            io::refuse("fvModels", "volumeSource of phase " + phase + ": no " + p.string());
+        if (!fs::exists(p)) io::refuse("fvModels", "volumeSource of phase " + phase + ": no " + p.string());
         io::ParseOptions po;
         po.caseDir = host.caseDir;
         const io::Dictionary d = io::readDictionary(p.string(), po);

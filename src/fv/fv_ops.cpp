@@ -2126,8 +2126,7 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
                 const PatchField<T>& pf = vf.patchField(i);
                 if (pf.size() == 0 || mp[i].type != "overset") continue;
                 const label b0 = pf.start() - v.m.nInternalFaces;
-                parallel_for(
-                    pf.size(), VELA_LAMBDA(label j) { nb[b0 + j] = FieldTraits<T>::uniform(0); });
+                parallel_for(pf.size(), VELA_LAMBDA(label j) { nb[b0 + j] = FieldTraits<T>::uniform(0); });
             }
             vb = vbOverset.data();
             vbNei = vbOversetNei.data();
