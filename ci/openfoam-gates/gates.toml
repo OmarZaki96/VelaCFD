@@ -2774,7 +2774,7 @@ name = "foundationLagrangianCloud"
 title = "OpenFOAM 13 Lagrangian library (kinematicParticleCloud, patchInjection, SchillerNaumann drag, rebound/escape walls, distribution function objects) against stored OpenFOAM 13 results"
 shard = "solvers-2"
 script = "tests/lagrangian/foundation_lagrangian_cloud_validation.sh"
-estimate = 5
+estimate = 7
 
 [[gate]]
 name = "foundationStackPlumeCloud"

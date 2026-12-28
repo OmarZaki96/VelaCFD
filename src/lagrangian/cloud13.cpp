@@ -175,6 +175,84 @@ std::uint32_t openfoamStringHash(const std::string& str, std::uint32_t seed) {
     return c;
 }
 
+// The text of an OpenFOAM file after its FoamFile header, without comments.
+std::string fileBody13(const std::string& t) {
+    std::string s;
+    s.reserve(t.size());
+    for (std::size_t i = 0; i < t.size();) {
+        if (t.compare(i, 2, "//") == 0) {
+            while (i < t.size() && t[i] != '\n') ++i;
+            continue;
+        }
+        if (t.compare(i, 2, "/*") == 0) {
+            const std::size_t e = t.find("*/", i + 2);
+            i = e == std::string::npos ? t.size() : e + 2;
+            continue;
+        }
+        s += t[i++];
+    }
+    if (const std::size_t h = s.find("FoamFile"); h != std::string::npos) {
+        std::size_t i = s.find('{', h);
+        for (int depth = 0; i < s.size(); ++i) {
+            if (s[i] == '{') ++depth;
+            if (s[i] == '}' && --depth == 0) break;
+        }
+        s.erase(0, i + 1);
+    }
+    return s;
+}
+
+Value13 parseValue13(const std::string& s, std::size_t& i, const std::string& where) {
+    auto ws = [&]() {
+        while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+    };
+    ws();
+    if (i >= s.size()) throw std::runtime_error(where + ": unexpected end of the file");
+    if (s[i] == '(') {
+        ++i;
+        Value13 v;
+        v.list = true;
+        for (;;) {
+            ws();
+            if (i >= s.size()) throw std::runtime_error(where + ": unterminated list");
+            if (s[i] == ')') {
+                ++i;
+                return v;
+            }
+            v.items.push_back(parseValue13(s, i, where));
+        }
+    }
+    const char* b = s.c_str() + i;
+    char* e = nullptr;
+    const double x = std::strtod(b, &e);
+    if (e == b) throw std::runtime_error(where + ": a number expected at \"" + s.substr(i, 20) + "\"");
+    const bool integer = std::all_of(b, static_cast<const char*>(e), [](char ch) { return std::isdigit(static_cast<unsigned char>(ch)) || ch == '-'; });
+    i = static_cast<std::size_t>(e - s.c_str());
+    std::size_t k = i;
+    while (k < s.size() && std::isspace(static_cast<unsigned char>(s[k]))) ++k;
+    if (integer && k < s.size() && (s[k] == '(' || s[k] == '{')) {
+        const std::size_t n = static_cast<std::size_t>(x);
+        i = k;
+        if (s[k] == '(') {
+            Value13 v = parseValue13(s, i, where);
+            if (v.items.size() != n) throw std::runtime_error(where + ": a list of " + std::to_string(n) + " values holds " + std::to_string(v.items.size()));
+            return v;
+        }
+        ++i;
+        const Value13 one = parseValue13(s, i, where);
+        ws();
+        if (i >= s.size() || s[i] != '}') throw std::runtime_error(where + ": '}' expected");
+        ++i;
+        Value13 v;
+        v.list = true;
+        v.items.assign(n, one);
+        return v;
+    }
+    Value13 v;
+    v.x = x;
+    return v;
+}
+
 Cloud13::Cloud13(const std::string& cloudName, const io::Case& c, const PolyMesh& mesh, const MeshGeometry& geometry,
                  const TrackMesh& trackMesh, scalar nu, const std::string& startTime)
     : name_(cloudName), mesh_(mesh), geometry_(geometry), trackMesh_(trackMesh), nu_(nu) {
@@ -510,6 +588,7 @@ void Cloud13::readFields(const io::Case& c, const std::string& startTime) {
         throw std::runtime_error("Lagrangian cloud " + name_ + ": turbulentDispersion needs a drag model");
     const io::ParseOptions& po = c.parseOptions();
     const std::string dir = c.dataDir() + "/" + startTime + "/Lagrangian/" + name_;
+    bool restart = false;
     if (io::fileExists(dir + "/coordinates") || io::fileExists(dir + "/coordinates.gz")) {
         // (decomposePar writes empty topology files for a cloud without
         // particles: no restart.)
@@ -519,7 +598,7 @@ void Cloud13::readFields(const io::Case& c, const std::string& startTime) {
         if (b != std::string::npos) b = t.find_first_not_of(" \t\r\n", b);
         const bool empty = b != std::string::npos && t.compare(b, 1, "0") == 0 &&
                            (b + 1 >= t.size() || !std::isdigit(static_cast<unsigned char>(t[b + 1])));
-        if (!empty) refuse(dir + ": starting from existing particles (a restart) is not supported yet");
+        restart = !empty;
     }
     // U: the patch conditions and the injected velocity.
     {
@@ -590,7 +669,17 @@ void Cloud13::readFields(const io::Case& c, const std::string& startTime) {
                 in.sources["U"] = [](int) { return entryOf13(8, "type", "carrier"); };
             } else if (type == "uniformFixedValue" || type == "fixedValue") {
                 in.carrierU = false;
-                in.U = e->dict().get<Vec3>(type == "fixedValue" ? "value" : "uniformValue");
+                if (type == "fixedValue") {
+                    in.U = e->dict().get<Vec3>("value");
+                } else {
+                    // A Function1: "uniformValue (u v w);" or, as OpenFOAM
+                    // writes it, "uniformValue { type constant; value ...; }".
+                    std::unique_ptr<fv::Function1<Vec3>> f1(fv::Function1<Vec3>::New("uniformValue", e->dict()));
+                    if (f1->type() != "constant")
+                        refuse(f + "/sources/" + in.name + ": uniformValue " + f1->type() +
+                               " is not supported yet (constant)");
+                    in.U = f1->value(0);
+                }
                 const Vec3 U = in.U;
                 in.sources["U"] = [type, U](int prec) {
                     const std::string v =
@@ -816,6 +905,126 @@ void Cloud13::readFields(const io::Case& c, const std::string& startTime) {
                 refuse(f + ": sources/" + in.name + ": " + type + " is not supported yet (distribution, fixedValue)");
             }
         }
+    }
+    readModelStates(c, dir);
+    if (restart) readParticles(dir);
+}
+
+// The models' stored states (stateModel::stateDict): uniform/<model>State,
+// decomposed merged with processorUniform/<model>State. A missing entry
+// keeps the generator seeded from the model's name.
+void Cloud13::readModelStates(const io::Case& c, const std::string& dir) {
+    const io::ParseOptions& po = c.parseOptions();
+    for (const ModelState& m : modelStates_) {
+        if (m.kind == 0) continue;
+        std::vector<std::string> files = {dir + "/uniform/" + m.name + "State"};
+        if (parallel::active()) files.push_back(dir + "/processorUniform/" + m.name + "State");
+        for (const std::string& f : files) {
+            if (!io::fileExists(f)) continue;
+            static thread_local io::Dictionary d;
+            d = io::readDictionary(f, po);
+            io::notices().watch(d, f, {});
+            auto state = [&](const std::string& k, Random13& r) {
+                if (d.found(k)) r.setState(static_cast<std::uint64_t>(d.get<std::int64_t>(k)));
+            };
+            if (m.kind == 1) {
+                Injection& in = injections_[m.injection];
+                if (d.found("numberDeferred")) in.numberDeferred = d.get<double>("numberDeferred");
+                state("globalRndGen", in.global);
+                state("localRndGen", in.local);
+                in.globalStart = in.global;
+                in.localStart = in.local;
+            } else if (m.kind == 2) {
+                state("rndGen", turbRnd_);
+                turbRndStart_ = turbRnd_;
+            }
+        }
+    }
+}
+
+// A restart: the particles of the start time (LagrangianMesh: coordinates,
+// cell, face, faceTri; the fields the cloud solves), in file order, each
+// complete at the start of the step.
+void Cloud13::readParticles(const std::string& dir) {
+    auto read = [&](const std::string& obj, bool field, std::size_t n, std::size_t width) {
+        const std::string f = dir + "/" + obj;
+        if (!io::fileExists(f) && !io::fileExists(f + ".gz"))
+            refuse(f + ": a restart needs the particles' " + obj);
+        const std::string s = fileBody13(io::readFileContents(f));
+        std::size_t i = 0;
+        std::vector<Value13> items;
+        if (field) {
+            i = s.find("internalField");
+            if (i == std::string::npos) throw std::runtime_error(f + ": no internalField");
+            i += 13;
+            while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+            if (s.compare(i, 7, "uniform") == 0) {
+                i += 7;
+                items.assign(n, parseValue13(s, i, f));
+            } else if (s.compare(i, 10, "nonuniform") == 0) {
+                i = s.find_first_of(" \t\n", s.find("List<", i));
+                items = parseValue13(s, i, f).items;
+            } else {
+                throw std::runtime_error(f + ": internalField uniform or nonuniform expected");
+            }
+        } else {
+            items = parseValue13(s, i, f).items;
+        }
+        if (n != std::size_t(-1) && items.size() != n)
+            throw std::runtime_error(f + ": " + std::to_string(items.size()) + " values for " + std::to_string(n) +
+                                     " particles");
+        std::vector<std::vector<double>> v(items.size());
+        for (std::size_t k = 0; k < items.size(); ++k) {
+            const Value13& it = items[k];
+            if (width == 1 && !it.list) {
+                v[k] = {it.x};
+                continue;
+            }
+            if (!it.list || it.items.size() != width)
+                throw std::runtime_error(f + ": value " + std::to_string(k) + " has the wrong size");
+            for (const Value13& x : it.items) v[k].push_back(x.x);
+        }
+        return v;
+    };
+    const auto y = read("coordinates", false, std::size_t(-1), 4);
+    const std::size_t n = y.size();
+    const auto cell = read("cell", false, n, 1), face = read("face", false, n, 1), tri = read("faceTri", false, n, 1);
+    const auto U = read("U", true, n, 3), d = read("d", true, n, 1);
+    std::vector<std::vector<double>> age, number, rho, fT, tT, Ut;
+    if (io::fileExists(dir + "/age") || io::fileExists(dir + "/age.gz")) age = read("age", true, n, 1);
+    if (parcel_) {
+        number = read("number", true, n, 1);
+        rho = read("rho", true, n, 1);
+        if (turbDisp_) {
+            fT = read("fractionTurb", true, n, 1);
+            tT = read("tTurb", true, n, 1);
+            Ut = read("Uturb", true, n, 3);
+        }
+    }
+    const label nc = static_cast<label>(geometry_.cellVolumes.size());
+    p_.clear();
+    p_.reserve(n);
+    for (std::size_t k = 0; k < n; ++k) {
+        Particle p;
+        p.y = Bary{y[k][0], y[k][1], y[k][2], y[k][3]};
+        p.cell = static_cast<label>(cell[k][0]);
+        p.face = static_cast<label>(face[k][0]);
+        p.faceTri = static_cast<label>(tri[k][0]);
+        if (p.cell < 0 || p.cell >= nc || p.face < 0 || p.face >= mesh_.nFaces())
+            throw std::runtime_error(dir + ": particle " + std::to_string(k) + " is outside the mesh");
+        p.U = Vec3{U[k][0], U[k][1], U[k][2]};
+        p.d = d[k][0];
+        if (!age.empty()) p.age = age[k][0];
+        if (parcel_) {
+            p.number = number[k][0];
+            p.rho = rho[k][0];
+            if (turbDisp_) {
+                p.fractionTurb = fT[k][0];
+                p.tTurb = tT[k][0];
+                p.Uturb = Vec3{Ut[k][0], Ut[k][1], Ut[k][2]};
+            }
+        }
+        p_.push_back(p);
     }
 }
 
