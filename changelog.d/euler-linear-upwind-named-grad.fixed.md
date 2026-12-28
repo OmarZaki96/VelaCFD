@@ -1,0 +1,1 @@
+- Euler-Euler solvers: convection terms that use `linearUpwind <gradient name>` (phase and mixture k-epsilon, kinetic-theory Theta, phase fractions, energy, kinetic energy and momentum) now use the named gradient scheme instead of `grad(<field>)`. A `limited` gradient on the mixture k-epsilon of an OpenFOAM 13 case was ignored before.

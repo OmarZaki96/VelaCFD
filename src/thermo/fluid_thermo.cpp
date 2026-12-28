@@ -27,6 +27,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
+#include "vela/linalg/vector_ops.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/thermo/thermo_kernels.hpp"
@@ -1317,8 +1318,12 @@ void FluidThermo::initEnergy() {
             parallel_for(mp.size(), VELA_LAMBDA(label k) { rv[k] = hb[b0 + k]; });
             continue;
         }
-        // Gradient and mixed: refGrad = snGrad of the initial values; mixed
-        // keeps the value fraction and reference value of T's condition.
+        // Gradient and mixed: refGrad = snGrad of the initial values. Mixed
+        // starts with valueFraction 0 (OpenFOAM's mixedEnergy constructor,
+        // every release) until its first update copies T's: an energy
+        // evaluated before that keeps the initial face values, not T's
+        // reference value (an inletOutlet T whose inletValue differs from
+        // its value: T 0.2% off at the first step).
         scalar* rg = mp.refGrad().data();
         parallel_for(
             mp.size(), VELA_LAMBDA(label k) {
@@ -1327,7 +1332,8 @@ void FluidThermo::initEnergy() {
             });
         if (heKind_[i] == heMixed) {
             const auto& Tm = dynamic_cast<const fv::MixedPatchField<scalar>&>(T_->patchField(i));
-            mem::copyBackendToBackend(mp.valueFraction().data(), Tm.valueFraction().data(), mp.size() * sizeof(scalar));
+            scalar* vfh = mp.valueFraction().data();
+            parallel_for(mp.size(), VELA_LAMBDA(label k) { vfh[k] = scalar(0); });
             scalar* rv = mp.refValue().data();
             const scalar* Trv = Tm.refValue().data();
             forThermoFaces(
@@ -1339,6 +1345,12 @@ void FluidThermo::initEnergy() {
 }
 
 void FluidThermo::calculate(bool updateCellT) {
+    if (ubU_) {
+        ubU_->calculate(updateCellT);
+        ubB_->calculate(updateCellT);
+        mixUb();
+        return;
+    }
     const MixtureView mv = mixtureView();
     const label nc = ctx_.nCells(), nb = ctx_.nBoundaryFaces();
     const scalar* pc = p_.internal().data();
@@ -1473,6 +1485,57 @@ void FluidThermo::storeCpKappa() {
 }
 
 void FluidThermo::correct() { calculate(true); }
+
+void FluidThermo::setUbMixture(FluidThermo& u, FluidThermo& b, const fv::volScalarField& bField) {
+    if (!rho_) throw std::runtime_error("ubRhoThermo: the mixture thermo must store rho");
+    ubU_ = &u;
+    ubB_ = &b;
+    ubb_ = &bField;
+    mixUb();
+}
+
+namespace {
+// Pointers of one side (cells or boundary faces) of the ub mixture; at
+// namespace scope since CUDA lambdas cannot capture function-local types.
+struct UbSide {
+    const scalar *b, *ru, *rb, *su, *sb, *mu, *mb, *au, *ab;
+    scalar *r, *s, *m, *a;
+};
+}  // namespace
+
+void FluidThermo::mixUb() {
+    const label nc = ctx_.nCells(), nb = ctx_.nBoundaryFaces();
+    const auto side = [&](bool cells) {
+        const auto P = [&](const fv::volScalarField& f) {
+            return cells ? f.internal().data() : f.boundary().data();
+        };
+        const auto Q = [&](fv::volScalarField& f) { return cells ? f.internal().data() : f.boundary().data(); };
+        return UbSide{P(*ubb_),        P(*ubU_->rhoField()), P(*ubB_->rhoField()), P(ubU_->psi()),
+                    P(ubB_->psi()),  P(ubU_->mu()),        P(ubB_->mu()),        P(ubU_->alpha()),
+                    P(ubB_->alpha()), Q(*rho_),            Q(*psi_),             Q(*mu_),
+                    Q(*alpha_)};
+    };
+    if (!ubU_->rhoField() || !ubB_->rhoField())
+        throw std::runtime_error("ubRhoThermo: the unburnt and burnt thermos must store rho");
+    for (const bool cells : {true, false}) {
+        const UbSide S = side(cells);
+        parallel_for(
+            cells ? nc : nb, VELA_LAMBDA(label i) {
+                const scalar bi = S.b[i], ci = 1 - bi;
+                S.r[i] = 1 / (bi / S.ru[i] + ci / S.rb[i]);
+                S.s[i] = 1 / (bi / S.su[i] + ci / S.sb[i]);
+                S.m[i] = bi * S.mu[i] + ci * S.mb[i];
+                S.a[i] = bi * S.au[i] + ci * S.ab[i];
+            });
+    }
+    rho_->updateGhosts();
+    psi_->updateGhosts();
+    mu_->updateGhosts();
+    alpha_->updateGhosts();
+    linalg::copy(T_->internal().span(), ubU_->T().internal().cspan());
+    linalg::copy(T_->boundary().span(), ubU_->T().boundary().cspan());
+    T_->updateGhosts();
+}
 
 void FluidThermo::initUnburnt() {
     // heu = reactants HE(p, Tu) on cells and boundary faces; gradient and
@@ -1737,6 +1800,36 @@ void FluidThermo::rhoAt(const Array<scalar>& pCells, const Array<scalar>& pBound
 
 void FluidThermo::correctRho(const Array<scalar>& dCells, const Array<scalar>& dBoundary, scalar rhoMin,
                              scalar rhoMax) {
+    if (ubU_) {
+        // ubRhoThermo::correctRho(dp): here d is dp itself; each gas takes
+        // rho += psi dp, then the mixture density.
+        const label nc = ctx_.nCells(), nb = ctx_.nBoundaryFaces();
+        Array<scalar> uc(nc), ub(nb), bc(nc), bb(nb);
+        const scalar* dc = dCells.data();
+        const scalar* db = dBoundary.data();
+        const scalar* puc = ubU_->psi().internal().data();
+        const scalar* pub = ubU_->psi().boundary().data();
+        const scalar* pbc = ubB_->psi().internal().data();
+        const scalar* pbb = ubB_->psi().boundary().data();
+        scalar* o1 = uc.data();
+        scalar* o2 = ub.data();
+        scalar* o3 = bc.data();
+        scalar* o4 = bb.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                o1[c] = puc[c] * dc[c];
+                o3[c] = pbc[c] * dc[c];
+            });
+        parallel_for(
+            nb, VELA_LAMBDA(label f) {
+                o2[f] = pub[f] * db[f];
+                o4[f] = pbb[f] * db[f];
+            });
+        ubU_->correctRho(uc, ub, rhoMin, rhoMax);
+        ubB_->correctRho(bc, bb, rhoMin, rhoMax);
+        mixUb();
+        return;
+    }
     if (!rho_) return;
     const label nc = ctx_.nCells(), nb = ctx_.nBoundaryFaces();
     scalar* rc = rho_->internal().data();
@@ -1956,6 +2049,26 @@ Array<scalar> FluidThermo::CpBoundary() const {
     const scalar* Tb = T_->boundary().data();
     forThermoFaces(mv, 0, nb, VELA_LAMBDA(label b, const ThermoProperties& tp) { o[b] = tp.Cp(pb[b], Tb[b]); });
     return out;
+}
+
+void FluidThermo::kappaInto(fv::volScalarField& k) const {
+    if (!storedKappaCells_.empty() && !storedKappaBoundary_.empty()) {
+        k.internal() = storedKappaCells_.clone();
+        k.boundary() = storedKappaBoundary_.clone();
+        return;
+    }
+    const MixtureView mv = mixtureView();
+    scalar* o = k.internal().data();
+    const scalar* pc = p_.internal().data();
+    const scalar* Tc = T_->internal().data();
+    forThermoCells(
+        mv, ctx_.nCells(), VELA_LAMBDA(label c, const ThermoProperties& tp) { o[c] = tp.kappa(pc[c], Tc[c]); });
+    scalar* ob = k.boundary().data();
+    const scalar* pb = p_.boundary().data();
+    const scalar* Tb = T_->boundary().data();
+    forThermoFaces(
+        mv, 0, ctx_.nBoundaryFaces(),
+        VELA_LAMBDA(label b, const ThermoProperties& tp) { ob[b] = tp.kappa(pb[b], Tb[b]); });
 }
 
 Array<scalar> FluidThermo::kappaEffBoundary(const fv::volScalarField* alphat) const {

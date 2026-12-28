@@ -12,6 +12,7 @@
 #include <fstream>
 #include <functional>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 
 #include "foundation_fv_models.hpp"
@@ -290,6 +291,20 @@ std::vector<TimeDir> listTimes(const std::string& caseDir) {
 }
 
 namespace {
+struct BeginTime {
+    double value = 0;
+    bool set = false;
+};
+BeginTime& beginTimeState() {
+    static thread_local BeginTime b;
+    return b;
+}
+}  // namespace
+
+void setFoundationBeginTime(double t) { beginTimeState() = {t, true}; }
+void clearFoundationBeginTime() { beginTimeState() = {}; }
+
+namespace {
 std::string& startTimeOverride() {
     static thread_local std::string name;
     return name;
@@ -323,6 +338,18 @@ void setFoundationLegacy(bool on) {
 bool foundationLegacy() { return foundationLegacyFlag(); }
 
 namespace {
+CaseLocal<int> foundationVersionValueStore(0);  // per case (vela ensemble)
+int& foundationVersionValue() { return foundationVersionValueStore.get(); }
+}  // namespace
+void setFoundationVersion(int v) { foundationVersionValue() = v; }
+int foundationVersion() { return foundationVersionValue(); }
+namespace {
+CaseLocal<bool> keepOf14PatchFormsStore(false);  // per case (vela ensemble)
+}  // namespace
+void setKeepOf14PatchForms(bool on) { keepOf14PatchFormsStore.get() = on; }
+bool keepOf14PatchForms() { return keepOf14PatchFormsStore.get(); }
+
+namespace {
 CaseLocal<bool> steadyCorrectorsFlagValue(false);  // per case (vela ensemble)
 bool& steadyCorrectorsFlag() { return steadyCorrectorsFlagValue.get(); }
 }  // namespace
@@ -340,14 +367,6 @@ int& esiVersionFlag() { return esiVersionFlagValue.get(); }
 }  // namespace
 void setEsiVersion(int version) { esiVersionFlag() = version; }
 
-namespace {
-int& foundationVersionFlag() {
-    static int v = 0;
-    return v;
-}
-}  // namespace
-void setFoundationVersion(int version) { foundationVersionFlag() = version; }
-int foundationVersion() { return foundationVersionFlag(); }
 namespace {
 CaseLocal<bool> combinedWallFlagValue(true);  // per case (vela ensemble)
 bool& combinedWallFlag() { return combinedWallFlagValue.get(); }
@@ -444,8 +463,7 @@ int foundationBannerVersion(const std::string& caseDir) {
     const std::size_t end = text.find("FoamFile");
     const std::size_t site = text.find("openfoam.org");
     const std::size_t v = text.find("Version:");
-    if (site == std::string::npos || v == std::string::npos ||
-        (end != std::string::npos && (v > end || site > end)))
+    if (site == std::string::npos || v == std::string::npos || (end != std::string::npos && (v > end || site > end)))
         return 0;
     std::size_t i = v + 8;
     while (i < text.size() && text[i] == ' ') ++i;
@@ -708,6 +726,9 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                 } else if (type == "bXiIgnited" || type == "constantbXiIgnition" ||
                            type == "multiCycleConstantbXiIgnition") {
                     r.bXiIgnition.emplace_back(n, p.string());
+                } else if (type == "bXiKernelCorr") {
+                    // OpenFOAM 14 XiFluid's ignition-kernel correction.
+                    r.bXiKernelCorr.emplace_back(n, p.string());
                 } else if (type == "phaseTurbulenceStabilisation") {
                     // OpenFOAM 13 multiphaseEuler: only its solver applies them.
                     for (const char* k : {"type", "libs"})
@@ -1163,6 +1184,13 @@ TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const
         t.coeffs = *c;
     else
         t.coeffs = sub;
+    // OpenFOAM v2606's fused incompressible models (libfusedTurbulenceModels):
+    // kEpsilon and kOmegaSST with their loops fused. v2606 gives bit-identical
+    // fields to the plain models (checked on pitzDaily_fused), so they run as
+    // those, with the coefficients read from the fused model's dictionary.
+    if (!foundationDialect() && t.simulationType == "RAS" &&
+        (t.model == "incompressibleKOmegaSST" || t.model == "incompressibleKEpsilon"))
+        t.model = t.model == "incompressibleKOmegaSST" ? "kOmegaSST" : "kEpsilon";
     if (foundationDialect()) foundationThermophysicalTransport(t);
     return t;
 }
@@ -1186,13 +1214,17 @@ void Case::reloadSystem() {
     fvSchemes_ = fileExists(schemes) ? readDictionary(schemes, parse_) : Dictionary();
     // OpenFOAM v2412's fusedGauss grad, div and laplacian schemes are Gauss
     // with the loops fused (libfusedFiniteVolume): the same discretisation.
+    // fusedLeastSquares is leastSquares the same way.
     for (const char* section : {"gradSchemes", "divSchemes", "laplacianSchemes"}) {
         const Dictionary* d = fvSchemes_.findDict(section);
         if (!d) continue;
         for (const Entry* e : d->entries()) {
             if (!e->isStream()) continue;
             for (Token& t : const_cast<Entry*>(e)->stream())
-                if (t.isWord("fusedGauss")) t.text = "Gauss";
+                if (t.isWord("fusedGauss"))
+                    t.text = "Gauss";
+                else if (t.isWord("fusedLeastSquares"))
+                    t.text = "leastSquares";
         }
     }
     fvSolution_ = fileExists(solution) ? readDictionary(solution, parse_) : Dictionary();
@@ -1407,10 +1439,11 @@ std::string fieldPath(const std::string& dir, const std::string& region, const s
 }  // namespace
 
 namespace {
-// OpenFOAM 14 writes the Crank-Nicolson scheme's state under the scheme's
-// name: CrankNicolson:ddt0(U), CrankNicolson:ddtCorrDdt0(phi).
+// OpenFOAM 13 and 14 write the Crank-Nicolson scheme's state under the
+// scheme's name (typedName): CrankNicolson:ddt0(U),
+// CrankNicolson:ddtCorrDdt0(phi).
 std::string crankNicolsonStateName(const std::string& name) {
-    if (foundationVersion() >= 14 && (name.rfind("ddt0(", 0) == 0 || name.rfind("ddtCorrDdt0(", 0) == 0))
+    if (foundationDialect() && (name.rfind("ddt0(", 0) == 0 || name.rfind("ddtCorrDdt0(", 0) == 0))
         return "CrankNicolson:" + name;
     return std::string();
 }
@@ -1496,14 +1529,26 @@ void Case::writeTime(double t, const std::vector<const FieldData*>& fields, cons
     ascii.compress = false;
     ascii.precision = 0;
     std::string s = fileHeader("dictionary", tn + "/uniform", "time", ascii);
+    // OpenFOAM 13/14 Time::writeTimeDict: beginTime first, the value as a
+    // time name at maxPrecision (3 + digits10), a blank line after each entry.
+    const bool foundation = foundationDialect();
+    const char* sep = foundation ? ";\n\n" : ";\n";
+    if (foundation) {
+        std::string b;
+        appendScalar(b, beginTimeState().set ? beginTimeState().value : startTimeDir(dataDir_, control_).value, 0);
+        s += "beginTime       " + b + sep;
+    }
     std::string v;
-    appendScalar(v, t, 0);
-    s += "value           " + v + ";\n";
-    s += "name            \"" + tn + "\";\n";
-    s += "index           " + std::to_string(timeIndex) + ";\n";
+    if (foundation)
+        v = timeName(t, control_.timeFormat, 3 + std::numeric_limits<double>::digits10);
+    else
+        appendScalar(v, t, 0);
+    s += "value           " + v + sep;
+    s += "name            \"" + tn + "\"" + sep;
+    s += "index           " + std::to_string(timeIndex) + sep;
     std::string dt;
     appendScalar(dt, deltaT > 0 ? deltaT : control_.deltaT, 0);
-    s += "deltaT          " + dt + ";\n";
+    s += "deltaT          " + dt + sep;
     std::string dt0 = dt;
     if (deltaT0 > 0) {
         dt0.clear();

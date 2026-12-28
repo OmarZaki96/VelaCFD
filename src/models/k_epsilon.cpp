@@ -309,17 +309,34 @@ void EddyViscosity::kLowReWallFunction(fv::volScalarField& k) const {
                 std::find(nutkAtmRoughPatches_.begin(), nutkAtmRoughPatches_.end(), pi) == nutkAtmRoughPatches_.end())
                 throw std::runtime_error("kLowReWallFunction on patch " + k.context().patches()[i].name +
                                          " needs a nut wall function on the same patch");
-            kLowRePatches_.push_back({pi, coeff(d, "Ceps2", scalar(1.9)), coeff(d, "Ck", scalar(-0.416)),
-                                      coeff(d, "Bk", scalar(8.366)), coeff(d, "C", scalar(11))});
+            KLowRe w{pi,
+                     coeff(d, "Ceps2", scalar(1.9)),
+                     coeff(d, "Ck", scalar(-0.416)),
+                     coeff(d, "Bk", scalar(8.366)),
+                     coeff(d, "C", scalar(11)),
+                     false,
+                     wf_.Cmu,
+                     wf_.kappa,
+                     wf_.yPlusLam()};
+            if (io::v2412Dialect()) {
+                WallFunctionCoeffs own;
+                own.Cmu = coeff(d, "Cmu", scalar(0.09));
+                own.kappa = coeff(d, "kappa", scalar(0.41));
+                own.E = coeff(d, "E", scalar(9.8));
+                w.ownCoeffs = true;
+                w.Cmu = own.Cmu;
+                w.kappa = own.kappa;
+                w.yPlusLam = own.yPlusLam();
+            }
+            kLowRePatches_.push_back(w);
         }
     }
     if (kLowRePatches_.empty()) return;
     const FvMeshView m = k.context().mesh().view();
     const scalar* ki = k.internal().data();
     scalar* kb = k.boundary().data();
-    const scalar nu0 = nu_, kappa = wf_.kappa, ypl = wf_.yPlusLam();
+    const scalar nu0 = nu_;
     const scalar* vf = nuFaces();
-    const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25));
     const scalar* y = wall_.y.data();
     const scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
     for (const KLowRe& w : kLowRePatches_) {
@@ -329,6 +346,8 @@ void EddyViscosity::kLowReWallFunction(fv::volScalarField& k) const {
         const Patch& p = k.context().patches()[w.patch];
         const label start = p.start, bstart = p.start - m.nInternalFaces;
         const KLowRe c = w;
+        const scalar kappa = w.kappa, ypl = w.yPlusLam;
+        const scalar Cmu25 = std::pow(w.Cmu, scalar(0.25));
         parallel_for(
             p.size, VELA_LAMBDA(label i) {
                 const label b = bstart + i;
@@ -650,6 +669,8 @@ void EddyViscosity::nutkWallFunction(const fv::volScalarField& k, const std::vec
     const scalar* vf = nuFaces();
     const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25));
     const scalar* y = wall_.y.data();
+    const label* bk = nutBlender_.empty() ? nullptr : nutBlender_.data();
+    const scalar* bn = nutBlendN_.data();
     for (label pi : patches) {
         const Patch& p = k.context().patches()[pi];
         const label start = p.start, bstart = p.start - m.nInternalFaces;
@@ -658,6 +679,13 @@ void EddyViscosity::nutkWallFunction(const fv::volScalarField& k, const std::vec
                 const label b = bstart + i;
                 const scalar nu = vf ? vf[b] : nu0;
                 const scalar yPlus = Cmu25 * y[b] * std::sqrt(ki[m.owner[start + i]]) / nu;
+                if (bk && bk[b] != blendStepwise) {
+                    // v2412: nutLog = nu y+ kappa/log(max(E y+, 1 + 1e-4)).
+                    const scalar ey = E * yPlus;
+                    const scalar lg = nu * yPlus * kappa / std::log(ey > scalar(1 + 1e-4) ? ey : scalar(1 + 1e-4));
+                    nb[b] = wallBlend(bk[b], bn[b], nu, lg, yPlus, scalar(0.01), scalar(5)) - nu;
+                    return;
+                }
                 nb[b] = yPlus > ypl ? nu * (yPlus * kappa / std::log(E * yPlus) - 1) : scalar(0);
             });
     }
@@ -695,20 +723,42 @@ EddyViscosity::UPlusTable readUPlusTable(const io::Dictionary& patchDict, const 
 
 }  // namespace
 
-// OpenFOAM v2412 wall functions take `blending` (viscous/log sublayer
-// blending); its default, stepwise, is the v1912 behaviour and the only
-// one implemented.
-static void checkWallFunctionBlending(const io::Dictionary& d, const std::string& type, const std::string& patch) {
-    std::string b = "stepwise";
+// OpenFOAM v2412 wallFunctionBlenders: `blending` (stepwise, max,
+// binomial, exponential, tanh) and `n` of nutkWallFunction (and the
+// conditions derived from it), nutUWallFunction, epsilonWallFunction and
+// omegaWallFunction. v1912 and the Foundation releases have no blenders
+// and never read these entries.
+std::pair<label, scalar> readWallBlender(const io::Dictionary& d, label def, scalar nDef, const std::string& type,
+                                         const std::string& patch) {
+    if (!io::v2412Dialect()) {
+        // A v1912-dialect case with v2412's keyword: stepwise is v1912's
+        // own behaviour; the other blenders need the v2412 rules.
+        std::string b = "stepwise";
+        if (!io::foundationLibraries() && d.readIfPresent("blending", b) && b != "stepwise")
+            io::refuse(type, "blending " + b + " on patch " + patch +
+                                 " in a case without a v2412 banner (stepwise only; give the case a v2412 header)");
+        return {blendStepwise, nDef};
+    }
+    static const char* names[] = {"stepwise", "max", "binomial", "exponential", "tanh"};
+    std::string b = names[def];
     d.readIfPresent("blending", b);
-    if (b != "stepwise")
-        io::refuse(type, "blending " + b + " on patch " + patch + " is not implemented (only stepwise)");
+    label kind = -1;
+    for (label k = 0; k < 5; ++k)
+        if (b == names[k]) kind = k;
+    if (kind < 0)
+        throw std::runtime_error(type + " on patch " + patch + ": blending " + b +
+                                 " is not one of stepwise, max, binomial, exponential, tanh");
+    const scalar n = coeff(d, "n", nDef);
+    if (n < 0) throw std::runtime_error(type + " on patch " + patch + ": n must be >= 0");
+    return {kind, n};
 }
 
 void EddyViscosity::readNutWallFunctions(const std::string& model) {
     const auto& patches = nut_.context().patches();
     const label nIn = nut_.context().nInternalFaces();  // fv numbering, like patches
     std::vector<scalar> blendN(static_cast<std::size_t>(polyMesh_.nBoundaryFaces()), 0);
+    std::vector<label> blender(blendN.size(), blendStepwise);
+    bool anyBlender = false;
     std::vector<label> maxIter(blendN.size(), 0);
     std::vector<scalar> spaldingTol(blendN.size(), scalar(0.01));
     std::vector<scalar> ksH(blendN.size(), 0), csH(blendN.size(), 0), z0H(blendN.size(), 0);
@@ -716,8 +766,18 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& nt = nutData_.patches[i].type;
         const label pi = static_cast<label>(i);
-        if (nt.size() > 12 && nt.compare(nt.size() - 12, 12, "WallFunction") == 0)
-            checkWallFunctionBlending(nutData_.patches[i].dict, nt, patches[i].name);
+        if (nt == "nutkWallFunction" || nt == "nutUWallFunction" || nt == "nutkRoughWallFunction") {
+            // nutkRoughWallFunction reads them (it is a nutkWallFunction)
+            // but its own law has no blending.
+            const auto bl = readWallBlender(nutData_.patches[i].dict, blendStepwise, 4, nt, patches[i].name);
+            if (bl.first != blendStepwise && nt != "nutkRoughWallFunction") {
+                for (label f = patches[i].start; f < patches[i].start + patches[i].size; ++f) {
+                    blender[f - nIn] = bl.first;
+                    blendN[f - nIn] = bl.second;
+                }
+                anyBlender = true;
+            }
+        }
         if (nt == "nutkWallFunction") {
             nutkPatches_.push_back(pi);
         } else if (nt == "nutUBlendedWallFunction") {
@@ -730,10 +790,14 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
         } else if (nt == "nutUSpaldingWallFunction") {
             nutUSpaldingPatches_.push_back(pi);
             const io::Dictionary& d = nutData_.patches[i].dict;
+            // maxIter and tolerance are OpenFOAM.com's; the Foundation
+            // releases iterate to 0.01 at most 10 times.
             label it = 10;
-            d.readIfPresent("maxIter", it);
             double tol = 0.01;
-            d.readIfPresent("tolerance", tol);
+            if (!io::foundationLibraries()) {
+                d.readIfPresent("maxIter", it);
+                d.readIfPresent("tolerance", tol);
+            }
             for (label f = patches[i].start; f < patches[i].start + patches[i].size; ++f) {
                 maxIter[f - nIn] = it;
                 spaldingTol[f - nIn] = static_cast<scalar>(tol);
@@ -742,6 +806,21 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
             nutLowRePatches_.push_back(pi);
         } else if (nt == "nutUWallFunction") {
             nutUPatches_.push_back(pi);
+        } else if (nt == "nutURoughWallFunction" && io::foundationLibraries()) {
+            // OpenFOAM 13/14: per-face Ks and Cs (the nutkRough entries) and
+            // their own law (uRough13YPlus).
+            const io::Dictionary& d = nutData_.patches[i].dict;
+            URough r{};
+            r.patch = pi;
+            r.foundation = true;
+            nutURoughPatches_.push_back(r);
+            const auto n = static_cast<std::size_t>(patches[i].size);
+            const std::vector<double> ks = io::readPatchEntry(d, "Ks", 1, n);
+            const std::vector<double> cs = io::readPatchEntry(d, "Cs", 1, n);
+            for (std::size_t j = 0; j < n; ++j) {
+                ksH[static_cast<std::size_t>(patches[i].start - nIn) + j] = static_cast<scalar>(ks[j]);
+                csH[static_cast<std::size_t>(patches[i].start - nIn) + j] = static_cast<scalar>(cs[j]);
+            }
         } else if (nt == "nutURoughWallFunction") {
             const io::Dictionary& d = nutData_.patches[i].dict;
             URough r{};
@@ -815,9 +894,14 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
         }
     }
     nutBlendN_.assign(blendN);
+    if (anyBlender)
+        nutBlender_.assign(blender);
+    else
+        nutBlender_ = Array<label>();
     nutMaxIter_.assign(maxIter);
     nutSpaldingTol_.assign(spaldingTol);
-    if (!nutkRoughPatches_.empty()) {
+    if (!nutkRoughPatches_.empty() ||
+        std::any_of(nutURoughPatches_.begin(), nutURoughPatches_.end(), [](const URough& r) { return r.foundation; })) {
         nutKs_.assign(ksH);
         nutCs_.assign(csH);
     }
@@ -885,6 +969,74 @@ namespace {
 
 // OpenFOAM nutUWallFunction::calcYPlus (smooth) and
 // nutURoughWallFunction::calcYPlus: fixed-point iteration from yPlusLam.
+// OpenFOAM 13/14 nutUWallFunction::yPlus: from yPlusLam, the log-law
+// update above yPlusLam and sqrt(Re) below it, to 1e-4 (relative to
+// yPlusLam) at most 20 times.
+// OpenFOAM 13/14 nutURoughWallFunction::yPlus on a rough face (Ks > 0):
+// E lowered by the roughness function, the update limited below by
+// sqrt(Re) or e/E.
+VELA_HD inline scalar uRough13YPlus(scalar magUp, scalar y, scalar nu, scalar kappa, scalar E0, scalar yPlusLam,
+                                    scalar Ks, scalar Cs) {
+    const scalar c1 = 1 / (90 - scalar(2.25)) + Cs;
+    const scalar c2 = scalar(2.25) / (90 - scalar(2.25));
+    const scalar c3 = scalar(2.0) * std::atan(scalar(1.0)) / std::log(90 / scalar(2.25));
+    const scalar c4 = c3 * std::log(scalar(2.25));
+    const scalar Re = magUp * y / nu;
+    const scalar kappaRe = kappa * Re;
+    scalar yp = yPlusLam;
+    const scalar ryPlusLam = 1 / yp;
+    int iter = 0;
+    scalar yPlusLast = 0;
+    const scalar dKsPlusdYPlus = Ks / y;
+    const scalar eConst = scalar(2.718281828459045);
+    do {
+        yPlusLast = yp;
+        const scalar KsPlus = yp * dKsPlusdYPlus;
+        scalar yPlusGPrime = 0;
+        scalar E = E0;
+        if (KsPlus >= 90) {
+            const scalar t1 = 1 + Cs * KsPlus;
+            E = E0 / t1;
+            yPlusGPrime = Cs * KsPlus / t1;
+        } else if (KsPlus > scalar(2.25)) {
+            const scalar t1 = c1 * KsPlus - c2;
+            const scalar t2 = c3 * std::log(KsPlus) - c4;
+            const scalar sint2 = std::sin(t2);
+            const scalar logt1 = std::log(t1);
+            E = E0 / std::pow(t1, sint2);
+            yPlusGPrime = (c1 * sint2 * KsPlus / t1) + (c3 * logt1 * std::cos(t2));
+        }
+        const scalar yPlusMin = eConst / E;
+        if (kappa * yPlusMin > 1) {
+            const scalar a = (kappaRe + yp * (1 - yPlusGPrime)) / (1 + std::log(E * yp) - yPlusGPrime);
+            const scalar b = std::sqrt(Re);
+            yp = a > b ? a : b;
+        } else if (std::log(E * yp) < kappa * yp) {
+            const scalar a = (kappaRe + yp * (1 - yPlusGPrime)) / (1 + std::log(E * yp) - yPlusGPrime);
+            yp = a > yPlusMin ? a : yPlusMin;
+        } else {
+            yp = std::sqrt(Re);
+        }
+    } while (std::abs(ryPlusLam * (yp - yPlusLast)) > scalar(0.0001) && ++iter < 20);
+    return yp;
+}
+
+VELA_HD inline scalar uWallYPlus13(scalar magUp, scalar y, scalar nu, scalar kappa, scalar E, scalar yPlusLam) {
+    const scalar Re = magUp * y / nu;
+    const scalar ryPlusLam = scalar(1) / yPlusLam;
+    int iter = 0;
+    scalar yp = yPlusLam;
+    scalar yPlusLast = yp;
+    do {
+        yPlusLast = yp;
+        if (yp > yPlusLam)
+            yp = (kappa * Re + yp) / (1 + std::log(E * yp));
+        else
+            yp = std::sqrt(Re);
+    } while (std::abs(ryPlusLam * (yp - yPlusLast)) > scalar(0.0001) && ++iter < 20);
+    return yp;
+}
+
 VELA_HD inline scalar uWallYPlus(scalar magUp, scalar y, scalar nu, scalar kappa, scalar E, scalar yPlusLam, bool rough,
                                  scalar height, scalar rc, scalar factor, scalar tol, label maxIter, scalar vSmall) {
     const scalar Re = magUp * y / nu;
@@ -929,11 +1081,41 @@ VELA_HD inline scalar uWallYPlus(scalar magUp, scalar y, scalar nu, scalar kappa
 
 }  // namespace
 
+// OpenFOAM 13/14 nutURoughWallFunction: y+ from the rough law where Ks > 0
+// (else the smooth one), nut = nu (y+^2/Re - 1) where y+^2 > Re, else 0.
+void EddyViscosity::nutURough13WallFunction(label patchi) {
+    const FvMeshView m = nut_.context().mesh().view();
+    const Patch& p = nut_.context().patches()[patchi];
+    const label start = p.start, bstart = p.start - m.nInternalFaces;
+    const scalar nu0 = nu_, kappa = wf_.kappa, E = wf_.E, ypl = wf_.yPlusLam();
+    const scalar* vf = nuFaces();
+    const scalar* y = wall_.y.data();
+    const scalar* ks = nutKs_.data();
+    const scalar* cs = nutCs_.data();
+    const Vec3* Ui = U_.internal().data();
+    const Vec3* Ub = U_.boundary().data();
+    scalar* nb = nut_.boundary().data();
+    parallel_for(
+        p.size, VELA_LAMBDA(label i) {
+            const label f = start + i, b = bstart + i, c = m.owner[f];
+            const scalar nu = vf ? vf[b] : nu0;
+            const scalar magUp = mag(Ui[c] - Ub[b]);
+            const scalar yp = ks[b] > 0 ? uRough13YPlus(magUp, y[b], nu, kappa, E, ypl, ks[b], cs[b])
+                                        : uWallYPlus13(magUp, y[b], nu, kappa, E, ypl);
+            const scalar Re = magUp * y[b] / nu;
+            nb[b] = yp * yp > Re ? nu * (yp * yp / Re - 1) : scalar(0);
+        });
+}
+
 void EddyViscosity::nutUWallFunction(label patchi, bool rough) {
     URough r{patchi, 0, 0, 0, scalar(0.01), 10};
     if (rough) {
         for (const URough& u : nutURoughPatches_)
             if (u.patch == patchi) r = u;
+    }
+    if (rough && r.foundation) {
+        nutURough13WallFunction(patchi);
+        return;
     }
     // A zero roughness height is the smooth law, with the rough patch's
     // tolerance and maxIter.
@@ -949,13 +1131,23 @@ void EddyViscosity::nutUWallFunction(label patchi, bool rough) {
     const Vec3* Ui = U_.internal().data();
     const Vec3* Ub = U_.boundary().data();
     scalar* nb = nut_.boundary().data();
+    const label* bk = rough || nutBlender_.empty() ? nullptr : nutBlender_.data();
+    const bool fdn13 = !rough && io::foundationLibraries();
+    const scalar* bn = nutBlendN_.data();
     parallel_for(
         p.size, VELA_LAMBDA(label i) {
             const label f = start + i, b = bstart + i, c = m.owner[f];
             const scalar nu = vf ? vf[b] : nu0;
             const scalar magUp = mag(Ui[c] - Ub[b]);
-            const scalar yPlus = uWallYPlus(magUp, y[b], nu, kappa, E, ypl, useRough, r.height, r.constant, r.factor,
-                                            r.tolerance, r.maxIter, vSmall);
+            const scalar yPlus = fdn13 ? uWallYPlus13(magUp, y[b], nu, kappa, E, ypl)
+                                       : uWallYPlus(magUp, y[b], nu, kappa, E, ypl, useRough, r.height, r.constant,
+                                                    r.factor, r.tolerance, r.maxIter, vSmall);
+            if (bk && bk[b] != blendStepwise) {
+                const scalar ey = E * yPlus;
+                const scalar lg = nu * yPlus * kappa / std::log(ey > scalar(1 + 1e-4) ? ey : scalar(1 + 1e-4));
+                nb[b] = wallBlend(bk[b], bn[b], nu, lg, yPlus, scalar(0.01), scalar(5)) - nu;
+                return;
+            }
             scalar nut = 0;
             if (ypl < yPlus) {
                 if (rough) {
@@ -1196,6 +1388,7 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
         const scalar rootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
         const scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
         const bool useRough = rough && r.height > 0;
+        const bool fdn13 = !rough && io::foundationLibraries();
         const scalar* tab = tp ? tp->data.data() : nullptr;
         const label n = tp ? tp->data.size() : 0;
         const scalar x0 = tp ? tp->x0 : 0, dx = tp ? tp->dx : 1;
@@ -1217,8 +1410,9 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
                     out[b] = Rey / (uPlus + rootVSmall);
                     return;
                 }
-                out[b] = uWallYPlus(magUp, y[b], nu, kappa, E, ypl, useRough, r.height, r.constant, r.factor,
-                                    r.tolerance, r.maxIter, vSmall);
+                out[b] = fdn13 ? uWallYPlus13(magUp, y[b], nu, kappa, E, ypl)
+                               : uWallYPlus(magUp, y[b], nu, kappa, E, ypl, useRough, r.height, r.constant, r.factor,
+                                            r.tolerance, r.maxIter, vSmall);
             });
         return true;
     }
@@ -1558,6 +1752,16 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
         (model.rfind("kOmegaSST", 0) == 0 || model.rfind("SpalartAllmaras", 0) == 0 || model == "kkLOmega" ||
          model == "kL"))
         io::refuse("fvSchemes", model + " without a wallDist sub-dictionary (mandatory in OpenFOAM 13 and 14)");
+    {
+        const io::Dictionary* wd0 = mc.schemes.dict().findDict("wallDist");
+        // OpenFOAM v1912/v2412 stop here (patchDistMethod reads `method`
+        // without a default); Vela carries on with meshWave and says so.
+        if (!io::foundationDialect() && !io::foundationLegacy() && (!wd0 || !wd0->found("method")))
+            io::notices().approximated("system/fvSchemes", "wallDist/method",
+                                       model +
+                                           " needs the wall distance: OpenFOAM stops without wallDist { method "
+                                           "meshWave; } in fvSchemes; VelaCFD uses meshWave");
+    }
     if (const io::Dictionary* wd = mc.schemes.dict().findDict("wallDist")) {
         const std::string method = wd->getOrDefault<std::string>("method", "meshWave");
         const io::Dictionary* predictor = wd;
@@ -1738,7 +1942,8 @@ std::vector<label> epsilonWallFunctionPatches(io::FieldData& epsData, const fv::
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& et = epsData.patches[i].type;
         if (et == "epsilonWallFunction" || (et == "atmEpsilonWallFunction" && io::v2412Dialect())) {
-            checkWallFunctionBlending(epsData.patches[i].dict, et, patches[i].name);
+            if (et == "epsilonWallFunction")
+                readWallBlender(epsData.patches[i].dict, blendStepwise, 2, et, patches[i].name);  // setWallBlender
             epsData.patches[i].dict.getOrDefault<bool>("lowReCorrection", false);  // setLowReCorrection
             // Older cases give Cmu, kappa and E here; v1912's
             // epsilonWallFunction takes them from the nut wall function and
@@ -1800,6 +2005,35 @@ void setWallRoughness(WallData& wall, const io::FieldData& data, const fv::FvCon
         wall.z0.assign(z0);
 }
 
+void setWallBlender(WallData& wall, const io::FieldData& data, const fv::FvContext& ctx,
+                    const std::vector<label>& patches, const char* type, label def) {
+    std::vector<label> kind;
+    std::vector<scalar> n;
+    for (label pi : patches) {
+        const io::PatchFieldData& pd = data.patches[static_cast<std::size_t>(pi)];
+        if (pd.type != type) continue;
+        const Patch& p = ctx.patches()[static_cast<std::size_t>(pi)];
+        const auto bl = readWallBlender(pd.dict, def, 2, pd.type, p.name);
+        if (bl.first == blendStepwise) continue;
+        if (kind.empty()) {
+            kind.assign(static_cast<std::size_t>(ctx.nBoundaryFaces()), blendStepwise);
+            n.assign(kind.size(), scalar(2));
+        }
+        const label bstart = p.start - ctx.mesh().view().nInternalFaces;
+        for (label i = 0; i < p.size; ++i) {
+            kind[static_cast<std::size_t>(bstart + i)] = bl.first;
+            n[static_cast<std::size_t>(bstart + i)] = bl.second;
+        }
+    }
+    if (kind.empty()) {
+        wall.blender = Array<label>();
+        wall.blendN = Array<scalar>();
+    } else {
+        wall.blender.assign(kind);
+        wall.blendN.assign(n);
+    }
+}
+
 void setLowReCorrection(WallData& wall, const io::FieldData& epsData, const fv::FvContext& ctx,
                         const std::vector<label>& patches) {
     std::vector<scalar> lr;
@@ -1836,6 +2070,8 @@ void epsilonWallFunction(const WallData& wall, const WallFunctionCoeffs& wf, sca
     const scalar* fw = wall.faceWeight.empty() ? nullptr : wall.faceWeight.data();
     const scalar* lr = wall.lowRe.empty() ? nullptr : wall.lowRe.data();
     const scalar* z0 = wall.z0.empty() ? nullptr : wall.z0.data();
+    const label* bk = wall.blender.empty() ? nullptr : wall.blender.data();
+    const scalar* bn = wall.blendN.empty() ? nullptr : wall.blendN.data();
     const scalar ypl = wf.yPlusLam();
     parallel_for(
         wall.nWallCells, VELA_LAMBDA(label i) {
@@ -1850,6 +2086,18 @@ void epsilonWallFunction(const WallData& wall, const WallFunctionCoeffs& wf, sca
                 const scalar magGradUw = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
                 // v2412 atmEpsilonWallFunction: y + z0 in the laws (y+ from y).
                 const scalar yz = z0 ? y[b] + z0[b] : y[b];
+                if (bk && bk[b] != blendStepwise) {
+                    // v2412 blenders: the viscous and log-law values
+                    // combined; G as in the stepwise form unless
+                    // lowReCorrection drops it below yPlusLam.
+                    const scalar yPlus = Cmu25 * y[b] * std::sqrt(kc) / nu;
+                    const scalar vis = scalar(2) * kc * nu / (y[b] * y[b]);
+                    const scalar lg = Cmu75 * std::pow(kc, scalar(1.5)) / (kappa * y[b]);
+                    eps += w * wallBlend(bk[b], bn[b], vis, lg, yPlus, scalar(0.001), scalar(1));
+                    if (!(lr && lr[b] > 0) || yPlus > ypl)
+                        gc += w * (nutb[b] + nu) * magGradUw * Cmu25 * std::sqrt(kc) / (kappa * y[b]);
+                    continue;
+                }
                 // v1912 lowReCorrection: the viscous-sublayer form below
                 // yPlusLam.
                 if (lr && lr[b] > 0 && Cmu25 * y[b] * std::sqrt(kc) / nu < ypl) {
@@ -2166,6 +2414,7 @@ KEpsilon::KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model)
     wall_ = makeWallData(polyMesh_, mc.U.context().mesh().hostGeometry().cellCentres, epsWall,
                          fixedInternalValuePatches(epsData_), foundation_);
     if (foundation_) setFoundationWallFractions(wall_, polyMesh_, mc.U.context().mesh());
+    setWallBlender(wall_, epsData_, mc.U.context(), epsWallPatches_, "epsilonWallFunction", blendStepwise);
     setLowReCorrection(wall_, epsData_, mc.U.context(), epsWallPatches_);
     setWallRoughness(wall_, epsData_, mc.U.context(), epsWallPatches_);
 
@@ -2340,6 +2589,23 @@ void KEpsilon::correct(bool finalIter) {
         for (label p = 0; p < first; ++p)
             if (epsilon_.patchField(p).type() == "mapped") epsilon_.patchField(p).update(args);
     }
+    // OpenFOAM 13 RNGkEpsilon: R from the epsilon before the wall functions
+    // update it, the source (C1 - R) G epsilon/k after them.
+    Array<scalar> R13;
+    if (foundation_ && rng_) {
+        R13 = Array<scalar>(nc);
+        const scalar* gn = GbyNu.data();
+        const scalar* ki0 = k_.internal().data();
+        const scalar* ei0 = epsilon_.internal().data();
+        const scalar eta0 = eta0_, beta = beta_;
+        scalar* r = R13.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar eta = std::sqrt(std::abs(gn[c])) * ki0[c] / ei0[c];
+                const scalar eta3 = eta * (eta * eta);
+                r[c] = (eta * (-eta / eta0 + scalar(1))) / (beta * eta3 + scalar(1));
+            });
+    }
     epsilonWallFunction(G);
     if (foundation_) {
         // OpenFOAM 13 caches the model's G (named <type>:G) when controlDict
@@ -2374,20 +2640,15 @@ void KEpsilon::correct(bool finalIter) {
         // OpenFOAM 13: C1 G epsilon/k with G after the wall functions (v1912:
         // C1 GbyNu Cmu k).
         const bool of13 = foundation_ && !rng_;
-        // OpenFOAM 13 RNGkEpsilon: (C1 - R) G epsilon/k, G after the wall
-        // functions.
-        const bool rng13 = foundation_ && rng_;
         const scalar* gw = G.data();
         const scalar Cmu = Cmu_, eta0 = eta0_, beta = beta_;
+        const scalar* r13 = R13.size() > 0 ? R13.data() : nullptr;
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 if (of13) {
                     sup[c] = ((C1 * gw[c]) * ei[c]) / ki[c];
-                } else if (rng13) {
-                    const scalar eta = std::sqrt(std::abs(gn[c])) * ki[c] / ei[c];
-                    const scalar eta3 = eta * (eta * eta);
-                    const scalar R = (eta * (-eta / eta0 + scalar(1))) / (beta * eta3 + scalar(1));
-                    sup[c] = (((C1 - R) * gw[c]) * ei[c]) / ki[c];
+                } else if (r13) {
+                    sup[c] = (((C1 - r13[c]) * gw[c]) * ei[c]) / ki[c];
                 } else if (rng) {
                     const scalar eta = std::sqrt(std::abs(gn[c])) * ki[c] / ei[c];
                     const scalar eta3 = eta * (eta * eta);

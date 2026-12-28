@@ -1218,6 +1218,7 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         if (const io::Entry* e = d.findEntry("patchType", false, false); e && e->isStream())
             out.set("patchType", e->stream());
         std::vector<double> f1Value;  // the valueFrom Function1, evaluated on the entries as read
+        bool f1Constant = false;      // ... a constant (PatchFunction1 ConstantField)
         for (const Key& k : form.keys) {
             const io::Entry* e = d.findEntry(k.key, false, false);
             // (v2412 flowRateInletVelocity writes extrapolateProfile only when on.)
@@ -1265,6 +1266,7 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                 }
                 out.set(k.key, c);
                 f1Value = v;
+                f1Constant = true;
                 continue;
             }
             if (io::foundationVersion() >= 14 && t == "pressureInletOutletVelocity" &&
@@ -1322,10 +1324,24 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         const bool exprValue =
             fe && fe->isDict() && fe->dict().getOrDefault<std::string>("type", "") == "expression" && has("value");
         d = std::move(out);
-        // uniformFixedValue is re-evaluated from its Function1.
-        if (!f1Value.empty())
+        // uniformFixedValue: OpenFOAM 13/14 re-evaluate it from its Function1
+        // at construction. v1912/v2412 keep the value entry: the dictionary
+        // constructor reads it, decomposePar's mapping constructor maps it,
+        // and the topology-change utilities' autoMap re-evaluates only a
+        // constant uniformValue. (The dictionary constructor with a constant
+        // is still re-evaluated here.)
+        const std::string tl = tool;
+        const bool mappingTool = tl == "decomposePar" || tl == "redistributePar";
+        const bool evaluated =
+            !has("value") || (t == "uniformFixedValue" && (io::foundationDialect() || (f1Constant && !mappingTool)));
+        if (!f1Value.empty() && evaluated)
             setValue(fill(f1Value));
-        else if ((!has("value") || t == "uniformFixedValue") && form.valueFrom && !exprValue)
+        else if (!has("value") && (t == "inletOutlet" || t == "outletInlet") && !io::foundationDialect() &&
+                 io::esiVersion() >= 2412)
+            // v2412 starts these from the cell values next to the patch
+            // (extrapolateInternal); v1912 and OpenFOAM 13 from inletValue.
+            setValue(pi);
+        else if (evaluated && form.valueFrom && !exprValue)
             setValue(entryValues(form.valueFrom));
         // (outletPhaseMeanVelocity without a value: its constructor takes
         // the patch internal values.)
@@ -1570,13 +1586,14 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         return;
     }
     if (t == "surfaceNormalFixedValue" && !io::foundationDialect() && io::esiVersion() >= 2412) {
-        // v2412 writes refValue (and ramp), never a value.
-        if (has("ramp")) io::refuse(tool, where + ": surfaceNormalFixedValue with a ramp");
+        // v2412 writes refValue, then ramp (a Function1) when given, never a
+        // value.
         io::Dictionary out;
         out.setText("type", t);
         if (const io::Entry* e = d.findEntry("patchType", false, false); e && e->isStream())
             out.set("patchType", e->stream());
         out.set("refValue", d.lookupStream("refValue"));
+        if (has("ramp")) writeFunction1(d, "ramp", 1, out, tool, where, &wo);
         d = std::move(out);
         pd.hasValue = false;
         return;
@@ -1644,12 +1661,16 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         else
             writeFunction1(d, "p0", 1, out, tool, where, &wo);
         std::vector<double> v;
-        if (!has("value")) {
-            // OpenFOAM 13 sets the patch to p0 at the current time, a
-            // Function1 dictionary as any other form.
+        // decomposePar/redistributePar build each processor's patch field with
+        // the mapping constructor, which sets the value to p0 at the current
+        // time in every release (the value entry is not mapped); OpenFOAM 13
+        // a Function1 dictionary as any other form.
+        const std::string tl = tool;
+        const bool mapping = tl == "decomposePar" || tl == "redistributePar";
+        if (!has("value") || mapping) {
             v = fill(evaluateFunction1(d, "p0", 1, tool, where));
         }
-        if (const io::Entry* e = d.findEntry("value", false, false)) out.set("value", e->stream());
+        if (const io::Entry* e = d.findEntry("value", false, false); e && !mapping) out.set("value", e->stream());
         d = std::move(out);
         if (!v.empty()) setValue(v);
         return;
@@ -1673,6 +1694,28 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
             // and fanCurveCoeffs with its outOfBounds/interpolationScheme
             // when not the defaults, then file), then direction.
             if (has("nonDimensional")) io::refuse(tool, where + ": fanPressure nonDimensional");
+            const io::Entry* fe = d.findEntry("fanCurve", false, false);
+            if (fe && fe->isStream() && fe->stream().size() > 1 && !d.findDict("fanCurveCoeffs")) {
+                // An inline Function1 (fanCurve table (...), ...): written as
+                // that Function1 writes itself.
+                io::Dictionary f1;
+                writeFunction1(d, "fanCurve", 1, f1, tool, where, &wo);
+                d.remove("fanCurve");
+                last.clear();
+                for (const io::Entry* e : f1.entries()) {
+                    if (e->isDict())
+                        d.set(e->keyword(), e->dict());
+                    else
+                        d.set(e->keyword(), e->stream());
+                    last.push_back(e->keyword());
+                }
+                if (!has("direction")) io::refuse(tool, where + ": fanPressure without a direction");
+                last.push_back("direction");
+                pd.valueInPlace = true;
+                reorder({"type", "U", "phi", "rho", "psi", "gamma", "p0", "value"}, last,
+                        {"readerType", "hasHeaderLine"});
+                return;
+            }
             io::Dictionary src;
             if (const io::Dictionary* fc = d.findDict("fanCurve")) {
                 src = *fc;
