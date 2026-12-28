@@ -5056,9 +5056,16 @@ written out to a staging case, and the sets come back into processors<n>/
 in the form of a decomposed run's collated writes (no location; data.format
 and data.class as dictionary entries). v2606 names two sets differently:
 cellDeterminant (v2412 underdeterminedCells) and faceVolumeRatio
-(lowVolRatioFaces). Gate checkMeshParallel2606: a two-block graded mesh cut
-at its interface on four processors, collated and uncollated, every set
-identical to v2606's, with a must-fail control. The other per-processor
+(lowVolRatioFaces). The non-manifold points of a decomposed surface go into
+nonManifoldPoints in OpenFOAM's parallel order (the patch's edges, internal
+then one-face edges, each as the mesh edge has its points). The upper
+triangular check (all versions) also puts two faces between the same two
+cells into upperTriangularFace, with OpenFOAM's "multiple inbetween faces"
+line and no error. Gate checkMeshParallel2606: a two-block graded mesh cut
+at its interface on four processors, collated and uncollated; a rotated
+cube kept as an internal faceZone by snappyHexMesh, on four processors; two
+cells sharing two faces; every set identical to v2606's, with a must-fail
+control. The other per-processor
 tools (topoSet, patchSummary, ...) run on collated data through the same
 staging case.
 

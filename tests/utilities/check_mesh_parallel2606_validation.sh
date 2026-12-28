@@ -14,8 +14,14 @@
 # the cut. Every set file must be identical from its FoamFile line on
 # (collated: the banner of the decomposedBlockData file aside); the
 # reports are processor 0's (an approximated notice says so) and are not
-# compared.
-# Must-fail control: the case with the grading 2000 -> 1000 must FAIL.
+# compared ("graded").
+# "cube" (make_check_mesh_parallel2606_cases.py): snappyHexMesh around a
+# rotated cube kept as an internal faceZone, on four processors: the
+# zone's non-manifold edges are summed over the processors, and the
+# nonManifoldPoints sets take OpenFOAM's parallel insertion order.
+# "multi": two cells sharing two faces, serial: "multiple inbetween faces"
+# in the upper triangular check (log from "Checking topology" on, sets).
+# Must-fail control: the graded case with the grading 2000 -> 1000 must FAIL.
 # MAKE_REFERENCE=1 with v2606 sourced rewrites the reference.
 #
 # Usage: tests/utilities/check_mesh_parallel2606_validation.sh <build-dir> [work-dir]
@@ -29,6 +35,7 @@ WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/checkMeshParallel2606"
+MAKE="$HERE/make_check_mesh_parallel2606_cases.py"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
@@ -119,30 +126,57 @@ fileOf() {  # case dir, relative set file
     case $2 in processors4/*) echo "$1/$2" ;; *) echo "$1.unc/$2" ;; esac
 }
 
+runCube() {  # case dir
+    # shellcheck disable=SC2086
+    (cd "$1" && "${V[@]}" blockMesh > log.blockMesh 2>&1 && "${V[@]}" surfaceFeatureExtract > log.features 2>&1 &&
+        "${V[@]}" snappyHexMesh -overwrite > log.snappyHexMesh 2>&1 && "${V[@]}" decomposePar > log.decomposePar 2>&1 &&
+        OMP_NUM_THREADS=1 $MPIRUN -np 4 "${V[@]}" checkMesh -parallel -allTopology > log.checkMesh 2>&1 < /dev/null)
+}
+runMulti() { (cd "$1" && "${V[@]}" checkMesh -allTopology -allGeometry > log.checkMesh 2>&1); }
+cubeFiles() { (cd "$1" && find processor*/constant/polyMesh/sets -type f | sort); }
+multiFiles() { (cd "$1" && find constant/polyMesh/sets -type f | sort); }
+topologyLog() { sed -n '/^Checking topology/,$p' "$1" | grep -v '^End$\|^ExecutionTime\|^Finalising'; }
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v checkMesh > /dev/null || { echo "OpenFOAM v2606 is not sourced"; exit 1; }
-    makeCase "$WORK/case" 2000
-    run "$WORK/case" || { echo "OpenFOAM failed"; exit 1; }
     rm -rf "${REF:?}"
+    makeCase "$WORK/case" 2000
+    run "$WORK/case" || { echo "OpenFOAM failed (graded)"; exit 1; }
     for f in $(setFiles "$WORK/case"); do
-        mkdir -p "$REF/$(dirname "$f")"
-        body "$(fileOf "$WORK/case" "$f")" > "$REF/$f"
+        mkdir -p "$REF/graded/$(dirname "$f")"
+        body "$(fileOf "$WORK/case" "$f")" > "$REF/graded/$f"
     done
+    rm -rf "$WORK/cube" "$WORK/multi"
+    python3 "$MAKE" cube "$WORK/cube"
+    runCube "$WORK/cube" || { echo "OpenFOAM failed (cube)"; exit 1; }
+    for f in $(cubeFiles "$WORK/cube"); do
+        mkdir -p "$REF/cube/$(dirname "$f")"
+        body "$WORK/cube/$f" > "$REF/cube/$f"
+    done
+    python3 "$MAKE" multi "$WORK/multi"
+    runMulti "$WORK/multi" || { echo "OpenFOAM failed (multi)"; exit 1; }
+    for f in $(multiFiles "$WORK/multi"); do
+        mkdir -p "$REF/multi/$(dirname "$f")"
+        body "$WORK/multi/$f" > "$REF/multi/$f"
+    done
+    topologyLog "$WORK/multi/log.checkMesh" > "$REF/multi/log"
     echo "reference written to $REF"
     exit 0
 fi
 
-compare() {  # case dir
-    local r=0 f
-    [ "$(cd "$REF" && find . -type f | sed 's|^\./||' | sort)" = "$(setFiles "$1" | sort)" ] ||
+compareFiles() {  # reference dir, listing (one file per line), file-of command, case dir
+    local r=0 f ref=$1 list=$2 of=$3 c=$4
+    [ "$(cd "$ref" && find . -type f ! -name log | sed 's|^\./||' | sort)" = "$(echo "$list" | sort)" ] ||
         { echo "  set file list differs"; r=1; }
-    for f in $(cd "$REF" && find . -type f | sed 's|^\./||'); do
+    for f in $(cd "$ref" && find . -type f ! -name log | sed 's|^\./||'); do
         local g
-        g=$(fileOf "$1" "$f")
-        [ -f "$g" ] && cmp -s "$REF/$f" <(body "$g") || { echo "  $f differs"; r=1; }
+        g=$($of "$c" "$f")
+        [ -f "$g" ] && cmp -s "$ref/$f" <(body "$g") || { echo "  $f differs"; r=1; }
     done
     return $r
 }
+plainOf() { echo "$1/$2"; }
+compare() { compareFiles "$REF/graded" "$(setFiles "$1")" fileOf "$1"; }
 
 fail=0
 makeCase "$WORK/case" 2000
@@ -153,6 +187,20 @@ else
 fi
 grep -q 'approximated.*report above is processor 0' "$WORK/case/log.checkMesh" ||
     { echo "FAIL: no approximated notice for the report"; fail=1; }
+rm -rf "$WORK/cube" "$WORK/multi"
+python3 "$MAKE" cube "$WORK/cube"
+if runCube "$WORK/cube" && compareFiles "$REF/cube" "$(cubeFiles "$WORK/cube")" plainOf "$WORK/cube"; then
+    echo "PASS cube (non-manifold zone across processors)"
+else
+    echo "FAIL cube"; tail -n 20 "$WORK/cube"/log.*; fail=1
+fi
+python3 "$MAKE" multi "$WORK/multi"
+if runMulti "$WORK/multi" && compareFiles "$REF/multi" "$(multiFiles "$WORK/multi")" plainOf "$WORK/multi" &&
+    cmp -s "$REF/multi/log" <(topologyLog "$WORK/multi/log.checkMesh"); then
+    echo "PASS multi (two faces between two cells)"
+else
+    echo "FAIL multi"; diff "$REF/multi/log" <(topologyLog "$WORK/multi/log.checkMesh") | head -20; fail=1
+fi
 makeCase "$WORK/control" 1000
 if ! run "$WORK/control"; then
     echo "control: vela failed"; fail=1

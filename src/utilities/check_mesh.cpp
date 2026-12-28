@@ -545,6 +545,90 @@ std::vector<label> nonManifoldInsertOrder(const PolyMesh& mesh, const std::vecto
     return out;
 }
 
+// The same on a processor mesh (checkMesh -parallel): OpenFOAM's parallel
+// check walks the patch's edges in PrimitivePatch order (internal edges as
+// above, then the edges with one face, face by face) and inserts the points
+// of each edge with more than two faces over all processors, as the mesh
+// edge has them (the orientation of the lowest mesh face with the edge).
+std::vector<label> nonManifoldInsertOrderParallel(const PolyMesh& mesh, const std::vector<label>& faces,
+                                                  const std::vector<bool>* flip, const ProcessorEdges& procEdges,
+                                                  const std::string& surface) {
+    const std::size_t nF = faces.size();
+    std::vector<std::vector<label>> lf(nF);
+    for (std::size_t i = 0; i < nF; ++i) {
+        const label* v = mesh.face(faces[i]);
+        lf[i].assign(v, v + mesh.faceSize(faces[i]));
+        if (flip && (*flip)[i]) std::reverse(lf[i].begin() + 1, lf[i].end());
+    }
+    std::map<label, std::vector<std::size_t>> pointFaces;
+    for (std::size_t i = 0; i < nF; ++i)
+        for (label p : lf[i]) pointFaces[p].push_back(i);
+    for (auto& [p, l] : pointFaces) l.erase(std::unique(l.begin(), l.end()), l.end());
+    std::vector<std::vector<char>> assigned(nF);
+    for (std::size_t i = 0; i < nF; ++i) assigned[i].assign(lf[i].size(), 0);
+    auto edgeAt = [&](std::size_t fi, std::size_t k) {
+        const auto& f = lf[fi];
+        return std::make_pair(f[k], f[(k + 1) % f.size()]);
+    };
+    auto same = [](std::pair<label, label> a, std::pair<label, label> b) {
+        return (a.first == b.first && a.second == b.second) || (a.first == b.second && a.second == b.first);
+    };
+    std::vector<std::pair<std::pair<label, label>, int>> ordered;  // (edge, local faces)
+    for (std::size_t fi = 0; fi < nF; ++fi) {
+        struct Cand {
+            std::size_t edge;
+            std::vector<std::pair<std::size_t, std::size_t>> nbrs;
+        };
+        std::vector<Cand> cands;
+        for (std::size_t k = 0; k < lf[fi].size(); ++k) {
+            if (assigned[fi][k]) continue;
+            const auto e = edgeAt(fi, k);
+            Cand c{k, {}};
+            for (std::size_t nb : pointFaces[e.first]) {
+                if (nb <= fi) continue;
+                for (std::size_t j = 0; j < lf[nb].size(); ++j)
+                    if (same(edgeAt(nb, j), e)) c.nbrs.emplace_back(nb, j);
+            }
+            if (!c.nbrs.empty()) cands.push_back(std::move(c));
+        }
+        std::stable_sort(cands.begin(), cands.end(),
+                         [](const Cand& a, const Cand& b) { return a.nbrs[0].first < b.nbrs[0].first; });
+        for (const Cand& c : cands) {
+            assigned[fi][c.edge] = 1;
+            for (const auto& [nb, j] : c.nbrs) assigned[nb][j] = 1;
+            ordered.push_back({edgeAt(fi, c.edge), static_cast<int>(c.nbrs.size()) + 1});
+        }
+    }
+    for (std::size_t fi = 0; fi < nF; ++fi)
+        for (std::size_t k = 0; k < lf[fi].size(); ++k)
+            if (!assigned[fi][k]) ordered.push_back({edgeAt(fi, k), 1});
+    std::map<std::pair<label, label>, std::pair<label, label>> orient;  // (min, max) -> mesh edge
+    for (const auto& [e, c] : ordered)
+        if (c + procEdges.extra(surface, e.first, e.second) > 2)
+            orient[{std::min(e.first, e.second), std::max(e.first, e.second)}] = {-1, -1};
+    std::size_t left = orient.size();
+    for (label f = 0; f < mesh.nFaces() && left > 0; ++f) {
+        const label* v = mesh.face(f);
+        const label n = mesh.faceSize(f);
+        for (label k = 0; k < n; ++k) {
+            const label a = v[k], b = v[(k + 1) % n];
+            const auto it = orient.find({std::min(a, b), std::max(a, b)});
+            if (it != orient.end() && it->second.first < 0) {
+                it->second = {a, b};
+                --left;
+            }
+        }
+    }
+    std::vector<label> out;
+    for (const auto& [e, c] : ordered) {
+        if (c + procEdges.extra(surface, e.first, e.second) <= 2) continue;
+        const auto& m = orient[{std::min(e.first, e.second), std::max(e.first, e.second)}];
+        out.push_back(m.first);
+        out.push_back(m.second);
+    }
+    return out;
+}
+
 // OpenFOAM v2412's checkMesh builds an fvMesh, whose fvSolution read
 // rewrites old-style solver entries ("U  PCG { ... };") and prints each one
 // in the new form.
@@ -1622,27 +1706,69 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     }
                 }
                 {
+                    // primitiveMesh::checkUpperTriangular: internal faces with
+                    // owner >= neighbour, then per cell (its faces in cells()
+                    // order: owned, then neighbour faces) the faces to higher
+                    // cells sorted by that cell: a face out of order is an
+                    // error; two faces to the same cell go to the set too
+                    // ("multiple inbetween faces"), without an error.
+                    std::vector<label> seq;
                     std::set<label> bad;
+                    auto ins = [&](label f) {
+                        if (bad.insert(f).second) seq.push_back(f);
+                    };
+                    bool hasError = false;
+                    label nMultiple = 0;
+                    for (label f = 0; f < nInt; ++f)
+                        if (mesh.owner[f] >= mesh.neighbour[f]) {
+                            hasError = true;
+                            ins(f);
+                        }
+                    std::vector<std::vector<label>> ofCells(static_cast<std::size_t>(nCells));
+                    for (label f = 0; f < nFaces; ++f) ofCells[mesh.owner[f]].push_back(f);
+                    for (label f = 0; f < nInt; ++f) ofCells[mesh.neighbour[f]].push_back(f);
+                    constexpr label labelMax = std::numeric_limits<label>::max();
                     for (label c = 0; c < nCells; ++c) {
-                        std::vector<std::pair<label, label>> nb;  // (neighbour, face)
-                        for (label f : cellFaces[c]) {
-                            if (f >= nInt) continue;
-                            const label o = mesh.owner[f] == c ? mesh.neighbour[f] : mesh.owner[f];
-                            if (o > c) nb.push_back({o, f});
+                        const std::vector<label>& cf = ofCells[static_cast<std::size_t>(c)];
+                        if (cf.empty()) continue;
+                        std::vector<std::pair<label, label>> nb;  // (neighbour or labelMax, face)
+                        for (label f : cf) {
+                            label o = labelMax;
+                            if (f < nInt) {
+                                const label x = mesh.neighbour[f] == c ? mesh.owner[f] : mesh.neighbour[f];
+                                if (c < x) o = x;
+                            }
+                            nb.push_back({o, f});
                         }
                         std::stable_sort(nb.begin(), nb.end(),
                                          [](const auto& a, const auto& b) { return a.first < b.first; });
-                        for (std::size_t i = 1; i < nb.size(); ++i)
-                            if (nb[i].second < nb[i - 1].second) bad.insert(nb[i].second);
+                        bool multiple = false;
+                        for (std::size_t i = 1; i < nb.size(); ++i) {
+                            if (nb[i].first == labelMax) break;
+                            if (nb[i].first == nb[i - 1].first) {
+                                multiple = true;
+                                ins(nb[i - 1].second);
+                                ins(nb[i].second);
+                            } else if (nb[i].second < nb[i - 1].second) {
+                                hasError = true;
+                                ins(nb[i].second);
+                            }
+                        }
+                        if (multiple) ++nMultiple;
                     }
-                    if (bad.empty()) {
+                    if (nMultiple > 0)
+                        std::cout << "  <<Found " << nMultiple
+                                  << " neighbouring cells with multiple inbetween faces.\n";
+                    if (!hasError)
                         std::cout << "    Upper triangular ordering OK.\n";
-                    } else {
-                        std::cout << " ***Faces not in upper triangular order.\n  <<Writing " << bad.size()
-                                  << " unordered faces to set upperTriangularFace\n";
-                        writeSet(setsDir, "faceSet", "upperTriangularFace", bad);
-                        ++failed;
+                    else
+                        std::cout << " ***Faces not in upper triangular order.\n";
+                    if (!bad.empty()) {
+                        std::cout << "  <<Writing " << bad.size() << " unordered faces to set upperTriangularFace\n";
+                        writeSetInOrder(setsDir, "faceSet", "upperTriangularFace",
+                                        setOrder(seq, setTableSize("upperTriangularFace")));
                     }
+                    if (hasError) ++failed;
                 }
                 {
                     bool ok = true;
@@ -1948,7 +2074,10 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     const std::string topo = surfaceTopology(mesh, faces, bad, nullptr, procEdgesP, "patch " + p.name);
                     nonManifold.insert(bad.begin(), bad.end());
                     if (!bad.empty())
-                        for (label q : nonManifoldInsertOrder(mesh, faces, nullptr)) nonManifoldOrder.push_back(q);
+                        for (label q : decomposed ? nonManifoldInsertOrderParallel(mesh, faces, nullptr, procEdges,
+                                                                                   "patch " + p.name)
+                                                  : nonManifoldInsertOrder(mesh, faces, nullptr))
+                            nonManifoldOrder.push_back(q);
                     std::cout << "    " << pad(p.name, 20) << pad(std::to_string(p.size), 9)
                               << pad(std::to_string(pts.size()), 9) << pad(topo, 34) << bbText(pts) << "\n";
                 }
@@ -1988,7 +2117,10 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                         if (!bad.empty()) {
                             std::vector<bool> fl(z.labels.size(), false);
                             for (std::size_t i = 0; i < z.flipMap.size() && i < fl.size(); ++i) fl[i] = z.flipMap[i];
-                            for (label q : nonManifoldInsertOrder(mesh, z.labels, &fl)) nonManifoldOrder.push_back(q);
+                            for (label q : decomposed ? nonManifoldInsertOrderParallel(mesh, z.labels, &fl, procEdges,
+                                                                                       "zone " + z.name)
+                                                      : nonManifoldInsertOrder(mesh, z.labels, &fl))
+                                nonManifoldOrder.push_back(q);
                         }
                         std::cout << "    " << pad(z.name, 20) << pad(std::to_string(z.labels.size()), 9)
                                   << pad(std::to_string(pts.size()), 9) << pad(topo, 34) << bbText(pts) << "\n";
