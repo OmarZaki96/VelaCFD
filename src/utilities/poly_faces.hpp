@@ -19,6 +19,9 @@ struct PolyFacesPatch {
     std::string name;
     std::string type;                           // the patch's type
     const std::vector<label>* faces = nullptr;  // non-conformal patches: their poly faces
+    // A processor's nonConformalMappedWall patch: where each neighbour
+    // processor's block starts (procOffsets); null or empty for none.
+    const std::vector<label>* procOffsets = nullptr;
 };
 
 // The file's text, patches in boundary order.
@@ -28,5 +31,9 @@ std::string polyFacesText(const std::vector<PolyFacesPatch>& patches, const std:
 // The poly faces of every non-conformal patch of a polyFaces file, by patch
 // name.
 std::map<std::string, std::vector<label>> readNonConformalPolyFaces(const std::string& path);
+
+// The procOffsets of every processor nonConformalMappedPolyFaces patch of a
+// polyFaces file (List<label> N(...) or N{v}), by patch name.
+std::map<std::string, std::vector<label>> readMappedProcOffsets(const std::string& path);
 
 }  // namespace vela::utilities

@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -71,6 +72,11 @@ std::vector<T> interWorldSwap(int rank, int tag, const std::vector<T>& send) {
 }
 // True if the MPI library can read and write GPU memory directly.
 bool cudaAware();
+
+// Runs `work` on this process alone: until it returns, the run looks serial
+// to it (not active, one rank, collectives return their own value). For a
+// utility that one process runs while the others wait.
+int runAlone(const std::function<int()>& work);
 
 // ---- deterministic reductions (all ranks receive the result) -----------
 scalar sum(scalar local);

@@ -1,0 +1,1 @@
+- `decomposePar` (v2412/v2606 cases) no longer refuses a `pointMesh/boundary` that has no `meshPoint` patches, such as the one OpenFOAM writes for overset cases. Like OpenFOAM, it writes no processor point mesh then.

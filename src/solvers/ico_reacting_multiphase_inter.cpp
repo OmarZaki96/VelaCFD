@@ -527,6 +527,12 @@ void IcoReactingMultiphaseInterSolver::initIcoFields() {
     rho0_ = rho_->internal().clone();
     rhoPhi_ = std::make_unique<fv::surfaceScalarField>(ctx, "rhoPhi", scalar(0));
     ctx_->registry().add(*rhoPhi_);
+    // The tutorials' T solver entry carries residualAlpha, which v2412's
+    // TEqn does not read.
+    if (const io::Dictionary* sv = case_.fvSolution().findDict("solvers"))
+        for (const char* n : {"T", "TFinal"})
+            if (const io::Entry* e = sv->findEntry(n); e && e->isDict())
+                if (const io::Entry* r = e->dict().findEntry("residualAlpha")) r->markUsed();
     // kappaMethod fluidThermo (externalWallHeatFluxTemperature,
     // lumpedMassWallTemperature): OpenFOAM v2412 finds the
     // multiphaseInterSystem and takes its kappaEff(patchi) =
@@ -2063,7 +2069,10 @@ void IcoReactingMultiphaseInterSolver::step() {
     o.nNonOrthCorr = d->getOrDefault<label>("nNonOrthogonalCorrectors", 0);
 
     // readDyMControls.H: correctPhi defaults to on for a moving mesh.
-    const bool correctPhi = meshMoving() && d->getOrDefault<bool>("correctPhi", true);
+    // (createDyMControls.H reads it on a static mesh too, where it only
+    // decides whether rAU is kept between the correctors.)
+    const bool correctPhiEntry = d->getOrDefault<bool>("correctPhi", meshMoving());
+    const bool correctPhi = meshMoving() && correctPhiEntry;
     const bool moveMeshOuter = meshMoving() && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
     if (meshMoving()) d->findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
 

@@ -255,6 +255,9 @@ int runSurfaceTransformPoints2412(const std::vector<std::string>& argv) {
 
 }  // namespace
 
+void foundationTransformer(const std::string& spec, const char* tool, std::array<double, 9>& T,
+                           std::array<double, 3>& t, bool& transforms, bool& translates);
+
 int runSurfaceTransformPoints(const std::vector<std::string>& argv) {
     try {
         if (!io::foundationDialect() && io::esiVersion() >= 2412) return runSurfaceTransformPoints2412(argv);
@@ -289,6 +292,38 @@ int runSurfaceTransformPoints(const std::vector<std::string>& argv) {
             } else {
                 files.push_back(s);
             }
+        }
+        if (files.size() == 3 && !translate && !rotate && !rotateAngle && !rpy && !ypr && !scale && !origin) {
+            // OpenFOAM 13: surfaceTransformPoints "<transformations>" <input> <output>.
+            std::array<double, 9> T{};
+            std::array<double, 3> t{};
+            bool transforms = false, translates = false;
+            foundationTransformer(files[0], kTool, T, t, transforms, translates);
+            const std::string in = files[1], outPath = files[2];
+            const std::string inExt = extOf(in), outExt = fs::path(outPath).extension().string();
+            if (inExt != "obj" && inExt != "stl")
+                io::refuse(kTool, "reading surface format ." + inExt + " is not supported yet");
+            if (outExt != ".obj" && outExt != ".stl")
+                io::refuse(kTool, "writing surface format " + outExt + " is not supported yet (.obj, .stl)");
+            if (!io::fileExists(in)) throw std::runtime_error("Cannot read " + in);
+            std::cout << "Reading surf from \"" << in << "\" ...\nWriting surf to \"" << outPath << "\" ...\n";
+            const std::string raw = io::readFileContents(in);
+            MeshedSurface surf = inExt == "obj" ? readMeshedObj(raw, in, kTool) : readMeshedStl(raw, in, kTool);
+            for (V3& p : surf.points) {
+                V3 q = p;
+                if (transforms)
+                    for (int i = 0; i < 3; ++i)
+                        q[static_cast<std::size_t>(i)] = T[3 * i] * p[0] + T[3 * i + 1] * p[1] + T[3 * i + 2] * p[2];
+                if (translates)
+                    for (int i = 0; i < 3; ++i) q[static_cast<std::size_t>(i)] += t[static_cast<std::size_t>(i)];
+                p = q;
+            }
+            if (outExt == ".stl")
+                msurf::writeMeshedStlAscii(outPath, surf);
+            else
+                writeMeshedObj(outPath, surf);
+            std::cout << "End\n\n";
+            return 0;
         }
         if (files.size() != 2)
             throw std::runtime_error("expected <input> <output> (vela surfaceTransformPoints -help)");

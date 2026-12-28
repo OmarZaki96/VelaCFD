@@ -62,7 +62,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `regionSizeDistribution` | `diameter_<quantity>.xy` per write time, `<field>_liquidCore` and `<field>_background` fields | [details](#regionsizedistribution) |
 | `stabilityBlendingFactor` | `stabilityBlendingFactor.dat`, `blendedIndicator<field>` at write times | [details](#stabilityblendingfactor) |
 | `AMIWeights` | `AMIWeights.dat` and a log table at each write | per `cyclicAMI` pair (owner side): min, max and average of the faces' AMI weight sums (overlap area over face area) and of their neighbour counts, on both sides. The weights come from v1912's own algorithm and face-area intersection, so counts and weight sums match OpenFOAM v1912 (the `.dat` is identical on the snapped pimpleFoam/RAS/propeller interface, where v1912 counts some overlaps twice). Decomposed runs give the statistics of the whole pair and add a `distributed` column (`true` when the pair is split between processors), as v1912. `writeFields yes`, cyclicACMI and cyclicPeriodicAMI patches are refused |
-| `mapFields` | `<time>/<mapRegion>/<field>` at write times | volume scalar and vector `fields` mapped onto the mesh in `constant/<mapRegion>/polyMesh`: each cell gets the overlap-volume-weighted average of the cells it overlaps, each patch face the overlap-area-weighted sum over the faces of the patch of the same name (OpenFOAM `mapMethod cellVolumeWeight`, `patchMapMethod faceAreaWeightAMI`, `consistent yes`); `correctedCellVolumeWeight` extrapolates each source value to the overlap centroid with its gradient (scheme `grad(<field>)`; for vectors `grad(U) & dx`, as v1912); patches are written as `calculated`. Needs `system/<mapRegion>/fvSchemes` and `fvSolution`, as v1912. With `consistent no`, `patchMap (<patch here> <region patch> ...)` pairs patches and the region's `cuttingPatches` take the values of their cells; a region patch in neither is refused (v1912 writes uninitialised memory there). Decomposed runs (the region decomposed with `decomposePar -region`, in any decomposition) map each processor's part of the region from the whole of this mesh, gathered on every processor; the region's processor patches take the mapped values of the cells across them, as v1912. Refused: other map methods (v1912's `mapNearest` crashes), coupled patches. Cells with warped faces are cut about their face centres, so they can differ from OpenFOAM by the warp |
+| `mapFields` | `<time>/<mapRegion>/<field>` at write times | volume scalar and vector `fields` mapped onto the mesh in `constant/<mapRegion>/polyMesh`: each cell gets the overlap-volume-weighted average of the cells it overlaps (overlaps below 1e-6 of the cell's volume dropped, as OpenFOAM's meshToMesh), each patch face the overlap-area-weighted sum over the faces of the patch of the same name (OpenFOAM `mapMethod cellVolumeWeight`, `patchMapMethod faceAreaWeightAMI`, `consistent yes`); `correctedCellVolumeWeight` extrapolates each source value to the overlap centroid with its gradient (scheme `grad(<field>)`; for vectors `grad(U) & dx`, as v1912); patches are written as `calculated`; in serial runs the mapped fields stay in the region for the function objects after it (v2412 `DMD` with `region`). Needs `system/<mapRegion>/fvSchemes` and `fvSolution`, as v1912. With `consistent no`, `patchMap (<patch here> <region patch> ...)` pairs patches and the region's `cuttingPatches` take the values of their cells; a region patch in neither is refused (v1912 writes uninitialised memory there). Decomposed runs (the region decomposed with `decomposePar -region`, in any decomposition) map each processor's part of the region from the whole of this mesh, gathered on every processor; the region's processor patches take the mapped values of the cells across them, as v1912. Refused: other map methods (v1912's `mapNearest` crashes), coupled patches. Cells with warped faces are cut about their face centres, so they can differ from OpenFOAM by the warp |
 | `sixDoFRigidBodyState` | `sixDoFRigidBodyState.dat` at each write | the `sixDoFRigidBodyMotion` body's centre of rotation, centre of mass, orientation as XYZ Euler angles, velocity and angular velocity (`angleFormat` radians, the default, or degrees), as v1912's library of that name (`libs (sixDoFRigidBodyState)` is accepted). Matches v1912 to about 5e-13 on the sixDoFNewmark and sixDoFCrankNicolson gates (tests/solvers). Any other mesh motion stops the run with an error, as in OpenFOAM |
 | `thermoCoupleProbes` | `T` file of bead temperatures (other fields: header only) | compressible solvers: a bead (`rho`, `Cp`, `d`, `epsilon`) at each probe point heated by convection from the fluid (Whitaker sphere correlation) and by `radiationField`; heated over one time step in each step where the object executes or writes, as OpenFOAM v1912; the state is stored in `uniform/functionObjects/functionObjectProperties` for restarts. with `solver` `RKCK45` or `rodas23` Vela takes OpenFOAM's adaptive steps (`absTol`, `relTol`, `maxSteps`, `safeScale`, `alphaIncrease`, `alphaDecrease`, `minScale`, `maxScale`), so the bead temperature carries OpenFOAM's truncation error and matches it to round-off; other solvers integrate to round-off (a notice); `Tinit` is ignored (as in v1912); in decomposed runs each processor integrates its beads and stores all of them in its own `functionObjectProperties`, as v1912; `interpolationScheme cellPoint` interpolates every sampled quantity (T, |U|, rho, kappa = Cp alpha, mu, Cp, G) from cell and boundary values, as v1912 |
 | `systemCall` | (commands) | `executeCalls`, `writeCalls` and `endCalls` run in a shell at each execute, each write and at the end, in function-object order; exit codes are ignored; like OpenFOAM v1912, nothing runs (with its warning) for root; in decomposed runs every processor runs every call, as v1912 |
@@ -1029,6 +1029,27 @@ from its first step. Other condition types are refused.
   `DESModelRegions.dat` with the LES and RAS shares of the volume in per
   cent (time as a number), as v1912. Boundary values are 0 on walls and 1
   elsewhere, as v1912 writes them. The kOmegaSST DES models are refused.
+- `DMD` (OpenFOAM v2412, `DMDModel STDMD` only): streaming total dynamic
+  mode decomposition of one field (`field`, optionally on one `patch`),
+  with `maxRank`, `nGramSchmidt`, `fMin`/`fMax`, `nModes`, `modeSorter`
+  (`firstSnapshot`, `kiewat`, `kouZhang`) and `executeInterval`. It writes
+  `dynamics_<field>.dat` and `filtered_dynamics_<field>.dat` (frequencies,
+  magnitudes, amplitudes and eigenvalues, as v2412 pads them), the mode
+  fields `modeRe_<i>_<field>_<name>`/`modeIm_...` and the first snapshot
+  `snapshot0_<name>_<field>` in the start-time directory, with v2412's
+  linear algebra (Householder QR with pivoting, pseudo-inverse with
+  tolerance 1e-5, the EISPACK eigen solver) in the same operation order.
+  Results are identical to v2412 on the same input fields; DMD amplifies
+  round-off, so runs whose fields differ in the last digits can give other
+  amplitudes and mode order. With `region <name>` it reads the fields that
+  a `mapFields` object before it maps onto that region (`mapRegion`), as
+  v2412 keeps them in the region, and writes its tables under
+  `postProcessing/<name>` and its fields in the region's time directories.
+  On its first compression v2412 reads one value past its eigenvalue list
+  (heap memory); VelaCFD takes it as zero, which the packaged v2412 also
+  finds for some `maxRank` values only, so with others the results differ
+  by ~1e-11. Other DMD models, decomposed runs, moving meshes and
+  constraint patches are refused.
 
 ## fluxSummary, surfaceDistance, blendingFactor, nearWallFields, streamFunction
 
@@ -1056,10 +1077,15 @@ from its first step. Other condition types are refused.
   `blendingFactor(<field>)` and `blendingFactor.dat` (cells using scheme
   1, scheme 2 and blended). For `CoBlended` the factor of a cell is 1 -
   the smallest face blending factor of its faces, from that step's deltaT
-  and flux, and the cells below `tolerance`, above 1 - `tolerance` and
-  between are counted, as OpenFOAM. For schemes that do not blend, as
-  OpenFOAM, the factor is 0 everywhere (zeroGradient patches) and every
-  cell counts as scheme 1; `localBlended` and `DEShybrid` are refused.
+  and flux. On a `DEShybrid` scheme the field is the minimum of the
+  scheme's face factor over each cell's faces: v1912 takes the internal
+  faces and writes 1 - minimum; v2412 also takes coupled and boundary
+  faces (whose factor comes from the patch values, with the LES delta at
+  SMALL) and writes the minimum. The cells below `tolerance` (default
+  1e-3), above 1 - `tolerance` and between are counted, as OpenFOAM. For
+  schemes that do not blend, as OpenFOAM, the factor is 0 everywhere
+  (zeroGradient patches) and every cell counts as scheme 1; `localBlended`
+  and the other blended schemes are refused.
 - `nearWallFields` (`fields ((U UNear) ...)`, `patches`, `distance`):
   copies of the fields whose values on the selected patches (written as
   `calculated`) are the cellPoint values at `distance` inside the domain

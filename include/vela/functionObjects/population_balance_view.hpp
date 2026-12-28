@@ -17,7 +17,11 @@ struct PopulationBalanceView {
         const fv::volScalarField* alpha = nullptr;  // its velocity group's phase
         double x = 0, d = 0;                        // representative volume and diameter
         double formFactor = 0;                      // its velocity group's
+        // OpenFOAM 13 populationBalanceModel only: the shape model's
+        // per-cell surface area a() and diameter d() of a particle.
+        std::vector<scalar> a, dCell;
     };
+    bool of13 = false;
     std::vector<SizeGroup> groups;
     // Class boundaries v_0..v_N: x_0, the midpoints, x_{N-1}.
     std::vector<double> v;
