@@ -1058,7 +1058,14 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
         // interpolates the result (GeometricField::correctLocalBoundaryConditions).
         if (io::v2412Dialect()) {
             const Overset* ov = ctx.overset();
-            if (ov && !ov->solving() && !ov->suppressed(l.name())) ov->interpolate(l.internal().data());
+            if (ov && !ov->solving() && !ov->suppressed(l.name())) {
+                // Decomposed: the processor values stay magSqr of the
+                // operand's processor values (evaluateLocal leaves them),
+                // so the limiter and grad(l) see them, not the other rank's
+                // interpolated result.
+                if (ov->distributed() && !std::getenv("VELA_OVERSET_LIMITED_FRESH")) l.holdProcessorGhostsAsComputed();
+                ov->interpolate(l.internal().data());
+            }
         }
         // OpenFOAM's LimitedScheme takes fvc::grad of the limited field
         // itself: the scheme of grad(magSqr(U)) (the default, usually), not

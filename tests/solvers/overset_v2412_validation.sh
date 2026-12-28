@@ -428,6 +428,57 @@ if command -v mpirun > /dev/null; then
             FAILED=$SAVED
         fi
     fi
+
+    # vanLeer on 2 processors: the limited field magSqr(U) takes its
+    # processor values from U's (held since the mesh update's first
+    # interpolation pass), and grad(magSqr(U)) and the limiter read those,
+    # not the other processor's interpolated value. One linear step first
+    # (from the uniform start the limiter ties on round-off), then one
+    # vanLeer step from the decomposed time. Control:
+    # VELA_OVERSET_LIMITED_FRESH=1 (the other processor's values) fails.
+    rsqLegs() {
+        local d=$1 name=$2
+        shift 2
+        rotatingSquare "$d" "Gauss linear" 1
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+            'numberOfSubdomains 2;' 'method simple;' 'coeffs { n (2 1 1); }' > "$d/system/decomposeParDict"
+        (cd "$d" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1) ||
+            { echo "decomposePar failed in $d"; tail -20 "$d/log.decomposePar"; exit 1; }
+        for leg in 1 2; do
+            if [ $leg = 2 ]; then
+                sed -i 's/div(phi,U) Gauss linear;/div(phi,U) Gauss vanLeer;/' "$d/system/fvSchemes"
+                sed -i 's/^startFrom startTime;/startFrom latestTime;/; s/^endTime .*/endTime 0.04;/' "$d/system/controlDict"
+            fi
+            if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
+                (cd "$d" && bash -c "source '$OF2412' >/dev/null 2>&1 && $MPIRUN -np 2 overPimpleDyMFoam -parallel" \
+                    > log.of$leg 2>&1 < /dev/null) || { echo "v2412 failed in $d"; tail -20 "$d/log.of$leg"; exit 1; }
+            else
+                (cd "$d" && env "$@" OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict \
+                    > log.vela$leg 2>&1 < /dev/null) || { echo "decomposed vela failed in $d"; tail -20 "$d/log.vela$leg"; exit 1; }
+            fi
+        done
+        if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
+            (cd "$d" && bash -c "source '$OF2412' >/dev/null 2>&1 && reconstructPar -latestTime" > log.rec 2>&1 < /dev/null)
+        else
+            (cd "$d" && "$BUILD/vela" reconstructPar -latestTime > log.rec 2>&1)
+        fi || { echo "reconstructPar failed in $d"; tail -20 "$d/log.rec"; exit 1; }
+        CHECK_NAME=$name check "$d" 0.04 U p cellTypes
+    }
+    echo "== rotatingSquareParallelVanLeer"
+    rsqLegs "$WORK/rotatingSquareParallelVanLeer" rotatingSquareParallelVanLeer
+    if [ "${MAKE_REFERENCE:-0}" != 1 ]; then
+        echo "== rotatingSquareParallelVanLeer control (other processor's limited values, must fail)"
+        SAVED=$FAILED
+        FAILED=0
+        rsqLegs "$WORK/rotatingSquareParallelVanLeer-control" rotatingSquareParallelVanLeer VELA_OVERSET_LIMITED_FRESH=1
+        if [ $FAILED = 0 ]; then
+            echo "  control: PASSED BUT SHOULD FAIL"
+            FAILED=1
+        else
+            echo "  control: fails as it should"
+            FAILED=$SAVED
+        fi
+    fi
 fi
 
 # limitedLinear limits on magSqr(U), a field result that v2412 interpolates
