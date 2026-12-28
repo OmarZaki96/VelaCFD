@@ -880,18 +880,23 @@ snap_off_check() {
         grep -q "not 1D or 2D" "$dir2/log.checkMesh" && res="mesh not 2-D (two faces of one cell on an empty side)"
     fi
     if [ "$res" = ok ]; then echo "ok   cut2D"; else echo "FAIL cut2D: $res"; fail=1; fi
-    # Must-fail control: several locationsInMesh (a multi-region mesh) are
-    # refused, not meshed as the first region alone.
-    local dir3="$WORK/multiRegionRefused"
+    # Several locationsInMesh in 2-D (a multi-region mesh): both regions are
+    # kept as cell zones, with the face zone between them, and the mesh
+    # stays 2-D.
+    local dir3="$WORK/multiRegion2D"
     rm -rf "$dir3" && cp -r "$dir2" "$dir3" && rm -rf "$dir3/constant/polyMesh"
     sed -i 's/locationInMesh (-0.9 -0.85 0);/locationsInMesh (((-0.9 -0.85 0) fluid) ((0.01 0.02 0) solid));/' "$dir3/system/snappyHexMeshDict"
-    local rc=0
-    (cd "$dir3" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1 && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || rc=$?
-    if [ $rc = 2 ] && grep -q "locationsInMesh with 2 locations" "$dir3/log.mesh"; then
-        echo "ok   control_multiRegionRefused (must-fail control refused as it should)"
-    else
-        echo "FAIL control_multiRegionRefused: rc=$rc, expected a refusal"; fail=1
+    res=ok
+    (cd "$dir3" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1 && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || res="vela failed: $(grep -A1 FATAL "$dir3/log.mesh" | tail -1)"
+    if [ "$res" = ok ]; then
+        grep -qE "^Region fluid: [1-9][0-9]* cells" "$dir3/log.mesh" || res="no fluid cells"
+        grep -qE "^Region solid: [1-9][0-9]* cells" "$dir3/log.mesh" || res="no solid cells"
+        grep -qE "^Region faces fluid_to_solid: [1-9]" "$dir3/log.mesh" || res="no fluid_to_solid faces"
+        (cd "$dir3" && checkMesh >log.checkMesh 2>&1) || true
+        grep -q "^Mesh OK\." "$dir3/log.checkMesh" || res="checkMesh failed: $(grep '\*\*\*' "$dir3/log.checkMesh" | head -1)"
+        grep -q "not 1D or 2D" "$dir3/log.checkMesh" && res="mesh not 2-D"
     fi
+    if [ "$res" = ok ]; then echo "ok   multiRegion2D"; else echo "FAIL multiRegion2D: $res"; fail=1; fi
 }
 snap_off_check
 
@@ -1193,18 +1198,23 @@ snap_off_check() {
         grep -q "not 1D or 2D" "$dir2/log.checkMesh" && res="mesh not 2-D (two faces of one cell on an empty side)"
     fi
     if [ "$res" = ok ]; then echo "ok   cut2D"; else echo "FAIL cut2D: $res"; fail=1; fi
-    # Must-fail control: several locationsInMesh (a multi-region mesh) are
-    # refused, not meshed as the first region alone.
-    local dir3="$WORK/multiRegionRefused"
+    # Several locationsInMesh in 2-D (a multi-region mesh): both regions are
+    # kept as cell zones, with the face zone between them, and the mesh
+    # stays 2-D.
+    local dir3="$WORK/multiRegion2D"
     rm -rf "$dir3" && cp -r "$dir2" "$dir3" && rm -rf "$dir3/constant/polyMesh"
     sed -i 's/locationInMesh (-0.9 -0.85 0);/locationsInMesh (((-0.9 -0.85 0) fluid) ((0.01 0.02 0) solid));/' "$dir3/system/snappyHexMeshDict"
-    local rc=0
-    (cd "$dir3" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1 && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || rc=$?
-    if [ $rc = 2 ] && grep -q "locationsInMesh with 2 locations" "$dir3/log.mesh"; then
-        echo "ok   control_multiRegionRefused (must-fail control refused as it should)"
-    else
-        echo "FAIL control_multiRegionRefused: rc=$rc, expected a refusal"; fail=1
+    res=ok
+    (cd "$dir3" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1 && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || res="vela failed: $(grep -A1 FATAL "$dir3/log.mesh" | tail -1)"
+    if [ "$res" = ok ]; then
+        grep -qE "^Region fluid: [1-9][0-9]* cells" "$dir3/log.mesh" || res="no fluid cells"
+        grep -qE "^Region solid: [1-9][0-9]* cells" "$dir3/log.mesh" || res="no solid cells"
+        grep -qE "^Region faces fluid_to_solid: [1-9]" "$dir3/log.mesh" || res="no fluid_to_solid faces"
+        (cd "$dir3" && checkMesh >log.checkMesh 2>&1) || true
+        grep -q "^Mesh OK\." "$dir3/log.checkMesh" || res="checkMesh failed: $(grep '\*\*\*' "$dir3/log.checkMesh" | head -1)"
+        grep -q "not 1D or 2D" "$dir3/log.checkMesh" && res="mesh not 2-D"
     fi
+    if [ "$res" = ok ]; then echo "ok   multiRegion2D"; else echo "FAIL multiRegion2D: $res"; fail=1; fi
 }
 snap_off_check
 
