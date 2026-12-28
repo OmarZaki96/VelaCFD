@@ -470,7 +470,7 @@ if command -v mpirun > /dev/null; then
         done
         [ $ok = 0 ] || fail=1
     else
-        echo "vela failed in $d"; tail -20 "$d"/log.*; fail=1
+        echo "vela failed in $d"; tail -n 20 "$d"/log.*; fail=1
     fi
 else
     echo "manningPar, manningRedist: SKIPPED (mpirun not found)"

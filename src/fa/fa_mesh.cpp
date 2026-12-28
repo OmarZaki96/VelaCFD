@@ -639,7 +639,11 @@ void writeFaMeshFiles(const std::string& faMeshDir, const std::vector<label>& fa
 std::string caseRoot(const std::string& dataDir) {
     const std::filesystem::path d(dataDir);
     const std::string b = d.filename().string();
-    if (parallel::active() && b.rfind("processor", 0) == 0) return d.parent_path().string();
+    if (parallel::active() && b.rfind("processor", 0) == 0) {
+        // (collated files: the staging copy <case>/.velaCollated/processor<N>)
+        const std::filesystem::path up = d.parent_path();
+        return up.filename() == ".velaCollated" ? up.parent_path().string() : up.string();
+    }
     return dataDir;
 }
 
