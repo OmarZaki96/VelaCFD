@@ -189,10 +189,10 @@ estimate = 90
 
 [[gate]]
 name = "isat"
-title = "TDAC tabulation (ISAT) accuracy against OpenFOAM"
+title = "TDAC tabulation (ISAT) of v1912 and v2412 cases: every decision against OpenFOAM's"
 shard = "heat-a"
 script = "tests/combustion/isat_validation.sh"
-estimate = 120
+estimate = 90
 
 [[gate]]
 name = "chem"

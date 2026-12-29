@@ -2,27 +2,32 @@
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
-# Validation gate of TDAC tabulation (ISAT) against OpenFOAM v1912: the
-# reactingFoam tutorial counterFlowFlame2D_GRI_TDAC (GRI-Mech 3.0, DAC
-# reduction, ISAT tolerance 1e-4, 2000 leaves, lifetime 100 steps), 200
-# steps of 1e-6 s with tight linear solvers and upwind species transport.
+# Validation gate of the ISAT chemistry table (TDAC) of v1912 and v2412
+# cases. The table is VelaCFD's own, written from S.B. Pope, Combust. Theory
+# Modelling 1 (1997) 41-63, with the record keeping measured by running
+# OpenFOAM. OpenFOAM writes what the table did in every cell
+# (TabulationResults: added a record, grew one, retrieved), so the gate
+# compares the decisions one by one, every step, and then every field, to
+# 1e-6 of its largest value. Runs, all with upwind convection, tight linear
+# solvers and ODE relTol 1e-4:
+#   gri: the tutorial counterFlowFlame2D_GRI_TDAC (GRI-Mech 3.0 with DAC
+#     reduction), 40 steps, against v1912.
+#   full: the same with 40 records at most, a table that keeps filling up.
+#   dlr: the tutorial DLR_A_LTS (local time stepping, RAS, EDC), 10 steps on
+#     2 processors, against v1912.
+#   restart: dlr restarted from step 5 by both codes (the table starts empty).
+#   v2412: dlr on one processor as a v2412 case, against stored v2412
+#     results. v2412 floors the equilibrium constants of reverse reactions
+#     far lower than v1912, which HO2 and H2O2 show.
+# Must-fail controls: gri with a tolerance of 1.1e-4 instead of 1e-4, and
+# v2412 run as a v1912 case.
 #
-# VelaCFD's ISAT is its own implementation of the published method (Pope
-# 1997; Contino et al. 2011), not a port of v1912's, so the two codes keep
-# different tables and retrieve different cells: their results agree to
-# about the tabulation tolerance, not to round-off. The gate therefore
-# runs the case three times, v1912 with tabulation, v1912 without it (the
-# exact chemistry) and VelaCFD with tabulation, and requires VelaCFD's
-# error against the exact run to be at most 3x v1912's own error plus a
-# tenth of the tolerance in the field's scale (1e-5 for the mass
-# fractions, 0.025 K for T; U without one). The heat release Qdot is left
-# out: a rate over one step, it moves by tolerance/deltaT wherever one
-# cell's retrieve does. The must-fail control runs VelaCFD with an ISAT
-# tolerance of 1e-2, which must fail the same check.
+# MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites its stored results.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/combustion/isat_validation.sh <build-dir> [work-dir]
 
 set -eo pipefail
+trap 'echo "isat_validation.sh: failed at line $LINENO" >&2' ERR
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 BUILD=$(cd "${1:?usage: isat_validation.sh <build-dir> [work-dir]}" && pwd)
@@ -30,76 +35,123 @@ WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 command -v reactingFoam >/dev/null || { echo "OpenFOAM is not sourced (reactingFoam not found)"; exit 1; }
-[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 export VELA_SOLVER_SELECTION=${VELA_SOLVER_SELECTION:-exact}
+CASE="$HERE/isat_case.py"
+STORED="$HERE/data/isat/dlr2412.json.gz"
+TOL=${VELA_ISAT_TOL:-1e-6}
 
 TUT=""
 for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
     if [ -n "$d" ] && [ -d "$d/combustion/reactingFoam/laminar/counterFlowFlame2D_GRI_TDAC" ]; then TUT=$d; break; fi
 done
 [ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
-TUT="$TUT/combustion/reactingFoam/laminar"
-echo "== OpenFOAM: $(command -v reactingFoam), tutorial: $TUT/counterFlowFlame2D_GRI_TDAC, work dir: $WORK"
+TUT="$TUT/combustion/reactingFoam"
+echo "== OpenFOAM: $(command -v reactingFoam), tutorials: $TUT, work dir: $WORK"
 
-fd() { foamDictionary "$@" >/dev/null; }
-T=0.0002
-c="$WORK/isat"
-rm -rf "$c"
-cp -r "$TUT/counterFlowFlame2D_GRI_TDAC" "$c"
-chmod -R u+w "$c"
-rm -rf "$c"/[1-9]* "$c"/0.[0-9]* "$c"/log.* "$c"/constant/polyMesh
-[ -e "$c/system/blockMeshDict" ] || cp "$TUT/counterFlowFlame2D_GRI/system/blockMeshDict" "$c/system/"
-fd -entry adjustTimeStep -set no "$c/system/controlDict"
-fd -entry endTime -set $T "$c/system/controlDict"
-fd -entry writeControl -set timeStep "$c/system/controlDict"
-fd -entry writeInterval -set 200 "$c/system/controlDict"
-fd -entry writePrecision -set 17 "$c/system/controlDict"
-fd -entry 'divSchemes/div(phi,Yi_h)' -set "Gauss upwind" "$c/system/fvSchemes"
-for k in Yi '"(U|h|k|epsilon)"' '"(U|h|k|epsilon)Final"'; do
-    fd -entry "solvers/$k" -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 1000; }" \
-        "$c/system/fvSolution"
-done
-for k in p pFinal; do
-    fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 1000; }" \
-        "$c/system/fvSolution"
-done
-fd -entry reduction/log -set off "$c/constant/chemistryProperties"
-fd -entry tabulation/log -set off "$c/constant/chemistryProperties"
-(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "blockMesh failed"; exit 1; }
+# name tutorial steps deltaT [banner]
+setUp() {
+    local c="$WORK/$1"
+    rm -rf "${WORK:?}/${1:?}" && cp -r "$TUT/$2" "$c"
+    chmod -R u+w "$c"
+    find "$c" -name '*.gz' -exec gunzip {} +
+    rm -rf "${c:?}"/[1-9]* "${c:?}"/0.[0-9]* "${c:?}"/processor* "${c:?}"/log.* "${c:?}"/constant/polyMesh
+    [ -e "$c/system/blockMeshDict" ] || cp "$TUT/laminar/counterFlowFlame2D_GRI/system/blockMeshDict" "$c/system/"
+    [ -d "$c/0" ] || cp -r "$c/0.orig" "$c/0"
+    local f
+    for f in "$c"/0/*.orig; do [ ! -f "$f" ] || cp "$f" "${f%.orig}"; done
+    python3 "$CASE" prepare "$c" "$3" "$4" "${@:5}"
+    if [ -d "$c/chemkin" ] && [ ! -e "$c/constant/reactionsGRI" ]; then
+        (cd "$c" && chemkinToFoam chemkin/grimech30.dat chemkin/thermo30.dat chemkin/transportProperties \
+            constant/reactionsGRI constant/thermo.compressibleGasGRI > log.chemkinToFoam 2>&1)
+    fi
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { tail "$c/log.blockMesh"; exit 1; }
+    if [ -e "$c/system/setFieldsDict" ]; then
+        (cd "$c" && setFields > log.setFields 2>&1) || { tail "$c/log.setFields"; exit 1; }
+    fi
+}
+copy() { rm -rf "${WORK:?}/${2:?}" && cp -r "$WORK/$1" "$WORK/$2"; }
+foam() {  # case [np]
+    (cd "$WORK/$1" && if [ -n "${2:-}" ]; then mpirun -np "$2" reactingFoam -parallel; else reactingFoam; fi \
+        > log.reactingFoam 2>&1) || { echo "reactingFoam failed"; tail "$WORK/$1/log.reactingFoam"; exit 1; }
+}
+vela() {  # case [np]
+    (cd "$WORK/$1" && if [ -n "${2:-}" ]; then mpirun -np "$2" "$BUILD/vela" -strict -parallel; else "$BUILD/vela" -strict; fi \
+        > log.vela 2>&1) || { echo "vela failed"; tail "$WORK/$1/log.vela"; exit 1; }
+}
 
-for k in exact vela control; do
-    rm -rf "${c:?}_$k" && cp -r "$c" "${c}_$k"
-done
-fd -entry tabulation/active -set off "${c}_exact/constant/chemistryProperties"
-fd -entry tabulation/tolerance -set 1e-2 "${c}_control/constant/chemistryProperties"
-
-(cd "$c" && reactingFoam > log.reactingFoam 2>&1) || { echo "reactingFoam (ISAT) failed"; tail "$c/log.reactingFoam"; exit 1; }
-(cd "${c}_exact" && reactingFoam > log.reactingFoam 2>&1) ||
-    { echo "reactingFoam (exact) failed"; tail "${c}_exact/log.reactingFoam"; exit 1; }
-fail=0
-FIELDS="T:0.025 CH4:1e-5 O2:1e-5 H2O:1e-5 CO2:1e-5 CO:1e-5 H2:1e-5 H:1e-5 O:1e-5 OH:1e-5 CH3:1e-5 U"
-for k in vela control; do
-    "$BUILD/vela" -strict -case "${c}_$k" > "${c}_$k/log.vela" 2>&1 ||
-        { echo "vela ($k) failed"; tail "${c}_$k/log.vela"; exit 1; }
-done
-echo "== counterFlowFlame2D_GRI_TDAC with ISAT (t = $T)"
-# shellcheck disable=SC2086
-python3 "$HERE/compare_isat.py" "${c}_vela/$T" "$c/$T" "${c}_exact/$T" 3 $FIELDS || fail=1
-# shellcheck disable=SC2086
-if python3 "$HERE/compare_isat.py" "${c}_control/$T" "$c/$T" "${c}_exact/$T" 3 $FIELDS > "${c}_control/compare.txt"; then
-    echo "  must-fail control (ISAT tolerance 1e-2): PASSED the check, so the gate cannot see the change"
-    cat "${c}_control/compare.txt"
-    fail=1
-elif grep -q "  FAILED$" "${c}_control/compare.txt"; then
-    echo "  must-fail control (ISAT tolerance 1e-2): detected (as required)"
-else
-    echo "  must-fail control: the comparison did not run"
-    cat "${c}_control/compare.txt"
-    fail=1
+setUp dlr2412 RAS/DLR_A_LTS 10 1 2412
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    foam dlr2412
+    mkdir -p "$(dirname "$STORED")"
+    python3 "$CASE" store "$WORK/dlr2412" "$STORED"
+    echo "v2412 reference written to $STORED"
+    exit 0
 fi
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+
+fail=0
+check() {  # title vela-case reference [first]
+    echo "== $1"
+    python3 "$CASE" compare "$WORK/$2" "$3" "$TOL" ${4:+"$4"} || fail=1
+}
+mustFail() {  # title vela-case reference
+    local out
+    if out=$(python3 "$CASE" compare "$WORK/$2" "$3" "$TOL"); then
+        echo "  must-fail control ($1): PASSED the check, so the gate cannot see the change"; fail=1
+    elif grep -q "  FAILED$" <<< "$out"; then
+        echo "  must-fail control ($1): detected (as required)"
+    else
+        echo "  must-fail control ($1): the comparison did not run"; fail=1
+    fi
+    echo "$out"
+}
+
+setUp gri laminar/counterFlowFlame2D_GRI_TDAC 40 1e-6
+copy gri full
+foamDictionary -entry tabulation/maxNLeafs -set 40 "$WORK/full/constant/chemistryProperties" > /dev/null
+copy gri control
+foamDictionary -entry tabulation/tolerance -set 1.1e-4 "$WORK/control/constant/chemistryProperties" > /dev/null
+for k in gri full; do
+    copy $k ${k}_vela
+    foam $k
+    vela ${k}_vela
+done
+check "counterFlowFlame2D_GRI_TDAC" gri_vela "$WORK/gri"
+vela control
+mustFail "tolerance 1.1e-4" control "$WORK/gri"
+check "the same, 40 records at most" full_vela "$WORK/full"
+
+setUp dlr RAS/DLR_A_LTS 10 1
+{ echo 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }'
+  echo 'numberOfSubdomains 2; method simple; simpleCoeffs { n (2 1 1); delta 0.001; }'
+} > "$WORK/dlr/system/decomposeParDict"
+(cd "$WORK/dlr" && decomposePar > log.decomposePar 2>&1) || { tail "$WORK/dlr/log.decomposePar"; exit 1; }
+copy dlr dlr_vela
+foam dlr 2
+vela dlr_vela 2
+check "DLR_A_LTS on 2 processors" dlr_vela "$WORK/dlr"
+
+copy dlr restart
+foamDictionary -entry startTime -set 5 "$WORK/restart/system/controlDict" > /dev/null
+for p in 0 1; do
+    rm -rf "${WORK:?}/restart/processor$p"/[6-9] "${WORK:?}/restart/processor$p/10"
+    # Species that were never active have no file there.
+    cp "$WORK/restart/processor$p/0/Ydefault" "$WORK/restart/processor$p/5/"
+done
+copy restart restart_vela
+foam restart 2
+vela restart_vela 2
+check "the same, restarted from step 5" restart_vela "$WORK/restart" 6
+
+copy dlr2412 v1912
+sed -i 's/Version:  v2412/Version:  v1912/' "$WORK/v1912/system/controlDict"
+vela dlr2412
+vela v1912
+check "DLR_A_LTS as a v2412 case" dlr2412 "$STORED"
+mustFail "run as v1912" v1912 "$STORED"
 
 if [ "$fail" -ne 0 ]; then
     echo "isat validation: FAILED"
     exit 1
 fi
-echo "isat validation: VelaCFD's tabulated chemistry is as accurate as v1912's"
+echo "isat validation: VelaCFD's table takes OpenFOAM's decision in every cell"

@@ -254,6 +254,7 @@ ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s
     s.on = d.get<bool>("chemistry");
     if (!s.on) return s;
     s.of13 = io::foundationCompressibleForms();
+    if (io::v2412Dialect()) s.minKc = std::max(scalar(1e-300), std::numeric_limits<scalar>::min());
     const io::Dictionary& type = d.subDict("chemistryType");
     s.solver = type.get<std::string>("solver");
     if (s.of13) return readChemistryProperties13(d, ch, s);
@@ -802,6 +803,9 @@ struct MechView {
     // volume, and the cell being evaluated (OpenFOAM 13 kernels only).
     const scalar* const* surf = nullptr;
     label cell = 0;
+    // The least equilibrium constant a reversible reaction divides by: 1e-6
+    // in v1912, VSMALL in v2412.
+    scalar minKc = scalar(1e-6);
 };
 
 VELA_HD inline scalar arrhenius(const ArrheniusCoeffs& k, scalar T) {
@@ -927,7 +931,7 @@ VELA_HD inline scalar rateKr(const MechView& m, const ReactionData& R, scalar kf
     if (!R.reversible) return 0;
     if (R.nonEquilibrium && R.rate == ReactionData::ThirdBody) return thirdBodyM(m, R.effRev, c) * arrhenius(R.kRev, T);
     if (R.nonEquilibrium) return simpleRate(R.rate, R.kRev, R.xRev, T);
-    return kf / maxS(reactionKc(m, R, T), scalar(1e-6));
+    return kf / maxS(reactionKc(m, R, T), m.minKc);
 }
 
 // One side's rate coefficient: k times the product of the concentrations
@@ -2752,9 +2756,9 @@ Chemistry::Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const 
                     settings.initialSet.end())
                     initialSet_.push_back(i);
             if (initialSet_.size() != settings.initialSet.size())
-                throw std::runtime_error("chemistryProperties: " +
-                                         std::to_string(settings.initialSet.size() - initialSet_.size()) +
-                                         " species in the initial set are not in the mechanism");
+                throw std::runtime_error(
+                    "chemistryProperties: " + std::to_string(settings.initialSet.size() - initialSet_.size()) +
+                    " species in the initial set are not in the mechanism");
             active_.assign(static_cast<std::size_t>(nSpecie_), 0);
         }
     }
@@ -2890,7 +2894,10 @@ void Chemistry::solveFoundation(scalar deltaTUniform, const scalar* deltaTCells,
                efficiencies_.data(),
                mv.species,
                n,
-               static_cast<scalar>(universalGasConstant())};
+               static_cast<scalar>(universalGasConstant()),
+               nullptr,
+               0,
+               settings_.minKc};
     if (!surfacePhases_.empty()) {
         for (std::size_t k = 0; k < surfacePhases_.size(); ++k)
             if (!surfaceAreaHost_[k])
@@ -2990,7 +2997,10 @@ void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
                efficiencies_.data(),
                mv.species,
                n,
-               static_cast<scalar>(universalGasConstant())};
+               static_cast<scalar>(universalGasConstant()),
+               nullptr,
+               0,
+               settings_.minKc};
     const scalar* const* Y = mv.Yc;
     const scalar* Tc = thermo_.T().internal().data();
     const scalar* pc = thermo_.p().internal().data();
@@ -3129,10 +3139,10 @@ namespace {
 
 struct TdacMaps {
     bool reduced = false;
-    int ns = 0;                    // species in the ODE system
-    std::vector<char> disabled;    // per reaction
-    std::vector<int> s2c, c2s;     // simplified <-> complete indices
-    std::vector<scalar> completeC; // the complete concentrations
+    int ns = 0;                     // species in the ODE system
+    std::vector<char> disabled;     // per reaction
+    std::vector<int> s2c, c2s;      // simplified <-> complete indices
+    std::vector<scalar> completeC;  // the complete concentrations
 };
 
 // The derivative factor of one reaction side with respect to its specie j
@@ -3166,11 +3176,11 @@ struct TdacOde {
     MechView m;  // the complete mechanism
     int ns;      // species in the ODE system
     bool reduced;
-    const char* disabled;      // per reaction
-    const int* s2c;            // simplified -> complete
-    const int* c2s;            // complete -> simplified
-    const scalar* completeC;   // the complete concentrations
-    SV cc, dcdt2;              // complete-size work
+    const char* disabled;     // per reaction
+    const int* s2c;           // simplified -> complete
+    const int* c2s;           // complete -> simplified
+    const scalar* completeC;  // the complete concentrations
+    SV cc, dcdt2;             // complete-size work
 
     VELA_HD int nEqns() const { return ns + 2; }
     // The integrators' element-wise loops and linear algebra (one thread).
@@ -3401,6 +3411,36 @@ private:
 
 }  // namespace
 
+// The ISAT table over Y, T, p and deltaT.
+void Chemistry::makeTable() {
+    const ChemistrySettings& s = settings_;
+    const int n = nSpecie_;
+    isat::Settings is;
+    is.tolerance = s.isatTolerance;
+    is.scale.assign(static_cast<std::size_t>(n) + 3, s.scaleOther);
+    const std::vector<std::string>& names = thermo_.settings().species;
+    for (const auto& [name, v] : s.scaleSpecies) {
+        const auto it = std::find(names.begin(), names.end(), name);
+        if (it == names.end())
+            throw std::runtime_error("chemistryProperties: tabulation/scaleFactor " + name +
+                                     " is neither a specie nor otherSpecies, Temperature, Pressure, deltaT");
+        is.scale[static_cast<std::size_t>(it - names.begin())] = v;
+    }
+    is.scale[n] = s.scaleT;
+    is.scale[n + 1] = s.scaleP;
+    is.scale[n + 2] = s.scaleDeltaT;
+    is.errorDims = n;  // T and p are not taken from the table
+    is.maxLeafs = s.maxNLeafs;
+    is.maxLifeTime = s.chPMaxLifeTime;
+    // (OpenFOAM grows a record maxGrowth + 1 times: measured)
+    is.maxGrowth = s.maxGrowth < std::numeric_limits<int>::max() ? s.maxGrowth + 1 : s.maxGrowth;
+    is.maxDepthFactor = s.maxDepthFactor;
+    is.minBalanceThreshold = s.minBalanceThreshold;
+    is.growPoints = s.growPoints;
+    is.maxNumNewDim = s.maxNumNewDim;
+    table_ = std::make_unique<isat::Table>(n + 3, is);
+}
+
 void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
     ++timeSteps_;
     const int n = nSpecie_, N = n + 2;
@@ -3410,13 +3450,16 @@ void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
                      hostEfficiencies_.data(),
                      hostSpecies_.data(),
                      n,
-                     static_cast<scalar>(universalGasConstant())};
+                     static_cast<scalar>(universalGasConstant()),
+                     nullptr,
+                     0,
+                     settings_.minKc};
     std::vector<std::vector<scalar>> Y(static_cast<std::size_t>(n));
     for (int i = 0; i < n; ++i) Y[i] = thermo_.Y(i).internal().toHost();
     const std::vector<scalar> T = thermo_.T().internal().toHost();
     const std::vector<scalar> p = thermo_.p().internal().toHost();
-    const std::vector<scalar> rho = thermo_.rhoField() ? thermo_.rhoField()->internal().toHost()
-                                                       : std::vector<scalar>();
+    const std::vector<scalar> rho =
+        thermo_.rhoField() ? thermo_.rhoField()->internal().toHost() : std::vector<scalar>();
     const std::vector<scalar> psi = thermo_.psi().internal().toHost();
     std::vector<scalar> dt = deltaTCells ? std::vector<scalar>(deltaTCells, deltaTCells + nc)
                                          : std::vector<scalar>(static_cast<std::size_t>(nc), deltaTUniform);
@@ -3424,8 +3467,15 @@ void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
     std::vector<scalar> dtMin(static_cast<std::size_t>(nc), scalar(1e300));
     std::vector<scalar> RR(static_cast<std::size_t>(n) * nc, 0);
     const ChemistrySettings& s = settings_;
-    const OdeParams P{s.odeSolver == "seulex" ? 0 : 1, s.absTol, s.relTol, s.maxSteps, s.safeScale,
-                      s.alphaInc,                     s.alphaDec, s.minScale, s.maxScale};
+    const OdeParams P{s.odeSolver == "seulex" ? 0 : 1,
+                      s.absTol,
+                      s.relTol,
+                      s.maxSteps,
+                      s.safeScale,
+                      s.alphaInc,
+                      s.alphaDec,
+                      s.minScale,
+                      s.maxScale};
     // Work for the largest system.
     std::vector<scalar> w(static_cast<std::size_t>(2 * N + n + N + 12 * N + kSeulexKMax * N + 3 * N * N), 0);
     std::vector<int> iw(static_cast<std::size_t>(N), 0);
@@ -3441,33 +3491,9 @@ void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
     TdacMaps mp;
     Dac reducer(n, initialSet_, s.reductionTol);
     std::fill(tabulationResults_.begin(), tabulationResults_.end(), scalar(2));
-    // ISAT: the composition (Y, T, p and, when it may vary, the time step)
-    const int nd = n + 2 + (variableTimeStep_ ? 1 : 0);
-    if (s.tabulation && !table_) {
-        isat::Settings is;
-        is.tolerance = s.isatTolerance;
-        is.scale.assign(static_cast<std::size_t>(nd), s.scaleOther);
-        const std::vector<std::string>& names = thermo_.settings().species;
-        for (const auto& [name, v] : s.scaleSpecies) {
-            const auto it = std::find(names.begin(), names.end(), name);
-            if (it == names.end())
-                throw std::runtime_error("chemistryProperties: tabulation/scaleFactor " + name +
-                                         " is neither a specie nor otherSpecies, Temperature, Pressure, deltaT");
-            is.scale[static_cast<std::size_t>(it - names.begin())] = v;
-        }
-        is.scale[n] = s.scaleT;
-        is.scale[n + 1] = s.scaleP;
-        if (variableTimeStep_) is.scale[n + 2] = s.scaleDeltaT;
-        is.maxLeafs = s.maxNLeafs;
-        is.maxLifeTime = s.chPMaxLifeTime;
-        is.maxGrowth = s.maxGrowth;
-        is.checkInterval = s.checkEntireTreeInterval;
-        is.maxDepthFactor = s.maxDepthFactor;
-        is.minBalanceThreshold = s.minBalanceThreshold;
-        is.growPoints = s.growPoints;
-        is.maxNumNewDim = s.maxNumNewDim;
-        table_ = std::make_unique<isat::Table>(nd, is);
-    }
+    // ISAT's composition: Y, T, p and deltaT.
+    const int nd = n + 3;
+    if (s.tabulation && !table_) makeTable();
     std::vector<double> phiq(static_cast<std::size_t>(nd)), Rphiq(static_cast<std::size_t>(nd)), Amap;
     std::vector<char> activeDims(static_cast<std::size_t>(nd), 1);
     for (label cell = 0; cell < nc; ++cell) {
@@ -3482,7 +3508,7 @@ void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
             for (int i = 0; i < n; ++i) phiq[i] = Y[i][cell];
             phiq[n] = Ti;
             phiq[n + 1] = pi;
-            if (variableTimeStep_) phiq[n + 2] = dt[cell];
+            phiq[n + 2] = dt[cell];
             if (table_->retrieve(phiq.data(), Rphiq.data())) {
                 for (int i = 0; i < n; ++i) {
                     c[i] = rhoi * static_cast<scalar>(Rphiq[i]) / m.sp[i].W;
@@ -3513,8 +3539,8 @@ void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
             sc[ns] = Ti;
             sc[ns + 1] = pi;
             if (!mp.reduced) mp.completeC.assign(c.p, c.p + n);
-            const TdacOde ode{m,           ns,          mp.reduced,          mp.disabled.data(), mp.s2c.data(),
-                              mp.c2s.data(), mp.completeC.data(), cc, dcdt2};
+            const TdacOde ode{
+                m, ns, mp.reduced, mp.disabled.data(), mp.s2c.data(), mp.c2s.data(), mp.completeC.data(), cc, dcdt2};
             off = odeOff;
             bool ok;
             if (P.solver == 0) {
@@ -3566,28 +3592,16 @@ void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
             // in mass fractions.
             const int ns = mp.ns, Ns = ns + 2;
             if (mp.reduced) mp.completeC.assign(c.p, c.p + n);
-            const TdacOde ode{m,           ns,          mp.reduced,          mp.disabled.data(), mp.s2c.data(),
-                              mp.c2s.data(), mp.completeC.data(), cc, dcdt2};
-            std::vector<scalar> x(static_cast<std::size_t>(Ns)), f0(static_cast<std::size_t>(Ns)),
-                f1(static_cast<std::size_t>(Ns));
-            double ctot = 0;
-            for (int i = 0; i < ns; ++i) {
-                x[i] = c[mp.reduced ? mp.s2c[i] : i];
-                ctot += x[i];
-            }
+            const TdacOde ode{
+                m, ns, mp.reduced, mp.disabled.data(), mp.s2c.data(), mp.c2s.data(), mp.completeC.data(), cc, dcdt2};
+            std::vector<scalar> x(static_cast<std::size_t>(Ns)), dxdt(static_cast<std::size_t>(Ns)),
+                J(static_cast<std::size_t>(Ns) * Ns);
+            for (int i = 0; i < ns; ++i) x[i] = c[mp.reduced ? mp.s2c[i] : i];
             x[ns] = Ti;
             x[ns + 1] = pi;
-            ode.derivatives(SV{x.data(), 1}, SV{f0.data(), 1});
+            ode.jacobian(SV{x.data(), 1}, SV{dxdt.data(), 1}, SV{J.data(), 1});
             std::vector<double> M(static_cast<std::size_t>(Ns) * Ns, 0);
-            for (int j = 0; j < ns + 1; ++j) {
-                const scalar xj = x[j];
-                const scalar h = j < ns ? scalar(1e-7) * std::max<scalar>(std::fabs(xj), scalar(1e-6) * ctot + scalar(1e-30))
-                                        : scalar(1e-7) * std::max<scalar>(std::fabs(xj), 1);
-                x[j] = xj + h;
-                ode.derivatives(SV{x.data(), 1}, SV{f1.data(), 1});
-                x[j] = xj;
-                for (int i = 0; i < Ns; ++i) M[i * Ns + j] = -dt[cell] * (f1[i] - f0[i]) / h;
-            }
+            for (int i = 0; i < Ns * Ns; ++i) M[i] = -dt[cell] * J[i];
             for (int i = 0; i < Ns; ++i) M[i * Ns + i] += 1;
             if (!isat::invert(Ns, M)) {
                 M.assign(static_cast<std::size_t>(Ns) * Ns, 0);
@@ -3608,20 +3622,13 @@ void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
                     Amap[fi * nd + fj] = a;
                 }
             }
-            if (variableTimeStep_) {
-                // dR/d(deltaT): the rates at the end state
-                for (int i = 0; i < ns + 1; ++i) {
-                    const int fi = full(i);
-                    Amap[fi * nd + n + 2] = fi < n ? f0[i] * wOf(fi) / rhoi : f0[i];
-                }
-            }
             for (int i = 0; i < n; ++i) {
                 Rphiq[i] = c[i] * m.sp[i].W / rhoi;
                 activeDims[i] = mp.reduced ? static_cast<char>(mp.c2s[i] >= 0) : 1;
             }
             Rphiq[n] = Ti;
             Rphiq[n + 1] = pi;
-            if (variableTimeStep_) Rphiq[n + 2] = dt[cell];
+            Rphiq[n + 2] = dt[cell];
             const int grown = table_->add(phiq.data(), Rphiq.data(), Amap.data(), activeDims.data());
             tabulationResults_[cell] = grown ? 1 : 0;
         }
@@ -3650,7 +3657,10 @@ void Chemistry::solveTdac13(scalar deltaTUniform, const std::vector<scalar>& del
                      hostEfficiencies_.data(),
                      hostSpecies_.data(),
                      n,
-                     static_cast<scalar>(universalGasConstant())};
+                     static_cast<scalar>(universalGasConstant()),
+                     nullptr,
+                     0,
+                     settings_.minKc};
     std::vector<std::vector<scalar>> Yv(static_cast<std::size_t>(n));
     for (int i = 0; i < n; ++i) Yv[i] = thermo_.Y(i).internal().toHost();
     const std::vector<scalar> T0 = thermo_.T().internal().toHost();
@@ -3680,35 +3690,7 @@ void Chemistry::solveTdac13(scalar deltaTUniform, const std::vector<scalar>& del
     std::fill(tabulationResults_.begin(), tabulationResults_.end(), scalar(2));
     // ISAT's composition: Y, T, p and deltaT.
     const int nd = n + 3;
-    if (s.tabulation && !table_) {
-        isat::Settings is;
-        is.tolerance = s.isatTolerance;
-        is.scale.assign(static_cast<std::size_t>(nd), s.scaleOther);
-        const std::vector<std::string>& names = thermo_.settings().species;
-        for (const auto& [name, v] : s.scaleSpecies) {
-            const auto it = std::find(names.begin(), names.end(), name);
-            if (it == names.end())
-                throw std::runtime_error("chemistryProperties: tabulation/scaleFactor " + name +
-                                         " is neither a specie nor otherSpecies, Temperature, Pressure, deltaT");
-            is.scale[static_cast<std::size_t>(it - names.begin())] = v;
-        }
-        is.scale[n] = s.scaleT;
-        is.scale[n + 1] = s.scaleP;
-        is.scale[n + 2] = s.scaleDeltaT;
-        is.pope1997 = true;
-        is.maxSecondary = 0;
-        is.errorDims = n;  // T and p are not taken from the table
-        is.maxLeafs = s.maxNLeafs;
-        is.maxLifeTime = s.chPMaxLifeTime;
-        // (OpenFOAM 13 grows a record maxGrowth + 1 times: measured)
-        is.maxGrowth = s.maxGrowth < std::numeric_limits<int>::max() ? s.maxGrowth + 1 : s.maxGrowth;
-        is.checkInterval = s.checkEntireTreeInterval;
-        is.maxDepthFactor = s.maxDepthFactor;
-        is.minBalanceThreshold = s.minBalanceThreshold;
-        is.growPoints = s.growPoints;
-        is.maxNumNewDim = s.maxNumNewDim;
-        table_ = std::make_unique<isat::Table>(nd, is);
-    }
+    if (s.tabulation && !table_) makeTable();
     std::vector<double> phiq(static_cast<std::size_t>(nd)), Rphiq(static_cast<std::size_t>(nd)), Amap;
     std::vector<char> activeDims(static_cast<std::size_t>(nd), 1);
     std::vector<scalar> Ared;
@@ -3793,7 +3775,7 @@ void Chemistry::solveTdac13(scalar deltaTUniform, const std::vector<scalar>& del
                     for (int j = 0; j < Ns; ++j) M[i * (Ns + 1) + j] = -dt * J[i * Ns + j];
                 for (int i = 0; i < Ns; ++i) M[i * (Ns + 1) + i] += 1;
                 M[Ns * (Ns + 1) + Ns] = 1;
-                if (!isat::invertScaled(Ns + 1, M)) {
+                if (!isat::invert(Ns + 1, M)) {
                     M.assign(M.size(), 0);
                     for (int i = 0; i <= Ns; ++i) M[i * (Ns + 1) + i] = 1;
                 }
@@ -3842,7 +3824,10 @@ void Chemistry::tc(scalar* out) const {
                efficiencies_.data(),
                mv.species,
                n,
-               static_cast<scalar>(universalGasConstant())};
+               static_cast<scalar>(universalGasConstant()),
+               nullptr,
+               0,
+               settings_.minKc};
     if (!surfacePhases_.empty()) {
         if (surfaceArea_.size() != static_cast<label>(surfacePhases_.size()))
             throw std::runtime_error("chemistry: tc before the surface areas of the phaseSurfaceArrhenius reactions");
@@ -3921,7 +3906,10 @@ void Chemistry::reactionRate(label ri, scalar* out) const {
                efficiencies_.data(),
                mv.species,
                n,
-               static_cast<scalar>(universalGasConstant())};
+               static_cast<scalar>(universalGasConstant()),
+               nullptr,
+               0,
+               settings_.minKc};
     const scalar* const* Y = mv.Yc;
     const scalar* Tc = thermo_.T().internal().data();
     const scalar* pc = thermo_.p().internal().data();

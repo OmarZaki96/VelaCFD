@@ -170,6 +170,7 @@ struct ChemistrySettings {
     // forms): mass-fraction EulerImplicit from the old-time state, with the
     // fast or exact jacobian (chemistryProperties `jacobian`).
     bool of13 = false;
+    scalar minKc = scalar(1e-6);  // the least equilibrium constant of a reversible reaction (v2412: VSMALL)
     bool exactJacobian = false;
 };
 
@@ -207,9 +208,6 @@ public:
     ~Chemistry();
     Chemistry(const Chemistry&) = delete;
     Chemistry& operator=(const Chemistry&) = delete;
-    // TDAC tabulation: the time step is a composition variable when it may
-    // change (v1912: adjustTimeStep or local time stepping).
-    void setVariableTimeStep(bool v) { variableTimeStep_ = v; }
 
     // Integrates the chemistry over deltaT in every cell (OpenFOAM
     // StandardChemistryModel::solve): rho = psi p, T, p and Y from the
@@ -324,6 +322,7 @@ private:
     std::vector<ReactionData> hostReactions_;
     std::vector<scalar> W_;
     // TDAC
+    void makeTable();
     void solveTdac(scalar deltaTUniform, const scalar* deltaTCells);
     // OpenFOAM 13 chemistryModel with reduction and/or tabulation: each cell
     // on the host, in cell order, from the old-time Y, T and the given
@@ -337,7 +336,6 @@ private:
     std::vector<scalar> tabulationResults_;
     label timeSteps_ = 0;
     std::unique_ptr<isat::Table> table_;
-    bool variableTimeStep_ = false;
 };
 
 }  // namespace vela::thermo
