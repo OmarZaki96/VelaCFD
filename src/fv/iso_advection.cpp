@@ -965,7 +965,7 @@ void IsoAdvection::setProcessorPatches(std::vector<parallel::ProcessorPatch> pat
         interp_ = std::make_unique<functionObjects::CellPointInterpolation>(mesh_, procPatches_);
 }
 
-void IsoAdvection::syncProcPatches(std::vector<scalar>& dVf) const {
+void IsoAdvection::syncProcPatches(std::vector<scalar>& dVf, std::vector<label>* received) const {
     if (parallel::nRanks() <= 1) return;
     label n = 0;
     for (const auto& p : procPatches_) n = std::max(n, p.ghostStart + p.size);
@@ -981,7 +981,10 @@ void IsoAdvection::syncProcPatches(std::vector<scalar>& dVf) const {
     for (const auto& p : procPatches_) {
         for (label k = 0; k < p.size; ++k) {
             const Vec3& r = recv[sz(p.ghostStart + k)];
-            if (r.x != 0) dVf[sz(p.start + k)] = -r.y;
+            if (r.x != 0) {
+                dVf[sz(p.start + k)] = -r.y;
+                if (received) received->push_back(p.start + k);
+            }
         }
     }
     std::fill(procMark_.begin(), procMark_.end(), 0);

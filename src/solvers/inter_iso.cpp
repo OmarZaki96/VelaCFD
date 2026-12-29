@@ -326,8 +326,9 @@ void InterIsoSolver::isoAlphaEqn(scalar dt, const std::vector<scalar>* Vsc0, con
         if (porosity_) porousRhoPhi();
         logPhaseFraction();
     };
-    // Static serial meshes: the step on the device (the same results).
+    // Static meshes: the step on the device (the same results).
     if (!Vsc0 && (!Vsc || Vsc->empty()) && !(meshMoving() && ctx.mesh().moving()) && iso_->deviceCapable(ctx)) {
+        if (ctx.nGhosts() > 0) alpha1_->updateGhosts();
         Array<scalar> a = alpha1_->internal().clone();
         Array<scalar> dVf;
         logStats(

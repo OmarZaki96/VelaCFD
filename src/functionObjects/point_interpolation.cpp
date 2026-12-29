@@ -833,6 +833,31 @@ std::vector<T> CellPointInterpolation::pointValues(const fv::VolField<T>& f) con
     return pointValues(f.internalToHost(), f.boundaryToHost());
 }
 
+template <class T>
+void CellPointInterpolation::synchronise(std::vector<T>& v) const {
+    syncPoints(v);
+}
+template void CellPointInterpolation::synchronise(std::vector<scalar>&) const;
+template void CellPointInterpolation::synchronise(std::vector<Vec3>&) const;
+
+std::vector<label> CellPointInterpolation::synchronisedPoints() const {
+    std::vector<label> out;
+    for (std::size_t p = 0; p < sharedEntry_.size(); ++p)
+        if (sharedEntry_[p] >= 0) out.push_back(static_cast<label>(p));
+    for (const auto& pairs : cyclicPairs_)
+        for (const auto& [a, b] : pairs) {
+            out.push_back(a);
+            out.push_back(b);
+        }
+    for (const ProcCyclic& pc : procCyclic_) {
+        out.insert(out.end(), pc.slotPoints.begin(), pc.slotPoints.end());
+        for (const auto& [p, slot] : pc.add) out.push_back(p);
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
 template std::vector<scalar> CellPointInterpolation::pointValues(const std::vector<scalar>&,
                                                                  const std::vector<scalar>&) const;
 template std::vector<Vec3> CellPointInterpolation::pointValues(const std::vector<Vec3>&,

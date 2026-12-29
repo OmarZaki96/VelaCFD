@@ -91,6 +91,13 @@ public:
     // pointValues()' symmetry/wedge constraints on the listed points only:
     // each point's transforms in the same order.
     void constrainPoints(std::vector<Vec3>& v, const std::vector<label>& points) const;
+    // pointValues()' coupled sums (processor copies, cyclic and
+    // processorCyclic sides; collective) on a full-size vector, and the
+    // points they read or write. AMI sides are not listed (amiPoints()).
+    template <class T>
+    void synchronise(std::vector<T>& v) const;
+    std::vector<label> synchronisedPoints() const;
+    bool amiPoints() const { return !amiPairs_.empty(); }
     const std::vector<label>& cellFaceOffsets() const { return cellFaceOffsets_; }
     const std::vector<label>& cellFaces() const { return cellFaces_; }
 

@@ -182,9 +182,10 @@ public:
     // cell search, divergence, update and bounds run on the device; only
     // the surface cells are cut on the host, and the conservative bounding
     // runs there on the cells around them. The same results as the host
-    // version. deviceCapable(): serial, static, uncoupled meshes without
-    // porosity and the gradAlphaNormal / PLIC normals (the rest stays on
-    // the host). VELA_ISO_HOST=1 turns it off.
+    // version. deviceCapable(): static meshes whose coupled patches are
+    // processor and plain cyclic ones, without porosity and the
+    // gradAlphaNormal / PLIC normals (the rest stays on the host).
+    // VELA_ISO_HOST=1 turns it off.
     bool deviceCapable(const FvContext& ctx) const;
     Stats advectDevice(const FvContext& ctx, Array<scalar>& alpha, const Array<scalar>& alphaB, const Array<Vec3>& U,
                        const Array<Vec3>& UB, const Array<scalar>& phi, scalar dt, Array<scalar>& dVf);
@@ -314,7 +315,8 @@ private:
         if (f >= nInternal_ && !procFace_.empty() && procFace_[static_cast<std::size_t>(f - nInternal_)])
             procMark_[static_cast<std::size_t>(f - nInternal_)] = 1;
     }
-    void syncProcPatches(std::vector<scalar>& dVf) const;
+    // received: the faces whose values came from the other side.
+    void syncProcPatches(std::vector<scalar>& dVf, std::vector<label>* received = nullptr) const;
 };
 
 }  // namespace vela::fv
