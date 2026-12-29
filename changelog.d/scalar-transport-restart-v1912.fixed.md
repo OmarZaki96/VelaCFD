@@ -1,0 +1,1 @@
+- v1912 cases: the scalarTransport function object reads its field's old time level (`s_0`) on a restart and writes it, as OpenFOAM v1912 does. A backward restart no longer drops the old-old level (pisoFoam LES pitzDaily's `s` was 5.6e-2 off after a restart).

@@ -21,7 +21,8 @@
 #      reproduces its uninterrupted run exactly, VelaCFD's must reproduce
 #      its own bit for bit.
 #
-# Cases: a laminar channel and the same channel with kEpsilon (pimpleFoam),
+# Cases: a laminar channel, the same channel with kEpsilon (pimpleFoam) and
+# with a scalarTransport function object (s_0, PAT0),
 # rhoPimpleFoam sineWaveDamping, buoyantPimpleFoam and
 # buoyantBoussinesqPimpleFoam hotRoom (backward everywhere). The *CN cases
 # (KIND=cn) use CrankNicolson (0.9, floatingObject 0.5) everywhere: there the
@@ -249,6 +250,23 @@ if case_on channelAdjustable; then
         fd -entry "${kv%% *}" -set "${kv#* }" "$WORK/channelAdjustable/system/controlDict"
     done
     restart_case channelAdjustable "$WORK/channelAdjustable" pimpleFoam 0.0064416 0.00892992 1e-10 U p
+fi
+# v1912's scalarTransport function object reads and writes its field as a
+# solver field: s_0 carries the backward old-old level (v2412 writes s
+# itself, without it). The control removes only s_0.
+if case_on channelScalarTransport; then
+    c="$WORK/channelScalarTransport"
+    channel "$c" 0
+    cat >> "$c/system/controlDict" <<'EOF2'
+functions { sTransport { type scalarTransport; libs ("libsolverFunctionObjects.so"); field s; D 0.001; } }
+EOF2
+    fd -entry divSchemes/div\(phi,s\) -set "Gauss linear" "$c/system/fvSchemes"
+    fd -entry 'solvers/s' -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; }' "$c/system/fvSolution"
+    echo 'FoamFile { version 2.0; format ascii; class volScalarField; object s; }
+dimensions [0 0 0 0 0 0 0]; internalField uniform 0;
+boundaryField { inlet { type fixedValue; value uniform 1; } outlet { type zeroGradient; }
+  walls { type zeroGradient; } frontAndBack { type empty; } }' > "$c/0/s"
+    PAT0='s_0' restart_case channelScalarTransport "$c" pimpleFoam 0.02 0.05 1e-10 U p s
 fi
 if case_on channelKEpsilon; then
     channel "$WORK/channelKEpsilon" 1

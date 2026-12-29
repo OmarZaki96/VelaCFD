@@ -200,6 +200,11 @@ ScalarTransport::ScalarTransport(Host& host, std::string name, const io::Diction
     }
     data_ = c.readField(fieldName_, host.startTimeName());
     s_ = std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(host.context(), data_));
+    // v1912 reads the field as a solver field (AUTO_WRITE): a restart reads
+    // its old time level s_0 too, and s_0 is written with the field (v2412
+    // writes s itself, without old levels).
+    if (!v2412Write_ && !io::foundationDialect() && c.hasField(fieldName_ + "_0", host.startTimeName()))
+        solvers::seedOldTime(*s_, c.readField(fieldName_ + "_0", host.startTimeName()));
     if (dict.getOrDefault<bool>("resetOnStartUp", false)) setZero(*s_);
     publish(*s_);
     registered_ = registerTransported(host_, *s_);
@@ -303,6 +308,9 @@ std::vector<io::FieldData> ScalarTransport::writeData() const {
     std::vector<io::FieldData> out;
     if (v2412Write_) return out;
     out.push_back(solvers::toFieldData(*s_, data_));
+    if (!io::foundationDialect() && s_->nOldTimes() >= 1 &&
+        host_.schemes().ddt("ddt(" + schemesField_ + ")").kind == fv::DdtScheme::Kind::backward)
+        out.push_back(solvers::toOldTimeFieldData(*s_, out.back()));
     return out;
 }
 
