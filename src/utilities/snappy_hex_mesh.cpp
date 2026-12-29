@@ -518,6 +518,15 @@ struct PointCoupling {
     bool par = false;
     std::vector<label> procPts;
     std::vector<std::vector<std::size_t> > procCopies;
+    // The exchange between the ranks holding copies (instead of gathering
+    // every rank's copies everywhere): per neighbouring rank, the local
+    // entries sent (ascending) and, per value received, the entry and the
+    // copy slot it fills; selfSlot: each entry's own copy slot; slotStart:
+    // each entry's first slot in a flat copy list.
+    std::vector<int> nbrRanks;
+    std::vector<std::vector<std::size_t> > nbrSend;
+    std::vector<std::vector<std::pair<std::size_t, std::size_t> > > nbrRecv;
+    std::vector<std::size_t> selfSlot, slotStart;
     std::unordered_map<std::uint64_t, char> procSlaveEdge;
     // processor-face edge (local key) -> its points' global ids (min, max)
     std::unordered_map<std::uint64_t, std::pair<long long, long long> > procEdgeGids;
@@ -611,18 +620,36 @@ struct PointCoupling {
     template <class V, class Op>
     void procSync(std::vector<V>& v, const std::vector<label>* pointMap, Op op, const V& nullValue) const {
         if (!par) return;
+        static_assert(std::is_trivially_copyable_v<V>);
         std::vector<V> mine(procPts.size(), nullValue);
         for (std::size_t k = 0; k < procPts.size(); ++k) {
             const label q = pointMap ? (*pointMap)[static_cast<std::size_t>(procPts[k])] : procPts[k];
             if (q >= 0) mine[k] = v[static_cast<std::size_t>(q)];
         }
-        const std::vector<V> all = parallel::allGathervOf(mine);
+        std::vector<V> slots(slotStart.empty() ? 0 : slotStart.back(), nullValue);
+        for (std::size_t k = 0; k < procPts.size(); ++k) slots[slotStart[k] + selfSlot[k]] = mine[k];
+        {
+            std::vector<std::vector<V> > out(nbrRanks.size()), in(nbrRanks.size());
+            parallel::Exchange ex;
+            for (std::size_t r = 0; r < nbrRanks.size(); ++r) {
+                in[r].resize(nbrRecv[r].size());
+                ex.receive(nbrRanks[r], 7731, in[r].data(), in[r].size() * sizeof(V));
+            }
+            for (std::size_t r = 0; r < nbrRanks.size(); ++r) {
+                for (std::size_t k : nbrSend[r]) out[r].push_back(mine[k]);
+                ex.send(nbrRanks[r], 7731, out[r].data(), out[r].size() * sizeof(V));
+            }
+            ex.waitAll();
+            for (std::size_t r = 0; r < nbrRanks.size(); ++r)
+                for (std::size_t i = 0; i < nbrRecv[r].size(); ++i)
+                    slots[slotStart[nbrRecv[r][i].first] + nbrRecv[r][i].second] = in[r][i];
+        }
         for (std::size_t k = 0; k < procPts.size(); ++k) {
             const label q = pointMap ? (*pointMap)[static_cast<std::size_t>(procPts[k])] : procPts[k];
             if (q < 0) continue;
-            const auto& c = procCopies[k];
-            V e = all[c[0]];
-            for (std::size_t j = 1; j < c.size(); ++j) op(e, all[c[j]]);
+            const std::size_t n = procCopies[k].size();
+            V e = slots[slotStart[k]];
+            for (std::size_t j = 1; j < n; ++j) op(e, slots[slotStart[k] + j]);
             v[static_cast<std::size_t>(q)] = e;
         }
     }
@@ -827,6 +854,40 @@ void addProcessorCoupling(PointCoupling& pc, const PolyMesh& m) {
         const std::vector<long long> ns = parallel::allGather(static_cast<long long>(pc.procPts.size()));
         std::size_t off = 0;
         for (int r = 0; r < parallel::myRank(); ++r) off += static_cast<std::size_t>(ns[static_cast<std::size_t>(r)]);
+        // The exchange plan: a gathered position -> (rank, entry).
+        std::vector<std::size_t> offs(ns.size() + 1, 0);
+        for (std::size_t r = 0; r < ns.size(); ++r) offs[r + 1] = offs[r] + static_cast<std::size_t>(ns[r]);
+        const int me = parallel::myRank();
+        std::map<int, std::size_t> rankIdx;
+        std::vector<std::vector<std::array<std::size_t, 3> > > recvTmp;
+        pc.selfSlot.assign(pc.procPts.size(), 0);
+        pc.slotStart.assign(pc.procPts.size() + 1, 0);
+        for (std::size_t k = 0; k < pc.procPts.size(); ++k) {
+            const auto& c = pc.procCopies[k];
+            pc.slotStart[k + 1] = pc.slotStart[k] + c.size();
+            for (std::size_t sl = 0; sl < c.size(); ++sl) {
+                const auto r = static_cast<int>(std::upper_bound(offs.begin(), offs.end(), c[sl]) - offs.begin()) - 1;
+                const std::size_t j = c[sl] - offs[static_cast<std::size_t>(r)];
+                if (r == me) {
+                    pc.selfSlot[k] = sl;
+                    continue;
+                }
+                auto it = rankIdx.find(r);
+                if (it == rankIdx.end()) {
+                    it = rankIdx.emplace(r, pc.nbrRanks.size()).first;
+                    pc.nbrRanks.push_back(r);
+                    pc.nbrSend.emplace_back();
+                    recvTmp.emplace_back();
+                }
+                pc.nbrSend[it->second].push_back(k);
+                recvTmp[it->second].push_back({j, k, sl});
+            }
+        }
+        pc.nbrRecv.resize(recvTmp.size());
+        for (std::size_t r = 0; r < recvTmp.size(); ++r) {
+            std::sort(recvTmp[r].begin(), recvTmp[r].end());
+            for (const auto& t : recvTmp[r]) pc.nbrRecv[r].emplace_back(t[1], t[2]);
+        }
         if (pc.slave.size() < static_cast<std::size_t>(m.nPoints()))
             pc.slave.resize(static_cast<std::size_t>(m.nPoints()), 0);
         for (std::size_t k = 0; k < pc.procPts.size(); ++k)
