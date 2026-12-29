@@ -3552,7 +3552,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         bool on; ParcelArrays& P; int& c;
         ~DbgPost() { if (on) dbgDumpParcels("post", P, c++); }
     } dbgPost{dbgDump, P, dbgCalls};
-    const TrackMeshView m = onHost.active() ? mesh_.hostView() : mesh_.view();
+    TrackMeshView m = onHost.active() ? mesh_.hostView() : mesh_.view();
+    m.dbgTrace = std::getenv("VELA_DEBUG_FILM") ? 1 : 0;
     TrackState* st = P.state.data();
     Vec3* U = P.U.data();
     scalar* dP = P.d.data();
@@ -4844,6 +4845,11 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                         // liquid's sensible enthalpy hs(pc, T)
                                         // = h(T) - h(Tstd).
                                         const thermo::LiquidProperties& lq = fLiq->p[0];
+                                        if (m.dbgTrace)
+                                            printf("DBGABS i %d Up %.17g %.17g %.17g Upw %.17g %.17g %.17g aM %.17g sf %.17g c %d\n",
+                                                   int(i), double(Up.x), double(Up.y), double(Up.z), double(Upw.x),
+                                                   double(Upw.y), double(Upw.z), double(absorbM), double(s.stepFraction),
+                                                   int(s.cell));
                                         fMom[i] = absorbM * Urel;
                                         fPres[i] = 0;
                                         fEn[i] = absorbM * scalar(lq.h(double(Tpar)) - lq.h(298.15));

@@ -56,6 +56,7 @@ struct Bary {
 // and the face order inside each cell as primitiveMesh::cells(): the owned
 // faces, then the neighbour faces, each in increasing face order).
 struct TrackMeshView {
+    int dbgTrace = 0;
     const Vec3* points = nullptr;
     const label* faceOffsets = nullptr;
     const label* faceVertices = nullptr;
