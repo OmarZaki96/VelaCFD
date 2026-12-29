@@ -3525,3 +3525,10 @@ title = "OpenFOAM v2412 hPolynomial enthalpy (no heat of formation in Ha) on the
 shard = "heat-b"
 script = "tests/lagrangian/reacting_parcel2412_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "of14SpalartAllmaras"
+title = "OpenFOAM 13/14 Spalart-Allmaras nut update (fv1 of the nuTilda before its solve) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/solvers/of14_spalart_allmaras_validation.sh"
+estimate = 1
