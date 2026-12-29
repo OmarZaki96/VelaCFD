@@ -1,0 +1,1 @@
+- snappyHexMesh: "Mesh refined in", "Mesh snapped in" and "Layers added in" give the whole stage's time (writing included) and "Wrote mesh in" the write alone, as OpenFOAM's stage timers; they printed about 1e-05 s.

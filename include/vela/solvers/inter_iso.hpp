@@ -67,6 +67,7 @@ protected:
 
 private:
     fv::IsoAdvection::Controls isoControls_;
+    long long interfaceSurfaceStep_ = -1;  // time step of the interface surface's reconstruction
     std::unique_ptr<fv::IsoAdvection> iso_;
     // Outer-corrector start values (prevIter).
     Array<scalar> alphaPrev_, alphaPrevB_, phiPrev_;
@@ -83,6 +84,7 @@ private:
     std::unique_ptr<fv::volScalarField> porosity_;
     io::FieldData porosityData_;
     scalar porAlpha_ = 0, porBeta_ = 0, porD50_ = 0, porKC_ = 0, porGammaP_ = 0;
+    std::string porCoeffsMissing_;  // porosityProperties without JensenEtAl2014Coeffs
 };
 
 // v2412 reconstructionSchemes output: with writeFields interfaceNormal.<phase>

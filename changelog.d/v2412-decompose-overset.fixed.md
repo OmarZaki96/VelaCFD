@@ -1,0 +1,1 @@
+- `vela decomposePar` on v2412 overset cases matches v2412: a `pointMesh/boundary` of the mesh's own patches is read and no processor copy is written (it refused before), `-cellDist` writes the overset patch's value, and an overset patch field keeps a value it is given (v1912's overset fields still take the cells' values).

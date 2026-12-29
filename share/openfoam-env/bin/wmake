@@ -1,0 +1,10 @@
+#!/bin/sh
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# wmake [...]: VelaCFD cannot build OpenFOAM source code (a tutorial's own
+# application or library). This says so and fails, so that a script that
+# checks the result sees it; the script's other steps go on. Part of
+# VelaCFD's OpenFOAM run environment.
+echo "VelaCFD notice: wmake: VelaCFD cannot build OpenFOAM source code ($PWD); the program it would make is not available" 1>&2
+exit 1

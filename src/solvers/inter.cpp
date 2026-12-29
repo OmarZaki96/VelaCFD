@@ -882,7 +882,7 @@ scalar InterSolver::phaseVolume() const {
     return parallel::sum(parallel_sum<scalar>(v.m.nCells, VELA_LAMBDA(label c) { return a[c] * v.m.V[c]; }));
 }
 
-void InterSolver::logPhaseFraction() {
+void InterSolver::logPhaseFraction(bool maxMinusOne) {
     const fv::FvView v = ctx_->view();
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
     const scalar* a = alpha1_->internal().data();
@@ -924,7 +924,8 @@ void InterSolver::logPhaseFraction() {
     mx = parallel::max(mx);
     mn = -parallel::max(-mn);
     log_ << "Phase-1 volume fraction = " << num(s[0] / s[1]) << "  Min(" << alpha1_->name() << ") = " << num(mn)
-         << "  Max(" << alpha1_->name() << ") = " << num(mx) << "\n";
+         << "  Max(" << alpha1_->name() << (maxMinusOne ? ") - 1 = " : ") = ") << num(maxMinusOne ? mx - 1 : mx)
+         << "\n";
 }
 
 // ============================================================== alpha
@@ -2088,6 +2089,17 @@ void InterSolver::setRDeltaT() {
     }
 }
 
+void InterSolver::appendOldTimeData(std::vector<io::FieldData>& data) const {
+    IncompressibleSolver::appendOldTimeData(data);
+    if (!writeAlpha0_) return;
+    for (std::size_t i = 0; i < data.size(); ++i)
+        if (data[i].name == alpha1_->name()) {
+            data.push_back(
+                toOldTimeFieldData(*alpha1_, data[i], nAlphaSubCycles_ > 1 ? alphaStepOld_ : alphaOld_, alphaOldB_));
+            break;
+        }
+}
+
 void InterSolver::step() {
     clearSolverRecords();
     storeOldTimes();
@@ -2097,6 +2109,7 @@ void InterSolver::step() {
     alphaOld_ = alpha1_->internal().clone();
     if (nAlphaSubCycles_ > 1) alphaStepOld_ = alpha1_->internal().clone();
     alphaOldB_ = alpha1_->boundary().clone();
+    if (nAlphaSubCycles_ > 1 && !io::foundationDialect() && io::esiVersion() >= 2412) writeAlpha0_ = true;
     {
         // Crank-Nicolson ddt(alpha) off-centres from the second step (or
         // from the first one on a restart with the alpha flux).

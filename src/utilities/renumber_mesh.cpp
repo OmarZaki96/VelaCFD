@@ -110,6 +110,7 @@ bool backupName(const std::string& name) {
 
 int runRenumberMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".", dictPath, region;
+    std::string argMethod;  // v2412 -renumber-method (used without -dict)
     bool overwrite = false, frontWidth = false, latestTime = false, withConstant = false, parallelRun = false;
     // OpenFOAM 13: overwrite by default (-noOverwrite), -noFields.
     const bool of13 = io::foundationDialect();
@@ -148,7 +149,9 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             } else if ((s == "-noFields" && of13) || (s == "-no-fields" && esi2412)) {
                 noFields = true;
             } else if (s == "-renumber-method" && esi2412 && i + 1 < argv.size()) {
-                if (argv[++i] != "CuthillMcKee") io::refuse(kTool, "-renumber-method " + argv[i]);
+                argMethod = argv[++i];
+                if (argMethod != "CuthillMcKee" && argMethod != "random")
+                    io::refuse(kTool, "-renumber-method " + argMethod);
             } else if (s == "-parallel") {
                 parallelRun = true;
             } else if (s == "-processorCase") {
@@ -208,7 +211,7 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
         const fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
         // The method: CuthillMcKee (the default, not reversed) or random. As
         // in OpenFOAM, system/renumberMeshDict is read only with -dict.
-        std::string method = "CuthillMcKee";
+        std::string method = argMethod.empty() || !dictPath.empty() ? "CuthillMcKee" : argMethod;
         std::string manualFile;  // manual: the new-to-old cell list (labelIOList in constant)
         bool writeMaps = false;
         {
@@ -337,8 +340,10 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
         const label nI = mesh.nInternalFaces();
         tReadMesh = lap();
         // (OpenFOAM 13/14 and v2412 forms: CuthillMcKee, no maps, serial or
-        // decomposed.)
-        if ((of13 || esi2412) && (writeMaps || method != "CuthillMcKee"))
+        // decomposed; v2412 also random, and manual on processor cases.)
+        if ((of13 || esi2412) &&
+            (writeMaps ||
+             (method != "CuthillMcKee" && !(esi2412 && (method == "random" || (method == "manual" && processorCase))))))
             io::refuse(kTool, std::string(of13 ? "OpenFOAM 13" : "OpenFOAM v2412") +
                                   " forms with writeMaps or method " + method);
         const label nTotalCells = sumLabels(nCells);
@@ -356,7 +361,8 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             printBand("Before renumbering", bandAll(getBand(nCells, mesh.owner, mesh.neighbour, frontWidth)),
                       nTotalCells, frontWidth, control.writePrecision, true);
             if (!dictPath.empty()) std::cout << "Renumber according to renumberMeshDict\n\n";
-            std::cout << "Using renumber-method: CuthillMcKee" << (dictPath.empty() ? " [default]" : "") << "\n";
+            std::cout << "Using renumber-method: " << method
+                      << (dictPath.empty() && argMethod.empty() ? " [default]" : "") << "\n";
         } else {
             std::cout << "Mesh size: " << nTotalCells << "\n";
             printBand("Before renumbering", bandAll(getBand(nCells, mesh.owner, mesh.neighbour, frontWidth)),
@@ -406,7 +412,15 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             lagrangian::CloudRandom rnd(0);
             order.resize(static_cast<std::size_t>(nCells));
             for (label i = 0; i < nCells; ++i) order[static_cast<std::size_t>(i)] = i;
-            for (int iter = 0; iter < 10; ++iter)
+            // v2412: one Fisher-Yates pass from the end, j =
+            // Random::position<label>(0, i) = min(label(r*(i + 1)), i).
+            if (esi2412)
+                for (label i = nCells - 1; i > 0; --i) {
+                    label j = static_cast<label>(rnd.sample01() * static_cast<double>(i + 1));
+                    j = std::min(j, i);
+                    std::swap(order[static_cast<std::size_t>(i)], order[static_cast<std::size_t>(j)]);
+                }
+            for (int iter = 0; iter < (esi2412 ? 0 : 10); ++iter)
                 for (label i = 0; i < nCells; ++i) {
                     label j = static_cast<label>(rnd.sample01() * static_cast<double>(nCells));
                     j = std::min(j, nCells - 1);
@@ -710,7 +724,7 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                                 pd.hasValue = true;
                                 pd.valueUniform = false;
                                 pd.value = pi;
-                                od.setText("value", mp.size > 0 ? entryText(pi, nc, lt, wo) : listText(pi, nc, lt, wo));
+                                setFieldEntry(od, "value", pi, nc, lt, wo, mp.size > 0);
                             } else if (const io::Entry* v = pd.dict.findEntry("value", false, false)) {
                                 od.set("value", v->stream());
                             }
@@ -999,8 +1013,14 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
         if (ox.pointZones.empty() && !of13)
             io::writeZones({}, (outDir / "pointZones").string(), "regIOobject", "pointLabels", mo, location);
         const std::string fieldLocation = region.empty() ? outTime : (fs::path(outTime) / regionPath).string();
-        for (const auto& [name, f] : fields)
+        bool lumpedMovement = false;
+        for (const auto& [name, f] : fields) {
             io::writeField((root / outTime / regionPath / name).string(), f, fieldLocation, wo);
+            if (!lumpedMovement && makesLumpedPointMovement(f)) {
+                lumpedMovement = true;
+                printLumpedPointMovement(root, kTool);
+            }
+        }
 
         // Sets, renumbered in the order of their old labels.
         const fs::path setsDir = fs::path(pmDir) / "sets";

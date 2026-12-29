@@ -1,0 +1,1 @@
+- Collated cloud files: an empty compact field block written as its empty list alone (`0()`, OpenFOAM v2412's block for a processor without particles) is read as empty. The v2412 IO/fileHandler tutorial's distributed multiCollated restart now runs.

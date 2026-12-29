@@ -10,6 +10,7 @@ sources and actions, for v2412's wording of every message. "more": the
 same block with inlet/outlet cyclic and writePrecision 12, for haloToCell,
 the sphere/cylinder face and point sources, shapeToCell,
 targetVolumeToCell, faceZoneToCell, regionToFace, cellToFaceZone,
+searchableSurfaceToCell (box, sphere, cylinder),
 cellToFace outside, a cell source on a faceSet and a missing patch.
 
 Usage: make_topo_set2412_cases.py <out> [z of the planes]
@@ -232,6 +233,10 @@ MORE = HEADER % "topoSetDict" + """actions
     { name f9; type faceSet; action new; source patchToFace; patch nothere; }
     { name c10; type cellSet; action new; source regionToCell; set c1; insidePoints ((0.07 0.07 0.07)); }
     { name c11; type cellSet; action new; source regionToCell; set c2; insidePoints ((1.93 0.93 0.43)); }
+    { name c12; type cellSet; action new; source searchableSurfaceToCell; surfaceType cylinder; point1 (0 0.5 0.25); point2 (1 0.5 0.25); radius 0.3; }
+    { name c13; type cellSet; action new; source searchableSurfaceToCell; surfaceType searchableSphere; centre (1 0.5 0.25); radius 0.35; }
+    { name c14; type cellSet; action new; source searchableSurfaceToCell; surface box; min (0.5 0 0); max (1.5 0.5 0.5); }
+    { name c14; type cellSet; action subtract; source searchableSurfaceToCell; surfaceType sphere; surfaceName holes; origin (1 0.25 0.25); radius 0.2; }
 );
 """
 

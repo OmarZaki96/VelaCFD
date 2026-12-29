@@ -1,0 +1,4 @@
+Surface Courant number: mean: 0.00035710893747390013 max: 0.0016355861682369464
+Surface Courant number: mean: 0.00058000859489989196 max: 0.0018521773813216411
+Surface Courant number: mean: 0.00080338562584809957 max: 0.0022364271925730834
+surfaceCourantNumber courant write: surfaceCourantNumberField

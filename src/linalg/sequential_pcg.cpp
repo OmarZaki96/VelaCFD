@@ -67,7 +67,7 @@ public:
         };
         std::vector<scalar> wA(N), rA(N), pA(N);
         SolverPerformance perf;
-        perf.solverName = controls_.preconditioner + "PCG";
+        perf.solverName = controls_.printedPreconditioner() + "PCG";
         Amul(wA, psi);
         for (std::size_t c = 0; c < N; ++c) rA[c] = b[c] - wA[c];
         // lduMatrix::solver::normFactor: |A psi - xRef| + |b - xRef| with

@@ -2159,8 +2159,8 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     const io::ControlDict& control = case_->control();
     ResumeState* const carried = carriedChtState();
     // (rebuilt after a region's mesh swap: the time of the swap)
-    const io::TimeDir t0 =
-        carried ? io::TimeDir{carried->time->value(), carried->time->timeName()} : io::startTimeDir(caseDir, control);
+    const io::TimeDir t0 = carried ? io::TimeDir{carried->time->value(), carried->time->timeName()}
+                                   : io::startTimeDir(case_->dataDir(), control);
     // A restart: the time index and time steps of <start>/uniform/time, as
     // OpenFOAM's Time (the initial time-step adjustment is only done at
     // index 0; with adjustTimeStep the run continues from the written step).
