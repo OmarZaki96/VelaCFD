@@ -5,13 +5,16 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <iostream>
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <unordered_map>
 
@@ -19,6 +22,7 @@
 #include "../utilities/tri_surface_io.hpp"
 #include "body_motion_detail.hpp"
 #include "coded_motion.hpp"
+#include "laplacian_motion_device.hpp"
 #include "point_smoothing_motion.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/function1.hpp"
@@ -964,6 +968,24 @@ private:
     std::vector<std::pair<label, label>> procPoints_;
     label nProcPoints_ = 0;
     TwoDCorrector twoD_;
+    // interpolateToPoints on the backend (no coupled or processor points):
+    // each point's inverse-distance terms, in the host loop's order, built
+    // once per mesh topology.
+    struct PointStencil {
+        std::uint64_t topology = ~std::uint64_t(0);
+        label nPoints = -1;
+        Array<label> off, src;
+        std::vector<char> has;  // per point: has terms
+    };
+    PointStencil stencil_;
+    Array<Vec3> pointsDevice_;
+    Array<T> pointOut_;
+    bool interpolateToPointsDevice(const PolyMesh& mesh);
+    // The backend geometry of the mesh when it was last moved there to
+    // exactly these points (nullptr otherwise): the same values as
+    // computeGeometry, without computing them again.
+    const DeviceGeometry* deviceGeometryAt(const PolyMesh& mesh) const;
+    static bool hostInterpolationOnly();
 };
 
 template <class T>
@@ -2231,6 +2253,7 @@ void LaplacianMotionImpl<T>::correctDiffusivity(fv::surfaceScalarField& gamma, c
 
 template <class T>
 void LaplacianMotionImpl<T>::interpolateToPoints(const PolyMesh& mesh, const MeshGeometry& g) {
+    if (interpolateToPointsDevice(mesh)) return;
     // The cell field's boundary values are in FvMesh face numbering.
     std::vector<label> fvFace(static_cast<std::size_t>(mesh.nFaces()), -1);
     {
@@ -2344,6 +2367,122 @@ void LaplacianMotionImpl<T>::interpolateToPoints(const PolyMesh& mesh, const Mes
             }
         }
     }
+}
+
+template <class T>
+bool LaplacianMotionImpl<T>::hostInterpolationOnly() {
+    // VELA_MOTION_HOST_INTERPOLATION=1: the host loops (the reference).
+    static const bool hostOnly = [] {
+        const char* e = std::getenv("VELA_MOTION_HOST_INTERPOLATION");
+        return e && *e && std::string(e) != "0";
+    }();
+    return hostOnly;
+}
+
+template <class T>
+const DeviceGeometry* LaplacianMotionImpl<T>::deviceGeometryAt(const PolyMesh& mesh) const {
+    if (hostInterpolationOnly()) return nullptr;
+    const FvMesh& fm = ctx_.mesh();
+    const DeviceGeometry* dg = fm.deviceGeometry();
+    // Coupled faces and non-conformal stitches change the host geometry.
+    if (!dg || fm.nGhosts() > 0 || fm.stitchResult() || !dg->matches(mesh) || !dg->computedAt(mesh.points))
+        return nullptr;
+    return dg;
+}
+
+template <class T>
+bool LaplacianMotionImpl<T>::interpolateToPointsDevice(const PolyMesh& mesh) {
+    // The host loop below is the reference (VELA_MOTION_HOST_INTERPOLATION=1);
+    // coupled and processor points gather their copies' terms there.
+    if (hostInterpolationOnly() || !coupledPoints_.empty() || nProcPoints_ > 0) return false;
+    const FvMesh& fm = ctx_.mesh();
+    const label nP = mesh.nPoints();
+    if (stencil_.topology != fm.topologyVersion() || stencil_.nPoints != nP) {
+        // The terms of the host loop, in its order: the boundary faces of
+        // the patches with values (patch, face and face-point order), then
+        // the point's cells in ascending order.
+        std::vector<label> fvFace(static_cast<std::size_t>(mesh.nFaces()), -1);
+        {
+            const std::vector<label>& pf = fm.polyFaces();
+            for (std::size_t f = 0; f < pf.size(); ++f) fvFace[static_cast<std::size_t>(pf[f])] = static_cast<label>(f);
+        }
+        const label nIn = mesh.nInternalFaces();
+        const auto skipPatch = [&](std::size_t i) {
+            return mesh.patches[i].type == "empty" || ctx_.coupledPatch(static_cast<label>(i));
+        };
+        std::vector<char> onBoundary(static_cast<std::size_t>(nP), 0);
+        std::vector<label> count(static_cast<std::size_t>(nP) + 1, 0);
+        for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
+            if (skipPatch(i)) continue;
+            const Patch& p = mesh.patches[i];
+            for (label f = p.start; f < p.start + p.size; ++f) {
+                const label* v = mesh.face(f);
+                for (label k = 0; k < mesh.faceSize(f); ++k) {
+                    onBoundary[v[k]] = 1;
+                    ++count[static_cast<std::size_t>(v[k]) + 1];
+                }
+            }
+        }
+        // Internal points: their cells, sorted and unique.
+        std::vector<label> pcOff(static_cast<std::size_t>(nP) + 1, 0);
+        for (label f = 0; f < mesh.nFaces(); ++f) {
+            const label* v = mesh.face(f);
+            for (label k = 0; k < mesh.faceSize(f); ++k)
+                if (!onBoundary[v[k]]) pcOff[static_cast<std::size_t>(v[k]) + 1] += f < nIn ? 2 : 1;
+        }
+        for (label q = 0; q < nP; ++q) pcOff[q + 1] += pcOff[q];
+        std::vector<label> pc(static_cast<std::size_t>(pcOff[nP]));
+        {
+            std::vector<label> at(pcOff.begin(), pcOff.end() - 1);
+            for (label f = 0; f < mesh.nFaces(); ++f) {
+                const label* v = mesh.face(f);
+                for (label k = 0; k < mesh.faceSize(f); ++k) {
+                    const label q = v[k];
+                    if (onBoundary[q]) continue;
+                    pc[at[q]++] = mesh.owner[f];
+                    if (f < nIn) pc[at[q]++] = mesh.neighbour[f];
+                }
+            }
+        }
+        std::vector<label> nCellsOf(static_cast<std::size_t>(nP), 0);
+        for (label q = 0; q < nP; ++q) {
+            auto b = pc.begin() + pcOff[q], e = pc.begin() + pcOff[q + 1];
+            std::sort(b, e);
+            nCellsOf[q] = static_cast<label>(std::unique(b, e) - b);
+            count[static_cast<std::size_t>(q) + 1] += nCellsOf[q];
+        }
+        for (label q = 0; q < nP; ++q) count[q + 1] += count[q];
+        std::vector<label> src(static_cast<std::size_t>(count[nP]));
+        std::vector<label> at(count.begin(), count.end() - 1);
+        for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
+            if (skipPatch(i)) continue;
+            const Patch& p = mesh.patches[i];
+            for (label f = p.start; f < p.start + p.size; ++f) {
+                const label* v = mesh.face(f);
+                for (label k = 0; k < mesh.faceSize(f); ++k) src[at[v[k]]++] = -fvFace[f] - 1;
+            }
+        }
+        stencil_.has.assign(static_cast<std::size_t>(nP), 0);
+        for (label q = 0; q < nP; ++q) {
+            for (label j = 0; j < nCellsOf[q]; ++j) src[at[q]++] = pc[pcOff[q] + j];
+            stencil_.has[q] = count[q + 1] > count[q];
+        }
+        stencil_.off.assign(count);
+        stencil_.src.assign(src);
+        stencil_.topology = fm.topologyVersion();
+        stencil_.nPoints = nP;
+        pointOut_.resize(nP);
+    }
+    const DeviceGeometry* dg = deviceGeometryAt(mesh);
+    if (!dg) pointsDevice_.assign(mesh.points);
+    const FvMeshView mv = fm.view();
+    inverseDistancePointValues<T>(dg ? dg->points().data() : pointsDevice_.data(), mv.Cf, mv.C, stencil_.off.data(),
+                                  stencil_.src.data(), ctx_.nInternalFaces(), cellMotion_->internal().data(),
+                                  cellMotion_->boundary().data(), nP, pointOut_.data());
+    const std::vector<T> out = pointOut_.toHost();
+    for (label q = 0; q < nP; ++q)
+        if (stencil_.has[q]) pointValues_[q] = out[q];
+    return true;
 }
 
 template <class T>
@@ -2548,7 +2687,8 @@ std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double
     }
     if (sbrGradAfter) sbrGradient();
     fv::surfaceScalarField gamma(ctx_, "diffusivity", scalar(1));
-    const MeshGeometry pg = computeGeometry(mesh);
+    const DeviceGeometry* dgNow = deviceGeometryAt(mesh);
+    const MeshGeometry pg = dgNow ? dgNow->toHost() : computeGeometry(mesh);
     if (firstMotionSolve_) {
         firstMotionSolve_ = false;
         fv::FvMatrix<T> eqn =

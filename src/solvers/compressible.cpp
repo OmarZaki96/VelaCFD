@@ -3803,7 +3803,12 @@ void CompressibleSolver::correctPhiAfterMotion() {
         E.addSource(divPhi.internal(), -1);
         E.setPlainSolve(!pcorrOversetRows_);
         E.addSource(divRhoU_, 1);
-        logSolve(E.solve(linearSolver("pcorr")), false);
+        // pcorrFinal on the last non-orthogonal pass (CorrectPhi's
+        // pcorr.select(finalNonOrthogonalIter()) in v1912/v2412/v2606;
+        // OpenFOAM 13 and 14 keep pcorr), as IncompressibleSolver.
+        const bool finalName = nonOrth == nNonOrth &&
+                               (!io::foundationDialect() || !case_.fvSolution().subDict("solvers").findEntry("pcorr"));
+        logSolve(E.solve(linearSolver(finalName ? "pcorrFinal" : "pcorr")), false);
         if (nonOrth == nNonOrth) {
             const auto fl = E.flux();
             const scalar* b = fl.values().data();

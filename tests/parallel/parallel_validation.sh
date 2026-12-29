@@ -404,10 +404,12 @@ cases+=("coalSiwek coalChemistryFoam 0.003 2_1_1 2 U T p G CH4 O2 CO2 H2O")
 # the decomposition: compared with OpenFOAM -parallel). filmEvap: a
 # thermoSingleLayer film entering at 350 K that evaporates into the solved
 # gas (closed except at its outlet), contact angle fixed at 75 degrees.
-# OpenFOAM's own decomposed filmEvap drifts from its serial run (2.5e-4 in
-# Uf at 0.01 s, from the second step) while VelaCFD's decomposed run stays
-# at its serial run (1e-12), which agrees with OpenFOAM's serial run to
-# 1e-11: compared with OpenFOAM serial.
+# OpenFOAM's own decomposed filmEvap drifts from its serial run (3e-4 in Uf
+# at 0.01 s, from the second step): its correctBoundaryConditions of the
+# mapped pPrimary and pSp sends the cell values before the mapped patch
+# pushes the new ones, so the processor patches lag one step in the film's
+# pressure gradient. VelaCFD reproduces that (6e-10 from OpenFOAM's
+# decomposed run): compared with OpenFOAM -parallel.
 filmBase() {  # dst
     newCase "$TUT/lagrangian/reactingParcelFoam/rivuletPanel" "$1"
     rm -rf "$1/0" "$1/constant/polyMesh" "$1/constant/wallFilmRegion/polyMesh"
@@ -1172,7 +1174,7 @@ cases+=("movingChannelCyclicVelocityP pimpleFoam 0.02 3_2_1 6 U p phi meshPhi ce
 # the cells next to the processor faces (its displacement solve reports a
 # "solution singularity" there, from the 1/SMALL wall diffusivity), while
 # VelaCFD's serial run matches OpenFOAM's serial run exactly.
-serialRef=" channelCyclic channelCyclicCrankNicolson pipeCyclicRotational movingChannel_inverseDistance simpleRotorOverset4 filmEvap "
+serialRef=" channelCyclic channelCyclicCrankNicolson pipeCyclicRotational movingChannel_inverseDistance simpleRotorOverset4 "
 # Next to a cyclicAMI, OpenFOAM v1912's wall distance moves wall points by
 # the face centres, which is wrong unless faces match one to one (see
 # docs/solvers.md); VelaCFD's differs on purpose, so the k-omega SST AMI pipe
@@ -1211,7 +1213,7 @@ velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 # run: only their loose linear solves depend on the decomposition
 # (cavityPBiCG, relTol 0.1).
 gatherSerialRef=" cavityPBiCG "
-decompRef=" pitzDailyKEpsilon pipeCyclicAMIRefined discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS cavityPBiCG mixerAMIMRFSimple "
+decompRef=" pitzDailyKEpsilon pipeCyclicAMIRefined discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel filmEvap mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS cavityPBiCG mixerAMIMRFSimple "
 
 # --- run and compare -------------------------------------------------------------
 fail=0

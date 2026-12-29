@@ -436,9 +436,9 @@ flame speed, uniformConstant or equilibrium Xi and bXiIgnited ignition; other mo
 OpenFOAM 14's chemistry (`chemistryProperties` without `chemistryType`, the
 solver in its own dictionary such as `ode { solver seulex; }`, an optional
 `type standard`) is OpenFOAM 13's chemistryModel with the ode solver, and is
-run as that; `reduction` (DAC) is read as in 13. ISAT `tabulation` is
-refused for OpenFOAM 14 cases. Gate `foundationChemistry13` (run `of14`)
-checks it against stored OpenFOAM 14 results.
+run as that; `reduction` (DAC) and `tabulation` (ISAT) are read as in 13.
+Gates `foundationChemistry13` (run `of14`) and `foundationIsat` check it
+against stored OpenFOAM 14 results.
 
 `waveAlpha` and `waveVelocity` as an `internalField` (the field functions
 that replace OpenFOAM 13's setWaves) are read, and so are those conditions
@@ -659,10 +659,12 @@ rates at the clipped temperature, the inactive species' mass fractions held
 fixed in the reduced system, species without a field file inactive until
 the reduction first keeps them), and a `tabulation` dictionary with method
 `ISAT` tabulates (Y, T, p, deltaT) with VelaCFD's own ISAT and OpenFOAM
-13's mapping gradient (I - deltaT J)^-1 with zero T and p rows; its
-defaults are OpenFOAM 13's (maxNLeafs required). ISAT results agree with
-OpenFOAM 13's to about the tabulation tolerance, not to round-off; the gate
-checks that the tabulation error is no larger than OpenFOAM 13's.
+13's mapping gradient (I - deltaT J)^-1 with zero T and p rows (maxNLeafs
+required). The table takes the same decision as OpenFOAM's in every cell
+(add, grow or retrieve), so the fields agree to round-off as without a
+table: see [combustion.md](combustion.md#the-table-of-openfoam-13-and-14-cases);
+gate `foundationIsat`. `MRURetrieve true` is refused, and the statistics
+files of `log` are not written (a notice says so).
 EulerImplicit's step follows the fastest-consumed specie, often one near
 1e-16, so after a few steps results can differ from OpenFOAM 13 by
 round-off amplified to about 1e-7, and seulex's step and order choices

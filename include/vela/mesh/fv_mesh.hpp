@@ -203,6 +203,9 @@ public:
     // The non-conformal stitch of the last build or move (nullptr: none),
     // without a copy of the geometry from the device.
     const ncc::StitchResult* stitchResult() const { return geometry_.stitch.get(); }
+    // The geometry on the backend of a mesh moved there (nullptr before
+    // the first such move).
+    const DeviceGeometry* deviceGeometry() const { return deviceGeometry_.get(); }
 
     // Moves the mesh to the points of `moved` (the same topology as the
     // mesh this FvMesh was built from): recomputes the geometry and the
