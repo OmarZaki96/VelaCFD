@@ -577,6 +577,35 @@ struct PointCoupling {
         }
         for (std::size_t j = 0; j < idx.size(); ++j) v[idx[j]] = joined.at({head[3 * j], head[3 * j + 1]});
     }
+    // syncEdgeList over the processor copies of mesh edges (local point
+    // pairs): the copies combined in rank order (op(master, next copy)),
+    // given to every copy. V is trivially copyable.
+    template <class V, class Op>
+    void procSyncEdges(const std::vector<std::pair<label, label> >& es, std::vector<V>& v, Op op) const {
+        if (!par) return;
+        std::vector<long long> head;
+        std::vector<V> flat;
+        std::vector<std::size_t> idx;
+        for (std::size_t e = 0; e < es.size(); ++e) {
+            const auto it = procEdgeGids.find(key(es[e].first, es[e].second));
+            if (it == procEdgeGids.end()) continue;
+            idx.push_back(e);
+            head.insert(head.end(), {it->second.first, it->second.second});
+            flat.push_back(v[e]);
+        }
+        const std::vector<long long> allHead = parallel::allGathervOf(head);
+        const std::vector<V> allFlat = parallel::allGathervOf(flat);
+        std::map<std::pair<long long, long long>, V> joined;
+        for (std::size_t i = 0; 2 * i + 2 <= allHead.size(); ++i) {
+            const auto k = std::make_pair(allHead[2 * i], allHead[2 * i + 1]);
+            const auto it = joined.find(k);
+            if (it == joined.end())
+                joined.emplace(k, allFlat[i]);
+            else
+                op(it->second, allFlat[i]);
+        }
+        for (std::size_t j = 0; j < idx.size(); ++j) v[idx[j]] = joined.at({head[2 * j], head[2 * j + 1]});
+    }
     bool empty() const { return pairs.empty() && !par; }
     bool isMasterPoint(label q) const { return !slave[static_cast<std::size_t>(q)]; }
     template <class V, class Op>
@@ -792,6 +821,16 @@ void addProcessorCoupling(PointCoupling& pc, const PolyMesh& m) {
         const auto lo = std::lower_bound(sorted.begin(), sorted.end(), id) - sorted.begin();
         const auto hi = std::upper_bound(sorted.begin(), sorted.end(), id) - sorted.begin();
         for (auto e = lo; e < hi; ++e) pc.procCopies[k].push_back(order[static_cast<std::size_t>(e)]);
+    }
+    // syncTools::getMasterPoints: the lowest rank's copy is the master.
+    {
+        const std::vector<long long> ns = parallel::allGather(static_cast<long long>(pc.procPts.size()));
+        std::size_t off = 0;
+        for (int r = 0; r < parallel::myRank(); ++r) off += static_cast<std::size_t>(ns[static_cast<std::size_t>(r)]);
+        if (pc.slave.size() < static_cast<std::size_t>(m.nPoints()))
+            pc.slave.resize(static_cast<std::size_t>(m.nPoints()), 0);
+        for (std::size_t k = 0; k < pc.procPts.size(); ++k)
+            if (pc.procCopies[k][0] != off + k) pc.slave[static_cast<std::size_t>(pc.procPts[k])] = 1;
     }
     // Processor-face edges by their points' global ids: slaves where a
     // lower rank holds the edge too.
@@ -3899,6 +3938,18 @@ struct MeshEdges {
     bool isMasterEdge(std::size_t e) const { return !coupled() || !cpl->isSlaveEdge(edges[e].first, edges[e].second); }
 };
 
+// -parallel layer addition: the processor coupling of the mesh the layers
+// go on (null: serial). syncTools::syncPointList(mesh, pp.meshPoints(), ..)
+// on patch point data.
+const PointCoupling* g_layerPar = nullptr;
+// (-parallel: the global label of local face 0, globalIndex of the faces)
+long long g_layerFaceOffset = 0;
+template <class V, class Op>
+void layerSync(const std::vector<label>& pointMap, std::vector<V>& v, Op op, const V& nullValue) {
+    if (g_layerPar) g_layerPar->procSync(v, &pointMap, op, nullValue);
+}
+label lsum(label n) { return static_cast<label>(snappy_par::sum(n)); }
+
 MeshEdges meshEdgesOf(const PolyMesh& m) {
     MeshEdges me;
     me.index = foamEdgeNumbers(m);
@@ -4187,6 +4238,9 @@ label setNumLayers(const PolyMesh& m, const std::vector<label>& numLayers, const
             }
         }
     }
+    layerSync(
+        pp.pointMap, maxLayers, [](label& x, label y) { x = std::max(x, y); },
+        label(std::numeric_limits<int32_t>::min()));
     for (std::size_t i = 0; i < maxLayers.size(); ++i) {
         if (maxLayers[i] == std::numeric_limits<int32_t>::min()) fatal("setNumLayers: a patch point without layers");
         patchNLayers[i] = maxLayers[i];
@@ -4197,7 +4251,7 @@ label setNumLayers(const PolyMesh& m, const std::vector<label>& numLayers, const
         for (label v : lf) n = std::max(n, patchNLayers[static_cast<std::size_t>(v)]);
         nAdded += n;
     }
-    return nAdded;
+    return lsum(nAdded);
 }
 
 // handleNonStringConnected: faces sharing two or more points that are not
@@ -4304,17 +4358,22 @@ void handleNonManifolds(const LayerPatch& pp, const std::vector<std::vector<labe
             nonManifold.insert(pp.meshPoints[static_cast<std::size_t>(pp.edges[e][0])]);
             nonManifold.insert(pp.meshPoints[static_cast<std::size_t>(pp.edges[e][1])]);
         }
+    // (remote: edges on processor boundaries with more than two faces)
     for (std::size_t e = 0; e < pp.edges.size(); ++e)
-        if (pp.edgeFaces[e].size() == 1 && edgeGlobalFaces[e].size() > 2) {
+        if (edgeGlobalFaces[e].size() > 2) {
             nonManifold.insert(pp.meshPoints[static_cast<std::size_t>(pp.edges[e][0])]);
             nonManifold.insert(pp.meshPoints[static_cast<std::size_t>(pp.edges[e][1])]);
         }
-    const label nNonManif = static_cast<label>(nonManifold.size());
+    const label nNonManif = lsum(static_cast<label>(nonManifold.size()));
     std::cout << "Outside of local patch is multiply connected across edges or points at " << nNonManif << " points.\n";
-    if (nNonManif > 0)
+    if (nNonManif > 0) {
+        // (pointSet::sync: the same points on every processor)
+        std::vector<char> isNM(pp.nPoints(), 0);
+        for (std::size_t i = 0; i < pp.nPoints(); ++i) isNM[i] = nonManifold.count(pp.meshPoints[i]) ? 1 : 0;
+        layerSync(pp.pointMap, isNM, [](char& x, char y) { x = x || y; }, char(0));
         for (std::size_t i = 0; i < pp.nPoints(); ++i)
-            if (nonManifold.count(pp.meshPoints[i]))
-                unmarkExtrusionPt(static_cast<label>(i), patchDisp, patchNLayers, status);
+            if (isNM[i]) unmarkExtrusionPt(static_cast<label>(i), patchDisp, patchNLayers, status);
+    }
     std::cout << "Set displacement to zero for all " << nNonManif << " non-manifold points\n";
     if (of13) return;  // no baffle-face test in OpenFOAM 13
     label nBaffleFaces = 0;
@@ -4333,6 +4392,7 @@ void handleNonManifolds(const LayerPatch& pp, const std::vector<std::vector<labe
         }
         if (isBaffle && unmarkExtrusionFace(pp.localFaces[f], patchDisp, patchNLayers, status)) ++nBaffleFaces;
     }
+    nBaffleFaces = lsum(nBaffleFaces);
     if (nBaffleFaces) std::cout << "Set displacement to zero for all points on " << nBaffleFaces << " baffle faces\n";
 }
 
@@ -4349,11 +4409,25 @@ void handleFeatureAngle(const LayerPatch& pp, double minAngle, const Out& out, s
         if (!(minCos < 1 - fk::small() && minCos > -1 + fk::small())) return;
     }
     label nFeats = 0;
+    std::vector<Vec3> edgeNormal(pp.edges.size());
     for (std::size_t e = 0; e < pp.edges.size(); ++e) {
         const auto& eFaces = pp.edgeFaces[e];
         Vec3 n = pp.faceNormals[static_cast<std::size_t>(eFaces[0])];
         for (std::size_t i = 1; i < eFaces.size(); ++i)
             n = n * dotV(n, pp.faceNormals[static_cast<std::size_t>(eFaces[i])]);
+        edgeNormal[e] = n;
+    }
+    if (g_layerPar) {
+        // syncEdgeList nomalsCombine over the processor copies
+        std::vector<std::pair<label, label> > es(pp.edges.size());
+        for (std::size_t e = 0; e < es.size(); ++e)
+            es[e] = {pp.meshPoints[static_cast<std::size_t>(pp.edges[e][0])],
+                     pp.meshPoints[static_cast<std::size_t>(pp.edges[e][1])]};
+        g_layerPar->procSyncEdges(es, edgeNormal, [](Vec3& x, const Vec3& y) { x = x * dotV(x, y); });
+    }
+    for (std::size_t e = 0; e < pp.edges.size(); ++e) {
+        const auto& eFaces = pp.edgeFaces[e];
+        const Vec3 n = edgeNormal[e];
         const double c = dotV(n, pp.faceNormals[static_cast<std::size_t>(eFaces[0])]);
         if (c < minCos) {
             unmarkExtrusionPt(pp.edges[e][0], patchDisp, patchNLayers, status);
@@ -4361,7 +4435,7 @@ void handleFeatureAngle(const LayerPatch& pp, double minAngle, const Out& out, s
             ++nFeats;
         }
     }
-    std::cout << "Set displacement to zero for points on " << nFeats << " feature edges\n";
+    std::cout << "Set displacement to zero for points on " << lsum(nFeats) << " feature edges\n";
 }
 
 // handleWarpedFaces (relativeSizes only).
@@ -4388,7 +4462,7 @@ void handleWarpedFaces(const PolyMesh& m, const LayerPatch& pp, double faceRatio
             unmarkExtrusionFace(pp.localFaces[i], patchDisp, patchNLayers, status))
             ++nWarped;
     }
-    std::cout << "Set displacement to zero on " << nWarped << " warped faces since layer would be > "
+    std::cout << "Set displacement to zero on " << lsum(nWarped) << " warped faces since layer would be > "
               << out.num(faceRatio) << " of the size of the bounding box.\n";
 }
 
@@ -4413,24 +4487,48 @@ void growNoExtrusion(const LayerPatch& pp, std::vector<Vec3>& patchDisp, std::ve
             }
     }
     status = std::move(grown);
+    layerSync(pp.pointMap, status, [](int& x, int y) { x = std::min(x, y); }, std::numeric_limits<int>::max());
     for (std::size_t i = 0; i < status.size(); ++i)
         if (status[i] == NOEXTRUDE) {
             patchDisp[i] = Vec3{0, 0, 0};
             patchNLayers[i] = 0;
         }
-    std::cout << "Set displacement to zero for an additional " << nGrown << " points.\n";
+    std::cout << "Set displacement to zero for an additional " << lsum(nGrown) << " points.\n";
 }
 
-// syncPatchDisplacement (serial): the minThickness truncation.
-void syncPatchDisplacement(const std::vector<double>& minThickness, std::vector<Vec3>& patchDisp,
+// syncPatchDisplacement: the minThickness truncation (-parallel: the
+// smallest displacement of the copies, then copies whose layer counts
+// differ are not extruded).
+void syncPatchDisplacement(const LayerPatch& pp, const std::vector<double>& minThickness, std::vector<Vec3>& patchDisp,
                            std::vector<label>& patchNLayers, std::vector<int>& status) {
     while (true) {
         label nChanged = 0;
+        layerSync(
+            pp.pointMap, patchDisp,
+            [](Vec3& x, const Vec3& y) {
+                if (dotV(y, y) < dotV(x, x)) x = y;
+            },
+            Vec3{1e150, 1e150, 1e150});
         for (std::size_t i = 0; i < patchDisp.size(); ++i)
             if (magV(patchDisp[i]) < minThickness[i] &&
                 unmarkExtrusionPt(static_cast<label>(i), patchDisp, patchNLayers, status))
                 ++nChanged;
-        if (nChanged == 0) break;
+        if (g_layerPar) {
+            std::vector<label> syncN = patchNLayers;
+            layerSync(
+                pp.pointMap, syncN, [](label& x, label y) { x = std::min(x, y); }, std::numeric_limits<label>::max());
+            for (std::size_t i = 0; i < syncN.size(); ++i)
+                if (syncN[i] != patchNLayers[i] &&
+                    unmarkExtrusionPt(static_cast<label>(i), patchDisp, patchNLayers, status))
+                    ++nChanged;
+            layerSync(
+                pp.pointMap, syncN, [](label& x, label y) { x = std::max(x, y); }, std::numeric_limits<label>::min());
+            for (std::size_t i = 0; i < syncN.size(); ++i)
+                if (syncN[i] != patchNLayers[i] &&
+                    unmarkExtrusionPt(static_cast<label>(i), patchDisp, patchNLayers, status))
+                    ++nChanged;
+        }
+        if (!snappy_par::any(nChanged != 0)) break;
     }
 }
 
@@ -4440,6 +4538,8 @@ std::vector<Vec3> layerPointNormals(const LayerPatch& pp) {
     std::vector<Vec3> n(pp.nPoints(), Vec3{0, 0, 0});
     for (std::size_t f = 0; f < pp.size(); ++f)
         for (label v : pp.localFaces[f]) n[static_cast<std::size_t>(v)] += pp.faceNormals[f];
+    // (-parallel: the copies' sums added, master first)
+    layerSync(pp.pointMap, n, [](Vec3& x, const Vec3& y) { x += y; }, Vec3{0, 0, 0});
     for (Vec3& v : n) {
         const double s = magV(v) + fk::vSmall();
         v = Vec3{v.x / s, v.y / s, v.z / s};
@@ -4489,9 +4589,9 @@ void getPatchDisplacement(const PolyMesh& m, const LayerPatch& pp, const std::ve
             ++nExtrudeRemove;
         }
     }
-    std::cout << "Detected " << nNoVisNormal << " points with point normal pointing through faces.\n"
-              << "Reset displacement at " << nExtrudeRemove << " points to average of surrounding points.\n";
-    syncPatchDisplacement(minThickness, patchDisp, patchNLayers, status);
+    std::cout << "Detected " << lsum(nNoVisNormal) << " points with point normal pointing through faces.\n"
+              << "Reset displacement at " << lsum(nExtrudeRemove) << " points to average of surrounding points.\n";
+    syncPatchDisplacement(pp, minThickness, patchDisp, patchNLayers, status);
     std::cout << "\n";
 }
 
@@ -4513,7 +4613,7 @@ label truncateDisplacement(const LayerPatch& pp, const std::vector<std::vector<l
         return ef.size() == 2 && std::minmax(myG, nbrG) == std::minmax(ef[0], ef[1]);
     };
     while (true) {
-        syncPatchDisplacement(minThickness, patchDisp, patchNLayers, status);
+        syncPatchDisplacement(pp, minThickness, patchDisp, patchNLayers, status);
         label nPinched = 0;
         for (const auto& lf : pp.localFaces) {
             label nTrans = 0;
@@ -4528,6 +4628,7 @@ label truncateDisplacement(const LayerPatch& pp, const std::vector<std::vector<l
                 ++nChanged;
             }
         }
+        nPinched = lsum(nPinched);
         std::cout << "truncateDisplacement : Unextruded " << nPinched
                   << " faces due to non-consecutive vertices being extruded.\n";
         label nButterFly = 0;
@@ -4536,7 +4637,7 @@ label truncateDisplacement(const LayerPatch& pp, const std::vector<std::vector<l
             const auto& globFaces = edgeGlobalFaces[e];
             if (globFaces.size() != 2) continue;
             const label myFace = pp.edgeFaces[e][0];
-            const label myG = pp.faces[static_cast<std::size_t>(myFace)];
+            const label myG = static_cast<label>(g_layerFaceOffset + pp.faces[static_cast<std::size_t>(myFace)]);
             const label nbrG = globFaces[0] != myG ? globFaces[0] : globFaces[1];
             // getVertexString
             const auto& fEdges = pp.faceEdges[static_cast<std::size_t>(myFace)];
@@ -4582,6 +4683,7 @@ label truncateDisplacement(const LayerPatch& pp, const std::vector<std::vector<l
                         }
             }
         }
+        nButterFly = lsum(nButterFly);
         std::cout << "truncateDisplacement : Unextruded " << nButterFly
                   << " faces due to stringed edges with inconsistent extrusion.\n";
         if (nPinched + nButterFly == 0) break;
@@ -4622,6 +4724,7 @@ void setupLayerInfoTruncation(const LayerPatch& pp, const std::vector<label>& pa
     }
     label nLevels = 0;
     for (label n : patchNLayers) nLevels = std::max(nLevels, n);
+    nLevels = static_cast<label>(snappy_par::maxOf(nLevels));  // (gMax)
     for (label ilevel = 1; ilevel < nLevels; ++ilevel) {
         const label nBuffer = ilevel == 1 ? nBufferCellsNoExtrude - 1 : nBufferCellsNoExtrude;
         for (label ib = 0; ib < nBuffer + 1; ++ib) {
@@ -4634,6 +4737,7 @@ void setupLayerInfoTruncation(const LayerPatch& pp, const std::vector<label>& pa
                         found[q] = 1;
                         break;
                     }
+            layerSync(pp.pointMap, found, [](char& x, char y) { x = x || y; }, char(0));
             for (std::size_t q = 0; q < pp.nPoints(); ++q)
                 if (found[q])
                     for (label f : pp.pointFaces[q]) {
@@ -4653,6 +4757,7 @@ void setupLayerInfoTruncation(const LayerPatch& pp, const std::vector<label>& pa
             nPatchPointLayers[q] = 0;
         }
     }
+    layerSync(pp.pointMap, nPatchPointLayers, [](label& x, label y) { x = std::max(x, y); }, label(0));
 }
 
 // PointEdgeWave of PointData<T> (pointEdgePoint plus transported data):
@@ -4735,6 +4840,93 @@ label pointEdgeWave(const PolyMesh& m, const MeshEdges& me, const std::vector<la
             }
         }
     };
+    // -parallel (as snap's wave): PointEdgeWave::handleProcPatches, the
+    // origin sent relative to the point; handleCollocatedPoints, the first
+    // valid copy in rank order.
+    const bool parW = snappy_par::on() && me.cpl && me.cpl->par;
+    const ProcPointLinks links = parW ? procPointLinks(m) : ProcPointLinks{};
+    auto markP = [&](label q) {
+        if (!chP[static_cast<std::size_t>(q)]) {
+            chP[static_cast<std::size_t>(q)] = 1;
+            changedP.push_back(q);
+        }
+    };
+    constexpr std::size_t nD = std::is_same_v<D, Vec3> ? 3 : 1;
+    constexpr std::size_t rec = 5 + nD;
+    auto handleProc = [&]() {
+        std::vector<std::vector<double> > outD(m.patches.size());
+        for (std::size_t p = 0; p < m.patches.size(); ++p)
+            for (std::size_t k = 0; k < links.pts[p].size(); ++k) {
+                const label q = links.pts[p][k];
+                if (!chP[static_cast<std::size_t>(q)]) continue;
+                const PointDataInfo<D>& w = pInfo[static_cast<std::size_t>(q)];
+                const Vec3& c = m.points[static_cast<std::size_t>(q)];
+                outD[p].insert(outD[p].end(),
+                               {static_cast<double>(links.nbrPts[p][k]), w.o.x - c.x, w.o.y - c.y, w.o.z - c.z, w.d2});
+                if constexpr (std::is_same_v<D, Vec3>)
+                    outD[p].insert(outD[p].end(), {w.data.x, w.data.y, w.data.z});
+                else
+                    outD[p].push_back(static_cast<double>(w.data));
+            }
+        const auto in = snappy_par::swapPatchData(m, outD);
+        for (std::size_t p = 0; p < m.patches.size(); ++p)
+            for (std::size_t r = 0; r + rec <= in[p].size(); r += rec) {
+                const auto q = static_cast<label>(in[p][r]);
+                const Vec3& c = m.points[static_cast<std::size_t>(q)];
+                PointDataInfo<D> w;
+                w.o = Vec3{in[p][r + 1] + c.x, in[p][r + 2] + c.y, in[p][r + 3] + c.z};
+                w.d2 = in[p][r + 4];
+                if constexpr (std::is_same_v<D, Vec3>)
+                    w.data = Vec3{in[p][r + 5], in[p][r + 6], in[p][r + 7]};
+                else
+                    w.data = static_cast<D>(in[p][r + 5]);
+                PointDataInfo<D>& pi = pInfo[static_cast<std::size_t>(q)];
+                if (pi.same(w)) continue;
+                const bool wasValid = pi.valid();
+                if (pi.update(c, w)) markP(q);
+                if (!wasValid && pi.valid()) --nUnvisited;
+            }
+    };
+    // (globalMeshData::coupledPatch: the processor faces in face order,
+    // points in first-use order)
+    std::vector<label> coupledOrder;
+    if (parW) {
+        std::vector<char> seen(nP, 0);
+        for (std::size_t p = 0; p < m.patches.size(); ++p) {
+            if (snappy_par::patchNeighbour(m, p) < 0) continue;
+            const Patch& pt = m.patches[p];
+            for (label f = pt.start; f < pt.start + pt.size; ++f)
+                for (label k = 0; k < m.faceSize(f); ++k) {
+                    const label q = m.face(f)[k];
+                    if (!seen[static_cast<std::size_t>(q)]) {
+                        seen[static_cast<std::size_t>(q)] = 1;
+                        coupledOrder.push_back(q);
+                    }
+                }
+        }
+    }
+    auto handleCollocated = [&]() -> long long {
+        std::vector<PointDataInfo<D> > v = pInfo;
+        me.cpl->procSync(
+            v, nullptr,
+            [](PointDataInfo<D>& x, const PointDataInfo<D>& y) {
+                if (!x.valid() && y.valid()) x = y;
+            },
+            PointDataInfo<D>{});
+        for (label q : coupledOrder) {
+            const PointDataInfo<D>& e = v[static_cast<std::size_t>(q)];
+            PointDataInfo<D>& pi = pInfo[static_cast<std::size_t>(q)];
+            if (!e.valid() || pi.same(e)) continue;
+            if (!pi.valid()) --nUnvisited;
+            pi = e;
+            markP(q);
+        }
+        return snappy_par::sum(static_cast<long long>(changedP.size()));
+    };
+    if (parW) {
+        handleCollocated();
+        handleProc();
+    }
     handleCyclic();
     for (label iter = 0; iter < maxIter; ++iter) {
         for (label q : changedP) {
@@ -4752,7 +4944,10 @@ label pointEdgeWave(const PolyMesh& m, const MeshEdges& me, const std::vector<la
             chP[static_cast<std::size_t>(q)] = 0;
         }
         changedP.clear();
-        if (changedE.empty()) break;
+        if (parW ? !snappy_par::any(!changedE.empty()) : changedE.empty()) {
+            if (parW && handleCollocated() != 0) continue;
+            break;
+        }
         for (label e : changedE) {
             const PointDataInfo<D> info = eInfo[static_cast<std::size_t>(e)];
             const auto [a, b] = me.edges[static_cast<std::size_t>(e)];
@@ -4770,7 +4965,11 @@ label pointEdgeWave(const PolyMesh& m, const MeshEdges& me, const std::vector<la
         }
         changedE.clear();
         handleCyclic();
-        if (changedP.empty()) break;
+        if (parW) handleProc();
+        if (parW ? !snappy_par::any(!changedP.empty()) : changedP.empty()) {
+            if (parW && handleCollocated() != 0) continue;
+            break;
+        }
     }
     return nUnvisited;
 }
@@ -4784,7 +4983,34 @@ struct EdgeWeights {
 // does not touch the coupling.
 struct EdgeSum {
     const MeshEdges* me = nullptr;  // mesh-wide with coupling
+    // -parallel patch edges: meshRefinement::getMasterEdges/getMasterPoints
+    // over the patch, sums synchronised over the patch points' copies.
+    const PointCoupling* patchCpl = nullptr;
+    const std::vector<label>* pointMap = nullptr;
+    std::vector<char> isMasterEdge, isMasterPoint;
 };
+// EdgeSum over the whole mesh's edges.
+inline EdgeSum meshEdgeSum(const MeshEdges& me) {
+    EdgeSum es;
+    es.me = &me;
+    return es;
+}
+// EdgeSum of a layer patch under -parallel (empty serially). Collective.
+template <class PP>
+EdgeSum patchEdgeSum(const PP& pp) {
+    EdgeSum es;
+    if (!g_layerPar) return es;
+    es.patchCpl = g_layerPar;
+    es.pointMap = &pp.pointMap;
+    std::vector<std::pair<label, label> > ps(pp.edges.size());
+    for (std::size_t e = 0; e < ps.size(); ++e)
+        ps[e] = {pp.meshPoints[static_cast<std::size_t>(pp.edges[e][0])],
+                 pp.meshPoints[static_cast<std::size_t>(pp.edges[e][1])]};
+    es.isMasterEdge = g_layerPar->subsetSlaveEdges(ps);
+    for (char& c : es.isMasterEdge) c = !c;
+    es.isMasterPoint = g_layerPar->patchMasters(pp.meshPoints, pp.pointMap);
+    return es;
+}
 template <class T>
 std::vector<T> weightedSum(const std::vector<std::array<label, 2> >& edges, const std::vector<double>& w,
                            const std::vector<T>& data, const EdgeSum& es = {}) {
@@ -4792,6 +5018,7 @@ std::vector<T> weightedSum(const std::vector<std::array<label, 2> >& edges, cons
     const bool coupled = es.me && es.me->coupled();
     for (std::size_t e = 0; e < edges.size(); ++e) {
         if (coupled && !es.me->isMasterEdge(e)) continue;
+        if (es.patchCpl && !es.isMasterEdge[e]) continue;
         const std::size_t v0 = static_cast<std::size_t>(edges[e][0]), v1 = static_cast<std::size_t>(edges[e][1]);
         sum[v0] += w[e] * data[v1];
         sum[v1] += w[e] * data[v0];
@@ -4803,6 +5030,7 @@ std::vector<T> weightedSum(const std::vector<std::array<label, 2> >& edges, cons
         else
             es.me->cpl->sync(sum, plus);
     }
+    if (es.patchCpl) es.patchCpl->procSync(sum, es.pointMap, [](T& x, const T& y) { x += y; }, T{});
     return sum;
 }
 EdgeWeights calcEdgeWeights(const PolyMesh& m, const std::vector<label>& meshPoints,
@@ -4840,10 +5068,12 @@ void smoothNormalsOn(const PolyMesh& m, const std::vector<label>& meshPoints,
             label n = 0;
             for (std::size_t i = 0; i < normals.size(); ++i) {
                 if (coupled && !es.me->cpl->isMasterPoint(static_cast<label>(i))) continue;
+                if (es.patchCpl && !es.isMasterPoint[i]) continue;
                 sum += magV(normals[i] - average[i]);
                 ++n;
             }
-            std::cout << "    Iteration " << iter << "   residual " << out.num(sum / double(n)) << "\n";
+            std::cout << "    Iteration " << iter << "   residual " << out.num(snappy_par::sumD(sum) / double(lsum(n)))
+                      << "\n";
         }
         for (std::size_t i = 0; i < average.size(); ++i) {
             if (isFixed && (*isFixed)[i]) continue;
@@ -4886,7 +5116,7 @@ MedialAxis medialAxisUpdate(const PolyMesh& m, const MeshEdges& me, const LayerP
     std::vector<Vec3> pointNormals = layerPointNormals(pp);
     std::vector<std::array<label, 2> > ppEdges = pp.edges;
     std::cout << (of13 ? tn : std::string("fieldSmoother")) << " : Smoothing normals ...\n";
-    smoothNormalsOn(m, pp.meshPoints, ppEdges, nSmoothSurfaceNormals, nullptr, pointNormals, out);
+    smoothNormalsOn(m, pp.meshPoints, ppEdges, nSmoothSurfaceNormals, nullptr, pointNormals, out, patchEdgeSum(pp));
 
     std::vector<PointDataInfo<Vec3> > pointWallDist(nP);
     {
@@ -5021,7 +5251,7 @@ MedialAxis medialAxisUpdate(const PolyMesh& m, const MeshEdges& me, const LayerP
         if (me.coupled()) me.cpl->sync(isFixed, [](char& x, char y) { x = std::max(x, y); });
         std::vector<label> ident(nP);
         std::iota(ident.begin(), ident.end(), 0);
-        smoothNormalsOn(m, ident, asEdgeArray(me), nSmoothNormals, &isFixed, ma.dispVec, out, EdgeSum{&me});
+        smoothNormalsOn(m, ident, asEdgeArray(me), nSmoothNormals, &isFixed, ma.dispVec, out, meshEdgeSum(me));
     }
     for (std::size_t q = 0; q < nP; ++q) {
         if (!pointWallDist[q].valid()) {
@@ -5073,6 +5303,15 @@ void medialAxisDisplacement(const PolyMesh& m, const MeshEdges& me, const LayerP
     };
     std::vector<double> thickness(pp.nPoints());
     for (std::size_t i = 0; i < pp.nPoints(); ++i) thickness[i] = status[i] == NOEXTRUDE ? 0.0 : magV(patchDisp[i]);
+    // (-parallel: meshRefinement::getMasterPoints/getMasterEdges of the
+    // patch count and smooth each coupled point and edge once)
+    const EdgeSum pes = patchEdgeSum(pp);
+    auto isMasterPt = [&](std::size_t i) { return !pes.patchCpl || pes.isMasterPoint[i]; };
+    auto isMasterE = [&](std::size_t e) { return !pes.patchCpl || pes.isMasterEdge[e]; };
+    std::vector<std::pair<label, label> > ppEdgePts(pp.edges.size());
+    for (std::size_t e = 0; e < ppEdgePts.size(); ++e)
+        ppEdgePts[e] = {pp.meshPoints[static_cast<std::size_t>(pp.edges[e][0])],
+                        pp.meshPoints[static_cast<std::size_t>(pp.edges[e][1])]};
     label nExclude = 0;
     for (std::size_t i = 0; i < pp.nPoints(); ++i) {
         if (status[i] == NOEXTRUDE) continue;
@@ -5087,10 +5326,10 @@ void medialAxisDisplacement(const PolyMesh& m, const MeshEdges& me, const LayerP
         if (ratio > maxThicknessToMedialRatio) {
             thickness[i] = 0.5 * (minThickness[i] + thickness[i]);
             patchDisp[i] = thickness[i] * n;
-            ++nExclude;
+            if (isMasterPt(i)) ++nExclude;
         }
     }
-    std::cout << tn << " : Reducing layer thickness at " << nExclude
+    std::cout << tn << " : Reducing layer thickness at " << lsum(nExclude)
               << " nodes where thickness to medial axis distance is large \n";
 
     // findIsolatedRegions
@@ -5114,28 +5353,44 @@ void medialAxisDisplacement(const PolyMesh& m, const MeshEdges& me, const LayerP
                             extrudedFaces[f] = 0;
                             break;
                         }
+                // (the edges' face normals and extrusion, appendEqOp over
+                // the processor copies)
+                std::vector<std::vector<Vec3> > eNormals(pp.edges.size());
+                std::vector<std::vector<char> > eExtrude(pp.edges.size());
+                for (std::size_t e = 0; e < pp.edges.size(); ++e)
+                    for (label f : pp.edgeFaces[e]) {
+                        eNormals[e].push_back(pp.faceNormals[static_cast<std::size_t>(f)]);
+                        eExtrude[e].push_back(extrudedFaces[static_cast<std::size_t>(f)]);
+                    }
+                if (g_layerPar) {
+                    g_layerPar->procSyncEdgeLists(ppEdgePts, eNormals);
+                    g_layerPar->procSyncEdgeLists(ppEdgePts, eExtrude);
+                }
                 for (std::size_t e = 0; e < pp.edges.size(); ++e) {
-                    const auto& eFaces = pp.edgeFaces[e];
-                    if (eFaces.size() != 2) continue;
+                    if (eNormals[e].size() != 2) continue;
                     const label v0 = pp.edges[e][0], v1 = pp.edges[e][1];
                     if (status[static_cast<std::size_t>(v0)] == NOEXTRUDE &&
                         status[static_cast<std::size_t>(v1)] == NOEXTRUDE)
                         continue;
-                    if (extrudedFaces[static_cast<std::size_t>(eFaces[0])] &&
-                        extrudedFaces[static_cast<std::size_t>(eFaces[1])])
-                        continue;
-                    if (dotV(pp.faceNormals[static_cast<std::size_t>(eFaces[0])],
-                             pp.faceNormals[static_cast<std::size_t>(eFaces[1])]) < minCosLayerTermination) {
-                        if (unmark(v0)) ++nPointCounter;
-                        if (unmark(v1)) ++nPointCounter;
+                    if (eExtrude[e][0] && eExtrude[e][1]) continue;
+                    if (dotV(eNormals[e][0], eNormals[e][1]) < minCosLayerTermination) {
+                        if (unmark(v0) && isMasterPt(static_cast<std::size_t>(v0))) ++nPointCounter;
+                        if (unmark(v1) && isMasterPt(static_cast<std::size_t>(v1))) ++nPointCounter;
                     }
                 }
-                // syncPatchDisplacement (mover's own: no layer counts)
+                // syncPatchDisplacement (mover's own: no layer counts;
+                // -parallel: minMagSqr over the copies first)
                 while (true) {
                     label nChanged = 0;
+                    layerSync(
+                        pp.pointMap, patchDisp,
+                        [](Vec3& x, const Vec3& y) {
+                            if (dotV(y, y) < dotV(x, x)) x = y;
+                        },
+                        Vec3{1e150, 1e150, 1e150});
                     for (std::size_t i = 0; i < patchDisp.size(); ++i)
                         if (magV(patchDisp[i]) < minThickness[i] && unmark(static_cast<label>(i))) ++nChanged;
-                    if (nChanged == 0) break;
+                    if (!snappy_par::any(nChanged != 0)) break;
                 }
             }
             std::vector<char> kept(pp.nPoints(), 0);
@@ -5171,19 +5426,23 @@ void medialAxisDisplacement(const PolyMesh& m, const MeshEdges& me, const LayerP
                             break;
                         }
             }
+            layerSync(pp.pointMap, kept, [](char& x, char y) { x = x || y; }, char(0));
             label nChanged = 0;
             for (std::size_t q = 0; q < pp.nPoints(); ++q)
                 if (!kept[q] && unmark(static_cast<label>(q))) {
                     ++nPointCounter;
                     ++nChanged;
                 }
-            if (nChanged == 0) break;
+            if (!snappy_par::any(nChanged != 0)) break;
         }
         std::vector<label> isolated(pp.nPoints(), 0);
-        for (const auto& e : pp.edges) {
+        for (std::size_t ei = 0; ei < pp.edges.size(); ++ei) {
+            if (!isMasterE(ei)) continue;
+            const auto& e = pp.edges[ei];
             if (status[static_cast<std::size_t>(e[1])] != NOEXTRUDE) isolated[static_cast<std::size_t>(e[0])] += 1;
             if (status[static_cast<std::size_t>(e[0])] != NOEXTRUDE) isolated[static_cast<std::size_t>(e[1])] += 1;
         }
+        layerSync(pp.pointMap, isolated, [](label& x, label y) { x += y; }, label(0));
         for (std::size_t f = 0; f < pp.size(); ++f) {
             const auto& lf = pp.localFaces[f];
             bool failed = false;
@@ -5203,17 +5462,17 @@ void medialAxisDisplacement(const PolyMesh& m, const MeshEdges& me, const LayerP
                 for (label v : lf)
                     if (unmark(v)) ++nPointCounter;
         }
-        std::cout << tn << " : Number of isolated points extrusion stopped : " << nPointCounter << "\n";
+        std::cout << tn << " : Number of isolated points extrusion stopped : " << lsum(nPointCounter) << "\n";
     }
     for (std::size_t i = 0; i < pp.nPoints(); ++i)
         if (status[i] == NOEXTRUDE) thickness[i] = 0.0;
 
     // fieldSmoother::minSmoothField
     {
-        const EdgeWeights ew = calcEdgeWeights(m, pp.meshPoints, pp.edges);
+        const EdgeWeights ew = calcEdgeWeights(m, pp.meshPoints, pp.edges, pes);
         std::cout << (of13 ? tn : std::string("fieldSmoother")) << " : Smoothing field ...\n";
         for (label iter = 0; iter < nSmoothPatchThickness; ++iter) {
-            std::vector<double> average = weightedSum(pp.edges, ew.w, thickness);
+            std::vector<double> average = weightedSum(pp.edges, ew.w, thickness, pes);
             for (std::size_t i = 0; i < average.size(); ++i) average[i] *= ew.invSum[i];
             for (std::size_t i = 0; i < thickness.size(); ++i) {
                 average[i] = 0.5 * (thickness[i] + average[i]);
@@ -5222,9 +5481,14 @@ void medialAxisDisplacement(const PolyMesh& m, const MeshEdges& me, const LayerP
             }
             if (iter % 10 == 0) {
                 double sum = 0;
-                for (std::size_t i = 0; i < thickness.size(); ++i) sum += std::abs(thickness[i] - average[i]);
-                std::cout << "    Iteration " << iter << "   residual " << out.num(sum / double(thickness.size()))
-                          << "\n";
+                label n = 0;
+                for (std::size_t i = 0; i < thickness.size(); ++i) {
+                    if (!isMasterPt(i)) continue;
+                    sum += std::abs(thickness[i] - average[i]);
+                    ++n;
+                }
+                std::cout << "    Iteration " << iter << "   residual "
+                          << out.num(snappy_par::sumD(sum) / double(lsum(n))) << "\n";
             }
         }
     }
@@ -5593,7 +5857,17 @@ bool snappyPerRank(const std::vector<std::string>& argv) {
                             : fs::path(dictPath).is_absolute() ? fs::path(dictPath)
                                                                : root / dictPath;
         const io::Dictionary s = io::readDictionary(sd.string(), popts);
-        if (s.getOrDefault<bool>("addLayers", false)) return false;
+        if (s.getOrDefault<bool>("addLayers", false)) {
+            // (layers per rank: faceZones and the layerSets/layerFields
+            // output are not ported per rank)
+            if (const io::Dictionary* c = s.findDict("castellatedMeshControls"))
+                if (const io::Dictionary* rs = c->findDict("refinementSurfaces"))
+                    for (const io::Entry* e : rs->entries())
+                        if (e->isDict() && e->dict().found("faceZone")) return false;
+            if (s.found("writeFlags"))
+                for (const auto& tok : s.lookupStream("writeFlags"))
+                    if (tok.isStringOrWord() && (tok.text == "layerSets" || tok.text == "layerFields")) return false;
+        }
         if (s.getOrDefault<bool>("snap", true))
             if (const io::Dictionary* sc = s.findDict("snapControls")) {
                 // (snap per rank: the buffer layer, the internal smoothing
@@ -18963,6 +19237,35 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             writeMesh("Refined mesh");
             std::cout << "Mesh refined in = " << stageTimer.increment() << " s.\n";
         }  // wantRefine
+        // -parallel: the processor faces of mesh `m` checked against the cell
+        // across (motionSmoother::checkMesh on the layer mesh).
+        auto procCoupledFaces = [&](const PolyMesh& m, const MeshGeometry& g) {
+            quality::CoupledFaces cf;
+            const std::size_t nF = static_cast<std::size_t>(m.nFaces());
+            cf.coupled.assign(nF, 0);
+            cf.neiCc.assign(nF, Vec3{0, 0, 0});
+            cf.neiVol.assign(nF, 0.0);
+            const label nInt = m.nInternalFaces();
+            std::vector<Vec3> bCc(nF - static_cast<std::size_t>(nInt));
+            std::vector<double> bVol(bCc.size());
+            for (label f = nInt; f < m.nFaces(); ++f) {
+                const label o = m.owner[static_cast<std::size_t>(f)];
+                bCc[static_cast<std::size_t>(f - nInt)] = g.cellCentres[static_cast<std::size_t>(o)];
+                bVol[static_cast<std::size_t>(f - nInt)] = g.cellVolumes[static_cast<std::size_t>(o)];
+            }
+            snappy_par::swapBoundaryFaceList(m, bCc);
+            snappy_par::swapBoundaryFaceList(m, bVol);
+            for (std::size_t pi = 0; pi < m.patches.size(); ++pi) {
+                if (snappy_par::patchNeighbour(m, pi) < 0) continue;
+                const Patch& pt = m.patches[pi];
+                for (label f = pt.start; f < pt.start + pt.size; ++f) {
+                    cf.coupled[static_cast<std::size_t>(f)] = 1;
+                    cf.neiCc[static_cast<std::size_t>(f)] = bCc[static_cast<std::size_t>(f - nInt)];
+                    cf.neiVol[static_cast<std::size_t>(f)] = bVol[static_cast<std::size_t>(f - nInt)];
+                }
+            }
+            return cf;
+        };
         // ---- Layer addition (snappyLayerDriver::doLayers).
         auto doLayers = [&]() {
             std::vector<std::string> patchNames;
@@ -19121,7 +19424,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     }
                     if (seen.size() != pf.size()) nonManif = true;
                 }
-                if (nonManif)
+                if (snappy_par::any(nonManif))
                     std::cout << "Outside of mesh is multiply connected across edges or points.\n"
                                  "This is not a fatal error but might cause some unexpected behaviour.\n\n";
                 std::cout << "\n";
@@ -19135,10 +19438,40 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::iota(all.begin(), all.end(), 0);
                 std::vector<char> wrong;
                 std::string log;
-                nInitErrors = quality::checkMesh(mesh, g, quality::cellFaces(mesh), qc, all, {}, wrong, log);
+                if (snappy_par::on()) {
+                    const quality::CoupledFaces cf = coupledFaces(g);
+                    nInitErrors = gsum(quality::checkMesh(mesh, g, quality::cellFaces(mesh), qc, all, {}, wrong, log,
+                                                          nullptr, true, &cf));
+                } else {
+                    nInitErrors = quality::checkMesh(mesh, g, quality::cellFaces(mesh), qc, all, {}, wrong, log);
+                }
                 std::cout << log;
                 std::cout << "Detected " << nInitErrors
                           << " illegal faces (concave, zero area or negative cell pyramid volume)\n";
+            }
+            if (snappy_par::on()) {
+                // (faceZones on processor faces and the initial balancing,
+                // preBalance from maxLocalCells, are not ported per rank)
+                for (const auto& fz : st.extras.faceZones)
+                    io::refuse(kTool, "-parallel layers on meshes with faceZones (" + fz.name + ")");
+                if (snappy_par::any(mesh.nCells >= maxLocalCells))
+                    io::refuse(kTool,
+                               "-parallel layers on meshes of maxLocalCells or more cells per processor "
+                               "(initial balancing)");
+                // printMeshInfo "Before layer addition", then the cells the
+                // layers would add (weights 1 + layers per layer face cell).
+                const label nTotalCells = gsum(mesh.nCells);
+                const double ideal = double(nTotalCells) / snappy_par::state().nProcs;
+                std::cout << "\nBefore layer addition : cells:" << nTotalCells << "  faces:" << nMasterFaces()
+                          << "  points:" << nTotalPoints()
+                          << "  unbalance:" << out.num(snappy_par::maxD(std::abs(1.0 - mesh.nCells / ideal))) << "\n";
+                double nNew = mesh.nCells;
+                for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi)
+                    if (numLayers[pi] > 0) nNew += double(numLayers[pi]) * mesh.patches[pi].size;
+                const double nNewAll = snappy_par::sumD(nNew);
+                const double idealNew = nNewAll / snappy_par::state().nProcs;
+                std::cout << "Ideal layer addition : cells:" << out.num(nNewAll)
+                          << "  unbalance:" << out.num(snappy_par::maxD(std::abs(1.0 - nNew / idealNew))) << "\n\n";
             }
             // addLayers: every faceZone becomes baffles (createZoneBaffles).
             // (OpenFOAM 13 carries the mesh's own faceZones unbaffled.)
@@ -19257,8 +19590,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 };
                 if (io::v2412Dialect()) {
                     // v2412: the mesh sizes, then the target layers too.
-                    std::cout << "Mesh with layers : cells:" << mesh.nCells << "  faces:" << mesh.nFaces()
-                              << "  points:" << mesh.nPoints() << "\n\n"
+                    if (snappy_par::on()) {
+                        const label nTotalCells = gsum(mesh.nCells);
+                        const double ideal = double(nTotalCells) / snappy_par::state().nProcs;
+                        std::cout << "Mesh with layers : cells:" << nTotalCells << "  faces:" << nMasterFaces()
+                                  << "  points:" << nTotalPoints()
+                                  << "  unbalance:" << out.num(snappy_par::maxD(std::abs(1.0 - mesh.nCells / ideal)));
+                    } else {
+                        std::cout << "Mesh with layers : cells:" << mesh.nCells << "  faces:" << mesh.nFaces()
+                                  << "  points:" << mesh.nPoints();
+                    }
+                    std::cout << "\n\n"
                               << padL("patch", maxLen) << " faces        layers        overall thickness\n"
                               << padL(" ", maxLen) << "          target   mesh     [m]       [%]\n"
                               << padL("-----", maxLen) << " -----    -----    ----     ---       ---\n";
@@ -19282,12 +19624,16 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         if (wanted[f] > fk::vSmall()) sumFraction += saved.faceRealThickness[f] / wanted[f];
                     }
                     double avgLayers = 0, avgReal = 0, avgFraction = 0;
-                    if (pt.size > 0) {
-                        avgLayers = double(sumNLayers) / double(pt.size);
-                        avgReal = sumReal / double(pt.size);
-                        avgFraction = sumFraction / double(pt.size);
+                    const label sumSize = gsum(pt.size);
+                    sumNLayers = gsum(sumNLayers);
+                    sumReal = snappy_par::sumD(sumReal);
+                    sumFraction = snappy_par::sumD(sumFraction);
+                    if (sumSize > 0) {
+                        avgLayers = double(sumNLayers) / double(sumSize);
+                        avgReal = sumReal / double(sumSize);
+                        avgFraction = sumFraction / double(sumSize);
                     }
-                    std::cout << padL(pt.name, maxLen) << " " << padL(std::to_string(pt.size), 8) << " ";
+                    std::cout << padL(pt.name, maxLen) << " " << padL(std::to_string(sumSize), 8) << " ";
                     if (io::v2412Dialect())
                         std::cout << padL(std::to_string(numLayers[static_cast<std::size_t>(pi)]), 8) << " ";
                     std::cout << padL(num3(avgLayers), 8) << " " << padL(num3(avgReal), 8) << "  "
@@ -19308,7 +19654,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 MeshEdges me = meshEdgesOf(mesh);
                 // Rotational cyclic coupling of the mesh layers are added to.
                 PointCoupling layerCpl = makeWaveCoupling();
+                addProcessorCoupling(layerCpl, mesh);
                 me.cpl = &layerCpl;
+                struct ParGuard {
+                    ParGuard(const PointCoupling* c) { g_layerPar = c; }
+                    ~ParGuard() { g_layerPar = nullptr; }
+                } parGuard(snappy_par::on() ? &layerCpl : nullptr);
                 LayerPatch pp = makeLayerPatch(mesh, patchFaces(), me);
                 const std::size_t nPP = pp.nPoints();
                 // Layers on faces that reach a cyclic pair would extrude coupled
@@ -19317,9 +19668,32 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     if (layerCpl.partner[static_cast<std::size_t>(q)] >= 0)
                         io::refuse(kTool, "layers on patches that touch cyclic patches");
                 // globalEdgeFaces (serial): the mesh faces of each patch edge.
+                // (-parallel: global face labels, the processor copies'
+                // lists joined, ListOps::uniqueEqOp)
                 std::vector<std::vector<label> > edgeGlobalFaces(pp.edges.size());
+                long long globalFaceOffset = 0;
+                if (snappy_par::on()) {
+                    const std::vector<long long> nf = parallel::allGather(static_cast<long long>(mesh.nFaces()));
+                    for (int r = 0; r < parallel::myRank(); ++r) globalFaceOffset += nf[static_cast<std::size_t>(r)];
+                }
+                g_layerFaceOffset = globalFaceOffset;
                 for (std::size_t e = 0; e < pp.edges.size(); ++e)
-                    for (label f : pp.edgeFaces[e]) edgeGlobalFaces[e].push_back(pp.faces[static_cast<std::size_t>(f)]);
+                    for (label f : pp.edgeFaces[e])
+                        edgeGlobalFaces[e].push_back(
+                            static_cast<label>(globalFaceOffset + pp.faces[static_cast<std::size_t>(f)]));
+                if (snappy_par::on()) {
+                    std::vector<std::pair<label, label> > es(pp.edges.size());
+                    for (std::size_t e = 0; e < es.size(); ++e)
+                        es[e] = {pp.meshPoints[static_cast<std::size_t>(pp.edges[e][0])],
+                                 pp.meshPoints[static_cast<std::size_t>(pp.edges[e][1])]};
+                    layerCpl.procSyncEdgeLists(es, edgeGlobalFaces);
+                    for (auto& l : edgeGlobalFaces) {
+                        std::vector<label> u;
+                        for (label x : l)
+                            if (std::find(u.begin(), u.end(), x) == u.end()) u.push_back(x);
+                        l = std::move(u);
+                    }
+                }
                 // determineSidePatches (addPatchCellLayer::calcExtrudeInfo).
                 std::vector<label> edgePatchID(pp.edges.size(), -1), inflateFaceID(pp.edges.size(), -1);
                 std::vector<label> edgeZoneID(pp.edges.size(), -1);
@@ -19406,6 +19780,93 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             }
                         }
                     }
+                    if (snappy_par::on()) {
+                        // addPatchCellLayer::calcExtrudeInfo across the
+                        // processors (no faceZones): edges between layer
+                        // faces of two processors extrude into the processor
+                        // patch; the others take the patch and inflation face
+                        // of the first non-coupled boundary face on the edge
+                        // (globalEdgeInfo, the largest over the processors).
+                        const std::vector<long long> nfAll = parallel::allGather(static_cast<long long>(mesh.nFaces()));
+                        std::vector<long long> offs(nfAll.size() + 1, 0);
+                        for (std::size_t r = 0; r < nfAll.size(); ++r) offs[r + 1] = offs[r] + nfAll[r];
+                        const int me0 = parallel::myRank();
+                        auto procOf = [&](long long g) {
+                            return static_cast<int>(std::upper_bound(offs.begin(), offs.end(), g) - offs.begin()) - 1;
+                        };
+                        std::fill(edgePatchID.begin(), edgePatchID.end(), -1);
+                        std::fill(inflateFaceID.begin(), inflateFaceID.end(), -1);
+                        for (std::size_t e = 0; e < pp.edges.size(); ++e) {
+                            const auto& g = edgeGlobalFaces[e];
+                            if (g.size() != 2 || pp.edgeFaces[e].size() != 1) continue;
+                            const int p0 = procOf(g[0]), p1 = procOf(g[1]);
+                            int other = -1;
+                            if (p0 == me0 && p1 != me0) other = p1;
+                            if (p0 != me0 && p1 == me0) other = p0;
+                            if (other == -1) continue;
+                            label procPatch = -1;
+                            for (std::size_t q = 0; q < mesh.patches.size(); ++q)
+                                if (snappy_par::patchNeighbour(mesh, q) == other) procPatch = static_cast<label>(q);
+                            if (procPatch == -1)
+                                io::refuse(kTool, "-parallel layers that need new inter-processor patches");
+                            edgePatchID[e] = procPatch;
+                        }
+                        // the pp edges, then the other processor-face edges
+                        std::vector<std::pair<label, label> > es;
+                        std::set<std::pair<label, label> > seenE;
+                        for (const auto& ed : pp.edges) {
+                            label a = pp.meshPoints[static_cast<std::size_t>(ed[0])];
+                            label b = pp.meshPoints[static_cast<std::size_t>(ed[1])];
+                            es.emplace_back(a, b);
+                            seenE.emplace(std::min(a, b), std::max(a, b));
+                        }
+                        for (std::size_t q = 0; q < mesh.patches.size(); ++q) {
+                            if (snappy_par::patchNeighbour(mesh, q) < 0) continue;
+                            const Patch& pt = mesh.patches[q];
+                            for (label f = pt.start; f < pt.start + pt.size; ++f) {
+                                const label n = mesh.faceSize(f);
+                                for (label k = 0; k < n; ++k) {
+                                    const label a = mesh.face(f)[k], b = mesh.face(f)[(k + 1) % n];
+                                    if (seenE.emplace(std::min(a, b), std::max(a, b)).second) es.emplace_back(a, b);
+                                }
+                            }
+                        }
+                        std::vector<char> isPPf(static_cast<std::size_t>(mesh.nFaces()), 0);
+                        for (label f : pp.faces) isPPf[static_cast<std::size_t>(f)] = 1;
+                        std::vector<std::array<label, 2> > info(es.size(), {label(-1), label(-1)});
+                        for (std::size_t e = 0; e < es.size(); ++e)
+                            for (label f : edgeFacesOf(es[e].first, es[e].second)) {
+                                if (f < mesh.nInternalFaces() || isPPf[static_cast<std::size_t>(f)]) continue;
+                                const label pi = facePatch[static_cast<std::size_t>(f)];
+                                if (snappy_par::patchNeighbour(mesh, static_cast<std::size_t>(pi)) >= 0) continue;
+                                if (info[e][0] == -1 || f < info[e][0] - static_cast<label>(offs[me0]))
+                                    info[e] = {static_cast<label>(offs[me0] + f), pi};
+                            }
+                        layerCpl.procSyncEdges(es, info, [](std::array<label, 2>& x, const std::array<label, 2>& y) {
+                            x[0] = std::max(x[0], y[0]);
+                            x[1] = std::max(x[1], y[1]);
+                        });
+                        auto toLocal = [&](label g) -> label {
+                            return g >= 0 && procOf(g) == me0 ? static_cast<label>(g - offs[me0]) : -1;
+                        };
+                        for (std::size_t e = 0; e < pp.edges.size(); ++e) {
+                            if (edgePatchID[e] != -1) continue;
+                            inflateFaceID[e] = toLocal(info[e][0]);
+                            if (pp.edgeFaces[e].size() != 2) edgePatchID[e] = info[e][1];
+                        }
+                        for (std::size_t e = 0; e < pp.edges.size(); ++e) {
+                            if (pp.edgeFaces[e].size() != 1 || edgeGlobalFaces[e].size() != 2 || edgePatchID[e] == -1 ||
+                                inflateFaceID[e] != -1)
+                                continue;
+                            const label myF = pp.faces[static_cast<std::size_t>(pp.edgeFaces[e][0])];
+                            for (label f : edgeFacesOf(es[e].first, es[e].second))
+                                if (f != myF && f >= mesh.nInternalFaces() &&
+                                    facePatch[static_cast<std::size_t>(f)] == edgePatchID[e]) {
+                                    inflateFaceID[e] = f;
+                                    break;
+                                }
+                        }
+                    }
                     for (std::size_t e = 0; e < pp.edges.size(); ++e)
                         if (pp.edgeFaces[e].size() == 1 && edgePatchID[e] == -1)
                             io::refuse(kTool, "a layer patch edge without a side patch");
@@ -19459,6 +19920,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 minThickness[i] = std::min(minThickness[i], lp.minThickness[k]);
                             }
                         }
+                        {
+                            auto minEq = [](double& x, double y) { x = std::min(x, y); };
+                            for (auto* v : {&first, &fin, &total, &expR, &minThickness})
+                                layerSync(pp.pointMap, *v, minEq, 1e15);
+                        }
                         if (lp.relativeSizes) {
                             for (double v : lp.minThickness)
                                 if (v < 0 || v > 2)
@@ -19474,6 +19940,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     maxPointLevel[static_cast<std::size_t>(v)] =
                                         std::max(maxPointLevel[static_cast<std::size_t>(v)], ownLevel);
                             }
+                            layerSync(
+                                pp.pointMap, maxPointLevel, [](label& x, label y) { x = std::max(x, y); },
+                                label(std::numeric_limits<int32_t>::min()));
                             for (std::size_t i = 0; i < nPP; ++i) {
                                 const double edgeLen = edge0Len / double(1 << maxPointLevel[i]);
                                 first[i] *= edgeLen;
@@ -19486,6 +19955,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             thickness[i] = lp.layerThickness(patchNLayers[i], first[i], fin[i], total[i], expR[i]);
                             expansionRatio[i] =
                                 lp.layerExpansionRatio(patchNLayers[i], first[i], fin[i], total[i], expR[i]);
+                        }
+                        {
+                            auto minEq = [](double& x, double y) { x = std::min(x, y); };
+                            layerSync(pp.pointMap, thickness, minEq, 1e15);
+                            layerSync(pp.pointMap, expansionRatio, minEq, 1e15);
                         }
                         std::size_t maxLen = 0;
                         for (label pi : patchIDs)
@@ -19508,6 +19982,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             double sumT = 0, sumNW = 0;
                             label n = 0;
                             for (label q : patchMeshPoints[k]) {
+                                // (syncTools::getMasterPoints)
+                                if (g_layerPar && !g_layerPar->isMasterPoint(q)) continue;
                                 const std::size_t i =
                                     static_cast<std::size_t>(pp.pointMap[static_cast<std::size_t>(q)]);
                                 sumT += thickness[i];
@@ -19515,9 +19991,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                                                   expansionRatio[i]);
                                 ++n;
                             }
-                            const double avgT = n > 0 ? sumT / double(n) : 0, avgNW = n > 0 ? sumNW / double(n) : 0;
+                            n = lsum(n);
+                            const double avgT = n > 0 ? snappy_par::sumD(sumT) / double(n) : 0,
+                                         avgNW = n > 0 ? snappy_par::sumD(sumNW) / double(n) : 0;
                             std::cout << padL(mesh.patches[k].name, maxLen) << " "
-                                      << padL(std::to_string(mesh.patches[k].size), 8) << " "
+                                      << padL(std::to_string(lsum(mesh.patches[k].size)), 8) << " "
                                       << padL(std::to_string(numLayers[k]), 6) << " " << padL(num3(avgNW), 8) << "  "
                                       << padL(num3(avgT), 8) << "\n";
                         }
@@ -19727,9 +20205,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 };
                 // slip (basicSymmetry) on the non-layer patches with the current
                 // point normals, then the corner constraints.
+                // (-parallel: no slip on the processor patches; the patches'
+                // local point normals, PrimitivePatch::pointNormals)
                 auto slipOthers = [&](std::vector<Vec3>& fld) {
                     for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
                         const SnapPatch& wp = wallPatches[pi];
+                        if (snappy_par::on() && snappy_par::patchNeighbour(mesh, pi) >= 0) continue;
                         if (wp.faces.empty() || isAdapt[pi]) continue;
                         const std::vector<Vec3> nrm = patchPointNormals(mesh, wp);
                         for (std::size_t i = 0; i < wp.meshPoints.size(); ++i) {
@@ -19906,7 +20387,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         }
                         std::cout << "Switched to relaxed meshQuality constraints.\n";
                     }
-                    syncPatchDisplacement(minThickness, patchDisp, patchNLayers, status);
+                    syncPatchDisplacement(pp, minThickness, patchDisp, patchNLayers, status);
                     getPatchDisplacement(mesh, pp, thickness, minThickness, patchDisp, patchNLayers, status);
                     {
                         std::vector<Vec3> oldPatchPos(nPP);
@@ -20185,7 +20666,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         for (std::size_t pf = 0; pf < pp.size(); ++pf) {
                             const auto& fEdges = pp.faceEdges[pf];
                             const label nfe = static_cast<label>(fEdges.size());
-                            const label gFace = pp.faces[pf];
+                            const label gFace = static_cast<label>(g_layerFaceOffset + pp.faces[pf]);
                             for (label fpi = 0; fpi < nfe; ++fpi) {
                                 // getEdgeString
                                 label startFp = -1, endFp = -1;
@@ -20356,6 +20837,20 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         std::vector<label> savedMaster(faces.size());
                         for (std::size_t i = 0; i < faces.size(); ++i) savedMaster[i] = faces[i].master;
                         ex.r = changeMesh(ext, faces, cellRemoved, pointRemoved);
+                        if (snappy_par::on()) {
+                            // (polyTopoChange: processorPolyPatch::order of the
+                            // processor faces, the new side faces included)
+                            const std::vector<label> oldOfNew = snappy_par::orderProcessorFaces(ex.r.mesh);
+                            std::vector<label> newOfOld(oldOfNew.size());
+                            for (std::size_t n = 0; n < oldOfNew.size(); ++n)
+                                newOfOld[static_cast<std::size_t>(oldOfNew[n])] = static_cast<label>(n);
+                            std::vector<label> fm(oldOfNew.size());
+                            for (std::size_t n = 0; n < oldOfNew.size(); ++n)
+                                fm[n] = ex.r.faceMap[static_cast<std::size_t>(oldOfNew[n])];
+                            ex.r.faceMap = std::move(fm);
+                            for (label& r : ex.r.reverseFaceMap)
+                                if (r >= 0) r = newOfOld[static_cast<std::size_t>(r)];
+                        }
                         // maps to the masters (cells: owner; points: patch point)
                         for (label& c : ex.r.cellMap) c = cellMaster[static_cast<std::size_t>(c)];
                         for (label& p : ex.r.pointMap) p = pointMaster[static_cast<std::size_t>(p)];
@@ -20464,7 +20959,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         std::iota(all.begin(), all.end(), 0);
                         std::vector<char> wrong;
                         std::string log;
-                        const label nWrong = quality::checkMesh(nm, g, cellsF, *layerQc, all, iterBaffles, wrong, log);
+                        label nWrong = 0;
+                        if (snappy_par::on()) {
+                            const quality::CoupledFaces cf = procCoupledFaces(nm, g);
+                            nWrong = gsum(quality::checkMesh(nm, g, cellsF, *layerQc, all, iterBaffles, wrong, log,
+                                                             nullptr, true, &cf));
+                        } else {
+                            nWrong = quality::checkMesh(nm, g, cellsF, *layerQc, all, iterBaffles, wrong, log);
+                        }
                         std::cout << log;
                         std::cout << "Detected " << nWrong
                                   << " illegal faces (concave, zero area or negative cell pyramid volume)\n";
@@ -20483,8 +20985,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 ++nTotChanged;
                         }
                     }
-                    const label nTotExtruded = countExtrusion(pp, status);
-                    const label nTotFaces = static_cast<label>(pp.size());
+                    nTotChanged = gsum(nTotChanged);
+                    nAddedCells = gsum(nAddedCells);
+                    const label nTotExtruded = gsum(countExtrusion(pp, status));
+                    const label nTotFaces = gsum(static_cast<label>(pp.size()));
                     std::cout << "Extruding " << nTotExtruded << " out of " << nTotFaces << " faces ("
                               << out.num(100.0 * nTotExtruded / nTotFaces) << "%). Removed extrusion at " << nTotChanged
                               << " faces.\n"
@@ -20713,6 +21217,35 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         wanted = std::move(fw);
                     }
                     std::cout << "Converted baffles in = " << timer.increment() << " s\n\n\n";
+                }
+                // snappyLayerDriver::addLayers: -parallel ends with a final
+                // balancing (unit weights, faceZones not kept together).
+                if (snappy_par::on()) {
+                    if (writeLayerSets || writeLayerFields)
+                        io::refuse(kTool, "-parallel layers with writeFlags layerSets or layerFields");
+                    std::cout << "\nDoing final balancing\n---------------------\n\n";
+                    label nWarn = 0;
+                    const auto& cc = fvGeometryP(mesh)->cellCentres;
+                    const std::vector<int> dist = snappy_par::decomposeCells(
+                        cc, std::vector<double>(static_cast<std::size_t>(mesh.nCells), 1.0), nWarn);
+                    if (nWarn > 0)  // hierarchGeomDecomp::decompose (master only)
+                        std::cout << "--> FOAM Warning : \n    From virtual Foam::labelList "
+                                     "Foam::hierarchGeomDecomp::decompose(const "
+                                     "Foam::pointField&, const Foam::scalarField&) const\n    in file "
+                                     "hierarchGeomDecomp/hierarchGeomDecomp.C at line 748\n    \nEncountered "
+                                  << nWarn
+                                  << " occurrences where the desired decomposition split could not be properly "
+                                     "satisfied\n";
+                    std::vector<label> flipL(st.faceFlip.begin(), st.faceFlip.end());
+                    snappy_par::CarriedData cd;
+                    cd.cell = {&fixedCellLevel, &st.cellZone};
+                    cd.point = {&fixedPointLevel, &st.pointZone};
+                    cd.face = {&surfaceIndex, &st.faceZone, &flipL};
+                    std::vector<char> flipped;
+                    snappy_par::distribute(mesh, st.extras.patches, dist, cd, flipped);
+                    st.faceFlip.assign(flipL.size(), 0);
+                    for (std::size_t f = 0; f < flipL.size(); ++f)
+                        st.faceFlip[f] = static_cast<char>((flipL[f] != 0) != (flipped[f] != 0));
                 }
                 // snappyLayerDriver::writeLayerData.
                 if (writeLayerSets) {

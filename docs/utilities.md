@@ -57,7 +57,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela foamDictionary` | foamDictionary | done (no #includeFunc expansion, -diff-etc, -includes, -disableFunctionEntries) |
 | `vela surfaceTransformPoints` | surfaceTransformPoints | done (OBJ/STL in, also `.gz`; OBJ out) |
 | `vela createBoxTurb` | createBoxTurb | done |
-| `vela snappyHexMesh` | snappyHexMesh | castellation (with surface zones), snapping with feature attraction and layer addition with the medial-axis mover; -parallel per processor, as OpenFOAM, for castellation and snapping (zones, implicit features) with hierarchical or simple decomposition, otherwise as the serial mesh, decomposed again (double-precision builds only) |
+| `vela snappyHexMesh` | snappyHexMesh | castellation (with surface zones), snapping with feature attraction and layer addition with the medial-axis mover; -parallel per processor, as OpenFOAM, for castellation, snapping (zones, implicit and explicit features) and layer addition with hierarchical or simple decomposition, otherwise as the serial mesh, decomposed again (double-precision builds only) |
 | `vela gmshToFoam` | gmshToFoam | done (ASCII formats 1, 2 and 4.1) |
 | `vela fluentMeshToFoam` | fluentMeshToFoam | done (ASCII meshes; no polyhedra) |
 | `vela datToFoam` | datToFoam | done |
@@ -5002,7 +5002,15 @@ vela snappyHexMesh [-case <dir>] [-dict <file>] [-overwrite] [-noOverwrite] [-de
 (`-decomposeParDict` is accepted and, as in a serial OpenFOAM run,
 not read; `-fileHandler` only as `uncollated`.)
 
-With `-parallel` (`mpirun -np <n> vela snappyHexMesh -parallel
+With `-parallel` and a hierarchical or simple decomposeParDict, each rank
+meshes its own processor mesh as OpenFOAM does: castellation with the load
+balancing, snapping and layer addition (the medial-axis mover, the layer
+truncation and the final balancing) run across the processor faces, and
+the log and processor meshes are OpenFOAM v2412's. Layers on cases with
+faceZones, with the layerSets or layerFields writeFlags, with the initial
+balancing (maxLocalCells reached) or needing new inter-processor patches,
+as well as the settings listed in the notice, are not meshed per rank.
+Otherwise (`mpirun -np <n> vela snappyHexMesh -parallel
 -overwrite`, as the tutorials' `runParallel` starts it) the first rank
 merges the processor meshes as reconstructParMesh does, meshes the result
 with the serial mesher and decomposes it again with the case's
