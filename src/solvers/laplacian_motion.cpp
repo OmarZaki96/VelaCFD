@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -2378,6 +2379,42 @@ void LaplacianMotionImpl<T>::constrainPoints(const PolyMesh& mesh, const MeshGeo
                     Vec3& v = pointValues_[static_cast<std::size_t>(q)];
                     v = v - u * dot(u, v);
                 }
+            }
+        }
+        // Decomposed runs: OpenFOAM's pointConstraints::constrain then syncs
+        // the points shared between processes, each copy taking the value of
+        // largest magnitude (maxMagSqrEqOp), so a fixed value on one process
+        // does not hold against a larger value from another (a point on a
+        // fixedValue patch on one side and a zeroGradient patch on the other).
+        // Ties keep the lowest process's value.
+        if (nProcPoints_ > 0) {
+            const auto n = static_cast<std::size_t>(nProcPoints_);
+            std::vector<scalar> m(n, scalar(-1));
+            for (const auto& [q, id] : procPoints_) {
+                const Vec3& v = pointValues_[static_cast<std::size_t>(q)];
+                m[static_cast<std::size_t>(id)] = std::max(m[static_cast<std::size_t>(id)], dot(v, v));
+            }
+            parallel::max(m.data(), nProcPoints_);
+            const auto me = static_cast<scalar>(parallel::myRank());
+            std::vector<scalar> who(n, -std::numeric_limits<scalar>::max());
+            for (const auto& [q, id] : procPoints_) {
+                const Vec3& v = pointValues_[static_cast<std::size_t>(q)];
+                if (dot(v, v) == m[static_cast<std::size_t>(id)]) who[static_cast<std::size_t>(id)] = -me;
+            }
+            parallel::max(who.data(), nProcPoints_);
+            std::vector<scalar> b(3 * n, scalar(0));
+            std::vector<char> done(n, 0);
+            for (const auto& [q, id] : procPoints_) {
+                const auto k = static_cast<std::size_t>(id);
+                const Vec3& v = pointValues_[static_cast<std::size_t>(q)];
+                if (done[k] || who[k] != -me || dot(v, v) != m[k]) continue;
+                done[k] = 1;
+                b[3 * k] = v.x, b[3 * k + 1] = v.y, b[3 * k + 2] = v.z;
+            }
+            parallel::sum(b.data(), static_cast<int>(b.size()));
+            for (const auto& [q, id] : procPoints_) {
+                const auto k = static_cast<std::size_t>(id);
+                pointValues_[static_cast<std::size_t>(q)] = Vec3{b[3 * k], b[3 * k + 1], b[3 * k + 2]};
             }
         }
         // Constraint patches then constrain their points to the patch plane
