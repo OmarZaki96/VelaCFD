@@ -78,4 +78,11 @@ bool pointInCell(const PolyMesh& mesh, const std::vector<std::vector<label>>& ce
 label findCell(const PolyMesh& mesh, const MeshGeometry& geo, const std::vector<std::vector<label>>& cells,
                const std::vector<label>& basePts, const Vec3& p);
 
+// fvSchemes geometry highAspectRatio (OpenFOAM v2006 and later,
+// highAspectRatioFvGeometryScheme): the face and cell centres of `geo`
+// (basic geometry) blended towards averages by the cells' aspect ratio,
+// 0 at minAspect to 1 at maxAspect. `tool` refuses coupled patches.
+void highAspectRatioGeometry(const PolyMesh& mesh, MeshGeometry& geo, scalar minAspect, scalar maxAspect,
+                             const std::string& tool);
+
 }  // namespace vela::utilities::quality

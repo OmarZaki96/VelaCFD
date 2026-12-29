@@ -322,109 +322,6 @@ void writeSetInOrder(const fs::path& dir, const std::string& cls, const std::str
     io::writeFileContents((dir / name).string(), s, o.compress);
 }
 
-// fvSchemes geometry highAspectRatio (OpenFOAM v2006 and later,
-// highAspectRatioFvGeometryScheme): the face and cell centres blended
-// towards averages (face: edge-length-weighted edge midpoints, triangles
-// their centroid; cell: face-area-weighted face averages, empty and wedge
-// faces left out) by a weight from the cell aspect ratio (2 max|Cf - C| /
-// (V / mean|Sf|), with the basic geometry), 0 at minAspect to 1 at
-// maxAspect; a face takes the larger weight of its cells. Areas and
-// volumes stay.
-void highAspectRatioGeometry(const PolyMesh& mesh, MeshGeometry& geo, scalar minAspect, scalar maxAspect) {
-    // OpenFOAM ROOTVSMALL, VSMALL, SMALL of the precision.
-    constexpr scalar rootVSmall = sizeof(scalar) == 8 ? scalar(1e-150) : scalar(1e-18);
-    constexpr scalar vSmall = sizeof(scalar) == 8 ? scalar(1e-300) : scalar(1e-37);
-    constexpr scalar small = sizeof(scalar) == 8 ? scalar(1e-15) : scalar(1e-6);
-    const label nCells = mesh.nCells, nFaces = mesh.nFaces(), nInt = mesh.nInternalFaces();
-    for (const Patch& p : mesh.patches)
-        if (isCoupledType(p.type) || p.type == "processor" || p.type == "processorCyclic")
-            io::refuse("checkMesh", "fvSchemes geometry highAspectRatio with coupled patch " + p.name);
-    auto mag = [](const Vec3& v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); };
-    // Aspect ratio (cellAspectRatio), each cell's faces as cells() has them
-    // (owned faces, then the neighbour ones).
-    std::vector<scalar> sumA(static_cast<std::size_t>(nCells), scalar(0)),
-        maxMag(static_cast<std::size_t>(nCells), scalar(0));
-    std::vector<label> nCellFaces(static_cast<std::size_t>(nCells), 0);
-    auto addFace = [&](label c, label f) {
-        sumA[c] += mag(geo.faceAreas[f]);
-        const Vec3 d = geo.faceCentres[f] - geo.cellCentres[c];
-        maxMag[c] = std::max(maxMag[c], d.x * d.x + d.y * d.y + d.z * d.z);
-        ++nCellFaces[c];
-    };
-    for (label f = 0; f < nFaces; ++f) addFace(mesh.owner[f], f);
-    for (label f = 0; f < nInt; ++f) addFace(mesh.neighbour[f], f);
-    scalar delta = maxAspect - minAspect;
-    if (delta < rootVSmall) delta = small;
-    std::vector<scalar> cellWeight(static_cast<std::size_t>(nCells));
-    for (label c = 0; c < nCells; ++c) {
-        scalar ar = 1;
-        const scalar a = sumA[c] / static_cast<scalar>(nCellFaces[c]);
-        if (a > rootVSmall) {
-            const scalar length = geo.cellVolumes[c] / a;
-            if (length > rootVSmall) ar = scalar(2) * std::sqrt(maxMag[c]) / length;
-        }
-        cellWeight[c] = std::min(std::max((ar - minAspect) / delta, scalar(0)), scalar(1));
-    }
-    std::vector<scalar> faceWeight(static_cast<std::size_t>(nFaces));
-    for (label f = 0; f < nFaces; ++f)
-        faceWeight[f] =
-            f < nInt ? std::max(cellWeight[mesh.owner[f]], cellWeight[mesh.neighbour[f]]) : cellWeight[mesh.owner[f]];
-    // Average face centres.
-    std::vector<Vec3> avgFc(static_cast<std::size_t>(nFaces));
-    for (label f = 0; f < nFaces; ++f) {
-        const label* v = mesh.face(f);
-        const label n = mesh.faceSize(f);
-        const auto& P = mesh.points;
-        if (n == 3) {
-            const Vec3 s3 = P[v[0]] + P[v[1]] + P[v[2]];
-            avgFc[f] = {(scalar(1) / scalar(3)) * s3.x, (scalar(1) / scalar(3)) * s3.y, (scalar(1) / scalar(3)) * s3.z};
-            continue;
-        }
-        scalar sA = 0;
-        Vec3 sAc{0, 0, 0};
-        for (label k = 0; k < n; ++k) {
-            const Vec3& a = P[v[k]];
-            const Vec3& b = P[v[k == n - 1 ? 0 : k + 1]];
-            const Vec3 ab = a + b;
-            const Vec3 mid{scalar(0.5) * ab.x, scalar(0.5) * ab.y, scalar(0.5) * ab.z};
-            const scalar len = mag(b - a);
-            sAc = sAc + Vec3{len * mid.x, len * mid.y, len * mid.z};
-            sA += len;
-        }
-        if (sA >= rootVSmall) {
-            avgFc[f] = {sAc.x / sA, sAc.y / sA, sAc.z / sA};
-        } else {
-            Vec3 sum{0, 0, 0};
-            for (label k = 0; k < n; ++k) sum = sum + P[v[k]];
-            avgFc[f] = {sum.x / static_cast<scalar>(n), sum.y / static_cast<scalar>(n), sum.z / static_cast<scalar>(n)};
-        }
-    }
-    // Average cell centres.
-    std::vector<Vec3> avgCc(static_cast<std::size_t>(nCells), Vec3{0, 0, 0});
-    std::vector<scalar> w(static_cast<std::size_t>(nCells), scalar(0));
-    auto addCell = [&](label c, label f) {
-        const scalar m = mag(geo.faceAreas[f]);
-        avgCc[c] = avgCc[c] + Vec3{m * avgFc[f].x, m * avgFc[f].y, m * avgFc[f].z};
-        w[c] += m;
-    };
-    for (label f = 0; f < nInt; ++f) {
-        addCell(mesh.owner[f], f);
-        addCell(mesh.neighbour[f], f);
-    }
-    for (const Patch& p : mesh.patches) {
-        if (p.type == "empty" || p.type == "wedge") continue;
-        for (label f = p.start; f < p.start + p.size; ++f) addCell(mesh.owner[f], f);
-    }
-    for (label c = 0; c < nCells; ++c)
-        if (std::abs(w[c]) > vSmall) avgCc[c] = {avgCc[c].x / w[c], avgCc[c].y / w[c], avgCc[c].z / w[c]};
-    auto blend = [](scalar wt, const Vec3& a, const Vec3& b) {
-        const scalar u = scalar(1) - wt;
-        return Vec3{u * a.x + wt * b.x, u * a.y + wt * b.y, u * a.z + wt * b.z};
-    };
-    for (label f = 0; f < nFaces; ++f) geo.faceCentres[f] = blend(faceWeight[f], geo.faceCentres[f], avgFc[f]);
-    for (label c = 0; c < nCells; ++c) geo.cellCentres[c] = blend(cellWeight[c], geo.cellCentres[c], avgCc[c]);
-}
-
 // checkMesh -parallel on one processor mesh: OpenFOAM's parallel surface
 // check sums each edge's faces over the processors (syncEdgeList): over the
 // edges coupled through processor patches, a processor face's edges matched
@@ -2365,8 +2262,8 @@ int runCheckMesh(const std::vector<std::string>& argv) {
 
                 MeshGeometry geo = computeGeometry(mesh);
                 if (geometryAspect)
-                    highAspectRatioGeometry(mesh, geo, static_cast<scalar>(geometryAspect->first),
-                                            static_cast<scalar>(geometryAspect->second));
+                    quality::highAspectRatioGeometry(mesh, geo, static_cast<scalar>(geometryAspect->first),
+                                                     static_cast<scalar>(geometryAspect->second), "checkMesh");
                 const ProcessorNeighbours procNbr = processorNeighbours(mesh, extras, pmDir, pointsDir);
                 std::cout << "\nChecking basic cellZone addressing...\n";
                 if (extras.cellZones.empty()) {

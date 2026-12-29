@@ -1,0 +1,1 @@
+- `vela snappyHexMesh` follows fvSchemes `geometry { type highAspectRatio; }` (OpenFOAM v2006 and later) in every mesh-quality check of the castellation, snap and layer stages, as OpenFOAM's fvMesh does; it was refused. airfoilWithLayers and block_with_curvature now run whole with only Vela and match OpenFOAM v2606.

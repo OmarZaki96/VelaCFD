@@ -942,8 +942,12 @@ area, empty and wedge faces left out) by a weight that goes from 0 at
 larger of its cells'); areas and volumes stay (gate checkMesh2606 case
 aspect; airfoilWithLayers' log, sets and fields are identical to v2606's).
 It is refused with coupled patches, and the other geometry types are
-refused; snappyHexMesh and the solvers refuse any geometry other than
-`basic`.
+refused. snappyHexMesh takes `highAspectRatio` too: every quality check
+of the castellation, snap and layer stages uses the blended centres, as
+OpenFOAM's fvMesh does (gate snappyHexMesh2606 case har; airfoilWithLayers'
+whole Allrun is identical to v2606's), except with the displacement motion
+solver mesh shrinker, which is refused. The solvers refuse any geometry
+other than `basic`.
 
 Times are picked as OpenFOAM's timeSelector does: constant with
 `-constant`, then every time directory (or those of `-time` /

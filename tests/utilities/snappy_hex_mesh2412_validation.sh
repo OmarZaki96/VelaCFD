@@ -51,8 +51,10 @@
 # OpenFOAM v2606 case (refs in tests/utilities/data/snappyHexMesh2606, from
 # v2606), with a region key of the ball that matches no region: v2606's
 # inverseDistance diffusivity takes the cells' distances on every patch,
-# and v2606 warns about the unused region key. Must-fail control: the same
-# case with a v2412 banner must FAIL against the v2606 reference.
+# and v2606 warns about the unused region key; and "har" (fvSchemes geometry
+# highAspectRatio, see make_case). Must-fail controls: "lap" with a v2412
+# banner and "har" with geometry basic must FAIL against the v2606
+# reference.
 #
 # Usage: tests/utilities/snappy_hex_mesh2412_validation.sh <build-dir> [work-dir]
 
@@ -67,7 +69,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/snappyHexMesh2412"
 V2606=${SNAPPY_V2606:-}
 CASES="case zone feat foil strict buf shrink lap gap inpts leak hole track curv sint split sym fzn geo dist"
-[ -n "$V2606" ] && REF="$HERE/data/snappyHexMesh2606" CASES=lap
+[ -n "$V2606" ] && REF="$HERE/data/snappyHexMesh2606" CASES="lap har"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 export VELA_SOLVER_SELECTION=exact
 
@@ -95,7 +97,7 @@ addLayers true;' grow='' free=true plate=''
     local lkey=ball relaxed=''
     local snapFeat='implicitFeatureSnap false;' fmt=ascii loc=0.57 nfs=10 nz=12 zmax=0.8 sides='' layers='nSurfaceLayers 2; } }
     expansionRatio 1.2; finalLayerThickness 0.4;' shrink='' extra='' solvers=''
-    local leaky=false feats='' keep='' sint='' expl=false top=''
+    local leaky=false feats='' keep='' sint='' expl=false top='' geometry=''
     if [ "$zone" = leak ] || [ "$zone" = hole ]; then
         # "leak": a box surface with a hole (side 0.1) in its +x face; the
         # mesh is kept inside it, so the outside point leaks in through the
@@ -233,6 +235,15 @@ addLayers false;'
         shrink='meshShrinker displacementMotionSolver; solver displacementLaplacian;
     displacementLaplacianCoeffs { diffusivity quadratic inverseDistance (ball); }'
         solvers='solvers { cellDisplacement { solver PCG; preconditioner DIC; tolerance 1e-08; relTol 0; } }'
+    elif [ "$zone" = har ] || [ "$zone" = harbasic ]; then
+        # "har" (v2606 run): the main case with four thin layers and fvSchemes
+        # geometry highAspectRatio (minAspect 1.5, maxAspect 4): every check
+        # of the castellation, snap and layers takes the blended centres;
+        # "harbasic" (its control) the same with geometry basic.
+        layers='nSurfaceLayers 4; } }
+    expansionRatio 1.0; finalLayerThickness 0.15;'
+        geometry=highAspectRatio
+        [ "$zone" = harbasic ] && geometry=basic
     elif [ "$zone" = shrink ]; then
         # "shrink": the main case with the layer shrinker
         # displacementMotionSolver moving the mesh by laplacian point
@@ -340,6 +351,7 @@ addLayers false;'
       printf '%s\n' 'ddtSchemes { default Euler; }' 'gradSchemes { default Gauss linear; }' \
           'divSchemes { default none; }' 'laplacianSchemes { default Gauss linear corrected; }' \
           'interpolationSchemes { default linear; }' 'snGradSchemes { default corrected; }'
+      [ -n "$geometry" ] && echo "geometry { type $geometry; minAspect 1.5; maxAspect 4; }"
     } > "$d/system/fvSchemes"
     { header fvSolution; echo "$solvers"; } > "$d/system/fvSolution"
     { header snappyHexMeshDict
@@ -384,7 +396,7 @@ run() {  # command, case dir
     (cd "$2" && $1 -overwrite > log.snappyHexMesh 2>&1)
 }
 
-rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/lap" "$WORK/gap" "$WORK/inpts" "$WORK/leak" "$WORK/hole" "$WORK/track" "$WORK/curv" "$WORK/sint" "$WORK/split" "$WORK/sym" "$WORK/fzn" "$WORK/geo" "$WORK/dist"
+rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/lap" "$WORK/gap" "$WORK/inpts" "$WORK/leak" "$WORK/hole" "$WORK/track" "$WORK/curv" "$WORK/sint" "$WORK/split" "$WORK/sym" "$WORK/fzn" "$WORK/geo" "$WORK/dist" "$WORK/har" "$WORK/harbasic"
 make_case "$WORK/case" 0.42
 if [ -n "$V2606" ]; then
     # (the v2606 lap case as a v2412 case)
@@ -401,6 +413,8 @@ make_case "$WORK/sym" 0.42 sym
 make_case "$WORK/buf" 0.42 buf
 make_case "$WORK/shrink" 0.42 shrink
 make_case "$WORK/lap" 0.42 lap
+make_case "$WORK/har" 0.42 har
+make_case "$WORK/harbasic" 0.42 harbasic
 make_case "$WORK/track" 0.42 track
 make_case "$WORK/curv" 0.42 curv
 make_case "$WORK/sint" 0.42 sint
@@ -415,7 +429,7 @@ make_case "$WORK/dist" 0.42 dist
 
 # Case dir -> its reference (the main case at the top, "zone" below it).
 refdir() {
-    [ -n "$V2606" ] && { echo "$REF/lap"; return; }
+    [ -n "$V2606" ] && { case "$(basename "$1")" in har | harbasic) echo "$REF/har" ;; *) echo "$REF/lap" ;; esac; return; }
     case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | lap | gap | inpts | leak | hole | track | curv | sint | split | sym | fzn | geo | dist) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac
 }
 
@@ -459,6 +473,13 @@ for c in $CASES; do
         echo "FAIL $c"; tail -3 "$WORK/$c/log.snappyHexMesh"; fail=1
     fi
 done
+if [ -n "$V2606" ]; then
+    if run "$BUILD/vela snappyHexMesh" "$WORK/harbasic" && compare "$WORK/harbasic" > /dev/null; then
+        echo "FAIL control (har with geometry basic) matched"; fail=1
+    else
+        echo "control (har with geometry basic) FAILED as expected"
+    fi
+fi
 if run "$BUILD/vela snappyHexMesh" "$WORK/control" && compare "$WORK/control" > /dev/null; then
     echo "FAIL control matched"; fail=1
 else
