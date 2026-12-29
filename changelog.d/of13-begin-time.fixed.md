@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 cases write `beginTime` in `<time>/uniform/time` (with the time value at 18 digits and OpenFOAM's blank lines) and read it back on a restart, with controlDict's `beginTime` taking precedence. runTime writes now count from it, so a run restarted from a time off the write grid writes at the same times as OpenFOAM (before, Vela counted from the restart time).

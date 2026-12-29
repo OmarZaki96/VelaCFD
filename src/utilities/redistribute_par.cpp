@@ -155,6 +155,40 @@ struct LibKey {
 };
 using LibForm = std::vector<LibKey>;
 
+// compressible::thermalBaffle1D::write (v1912 and v2412): the mixed
+// entries (value in place), the mapping entries, the owner side's thickness,
+// qs and solid, then qr.
+const LibForm& baffle1DForm(bool source = true) {
+    static const LibKey T{"type"}, V{"value"};
+    static const LibForm form = {T,
+                                 {"refValue"},
+                                 {"refGradient"},
+                                 {"valueFraction"},
+                                 {"source", "@zero", true},
+                                 V,
+                                 {"sampleMode"},
+                                 {"sampleWorld"},
+                                 {"sampleRegion"},
+                                 {"samplePatch"},
+                                 {"coupleGroup"},
+                                 {"thickness"},
+                                 {"qs"},
+                                 {"specie"},
+                                 {"equationOfState"},
+                                 {"thermodynamics"},
+                                 {"transport"},
+                                 {"qrPrevious"},
+                                 {"qr"},
+                                 {"qrRelaxation"}};
+    // (v1912's mixed condition has no source.)
+    static const LibForm noSource = [] {
+        LibForm f = form;
+        f.erase(f.begin() + 4);
+        return f;
+    }();
+    return source ? form : noSource;
+}
+
 const std::map<std::string, LibForm>& libraryForms() {
     static const LibKey T{"type"}, V{"value"};
     // A scalar entry (written at the write precision), default `def`.
@@ -276,6 +310,8 @@ const std::map<std::string, LibForm>& libraryForms() {
          {T, {"refValue", "@value", true}, {"refGradient", "@zero", true}, {"valueFraction", "@one", true}, V}},
         // Without refValue in the file all three are reset and value = 0.
         {"greyDiffusiveRadiation", mixedRadiation},
+        {"compressible::thermalBaffle1D<hConstSolidThermoPhysics>", baffle1DForm(false)},
+        {"compressible::thermalBaffle1D<hPowerSolidThermoPhysics>", baffle1DForm(false)},
         {"greyDiffusiveRadiation+ref", {T, {"refValue"}, {"refGradient"}, {"valueFraction"}, V}},
     };
     return forms;
@@ -333,6 +369,10 @@ const std::map<std::string, LibForm>& libraryForms2412() {
           {"boundNut", "0", false, true, true},
           {"z0", "@patchFunction1"},
           V}},
+        {"compressible::thermalBaffle1D<hConstSolidThermoPhysics>", baffle1DForm()},
+        {"compressible::thermalBaffle1D<hPowerSolidThermoPhysics>", baffle1DForm()},
+        // (acousticWaveTransmissive::write: advectiveSpeed, then the value.)
+        {"acousticWaveTransmissive", {T, LibKey{"advectiveSpeed", nullptr, false, false, false, true}, V}},
         {"epsilonWallFunction",
          {T,
           blending,
@@ -418,6 +458,15 @@ void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<d
             io::refuse(tool, where + ": " + pd.type + " blending " + b);
     }
     std::string formName = pd.type;
+    if (pd.type.rfind("compressible::thermalBaffle1D", 0) == 0) {
+        // (Written by createBaffles or a solver: the mixed entries are
+        // there; a hand-written file gets them from the constructor.)
+        for (const char* k : {"refValue", "refGradient", "valueFraction", "sampleMode"})
+            if (!pd.dict.findEntry(k, false, false))
+                io::refuse(tool, where + ": " + pd.type + " without " + k + " (createBaffles writes it)");
+        for (const char* k : {"offsetMode", "offset", "offsets", "distance", "sampleDatabase"})
+            if (pd.dict.findEntry(k, false, false)) io::refuse(tool, where + ": " + pd.type + " with " + k);
+    }
     if (pd.type == "MarshakRadiation" || pd.type == "greyDiffusiveRadiation") {
         // writeEntryIfDifferent("T") comes after the value.
         if (const io::Entry* t = pd.dict.findEntry("T", false, false);
@@ -511,7 +560,10 @@ void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<d
             out.set(key, e->dict());
         } else if (k.boolean) {
             const io::TokenList& ts = e->stream();
-            const std::string w = ts.size() == 1 ? ts[0].text : "";
+            // (A number reads as a switch: 0 off, anything else on.)
+            const std::string w = ts.size() != 1     ? ""
+                                  : ts[0].isNumber() ? (ts[0].number() != 0 ? "1" : "0")
+                                                     : ts[0].text;
             const bool on = w == "true" || w == "on" || w == "yes" || w == "y" || w == "1";
             const bool off = w == "false" || w == "off" || w == "no" || w == "n" || w == "0" || w == "none";
             if (!on && !off) io::refuse(tool, where + ": " + key + " is not a switch");

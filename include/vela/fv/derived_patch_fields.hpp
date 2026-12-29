@@ -563,6 +563,7 @@ private:
     std::unique_ptr<CodedPatchFunction1<scalar>> hCoded_;
     std::string fieldName_;
     scalar area_ = 0, solidRes_ = 0;
+    scalar emissivity_ = 0, relaxation_ = 1;
 };
 
 // partialSlip (vectors): value = valueFraction*refValue + (1 -
@@ -879,6 +880,12 @@ public:
     bool assignable() const override { return true; }
     void assign(const Vec3* values, Vec3* boundary) const override;
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    // The mixed modes keep the file's value until their first evaluation
+    // (OpenFOAM's dictionary constructor sets valueFraction 0 and leaves
+    // the read value): explicit terms of the first momentum equation (the
+    // gradient in the stress) see it, while the matrix uses the updated
+    // coefficients.
+    bool initialValueFromFile() const override { return mixed(); }
 
     // Public for nvcc.
     Mode mode_;
@@ -980,6 +987,10 @@ public:
     std::unique_ptr<Function1<scalar>> flowRate_;
     bool fileValue_ = false;
     scalar area_ = 0;
+    // massFlowRate: the density field's name (rho) or the constant rhoOutlet.
+    bool mass_ = false;
+    std::string rhoName_ = "rho";
+    scalar rhoOutlet_ = -1;
 };
 
 // variableHeightFlowRateInletVelocity: U = n avgU alpha with alpha the
@@ -1140,6 +1151,31 @@ private:
     std::unique_ptr<Function1<scalar>> axial_, radial_, tangential_;
 };
 
+// swirlFlowRateInletVelocity: a flow rate through the patch plus a swirl
+// about an axis (default: the patch's inward mean normal through its
+// centroid). OpenFOAM.com (v1912, v2412, v2606): U = -n Q/A (divided by
+// the face density with a mass flux) + axis x (omega (Cf - origin)), from
+// `flowRate` and `rpm`. Foundation (OpenFOAM 13, 14): U = Q/sum(rho |Sf|)
+// axis + radialVelocity rHat + tangentialVelocity (axis x rHat), from
+// volumetricFlowRate or massFlowRate, radialVelocity and omega/rpm or
+// tangentialVelocity (Function2 of time and radius: constant forms only).
+class SwirlFlowRateInletVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    SwirlFlowRateInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool updateOnConstruction() const override { return evaluateAtStart_; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    bool foundation_ = false, evaluateAtStart_ = false;
+    Vec3 origin_{}, axis_{};
+    std::unique_ptr<Function1<scalar>> flowRate_, rpm_;
+    std::string phiName_ = "phi", rhoName_ = "rho";
+    // Foundation: mass flow rate, constant density, radial and tangential
+    // speeds (tangential_ < 0 slot unused when omega/rpm is given).
+    bool mass_ = false, omegaGiven_ = false, rpmUnits_ = false;
+    scalar rhoInlet_ = -1, radial_ = 0, tangential_ = 0;
+};
+
 // pressurePIDControlInletVelocity (OpenFOAM's
 // pressurePIDControlInletVelocityFvPatchVectorField): a uniform inlet
 // velocity -n Q/A whose flow rate Q holds the area-averaged pressure drop
@@ -1222,6 +1258,11 @@ private:
     bool initialValueFromFile() const override { return !initProfile_ && MixedPatchField<T>::initialValueFromFile(); }
     scalar kappa_ = scalar(0.41), Cmu_ = scalar(0.09), C1_ = 0, C2_ = 1;
     bool v2412_ = false, initProfile_ = false;
+    // OpenFOAM 14's atmosphericBoundaryLayer* conditions: U from
+    // max(z - zGround + z0, z0), and with Ulower the offsets (Ulower added
+    // to U; kLower and epsilonLower below the ground).
+    bool of14_ = false, offset_ = false;
+    scalar Ulower_ = 0, kLower_ = 0, epsilonLower_ = 0;
     std::vector<double> z0_, zGround_;
     std::vector<Vec3> Cf_;
     Vec3 ppMin_{};
@@ -1257,9 +1298,11 @@ template <class T>
 class FixedMeanPatchField : public MixedPatchField<T> {
 public:
     FixedMeanPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool outletInlet = false);
-    bool initialValueFromFile() const override { return true; }
-    // fixedMean without a "value" entry is evaluated at construction
-    // (OpenFOAM 13; v1912 requires the entry).
+    // The file's value stays until the first update, unless the condition
+    // was evaluated when constructed.
+    bool initialValueFromFile() const override { return !evaluateAtStart_; }
+    // fixedMean is evaluated at construction without a "value" entry, and
+    // always in OpenFOAM 13/14 (v1912/v2412 keep the entry).
     bool updateOnConstruction() const override { return evaluateAtStart_; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
@@ -1277,6 +1320,7 @@ class UniformFixedGradientPatchField : public MixedPatchField<T> {
 public:
     UniformFixedGradientPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec);
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    bool initialValueFromFile() const override;  // v2412 keeps the value entry
 
     std::unique_ptr<Function1<T>> gradient_;
 };
@@ -1856,11 +1900,13 @@ public:
     Wave13PatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, const char* typeName);
     ~Wave13PatchField() override;
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    bool updateOnConstruction() const override { return fromCells_; }
     void valueInternalCoeffs(T* out) const override;
     void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
 
 private:
     void updateValues(double t);
+    bool fromCells_ = false;  // OpenFOAM 14 waveAlpha/waveVelocity without a value
     bool liquid_ = true;
     std::string phiName_ = "phi";
     Array<scalar> outflow_;  // pos0(phi) per face

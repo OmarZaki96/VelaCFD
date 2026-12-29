@@ -247,9 +247,10 @@ SpalartAllmarasDES::SpalartAllmarasDES(const ModelContext& mc, const io::Turbule
             d_.usefP2 = c.getOrDefault<bool>("usefP2", false);
         }
     }
-    if (!nutkPatches_.empty())
+    if (!nutkPatches_.empty() || !nutkRoughPatches_.empty() || !nutkAtmRoughPatches_.empty())
         io::refuse("nutkWallFunction", type() +
-                                           ": nutkWallFunction (with the DES k) is not implemented; use "
+                                           ": the k-based wall functions (nutkWallFunction, nutkRoughWallFunction, "
+                                           "nutkAtmRoughWallFunction) with the DES k are not implemented; use "
                                            "nutUSpaldingWallFunction or nutLowReWallFunction");
     les_ = props.dict.subDict("LES");
     if (d_.zdes) updateWallNormals();

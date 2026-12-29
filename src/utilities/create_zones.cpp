@@ -1498,6 +1498,87 @@ std::vector<double> cellInsideFractions(const PolyMesh& m, const std::vector<dou
 
 }  // namespace
 
+namespace {
+// A Function2 of OpenFOAM 14's atmosphericBoundaryLayerProperties (z0,
+// zGround): constant values only.
+double ablConstant(const io::Dictionary& d, const std::string& key, const std::string& where) {
+    const io::Entry* e = d.findEntry(key);
+    if (!e) io::refuse("fieldFunction", where + ": " + key + " is missing");
+    std::vector<io::Token> t(e->stream().begin(), e->stream().end());
+    if (t.size() == 2 && t[0].isWord() && (t[0].text == "constant" || t[0].text == "uniform") && t[1].isNumber())
+        return t[1].number();
+    if (t.size() == 1 && t[0].isNumber()) return t[0].number();
+    io::refuse("fieldFunction", where + ": " + key + " is not a constant (only constant Function2s are supported)");
+    return 0;
+}
+
+// OpenFOAM 14's atmospheric boundary layer (constant/
+// atmosphericBoundaryLayerProperties): U, k, epsilon or z0 at the cell
+// centres or a patch's face centres.
+std::vector<double> atmosphericBoundaryLayerValues(const std::string& caseDir, const std::string& region,
+                                                   const std::string& path, const io::Dictionary& spec,
+                                                   const std::string& type, int nComp, const PolyMesh& mesh,
+                                                   label start, label size, bool onPatch) {
+    if (const io::Entry* e = spec.findEntry("libs")) e->markUsed();
+    const bool isU = type == "atmosphericBoundaryLayerVelocity";
+    const bool isK = type == "atmosphericBoundaryLayerTurbulentKineticEnergy";
+    const bool isEps = type == "atmosphericBoundaryLayerTurbulentEpsilon";
+    const bool isZ0 = type == "atmosphericBoundaryLayerZ0";  // the nut wall function's z0
+    const bool isZGround = type == "atmosphericBoundaryLayerZGround";
+    if (!isU && !isK && !isEps && !isZ0 && !isZGround)
+        io::refuse("fieldFunction", path + ": field function " + type + " is not supported");
+    if (nComp != (isU ? 3 : 1)) io::refuse("fieldFunction", path + ": " + type + " on a field of the wrong type");
+    io::ParseOptions popts;
+    popts.caseDir = caseDir;
+    const fs::path file = fs::path(caseDir) / "constant" / region / "atmosphericBoundaryLayerProperties";
+    if (!fs::exists(file)) io::refuse("fieldFunction", path + ": " + type + " needs " + file.string());
+    const io::Dictionary d = io::readDictionary(file.string(), popts);
+    const std::string where = file.string();
+    const auto unit = [&](const char* key) {
+        const std::vector<double> v = d.get<std::vector<double>>(key);
+        if (v.size() != 3) throw std::runtime_error(where + ": " + key + " must be a vector");
+        const double m = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        if (m < 1e-15) throw std::runtime_error(where + ": magnitude of " + key + " must be greater than zero");
+        return std::array<double, 3>{v[0] / m, v[1] / m, v[2] / m};
+    };
+    const std::array<double, 3> flowDir = unit("flowDir"), zDir = unit("zDir");
+    const double kappa = d.getOrDefault<double>("kappa", 0.41);
+    const double Cmu = d.getOrDefault<double>("Cmu", 0.09);
+    const double Uref = d.get<double>("Uref");
+    const double Zref = d.get<double>("Zref");
+    const double z0 = ablConstant(d, "z0", where);
+    const double zGround = ablConstant(d, "zGround", where);
+    const bool offset = d.found("Ulower");
+    const double Ulower = d.getOrDefault<double>("Ulower", 0);
+    const double kLower = d.getOrDefault<double>("kLower", 0);
+    const double epsilonLower = d.getOrDefault<double>("epsilonLower", 0);
+    const double Ustar = kappa * Uref / std::log((Zref + z0) / z0);
+    const MeshGeometry geo = computeGeometry(mesh);
+    const auto n = static_cast<std::size_t>(size);
+    std::vector<double> v(n * static_cast<std::size_t>(nComp));
+    for (std::size_t i = 0; i < n; ++i) {
+        const Vec3 x = onPatch ? geo.faceCentres[static_cast<std::size_t>(start) + i] : geo.cellCentres[i];
+        const double z = zDir[0] * x.x + zDir[1] * x.y + zDir[2] * x.z;
+        const double zmg = z - zGround;
+        if (isU) {
+            // flowDir*Un (+ flowDir*Ulower), as OpenFOAM 14 forms it.
+            const double Un = (Ustar / kappa) * std::log(std::max(z - zGround + z0, z0) / z0);
+            for (std::size_t k = 0; k < 3; ++k)
+                v[3 * i + k] = offset ? flowDir[k] * Un + flowDir[k] * Ulower : flowDir[k] * Un;
+        } else if (isK) {
+            const double kv = Ustar * Ustar / std::sqrt(Cmu);
+            v[i] = offset ? (zmg >= 0 ? kv : kLower) : kv;
+        } else if (isEps) {
+            const double ev = Ustar * Ustar * Ustar / (kappa * (zmg + z0));
+            v[i] = offset ? (zmg >= 0 ? ev : epsilonLower) : ev;
+        } else {
+            v[i] = isZ0 ? z0 : zGround;
+        }
+    }
+    return v;
+}
+}  // namespace
+
 void registerZonalInternalField() {
     io::setInternalFieldFunction([](const std::string& path, const io::Dictionary& spec, int nComp,
                                     const std::string& patch, std::vector<double>& values) {
@@ -1512,6 +1593,23 @@ void registerZonalInternalField() {
         }
         // (OpenFOAM 14's wave field functions: the waves at the file's time.)
         const std::string type = spec.getOrDefault<std::string>("type", "zonal");
+        // The atmospheric boundary layer as a patch value (the inlet's
+        // condition), and its z0/zGround (the rough-wall nut condition).
+        if (type.rfind("atmosphericBoundaryLayer", 0) == 0 &&
+            (!patch.empty() || type == "atmosphericBoundaryLayerZ0" || type == "atmosphericBoundaryLayerZGround")) {
+            const PolyMesh mesh = io::readPolyMesh((caseDir / "constant" / region / "polyMesh").string());
+            label start = 0, size = mesh.nCells;
+            if (!patch.empty()) {
+                const auto it = std::find_if(mesh.patches.begin(), mesh.patches.end(),
+                                             [&](const Patch& p) { return p.name == patch; });
+                if (it == mesh.patches.end()) throw std::runtime_error(path + ": no patch " + patch + " in the mesh");
+                start = it->start;
+                size = it->size;
+            }
+            values = atmosphericBoundaryLayerValues(caseDir.string(), region, path, spec, type, nComp, mesh, start,
+                                                    size, !patch.empty());
+            return;
+        }
         if (type == "atmosphericBoundaryLayerVelocity" || type == "atmosphericBoundaryLayerTurbulentKineticEnergy" ||
             type == "atmosphericBoundaryLayerTurbulentEpsilon" || type == "atmosphericBoundaryLayerWallCoeffs") {
             // OpenFOAM 14's atmospheric boundary layer field functions: the
@@ -1758,8 +1856,8 @@ void registerZonalInternalField() {
         // The internal field (cells), or a patch's faces.
         label start = 0, size = mesh.nCells;
         if (!patch.empty()) {
-            const auto it = std::find_if(mesh.patches.begin(), mesh.patches.end(),
-                                         [&](const Patch& p) { return p.name == patch; });
+            const auto it =
+                std::find_if(mesh.patches.begin(), mesh.patches.end(), [&](const Patch& p) { return p.name == patch; });
             if (it == mesh.patches.end()) throw std::runtime_error(path + ": no patch " + patch + " in the mesh");
             start = it->start;
             size = it->size;
@@ -1774,7 +1872,9 @@ void registerZonalInternalField() {
                 // Zonal: the generator's own zoneType if it has one, else
                 // cells (faces for a patch field).
                 const GeneratedZone g = generateZone(mesh, extras, e->keyword(), zd, caseDir.string(),
-                                                     zd.found("zoneType") ? nullptr : patch.empty() ? "cell" : "face");
+                                                     zd.found("zoneType") ? nullptr
+                                                     : patch.empty()      ? "cell"
+                                                                          : "face");
                 const std::vector<double> v = readValue(zd, "value");
                 const auto set = [&](label i) {
                     for (std::size_t k = 0; k < nc; ++k) values[static_cast<std::size_t>(i) * nc + k] = v[k];

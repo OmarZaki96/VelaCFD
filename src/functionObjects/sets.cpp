@@ -20,6 +20,7 @@
 #include <type_traits>
 
 #include "../utilities/coupled_order13.hpp"
+#include "../utilities/foam_tri_geometry.hpp"
 #include "../utilities/tri_surface_io.hpp"
 #include "ensight_file.hpp"
 #include "iso_surface_cell.hpp"
@@ -2073,8 +2074,10 @@ void Surfaces::build() {
             type == "sampledMeshedSurface") {
             // v2412 renamed it meshedSurface (sampledMeshedSurface) and
             // added maxDistance/defaultValue and boundary patches.
-            for (const char* k : {"maxDistance", "defaultValue", "patches"})
-                if (d.found(k)) io::refuse("functionObjects", d.path() + "/" + k + ": " + type + " " + k);
+            if (d.found("patches")) io::refuse("functionObjects", d.path() + "/patches: " + type + " patches");
+            if (!io::v2412Dialect())
+                for (const char* k : {"maxDistance", "defaultValue"})
+                    if (d.found(k)) io::refuse("functionObjects", d.path() + "/" + k + ": " + type + " " + k);
             d.findEntry("keepIds");  // face ids kept or not: the sampled values are the same
             buildTriSurface(e->keyword(), d);
             continue;
@@ -2537,8 +2540,31 @@ void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d)
         io::refuse("functionObjects",
                    d.path() + ": sampledTriSurfaceMesh source " + source + " is not implemented (cells, insideCells)");
     }
-    if (d.getOrDefault<bool>("interpolate", false))
+    const bool interpolate = d.getOrDefault<bool>("interpolate", false);
+    if (interpolate && !io::v2412Dialect())
         io::refuse("functionObjects", d.path() + ": sampledTriSurfaceMesh with interpolate true");
+    // v2412: faces whose nearest cell centre is maxDistance or farther away
+    // keep their place but sample the defaultValue (sampledMeshedSurface).
+    double maxDist2 = std::numeric_limits<double>::max();
+    if (const io::Entry* m = d.findEntry("maxDistance")) {
+        (void)m;
+        const double md = static_cast<double>(d.get<scalar>("maxDistance"));
+        maxDist2 = md * md;
+    }
+    std::map<std::string, std::vector<double>> defaults;
+    if (d.found("defaultValue")) {
+        for (const io::Entry* e : d.subDict("defaultValue").entries()) {
+            const io::Dictionary& dv = d.subDict("defaultValue");
+            std::vector<double> v;
+            try {
+                v = {static_cast<double>(dv.get<scalar>(e->keyword()))};
+            } catch (const std::exception&) {
+                const Vec3 x = dv.get<Vec3>(e->keyword());
+                v = {static_cast<double>(x.x), static_cast<double>(x.y), static_cast<double>(x.z)};
+            }
+            defaults[e->keyword()] = v;
+        }
+    }
     const std::string surf = d.get<std::string>("surface");
     namespace fs = std::filesystem;
     const fs::path path = fs::path(host.caseRef().constantDir()) / "triSurface" / surf;
@@ -2718,6 +2744,104 @@ void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d)
     st.cells = cells;
     st.nFaces = parallel::sum(static_cast<long long>(cells.size()));
     s.faces.assign(cells);
+    std::vector<char> far(order.size(), 0);
+    bool anyFar = false;
+    for (std::size_t j = 0; j < order.size(); ++j) {
+        far[j] = nearD2[order[j]] >= maxDist2 ? 1 : 0;
+        anyFar = anyFar || far[j];
+    }
+    if (anyFar) s.faceDefault = far;
+    s.defaultValues = std::move(defaults);
+    if (interpolate) {
+        // v2412 sampleOnPoints: per surface point the cell of the last face
+        // using it; with source cells a point outside that cell (its face
+        // planes) moves to the nearest point on the cell's faces.
+        if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
+        // interpolationScheme cell: every point takes its cell's value.
+        // v2412 sampledSurfaces: interpolationScheme is the point scheme
+        // (default cellPoint; sampleScheme is the face one).
+        const std::string ps = dict_.getOrDefault<std::string>("interpolationScheme", "cellPoint");
+        const bool cellValues = ps == "cell";
+        if (ps != "cellPoint" && !cellValues) {
+            io::notices().approximated(dict_.sourceName(), "functions/" + name_ + "/interpolationScheme",
+                                       "surfaces: point values are interpolated with cellPoint, not " + ps);
+        }
+        const PolyMesh& mesh = host.polyMesh();
+        const MeshGeometry& g = cellPoint_->geometry();
+        const auto& cfo = cellPoint_->cellFaceOffsets();
+        const auto& cfs = cellPoint_->cellFaces();
+        std::vector<label> pointFace(s.geomPoints.size(), -1);
+        for (std::size_t j = 0; j < order.size(); ++j)
+            for (int v = 0; v < 3; ++v)
+                pointFace[static_cast<std::size_t>(s.conn[3 * j + static_cast<std::size_t>(v)])] =
+                    static_cast<label>(j);
+        s.interpolate = true;
+        s.cutPoints = s.geomPoints;
+        s.pointCellWeights.assign(s.geomPoints.size(), CellPointInterpolation::Weights{});
+        s.pointDefault.assign(s.geomPoints.size(), 0);
+        for (std::size_t i = 0; i < s.geomPoints.size(); ++i) {
+            const std::size_t j = static_cast<std::size_t>(pointFace[i]);
+            const label c = far[j] ? -1 : cells[j];
+            if (c < 0) {
+                s.pointDefault[i] = 1;
+                continue;
+            }
+            Vec3 x = s.geomPoints[i];
+            if (source == "cells") {
+                bool inside = true;
+                for (label q = cfo[static_cast<std::size_t>(c)]; q < cfo[static_cast<std::size_t>(c) + 1]; ++q) {
+                    const label f = cfs[static_cast<std::size_t>(q)];
+                    const scalar a =
+                        dot(g.faceAreas[static_cast<std::size_t>(f)], x - g.faceCentres[static_cast<std::size_t>(f)]);
+                    if (mesh.owner[static_cast<std::size_t>(f)] == c ? a > 0 : a < 0) {
+                        inside = false;
+                        break;
+                    }
+                }
+                if (!inside) {
+                    // face::nearestPoint: the triangle itself, else the fan
+                    // of triangles (point, next point, face centre).
+                    double best = std::numeric_limits<double>::max();
+                    Vec3 bp = x;
+                    for (label q = cfo[static_cast<std::size_t>(c)]; q < cfo[static_cast<std::size_t>(c) + 1]; ++q) {
+                        const label f = cfs[static_cast<std::size_t>(q)];
+                        const label* fv = mesh.face(f);
+                        const label nv = mesh.faceSize(f);
+                        const auto P = [&](label k) { return mesh.points[static_cast<std::size_t>(fv[k])]; };
+                        Vec3 h = P(0);
+                        double hd = std::numeric_limits<double>::max();
+                        if (nv == 3) {
+                            h = utilities::trigeom::triNearest(P(0), P(1), P(2), x);
+                            hd = static_cast<double>(mag(h - x));
+                        } else {
+                            const Vec3 ctr = g.faceCentres[static_cast<std::size_t>(f)];
+                            for (label k = 0; k < nv; ++k) {
+                                const Vec3 t = utilities::trigeom::triNearest(P(k), P((k + 1) % nv), ctr, x);
+                                const double td = static_cast<double>(mag(t - x));
+                                if (td < hd) {
+                                    hd = td;
+                                    h = t;
+                                }
+                            }
+                        }
+                        if (hd < best) {
+                            best = hd;
+                            bp = h;
+                        }
+                    }
+                    x = bp;
+                }
+            }
+            if (cellValues) {
+                CellPointInterpolation::Weights w;
+                w.cell = c;
+                w.w[0] = 1;
+                s.pointCellWeights[i] = w;
+            } else {
+                s.pointCellWeights[i] = cellPoint_->weights(x, c);
+            }
+        }
+    }
     if (d.getOrDefault<bool>("store", dict_.getOrDefault<bool>("store", false)))
         host.functionObjectSurfaces[name_ + "." + name] = std::move(st);
     surfaces_.push_back(std::move(s));
@@ -3895,6 +4019,12 @@ void Surfaces::write() {
                     r[0] = x.x;
                     r[1] = x.y;
                     r[2] = x.z;
+                    if (!s.pointDefault.empty() && s.pointDefault[static_cast<std::size_t>(k)]) {
+                        const auto dv = s.defaultValues.find(field);
+                        for (std::size_t c = 0; c < nc; ++c)
+                            r[3 + c] = dv != s.defaultValues.end() && c < dv->second.size() ? dv->second[c] : 0.0;
+                        continue;
+                    }
                     if (sfld) {
                         r[3] = static_cast<double>(CellPointInterpolation::interpolate(w, sc, sPts));
                     } else {
@@ -4091,6 +4221,15 @@ void Surfaces::write() {
                         r[0] = h[static_cast<std::size_t>(k)].x;
                         r[1] = h[static_cast<std::size_t>(k)].y;
                         r[2] = h[static_cast<std::size_t>(k)].z;
+                    }
+                }
+                if (!s.faceDefault.empty()) {
+                    const auto dv = s.defaultValues.find(field);
+                    for (label k = 0; k < n; ++k) {
+                        if (!s.faceDefault[static_cast<std::size_t>(k)]) continue;
+                        double* r = rows.data() + static_cast<std::size_t>(k) * width + 3;
+                        for (std::size_t c = 0; c < nc; ++c)
+                            r[c] = dv != s.defaultValues.end() && c < dv->second.size() ? dv->second[c] : 0.0;
                     }
                 }
             }
