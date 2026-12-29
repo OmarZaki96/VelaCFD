@@ -762,7 +762,18 @@ PrghPermeableAlphaTotalPressurePatchField::PrghPermeableAlphaTotalPressurePatchF
     : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, permeablePressureSpec(ctx, patchi, spec),
                               "prghPermeableAlphaTotalPressure") {
     const io::Dictionary& d = *spec.dict;
-    toDevice(p0_, readPatchValues<scalar>(d, "p", size_), size_);
+    // p is a PatchFunction1: a field (uniform/nonuniform, as written in
+    // the case), or a Function1 of time (v2412 writes the processor files'
+    // "uniform 0" as "constant 0").
+    const io::Entry* pe = d.findEntry("p");
+    const bool field = pe && pe->isStream() && !pe->stream().empty() &&
+                       (pe->stream().front().isWord("uniform") || pe->stream().front().isWord("nonuniform"));
+    if (field) {
+        toDevice(p0_, readPatchValues<scalar>(d, "p", size_), size_);
+    } else {
+        p0Fn_ = Function1<scalar>::New("p", d);
+        fillArray(p0_, size_, p0Fn_->value(ctx.registry().time()));
+    }
     phiName_ = word(d, "phi", "phi");
     rhoName_ = word(d, "rho", "rho");
     UName_ = word(d, "U", "U");
@@ -776,6 +787,7 @@ void PrghPermeableAlphaTotalPressurePatchField::updateSnGrad() {
     if (!r.hasGravity())
         throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": " + type() +
                                  " needs a solver with gravity (p_rgh)");
+    if (p0Fn_) fillArray(p0_, size_, p0Fn_->value(r.time()));
     const PatchUpdateArgs none{};
     prghTotalPressureKernel(ctx_.mesh().view(), start_, size_, p0_.data(), patchValues(rhoName_),
                             patchFlux(none, phiName_), patchVectorValues(UName_), r.gravity(),

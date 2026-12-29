@@ -1,0 +1,1 @@
+- v2412 `prghPermeableAlphaTotalPressure` reads `p` as the PatchFunction1 it is (a Function1 of time such as `constant 0`, or a field). Vela's own and v2412's decomposed processor files write it as `constant 0`, which Vela refused, so `damBreakPermeable` failed on 2 ranks; it now matches v2412 (1e-13).

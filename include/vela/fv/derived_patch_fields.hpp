@@ -305,6 +305,7 @@ public:
 
 private:
     Array<scalar> p0_;
+    std::unique_ptr<Function1<scalar>> p0Fn_;  // p given as a Function1
     std::string phiName_, rhoName_, UName_, alphaName_;
     double alphaMin_ = 1;
 };
