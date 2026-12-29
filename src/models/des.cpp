@@ -353,7 +353,7 @@ void SpalartAllmarasDES::zdesFd(const fv::volTensorField& gradU, scalar* out, sc
 
 void SpalartAllmarasDES::meshMoved() {
     SpalartAllmaras::meshMoved();
-    if (d_.zdes) updateWallNormals();
+    if (d_.zdes && wallDistMoveDue(mc_)) updateWallNormals();
     desDeltas(mc_, les_, mode_, type(), delta_, hmax_);
     if (vanDriest_) vanDriest_ = std::make_unique<VanDriestDelta>(mc_, les_, type());
     if (vortDelta_) {

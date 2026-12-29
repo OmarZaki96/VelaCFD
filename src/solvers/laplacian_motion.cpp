@@ -643,6 +643,11 @@ public:
     void setCoupledDiffusivityMesh(const FvMesh& fvMesh, const std::vector<Patch>& patches) {
         diffFv_ = &fvMesh;
         diffPatches_ = patches;
+        shareWallDist();
+    }
+    ~LaplacianMotionImpl() override {
+        models::setMotionWallDistPatches(&ctx_.mesh(), this, nullptr);
+        if (diffFv_) models::setMotionWallDistPatches(diffFv_, this, nullptr);
     }
     void setSolidBody(const fv::MeshMotion& m) {
         solidBody_ = &m;
@@ -684,6 +689,17 @@ private:
         PolyMesh mesh;
     };
     mutable WaveMesh waveMesh_;
+    // OpenFOAM v1912/v2412: the inverseDistance diffusivity makes the mesh's
+    // one wallDist object (see models::setMotionWallDistPatches), which
+    // updateInterval (fvSchemes patchDist) may keep between moves.
+    void shareWallDist();
+    mutable models::WallDistance waveY_;
+    mutable std::uint64_t waveYTopology_ = ~std::uint64_t(0);
+    mutable label waveYCells_ = -1;
+    bool waveDue_ = true;          // this move recomputes the distance
+    bool waveMoved_ = false;       // newPoints ran before
+    long long waveMoveIndex_ = 0;  // the time index of the last newPoints
+    const fv::FvSchemes* waveSchemes_ = nullptr;
 
     const fv::FvContext& ctx_;
     const FvMesh* diffFv_ = nullptr;
@@ -901,6 +917,7 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         const io::TokenList& t = e->stream();
         std::size_t i = 0;
         diffusivity_ = parseDiffusivity(t, i, coeffs.path() + "/diffusivity", patches);
+        shareWallDist();
         // OpenFOAM's motionDiffusivity::New reads what the model needs and
         // leaves the rest of the stream unread, silently (the overset
         // tutorials have "uniform 1"): a quiet unread notice, which -strict
@@ -1837,6 +1854,15 @@ void LaplacianMotionImpl<T>::updatePointBoundary(double t, double deltaT, const 
 }
 
 template <class T>
+void LaplacianMotionImpl<T>::shareWallDist() {
+    if (io::foundationDialect() || io::foundationLegacy()) return;
+    const Diffusivity* d = &diffusivity_;
+    while (d && d->type != "inverseDistance") d = d->base.get();
+    if (!d) return;
+    models::setMotionWallDistPatches(diffFv_ ? diffFv_ : &ctx_.mesh(), this, &d->patches);
+}
+
+template <class T>
 const PolyMesh& LaplacianMotionImpl<T>::waveMesh(const Diffusivity& d, const PolyMesh& mesh) const {
     WaveMesh& w = waveMesh_;
     const std::uint64_t topology = ctx_.mesh().topologyVersion();
@@ -1961,7 +1987,26 @@ std::vector<scalar> LaplacianMotionImpl<T>::diffusivityValues(const Diffusivity&
         for (const Patch& p : mesh.patches)
             if (std::find(d.patches.begin(), d.patches.end(), p.name) != d.patches.end())
                 for (label f = p.start; f < p.start + p.size; ++f) listed[static_cast<std::size_t>(f - nIn)] = 1;
-        const models::WallDistance y = models::meshWaveWallDistance(m, pg, !of13, cp.empty() ? nullptr : &cp);
+        // v1912/v2412: the mesh's wallDist object, which this diffusivity
+        // makes (fvSchemes patchDist: correctWalls, updateInterval); between
+        // its updates the old distance stays (interpolated with the current
+        // weights).
+        const io::Dictionary* pd = !of13 && waveSchemes_ ? waveSchemes_->dict().findDict("patchDist") : nullptr;
+        const bool correctWalls = !of13 && (!pd || pd->getOrDefault<bool>("correctWalls", true));
+        if (pd) {
+            const std::string method = pd->getOrDefault<std::string>("method", "meshWave");
+            if (method != "meshWave")
+                io::refuse("dynamicMesh", "fvSchemes patchDist method " + method +
+                                              " for the inverseDistance diffusivity (only meshWave is supported)");
+            (void)pd->getOrDefault<bool>("nRequired", false);
+        }
+        const std::uint64_t topology = ctx_.mesh().topologyVersion();
+        if (of13 || waveDue_ || waveYTopology_ != topology || waveYCells_ != mesh.nCells) {
+            waveY_ = models::meshWaveWallDistance(m, pg, correctWalls, cp.empty() ? nullptr : &cp);
+            waveYTopology_ = topology;
+            waveYCells_ = mesh.nCells;
+        }
+        const models::WallDistance& y = waveY_;
         std::vector<scalar> yf(nF);
         for (label f = 0; f < mesh.nFaces(); ++f)
             yf[f] = f < nIn                                                         ? interpolate(y.cells, f)
@@ -2472,6 +2517,16 @@ std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double
                                                     const MotionSolveServices& services) {
     deltaT_ = deltaT;
     services_ = &services;
+    // OpenFOAM recomputes the wall distance in the mesh moves of the steps
+    // whose index updateInterval divides; the move since the last call was
+    // made in that call's step.
+    {
+        const long long index = ctx_.registry().timeIndex();
+        waveDue_ = !waveMoved_ || models::wallDistUpdateDue(schemes.dict().findDict("patchDist"), waveMoveIndex_);
+        waveMoved_ = true;
+        waveMoveIndex_ = index;
+        waveSchemes_ = &schemes;
+    }
     updatePointBoundary(t, deltaT, mesh, true, services.host);
     if constexpr (kVector) {
         if (layeredMode_) return layeredPoints(mesh);
@@ -2989,6 +3044,25 @@ std::unique_ptr<LaplacianMotion> LaplacianMotion::NewOwnMesh(const PolyMesh& mes
                                                              const io::Dictionary& coeffs,
                                                              const std::vector<std::string>& pointPatchTypes) {
     return std::make_unique<OwnMeshLaplacianMotion>(mesh, c, timeName, coeffs, pointPatchTypes);
+}
+
+void LaplacianMotion::shareWallDist(const fv::FvContext& ctx, const PolyMesh& mesh, const fv::MeshMotion& motion) {
+    if (io::foundationDialect() || io::foundationLegacy()) return;
+    static const char* const laplacian[] = {"displacementLaplacian",          "velocityLaplacian",
+                                            "displacementComponentLaplacian", "velocityComponentLaplacian",
+                                            "displacementSBRStress",          "solidBodyDisplacementLaplacian"};
+    if (std::find(std::begin(laplacian), std::end(laplacian), motion.solver()) == std::end(laplacian)) return;
+    const io::Entry* e = motion.coeffs().findEntry("diffusivity");
+    if (!e) return;
+    std::size_t i = 0;
+    const Diffusivity d0 = parseDiffusivity(e->stream(), i, motion.coeffs().path() + "/diffusivity", mesh.patches);
+    const Diffusivity* d = &d0;
+    while (d && d->type != "inverseDistance") d = d->base.get();
+    if (d) models::setMotionWallDistPatches(&ctx.mesh(), &motion, &d->patches);
+}
+
+void LaplacianMotion::unshareWallDist(const fv::FvContext& ctx, const fv::MeshMotion& motion) {
+    models::setMotionWallDistPatches(&ctx.mesh(), &motion, nullptr);
 }
 
 std::unique_ptr<LaplacianMotion> LaplacianMotion::New(const fv::FvContext& ctx, const PolyMesh& mesh,

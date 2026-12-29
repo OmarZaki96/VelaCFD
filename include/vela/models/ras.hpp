@@ -472,6 +472,25 @@ protected:
 WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, bool withNormals = false,
                               const WallDistance* previous = nullptr, const PolyMesh* moved = nullptr);
 
+// OpenFOAM v1912/v2412 keep one wallDist object per mesh, made by its first
+// user. The Laplacian motion solvers build their diffusivity with the mesh,
+// so an inverseDistance diffusivity makes it, with its own patches and the
+// fvSchemes `patchDist` dictionary (patch type name "patch"): the turbulence
+// model's wall distance is then the distance to those patches, and
+// `wallDist` is not read. The motion registers its patches for its FvMesh
+// here (null clears); OpenFOAM 13/14 have no such sharing.
+void setMotionWallDistPatches(const FvMesh* mesh, const void* owner, const std::vector<std::string>* patches);
+const std::vector<std::string>* motionWallDistPatches(const FvMesh* mesh);
+// wallDist's updateInterval (v1912/v2412, in its fvSchemes dictionary,
+// default 1): whether the mesh move in time step `timeIndex` recomputes the
+// distance (v1912: interval != 0, v2412: interval > 0, and the index a
+// multiple of it). Always true for OpenFOAM 13/14 cases.
+bool wallDistUpdateDue(const io::Dictionary* dict, long long timeIndex);
+// The same for a turbulence model's wall distance in the current mesh move
+// (its dictionary: patchDist when the motion diffusivity made the object,
+// else wallDist).
+bool wallDistMoveDue(const ModelContext& mc);
+
 // epsilonWallFunction (OpenFOAM calculateTurbulenceFields): epsilon and G
 // in the wall cells from the cell k, the wall nut and the wall velocity
 // gradient, then epsilon on the wall faces (`patches`) from the cell values.

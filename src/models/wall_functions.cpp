@@ -21,6 +21,8 @@
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
+#include "wall_distance_device.hpp"
+#include "wall_point.hpp"
 
 #ifndef VELA_SINGLE_PRECISION
 #include "../utilities/foam_octree.hpp"
@@ -115,46 +117,9 @@ scalar faceDistance(const PolyMesh& mesh, label f, const Vec3& ctr, const Vec3& 
     return best;
 }
 
-// OpenFOAM SMALL and GREAT for the scalar type.
-constexpr scalar kSmall = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
-constexpr scalar kGreat = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);
-
-// OpenFOAM wallPointData: nearest wall-face centre found so far, the
-// squared distance to it, and the data of that wall face (its unit normal,
-// as wallDist n, and a scalar, as wallPointYPlus's y*).
-struct WallPoint {
-    Vec3 origin{0, 0, 0};
-    scalar distSqr = -kGreat;
-    Vec3 normal{0, 0, 0};
-    scalar data = 0;
-    bool valid() const { return distSqr > -kSmall; }
-    // wallPoint::update with FaceCellWave's propagation tolerance; with a
-    // y+ cut-off (wallPointYPlus), points further than cutOff times the
-    // wall's y* are not taken over.
-    // With a direction (v2412 directionalMeshWave, directionalWallPointData)
-    // the candidates are compared by their distance with the component along
-    // it removed, the current one recomputed from its origin; the full
-    // distance is stored.
-    bool update(const Vec3& pt, const WallPoint& w2, scalar yPlusCutOff, const Vec3* dirn = nullptr) {
-        const scalar tol = scalar(0.01);
-        auto inPlane = [dirn](Vec3 d) { return dirn ? d - *dirn * dot(d, *dirn) : d; };
-        const scalar dist2 = magSqr(inPlane(pt - w2.origin));
-        if (valid()) {
-            const scalar diff = (dirn ? magSqr(inPlane(pt - origin)) : distSqr) - dist2;
-            if (diff < 0) return false;
-            if (diff < kSmall || (distSqr > kSmall && diff / distSqr < tol)) return false;
-        }
-        if (yPlusCutOff > 0 && !(std::sqrt(dist2) / w2.data < yPlusCutOff)) return false;
-        distSqr = dirn ? magSqr(pt - w2.origin) : dist2;
-        origin = w2.origin;
-        normal = w2.normal;
-        data = w2.data;
-        return true;
-    }
-    bool sameOrigin(const WallPoint& o) const {
-        return valid() == o.valid() && origin.x == o.origin.x && origin.y == o.origin.y && origin.z == o.origin.z;
-    }
-};
+using detail::kGreat;
+using detail::kSmall;
+using detail::WallPoint;
 
 }  // namespace
 
@@ -222,6 +187,48 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
 
 }  // namespace
 
+namespace {
+struct MotionWallDist {
+    const void* owner;
+    std::vector<std::string> patches;
+};
+std::unordered_map<const FvMesh*, MotionWallDist>& motionWallDists() {
+    static thread_local std::unordered_map<const FvMesh*, MotionWallDist> m;
+    return m;
+}
+}  // namespace
+
+void setMotionWallDistPatches(const FvMesh* mesh, const void* owner, const std::vector<std::string>* patches) {
+    auto& m = motionWallDists();
+    const auto it = m.find(mesh);
+    if (!patches) {
+        if (it != m.end() && it->second.owner == owner) m.erase(it);
+        return;
+    }
+    // The first user makes the object (a second motion solver on the same
+    // mesh finds it).
+    if (it == m.end()) m.emplace(mesh, MotionWallDist{owner, *patches});
+}
+
+const std::vector<std::string>* motionWallDistPatches(const FvMesh* mesh) {
+    if (io::foundationDialect() || io::foundationLegacy()) return nullptr;
+    const auto& m = motionWallDists();
+    const auto it = m.find(mesh);
+    return it == m.end() ? nullptr : &it->second.patches;
+}
+
+bool wallDistUpdateDue(const io::Dictionary* dict, long long timeIndex) {
+    if (io::foundationDialect() || io::foundationLegacy()) return true;
+    const long long n = dict ? dict->getOrDefault<label>("updateInterval", 1) : 1;
+    if (io::v2412Dialect() ? n <= 0 : n == 0) return false;
+    return timeIndex % n == 0;
+}
+
+bool wallDistMoveDue(const ModelContext& mc) {
+    const char* d = motionWallDistPatches(&mc.U.context().mesh()) ? "patchDist" : "wallDist";
+    return wallDistUpdateDue(mc.schemes.dict().findDict(d), mc.services.timeIndex());
+}
+
 WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls,
                                   const Couplings* couplings, bool withNormals, const std::vector<scalar>* wallData,
                                   scalar yPlusCutOff, const std::vector<char>* skipWallFaces, const Vec3* direction) {
@@ -256,7 +263,15 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
                                scalar yPlusCutOff, const std::vector<char>* skipWallFaces, const Vec3* direction) {
     const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
     const auto& C = geom.cellCentres;
-    std::vector<Vec3> Cf(geom.faceCentres.begin(), geom.faceCentres.begin() + nF);
+    // Meshes without coupled patches, on the GPU: the ordered wave on the
+    // device (wall_distance_device.hpp, the same result). The motion
+    // solvers' call (no normals, no data) then keeps no per-face state here.
+    const bool onDevice =
+        (!couplings || couplings->nGhosts == 0) && parallel::nRanks() == 1 && detail::deviceWaveEnabled();
+    const bool lean = onDevice && !withNormals && !wallData;
+    std::vector<Vec3> CfOwn;
+    if (!onDevice) CfOwn.assign(geom.faceCentres.begin(), geom.faceCentres.begin() + nF);
+    const std::vector<Vec3>& Cf = onDevice ? geom.faceCentres : CfOwn;
     // OpenFOAM 13 non-conformal couples: the wave (FvFaceCellWave) also
     // crosses the stitched faces (fv faces of the nonConformalCyclic
     // patches), faces nF.. here, each a boundary face of its own side;
@@ -279,7 +294,7 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
             sided[{couplings->ghostFace[gi], df}] = static_cast<label>(xOwner.size());
             keys.push_back({couplings->ghostFace[gi], df});
             xOwner.push_back(mesh.owner[couplings->ghostFace[gi]]);
-            Cf.push_back(couplings->ghostCf[gi]);
+            CfOwn.push_back(couplings->ghostCf[gi]);
         }
         xPartner.assign(xOwner.size(), -1);
         for (std::size_t k = 0; k < keys.size(); ++k) {
@@ -294,20 +309,30 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
     // Faces of each cell in OpenFOAM primitiveMesh::cells() order: the faces
     // it owns, then those it neighbours, each in face order (stitched faces
     // last).
-    std::vector<label> cOff(static_cast<std::size_t>(nC) + 1, 0), cFaces(static_cast<std::size_t>(nF + nIn + nX));
-    for (label f = 0; f < nT; ++f) ++cOff[ownerOf(f) + 1];
-    for (label f = 0; f < nIn; ++f) ++cOff[mesh.neighbour[f] + 1];
-    for (label c = 0; c < nC; ++c) cOff[c + 1] += cOff[c];
-    {
-        std::vector<label> fill(cOff.begin(), cOff.end() - 1);
-        for (label f = 0; f < nF; ++f) cFaces[fill[mesh.owner[f]]++] = f;
-        for (label f = 0; f < nIn; ++f) cFaces[fill[mesh.neighbour[f]]++] = f;
-        for (label f = nF; f < nT; ++f) cFaces[fill[ownerOf(f)]++] = f;
+    // Without stitched faces these depend on the topology only and are kept
+    // between calls.
+    std::vector<label> ownOff, ownFaces;
+    if (nX > 0) {
+        ownOff.assign(static_cast<std::size_t>(nC) + 1, 0);
+        ownFaces.resize(static_cast<std::size_t>(nF + nIn + nX));
+        for (label f = 0; f < nT; ++f) ++ownOff[ownerOf(f) + 1];
+        for (label f = 0; f < nIn; ++f) ++ownOff[mesh.neighbour[f] + 1];
+        for (label c = 0; c < nC; ++c) ownOff[c + 1] += ownOff[c];
+        std::vector<label> fill(ownOff.begin(), ownOff.end() - 1);
+        for (label f = 0; f < nF; ++f) ownFaces[fill[mesh.owner[f]]++] = f;
+        for (label f = 0; f < nIn; ++f) ownFaces[fill[mesh.neighbour[f]]++] = f;
+        for (label f = nF; f < nT; ++f) ownFaces[fill[ownerOf(f)]++] = f;
     }
+    const detail::CellFaces* kept = nX > 0 ? nullptr : &detail::cellFacesOf(mesh);
+    const std::vector<label>& cOff = kept ? kept->offsets : ownOff;
+    const std::vector<label>& cFaces = kept ? kept->faces : ownFaces;
 
     // FaceCellWave of wallPoint from the centres of the wall faces.
-    std::vector<WallPoint> faceInfo(static_cast<std::size_t>(nT)), cellInfo(static_cast<std::size_t>(nC));
-    std::vector<char> faceChanged(static_cast<std::size_t>(nT), 0), cellChanged(static_cast<std::size_t>(nC), 0);
+    std::vector<WallPoint> faceInfo(static_cast<std::size_t>(lean ? 0 : nT)),
+        cellInfo(static_cast<std::size_t>(lean ? 0 : nC));
+    std::vector<char> faceChanged(static_cast<std::size_t>(onDevice ? 0 : nT), 0),
+        cellChanged(static_cast<std::size_t>(onDevice ? 0 : nC), 0);
+    std::vector<WallPoint> seedInfo;
     std::vector<label> changedFaces, changedCells;
     std::vector<label> wallPatches;
     // OpenFOAM v2412 cyclicACMI area fractions: a face with at most half of
@@ -328,11 +353,14 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
         for (label f = p.start; f < p.start + p.size; ++f) {
             if (moreCyclic(f)) continue;
             if (skipWallFaces && (*skipWallFaces)[static_cast<std::size_t>(f)]) continue;
-            faceInfo[f].origin = Cf[f];
-            faceInfo[f].distSqr = 0;
-            faceInfo[f].normal = geom.faceAreas[f] / mag(geom.faceAreas[f]);
-            if (wallData) faceInfo[f].data = (*wallData)[f - nIn];
-            faceChanged[f] = 1;
+            WallPoint w;
+            w.origin = Cf[f];
+            w.distSqr = 0;
+            w.normal = geom.faceAreas[f] / mag(geom.faceAreas[f]);
+            if (wallData) w.data = (*wallData)[f - nIn];
+            if (!lean) faceInfo[f] = w;
+            if (onDevice) seedInfo.push_back(w);
+            if (!onDevice) faceChanged[f] = 1;
             changedFaces.push_back(f);
         }
     }
@@ -564,9 +592,27 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
     const bool distributed = !procs.empty() || parallel::nRanks() > 1;
     auto anyLeft = [&](bool local) { return distributed ? parallel::any(local) : local; };
     const label maxIter = distributed ? static_cast<label>(parallel::sum(static_cast<long long>(nC))) : nC;
-    handleCyclics();
-    handleProcessors();
-    for (label iter = 0; iter <= maxIter; ++iter) {
+    detail::DeviceWaveResult r;
+    if (onDevice) {
+        detail::deviceMeshWave(mesh, *kept, C, Cf, seedInfo, changedFaces, yPlusCutOff, direction, maxIter, withNormals,
+                               wallData != nullptr, r);
+        changedFaces.clear();
+        if (!lean) {
+            for (label c = 0; c < nC; ++c) {
+                cellInfo[c].distSqr = r.cellDistSqr[c];
+                if (withNormals) cellInfo[c].normal = r.cellNormal[c];
+                if (wallData) cellInfo[c].data = r.cellData[c];
+            }
+            for (label f = 0; f < nF; ++f) {
+                faceInfo[f].distSqr = r.faceDistSqr[f];
+                if (withNormals) faceInfo[f].normal = r.faceNormal[f];
+                if (wallData) faceInfo[f].data = r.faceData[f];
+            }
+        }
+    }
+    if (!onDevice) handleCyclics();
+    if (!onDevice) handleProcessors();
+    for (label iter = 0; iter <= maxIter && !onDevice; ++iter) {
         for (label f : changedFaces) {
             const WallPoint& info = faceInfo[f];
             const label cs[2] = {ownerOf(f), f < nIn ? mesh.neighbour[f] : label(-1)};
@@ -604,11 +650,22 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
     d.boundary.resize(static_cast<std::size_t>(nF - nIn));
     // Unreached cells (no walls): OpenFOAM keeps the squared distance; use
     // GREAT instead.
-    for (label c = 0; c < nC; ++c) d.cells[c] = cellInfo[c].valid() ? std::sqrt(cellInfo[c].distSqr) : kGreat;
-    for (label f = nIn; f < nF; ++f)
-        d.boundary[f - nIn] = faceInfo[f].valid() ? std::sqrt(faceInfo[f].distSqr) + kSmall : kGreat;
+    // (valid(): distSqr > -SMALL)
+    const auto cellDistSqr = [&](label c) { return lean ? r.cellDistSqr[c] : cellInfo[c].distSqr; };
+    const auto faceDistSqr = [&](label f) { return lean ? r.faceDistSqr[f] : faceInfo[f].distSqr; };
+    for (label c = 0; c < nC; ++c) {
+        const scalar q = cellDistSqr(c);
+        d.cells[c] = q > -kSmall ? std::sqrt(q) : kGreat;
+    }
+    for (label f = nIn; f < nF; ++f) {
+        const scalar q = faceDistSqr(f);
+        d.boundary[f - nIn] = q > -kSmall ? std::sqrt(q) + kSmall : kGreat;
+    }
     d.faces.resize(static_cast<std::size_t>(nF));
-    for (label f = 0; f < nF; ++f) d.faces[f] = faceInfo[f].valid() ? std::sqrt(faceInfo[f].distSqr) : kGreat;
+    for (label f = 0; f < nF; ++f) {
+        const scalar q = faceDistSqr(f);
+        d.faces[f] = q > -kSmall ? std::sqrt(q) : kGreat;
+    }
     if (withNormals) {
         d.normals.resize(static_cast<std::size_t>(nC));
         for (label c = 0; c < nC; ++c) d.normals[c] = cellInfo[c].normal;
