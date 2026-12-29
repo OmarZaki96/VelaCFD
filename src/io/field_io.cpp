@@ -333,6 +333,34 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
     // (neither changes in time: a coded function with update code is
     // refused), and the patch is read as fixedValue.
     if (foundationDialect()) {
+        // Those conditions below that are evaluated on a patch's faces, given
+        // for a patch group (stackPlume's 0/nut `wall`): one entry for each
+        // patch of the group without an entry of its own (a patch's own
+        // name comes before its groups).
+        if (patches) {
+            for (const std::string& k : f.boundaryField.keys()) {
+                const Dictionary* pd = f.boundaryField.findDict(k);
+                if (!pd || !pd->found("type")) continue;
+                const std::string pType = pd->get<std::string>("type");
+                if (pType != "nutAtmosphericBoundaryLayerWallFunction" && pType != "atmosphericBoundaryLayerVelocity" &&
+                    pType != "atmosphericBoundaryLayerTurbulentKineticEnergy" &&
+                    pType != "atmosphericBoundaryLayerTurbulentEpsilon")
+                    continue;
+                if (std::any_of(patches->begin(), patches->end(), [&](const PatchInfo& p) { return p.name == k; }))
+                    continue;
+                // (an exact entry only: patterns such as ".*" come after groups)
+                const std::vector<std::string> keys = f.boundaryField.keys();
+                std::vector<std::string> members;
+                for (const PatchInfo& p : *patches)
+                    if (std::find(p.groups.begin(), p.groups.end(), k) != p.groups.end() &&
+                        std::find(keys.begin(), keys.end(), p.name) == keys.end())
+                        members.push_back(p.name);
+                if (members.empty()) continue;
+                const Dictionary group = *pd;
+                f.boundaryField.remove(k);
+                for (const std::string& m : members) f.boundaryField.set(m, group);
+            }
+        }
         for (const std::string& k : f.boundaryField.keys()) {
             Dictionary* pd = f.boundaryField.findDict(k);
             if (!pd || !pd->found("type")) continue;
