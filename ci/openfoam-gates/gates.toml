@@ -1895,6 +1895,13 @@ script = "tests/heatTransfer/v2412_cht_restart_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412WindshieldRestart"
+title = "OpenFOAM v2412 windshieldDefrost restart (UEqn built before turbulence validation, contact layers in OpenFOAM's written list form) against stored v2412 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_windshield_restart_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of14ContactH"
 title = "OpenFOAM 14 contact and wall-layer conductance h on coupledTemperature and externalTemperature walls, ignored bare thicknessLayers, and model coefficients in <model> sub-dictionaries or the RAS dictionary itself, against stored OpenFOAM 14 results"
 shard = "heat-b"

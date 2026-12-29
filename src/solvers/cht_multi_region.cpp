@@ -196,6 +196,29 @@ struct LumpedMassWall {
 }  // namespace cht_detail
 
 namespace {
+// A scalar list entry as written by hand, "(0.003)", or by OpenFOAM,
+// "List<scalar> 1(0.003)": the values without the type word and the size.
+std::vector<double> layerList(const io::TokenList& ts) {
+    std::vector<double> v;
+    for (std::size_t i = 0; i < ts.size(); ++i) {
+        const io::Token& t = ts[i];
+        if (t.type == io::Token::Type::Compound && t.compound) {
+            const io::CompoundList& c = *t.compound;
+            if (c.isLabel)
+                for (auto l : c.labels) v.push_back(static_cast<double>(l));
+            else
+                v.insert(v.end(), c.data.begin(), c.data.end());
+            continue;
+        }
+        // "N(...)": the size before the parenthesis.
+        if (t.type == io::Token::Type::Label && i + 1 < ts.size() && ts[i + 1].type == io::Token::Type::Punctuation &&
+            ts[i + 1].punct == '(')
+            continue;
+        if (t.type == io::Token::Type::Scalar) v.push_back(t.scalarValue);
+        if (t.type == io::Token::Type::Label) v.push_back(static_cast<double>(t.labelValue));
+    }
+    return v;
+}
 // OpenFOAM 14 coupledTemperature `h`: a uniform value, or a dictionary of
 // type wallLayersHeatTransferCoefficient (1/sum(thickness/kappa)); 0 when
 // absent. Other forms are refused by name.
@@ -210,17 +233,8 @@ scalar readFoundationContactH(const io::Dictionary& pd, const std::string& where
                 "coupledTemperature",
                 where + "h of type " + type + " (wallLayersHeatTransferCoefficient or a uniform value is supported)");
         std::vector<double> thick, kap;
-        for (const char* key : {"thicknessLayers", "kappaLayers"}) {
-            std::vector<double>& v = key[0] == 't' ? thick : kap;
-            const io::TokenList& ts = hd.lookupStream(key);
-            for (std::size_t i = 0; i < ts.size(); ++i) {
-                const io::Token& t = ts[i];
-                // "N(...)" lists start with their size.
-                if (i == 0 && t.type == io::Token::Type::Label && ts.size() > 1) continue;
-                if (t.type == io::Token::Type::Scalar) v.push_back(t.scalarValue);
-                if (t.type == io::Token::Type::Label) v.push_back(static_cast<double>(t.labelValue));
-            }
-        }
+        for (const char* key : {"thicknessLayers", "kappaLayers"})
+            (key[0] == 't' ? thick : kap) = layerList(hd.lookupStream(key));
         if (thick.size() != kap.size() || thick.empty())
             throw std::runtime_error(where + "h: thicknessLayers and kappaLayers differ in length or are empty");
         double r = 0;
@@ -2505,19 +2519,9 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                     std::vector<double> thick, kap;
                     for (const char* key : {"thicknessLayers", "kappaLayers"}) {
                         if (of14 || !pd.found(key)) continue;
-                        std::vector<double>& v = key[0] == 't' ? thick : kap;
-                        for (const io::Token& t : pd.lookupStream(key)) {
-                            if (t.type == io::Token::Type::Scalar) v.push_back(t.scalarValue);
-                            if (t.type == io::Token::Type::Label) v.push_back(static_cast<double>(t.labelValue));
-                        }
+                        (key[0] == 't' ? thick : kap) = layerList(pd.lookupStream(key));
                         pd.findEntry(key)->markUsed();
                     }
-                    // "N(...)" lists start with their size.
-                    const auto dropSize = [](std::vector<double>& v, const io::TokenList& ts) {
-                        if (!ts.empty() && ts.front().type == io::Token::Type::Label && !v.empty()) v.erase(v.begin());
-                    };
-                    if (pd.found("thicknessLayers")) dropSize(thick, pd.lookupStream("thicknessLayers"));
-                    if (pd.found("kappaLayers")) dropSize(kap, pd.lookupStream("kappaLayers"));
                     if (thick.size() != kap.size())
                         throw std::runtime_error(where + "thicknessLayers and kappaLayers differ in length");
                     for (std::size_t k = 0; k < thick.size(); ++k) {
