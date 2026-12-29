@@ -1945,6 +1945,13 @@ script = "tests/io/foundation_region_ncc_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of14ElectricalHeating"
+title = "OpenFOAM 14 solidElectricalConduction (T-dependent conductivity, Joule heating) in a steady foamMultiRun case with a kOmegaSST fluid across a nonConformalMappedWall couple (wall distance from the couple's faces) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/cht/of14_electrical_heating_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationRegionNccParallel"
 title = "OpenFOAM 13 foamMultiRun notchedRoller decomposed (4 processors: rotating solid and fluid part, non-conformal couples inside the fluid and between regions stitched again after the move, kEpsilon wall functions) against a stored OpenFOAM 13 run"
 shard = "heat-b"
@@ -2075,6 +2082,13 @@ name = "v2412WindshieldRestart"
 title = "OpenFOAM v2412 windshieldDefrost restart (UEqn built before turbulence validation, contact layers in OpenFOAM's written list form) against stored v2412 results"
 shard = "heat-b"
 script = "tests/heatTransfer/v2412_windshield_restart_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412ChtSettings"
+title = "OpenFOAM v2412 heat-transfer settings from the settings sweep (chtMultiRegionFoam frozenFlow and solid nNonOrthogonalCorrectors, thermalShell over outer correctors with linearUpwind energy) against stored v2412 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_cht_settings_validation.sh"
 estimate = 1
 
 [[gate]]

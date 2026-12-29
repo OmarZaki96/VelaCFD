@@ -325,6 +325,34 @@ void InterIsoSolver::blendFlow(bool average) {
 
 void InterIsoSolver::isoAlphaEqn(scalar dt, const std::vector<scalar>* Vsc0, const std::vector<scalar>* Vsc) {
     const fv::FvContext& ctx = *ctx_;
+    const auto logStats = [&](const fv::IsoAdvection::Stats& st) {
+        log_ << "Number of isoAdvector surface cells = " << st.nSurfaceCells << "\n";
+        log_ << "isoAdvection: Before conservative bounding: min(alpha) = " << num(st.minBefore)
+             << ", max(alpha) = 1 + " << num(st.maxBefore) << "\n";
+        log_ << "isoAdvection: After conservative bounding: min(alpha) = " << num(st.minAfter) << ", max(alpha) = 1 + "
+             << num(st.maxAfter) << "\n";
+    };
+    // rhoPhi = (rho1 - rho2) dVf/dt + rho2 phi, alpha2 and the mixture.
+    const auto finish = [&](const Array<scalar>& dVf) {
+        alpha1_->correctBoundaryConditions();
+        isoRhoPhi(ctx, rho1_ - rho2_, rho2_, dt, dVf.data(), phi_->values().data(), rhoPhi_->values().data());
+        oneMinusField(*alpha2_, *alpha1_);
+        if (ctx.nGhosts() > 0) alpha2_->updateGhosts();
+        correctMixture();
+        if (porosity_) porousRhoPhi();
+        logPhaseFraction();
+    };
+    // Static meshes: the step on the device (the same results).
+    if (!Vsc0 && (!Vsc || Vsc->empty()) && !(meshMoving() && ctx.mesh().moving()) && iso_->deviceCapable(ctx)) {
+        if (ctx.nGhosts() > 0) alpha1_->updateGhosts();
+        Array<scalar> a = alpha1_->internal().clone();
+        Array<scalar> dVf;
+        logStats(
+            iso_->advectDevice(ctx, a, alpha1_->boundary(), U_->internal(), U_->boundary(), phi_->values(), dt, dVf));
+        alpha1_->setInternal(a);
+        finish(dVf);
+        return;
+    }
     const PolyMesh& pm = polyMeshRef();
     const std::vector<label>& pf = ctx.mesh().polyFaces();
 
@@ -405,26 +433,11 @@ void InterIsoSolver::isoAlphaEqn(scalar dt, const std::vector<scalar>* Vsc0, con
         U_->setInternal(U);
         U_->boundary().assign(UB);
     }
-    log_ << "Number of isoAdvector surface cells = " << st.nSurfaceCells << "\n";
-    log_ << "isoAdvection: Before conservative bounding: min(alpha) = " << num(st.minBefore) << ", max(alpha) = 1 + "
-         << num(st.maxBefore) << "\n";
-    log_ << "isoAdvection: After conservative bounding: min(alpha) = " << num(st.minAfter) << ", max(alpha) = 1 + "
-         << num(st.maxAfter) << "\n";
-
+    logStats(st);
     alpha1_->setInternal(alpha);
-    alpha1_->correctBoundaryConditions();
-
-    // rhoPhi = (rho1 - rho2) dVf/dt + rho2 phi.
     std::vector<scalar> dVfFv(phiFv.size());
     for (std::size_t i = 0; i < dVfFv.size(); ++i) dVfFv[i] = dVfPoly[static_cast<std::size_t>(pf[i])];
-    const Array<scalar> dVf(dVfFv);
-    isoRhoPhi(ctx, rho1_ - rho2_, rho2_, dt, dVf.data(), phi_->values().data(), rhoPhi_->values().data());
-
-    oneMinusField(*alpha2_, *alpha1_);
-    if (ctx.nGhosts() > 0) alpha2_->updateGhosts();
-    correctMixture();
-    if (porosity_) porousRhoPhi();
-    logPhaseFraction();
+    finish(Array<scalar>(dVfFv));
 }
 
 void InterIsoSolver::solveIsoAlpha(bool firstIter, bool multipleOuter) {
