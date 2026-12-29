@@ -2222,6 +2222,9 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         Vec3* hb = HbyA.internal().data();
         parallel_for(nc, VELA_LAMBDA(label c) { hb[c] -= (ri[c] - ti[c]) * g[c]; });
     }
+    // UEqn is not read past this point: the caller may free it before the
+    // pressure solve (whose solver hierarchy then sets the memory peak).
+    if (o.releaseUEqn) o.releaseUEqn();
 
     // constrainPressure: fixedFluxPressure gradient consistent with phiHbyA
     // (with MRF, the boundary flux of U relative to the rotating frames).
