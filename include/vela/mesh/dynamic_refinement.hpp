@@ -38,6 +38,30 @@ struct DynamicRefinementControls {
     std::string cellZone;
 };
 
+// A decomposed run where each processor refines its own mesh (v1912's
+// dynamicRefineFvMesh in parallel): the exchanges across the processor
+// patches, given by the caller. Without them the refinement is serial.
+struct RefinementParallel {
+    // Global sum over the processors.
+    std::function<long long(long long)> sum;
+    // Per boundary face (face - nInternalFaces): in, this side's value; out,
+    // the value of the other side on processor faces (others unchanged).
+    std::function<void(std::vector<label>&)> swapBoundary;
+    // Whether boundary face f (a face label) is a processor face.
+    std::function<bool(label)> processorFace;
+    // Before a refine(): the processor faces and edges the other side
+    // splits (HexRefinement::setExternalSplits), the new processor-face
+    // points as the two sides agree on them (faceCentres).
+    std::function<void(HexRefinement&, const std::vector<char>& refine, std::vector<Vec3>& faceCentres)> beforeRefine;
+    // After it (and after an unrefine()): the processor faces in the order
+    // of the owner side (processorPolyPatch::order), the map following.
+    std::function<void(HexRefinement&, HexRefinementMap&)> afterRefine;
+    // Before an unrefine(), with per point whether a cell of this side
+    // keeps it as a corner (1, else 0): the processor-face points a cell of
+    // any side keeps (HexRefinement::setExternalKeep).
+    std::function<void(HexRefinement&, std::vector<label>& pointKept)> beforeUnrefine;
+};
+
 class DynamicRefinement {
 public:
     DynamicRefinement(const PolyMesh& mesh, DynamicRefinementControls controls);
@@ -91,7 +115,16 @@ public:
         return out;
     }
 
+    // Each processor refines its own mesh (see RefinementParallel).
+    void setParallel(RefinementParallel p) { par_ = std::move(p); }
+    bool parallel() const { return static_cast<bool>(par_.sum); }
+
 private:
+    // consistentRefinement / extendMarkedCells with the processor faces.
+    void consistentRefinement(std::vector<char>& refine) const;
+    void extendMarked(std::vector<char>& marked) const;
+    long long globalSum(long long v) const { return par_.sum ? par_.sum(v) : v; }
+
     bool updateFoundation(const std::vector<scalar>& field,
                           const std::function<void(const PolyMesh&, std::vector<Vec3>&, std::vector<Vec3>&)>& geometry,
                           const std::function<void(const HexRefinementMap&)>& changed, std::ostream& log);
@@ -99,6 +132,7 @@ private:
     DynamicRefinementControls controls_;
     std::vector<char> zoneCells_;
     HexRefinement hex_;
+    RefinementParallel par_;
 };
 
 }  // namespace vela

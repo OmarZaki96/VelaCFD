@@ -193,6 +193,11 @@ public:
         extFaces_ = std::move(faces);
         extEdges_ = std::move(edges);
     }
+    // Before an unrefine(): the points of processor faces the other side
+    // still uses (it keeps those faces split), so that they stay and the
+    // merged cells keep those faces in their parts. Used by the next
+    // unrefine() only.
+    void setExternalKeep(std::vector<label> points) { extKeep_ = std::move(points); }
     // Takes over the face order of `m`, the current mesh with boundary
     // faces permuted within their patches (oldOfNew: per face of m its
     // face here) and rotated (processorPolyPatch::order on the neighbour
@@ -320,6 +325,10 @@ private:
     std::vector<char> externalPatch_;
     std::vector<label> extFaces_;
     std::vector<std::pair<label, label>> extEdges_;
+    std::vector<label> extKeep_;
+    // During unrefine(): the points that stay (a processor face of a merged
+    // cell stays split only where its face middle does).
+    std::vector<char> unrefineUsed_;
     std::vector<std::pair<label, label>> couples_;
     std::vector<label> couplePartnerPatch_;          // per patch: its partner (-1)
     std::unordered_map<label, label> pointPartner_;  // coupled points, both ways

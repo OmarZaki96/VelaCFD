@@ -42,6 +42,7 @@
 
 #include "../utilities/decomposition.hpp"
 #include "../utilities/refinement_history.hpp"
+#include "../utilities/snappy_parallel.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/io/case.hpp"
@@ -99,6 +100,9 @@ struct MeshRefinement {
         std::vector<Vec3> points0;     // a moving mesh's initial points, per engine point
     };
     std::unique_ptr<Distribution> dist;
+    // A decomposed run whose processors each refine their own mesh (the
+    // engine holds this processor's mesh, as v1912's hexRef8 does).
+    bool local = false;
     MeshRefinement() = default;
     MeshRefinement(const MeshRefinement&) = delete;
     MeshRefinement& operator=(const MeshRefinement&) = delete;
@@ -527,6 +531,86 @@ void foundationRemapUf(std::vector<io::FieldData>& data, const MeshChange& ch, c
         pd.valueUniform = false;
         pd.value = std::move(pv);
     }
+}
+
+// A decomposed run whose processors each refine their own mesh: the
+// exchanges across the processor patches (snappyHexMesh -parallel's, on the
+// engine's current mesh; the patches keep their names and neighbours).
+RefinementParallel processorRefinement(const DynamicRefinement& engine, const PolyMesh& start,
+                                       const io::MeshExtras& extras) {
+    namespace sp = utilities::snappy_par;
+    sp::State& st = sp::state();
+    st.on = true;
+    st.rank = parallel::myRank();
+    st.nProcs = parallel::nRanks();
+    st.neighbour.clear();
+    for (const parallel::ProcessorPatch& p : parallel::processorPatches(start, extras))
+        st.neighbour[start.patches[static_cast<std::size_t>(p.patchi)].name] = p.neighbProcNo;
+    const DynamicRefinement* e = &engine;
+    RefinementParallel par;
+    par.sum = [](long long v) { return parallel::sum(v); };
+    par.swapBoundary = [e](std::vector<label>& b) { sp::swapBoundaryFaceList(e->hex().mesh(), b); };
+    par.processorFace = [e](label f) {
+        const PolyMesh& m = e->hex().mesh();
+        for (std::size_t p = 0; p < m.patches.size(); ++p) {
+            const Patch& pt = m.patches[p];
+            if (f >= pt.start && f < pt.start + pt.size) return sp::patchNeighbour(m, p) >= 0;
+        }
+        return false;
+    };
+    par.beforeRefine = [](HexRefinement& hex, const std::vector<char>& refine, std::vector<Vec3>& faceCentres) {
+        const PolyMesh& m = hex.mesh();
+        std::vector<char> isProc(m.patches.size(), 0);
+        for (std::size_t p = 0; p < m.patches.size(); ++p) isProc[p] = sp::patchNeighbour(m, p) >= 0;
+        hex.setExternalPatches(std::move(isProc));
+        sp::ProcSplits ps = sp::procSplits(m, hex.cellLevel(), hex.pointLevel(), refine, faceCentres);
+        hex.setExternalSplits(std::move(ps.faces), std::move(ps.edges));
+    };
+    par.afterRefine = [](HexRefinement& hex, HexRefinementMap& map) {
+        // processorPolyPatch::order: the neighbour side follows the owner's.
+        PolyMesh nm = hex.mesh();
+        const std::vector<label> oldOfNew = sp::orderProcessorFaces(nm);
+        bool moved = false;
+        for (std::size_t f = 0; f < oldOfNew.size() && !moved; ++f) moved = oldOfNew[f] != static_cast<label>(f);
+        // (rotated faces too)
+        hex.adoptFaceOrder(nm, oldOfNew);
+        if (!moved) return;
+        std::vector<label> newOfOld(oldOfNew.size(), -1);
+        for (std::size_t f = 0; f < oldOfNew.size(); ++f)
+            newOfOld[static_cast<std::size_t>(oldOfNew[f])] = static_cast<label>(f);
+        const auto permute = [&](auto& v) {
+            if (v.empty()) return;
+            auto old = v;
+            for (std::size_t f = 0; f < oldOfNew.size(); ++f) v[f] = old[static_cast<std::size_t>(oldOfNew[f])];
+        };
+        permute(map.faceKind);
+        permute(map.faceMap);
+        permute(map.faceFlip);
+        permute(map.faceSources);
+        // New internal faces name new faces as their sources.
+        for (std::size_t f = 0; f < map.faceKind.size(); ++f)
+            if (map.faceKind[f] == HexRefinementMap::FaceKind::newInternal)
+                for (label& q : map.faceSources[f]) q = newOfOld[static_cast<std::size_t>(q)];
+    };
+    par.beforeUnrefine = [](HexRefinement& hex, std::vector<label>& pointKept) {
+        // removeFaces syncs across the processors: a processor-boundary point
+        // stays while a cell on any side keeps it as a corner (a face or an
+        // edge of the boundary stays split on both sides).
+        const PolyMesh& m = hex.mesh();
+        sp::syncPointMax(m, pointKept);
+        std::vector<label> keep;
+        for (std::size_t p = 0; p < m.patches.size(); ++p) {
+            if (sp::patchNeighbour(m, p) < 0) continue;
+            const Patch& pt = m.patches[p];
+            for (label f = pt.start; f < pt.start + pt.size; ++f) {
+                const label* v = m.face(f);
+                for (label i = 0; i < m.faceSize(f); ++i)
+                    if (pointKept[static_cast<std::size_t>(v[i])]) keep.push_back(v[i]);
+            }
+        }
+        hex.setExternalKeep(std::move(keep));
+    };
+    return par;
 }
 
 // A topology change of the engine's (undecomposed) mesh seen from one
@@ -1131,6 +1215,16 @@ void IncompressibleSolver::createRefinement() {
     const bool distributed = parallel::active();
     const std::string timeMesh = case_.dataDir() + "/" + startTimeName_ + "/polyMesh";
     const bool restart = io::fileExists(timeMesh + "/faces");
+    // Each processor refines its own mesh (v1912's dynamicRefineFvMesh in
+    // parallel) where that is ported: no motion, restart or zones yet; the
+    // other decomposed runs refine the whole mesh on every processor.
+    const bool localEngine = [&] {
+        if (!distributed || restart || motion_ || c.foundation) return false;
+        const char* v = std::getenv("VELA_LOCAL_REFINER");
+        if (!v || std::string(v) != "1") return false;
+        const io::MeshExtras& ex = case_.meshExtras();
+        return !parallel::any(!ex.cellZones.empty() || !ex.faceZones.empty() || !ex.pointZones.empty());
+    }();
     if (restart && moving)
         io::refuse("dynamicMesh", "restarting a dynamicRefineFvMesh run with mesh motion is not supported yet");
     // The engine starts from constant/polyMesh and replays a restart's
@@ -1169,6 +1263,10 @@ void IncompressibleSolver::createRefinement() {
             io::refuse("dynamicMesh",
                        "dynamicRefineFvMesh in a decomposed run starting from a refined mesh is not "
                        "supported yet");
+    }
+    if (distributed && !localEngine) {
+        const std::string gdir = case_.dir() + "/constant/polyMesh";
+        const std::string ldir = case_.dataDir() + "/constant/polyMesh";
         for (const char* f : {"cellProcAddressing", "faceProcAddressing", "pointProcAddressing"}) {
             if (!io::fileExists(ldir + "/" + f))
                 io::refuse("dynamicMesh", std::string("dynamicRefineFvMesh in a decomposed run needs ") + ldir + "/" +
@@ -1277,6 +1375,10 @@ void IncompressibleSolver::createRefinement() {
                                                                        : *startMesh,
                                                             c);
         if (baseMesh && !restart) r->engine->hex().restore(*startMesh, constPointLevel);
+        if (localEngine) {
+            r->engine->setParallel(processorRefinement(*r->engine, *startMesh, case_.meshExtras()));
+            r->local = true;
+        }
         if (levelsOnly && io::fileExists(constMesh + "/level0Edge"))
             r->engine->hex().setLevel0Edge(io::readDictionary(constMesh + "/level0Edge").get<scalar>("value"));
     } catch (const std::runtime_error& e) {
@@ -1287,10 +1389,14 @@ void IncompressibleSolver::createRefinement() {
         // listed in constant/polyMesh/sets/protectedCells.
         log_ << "Detected " << np
              << " cells that are protected from refinement. Writing these to cellSet protectedCells.\n";
-        if (r->dist) {
+        if (r->dist || r->local) {
             // Each processor writes its own cells.
             std::vector<label> local;
-            for (std::size_t ci = 0; ci < r->dist->cellAddr.size(); ++ci)
+            if (r->local) {
+                for (label ci = 0; ci < startMesh->nCells; ++ci)
+                    if (r->engine->hex().isProtected(ci)) local.push_back(ci);
+            }
+            for (std::size_t ci = 0; r->dist && ci < r->dist->cellAddr.size(); ++ci)
                 if (r->engine->hex().isProtected(r->dist->cellAddr[ci])) local.push_back(static_cast<label>(ci));
             const std::string dir = case_.dataDir() + "/constant/polyMesh/sets";
             fs::create_directories(dir);

@@ -104,6 +104,53 @@ void extendMarked(const HexRefinement& hex, std::vector<char>& marked) {
 
 }  // namespace
 
+void DynamicRefinement::consistentRefinement(std::vector<char>& refine) const {
+    // hexRef8::consistentRefinement: the processor faces compare with the
+    // other side's level after refinement, until no processor adds cells.
+    for (;;) {
+        hex_.consistentRefinement(refine);
+        if (!parallel()) return;
+        const PolyMesh& m = hex_.mesh();
+        const label nInt = m.nInternalFaces();
+        const auto& level = hex_.cellLevel();
+        std::vector<label> b(static_cast<std::size_t>(m.nFaces() - nInt));
+        for (label f = nInt; f < m.nFaces(); ++f) {
+            const label o = m.owner[f];
+            b[static_cast<std::size_t>(f - nInt)] = level[o] + (refine[o] ? 1 : 0);
+        }
+        std::vector<label> other = b;
+        par_.swapBoundary(other);
+        bool added = false;
+        for (label f = nInt; f < m.nFaces(); ++f) {
+            if (!par_.processorFace(f)) continue;
+            const label o = m.owner[f];
+            const std::size_t k = static_cast<std::size_t>(f - nInt);
+            if (!refine[o] && other[k] > b[k] + 1 && !hex_.isProtected(o)) {
+                refine[o] = 1;
+                added = true;
+            }
+        }
+        if (par_.sum(added ? 1 : 0) == 0) return;
+    }
+}
+
+void DynamicRefinement::extendMarked(std::vector<char>& marked) const {
+    // extendMarkedCells: the faces of marked cells, synced across the
+    // processor faces (orEqOp), mark the cells using them.
+    std::vector<label> other;
+    const PolyMesh& m = hex_.mesh();
+    const label nInt = m.nInternalFaces();
+    if (parallel()) {
+        other.resize(static_cast<std::size_t>(m.nFaces() - nInt));
+        for (label f = nInt; f < m.nFaces(); ++f) other[static_cast<std::size_t>(f - nInt)] = marked[m.owner[f]];
+        par_.swapBoundary(other);
+    }
+    vela::extendMarked(hex_, marked);
+    if (!parallel()) return;
+    for (label f = nInt; f < m.nFaces(); ++f)
+        if (par_.processorFace(f) && other[static_cast<std::size_t>(f - nInt)]) marked[m.owner[f]] = 1;
+}
+
 std::vector<char> DynamicRefinement::refinementCandidates(const PolyMesh& m, const std::vector<scalar>& field,
                                                           const DynamicRefinementControls& c) {
     return candidatesFrom(cellPointLists(m), m.points.size(), field, c);
@@ -127,15 +174,31 @@ bool DynamicRefinement::update(
     // below while the mesh does not change).
     CellPoints cp = cellPointLists(m0);
     std::vector<char> refineCell = candidates ? *candidates : candidatesFrom(cp, m0.points.size(), field, c);
-    if (nCells < c.maxCells) {
+    // (Decomposed: the counts over all processors.)
+    const long long nTotal = globalSum(nCells);
+    if (nTotal < c.maxCells) {
         const auto& level = hex_.cellLevel();
-        label nCandidates = 0;
-        for (label ci = 0; ci < nCells; ++ci) nCandidates += refineCell[ci] ? 1 : 0;
-        const label nTotToRefine = (c.maxCells - nCells) / 7;
+        label nLocalCandidates = 0;
+        for (label ci = 0; ci < nCells; ++ci) nLocalCandidates += refineCell[ci] ? 1 : 0;
+        const long long nCandidates = globalSum(nLocalCandidates);
+        const long long nTotToRefine = (c.maxCells - nTotal) / 7;
         std::vector<char> toRefine(static_cast<std::size_t>(nCells), 0);
         if (nCandidates < nTotToRefine) {
             for (label ci = 0; ci < nCells; ++ci) {
                 if (refineCell[ci] && level[ci] < c.maxRefinement) toRefine[ci] = 1;
+            }
+        } else if (parallel()) {
+            // As OpenFOAM: the candidates level by level, until the
+            // processors together have more than the cells allowed.
+            long long n = 0;
+            for (label lev = 0; lev < c.maxRefinement; ++lev) {
+                for (label ci = 0; ci < nCells; ++ci) {
+                    if (refineCell[ci] && level[ci] == lev) {
+                        toRefine[ci] = 1;
+                        ++n;
+                    }
+                }
+                if (globalSum(n) > nTotToRefine) break;
             }
         } else {
             // Truncate, lowest levels first.
@@ -149,17 +212,20 @@ bool DynamicRefinement::update(
                 }
             }
         }
-        hex_.consistentRefinement(toRefine);
+        consistentRefinement(toRefine);
         std::vector<label> cells;
         for (label ci = 0; ci < nCells; ++ci) {
             if (toRefine[ci]) cells.push_back(ci);
         }
-        log << "Selected " << cells.size() << " cells for refinement out of " << nCells << ".\n";
-        if (!cells.empty()) {
+        const long long nSelected = globalSum(static_cast<long long>(cells.size()));
+        log << "Selected " << nSelected << " cells for refinement out of " << nTotal << ".\n";
+        if (nSelected > 0) {
             std::vector<Vec3> cc, fc;
             geometry(hex_.mesh(), cc, fc);
-            const HexRefinementMap map = hex_.refine(cells, cc, fc);
-            log << "Refined from " << nCells << " to " << hex_.mesh().nCells << " cells.\n";
+            if (par_.beforeRefine) par_.beforeRefine(hex_, toRefine, fc);
+            HexRefinementMap map = hex_.refine(cells, cc, fc);
+            if (par_.afterRefine) par_.afterRefine(hex_, map);
+            log << "Refined from " << nTotal << " to " << globalSum(hex_.mesh().nCells) << " cells.\n";
             field = mapCells(map, field);
             // Children of refined cells are protected from unrefinement; the
             // cell keeping the parent's index keeps the parent's mark.
@@ -168,7 +234,7 @@ bool DynamicRefinement::update(
                 nr[ci] = map.addedCell[ci] ? 1 : refineCell[static_cast<std::size_t>(map.cellMap[ci])];
             }
             refineCell.swap(nr);
-            for (label i = 0; i < c.nBufferLayers; ++i) extendMarked(hex_, refineCell);
+            for (label i = 0; i < c.nBufferLayers; ++i) extendMarked(refineCell);
             changed(map);
             hasChanged = true;
             cp = cellPointLists(hex_.mesh());
@@ -203,17 +269,74 @@ bool DynamicRefinement::update(
             }
             if (mx < c.unrefineLevel && !marked) unrefine[p] = 1;
         }
-        hex_.consistentUnrefinement(unrefine);
+        // The split point of each cell (the cells using a split point are
+        // its 8 children).
+        std::vector<label> splitOfCell;
+        if (parallel()) {
+            splitOfCell.assign(cp.off.size() - 1, -1);
+            for (label p : split)
+                for (label j = pcOff[static_cast<std::size_t>(p)]; j < pcOff[static_cast<std::size_t>(p) + 1]; ++j)
+                    splitOfCell[static_cast<std::size_t>(pcCells[static_cast<std::size_t>(j)])] = p;
+        }
+        const auto merging = [&](label ci) {
+            const label p = splitOfCell[static_cast<std::size_t>(ci)];
+            return p >= 0 && unrefine[static_cast<std::size_t>(p)];
+        };
+        for (;;) {
+            hex_.consistentUnrefinement(unrefine);
+            if (!parallel()) break;
+            // hexRef8::consistentUnrefinement across the processor faces:
+            // a cell that would end up two levels below the cell across
+            // keeps its children.
+            const PolyMesh& m = hex_.mesh();
+            const label nInt = m.nInternalFaces();
+            const auto& level = hex_.cellLevel();
+            std::vector<label> b(static_cast<std::size_t>(m.nFaces() - nInt));
+            for (label f = nInt; f < m.nFaces(); ++f)
+                b[static_cast<std::size_t>(f - nInt)] = level[m.owner[f]] - (merging(m.owner[f]) ? 1 : 0);
+            std::vector<label> other = b;
+            par_.swapBoundary(other);
+            bool kept = false;
+            for (label f = nInt; f < m.nFaces(); ++f) {
+                const std::size_t k = static_cast<std::size_t>(f - nInt);
+                if (!par_.processorFace(f) || b[k] >= other[k] - 1) continue;
+                const label p = splitOfCell[static_cast<std::size_t>(m.owner[f])];
+                if (p >= 0 && unrefine[static_cast<std::size_t>(p)]) {
+                    unrefine[static_cast<std::size_t>(p)] = 0;
+                    kept = true;
+                }
+            }
+            if (par_.sum(kept ? 1 : 0) == 0) break;
+        }
         std::vector<label> points;
         for (label p : split) {
             if (unrefine[p]) points.push_back(p);
         }
         n = static_cast<label>(points.size());
-        log << "Selected " << n << " split points out of a possible " << split.size() << ".\n";
-        if (n > 0) {
-            const label before = hex_.mesh().nCells;
-            const HexRefinementMap map = hex_.unrefine(points);
-            log << "Unrefined from " << before << " to " << hex_.mesh().nCells << " cells.\n";
+        const long long nPoints = globalSum(n);
+        log << "Selected " << nPoints << " split points out of a possible "
+            << globalSum(static_cast<long long>(split.size())) << ".\n";
+        if (nPoints > 0) {
+            const long long before = globalSum(hex_.mesh().nCells);
+            if (par_.beforeUnrefine) {
+                // The corners of the cells after the unrefinement: a cell's
+                // points up to its new level.
+                const auto& level = hex_.cellLevel();
+                const auto& pointLevel = hex_.pointLevel();
+                std::vector<label> kept(hex_.mesh().points.size(), 0);
+                const std::size_t nc = cp.off.size() - 1;
+                for (std::size_t ci = 0; ci < nc; ++ci) {
+                    const label nl = level[ci] - (merging(static_cast<label>(ci)) ? 1 : 0);
+                    for (label k = cp.off[ci]; k < cp.off[ci + 1]; ++k) {
+                        const label q = cp.pts[static_cast<std::size_t>(k)];
+                        if (pointLevel[static_cast<std::size_t>(q)] <= nl) kept[static_cast<std::size_t>(q)] = 1;
+                    }
+                }
+                par_.beforeUnrefine(hex_, kept);
+            }
+            HexRefinementMap map = hex_.unrefine(points);
+            if (par_.afterRefine) par_.afterRefine(hex_, map);
+            log << "Unrefined from " << before << " to " << globalSum(hex_.mesh().nCells) << " cells.\n";
             changed(map);
             hasChanged = true;
         }
@@ -238,7 +361,7 @@ bool DynamicRefinement::updateFoundation(
         // error() is -1 outside [lower, upper]; candidates have an error > 0.
         if (std::min(v - c.lowerRefineLevel, c.upperRefineLevel - v) > 0) refineCell[ci] = 1;
     }
-    for (label i = 0; i < c.nBufferLayers; ++i) extendMarked(hex_, refineCell);
+    for (label i = 0; i < c.nBufferLayers; ++i) vela::extendMarked(hex_, refineCell);
     if (nCells < c.maxCells) {
         const auto& level = hex_.cellLevel();
         std::vector<char> refinable = refineCell;
