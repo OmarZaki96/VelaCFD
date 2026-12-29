@@ -1944,6 +1944,13 @@ script = "tests/heatTransfer/v2412_windshield_restart_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412ChtSettings"
+title = "OpenFOAM v2412 heat-transfer settings from the settings sweep (chtMultiRegionFoam frozenFlow and solid nNonOrthogonalCorrectors, thermalShell over outer correctors with linearUpwind energy) against stored v2412 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_cht_settings_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412GradientSourceRestart"
 title = "OpenFOAM v2412 chtMultiRegionFoam restart with a directionalPressureGradientExplicitSource in a region (saved gradient not re-read) against stored v2412 results"
 shard = "heat-b"

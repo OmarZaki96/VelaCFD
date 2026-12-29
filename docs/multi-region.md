@@ -71,6 +71,11 @@ A fluid region takes one step of the buoyant solver on its own mesh:
   pressure level for `dpdt` is taken at the first pressure corrector, so
   `dpdt` is zero in the first energy equation.
 
+`frozenFlow yes` in a fluid region's `SIMPLE`/`PIMPLE` dictionary (v1912
+and v2412) makes that region solve only its energy equation: its velocity,
+pressure, density and turbulence stay as they are. It is refused with
+`useImplicit` coupled walls.
+
 A solid region:
 
 - steady: `-laplacian(betav*alpha, h) = fvOptions(rho, h)`;
@@ -81,7 +86,9 @@ A solid region:
 - the equation is relaxed with `relaxationFactors/equations/h` (`hFinal`
   on the final outer corrector, unrelaxed when absent), constrained by the
   options, solved, and the options correct `h`;
-- `nNonOrthogonalCorrectors` from the region's `SIMPLE`/`PIMPLE` dictionary;
+- `nNonOrthogonalCorrectors` from the region's `SIMPLE`/`PIMPLE` dictionary
+  (v2412's transient `chtMultiRegionFoam` reads it but solves a solid once,
+  and so does VelaCFD for v2412 cases);
 - then `T` from `h` and the `Min/max T` line.
 
 `alpha = kappa/Cp`; `betav` is the region's `betavSolid` field when the

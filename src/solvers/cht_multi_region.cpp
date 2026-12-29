@@ -278,6 +278,10 @@ struct ChtMultiRegionSolver::Region {
     std::unique_ptr<BuoyantSimpleSolver> simple;
     std::unique_ptr<BuoyantPimpleSolver> pimple;
     BuoyantSolver* fluid = nullptr;
+    // v1912/v2412 chtMultiRegion(Simple)Foam `frozenFlow` (PIMPLE/SIMPLE of
+    // the region, read when the region is made): the region solves only its
+    // energy; U, p, rho and the turbulence stay as they are.
+    bool frozenFlow = false;
     // chtMultiRegionTwoPhaseEulerFoam: the region's reacting two-phase Euler
     // solver; thermo/T below are those of the phase with the coupled walls.
     std::unique_ptr<TwoPhaseEulerSolver> euler;
@@ -2235,6 +2239,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             r.fluid = r.simple.get();
         }
         r.ctx = const_cast<fv::FvContext*>(&r.fluid->context());
+        if (!io::foundationDialect()) r.frozenFlow = r.fluid->algorithmSwitch("frozenFlow");
         r.thermo = &r.fluid->thermo();
         r.p = &r.thermo->p();
         for (const Patch& p : r.ctx->patches()) {
@@ -2350,6 +2355,10 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         r.options->setDensity(r.rho.get(), nullptr, r.thermo, r.schemes.get());
         const io::Dictionary* algo = r.cs->fvSolution().findDict(transient_ ? "PIMPLE" : "SIMPLE");
         if (algo) r.nNonOrthCorr = algo->getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+        // v2412 chtMultiRegionFoam (solveSolid.H) reads the solid's
+        // nNonOrthogonalCorrectors but solves its energy once; v1912 and the
+        // steady solver loop over them.
+        if (transient_ && !solidFoam_ && io::v2412Dialect()) r.nNonOrthCorr = 0;
         if (solidFoam_) {
             // v2412 solidFoam: PIMPLE solves the energy nCorrectors times per
             // outer corrector (no non-orthogonal loop).
@@ -5771,6 +5780,13 @@ void ChtMultiRegionSolver::solveFluid(Region& r, bool firstOuter, bool finalIter
         r.euler->outerCorrector(finalIter);
         return;
     }
+    // solveFluid.H: a frozen flow solves the energy alone (EEqn.H), without
+    // continuity, momentum, pressure, turbulence or rho = thermo.rho().
+    if (r.frozenFlow) {
+        if (r.pimple && firstOuter) r.pimple->beginStep();
+        r.fluid->solveEnergy(finalIter && transient_);
+        return;
+    }
     if (r.simple) {
         if (implicitEnergy_)
             r.simple->iterateBeforePressure();
@@ -5966,6 +5982,9 @@ void ChtMultiRegionSolver::setUpImplicitEnergy() {
     implicitEnergy_ = implicitEnergy_ || coupledField;
     if (!implicitEnergy_) return;
     if (solidFoam_) io::refuse("coupledTemperature", "useImplicit coupled walls in solidFoam");
+    for (const auto& rp : regions_)
+        if (rp->frozenFlow)
+            io::refuse("frozenFlow", "region " + rp->name + ": frozenFlow with useImplicit coupled walls");
     for (const auto& rp : regions_) {
         Region& r = *rp;
         if (r.euler || r.film13)
