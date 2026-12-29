@@ -101,7 +101,7 @@ incompressibleFluid/planarContraction,coming,"Support is written and matches Ope
 incompressibleFluid/planarCouette,matches,
 incompressibleFluid/planarPoiseuille,matches,
 incompressibleFluid/porousBlockage,matches,
-incompressibleFluid/propeller,not-checked,"Runs, but the first steps write nothing to compare."
+incompressibleFluid/propeller,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleFluid/roomResidenceTime,matches,
 incompressibleFluid/rotor2D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleFluid/rotor2DSRF,matches,
@@ -140,13 +140,13 @@ incompressibleVoF/floatingBeam,coming,"Support is written and matches OpenFOAM; 
 incompressibleVoF/floatingObject,runs,Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed.
 incompressibleVoF/floatingObjectWaves,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleVoF/forcedUpstreamWave,matches,
-incompressibleVoF/mixerVessel,not-checked,"Runs, but the first steps write nothing to compare."
+incompressibleVoF/mixerVessel,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleVoF/mixerVessel2DMRF,matches,
 incompressibleVoF/mixerVesselHorizontal2D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleVoF/nozzleFlow2D,matches,
 incompressibleVoF/parshallFlume,matches,
 incompressibleVoF/planingHullW3,not-checked,"Runs, but the first steps write nothing to compare."
-incompressibleVoF/propeller,not-checked,"Runs, but the first steps write nothing to compare."
+incompressibleVoF/propeller,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleVoF/rotatingCube,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleVoF/sloshingCylinder,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleVoF/sloshingTank2D,runs,Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed.

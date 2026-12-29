@@ -11,7 +11,7 @@ Counts include the cases in each release's tutorial tree, one row per case folde
 | OpenFOAM v1912 | 345 | 0 | 0 | 0 | 48 | 393 |
 | OpenFOAM v2412 | 386 | 72 | 1 | 59 | 41 | 559 |
 | OpenFOAM 13 (Foundation) | 218 | 9 | 4 | 22 | 12 | 265 |
-| OpenFOAM 14 (Foundation, early support) | 144 | 20 | 6 | 88 | 22 | 280 |
+| OpenFOAM 14 (Foundation, early support) | 144 | 20 | 6 | 91 | 19 | 280 |
 | OpenFOAM v2606 (ESI, early support) | 74 | 8 | 4 | 8 | 53 | 147 |
 
 ## OpenFOAM v1912
@@ -659,14 +659,14 @@ Early support. VelaCFD reads OpenFOAM 14's case syntax but runs these cases with
 | Status | Tutorials |
 |---|---:|
 | Matches OpenFOAM | 144 |
-| Coming: matches OpenFOAM once changes in review are released | 88 |
+| Coming: matches OpenFOAM once changes in review are released | 91 |
 | Runs; differences explained | 18 |
 | Runs; differences not yet explained | 2 |
 | Mesh-only tutorial (the mesh is compared, no solver runs) | 14 |
 | OpenFOAM itself cannot run it | 1 |
 | Not a case on its own | 1 |
 | Refused (VelaCFD stops with a message) | 6 |
-| Not checked | 6 |
+| Not checked | 3 |
 
 ### Matches OpenFOAM (144)
 
@@ -698,7 +698,7 @@ Early support. VelaCFD reads OpenFOAM 14's case syntax but runs these cases with
 
 </details>
 
-### Coming: matches OpenFOAM once changes in review are released (88)
+### Coming: matches OpenFOAM once changes in review are released (91)
 
 | Tutorial | Reason |
 |---|---|
@@ -724,6 +724,7 @@ Early support. VelaCFD reads OpenFOAM 14's case syntax but runs these cases with
 | incompressibleFluid/oscillatingInlet | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | incompressibleFluid/pitzDailySteadyExperimentalInlet | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | incompressibleFluid/planarContraction | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| incompressibleFluid/propeller | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | incompressibleFluid/rotor2D | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | incompressibleFluid/simpleRushtonNCC | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | incompressibleFluid/turbineSiting | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
@@ -737,7 +738,9 @@ Early support. VelaCFD reads OpenFOAM 14's case syntax but runs these cases with
 | incompressibleVoF/damBreakTracer | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | incompressibleVoF/floatingBeam | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | incompressibleVoF/floatingObjectWaves | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| incompressibleVoF/mixerVessel | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | incompressibleVoF/mixerVesselHorizontal2D | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| incompressibleVoF/propeller | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | incompressibleVoF/rotatingCube | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | incompressibleVoF/sloshingCylinder | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | incompressibleVoF/sloshingTank2D3DoF | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
@@ -863,16 +866,13 @@ Early support. VelaCFD reads OpenFOAM 14's case syntax but runs these cases with
 | multiphaseEuler/bubbleColumnEvaporatingReacting | Not supported yet. |
 | shockFluid/movingCone | Not supported yet: this kind of moving or changing mesh. |
 
-### Not checked (6)
+### Not checked (3)
 
 | Tutorial | Reason |
 |---|---|
 | fluid/externalCoupledCavity | Runs, but the first steps write nothing to compare. |
 | incompressibleFluid/drivaerFastback | Too large to compare on the test machine. |
-| incompressibleFluid/propeller | Runs, but the first steps write nothing to compare. |
-| incompressibleVoF/mixerVessel | Runs, but the first steps write nothing to compare. |
 | incompressibleVoF/planingHullW3 | Runs, but the first steps write nothing to compare. |
-| incompressibleVoF/propeller | Runs, but the first steps write nothing to compare. |
 
 ## OpenFOAM v2606 (ESI, early support)
 
