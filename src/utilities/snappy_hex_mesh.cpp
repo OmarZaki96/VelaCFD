@@ -380,6 +380,7 @@ void syncCoupledFaceFlags(const PolyMesh& m, std::vector<char>& flag) {
             y = v;
         }
     }
+    snappy_par::syncFaceList(m, flag, [](char& a, char b) { a = static_cast<char>(a || b); });
 }
 
 // syncTools::syncFaceList(maxEqOp) over the cyclic pairs.
@@ -393,6 +394,7 @@ void syncCoupledFaceMax(const PolyMesh& m, std::vector<label>& v) {
             x = y = std::max(x, y);
         }
     }
+    snappy_par::syncFaceList(m, v, [](label& x, label y) { x = std::max(x, y); });
 }
 
 // Per face its coupled partner face (face k of one cyclic half <-> face k
@@ -409,6 +411,33 @@ std::vector<label> coupledFacePartners(const PolyMesh& m) {
         }
     }
     return partner;
+}
+
+// Per face whether it is coupled (syncTools::getInternalOrCoupledFaces
+// without the internal ones): a cyclic face or a processor face.
+std::vector<char> coupledBoundaryFaces(const PolyMesh& m, const std::vector<label>& partner) {
+    std::vector<char> c(static_cast<std::size_t>(m.nFaces()), 0);
+    for (std::size_t f = 0; f < c.size(); ++f) c[f] = partner[f] >= 0;
+    for (std::size_t p = 0; p < m.patches.size(); ++p)
+        if (snappy_par::patchNeighbour(m, p) >= 0)
+            for (label i = 0; i < m.patches[p].size; ++i) c[static_cast<std::size_t>(m.patches[p].start + i)] = 1;
+    return c;
+}
+
+// syncTools::swapBoundaryCellList: per boundary face (f - nInternalFaces)
+// the value of the cell across it (a cyclic partner's owner, the owner of
+// the neighbour processor's face), the owner's own on uncoupled faces.
+std::vector<label> swapBoundaryCells(const PolyMesh& m, const std::vector<label>& partner,
+                                     const std::vector<label>& cv) {
+    const label nInt = m.nInternalFaces();
+    std::vector<label> b(static_cast<std::size_t>(m.nFaces() - nInt));
+    for (label f = nInt; f < m.nFaces(); ++f) {
+        const label q = partner[static_cast<std::size_t>(f)];
+        b[static_cast<std::size_t>(f - nInt)] =
+            cv[static_cast<std::size_t>(m.owner[static_cast<std::size_t>(q >= 0 ? q : f)])];
+    }
+    snappy_par::swapBoundaryFaceList(m, b);
+    return b;
 }
 
 // syncTools::syncPointList(maxEqOp) over the cyclic pairs: coupled points
@@ -5321,13 +5350,11 @@ bool snappyPerRank(const std::vector<std::string>& argv) {
         const io::Dictionary s = io::readDictionary(sd.string(), popts);
         if (s.getOrDefault<bool>("snap", true) || s.getOrDefault<bool>("addLayers", false)) return false;
         if (!s.getOrDefault<bool>("castellatedMesh", true)) return false;
-        // (faceZones and cellZones: not yet)
         if (const io::Dictionary* c = s.findDict("castellatedMeshControls")) {
+            // (faceZoneNaming: per-region zones not tried per rank)
             if (const io::Dictionary* rs = c->findDict("refinementSurfaces"))
                 for (const io::Entry* e : rs->entries())
-                    if (e->isDict() && (e->dict().found("faceZone") || e->dict().found("cellZone") ||
-                                        e->dict().found("faceZoneNaming")))
-                        return false;
+                    if (e->isDict() && e->dict().found("faceZoneNaming")) return false;
             if (c->found("locationsInMesh") || c->found("locationsOutsideMesh") || c->found("faceZoneControls"))
                 return false;
             // (blockLevel: its blocking walk is not ported per rank)
@@ -10064,6 +10091,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             const label nF = mesh.nFaces(), nInt = mesh.nInternalFaces();
             const std::vector<label> partner = coupledFacePartners(mesh);
+            const std::vector<char> coupledF = coupledBoundaryFaces(mesh, partner);
             region1.assign(static_cast<std::size_t>(nF), -1);
             region2.assign(static_cast<std::size_t>(nF), -1);
             std::vector<label> namedSurfaceIndex, surfaceToCellZone(surfaces.size(), -1);
@@ -10380,15 +10408,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     }
                 }
                 // Coupled faces (zones read before any of them changes).
-                std::vector<label> nbrZone(static_cast<std::size_t>(nF), -2);
-                for (label f = nInt; f < nF; ++f)
-                    if (partner[static_cast<std::size_t>(f)] >= 0)
-                        nbrZone[static_cast<std::size_t>(f)] = cellToZone[static_cast<std::size_t>(
-                            mesh.owner[static_cast<std::size_t>(partner[static_cast<std::size_t>(f)])])];
+                const std::vector<label> nbrZone = swapBoundaryCells(mesh, partner, cellToZone);
                 for (label f = nInt; f < nF; ++f) {
-                    if (partner[static_cast<std::size_t>(f)] < 0) continue;
+                    if (!coupledF[static_cast<std::size_t>(f)]) continue;
                     const label oz = cellToZone[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
-                    const label nz = nbrZone[static_cast<std::size_t>(f)];
+                    const label nz = nbrZone[static_cast<std::size_t>(f - nInt)];
                     if (namedSurfaceIndex[static_cast<std::size_t>(f)] == -1 && oz != nz) {
                         const label minZone = oz == -1 ? nz : nz == -1 ? oz : std::min(oz, nz);
                         for (std::size_t si = 0; si < surfaceToCellZone.size(); ++si)
@@ -10407,19 +10431,18 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             auto makeConsistentFaceIndex = [&] {
                 std::cout << "Only keeping zone faces inbetween different cellZones.\n\n";
                 auto standalone = [&](label si) { return surfaces[static_cast<std::size_t>(si)].cellZone.empty(); };
+                const std::vector<label> nbrZone = swapBoundaryCells(mesh, partner, cellToZone);
                 for (label f = 0; f < nF; ++f) {
                     label& si = namedSurfaceIndex[static_cast<std::size_t>(f)];
                     if (si == -1 || standalone(si)) continue;
-                    const label q = f < nInt ? -1 : partner[static_cast<std::size_t>(f)];
-                    if (f >= nInt && q < 0) {
+                    if (f >= nInt && !coupledF[static_cast<std::size_t>(f)]) {
                         si = -1;
                         continue;
                     }
-                    const label nc = f < nInt ? mesh.neighbour[static_cast<std::size_t>(f)]
-                                              : mesh.owner[static_cast<std::size_t>(q)];
-                    if (cellToZone[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] ==
-                        cellToZone[static_cast<std::size_t>(nc)])
-                        si = -1;
+                    const label nz =
+                        f < nInt ? cellToZone[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])]
+                                 : nbrZone[static_cast<std::size_t>(f - nInt)];
+                    if (cellToZone[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] == nz) si = -1;
                 }
             };
             // v2412 meshRefinement::growCellZone (nCellZoneErodeIter < 0): a
@@ -10437,7 +10460,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     return;
                 }
                 for (label f = nInt; f < nF; ++f)
-                    if (partner[static_cast<std::size_t>(f)] >= 0)
+                    if (coupledF[static_cast<std::size_t>(f)])
                         io::refuse(kTool, "nCellZoneErodeIter < 0 (v2412 growCellZone) with coupled patches");
                 constexpr label kWall = std::numeric_limits<label>::max();
                 struct WP {
@@ -10586,20 +10609,19 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             ++nChanged;
                         }
                     }
+                    const std::vector<label> nbrZone = swapBoundaryCells(mesh, partner, cellToZone);
                     for (label f = nInt; f < nF; ++f) {
-                        const label q = partner[static_cast<std::size_t>(f)];
-                        if (q < 0 || region1[static_cast<std::size_t>(f)] != -1 ||
+                        if (!coupledF[static_cast<std::size_t>(f)] || region1[static_cast<std::size_t>(f)] != -1 ||
                             namedSurfaceIndex[static_cast<std::size_t>(f)] != -1)
                             continue;
                         const auto own = static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)]);
-                        if (cellToZone[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(q)])] == -2 &&
-                            cellToZone[own] >= -1) {
+                        if (nbrZone[static_cast<std::size_t>(f - nInt)] == -2 && cellToZone[own] >= -1) {
                             eroded[own] = backgroundZoneID;
                             ++nChanged;
                         }
                     }
                     cellToZone.swap(eroded);
-                    if (nChanged == 0) break;
+                    if (snappy_par::sum(nChanged) == 0) break;
                 }
             } else if (esi24Zonify && nErodeCellZones < 0 && !namedSurfaces.empty()) {
                 std::cout << "Growing cellZones by " << -nErodeCellZones << " layers\n\n";
@@ -10619,6 +10641,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         regionToCellZone[static_cast<std::size_t>(r)] == -2)
                         regionToCellZone[static_cast<std::size_t>(r)] = cellToZone[static_cast<std::size_t>(c)];
                 }
+                const std::vector<label> nbrRegion = swapBoundaryCells(mesh, partner, cellRegion);
                 // meshRefinement::calcRegionToZone
                 auto calcRegionToZone = [&](label surfZoneI, label ownRegion, label neiRegion) {
                     if (ownRegion == neiRegion) return false;
@@ -10657,6 +10680,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     return false;
                 };
                 for (;;) {
+                    snappy_par::listMax(regionToCellZone);
                     bool changed = false;
                     for (label f = 0; f < nInt; ++f) {
                         const label si = namedSurfaceIndex[static_cast<std::size_t>(f)];
@@ -10666,17 +10690,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 cellRegion[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])],
                                 cellRegion[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])]);
                     }
-                    // Coupled faces: the partner's owner region.
+                    // Coupled faces: the region across.
                     for (label f = nInt; f < nF; ++f) {
-                        const label q = partner[static_cast<std::size_t>(f)];
                         const label si = namedSurfaceIndex[static_cast<std::size_t>(f)];
-                        if (q >= 0 && region1[static_cast<std::size_t>(f)] == -1 && si != -1)
+                        if (coupledF[static_cast<std::size_t>(f)] && region1[static_cast<std::size_t>(f)] == -1 &&
+                            si != -1)
                             changed |= calcRegionToZone(
                                 surfaceToCellZone[static_cast<std::size_t>(si)],
                                 cellRegion[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])],
-                                cellRegion[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(q)])]);
+                                nbrRegion[static_cast<std::size_t>(f - nInt)]);
                     }
-                    if (!changed) break;
+                    if (!snappy_par::any(changed)) break;
                 }
                 for (label c = 0; c < mesh.nCells; ++c) {
                     const label r = cellRegion[static_cast<std::size_t>(c)];
@@ -10987,17 +11011,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             ownPatch.assign(static_cast<std::size_t>(mesh.nFaces()), -1);
             neiPatch.assign(static_cast<std::size_t>(mesh.nFaces()), -1);
             const std::vector<label> partner = coupledFacePartners(mesh);
+            const std::vector<label> nbrZone = swapBoundaryCells(mesh, partner, cellToZone);
             for (std::size_t f = 0; f < ownPatch.size(); ++f) {
                 if (r1[f] == -1 && r2[f] == -1) continue;
                 // No baffle where one side is a valid cellZone and the
                 // other a different one (unless a named surface is there).
                 // neiCellZone: the coupled partner's owner, else the owner.
                 const label oz = cellToZone[static_cast<std::size_t>(mesh.owner[f])];
-                const label nz =
-                    static_cast<label>(f) < nInt ? cellToZone[static_cast<std::size_t>(mesh.neighbour[f])]
-                    : partner[f] >= 0
-                        ? cellToZone[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(partner[f])])]
-                        : oz;
+                const label nz = static_cast<label>(f) < nInt ? cellToZone[static_cast<std::size_t>(mesh.neighbour[f])]
+                                                              : nbrZone[f - static_cast<std::size_t>(nInt)];
                 if (oz != nz && ((oz >= 0 && nz != -2) || (nz >= 0 && oz != -2)) && (named.empty() || named[f] == -1))
                     continue;
                 if (r1[f] != -1) ownPatch[f] = globalToPatch[static_cast<std::size_t>(r1[f])];
@@ -13028,18 +13050,19 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     return cellToZone[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
                 };
                 const std::vector<label> partner = coupledFacePartners(mesh);
+                const std::vector<char> coupledF = coupledBoundaryFaces(mesh, partner);
+                const std::vector<label> nbrCellZone = swapBoundaryCells(mesh, partner, cellToZone);
                 auto neiZoneOf = [&](label f) {
-                    // neiCellZone: the coupled partner's owner; -1 on
+                    // neiCellZone: the cell across a coupled face; -1 on
                     // uncoupled boundary faces.
                     if (f < nInt)
                         return cellToZone[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])];
-                    const label q = partner[static_cast<std::size_t>(f)];
-                    return q >= 0 ? cellToZone[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(q)])]
-                                  : label(-1);
+                    return coupledF[static_cast<std::size_t>(f)] ? nbrCellZone[static_cast<std::size_t>(f - nInt)]
+                                                                 : label(-1);
                 };
                 // Internal and coupled faces (uncoupled boundary faces see
                 // their own zone in allocateInterRegionFaceZone).
-                auto interFace = [&](label f) { return f < nInt || partner[static_cast<std::size_t>(f)] >= 0; };
+                auto interFace = [&](label f) { return f < nInt || coupledF[static_cast<std::size_t>(f)] != 0; };
                 // allocateInterRegionFaceZone: faces between different zones
                 // that no named surface covers get a faceZone "<a>_to_<b>"
                 // (lower zone first, no zone last), added in sorted name-pair
@@ -13062,6 +13085,19 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             const auto key = zoneKey(zoneOf(f), neiZoneOf(f));
                             idsToWords.emplace(key, std::make_pair(czName(key.first), czName(key.second)));
                         }
+                    if (snappy_par::on()) {
+                        // (Pstream::mapCombineReduce: the pairs of every rank)
+                        std::vector<label> mine;
+                        for (const auto& kv : idsToWords) {
+                            mine.push_back(kv.first.first);
+                            mine.push_back(kv.first.second);
+                        }
+                        const std::vector<label> all = parallel::allGathervOf(mine);
+                        for (std::size_t i = 0; i + 1 < all.size(); i += 2) {
+                            const std::pair<label, label> key{all[i], all[i + 1]};
+                            idsToWords.emplace(key, std::make_pair(czName(key.first), czName(key.second)));
+                        }
+                    }
                     std::map<std::pair<std::string, std::string>, std::pair<label, label> > sortedPairs;
                     for (const auto& [ids, words] : idsToWords) sortedPairs.emplace(words, ids);
                     std::cout << "Setting faceZones according to neighbouring cellZones:\n";
@@ -13088,6 +13124,308 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             faceToZone[static_cast<std::size_t>(f)] = fZoneLookup[zoneKey(zoneOf(f), neiZoneOf(f))];
                     std::cout << "\n";
                 }
+                // -parallel free-standing zone faces (zonify with
+                // calcPatchNumMasterFaces, markPatchZones and
+                // consistentOrientation across processors): the edge counts
+                // of master faces are summed over the ranks holding an edge;
+                // regions (through edges used by at most two master faces)
+                // are numbered by their lowest global patch face; each
+                // region's master faces take one consistent orientation, its
+                // lowest face's set by the region's count, and slave copies of
+                // processor faces take the opposite of their master.
+                auto freeStandingParallel = [&](const std::vector<label>& fsFaces, std::vector<char>& meshFlip) {
+                    const long long nAll = snappy_par::sum(static_cast<long long>(fsFaces.size()));
+                    if (nAll == 0) return;
+                    std::cout << "Detected " << nAll << " free-standing zone faces\n";
+                    const int me = snappy_par::state().rank;
+                    const std::size_t nPF = fsFaces.size();
+                    std::map<std::pair<label, label>, label> edgeIndex;
+                    std::vector<std::vector<label> > faceEdges(nPF), edgeFaces;
+                    std::vector<std::pair<label, label> > edgeVerts;
+                    for (std::size_t i = 0; i < nPF; ++i) {
+                        const label f = fsFaces[i];
+                        const label n = mesh.faceSize(f);
+                        for (label k = 0; k < n; ++k) {
+                            const label a = mesh.face(f)[k], b = mesh.face(f)[(k + 1) % n];
+                            const auto key = std::make_pair(std::min(a, b), std::max(a, b));
+                            auto it = edgeIndex.find(key);
+                            if (it == edgeIndex.end()) {
+                                it = edgeIndex.emplace(key, static_cast<label>(edgeVerts.size())).first;
+                                edgeVerts.push_back(key);
+                                edgeFaces.emplace_back();
+                            }
+                            faceEdges[i].push_back(it->second);
+                            edgeFaces[static_cast<std::size_t>(it->second)].push_back(static_cast<label>(i));
+                        }
+                    }
+                    const std::size_t nPE = edgeVerts.size();
+                    // 1 when face i walks its edge e from the lower to the higher
+                    // point label.
+                    auto backward = [&](std::size_t i, label e) {
+                        const label f = fsFaces[i];
+                        const label n = mesh.faceSize(f);
+                        const auto& ev = edgeVerts[static_cast<std::size_t>(e)];
+                        for (label k = 0; k < n; ++k)
+                            if (mesh.face(f)[k] == ev.first) return mesh.face(f)[(k + 1) % n] == ev.second ? 0 : 1;
+                        return 0;
+                    };
+                    std::vector<char> master(nPF, 1);
+                    for (std::size_t i = 0; i < nPF; ++i) {
+                        const label f = fsFaces[i];
+                        if (f < nInt) continue;
+                        const auto pi = static_cast<std::size_t>(mesh.whichPatch(f));
+                        const int nb = snappy_par::patchNeighbour(mesh, pi);
+                        if (nb >= 0 && nb < me) master[i] = 0;
+                        const std::string& t = mesh.patches[pi].type;
+                        if (t == "cyclic" || t == "cyclicSlip" || t == "cyclicAMI")
+                            io::refuse(kTool, "-parallel: free-standing faceZone faces on cyclic patches");
+                    }
+                    std::set<std::pair<label, label> > procEdge;
+                    for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+                        if (snappy_par::patchNeighbour(mesh, p) < 0) continue;
+                        for (label f = mesh.patches[p].start; f < mesh.patches[p].start + mesh.patches[p].size; ++f) {
+                            const label n = mesh.faceSize(f);
+                            for (label k = 0; k < n; ++k) {
+                                const label a = mesh.face(f)[k], b = mesh.face(f)[(k + 1) % n];
+                                procEdge.emplace(std::min(a, b), std::max(a, b));
+                            }
+                        }
+                    }
+                    std::map<std::pair<label, label>, label> cnt;
+                    for (std::size_t i = 0; i < nPF; ++i)
+                        if (master[i])
+                            for (label e : faceEdges[i]) ++cnt[edgeVerts[static_cast<std::size_t>(e)]];
+                    snappy_par::syncEdgeSum(mesh, cnt);
+                    std::vector<char> protectedEdge(nPE, 0);
+                    label nProtected = 0;
+                    for (std::size_t e = 0; e < nPE; ++e) {
+                        const auto it = cnt.find(edgeVerts[e]);
+                        if (it != cnt.end() && it->second > 2) {
+                            protectedEdge[e] = 1;
+                            ++nProtected;
+                        }
+                    }
+                    nProtected = gsum(nProtected);
+                    // Edges shared with other ranks: their points' positions,
+                    // lower point first, and whether that is the lower label.
+                    std::vector<char> coupledE(nPE, 0), canonSwap(nPE, 0);
+                    std::vector<std::array<double, 6> > ekey(nPE);
+                    for (std::size_t e = 0; e < nPE; ++e) {
+                        if (protectedEdge[e] || !procEdge.count(edgeVerts[e])) continue;
+                        coupledE[e] = 1;
+                        const Vec3& x = mesh.points[static_cast<std::size_t>(edgeVerts[e].first)];
+                        const Vec3& y = mesh.points[static_cast<std::size_t>(edgeVerts[e].second)];
+                        std::array<double, 3> pa{x.x, x.y, x.z}, pb{y.x, y.y, y.z};
+                        if (pb < pa) {
+                            std::swap(pa, pb);
+                            canonSwap[e] = 1;
+                        }
+                        ekey[e] = {pa[0], pa[1], pa[2], pb[0], pb[1], pb[2]};
+                    }
+                    const std::vector<long long> nPFs = parallel::allGather(static_cast<long long>(nPF));
+                    long long faceOff = 0;
+                    for (int r = 0; r < me; ++r) faceOff += nPFs[static_cast<std::size_t>(r)];
+                    // Local regions by a walk from their lowest face through
+                    // unprotected edges (only master faces when `masters`), with
+                    // per face its flip relative to that lowest face.
+                    struct Regions {
+                        std::vector<label> of;
+                        std::vector<char> rel;
+                        std::vector<label> seed;
+                    };
+                    auto walk = [&](bool masters) {
+                        Regions R;
+                        R.of.assign(nPF, -1);
+                        R.rel.assign(nPF, 0);
+                        for (std::size_t s0 = 0; s0 < nPF; ++s0) {
+                            if (R.of[s0] != -1 || (masters && !master[s0])) continue;
+                            const label id = static_cast<label>(R.seed.size());
+                            R.seed.push_back(static_cast<label>(s0));
+                            R.of[s0] = id;
+                            std::vector<label> stack{static_cast<label>(s0)};
+                            while (!stack.empty()) {
+                                const auto i = static_cast<std::size_t>(stack.back());
+                                stack.pop_back();
+                                for (label e : faceEdges[i]) {
+                                    if (protectedEdge[static_cast<std::size_t>(e)]) continue;
+                                    for (label jl : edgeFaces[static_cast<std::size_t>(e)]) {
+                                        const auto j = static_cast<std::size_t>(jl);
+                                        if (j == i || (masters && !master[j])) continue;
+                                        const char want =
+                                            static_cast<char>(R.rel[i] ^ backward(i, e) ^ backward(j, e) ^ 1);
+                                        if (R.of[j] == -1) {
+                                            R.of[j] = id;
+                                            R.rel[j] = want;
+                                            stack.push_back(jl);
+                                        } else if (masters && R.rel[j] != want) {
+                                            io::refuse(kTool,
+                                                       "-parallel: free-standing faceZone faces that cannot be "
+                                                       "oriented consistently");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        return R;
+                    };
+                    // Joins regions across ranks through shared edges (with the
+                    // relative flip of the two sides when `oriented`). Returns
+                    // per local region its global root (a global region id) and
+                    // flip relative to the root, and per root its lowest global
+                    // face.
+                    struct Joined {
+                        std::vector<long long> root;
+                        std::vector<char> parity;
+                        std::map<long long, long long> lowest;
+                    };
+                    auto join = [&](const Regions& R, bool oriented) {
+                        const long long nR = static_cast<long long>(R.seed.size());
+                        const std::vector<long long> nRs = parallel::allGather(nR);
+                        long long regOff = 0, nTot = 0;
+                        for (int r = 0; r < static_cast<int>(nRs.size()); ++r) {
+                            if (r < me) regOff += nRs[static_cast<std::size_t>(r)];
+                            nTot += nRs[static_cast<std::size_t>(r)];
+                        }
+                        std::vector<double> send;
+                        for (std::size_t e = 0; e < nPE; ++e) {
+                            if (!coupledE[e]) continue;
+                            for (label jl : edgeFaces[e]) {
+                                const auto j = static_cast<std::size_t>(jl);
+                                if (R.of[j] == -1) continue;
+                                send.insert(send.end(), ekey[e].begin(), ekey[e].end());
+                                send.push_back(static_cast<double>(regOff + R.of[j]));
+                                send.push_back(
+                                    static_cast<double>(R.rel[j] ^ backward(j, static_cast<label>(e)) ^ canonSwap[e]));
+                            }
+                        }
+                        std::vector<double> lows;
+                        for (long long r = 0; r < nR; ++r) {
+                            lows.push_back(static_cast<double>(regOff + r));
+                            lows.push_back(static_cast<double>(faceOff + R.seed[static_cast<std::size_t>(r)]));
+                        }
+                        const std::vector<double> all = parallel::allGathervOf(send);
+                        const std::vector<double> allLows = parallel::allGathervOf(lows);
+                        std::vector<long long> par(static_cast<std::size_t>(nTot));
+                        std::vector<char> pp(static_cast<std::size_t>(nTot), 0);  // parity to parent
+                        for (long long r = 0; r < nTot; ++r) par[static_cast<std::size_t>(r)] = r;
+                        std::function<long long(long long, char&)> find = [&](long long x, char& px) {
+                            px = 0;
+                            while (par[static_cast<std::size_t>(x)] != x) {
+                                px = static_cast<char>(px ^ pp[static_cast<std::size_t>(x)]);
+                                x = par[static_cast<std::size_t>(x)];
+                            }
+                            return x;
+                        };
+                        std::map<std::array<double, 6>, std::vector<std::pair<long long, char> > > byEdge;
+                        for (std::size_t i = 0; i + 8 <= all.size(); i += 8)
+                            byEdge[{all[i], all[i + 1], all[i + 2], all[i + 3], all[i + 4], all[i + 5]}].emplace_back(
+                                static_cast<long long>(all[i + 6]), static_cast<char>(all[i + 7] != 0));
+                        for (const auto& [k, v] : byEdge)
+                            for (std::size_t a = 1; a < v.size(); ++a) {
+                                char pa, pb;
+                                const long long ra = find(v[0].first, pa), rb = find(v[a].first, pb);
+                                // the sides' statuses differ by t0 ^ ta ^ 1
+                                const char want = oriented ? static_cast<char>(v[0].second ^ v[a].second ^ 1) : 0;
+                                if (ra == rb) {
+                                    if (oriented && static_cast<char>(pa ^ pb) != want)
+                                        io::refuse(kTool,
+                                                   "-parallel: free-standing faceZone faces that cannot be oriented "
+                                                   "consistently");
+                                    continue;
+                                }
+                                const long long lo = std::min(ra, rb), hi = std::max(ra, rb);
+                                par[static_cast<std::size_t>(hi)] = lo;
+                                pp[static_cast<std::size_t>(hi)] = static_cast<char>(pa ^ pb ^ want);
+                            }
+                        Joined J;
+                        for (std::size_t i = 0; i + 2 <= allLows.size(); i += 2) {
+                            char px;
+                            const long long r = find(static_cast<long long>(allLows[i]), px);
+                            const long long lf = static_cast<long long>(allLows[i + 1]);
+                            auto it = J.lowest.find(r);
+                            if (it == J.lowest.end() || lf < it->second) J.lowest[r] = lf;
+                        }
+                        for (long long r = 0; r < nR; ++r) {
+                            char px;
+                            J.root.push_back(find(regOff + r, px));
+                            J.parity.push_back(px);
+                        }
+                        // the root's flip relative to the region holding the
+                        // lowest face (whose own flip there is 0)
+                        std::map<long long, char> lowParity;
+                        for (std::size_t i = 0; i + 2 <= allLows.size(); i += 2) {
+                            char px;
+                            const long long r = find(static_cast<long long>(allLows[i]), px);
+                            if (static_cast<long long>(allLows[i + 1]) == J.lowest[r]) lowParity[r] = px;
+                        }
+                        for (long long r = 0; r < nR; ++r)
+                            J.parity[static_cast<std::size_t>(r)] = static_cast<char>(
+                                J.parity[static_cast<std::size_t>(r)] ^ lowParity[J.root[static_cast<std::size_t>(r)]]);
+                        return J;
+                    };
+                    // markPatchZones
+                    const Regions zr = walk(false);
+                    const Joined zj = join(zr, false);
+                    std::map<long long, label> zoneOfRoot;
+                    {
+                        std::vector<std::pair<long long, long long> > byLow;
+                        for (const auto& [r, lf] : zj.lowest) byLow.emplace_back(lf, r);
+                        std::sort(byLow.begin(), byLow.end());
+                        for (std::size_t z = 0; z < byLow.size(); ++z)
+                            zoneOfRoot[byLow[z].second] = static_cast<label>(z);
+                    }
+                    const label nFsZones = static_cast<label>(zoneOfRoot.size());
+                    std::vector<label> fsZone(nPF);
+                    for (std::size_t i = 0; i < nPF; ++i)
+                        fsZone[i] = zoneOfRoot.at(zj.root[static_cast<std::size_t>(zr.of[i])]);
+                    // consistentOrientation
+                    const Regions orr = walk(true);
+                    const Joined oj = join(orr, true);
+                    auto orient = [&](const std::vector<label>& zoneCount) {
+                        std::cout << "Protected from visiting " << nProtected << " non-manifold edges\n\n";
+                        std::vector<char> flip(nPF, 0);
+                        for (std::size_t i = 0; i < nPF; ++i) {
+                            if (!master[i]) continue;
+                            const auto r = static_cast<std::size_t>(orr.of[i]);
+                            const char seedFlip =
+                                zoneCount[static_cast<std::size_t>(fsZone[i])] < 0 ? char(1) : char(0);
+                            flip[i] = static_cast<char>(seedFlip ^ oj.parity[r] ^ orr.rel[i]);
+                        }
+                        std::vector<label> nb(static_cast<std::size_t>(mesh.nFaces() - nInt), 0);
+                        for (std::size_t i = 0; i < nPF; ++i)
+                            if (fsFaces[i] >= nInt) nb[static_cast<std::size_t>(fsFaces[i] - nInt)] = flip[i] ? 2 : 1;
+                        snappy_par::swapBoundaryFaceList(mesh, nb);
+                        for (std::size_t i = 0; i < nPF; ++i) {
+                            if (master[i]) continue;
+                            const label v = nb[static_cast<std::size_t>(fsFaces[i] - nInt)];
+                            if (v == 0)
+                                throw std::runtime_error("snappyHexMesh -parallel: free-standing face not synced");
+                            flip[i] = v == 1 ? 1 : 0;
+                        }
+                        for (std::size_t i = 0; i < nPF; ++i) meshFlip[static_cast<std::size_t>(fsFaces[i])] = flip[i];
+                    };
+                    std::vector<label> zoneCount(static_cast<std::size_t>(nFsZones), 0);
+                    orient(zoneCount);
+                    for (std::size_t i = 0; i < nPF; ++i) {
+                        if (!master[i]) continue;
+                        const std::size_t f = static_cast<std::size_t>(fsFaces[i]);
+                        const bool pos = !posOrientation.empty() && posOrientation[f];
+                        zoneCount[static_cast<std::size_t>(fsZone[i])] +=
+                            pos == static_cast<bool>(meshFlip[f]) ? -1 : 1;
+                    }
+                    {
+                        const std::vector<label> all = parallel::allGathervOf(zoneCount);
+                        std::fill(zoneCount.begin(), zoneCount.end(), 0);
+                        for (std::size_t i = 0; i < all.size(); ++i)
+                            zoneCount[i % static_cast<std::size_t>(nFsZones)] += all[i];
+                    }
+                    std::cout << "Split " << nAll << " free-standing zone faces into " << nFsZones
+                              << " disconnected regions with size (negative denotes wrong orientation) :\n";
+                    for (label z = 0; z < nFsZones; ++z)
+                        std::cout << "    " << z << "\t" << zoneCount[static_cast<std::size_t>(z)] << "\n";
+                    std::cout << "\n";
+                    orient(zoneCount);
+                };
                 // Free-standing zone faces (same zone on both sides; -1 across
                 // uncoupled boundaries) get a geometric orientation: connected
                 // regions (through edges used by at most two of them), each made
@@ -13099,7 +13437,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     for (label f = 0; f < nF; ++f)
                         if (faceToZone[static_cast<std::size_t>(f)] != -1 && zoneOf(f) == neiZoneOf(f))
                             fsFaces.push_back(f);
-                    if (!fsFaces.empty()) {
+                    if (snappy_par::on()) {
+                        freeStandingParallel(fsFaces, meshFlip);
+                    } else if (!fsFaces.empty()) {
                         std::cout << "Detected " << fsFaces.size() << " free-standing zone faces\n";
                         // PrimitivePatch edges: per face its edges (f[k], f[k+1]);
                         // edgeFaces ascending.
@@ -13238,14 +13578,18 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     std::cout << "CellZones:\n";
                     for (std::size_t z = 0; z < st.extras.cellZones.size(); ++z)
                         std::cout << "    " << st.extras.cellZones[z].name << "\tsize:"
-                                  << std::count(st.cellZone.begin(), st.cellZone.end(), static_cast<label>(z)) << "\n";
+                                  << snappy_par::sum(
+                                         std::count(st.cellZone.begin(), st.cellZone.end(), static_cast<label>(z)))
+                                  << "\n";
                     std::cout << "\n";
                 }
                 if (!st.extras.faceZones.empty()) {
                     std::cout << "FaceZones:\n";
                     for (std::size_t z = 0; z < st.extras.faceZones.size(); ++z)
                         std::cout << "    " << st.extras.faceZones[z].name << "\tsize:"
-                                  << std::count(st.faceZone.begin(), st.faceZone.end(), static_cast<label>(z)) << "\n";
+                                  << snappy_par::sum(
+                                         std::count(st.faceZone.begin(), st.faceZone.end(), static_cast<label>(z)))
+                                  << "\n";
                     std::cout << "\n";
                 }
                 edgeTest(0);
@@ -17818,23 +18162,102 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         if (wantRefine && snappy_par::on()) {
             std::cout << "\nDoing final balancing\n---------------------\n\n";
             if (!st.faceZoneExtra.empty()) io::refuse(kTool, "-parallel: balancing faces in several faceZones");
+            // (meshRefinement::balance keepZoneFaces: owner and neighbour
+            // of zoned internal and processor faces stay together)
+            const label nIntF = mesh.nInternalFaces();
+            std::vector<char> blocked(static_cast<std::size_t>(mesh.nFaces()), 1);
             label nZoned = 0;
             for (label f = 0; f < mesh.nFaces(); ++f) {
                 if (st.faceZone[static_cast<std::size_t>(f)] == -1) continue;
-                if (f < mesh.nInternalFaces()) {
-                    ++nZoned;
-                    continue;
+                if (f >= nIntF) {
+                    const auto pi = static_cast<std::size_t>(mesh.whichPatch(f));
+                    if (snappy_par::patchNeighbour(mesh, pi) < 0) {
+                        const std::string& t = mesh.patches[pi].type;
+                        if (t == "cyclic" || t == "cyclicSlip" || t == "cyclicAMI")
+                            io::refuse(kTool, "-parallel: balancing zoned faces on cyclic patches");
+                        continue;
+                    }
                 }
-                const auto pi = static_cast<std::size_t>(mesh.whichPatch(f));
-                if (snappy_par::patchNeighbour(mesh, pi) >= 0) ++nZoned;
+                blocked[static_cast<std::size_t>(f)] = 0;
+                ++nZoned;
             }
+            snappy_par::syncFaceList(mesh, blocked, [](char& x, char y) { x = static_cast<char>(x && y); });
             nZoned = gsum(nZoned);
             std::cout << "Found " << nZoned << " zoned faces to keep together.\n";
             std::cout << "Found 0 separated coupled faces to keep together.\n";
-            if (nZoned > 0) io::refuse(kTool, "-parallel: balancing with zoned faces kept together");
             label nWarn = 0;
-            const std::vector<int> dist = snappy_par::decomposeCells(
-                fvGeometryP(mesh)->cellCentres, std::vector<double>(static_cast<std::size_t>(mesh.nCells), 1.0), nWarn);
+            std::vector<int> dist;
+            const auto& cc = fvGeometryP(mesh)->cellCentres;
+            if (nZoned == 0) {
+                dist = snappy_par::decomposeCells(cc, std::vector<double>(static_cast<std::size_t>(mesh.nCells), 1.0),
+                                                  nWarn);
+            } else {
+                // decompositionMethod::decompose with blocked faces: local
+                // regions (regionSplit, numbered by their lowest cell) at
+                // their first cell's centre, weighted by their cell count
+                std::vector<label> region(static_cast<std::size_t>(mesh.nCells), -1);
+                std::vector<std::vector<label> > cellNbrs(static_cast<std::size_t>(mesh.nCells));
+                for (label f = 0; f < nIntF; ++f)
+                    if (!blocked[static_cast<std::size_t>(f)]) {
+                        const label o = mesh.owner[static_cast<std::size_t>(f)];
+                        const label n = mesh.neighbour[static_cast<std::size_t>(f)];
+                        cellNbrs[static_cast<std::size_t>(o)].push_back(n);
+                        cellNbrs[static_cast<std::size_t>(n)].push_back(o);
+                    }
+                label nRegions = 0;
+                std::vector<Vec3> rc;
+                std::vector<double> rw;
+                std::vector<label> stack;
+                for (label c = 0; c < mesh.nCells; ++c) {
+                    if (region[static_cast<std::size_t>(c)] != -1) continue;
+                    region[static_cast<std::size_t>(c)] = nRegions;
+                    rc.push_back(cc[static_cast<std::size_t>(c)]);
+                    double w = 0;
+                    stack.assign(1, c);
+                    while (!stack.empty()) {
+                        const label x = stack.back();
+                        stack.pop_back();
+                        w += 1.0;
+                        for (label y : cellNbrs[static_cast<std::size_t>(x)])
+                            if (region[static_cast<std::size_t>(y)] == -1) {
+                                region[static_cast<std::size_t>(y)] = nRegions;
+                                stack.push_back(y);
+                            }
+                    }
+                    rw.push_back(w);
+                    ++nRegions;
+                }
+                cellNbrs.clear();
+                const std::vector<int> rd = snappy_par::decomposeCells(rc, rw, nWarn);
+                // (FaceCellWave<minData> across processor faces: a region
+                // reaching over unblocked processor faces goes to the
+                // lowest destination of its parts)
+                std::vector<long long> regDest(rd.begin(), rd.end());
+                for (;;) {
+                    std::vector<long long> nb(static_cast<std::size_t>(mesh.nFaces() - nIntF), -1);
+                    for (label f = nIntF; f < mesh.nFaces(); ++f)
+                        if (!blocked[static_cast<std::size_t>(f)])
+                            nb[static_cast<std::size_t>(f - nIntF)] = regDest[static_cast<std::size_t>(
+                                region[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])])];
+                    snappy_par::swapBoundaryFaceList(mesh, nb);
+                    bool changed = false;
+                    for (label f = nIntF; f < mesh.nFaces(); ++f) {
+                        if (blocked[static_cast<std::size_t>(f)]) continue;
+                        auto& d = regDest[static_cast<std::size_t>(
+                            region[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])])];
+                        const long long v = nb[static_cast<std::size_t>(f - nIntF)];
+                        if (v >= 0 && v < d) {
+                            d = v;
+                            changed = true;
+                        }
+                    }
+                    if (!snappy_par::any(changed)) break;
+                }
+                dist.resize(static_cast<std::size_t>(mesh.nCells));
+                for (label c = 0; c < mesh.nCells; ++c)
+                    dist[static_cast<std::size_t>(c)] =
+                        static_cast<int>(regDest[static_cast<std::size_t>(region[static_cast<std::size_t>(c)])]);
+            }
             if (nWarn > 0)  // hierarchGeomDecomp::decompose (master only)
                 std::cout << "--> FOAM Warning : \n    From virtual Foam::labelList "
                              "Foam::hierarchGeomDecomp::decompose(const "

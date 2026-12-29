@@ -525,6 +525,15 @@ double maxD(double v) { return on() ? static_cast<double>(parallel::max(static_c
 double minD(double v) { return on() ? static_cast<double>(parallel::min(static_cast<scalar>(v))) : v; }
 bool any(bool v) { return on() ? parallel::any(v) : v; }
 
+void listMax(std::vector<label>& v) {
+    if (!on()) return;
+    const std::vector<label> all = parallel::allGathervOf(v);
+    const std::size_t n = v.size();
+    if (n == 0 || all.size() % n != 0) return;
+    for (std::size_t r = 0; r < all.size() / n; ++r)
+        for (std::size_t i = 0; i < n; ++i) v[i] = std::max(v[i], all[r * n + i]);
+}
+
 namespace {
 class NullBuf : public std::streambuf {
 protected:

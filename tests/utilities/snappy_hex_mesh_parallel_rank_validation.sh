@@ -23,10 +23,16 @@
 #          processors without cells, gap rays across processor faces (from
 #          the lower rank's cell), small-gap refinement, then the refined
 #          patch faces and straight-edge points merged over the processors
+#   zone   4, hierarchical (2 2 1): the ball a faceZone and a cellZone
+#          (inside), zoned across processor faces, final balancing keeping
+#          the zoned faces' cells together
+#   fsz    3, hierarchical (1 3 1): the ball and a box overlapping it both
+#          faceZones without cellZones: free-standing zone faces split into
+#          regions and oriented across the processors
 # The log from "Create time" on (timings masked) and every polyMesh file of
 # every processor (from the FoamFile line) must be identical to OpenFOAM
 # v2412's (tests/utilities/data/snappyHexMeshParallelRank2412).
-# Must-fail control: "bal" meshed by the serial approximation
+# Must-fail controls: "bal" and "zone" meshed by the serial approximation
 # (VELA_SNAPPY_PARALLEL_SERIAL=1: the serial mesher, decomposed again) must
 # FAIL.
 # MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
@@ -49,7 +55,7 @@ if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
 fi
-CASES="nb bal h4 s3 local fsb gap"
+CASES="nb bal h4 s3 local fsb gap zone fsz"
 
 header() {  # object
     printf '%s\n' '/*--------------------------------*- C++ -*----------------------------------*\' \
@@ -138,6 +144,16 @@ s = s.replace('refinementRegions { }', 'refinementRegions { all { mode inside; l
 open(p, 'w').write(s)
 PY
 }
+zone_case() {  # case dir, extra geometry, extra surface: zoned surfaces
+    python3 - "$1/system/snappyHexMeshDict" "$2" "$3" "$4" << 'PY'
+import sys
+p, geo, ball, extra = sys.argv[1:]
+s = open(p).read()
+s = s.replace('geometry { ball', 'geometry { %s ball' % geo)
+s = s.replace('refinementSurfaces { ball { level (2 2); } }', 'refinementSurfaces { ball { level (2 2); %s } %s }' % (ball, extra))
+open(p, 'w').write(s)
+PY
+}
 LIMITS="maxLocalCells 100000; maxGlobalCells 2000000; minRefinementCells 0;"
 setup() {  # case -> its directory, made
     local d=$WORK/$1
@@ -151,6 +167,15 @@ setup() {  # case -> its directory, made
         gap)
             make_case "$d" 4 hierarchical "2 2 1" "$LIMITS" 1
             gap_case "$d"
+            ;;
+        zone | zcontrol)
+            make_case "$d" 4 hierarchical "2 2 1" "$LIMITS"
+            zone_case "$d" "" "faceZone ballZone; cellZone ballCells; cellZoneInside inside;" ""
+            ;;
+        fsz)
+            make_case "$d" 3 hierarchical "1 3 1" "$LIMITS"
+            zone_case "$d" "bx { type searchableBox; min (-0.3 -0.2 -0.1); max (0.35 0.3 0.4); }" \
+                "faceZone ballZone;" "bx { level (1 1); faceZone bxZone; }"
             ;;
     esac
 }
@@ -216,6 +241,12 @@ if VELA_SNAPPY_PARALLEL_SERIAL=1 run "$V" "$WORK/control" && compare "$WORK/cont
     echo "FAIL control (the serial approximation) matched"; fail=1
 else
     echo "control (the serial approximation) FAILED as expected"
+fi
+setup zcontrol
+if VELA_SNAPPY_PARALLEL_SERIAL=1 run "$V" "$WORK/zcontrol" && compare "$WORK/zcontrol" zone > /dev/null; then
+    echo "FAIL zcontrol (the serial approximation, zoned) matched"; fail=1
+else
+    echo "zcontrol (the serial approximation, zoned) FAILED as expected"
 fi
 [ $fail = 0 ] && echo "snappyHexMeshParallelRank2412 validation PASSED" ||
     { echo "snappyHexMeshParallelRank2412 validation FAILED"; exit 1; }

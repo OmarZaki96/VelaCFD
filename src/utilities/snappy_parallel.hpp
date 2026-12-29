@@ -137,6 +137,9 @@ double sumD(double v);
 double maxD(double v);
 double minD(double v);
 bool any(bool v);
+// Pstream::listReduce(maxOp): each entry the maximum over the ranks (the
+// lists have the same size everywhere).
+void listMax(std::vector<label>& v);
 
 // The master's rank prints; others write nothing to stdout.
 void silenceSlaves();
