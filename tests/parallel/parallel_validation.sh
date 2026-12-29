@@ -717,6 +717,13 @@ if [ -d "$MULTI/laminar/damBreak/damBreak" ]; then
     cases+=("damBreakLTS interFoam 30 2_2_1 4 alpha.water U p_rgh p rDeltaT")
     cases+=("damBreakLTS interFoam 30 1_2_1 2 alpha.water U p_rgh p rDeltaT")
     cases+=("damBreakCyclicLTS interFoam 30 2_1_1 2 alpha.water U p_rgh p rDeltaT")
+    # porousBafflePressure jump cyclic (createBaffles), whole on one
+    # processor: the process without baffle faces still joins the patch
+    # sums (decomposePar keeps the baffle a cyclic, empty there).
+    c="$WORK/damBreakPorousBaffle"
+    interCase RAS/damBreakPorousBaffle "$c" 0.02 0.001 no
+    (cd "$c" && createBaffles -overwrite > log.createBaffles 2>&1) || { echo "$c: createBaffles failed"; exit 1; }
+    cases+=("damBreakPorousBaffle interFoam 0.02 2_1_1 2 alpha.water U p_rgh k epsilon nut")
 fi
 # interIsoFoam: the damBreak tutorial (isoAdvector), cut through the water
 # column and the interface (the isoface fluxes and bounding corrections on

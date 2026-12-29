@@ -146,13 +146,25 @@ JumpCyclicPatchField::JumpCyclicPatchField(const FvContext& ctx, label patchi, c
     if (p.type != need && !ncc) {
         io::refuse("jumpCyclic", where + ": this condition needs a " + need + " patch, not " + p.type);
     }
-    if (parallel::active()) {
-        io::refuse("parallel",
-                   where + ": jump cyclics are not supported in decomposed runs yet; run the case serially");
-    }
     const auto& patches = ctx.patches();
     for (label i = 0; i < static_cast<label>(patches.size()); ++i) {
         if (patches[i].name == p.coupling.neighbourPatch) nbrPatch_ = i;
+    }
+    // Decomposed runs: a cyclic whose two halves stay whole on their
+    // processes (decomposePar keeps them as cyclics, empty elsewhere) runs
+    // as in serial, with the patch sums taken over all processes; a cyclic
+    // split into processorCyclic patches, or an AMI, is not supported.
+    if (parallel::active()) {
+        bool split = ami;
+        for (const Patch& q : patches)
+            if (q.type == "processorCyclic" &&
+                (q.coupling.referPatch == p.name || q.coupling.referPatch == p.coupling.neighbourPatch))
+                split = true;
+        if (parallel::any(split))
+            io::refuse("parallel", where +
+                                       ": jump cyclics split across processors (processorCyclic) or on AMI patches "
+                                       "are not supported in decomposed runs yet; keep the patch on one processor "
+                                       "or run the case serially");
     }
     if (nbrPatch_ < 0)
         throw std::runtime_error(where + ": neighbour patch " + p.coupling.neighbourPatch + " not found");
@@ -368,7 +380,9 @@ void JumpCyclicPatchField::updateNeighbourJump() {
 }
 
 void JumpCyclicPatchField::updateCoeffs(const PatchUpdateArgs& args) {
-    if (nFaces_ == 0 || !owner_) return;
+    // Decomposed runs: the processes without faces still take part in the
+    // patch sums below.
+    if (!owner_ || (nFaces_ == 0 && !parallel::active())) return;
     const double pi = 3.14159265358979323846;
     switch (kind_) {
         case Kind::fixedJump:
@@ -391,6 +405,10 @@ void JumpCyclicPatchField::updateCoeffs(const PatchUpdateArgs& args) {
                 double area = 0, s = 0;
                 for (std::size_t i = 0; i < un.size(); ++i) area += a[i];
                 for (std::size_t i = 0; i < un.size(); ++i) s += un[i] * a[i];
+                if (parallel::active()) {
+                    area = parallel::sum(static_cast<scalar>(area));
+                    s = parallel::sum(static_cast<scalar>(s));
+                }
                 double u = s / area;
                 if (nonDimensional_) u = 120.0 * u / (pi * pi * pi) / dm_ / rpm_;
                 for (double& x : un) x = u;
@@ -423,6 +441,7 @@ void JumpCyclicPatchField::updateCoeffs(const PatchUpdateArgs& args) {
                 const std::vector<scalar> a = deviceRange(ctx_.mesh().view().magSf + cs, nFaces_);
                 double q = 0;
                 for (std::size_t i = 0; i < un.size(); ++i) q += un[i] * a[i] / (mass ? rho[i] : 1.0);
+                if (parallel::active()) q = parallel::sum(static_cast<scalar>(q));
                 const double v = sign * std::max(static_cast<double>(table_->value(std::max(sign * q, 0.0))), 0.0);
                 j.assign(un.size(), v);
             } else {
@@ -443,9 +462,13 @@ void JumpCyclicPatchField::updateCoeffs(const PatchUpdateArgs& args) {
                 for (std::size_t i = 0; i < un.size(); ++i) un[i] /= rho[i];
             }
             if (uniformJump_) {
-                double s = 0;
+                double s = 0, n = static_cast<double>(un.size());
                 for (double u : un) s += u;
-                const double avg = s / static_cast<double>(un.size());
+                if (parallel::active()) {
+                    s = parallel::sum(static_cast<scalar>(s));
+                    n = static_cast<double>(parallel::sum(static_cast<long long>(un.size())));
+                }
+                const double avg = s / n;
                 for (double& u : un) u = avg;
             }
             const FieldRegistry& reg = ctx_.registry();
