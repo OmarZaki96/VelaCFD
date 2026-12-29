@@ -1888,6 +1888,13 @@ script = "tests/heatTransfer/v2412_fvdom_external_flux_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412ChtRestart"
+title = "OpenFOAM v2412 chtMultiRegionFoam restart of a closed fluid region (file p level kept, no pRefValue shift) against stored v2412 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_cht_restart_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of14ContactH"
 title = "OpenFOAM 14 contact and wall-layer conductance h on coupledTemperature and externalTemperature walls, ignored bare thicknessLayers, and model coefficients in <model> sub-dictionaries or the RAS dictionary itself, against stored OpenFOAM 14 results"
 shard = "heat-b"

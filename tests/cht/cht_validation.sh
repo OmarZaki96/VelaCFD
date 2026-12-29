@@ -470,6 +470,12 @@ c="$WORK/fluidRoom"
 fluidCase heatTransfer/buoyantPimpleFoam/hotRoom "$c" 20 10 "10 5 10" chtMultiRegionFoam
 fd -entry boundaryField/ceiling -set "{ type fixedValue; value uniform 300; }" "$c/0/air/T"
 cases+=("fluidRoom chtMultiRegionFoam 20 $muCtl")
+# A restart of the closed room from OpenFOAM's t = 10: chtMultiRegionFoam
+# keeps the file's p level (no pRefValue shift, unlike buoyantPimpleFoam).
+c="$WORK/fluidRoomRestart"
+newCase "$WORK/fluidRoom" "$c"
+warm[fluidRoomRestart]=10
+cases+=("fluidRoomRestart chtMultiRegionFoam 20 $muCtl")
 # The same with lumped-mass walls (kappa of the fluid with alphat).
 c="$WORK/fluidRoomLumped"
 newCase "$WORK/fluidRoom" "$c"
