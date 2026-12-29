@@ -14,6 +14,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::models {
 
@@ -60,12 +61,8 @@ void sumMagSfKernel(const fv::FvView v, scalar* out) {
 }  // namespace
 
 SimpleFilter::SimpleFilter(const fv::FvContext& ctx, const std::string& model) : ctx_(ctx) {
+    (void)model;
     const fv::FvView v = ctx.view();
-    if (v.m.nGhosts > 0) {
-        io::refuse("LESfilter", model +
-                                    ": the simple LES filter does not support coupled (cyclic or processor) "
-                                    "patches yet");
-    }
     sumMagSf_.resize(v.m.nCells);
     sumMagSfKernel(v, sumMagSf_.data());
 }
@@ -75,6 +72,18 @@ void SimpleFilter::meshMoved() { sumMagSfKernel(ctx_.view(), sumMagSf_.data()); 
 template <class T>
 Array<T> SimpleFilter::operator()(const T* cells, const T* boundary) const {
     Array<T> out(ctx_.nCells());
+    // Coupled patches (cyclic, processor) are internal faces whose
+    // neighbour is a ghost cell: interpolate across them from a copy with
+    // the ghost values filled (OpenFOAM's patchNeighbourField, transformed
+    // on rotational cyclics).
+    if (ctx_.nGhosts() > 0 || parallel::active()) {
+        Array<T> g(ctx_.nCellsWithGhosts());
+        T* gd = g.data();
+        parallel_for(ctx_.nCells(), VELA_LAMBDA(label c) { gd[c] = cells[c]; });
+        ctx_.fillGhosts(gd);
+        simpleFilterKernel(ctx_.view(), static_cast<const T*>(gd), boundary, sumMagSf_.data(), out.data());
+        return out;
+    }
     simpleFilterKernel(ctx_.view(), cells, boundary, sumMagSf_.data(), out.data());
     return out;
 }

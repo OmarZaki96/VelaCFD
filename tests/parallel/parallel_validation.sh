@@ -260,6 +260,42 @@ sed -i "/^    inlet\$/,/^    }\$/{s/nearestCell;/nearestFace;/;s/samplePatch .*;
     "$c5n/constant/polyMesh/boundary"
 grep -q "nearestFace;" "$c5n/constant/polyMesh/boundary" || { echo "pitzDailyMappedFace: boundary edit failed"; exit 1; }
 cases+=("pitzDailyMappedFace pisoFoam 0.0002 10_1_1 10 U p phi nut k")
+# dynamicKEqn with the simple test filter (the v1912 LES pitzDaily
+# tutorial): the filter's face sums cross the processor faces.
+c5d="$WORK/pitzDailyDynamicKEqn"
+newCase "$TUT/incompressible/pisoFoam/LES/pitzDaily" "$c5d"
+fd -entry functions -remove "$c5d/system/controlDict" || true
+tight "$c5d" p pFinal '"(U|k|B|nuTilda|s)"'
+# (2 steps: LES round-off grows fast; OpenFOAM's own 2-processor run is
+# 2e-4 off a perturbed copy of itself after 20; cut in x, as a cut in y
+# through the inlet leaves 2e-5 in its own nut after 2. The filter depends
+# on the decomposition, as in OpenFOAM: VelaCFD's serial run is information.)
+fd -entry endTime -set 2e-05 "$c5d/system/controlDict"
+fd -entry writeInterval -set 2 "$c5d/system/controlDict"
+cases+=("pitzDailyDynamicKEqn pisoFoam 2e-05 2_1_1 2 U p phi nut k")
+# porousSimpleFoam with pressure-implicit porosity (SIMPLE/nUCorrectors 2,
+# laplacian(trTU, p)), the zone axes aligned so that the Debian v1912
+# aliasing defect (tests/solvers) stays out; cut through the porous zone.
+cpi="$WORK/angledDuctPorousImplicit"
+rm -rf "$cpi" && mkdir -p "$cpi"
+cp -r "$TUT/incompressible/porousSimpleFoam/angledDuct/implicit/system" "$cpi/"
+cp -r "$TUT/incompressible/porousSimpleFoam/angledDuct/common/0.orig" "$cpi/0"
+cp -r "$TUT/incompressible/porousSimpleFoam/angledDuct/common/constant" "$cpi/constant"
+chmod -R u+w "$cpi"
+m4 "$TUT/incompressible/porousSimpleFoam/angledDuct/common/blockMeshDict.m4" > "$cpi/system/blockMeshDict"
+fd -entry SIMPLE/nUCorrectors -set 2 "$cpi/system/fvSolution"
+fd -entry porosity1/coordinateSystem/e1 -set "(1 0 0)" "$cpi/constant/porosityProperties"
+fd -entry porosity1/coordinateSystem/e2 -set "(0 1 0)" "$cpi/constant/porosityProperties"
+fd -entry porosity1/f -set "(20 10 5)" "$cpi/constant/porosityProperties"
+fd -entry solvers/p -set "{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }" "$cpi/system/fvSolution"
+for k in U '"(k|epsilon)"'; do
+    fd -entry "solvers/$k" -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; }" "$cpi/system/fvSolution"
+done
+fd -entry endTime -set 10 "$cpi/system/controlDict"
+fd -entry writeInterval -set 10 "$cpi/system/controlDict"
+fd -entry writeFormat -set ascii "$cpi/system/controlDict"
+fd -entry writePrecision -set 12 "$cpi/system/controlDict"
+cases+=("angledDuctPorousImplicit porousSimpleFoam 10 2_2_1 4 U p phi k epsilon nut")
 
 # The pipeCyclic tutorial with its rotational cyclicAMI sides, the cells next
 # to part of side1 refined (non-matching faces), cut so that the two halves of
@@ -1202,7 +1238,7 @@ velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 # run: only their loose linear solves depend on the decomposition
 # (cavityPBiCG, relTol 0.1).
 gatherSerialRef=" cavityPBiCG "
-decompRef=" pitzDailyKEpsilon pipeCyclicAMIRefined discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS cavityPBiCG elbowFaceMD elbowPointLinear movingConePointLinear "
+decompRef=" pitzDailyKEpsilon pitzDailyDynamicKEqn pipeCyclicAMIRefined discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS cavityPBiCG elbowFaceMD elbowPointLinear movingConePointLinear "
 
 # --- run and compare -------------------------------------------------------------
 fail=0
