@@ -3,8 +3,8 @@ XiFluid/1D,coming,"Support is written and matches OpenFOAM; it is not in a relea
 XiFluid/1Dlaminar,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 XiFluid/engine2Valve2D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 XiFluid/kivaTest,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
-XiFluid/moriyoshiHomogeneous/moriyoshiHomogeneous,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
-XiFluid/moriyoshiHomogeneous/moriyoshiHomogeneousHydrogen,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+XiFluid/moriyoshiHomogeneous/moriyoshiHomogeneous,runs,Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed.
+XiFluid/moriyoshiHomogeneous/moriyoshiHomogeneousHydrogen,runs,Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed.
 XiFluid/stratified,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 compressibleMultiphaseVoF/damBreak4phaseLaminar,matches,
 compressibleVoF/angledDuct,matches,
@@ -202,7 +202,7 @@ multiRegion/CHT/coolingSphere,mesh,Mesh-only tutorial; no solver runs.
 multiRegion/CHT/engine2Valve2D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiRegion/CHT/heatExchanger,matches,
 multiRegion/CHT/heatedDuct,matches,
-multiRegion/CHT/hotWire,matches,
+multiRegion/CHT/hotWire,runs-open,Runs on 4 threads; on 1 or 2 threads the solid's electric potential solve does not converge (being fixed).
 multiRegion/CHT/misalignedDuct,matches,
 multiRegion/CHT/multiphaseCoolingCylinder2D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiRegion/CHT/notchedRoller,runs,Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed.
@@ -239,22 +239,22 @@ multicomponentFluid/verticalChannel,matches,
 multicomponentFluid/verticalChannelLTS,matches,
 multicomponentFluid/verticalChannelSteady,matches,
 multiphaseEuler/Grossetete,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
-multiphaseEuler/LBend,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/LBend,matches,
 multiphaseEuler/aeratedStirredTankMRF,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiphaseEuler/bed,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiphaseEuler/boilingBed,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
-multiphaseEuler/bubbleColumn,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/bubbleColumn,runs,Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed.
 multiphaseEuler/bubbleColumnEvaporating,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiphaseEuler/bubbleColumnEvaporatingDissolving,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiphaseEuler/bubbleColumnEvaporatingReacting,refused,Not supported yet.
-multiphaseEuler/bubbleColumnIATE,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
-multiphaseEuler/bubbleColumnLES,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
-multiphaseEuler/bubbleColumnLaminar,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/bubbleColumnIATE,matches,
+multiphaseEuler/bubbleColumnLES,matches,
+multiphaseEuler/bubbleColumnLaminar,matches,
 multiphaseEuler/bubblePipe,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiphaseEuler/condenser,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
-multiphaseEuler/damBreak4phase,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
-multiphaseEuler/fluidisedBed,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
-multiphaseEuler/fluidisedBedLaminar,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/damBreak4phase,matches,
+multiphaseEuler/fluidisedBed,matches,
+multiphaseEuler/fluidisedBedLaminar,matches,
 multiphaseEuler/hydrofoil,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiphaseEuler/injection,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiphaseEuler/mixerVessel2D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
