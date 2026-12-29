@@ -1156,7 +1156,7 @@ SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<cons
             }
             perf.finalResidual = sRes / nf;
             if (perf.checkConvergence(controls_.tolerance, controls_.relTol) &&
-                perf.nIterations + 1 >= controls_.minIter) {
+                perf.nIterations + (controls_.halfStepCountsIteration ? 1 : 0) >= controls_.minIter) {
                 axpy(x, alpha, cspan(y));
                 ++perf.nIterations;
                 break;
@@ -1258,7 +1258,8 @@ void bicgHalfStep(label n, const scalar* pr0, const scalar* pr, const scalar* pA
             detail::LoopStatus& q = *st;
             if (q.done) return;
             q.finalResidual = q.sum / q.normFactor;
-            if (cv.converged(q.finalResidual, q.initialResidual) && q.nIterations + 1 >= cv.minIter) q.done = 2;
+            if (cv.converged(q.finalResidual, q.initialResidual) && q.nIterations + cv.halfStep >= cv.minIter)
+                q.done = 2;
         });
     parallel_for(
         n, VELA_LAMBDA(label i) {

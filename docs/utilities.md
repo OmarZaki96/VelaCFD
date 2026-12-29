@@ -3706,23 +3706,6 @@ triangles in order and, like OpenFOAM, lets a later triangle win a tie
 octree visits the two tied triangles in different boxes, the result can
 differ for that one ray. This has not happened on any gate case.
 
-OpenFOAM v2412 cases follow v2412's viewFactorsGen: without
-`constant/[<region>/]finalAgglom` every face is its own coarse face; a pair
-is visible when the segment between their centres, shortened by `intTol`
-(default 0.01) at both ends, crosses no wall triangle (no second shot);
-`maxDynListLength` defaults to 1e9. A pair whose fine faces are all within
-`distTol` (default 8) mean radii of each other gets the double contour
-integral, with Gauss quadrature of rising order until it changes by less
-than `GaussQuadTol` (default 0.01; `alpha` 0.21 for shared edges), the
-others the area integral. F and globalFaceFaces are written in v2412's
-layout (a blank line around each long list), mapDist as v2412's
-mapDistribute, and no visibleFaceFaces. v2412 decides a ray that passes
-within rounding of a triangle's corner by its CGAL tree's node boxes:
-VelaCFD judges those by the triangle's own box, notes it, and can differ
-for a few face pairs (13 of about 40 000 on the coarse heater case of gate
-`v2412ViewFactor`, none on the externalSolarLoad and
-multiRegionHeaterRadiation tutorials). Gate `v2412ViewFactor`.
-
 ### Validation
 
 The `viewFactorsGen` section of `tests/utilities/openfoam_validation.sh`
