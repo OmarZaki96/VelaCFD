@@ -23,6 +23,10 @@
 #          processors without cells, gap rays across processor faces (from
 #          the lower rank's cell), small-gap refinement, then the refined
 #          patch faces and straight-edge points merged over the processors
+#   blk    4, hierarchical (2 2 1): the same boxes at level 2 with
+#          blockLevel 0 (v2412 gap blocking): the wallPoints walk across
+#          processor faces, the cells between the boxes removed over the
+#          processor cuts and their exposed faces patched
 #   zone   4, hierarchical (2 2 1): the ball a faceZone and a cellZone
 #          (inside), zoned across processor faces, final balancing keeping
 #          the zoned faces' cells together
@@ -55,7 +59,7 @@
 # The log from "Create time" on (timings masked) and every polyMesh file of
 # every processor (from the FoamFile line) must be identical to OpenFOAM
 # v2412's (tests/utilities/data/snappyHexMeshParallelRank2412).
-# Must-fail controls: "bal", "zone", "snap" and "layers" meshed by the serial approximation
+# Must-fail controls: "bal", "blk", "zone", "snap" and "layers" meshed by the serial approximation
 # (VELA_SNAPPY_PARALLEL_SERIAL=1: the serial mesher, decomposed again) must
 # FAIL.
 # MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
@@ -78,7 +82,7 @@ if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
 fi
-CASES="nb bal h4 s3 local fsb gap zone fsz snap sfeat szb feat fsnap layers ltrunc"
+CASES="nb bal h4 s3 local fsb gap blk zone fsz snap sfeat szb feat fsnap layers ltrunc"
 # v2606 cases (v2606 headers; their references from OpenFOAM v2606 with
 # MAKE_REFERENCE=2606): l26 is ltrunc, where v2606 combines the processor
 # copies of the displacement differently (setDisplacement's GREAT and
@@ -198,6 +202,12 @@ setup() {  # case -> its directory, made
         gap)
             make_case "$d" 4 hierarchical "2 2 1" "$LIMITS" 1
             gap_case "$d"
+            ;;
+        blk | bcontrol)
+            make_case "$d" 4 hierarchical "2 2 1" "$LIMITS"
+            gap_case "$d"
+            sed -i -e "s/boxes.obj { level (0 0); }/boxes.obj { level (2 2); blockLevel ${BLK:-0}; }/" \
+                -e 's/refinementRegions { all .*} } }/refinementRegions { }/' "$d/system/snappyHexMeshDict"
             ;;
         zone | zcontrol)
             make_case "$d" 4 hierarchical "2 2 1" "$LIMITS"
@@ -368,6 +378,12 @@ if VELA_SNAPPY_PARALLEL_SERIAL=1 run "$V" "$WORK/scontrol" && compare "$WORK/sco
     echo "FAIL scontrol (the serial approximation, snapped) matched"; fail=1
 else
     echo "scontrol (the serial approximation, snapped) FAILED as expected"
+fi
+setup bcontrol
+if VELA_SNAPPY_PARALLEL_SERIAL=1 run "$V" "$WORK/bcontrol" && compare "$WORK/bcontrol" blk > /dev/null; then
+    echo "FAIL bcontrol (the serial approximation, gap blocking) matched"; fail=1
+else
+    echo "bcontrol (the serial approximation, gap blocking) FAILED as expected"
 fi
 setup lcontrol
 if VELA_SNAPPY_PARALLEL_SERIAL=1 run "$V" "$WORK/lcontrol" && compare "$WORK/lcontrol" layers > /dev/null; then
