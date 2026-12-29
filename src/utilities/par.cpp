@@ -6062,6 +6062,9 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                               << "\nThese should be equal or your addressing might be incorrect. Please check your "
                                  "time directories for any mesh directories.\n";
             }
+            // The complete mesh's points at this time when it moved (for the
+            // clouds' positions).
+            std::vector<Vec3> movedPoints;
             if ((of13 || esi24r) && t != "constant") {
                 // A moving mesh: the processors' points at this time
                 // (domainDecomposition::reconstructPoints, writeComplete).
@@ -6091,7 +6094,39 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                         for (std::size_t i = 0; i < pp.size(); ++i) pts[procs[p].pointAddr[i]] = pp[i];
                     }
                     io::WriteOptions po = opts;
+                    // (v2412 writes them at writePrecision, not the 10 digits
+                    // of the mesh utilities.)
+                    if (esi24r) po.pointsMinPrecision = 0;
                     io::writePoints(pts, (tdir / "polyMesh").string(), t + rsuf + "/polyMesh", po);
+                    movedPoints = std::move(pts);
+                    // v2412: moving the complete mesh (fvMesh::movePoints in
+                    // readUpdate) creates its meshPhi, written uniform 0 at
+                    // this time unless the processors have one (reconstructed
+                    // over it).
+                    if (esi24r && !io::fileExists((pt / "meshPhi").string()) &&
+                        !io::fileExists((pt / "meshPhi.gz").string())) {
+                        static const std::set<std::string> constraint = {
+                            "cyclic",   "cyclicAMI",     "cyclicACMI", "cyclicSlip", "nonuniformTransformCyclic",
+                            "symmetry", "symmetryPlane", "wedge"};
+                        std::string body =
+                            "dimensions      [0 3 -1 0 0 0 0];\n\ninternalField   uniform 0;\n\n"
+                            "boundaryField\n{\n";
+                        for (const Patch& pp : mesh.patches) {
+                            body += "    " + pp.name + "\n    {\n";
+                            if (pp.type == "empty") {
+                                body += "        type            empty;\n";
+                            } else {
+                                const std::string ty = constraint.count(pp.type) ? pp.type : "calculated";
+                                body += "        type            " + ty + ";\n        value           uniform 0;\n";
+                            }
+                            body += "    }\n";
+                        }
+                        body += "}\n";
+                        io::writeFileContents(
+                            (tdir / "meshPhi").string(),
+                            io::fileHeader("surfaceScalarField", t + rsuf, "meshPhi", opts) + body + io::fileFooter(),
+                            false);
+                    }
                 }
             }
             if (ncMesh) {
@@ -6171,7 +6206,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                         for (const auto& e : fs::directory_iterator(lag, ec))
                             if (e.is_directory(ec)) {
                                 if (!a.noLagrangian) esiClouds.insert(e.path().filename().string());
-                                if (fs::exists(pm / "points", ec))
+                                if (fs::exists(pm / "points", ec) && movedPoints.empty())
                                     io::refuse(tool, "lagrangian clouds on a moved mesh at time " + t);
                             }
                 }
@@ -6874,8 +6909,24 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                         ca.push_back(&procs[up].cellAddr);
                         fa.push_back(&procs[up].faceAddr);
                     }
+                    // On a moved mesh the positions are those in the moved
+                    // complete mesh. (v2412 then also builds the AMIs of the
+                    // moved mesh, whose log lines are not written.)
+                    std::optional<PolyMesh> moved;
+                    if (!movedPoints.empty()) {
+                        moved.emplace(mesh);
+                        moved->points = movedPoints;
+                        for (const Patch& pp : mesh.patches)
+                            if (pp.type == "cyclicAMI" || pp.type == "cyclicACMI") {
+                                io::notices().approximated(
+                                    "constant/polyMesh/boundary", pp.name,
+                                    "reconstructPar's AMI log lines for the moved mesh of the cloud reconstruction "
+                                    "are not written (the cloud is the same)");
+                                break;
+                            }
+                    }
                     cloudDone =
-                        reconstructCloud2412(c, mesh, dirs, pms, ca, fa, tdir / "lagrangian" / c,
+                        reconstructCloud2412(c, moved ? *moved : mesh, dirs, pms, ca, fa, tdir / "lagrangian" / c,
                                              (fs::path(t) / rdir / "lagrangian" / c).generic_string(), opts, tool);
                 }
                 if (!a.noLagrangian && !cloudDone) std::cout << "No lagrangian fields\n\n";

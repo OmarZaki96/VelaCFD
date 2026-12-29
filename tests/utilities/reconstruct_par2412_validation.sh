@@ -10,7 +10,8 @@
 # "regions" (-allRegions over fluid and solid, uniform/ in both places) and
 # "collated" (decomposed with -fileHandler collated: read from processors4/)
 # "coded" ("region" with coded and expression patch fields, see coded()) and
-# "collisions" ("cyclic" with collision records in its cloud):
+# "collisions" ("cyclic" with collision records in its cloud) and "moved"
+# ("cyclic" with each processor's points at 0.25 moved, see moved()):
 # meshed and decomposed (vela, or v2412 for the reference), each
 # processor's 0/ copied to 0.25/ (one value per processor changed), then
 # reconstructed with -time 0.25.
@@ -34,7 +35,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/reconstructPar2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES=${RECONSTRUCT_PAR2412_CASES:-"cyclic region regions collated coded collisions"}
+CASES=${RECONSTRUCT_PAR2412_CASES:-"cyclic region regions collated coded collisions moved"}
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases"
 mkdir -p "$WORK/control"
@@ -44,6 +45,7 @@ cp -r "$WORK/cases/region" "$WORK/cases/coded"
 # lists per particle (labelFieldField, vectorFieldField; empty, one and
 # several entries, components written as -0).
 cp -r "$WORK/cases/cyclic" "$WORK/cases/collisions"
+cp -r "$WORK/cases/cyclic" "$WORK/cases/moved"
 cat >> "$WORK/cases/collisions/post.py" << 'PYEOF'
 
 
@@ -121,6 +123,7 @@ run() {  # case dir, extra shift
         { [ ! -f faMesh ] || "${FAMESH[@]}" > log.makeFaMesh 2>&1; } &&
         "${DECOMPOSE[@]}" "${args[@]}" > log.decomposePar 2>&1) || return 1
     later "$1" "$2"
+    [ "$(basename "$1")" != moved ] || moved "$1"
     if [ "$(basename "$1")" = coded ]; then
         coded "$1"
         if [ "${MAKE_REFERENCE:-}" = 1 ]; then
@@ -133,6 +136,28 @@ run() {  # case dir, extra shift
         fi
     fi
     (cd "$1" && "${RECONSTRUCT[@]}" -time 0.25 "${recArgs[@]}" > log.reconstructPar 2>&1)
+}
+
+# "moved": every processor's points at 0.25 (polyMesh/points) its constant
+# ones stretched in y and shifted in z, as a moving mesh writes them: the
+# complete points are reconstructed and the cloud's positions are those in
+# the moved mesh (its barycentric coordinates as they are).
+moved() {  # case dir
+    python3 - "$1"/processor[0-9]* << 'EOF'
+import os, re, sys
+for d in sys.argv[1:]:
+    src = open(d + "/constant/polyMesh/points").read()
+    m = re.search(r"\n(\d+)\n\(\n", src)
+    n = int(m.group(1))
+    lines = src[m.end():].split("\n")
+    pts = []
+    for line in lines[:n]:
+        x, y, z = (float(v) for v in line.strip("()").split())
+        pts.append("(%r %r %r)" % (x, y * 1.03125, z + 0.0625))
+    head = src[:m.start()].replace('location    "constant/polyMesh";', 'location    "0.25/polyMesh";')
+    os.makedirs(d + "/0.25/polyMesh", exist_ok=True)
+    open(d + "/0.25/polyMesh/points", "w").write(head + "\n%d\n(\n" % n + "\n".join(pts) + "\n" + "\n".join(lines[n:]))
+EOF
 }
 
 # "coded": U's front patch a codedFixedValue, T's bottom patch a
