@@ -464,6 +464,17 @@ void FieldOperation::execute() {
                 scalarResult("V", solvers::dimensions(0, 3, 0), "calculated");
                 break;
             case Kind::cylindrical:
+                if (!vectorField(fields_[0]) && io::foundationDialect()) {
+                    // OpenFOAM 13/14 warn and try again at the next execute
+                    // (a fieldAverage mean exists only after its first
+                    // average, so cylindrical(UMean) misses it at the start).
+                    results_.clear();
+                    host_.log() << "--> FOAM Warning :     functionObjects::cylindrical " << name_
+                                << " cannot find required object " << fields_[0] << " of type volVectorField\n"
+                                << "--> FOAM Warning :     functionObjects::cylindrical " << name_
+                                << " failed to execute.\n";
+                    return;
+                }
                 if (!vectorField(fields_[0])) {
                     throw std::runtime_error("function object " + name_ + ": " + fields_[0] +
                                              " is not a vector field of this run");

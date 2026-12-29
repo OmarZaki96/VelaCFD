@@ -650,6 +650,18 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
                 "function object type " + type + " is not implemented and is not run (implemented: " + avail + ")");
             continue;
         }
+        // OpenFOAM Foundation #includeFunc arguments set "field" (one
+        // field), "fields" and "objects" together, whichever the function
+        // reads (see io/parser.cpp); OpenFOAM ignores the others. Do not
+        // report those as unread when the call set them (fields and
+        // objects the same list).
+        if (io::foundationDialect()) {
+            const io::Entry* fs = d.findEntry("fields", false, false, false);
+            const io::Entry* os = d.findEntry("objects", false, false, false);
+            if (fs && os && fs->isStream() && os->isStream() && io::toString(fs->stream()) == io::toString(os->stream()))
+                for (const char* k : {"field", "fields", "objects"})
+                    if (const io::Entry* e = d.findEntry(k, false, false, false)) e->markUsed();
+        }
         auto item = std::make_unique<Item>();
         item->fo = std::move(fo);
         item->executeControl = TimeControl(d, "execute");

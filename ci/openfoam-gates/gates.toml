@@ -489,6 +489,13 @@ script = "tests/functionObjects/cylindrical_validation.sh"
 estimate = 5
 
 [[gate]]
+name = "of13CylindricalMean"
+title = "OpenFOAM 13 cylindrical function object of a fieldAverage mean (mixerVessel2D functions; waits for the mean at the start) against stored OpenFOAM 13 fields"
+shard = "solvers-2"
+script = "tests/functionObjects/of13_cylindrical_mean_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "includeFunc"
 title = "OpenFOAM.com #includeFunc templates (etc and <case>/system, positional and named arguments) validation against OpenFOAM"
 shard = "solvers-2"
