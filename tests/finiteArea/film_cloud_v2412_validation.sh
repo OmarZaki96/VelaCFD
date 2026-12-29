@@ -28,6 +28,8 @@
 #           per velocityFilmShell patch; the cloud and the written fields
 #           see the first) and splashBai interaction (8 m/s sprays: dry and
 #           wet splashing, wet bounce and spread)
+# reacting also runs on 4 processors against OpenFOAM v2412's 4-processor
+# run (see below).
 # 0.3 s; U, p, the film fields and the parcels (matched by origId) must
 # agree within 1e-8 of their largest reference value (they agree to ~1e-13).
 # This also covers v2412 coneInjection's injector order (shuffled with the
@@ -462,6 +464,72 @@ for name in $CASES; do
     runCase "$WORK/$name" || { fail=1; continue; }
     compareCase "$name" "$WORK/$name" "$name" || fail=1
 done
+
+# Decomposed: the reacting case on 4 processors (simple 2 2 1: two of them
+# hold none of the film, and the film flows across the processor edge
+# between the other two), against OpenFOAM v2412's own 4-processor run
+# (stored per processor in data/filmCloudV2412/reacting_np4, at its last
+# time 0.299751: the decomposed run's adjustable steps end there). A v2412
+# banner on controlDict lets decomposePar split the finite-area mesh.
+# This checks that every processor runs the film's solves and limitHeight's
+# reduced count together, and v2412's processor coupling of the film's
+# velocity solve (v1912's differs: 3e-5 off where the film crosses).
+END_PAR=0.299751
+decomposedCase() {  # dir
+    local c=$1
+    makeVariant "$c" reacting
+    sed -i '1i /*  | Version:  v2412 |  */' "$c/system/controlDict"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 4;\nmethod simple;\ncoeffs { n (2 2 1); }\n' \
+        > "$c/system/decomposeParDict"
+}
+compareDecomposed() {  # label dir
+    local label=$1 d=$2 ok=0 r
+    echo "-- $label"
+    for r in 0 1 2 3; do
+        local got=$d/processor$r/$END_PAR ref=$REF/reacting_np4/processor$r
+        python3 "$FIELDS" "$got" "$ref" "$TOL" $GAS_FIELDS | sed "s/^/  processor $r /" || ok=1
+        python3 "$FIELDS" "$got/finite-area" "$ref/finite-area" "$TOL" $FILM_FIELDS | sed "s/^/  processor $r /" || ok=1
+        if [ -d "$ref/lagrangian/reactingCloud1" ]; then
+            python3 "$CLOUD" "$ref/lagrangian/reactingCloud1" "$got/lagrangian/reactingCloud1" "$TOL" positions,U,d ||
+                ok=1
+        fi
+    done
+    [ $ok = 0 ] && echo "$label: PASS" || { echo "$label: FAIL"; return 1; }
+}
+runDecomposed() {  # dir
+    local c=$1
+    # shellcheck disable=SC2086 # MPIRUN holds its options
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" makeFaMesh > log.makeFaMesh 2>&1 &&
+        "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        OMP_NUM_THREADS=1 $MPIRUN -np 4 "$BUILD/vela" -parallel > log.run 2>&1 < /dev/null) ||
+        { echo "vela -parallel failed in $c"; tail -20 "$c/log.run"; return 1; }
+}
+if ! command -v mpirun > /dev/null; then
+    echo "-- reacting, 4 processors: SKIPPED (mpirun not found)"
+else
+    if [ -z "${MPIRUN:-}" ]; then
+        MPIRUN="mpirun --oversubscribe"
+        [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+    fi
+    decomposedCase "$WORK/reacting_np4"
+    if runDecomposed "$WORK/reacting_np4"; then
+        compareDecomposed "reacting, 4 processors" "$WORK/reacting_np4" || fail=1
+    else
+        fail=1
+    fi
+    ctl=$WORK/reacting_np4_control
+    decomposedCase "$ctl"
+    sed -i 's/regionFaMaxCo 0.02;/regionFaMaxCo 0.021;/' "$ctl/system/controlDict"
+    if runDecomposed "$ctl"; then
+        if compareDecomposed "control" "$ctl" > "$ctl/compare.log" 2>&1; then
+            cat "$ctl/compare.log"; echo "must-fail control (4 processors, regionFaMaxCo 0.021) PASSED"; fail=1
+        else
+            echo "must-fail control (4 processors, regionFaMaxCo 0.02 -> 0.021): FAIL as required"
+        fi
+    else
+        fail=1
+    fi
+fi
 
 # must-fail controls: name file sed-expression label
 control() {

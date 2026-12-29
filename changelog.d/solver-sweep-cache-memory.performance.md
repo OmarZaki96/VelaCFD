@@ -1,0 +1,1 @@
+- Steady incompressible runs use less memory (about 8% on the motorBike tutorial): simpleFoam-style solvers free the momentum matrix before the turbulence update, as OpenFOAM's simpleFoam does, and the matrix colouring cache keys on a hash of the matrix structure instead of keeping copies of it. Results are unchanged.

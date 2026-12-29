@@ -1699,6 +1699,18 @@ mixerCase "$WORK/mixerVesselAMI2DPolynomial"
 fd -entry omega -set "polynomial ((1 0) (40 1.5))" "$WORK/mixerVesselAMI2DPolynomial/constant/dynamicMeshDict"
 cases+=("mixerVesselAMI2DPolynomial pimpleFoam velaPimple 0.1 U p phi meshPhi")
 tolerance[mixerVesselAMI2DPolynomial]=1e-9
+# correctPhi solves pcorr with pcorr.select(finalNonOrthogonalIter()): with
+# no non-orthogonal correctors that is pcorrFinal. Here pcorr is loose and
+# pcorrFinal tight, so the solve with the pcorr settings is far off.
+mixerCase "$WORK/mixerVesselAMI2DPcorrFinal"
+for k in p pFinal pcorrFinal; do
+    fd -entry "solvers/$k" -set "{ solver GAMG; smoother GaussSeidel; cacheAgglomeration no; tolerance 1e-12; relTol 0; maxIter 5000; }" \
+        "$WORK/mixerVesselAMI2DPcorrFinal/system/fvSolution"
+done
+fd -entry solvers/pcorr -set "{ solver GAMG; smoother GaussSeidel; cacheAgglomeration no; tolerance 1e-3; relTol 0.5; }" \
+    "$WORK/mixerVesselAMI2DPcorrFinal/system/fvSolution"
+cases+=("mixerVesselAMI2DPcorrFinal pimpleFoam velaPimple 0.1 U p phi meshPhi")
+tolerance[mixerVesselAMI2DPcorrFinal]=1e-9
 # simpleRotor (overPimpleDyMFoam): a rotor mesh turning over a background
 # mesh, coupled by overset interpolation (inverseDistance stencil recomputed
 # every step: holes under the rotor blade, interpolated fringes, donors),

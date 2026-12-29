@@ -2902,7 +2902,7 @@ void KinematicCloud::readProperties() {
                 film_.deltaWet = fc.get<double>("deltaWet");
                 film_.splashParcelType = fc.getOrDefault<label>("splashParcelType", -1);
                 film_.parcelsPerSplash = fc.getOrDefault<int>("parcelsPerSplash", 2);
-                // v2412 only (finite-area films): fixed splash diameter bounds.
+                // v2412 only: fixed splash diameter bounds.
                 film_.dMinSplash = fc.getOrDefault<double>("dMinSplash", -1.0);
                 film_.dMaxSplash = fc.getOrDefault<double>("dMaxSplash", -1.0);
                 film_.Adry = fc.get<double>("Adry");
@@ -3899,9 +3899,12 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const Vec3* fNf = filmK ? filmNf_.data() : nullptr;
     const Vec3* fCf = filmK ? filmCf_.data() : nullptr;
     const double fDeltaWet = film_.deltaWet, fAdry = film_.Adry, fAwet = film_.Awet, fCfc = film_.Cf;
-    // v2412 KinematicSurfaceFilm::splashInteraction (finite-area films):
-    // optional dMinSplash/dMaxSplash, and coeff1 sums from the second parcel.
-    const bool fV2412 = film_.areaFilm;
+    // v2412 KinematicSurfaceFilm::splashInteraction (finite-area and region
+    // films alike): optional dMinSplash/dMaxSplash, and coeff1 sums from the
+    // second parcel. Its dry/wet splash absorptions go through
+    // KinematicSurfaceFilm::absorbInteraction, which gives the film no
+    // energy (v1912's ThermoSurfaceFilm gave mass*hs).
+    const bool fV2412 = filmK && (film_.areaFilm || (!film_.of13 && io::v2412Dialect()));
     const double fDMinS = fV2412 ? film_.dMinSplash : -1.0, fDMaxS = fV2412 ? film_.dMaxSplash : -1.0;
     const int fPps = film_.parcelsPerSplash;
     const bool fOf13 = filmK && film_.of13;
@@ -4834,7 +4837,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                     } else {
                                         fMom[i] = absorbM * Ut;
                                         fPres[i] = absorbM * std::sqrt(dotOF(Un, Un));
-                                        fEn[i] = absorbM * (Cppar * (Tpar - scalar(298.15)));
+                                        fEn[i] = (fV2412 && fInt == 2) ? scalar(0)
+                                                                       : absorbM * (Cppar * (Tpar - scalar(298.15)));
                                     }
                                     keepP = false;
                                 }
@@ -9659,6 +9663,25 @@ void KinematicCloud::reduceFates() const {
     pf = PendingFates{};
 }
 
+KinematicCloud::FilmCounts KinematicCloud::filmCountsTotal() const {
+    FilmCounts c;
+    c.transferred = filmTransferred_;
+    c.injected = filmInjected_;
+    c.splashed = filmSplashed_;
+    c.mass = filmMassTransferred_;
+    if (parallel::active()) {
+        c.transferred = static_cast<label>(parallel::sum(static_cast<long long>(c.transferred)));
+        c.injected = static_cast<label>(parallel::sum(static_cast<long long>(c.injected)));
+        c.splashed = static_cast<label>(parallel::sum(static_cast<long long>(c.splashed)));
+        c.mass = static_cast<double>(parallel::sum(static_cast<scalar>(c.mass)));
+    }
+    c.transferred += filmTransferred0_;
+    c.injected += filmInjected0_;
+    c.splashed += filmSplashed0_;
+    c.mass += filmMassTransferred0_;
+    return c;
+}
+
 void KinematicCloud::info() const {
     reduceFates();
     const auto nP = parcels_.nParticle.toHost();
@@ -9770,15 +9793,18 @@ void KinematicCloud::info() const {
         log_ << "    Injector :\n"
              << "      - parcels added               = 0\n"
              << "      - mass introduced             = 0\n";
-    if (film_.interaction >= 0 && film_.areaFilm)
-        log_ << "    Surface film:\n      - parcels absorbed            = " << filmTransferred0_ + filmTransferred_
-             << "\n      - mass absorbed               = " << num(filmMassTransferred0_ + filmMassTransferred_)
-             << "\n      - parcels ejected             = " << filmInjected0_ + filmInjected_
-             << "\n      - new splash parcels          = " << filmSplashed0_ + filmSplashed_ << "\n";
+    // v2412 SurfaceFilmModel::info also gives the mass absorbed (v1912 and
+    // OpenFOAM 13's cloudFilmTransfer do not).
+    const FilmCounts fc = film_.interaction >= 0 ? filmCountsTotal() : FilmCounts{};
+    if (film_.interaction >= 0 && (film_.areaFilm || (!film_.of13 && io::v2412Dialect())))
+        log_ << "    Surface film:\n      - parcels absorbed            = " << fc.transferred
+             << "\n      - mass absorbed               = " << num(fc.mass)
+             << "\n      - parcels ejected             = " << fc.injected
+             << "\n      - new splash parcels          = " << fc.splashed << "\n";
     else if (film_.interaction >= 0)
-        log_ << "    Surface film:\n      - parcels absorbed            = " << filmTransferred0_ + filmTransferred_
-             << "\n      - parcels ejected             = " << filmInjected0_ + filmInjected_
-             << "\n      - new splash parcels          = " << filmSplashed0_ + filmSplashed_ << "\n";
+        log_ << "    Surface film:\n      - parcels absorbed            = " << fc.transferred
+             << "\n      - parcels ejected             = " << fc.injected
+             << "\n      - new splash parcels          = " << fc.splashed << "\n";
     log_ << "    Parcel fate: system (number, mass)\n"
          << "      - escape                      = " << escapedParcels_ << ", " << num(escapedMass_.total()) << "\n";
     auto groupLines = [&]() {
@@ -12017,6 +12043,7 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
            << particleCountEntries()
            << "\n// ************************************************************************* //\n";
     }
+    const FilmCounts fc = film_.interaction >= 0 ? filmCountsTotal() : FilmCounts{};
     {
         std::ofstream os(udir + "/" + name_ + "OutputProperties");
         header(os, "dictionary", uloc, name_ + "OutputProperties");
@@ -12143,16 +12170,17 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
             }
             if (film_.interaction >= 0 && film_.areaFilm)
                 os << "surfaceFilmModel\n{\n    " << film_.model << "\n    {\n        nParcelsTransferred "
-                   << filmTransferred0_ + filmTransferred_ << ";\n        nParcelsInjected "
-                   << filmInjected0_ + filmInjected_ << ";\n        massTransferred "
-                   << fmt(filmMassTransferred0_ + filmMassTransferred_, prec) << ";\n        nParcelsSplashed "
-                   << filmSplashed0_ + filmSplashed_ << ";\n    }\n}\n\n";
+                   << fc.transferred << ";\n        nParcelsInjected " << fc.injected << ";\n        massTransferred "
+                   << fmt(fc.mass, prec) << ";\n        nParcelsSplashed " << fc.splashed << ";\n    }\n}\n\n";
+            else if (film_.interaction >= 0 && !film_.of13 && io::v2412Dialect())
+                os << "surfaceFilmModel\n{\n    thermoSurfaceFilm\n    {\n        nParcelsTransferred "
+                   << fc.transferred << ";\n        nParcelsInjected " << fc.injected << ";\n        massTransferred "
+                   << fmt(fc.mass, prec) << ";\n        nParcelsSplashed " << fc.splashed << ";\n    }\n}\n\n";
             else if (film_.interaction >= 0)
                 os << (film_.of13 ? "surfaceFilm" : "surfaceFilmModel") << "\n{\n    "
                    << (film_.of13 ? "cloudFilmTransfer" : "thermoSurfaceFilm")
-                   << "\n    {\n        nParcelsTransferred " << filmTransferred0_ + filmTransferred_
-                   << ";\n        nParcelsInjected " << filmInjected0_ + filmInjected_ << ";\n        nParcelsSplashed "
-                   << filmSplashed0_ + filmSplashed_ << ";\n    }\n}\n\n";
+                   << "\n    {\n        nParcelsTransferred " << fc.transferred << ";\n        nParcelsInjected "
+                   << fc.injected << ";\n        nParcelsSplashed " << fc.splashed << ";\n    }\n}\n\n";
             if (foundation_) {
                 // OpenFOAM 13 StandardWallInteraction::info: the totals.
                 if (!interactionModel_.empty()) {
@@ -12286,11 +12314,11 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
         escapedMass_.fold();
         for (auto& m : escapeMass_) m.fold();
         for (auto& m : stickMass_) m.fold();
-        filmTransferred0_ += filmTransferred_;
-        filmMassTransferred0_ += filmMassTransferred_;
+        filmTransferred0_ = fc.transferred;
+        filmMassTransferred0_ = fc.mass;
         filmMassTransferred_ = 0;
-        filmSplashed0_ += filmSplashed_;
-        filmInjected0_ += filmInjected_;
+        filmSplashed0_ = fc.splashed;
+        filmInjected0_ = fc.injected;
         filmTransferred_ = 0;
         filmSplashed_ = 0;
         filmInjected_ = 0;

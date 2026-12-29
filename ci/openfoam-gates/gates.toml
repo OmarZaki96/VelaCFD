@@ -1714,6 +1714,13 @@ script = "tests/heatTransfer/v2606_hot_room_thermal_shell_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of14ZonalSolid"
+title = "OpenFOAM 14 zonalMixture solid (steel and copper zones, skewed mesh, non-orthogonal correctors) and the pure solid thermo update per corrector against stored OpenFOAM 14 results"
+shard = "heat-a"
+script = "tests/cht/of14_zonal_solid_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2606MultiAreaThermalShell"
 title = "OpenFOAM v2606 thermal shells on named area meshes (makeFaMesh -allAreas, per-area dictionaries, faOptions.<area> and fields) on our own two-shell room case against stored v2606 results"
 shard = "heat-a"
@@ -1977,6 +1984,13 @@ name = "foundationChemistry13"
 title = "OpenFOAM 13 chemistryModel (mass-fraction ODE, analytic jacobian, every rate form, reaction Tlow/Thigh; EulerImplicit and seulex) against stored OpenFOAM 13 results, and the OpenFOAM 14 chemistry layout against stored OpenFOAM 14 results"
 shard = "heat-b"
 script = "tests/io/foundation_chemistry13_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationIsat"
+title = "OpenFOAM 13 and 14 ISAT chemistry table (every add, grow and retrieve decision; growth, expiry, a full table, balancing, mechanism reduction, local time steps) against stored OpenFOAM 13 and OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/io/foundation_isat_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -2345,10 +2359,10 @@ estimate = 1
 
 [[gate]]
 name = "foundationXiEngineParallel"
-title = "OpenFOAM 13 XiFluid engine2Valve2D decomposed (4 processors: multiValveEngine mover, meshToMesh swap with non-conformal couples across processors, user-time tables) against a stored OpenFOAM 13 run"
+title = "OpenFOAM 13 XiFluid engine2Valve2D decomposed (4 processors: multiValveEngine mover, meshToMesh swap with non-conformal couples across processors, user-time tables; serial 1.4 CAD with couple face order) against a stored OpenFOAM 13 run"
 shard = "heat-b"
 script = "tests/io/foundation_xi_engine_parallel_validation.sh"
-estimate = 1
+estimate = 2
 
 [[gate]]
 name = "surfaceFilm"
@@ -2362,6 +2376,13 @@ name = "filmV2412"
 title = "Surface film under v2412 rules (rivuletPanel: normal contact angles, filmFlux and film-region function objects, RosinRammler lambda dripping) against stored v2412 results"
 shard = "multiphase-b"
 script = "tests/film/film_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412HotBoxesFilm"
+title = "v2412 hotBoxes (cloud landing on a two-patch thermoSingleLayer film; splash absorption energy) serial and on 2 processors against stored v2412 results"
+shard = "multiphase-b"
+script = "tests/film/hot_boxes_v2412_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -3559,4 +3580,11 @@ name = "foundationRefusals"
 title = "Forms OpenFOAM 13 refuses are refused (bounded 01 scheme on a vector, nutUBlendedWallFunction, wall-distance model without wallDist); control case runs"
 shard = "solvers-1"
 script = "tests/io/foundation_refusals_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "reactingParcel2412"
+title = "OpenFOAM v2412 hPolynomial enthalpy (no heat of formation in Ha) on the v2412 parcelInBox droplet against stored v2412 results"
+shard = "heat-b"
+script = "tests/lagrangian/reacting_parcel2412_validation.sh"
 estimate = 1

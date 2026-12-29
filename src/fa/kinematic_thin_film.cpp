@@ -451,7 +451,6 @@ void KinematicThinFilm::Impl::readModel(const io::Dictionary& dict) {
     if (!inj) throw std::runtime_error(where + ": missing entry 'injectionModels'");
     for (const std::string& im : dict.get<std::vector<std::string>>("injectionModels")) {
         if (im != "filmSeparation") io::refuse(kApp, where + ": film injectionModel " + im + " (filmSeparation only)");
-        if (parallel::active()) io::refuse(kApp, where + ": film injectionModel filmSeparation in decomposed runs");
         if (separation) io::refuse(kApp, where + ": film injectionModel filmSeparation listed twice");
         separation = true;
         const io::Dictionary& c = dict.subDict("filmSeparationCoeffs");
@@ -548,7 +547,8 @@ void KinematicThinFilm::Impl::correctLimitHeight() {
                     any = true;
                 }
         }
-        if (any) h.evaluate();
+        // v2412 sums the limited counts over the processors.
+        if (parallel::any(any)) h.evaluate();
     }
 }
 
@@ -896,6 +896,19 @@ std::vector<double> KinematicThinFilm::Impl::separatedMassRatio() const {
         if (-phiEdge > phiMax[n]) {
             phiMax[n] = -phiEdge;
             cosAngle[n] = dot(mgHat, UHat[o]);
+        }
+    }
+    // Processor edges: the neighbour's UHat from the processor patch value.
+    for (std::size_t p = 0; p < Uf.bf.size(); ++p) {
+        if (!Uf.coupled(p)) continue;
+        for (std::size_t i = 0; i < Uf.bf[p].value.size(); ++i) {
+            const std::size_t e = Uf.edgeOf(p, i);
+            const std::size_t o = static_cast<std::size_t>(m.owner[e]);
+            const P3& ub = Uf.bf[p].value[i];
+            if (phi2s[e] > phiMax[o]) {
+                phiMax[o] = phi2s[e];
+                cosAngle[o] = dot(mgHat, ub / (mag(ub) + rootVSmall));
+            }
         }
     }
     for (std::size_t i = 0; i < nf; ++i) {
