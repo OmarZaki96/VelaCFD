@@ -3357,3 +3357,10 @@ title = "OpenFOAM 13 foamToVTK legacy VTK files (internal, patches, allPatches, 
 shard = "heat-b"
 script = "tests/utilities/foundation_foam_to_vtk_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "valueAverageRestart"
+title = "valueAverage across a restart (v2412 totalTime, exact-window and hashed-result state; v1912 averages that start again; multiFieldValue sub-objects; vector means through text) against OpenFOAM v1912/v2412 restarted runs"
+shard = "solvers-2"
+script = "tests/functionObjects/value_average_restart_validation.sh"
+estimate = 1

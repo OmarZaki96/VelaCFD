@@ -2073,6 +2073,22 @@ public:
     std::string type() const override { return "multiFieldValue"; }
     void execute() override {}
     void write() override;
+    // (the functions' own state and results, under their scoped names)
+    std::string stateEntry() const override {
+        std::string s;
+        for (const auto& f : functions_) {
+            const std::string e = f->stateEntry();
+            if (e.empty()) continue;
+            if (!s.empty()) s += "\n";
+            s += e;
+        }
+        return s;
+    }
+    std::string resultsEntry() const override {
+        std::string s;
+        for (const auto& f : functions_) s += f->resultsEntry();
+        return s;
+    }
 
 private:
     std::string operation_;
@@ -2550,8 +2566,14 @@ public:
     std::string type() const override { return "valueAverage"; }
     void execute() override;
     void write() override {}
+    // v1912/v2412: per field its totalTime (and an exact window's ages
+    // and values) in the state dictionary, the means among the results.
+    std::string stateEntry() const override;
+    std::string resultsEntry() const override;
 
 private:
+    void readRestart(const io::Dictionary& dict);
+    std::vector<bool> fieldSeen_;
     std::string source_;
     std::vector<std::string> fields_;
     std::vector<std::vector<double>> means_;
