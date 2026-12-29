@@ -324,7 +324,10 @@ private:
     // TDAC
     void makeTable();
     void solveTdac(scalar deltaTUniform, const scalar* deltaTCells);
-    // OpenFOAM 13 chemistryModel with reduction and/or tabulation: each cell
+    // Reduction without a table: all cells in one batch (on the GPU in a CUDA
+    // build). rho: the density, or null for psi p.
+    void solveReduced(scalar deltaTUniform, const scalar* deltaTCells, const scalar* rho, const scalar* p);
+    // OpenFOAM 13 chemistryModel with tabulation (and reduction): each cell
     // on the host, in cell order, from the old-time Y, T and the given
     // density and pressure (host copies).
     void solveTdac13(scalar deltaTUniform, const std::vector<scalar>& deltaTCells, const std::vector<scalar>& rho0,
