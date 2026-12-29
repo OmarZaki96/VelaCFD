@@ -701,7 +701,7 @@ thread_local const char* memOwnerTag = nullptr;
 struct MemTracker {
     std::mutex m;
     std::unordered_map<void*, std::pair<std::size_t, const char*>> live;
-    std::map<std::string, long long> byOwner, atPeak;
+    std::map<std::string, long long> byOwner, atPeak, ownPeak;
     long long total = 0, peak = 0, sampledAt = 0;
     std::size_t deviceUsedAtPeak = 0, deviceUsedMax = 0;
 };
@@ -730,7 +730,9 @@ void printMemReport() {
     std::vector<std::pair<long long, std::string>> rows;
     for (const auto& [k, v] : t.atPeak) rows.emplace_back(v, k);
     std::sort(rows.rbegin(), rows.rend());
-    for (const auto& [v, k] : rows) std::fprintf(stderr, "  %-28s %10.1f MiB\n", k.c_str(), v / MiB);
+    std::fprintf(stderr, "  %-28s %10s %16s\n", "owner", "at peak", "own largest");
+    for (const auto& [v, k] : rows)
+        std::fprintf(stderr, "  %-28s %10.1f MiB %10.1f MiB\n", k.c_str(), v / MiB, t.ownPeak[k] / MiB);
     if (t.deviceUsedMax > 0)
         std::fprintf(stderr, "  device memory in use: %.1f MiB at the peak, %.1f MiB most seen\n",
                      t.deviceUsedAtPeak / MiB, t.deviceUsedMax / MiB);
@@ -759,7 +761,10 @@ void* allocate(std::size_t bytes) {
         std::lock_guard<std::mutex> lock(t.m);
         const char* owner = memOwnerTag ? memOwnerTag : "other";
         t.live[p] = {bytes, owner};
-        t.byOwner[owner] += static_cast<long long>(bytes);
+        long long& own = t.byOwner[owner];
+        own += static_cast<long long>(bytes);
+        long long& op = t.ownPeak[owner];
+        op = std::max(op, own);
         t.total += static_cast<long long>(bytes);
         if (t.total > t.peak) {
             t.peak = t.total;

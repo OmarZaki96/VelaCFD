@@ -1335,7 +1335,10 @@ FvMatrix<T> laplacianImplicit(const Array<scalar>& gms, VolField<T>& psi, const 
 
     auto corr = snGradCorrection(psi, s.snGrad, gs);
     if (corr || extraFlux) {
-        Array<T>& ffc = M.faceFluxCorrection();
+        // Kept with the matrix (for flux()) unless NoFaceFluxCorrection.
+        Array<T> local;
+        if (NoFaceFluxCorrection::active()) local = Array<T>(ctx.nFaces());
+        Array<T>& ffc = NoFaceFluxCorrection::active() ? local : M.faceFluxCorrection();
         T* pf = ffc.data();
         const T* pc = corr ? corr->data() : nullptr;
         const T* pe = extraFlux ? extraFlux->data() : nullptr;

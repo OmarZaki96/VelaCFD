@@ -1277,6 +1277,8 @@ void IncompressibleSolver::logTimingSummary() {
 
 std::unique_ptr<fv::fvVectorMatrix> IncompressibleSolver::assembleMomentum(bool transient, bool finalIter) {
     const mem::MemOwner memOwner_("U equation");
+    // Its flux() is never taken (U is not fluxRequired, as in OpenFOAM).
+    const fv::NoFaceFluxCorrection noFfc;
     updateActiveBaffles();
     updateAcmiScales();
     fv::volVectorField& U = *U_;

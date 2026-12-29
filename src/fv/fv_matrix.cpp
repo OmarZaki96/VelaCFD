@@ -554,6 +554,15 @@ detail::FvMatrixArrays<T> FvMatrix<T>::arrays() {
     return m;
 }
 
+namespace {
+thread_local bool noFaceFluxCorrection = false;
+}
+NoFaceFluxCorrection::NoFaceFluxCorrection() noexcept : previous_(noFaceFluxCorrection) {
+    noFaceFluxCorrection = true;
+}
+NoFaceFluxCorrection::~NoFaceFluxCorrection() { noFaceFluxCorrection = previous_; }
+bool NoFaceFluxCorrection::active() noexcept { return noFaceFluxCorrection; }
+
 template <class T>
 Array<T>& FvMatrix<T>::faceFluxCorrection() {
     if (!faceFluxCorrection_) {
