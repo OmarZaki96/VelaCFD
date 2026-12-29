@@ -139,8 +139,22 @@ if [ -n "${GATES:-}" ]; then
   mkdir -p /tmp/gates
   gsum=""
   # An entry may carry environment settings for that run: name@VAR=value,VAR2=value.
+  # GATES=all: every gate, shortest estimate first, so a run cut short by
+  # GATES_DEADLINE (seconds from here) has covered the most gates.
+  if [ "$GATES" = all ]; then
+    GATES=$(python3 - <<'PY'
+import tomllib
+g = tomllib.load(open("/opt/vela/src/ci/openfoam-gates/gates.toml", "rb"))["gate"]
+print(" ".join(x["name"] for x in sorted(g, key=lambda x: (x.get("estimate", 0), x["name"]))))
+PY
+)
+  fi
+  gstart=$(date +%s)
   for ge in $GATES; do
     g=${ge%%@*}; genv=""; [ "$ge" != "$g" ] && genv=${ge#*@}
+    if [ -n "${GATES_DEADLINE:-}" ] && [ $(($(date +%s) - gstart)) -ge "$GATES_DEADLINE" ]; then
+      gsum+="$ge  SKIPPED (deadline)"$'\n'; continue
+    fi
     sc=$(python3 - "$g" <<'PY'
 import re, sys
 s = open("/opt/vela/src/ci/openfoam-gates/gates.toml").read()
@@ -168,6 +182,7 @@ PY
     fi
     case $grc in 0) st=PASS ;; 124) st="TIMEOUT" ;; *) st="FAIL (rc $grc)" ;; esac
     gsum+="$ge  $st  $((t1 - t0)) s"$'\n'
+    echo "GATE RESULT $ge  $st  $((t1 - t0)) s"
     rm -rf "/tmp/gates/$g"
   done
   echo "== Gate summary (GPU build vs stored OpenFOAM references)"

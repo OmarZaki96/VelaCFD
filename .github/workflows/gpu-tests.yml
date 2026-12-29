@@ -40,9 +40,14 @@ on:
         required: false
         default: ""
       gates:
-        description: "OpenFOAM gates to run with the GPU build against their stored references (names from ci/openfoam-gates/gates.toml, space-separated)"
+        description: "OpenFOAM gates to run with the GPU build against their stored references (names from ci/openfoam-gates/gates.toml, space-separated, or all)"
         required: false
         default: ""
+      gate_minutes:
+        description: "With gates: stop starting gates after this many minutes (0: no limit); the GPU step's time limits become this plus 20 minutes, which caps the pod's cost"
+        type: number
+        required: false
+        default: 0
       gate_logs:
         description: "With gates: print the first N lines of each solver log of a failing gate"
         required: false
@@ -100,8 +105,28 @@ jobs:
     timeout-minutes: 100
     outputs:
       ntests: ${{ steps.count.outputs.ntests }}
+      job_minutes: ${{ steps.limits.outputs.job }}
+      step_minutes: ${{ steps.limits.outputs.step }}
+      remote_seconds: ${{ steps.limits.outputs.remote }}
+      deadline_seconds: ${{ steps.limits.outputs.deadline }}
     steps:
       - uses: actions/checkout@v4
+      - name: GPU time limits
+        id: limits
+        env:
+          GATE_MINUTES: ${{ inputs.gate_minutes || 0 }}
+        run: |
+          # gate_minutes > 0: gates stop starting after that many minutes, and
+          # the GPU step and job limits follow it (one gate's 14-minute timeout
+          # and the pod setup on top), which caps the pod's cost.
+          m=${GATE_MINUTES%.*}
+          if [ "${m:-0}" -gt 0 ]; then
+            echo "job=$((m + 32))" >> "$GITHUB_OUTPUT"; echo "step=$((m + 20))" >> "$GITHUB_OUTPUT"
+            echo "remote=$(((m + 18) * 60))" >> "$GITHUB_OUTPUT"; echo "deadline=$((m * 60))" >> "$GITHUB_OUTPUT"
+          else
+            echo "job=70" >> "$GITHUB_OUTPUT"; echo "step=58" >> "$GITHUB_OUTPUT"
+            echo "remote=3300" >> "$GITHUB_OUTPUT"; echo "deadline=" >> "$GITHUB_OUTPUT"
+          fi
       - name: Install CMake
         env:
           GATES: ${{ inputs.gates }}
@@ -153,7 +178,7 @@ jobs:
     needs: build
     if: needs.build.outputs.ntests != '0'
     runs-on: ubuntu-latest
-    timeout-minutes: 70
+    timeout-minutes: ${{ fromJSON(needs.build.outputs.job_minutes || '70') }}
     env:
       PACKET_API_KEY: ${{ secrets.PACKET_API_KEY }}
       RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
@@ -185,7 +210,8 @@ jobs:
           for b in s.split("[[gate]]")[1:]:
               n, sh = re.search(r'name = "([^"]+)"', b), re.search(r'shard = "([^"]+)"', b)
               if n and sh: shard[n.group(1)] = sh.group(1)
-          want = {shard[g.split("@")[0]] for g in os.environ["GATES"].split() if g.split("@")[0] in shard}
+          gates = os.environ["GATES"].split()
+          want = set(shard.values()) if gates == ["all"] else {shard[g.split("@")[0]] for g in gates if g.split("@")[0] in shard}
           print(" ".join(sorted(want)))
           PY
           )
@@ -331,15 +357,17 @@ jobs:
 
       - name: Run tests on GPU
         if: steps.launch.outputs.id != ''
-        timeout-minutes: 58
+        timeout-minutes: ${{ fromJSON(needs.build.outputs.step_minutes || '58') }}
         env:
           GATES: ${{ inputs.gates }}
+          GATES_DEADLINE: ${{ needs.build.outputs.deadline_seconds }}
+          REMOTE_TIMEOUT: ${{ needs.build.outputs.remote_seconds || '3300' }}
           PKG_MPI: ${{ inputs.package_mpi }}
         run: |
           $SCP vela-build.tgz ci/gpu/remote-test.sh "$DEST:/tmp/"
           [ ! -f of-cache.tgz ] || $SCP of-cache.tgz "$DEST:/tmp/"
           ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH \
-            "PROFILE='$PROFILE' CTEST_ARGS='${{ inputs.ctest_args }}' GATES='$GATES' GATE_LOGS='${{ inputs.gate_logs || 0 }}' PKG_MPI='$PKG_MPI' timeout 3300 bash /tmp/remote-test.sh"
+            "PROFILE='$PROFILE' CTEST_ARGS='${{ inputs.ctest_args }}' GATES='$GATES' GATE_LOGS='${{ inputs.gate_logs || 0 }}' PKG_MPI='$PKG_MPI' GATES_DEADLINE='$GATES_DEADLINE' timeout $REMOTE_TIMEOUT bash /tmp/remote-test.sh"
 
       - name: Fetch profiles
         if: always() && steps.launch.outputs.id != '' && env.PROFILE == 'true'
