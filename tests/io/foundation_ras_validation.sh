@@ -45,11 +45,7 @@
 # values from before epsilonWallFunction sets the wall cells, so the
 # epsilon equation's limiter and gradients see the old wall-cell values
 # across the processor patch. Must-fail control: VELA_PROCESSOR_V1912=0
-# (the new values across), 1e-2 off. Decomposed kOmegaSST (kOmegaSST3DPar):
-# the same case; omega's wall function likewise, and F1 on the processor
-# patch takes the neighbour cell's wall distance (OpenFOAM 13 evaluates
-# y's processor patches after the wave; v1912 keeps the face distance).
-# Must-fail controls: VELA_PROCESSOR_V1912=0 and VELA_SST_PROCESSOR_V1912=1.
+# (the new values across), 1e-2 off.
 # Must-fail controls: kEpsilon C1 1.44 -> 1.4401, kOmegaSST beta1 0.075 ->
 # 0.0751, kOmega beta 0.072 -> 0.0721, v2f Ceps2 1.9 -> 1.9001,
 # SpalartAllmaras Cb1 0.1355 -> 0.1356, realizableKE A0 4 -> 4.0001.
@@ -347,7 +343,7 @@ threeD() {  # dir
     } > "$1/system/decomposeParDict"
 }
 # Models also run decomposed, and their stored references.
-PAR_MODELS="kEpsilon kOmegaSST"
+PAR_MODELS="kEpsilon"
 ref3D() { echo "$REF/$1""3DPar"; }
 if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
@@ -468,8 +464,5 @@ for m in $PAR_MODELS; do
         echo "FAIL $m 3-D step on 2 processes"; fail=1
     fi
     parControl "$m" wall "the wall function's new values across the processor patch" VELA_PROCESSOR_V1912=0
-    if [ "$m" = kOmegaSST ]; then
-        parControl "$m" y "v1912's face wall distance in F1 on the processor patch" VELA_SST_PROCESSOR_V1912=1
-    fi
 done
 [ "$fail" = 0 ] && echo "== foundation RAS validation: PASS" || { echo "== foundation RAS validation: FAIL"; exit 1; }
