@@ -563,7 +563,6 @@ FilmFlux::FilmFlux(Host& host, std::string name, const io::Dictionary& dict)
         io::refuse("functionObjects",
                    dict.path() + ": filmFlux film " + film + " (the surfaceFilmProperties film only)");
     resultName_ = dict.getOrDefault<std::string>("result", name_ + ":filmFlux");
-    if (parallel::active()) io::refuse("functionObjects", dict.path() + ": filmFlux in a decomposed run");
 }
 
 void FilmFlux::execute() {
@@ -577,7 +576,9 @@ void FilmFlux::execute() {
         result_ = std::make_unique<fv::surfaceScalarField>(ctx, resultName_, scalar(0));
         const_cast<fv::FieldRegistry&>(ctx.registry()).add(*result_);
     }
-    // height = max(ROOTVSMALL, V/magSf), zeroGradient on every patch.
+    // height = max(ROOTVSMALL, V/magSf), zeroGradient on every patch but
+    // the processor ones (constraint patches keep their type), which take
+    // the neighbour cells in correctBoundaryConditions.
     {
         const FvMeshView m = ctx.mesh().view();
         const scalar* a = magSf->internal().data();
@@ -590,6 +591,7 @@ void FilmFlux::execute() {
     }
     ownerCopy(ctx.mesh().view(), nInt, height_->boundary().size(), height_->internal().data(),
               height_->boundary().data());
+    if (parallel::active()) height_->evaluateCoupled();
     const fv::surfaceScalarField hf = fv::fvc::interpolate(*height_);
     const scalar* p = phi->values().data();
     const scalar* hv = hf.values().data();
@@ -1536,7 +1538,8 @@ void StabilityBlendingFactor::update(bool first) {
     zero_ = parallel::sum(zero);
     blended_ = parallel::sum(blended);
     if (log_) {
-        log << "\n" << name_ << " execute :\n    scheme 1 cells :  " << one_ << "\n    scheme 2 cells :  " << zero_
+        log << "\n"
+            << name_ << " execute :\n    scheme 1 cells :  " << one_ << "\n    scheme 2 cells :  " << zero_
             << "\n    blended cells  :  " << blended_ << "\n\n";
     }
     fv::volScalarField ind(host_.context(), "blendedIndicator" + field_, scalar(0), "zeroGradient");
