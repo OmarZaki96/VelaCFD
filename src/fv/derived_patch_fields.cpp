@@ -534,7 +534,10 @@ FanPressurePatchField::FanPressurePatchField(const FvContext& ctx, label patchi,
     }
     // v2412 also takes the curve as a Function1 `fanCurve` when there is no
     // `file`; the v1912 file/readerType/outOfBounds form is read below.
-    if (!d.found("file") && d.found("fanCurve")) fanCurve_ = Function1<scalar>::New("fanCurve", d);
+    if (!d.found("file") && d.found("fanCurve")) {
+        const Function1ArgumentUnit si(1);  // (of the flow rate)
+        fanCurve_ = Function1<scalar>::New("fanCurve", d);
+    }
     const std::string reader = d.getOrDefault<std::string>("readerType", "openFoam");
     if (reader != "openFoam") io::refuse("fanPressure", where + ": readerType " + reader + " (openFoam is supported)");
     if (d.found("hasHeaderLine")) d.lookupStream("hasHeaderLine");  // csv reader only
@@ -689,6 +692,9 @@ PrghPressurePatchField::PrghPressurePatchField(const FvContext& ctx, label patch
         if (spec.dict->found("psi") && word(*spec.dict, "psi", "none") != "none")
             throw std::runtime_error("patch " + patchName(ctx, patchi) +
                                      ": prghEntrainmentPressure with psi (high-speed form) is not implemented yet");
+        // (OpenFOAM 13 writes its dynamicPressure parent's gamma too: with
+        // psi none it is not read.)
+        if (spec.dict->found("gamma")) spec.dict->findEntry("gamma")->markUsed();
     }
     if (total) {
         UName_ = word(*spec.dict, "U", "U");
@@ -1913,6 +1919,7 @@ std::vector<scalar> profileShape(std::vector<scalar> y, const io::Dictionary& d)
         const scalar ex = static_cast<scalar>(coeffs->getOrDefault<double>("exponent", 1.0 / 7.0));
         for (scalar& v : y) v = std::pow(v, ex);
     } else {
+        const Function1ArgumentUnit si(1);  // (of the wall distance)
         const auto fn = Function1<scalar>::New("profile", d);
         for (scalar& v : y) v = fn->value(v);
     }
@@ -5731,6 +5738,7 @@ FixedProfilePatchField<T>::FixedProfilePatchField(const FvContext& ctx, label pa
     const std::string t = "patch " + patchName(ctx, patchi) + ": fixedProfile";
     if (!d.found("profile") || !d.found("direction") || !d.found("origin"))
         throw std::runtime_error(t + " needs profile, direction and origin");
+    const Function1ArgumentUnit si(1);  // (of the distance)
     const std::unique_ptr<Function1<T>> profile = Function1<T>::New("profile", d);
     Vec3 dir = d.get<Vec3>("direction");
     const double magDir = mag(dir);

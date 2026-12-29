@@ -126,6 +126,10 @@ public:
     // filled from the coarse cell agg[faceCell] (agg: fine cell -> coarse
     // cell, nCoarse coarse cells).
     std::shared_ptr<const ProcessorHalo> coarsened(const std::vector<label>& agg, label nCoarse) const;
+    // A halo that exchanges one value per processor face instead of per
+    // face cell: slot s sends x[s] (x has nGhosts values) and receives the
+    // value the neighbouring process holds for the same face.
+    std::shared_ptr<const ProcessorHalo> faceSlots() const;
 
 private:
     void updateBytes(const void* x, std::size_t bytesPerCell, unsigned char* ghosts) const;

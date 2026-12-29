@@ -195,6 +195,14 @@ public:
     // The centres of the given cells, gathered on the device and copied to
     // the host (when only a few are needed while hostGeometry() is stale).
     std::vector<Vec3> cellCentresAt(const Array<label>& cells) const;
+    // |Sf| of faces [start, start + n), from the host geometry when it is
+    // current, else copied from the device alone.
+    std::vector<scalar> magSfAt(label start, label n) const;
+    // The same for Sf.
+    std::vector<Vec3> faceAreasAt(label start, label n) const;
+    // The non-conformal stitch of the last build or move (nullptr: none),
+    // without a copy of the geometry from the device.
+    const ncc::StitchResult* stitchResult() const { return geometry_.stitch.get(); }
 
     // Moves the mesh to the points of `moved` (the same topology as the
     // mesh this FvMesh was built from): recomputes the geometry and the
@@ -269,14 +277,26 @@ public:
 private:
     // sameTopology: only the geometry (and coupling donors) changed since
     // the last build, so the face and cell addressing stays as uploaded.
-    void build(const PolyMesh& mesh, bool sameTopology = false);
+    // deviceAssemble: the face and cell arrays come from deviceGeometry_
+    // (moving non-conformal couples; geometry_ holds the stitched poly
+    // geometry, only its stitched faces are read).
+    void build(const PolyMesh& mesh, bool sameTopology = false, bool deviceAssemble = false);
     void uploadCouplings();
     void refreshHostGeometry() const;
     // movePoints with the geometry on the device; false when the FvMesh
     // arrays must be built again on the host (new coupled faces).
     bool moveOnDevice(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, const Couplings* couplings);
+    void uploadTopology(const std::vector<label>& owner, const std::vector<label>& neighbour, label nPI, label nPF);
+    void buildOnDevice(const PolyMesh& mesh, bool sameTopology, label nPI, label nG, label nE);
+    bool moveStitchedOnDevice(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, const Couplings* couplings);
 
     label nCells_{0}, nFaces_{0}, nInternalFaces_{0};
+    // The nonConformalError faces of moving couples: FvMesh faces
+    // [errorStart_, errorStart_ + nErrorFaces_).
+    label errorStart_{0}, nErrorFaces_{0};
+    // The faces of couples between regions (nonConformalMappedWall):
+    // [mappedStart_, mappedStart_ + nMappedFaces_).
+    label mappedStart_{0}, nMappedFaces_{0};
     std::vector<Patch> patches_;
     Couplings couplings_;
     mutable MeshGeometry geometry_;
@@ -286,6 +306,13 @@ private:
     std::uint64_t topologyVersion_ = 0;               // geometry_ behind the device arrays
     std::uint64_t geometryVersion_ = 0;
     std::unique_ptr<DeviceGeometry> deviceGeometry_;  // moving meshes: geometry on the backend
+    // Moving non-conformal couples on the device: the poly faces (and their
+    // owner cells) whose geometry the stitch and the couplings read, and
+    // the host geometry holding them (the rest unread).
+    Array<label> stitchFacesDev_, stitchCellsDev_;
+    std::vector<char> stitchFaceMask_;
+    bool stitchPartial_ = false;
+    MeshGeometry stitchGeometry_;
 
     Array<label> owner_, neighbour_;
     Array<Vec3> Sf_, Cf_, C_;

@@ -196,7 +196,7 @@ protected:
     bool writeXi13_ = false, writeSu13_ = false;
     std::vector<Ignition13> ign13_;
     // OpenFOAM 14 XiFluid.
-    bool foundation14_ = false, ignited14_ = false;
+    bool foundation14_ = false, ignited14_ = false, restartChecked14_ = false;
     scalar bMin14_ = scalar(1e-3), mgbCoeff14_ = scalar(1e-3);
     // OpenFOAM 14 Xi model: 0 uniformConstant, 1 equilibrium, 2 transport;
     // XiEq 0 constant, 1 Gulder; profile uniform (0), linear (1), cubic (2).
@@ -228,6 +228,7 @@ protected:
     std::vector<KernelCorr14> kernel14_;
     bool igniting14(const Ign14& g, double duration) const;
     bool ignited14() const;
+    bool ignited14At(double t) const;
     // RAS: each gas's unityLewisEddyDiffusivity alphat = rho_gas nut/Prt.
     io::FieldData alphatU14Data_, alphatB14Data_;
     std::unique_ptr<fv::volScalarField> alphatU14_, alphatB14_;

@@ -1,0 +1,1 @@
+- OpenFOAM 14 movers named by their motion solver (`mover { type solidBody; solidBodyMotionFunction { type rotatingMotion; ... } }`, `type list;` with sub-dictionaries, multiMotion) are read as their OpenFOAM 13 form.

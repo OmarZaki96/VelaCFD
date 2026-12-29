@@ -69,6 +69,7 @@ public:
     void updateMultiphaseCoupling(Region& r, Coupling& c);
     // OpenFOAM 13 mapped `method intersection`: the overlaps of a coupling.
     void intersectCoupling(Region& r, Coupling& c);
+    void nonConformalGatheredMap(const Region& r, const Coupling& c, std::vector<label>& map) const;
     // SIMPLE/PIMPLE energyCoupling: the extra energy-only loops of a step.
     void energyCouplingLoops(const io::Dictionary& d, bool finalIter);
     void updateTwoPhaseCoupling(Region& r, Coupling& c);

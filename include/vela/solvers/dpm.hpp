@@ -106,6 +106,7 @@ private:
     // whether it is the final one (the field relaxation factor's Final).
     Array<scalar> pPrev_, pPrevB_;
     bool finalOuter_ = true;
+    bool dpmCorrectPhi_ = true;  // PIMPLE correctPhi (DPMDyMFoam)
     // Cloud momentum source: the implicit coefficient (diagonal, per cell,
     // already divided by rhoc) and the explicit part per unit volume.
     Array<scalar> cloudDiag_;
