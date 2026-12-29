@@ -58,16 +58,9 @@ public:
     void updatePointValues();
     // The volume-fraction equation of the implicit MPPIC packing model.
     void implicitPacking(lagrangian::ImplicitPackingData& d);
-    bool correctPhi_ = true;  // PIMPLE correctPhi (createDyMControls)
 
 protected:
     void correctPhiContinuityErrors() override { continuityErrorsDPM(); }
-    // DPMDyMFoam with correctPhi off: phic = Sf & Ucf, made relative,
-    // without the pcorr correction.
-    void correctPhiAfterMotion() override {
-        if (correctPhi_) IncompressibleSolver::correctPhiAfterMotion();
-    }
-    bool correctPhiRuns() const override { return correctPhi_; }
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     const fv::surfaceScalarField* findExtraSurfaceField(const std::string& name) const override;
     // OpenFOAM 13 cloud-function fields (<cloud>:alpha, <cloud>:massFlux,
@@ -109,6 +102,7 @@ private:
     // ddt(alphac) uses the previous step's alphac; in the first step the old
     // level is created on first use, after the update (zero rate).
     Array<scalar> alphacOld_;
+    bool dpmCorrectPhi_ = true;  // PIMPLE correctPhi (DPMDyMFoam)
     // Cloud momentum source: the implicit coefficient (diagonal, per cell,
     // already divided by rhoc) and the explicit part per unit volume.
     Array<scalar> cloudDiag_;

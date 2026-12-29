@@ -26,6 +26,12 @@
 # digits): pa, ws_vibrationShell and as_vibrationShell below 1e-10 times the
 # largest value. Must-fail control: A with f0 0.0404.
 #
+# Decomposed runs (AP, DP: A and D split in two along x, the plate across the
+# cut): vela decomposePar, the solver on 2 processors, vela reconstructPar,
+# compared with OpenFOAM v2412's own 2-processor runs (data/.../AP, DP; its
+# serial and 2-processor results differ by ~1e-3 themselves). Must-fail
+# control: AP with f0 0.0404.
+#
 # Usage: tests/finiteArea/vibration_shell_validation.sh <build-dir> [work-dir]
 
 set -eo pipefail
@@ -42,9 +48,15 @@ COMPARE="$HERE/../solvers/compare_fields.py"
 TOL=1e-10
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-# make <dir> <variant> [f0]
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+
+# make <dir> <variant> [f0]; variants ending in P run decomposed
 make() {
-    local d=$1 v=$2 base
+    local d=$1 v=${2%P} base par=
+    [ "$2" != "$v" ] && par=1
     case $v in D) base=A ;; E) base=B ;; F) base=C ;; *) base=$v ;; esac
     rm -rf "${d:?}"
     python3 "$SCRIPTS/make_case.py" "$d" "$base" ${3:+"$3"}
@@ -56,6 +68,17 @@ make() {
         F) python3 "$SCRIPTS/make_ensight.py" "$d/constant/sampled/window" 1
            python3 "$SCRIPTS/add_fa_options.py" "$d" 1 0 ;;
     esac
+    if [ -n "$par" ]; then
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\ncoeffs { n (2 1 1); }\n' \
+            > "$d/system/decomposeParDict"
+        # shellcheck disable=SC2086 # MPIRUN holds its options
+        (cd "$d" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" makeFaMesh > log.makeFaMesh 2>&1 &&
+            "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+            OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+            "$BUILD/vela" reconstructPar > log.reconstructPar 2>&1) ||
+            { echo "  $2: VelaCFD failed"; tail -n 20 "$d"/log.* 2>/dev/null; return 1; }
+        return 0
+    fi
     (cd "$d" && "$BUILD/vela" blockMesh -case . > log.blockMesh 2>&1 &&
         "$BUILD/vela" makeFaMesh -case . > log.makeFaMesh 2>&1 &&
         OMP_NUM_THREADS=${OMP_NUM_THREADS:-1} "$BUILD/vela" -strict -case . > log.vela 2>&1) ||
@@ -71,7 +94,7 @@ check() {
 }
 
 fail=0
-for v in A B C D E F; do
+for v in A B C D E F AP DP; do
     echo "== variant $v"
     if make "$WORK/$v" "$v" && check "$WORK/$v" "$v"; then echo "  $v: PASS"; else echo "  $v: FAIL"; fail=1; fi
 done
@@ -82,6 +105,14 @@ if check "$WORK/control" A > "$WORK/control.log" 2>&1; then
     echo "  control: NOT detected"; fail=1
 else
     echo "  control: detected (as required)"
+fi
+
+echo "== must-fail control: AP with f0 0.0404"
+make "$WORK/controlP" AP 0.0404
+if check "$WORK/controlP" AP > "$WORK/controlP.log" 2>&1; then
+    echo "  decomposed control: NOT detected"; fail=1
+else
+    echo "  decomposed control: detected (as required)"
 fi
 
 [ $fail = 0 ] && echo "vibrationShell (v2412 KirchhoffShell, externalFileSource) validation: PASS" ||

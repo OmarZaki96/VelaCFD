@@ -75,11 +75,10 @@ std::string step(const std::string& name, const std::string& action, const std::
 
 // The model's coefficients: <type>Coeffs when present, else the entry.
 const Dictionary& coeffsOf(const Dictionary& o, const std::string& type) {
-    if (const Dictionary* c = o.findDict(type + "Coeffs")) {
-        o.findEntry(type + "Coeffs")->markUsed();
-        return *c;
-    }
-    return o;
+    // <type>Coeffs (OpenFOAM 13), or `<type> { }` first in OpenFOAM 14.
+    const Dictionary& c = modelTypeDict(o, type);
+    if (&c != &o) o.findEntry(o.findDict(type) == &c ? type : type + "Coeffs")->markUsed();
+    return c;
 }
 
 }  // namespace
@@ -280,6 +279,31 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
                   copyExcept(c, {"type", "libs", "phaseLimitStabilisationCoeffs"}) + "}\n";
         return true;
     }
+    if (type == "KochFriedlanderSintering") {
+        // OpenFOAM 13 population balance sintering: the Euler solver's
+        // fractal size groups read it (the option adds nothing itself).
+        const Dictionary& c = coeffsOf(o, type);
+        r.text += n + "\n{\ntype foundationPopulationBalanceSource;\nmodel " + type + ";\n" +
+                  copyExcept(c, {"type", "libs"}) + "}\n";
+        return true;
+    }
+    if (type == "heatTransferLimitedPhaseChange" || type == "massDiffusionLimitedPhaseChange" ||
+        type == "wallBoiling" || type == "reactionDrivenPhaseChange" || type == "phaseSurfaceBoiling") {
+        // OpenFOAM 13 multiphaseEuler phase change: the Euler solver reads
+        // the model (foundationPhaseChange options add nothing themselves).
+        const Dictionary& c = coeffsOf(o, type);
+        r.text +=
+            n + "\n{\ntype foundationPhaseChange;\nmodel " + type + ";\n" + copyExcept(c, {"type", "libs"}) + "}\n";
+        return true;
+    }
+    if (type == "multiphaseEuler::cavitation") {
+        // OpenFOAM 13 multiphaseEuler cavitation (its `model` is the
+        // cavitation model): the Euler solver reads it.
+        const Dictionary& c = coeffsOf(o, type);
+        r.text += n + "\n{\ntype foundationPhaseChange;\nmodel cavitation;\ncavitationModel " +
+                  c.get<std::string>("model") + ";\n" + copyExcept(c, {"type", "libs", "model"}) + "}\n";
+        return true;
+    }
     if (type == "fixedValue") {
         // One typed fixed-value constraint per field.
         const Dictionary& c = coeffsOf(o, type);
@@ -319,11 +343,107 @@ Dictionary keepIncludeSources(const Dictionary& from, Dictionary to) {
     }
     return to;
 }
+
+// OpenFOAM 14 movers name the motion solver as their type (`mover { type
+// solidBody; solidBodyMotionFunction { type rotatingMotion; ... } }`, `type
+// list;` with the solvers as sub-dictionaries): their OpenFOAM 13 form
+// (`type motionSolver; motionSolver solidBody; solidBodyMotionFunction
+// rotatingMotion; rotatingMotionCoeffs { ... }`, motionSolverList).
+std::string of14MotionFunction(const Dictionary& f) {
+    const std::string type = f.get<std::string>("type");
+    std::string text = "solidBodyMotionFunction " + type + ";\n" + type + "Coeffs\n{\n";
+    for (const Entry* e : f.entries()) {
+        e->markUsed();
+        if (e->keyword() == "type") continue;
+        // multiMotion: each motion in the same form.
+        if (type == "multiMotion" && e->isDict())
+            text += e->keyword() + "\n{\n" + of14MotionFunction(e->dict()) + "}\n";
+        else
+            text += entryText(*e);
+    }
+    return text + "}\n";
+}
+
+std::string of14Solver(const Dictionary& m, bool top) {
+    const std::string type = m.get<std::string>("type");
+    std::string text = top ? "type motionSolver;\n" : "";
+    if (type == "list") {
+        text += "motionSolver motionSolverList;\nsolvers\n{\n";
+        for (const Entry* e : m.entries())
+            if (e->isDict()) text += e->keyword() + "\n{\n" + of14Solver(e->dict(), false) + "}\n";
+        text += "}\n";
+        for (const Entry* e : m.entries())
+            if (!e->isDict() && e->keyword() != "type") text += entryText(*e);
+        return text;
+    }
+    text += "motionSolver " + type + ";\n";
+    for (const Entry* e : m.entries()) {
+        if (e->keyword() == "type") continue;
+        if (e->keyword() == "solidBodyMotionFunction" && e->isDict())
+            text += of14MotionFunction(e->dict());
+        else
+            text += entryText(*e);
+    }
+    return text;
+}
+
+// Whether `mover` is in OpenFOAM 14's form.
+bool of14Mover(const Dictionary& m) {
+    std::string type;
+    if (!m.readIfPresent("type", type)) return false;
+    return type != "motionSolver" && type != "multiValveEngine" && type != "none";
+}
+}  // namespace
+
+namespace {
+
+// Entries a file's own expansions read while it was parsed (`rho 500; mass
+// #calc "$rho*...";`), by their dictionary's keyword and their own: the
+// translated form is parsed again from text, where the expansion is gone.
+using UsedLeaves = std::set<std::pair<std::string, std::string>>;
+
+void usedLeaves(const Dictionary& d, const std::string& parent, UsedLeaves& out) {
+    for (const Entry* e : d.entries()) {
+        if (e->isDict())
+            usedLeaves(e->dict(), e->keyword(), out);
+        else if (e->used())
+            out.emplace(parent, e->keyword());
+    }
+}
+
+void markLeaves(const Dictionary& d, const std::string& parent, const UsedLeaves& used) {
+    for (const Entry* e : d.entries()) {
+        if (e->isDict())
+            markLeaves(e->dict(), e->keyword(), used);
+        else if (used.count({parent, e->keyword()}))
+            e->markUsed();
+    }
+}
+
+Dictionary translateDynamicMeshDict(Dictionary d, const std::string& file, const ParseOptions& po);
+
 }  // namespace
 
 Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po) {
     Dictionary d = readDictionary(file, po);
     if (!foundationDialect()) return d;
+    UsedLeaves used;
+    usedLeaves(d, "", used);
+    Dictionary t = translateDynamicMeshDict(std::move(d), file, po);
+    if (!used.empty()) markLeaves(t, "", used);
+    return t;
+}
+
+namespace {
+
+Dictionary translateDynamicMeshDict(Dictionary d, const std::string& file, const ParseOptions& po) {
+    if (const Dictionary* m = d.findDict("mover"); m && of14Mover(*m)) {
+        macroNames.clear();
+        std::string text;
+        for (const Entry* e : d.entries())
+            text += e->keyword() == "mover" ? "mover\n{\n" + of14Solver(*m, true) + "}\n" : entryText(*e);
+        d = keepIncludeSources(d, parseDictionary(text, file, po));
+    }
     if (const Dictionary* topo = d.findDict("topoChanger")) {
         // `topoChanger { type refiner; mover none; ... }` without a mover is
         // v1912's dynamicRefineFvMesh with the same coefficients.
@@ -374,6 +494,8 @@ Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po) 
     return keepIncludeSources(d, parseDictionary(text, file, po));
 }
 
+}  // namespace
+
 }  // namespace vela::io
 
 namespace vela::io {
@@ -417,7 +539,7 @@ Dictionary readFoundationPhaseProperties(const std::string& constantDir, const P
     if (!foundationDialect() || pp.found("type")) return pp;
     macroNames.clear();
     const auto phases = pp.get<std::vector<std::string>>("phases");
-    for (const char* k : {"populationBalances", "phaseTransfer"})
+    for (const char* k : {"phaseTransfer"})
         if (pp.found(k))
             refuse("foundationDialect", file + ": " + k +
                                             " (OpenFOAM Foundation multiphaseEuler) is not supported yet in the "
@@ -470,6 +592,26 @@ Dictionary readFoundationPhaseProperties(const std::string& constantDir, const P
         for (const Entry* e : d.entries()) {
             if (e->keyword() == "blending") continue;
             e->markUsed();
+            // a_b_displacedBy_c: the general model of the interface (a, b)
+            // where a third phase c displaces them (drag only), written
+            // "(a disp b) { displacingPhase c; ... }".
+            const std::size_t dp = e->keyword().rfind("_displacedBy_");
+            if (dp != std::string::npos) {
+                const std::string c = e->keyword().substr(dp + 13);
+                const std::string inner = foundationInterface(e->keyword().substr(0, dp), phases);
+                const bool general = !inner.empty() && inner.find(" and ") != std::string::npos &&
+                                     e->keyword().find("_segregatedWith_") == std::string::npos;
+                if (std::find(phases.begin(), phases.end(), c) == phases.end() || !general || values ||
+                    src.find(": drag") == std::string::npos || !e->isDict())
+                    refuse("foundationDialect", src + ": " + e->keyword() +
+                                                    ": displaced interfaces are supported for general drag models "
+                                                    "only (a_b_displacedBy_c)");
+                if (e->dict().getOrDefault<std::string>("type", "") == "none") continue;
+                std::string ab = inner;
+                ab.replace(ab.find(" and "), 5, " disp ");
+                out += ab + "\n{\ndisplacingPhase " + c + ";\n" + withoutAspectRatio(e->dict(), inner, src) + "}\n";
+                continue;
+            }
             const std::string pair = foundationInterface(e->keyword(), phases);
             if (pair.empty())
                 refuse("foundationDialect", src + ": " + e->keyword() +
@@ -523,7 +665,46 @@ Dictionary readFoundationPhaseProperties(const std::string& constantDir, const P
     const std::string ht = constantDir + "/heatTransfer";
     if (fileExists(ht)) {
         const Dictionary h = readDictionary(ht, po);
-        text += "heatTransfer\n" + table(h, ht, false);
+        // Two-resistance (sided) models, a_dispersedIn_b_inThe_c: the model
+        // of phase c's side, v1912's heatTransfer.<c> tables.
+        std::string plain;
+        std::vector<std::pair<std::string, std::string>> sides;  // phase, table body
+        // (the copies are what the solver reads; the file's entries count
+        // as read)
+        std::function<void(const Entry&)> markAll = [&](const Entry& x) {
+            x.markUsed();
+            if (x.isDict())
+                for (const Entry* c : x.dict().entries()) markAll(*c);
+        };
+        for (const Entry* e : h.entries()) {
+            if (e->keyword() == "blending") continue;
+            markAll(*e);
+            const std::string& key = e->keyword();
+            const std::size_t at = key.rfind("_inThe_");
+            const std::string side = at == std::string::npos ? std::string() : key.substr(at + 7);
+            if (at == std::string::npos || std::find(phases.begin(), phases.end(), side) == phases.end()) {
+                e->markUsed();
+                plain += entryText(*e);
+                continue;
+            }
+            std::string* body = nullptr;
+            for (auto& [ph, b] : sides)
+                if (ph == side) body = &b;
+            if (!body) {
+                sides.emplace_back(side, "");
+                body = &sides.back().second;
+            }
+            e->markUsed();
+            if (!e->isDict()) refuse("foundationDialect", ht + ": " + key + " must be a dictionary");
+            *body += key.substr(0, at) + "\n{\n" + e->dict().toString() + "}\n";
+        }
+        if (h.findEntry("blending")) plain += entryText(*h.findEntry("blending"));
+        const Dictionary hp = parseDictionary(plain, ht, po);
+        text += "heatTransfer\n" + table(hp, ht, false);
+        for (const auto& [ph, b] : sides) {
+            const Dictionary hs = parseDictionary(b, ht, po);
+            text += "heatTransfer." + ph + "\n" + table(hs, ht + " (" + ph + " side)", false);
+        }
         modelBlending("heatTransfer", h, ht);
     } else {
         text += "heatTransfer ();\n";

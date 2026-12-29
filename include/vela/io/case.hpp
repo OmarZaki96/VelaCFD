@@ -75,11 +75,25 @@ void setStartTimeOverride(const std::string& name);
 // differently, Foundation's rules apply.
 void setFoundationDialect(bool on);
 bool foundationDialect();
+// The file a solver's restart field is written to and read from first:
+// OpenFOAM 13/14 name the Crank-Nicolson old-time fields by the scheme
+// ("CrankNicolson:ddt0(U)", "CrankNicolson:ddtCorrDdt0(phi)",
+// "CrankNicolson:meshPhi0" for v1912's meshPhiCN_0) and the old cell
+// volumes Vc0 and Vc00 (v1912: V0, V00). Other names, and v1912/v2412
+// cases, keep their own name.
+std::string restartFileName(const std::string& name);
 // A legacy application on an OpenFOAM Foundation case (no foamRun module):
 // OpenFOAM 13's libraries (geometry, number reading, fvModels and
 // fvConstraints files) without the solver modules' forms.
 void setFoundationLegacy(bool on);
+// An OpenFOAM 14 case run by a legacy application that keeps its own
+// (v1912-like) equations (rhoPorousSimpleFoam, ...): the case is read in
+// the Foundation dialect, but the solver forms are not the modules'.
+void setFoundationLibraryOnly(bool on);
 bool foundationLegacy();
+// OpenFOAM Foundation libraries (boundary conditions, models) apply: a
+// Foundation case run by its solver module or by a legacy application.
+inline bool foundationLibraries() { return foundationDialect() || foundationLegacy(); }
 // True for an OpenFOAM Foundation case (controlDict with the Foundation's
 // banner, application foamRun/foamMultiRun or a `solver` entry): utilities
 // then read and write in OpenFOAM 13's dialect.
@@ -92,6 +106,35 @@ int esiBannerVersion(const std::string& caseDir);
 // (openfoam.org, "Version: 14" gives 14); 0 without such a banner. Vela
 // reads OpenFOAM 14 cases with OpenFOAM 13's solver forms.
 int foundationBannerVersion(const std::string& caseDir);
+// A model's coefficient dictionary inside <d>: in an OpenFOAM 14 case
+// (banner of the running case) OpenFOAM 14's optionalTypeDict, i.e. the
+// sub-dictionary <type>, else <type>Coeffs, else <d> itself (an entry
+// <type> that is not a dictionary also gives <d>); otherwise
+// <type>Coeffs, else <d> (optionalSubDict, all other releases).
+const Dictionary& modelTypeDict(const Dictionary& d, const std::string& type);
+// foundationBannerVersion(notices().caseDir()) >= 14, remembered per case
+// directory (cheap to call while setting up fields and models).
+bool foundation14Case();
+// The Foundation release whose forms apply (set from the banner when a
+// utility starts: 14 for OpenFOAM 14 cases; 0 otherwise).
+void setFoundationVersion(int version);
+int foundationVersion();
+// Decomposing or reconstructing utilities keep OpenFOAM 14's atmospheric
+// boundary layer patch conditions as written (with their profile as the
+// value) instead of reading them as the solver's equivalent conditions.
+void setKeepOf14PatchForms(bool on);
+bool keepOf14PatchForms();
+// OpenFOAM 13/14 Time::beginTime of this run (user time), written to every
+// <time>/uniform/time (per thread, as the start-time override). Unset: the
+// start time directory's value.
+void setFoundationBeginTime(double t);
+void clearFoundationBeginTime();
+// hexRef8's level0Edge file class: OpenFOAM 14 keeps it as a
+// localUniformDimensionedScalarField, earlier releases (and ESI) as a
+// uniformDimensionedScalarField.
+inline const char* level0EdgeClass() {
+    return foundationVersion() >= 14 ? "localUniformDimensionedScalarField" : "uniformDimensionedScalarField";
+}
 
 // The combustion-model file of <constantDir> (suffix ".<phase>" or empty):
 // combustionProperties, else in the Foundation dialect OpenFOAM 14's
@@ -168,6 +211,8 @@ struct FoundationOptions {
     // fvModels bXiIgnited / constantbXiIgnition: entry name, file. Only
     // OpenFOAM Foundation XiFluid applies them.
     std::vector<std::pair<std::string, std::string>> bXiIgnition;
+    // OpenFOAM 14 bXiKernelCorr: entry name, file.
+    std::vector<std::pair<std::string, std::string>> bXiKernelCorr;
     // fvModels `radiation` (with constant/radiationProperties): OpenFOAM 13
     // corrects the radiation model while it assembles the energy equation.
     bool radiation = false;

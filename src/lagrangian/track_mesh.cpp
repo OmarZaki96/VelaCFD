@@ -4,8 +4,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 
 #include "vela/io/case.hpp"
 #include "vela/mesh/geometry.hpp"
@@ -404,11 +406,27 @@ void TrackMesh::movePoints(const std::vector<Vec3>& oldPoints) {
             ccNewHost_[static_cast<std::size_t>(c)] = cellCentreOF(c, mesh_.points);
         }
     }
+    // The old points and old centres are the last move's new ones, which
+    // are on the device already (when the points are those of that move).
+    const bool reuse =
+        foundationGeometry() && lastMoved_ && points_.size() == label(oldPointsHost_.size()) &&
+        lastPointsHost_.size() == oldPointsHost_.size() && ccNew_.size() == nc &&
+        std::memcmp(lastPointsHost_.data(), oldPointsHost_.data(), sizeof(Vec3) * oldPointsHost_.size()) == 0;
+    if (reuse) {
+        oldPoints_ = points_.clone();
+        ccOld_ = ccNew_.clone();
+    } else {
+        oldPoints_.assign(oldPointsHost_);
+        ccOld_.assign(ccOldHost_);
+    }
     points_.assign(mesh_.points);
     cellCentres_.assign(geometry_.cellCentres);
-    oldPoints_.assign(oldPointsHost_);
-    ccOld_.assign(ccOldHost_);
-    ccNew_.assign(ccNewHost_);
+    if (foundationGeometry())
+        ccNew_ = cellCentres_.clone();  // ccNewHost_ = geometry_.cellCentres
+    else
+        ccNew_.assign(ccNewHost_);
+    lastPointsHost_ = mesh_.points;
+    lastMoved_ = foundationGeometry();
     buildSearch();
 }
 
@@ -432,6 +450,22 @@ void TrackMesh::setAmiCandidates(const std::vector<label>& offsets, const std::v
     if (!offsets.empty()) amiCandOffsets_.assign(offsets);
     if (!faces.empty()) amiCandFaces_.assign(faces);
     if (!owner.empty()) amiOwner_.assign(owner);
+}
+
+void TrackMesh::setNonConformalRays(const NonConformalRays& r) {
+    nccHost_ = r;
+    auto up = [](auto& dev, const auto& host) {
+        using T = typename std::decay_t<decltype(host)>::value_type;
+        dev = Array<T>(static_cast<label>(host.size()));
+        if (!host.empty()) dev.assign(host);
+    };
+    up(nccOffsets_, r.offsets);
+    up(nccTargets_, r.targets);
+    up(nccTargetOffsets_, r.targetOffsets);
+    up(nccTargetOld_, r.targetOld);
+    up(nccTargetNew_, r.targetNew);
+    up(nccTargetCell_, r.targetCell);
+    up(nccTargetFace_, r.targetFace);
 }
 
 TrackMeshView TrackMesh::view() const {
@@ -461,6 +495,15 @@ TrackMeshView TrackMesh::view() const {
         v.amiCandFaces = amiCandFaces_.data();
         v.amiOwner = amiOwner_.data();
         v.amiFraction = amiFraction_.data();
+    }
+    if (!nccHost_.offsets.empty()) {
+        v.nccOffsets = nccOffsets_.data();
+        v.nccTargets = nccTargets_.data();
+        v.nccTargetOffsets = nccTargetOffsets_.data();
+        v.nccTargetOld = nccTargetOld_.data();
+        v.nccTargetNew = nccTargetNew_.data();
+        v.nccTargetCell = nccTargetCell_.data();
+        v.nccTargetFace = nccTargetFace_.data();
     }
     v.spanStart = spanStart_;
     v.spanScale = spanScale_;
@@ -495,6 +538,15 @@ TrackMeshView TrackMesh::hostView() const {
         v.amiCandFaces = amiCandFacesHost_.data();
         v.amiOwner = amiOwnerHost_.data();
         v.amiFraction = amiFractionHost_.data();
+    }
+    if (!nccHost_.offsets.empty()) {
+        v.nccOffsets = nccHost_.offsets.data();
+        v.nccTargets = nccHost_.targets.data();
+        v.nccTargetOffsets = nccHost_.targetOffsets.data();
+        v.nccTargetOld = nccHost_.targetOld.data();
+        v.nccTargetNew = nccHost_.targetNew.data();
+        v.nccTargetCell = nccHost_.targetCell.data();
+        v.nccTargetFace = nccHost_.targetFace.data();
     }
     v.spanStart = spanStart_;
     v.spanScale = spanScale_;

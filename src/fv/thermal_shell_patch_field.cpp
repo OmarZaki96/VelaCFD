@@ -67,7 +67,6 @@ ThermalShellPatchField::ThermalShellPatchField(const FvContext& ctx, label patch
     else
         T = spec.dict->get<std::string>("T");
     if (T != "T") io::refuse("thermalShell", s_->where + ": gas temperature " + T + " (T only)");
-    if (parallel::active()) io::refuse("thermalShell", s_->where + ": decomposed runs");
 }
 
 ThermalShellPatchField::~ThermalShellPatchField() = default;
@@ -79,11 +78,14 @@ void ThermalShellPatchField::construct() {
     if (reg.dataDir().empty())
         io::refuse("thermalShell", s_->where + ": this solver does not provide the case to the shell");
     if (!reg.boundaryKappaEff()) io::refuse("thermalShell", s_->where + ": needs a compressible thermophysical model");
-    std::shared_ptr<SharedOptions> opts = std::dynamic_pointer_cast<SharedOptions>(reg.object("faOptions"));
+    // One faOptions list per area mesh (v2606: faOptions.<area>).
+    const std::string area = fa::ThermalShell::areaName(*s_->dict);
+    const std::string optsKey = area.empty() ? std::string("faOptions") : "faOptions." + area;
+    std::shared_ptr<SharedOptions> opts = std::dynamic_pointer_cast<SharedOptions>(reg.object(optsKey));
     if (!opts) {
         opts = std::make_shared<SharedOptions>();
-        opts->options = fa::ThermalShell::readOptions(reg.dataDir());
-        reg.storeObject("faOptions", opts);
+        opts->options = fa::ThermalShell::readOptions(reg.dataDir(), area);
+        reg.storeObject(optsKey, opts);
     }
     s_->shell =
         std::make_unique<fa::ThermalShell>(reg.dataDir(), reg.startTimeName(), *s_->dict, s_->where, opts->options);
@@ -95,10 +97,24 @@ void ThermalShellPatchField::construct() {
     s_->local.resize(na);
     s_->deltaCoeffs.resize(na);
     const FvMeshView m = ctx_.mesh().view();
+    // The area mesh's face labels are polyMesh faces; in a decomposed run
+    // the processor faces come before the boundary faces of this numbering.
+    const std::vector<label>& polyFace = ctx_.mesh().polyFaces();
+    std::vector<label> fvFace;
+    if (!polyFace.empty()) {
+        label np = 0;
+        for (label pf : polyFace) np = std::max(np, pf + 1);
+        fvFace.assign(static_cast<std::size_t>(np), -1);
+        for (std::size_t f = 0; f < polyFace.size(); ++f) fvFace[static_cast<std::size_t>(polyFace[f])] = label(f);
+    }
     for (std::size_t i = 0; i < na; ++i) {
-        const label f = am.faceLabels[i];
+        const label pf = am.faceLabels[i];
+        const label f = fvFace.empty() ? pf
+                        : (pf >= 0 && static_cast<std::size_t>(pf) < fvFace.size())
+                            ? fvFace[static_cast<std::size_t>(pf)]
+                            : -1;
         if (f < nInt || f >= ctx_.nFaces())
-            throw std::runtime_error(s_->where + ": area face " + std::to_string(f) + " is not a boundary face");
+            throw std::runtime_error(s_->where + ": area face " + std::to_string(pf) + " is not a boundary face");
         mem::copyBackendToHost(&s_->cell[i], m.owner + f, sizeof(label));
         scalar dc;
         mem::copyBackendToHost(&dc, m.deltaCoeffs + f, sizeof(scalar));
@@ -106,9 +122,10 @@ void ThermalShellPatchField::construct() {
         s_->bface[i] = f - nInt;
         s_->local[i] = (f >= start_ && f < start_ + size_) ? f - start_ : -1;
     }
-    // v2412 registers only the first shell's fields, so only that one is
-    // written.
-    if (!reg.object("thermalShell:written")) reg.storeObject("thermalShell:written", s_);
+    // v2412 registers only the first shell's fields (of each area mesh), so
+    // only that one is written.
+    const std::string writtenKey = "thermalShell:written" + (area.empty() ? std::string() : ":" + area);
+    if (!reg.object(writtenKey)) reg.storeObject(writtenKey, s_);
 }
 
 void ThermalShellPatchField::updateCoeffs(const PatchUpdateArgs& args) {

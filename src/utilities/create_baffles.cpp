@@ -32,6 +32,8 @@
 
 #include "coupled_order13.hpp"
 #include "field_files.hpp"
+#include "searchable_surface_line.hpp"
+#include "vela/utilities/create_zones.hpp"
 #ifndef VELA_SINGLE_PRECISION
 #include "foam_octree.hpp"
 #include "foam_tri_geometry.hpp"
@@ -117,10 +119,21 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         }
         const fs::path root(caseDir);
         fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
-        if (dictPath.empty())
+        if (dictPath.empty()) {
             dictPath = (root / "system" / regionPath / "createBafflesDict").string();
-        else if (fs::path(dictPath).is_relative())
+        } else if (io::isFoundationCase(caseDir) && fs::path(dictPath).filename() == fs::path(dictPath) &&
+                   !fs::is_directory(root / dictPath)) {
+            // OpenFOAM 13: a bare file name is read from system/[<region>/]
+            // (system/meshes/<name>[/<region>]/ under -mesh <name>).
+            dictPath = (root / "system" / (meshName.empty() ? fs::path() : fs::path("meshes") / meshName) / regionPath /
+                        dictPath)
+                           .string();
+        } else if (fs::is_directory(fs::path(dictPath).is_relative() ? root / dictPath : fs::path(dictPath))) {
+            dictPath = ((fs::path(dictPath).is_relative() ? root / dictPath : fs::path(dictPath)) / "createBafflesDict")
+                           .string();
+        } else if (fs::path(dictPath).is_relative()) {
             dictPath = (root / dictPath).string();
+        }
         // OpenFOAM 13 -mesh <name>: the mesh in constant/meshes/<name>[/<region>]
         // (the dictionary stays system/[<region>/]).
         const std::string regionArg = region;  // as given, for the log
@@ -240,10 +253,16 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
             const label existing = patchIndex(name);
             if (existing >= 0) {
                 if (foundation) {
-                    // (settings beyond the name and patchFields: OpenFOAM 13 warns)
-                    for (const std::string& k : info.keys())
-                        if (k != "name") io::refuse(kTool, "settings for the existing patch " + name);
+                    // Settings beyond the name and patchFields: OpenFOAM 13
+                    // warns and leaves the patch as it is.
                     patchLines.push_back("Patch '" + name + "' already exists in the mesh");
+                    for (const std::string& k : info.keys())
+                        if (k != "name" && k != "patchFields") {
+                            std::cerr << "--> FOAM Warning : Patch settings found in " << dictPath << " for patch '"
+                                      << name << "', but this patch already exists so these settings will not be "
+                                      << "used\n";
+                            break;
+                        }
                 } else if (esi2412) {
                     patchLines.push_back("Patch '" + name +
                                          "' already exists.  Only moving patch faces - type will remain the same");
@@ -285,7 +304,13 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                 zoneCount = zone ? zone->labels.size() : 0;
                 for (std::size_t i = 0; zone && i < zone->labels.size(); ++i) {
                     const label f = zone->labels[i];
-                    if (f >= nInternal && internalOnly) continue;
+                    if (f >= nInternal && internalOnly) {
+                        // (OpenFOAM 13 converts the faces of coupled
+                        // patches all the same.)
+                        const label pi = mesh.whichPatch(f);
+                        const std::string& pt = pi >= 0 ? mesh.patches[static_cast<std::size_t>(pi)].type : "";
+                        if (!foundation || pt != "cyclic") continue;
+                    }
                     sel.emplace_back(f, i < zone->flipMap.size() && zone->flipMap[i]);
                 }
             } else if ((type == "searchableSurface" || (foundation && type == "surface")) &&
@@ -385,6 +410,25 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                     sel.emplace_back(f, d < 0);
                 }
 #endif
+            } else if (foundation && type == "surface") {
+                // OpenFOAM 13 searchableSurfaceSelection: the internal faces
+                // whose owner-to-neighbour centre segment hits the surface,
+                // flipped when the surface normal there opposes the segment.
+                for (const Patch& pt : mesh.patches)
+                    if (pt.size > 0 && isCoupledPatchType(pt.type))
+                        io::refuse(kTool, "baffle " + bname + ": surface selection on a mesh with coupled patches");
+#ifdef VELA_SINGLE_PRECISION
+                io::refuse(kTool, "surface selections in single-precision builds");
+#else
+                const SurfaceLine line = searchableSurfaceLine(bd, caseDir);
+                for (label f = 0; f < nInternal; ++f) {
+                    const Vec3& a = geo.cellCentres[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+                    const Vec3& b =
+                        geo.cellCentres[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])];
+                    const auto n = line(a, b);
+                    if (n) sel.emplace_back(f, dot(*n, b - a) < 0);
+                }
+#endif
             } else {
                 io::refuse(kTool, "baffle " + bname + ": selection type " + type +
                                       (type == "searchableSurface" ? " " + bd.get<std::string>("surface") : ""));
@@ -480,6 +524,15 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         for (const auto& [f, b] : baffled) {
             const label o = mesh.owner[static_cast<std::size_t>(f)];
             const int bi = static_cast<int>(b.baffle);
+            if (f >= nInternal && foundation) {
+                // OpenFOAM 13: the face moves to the owner patch, or the
+                // neighbour patch where the zone flips it.
+                movedBoundary = true;
+                const auto& pr = b.pairs[0];
+                byPatch[static_cast<std::size_t>(b.flip ? pr.second : pr.first)].push_back(
+                    {f, f, false, o, bi, b.flip});
+                continue;
+            }
             if (f >= nInternal) {
                 // A boundary face goes to every master patch.
                 movedBoundary = true;
@@ -743,7 +796,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                     // moved into it (as lists): refused for patches that
                     // already had faces.
                     const io::FieldData lf =
-                        io::readField((tdir / file).string(), &extras.patches, &sizes, mesh.nCells);
+                        io::readField((tdir / file).string(), &extras.patches, &sizes, mesh.nCells, po);
                     std::set<label> grown;
                     for (const auto& [f, b] : baffled)
                         for (const auto& [m, n] : b.pairs)
@@ -766,7 +819,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                 }
                 if (!libNames.empty()) {
                     const io::FieldData lf =
-                        io::readField((tdir / file).string(), &extras.patches, &sizes, mesh.nCells);
+                        io::readField((tdir / file).string(), &extras.patches, &sizes, mesh.nCells, po);
                     for (const io::PatchFieldData& pp : lf.patches)
                         refuseLibraryType(cls, pp.type, (tdir / file).string());
                     for (const NewPatch& nw : newPatches)
@@ -776,10 +829,14 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                 }
                 if (!foundation && !esi2412) std::cout << "Reading " << cls << ": " << name << "\n";
                 const std::string path = (tdir / file).string();
-                const io::FieldData f = io::readField(path, &extras.patches, &sizes, mesh.nCells);
+                io::FieldData f = io::readField(path, &extras.patches, &sizes, mesh.nCells, po);
                 const int nc = f.nComponents;
                 const char* ltype = nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
                 const std::vector<double> internal = f.internalValues(static_cast<std::size_t>(mesh.nCells));
+                // (OpenFOAM 14 evaluates pressureInletOutletVelocity without a
+                // value on the original faces.)
+                if (foundation && nc == 3)
+                    evaluateUnsetPatchValues(f, internal, nc, mesh, wo, path, kTool, "pressureInletOutletVelocity");
                 io::FieldData o = f;
                 o.patches.clear();
                 for (std::size_t p = 0; p < patchNames.size(); ++p) {
@@ -906,10 +963,40 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         }
 
         // After converting boundary faces, patches left without faces go.
+        // OpenFOAM 13 always filters, and keeps the baffle patches and the
+        // constraint types even when empty.
+        std::vector<char> keep;
+        if (foundation) {
+            static const std::set<std::string> constraint{"cyclic",
+                                                          "cyclicSlip",
+                                                          "cyclicAMI",
+                                                          "cyclicACMI",
+                                                          "cyclicRepeatAMI",
+                                                          "empty",
+                                                          "internal",
+                                                          "nonConformalCyclic",
+                                                          "nonConformalError",
+                                                          "nonConformalProcessorCyclic",
+                                                          "processor",
+                                                          "processorCyclic",
+                                                          "symmetry",
+                                                          "symmetryPlane",
+                                                          "wedge"};
+            std::set<std::string> bafflePatches;
+            for (const auto& [f, b] : baffled)
+                for (const auto& [m, n] : b.pairs)
+                    for (label q : {m, n}) bafflePatches.insert(patchNames[static_cast<std::size_t>(q)]);
+            for (const auto& [m, n] : bafflePairs)
+                for (label q : {m, n})
+                    if (q >= 0) bafflePatches.insert(patchNames[static_cast<std::size_t>(q)]);
+            for (const Patch& p : out.patches)
+                keep.push_back(p.size > 0 || constraint.count(p.type) || bafflePatches.count(p.name));
+            movedBoundary = std::find(keep.begin(), keep.end(), char(0)) != keep.end();
+        }
         if (movedBoundary) {
             std::cout << "\nRemoving zero-sized patches:\n";
-            std::vector<char> keep;
-            for (const Patch& p : out.patches) keep.push_back(p.size > 0);
+            if (!foundation)
+                for (const Patch& p : out.patches) keep.push_back(p.size > 0);
             auto filter = [&](auto& v) {
                 std::size_t j = 0;
                 for (std::size_t i = 0; i < v.size(); ++i)

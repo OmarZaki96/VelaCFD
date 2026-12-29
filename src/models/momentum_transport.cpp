@@ -2,10 +2,14 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/models/momentum_transport.hpp"
 
+#include <cstdlib>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 #include "vela/core/case_local.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/core/memory.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/overset.hpp"
@@ -15,6 +19,7 @@
 #include "vela/models/les.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/models/viscosity.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::models {
 
@@ -73,6 +78,7 @@ void IncompressibleMomentumTransport::setViscosityModel(std::unique_ptr<Viscosit
 IncompressibleMomentumTransport::~IncompressibleMomentumTransport() {
     if (nuEffRegistered_) {
         U_.context().registry().remove(kNuEffRegistryName);
+        U_.context().registry().remove(kNutRegistryName);
         U_.context().registry().clearTurbulenceNu();
         U_.context().registry().setLesDelta(nullptr);
     }
@@ -82,7 +88,7 @@ const fv::volScalarField* IncompressibleMomentumTransport::writtenNu() const {
     return viscosity_ && viscosity_->writesNu() ? nuField_.get() : nullptr;
 }
 
-void IncompressibleMomentumTransport::correctViscosity() {
+void IncompressibleMomentumTransport::correctViscosity(const fv::volScalarField* rhoNu) {
     if (viscosity_) viscosity_->correct(U_, schemes_, *nuField_);
     if (const fv::volScalarField* nu = svc_.laminarNu()) {
         nuField_->internal() = nu->internal().clone();
@@ -92,8 +98,9 @@ void IncompressibleMomentumTransport::correctViscosity() {
     }
     if (const fv::volScalarField* rho = svc_.rho()) {
         const fv::volScalarField& mu = *svc_.mu();
-        const scalar* rc = rho->internal().data();
-        const scalar* rb = rho->boundary().data();
+        const fv::volScalarField& rn = rhoNu ? *rhoNu : *rho;
+        const scalar* rc = rn.internal().data();
+        const scalar* rb = rn.boundary().data();
         const scalar* mc = mu.internal().data();
         const scalar* mb = mu.boundary().data();
         scalar* nc = nuField_->internal().data();
@@ -154,6 +161,31 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
     // OpenFOAM v2412 overset: the stress field takes donor values in the
     // interpolated cells (v1912 keeps the product of the interpolated
     // nuEff and grad(U) there).
+    // Decomposed: T(), dev2() and the product evaluate only their local
+    // boundary values (processor patches are computed patch by patch), so
+    // the stress's processor values are those of the neighbours' grad(U)
+    // after fvc::grad's own pass, not after the later passes.
+    const fv::FvContext& uctx = U.context();
+    static const bool freshProcessor = [] {
+        const char* e = std::getenv("VELA_OVERSET_PROCESSOR_FRESH");  // control: neighbours' final values
+        return e && std::string(e) == "1";
+    }();
+    const bool pinTau = io::v2412Dialect() && parallel::active() && uctx.overset() && !uctx.overset()->solving() &&
+                        uctx.nProcessorGhosts() > 0 && !freshProcessor;
+    if (pinTau) {
+        const label nc = uctx.nCells(), np = uctx.nProcessorGhosts();
+        const label first = nc + uctx.processorGhostStart();
+        Array<Tensor> g = gradU.internal().clone();
+        Array<scalar> nu = nuEff.internal().clone();
+        uctx.fillGhosts(g.data());
+        uctx.fillGhosts(nu.data());
+        std::vector<Tensor> gh(static_cast<std::size_t>(np));
+        std::vector<scalar> nh(static_cast<std::size_t>(np));
+        mem::copyBackendToHost(gh.data(), g.data() + first, gh.size() * sizeof(Tensor));
+        mem::copyBackendToHost(nh.data(), nu.data() + first, nh.size() * sizeof(scalar));
+        for (std::size_t i = 0; i < gh.size(); ++i) gh[i] = nuDev2T(foundation_ ? scalar(1) : nh[i], gh[i]);
+        uctx.pinGhosts(tau.internal().data(), uctx.processorGhostStart(), gh);
+    }
     if (io::v2412Dialect()) {
         const fv::Overset* ov = U.context().overset();
         if (ov && !ov->solving()) {
@@ -178,6 +210,7 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
     // scheme OpenFOAM cases use for it); a missing entry, as in icoFoam
     // cases, is accepted.
     auto divTau = foundation_ ? fv::fvc::div(nuEff, tau) : fv::fvc::div(tau);
+    if (pinTau) uctx.unpinGhosts(tau.internal().data());
     // v2412 overset: div(tau) is a field result too (one more pass).
     if (io::v2412Dialect()) {
         const fv::Overset* ov = U.context().overset();
@@ -240,11 +273,28 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
         return std::make_unique<LaminarStokes>(mc);
     }
     if (mc.services.rho()) {
-        static const char* const ok[] = {
-            "kEpsilon",      "PDRkEpsilon",   "buoyantKEpsilon",      "kOmegaSST",       "kOmegaSSTSato", "RNGkEpsilon",
-            "kOmega",        "realizableKE",  "LaunderSharmaKE",      "SpalartAllmaras", "kOmegaSSTSAS",  "v2f",
-            "kEpsilonPhitF", "kOmegaSSTLM",   "mixtureKEpsilon",      "phasePressure",   "kineticTheory", "LRR",
-            "SSG",           "LaheyKEpsilon", "continuousGasKEpsilon"};
+        static const char* const ok[] = {"kEpsilon",
+                                         "PDRkEpsilon",
+                                         "buoyantKEpsilon",
+                                         "kOmegaSST",
+                                         "kOmegaSSTSato",
+                                         "RNGkEpsilon",
+                                         "kOmega",
+                                         "kOmega2006",
+                                         "realizableKE",
+                                         "LaunderSharmaKE",
+                                         "SpalartAllmaras",
+                                         "kOmegaSSTSAS",
+                                         "v2f",
+                                         "kEpsilonPhitF",
+                                         "kOmegaSSTLM",
+                                         "mixtureKEpsilon",
+                                         "phasePressure",
+                                         "kineticTheory",
+                                         "LRR",
+                                         "SSG",
+                                         "LaheyKEpsilon",
+                                         "continuousGasKEpsilon"};
         bool found = false;
         for (const char* m : ok) found = found || props.model == m;
         static const char* const les[] = {"Smagorinsky",
@@ -312,6 +362,9 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
     }
     if (props.simulationType == "RAS" && props.model == "kOmega") {
         return std::make_unique<KOmega>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && props.model == "kOmega2006") {
+        return std::make_unique<KOmega2006>(mc, props.coeffs);
     }
     if (props.simulationType == "RAS" && props.model == "kOmegaSST") {
         return std::make_unique<KOmegaSST>(mc, props.coeffs);
@@ -424,6 +477,8 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     // (fixedShearStress: OpenFOAM's turbulenceModel::nuEff(patchi)).
     if (mc.group.empty()) {
         mc.U.context().registry().add(kNuEffRegistryName, m->nuEff());
+        // The model's nut (v2412 DEShybrid's GAM limiter).
+        if (const fv::volScalarField* nut = m->findField("nut")) mc.U.context().registry().add(kNutRegistryName, *nut);
         // The laminar viscosity (porousBafflePressure's turbulence nu).
         mc.U.context().registry().setTurbulenceNu(m->laminarNuSource(), static_cast<double>(m->nu()));
         // The LES deltas (DEShybrid's delta field).

@@ -112,6 +112,12 @@ TOL=${VELA_FCLOUD_TOL:-1e-9}
 # when only the ddtCorr SMALL changes (1e-15 vs OpenFOAM 13's DBL_EPSILON).
 U_TOL=${VELA_FCLOUD_U_TOL:-3e-8}
 CLOUD_TOL=${VELA_FCLOUD_CLOUD_TOL:-1e-9}
+# Parcel Cp is Cp(T0) at the start of the parcel's last tracking sub-step
+# (OpenFOAM 13 ThermoParcel::calc), so it moves with where a face crossing
+# splits the step: a crossing that 1e-12 of carrier round-off moves across
+# the step's end changes Cp by up to 1e-5 relative while T, d and the
+# position stay at round-off. Cp is compared to CP_TOL.
+CP_TOL=${VELA_FCLOUD_CP_TOL:-1e-4}
 SS_TOL=${VELA_FCLOUD_SS_TOL:-2e-7}
 SS_U_TOL=${VELA_FCLOUD_SS_U_TOL:-1e-6}
 END=0.02
@@ -533,6 +539,9 @@ decompDict() {  # dir processors n
 # VELA_FCLOUD_CASES picks cases (MAKE_REFERENCE then rewrites only those).
 CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi steady steadyState two lookup}
 CLOUD_FIELDS="U,d,T,Cp,nParticle,age"
+cloudFields() {  # reference-cloud vela-cloud: CLOUD_FIELDS at CLOUD_TOL, Cp at CP_TOL
+    python3 "$CLOUD" "$1" "$2" "$CLOUD_TOL" "${CLOUD_FIELDS/,Cp/}" && python3 "$CLOUD" "$1" "$2" "$CP_TOL" Cp
+}
 # The particleTracks files (sample order is OpenFOAM's: compared in order).
 TRACK_FILES="positions U d T YH2O(l) origId origProcId"
 
@@ -621,7 +630,7 @@ compare() {  # reference-case vela-time-dir
     if [ "$1" = steady ] || [ "$1" = steadyState ]; then
         python3 "$FIELDS" "$2" "$ref" "$tol" k epsilon || ok=1
     else
-        python3 "$CLOUD" "$ref/lagrangian/cloud" "$2/lagrangian/cloud" "$CLOUD_TOL" "$CLOUD_FIELDS" || ok=1
+        cloudFields "$ref/lagrangian/cloud" "$2/lagrangian/cloud" || ok=1
     fi
     if [ -f "$REF/$1/postProcessing.tar.gz" ]; then
         # The cloud functions' files (patchPostProcessing records and the
@@ -689,7 +698,7 @@ PY
     if [ "$1" = two ]; then
         python3 "$FIELDS" "$2" "$ref" "$TOL" k epsilon || ok=1
         echo "-- dust"
-        python3 "$CLOUD" "$ref/lagrangian/dust" "$2/lagrangian/dust" "$CLOUD_TOL" "$CLOUD_FIELDS" || ok=1
+        cloudFields "$ref/lagrangian/dust" "$2/lagrangian/dust" || ok=1
     fi
     return $ok
 }
@@ -738,7 +747,7 @@ for e in $PAR_CASES; do
             mkdir -p "$ref/$pn"
             for f in "$REF/$k/$pn"/*.gz; do gunzip -c "$f" > "$ref/$pn/$(basename "$f" .gz)"; done
             echo "-- $pn"
-            python3 "$CLOUD" "$ref/$pn" "$pd/$END/lagrangian/cloud" "$CLOUD_TOL" "$CLOUD_FIELDS" || ok=1
+            cloudFields "$ref/$pn" "$pd/$END/lagrangian/cloud" || ok=1
         done
     } > "$WORK/$k/compare.log" 2>&1
     cat "$WORK/$k/compare.log"

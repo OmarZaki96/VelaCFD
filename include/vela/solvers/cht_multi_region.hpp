@@ -66,8 +66,10 @@ public:
     // Building blocks; public because nvcc does not allow device lambdas in
     // private member functions.
     void updateCoupledTemperature(Region& r, bool externalWalls = true);
+    void updateMultiphaseCoupling(Region& r, Coupling& c);
     // OpenFOAM 13 mapped `method intersection`: the overlaps of a coupling.
     void intersectCoupling(Region& r, Coupling& c);
+    void nonConformalGatheredMap(const Region& r, const Coupling& c, std::vector<label>& map) const;
     // SIMPLE/PIMPLE energyCoupling: the extra energy-only loops of a step.
     void energyCouplingLoops(const io::Dictionary& d, bool finalIter);
     void updateTwoPhaseCoupling(Region& r, Coupling& c);
@@ -109,6 +111,8 @@ public:
                                                                 const std::string& where);
     void updateHumidityWall(Region& r, Coupling& c);
     void solveSolid(Region& r, bool finalIter);
+    void recordSolidPerformance(Region& r, linalg::SolverPerformance perf);
+    IncompressibleSolver* functionObjectSolver(Region& r);
     void correctSolidThermo(Region& r);  // thermo.correct() and the Min/max T line
     fv::volSymmTensorField anisotropicAlpha(Region& r);
     // pureZoneMixture solids (v2606 solidThermo::heatDiffusion): the implicit
@@ -153,6 +157,11 @@ private:
     std::unique_ptr<class ExternalCoupled> external_;
     // Function objects of solid regions (run by a fluid region's solver).
     std::map<std::string, std::unique_ptr<functionObjects::Host>> solidFunctionHosts_;
+    functionObjects::Host* solidRegionHost(functionObjects::Host& primary, const std::string& region);
+    // Cases without fluid regions: the solids' function objects.
+    class SolidsHost;
+    std::unique_ptr<SolidsHost> solidsHost_;
+    std::unique_ptr<functionObjects::FunctionObjectList> solidFunctions_;
     bool syncObjects_ = false;  // a syncObjects function object (multi-world database)
     // OpenFOAM 13 foamMultiRun with film regions: the module stages of every
     // region in turn (regionSolvers order), OpenFOAM 13's time-step control.

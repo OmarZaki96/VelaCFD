@@ -43,6 +43,16 @@
 namespace vela::functionObjects {
 
 namespace {
+// OpenFOAM 13/14 raw setWriter column titles: right-aligned in the column
+// width, a name of that width or longer cut to width - 3 characters + "...".
+std::string foundationColumnName(const std::string& nm, int width) {
+    const std::size_t w = static_cast<std::size_t>(std::max(width, 3));
+    if (nm.size() < w) return std::string(w - nm.size(), ' ') + nm;
+    return nm.substr(0, w - 3) + "...";
+}
+}  // namespace
+
+namespace {
 
 void clampScalars(label n, scalar* x, bool lower, scalar lo, bool upper, scalar hi) {
     parallel_for(
@@ -635,6 +645,45 @@ Abort::Abort(Host& host, std::string name, const io::Dictionary& dict) : Functio
     if (log_) host.log() << "abort activated (" << abortText(action_) << ")\n    File: \"" << file_ << "\"\n";
 }
 
+CheckMesh13::CheckMesh13(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    const std::string stopAt = dict.getOrDefault<std::string>("stopAt", "endTime");
+    if (stopAt != "endTime")
+        io::refuse("functionObjects", dict.path() + ": checkMesh with stopAt " + stopAt +
+                                          " (VelaCFD does not run the mesh checks in a function object)");
+    for (const char* k : {"noTopology", "allGeometry", "allTopology", "writeSurfaces", "surfaceFormat", "writeSets",
+                          "setFormat", "nonOrthThreshold", "skewThreshold"})
+        if (const io::Entry* e = dict.findEntry(k)) e->markUsed();
+    io::notices().approximated(dict.sourceName(), "functions/" + name_,
+                               "checkMesh function object: the mesh checks are not run (they only write to the log)");
+}
+
+StopAtTimeStep13::StopAtTimeStep13(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    // In user units (crank-angle degrees under an engine userTime).
+    minDeltaT_ = host.userTimeToTime(dict.get<double>("minDeltaT")) - host.userTimeToTime(0);
+    const std::string action = dict.getOrDefault<std::string>("action", "writeNow");
+    if (action == "writeNow")
+        action_ = Host::StopAt::writeNow;
+    else if (action == "noWriteNow")
+        action_ = Host::StopAt::noWriteNow;
+    else if (action == "nextWrite")
+        action_ = Host::StopAt::nextWrite;
+    else
+        throw std::runtime_error(dict.path() + ": action " + action + " (nextWrite, writeNow or noWriteNow)");
+}
+
+void StopAtTimeStep13::execute() {
+    if (stopped_ || !(host_.deltaT() < minDeltaT_)) return;
+    stopped_ = true;
+    host_.requestStop(action_);
+    host_.log() << "stopAtTimeStep(timeIndex=" << host_.timeIndex() << "): "
+                << (action_ == Host::StopAt::writeNow     ? "stopping now after writing"
+                    : action_ == Host::StopAt::noWriteNow ? "stopping now without writing"
+                                                          : "stopping after next write")
+                << "\n";
+}
+
 void Abort::removeFile() const {
     if (!parallel::master()) return;
     std::error_code ec;
@@ -1008,13 +1057,17 @@ void regionBoundary(label nb, const char* wall, scalar* b) {
 
 DESModelRegions::DESModelRegions(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    result_ = dict.getOrDefault<std::string>("result", name_);
+    // The default result name: the object's name in v1912, "regions" in
+    // v2412 (scopedName, without the name prefix unless useNamePrefix).
+    std::string def = name_;
+    if (io::v2412Dialect())
+        def = dict.getOrDefault<bool>("useNamePrefix", false) ? name_ + ":regions" : std::string("regions");
+    result_ = dict.getOrDefault<std::string>("result", def);
     if (host.compressible()) io::refuse("functionObjects", "DESModelRegions in compressible solvers");
     field_ = std::make_unique<fv::volScalarField>(host.context(), result_, scalar(0), "calculated");
-    if (!host.turbulence().lesRegion(field_->internal().data())) {
-        throw std::runtime_error(dict.path() + ": DESModelRegions needs a DES model (found " +
-                                 host.turbulence().type() + ")");
-    }
+    // Without a DES model OpenFOAM keeps the field at 0, writes the file
+    // header and only logs at each execute.
+    noDes_ = !host.turbulence().lesRegion(field_->internal().data());
     // Wall faces (boundary-face flags) for the boundary values.
     const auto& pl = host.context().patches();
     const label nInt = host.context().nInternalFaces();
@@ -1026,9 +1079,24 @@ DESModelRegions::DESModelRegions(Host& host, std::string name, const io::Diction
     volumes_ = computeGeometry(host.polyMesh()).cellVolumes;
     publish(*field_, &dims_);
     if (log_) host.log() << "DESModelRegions " << name_ << ":\n\n";
+    if (noDes_) writeHeader();
+}
+
+void DESModelRegions::writeHeader() {
+    DatFile& f = file("DESModelRegions");
+    if (headerWritten_) return;
+    f.header("DES model region coverage (% volume)");
+    f.columns({"LES", "RAS"});
+    headerWritten_ = true;
 }
 
 void DESModelRegions::execute() {
+    if (noDes_) {
+        if (log_)
+            host_.log() << "DESModelRegions " << name_
+                        << " execute:\n    No DES turbulence model found in database\n\n";
+        return;
+    }
     // As OpenFOAM v1912: the LES cells' share of the volume, in per cent.
     host_.turbulence().lesRegion(field_->internal().data());
     if (!host_.turbulence().lesRegionBoundary(field_->boundary().data()))
@@ -1051,12 +1119,8 @@ void DESModelRegions::execute() {
         host_.log() << "DESModelRegions " << name_ << " execute:\n    LES = " << host_.num(lesPct)
                     << " % (volume)\n    RAS = " << host_.num(rasPct) << " % (volume)\n\n";
     }
+    writeHeader();
     DatFile& f = file("DESModelRegions");
-    if (!headerWritten_) {
-        f.header("DES model region coverage (% volume)");
-        f.columns({"LES", "RAS"});
-        headerWritten_ = true;
-    }
     // The time as a number, unpadded (v1912).
     f.os() << f.fmt(host_.time());
     f << lesPct << rasPct;
@@ -1474,8 +1538,10 @@ BlendingFactor::BlendingFactor(Host& host, std::string name, const io::Dictionar
     field_ = dict.get<std::string>("field");
     const std::string phi = dict.getOrDefault<std::string>("phi", "phi");
     phiName_ = phi;
-    tolerance_ = dict.getOrDefault<double>("tolerance", 1e-3);
-    if (!(tolerance_ > 0 && tolerance_ < 1)) throw std::runtime_error(dict.path() + "/tolerance: must be in (0, 1)");
+    tolerance_ = static_cast<scalar>(dict.getOrDefault<double>("tolerance", 1e-3));
+    // v2412 requires 0 < tolerance < 1; v1912 accepts the closed range.
+    const bool tolOk = io::v2412Dialect() ? (tolerance_ > 0 && tolerance_ < 1) : (tolerance_ >= 0 && tolerance_ <= 1);
+    if (!tolOk) throw std::runtime_error(dict.path() + ": tolerance must be in the range 0 to 1");
     const std::string term = "div(" + phi + "," + field_ + ")";
     const io::Dictionary& div = host.schemes().dict().subDict("divSchemes");
     const io::Entry* e = div.findEntry(term);
@@ -1484,6 +1550,17 @@ BlendingFactor::BlendingFactor(Host& host, std::string name, const io::Dictionar
         throw std::runtime_error(div.path() + ": entry '" + term + "' not found (blendingFactor " + name_ + ")");
     for (const io::Token& t : e->stream()) {
         if (!t.isWord()) continue;
+        if (t.text == "DEShybrid" && scheme_.empty()) {
+            // The DEShybrid factor sigma, reduced to each cell's minimum
+            // over its faces (v2412; v1912 gives 1 - that minimum, as for
+            // every blended scheme).
+            const fv::DivScheme ds = host.schemes().div(div.findEntry(term) ? term : "default");
+            if (ds.interp.kind != fv::Interp::DEShybrid || !ds.interp.des)
+                throw std::runtime_error(div.path() + ": could not read the DEShybrid scheme of " + term);
+            des_ = ds.interp.des;
+            scheme_ = t.text;
+            continue;
+        }
         if (t.text != "Gauss" && t.text != "bounded" && scheme_.empty()) scheme_ = t.text;
     }
     if (scheme_ == "CoBlended") {
@@ -1491,7 +1568,7 @@ BlendingFactor::BlendingFactor(Host& host, std::string name, const io::Dictionar
         div_ = fv::parseDivScheme(host.schemes().entry("divSchemes", term));
         if (host.context().mesh().nGhosts() > 0)
             io::refuse("functionObjects", dict.path() + ": blendingFactor of CoBlended on a mesh with coupled patches");
-    } else if (scheme_.find("lended") != std::string::npos || scheme_ == "DEShybrid") {
+    } else if (!des_ && (scheme_.find("lended") != std::string::npos || scheme_ == "DEShybrid")) {
         io::refuse("functionObjects", dict.path() + ": blendingFactor of the blended scheme " + scheme_);
     }
     if (!scalarField(field_) && !vectorField(field_))
@@ -1503,29 +1580,86 @@ BlendingFactor::BlendingFactor(Host& host, std::string name, const io::Dictionar
 }
 
 void BlendingFactor::execute() {
-    if (div_.interp.kind != fv::Interp::CoBlended) return;
-    const fv::surfaceScalarField* phi =
-        phiName_ == host_.phi().name() ? &host_.phi() : host_.findSurfaceField(phiName_);
-    if (!phi) throw std::runtime_error("blendingFactor " + name_ + ": flux " + phiName_ + " not found");
-    const std::vector<scalar> bf = fv::fvc::coBlendedFactor(*phi, *div_.interp.local).toHost();
-    const PolyMesh& mesh = host_.polyMesh();
-    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
-    std::vector<scalar> lo(sz(mesh.nCells), std::numeric_limits<scalar>::max());
-    const auto take = [&](label c, scalar v) { lo[sz(c)] = std::min(lo[sz(c)], v); };
-    for (label f = 0; f < mesh.nInternalFaces(); ++f) {
-        take(mesh.owner[sz(f)], bf[sz(f)]);
-        take(mesh.neighbour[sz(f)], bf[sz(f)]);
+    if (des_) {
+        const fv::FvContext& ctx = host_.context();
+        const fv::SurfaceField<scalar> ff = fv::fvc::desHybridBlendingFactor(ctx, *des_);
+        const FvMeshView m = ctx.mesh().view();
+        const scalar* fv = ff.values().data();
+        scalar* out = result_->internal().data();
+        const scalar great = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);
+        // v1912 writes 1 - the minimum for every blended scheme, DEShybrid too.
+        // v1912 reduces over the internal faces only (v2412 over all).
+        const bool oneMinus = !io::v2412Dialect();
+        const label nUsed = oneMinus ? ctx.mesh().nPolyInternalFaces() : m.nFaces;
+        parallel_for(
+            ctx.nCells(), VELA_LAMBDA(label c) {
+                scalar r = great;
+                for (label k = m.cellFaceOffsets[c]; k < m.cellFaceOffsets[c + 1]; ++k) {
+                    if (m.cellFaces[k] >= nUsed) continue;
+                    const scalar x = fv[m.cellFaces[k]];
+                    r = x < r ? x : r;
+                }
+                out[c] = oneMinus ? 1 - r : r;
+            });
+    } else {
+        if (div_.interp.kind != fv::Interp::CoBlended) return;
+        const fv::surfaceScalarField* phi =
+            phiName_ == host_.phi().name() ? &host_.phi() : host_.findSurfaceField(phiName_);
+        if (!phi) throw std::runtime_error("blendingFactor " + name_ + ": flux " + phiName_ + " not found");
+        const std::vector<scalar> bf = fv::fvc::coBlendedFactor(*phi, *div_.interp.local).toHost();
+        const PolyMesh& mesh = host_.polyMesh();
+        const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+        std::vector<scalar> lo(sz(mesh.nCells), std::numeric_limits<scalar>::max());
+        const auto take = [&](label c, scalar v) { lo[sz(c)] = std::min(lo[sz(c)], v); };
+        for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+            take(mesh.owner[sz(f)], bf[sz(f)]);
+            take(mesh.neighbour[sz(f)], bf[sz(f)]);
+        }
+        for (const Patch& p : mesh.patches) {
+            if (p.type == "empty") continue;  // OpenFOAM's empty patch fields have no faces
+            for (label i = 0; i < p.size; ++i) take(mesh.owner[sz(p.start + i)], bf[sz(p.start + i)]);
+        }
+        for (scalar& v : lo) v = scalar(1) - v;
+        result_->setInternal(lo);
     }
-    for (const Patch& p : mesh.patches) {
-        if (p.type == "empty") continue;  // OpenFOAM's empty patch fields have no faces
-        for (label i = 0; i < p.size; ++i) take(mesh.owner[sz(p.start + i)], bf[sz(p.start + i)]);
-    }
-    for (scalar& v : lo) v = scalar(1) - v;
-    result_->setInternal(lo);
     result_->correctBoundaryConditions();
 }
 
 void BlendingFactor::write() {
+    if (des_) {
+        if (log_)
+            host_.log() << "    functionObjects::blendingFactor " << name_ << " writing field: " << result_->name()
+                        << "\n";
+        writeField(solvers::toFieldData(*result_, dims_, "zeroGradient"));
+        // Owned cells only (the internal array also holds ghost cells).
+        const std::vector<scalar> v = result_->internal().toHost();
+        scalar n[3] = {0, 0, 0};
+        for (label k = 0; k < host_.context().nCells(); ++k) {
+            const scalar x = v[static_cast<std::size_t>(k)];
+            if (x < tolerance_)
+                n[0] += 1;
+            else if (x > 1 - tolerance_)
+                n[1] += 1;
+            else
+                n[2] += 1;
+        }
+        if (parallel::nRanks() > 1) parallel::sum(n, 3);
+        long long c[3];
+        for (int i = 0; i < 3; ++i) c[i] = std::llround(static_cast<double>(n[i]));
+        if (log_)
+            host_.log() << "    scheme 1 cells :  " << c[0] << "\n    scheme 2 cells :  " << c[1]
+                        << "\n    blended cells  :  " << c[2] << "\n\n";
+        DatFile& f = file("blendingFactor");
+        if (!headerWritten_) {
+            f.header("Blending factor");
+            f.columns({"Scheme1", "Scheme2", "Blended"});
+            headerWritten_ = true;
+        }
+        f.time(host_.timeName());
+        f.os() << "\t" << c[0] << "\t" << c[1] << "\t" << c[2];
+        f.endRow();
+        return;
+    }
     const bool blended = div_.interp.kind == fv::Interp::CoBlended;
     if (log_) {
         if (!blended)
@@ -1536,7 +1670,10 @@ void BlendingFactor::write() {
     writeField(solvers::toFieldData(*result_, dims_, "zeroGradient"));
     scalar counts[3] = {0, 0, 0};
     if (blended) {
-        for (const scalar i : result_->internal().toHost()) {
+        // Owned cells only (the internal array also holds ghost cells).
+        const std::vector<scalar> v = result_->internal().toHost();
+        for (label c = 0; c < host_.context().nCells(); ++c) {
+            const scalar i = v[static_cast<std::size_t>(c)];
             if (i < tolerance_)
                 counts[0] += 1;
             else if (i > 1 - tolerance_)
@@ -1545,7 +1682,7 @@ void BlendingFactor::write() {
                 counts[2] += 1;
         }
     } else {
-        counts[0] = static_cast<scalar>(result_->internal().size());
+        counts[0] = static_cast<scalar>(host_.context().nCells());
     }
     if (parallel::nRanks() > 1) parallel::sum(counts, 3);
     const long long n1 = std::llround(static_cast<double>(counts[0]));
@@ -2911,8 +3048,6 @@ void ColumnAverage::write() {
 
 LayerAverage13::LayerAverage13(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    if (parallel::nRanks() > 1)
-        io::refuse("functionObjects", dict.path() + ": layerAverage in a decomposed run (serial runs only)");
     const std::vector<label> ids = selectPatches(dict.get<std::vector<std::string>>("patches"));
     if (dict.found("zones") && !dict.get<std::vector<std::string>>("zones").empty())
         io::refuse("functionObjects", dict.path() + ": layerAverage from faceZones (patches only)");
@@ -2943,40 +3078,73 @@ LayerAverage13::LayerAverage13(Host& host, std::string name, const io::Dictionar
         io::refuse("functionObjects", dict.path() + ": layerAverage layer extrusions collide (OpenFOAM stops too)");
     };
     cellLayer_.assign(sz(mesh.nCells), -1);
+    // Decomposed: the walk goes on across processor faces on the
+    // neighbouring processor (OpenFOAM's FaceCellWave), exchanged until no
+    // processor has a walk left.
+    const std::vector<parallel::ProcessorPatch> procs =
+        parallel::nRanks() > 1 ? parallel::processorPatches(mesh, host.caseRef().meshExtras())
+                               : std::vector<parallel::ProcessorPatch>{};
+    label nGhost = 0;
+    for (const auto& pp : procs) nGhost = std::max(nGhost, pp.ghostStart + pp.size);
+    std::vector<label> toSend(sz(nGhost), -1);
+    bool sent = false;
+    const auto procSlot = [&](label f) -> label {
+        for (const auto& pp : procs)
+            if (f >= pp.start && f < pp.start + pp.size) return pp.referPatch >= 0 ? -2 : pp.ghostStart + f - pp.start;
+        return -1;
+    };
+    // From face f into cell c, which is layer `layer`.
+    const auto walk = [&](label f, label c, label layer) {
+        for (;;) {
+            if (cellLayer_[sz(c)] >= 0) collided();
+            cellLayer_[sz(c)] = layer;
+            nLayers_ = std::max(nLayers_, layer + 1);
+            // cell::opposingFaceLabel: the one face of the same size that
+            // shares no point (none, or several: the walk stops).
+            label opp = -1, n = 0;
+            for (label g : cellFaces[sz(c)]) {
+                if (g == f || mesh.faceSize(g) != mesh.faceSize(f) || shares(f, g)) continue;
+                opp = g;
+                ++n;
+            }
+            if (n != 1) break;
+            if (opp >= mesh.nInternalFaces()) {
+                if (const label slot = procSlot(opp); slot >= 0) {
+                    toSend[sz(slot)] = layer + 1;
+                    sent = true;
+                    break;
+                } else if (slot == -2) {
+                    io::refuse("functionObjects", dict.path() + ": layerAverage layers across coupled patches");
+                }
+                std::string t;
+                for (const Patch& q : mesh.patches)
+                    if (opp >= q.start && opp < q.start + q.size) t = q.type;
+                if (t == "cyclic" || t == "processor" || t == "cyclicAMI")
+                    io::refuse("functionObjects", dict.path() + ": layerAverage layers across coupled patches");
+                break;
+            }
+            c = mesh.owner[sz(opp)] == c ? mesh.neighbour[sz(opp)] : mesh.owner[sz(opp)];
+            f = opp;
+            ++layer;
+        }
+    };
     for (label id : ids) {
         const Patch* pp = nullptr;
         for (const Patch& q : mesh.patches)
             if (q.name == pl[sz(id)].name) pp = &q;
         if (!pp) continue;
-        for (label i = 0; i < pp->size; ++i) {
-            label f = pp->start + i, c = mesh.owner[sz(f)], layer = 0;
-            for (;;) {
-                if (cellLayer_[sz(c)] >= 0) collided();
-                cellLayer_[sz(c)] = layer;
-                nLayers_ = std::max(nLayers_, layer + 1);
-                // cell::opposingFaceLabel: the one face of the same size that
-                // shares no point (none, or several: the walk stops).
-                label opp = -1, n = 0;
-                for (label g : cellFaces[sz(c)]) {
-                    if (g == f || mesh.faceSize(g) != mesh.faceSize(f) || shares(f, g)) continue;
-                    opp = g;
-                    ++n;
-                }
-                if (n != 1) break;
-                if (opp >= mesh.nInternalFaces()) {
-                    std::string t;
-                    for (const Patch& q : mesh.patches)
-                        if (opp >= q.start && opp < q.start + q.size) t = q.type;
-                    if (t == "cyclic" || t == "processor" || t == "cyclicAMI")
-                        io::refuse("functionObjects", dict.path() + ": layerAverage layers across coupled patches");
-                    break;
-                }
-                c = mesh.owner[sz(opp)] == c ? mesh.neighbour[sz(opp)] : mesh.owner[sz(opp)];
-                f = opp;
-                ++layer;
-            }
-        }
+        for (label i = 0; i < pp->size; ++i) walk(pp->start + i, mesh.owner[sz(pp->start + i)], 0);
     }
+    while (parallel::nRanks() > 1 && parallel::any(sent)) {
+        const std::vector<label> got = parallel::exchangeFaceLabels(procs, toSend);
+        std::fill(toSend.begin(), toSend.end(), -1);
+        sent = false;
+        for (const auto& pp : procs)
+            for (label i = 0; i < pp.size; ++i)
+                if (const label l = got[sz(pp.ghostStart + i)]; l >= 0)
+                    walk(pp.start + i, mesh.owner[sz(pp.start + i)], l);
+    }
+    if (parallel::nRanks() > 1) nLayers_ = static_cast<label>(parallel::max(static_cast<scalar>(nLayers_)));
     if (nLayers_ == 0) io::refuse("functionObjects", dict.path() + ": layerAverage found no layers");
     const MeshGeometry& g = host.context().mesh().hostGeometry();
     layerVolume_.assign(sz(nLayers_), 0.0);
@@ -2986,6 +3154,20 @@ LayerAverage13::LayerAverage13(Host& host, std::string name, const io::Dictionar
         if (l < 0) continue;
         layerVolume_[sz(l)] += g.cellVolumes[sz(c)];
         vc[sz(l)] = vc[sz(l)] + static_cast<scalar>(g.cellVolumes[sz(c)]) * g.cellCentres[sz(c)];
+    }
+    if (parallel::nRanks() > 1) {
+        std::vector<scalar> buf(sz(4 * nLayers_));
+        for (label l = 0; l < nLayers_; ++l) {
+            buf[sz(4 * l)] = static_cast<scalar>(layerVolume_[sz(l)]);
+            buf[sz(4 * l + 1)] = vc[sz(l)].x;
+            buf[sz(4 * l + 2)] = vc[sz(l)].y;
+            buf[sz(4 * l + 3)] = vc[sz(l)].z;
+        }
+        parallel::sum(buf.data(), static_cast<int>(buf.size()));
+        for (label l = 0; l < nLayers_; ++l) {
+            layerVolume_[sz(l)] = buf[sz(4 * l)];
+            vc[sz(l)] = Vec3{buf[sz(4 * l + 1)], buf[sz(4 * l + 2)], buf[sz(4 * l + 3)]};
+        }
     }
     layerCentre_.resize(sz(nLayers_));
     for (label l = 0; l < nLayers_; ++l) layerCentre_[sz(l)] = (1.0 / layerVolume_[sz(l)]) * vc[sz(l)];
@@ -3006,6 +3188,11 @@ void LayerAverage13::write() {
         std::vector<double> l(sz(nLayers_), 0.0);
         for (label c = 0; c < nc; ++c)
             if (cellLayer_[sz(c)] >= 0) l[sz(cellLayer_[sz(c)])] += g.cellVolumes[sz(c)] * cell[sz(c)];
+        if (parallel::nRanks() > 1) {
+            std::vector<scalar> buf(l.begin(), l.end());
+            parallel::sum(buf.data(), static_cast<int>(buf.size()));
+            l.assign(buf.begin(), buf.end());
+        }
         for (label i = 0; i < nLayers_; ++i) l[sz(i)] /= layerVolume_[sz(i)];
         if (symmetric_) {
             for (label i = 0; i < nLayers_ / 2; ++i) l[sz(i)] = (l[sz(i)] + coeff * l[sz(nLayers_ - i - 1)]) / 2;
@@ -3014,8 +3201,14 @@ void LayerAverage13::write() {
         return l;
     };
     const auto sign = [&](int k) { return ax == k ? -1.0 : 1.0; };
+    // A model's derived field it does not register (an algebraic LES
+    // model's k) is not in OpenFOAM's registry.
+    const auto unregistered = [&](const std::string& f) {
+        return host_.findScalarField(f) && !host_.registersScalarField(f) && !host_.functionObjectScalars.count(f) &&
+               !host_.context().registry().scalarField(f);
+    };
     for (const std::string& f : fields_) {
-        if (const fv::volScalarField* s = scalarField(f)) {
+        if (const fv::volScalarField* s = unregistered(f) ? nullptr : scalarField(f)) {
             const std::vector<scalar> v = s->internal().toHost();
             names.push_back(f);
             cols.push_back(collapse(std::vector<double>(v.begin(), v.end()), 1.0));
@@ -3085,8 +3278,8 @@ void LayerAverage13::write() {
     // OpenFOAM 13's raw setWriter: columns of width precision + 7.
     const int prec = std::max(1, host_.caseRef().control().writePrecision);
     const int w = prec + 7;
-    os << '#' << std::setw(w - 1) << (ax >= 0 ? axis_ : std::string("distance"));
-    for (const auto& nm : names) os << ' ' << std::setw(w) << nm;
+    os << '#' << foundationColumnName(ax >= 0 ? axis_ : std::string("distance"), w - 1);
+    for (const auto& nm : names) os << ' ' << foundationColumnName(nm, w);
     os << '\n';
     os << std::setprecision(prec);
     for (std::size_t i = 0; i < n; ++i) {
@@ -3110,6 +3303,43 @@ inline CutVec operator*(double s, const CutVec& a) { return {s * a.x, s * a.y, s
 inline double cutDot(const CutVec& a, const CutVec& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 inline CutVec cutCross(const CutVec& a, const CutVec& b) {
     return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+
+}  // namespace
+
+namespace {
+
+// The area vector of the part of face f on one side of the plane x = iso
+// (below: x < iso), x the points' distances along the direction: its points
+// there and the points where its edges cross the plane, in face order, with
+// triangles to the whole face's point average (OpenFOAM 13 cutPoly).
+CutVec faceSideArea(const PolyMesh& mesh, label f, const std::vector<double>& pointX, double iso, bool below,
+                    std::vector<CutVec>& poly) {
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    const label n = mesh.faceSize(f);
+    const label* fp = mesh.face(f);
+    poly.clear();
+    CutVec avg;
+    for (label k = 0; k < n; ++k) avg = avg + cutVec(mesh.points[sz(fp[k])]);
+    avg = (1.0 / double(n)) * avg;
+    for (label k = 0; k < n; ++k) {
+        const label a = fp[k], b = fp[(k + 1) % n];
+        const double xa = pointX[sz(a)], xb = pointX[sz(b)];
+        const bool ina = (xa < iso) == below, inb = (xb < iso) == below;
+        const CutVec pa = cutVec(mesh.points[sz(a)]);
+        if (ina) poly.push_back(pa);
+        if (ina != inb) {
+            const double t = (iso - xa) / (xb - xa);
+            poly.push_back(pa + t * (cutVec(mesh.points[sz(b)]) - pa));
+        }
+    }
+    CutVec area;
+    for (std::size_t k = 0; k < poly.size(); ++k) {
+        const CutVec& p0 = poly[k];
+        const CutVec& p1 = poly[(k + 1) % poly.size()];
+        area = area + 0.5 * cutCross(p1 - p0, avg - p0);
+    }
+    return area;
 }
 
 }  // namespace
@@ -3173,29 +3403,7 @@ double CutLayerAverage13::cutVolume(label c, double iso, bool below) const {
             area = cutVec(fa);
         } else {
             cut = true;
-            // The part of the face on this side: its points there and the
-            // points where its edges cross the plane, in face order; the
-            // area from triangles to the whole face's point average.
-            poly.clear();
-            CutVec avg;
-            for (label k = 0; k < n; ++k) avg = avg + cutVec(mesh.points[sz(fp[k])]);
-            avg = (1.0 / double(n)) * avg;
-            for (label k = 0; k < n; ++k) {
-                const label a = fp[k], b = fp[(k + 1) % n];
-                const double xa = pointX_[sz(a)], xb = pointX_[sz(b)];
-                const bool ina = (xa < iso) == below, inb = (xb < iso) == below;
-                const CutVec pa = cutVec(mesh.points[sz(a)]);
-                if (ina) poly.push_back(pa);
-                if (ina != inb) {
-                    const double t = (iso - xa) / (xb - xa);
-                    poly.push_back(pa + t * (cutVec(mesh.points[sz(b)]) - pa));
-                }
-            }
-            for (std::size_t k = 0; k < poly.size(); ++k) {
-                const CutVec& p0 = poly[k];
-                const CutVec& p1 = poly[(k + 1) % poly.size()];
-                area = area + 0.5 * cutCross(p1 - p0, avg - p0);
-            }
+            area = faceSideArea(mesh, f, pointX_, iso, below, poly);
         }
         // Each face part keeps the whole face's centre as its pyramid base.
         vol3 += s * cutDot(area, cutVec(fc) - cP);
@@ -3415,9 +3623,9 @@ void CutLayerAverage13::write() {
     const int w = prec + 7;
     for (std::size_t k = 0; k < head.size(); ++k) {
         if (k == 0)
-            os << '#' << std::setw(w - 1) << head[k];
+            os << '#' << foundationColumnName(head[k], w - 1);
         else
-            os << ' ' << std::setw(w) << head[k];
+            os << ' ' << foundationColumnName(head[k], w);
     }
     os << '\n' << std::setprecision(prec);
     for (label i = 0; i < nLayers_; ++i) {
@@ -3427,6 +3635,235 @@ void CutLayerAverage13::write() {
         }
         os << '\n';
     }
+}
+
+// ---------------------------------------------------- patchCutLayerAverage
+
+namespace {
+
+// OpenFOAM 13's raw graph columns: distance, the positions, thickness, then
+// the fields, each of width precision + 7.
+void writeLayerGraph(const Host& host, const std::string& name, const std::string& file, const std::string& axis,
+                     const std::vector<double>& distance, const std::vector<double>& thickness,
+                     const std::vector<Vec3>& position, const std::vector<std::string>& names,
+                     const std::vector<std::vector<double>>& cols) {
+    const std::size_t n = distance.size();
+    std::vector<std::string> head;
+    std::vector<const std::vector<double>*> data;
+    std::vector<double> px(n), py(n), pz(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        px[i] = position[i].x;
+        py[i] = position[i].y;
+        pz[i] = position[i].z;
+    }
+    const bool positions = axis == "default" || axis == "xyz";
+    if (axis == "default" || axis == "distance") head.push_back("distance"), data.push_back(&distance);
+    if (positions || axis == "x") head.push_back("x"), data.push_back(&px);
+    if (positions || axis == "y") head.push_back("y"), data.push_back(&py);
+    if (positions || axis == "z") head.push_back("z"), data.push_back(&pz);
+    if (axis == "default" || axis == "distance") head.push_back("thickness"), data.push_back(&thickness);
+    for (std::size_t i = 0; i < names.size(); ++i) head.push_back(names[i]), data.push_back(&cols[i]);
+    const std::filesystem::path dir = std::filesystem::path(host.postProcessingDir()) / name / host.timeName();
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    std::ofstream os(dir / file);
+    const int prec = std::max(1, host.caseRef().control().writePrecision);
+    const int w = prec + 7;
+    for (std::size_t k = 0; k < head.size(); ++k) {
+        if (k == 0)
+            os << '#' << std::setw(w - 1) << head[k];
+        else
+            os << ' ' << std::setw(w) << head[k];
+    }
+    os << '\n' << std::setprecision(prec);
+    for (std::size_t i = 0; i < n; ++i) {
+        for (std::size_t k = 0; k < data.size(); ++k) {
+            if (k) os << ' ';
+            os << std::setw(w) << (*data[k])[i];
+        }
+        os << '\n';
+    }
+}
+
+}  // namespace
+
+PatchCutLayerAverage13::PatchCutLayerAverage13(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    const auto refuse = [&](const std::string& what) {
+        io::refuse("functionObjects", dict.path() + ": patchCutLayerAverage " + what);
+    };
+    patchName_ = dict.get<std::string>("patch");
+    patchi_ = host.context().patchIndex(patchName_);
+    if (patchi_ < 0) refuse("patch " + patchName_ + " is not in the mesh");
+    if (dict.found("distance")) refuse("along a distance field (direction is supported)");
+    if (!dict.found("direction")) refuse("needs a direction");
+    if (dict.getOrDefault<bool>("interpolate", false)) refuse("interpolate yes (the slab averages are supported)");
+    const Vec3 d = dict.get<Vec3>("direction");
+    const double m = std::sqrt(double(d.x) * d.x + double(d.y) * d.y + double(d.z) * d.z);
+    if (!(m > 0)) refuse("direction of zero length");
+    direction_ = Vec3{scalar(d.x / m), scalar(d.y / m), scalar(d.z / m)};
+    nLayers_ = dict.get<label>("nPoints");
+    if (nLayers_ < 2) refuse("nPoints below 2");
+    nOptimiseIter_ = dict.getOrDefault<int>("nOptimiseIter", 2);
+    fields_ = dict.get<std::vector<std::string>>("fields");
+    axis_ = dict.getOrDefault<std::string>("axis", "default");
+    if (axis_ != "default" && axis_ != "distance" && axis_ != "x" && axis_ != "y" && axis_ != "z" && axis_ != "xyz")
+        refuse("axis " + axis_ + " (default, distance, x, y, z or xyz)");
+    const std::string format = dict.get<std::string>("setFormat");
+    if (format != "raw") refuse("setFormat " + format + " (raw is supported)");
+}
+
+std::vector<PatchCutLayerAverage13::Weight> PatchCutLayerAverage13::layerWeights(const std::vector<double>& plot,
+                                                                                 bool normalise) const {
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    const PolyMesh& mesh = host_.polyMesh();
+    const label start = mesh.patches[sz(patchi_)].start;
+    std::vector<Weight> w;
+    std::vector<CutVec> poly;
+    const auto cutPart = [&](label k, double iso, bool below) {
+        const CutVec a = faceSideArea(mesh, start + k, pointX_, iso, below, poly);
+        return cutDot(a, cutVec(faceNormal_[sz(k)]));
+    };
+    label l0 = 0;
+    for (label k : faceOrder_) {
+        const double lo = faceMinX_[sz(k)], hi = faceMaxX_[sz(k)];
+        while (lo > plot[sz(l0 + 1)]) ++l0;
+        for (label l = l0; hi > plot[sz(l)]; ++l) {
+            double v = faceArea_[sz(k)];
+            if (lo < plot[sz(l)]) v -= cutPart(k, plot[sz(l)], true);
+            if (hi > plot[sz(l + 1)]) v -= cutPart(k, plot[sz(l + 1)], false);
+            w.push_back({k, l, v});
+        }
+    }
+    if (normalise) {
+        std::vector<scalar> sum(sz(nLayers_), 0);
+        for (const Weight& x : w) sum[sz(x.layer)] += scalar(x.value);
+        parallel::sum(sum.data(), static_cast<int>(nLayers_));
+        for (Weight& x : w) x.value /= double(sum[sz(x.layer)]) + std::numeric_limits<double>::min();
+    }
+    return w;
+}
+
+std::vector<double> PatchCutLayerAverage13::apply(const std::vector<double>& faceValues) const {
+    std::vector<scalar> l(static_cast<std::size_t>(nLayers_), 0);
+    for (const Weight& x : weights_)
+        l[static_cast<std::size_t>(x.layer)] += scalar(x.value * faceValues[static_cast<std::size_t>(x.face)]);
+    parallel::sum(l.data(), static_cast<int>(nLayers_));
+    return std::vector<double>(l.begin(), l.end());
+}
+
+void PatchCutLayerAverage13::calcWeights() {
+    const PolyMesh& mesh = host_.polyMesh();
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    const CutVec dir = cutVec(direction_);
+    const Patch& pp = mesh.patches[sz(patchi_)];
+    pointX_.resize(mesh.points.size());
+    for (std::size_t p = 0; p < mesh.points.size(); ++p) pointX_[p] = cutDot(cutVec(mesh.points[p]), dir);
+    const std::size_t nf = sz(pp.size);
+    faceMinX_.assign(nf, std::numeric_limits<double>::max());
+    faceMaxX_.assign(nf, std::numeric_limits<double>::lowest());
+    faceArea_.resize(nf);
+    faceNormal_.resize(nf);
+    faceCentre_.resize(nf);
+    double xMin = std::numeric_limits<double>::max(), xMax = std::numeric_limits<double>::lowest();
+    for (label k = 0; k < pp.size; ++k) {
+        const label f = pp.start + k;
+        Vec3 fa;
+        faceCentreAndArea(mesh, f, faceCentre_[sz(k)], fa);
+        const double a = std::sqrt(double(fa.x) * fa.x + double(fa.y) * fa.y + double(fa.z) * fa.z);
+        faceArea_[sz(k)] = a;
+        faceNormal_[sz(k)] = Vec3{scalar(fa.x / a), scalar(fa.y / a), scalar(fa.z / a)};
+        for (label j = 0; j < mesh.faceSize(f); ++j) {
+            const double x = pointX_[sz(mesh.face(f)[j])];
+            faceMinX_[sz(k)] = std::min(faceMinX_[sz(k)], x);
+            faceMaxX_[sz(k)] = std::max(faceMaxX_[sz(k)], x);
+        }
+        xMin = std::min(xMin, faceMinX_[sz(k)]);
+        xMax = std::max(xMax, faceMaxX_[sz(k)]);
+    }
+    faceOrder_.resize(nf);
+    for (std::size_t k = 0; k < nf; ++k) faceOrder_[k] = static_cast<label>(k);
+    std::stable_sort(faceOrder_.begin(), faceOrder_.end(),
+                     [&](label a, label b) { return faceMinX_[sz(a)] < faceMinX_[sz(b)]; });
+    xMin = double(parallel::min(scalar(xMin)));
+    xMax = double(parallel::max(scalar(xMax)));
+    const label nPlot = nLayers_ + 1;
+    std::vector<double> plot(sz(nPlot));
+    for (label i = 0; i < nPlot; ++i) plot[sz(i)] = xMin + double(i) / double(nPlot - 1) * (xMax - xMin);
+    // Move the slab bounds so that each slab holds about the same count of
+    // faces (each counted by its area fraction in the slab).
+    for (int it = 0; it < nOptimiseIter_; ++it) {
+        const std::vector<Weight> w = layerWeights(plot, false);
+        std::vector<scalar> count(sz(nLayers_), 0);
+        for (const Weight& x : w) count[sz(x.layer)] += scalar(x.value / faceArea_[sz(x.face)]);
+        parallel::sum(count.data(), static_cast<int>(nLayers_));
+        std::vector<double> cum(sz(nPlot), 0.0);
+        for (label i = 0; i < nPlot - 1; ++i) cum[sz(i + 1)] = cum[sz(i)] + double(count[sz(i)]);
+        const double delta = cum.back() / double(nPlot - 1);
+        const std::vector<double> old = plot;
+        std::fill(plot.begin(), plot.end(), -1e300);
+        plot.front() = xMin;
+        label j = 1;
+        for (label i = 0; i < nPlot - 1; ++i) {
+            for (; j < nPlot && cum[sz(i + 1)] > double(j) * delta; ++j) {
+                const double f = (double(j) * delta - cum[sz(i)]) / (cum[sz(i + 1)] - cum[sz(i)]);
+                plot[sz(j)] = (1 - f) * old[sz(i)] + f * old[sz(i + 1)];
+            }
+        }
+        plot.back() = xMax;
+    }
+    weights_ = layerWeights(plot, true);
+    distance_.resize(sz(nLayers_));
+    thickness_.resize(sz(nLayers_));
+    for (label l = 0; l < nLayers_; ++l) {
+        distance_[sz(l)] = (plot[sz(l)] + plot[sz(l + 1)]) / 2;
+        thickness_[sz(l)] = plot[sz(l + 1)] - plot[sz(l)];
+    }
+    position_.assign(sz(nLayers_), Vec3{});
+    std::vector<double> comp(nf);
+    for (int k = 0; k < 3; ++k) {
+        for (std::size_t c = 0; c < nf; ++c)
+            comp[c] = k == 0 ? faceCentre_[c].x : k == 1 ? faceCentre_[c].y : faceCentre_[c].z;
+        const std::vector<double> l = apply(comp);
+        for (label i = 0; i < nLayers_; ++i)
+            (k == 0 ? position_[sz(i)].x : k == 1 ? position_[sz(i)].y : position_[sz(i)].z) = scalar(l[sz(i)]);
+    }
+    calculated_ = true;
+}
+
+void PatchCutLayerAverage13::write() {
+    if (!calculated_) calcWeights();
+    const fv::FvContext& ctx = host_.context();
+    const label b0 = ctx.patches()[static_cast<std::size_t>(patchi_)].start - ctx.nInternalFaces();
+    const std::size_t nf = faceArea_.size();
+    std::vector<std::string> names;
+    std::vector<std::vector<double>> cols;
+    for (const std::string& f : fields_) {
+        if (const fv::volScalarField* s = scalarField(f)) {
+            const std::vector<scalar> v = s->boundaryToHost();
+            std::vector<double> x(nf);
+            for (std::size_t k = 0; k < nf; ++k) x[k] = v[static_cast<std::size_t>(b0) + k];
+            names.push_back(f);
+            cols.push_back(apply(x));
+        } else if (const fv::volVectorField* vf = vectorField(f)) {
+            const std::vector<Vec3> v = vf->boundaryToHost();
+            const char* cn[] = {"_x", "_y", "_z"};
+            for (int c = 0; c < 3; ++c) {
+                std::vector<double> x(nf);
+                for (std::size_t k = 0; k < nf; ++k) {
+                    const Vec3& u = v[static_cast<std::size_t>(b0) + k];
+                    x[k] = c == 0 ? u.x : c == 1 ? u.y : u.z;
+                }
+                names.push_back(f + cn[c]);
+                cols.push_back(apply(x));
+            }
+        } else if (log_) {
+            host_.log() << "    functionObjects::patchCutLayerAverage " << name_ << " cannot find required object " << f
+                        << "\n";
+        }
+    }
+    if (!parallel::master() || nLayers_ == 0) return;
+    writeLayerGraph(host_, name_, "patchCutLayerAverage.xy", axis_, distance_, thickness_, position_, names, cols);
 }
 
 }  // namespace vela::functionObjects

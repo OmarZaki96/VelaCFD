@@ -157,16 +157,23 @@ void gaussSeidelSweepComponents(const LduMatrix& A, const Components& C, bool fo
 }
 
 // Gauss-Seidel sweep in natural cell order (OpenFOAM's order), one cell
-// after another on the host: VELA_NATURAL_DIC=1 on CPU builds. Converges
+// after another on the host: the CPU default (VELA_NATURAL_DIC=0 turns it off). Converges
 // like OpenFOAM's GaussSeidel/symGaussSeidel; the default colour order
 // needs about twice the sweeps on structured meshes.
-void naturalSweepComponents(const LduMatrix& A, const Components& C, bool forward) {
-    updateHalos(A, C);
+//
+// OpenFOAM's sweeps take the coupled-patch (cyclic, AMI, processor)
+// neighbour values from the start of the sweep: bPrime gets the interface
+// contributions once, then the forward (and, for symGaussSeidel, the
+// backward) pass runs over the internal faces only. x0 holds that start
+// value of each component for the interface entries (null: no interface
+// entries with columns in this mesh); the halo is filled once by the caller.
+void naturalSweepComponents(const LduMatrix& A, const Components& C, bool forward, const scalar* const* x0) {
     const LduMatrixView M = A.view();
     const label n = A.nCells();
 #if defined(VELA_ENABLE_CUDA)
+    (void)x0;
     // GPU builds (the smoothSolver's sequential fallback only): the same
-    // sweep on one device thread.
+    // sweep on one device thread (coupled neighbours at their current values).
     parallel_for(
         1, VELA_LAMBDA(label) {
             bool act[maxComponents] = {};
@@ -191,7 +198,7 @@ void naturalSweepComponents(const LduMatrix& A, const Components& C, bool forwar
 #endif
     bool act[maxComponents] = {};
     for (int d = 0; d < C.n; ++d) act[d] = C.active[d] != 0;
-    if (C.n == 1 && M.rowValues && A.addressing().nHalo() == 0) {
+    if (C.n == 1 && M.rowValues && A.addressing().nHalo() == 0 && !x0) {
         // One component, no halo columns: the same sums without the
         // per-entry component and halo tests.
         if (!act[0]) return;
@@ -216,14 +223,38 @@ void naturalSweepComponents(const LduMatrix& A, const Components& C, bool forwar
         for (label k = M.addr.rowOffsets[c]; k < M.addr.rowOffsets[c + 1]; ++k) {
             const scalar a = M.rowCoeff(k);
             const label j = M.addr.rowCols[k];
+            const bool start = x0 && j < n && M.addr.isInterfaceEntry(entryFace(M.addr.rowEntries[k]));
             for (int d = 0; d < C.n; ++d) {
-                if (act[d]) s[d] += a * M.colValue(C.x[d], j, d);
+                if (act[d]) s[d] += a * (start ? x0[d][j] : M.colValue(C.x[d], j, d));
             }
         }
         for (int d = 0; d < C.n; ++d) {
             if (act[d]) C.x[d][c] = (C.b[d][c] - s[d]) / C.diag[d][c];
         }
     }
+}
+
+// One natural-order Gauss-Seidel sweep (forward, then backward when
+// symmetric), with OpenFOAM's start-of-sweep values for the coupled-patch
+// neighbours (see naturalSweepComponents).
+void naturalSweep(const LduMatrix& A, const Components& C, bool symmetric) {
+    updateHalos(A, C);
+    const scalar* x0[maxComponents] = {};
+    const scalar* const* start = nullptr;
+#if !defined(VELA_ENABLE_CUDA)
+    if (A.addressing().hasInterfaces()) {
+        thread_local std::vector<scalar> buf;
+        const label n = A.nCells();
+        buf.resize(static_cast<std::size_t>(C.n) * n);
+        for (int d = 0; d < C.n; ++d) {
+            std::copy(C.x[d], C.x[d] + n, buf.data() + std::size_t(d) * n);
+            x0[d] = buf.data() + std::size_t(d) * n;
+        }
+        start = x0;
+    }
+#endif
+    naturalSweepComponents(A, C, true, start);
+    if (symmetric) naturalSweepComponents(A, C, false, start);
 }
 
 // Normalisation factors and initial residuals of up to three systems
@@ -1101,6 +1132,12 @@ SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<cons
             precon_->precondition(y, cspan(p));
             A.Amul(Ay, cspan(y));
             const scalar rA0AyA = gdot(cspan(r0), cspan(Ay));
+            // Breakdown (the residual has underflowed, e.g. a round-off
+            // right-hand side in single precision): stop instead of NaN.
+            if (std::abs(rA0AyA) < detail::vSmall) {
+                perf.singular = true;
+                break;
+            }
             alpha = rA0rA / rA0AyA;
 
             // s = r - alpha*Ay, with fused residual of s
@@ -1462,7 +1499,7 @@ void SmoothSolver::gsSolve(LduMatrix* mutableA, const LduMatrix& A, const std::v
     bool fallback = controls_.sequentialFallback && controls_.maxIter > 0;
     if (const char* e = std::getenv("VELA_DIC_SEQUENTIAL_FALLBACK"); e && std::string(e) == "0") fallback = false;
 #if !defined(VELA_ENABLE_CUDA)
-    if (naturalDICRequested()) fallback = false;  // already natural order
+    if (naturalDICRequested(A.nCells())) fallback = false;  // already natural order
 #endif
     // Components with their own diagonal need a matrix whose diagonal can be
     // set (solveComponents); otherwise only the matrix's own diagonal.
@@ -1576,7 +1613,7 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
 #if defined(VELA_ENABLE_CUDA)
     const bool natural = forceNatural;
 #else
-    const bool natural = forceNatural || naturalDICRequested();
+    const bool natural = forceNatural || naturalDICRequested(n);
 #endif
     const bool permute = !natural && detail::colourOrderedSmoother(n) && ev && A.addressing().nHalo() == 0;
     PermBuffers B;
@@ -1607,10 +1644,7 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
     for (int d = 0; d < nc; ++d) key.insert(key.end(), {C.x[d], C.b[d], C.diag[d]});
     dev_->loop.run(key, [&](const LoopControl& ctl) {
         if (natural) {
-            for (label k = 0; k < nSweeps; ++k) {
-                naturalSweepComponents(A, C, true);
-                if (symmetric) naturalSweepComponents(A, C, false);
-            }
+            for (label k = 0; k < nSweeps; ++k) naturalSweep(A, C, symmetric);
             residualMagsComponents(A, C, &st->sums);
         } else if (permute) {
             switch (nc) {
@@ -1653,10 +1687,6 @@ PBiCG::PBiCG(SolverControls c) : LinearSolver(std::move(c)) {}
 PBiCG::~PBiCG() = default;
 
 SolverPerformance PBiCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) {
-    if (A.addressing().hasInterfaces()) {
-        if (!coupled_) coupled_ = std::make_unique<PBiCGStab>(controls_);
-        return coupled_->solve(A, x, b);
-    }
     const label n = A.nCells();
     SolverPerformance perf;
     perf.solverName = controls_.preconditioner + "PBiCG";

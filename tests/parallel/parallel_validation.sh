@@ -118,6 +118,15 @@ fd -entry solvers/UFinal -add '{ solver smoothSolver; smoother symGaussSeidel; t
 tight "$c" p pFinal U UFinal
 cases+=("cavity pimpleFoam 0.5 2_2_1 4 U p phi")
 cases+=("cavity pimpleFoam 0.5 1_3_1 3 U p phi")
+# The same with PBiCG for U: its transposed products cross the processor
+# faces with the neighbour row's coefficient.
+cpb="$WORK/cavityPBiCG"
+newCase "$c" "$cpb"
+fd -entry solvers/U -set '{ solver PBiCG; preconditioner DILU; tolerance 1e-05; relTol 0.1; }' "$cpb/system/fvSolution"
+fd -entry solvers/UFinal -set '{ solver PBiCG; preconditioner DILU; tolerance 1e-05; relTol 0; }' "$cpb/system/fvSolution"
+fd -entry endTime -set 0.05 "$cpb/system/controlDict"
+fd -entry writeInterval -set 10 "$cpb/system/controlDict"
+cases+=("cavityPBiCG pimpleFoam 0.05 2_2_1 4 U p phi")
 
 # Laminar pitzDaily (steady SIMPLEC, GAMG pressure, linearUpwind), cut across
 # the step and the shear layer.
@@ -604,6 +613,11 @@ if [ -d "$MULTI/laminar/damBreak/damBreak" ]; then
     interCase laminar/damBreak/damBreak "$WORK/damBreak" 0.05 0.001 no
     cases+=("damBreak interFoam 0.05 2_2_1 4 alpha.water U p_rgh p phi")
     cases+=("damBreak interFoam 0.05 1_3_1 3 alpha.water U p_rgh p phi")
+    # Crank-Nicolson: ddt0(rho,U) takes rho two steps back (the decomposed
+    # fields carry ghost cells).
+    interCase laminar/damBreak/damBreak "$WORK/damBreakCN" 0.005 0.001 no
+    fd -entry ddtSchemes/default -set "CrankNicolson 0.9" "$WORK/damBreakCN/system/fvSchemes"
+    cases+=("damBreakCN interFoam 0.005 2_1_1 2 alpha.water U p_rgh p phi")
     interCase RAS/damBreak/damBreak "$WORK/damBreakRAS" 0.05 0.002 no
     cases+=("damBreakRAS interFoam 0.05 2_2_1 4 alpha.water U p_rgh p phi k epsilon nut")
     interCase laminar/capillaryRise "$WORK/capillaryRise" 0.001 1e-5 yes
@@ -851,6 +865,48 @@ sed -i 's/omega *104.72;/omega table ((0 50) (0.01 150));/; s/nonRotatingPatches
 grep -q "nonRotatingPatches (stator);" "$c/constant/MRFProperties" || { echo "$c: MRF edit failed"; exit 1; }
 cases+=("mixerMRFPimple pimpleFoam 0.0025 2_2_1 4 U p phi")
 
+# MRF across a cyclicAMI rotating interface, decomposed: mixerVesselAMI2D's
+# rotor frozen as an MRF zone (simpleFoam, laminar, 20 iterations), the AMI
+# patches cut by the processor boundary.
+c="$WORK/mixerAMIMRFSimple"
+newCase "$TUT/incompressible/pimpleFoam/laminar/mixerVesselAMI2D" "$c"
+m4 "$c/system/blockMeshDict.m4" > "$c/system/blockMeshDict"
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && LD_PRELOAD="$OFENV" topoSet > log.topoSet 2>&1) ||
+    { echo "$c: blockMesh/topoSet failed"; exit 1; }
+rm -f "$c/constant/dynamicMeshDict"
+cat > "$c/constant/MRFProperties" <<'EOD'
+FoamFile { version 2.0; format ascii; class dictionary; object MRFProperties; }
+MRF1 { cellZone rotor; active yes; nonRotatingPatches (); origin (0 0 0); axis (0 0 1); omega 6.2832; }
+EOD
+sed -i '/^ *rotor/,/}/ s/movingWallVelocity/fixedValue/' "$c/0/U"
+fd -entry application -set simpleFoam "$c/system/controlDict"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry deltaT -set 1 "$c/system/controlDict"
+fd -entry endTime -set 20 "$c/system/controlDict"
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 20 "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry runTimeModifiable -set false "$c/system/controlDict"
+cat > "$c/system/fvSchemes" <<'EOD'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }
+ddtSchemes { default steadyState; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) bounded Gauss limitedLinearV 1; div((nuEff*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOD
+cat > "$c/system/fvSolution" <<'EOD'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers {
+ p { solver GAMG; smoother GaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; }
+ U { solver smoothSolver; smoother GaussSeidel; nSweeps 2; tolerance 1e-13; relTol 0; maxIter 5000; }
+}
+SIMPLE { nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }
+relaxationFactors { fields { p 0.3; } equations { U 0.5; } }
+EOD
+cases+=("mixerAMIMRFSimple simpleFoam 20 2_1_1 2 U p phi")
+
 # Kinetic theory with Schaeffer friction across processor patches: the RAS
 # LBend tutorial with a seeded solids fraction 0.2-0.51 (as the
 # LBendFriction case of the reacting two-phase gate), 3 steps of 1e-6 s.
@@ -947,6 +1003,14 @@ linearMotionCoeffs { velocity (1 0.5 0); }
 DICT
 cases+=("movingConeSolidBody pimpleFoam 0.0002 2_1_1 2 U p phi meshPhi")
 cases+=("movingConeSolidBody pimpleFoam 0.0002 3_1_1 3 U p phi meshPhi")
+# The same with backward: fvMesh writes V0 (the cells only, which
+# reconstructPar checks) and the old-old volumes take part.
+c31b="$WORK/movingConeSolidBodyBackward"
+newCase "$c31" "$c31b"
+fd -entry ddtSchemes/default -set backward "$c31b/system/fvSchemes"
+fd -entry endTime -set 3e-5 "$c31b/system/controlDict"
+fd -entry writeInterval -set 6 "$c31b/system/controlDict"
+cases+=("movingConeSolidBodyBackward pimpleFoam 3e-05 2_1_1 2 U p phi meshPhi")
 
 # Rigid bodies moved by the flow (sixDoFRigidBodyMotion, rigidBodyMotion)
 # on the floatingObject mesh, the body split between the processors: the
@@ -1121,6 +1185,10 @@ serialRef=" channelCyclic channelCyclicCrankNicolson pipeCyclicRotational moving
 # decomposed run differs from its serial one by 1e-4), so after 10
 # iterations the two serial runs are 1e-6 apart.
 velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
+# (mixerAMIMRFSimple: the cyclicAMI faces of the MRF zone are rotating-wall
+# faces in OpenFOAM, whose zero relative flux leaves the closed mixer's flux
+# unbalanced; the imbalance lands in pRefCell, a different cell on processor 0,
+# so OpenFOAM's decomposed run differs from its serial one by 100% in U.)
 # Cases whose solution depends on the decomposition in OpenFOAM too, so the
 # comparison with the serial run is printed for information. The mixer's
 # walls leave p without a fixed level: pRefCell 0 is a different cell on
@@ -1139,7 +1207,11 @@ velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 # the wall cells (grad(omega) and CDkOmega use them); VelaCFD reproduces
 # both, so its decomposed SST runs follow OpenFOAM's decomposed runs (the
 # pitzDaily SST case's 7e-3 in k from the serial run, the SST duct's 1e-4).
-decompRef=" pitzDailyKEpsilon pipeCyclicAMIRefined discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS "
+# Cases in decompRef whose gathered solves still compare with the serial
+# run: only their loose linear solves depend on the decomposition
+# (cavityPBiCG, relTol 0.1).
+gatherSerialRef=" cavityPBiCG "
+decompRef=" pitzDailyKEpsilon pipeCyclicAMIRefined discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS cavityPBiCG mixerAMIMRFSimple "
 
 # --- run and compare -------------------------------------------------------------
 fail=0
@@ -1260,7 +1332,7 @@ for entry in "${cases[@]}"; do
     # A case whose setup depends on the decomposition is compared with the
     # distributed run instead of the serial one.
     vg="$WORK/${tag}_vela_gathered"
-    gref="$s"; [[ $decompRef == *" $name "* ]] && gref="$v"
+    gref="$s"; [[ $decompRef == *" $name "* && $gatherSerialRef != *" $name "* ]] && gref="$v"
     decomposed "$base" "$vg" "$dec" "$n"
     if VELA_GATHER_SOLVE_CELLS=100000000 velaParallel "$vg" "$n" && reconstruct "$vg"; then
         echo "  gathered linear solves vs $(basename "$gref"):"

@@ -25,16 +25,22 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 
+#include "../mesh/ncc/stitcher.hpp"
 #include "field_files.hpp"
+#include "tri_surface_io.hpp"
+#include "vela/utilities/topo_sources.hpp"
 
 #ifdef VELA_HAVE_SCOTCH
 #include <cstdint>
@@ -42,6 +48,7 @@
 extern "C" {
 #include <scotch.h>
 }
+#include <unordered_set>
 #endif
 
 #include "vela/io/case.hpp"
@@ -56,6 +63,10 @@ namespace fs = std::filesystem;
 namespace {
 
 const io::Dictionary* methodCoeffs(const io::Dictionary& dict, const std::string& method) {
+    // OpenFOAM 14 (dictionary::typeOrEmptyDict): a sub-dictionary named
+    // after the method, else <method>Coeffs.
+    if (io::foundationDialect())
+        if (const io::Dictionary* d = dict.findDict(method)) return d;
     if (const io::Dictionary* d = dict.findDict(method + "Coeffs")) return d;
     if (const io::Dictionary* d = dict.findDict("coeffs")) return d;
     // OpenFOAM v1912/v2412 decompositionMethod::findCoeffsDict: without
@@ -113,6 +124,142 @@ std::vector<std::array<double, 3>> rotated(const std::vector<Vec3>& centres, dou
 // faces), every cell weight 1. The random seed is fixed so a case always
 // gets the same split. OpenFOAM v1912 builds its graph and strategy its own
 // way, so the split is balanced and valid but not OpenFOAM's.
+// OpenFOAM v2412 scotchDecomp (serial decomposePar) with the same Scotch
+// library: graph = per cell its internal-face neighbours, then its cyclic
+// neighbours, in face order, repeats and self links dropped; every vertex
+// weight 1; random state reset; complete-graph target (or weighted with
+// processorWeights); SCOTCH_graphMap.
+// globalMeshData::calcCellCells (serial) of the cells agglomerated by
+// `agglom` (nCoarse coarse cells; the identity if empty): per coarse cell
+// the coarse neighbours across internal faces, then across cyclic faces, in
+// face order, duplicates and the cell itself dropped.
+std::vector<std::vector<SCOTCH_Num>> coarseCellCells(const PolyMesh& mesh, const std::vector<label>& agglom,
+                                                     label nCoarse) {
+    auto ag = [&](label c) { return agglom.empty() ? c : agglom[static_cast<std::size_t>(c)]; };
+    std::vector<std::vector<SCOTCH_Num>> nbr(static_cast<std::size_t>(nCoarse));
+    for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+        const label o = ag(mesh.owner[f]), n = ag(mesh.neighbour[f]);
+        nbr[o].push_back(n);
+        nbr[n].push_back(o);
+    }
+    for (const Patch& pp : mesh.patches) {
+        if (pp.type != "cyclic" && pp.type != "cyclicSlip") continue;
+        const Patch* q = nullptr;
+        for (const Patch& o : mesh.patches)
+            if (o.name == pp.coupling.neighbourPatch) q = &o;
+        if (!q || q->size != pp.size) throw std::runtime_error("scotch: cyclic patch " + pp.name + " has no partner");
+        for (label i = 0; i < pp.size; ++i) {
+            const label o = ag(mesh.owner[pp.start + i]), n = ag(mesh.owner[q->start + i]);
+            if (o != n) nbr[o].push_back(n);
+        }
+    }
+    for (label c = 0; c < nCoarse; ++c) {
+        std::vector<SCOTCH_Num>& l = nbr[static_cast<std::size_t>(c)];
+        std::unordered_set<SCOTCH_Num> seen{c};
+        std::vector<SCOTCH_Num> kept;
+        for (SCOTCH_Num n : l)
+            if (seen.insert(n).second) kept.push_back(n);
+        l = std::move(kept);
+    }
+    return nbr;
+}
+
+// v2412 scotchDecomp::decomposeSerial: `agglom`/`weights` (empty: every
+// cell, weight 1) give the graph's vertices and their weights.
+std::vector<label> scotchCells2412(const io::Dictionary& dict, const PolyMesh& mesh, int nProcs,
+                                   const std::vector<label>& agglom = {}, const std::vector<double>& weights = {}) {
+    const label nCells = agglom.empty() ? mesh.nCells : static_cast<label>(weights.size());
+    const std::vector<std::vector<SCOTCH_Num>> nbr = coarseCellCells(mesh, agglom, nCells);
+    std::vector<SCOTCH_Num> xadj(1, 0), adj;
+    for (label c = 0; c < nCells; ++c) {
+        for (SCOTCH_Num n : nbr[static_cast<std::size_t>(c)]) adj.push_back(n);
+        xadj.push_back(static_cast<SCOTCH_Num>(adj.size()));
+    }
+    const io::Dictionary* coeffs = methodCoeffs(dict, "scotch");
+    std::string strategy;
+    if (coeffs) coeffs->readIfPresent("strategy", strategy);
+    std::vector<SCOTCH_Num> procWeights;
+    if (coeffs && coeffs->found("processorWeights")) {
+        for (double w : coeffs->get<std::vector<double>>("processorWeights"))
+            procWeights.push_back(static_cast<SCOTCH_Num>(w));
+        if (static_cast<int>(procWeights.size()) != nProcs)
+            throw std::runtime_error(coeffs->path() + "/processorWeights: " + std::to_string(procWeights.size()) +
+                                     " weights for " + std::to_string(nProcs) + " domains");
+    }
+    // domains + domainWeights: a tree-leaf target, a missing top level of
+    // nProcs/product domains (link weight 1) added in front.
+    std::vector<SCOTCH_Num> domains, domainWeights;
+    if (procWeights.empty() && coeffs && coeffs->found("domains") && coeffs->found("domainWeights")) {
+        std::vector<double> dw = coeffs->get<std::vector<double>>("domainWeights");
+        for (double d : coeffs->get<std::vector<double>>("domains")) domains.push_back(static_cast<SCOTCH_Num>(d));
+        if (dw.size() != domains.size())
+            throw std::runtime_error(coeffs->path() + ": domains and domainWeights differ in size");
+        SCOTCH_Num total = 1;
+        for (SCOTCH_Num d : domains) total *= d;
+        if (total < nProcs) {
+            if (nProcs % total)
+                throw std::runtime_error(coeffs->path() + "/domains: " + std::to_string(nProcs) +
+                                         " domains is not a multiple of their product " + std::to_string(total));
+            domains.insert(domains.begin(), nProcs / total);
+            dw.insert(dw.begin(), 1.0);
+        }
+        const double minW = *std::min_element(dw.begin(), dw.end());
+        for (double w : dw) domainWeights.push_back(static_cast<SCOTCH_Num>((w / minW - 1) + 1));
+    }
+    if (coeffs && coeffs->getOrDefault<bool>("writeGraph", false))
+        io::refuse("decomposePar", "scotchCoeffs writeGraph");
+    // Vertex weights: ((w/min - 1) + 1) truncated (no rescaling needed
+    // below the integer range), else 1 each.
+    std::vector<SCOTCH_Num> velo(static_cast<std::size_t>(nCells), 1);
+    if (!weights.empty()) {
+        const double minW = *std::min_element(weights.begin(), weights.end());
+        double sum = 0;
+        for (double w : weights) sum += w / minW;
+        if (minW <= 0 || sum > 0.9 * static_cast<double>(std::numeric_limits<SCOTCH_Num>::max()))
+            io::refuse("decomposePar", "scotch with non-positive or overflowing cell weights");
+        for (std::size_t i = 0; i < weights.size(); ++i) velo[i] = static_cast<SCOTCH_Num>((weights[i] / minW - 1) + 1);
+    }
+    SCOTCH_randomReset();
+    SCOTCH_Strat strat;
+    SCOTCH_stratInit(&strat);
+    if (!strategy.empty() && SCOTCH_stratGraphMap(&strat, strategy.c_str()) != 0) {
+        SCOTCH_stratExit(&strat);
+        throw std::runtime_error(dict.path() + "/scotchCoeffs/strategy: Scotch rejected \"" + strategy + "\"");
+    }
+    SCOTCH_Graph graph;
+    SCOTCH_graphInit(&graph);
+    const SCOTCH_Num dummy[2] = {0, 0};
+    int rc = SCOTCH_graphBuild(&graph, 0, nCells, nCells ? xadj.data() : dummy, nullptr, velo.data(), nullptr,
+                               static_cast<SCOTCH_Num>(adj.size()), adj.empty() ? dummy : adj.data(), nullptr);
+    if (rc == 0) rc = SCOTCH_graphCheck(&graph);
+    SCOTCH_Arch arch;
+    SCOTCH_archInit(&arch);
+    if (rc == 0)
+        rc = !procWeights.empty() ? SCOTCH_archCmpltw(&arch, nProcs, procWeights.data())
+             : !domains.empty()   ? SCOTCH_archTleaf(&arch, static_cast<SCOTCH_Num>(domains.size()), domains.data(),
+                                                     domainWeights.data())
+                                  : SCOTCH_archCmplt(&arch, nProcs);
+    // One Scotch thread: v2412 run on several threads gives a different
+    // split each run; on one (SCOTCH_PTHREAD_NUMBER=1) it is repeatable and
+    // this one.
+    SCOTCH_Context context;
+    SCOTCH_Graph bound;
+    SCOTCH_contextInit(&context);
+    SCOTCH_graphInit(&bound);
+    if (rc == 0) rc = SCOTCH_contextThreadSpawn(&context, 1, nullptr);
+    if (rc == 0) rc = SCOTCH_contextBindGraph(&context, &graph, &bound);
+    std::vector<SCOTCH_Num> part(static_cast<std::size_t>(std::max<label>(nCells, 1)), 0);
+    if (rc == 0) rc = SCOTCH_graphMap(&bound, &arch, &strat, part.data());
+    SCOTCH_graphExit(&bound);
+    SCOTCH_contextExit(&context);
+    SCOTCH_graphExit(&graph);
+    SCOTCH_stratExit(&strat);
+    SCOTCH_archExit(&arch);
+    if (rc != 0) throw std::runtime_error("scotch: SCOTCH_graphMap failed");
+    part.resize(static_cast<std::size_t>(nCells));
+    return std::vector<label>(part.begin(), part.end());
+}
+
 std::vector<label> scotchCells(const io::Dictionary& dict, const PolyMesh& mesh, int nProcs) {
     const label nCells = mesh.nCells;
     std::vector<SCOTCH_Num> xadj(static_cast<std::size_t>(nCells) + 1, 0), adj;
@@ -360,8 +507,99 @@ bool isCyclicType(const std::string& t) {
     return t == "cyclic" || t == "cyclicSlip" || t == "nonuniformTransformCyclic";
 }
 
+// decompositionConstraints::geometric::add: the faces the selection's
+// topoSetFaceSources pick are unblocked (removed from the blocked set);
+// with grow, every face of a cell with more than two unblocked faces too.
+void addGeometric2412(const io::Dictionary& c, const io::Dictionary& cc, const std::string& caseDir,
+                      const PolyMesh& mesh, const MeshGeometry& geo, const io::MeshExtras* extras, ConstraintSet& cs) {
+    const label nFaces = mesh.nFaces();
+    auto countUnblocked = [&] {
+        label n = 0;
+        for (char u : cs.unblocked) n += u ? 1 : 0;
+        return n;
+    };
+    const label before = countUnblocked();
+    std::ostringstream log;
+    TopoContext ctx;
+    ctx.mesh = &mesh;
+    ctx.extras = extras;
+    ctx.geometry = &geo;
+    ctx.polyMeshDir = (fs::path(caseDir) / "constant" / "polyMesh").string();
+    fs::path casePath = fs::absolute(caseDir).lexically_normal();
+    if (casePath.filename().empty()) casePath = casePath.parent_path();
+    for (const io::Entry* e : cc.subDict("selection").entries()) {
+        if (!e->isDict()) io::refuse("decomposePar", "geometric constraint: selection entry " + e->keyword());
+        const io::Dictionary& spec = e->dict();
+        std::string src = spec.get<std::string>("source");
+        const io::Dictionary& info = spec.isDict("sourceInfo") ? spec.subDict("sourceInfo") : spec;
+        if (src == "box") src = "boxToFace";
+        if (src == "sphere") src = "sphereToFace";
+        if (src == "cylinder") src = "cylinderToFace";
+        std::vector<char> selected;
+        if (src == "surface" || src == "searchableSurfaceToFace") {
+            // searchableSurfaceToFace: face centres inside a closed surface.
+            const std::string st =
+                info.getOrDefault<std::string>("surfaceType", info.getOrDefault<std::string>("surface", ""));
+            const std::string name = info.getOrDefault<std::string>("surfaceName", casePath.filename().string());
+            if (st == "disk" || st == "searchableDisk" || st == "plate" || st == "searchablePlate" || st == "plane" ||
+                st == "searchablePlane") {
+                const std::string full =
+                    st.rfind("searchable", 0) == 0
+                        ? st
+                        : "searchable" + std::string(1, static_cast<char>(std::toupper(st[0]))) + st.substr(1);
+                log << "--> FOAM Warning : \n    From Foam::searchableSurfaceToFace::searchableSurfaceToFace(const "
+                       "Foam::word&, const Foam::polyMesh&, const Foam::dictionary&)\n    in file "
+                       "topoSet/faceSources/searchableSurfaceToFace/searchableSurfaceToFace.C at line 157\n    \n"
+                       "The surface "
+                    << name << " (type: " << full << ") appears to be unclosed ... ignoring\n\n";
+                continue;
+            }
+            if (st != "triSurfaceMesh" && st != "closedTriSurfaceMesh")
+                io::refuse("decomposePar", "geometric constraint: surface type " + st);
+            const TriSurfaceData d =
+                readTriSurface((fs::path(caseDir) / "constant" / "triSurface" / name).string(), "decomposePar");
+            const std::vector<char> in = triSurfaceCalcInside(d, geo.faceCentres, "decomposePar");
+            log << "    Removing faces enclosed by surface '" << name << "' (type: " << st << ") ...\n";
+            for (label f = 0; f < nFaces; ++f)
+                if (in[static_cast<std::size_t>(f)]) cs.unblocked[static_cast<std::size_t>(f)] = 1;
+            continue;
+        }
+        if (src != "boxToFace" && src != "sphereToFace" && src != "cylinderToFace")
+            io::refuse("decomposePar", "geometric constraint: source " + src);
+        const std::string line = applyTopoSource(src, info, ctx, selected);
+        log << "    " << removingMessage(src, line) << "\n";
+        for (label f = 0; f < nFaces; ++f)
+            if (selected[static_cast<std::size_t>(f)]) cs.unblocked[static_cast<std::size_t>(f)] = 1;
+    }
+    label nChanged = countUnblocked() - before;
+    if (c.getOrDefault<bool>("grow", false)) {
+        // Cells with more than two unblocked faces: all their faces.
+        std::vector<label> nUn(static_cast<std::size_t>(mesh.nCells), 0);
+        for (label f = 0; f < nFaces; ++f) {
+            if (!cs.unblocked[static_cast<std::size_t>(f)]) continue;
+            ++nUn[static_cast<std::size_t>(mesh.owner[f])];
+            if (f < mesh.nInternalFaces()) ++nUn[static_cast<std::size_t>(mesh.neighbour[f])];
+        }
+        std::vector<char> more(static_cast<std::size_t>(nFaces), 0);
+        for (label f = 0; f < nFaces; ++f)
+            if (nUn[static_cast<std::size_t>(mesh.owner[f])] > 2 ||
+                (f < mesh.nInternalFaces() && nUn[static_cast<std::size_t>(mesh.neighbour[f])] > 2))
+                more[static_cast<std::size_t>(f)] = 1;
+        label nGrown = 0;
+        for (label f = 0; f < nFaces; ++f)
+            if (more[static_cast<std::size_t>(f)] && !cs.unblocked[static_cast<std::size_t>(f)]) {
+                cs.unblocked[static_cast<std::size_t>(f)] = 1;
+                ++nGrown;
+            }
+        log << "geometric : geometric constraint grow added " << nGrown << " faces\n";
+        nChanged += nGrown;
+    }
+    log << "geometric : geometric constraint added for " << nChanged << " faces\n";
+    cs.addLog += log.str();
+}
+
 ConstraintSet readConstraints2412(const io::Dictionary& dict, const std::string& caseDir, const PolyMesh& mesh,
-                                  const io::MeshExtras* extras) {
+                                  const MeshGeometry& geo, const io::MeshExtras* extras) {
     ConstraintSet cs;
     cs.unblocked.assign(static_cast<std::size_t>(mesh.nFaces()), 0);
     for (const char* k : {"preservePatches", "preserveFaceZones", "preserveBaffles", "singleProcessorFaceSets"})
@@ -388,12 +626,33 @@ ConstraintSet readConstraints2412(const io::Dictionary& dict, const std::string&
                       << wordResText(dictWordRes(cc, "zones")) << " on same processor\n";
         else if (type == "refinementHistory")
             std::cout << "refinementHistory : setting constraints to refinement history\n";
+        else if (type == "geometric")
+            std::cout << "geometric : adding " << cc.subDict("selection").entries().size()
+                      << " geometric constraints for faces\n";
+        else if (type == "preserveBaffles")
+            std::cout << "preserveBaffles : setting constraints to preserve baffles\n";
         if (type == "refinementHistory") {
             cs.addLog += "refinementHistory : reading refinementHistory from time \"constant\"\n";
             if (io::fileExists((fs::path(caseDir) / "constant/polyMesh/refinementHistory").string()) ||
                 io::fileExists((fs::path(caseDir) / "constant/polyMesh/refinementHistory.gz").string()))
                 io::refuse("decomposePar", "refinementHistory constraint with a refinement history");
             continue;  // no history: nothing constrained
+        }
+        if (type == "geometric") {
+            addGeometric2412(c, cc, caseDir, mesh, geo, extras, cs);
+            continue;
+        }
+        if (type == "preserveBaffles") {
+            // localPointRegion::findDuplicateFacePairs: boundary faces on the
+            // same points (none in a mesh without baffles).
+            std::map<std::vector<label>, label> seen;
+            for (label f = mesh.nInternalFaces(); f < mesh.nFaces(); ++f) {
+                std::vector<label> key(mesh.face(f), mesh.face(f) + mesh.faceSize(f));
+                std::sort(key.begin(), key.end());
+                if (!seen.emplace(std::move(key), f).second)
+                    io::refuse("decomposePar", "preserveBaffles constraint on a mesh with baffles");
+            }
+            continue;
         }
         ConstraintSet::Apply ap;
         if (type == "preservePatches") {
@@ -474,7 +733,7 @@ void applyConstraints2412(const ConstraintSet& cs, const PolyMesh& mesh, std::ve
 
 std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string& caseDir, const PolyMesh& mesh,
                                   const MeshGeometry& geo, int nProcs, std::string& methodName, bool parallel,
-                                  const io::MeshExtras* extras) {
+                                  const io::MeshExtras* extras, const std::string& region) {
     methodName = dict.get<std::string>(dict.found("decomposer") ? "decomposer" : "method");  // OpenFOAM 13: decomposer
     const label nCells = mesh.nCells;
     std::vector<label> proc(static_cast<std::size_t>(nCells), 0);
@@ -484,7 +743,7 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
     // each constraint applied.
     const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412 && !parallel;
     ConstraintSet cs;
-    if (esi2412) cs = readConstraints2412(dict, caseDir, mesh, extras);
+    if (esi2412) cs = readConstraints2412(dict, caseDir, mesh, geo, extras);
     std::cout << cs.addLog;
     if (nProcs == 1) return proc;
     if (cs.any) {
@@ -545,6 +804,14 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
                 regionProc.assign(static_cast<std::size_t>(nPts), 0);
                 hierarchicalSort(pts, &weights, n, ord, 0, 1, false, sizeTol, all, regionProc);
             }
+        } else if (methodName == "scotch") {
+#ifdef VELA_HAVE_SCOTCH
+            // decompositionMethod::decompose(mesh, fineToCoarse, ...): the
+            // regions' graph (calcCellCells) weighted by their cell counts.
+            regionProc = scotchCells2412(dict, mesh, nProcs, region, weights);
+#else
+            io::refuse("decomposePar", "method scotch needs VelaCFD built with Scotch");
+#endif
         } else {
             io::refuse("decomposePar", "method " + methodName + " with decomposition constraints");
         }
@@ -588,7 +855,9 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
         if (file.empty()) file = dict.get<std::string>("dataFile");
         std::string path = file;
         if (!fs::path(file).is_absolute()) {
-            path = (fs::path(caseDir) / "constant" / file).string();
+            // Read from the mesh's constant directory, constant/<region>
+            // for a region mesh.
+            path = (fs::path(caseDir) / "constant" / region / file).string();
             if (!io::fileExists(path) && !io::fileExists(path + ".gz")) path = (fs::path(caseDir) / file).string();
         }
         const auto labels = io::readSetLabels(path);
@@ -604,6 +873,7 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
     }
     if (methodName == "scotch") {
 #ifdef VELA_HAVE_SCOTCH
+        if (esi2412) return scotchCells2412(dict, mesh, nProcs);
         return scotchCells(dict, mesh, nProcs);
 #else
         io::refuse("decomposePar",
@@ -617,8 +887,18 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
                    "with coeffs { n (nx ny nz); } for a geometric split.");
 }
 
+std::vector<std::vector<label>> stitchedNonConformalPolyFaces(const PolyMesh& mesh) {
+    std::vector<std::vector<label>> out(mesh.patches.size());
+    const MeshGeometry g = computeGeometry(mesh);
+    if (!g.stitch) return out;
+    for (std::size_t q = 0; q < out.size() && q < g.stitch->polyFaces.size(); ++q)
+        out[q].assign(g.stitch->polyFaces[q].begin(), g.stitch->polyFaces[q].end());
+    return out;
+}
+
 std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extras, const std::vector<label>& cellProc,
-                                int nProcs, const std::vector<std::vector<label>>* ncPolyFaces) {
+                                int nProcs, const std::vector<std::vector<label>>* ncPolyFaces,
+                                const std::vector<std::vector<label>>* mappedNbrProc) {
     const label nInt = mesh.nInternalFaces();
     const std::size_t nPatches = mesh.patches.size();
     std::vector<ProcMesh> out(static_cast<std::size_t>(nProcs));
@@ -704,8 +984,9 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
                 procsOf[q].insert(cellProc[mesh.owner[mesh.patches[q].start + i]]);
         for (std::size_t q = 0; q < nPatches; ++q) {
             const std::string t = ncType(q);
-            if (t == "nonConformalMappedWall")
-                io::refuse("decomposePar", "non-conformal mapped walls (patch " + mesh.patches[q].name + ")");
+            if (t == "nonConformalMappedWall" && (!mappedNbrProc || q >= mappedNbrProc->size() ||
+                                                  (*mappedNbrProc)[q].size() != (*ncPolyFaces)[q].size()))
+                throw std::runtime_error("patch " + mesh.patches[q].name + ": no neighbour region decomposition");
             if (t != "nonConformalCyclic") continue;
             ncPartner[q] = patchIndex(ncEntry(q, "neighbourPatch"));
             if (ncPartner[q] < 0)
@@ -834,18 +1115,15 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
                 patch.type = np.type;
                 info.name = np.name;
                 info.type = np.type;
-                // (OpenFOAM 13 writes the word list with its type.)
-                info.dict.setText("inGroups",
-                                  std::string(io::foundationDialect() ? "List<word> " : "") + "1(" + np.type + ")");
+                // (OpenFOAM 13 writes the word list with its type; OpenFOAM
+                // 14 puts processor patches in no group.)
+                if (io::foundationVersion() < 14)
+                    info.dict.setText("inGroups",
+                                      std::string(io::foundationDialect() ? "List<word> " : "") + "1(" + np.type + ")");
                 info.dict.setText("matchTolerance", "0.0001");
-                if (io::foundationDialect()) {
-                    // OpenFOAM 13 writes no transform for processor patches;
-                    // its processorCyclic entries (tag) are not known here.
-                    if (np.refer >= 0 && np.type == "processorCyclic")
-                        io::refuse("decomposePar", "patch " + np.name +
-                                                       ": processorCyclic patches of an OpenFOAM 13 case are not "
-                                                       "supported yet");
-                } else {
+                if (!io::foundationDialect()) {
+                    // (OpenFOAM 13 writes no transform for processor
+                    // patches, processorCyclic ones included.)
                     // processorCyclic: the referred cyclic's transform type.
                     std::string transform = "unknown";
                     if (np.refer >= 0 && static_cast<std::size_t>(np.refer) < extras.patches.size())
@@ -855,8 +1133,16 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
                 info.dict.setText("myProcNo", std::to_string(p));
                 info.dict.setText("neighbProcNo", std::to_string(np.nbr));
                 if (np.refer >= 0) info.dict.setText("referPatch", mesh.patches[np.refer].name);
-                if (np.type == "nonConformalProcessorCyclic")
+                if (np.type == "nonConformalProcessorCyclic") {
                     info.dict.setText("originalPatch", ncEntry(static_cast<std::size_t>(np.refer), "originalPatch"));
+                    // The mesh itself too (the refined mesh of a decomposed
+                    // run is split in memory), with a moving couple's flag.
+                    const Patch& rp = mesh.patches[static_cast<std::size_t>(np.refer)];
+                    patch.coupling.referPatch = rp.name;
+                    patch.coupling.originalPatch = rp.coupling.originalPatch;
+                    patch.coupling.neighbProcNo = static_cast<int>(np.nbr);
+                    patch.coupling.stitchMoving = rp.coupling.stitchMoving;
+                }
             }
             patch.start = ranges[q].first;
             patch.size = ranges[q].second;
@@ -925,6 +1211,7 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
             pm.ncFaces.assign(pm.mesh.patches.size(), {});
             pm.ncPolyFaces.assign(pm.mesh.patches.size(), {});
             pm.ncAcross.assign(pm.mesh.patches.size(), {});
+            pm.ncProcOffsets.assign(pm.mesh.patches.size(), {});
         }
         auto procPatch = [&](label p, label nbr, label q) -> label {
             const ProcMesh& pm = out[p];
@@ -960,6 +1247,25 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
                     const label a = cellProc[mesh.owner[f]], b = cellProc[mesh.owner[g]];
                     add(a, procPatch(a, b, static_cast<label>(q)), static_cast<label>(k), f, mesh.owner[g]);
                     add(b, procPatch(b, a, nq), static_cast<label>(k), g, mesh.owner[f]);
+                }
+            } else if (t == "nonConformalMappedWall") {
+                // domainDecomposition::decomposeNonConformalMappedWallAddressing:
+                // on each processor, the faces in blocks by the neighbour
+                // region's processor, each block in the complete patch's order.
+                const auto& v = faces(q);
+                const auto& nbrProc = (*mappedNbrProc)[q];
+                std::vector<std::vector<std::vector<label>>> blocks(
+                    static_cast<std::size_t>(nProcs),
+                    std::vector<std::vector<label>>(static_cast<std::size_t>(nProcs)));
+                for (std::size_t k = 0; k < v.size(); ++k)
+                    blocks[static_cast<std::size_t>(cellProc[mesh.owner[v[k]]])][static_cast<std::size_t>(nbrProc[k])]
+                        .push_back(static_cast<label>(k));
+                for (int p = 0; p < nProcs; ++p) {
+                    auto& offsets = out[p].ncProcOffsets[q];
+                    for (const auto& b : blocks[static_cast<std::size_t>(p)]) {
+                        offsets.push_back(static_cast<label>(out[p].ncFaces[q].size()));
+                        for (const label k : b) add(p, static_cast<label>(q), k, v[static_cast<std::size_t>(k)], -1);
+                    }
                 }
             } else if (t == "nonConformalError") {
                 const auto& v = faces(q);

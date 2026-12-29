@@ -411,7 +411,9 @@ void CellSelection::readZone(const std::string& zone, const std::string& where, 
 
 FvOption::FvOption(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
     : name_(std::move(name)), type_(std::move(type)), dict_(&dict), coeffs_(&dict), host_(host) {
-    if (const io::Dictionary* c = dict.findDict(type_ + "Coeffs")) coeffs_ = c;
+    // <type>Coeffs, else the model's own dictionary; OpenFOAM 14
+    // (optionalTypeDict) looks for a `<type> { }` sub-dictionary first.
+    coeffs_ = &io::modelTypeDict(dict, type_);
     dict.readIfPresent("active", active_);
     // OpenFOAM loads the implementations from `libs`; VelaCFD has its own.
     dict.findEntry("libs");
@@ -959,8 +961,10 @@ public:
         }
         coeffs().readIfPresent("relaxation", relaxation_);
         flowDir_ = Ubar_ / mag(Ubar_);
-        const fs::path props =
-            fs::path(host.caseDir) / host.startTime / host.region / "uniform" / (name_ + "Properties");
+        // OpenFOAM reads <time>/uniform/<name>Properties from the time path,
+        // without the region: a region case writes it under <time>/<region>/uniform
+        // and so starts a restart from the initial gradient (all releases).
+        const fs::path props = fs::path(host.caseDir) / host.startTime / "uniform" / (name_ + "Properties");
         if (fs::exists(props)) {
             io::ParseOptions po;
             po.caseDir = host.caseDir;
@@ -1053,6 +1057,8 @@ private:
 
 std::vector<std::string> supportedFvOptionTypes() {
     return {"scalarSemiImplicitSource",
+            "foundationPhaseChange",
+            "foundationPopulationBalanceSource",
             "vectorSemiImplicitSource",
             "scalarFixedValueConstraint",
             "vectorFixedValueConstraint",
@@ -1199,6 +1205,10 @@ void FvOptions::build(const io::Dictionary& options, const std::string& where) {
             o = makeTopOSourceOption(n, type, d, host_);
         } else if (type == "meanVelocityForce" || type == "patchMeanVelocityForce") {
             o = std::make_unique<MeanVelocityForce>(n, type, d, host_);
+        } else if (type == "foundationPhaseChange" || type == "foundationPopulationBalanceSource") {
+            // OpenFOAM 13 multiphaseEuler phase change models: the Euler
+            // solver reads and applies them; the option adds nothing.
+            o = std::make_unique<FvOption>(n, type, d, host_);
         } else {
             o = makeEnergyOption(n, type, d, host_);
             if (!o) o = makeSourceOption(n, type, d, host_);
@@ -1221,9 +1231,9 @@ void FvOptions::build(const io::Dictionary& options, const std::string& where) {
         const bool movingGeometric =
             std::any_of(moving.begin(), moving.end(), [](const CellSelection* m) { return !m->cellTypeSelection(); });
         if (movingGeometric) {
-            static const char* const movable[] = {
-                "scalarSemiImplicitSource",   "vectorSemiImplicitSource",   "symmTensorSemiImplicitSource",
-                "scalarFixedValueConstraint", "vectorFixedValueConstraint", "symmTensorFixedValueConstraint"};
+            static const char* const movable[] = {"scalarSemiImplicitSource",     "vectorSemiImplicitSource",
+                                                  "symmTensorSemiImplicitSource", "scalarFixedValueConstraint",
+                                                  "vectorFixedValueConstraint",   "symmTensorFixedValueConstraint"};
             bool ok = false;
             for (const char* m : movable) ok = ok || type == m;
             if (!ok)

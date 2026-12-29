@@ -48,6 +48,22 @@ std::vector<scalar> faceSweptVolumes(const PolyMesh& mesh, const std::vector<Vec
     return sv;
 }
 
+MeshGeometry computeGeometry(const PolyMesh& mesh) {
+    MeshGeometry g = computePolyGeometry(mesh);
+    stitchNonConformalCouples(mesh, g);
+    // v2412 createAMIFaces: the split faces' areas (the cells above keep
+    // the raw geometry of the copies, as v2412's fvGeometryScheme builds
+    // them before cyclicAMIPolyPatch::restoreScaledGeometry).
+    for (const Patch& p : mesh.patches) {
+        const std::vector<Vec3>& a = p.coupling.amiFaceAreas;
+        if (a.empty()) continue;
+        if (static_cast<label>(a.size()) != p.size)
+            throw std::logic_error("computeGeometry: patch " + p.name + ": split AMI face areas do not match");
+        for (label i = 0; i < p.size; ++i) g.faceAreas[p.start + i] = a[i];
+    }
+    return g;
+}
+
 MeshGeometry computePolyGeometry(const PolyMesh& mesh) { return computePolyGeometry(mesh, mesh.points.data()); }
 
 MeshGeometry computePolyGeometry(const PolyMesh& mesh, const Vec3* points) {
@@ -77,21 +93,32 @@ MeshGeometry computePolyGeometry(const PolyMesh& mesh, const Vec3* points) {
     // (OpenFOAM primitiveMeshCellCentresAndVols). v1912 keeps the sign of
     // each pyramid: a pyramid turned inside out (a face that a moving mesh
     // has sheared past the face-centre average) counts negatively.
+    // Each cell's faces, owned ones first, each group in face order (the
+    // order one loop over the owners, then one over the neighbours, adds
+    // them in), so the cells can be summed on several threads.
+    const label nIF = mesh.nInternalFaces();
+    std::vector<std::size_t> cStart(static_cast<std::size_t>(nC) + 1, 0);
+    for (label f = 0; f < nF; ++f) ++cStart[static_cast<std::size_t>(mesh.owner[f]) + 1];
+    for (label f = 0; f < nIF; ++f) ++cStart[static_cast<std::size_t>(mesh.neighbour[f]) + 1];
+    for (label c = 0; c < nC; ++c) cStart[c + 1] += cStart[c];
+    std::vector<label> cFace(cStart[static_cast<std::size_t>(nC)]);  // f owned, -1 - f as neighbour
+    {
+        std::vector<std::size_t> fill(cStart.begin(), cStart.end() - 1);
+        for (label f = 0; f < nF; ++f) cFace[fill[static_cast<std::size_t>(mesh.owner[f])]++] = f;
+        for (label f = 0; f < nIF; ++f) cFace[fill[static_cast<std::size_t>(mesh.neighbour[f])]++] = -1 - f;
+    }
     std::vector<Vec3> cEst(nC, Vec3{});
-    std::vector<label> nCellFaces(nC, 0);
-    for (label f = 0; f < nF; ++f) {
-        cEst[mesh.owner[f]] += g.faceCentres[f];
-        ++nCellFaces[mesh.owner[f]];
-    }
-    for (label f = 0; f < mesh.nInternalFaces(); ++f) {
-        cEst[mesh.neighbour[f]] += g.faceCentres[f];
-        ++nCellFaces[mesh.neighbour[f]];
-    }
-    for (label c = 0; c < nC; ++c) cEst[c] /= scalar(std::max<label>(nCellFaces[c], 1));
+    hostParallelFor(nC, [&](label c) {
+        Vec3 sum{};
+        for (std::size_t i = cStart[c]; i < cStart[c + 1]; ++i) {
+            const label e = cFace[i];
+            sum += g.faceCentres[e >= 0 ? e : -1 - e];
+        }
+        cEst[c] = sum / scalar(std::max<label>(static_cast<label>(cStart[c + 1] - cStart[c]), 1));
+    });
 
     // Each face's two pyramids (owner, neighbour) in parallel, then summed
     // into the cells in face order, as one loop over the faces would.
-    const label nIF = mesh.nInternalFaces();
     std::vector<scalar> pyrO(static_cast<std::size_t>(nF)), pyrN(static_cast<std::size_t>(nIF));
     std::vector<Vec3> pcO(static_cast<std::size_t>(nF)), pcN(static_cast<std::size_t>(nIF));
     hostParallelFor(nF, [&](label f) {
@@ -105,40 +132,27 @@ MeshGeometry computePolyGeometry(const PolyMesh& mesh, const Vec3* points) {
             pcN[f] = scalar(0.75) * Cf + scalar(0.25) * cEst[n];
         }
     });
-    for (label f = 0; f < nF; ++f) {
-        const label o = mesh.owner[f];
-        g.cellCentres[o] += pyrO[f] * pcO[f];
-        g.cellVolumes[o] += pyrO[f];
-    }
-    for (label f = 0; f < nIF; ++f) {
-        const label n = mesh.neighbour[f];
-        g.cellCentres[n] += pyrN[f] * pcN[f];
-        g.cellVolumes[n] += pyrN[f];
-    }
-    for (label c = 0; c < nC; ++c) {
-        if (std::abs(g.cellVolumes[c]) > vSmall) {
-            g.cellCentres[c] /= g.cellVolumes[c];
-        } else {
-            g.cellCentres[c] = cEst[c];
+    hostParallelFor(nC, [&](label c) {
+        Vec3 cc{};
+        scalar v = 0;
+        for (std::size_t i = cStart[c]; i < cStart[c + 1]; ++i) {
+            const label e = cFace[i];
+            if (e >= 0) {
+                cc += pyrO[e] * pcO[e];
+                v += pyrO[e];
+            } else {
+                cc += pyrN[-1 - e] * pcN[-1 - e];
+                v += pyrN[-1 - e];
+            }
         }
-        g.cellVolumes[c] *= scalar(1) / scalar(3);
-    }
-    return g;
-}
-
-MeshGeometry computeGeometry(const PolyMesh& mesh) {
-    MeshGeometry g = computePolyGeometry(mesh);
-    stitchNonConformalCouples(mesh, g);
-    // v2412 createAMIFaces: the split faces' areas (the cells above keep
-    // the raw geometry of the copies, as v2412's fvGeometryScheme builds
-    // them before cyclicAMIPolyPatch::restoreScaledGeometry).
-    for (const Patch& p : mesh.patches) {
-        const std::vector<Vec3>& a = p.coupling.amiFaceAreas;
-        if (a.empty()) continue;
-        if (static_cast<label>(a.size()) != p.size)
-            throw std::logic_error("computeGeometry: patch " + p.name + ": split AMI face areas do not match");
-        for (label i = 0; i < p.size; ++i) g.faceAreas[p.start + i] = a[i];
-    }
+        if (std::abs(v) > vSmall) {
+            cc /= v;
+        } else {
+            cc = cEst[c];
+        }
+        g.cellCentres[c] = cc;
+        g.cellVolumes[c] = v * (scalar(1) / scalar(3));
+    });
     return g;
 }
 

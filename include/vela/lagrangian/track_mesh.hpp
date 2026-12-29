@@ -79,6 +79,15 @@ public:
     // its patch's AMI ownership (TrackMeshView::amiCand*); empty to clear.
     void setAmiCandidates(const std::vector<label>& offsets, const std::vector<label>& faces,
                           const std::vector<label>& owner, const std::vector<scalar>& fraction);
+    // OpenFOAM 13 non-conformal couple crossing (TrackMeshView::nccOffsets
+    // ... nccTargetFace); offsets empty to clear.
+    struct NonConformalRays {
+        std::vector<label> offsets, targets;  // per boundary face: target indices
+        std::vector<label> targetOffsets;     // per target: its polygon's points
+        std::vector<Vec3> targetOld, targetNew;
+        std::vector<label> targetCell, targetFace;
+    };
+    void setNonConformalRays(const NonConformalRays& r);
     // particle::stepFractionSpan of the current sub-cycle ((0, 1) outside).
     void setStepFractionSpan(scalar start, scalar scale) const {
         spanStart_ = start;
@@ -96,6 +105,10 @@ private:
     // OpenFOAM 13 (Foundation geometry): the old cell centres are the
     // mesh's cell centres before the motion (polyMesh::oldCellCentres).
     std::vector<Vec3> prevCentres_;
+    // The points of the last movePoints, and whether its centres were the
+    // geometry's (OpenFOAM 13): the next move's old points and centres.
+    std::vector<Vec3> lastPointsHost_;
+    bool lastMoved_ = false;
     Array<Vec3> oldPoints_, ccOld_, ccNew_;
     std::vector<label> amiReceiveHost_;
     mutable scalar spanStart_ = 0, spanScale_ = 1;
@@ -104,6 +117,9 @@ private:
     Array<label> amiCandOffsets_, amiCandFaces_, amiOwner_;
     std::vector<scalar> amiFractionHost_;
     Array<scalar> amiFraction_;
+    NonConformalRays nccHost_;
+    Array<label> nccOffsets_, nccTargets_, nccTargetOffsets_, nccTargetCell_, nccTargetFace_;
+    Array<Vec3> nccTargetOld_, nccTargetNew_;
     const PolyMesh& mesh_;
     const MeshGeometry& geometry_;
     std::vector<label> cellOffsetsHost_, cellFacesHost_, tetBaseHost_, facePatchHost_;

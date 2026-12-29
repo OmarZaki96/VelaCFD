@@ -264,6 +264,12 @@ public:
     void add(const VolField<scalar>& f);
     // Registers f under another name (a phase density as thermo:rho.<phase>).
     void add(const std::string& name, const VolField<scalar>& f) { scalars_[name] = &f; }
+    // A field computed when it is looked up (OpenFOAM 13's stored thermo
+    // fields that VelaCFD derives, kappa.<phase>): scalarField(name) calls
+    // f when no field of that name is registered.
+    void addComputed(const std::string& name, std::function<const VolField<scalar>*()> f) {
+        computedScalars_[name] = std::move(f);
+    }
     void add(const VolField<Vec3>& f);
     void add(const SurfaceField<scalar>& f);
     void add(const std::string& name, const SurfaceField<scalar>& f) { surfaces_[name] = &f; }
@@ -328,6 +334,15 @@ public:
     // turbulence on all boundary faces (wallHeatTransfer). Unset without.
     void setBoundaryKappaEff(std::function<Array<scalar>()> f) { boundaryKappaEff_ = std::move(f); }
     const std::function<Array<scalar>()>& boundaryKappaEff() const { return boundaryKappaEff_; }
+    // The wall heat flux of one phase of a multiphase solver (OpenFOAM 13's
+    // multiphaseEuler wallHeatFlux with "phase"): q = coef snGrad(field) on
+    // the boundary faces, the phase's thermophysical transport. Fills coef
+    // (all boundary faces) and field; false for an unknown phase, throws for
+    // a phase whose transport it does not cover. Unset without phases.
+    using PhaseWallHeatFluxFn =
+        std::function<bool(const std::string& phase, Array<scalar>& coef, const VolField<scalar>*& field)>;
+    void setPhaseWallHeatFlux(PhaseWallHeatFluxFn f) { phaseWallHeatFlux_ = std::move(f); }
+    const PhaseWallHeatFluxFn& phaseWallHeatFlux() const { return phaseWallHeatFlux_; }
     // Effective dynamic viscosity mu + rho*nut of the solver's thermo and
     // turbulence on all boundary faces (OpenFOAM's turbulence->muEff(patchi),
     // read by semiPermeableBaffleMassFraction). Unset without a thermo.
@@ -401,6 +416,7 @@ private:
     std::string dataDir_, startTimeName_;
     const io::Dictionary* thermoDict_ = nullptr;
     std::function<Array<scalar>()> boundaryCp_, boundaryKappaEff_, boundaryMuEff_;
+    PhaseWallHeatFluxFn phaseWallHeatFlux_;
     SpeciesFieldsFn speciesFields_;
     SpecieThermo specieThermo_;
     std::map<std::string, BoundaryArrayFn> boundaryArrays_;
@@ -426,6 +442,7 @@ private:
     long long timeIndex_ = 0;
     std::string timeName_ = "0";
     std::map<std::string, const VolField<scalar>*> scalars_;
+    std::map<std::string, std::function<const VolField<scalar>*()>> computedScalars_;
     std::map<std::string, const VolField<Vec3>*> vectors_;
     std::map<std::string, std::array<double, 7>> modelSources_;
     std::map<std::string, const SurfaceField<scalar>*> surfaces_;
@@ -469,9 +486,20 @@ public:
     // ghost ghostOffset), used by fillGhosts and by the matrices' row
     // products (LduAddressing halo).
     void setProcessorHalo(std::shared_ptr<const parallel::ProcessorHalo> halo, label ghostOffset);
+    // Decomposed runs: the processor faces' ghost slots [first, first + n)
+    // (first counted after nCells), and the exchange of one scalar per
+    // processor face: recv[s] = the value the neighbouring process sent
+    // for the same face (send and recv: n values, backend memory). As
+    // OpenFOAM's coupledNeighbourField of a surface field. Collective.
+    label processorGhostStart() const { return haloOffset_; }
+    label nProcessorGhosts() const;
+    void exchangeProcessorFaces(const scalar* send, scalar* recv) const;
     // Decomposed runs with cyclicAMI patches split between processes: the
     // halo of their ghosts (call after setProcessorHalo, if any).
     void setAmiHalo(std::shared_ptr<const parallel::AmiHalo> halo);
+    // The ghost slots the processor halo fills: first slot (from
+    // nCells()) and count (0 when not decomposed).
+    label processorGhostOffset() const { return haloOffset_; }
     label nFaces() const { return mesh_.nFaces(); }
     label nInternalFaces() const { return mesh_.nInternalFaces(); }
     label nBoundaryFaces() const { return mesh_.nFaces() - mesh_.nInternalFaces(); }
@@ -538,6 +566,7 @@ private:
     std::uint64_t lduFacesVersion_ = ~std::uint64_t(0);
     std::shared_ptr<const parallel::ProcessorHalo> halo_;
     label haloOffset_ = 0;
+    mutable std::shared_ptr<const parallel::ProcessorHalo> faceHalo_;
     std::shared_ptr<const parallel::AmiHalo> amiHalo_;
     void setLduHalo();
     Array<scalar> boundaryActive_;
@@ -547,6 +576,7 @@ private:
     bool solveDir_[3] = {true, true, true};
     mutable FieldRegistry registry_;
     mutable std::map<label, std::pair<Tensor, Tensor>> wedgeCache_;
+    std::uint64_t wedgeCacheTopology_ = 0;  // the mesh topology the wedge transforms belong to
     struct GhostPin {
         std::size_t offset = 0;  // bytes from the array start
         Array<unsigned char> values;
