@@ -11,6 +11,7 @@
 #include <map>
 #include <new>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <type_traits>
 #include <unordered_map>
@@ -29,6 +30,9 @@
 
 #include <cerrno>
 #include <string>
+#endif
+#if defined(__GLIBC__)
+#include <malloc.h>
 #endif
 
 #include "vela/core/exec.hpp"
@@ -194,6 +198,25 @@ void* allocateImpl(std::size_t bytes) {
 #else
     // 256-byte alignment matches cudaMalloc and keeps vector loads aligned.
     const std::size_t rounded = (bytes + 255) / 256 * 256;
+    // A solver step makes thousands of temporary fields. glibc maps each
+    // block above 128 kB fresh from the system and unmaps it on free, so
+    // every temporary paid page faults on first touch (10-20% of a step on
+    // large meshes). Blocks up to 32 MB now come from the heap, which keeps
+    // up to 1 GB of freed memory for reuse. Unchanged when the user sets
+    // MALLOC_MMAP_THRESHOLD_ / MALLOC_TRIM_THRESHOLD_; VELA_MALLOC_TUNE=0 off.
+    static const bool tuned = [] {
+#if defined(__GLIBC__)
+        const char* e = std::getenv("VELA_MALLOC_TUNE");
+        if (e && std::string(e) == "0") return false;
+        if (std::getenv("MALLOC_MMAP_THRESHOLD_") || std::getenv("MALLOC_TRIM_THRESHOLD_")) return false;
+        mallopt(M_MMAP_THRESHOLD, 32 << 20);
+        mallopt(M_TRIM_THRESHOLD, 1 << 30);
+        return true;
+#else
+        return false;
+#endif
+    }();
+    (void)tuned;
     const bool cached = vela::detail::autoGraphEnabled();
     // Debugging aid: VELA_POISON_ALLOC=1 fills new and reused memory with
     // all-ones bytes (NaN as floating point), so reads of unset values show up.
