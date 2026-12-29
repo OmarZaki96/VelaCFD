@@ -1112,6 +1112,11 @@ void CompressibleSolver::readCrankNicolsonMaps() {
     if (p_->name() != "p") scalars.push_back("ddt0(" + p_->name() + ")");
     for (const auto& [name, f] : ctx_->registry().scalarFields())
         if (f && f->name() == name) scalars.push_back("ddt0(rho," + name + ")");
+    // The species (multicomponent thermo), which are not in the registry.
+    for (label i = 0; i < thermo_->nSpecies(); ++i) {
+        const std::string key = "ddt0(rho," + thermo_->Y(i).name() + ")";
+        if (std::find(scalars.begin(), scalars.end(), key) == scalars.end()) scalars.push_back(key);
+    }
     for (const std::string& key : scalars) {
         if (!case_.hasField(key, t)) continue;
         CnDdt0<scalar>& z = cnScalar_[key];
