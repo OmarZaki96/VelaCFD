@@ -560,8 +560,8 @@ check "$C" 0.04 U p cellTypes
 
 # leastSquares and cellLimited take the overset patch's neighbour value,
 # which is zero (oversetFvPatchField::patchNeighbourField).
-C="$WORK/rotatingSquareLeastSquares"
-echo "== rotatingSquareLeastSquares"
+C="$WORK/rotatingSquareLeastSquaresLimitedLinear"
+echo "== rotatingSquareLeastSquaresLimitedLinear"
 rotatingSquare "$C" "Gauss limitedLinear 1" 2 Euler "cellLimited leastSquares 1"
 run "$C" overPimpleDyMFoam
 check "$C" 0.04 U p cellTypes

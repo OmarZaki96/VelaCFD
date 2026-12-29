@@ -1179,6 +1179,34 @@ void codedPatchLog2412(const io::FieldData& f, const std::string& path, int proc
     }
 }
 
+// An entry of a list of lists re-read and re-written as OpenFOAM does:
+// labels as they are; a scalar component without a decimal point or an
+// exponent is read as a label ("-0" becomes 0), any other is written back
+// at the write precision.
+std::string rewriteListEntry(const std::string& x, bool labels, int precision) {
+    if (labels) return x;
+    static const std::regex number(R"([-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?)");
+    std::string out;
+    std::size_t last = 0;
+    for (auto it = std::sregex_iterator(x.begin(), x.end(), number); it != std::sregex_iterator(); ++it) {
+        const std::smatch& m = *it;
+        const auto pos = static_cast<std::size_t>(m.position(0));
+        // The list size before "(" is a label too.
+        const std::size_t end = pos + static_cast<std::size_t>(m.length(0));
+        out += x.substr(last, pos - last);
+        const std::string tok = m.str(0);
+        if (end < x.size() && x[end] == '(') {
+            out += tok;
+        } else if (tok.find_first_of(".eE") == std::string::npos) {
+            out += std::to_string(std::stoll(tok));
+        } else {
+            io::appendScalar(out, std::strtod(tok.c_str(), nullptr), precision);
+        }
+        last = end;
+    }
+    return out + x.substr(last);
+}
+
 // A CompactIOField (collision records, class <type>FieldField) as
 // written in ASCII: N ( <item> ... ), each item a list "n(...)" or a
 // uniform "n{...}"; the items, verbatim.
@@ -1532,6 +1560,7 @@ void decomposeCloud2412(const fs::path& cloudDir, const std::string& cloud, cons
             fieldClasses.count(cls.substr(0, cls.size() - 5))) {
             if (!asciiHeader(e.path())) io::refuse(tool, "binary cloud files (" + e.path().string() + ")");
             std::vector<std::string> items = compactFieldItems(e.path(), tool);
+            for (std::string& x : items) x = rewriteListEntry(x, cls == "labelFieldField", opts.precision);
             if (items.size() != n) throw std::runtime_error(e.path().string() + ": not one list per particle");
             compactFields.push_back({name, cls, std::move(items)});
             continue;
@@ -1880,7 +1909,8 @@ bool reconstructCloud2412(const std::string& cloud, const PolyMesh& mesh, const 
                 if (!fs::exists(f, ec)) continue;
                 if (classOf(f) != c) io::refuse(tool, f.string() + ": cloud field class differs between processors");
                 if (!asciiHeader(f)) io::refuse(tool, "binary cloud files (" + f.string() + ")");
-                for (std::string& x : fieldFieldItems(f)) items.push_back(std::move(x));
+                for (const std::string& x : fieldFieldItems(f))
+                    items.push_back(rewriteListEntry(x, c == "labelFieldField", opts.precision));
             }
             const std::string body = compactFieldText(items);
             io::writeFileContents((outDir / name).string(),
