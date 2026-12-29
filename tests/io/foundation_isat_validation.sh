@@ -25,6 +25,10 @@
 # MAKE_REFERENCE=13 (or 14) with that OpenFOAM sourced rewrites its stored
 # results.
 #
+# VELA_ISAT_SPEED=1 also times the table against direct chemistry on a methane
+# flame (foundation_isat_speed.py; VELA_CHEMKIN_DIR holds the mechanism, else
+# it is taken from Ubuntu's openfoam-examples package). It judges nothing.
+#
 # Usage: tests/io/foundation_isat_validation.sh <build-dir> [work-dir]
 
 set -eo pipefail
@@ -80,6 +84,18 @@ if python3 "$CASE" compare "$c" "$DATA/grow13.json.gz" "$TOL" > "$c/compare.log"
     echo "must-fail control PASSED: the comparison cannot see one more growth per record"; fail=1
 else
     echo "PASS must-fail control (one more growth per record)"
+fi
+
+if [ "${VELA_ISAT_SPEED:-0}" = 1 ]; then
+    if [ -z "${VELA_CHEMKIN_DIR:-}" ]; then
+        mkdir -p "$WORK/examples"
+        (cd "$WORK/examples" && apt-get download openfoam-examples > log.apt 2>&1 && dpkg-deb -x openfoam-examples*.deb .) ||
+            { cat "$WORK/examples/log.apt"; exit 1; }
+        VELA_CHEMKIN_DIR=$(dirname "$(find "$WORK/examples" -path '*DLR_A_LTS/chemkin/grimech30.dat*' | head -n 1)")
+        if [ -f "$VELA_CHEMKIN_DIR/grimech30.dat.gz" ]; then gunzip "$VELA_CHEMKIN_DIR"/*.gz; fi
+    fi
+    python3 "$HERE/foundation_isat_speed.py" "$BUILD/vela" "$VELA_CHEMKIN_DIR" "$WORK" 64 40
+    python3 "$HERE/foundation_isat_speed.py" "$BUILD/vela" "$VELA_CHEMKIN_DIR" "$WORK" 200 16 direct ISAT ISAT+DAC
 fi
 
 [ "$fail" = 0 ] && echo "== foundation ISAT (OpenFOAM 13 and 14 chemistry table) validation: PASS" ||
