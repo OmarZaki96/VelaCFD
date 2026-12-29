@@ -641,7 +641,16 @@ On large meshes with several threads the parallel multicolour sweeps win
 default switches to the multicolour order from 25k cells. A matrix whose faces are
 not in OpenFOAM's order keeps the multicolour factorisation. GPU builds
 always use the multicolour order. The two orders give results that differ
-within the solver tolerances. The natural order runs the same code as the
+within the solver tolerances, but a solve that stops after one sweep is
+not held to a tolerance: a `maxIter 1` smoother solve, such as the
+alpha.water predictor of a VoF case (`MULESCorr yes`), then differs by the
+sweep order itself. On the OpenFOAM 13 DTCHullMoving tutorial (850k cells,
+so multicolour by default even on a CPU build) that left the fields
+2e-3 off in the cells near the free surface, against OpenFOAM's own
+round-off of 1e-8; with
+`VELA_NATURAL_DIC=1` the run matched OpenFOAM to its own round-off
+(U 4.5e-9). To reproduce OpenFOAM's sweeps on such a case, run a CPU build
+with `VELA_NATURAL_DIC=1`; a GPU build cannot sweep in that order. The natural order runs the same code as the
 fvSolution name `sequentialDIC`, so the two give identical results on CPU
 builds; `sequentialDILU` sweeps forward in neighbour order, as OpenFOAM's
 DILU does, which rounds slightly differently. The natural order also avoids
@@ -650,8 +659,13 @@ a failure of the colour order: on the rhoPimpleFoam RAS cavity refined to
 OpenFOAM converges.
 
 The same default runs the `GaussSeidel` and `symGaussSeidel` sweeps of
-`smoothSolver` in natural cell order, one cell after another, as OpenFOAM
-does. On the v1912 pimpleFoam pitzDaily tutorial refined to 49k cells the
+`smoothSolver`, and the Gauss-Seidel smoothing of `GAMG` on every level
+(decided by the fine matrix's size), in natural cell order, one cell after
+another, as OpenFOAM does. On the OpenFOAM 13 pitzDailySteady tutorial
+(12k cells) the GAMG change is small: it converges in 285 to 287 SIMPLE
+iterations against OpenFOAM's 285, and takes 1155 to 1168 p V-cycles
+against 1153 (1189 to 1196 in the multicolour order), at the same speed
+within 3% on 1 and 4 threads. On the v1912 pimpleFoam pitzDaily tutorial refined to 49k cells the
 U, k and epsilon solves then take OpenFOAM's sweep counts (Ux 326 against
 605 in 20 steps; OpenFOAM 326).
 

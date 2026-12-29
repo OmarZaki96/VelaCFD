@@ -274,6 +274,9 @@ struct CycleLevel {
     // Block-local Gauss-Seidel (one kernel per sweep, see blockLocalSweep);
     // otherwise one kernel per colour.
     bool blockLocal = false;
+    // CPU builds: Gauss-Seidel in natural cell order, one cell after
+    // another, as OpenFOAM's GaussSeidelSmoother (see naturalDICRequested).
+    bool natural = false;
     const label* color = nullptr;  // colour of each cell
     // CPU builds: the cells of each block grouped by colour (offsets
     // [block * nColors + colour], see GAMGHierarchy::Level::bgsStart), so
@@ -326,6 +329,20 @@ void fillV(label n, V* x, V v) {
     parallel_for(n, VELA_LAMBDA(label i) { x[i] = v; });
 }
 
+// One Gauss-Seidel sweep in natural cell order (backward: from the last
+// cell), in place, on the host.
+template <class V>
+VELA_HD inline void naturalGaussSeidel(const CycleLevel<V>& L, bool forward) {
+    const LduMatrixViewT<V>& M = L.M;
+    V* x = L.x;
+    const V* b = L.b;
+    const label n = M.addr.nCells;
+    for (label i = 0; i < n; ++i) {
+        const label c = forward ? i : n - 1 - i;
+        x[c] = (b[c] - M.rowOffDiagProduct(c, x)) / M.diag[c];
+    }
+}
+
 template <class V>
 void gsSweep(const CycleLevel<V>& L, bool forward) {
     const LduMatrixViewT<V> M = L.M;
@@ -335,6 +352,12 @@ void gsSweep(const CycleLevel<V>& L, bool forward) {
     // Processor columns keep the values from the start of the sweep (as
     // OpenFOAM's interface updates per sweep).
     updateLevelHalo(L, px);
+#if !defined(VELA_ENABLE_CUDA)
+    if (L.natural) {
+        naturalGaussSeidel(L, forward);
+        return;
+    }
+#endif
     const V* ev = L.ellValues;
     const label* es = L.ellStart;
     const label* el = L.ellLen;
@@ -867,6 +890,12 @@ struct FusedCycle {
 
 template <class V>
 VELA_HD inline void blockGaussSeidel(const BlockContext& ctx, const CycleLevel<V>& L, bool forward) {
+#if !defined(__CUDA_ARCH__)
+    if (L.natural) {  // the host runs the block on one thread
+        naturalGaussSeidel(L, forward);
+        return;
+    }
+#endif
     for (label kk = 0; kk < L.nColors; ++kk) {
         const label k = forward ? kk : L.nColors - 1 - kk;
         const label start = L.colorOffsets[k];
@@ -2499,6 +2528,12 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
         // Not with halo columns (processor or cyclic ghost entries): the
         // ping-pong vector has no halo slots.
         d.blockLocal = l > 0 && l < fuseStart_ && d.nColors > 2 && blockLocalSmoothing() && A.addressing().nHalo() == 0;
+#if !defined(VELA_ENABLE_CUDA)
+        // The fine matrix's size decides for every level, as for the
+        // Krylov preconditioners and smoothers.
+        d.natural = naturalDICRequested(matrix(0).nCells());
+        if (d.natural) d.blockLocal = false;
+#endif
 #if !defined(VELA_ENABLE_CUDA)
         if (d.blockLocal) {
             const label n = A.addressing().nCells();
