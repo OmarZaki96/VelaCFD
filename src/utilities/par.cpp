@@ -1931,12 +1931,32 @@ std::string lagrangianFieldText13(const std::string& cls, const std::string& loc
             fixed += ']';
             i = e;
         }
-        // (Function1 and distribution writeEntry: the keyword padded, then
-        // the dictionary.)
-        for (const std::string key : {"uniformValue", "distribution"}) {
-            const std::string from = key + "\n", to = key + std::string(16 - key.size(), ' ') + "\n";
-            for (std::size_t at = 0; (at = fixed.find(from, at)) != std::string::npos; at += to.size())
-                if (at > 0 && fixed[at - 1] == ' ') fixed.replace(at, from.size(), to);
+        // (Function1 writeEntry: the keyword padded, then the dictionary.
+        // A distribution sub-dictionary is padded the same way only in the
+        // Lagrangian library's own distribution source, which writes itself;
+        // the cloud library's (distributionDiameter, ...) are copied as
+        // dictionaries, the keyword unpadded.)
+        {
+            std::string padded, srcType;
+            for (std::size_t at = 0; at < fixed.size();) {
+                std::size_t nl = fixed.find('\n', at);
+                if (nl == std::string::npos) nl = fixed.size();
+                std::string line = fixed.substr(at, nl - at);
+                const std::size_t k = line.find_first_not_of(' ');
+                if (k != std::string::npos && line.compare(k, 5, "type ") == 0) {
+                    const std::size_t v = line.find_first_not_of(' ', k + 4);
+                    if (v != std::string::npos) srcType = line.substr(v, line.find(';', v) - v);
+                }
+                if (k != std::string::npos && k > 0) {
+                    const std::string key = line.substr(k);
+                    if (key == "uniformValue" || (key == "distribution" && srcType == "distribution"))
+                        line += std::string(16 - key.size(), ' ');
+                }
+                padded += line;
+                if (nl < fixed.size()) padded += '\n';
+                at = nl + 1;
+            }
+            fixed = padded;
         }
         s += "\nsources\n{\n" + fixed + "}\n";
     }
