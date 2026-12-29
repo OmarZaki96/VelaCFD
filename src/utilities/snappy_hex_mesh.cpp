@@ -5701,6 +5701,7 @@ namespace {
 void collateProcessors2412(const fs::path& root, int nProcs);
 int uncollateProcessors(const fs::path& root, const char* tool);
 void removeUncollated();
+void collateProcessorsParallel(const fs::path& root, int nProcs);
 namespace {
 
 int runSnappyParallelSerial(const std::vector<std::string>& argv) {
@@ -6005,9 +6006,13 @@ bool snappyPerRank(const std::vector<std::string>& argv) {
         if (argv[i] == "-dict") dictPath = argv[i + 1];
     }
     const fs::path root = fs::absolute(caseDir).lexically_normal();
-    if (io::isFoundationCase(root.string()) || io::fileHandler::hasCollated(root.string())) return false;
+    if (io::isFoundationCase(root.string())) return false;
+    // (collated: v2412's form only)
+    if (io::fileHandler::hasCollated(root.string()) && io::esiBannerVersion(root.string()) < 2412) return false;
     label nProcs = 0;
     while (fs::is_directory(root / ("processor" + std::to_string(nProcs)))) ++nProcs;
+    if (nProcs == 0 && io::fileHandler::hasCollated(root.string()))
+        while (nProcs < 100000 && !fs::is_directory(root / ("processors" + std::to_string(nProcs)))) ++nProcs;
     if (nProcs < 2 || launcherSize() != nProcs) return false;
     try {
         io::ParseOptions popts;
@@ -6088,9 +6093,55 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             // (-decomposeParDict's value)
             for (std::size_t i = 0; i + 1 < argv.size(); ++i)
                 if (argv[i] == "-decomposeParDict") rest.erase(std::find(rest.begin(), rest.end(), argv[i + 1]));
+            // Collated processor data (v2412 processors<N>/): each processor
+            // reads and writes its own directory, uncollated here first;
+            // what the run wrote goes back collated as a decomposed run's
+            // writes (OFstreamCollator form), over the files it replaces.
+            fs::path root = ".";
+            for (std::size_t i = 0; i + 1 < argv.size(); ++i)
+                if (argv[i] == "-case") root = argv[i + 1];
+            root = fs::absolute(root).lexically_normal();
+            if (root.filename().empty()) root = root.parent_path();
+            const bool collated = io::fileHandler::hasCollated(root.string());
+            if (collated && ps.rank == 0) {
+                const int n = uncollateProcessors(root, kTool);
+                if (n != ps.nProcs) io::refuse(kTool, "-parallel: collated data for another number of processors");
+            }
+            if (collated) parallel::barrier();
+            const auto t0 = fs::file_time_type::clock::now();
             const int rc = runSnappyHexMesh(rest);
             if (rc != 0) snappy_par::abortRun(rc);
             parallel::barrier();
+            if (collated && ps.rank == 0) {
+                const std::string group = "processors" + std::to_string(ps.nProcs);
+                const fs::path stage = root / ".velaSnappyCollate";
+                fs::remove_all(stage);
+                for (int p = 0; p < ps.nProcs; ++p) {
+                    const fs::path pd = root / ("processor" + std::to_string(p));
+                    for (auto it = fs::recursive_directory_iterator(pd); it != fs::recursive_directory_iterator();
+                         ++it) {
+                        if (!it->is_regular_file() || it->last_write_time() < t0) continue;
+                        const fs::path rel = fs::relative(it->path(), pd);
+                        fs::create_directories(stage / ("processor" + std::to_string(p)) / rel.parent_path());
+                        fs::copy_file(it->path(), stage / ("processor" + std::to_string(p)) / rel);
+                    }
+                }
+                // (files the run removed, such as the *ProcAddressing, go too)
+                {
+                    std::vector<fs::path> gone;
+                    const fs::path gd = root / group;
+                    for (auto it = fs::recursive_directory_iterator(gd); it != fs::recursive_directory_iterator(); ++it)
+                        if (it->is_regular_file() && !fs::exists(root / "processor0" / fs::relative(it->path(), gd)))
+                            gone.push_back(it->path());
+                    for (const fs::path& f : gone) fs::remove(f);
+                }
+                collateProcessorsParallel(stage, ps.nProcs);
+                fs::copy(stage / group, root / group,
+                         fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+                fs::remove_all(stage);
+                removeUncollated();
+            }
+            if (collated) parallel::barrier();
             return rc;
         }
     }
@@ -15712,8 +15763,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             io::WriteOptions wo = control.writeOptions();
             wo.pointsMinPrecision = 0;
             // processorMeshes::removeFiles (the mesh's faces instance)
-            for (const char* a :
-                 {"pointProcAddressing", "faceProcAddressing", "cellProcAddressing", "boundaryProcAddressing"})
+            for (const char* a : {"procAddressing", "pointProcAddressing", "faceProcAddressing", "cellProcAddressing",
+                                  "boundaryProcAddressing"})
                 fs::remove(outDir / a);
             if (!keepSets) fs::remove_all(outDir / "sets");
             fs::create_directories(outDir);
