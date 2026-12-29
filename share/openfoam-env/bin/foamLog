@@ -1,0 +1,69 @@
+#!/bin/sh
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# foamLog [-case <dir>] [-quiet] <log file>: extracts the time history of a
+# solver log into logs/, one file per quantity with "<time> <value>" lines,
+# as OpenFOAM's script of that name does:
+#   <field>_<k>         initial residual of the k-th solve (from 0) of
+#                       <field> in each time step, <field>FinalRes_<k> its
+#                       final residual and <field>Iters_<k> its iterations
+#   CourantMean_0, CourantMax_0, contLocal_0, contGlobal_0,
+#   contCumulative_0, executionTime_0, clockTime_0
+# Part of VelaCFD's OpenFOAM run environment.
+quiet=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+    -case) cd "$2" || exit 1; shift ;;
+    -quiet | -q) quiet=yes ;;
+    -h | -help) sed -ne '5,13s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    -*) echo "foamLog: option $1 is not supported" 1>&2; exit 1 ;;
+    *) break ;;
+    esac
+    shift
+done
+log=${1:?usage: foamLog [-case <dir>] [-quiet] <log file>}
+[ -f "$log" ] || { echo "foamLog: no log file $log" 1>&2; exit 1; }
+rm -rf logs
+mkdir -p logs
+awk -v out=logs '
+function emit(name, k, v,    f) {
+    f = out "/" name "_" k
+    print t, v > f
+    files[f] = 1
+}
+/^Time = / { t = $3; delete seen; next }
+/^ExecutionTime = / {
+    for (i = 1; i <= NF; i++) {
+        if ($i == "ExecutionTime") emit("executionTime", 0, $(i + 2))
+        if ($i == "ClockTime") emit("clockTime", 0, $(i + 2))
+    }
+    next
+}
+/^Courant Number mean: / { emit("CourantMean", 0, $4); emit("CourantMax", 0, $6); next }
+/time step continuity errors/ {
+    for (i = 1; i <= NF; i++) {
+        v = $(i + 2); sub(",", "", v)
+        if ($i == "local") emit("contLocal", 0, v)
+        if ($i == "global") emit("contGlobal", 0, v)
+        if ($i == "cumulative") emit("contCumulative", 0, v)
+    }
+    next
+}
+/Solving for / {
+    line = $0
+    sub(/.*Solving for /, "", line)
+    n = split(line, w, /[ ,=]+/)
+    field = w[1]
+    k = seen[field]++
+    for (i = 2; i <= n; i++) {
+        if (w[i] == "Initial" && w[i + 1] == "residual") emit(field, k, w[i + 2])
+        if (w[i] == "Final" && w[i + 1] == "residual") emit(field "FinalRes", k, w[i + 2])
+        if (w[i] == "No" && w[i + 1] == "Iterations") emit(field "Iters", k, w[i + 2])
+    }
+}
+' "$log"
+if [ -z "$quiet" ]; then
+    echo "Generated XY files for:"
+    ls logs | sed 's/^/    /'
+fi

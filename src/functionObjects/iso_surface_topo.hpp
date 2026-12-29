@@ -59,9 +59,13 @@ TopoIsoSurface isoSurfaceTopo(const PolyMesh& mesh, const std::vector<Vec3>& cel
 // with unit `normal`, at the cell centres and mesh points, read from the
 // sampler's dictionary d (regularise, default diagcell; snap; bounds:
 // cells whose centre is outside are blocked), joined in offset order.
-// Refuses decomposed runs, coupled patches, cellZones and average.
+// Each processor of a decomposed run cuts its own cells (allowParallel:
+// v2412 cuts the same faces, processor faces taking the owner side's base
+// points, which hex faces share; refused otherwise, and with the clean
+// filter, whose protected boundary points would include processor faces).
+// Refuses cyclicACMI patches, cellZones and average.
 TopoIsoSurface topoCuttingPlane(const PolyMesh& mesh, const MeshGeometry& geo, const io::Dictionary& d,
-                                const Vec3& point, const Vec3& normal);
+                                const Vec3& point, const Vec3& normal, bool allowParallel = false);
 
 // The value at each surface point of a field with values `cells` and
 // `points`, as v2412's isoSurfaceTopo::interpolate.

@@ -1,0 +1,3 @@
+- OpenFOAM 13 and 14 `coupledTemperature`: a wall heat source given as `qs` or `Qs` was ignored without a notice. It is now applied, added before the radiative fluxes in OpenFOAM 13 and after them in OpenFOAM 14, as each version does. Results match OpenFOAM 13 and 14 to 1e-13.
+- OpenFOAM 14 `coupledTemperature`: `qrRelaxation` was ignored. The radiative flux is now relaxed against `qrPrevious`, which is read and written so restarts continue the relaxation.
+- OpenFOAM 13 and 14 P1 radiation: a restart now reads the written `qr`, as OpenFOAM does. Before, the first restarted step started from zero wall flux, and coupled walls came out about 1e-6 K off OpenFOAM's restart.

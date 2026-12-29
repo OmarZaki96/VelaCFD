@@ -44,6 +44,10 @@ PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log, bool m
 PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log, const Setup& setup)
     : IncompressibleSolver(caseDir, log, case_dict_name(caseDir), setup) {
     setupMeshMotion();
+    if (io::esiVersion() >= 2412 && !io::foundationDialect()) {
+        residualFlagTracked_ = true;
+        ctx_->registry().setFirstIterationTracked(true);
+    }
     if (schemes_.ddt("default").kind == fv::DdtScheme::Kind::localEuler) {
         if (!io::foundationDialect() || typeid(*this) != typeid(PimpleSolver))
             io::refuse("localEuler",
@@ -248,14 +252,22 @@ void PimpleSolver::step() {
         // PISO cases (pisoFoam/icoFoam) never select "Final" settings for U.
         const bool finalU = final && algorithm_ == "PIMPLE";
         storePrevIter();
+        // v2412 pimpleControl firstIteration flag (solverInfo residual
+        // fields): set in the first outer iteration, and in its first PISO
+        // corrector's first non-orthogonal pressure solve.
+        fv::FieldRegistry& reg = ctx_->registry();
+        const bool trackFirst = residualFlagTracked_;
+        if (trackFirst) reg.setFirstIteration(outer == 1);
         auto UEqn = assembleMomentum(true, finalU);
         if (momentumPredictor || alwaysSolveMomentum_) solveMomentum(*UEqn, finalU);
         o.finalOuter = final;
         for (label corr = 1; corr <= nCorr; ++corr) {
             o.finalCorrector = corr == nCorr && !setup_.plainPiso && (!finalOnLastOnly || final);
+            o.firstIterFlag = outer == 1 && corr == 1;
             correctPressure(*UEqn, o);
             profileMark("pressure correction");
         }
+        if (trackFirst) reg.setFirstIteration(outer == 1 || (turbFinalOnly && final));
         updateDerivedVelocity();
         if (!turbFinalOnly || final) {
             turbulence_->correctViscosity();

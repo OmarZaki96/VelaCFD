@@ -58,7 +58,7 @@ bool parseLabel(std::string_view s, std::int64_t& out) {
 CaseLocal<bool> strtodScalarsValue(false);  // per case (vela ensemble)
 bool& strtodScalars() { return strtodScalarsValue.get(); }
 
-bool parseScalar(std::string_view s, double& out) {
+bool parseScalarRaw(std::string_view s, double& out) {
     if (s.empty()) return false;
     const char* b = s.data();
     const char* e = s.data() + s.size();
@@ -100,6 +100,14 @@ bool parseScalar(std::string_view s, double& out) {
         return end == tmp.c_str() + tmp.size();
     }
     out = d;
+    return true;
+}
+
+// OpenFOAM v1912 and v2412 (ScalarRead) round an ASCII number within
+// VSMALL (1e-300) of zero to zero; OpenFOAM 13 keeps strtod's value.
+bool parseScalar(std::string_view s, double& out) {
+    if (!parseScalarRaw(s, out)) return false;
+    if (!strtodScalars() && out >= -1e-300 && out <= 1e-300) out = 0.0;
     return true;
 }
 

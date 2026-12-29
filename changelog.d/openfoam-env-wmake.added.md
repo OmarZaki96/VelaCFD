@@ -1,0 +1,1 @@
+- The OpenFOAM run environment has `wmake` and `wclean` commands that say VelaCFD cannot build OpenFOAM source code and fail, in place of "command not found" (tutorials such as planarPoiseuille build a validation program).

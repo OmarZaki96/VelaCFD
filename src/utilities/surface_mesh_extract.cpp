@@ -26,7 +26,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <ctime>
 #include <filesystem>
 #include <iostream>
 #include <map>
@@ -35,6 +37,7 @@
 #include <string>
 #include <vector>
 
+#include "../functionObjects/vtk_xml.hpp"
 #include "field_files.hpp"
 #include "meshed_surface_io.hpp"
 #include "primitive_patch.hpp"
@@ -47,6 +50,48 @@
 namespace vela::utilities {
 
 namespace {
+
+// OpenFOAM v2412 VTPsurfaceFormat (binary, the default): the points as
+// Float32, the polygons (connectivity and end offsets, Int32) in zone
+// order, a "region" cell array when there is more than one zone.
+void writeVtpSurface(const std::string& path, const msurf::MeshedSurface& surf) {
+    namespace vx = vela::functionObjects::vtkxml;
+    std::ostringstream os;
+    char stamp[32] = "";
+    const std::time_t now = std::time(nullptr);
+    std::strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M:%S", std::localtime(&now));
+    os << "<?xml version='1.0'?>\n<!-- surface written " << stamp
+       << " -->\n<VTKFile type='PolyData' version='0.1' byte_order='LittleEndian' header_type='UInt64'>\n"
+          "  <PolyData>\n    <Piece NumberOfPoints='"
+       << surf.points.size() << "' NumberOfPolys='" << surf.faces.size() << "'>\n";
+    std::vector<float> xyz;
+    for (const auto& x : surf.points)
+        for (int c = 0; c < 3; ++c) xyz.push_back(static_cast<float>(x[static_cast<std::size_t>(c)]));
+    os << "      <Points>\n";
+    vx::openArray(os, "Float32", "Points", 3, false);
+    vx::writeData(os, xyz, false, 6);
+    os << "        </DataArray>\n      </Points>\n      <Polys>\n";
+    std::vector<std::int32_t> conn, offsets, region;
+    for (std::size_t f = 0; f < surf.faces.size(); ++f) {
+        for (int v : surf.faces[f]) conn.push_back(static_cast<std::int32_t>(v));
+        offsets.push_back(static_cast<std::int32_t>(conn.size()));
+        region.push_back(static_cast<std::int32_t>(surf.zone[f]));
+    }
+    vx::openArray(os, "Int32", "connectivity", 1, false);
+    vx::writeData(os, conn, false, 6);
+    os << "        </DataArray>\n";
+    vx::openArray(os, "Int32", "offsets", 1, false);
+    vx::writeData(os, offsets, false, 6);
+    os << "        </DataArray>\n      </Polys>\n";
+    if (surf.zoneNames.size() > 1) {
+        os << "      <CellData>\n";
+        vx::openArray(os, "Int32", "region", 1, false);
+        vx::writeData(os, region, false, 6);
+        os << "        </DataArray>\n      </CellData>\n";
+    }
+    os << "    </Piece>\n  </PolyData>\n</VTKFile>\n";
+    io::writeFileContents(path, os.str(), false);
+}
 
 namespace fs = std::filesystem;
 constexpr const char* kTool = "surfaceMeshExtract";
@@ -118,6 +163,7 @@ int runSurfaceMeshExtract(const std::vector<std::string>& argv) {
     bool haveFeature = false, extractZonePoints = false;
     double featureAngle = 180;
     TimeOptions topt;
+    bool withConstant = false;  // -constant: constant/ first in the times
     std::vector<std::string> args;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
@@ -156,6 +202,8 @@ int runSurfaceMeshExtract(const std::vector<std::string>& argv) {
                 topt.latest = true;
             } else if (s == "-noZero") {
                 topt.noZero = true;
+            } else if (s == "-constant") {
+                withConstant = true;
             } else if (s == "-noFunctionObjects") {
             } else if (s == "-help" || s == "-h" || s == "--help") {
                 std::cout << "Usage: vela surfaceMeshExtract [-case <dir>] [-region <name>] [-patches <list>]\n"
@@ -185,8 +233,9 @@ int runSurfaceMeshExtract(const std::vector<std::string>& argv) {
         if (base.find('.') == std::string::npos || dot == std::string::npos || dot + 1 == userOut.size())
             throw std::runtime_error("Missing extension on output name " + userOut);
         const std::string ext = userOut.substr(dot + 1);
-        if (ext != "obj" && ext != "stl")
-            io::refuse(kTool, "output format ." + ext + " (only .obj and ASCII .stl are written)");
+        const bool vtp = ext == "vtp" && !io::foundationDialect() && io::esiVersion() >= 2412;
+        if (ext != "obj" && ext != "stl" && !vtp)
+            io::refuse(kTool, "output format ." + ext + " (only .obj, ASCII .stl and v2412 .vtp are written)");
 
         const fs::path root = fs::absolute(fs::path(caseDir)).lexically_normal();
         const fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
@@ -198,6 +247,8 @@ int runSurfaceMeshExtract(const std::vector<std::string>& argv) {
         std::ostringstream tlog;
         topt.withZero = true;  // timeSelector::select0
         std::vector<io::TimeDir> times = selectTimeDirs(caseDir, topt, &tlog);
+        // (timeSelector::select: constant/ only when asked, before the times.)
+        if (withConstant) times.insert(times.begin(), io::TimeDir{0.0, "constant"});
         if (times.empty()) {
             // timeSelector::select0 falls back to constant.
             const bool v24 = io::esiVersion() >= 2412;
@@ -552,7 +603,9 @@ int runSurfaceMeshExtract(const std::vector<std::string>& argv) {
             }
             const fs::path outPath = fs::path(outName).is_absolute() ? fs::path(outName) : root / outName;
             out << "Writing merged surface to \"" << outPath.lexically_normal().string() << "\"\n";
-            if (ext == "obj")
+            if (vtp)
+                writeVtpSurface(outPath.string(), surf);
+            else if (ext == "obj")
                 msurf::writeMeshedObj(outPath.string(), surf, control.writePrecision);
             else
                 msurf::writeMeshedStlAscii(outPath.string(), surf, control.writePrecision);

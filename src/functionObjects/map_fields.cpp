@@ -98,12 +98,26 @@ MapFields::MapFields(Host& host, std::string name, const io::Dictionary& dict)
     // Each cell of the mapped region from the cells of this mesh it overlaps.
     cells_ = cellOverlapVolumes(tgt, gt, src, gs);
     // The region with the mapped fields for the function objects after this
-    // one (serial runs; v2412 stores them in the region's registry).
-    if (!par && !host.mappedRegions.count(region_)) {
+    // one (v2412 stores them in the region's registry; decomposed runs:
+    // this processor's part, coupled across its processor patches).
+    if (!host.mappedRegions.count(region_)) {
         auto mr = std::make_shared<MappedRegion>();
         mr->polyMesh = std::make_unique<PolyMesh>(targetMesh_);
-        mr->mesh = std::make_unique<FvMesh>(*mr->polyMesh);
-        mr->ctx = std::make_unique<fv::FvContext>(*mr->mesh);
+        if (par) {
+            const MeshGeometry g = computeGeometry(*mr->polyMesh);
+            Couplings cp = buildCouplings(*mr->polyMesh, g, std::vector<char>(mr->polyMesh->patches.size(), 0));
+            const label haloOffset = parallel::addProcessorCouplings(cp, *mr->polyMesh, g, tgtProc_);
+            mr->mesh = std::make_unique<FvMesh>(*mr->polyMesh, std::move(cp));
+            mr->ctx = std::make_unique<fv::FvContext>(*mr->mesh);
+            if (!tgtProc_.empty())
+                mr->ctx->setProcessorHalo(
+                    std::make_shared<const parallel::ProcessorHalo>(
+                        tgtProc_, parallel::processorFaceCells(*mr->polyMesh, tgtProc_), mr->polyMesh->nCells),
+                    haloOffset);
+        } else {
+            mr->mesh = std::make_unique<FvMesh>(*mr->polyMesh);
+            mr->ctx = std::make_unique<fv::FvContext>(*mr->mesh);
+        }
         mr->schemes = std::make_unique<fv::FvSchemes>(mr->schemesDict);
         RegionHost::Region r;
         r.name = region_;

@@ -317,9 +317,22 @@ exchanges go through MPI. The log's `Exchanges:` line says which is used.
   fixed send lists (`RemoteCells`). The contact angle force treats a
   processor face as v1912 does (its patch value is the neighbour cell's),
   and with distributed random angles each process draws its own sequence,
-  as OpenFOAM does. Film summaries and Courant numbers are reduced over the
-  processes. Films coupled to a VOF liquid (compressibleInterFilmFoam) are
-  still refused in decomposed runs.
+  as OpenFOAM does. Film summaries, Courant numbers and the cloud's film
+  counters (parcels absorbed, mass absorbed, ejected, splashed) are reduced
+  over the processes. A film may have several film-coupled patches (v2412
+  hotBoxes: floor and boxes), and clouds may land on it, separate from it
+  (curvatureSeparation, v2412 filmSeparation on finite-area films) or be
+  injected from it on any process. The film's pressure terms on a processor
+  face follow OpenFOAM: its correctBoundaryConditions of pPrimary and pSp
+  sends the cell values before the mapped patch pushes the new ones, so the
+  processor value is the one from before this step's push. The v2412
+  filmFlux function object and clouds on a velocityFilmShell wall run
+  decomposed too, also with processors that hold none of the film. In v2412
+  cases the area film's velocity solve couples processor edges as v2412
+  does (the neighbour's values subtracted, as in a serial run); v1912's
+  form differs and is kept for v1912 cases. v2606's immersed moving bodies
+  on a film (kinematicThinFilmIBM) run decomposed as v2606 does. Films coupled to a VOF liquid (compressibleInterFilmFoam)
+  are still refused in decomposed runs.
 
 ## Validation
 
@@ -392,10 +405,12 @@ Surface films on reactingParcelFoam's rivuletPanel (gas split 2x2, film
 4x1, so many film cells sample the gas on another processor): the
 tutorial's kinematic film with random contact angles matches OpenFOAM's
 decomposed run to 1e-15, and an evaporating thermoSingleLayer film over
-the solved gas matches OpenFOAM's serial run to 1e-11. OpenFOAM's own
+the solved gas matches OpenFOAM's decomposed run to 6e-10. OpenFOAM's
 decomposed evaporating film drifts from its serial run (3e-4 in the film
-velocity at 0.01 s, from the second step), while VelaCFD's stays at its
-serial run.
+velocity at 0.01 s, from the second step) through the lagging processor
+values of the film's pressure terms (above), and VelaCFD's follows it.
+v2412's hotBoxes, with parcels landing on a two-patch film, matches
+OpenFOAM v2412's decomposed run to 1e-11 (gate v2412HotBoxesFilm).
 Each case has a must-fail control (nu changed by 0.1%), and a determinism
 gate requires identical bytes from two decomposed runs (and different bytes
 after a one-ULP change of nu).

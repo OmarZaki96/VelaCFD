@@ -9,9 +9,11 @@
 #include <string>
 
 #include "vela/core/memory.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/ldu_addressing.hpp"
 #include "vela/linalg/ldu_matrix.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::fa {
 
@@ -447,7 +449,7 @@ linalg::SolverPerformance solveOne(const FaMesh& m, const std::vector<double>& d
                                    const std::vector<double>& lower, std::vector<double>& x,
                                    const std::vector<double>& b, const linalg::SolverControls& controls,
                                    const std::string& name, const std::vector<double>& iface = {},
-                                   bool sumAMinusInterfaces = false) {
+                                   bool sumAMinusInterfaces = false, double ifaceSign = 1.0) {
     // The addressing (and processor halo) is built once per mesh and kept
     // while the mesh's edges stay the same.
     std::shared_ptr<FaMesh::SolveCache>& cache = m.solveCache();
@@ -504,11 +506,15 @@ linalg::SolverPerformance solveOne(const FaMesh& m, const std::vector<double>& d
     if (sumAMinusInterfaces && halo) {
         std::vector<scalar> sh(static_cast<std::size_t>(m.nFaces()), 0);
         for (std::size_t k = 0; k < haloEdges.size(); ++k)
-            sh[static_cast<std::size_t>(m.owner[haloEdges[k]])] -= static_cast<scalar>(iface[k]);
+            sh[static_cast<std::size_t>(m.owner[haloEdges[k]])] -= static_cast<scalar>(ifaceSign * iface[k]);
         sumAIface = Array<scalar>(sh);
         A.setSumAInterfaces(sumAIface.data());
     }
-    auto solver = controls.sequential && !halo ? linalg::makeSequentialSolver(controls) : linalg::makeSolver(controls);
+    // Decomposed: every processor takes the same solver, also one whose
+    // area mesh has no processor edges (or no faces): its global sums must
+    // pair with the others'.
+    auto solver = controls.sequential && !halo && !parallel::active() ? linalg::makeSequentialSolver(controls)
+                                                                      : linalg::makeSolver(controls);
     linalg::SolverPerformance perf = solver->solve(A, xs.span(), bs.cspan());
     perf.fieldName = name;
     const std::vector<scalar> xh = xs.toHost();
@@ -549,7 +555,11 @@ std::vector<linalg::SolverPerformance> FaMatrix<double>::solve(const linalg::Sol
 // then per component the interfaces add boundaryCoeffs times the
 // neighbours' current values to the source once more, and the generic
 // processorFaPatchField adds coeffs*neighbour in the row products (the
-// neighbour's coefficient is +boundaryCoeffs).
+// neighbour's coefficient is +boundaryCoeffs). v2412's interfaces subtract
+// (updateMatrixInterfaces with add, processorFaPatchField negating it):
+// the current values come off the source again and the neighbour's
+// coefficient is -boundaryCoeffs, as in a serial run; lduMatrix::sumA
+// still takes the interface coefficients off.
 template <>
 std::vector<linalg::SolverPerformance> FaMatrix<P3>::solve(const linalg::SolverControls& controls) {
     const FaMesh& m = *psi->mesh;
@@ -560,6 +570,7 @@ std::vector<linalg::SolverPerformance> FaMatrix<P3>::solve(const linalg::SolverC
             m.coupled(e) ? cmptMultiply(boundaryCoeffs[e - ni], psi->boundaryValue(e)) : boundaryCoeffs[e - ni];
     std::vector<P3> fresh;
     if (m.hasProcessorPatches()) fresh = m.neighbourValues(psi->internal);
+    const bool v2412 = io::esiVersion() >= 2412;
     std::vector<linalg::SolverPerformance> perfs;
     static const char* names[] = {"x", "y", "z"};
     for (std::size_t c = 0; c < 3; ++c) {
@@ -571,12 +582,13 @@ std::vector<linalg::SolverPerformance> FaMatrix<P3>::solve(const linalg::SolverC
             b[i] = src[i][c];
             x[i] = psi->internal[i][c];
         }
+        const double sgn = v2412 ? -1.0 : 1.0;
         for (std::size_t e = ni; e < static_cast<std::size_t>(m.nEdges()); ++e) {
             if (!m.coupled(e)) continue;
-            b[static_cast<std::size_t>(m.owner[e])] += boundaryCoeffs[e - ni][c] * fresh[e][c];
-            iface.push_back(boundaryCoeffs[e - ni][c]);
+            b[static_cast<std::size_t>(m.owner[e])] += sgn * boundaryCoeffs[e - ni][c] * fresh[e][c];
+            iface.push_back(sgn * boundaryCoeffs[e - ni][c]);
         }
-        perfs.push_back(solveOne(m, d, upper, lower, x, b, controls, psi->name + names[c], iface, true));
+        perfs.push_back(solveOne(m, d, upper, lower, x, b, controls, psi->name + names[c], iface, true, sgn));
         for (std::size_t i = 0; i < src.size(); ++i) psi->internal[i][c] = x[i];
     }
     psi->evaluate();

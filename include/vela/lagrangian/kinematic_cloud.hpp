@@ -1216,6 +1216,13 @@ private:
     mutable label filmTransferred_ = 0, filmSplashed_ = 0, filmInjected_ = 0;
     mutable label filmTransferred0_ = 0, filmInjected0_ = 0, filmSplashed0_ = 0;
     mutable double filmMassTransferred_ = 0, filmMassTransferred0_ = 0;
+    // SurfaceFilmModel::info: the totals (restart value plus every
+    // processor's count since the last write). Collective.
+    struct FilmCounts {
+        label transferred = 0, injected = 0, splashed = 0;
+        double mass = 0;
+    };
+    FilmCounts filmCountsTotal() const;
     static constexpr int kMaxSplash = 8;
 };
 

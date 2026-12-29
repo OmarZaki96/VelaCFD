@@ -1,0 +1,1 @@
+- `vela snappyHexMesh` (OpenFOAM 13 cases) adds layers next to oriented internal faceZones as OpenFOAM 13 does: the side faces of a one-edge string join each zone whose faces on that patch edge don't cancel, with OpenFOAM 13's flip, instead of refusing. A faceZone with a `type` entry but no `flipMap` now counts as unoriented, as OpenFOAM 13 reads it.

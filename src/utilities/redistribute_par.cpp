@@ -95,11 +95,32 @@ std::string listText(const std::vector<label>& v) {
     return os.str();
 }
 
+// v2412 mapDistributeBase: every sub-list on one line in ASCII
+// (writeList without a short-list length), and the flips followed by the
+// communicator.
+bool gEsi24Maps = false;
+
+std::string oneLineText(const std::vector<label>& v) {
+    if (gBinary) return listText(v);
+    std::ostringstream os;
+    const std::size_t n = v.size();
+    bool uniform = n > 1;
+    for (std::size_t i = 1; i < n && uniform; ++i) uniform = v[i] == v[0];
+    if (uniform) {
+        os << n << "{" << v[0] << "}";
+    } else {
+        os << n << "(";
+        for (std::size_t i = 0; i < n; ++i) os << (i ? " " : "") << v[i];
+        os << ")";
+    }
+    return os.str();
+}
+
 // A labelListList: always one element per line.
 std::string listListText(const std::vector<std::vector<label>>& v) {
     std::string s = "\n" + std::to_string(v.size()) + "\n(\n";
-    for (const auto& l : v) s += listText(l) + "\n";
-    return s + ")\n";
+    for (const auto& l : v) s += (gEsi24Maps ? oneLineText(l) : listText(l)) + "\n";
+    return s + (gEsi24Maps ? ")" : ")\n");
 }
 
 struct DistMap {
@@ -110,7 +131,8 @@ struct DistMap {
 
 std::string mapText(const DistMap& m) {
     std::string s = std::to_string(m.constructSize) + "\n" + listListText(m.subMap) + "\n" +
-                    listListText(m.constructMap) + "\n" + (m.flip ? "1 1" : "0 0") + "\n\n0()\n" + listText({});
+                    listListText(m.constructMap) + "\n" + (m.flip ? "1 1" : "0 0") + (gEsi24Maps ? " 0" : "") +
+                    "\n\n0()\n" + listText({});
     return s;
 }
 
@@ -331,6 +353,17 @@ const std::map<std::string, LibForm>& libraryForms2412() {
     static const LibKey blending{"blending", "stepwise"};
     static const std::map<std::string, LibForm> forms = {
         {"nutkWallFunction", {T, {"U"}, sd("Cmu", "0.09"), sd("kappa", "0.41"), sd("E", "9.8"), blending, V}},
+        // atmNutkWallFunction: nutWallFunction's entries (no blending), then
+        // boundNut if true and the z0 PatchFunction1.
+        {"atmNutkWallFunction",
+         {T,
+          {"U"},
+          sd("Cmu", "0.09"),
+          sd("kappa", "0.41"),
+          sd("E", "9.8"),
+          {"boundNut", "0", false, true, true},
+          {"z0", "@patchFunction1"},
+          V}},
         {"compressible::thermalBaffle1D<hConstSolidThermoPhysics>", baffle1DForm()},
         {"compressible::thermalBaffle1D<hPowerSolidThermoPhysics>", baffle1DForm()},
         // (acousticWaveTransmissive::write: advectiveSpeed, then the value.)
@@ -593,7 +626,7 @@ void marshakOnProc(io::PatchFieldData& pd, const io::PatchFieldData& src, int pr
 
 // The field as redistributePar reads and writes it.
 void realForm(io::FieldData& f, FieldKind kind, const std::string& path, const PolyMesh& mesh,
-              const io::WriteOptions& wo) {
+              const io::WriteOptions& wo, const std::vector<std::string>& libNames) {
     if (kind == FieldKind::other) io::refuse(kTool, path + ": field class " + f.className);
     // AMI patches: their values are interpolated across the AMI when the
     // processor fields are built (round-off of the weights included).
@@ -639,6 +672,22 @@ void realForm(io::FieldData& f, FieldKind kind, const std::string& path, const P
             // Types no library redistributePar loads defines (solver-only
             // ones such as tractionDisplacement): generic, as read.
             if (!anyLibraryPatchType(f.className, pd.type) && !libraryForms().count(pd.type)) continue;
+            // v2412 moved the coupled-temperature and heat-flux conditions to
+            // libthermoTools, which its redistributePar does not link: they
+            // are generic there (their entries as read, the value last).
+            if (gEsi24Maps && thermoToolsPatchType(pd.type) &&
+                libraryPatchType(f.className, pd.type, libNames) == LibraryPatchType::generic) {
+                for (const io::Entry* e : pd.dict.entries()) {
+                    if (!e->isStream() || e->keyword() == "value") continue;
+                    const auto& ts = e->stream();
+                    if (!ts.empty() && (ts[0].isWord("uniform") || ts[0].isWord("nonuniform")))
+                        io::refuse(kTool, path + ": patch " + mp.name + ": " + pd.type + " with the field entry " +
+                                              e->keyword() + " (generic in v2412)");
+                }
+                spaceGenericEntries(pd, wo);
+                pd.valueInPlace = false;
+                continue;
+            }
             std::vector<double> full;
             if (pd.hasValue) full = f.patchValues(p, static_cast<std::size_t>(mp.size));
             libraryForm(pd, nc, mp.size, full, wo, path + ": patch " + mp.name);
@@ -811,7 +860,7 @@ std::vector<std::string> procAddressing(const PolyMesh& mesh, const io::MeshExtr
 
 void writeProcAddressing(const fs::path& path, const std::string& body, const io::WriteOptions& wo) {
     std::string s = io::fileHeader("mapDistributePolyMesh", "constant/polyMesh", "procAddressing", wo);
-    s += "\n" + body + io::fileFooter();
+    s += (gEsi24Maps ? "" : "\n") + body + io::fileFooter();
     io::writeFileContents(path.string(), s, wo.compress);
 }
 
@@ -848,10 +897,14 @@ void decomposeLibraryForms(io::FieldData& f, const std::string& path, const Poly
         if (libraryPatchType(f.className, pd.type, libs) != LibraryPatchType::library) continue;
         if (internal.empty()) internal = f.internalValues(static_cast<std::size_t>(mesh.nCells));
         const Patch& mp = mesh.patches[p];
-        // (OpenFOAM 13/14 epsilonWallFunction: wallCellWallFunction's
-        // constructor applies a zero-gradient condition too.)
-        if (pd.type == "kqRWallFunction" || pd.type == "overset" || pd.type == "freeSurfaceVelocity" ||
-            (io::foundationDialect() && pd.type == "epsilonWallFunction")) {
+        // (v2412's oversetFvPatchField keeps a value it is given; OpenFOAM
+        // 13/14 epsilonWallFunction: wallCellWallFunction's constructor
+        // applies a zero-gradient condition too.)
+        const bool oversetValue = pd.type == "overset" && pd.hasValue && pd.dict.findEntry("value", false, false) &&
+                                  !io::foundationDialect() && io::esiVersion() >= 2412;
+        if ((pd.type == "kqRWallFunction" || pd.type == "overset" || pd.type == "freeSurfaceVelocity" ||
+             (io::foundationDialect() && pd.type == "epsilonWallFunction")) &&
+            !oversetValue) {
             // zeroGradient's dictionary constructor: value = the cells' values.
             pd.value.clear();
             for (label i = 0; i < mp.size; ++i)
@@ -917,7 +970,7 @@ void relocate(const fs::path& file, const std::string& location) {
 // A mesh without cells with the undecomposed case's patches (redistributePar
 // writes one for every processor that held no mesh).
 void writeEmptyMesh(const PolyMesh& base, const io::MeshExtras& baseExtras, const fs::path& dir,
-                    const io::WriteOptions& wo) {
+                    const io::WriteOptions& wo, const std::string& location = "constant/polyMesh") {
     PolyMesh empty;
     empty.faceOffsets = {0};
     for (const Patch& p : base.patches) {
@@ -933,11 +986,10 @@ void writeEmptyMesh(const PolyMesh& base, const io::MeshExtras& baseExtras, cons
             ex.patches.push_back(baseExtras.patches[q]);
     std::error_code ec;
     fs::create_directories(dir, ec);
-    io::writePolyMesh(empty, dir.string(), wo, &ex, "constant/polyMesh");
+    io::writePolyMesh(empty, dir.string(), wo, &ex, location);
     for (const char* f : {"cellProcAddressing", "faceProcAddressing", "pointProcAddressing", "boundaryProcAddressing"})
         io::writeFileContents((dir / f).string(),
-                              io::fileHeader("labelList", "constant/polyMesh", f, wo) + "\n0()\n" + io::fileFooter(),
-                              wo.compress);
+                              io::fileHeader("labelList", location, f, wo) + "\n0()\n" + io::fileFooter(), wo.compress);
 }
 
 // Copy a directory tree, the copies' headers given `location` (files) or
@@ -969,14 +1021,16 @@ void copyRelocated(const fs::path& from, const fs::path& to, const std::string& 
 // order differ from fvMeshDistribute's).
 int uncollateProcessors(const fs::path& root, const char* tool);  // (par.cpp)
 
+void collateProcessors2412(const fs::path& root, int nProcs);  // par.cpp
+
 int redistributeCounts(const fs::path& root, const std::string& dictFile, bool latest, const std::string& time,
-                       bool cellDist);
+                       bool cellDist, const std::string& region, bool overwrite);
 
 int redistributeParWork(const std::vector<std::string>& argv) {
     try {
-        std::string caseDir = ".", time, dictFile;
+        std::string caseDir = ".", time, dictFile, region;
         bool decompose = false, reconstruct = false, latest = false, cellDist = false, noZero = false, withZero = false,
-             newTimes = false;
+             newTimes = false, overwrite = false;
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
             auto value = [&]() -> std::string {
@@ -985,7 +1039,9 @@ int redistributeParWork(const std::vector<std::string>& argv) {
             };
             if (s == "-case")
                 caseDir = value();
-            else if (s == "-parallel" || s == "-overwrite" || s == "-constant")
+            else if (s == "-overwrite")
+                overwrite = true;
+            else if (s == "-parallel" || s == "-constant")
                 ;  // -constant: the mesh in constant is always handled (v2412 adds the constant time)
             else if (s == "-decompose")
                 decompose = true;
@@ -1008,8 +1064,9 @@ int redistributeParWork(const std::vector<std::string>& argv) {
             else if (s == "-mergeTol")
                 (void)value();
             else if (s == "-region") {
-                const std::string r = value();
-                if (r != "region0") io::refuse(kTool, "-region " + r);
+                region = value();
+                if (region == "region0") region.clear();
+                if (!region.empty() && io::foundationDialect()) io::refuse(kTool, "-region " + region);
             } else if (s == "-help" || s == "-h" || s == "--help") {
                 std::cout << "Usage: vela redistributePar [-case <dir>] [-decompose | -reconstruct] [-parallel]\n"
                              "       [-latestTime] [-time <ranges>] [-cellDist] [-decomposeParDict <file>]\n"
@@ -1026,7 +1083,12 @@ int redistributeParWork(const std::vector<std::string>& argv) {
         const fs::path root(caseDir);
         std::error_code ec;
         const bool haveProcs = fs::is_directory(root / "processor0", ec);
-        if (!decompose && !reconstruct && haveProcs) return redistributeCounts(root, dictFile, latest, time, cellDist);
+        if (!decompose && !reconstruct && haveProcs)
+            return redistributeCounts(root, dictFile, latest, time, cellDist, region, overwrite);
+        // A region's mesh and fields: constant/<region>/polyMesh, <time>/<region>.
+        const fs::path meshRel =
+            region.empty() ? fs::path("constant/polyMesh") : fs::path("constant") / region / "polyMesh";
+        if (!region.empty() && decompose) io::refuse(kTool, "-decompose -region " + region);
         if (!decompose && !reconstruct) {
             // v1912 then decomposes into the next time without -overwrite and
             // writes empty meshes to the other processors' constant.
@@ -1035,13 +1097,16 @@ int redistributeParWork(const std::vector<std::string>& argv) {
         const io::ControlDict control = io::readControlDict(caseDir);
         const io::WriteOptions wo = control.writeOptions();
         gBinary = wo.binary;
+        gEsi24Maps = !io::foundationDialect() && io::esiVersion() >= 2412;
 
+        const std::vector<std::string> libNames =
+            controlDictLibs(root, caseDir) ? controlDictLibNames(root, caseDir) : std::vector<std::string>{};
         ParHooks hooks;
         io::WriteOptions fieldOpts = wo;
         hooks.procPatch = marshakOnProc;
         hooks.field = [&](io::FieldData& f, FieldKind kind, const std::string& path, const PolyMesh& mesh,
                           const io::MeshExtras&) {
-            realForm(f, kind, path, mesh, fieldOpts);
+            realForm(f, kind, path, mesh, fieldOpts, libNames);
             if (reconstruct && kind == FieldKind::vol)
                 for (std::size_t p = 0; p < f.patches.size() && p < mesh.patches.size(); ++p)
                     zeroConstantUniformValue(f.patches[p], mesh.patches[p].size);
@@ -1066,7 +1131,8 @@ int redistributeParWork(const std::vector<std::string>& argv) {
                     if (!sel.empty()) t = sel.front().name;
                 }
             }
-            if (fs::is_directory(root / t / "lagrangian", ec)) io::refuse(kTool, "clouds (lagrangian)");
+            const bool esiPlain = !io::foundationDialect() && io::esiVersion() >= 2412;
+            if (!esiPlain && fs::is_directory(root / t / "lagrangian", ec)) io::refuse(kTool, "clouds (lagrangian)");
             for (int p = 0; p < nProcs; ++p) {
                 const fs::path pd = root / ("processor" + std::to_string(p));
                 if (fs::exists(pd, ec)) {
@@ -1074,8 +1140,21 @@ int redistributeParWork(const std::vector<std::string>& argv) {
                     fs::remove_all(pd, ec);
                 }
             }
-            hooks.meshesWritten = [&](const PolyMesh& mesh, const io::MeshExtras& baseExtras,
-                                      const std::vector<label>& cellProc, const std::vector<ProcMesh>& procs) {
+            if (esiPlain) {
+                // v2412 removes the processor directory its file handler
+                // finds (processors<N> when collated) and any other
+                // processor<N> left.
+                for (const auto& e : fs::directory_iterator(root, ec)) {
+                    const std::string n = e.path().filename().string();
+                    if (n.rfind("processor", 0) == 0 && e.is_directory()) {
+                        std::cout << "Removing existing processor directory:\"" << n << "\"\n";
+                        fs::remove_all(e.path(), ec);
+                    }
+                }
+            }
+            hooks.meshesWritten = [&, esiPlain](const PolyMesh& mesh, const io::MeshExtras& baseExtras,
+                                                const std::vector<label>& cellProc,
+                                                const std::vector<ProcMesh>& procs) {
                 const auto texts = procAddressing(mesh, baseExtras, cellProc, procs);
                 for (std::size_t p = 0; p < procs.size(); ++p) {
                     const fs::path pm = root / ("processor" + std::to_string(p)) / "constant/polyMesh";
@@ -1086,6 +1165,7 @@ int redistributeParWork(const std::vector<std::string>& argv) {
                              {"pointZones", "regIOobject", "pointLabels"}})
                         if (!fs::exists(pm / file, ec) && !fs::exists(pm / (std::string(file) + ".gz"), ec))
                             io::writeZones({}, (pm / file).string(), cls, key, wo, "constant/polyMesh");
+                    if (esiPlain) continue;  // (decomposePar's processorCyclic patches, as v2412)
                     // processorCyclic tags.
                     std::vector<std::uint32_t> tags;
                     for (std::size_t q = 0; q < procs[p].mesh.patches.size(); ++q) {
@@ -1115,20 +1195,37 @@ int redistributeParWork(const std::vector<std::string>& argv) {
             if (cellDist) args.push_back("-cellDist");
             std::cout << "Decomposing case (like decomposePar)\n\n";
             if (!fs::is_directory(root / t, ec)) args = {"-case", caseDir, "-noSets", "-time", "-1e300:-1e299"};
+            if (esiPlain) {
+                // v2412 writes what its decomposePar writes (the patch
+                // field forms, processorCyclic patches, precision), plus
+                // procAddressing and empty zone files.
+                setPlainDecomposeMeshesWritten(hooks.meshesWritten);
+                io::fileHandler::Settings& fh = io::fileHandler::settings();
+                const bool collated = fh.kind == io::fileHandler::Kind::collated;
+                if (collated) fh.kind = io::fileHandler::Kind::uncollated;
+                int rc = runDecomposeParWith(args, nullptr);
+                setPlainDecomposeMeshesWritten({});
+                if (collated) {
+                    // Gathered into processors<N>/ in v2412's collated form.
+                    fh.kind = io::fileHandler::Kind::collated;
+                    if (rc == 0) collateProcessors2412(root, nProcs);
+                }
+                return rc;
+            }
             return runDecomposeParWith(args, &hooks);
         }
         // Reconstruct (collated processors<N>/ read through uncollated copies).
         const bool uncollated =
             !haveProcs && io::fileHandler::hasCollated(root.string()) && uncollateProcessors(root, kTool) > 0;
         if (!haveProcs && !uncollated) throw std::runtime_error("No processor directories");
-        if (!fs::exists(root / "processor0/constant/polyMesh/faceProcAddressing", ec))
+        if (!fs::exists(root / "processor0" / meshRel / "faceProcAddressing", ec))
             io::refuse(kTool, "reconstructing the mesh (processors without faceProcAddressing)");
         // (OpenFOAM merges the processor meshes when the undecomposed mesh is
         // missing or a processor's faceProcAddressing does not fit its faces.)
-        if (!fs::exists(root / "constant/polyMesh/owner", ec))
+        if (!fs::exists(root / meshRel / "owner", ec))
             io::refuse(kTool, "reconstructing the mesh (no undecomposed mesh)");
         for (label p = 0; fs::is_directory(root / ("processor" + std::to_string(p)), ec); ++p) {
-            const fs::path pm = root / ("processor" + std::to_string(p)) / "constant/polyMesh";
+            const fs::path pm = root / ("processor" + std::to_string(p)) / meshRel;
             if (!fs::exists(pm / "owner", ec)) continue;
             if (!fs::exists(pm / "faceProcAddressing", ec) ||
                 io::readSetLabels((pm / "faceProcAddressing").string()).size() !=
@@ -1138,14 +1235,27 @@ int redistributeParWork(const std::vector<std::string>& argv) {
         }
         std::cout << "Reconstructing case (like reconstructParMesh)\n\n";
         std::vector<std::string> args = {"-case", caseDir};
+        if (!region.empty())
+            args.insert(args.end(),
+                        {io::foundationDialect() || io::esiVersion() >= 2412 ? "-region" : "-vela-region", region});
         if (latest) args.push_back("-latestTime");
         if (!time.empty()) args.insert(args.end(), {"-time", time});
         if (noZero) args.push_back("-noZero");
         if (withZero) args.push_back("-withZero");
         if (newTimes) args.push_back("-newTimes");
-        for (const auto& t : io::listTimes((root / "processor0").string()))
-            if (fs::is_directory(root / "processor0" / t.name / "lagrangian", ec))
-                io::refuse(kTool, "clouds (lagrangian)");
+        // v2412 reconstructs clouds as reconstructPar does (its
+        // parLagrangianDistributor writes the same files), but leaves out
+        // clouds without particles.
+        const bool esiPlain = !io::foundationDialect() && io::esiVersion() >= 2412;
+        hooks.skipEmptyClouds = esiPlain;
+        if (esiPlain) {
+            hooks.cloudPositionClass = "Cloud<passivePositionParticle>";
+            hooks.relocateClouds = true;
+        }
+        if (!esiPlain)
+            for (const auto& t : io::listTimes((root / "processor0").string()))
+                if (fs::is_directory(root / "processor0" / t.name / "lagrangian", ec))
+                    io::refuse(kTool, "clouds (lagrangian)");
         return runReconstructParWith(args, &hooks);
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela redistributePar):\n" << e.what() << "\n";
@@ -1171,8 +1281,18 @@ int runRedistributePar(const std::vector<std::string>& argv) {
 }
 
 int redistributeCounts(const fs::path& root, const std::string& dictFile, bool latest, const std::string& time,
-                       bool cellDist) {
+                       bool cellDist, const std::string& region, bool overwrite) {
     std::error_code ec;
+    // A region's mesh and fields: constant/<region>/polyMesh, <time>/<region>.
+    const fs::path meshRel =
+        region.empty() ? fs::path("constant/polyMesh") : fs::path("constant") / region / "polyMesh";
+    const auto regionDir = [&](const std::string& t) { return region.empty() ? fs::path(t) : fs::path(t) / region; };
+    // (v1912's decomposePar and reconstructPar take the region through
+    // Vela's own option.)
+    const char* regionOpt = io::foundationDialect() || io::esiVersion() >= 2412 ? "-region" : "-vela-region";
+    std::vector<std::string> regionArgs;
+    if (!region.empty()) regionArgs = {regionOpt, region};
+    if (cellDist && !region.empty()) io::refuse(kTool, "-cellDist with -region");
     int nOld = 0;
     while (fs::is_directory(root / ("processor" + std::to_string(nOld)), ec)) ++nOld;
     const io::ControlDict control = io::readControlDict(root.string());
@@ -1182,7 +1302,16 @@ int redistributeCounts(const fs::path& root, const std::string& dictFile, bool l
         if (fs::exists(dictFile, ec)) return fs::absolute(fs::path(dictFile));
         return fs::absolute(root / dictFile);
     }();
-    const int nNew = io::readDictionary(dictPath.string()).get<int>("numberOfSubdomains");
+    const io::Dictionary newDict = io::readDictionary(dictPath.string());
+    const int nNew = newDict.get<int>("numberOfSubdomains");
+    // v2412 splits the decomposed mesh in parallel (PT-Scotch on the old
+    // processors' graph); Vela splits the whole mesh with serial scotch.
+    if (!io::foundationDialect() && io::esiVersion() >= 2412 &&
+        newDict.getOrDefault<std::string>("method", "") == "scotch")
+        io::notices().approximated(dictPath.string(), "method",
+                                   "scotch when redistributing a decomposed case: the new split is the one serial "
+                                   "scotch gives on the whole mesh, not OpenFOAM v2412's parallel PT-Scotch split "
+                                   "(the flow is the same; a pressure reference cell may move)");
     // The time: as the solvers pick it (startFrom), -latestTime or -time,
     // among processor0's times.
     const std::string p0 = (root / "processor0").string();
@@ -1201,13 +1330,16 @@ int redistributeCounts(const fs::path& root, const std::string& dictFile, bool l
         if (!sel.empty()) t = sel.front().name, tv = sel.front().value;
     }
     for (int p = 0; p < nOld; ++p) {
-        const std::string inst = io::meshInstanceDir((root / ("processor" + std::to_string(p))).string(), "", t);
-        if (fs::path(inst).parent_path().filename() != "constant")
+        const std::string inst = io::meshInstanceDir((root / ("processor" + std::to_string(p))).string(), region, t);
+        const fs::path instRel =
+            fs::path(inst).lexically_relative(root / ("processor" + std::to_string(p))).lexically_normal();
+        if (instRel.empty() || *instRel.begin() != "constant")
             io::refuse(kTool, "redistributing processor meshes from a time directory (" + inst + ")");
         if (fs::is_directory(root / ("processor" + std::to_string(p)) / t / "lagrangian", ec))
             io::refuse(kTool, "clouds (lagrangian)");
     }
-    std::cout << "Redistributing mesh region0 from " << nOld << " to " << nNew << " processors at time " << t << "\n\n";
+    std::cout << "Redistributing mesh " << (region.empty() ? std::string("region0") : region) << " from " << nOld
+              << " to " << nNew << " processors at time " << t << "\n\n";
 
     // Scratch case: the undecomposed mesh and settings, the processors.
     const fs::path tmp = root / ".velaRedistribute";
@@ -1239,12 +1371,23 @@ int redistributeCounts(const fs::path& root, const std::string& dictFile, bool l
     std::streambuf* out = std::cout.rdbuf();
     std::ostringstream quiet;
     std::cout.rdbuf(quiet.rdbuf());
-    int rc = runReconstructParWith({"-case", tmp.string(), "-time", t}, nullptr);
+    std::vector<std::string> rargs = {"-case", tmp.string(), "-time", t};
+    rargs.insert(rargs.end(), regionArgs.begin(), regionArgs.end());
+    int rc = runReconstructParWith(rargs, nullptr);
     for (int p = 0; p < nOld; ++p) fs::remove(tmp / ("processor" + std::to_string(p)), ec);
     io::writeFileContents((tmp / "system/controlDict").string(), controlText, false);
-    if (rc == 0)
-        rc = redistributeParWork(
-            {"-case", tmp.string(), "-decompose", "-time", t, "-decomposeParDict", dictPath.string(), "-cellDist"});
+    if (rc == 0) {
+        if (region.empty()) {
+            rc = redistributeParWork(
+                {"-case", tmp.string(), "-decompose", "-time", t, "-decomposeParDict", dictPath.string(), "-cellDist"});
+        } else {
+            // A region: decomposed as decomposePar -region does (the other
+            // regions stay out of the scratch case).
+            std::vector<std::string> dargs = {"-case",           tmp.string(), "-time", t, "-decomposeParDict",
+                                              dictPath.string(), regionOpt,    region};
+            rc = runDecomposeParWith(dargs, nullptr);
+        }
+    }
     std::cout.rdbuf(out);
     if (rc != 0) {
         std::cerr << quiet.str();
@@ -1260,8 +1403,8 @@ int redistributeCounts(const fs::path& root, const std::string& dictFile, bool l
         std::vector<int> oldProc(static_cast<std::size_t>(0));
         std::vector<label> oldLocal;
         for (int p = 0; p < nOld; ++p) {
-            const std::vector<label> ca = io::readSetLabels(
-                (root / ("processor" + std::to_string(p)) / "constant/polyMesh/cellProcAddressing").string());
+            const std::vector<label> ca =
+                io::readSetLabels((root / ("processor" + std::to_string(p)) / meshRel / "cellProcAddressing").string());
             for (std::size_t i = 0; i < ca.size(); ++i) {
                 const auto g = static_cast<std::size_t>(ca[i]);
                 if (g >= oldProc.size()) oldProc.resize(g + 1, -1), oldLocal.resize(g + 1, -1);
@@ -1276,7 +1419,7 @@ int redistributeCounts(const fs::path& root, const std::string& dictFile, bool l
                               false);
         for (int n = 0; n < nNew; ++n) {
             const fs::path pc = tmp / ("processor" + std::to_string(n));
-            const std::vector<label> ca = io::readSetLabels((pc / "constant/polyMesh/cellProcAddressing").string());
+            const std::vector<label> ca = io::readSetLabels((pc / meshRel / "cellProcAddressing").string());
             std::vector<label> order(ca.size());
             for (std::size_t i = 0; i < ca.size(); ++i) order[i] = static_cast<label>(i);
             auto key = [&](label i) {
@@ -1296,8 +1439,10 @@ int redistributeCounts(const fs::path& root, const std::string& dictFile, bool l
                                   false);
             fs::create_directory_symlink(fs::absolute(root / "system"), pc / "system");
             std::cout.rdbuf(quiet.rdbuf());
-            const int r =
-                runRenumberMesh({"-case", pc.string(), "-overwrite", "-dict", manualDict.string(), "-processorCase"});
+            std::vector<std::string> nargs = {"-case", pc.string(),         "-overwrite",
+                                              "-dict", manualDict.string(), "-processorCase"};
+            if (!region.empty()) nargs.insert(nargs.end(), {"-region", region});
+            const int r = runRenumberMesh(nargs);
             std::cout.rdbuf(out);
             fs::remove(pc / "system", ec);
             if (r != 0) {
@@ -1308,19 +1453,90 @@ int redistributeCounts(const fs::path& root, const std::string& dictFile, bool l
     }
 
     io::MeshExtras baseExtras;
-    const PolyMesh base = io::readPolyMesh(io::polyMeshDir(root.string()), &baseExtras, false);
+    const PolyMesh base = io::readPolyMesh((tmp / meshRel).string(), &baseExtras, false);
+    if (overwrite) {
+        // -overwrite: the mesh replaces the processors' meshes (in
+        // constant) and the fields of time t are rewritten; processors past
+        // the new count get an empty mesh and empty fields, as v2412.
+        const std::string meshLoc = meshRel.generic_string();
+        for (int n = 0; n < std::max(nOld, nNew); ++n) {
+            const std::string pn = "processor" + std::to_string(n);
+            const fs::path to = root / pn / meshRel;
+            // (The old mesh's patches, to read the fields emptied below.)
+            io::MeshExtras oldExtras;
+            PolyMesh oldMesh;
+            std::vector<label> oldSizes;
+            if (n >= nNew) {
+                oldMesh = io::readPolyMesh(to.string(), &oldExtras, false);
+                for (const Patch& q : oldMesh.patches) oldSizes.push_back(q.size);
+            }
+            fs::remove_all(to, ec);
+            if (n < nNew) {
+                copyRelocated(tmp / pn / meshRel, to, meshLoc);
+            } else {
+                writeEmptyMesh(base, baseExtras, to, wo, meshLoc);
+                for (const auto& [file, cls, key] : std::vector<std::tuple<const char*, const char*, const char*>>{
+                         {"cellZones", "regIOobject", "cellLabels"},
+                         {"faceZones", "regIOobject", "faceLabels"},
+                         {"pointZones", "regIOobject", "pointLabels"}})
+                    io::writeZones({}, (to / file).string(), cls, key, wo, meshLoc);
+            }
+            const fs::path fieldDir = root / pn / regionDir(t);
+            std::vector<fs::path> old;
+            for (const auto& e : fs::directory_iterator(fieldDir, ec))
+                if (e.is_regular_file()) old.push_back(e.path());
+            if (n < nNew) {
+                for (const fs::path& f : old) fs::remove(f, ec);
+                fs::create_directories(fieldDir, ec);
+                for (const auto& e : fs::directory_iterator(tmp / pn / regionDir(t), ec)) {
+                    if (e.is_directory()) continue;
+                    const fs::path dst = fieldDir / e.path().filename();
+                    fs::copy_file(e.path(), dst, fs::copy_options::overwrite_existing);
+                    relocate(dst, regionDir(t).generic_string());
+                }
+            } else {
+                // Each field with no cells and no faces.
+                for (const fs::path& f : old) {
+                    io::FieldData fd;
+                    try {
+                        fd = io::readField(f.string(), &oldExtras.patches, &oldSizes, oldMesh.nCells);
+                    } catch (const std::exception&) {
+                        continue;  // (not a field)
+                    }
+                    if (fd.className.rfind("vol", 0) != 0) continue;
+                    fd.internal.clear();
+                    fd.internalUniform = false;
+                    std::vector<io::PatchFieldData> kept;
+                    for (const Patch& bp : base.patches)
+                        for (io::PatchFieldData& pd : fd.patches)
+                            if (pd.name == bp.name) {
+                                if (pd.hasValue) {
+                                    pd.value.clear();
+                                    pd.valueUniform = false;
+                                }
+                                kept.push_back(pd);
+                            }
+                    fd.patches = std::move(kept);
+                    io::writeField(f.string(), fd, regionDir(t).generic_string(), wo);
+                }
+            }
+        }
+        std::cout << "Written redistributed mesh to \"" << meshRel.begin()->string() << "\"\n\nEnd\n\n";
+        return 0;
+    }
     const std::string tn = io::timeName(tv + control.deltaT, control);
     for (int n = 0; n < nNew; ++n) {
         const std::string pn = "processor" + std::to_string(n);
         const fs::path from = tmp / pn;
-        copyRelocated(from / "constant/polyMesh", root / pn / tn / "polyMesh", tn + "/polyMesh");
-        for (const auto& e : fs::directory_iterator(from / t, ec)) {
+        copyRelocated(from / meshRel, root / pn / regionDir(tn) / "polyMesh",
+                      (regionDir(tn) / "polyMesh").generic_string());
+        for (const auto& e : fs::directory_iterator(from / regionDir(t), ec)) {
             if (e.is_directory()) continue;
-            const fs::path dst = root / pn / tn / e.path().filename();
+            const fs::path dst = root / pn / regionDir(tn) / e.path().filename();
             fs::copy_file(e.path(), dst, fs::copy_options::overwrite_existing);
-            relocate(dst, tn);
+            relocate(dst, regionDir(tn).generic_string());
         }
-        if (n >= nOld) writeEmptyMesh(base, baseExtras, root / pn / "constant/polyMesh", wo);
+        if (n >= nOld) writeEmptyMesh(base, baseExtras, root / pn / meshRel, wo, meshRel.generic_string());
     }
     if (cellDist) {
         // The wanted processor of each cell, on the old processors.

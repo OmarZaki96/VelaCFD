@@ -206,8 +206,8 @@ multiRegion/film/hotBoxes,matches,
 multiRegion/film/rivuletBox,matches,
 multiRegion/film/rivuletPanel,matches,
 multiRegion/film/splashPanel,matches,Only round-off in the near-zero film velocity (1e-15 on 1e-11 m/s).
-multicomponentFluid/DLR_A_LTS,runs,Runs; HO2 differs because OpenFOAM 13's ISAT tabulation is not reproduced exactly yet.
-multicomponentFluid/SandiaD_LTS,refused,ISAT tabulation (on hold).
+multicomponentFluid/DLR_A_LTS,matches,Matches OpenFOAM 13.
+multicomponentFluid/SandiaD_LTS,matches,Matches OpenFOAM 13.
 multicomponentFluid/aachenBomb,matches,Matches OpenFOAM 13.
 multicomponentFluid/counterFlowFlame2D,matches,
 multicomponentFluid/counterFlowFlame2DLTS,matches,

@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -87,6 +88,7 @@
 #include "vela/utilities/create_external_coupled_patch_geometry.hpp"
 #include "vela/utilities/create_non_conformal_couples.hpp"
 #include "vela/utilities/create_patch.hpp"
+#include "vela/utilities/create_rom_fields.hpp"
 #include "vela/utilities/create_zero_directory.hpp"
 #include "vela/utilities/create_zones.hpp"
 #include "vela/utilities/cumulative_displacement.hpp"
@@ -594,6 +596,7 @@ void printHelp() {
         << "  surfaceInertia   mass, centre of mass and inertia tensor of a surface (writes axes.obj)\n"
         << "  foamFormatConvert rewrite mesh and field files in the controlDict write format\n"
         << "  temporalInterpolate write fields at times between the saved times\n"
+        << "  createROMfields  fields rebuilt from DMD modes at the selected times (OpenFOAM v2412)\n"
         << "  deformedGeom      move the mesh points by a factor times the velocity\n"
         << "  orientFaceZone    orient a faceZone so that a point lies outside it\n"
         << "  foamToEnsight     convert a case to EnSight Gold format\n"
@@ -720,10 +723,12 @@ void printHelp() {
         << "  surfaceRefineRedGreen  split every triangle of a surface into four\n"
         << "  surfaceTransformPoints translate, rotate and scale the points of a surface\n"
         << "  foamDictionary   print, query and change entries of a dictionary file\n"
+        << "  foamMergeCase    build this case from a source case and the differences in its .orig files\n"
+        << "  foamUnMergeCase  remove the files foamMergeCase wrote\n"
         << "  foamListTimes    list (or remove) the time directories of a case\n"
         << "  foamListRegions  list the regions of constant/regionProperties\n"
         << "  patchSummary     the boundary condition types of the fields on each patch\n"
-        << "  createZeroDirectory  0/ fields from system/caseProperties and OpenFOAM's templates\n"
+        << "  createZeroDirectory  0/ fields from system/caseProperties and case set-up templates\n"
         << "  chemkinToFoam    convert CHEMKIN III mechanism/thermo files to OpenFOAM format\n"
         << "  PDRblockMesh     rectilinear polyMesh from system/PDRblockMeshDict\n"
         << "  createBoxTurb    isotropic turbulence box (U, k, div(U)) from constant/createBoxTurbDict\n"
@@ -1092,6 +1097,8 @@ bool foundationLibraryOnlyApp(const std::string& app) {
 int runCase(const apps::Options& o, std::ostream& out) {
     std::string app = o.solver;
     try {
+        // (-solver: set before the controlDict is read, which may use it.)
+        if (!app.empty()) platform::setEnv("FOAM_EXECUTABLE", app.c_str(), false);
         // An OpenFOAM 14 case: its own syntax (values with units, ...) is
         // read from the first file on, the controlDict and what it includes.
         if (const int v = io::foundationBannerVersion(o.caseDir); v >= 14) {
@@ -1168,6 +1175,7 @@ int runCase(const apps::Options& o, std::ostream& out) {
             case Kind::adjointShape:
                 return apps::runSolver<solvers::AdjointShapeSolver>(o, label.c_str(), out);
             case Kind::adjointOptimisation:
+                mem::setHostVisibleArrays();
                 solvers::AdjointOptimisationSolver::detectV2412Layout(o.caseDir);
                 return apps::runSolver<solvers::AdjointOptimisationSolver>(o, label.c_str(), out);
             case Kind::ico:
@@ -1473,6 +1481,29 @@ void perProcessorTopoSetCheck(const std::vector<std::string>& args) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // `vela -listCommands`: the OpenFOAM application names `vela -solver`
+    // runs and the utilities, one per line ("solver <name>" or "utility
+    // <name>"); the OpenFOAM run environment (share/openfoam-env) makes its
+    // command shims from it.
+    if (argc == 2 && std::string(argv[1]) == "-listCommands") {
+        for (const Application& a : applications) std::cout << "solver " << a.name << "\n";
+        std::ostringstream help;
+        std::streambuf* old = std::cout.rdbuf(help.rdbuf());
+        printHelp();
+        std::cout.rdbuf(old);
+        std::istringstream in(help.str());
+        bool utilities = false;
+        for (std::string line; std::getline(in, line);) {
+            if (line.rfind("Utilities", 0) == 0) {
+                utilities = true;
+                continue;
+            }
+            if (utilities && !line.empty() && line[0] != ' ') break;  // the next section
+            if (!utilities || line.size() < 3 || line[0] != ' ' || line[1] != ' ' || line[2] == ' ') continue;
+            std::cout << "utility " << line.substr(2, line.find(' ', 2) - 2) << "\n";
+        }
+        return 0;
+    }
     vela::utilities::registerZonalInternalField();
     // -fileHandler, -ioRanks and -roots (any application or utility).
     try {
@@ -1547,14 +1578,35 @@ int main(int argc, char** argv) {
         return utilities::runBlockMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "createPatch")
         return utilities::runCreatePatch(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "subsetMesh")
-        return utilities::runSubsetMesh(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "changeDictionary")
-        return utilities::runChangeDictionary(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "subsetMesh") {
+        const std::vector<std::string> args(argv + 2, argv + argc);
+        if (std::find(args.begin(), args.end(), "-parallel") != args.end() &&
+            io::isFoundationCase(std::filesystem::current_path().string())) {
+            // OpenFOAM 13: each processor keeps its own selected cells, so a
+            // kept cell stays on its processor (the cell map of the merged
+            // run).
+            utilities::MergedCaseHooks hooks;
+            hooks.parentCells = [](const std::string&, label) { return utilities::subsetMeshLastCellMap(); };
+            return utilities::runOnMergedCase("subsetMesh", args, utilities::runSubsetMesh, hooks);
+        }
+        return utilities::runSubsetMesh(args);
+    }
+    if (argc > 1 && std::string(argv[1]) == "changeDictionary") {
+        // -parallel: each processor's files changed on their own, as
+        // OpenFOAM's changeDictionary -parallel does.
+        const std::vector<std::string> args(argv + 2, argv + argc);
+        if (std::find(args.begin(), args.end(), "-parallel") != args.end())
+            return perProcessor("changeDictionary", args, utilities::runChangeDictionary);
+        return utilities::runChangeDictionary(args);
+    }
     if (argc > 1 && std::string(argv[1]) == "createZones")
         return utilities::runCreateZones(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "createBaffles")
-        return utilities::runCreateBaffles(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "createBaffles") {
+        const std::vector<std::string> args(argv + 2, argv + argc);
+        if (std::find(args.begin(), args.end(), "-parallel") != args.end())
+            return utilities::runOnMergedCase("createBaffles", args, utilities::runCreateBaffles);
+        return utilities::runCreateBaffles(args);
+    }
     if (argc > 1 && std::string(argv[1]) == "surfacePointMerge")
         return utilities::runSurfacePointMerge(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceSplitByPatch")
@@ -1615,6 +1667,8 @@ int main(int argc, char** argv) {
         return utilities::runOrientFaceZone(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "deformedGeom")
         return utilities::runDeformedGeom(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "createROMfields")
+        return utilities::runCreateROMfields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "temporalInterpolate")
         return utilities::runTemporalInterpolate(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamRestoreFields")
@@ -1735,8 +1789,12 @@ int main(int argc, char** argv) {
         return utilities::runMergeOrSplitBaffles(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "createNonConformalCouples")
         return utilities::runCreateNonConformalCouples(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "splitBaffles")
-        return utilities::runSplitBaffles(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "splitBaffles") {
+        const std::vector<std::string> args(argv + 2, argv + argc);
+        if (std::find(args.begin(), args.end(), "-parallel") != args.end())
+            return utilities::runOnMergedCase("splitBaffles", args, utilities::runSplitBaffles);
+        return utilities::runSplitBaffles(args);
+    }
     if (argc > 1 && std::string(argv[1]) == "setWaves")
         return utilities::runSetWaves(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "snappyHexMeshConfig")
@@ -1757,8 +1815,29 @@ int main(int argc, char** argv) {
         return utilities::runSetAlphaField(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "snappyRefineMesh")
         return utilities::runSnappyRefineMesh(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "refineMesh")
-        return utilities::runRefineMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "refineMesh") {
+        const std::vector<std::string> args(argv + 2, argv + argc);
+        if (std::find(args.begin(), args.end(), "-parallel") != args.end()) {
+            // Each new cell stays on its parent's processor (the cellMap
+            // refineMesh writes beside the mesh). OpenFOAM's refineMesh
+            // reads no fields: the decomposed ones are left as they are.
+            utilities::MergedCaseHooks hooks;
+            hooks.keepDecomposedFields = true;
+            hooks.parentCells = [](const std::string& meshDir, label) {
+                // (written to <time>/polyMesh/cellMap, also with -overwrite)
+                namespace fs = std::filesystem;
+                const fs::path caseDir = fs::path(meshDir).parent_path().parent_path();
+                std::error_code ec;
+                for (const auto& e : fs::directory_iterator(caseDir, ec)) {
+                    const fs::path map = e.path() / "polyMesh" / "cellMap";
+                    if (e.is_directory(ec) && io::fileExists(map.string())) return io::readSetLabels(map.string());
+                }
+                return std::vector<label>{};
+            };
+            return utilities::runOnMergedCase("refineMesh", args, utilities::runRefineMesh, hooks);
+        }
+        return utilities::runRefineMesh(args);
+    }
     if (argc > 1 && std::string(argv[1]) == "renumberMesh")
         return utilities::runRenumberMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamListTimes")
@@ -1786,6 +1865,10 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && std::string(argv[1]) == "foamDictionary")
         return utilities::runFoamDictionary(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamMergeCase")
+        return utilities::runFoamMergeCase(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamUnMergeCase")
+        return utilities::runFoamUnMergeCase(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceTransformPoints")
         return utilities::runSurfaceTransformPoints(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceRefineRedGreen")
@@ -1849,6 +1932,7 @@ int main(int argc, char** argv) {
                 return 2;
             }
         }
+        mem::setHostVisibleArrays();
         solvers::AdjointOptimisationSolver::setSensitivitiesOnly(true);
         solvers::AdjointOptimisationSolver::detectV2412Layout(o.caseDir);
         return apps::runSolver<solvers::AdjointOptimisationSolver>(o, "computeSensitivities");
@@ -1923,8 +2007,25 @@ int main(int argc, char** argv) {
         return utilities::runPolyHexcoreMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "refineHexMesh")
         return utilities::runRefineHexMesh(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "extrudeToRegionMesh")
-        return utilities::runExtrudeToRegionMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "extrudeToRegionMesh") {
+        const std::vector<std::string> args(argv + 2, argv + argc);
+        if (std::find(args.begin(), args.end(), "-parallel") != args.end() &&
+            io::isFoundationCase(std::filesystem::current_path().string())) {
+            // OpenFOAM 13: each processor extrudes its own faces, so a region
+            // cell goes to the processor of the cell its face belongs to; the
+            // mesh extruded from keeps its cells.
+            utilities::MergedCaseHooks hooks;
+            hooks.parentCells = [](const std::string& meshDir, label) {
+                const utilities::ExtrudedRegionCells& r = utilities::extrudeToRegionMeshLastCells();
+                if (!r.region.empty() &&
+                    std::filesystem::path(meshDir).lexically_normal().parent_path().filename() == r.region)
+                    return r.parents;
+                return std::vector<label>{};
+            };
+            return utilities::runOnMergedCase("extrudeToRegionMesh", args, utilities::runExtrudeToRegionMesh, hooks);
+        }
+        return utilities::runExtrudeToRegionMesh(args);
+    }
     if (argc > 1 && std::string(argv[1]) == "steadyParticleTracks")
         return utilities::runSteadyParticleTracks(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "stitchMesh")
@@ -1947,8 +2048,19 @@ int main(int argc, char** argv) {
         return utilities::runExtrudeMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "transformPoints")
         return utilities::runTransformPoints(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "splitMeshRegions")
-        return utilities::runSplitMeshRegions(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "splitMeshRegions") {
+        const std::vector<std::string> args(argv + 2, argv + argc);
+        if (std::find(args.begin(), args.end(), "-parallel") != args.end()) {
+            // A region's cells come from the cells cellRegionAddressing names.
+            utilities::MergedCaseHooks hooks;
+            hooks.parentCells = [](const std::string& meshDir, label) {
+                const std::string f = meshDir + "/cellRegionAddressing";
+                return io::fileExists(f) ? io::readSetLabels(f) : std::vector<label>{};
+            };
+            return utilities::runOnMergedCase("splitMeshRegions", args, utilities::runSplitMeshRegions, hooks);
+        }
+        return utilities::runSplitMeshRegions(args);
+    }
     // `vela dsmcInitialise ...` is `vela -solver dsmcInitialise ...` (and
     // the same for mdInitialise).
     std::vector<char*> args(argv, argv + argc);

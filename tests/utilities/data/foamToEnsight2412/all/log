@@ -1,0 +1,57 @@
+internal: true
+cellZones: true
+boundary: true
+faceZones: false
+Create time
+
+Using all regions: (fluid data solid)
+Initial memory N kB
+Create mesh fluid for time = 0
+Create mesh data for time = 0
+Create mesh solid for time = 0
+
+Converting 4 time steps
+Search for moving mesh ... none detected.
+Search for lagrangian ... none detected.
+Startup in N s, N kB
+
+Time [0] = 0
+region=fluid
+    volume field ( T U )
+    point  field ( )
+region=data
+    volume field ( T U )
+    point  field ( )
+region=solid
+    volume field ( T U )
+    point  field ( )
+Wrote in N s, N kB
+
+Time [3] = 0.5
+region=fluid
+    volume field ( T U )
+    point  field ( )
+region=data
+    volume field ( T U )
+    point  field ( )
+region=solid
+    volume field ( T U )
+    point  field ( )
+Wrote in N s, N kB
+
+skip ... missing file: "0.75/uniform/time"
+Time [6] = 1
+region=fluid
+    volume field ( T U )
+    point  field ( )
+region=data
+    volume field ( T U )
+    point  field ( )
+region=solid
+    volume field ( T U )
+    point  field ( )
+Wrote in N s, N kB
+
+
+End: N s, N kB (peak)
+
