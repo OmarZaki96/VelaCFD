@@ -467,7 +467,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         // a static mesh never read nor written.
         if (meshDynamic() && thermo_->dpdt() && case_.hasField("dpdt", startTimeName_)) {
             const auto r = makeVolField<scalar>(ctx, case_.readField("dpdt", startTimeName_));
-            dpdt_->internal().assign(r.internalToHost());
+            dpdt_->setInternal(r.internalToHost());
             dpdt_->boundary().assign(r.boundaryToHost());
         }
         // createDpdt.H takes fvc::ddt(p), which creates p's old level (the

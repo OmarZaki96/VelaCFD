@@ -9,8 +9,11 @@
 # phase-change source, so a restart departs from the uninterrupted run by
 # about 2.5e-2 in alpha and U (v1912 has no such step).
 # Checks: Vela restarted from OpenFOAM's 5e-05 state vs OpenFOAM's restart
-# (1e-8); must-fail control: the same result against OpenFOAM's
-# uninterrupted run (the correction must show).
+# (1e-8); the same restart on 2 processors (vela decomposePar of 5e-05,
+# reconstructPar; the read rho must keep the ghost cells, a decomposed
+# restart crashed before) vs OpenFOAM's serial restart (1e-7); must-fail
+# control: the serial result against OpenFOAM's uninterrupted run (the
+# correction must show).
 # Reference: OpenFOAM v2412 output in tests/solvers/data/condensatingVesselRestart.
 #
 # Usage: tests/solvers/condensating_vessel_restart_validation.sh <build-dir> [work-dir]
@@ -39,6 +42,26 @@ grep -q "Solving for pcorr" "$WORK/case/log.vela" || { echo "no start-up pcorr s
 fail=0
 echo "== restart from OpenFOAM's state vs OpenFOAM's restart"
 python3 "$COMPARE" "$WORK/ref" "$WORK/case/0.0001" 1e-8 alpha.liquid U T p_rgh phi || fail=1
+MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+[ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+if command -v mpirun > /dev/null; then
+    echo "== the same restart on 2 processors vs OpenFOAM's serial restart"
+    rm -rf "${WORK:?}/par"
+    mkdir -p "$WORK/par"
+    tar -xzf "$REF/case.tar.gz" -C "$WORK/par"
+    c=$WORK/par/case
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+        'numberOfSubdomains 2;' 'method simple;' 'coeffs { n (2 1 1); }' > "$c/system/decomposeParDict"
+    if (cd "$c" && "$VELA" decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np 2 "$VELA" -parallel > log.vela 2>&1 < /dev/null &&
+        "$VELA" reconstructPar > log.reconstructPar 2>&1); then
+        python3 "$COMPARE" "$WORK/ref" "$c/0.0001" 1e-7 alpha.liquid U T p_rgh phi || fail=1
+    else
+        echo "decomposed restart failed"
+        tail -5 "$c/log.vela"
+        fail=1
+    fi
+fi
 echo "== must-fail control: against OpenFOAM's uninterrupted run"
 if python3 "$COMPARE" "$WORK/straight" "$WORK/case/0.0001" 1e-3 alpha.liquid U phi > "$WORK/straight.txt" 2>&1; then
     cat "$WORK/straight.txt"
