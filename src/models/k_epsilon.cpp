@@ -1707,7 +1707,9 @@ namespace {
 // does not): the wave's face distances stay on wall patches (fixedValue),
 // coupled patches evaluate, and every other patch is zeroGradient, so it
 // takes the distance of its cell. The wall normals n likewise.
-void v2412WallDistBoundary(const ModelContext& mc, WallDistance& out) {
+// shared: the patches of the motion diffusivity's wall distance (the
+// fixedValue patches then), else the walls.
+void v2412WallDistBoundary(const ModelContext& mc, WallDistance& out, const std::vector<std::string>* shared) {
     const fv::FvContext& ctx = mc.U.context();
     fv::volScalarField yf(ctx, "y", scalar(0), "calculated");
     yf.setInternal(out.cells);
@@ -1719,7 +1721,9 @@ void v2412WallDistBoundary(const ModelContext& mc, WallDistance& out) {
     const PolyMesh& pm = mc.polyMesh;
     for (label pi = 0; pi < static_cast<label>(ps.size()); ++pi) {
         const auto& p = ps[static_cast<std::size_t>(pi)];
-        if (p.type == "empty" || isWallPatchType(p.type)) continue;
+        const bool listed =
+            shared ? std::find(shared->begin(), shared->end(), p.name) != shared->end() : isWallPatchType(p.type);
+        if (p.type == "empty" || listed) continue;
         const bool coupled = ctx.coupledPatch(pi);
         for (label f = 0; f < p.size; ++f) {
             const std::size_t i = static_cast<std::size_t>(p.start - nIn + f);
@@ -1729,6 +1733,43 @@ void v2412WallDistBoundary(const ModelContext& mc, WallDistance& out) {
                 out.boundaryNormals[i] = out.normals[c];
         }
     }
+}
+
+}  // namespace
+
+namespace {
+
+// The mesh with the motion diffusivity's patches as its walls (the other
+// walls plain patches), kept between moves (only its points change).
+const PolyMesh& sharedWallDistMesh(const PolyMesh& mesh, const std::vector<std::string>& patches) {
+    struct Kept {
+        const PolyMesh* from = nullptr;
+        PolyMesh mesh;
+    };
+    static thread_local Kept k;
+    const bool same = k.from == &mesh && k.mesh.nCells == mesh.nCells && k.mesh.owner == mesh.owner &&
+                      k.mesh.neighbour == mesh.neighbour && k.mesh.faceOffsets == mesh.faceOffsets &&
+                      k.mesh.faceVertices == mesh.faceVertices && k.mesh.patches.size() == mesh.patches.size() &&
+                      std::equal(mesh.patches.begin(), mesh.patches.end(), k.mesh.patches.begin(),
+                                 [&](const Patch& a, const Patch& b) {
+                                     const bool listed =
+                                         std::find(patches.begin(), patches.end(), a.name) != patches.end();
+                                     return a.name == b.name && a.start == b.start && a.size == b.size &&
+                                            (listed ? b.type == "wall" : b.type != "wall");
+                                 });
+    if (same) {
+        k.mesh.points = mesh.points;
+        return k.mesh;
+    }
+    k.from = &mesh;
+    k.mesh = mesh;
+    for (Patch& p : k.mesh.patches) {
+        if (std::find(patches.begin(), patches.end(), p.name) != patches.end())
+            p.type = "wall";
+        else if (isWallPatchType(p.type))
+            p.type = "patch";
+    }
+    return k.mesh;
 }
 
 }  // namespace
@@ -1752,18 +1793,27 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
         (model.rfind("kOmegaSST", 0) == 0 || model.rfind("SpalartAllmaras", 0) == 0 || model == "kkLOmega" ||
          model == "kL"))
         io::refuse("fvSchemes", model + " without a wallDist sub-dictionary (mandatory in OpenFOAM 13 and 14)");
+    // A moving mesh whose inverseDistance motion diffusivity made OpenFOAM's
+    // one wallDist object (v1912/v2412): the distance to its patches, by its
+    // dictionary (patchDist, method meshWave by default).
+    const std::vector<std::string>* shared = motionWallDistPatches(&mc.U.context().mesh());
+    const char* const distDict = shared ? "patchDist" : "wallDist";
     {
         const io::Dictionary* wd0 = mc.schemes.dict().findDict("wallDist");
         // OpenFOAM v1912/v2412 stop here (patchDistMethod reads `method`
         // without a default); Vela carries on with meshWave and says so.
-        if (!io::foundationDialect() && !io::foundationLegacy() && (!wd0 || !wd0->found("method")))
+        if (!shared && !io::foundationDialect() && !io::foundationLegacy() && (!wd0 || !wd0->found("method")))
             io::notices().approximated("system/fvSchemes", "wallDist/method",
                                        model +
                                            " needs the wall distance: OpenFOAM stops without wallDist { method "
                                            "meshWave; } in fvSchemes; VelaCFD uses meshWave");
     }
-    if (const io::Dictionary* wd = mc.schemes.dict().findDict("wallDist")) {
+    if (const io::Dictionary* wd = mc.schemes.dict().findDict(distDict)) {
         const std::string method = wd->getOrDefault<std::string>("method", "meshWave");
+        if (shared && method != "meshWave")
+            io::refuse(model, std::string("the motion diffusivity's wall distance (fvSchemes ") + distDict +
+                                  ") with method " + method + " (only meshWave is supported there)");
+        (void)wd->getOrDefault<label>("updateInterval", 1);
         const io::Dictionary* predictor = wd;
         if (method == "advectionDiffusion") {
             adCoeffs = &wd->subDict("advectionDiffusionCoeffs");
@@ -1832,7 +1882,7 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
         advectionDiffusionWallDistance(mc, *adCoeffs, out, false, false);
         return out;
     }
-    const PolyMesh& pm = mc.polyMesh;
+    const PolyMesh& pm = shared ? sharedWallDistMesh(mc.polyMesh, *shared) : mc.polyMesh;
     MeshGeometry pg;
     pg.cellCentres = geom.cellCentres;
     pg.cellVolumes = geom.cellVolumes;
@@ -1898,7 +1948,7 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
     if (adCoeffs)
         advectionDiffusionWallDistance(mc, *adCoeffs, out, withNormals, true);
     else if (io::v2412Dialect() && !io::foundationDialect())
-        v2412WallDistBoundary(mc, out);
+        v2412WallDistBoundary(mc, out, shared);
     // OpenFOAM 13 non-conformal couples: the FvMesh has boundary faces after
     // the PolyMesh's (the wave knows only the latter). They take the
     // distance of their original PolyMesh face (that face's cell for an
