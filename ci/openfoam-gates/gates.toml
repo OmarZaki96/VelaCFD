@@ -3209,3 +3209,10 @@ title = "Forms OpenFOAM 13 refuses are refused (bounded 01 scheme on a vector, n
 shard = "solvers-1"
 script = "tests/io/foundation_refusals_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "gpuDtcAlphaTol"
+title = "One-off GPU check: DTCHull 105k cells, drag against alpha.water tolerance (run branch only)"
+shard = "utilities"
+script = "tests/gpucheck/dtc_alpha_tol.sh"
+estimate = 1
