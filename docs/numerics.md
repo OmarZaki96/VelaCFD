@@ -87,6 +87,13 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
 - **laplacianSchemes**: `Gauss linear corrected | uncorrected | orthogonal |
   limited [corrected] <c>`. The non-orthogonal correction is explicit and
   stored as `faceFluxCorrection`, so `fvMatrix::flux()` includes it.
+  OpenFOAM v2412's `relaxed` (also `limited relaxed <c>`, and in
+  snGradSchemes) blends each correction with the field's previous unrelaxed
+  one, relax*new + (1 - relax)*old, where relax is the field relaxation
+  factor `snGrad(<field>)` (the run stops if none applies); limited then
+  acts on the relaxed correction. It is refused in other dialects (they
+  have no such scheme) and, for now, outside the incompressible solvers
+  (simpleFoam, pimpleFoam and their relatives).
 - **ddtSchemes**: `steadyState`, `Euler`, `backward` (falls back to Euler for
   the first step), `CrankNicolson <psi>` (psi in [0, 1]; 1 is pure
   Crank-Nicolson, 0 is Euler). CrankNicolson follows OpenFOAM's form: the
@@ -516,6 +523,8 @@ keys `nCellsInCoarsestLevel`, `nPreSweeps`, `nPostSweeps`, `nFinestSweeps`,
 |---|---|
 | `PCG`, `PBiCGStab` (`PBiCG` maps here), `smoothSolver`, `GAMG` | same names |
 | `DIC`, `DILU` | multicolour DIC/DILU |
+| v2412 `distributedDIC`, `distributedDILU` | multicolour DIC/DILU within each processor (v2412 also eliminates across processor faces: other iteration counts in decomposed runs, notice; the log prints v2412's names) |
+| v2412 `parProfiling` solver | its `baseSolver`, without MPI timings (notice) |
 | `diagonal`, `none`, `GAMG` preconditioners | same names |
 | `GaussSeidel`, `symGaussSeidel`, `DILU` smoothers | multicolour Gauss-Seidel; a GAMG solve that diverges (ends at maxIter above its initial residual) is repeated by PCG or PBiCGStab with the sequential DIC/DILU, with a notice (`VELA_DIC_SEQUENTIAL_FALLBACK=0`: never) |
 | GAMG `DIC`, `DICGaussSeidel` smoothers | CPU: block DIC (then multicolour Gauss-Seidel); GPU: multicolour Gauss-Seidel |

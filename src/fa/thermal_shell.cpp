@@ -122,8 +122,7 @@ std::shared_ptr<ThermalShellOptions> ThermalShell::readOptions(const std::string
         // The shell temperature the option acts on: v2412 `T` (default T,
         // never the shell's Ts_<region>, so such an option is refused
         // below); v2606 `Ts` (old name T), default "Ts" + suffix.
-        const std::string defaultTs =
-            v2606 ? "Ts" + suffixHint(o, type + "Coeffs", s.region) : std::string("T");
+        const std::string defaultTs = v2606 ? "Ts" + suffixHint(o, type + "Coeffs", s.region) : std::string("T");
         if (type == "externalHeatFluxSource") {
             s.field = v2606 ? renamedWord(o, "Ts", "T", defaultTs) : o.getOrDefault<std::string>("T", "T");
             s.emissivity = o.getOrDefault<double>("emissivity", 0);
@@ -144,7 +143,8 @@ std::shared_ptr<ThermalShellOptions> ThermalShell::readOptions(const std::string
         } else if (type == "contactHeatFluxSource") {
             s.kind = ShellOption::Kind::contact;
             s.field = v2606 ? renamedWord(o, "Ts", "T", defaultTs) : o.getOrDefault<std::string>("T", "T");
-            const std::string Tp = v2606 ? o.getOrDefault<std::string>("Tprimary", "T") : o.get<std::string>("Tprimary");
+            const std::string Tp =
+                v2606 ? o.getOrDefault<std::string>("Tprimary", "T") : o.get<std::string>("Tprimary");
             if (Tp != "T") io::refuse(kApp, where + ": Tprimary " + Tp + " (the gas temperature T)");
             const std::string km = o.get<std::string>("kappaMethod");
             if (km != "fluidThermo") io::refuse(kApp, where + ": kappaMethod " + km + " (fluidThermo only)");
@@ -268,8 +268,7 @@ ThermalShell::ThermalShell(const std::string& dataDir, const std::string& startT
         for (auto& b : s.h.bf) std::fill(b.value.begin(), b.value.end(), thickness);
     }
     s.qs.assign(static_cast<std::size_t>(m.nFaces()), 0.0);
-    if (io::fileExists(dataDir + "/" + fdir + "/" + qsN))
-        s.qs = readAreaField<double>(dataDir, fdir, qsN, m).internal;
+    if (io::fileExists(dataDir + "/" + fdir + "/" + qsN)) s.qs = readAreaField<double>(dataDir, fdir, qsN, m).internal;
     for (const ShellOption& o : s.options->list)
         if (o.region == s.region && o.field != TN)
             io::refuse(kApp, "faOptions " + o.name + ": field " + o.field + " (the shell temperature " + TN + ")");

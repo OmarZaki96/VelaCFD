@@ -21,8 +21,10 @@
 # both branches of the conditions are used, and converged linear solvers;
 # 10 steps of 1e-3 s. Compared with what OpenFOAM v2412 computed for the
 # same case, stored in tests/multiphase/data/permeableV2412 (17 digits).
-# Must-fail control: alphaMin 2 (rightWall open to the water too) must
-# differ.
+# The case is also run decomposed (vela decomposePar, simple 2 2 1, which
+# writes p in its v2412 PatchFunction1 form "constant 0") against the same
+# reference. Must-fail control: alphaMin 2 (rightWall open to the water too)
+# must differ.
 #
 # MAKE_REFERENCE=1 (with INTERFOAM set to a command that runs OpenFOAM
 # v2412's interFoam in the current directory, default interFoam) rewrites
@@ -155,6 +157,21 @@ if runVela "$WORK/function1"; then
     python3 "$FIELDS" "$WORK/function1/$T_END" "$REF" "$TOL" $COMPARED || { echo "  FAILED"; fail=1; }
 else
     fail=1
+fi
+echo "== the same case decomposed (4 processors, vela decomposePar writes p as its PatchFunction1 \"constant 0\")"
+c="$WORK/permeablePar"
+makeCase "$c" 0.01
+printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 4;\nmethod simple;\ncoeffs { n (2 2 1); }\n' \
+    > "$c/system/decomposeParDict"
+MPIRUN=${MPIRUN:-mpirun --allow-run-as-root --oversubscribe}
+if (cd "$c" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1) &&
+    grep -q "^ *p *constant 0;" "$c/processor0/0/p_rgh" &&
+    (cd "$c" && $MPIRUN -np 4 "$BUILD/vela" -strict -parallel > log.vela 2>&1) &&
+    (cd "$c" && "$BUILD/vela" reconstructPar > log.reconstructPar 2>&1); then
+    # shellcheck disable=SC2086
+    python3 "$FIELDS" "$c/$T_END" "$REF" "$TOL" $COMPARED || { echo "  FAILED"; fail=1; }
+else
+    echo "  decomposed run failed"; for l in "$c"/log.*; do tail -n 5 "$l"; done; fail=1
 fi
 
 echo "== must-fail control: alphaMin 2 (open to the water)"

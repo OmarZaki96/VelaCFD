@@ -378,6 +378,10 @@ public:
     void writeTime(double t, const std::vector<const FieldData*>& fields, const WriteOptions& opts,
                    long long timeIndex = 0, double deltaT = 0, double deltaT0 = 0) const;
 
+    // Write fields into <case>/<timeName>/<sub>/ (location "<timeName>/<sub>"),
+    // e.g. v2412's finite-area/ subdirectory; no uniform/time.
+    void writeSubFields(double t, const std::string& sub, const std::vector<const FieldData*>& fields) const;
+
     // Delete old time directories beyond controlDict purgeWrite.
     void purgeOldTimes() const;
 

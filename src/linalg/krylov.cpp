@@ -949,7 +949,7 @@ SolverPerformance PCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scal
         controls_.smallMeshPreconditioner.clear();
     }
     SolverPerformance perf;
-    perf.solverName = controls_.preconditioner + "PCG";  // OpenFOAM prints e.g. DICPCG
+    perf.solverName = controls_.printedPreconditioner() + "PCG";  // OpenFOAM prints e.g. DICPCG
     ensureSize(r_, n);
     ensureSize(w_, n);
     ensureSize(p_, n);
@@ -1087,7 +1087,7 @@ PBiCGStab::~PBiCGStab() = default;
 SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) {
     const label n = A.nCells();
     SolverPerformance perf;
-    perf.solverName = controls_.preconditioner + "PBiCGStab";
+    perf.solverName = controls_.printedPreconditioner() + "PBiCGStab";
     for (Array<scalar>* a : {&r_, &r0_, &p_, &y_, &Ay_, &s_, &z_, &t_}) ensureSize(*a, n);
     Span<scalar> r = r_.span(), r0 = r0_.span(), p = p_.span(), y = y_.span(), Ay = Ay_.span(), s = s_.span(),
                  z = z_.span(), t = t_.span();
@@ -1690,7 +1690,7 @@ PBiCG::~PBiCG() = default;
 SolverPerformance PBiCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) {
     const label n = A.nCells();
     SolverPerformance perf;
-    perf.solverName = controls_.preconditioner + "PBiCG";
+    perf.solverName = controls_.printedPreconditioner() + "PBiCG";
     for (Array<scalar>* a : {&rA_, &rT_, &wA_, &wT_, &pA_, &pT_}) ensureSize(*a, n);
     Span<scalar> rA = rA_.span(), rT = rT_.span(), wA = wA_.span(), wT = wT_.span(), pA = pA_.span(), pT = pT_.span();
     // A x, A^T x; rA = b - A x, rT = b - A^T x
@@ -1766,7 +1766,7 @@ std::vector<SolverPerformance> PBiCCCG::solveCoupled(const LduMatrix& A, const s
     if (nc > 3) throw std::logic_error("PBiCCCG: at most 3 components");
     const label n = A.nCells();
     std::vector<SolverPerformance> perfs(nc);
-    for (auto& p : perfs) p.solverName = controls_.preconditioner + "PBiCCCG";
+    for (auto& p : perfs) p.solverName = controls_.printedPreconditioner() + "PBiCCCG";
     const scalar* tol = controls_.cmptTolerance;
     const scalar* rel = controls_.cmptRelTol;
     auto converged = [&]() {

@@ -106,4 +106,25 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+// The mesh of a 3-D thermalBaffle region extruded from the fluid's master
+// patch (OpenFOAM's extrudePatchMesh with linearNormal, constant layer
+// thickness): patches bottom (mappedWall), top (mappedWall when
+// `internal`, else patch) and side. Patch dictionaries are not set.
+PolyMesh extrudeBaffleMesh(const PolyMesh& fm, const Patch& master, label nLayers, scalar thickness, bool internal);
+
+// Extrudes and writes that region mesh in <case>/constant/<region>/polyMesh
+// as OpenFOAM's thermalBaffle createPatchMesh: bottom in the master's
+// coupleGroup, top (internal) in its _slave group. OpenFOAM v2412 also
+// names the fluid region and master patch on bottom and gives top the
+// offsets bottom - top face centres, returned in `topOffsets` (the fluid's
+// slave patch takes their negatives).
+void writeBaffleRegionMesh(const PolyMesh& fm, label master, const std::string& masterName,
+                           const std::string& coupleGroup, const std::string& caseDir, const std::string& region,
+                           label nLayers, scalar thickness, bool internal, int precision,
+                           std::vector<Vec3>* topOffsets = nullptr);
+
+// Field<vector>::writeEntry text of offsets ("uniform (x y z)" or a
+// nonuniform List<vector>), as a boundary file holds them.
+std::string offsetsText(const std::vector<Vec3>& v, int precision);
+
 }  // namespace vela::solvers

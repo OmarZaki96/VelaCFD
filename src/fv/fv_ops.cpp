@@ -92,7 +92,7 @@ void gaussGradKernel(const FvView v, const T* vi, const T* vb, GradType<T>* g, c
         v.m.nCells, VELA_LAMBDA(label c) {
             GradType<T> G{};
             for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
-                const label f = v.m.cellFaces[k];
+                const label f = v.m.cellFacesFoam[k];
                 if (f < v.m.nInternalFaces) {
                     const scalar w = v.m.weights[f];
                     T vf = w * (vi[v.m.owner[f]] - vi[v.m.neighbour[f]]) + vi[v.m.neighbour[f]];
@@ -910,7 +910,7 @@ SurfaceField<scalar> cellCoBlendingFactor(const FvContext& ctx, const surfaceSca
         v.m.nCells, VELA_LAMBDA(label c) {
             scalar sum = 0;
             for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
-                const label f = v.m.cellFaces[k];
+                const label f = v.m.cellFacesFoam[k];
                 sum += f < v.m.nInternalFaces ? pm[f] : v.boundaryActive[f - v.m.nInternalFaces] * pm[f];
             }
             if (ps)
@@ -1114,7 +1114,14 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
         // interpolates the result (GeometricField::correctLocalBoundaryConditions).
         if (io::v2412Dialect()) {
             const Overset* ov = ctx.overset();
-            if (ov && !ov->solving() && !ov->suppressed(l.name())) ov->interpolate(l.internal().data());
+            if (ov && !ov->solving() && !ov->suppressed(l.name())) {
+                // Decomposed: the processor values stay magSqr of the
+                // operand's processor values (evaluateLocal leaves them),
+                // so the limiter and grad(l) see them, not the other rank's
+                // interpolated result.
+                if (ov->distributed() && !std::getenv("VELA_OVERSET_LIMITED_FRESH")) l.holdProcessorGhostsAsComputed();
+                ov->interpolate(l.internal().data());
+            }
         }
         // OpenFOAM's LimitedScheme takes fvc::grad of the limited field
         // itself: the scheme of grad(magSqr(U)) (the default, usually), not
@@ -1170,6 +1177,60 @@ Array<scalar> gammaMagSfVol(const volScalarField& g, bool harmonic = false) {
     return gammaMagSfFace(harmonic ? harmonicInterpolate(g) : fvc::interpolate(g));
 }
 
+// OpenFOAM v2412 relaxedSnGrad::correction: relax*corr + (1 - relax)*old,
+// where old is the previous call's unrelaxed correction of the same field
+// (the first call uses the correction itself) and relax is the field
+// relaxation factor snGrad(<field>) (fatal when none applies). Wrapped in
+// limited, limitedSnGrad's limiter then acts on the relaxed correction.
+template <class T>
+void relaxSnGradCorrection(const VolField<T>& vf, const SnGradScheme& s, Array<T>& corr) {
+    const FvContext& ctx = vf.context();
+    FieldRegistry& reg = ctx.registry();
+    const std::string key = "snGrad(" + vf.name() + ")";
+    if (!reg.fvSolution())
+        io::refuse("snGradSchemes", "the relaxed scheme (" + key + ") is not supported in this application yet");
+    const double relax = relaxFactor(*reg.fvSolution(), "fields", key);
+    if (relax < 0)
+        throw std::runtime_error("Cannot find field relaxation factor for '" + key +
+                                 "' or a suitable default value (fvSolution relaxationFactors/fields)");
+    auto& store = reg.snGradRelaxOld()[vf.name()];
+    auto old = std::static_pointer_cast<Array<T>>(store);
+    if (!old || old->size() != corr.size()) old = std::make_shared<Array<T>>(corr.clone());
+    store = old;
+    const label n = static_cast<label>(corr.size());
+    T* c = corr.data();
+    T* o = old->data();
+    const scalar r = static_cast<scalar>(relax);
+    parallel_for(
+        n, VELA_LAMBDA(label f) {
+            const T unrelaxed = c[f];
+            T x = unrelaxed;
+            x *= r;
+            x += (scalar(1) - r) * o[f];
+            c[f] = x;
+            o[f] = unrelaxed;
+        });
+    if (s.kind != SnGradScheme::Kind::limited) return;
+    const FvView v = ctx.view();
+    const T* vi = vf.internal().data();
+    const T* vb = vf.boundary().data();
+    const scalar lc = s.limitCoeff;
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            T unc;
+            if (f >= v.m.nInternalFaces) {
+                const Vec3 k = v.corrVecs[f];
+                if (k.x == 0 && k.y == 0 && k.z == 0) return;
+                const label bf = f - v.m.nInternalFaces;
+                unc = v.m.deltaCoeffs[f] * (vb[bf] - vi[v.m.owner[f]]);
+            } else {
+                unc = v.m.nonOrthDeltaCoeffs[f] * (vi[v.m.neighbour[f]] - vi[v.m.owner[f]]);
+            }
+            const scalar lim = minS(lc * std::sqrt(magSqrT(unc)) / ((1 - lc) * std::sqrt(magSqrT(c[f])) + smallNum), 1);
+            c[f] = lim * c[f];
+        });
+}
+
 // Non-orthogonal snGrad correction per internal face:
 // k & interpolate(grad(vf)), optionally limited (OpenFOAM limitedSnGrad).
 template <class T>
@@ -1187,7 +1248,9 @@ std::unique_ptr<Array<T>> snGradCorrection(const VolField<T>& vf, const SnGradSc
     const T* vb = vf.boundary().data();
     auto corr = std::make_unique<Array<T>>(ctx.nFaces());
     T* c = corr->data();
-    const bool limited = s.kind == SnGradScheme::Kind::limited;
+    // relaxed (v2412 relaxedSnGrad): the limiter acts on the relaxed
+    // correction, so it is applied after the blend below.
+    const bool limited = s.kind == SnGradScheme::Kind::limited && !s.relaxed;
     const scalar lc = s.limitCoeff;
     parallel_for(
         v.nActiveFaces, VELA_LAMBDA(label f) {
@@ -1232,6 +1295,7 @@ std::unique_ptr<Array<T>> snGradCorrection(const VolField<T>& vf, const SnGradSc
             }
             c[f] = cr;
         });
+    if (s.relaxed) relaxSnGradCorrection(vf, s, *corr);
     return corr;
 }
 
@@ -1243,7 +1307,7 @@ void surfaceSumKernel(const FvView v, const T* faceVal, scalar coeff, bool divid
         v.m.nCells, VELA_LAMBDA(label c) {
             T s = FieldTraits<T>::uniform(0);
             for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
-                const label f = v.m.cellFaces[k];
+                const label f = v.m.cellFacesFoam[k];
                 if (f < v.m.nInternalFaces) {
                     s += (v.m.owner[f] == c ? scalar(1) : scalar(-1)) * faceVal[f];
                 } else {
@@ -2114,10 +2178,11 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
     // stored patch value (stale after the mesh update's interpolation).
     // Derived fields (magSqr(U) of the limiters, ...) have the overset
     // patch too, since it is a constraint type: go by the mesh patch.
-    Array<T> vbOverset, vbOversetNei;
-    // The neighbour value of such a patch (patchNeighbourField) is zero:
-    // that is what leastSquares and the cell limiters take there.
-    const T* vbNei = vb;
+    // leastSquares instead takes the patch field's patchNeighbourField,
+    // which v2412's overset condition returns as zero, with the face
+    // vectors of an uncoupled patch (the weights' patch is calculated).
+    const bool lsZero = s.kind == GradScheme::Kind::leastSquares && !std::getenv("VELA_OVERSET_LS_CELL");
+    Array<T> vbOverset;
     if (io::v2412Dialect() && ctx.overset()) {
         const auto& mp = ctx.mesh().patches();
         bool any = false;
@@ -2132,23 +2197,14 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
                 parallel_for(
                     pf.size(), VELA_LAMBDA(label j) {
                         const label f = start + j;
-                        ob[f - v.m.nInternalFaces] = vi[v.m.owner[f]];
+                        ob[f - v.m.nInternalFaces] = lsZero ? FieldTraits<T>::uniform(0) : vi[v.m.owner[f]];
                     });
             }
-            vbOversetNei = vf.boundary().clone();
-            T* nb = vbOversetNei.data();
-            for (label i = 0; i < vf.nPatches(); ++i) {
-                const PatchField<T>& pf = vf.patchField(i);
-                if (pf.size() == 0 || mp[i].type != "overset") continue;
-                const label b0 = pf.start() - v.m.nInternalFaces;
-                parallel_for(pf.size(), VELA_LAMBDA(label j) { nb[b0 + j] = FieldTraits<T>::uniform(0); });
-            }
             vb = vbOverset.data();
-            vbNei = vbOversetNei.data();
         }
     }
     if (s.kind == GradScheme::Kind::leastSquares) {
-        lsGradKernel(v, vi, vbNei, g.internal().data());
+        lsGradKernel(v, vi, vb, g.internal().data());
     } else if (s.kind == GradScheme::Kind::pointCellsLeastSquares) {
         pointCellsLSGrad(vf, g.internal().data());
     } else if (s.kind == GradScheme::Kind::fourth) {
@@ -2263,9 +2319,26 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
             io::refuse("gradSchemes", std::string(s.multiDirectional ? "faceMDLimited" : "faceLimited") +
                                           " gradient of " + vf.name() + " (scalars and vectors are supported)");
         }
-    } else if (s.cellLimited && s.multiDirectional) {
+    }
+    // v2412: the limiters bound by the coupled patches' patchNeighbourField,
+    // which the overset condition returns as zero.
+    Array<T> vbLimit;
+    const T* vl = vb;
+    if (s.cellLimited && vbOverset.size() > 0 && !lsZero && !std::getenv("VELA_OVERSET_LIMIT_CELL")) {
+        vbLimit = vbOverset.clone();
+        T* lb = vbLimit.data();
+        const auto& mp = ctx.mesh().patches();
+        for (label i = 0; i < vf.nPatches(); ++i) {
+            const PatchField<T>& pf = vf.patchField(i);
+            if (pf.size() == 0 || mp[i].type != "overset") continue;
+            const label off = pf.start() - v.m.nInternalFaces;
+            parallel_for(pf.size(), VELA_LAMBDA(label j) { lb[off + j] = FieldTraits<T>::uniform(0); });
+        }
+        vl = vbLimit.data();
+    }
+    if (s.cellLimited && s.multiDirectional) {
         // OpenFOAM returns the unlimited gradient for k < SMALL.
-        if (s.limitCoeff >= smallNum) cellMDLimitKernel(v, vi, vbNei, s.limitCoeff, g.internal().data());
+        if (s.limitCoeff >= smallNum) cellMDLimitKernel(v, vi, vl, s.limitCoeff, g.internal().data());
         interp();
     } else if (s.cellLimited) {
         // OpenFOAM's small: DBL_EPSILON in OpenFOAM 13, SMALL (1e-15) in
@@ -2291,7 +2364,7 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
         } else if (s.limiter == GradScheme::Limiter::Venkatakrishnan) {
             lf.fn = 2;
         }
-        cellLimitKernel(v, vi, vbNei, s.limitCoeff, small, g.internal().data(), lf);
+        cellLimitKernel(v, vi, vl, s.limitCoeff, small, g.internal().data(), lf);
         interp();
     }
     // Coupled patches: the gradient across the coupling (OpenFOAM evaluates

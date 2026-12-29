@@ -251,9 +251,6 @@ bool IsoAdvection::deviceCapable(const FvContext& ctx) const {
     }
     if (interp_->coupledPoints() || interp_->amiPoints()) return false;
     if (parallel::nRanks() > 1 && procPatches_.empty()) return false;
-    // v2412 bounding across processors (global extrema, the corrections'
-    // exchange) runs in the host version only.
-    if (controls_.v2412 && parallel::nRanks() > 1) return false;
     const std::vector<label>& pf = ctx.mesh().polyFaces();
     const label nIntFv = ctx.nInternalFaces(), nBoundary = mesh_.nFaces() - nInternal_;
     if (ctx.nCells() != mesh_.nCells || ctx.nFaces() - nIntFv != nBoundary || pf.size() != sz(ctx.nFaces()))

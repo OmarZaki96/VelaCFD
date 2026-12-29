@@ -32,6 +32,8 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 #include "vela/parallel/processor_patches.hpp"
+#include "vela/parallel/remote_cells.hpp"
+#include "vela/parallel/shared_points.hpp"
 
 namespace vela::functionObjects {
 class CellPointInterpolation;
@@ -142,6 +144,18 @@ public:
     // interfaceNormal/interfaceCentre fields, written with writeFields).
     const std::vector<Vec3>& interfaceNormal() const { return interfaceNormal_; }
     const std::vector<Vec3>& interfaceCentre() const { return interfaceCentre_; }
+    // v2412 reconstructionSchemes::surface() (the `interface` sampled
+    // surface): in each cell of the last reconstruction with an interface
+    // (ascending), the cell cut by the plane through interfaceCentre with
+    // normal -interfaceNormal (cutCellPLIC); the face's points in the order
+    // of their angle about its centre (cutCell::calcIsoFacePointsFromEdges).
+    void interfaceSurface(std::vector<label>& cells, std::vector<std::vector<Vec3>>& faces) const;
+    // v2412 reconstructionSchemes::reconstruct outside the advection (the
+    // `interface` surface reconstructs once more, from the alpha at the
+    // end of the step): interfaceNormal/interfaceCentre and plicRDF's
+    // planes, which the next step's reconstruction starts from.
+    void reconstructV2412(const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB,
+                          const std::vector<Vec3>& U, scalar dt);
     // plicRDF: the reconstructed distance function of the last
     // reconstruction (cells; boundary faces, index f - nInternalFaces),
     // OpenFOAM's RDF field (written at every write time). Empty before.
@@ -253,6 +267,7 @@ private:
     // stencil, polyDegree1 fit in the geometric directions).
     Vec3 lsGradient(label c, const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB);
     void buildStencil();
+    bool cutSurfaceCell(label c, const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB);
     // A PLIC plane with normal n (any length) cutting cell c into the
     // volume fraction a1: its area vector (pointing into the fluid, as
     // OpenFOAM's normal_) and centre, zero when the cell is not cut.
@@ -289,17 +304,6 @@ private:
     // plicGradAlpha: per cell the stencil (cells, then nCells + boundary
     // face index), the geometric directions.
     std::vector<label> stencilOffsets_, stencil_;
-    // Decomposed runs (zoneDistribute): the cells of other processors that
-    // share a point with each cell, as indices into remoteValues_ (the
-    // gathered values of every processor's cells at processor-boundary
-    // points, exportCells_ here), with their centres.
-    bool remoteStencil_ = false;
-    std::vector<label> remoteOffsets_, remoteRefs_;
-    std::vector<Vec3> remoteCentres_;  // per remoteRefs_ entry
-    std::vector<label> exportCells_;
-    std::vector<scalar> remoteValues_;
-    void buildRemoteStencil();
-    void gatherRemoteValues(const std::vector<scalar>& alpha);
     // v2412 zoneDistribute across cyclics: per cell its cyclic patches (as
     // face cells), each patch's separation (neighbour minus own), per patch
     // a flag per cell of being one of its face cells, and the cells
@@ -320,6 +324,33 @@ private:
     std::vector<char> rdfMirror_;  // per boundary face: symmetry/wedge
     bool rdfReady_ = false;
     std::vector<parallel::ProcessorPatch> procPatches_;
+    // v2412 zoneCPCStencil on a decomposed mesh: the stencil also holds the
+    // cells and boundary faces of other processors that share a point with
+    // the cell. Stencil entries from remoteCellBase_ are remote cells (slot
+    // e - remoteCellBase_), from remoteBFaceBase_ remote boundary faces.
+    // Their positions are fetched once, their values before each use
+    // (fetchRemote*, collective).
+    label remoteCellBase_ = 0, remoteBFaceBase_ = 0;
+    std::unique_ptr<parallel::SharedPoints> sharedPoints_;
+    std::unique_ptr<parallel::RemoteCells> remoteCells_, remoteBFaces_;
+    std::vector<Vec3> remoteCC_, remoteFC_;
+    std::vector<scalar> remoteCellVals_, remoteBFVals_;
+    std::vector<Vec3> remoteNormal_, remoteCentre_;
+    bool remoteStencil() const { return remoteCells_ != nullptr; }
+    void buildRemoteStencil(const std::vector<std::vector<label>>& pointCells,
+                            const std::vector<std::vector<label>>& pointBFaces);
+    void fetchRemoteValues(const std::vector<scalar>& cells, const std::vector<scalar>& bfaces);
+    void fetchRemotePlanes();
+    // Stencil entry e (not a local boundary face): its cell centre.
+    bool stencilIsCell(label e) const {
+        return e < mesh_.nCells || (e >= remoteCellBase_ && e < remoteBFaceBase_ && remoteStencil());
+    }
+    // OpenFOAM's syncFaceList with orEqOp on the processor faces (flags per
+    // boundary face). Collective.
+    void orProcFaces(std::vector<char>& faceFlags) const;
+    // syncProcPatches returning the faces whose values came from the
+    // neighbour (v2412 limitFluxes' synced faces).
+    std::vector<label> syncProcPatchesFaces(std::vector<scalar>& dVf) const;
     std::vector<char> procFace_;          // per boundary face
     mutable std::vector<char> procMark_;  // per boundary face: send at the next sync
     void markProc(label f) const {

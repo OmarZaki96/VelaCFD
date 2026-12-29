@@ -3,6 +3,7 @@
 #include "vela/fv/derived_patch_fields.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -779,6 +780,9 @@ PrghPermeableAlphaTotalPressurePatchField::PrghPermeableAlphaTotalPressurePatchF
     UName_ = word(d, "U", "U");
     alphaName_ = word(d, "alpha", "none");
     alphaMin_ = d.getOrDefault<double>("alphaMin", 1.0);
+    // (the file's mixed coefficients, which decomposePar writes, are not read)
+    for (const char* k : {"refValue", "refGradient", "valueFraction", "source"})
+        if (const io::Entry* e = d.findEntry(k)) e->markUsed();
 }
 
 void PrghPermeableAlphaTotalPressurePatchField::updateSnGrad() {
@@ -821,6 +825,9 @@ PermeableAlphaPressureInletOutletVelocityPatchField::PermeableAlphaPressureInlet
     rhoName_ = word(d, "rho", "rho");
     alphaName_ = word(d, "alpha", "none");
     alphaMin_ = d.getOrDefault<double>("alphaMin", 1.0);
+    // (the file's mixed coefficients, which decomposePar writes, are not read)
+    for (const char* k : {"refValue", "refGradient", "valueFraction", "source"})
+        if (const io::Entry* e = d.findEntry(k)) e->markUsed();
 }
 
 void PermeableAlphaPressureInletOutletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {

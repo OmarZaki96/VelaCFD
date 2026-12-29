@@ -135,6 +135,7 @@ set(VELA_CUDA_SOURCES
   src/mesh/fv_mesh.cpp
   src/mesh/device_geometry.cpp
   src/mesh/overset_overlap_device.cpp
+  src/solvers/laplacian_motion_device.cpp
   src/linalg/vector_ops.cpp
   src/linalg/ldu_matrix.cpp
   src/linalg/solver.cpp
@@ -386,6 +387,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/decomposition.cpp
   src/utilities/poly_faces.cpp
   src/utilities/par.cpp
+  src/utilities/refinement_history.cpp
   src/utilities/field_files.cpp
   src/utilities/cloud_files.cpp
   src/utilities/subset_mesh.cpp
@@ -494,6 +496,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/surface_check.cpp
   src/utilities/foam_format_convert.cpp
   src/utilities/temporal_interpolate.cpp
+  src/utilities/create_rom_fields.cpp
   src/utilities/deformed_geom.cpp
   src/utilities/orient_face_zone.cpp
   src/utilities/foam_to_ensight.cpp
@@ -542,6 +545,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/foam_dictionary.cpp
   src/utilities/foam_list.cpp
   src/utilities/create_zero_directory.cpp
+  src/utilities/create_zero_directory_templates.cpp
   src/utilities/chemkin_to_foam.cpp
   src/utilities/pdr_block_mesh.cpp
   src/utilities/create_box_turb.cpp
@@ -593,6 +597,8 @@ set_source_files_properties(src/mesh/device_geometry.cpp PROPERTIES COMPILE_OPTI
 set_source_files_properties(src/fv/dfsem_kernels.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
 set_source_files_properties(src/fv/iso_advection_device.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
 set_source_files_properties(src/mesh/overset_overlap_device.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
+# The motion solvers' point interpolation matches the host loop it replaced.
+set_source_files_properties(src/solvers/laplacian_motion_device.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
 
 add_library(vela STATIC ${VELA_HOST_SOURCES} ${VELA_CUDA_SOURCES})
 add_library(Vela::vela ALIAS vela)
@@ -738,6 +744,10 @@ set(CMAKE_INSTALL_DOCDIR "share/doc/velacfd" CACHE PATH "Documentation directory
 include(GNUInstallDirs)
 install(FILES README.md LICENSE.md COMMERCIAL.md CHANGELOG.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
 install(DIRECTORY docs/ DESTINATION ${CMAKE_INSTALL_DOCDIR}/docs PATTERN "maintainers" EXCLUDE)
+# The OpenFOAM run environment (docs/openfoam-env.md): source
+# <prefix>/share/velacfd/openfoam-env/etc/bashrc to run OpenFOAM tutorial
+# scripts unchanged.
+install(DIRECTORY share/openfoam-env/ DESTINATION share/velacfd/openfoam-env USE_SOURCE_PERMISSIONS)
 
 if(VELA_ENABLE_CUDA)
   set(_vela_pkg_flavour "cuda")

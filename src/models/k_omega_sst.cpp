@@ -397,6 +397,15 @@ void KOmegaSST::correctNut(const fv::volScalarField& S2, const fv::volScalarFiel
 
 void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
     if (wall_.nWallCells == 0) return;
+    // Decomposed runs (v1912, OpenFOAM 13 and 14): omega's processor values
+    // stay those of its last evaluation while the wall function changes the
+    // wall cells, so the omega equation (convection limiter, gradients)
+    // sees the old ones; solve() thaws them. v2412 evaluates the coupled
+    // patches after the wall function (evaluateCoupled<coupledFvPatch>).
+    if (!io::v2412Dialect() && !omegaWallPatches_.empty()) {
+        const Array<label> slots = processorGhostSlots();
+        if (slots.size() > 0) omega_.freezeGhosts(slots);
+    }
     // omega.boundaryFieldRef().updateCoeffs(): patch by patch, the first
     // omegaWallFunction patch setting the wall cells' omega for all of
     // them, so a mapped patch before it samples the cells as they were.

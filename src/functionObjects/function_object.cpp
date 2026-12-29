@@ -472,6 +472,11 @@ void FunctionObject::publish(const fv::volVectorField& f, const io::DimensionSet
     if (dims) host_.functionObjectDimensions[f.name()] = *dims;
 }
 
+void FunctionObject::publish(const fv::VolField<Tensor>& f, const io::DimensionSet* dims) const {
+    host_.functionObjectTensors[f.name()] = &f;
+    if (dims) host_.functionObjectDimensions[f.name()] = *dims;
+}
+
 namespace {
 // Marks every keyword of `d` as read (entries VelaCFD deliberately skips,
 // reported once as a whole instead of keyword by keyword).
@@ -527,8 +532,9 @@ struct FunctionObjectList::Item {
     // timeAndTrigger (read when triggerStart is given).
     enum class Mode { time, trigger, timeOrTrigger, timeAndTrigger } mode = Mode::time;
     long long triggerStart = std::numeric_limits<int>::max(), triggerEnd = std::numeric_limits<int>::max();
-    bool active(double t, long long triggeri) const {
-        const bool inTime = !(t < timeStart || t > timeEnd);
+    // OpenFOAM's timeControl::active: half a time step either side.
+    bool active(double t, double dt, long long triggeri) const {
+        const bool inTime = t >= timeStart - 0.5 * dt && t <= timeEnd + 0.5 * dt;
         const bool inTrigger = triggeri >= triggerStart && triggeri <= triggerEnd;
         switch (mode) {
             case Mode::trigger:
@@ -693,6 +699,7 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
 FunctionObjectList::~FunctionObjectList() {
     host_.functionObjectScalars.clear();
     host_.functionObjectVectors.clear();
+    host_.functionObjectTensors.clear();
     host_.functionObjectSymmTensors.clear();
     host_.functionObjectDeviceSymmTensors.clear();
     host_.functionObjectDimensions.clear();
@@ -706,9 +713,16 @@ void FunctionObjectList::execute() {
     for (auto& it : items_) {
         // The trigger index can change during the loop (runTimeControl's
         // setTrigger), as in v1912.
-        if (!it->active(t, host_.triggerIndex)) continue;
-        if (it->executeControl.check(host_)) it->fo->execute();
-        if (it->writeControl.check(host_)) it->fo->write();
+        if (!it->active(t, host_.deltaT(), host_.triggerIndex)) continue;
+        const bool executed = it->executeControl.check(host_);
+        if (executed) it->fo->execute();
+        if (it->writeControl.check(host_)) {
+            // ESI timeControl::write executes the object first when it has not
+            // executed this step ("written results reflect the current
+            // state"); OpenFOAM 13 does not.
+            if (!executed && !io::foundationDialect()) it->fo->execute();
+            it->fo->write();
+        }
     }
     for (auto& it : items_) it->fo->afterStep();
     if (host_.writeTime()) writeState();
@@ -738,11 +752,19 @@ void FunctionObjectList::writeState() const {
     }
     if (resultsAt != std::string::npos)
         body.insert(resultsAt, "cdf7e925f5746741c316f5fbcf39ad0dfca90775\n{\n" + results + "}\n");
-    if (body.empty() || !parallel::master()) return;
+    // OpenFOAM v1912/v2412 write the (possibly empty) properties at every
+    // write time; OpenFOAM 13 keeps no such dictionary.
+    // (Decomposed runs: every processor writes the same dictionary.)
+    // (postProcess and -postProcess run no runTime.write: no empty one.)
+    if (body.empty() && (io::foundationDialect() || host_.postProcessing())) return;
     const std::string& tn = host_.timeName();
     io::WriteOptions opts;
     opts.precision = std::max(1, host_.caseRef().control().writePrecision);
     const std::string dir = host_.caseRef().dataDir() + "/" + tn + "/uniform/functionObjects";
+    // (An empty one does not replace what an object wrote there itself:
+    // thermoCoupleProbes' bead temperatures, the finite-area objects'.)
+    std::error_code fec;
+    if (body.empty() && std::filesystem::exists(dir + "/functionObjectProperties", fec)) return;
     std::filesystem::create_directories(dir);
     io::writeFileContents(
         dir + "/functionObjectProperties",
@@ -794,6 +816,7 @@ void FunctionObjectList::releaseMesh() {
     // Fields the objects published are gone with the old mesh.
     host_.functionObjectScalars.clear();
     host_.functionObjectVectors.clear();
+    host_.functionObjectTensors.clear();
     host_.functionObjectSymmTensors.clear();
     host_.functionObjectDeviceSymmTensors.clear();
 }
@@ -883,11 +906,13 @@ std::vector<std::string> availableTypes() {
                                   "mag",
                                   "magSqr",
                                   "cylindrical",
+                                  "log (OpenFOAM v2412)",
+                                  "pow (OpenFOAM v2412)",
                                   "momentum",
                                   "momentumError",
                                   "exprField",
                                   "multiFieldValue",
-                                  "multiply (OpenFOAM 13)",
+                                  "multiply",
                                   "nearWallFields",
                                   "norm",
                                   "particleDistribution",
@@ -1124,6 +1149,8 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     using FO = FieldOperation::Kind;
     if (type == "mag") return std::make_unique<FieldOperation>(host, name, dict, FO::mag);
     if (type == "cylindrical") return std::make_unique<FieldOperation>(host, name, dict, FO::cylindrical);
+    if (type == "log") return std::make_unique<FieldOperation>(host, name, dict, FO::log);
+    if (type == "pow") return std::make_unique<FieldOperation>(host, name, dict, FO::pow);
     if (type == "magSqr") return std::make_unique<FieldOperation>(host, name, dict, FO::magSqr);
     if (type == "log" && !io::foundationDialect() && io::esiVersion() >= 2412)
         return std::make_unique<FieldOperation>(host, name, dict, FO::log);

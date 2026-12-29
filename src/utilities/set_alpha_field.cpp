@@ -562,7 +562,7 @@ int runSetAlphaField(const std::vector<std::string>& args) {
                         full[static_cast<std::size_t>(i)] = x;
                     }
                     if (pd.valueInPlace) {
-                        pd.dict.setText("value", entryText(full, 1, "scalar", fo));
+                        setFieldEntry(pd.dict, "value", full, 1, "scalar", fo);
                     } else {
                         pd.valueUniform = allSame(full, 1);
                         pd.value = pd.valueUniform ? std::vector<double>{full[0]} : full;
@@ -816,7 +816,7 @@ int runSetAlphaField(const std::vector<std::string>& args) {
                 for (label i = 0; i < mp.size; ++i)
                     full[static_cast<std::size_t>(i)] = faceValue(mp.start + i, full[static_cast<std::size_t>(i)]);
                 if (pd.valueInPlace) {
-                    pd.dict.setText("value", entryText(full, 1, "scalar", fo));
+                    setFieldEntry(pd.dict, "value", full, 1, "scalar", fo);
                 } else {
                     pd.valueUniform = allSame(full, 1);
                     pd.value = pd.valueUniform ? std::vector<double>{full[0]} : full;

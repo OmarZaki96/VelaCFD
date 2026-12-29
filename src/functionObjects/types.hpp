@@ -105,7 +105,6 @@ protected:
     // which the sums are written, files written at write times, the
     // coefficient selection (sorted names), no bins.
     bool v2412_ = false;
-    std::string fieldPrefix_;  // "<name>:" before written field names (empty in v2412 by default)
     Vec3 axes_[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     bool coeffActive_[12] = {};
     Vec3 local(const Vec3& v) const;
@@ -753,6 +752,7 @@ private:
     std::string subRegion_;  // a stored surface (functionObjectSurface) instead of the mesh
     std::vector<label> surfCells_;
     bool surfReady_ = false;
+    bool initLogged_ = false;  // initialize()'s log written
 };
 
 // vorticity (curl U) and Q (0.5 (tr(G)^2 - tr(G & G)), G = grad U), written
@@ -946,6 +946,7 @@ private:
     double scale_ = 1, offset_ = 0, clip_ = 0, n_ = 1;
     bool checkDimensions_ = true;
     bool done_ = false;              // results made and published
+    bool gradOfFace_ = false;        // grad of a face field (v2412)
 };
 
 // turbulenceFields (OpenFOAM v1912): turbulenceProperties:<field> for k,
@@ -1329,6 +1330,8 @@ private:
         std::vector<CutEdgePoint> cutSources;
         // isoSurface: cut anew from the iso field at every write.
         bool iso = false;
+        // v2412 interface: the VoF solver's reconstructed interface.
+        bool isoInterface = false;
         std::string isoField;
         double isoValue = 0, isoMergeTol = 1e-6;
         bool isoRegularise = true;
@@ -1987,6 +1990,7 @@ private:
     double L_ = 1;
     std::vector<label> index_;  // v1912 cellAddr: the cell gathered to FFT slot a
     std::vector<label> bin_;    // v1912's wave-number bin of FFT slot a
+    bool parallel_ = false;     // decomposed: cells in processor order, scattered to their slots
 };
 
 // AMIWeights: per cyclicAMI pair (owner side), the min, max and average of
@@ -2637,9 +2641,10 @@ private:
     std::string source_;
     std::vector<std::string> fields_;
     std::vector<std::vector<double>> means_;
-    std::vector<double> deltas_;  // |mean - current| per field (v2412 log)
+    // windowType exact: per field the (age, value) pairs inside the window.
+    std::vector<std::deque<std::pair<double, std::vector<double>>>> windows_;
     double window_ = -1, Dt_ = 0;
-    bool headerWritten_ = false;
+    bool exact_ = false, headerWritten_ = false;
 };
 
 // writeDictionary: lists the monitored dictionaries in the log.
@@ -3180,6 +3185,7 @@ private:
     io::DimensionSet dims_;
     std::unique_ptr<fv::volScalarField> s_;
     std::unique_ptr<fv::volVectorField> v_;
+    std::unique_ptr<fv::VolField<Tensor>> t_;  // multiply of two vectors
     // The start-time call: an input that does not exist yet (fieldAverage
     // creates its means at its first execute) gives no result, as OpenFOAM
     // 13's fieldExpression does; later calls refuse a missing input.
@@ -3222,6 +3228,7 @@ private:
         double soi, d;
         label origId;
     };
+    static Particle sumParticles(const Particle& a, const Particle& b);
     void collect(double time, label region);
     std::string stateEntry() const override;
 
@@ -3232,6 +3239,14 @@ private:
     Array<label> zoneIdx_;
     std::vector<Vec3> Cf_;
     std::vector<std::vector<label>> edgeFaces_, faceEdges_;
+    // Decomposed runs (v2412): zone faces before this processor's (all
+    // processors' zones, as OpenFOAM's globalIndex), coarse faces before
+    // this processor's, faces on the neighbour side of a processor patch
+    // (never blocked), and per patch edge the global ids of its two points
+    // when both are on processor patches (-1 otherwise).
+    long long zoneOffset_ = 0, coarseOffset_ = 0;
+    std::vector<char> procNeighbour_;
+    std::vector<std::array<long long, 2>> edgeKey_;
     std::vector<Particle> particles_;
     std::map<label, label> regionToParticle_;
     std::vector<Injected> cloud_;

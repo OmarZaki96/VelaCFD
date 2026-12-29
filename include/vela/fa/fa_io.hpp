@@ -17,7 +17,15 @@
 
 namespace vela::fa {
 
-// Reads <time>/<name> as an area field on `mesh`.
+// Path of an area field file: <time>/<name>, or v2412's
+// <time>/finite-area/<name> when only that one exists.
+std::string areaFieldPath(const std::string& dataDir, const std::string& time, const std::string& name);
+// An area field file as read, with the area mesh's patches (any class).
+io::FieldData readAreaFieldData(const std::string& path, const FaMesh& mesh);
+// True when <time>/finite-area/ exists (v2412's layout of area fields).
+bool areaFieldsInSubdir(const std::string& dataDir, const std::string& time);
+
+// Reads <time>/<name> (or <time>/finite-area/<name>) as an area field on `mesh`.
 template <class T>
 AreaField<T> readAreaField(const std::string& dataDir, const std::string& time, const std::string& name,
                            const FaMesh& mesh, EdgeLookup lookup = {});

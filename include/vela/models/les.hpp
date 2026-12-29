@@ -12,6 +12,7 @@
 #include "vela/io/case.hpp"
 #include "vela/models/les_filter.hpp"
 #include "vela/models/ras.hpp"
+#include "vela/parallel/processor_patches.hpp"
 
 namespace vela::models {
 

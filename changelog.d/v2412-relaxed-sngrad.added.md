@@ -1,0 +1,1 @@
+- OpenFOAM v2412's `relaxed` snGrad scheme (`Gauss linear limited relaxed 0.33`, as in the v2412 nonOrthogonalChannel tutorial) for the incompressible solvers, with the field relaxation factor `snGrad(<field>)`. A quoted (regex) keyword is now also found by its exact text, as in OpenFOAM, so `"snGrad(p)" 0.5;` applies to `snGrad(p)`.

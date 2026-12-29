@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <regex>
 #include <sstream>
@@ -43,9 +44,6 @@ std::string num(double v, int precision) {
 }
 
 // "keyword" padded to OpenFOAM's 16-character keyword column.
-// The area mesh's name: v1912 "faMesh", v2412 "region0" (its default area
-// region, used for the output directory and the .case file).
-std::string areaName() { return io::v2412Dialect() ? "region0" : "faMesh"; }
 
 std::string pad(const std::string& key) { return key + std::string(key.size() < 16 ? 16 - key.size() : 1, ' '); }
 
@@ -122,6 +120,12 @@ void markTree(const io::Entry& e) {
 
 }  // namespace
 
+namespace {
+// The area mesh's name: v1912 "faMesh", v2412 the region "region0".
+std::string areaMeshName() { return !io::foundationDialect() && io::esiVersion() >= 2412 ? "region0" : "faMesh"; }
+
+}  // namespace
+
 struct AreaFunctionObjects::Item {
     std::string name;
     std::string sourceFile;
@@ -153,7 +157,7 @@ struct AreaFunctionObjects::Courant {
     std::string result = "surfaceCo", phis = "phis";
     WriteControl execute, write;
     double timeStart = -kVGreat, timeEnd = kVGreat;
-    bool toFile = true;
+    bool toFile = true, log = true;
     int precision = 6;
     bool warned = false;
     std::unique_ptr<std::ofstream> file;
@@ -176,7 +180,8 @@ AreaFunctionObjects::AreaFunctionObjects(const io::Case& c, const char* app, boo
             d.readIfPresent("phis", co->phis);
             // rho divides only a mass flux (phis in kg/s); the finite-area
             // solvers' phis are volume fluxes.
-            for (const char* k : {"libs", "log", "rho", "useUserTime", "area"}) {
+            co->log = d.getOrDefault<bool>("log", true);
+            for (const char* k : {"libs", "rho", "useUserTime", "area"}) {
                 if (const io::Entry* x = d.findEntry(k)) x->markUsed();
             }
             if (const io::Entry* x = d.findEntry("region")) {
@@ -266,15 +271,15 @@ AreaFunctionObjects::AreaFunctionObjects(const io::Case& c, const char* app, boo
         // default area region is "region0").
         std::vector<std::string> areas;
         if (!d.readIfPresent("areas", areas) || areas.empty()) {
-            std::string a = areaName();
+            std::string a = areaMeshName();
             d.readIfPresent("area", a);
             areas = {a};
         }
-        item->active = matches(areas, areaName());
+        item->active = matches(areas, areaMeshName());
         if (!item->active)
             io::notices().ignored(
                 item->sourceFile, scope + "/area",
-                "areaWrite: no area mesh of that name (the area mesh is " + areaName() + "); nothing is written");
+                "areaWrite: no area mesh of that name (the area mesh is " + areaMeshName() + "); nothing is written");
 
         item->fields = d.get<std::vector<std::string>>("fields");
         {
@@ -470,6 +475,17 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
                 c[static_cast<std::size_t>(mesh.neighbour[e])] += a;
         }
         for (std::size_t f = 0; f < nf; ++f) c[f] = 0.5 * step.deltaT * c[f] / mesh.S[f];
+        if (exec && co.log && nf > 0) {
+            // (Info at the controlDict writePrecision.)
+            double hi = c[0], sum = 0;
+            for (double x : c) {
+                hi = std::max(hi, x);
+                sum += x;
+            }
+            const int ip = std::max(1, control.writePrecision);
+            std::cout << "Surface Courant number: mean: " << num(sum / static_cast<double>(nf), ip)
+                      << " max: " << num(hi, ip) << "\n";
+        }
         if (exec && co.toFile && nf > 0) {
             double lo = c[0], hi = c[0], sum = 0;
             for (double x : c) {
@@ -509,6 +525,7 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
             fs::create_directories(dir);
             io::WriteOptions opts = control.writeOptions();
             io::writeField((dir / co.result).string(), fa::areaFieldData(f), loc, opts);
+            if (co.log) std::cout << "surfaceCourantNumber " << co.name << " write: " << co.result << "\n";
         }
     }
     std::vector<AreaFieldValues> values;
@@ -555,7 +572,7 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
             // without fields.
             const fs::path dir = root / timeName;
             fs::create_directories(dir);
-            const fs::path file = dir / "faMesh.vtp";
+            const fs::path file = dir / (areaMeshName() + ".vtp");
             std::vector<label> conn, offsets;
             for (const std::vector<label>& f : mesh.faces) {
                 conn.insert(conn.end(), f.begin(), f.end());
@@ -579,7 +596,7 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
 
         // ensight, collated times: nothing at all without fields.
         if (selected.empty()) continue;
-        const fs::path dir = root / areaName();
+        const fs::path dir = root / areaMeshName();
         fs::create_directories(dir);
         std::size_t ti;
         if (!it.readPrevious) {
@@ -675,7 +692,7 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
             printTimes(os, 1, it.times, nullptr);
             if (tsGeom == 2) printTimes(os, 2, it.times, &it.meshes);
             os << "# end\n";
-            std::ofstream f(dir / (areaName() + ".case"));
+            std::ofstream f(dir / (areaMeshName() + ".case"));
             f << os.str();
         }
         const fs::path dataDir = dir / "data" / dirName(static_cast<long long>(ti));
@@ -738,7 +755,8 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
             std::ofstream os(dataDir / "time");
             os << "#   timestep time\n" << dirName(static_cast<long long>(ti)) << " " << num(time, P) << "\n";
         }
-        const std::string rel = "<case>/" + fs::relative(dir / (areaName() + ".case"), case_.dir()).generic_string();
+        const std::string rel =
+            "<case>/" + fs::relative(dir / (areaMeshName() + ".case"), case_.dir()).generic_string();
         for (const AreaFieldValues* f : selected) {
             auto p = std::find_if(it.props.begin(), it.props.end(), [&](const auto& x) { return x.first == f->name; });
             if (p == it.props.end()) it.props.emplace_back(f->name, rel);

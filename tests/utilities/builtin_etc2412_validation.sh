@@ -11,7 +11,8 @@
 # probes and scalarTransport(T), and #includeEtc profiling/parallel.cfg and
 # runTimePostPro.cfg; a meshQualityDict with #includeEtc
 # caseDicts/meshQualityDict; and a snappyHexMeshDict with #includeEtc
-# mesh/generation/snappyHexMeshDict.cfg and meshQualityDict.cfg.
+# mesh/generation/snappyHexMeshDict.cfg and meshQualityDict.cfg; and a
+# foamyHexMeshDict with #includeEtc caseDicts/foamyHexMeshDict.
 # An #includeFunc of a template that exists nowhere must stop the read, as
 # in v2412 ("Cannot find functionObject file", then a fatal error).
 # Must-fail control: the controlDict with one template argument changed
@@ -68,6 +69,7 @@ B
     { header snappyHexMeshDict
       echo '#includeEtc "caseDicts/mesh/generation/snappyHexMeshDict.cfg"'
       echo 'other { #includeEtc "caseDicts/mesh/generation/meshQualityDict.cfg" }'; } > "$d/system/snappyHexMeshDict"
+    { header foamyHexMeshDict; echo '#includeEtc "caseDicts/foamyHexMeshDict"'; } > "$d/system/foamyHexMeshDict"
 }
 
 expand() {  # case dir, dictionary -> expanded text from FoamFile on
@@ -78,7 +80,7 @@ expand() {  # case dir, dictionary -> expanded text from FoamFile on
     fi | sed -n '/^FoamFile/,$p'
 }
 
-DICTS="controlDict meshQualityDict snappyHexMeshDict"
+DICTS="controlDict meshQualityDict snappyHexMeshDict foamyHexMeshDict"
 rm -rf "$WORK/case" "$WORK/control"
 make_case "$WORK/case" streamlines
 make_case "$WORK/control" 'streamlines(nLines=7)'

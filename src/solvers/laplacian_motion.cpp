@@ -5,13 +5,16 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <iostream>
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <unordered_map>
 
@@ -19,6 +22,7 @@
 #include "../utilities/tri_surface_io.hpp"
 #include "body_motion_detail.hpp"
 #include "coded_motion.hpp"
+#include "laplacian_motion_device.hpp"
 #include "point_smoothing_motion.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/function1.hpp"
@@ -326,7 +330,8 @@ struct Diffusivity {
 // nearest patch point. A positive maxDist stops the wave at points and
 // edges farther than that from their origin (OpenFOAM's pointDist).
 std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vector<std::string>& patches,
-                                          const std::vector<Vec3>* points, double maxDist) {
+                                          const std::vector<Vec3>* points, double maxDist,
+                                          const std::vector<parallel::ProcessorPatch>* procs) {
     std::vector<label> seeds;
     for (const Patch& p : mesh.patches) {
         if (std::find(patches.begin(), patches.end(), p.name) == patches.end()) continue;
@@ -335,12 +340,15 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
             for (label k = 0; k < mesh.faceSize(f); ++k) seeds.push_back(v[k]);
         }
     }
-    return pointEdgeWaveDistance(mesh, seeds, points ? *points : mesh.points, maxDist, kGreat);
+    return pointEdgeWaveDistance(mesh, seeds, points ? *points : mesh.points, maxDist, kGreat, {}, procs);
 }
 
 std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vector<label>& seeds,
                                           const std::vector<Vec3>& X, double maxDist, scalar unreached,
-                                          const std::vector<label>& ends) {
+                                          const std::vector<label>& ends,
+                                          const std::vector<parallel::ProcessorPatch>* procs) {
+    const bool par = procs && parallel::active() && parallel::nRanks() > 1;
+    if (par && !ends.empty()) io::refuse("dynamicMesh", "pointDist end patches or zones in a decomposed run");
     const double maxDistSqr = maxDist > 0 ? maxDist * maxDist : 1e300;
     const label nP = mesh.nPoints();
     std::vector<std::pair<label, label>> edges;
@@ -387,6 +395,7 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
             return valid() == o.valid() && end == o.end && origin.x == o.origin.x && origin.y == o.origin.y &&
                    origin.z == o.origin.z;
         }
+        bool equal(const Info& o) const { return distSqr == o.distSqr && sameOrigin(o); }
     };
     std::vector<Info> pInfo(static_cast<std::size_t>(nP)), eInfo(edges.size());
     std::vector<char> pChanged(static_cast<std::size_t>(nP), 0), eChanged(edges.size(), 0);
@@ -404,6 +413,135 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
         if (pChanged[q]) continue;
         pChanged[q] = 1;
         changedPoints.push_back(q);
+    }
+    if (par) {
+        // OpenFOAM's PointEdgeWave in a decomposed run: after the seeds and
+        // after every edge-to-point sweep, each processor patch sends its
+        // changed points (in its point order, the origin relative to the
+        // point: leaveDomain/enterDomain) to the neighbour, which takes them
+        // in that order; collocated points (all copies of a shared point)
+        // take the first valid copy when a sweep loop ends.
+        struct ProcLink {
+            int nbr;
+            std::vector<label> pts;     // patch points (first use over the faces)
+            std::vector<label> nbrPts;  // the same points' labels on the neighbour
+        };
+        std::vector<ProcLink> links;
+        for (const parallel::ProcessorPatch& pp : *procs) {
+            if (pp.referPatch >= 0) io::refuse("dynamicMesh", "point-edge wave across processorCyclic patches");
+            ProcLink l;
+            l.nbr = pp.neighbProcNo;
+            std::vector<label> fv;  // every face vertex, face order
+            for (label f = pp.start; f < pp.start + pp.size; ++f)
+                for (label k = 0; k < mesh.faceSize(f); ++k) fv.push_back(mesh.face(f)[k]);
+            const std::vector<label> nfv = parallel::swap(l.nbr, 9401, fv, fv.size());
+            std::map<label, label> seen;
+            std::size_t o = 0;
+            for (label f = pp.start; f < pp.start + pp.size; ++f) {
+                const label n = mesh.faceSize(f);
+                for (label k = 0; k < n; ++k) {
+                    const label q = mesh.face(f)[k];
+                    if (seen.emplace(q, 1).second) {
+                        l.pts.push_back(q);
+                        l.nbrPts.push_back(nfv[o + static_cast<std::size_t>((n - k) % n)]);
+                    }
+                }
+                o += static_cast<std::size_t>(n);
+            }
+            links.push_back(std::move(l));
+        }
+        const parallel::SharedPoints shared(mesh, *procs);
+        auto markPoint = [&](label q) {
+            if (!pChanged[q]) {
+                pChanged[q] = 1;
+                changedPoints.push_back(q);
+            }
+        };
+        auto handleProcPatches = [&] {
+            for (const ProcLink& l : links) {
+                std::vector<double> out;  // neighbour label, origin - point, distSqr
+                for (std::size_t k = 0; k < l.pts.size(); ++k) {
+                    const label q = l.pts[k];
+                    if (!pChanged[q]) continue;
+                    const Vec3& c = mesh.points[static_cast<std::size_t>(q)];
+                    const Info& w = pInfo[q];
+                    out.insert(out.end(), {double(l.nbrPts[k]), double(w.origin.x - c.x), double(w.origin.y - c.y),
+                                           double(w.origin.z - c.z), double(w.distSqr)});
+                }
+                const std::vector<long long> nOut{static_cast<long long>(out.size())};
+                const std::vector<long long> nIn = parallel::swap(l.nbr, 9403, nOut, 1);
+                const std::vector<double> in = parallel::swap(l.nbr, 9405, out, static_cast<std::size_t>(nIn[0]));
+                for (std::size_t r = 0; r + 4 < in.size(); r += 5) {
+                    const auto q = static_cast<label>(in[r]);
+                    const Vec3& c = mesh.points[static_cast<std::size_t>(q)];
+                    Info w;
+                    w.origin = Vec3{scalar(in[r + 1]) + c.x, scalar(in[r + 2]) + c.y, scalar(in[r + 3]) + c.z};
+                    w.distSqr = scalar(in[r + 4]);
+                    if (pInfo[q].equal(w)) continue;
+                    if (pInfo[q].update(X[q], w, maxDistSqr)) markPoint(q);
+                }
+            }
+        };
+        auto handleCollocated = [&]() -> long long {
+            const std::vector<label>& sp = shared.points();
+            const std::vector<long long>& gid = shared.gids();
+            std::vector<double> rec;  // gid, valid, origin, distSqr
+            for (std::size_t k = 0; k < sp.size(); ++k) {
+                const Info& w = pInfo[sp[k]];
+                rec.insert(rec.end(), {double(gid[k]), w.valid() ? 1.0 : 0.0, double(w.origin.x), double(w.origin.y),
+                                       double(w.origin.z), double(w.distSqr)});
+            }
+            const std::vector<double> all = parallel::allGathervOf(rec);
+            std::map<long long, Info> first;  // the first valid copy, in processor order
+            for (std::size_t r = 0; r + 5 < all.size(); r += 6) {
+                if (all[r + 1] == 0) continue;
+                Info w;
+                w.origin = Vec3{scalar(all[r + 2]), scalar(all[r + 3]), scalar(all[r + 4])};
+                w.distSqr = scalar(all[r + 5]);
+                first.emplace(static_cast<long long>(all[r]), w);
+            }
+            for (std::size_t k = 0; k < sp.size(); ++k) {
+                const auto it = first.find(gid[k]);
+                if (it == first.end() || pInfo[sp[k]].equal(it->second)) continue;
+                pInfo[sp[k]] = it->second;
+                markPoint(sp[k]);
+            }
+            return parallel::sum(static_cast<long long>(changedPoints.size()));
+        };
+        handleCollocated();
+        handleProcPatches();
+        for (;;) {
+            for (;;) {
+                for (label p : changedPoints) {
+                    for (label k = peOff[p]; k < peOff[p + 1]; ++k) {
+                        const label e = pe[k];
+                        if (eInfo[e].sameOrigin(pInfo[p])) continue;
+                        const Vec3 mid = (X[edges[e].first] + X[edges[e].second]) * scalar(0.5);
+                        if (eInfo[e].update(mid, pInfo[p], maxDistSqr) && !eChanged[e]) {
+                            eChanged[e] = 1;
+                            changedEdges.push_back(e);
+                        }
+                    }
+                    pChanged[p] = 0;
+                }
+                changedPoints.clear();
+                if (parallel::sum(static_cast<long long>(changedEdges.size())) == 0) break;
+                for (label e : changedEdges) {
+                    for (label p : {edges[e].first, edges[e].second}) {
+                        if (pInfo[p].sameOrigin(eInfo[e])) continue;
+                        if (pInfo[p].update(X[p], eInfo[e], maxDistSqr)) markPoint(p);
+                    }
+                    eChanged[e] = 0;
+                }
+                changedEdges.clear();
+                handleProcPatches();
+                if (parallel::sum(static_cast<long long>(changedPoints.size())) == 0) break;
+            }
+            if (handleCollocated() == 0) break;
+        }
+        std::vector<scalar> d(static_cast<std::size_t>(nP));
+        for (label i = 0; i < nP; ++i) d[i] = pInfo[i].valid() ? std::sqrt(pInfo[i].distSqr) : unreached;
+        return d;
     }
     for (label iter = 0; iter <= nP && !changedPoints.empty(); ++iter) {
         for (label p : changedPoints) {
@@ -830,6 +968,24 @@ private:
     std::vector<std::pair<label, label>> procPoints_;
     label nProcPoints_ = 0;
     TwoDCorrector twoD_;
+    // interpolateToPoints on the backend (no coupled or processor points):
+    // each point's inverse-distance terms, in the host loop's order, built
+    // once per mesh topology.
+    struct PointStencil {
+        std::uint64_t topology = ~std::uint64_t(0);
+        label nPoints = -1;
+        Array<label> off, src;
+        std::vector<char> has;  // per point: has terms
+    };
+    PointStencil stencil_;
+    Array<Vec3> pointsDevice_;
+    Array<T> pointOut_;
+    bool interpolateToPointsDevice(const PolyMesh& mesh);
+    // The backend geometry of the mesh when it was last moved there to
+    // exactly these points (nullptr otherwise): the same values as
+    // computeGeometry, without computing them again.
+    const DeviceGeometry* deviceGeometryAt(const PolyMesh& mesh) const;
+    static bool hostInterpolationOnly();
 };
 
 template <class T>
@@ -2097,6 +2253,7 @@ void LaplacianMotionImpl<T>::correctDiffusivity(fv::surfaceScalarField& gamma, c
 
 template <class T>
 void LaplacianMotionImpl<T>::interpolateToPoints(const PolyMesh& mesh, const MeshGeometry& g) {
+    if (interpolateToPointsDevice(mesh)) return;
     // The cell field's boundary values are in FvMesh face numbering.
     std::vector<label> fvFace(static_cast<std::size_t>(mesh.nFaces()), -1);
     {
@@ -2210,6 +2367,122 @@ void LaplacianMotionImpl<T>::interpolateToPoints(const PolyMesh& mesh, const Mes
             }
         }
     }
+}
+
+template <class T>
+bool LaplacianMotionImpl<T>::hostInterpolationOnly() {
+    // VELA_MOTION_HOST_INTERPOLATION=1: the host loops (the reference).
+    static const bool hostOnly = [] {
+        const char* e = std::getenv("VELA_MOTION_HOST_INTERPOLATION");
+        return e && *e && std::string(e) != "0";
+    }();
+    return hostOnly;
+}
+
+template <class T>
+const DeviceGeometry* LaplacianMotionImpl<T>::deviceGeometryAt(const PolyMesh& mesh) const {
+    if (hostInterpolationOnly()) return nullptr;
+    const FvMesh& fm = ctx_.mesh();
+    const DeviceGeometry* dg = fm.deviceGeometry();
+    // Coupled faces and non-conformal stitches change the host geometry.
+    if (!dg || fm.nGhosts() > 0 || fm.stitchResult() || !dg->matches(mesh) || !dg->computedAt(mesh.points))
+        return nullptr;
+    return dg;
+}
+
+template <class T>
+bool LaplacianMotionImpl<T>::interpolateToPointsDevice(const PolyMesh& mesh) {
+    // The host loop below is the reference (VELA_MOTION_HOST_INTERPOLATION=1);
+    // coupled and processor points gather their copies' terms there.
+    if (hostInterpolationOnly() || !coupledPoints_.empty() || nProcPoints_ > 0) return false;
+    const FvMesh& fm = ctx_.mesh();
+    const label nP = mesh.nPoints();
+    if (stencil_.topology != fm.topologyVersion() || stencil_.nPoints != nP) {
+        // The terms of the host loop, in its order: the boundary faces of
+        // the patches with values (patch, face and face-point order), then
+        // the point's cells in ascending order.
+        std::vector<label> fvFace(static_cast<std::size_t>(mesh.nFaces()), -1);
+        {
+            const std::vector<label>& pf = fm.polyFaces();
+            for (std::size_t f = 0; f < pf.size(); ++f) fvFace[static_cast<std::size_t>(pf[f])] = static_cast<label>(f);
+        }
+        const label nIn = mesh.nInternalFaces();
+        const auto skipPatch = [&](std::size_t i) {
+            return mesh.patches[i].type == "empty" || ctx_.coupledPatch(static_cast<label>(i));
+        };
+        std::vector<char> onBoundary(static_cast<std::size_t>(nP), 0);
+        std::vector<label> count(static_cast<std::size_t>(nP) + 1, 0);
+        for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
+            if (skipPatch(i)) continue;
+            const Patch& p = mesh.patches[i];
+            for (label f = p.start; f < p.start + p.size; ++f) {
+                const label* v = mesh.face(f);
+                for (label k = 0; k < mesh.faceSize(f); ++k) {
+                    onBoundary[v[k]] = 1;
+                    ++count[static_cast<std::size_t>(v[k]) + 1];
+                }
+            }
+        }
+        // Internal points: their cells, sorted and unique.
+        std::vector<label> pcOff(static_cast<std::size_t>(nP) + 1, 0);
+        for (label f = 0; f < mesh.nFaces(); ++f) {
+            const label* v = mesh.face(f);
+            for (label k = 0; k < mesh.faceSize(f); ++k)
+                if (!onBoundary[v[k]]) pcOff[static_cast<std::size_t>(v[k]) + 1] += f < nIn ? 2 : 1;
+        }
+        for (label q = 0; q < nP; ++q) pcOff[q + 1] += pcOff[q];
+        std::vector<label> pc(static_cast<std::size_t>(pcOff[nP]));
+        {
+            std::vector<label> at(pcOff.begin(), pcOff.end() - 1);
+            for (label f = 0; f < mesh.nFaces(); ++f) {
+                const label* v = mesh.face(f);
+                for (label k = 0; k < mesh.faceSize(f); ++k) {
+                    const label q = v[k];
+                    if (onBoundary[q]) continue;
+                    pc[at[q]++] = mesh.owner[f];
+                    if (f < nIn) pc[at[q]++] = mesh.neighbour[f];
+                }
+            }
+        }
+        std::vector<label> nCellsOf(static_cast<std::size_t>(nP), 0);
+        for (label q = 0; q < nP; ++q) {
+            auto b = pc.begin() + pcOff[q], e = pc.begin() + pcOff[q + 1];
+            std::sort(b, e);
+            nCellsOf[q] = static_cast<label>(std::unique(b, e) - b);
+            count[static_cast<std::size_t>(q) + 1] += nCellsOf[q];
+        }
+        for (label q = 0; q < nP; ++q) count[q + 1] += count[q];
+        std::vector<label> src(static_cast<std::size_t>(count[nP]));
+        std::vector<label> at(count.begin(), count.end() - 1);
+        for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
+            if (skipPatch(i)) continue;
+            const Patch& p = mesh.patches[i];
+            for (label f = p.start; f < p.start + p.size; ++f) {
+                const label* v = mesh.face(f);
+                for (label k = 0; k < mesh.faceSize(f); ++k) src[at[v[k]]++] = -fvFace[f] - 1;
+            }
+        }
+        stencil_.has.assign(static_cast<std::size_t>(nP), 0);
+        for (label q = 0; q < nP; ++q) {
+            for (label j = 0; j < nCellsOf[q]; ++j) src[at[q]++] = pc[pcOff[q] + j];
+            stencil_.has[q] = count[q + 1] > count[q];
+        }
+        stencil_.off.assign(count);
+        stencil_.src.assign(src);
+        stencil_.topology = fm.topologyVersion();
+        stencil_.nPoints = nP;
+        pointOut_.resize(nP);
+    }
+    const DeviceGeometry* dg = deviceGeometryAt(mesh);
+    if (!dg) pointsDevice_.assign(mesh.points);
+    const FvMeshView mv = fm.view();
+    inverseDistancePointValues<T>(dg ? dg->points().data() : pointsDevice_.data(), mv.Cf, mv.C, stencil_.off.data(),
+                                  stencil_.src.data(), ctx_.nInternalFaces(), cellMotion_->internal().data(),
+                                  cellMotion_->boundary().data(), nP, pointOut_.data());
+    const std::vector<T> out = pointOut_.toHost();
+    for (label q = 0; q < nP; ++q)
+        if (stencil_.has[q]) pointValues_[q] = out[q];
+    return true;
 }
 
 template <class T>
@@ -2414,7 +2687,8 @@ std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double
     }
     if (sbrGradAfter) sbrGradient();
     fv::surfaceScalarField gamma(ctx_, "diffusivity", scalar(1));
-    const MeshGeometry pg = computeGeometry(mesh);
+    const DeviceGeometry* dgNow = deviceGeometryAt(mesh);
+    const MeshGeometry pg = dgNow ? dgNow->toHost() : computeGeometry(mesh);
     if (firstMotionSolve_) {
         firstMotionSolve_ = false;
         fv::FvMatrix<T> eqn =

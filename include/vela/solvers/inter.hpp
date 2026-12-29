@@ -110,7 +110,8 @@ public:
     void setRDeltaT();
     bool localTimeStepping() const { return lts_; }
     const Array<scalar>& rDeltaT() const { return rDeltaT_; }
-    void logPhaseFraction();
+    // maxMinusOne: "Max(alpha) - 1 = " (v2412 compressibleInterIsoFoam).
+    void logPhaseFraction(bool maxMinusOne = false);
     // Fields of the start-up (createFields.H, createAlphaFluxes.H).
     void initFields();
 
@@ -215,6 +216,7 @@ public:
     // advanced once per step). Public: it holds device lambdas.
     Array<scalar> waveContinuity();
     void addPRghSources(fv::fvScalarMatrix& pEqn, bool firstNonOrth) override;
+    void appendOldTimeData(std::vector<io::FieldData>& data) const override;
     Array<scalar> vofCavPDiag_, vofCavPSrc_, vofCavContErr_;
 
 protected:
@@ -395,6 +397,9 @@ protected:
 
     // Alpha controls (fvSolution/solvers/alpha.<phase1>).
     label nAlphaCorr_ = 1, nAlphaSubCycles_ = 1;
+    // OpenFOAM v2412 writes <alpha>_0 (the step's starting alpha) once a step
+    // has sub-cycled alpha (the sub-cycle keeps the old-old level).
+    bool writeAlpha0_ = false;
     // OpenFOAM Foundation: sub-cycles as a function of the interface Courant
     // number of the step's start (ceil of the value, at least 1).
     std::unique_ptr<fv::Function1<scalar>> nAlphaSubCyclesFn_;

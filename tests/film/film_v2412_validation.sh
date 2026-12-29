@@ -20,6 +20,11 @@
 # tests/film/data/filmV2412/ref (17 digits). The mesh is v2412's (blockMesh,
 # topoSet, extrudeToRegionMesh), stored with the case.
 #
+# Decomposed (2 processors, simple 2 1 1, the cut across the rivulet): the
+# film fields and myPhi against OpenFOAM v2412's own 2-processor run
+# (tests/film/data/filmV2412/refpar; v2412's contact angle samples are drawn
+# per processor, so its serial and decomposed runs differ), within 1e-6.
+#
 # Every film field (Uf, deltaf, phi, alpha, the contact force, myPhi) must
 # agree within 1e-6 of its largest reference value at 0.02 s (they agree to
 # ~1e-8: round-off at the contact line), the function objects' tables
@@ -30,7 +35,9 @@
 # 7.6e-4 instead of 7.5e-4 in drip (film 50% off). Determinism: a second
 # run writes identical bytes.
 #
-# MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
+# MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored serial
+# reference (refpar: the same base case decomposed as above, run with
+# mpirun -np 2 reactingParcelFoam -parallel and reconstructed).
 #
 # Usage: tests/film/film_v2412_validation.sh <build-dir> [work-dir]
 
@@ -160,6 +167,37 @@ for v in base drip; do
     runVela "$c"
     compare "$c" $v || { echo "FAILED"; fail=1; }
 done
+
+if ! command -v mpirun > /dev/null; then
+    echo "== decomposed: SKIPPED (mpirun not found)"
+else
+    echo "== v2412 rivuletPanel (base) on 2 processors, against OpenFOAM v2412's 2-processor run"
+    if [ -z "${MPIRUN:-}" ]; then
+        MPIRUN="mpirun --oversubscribe"
+        [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+    fi
+    c="$WORK/run-par"
+    fresh "$c" base
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\ncoeffs { n (2 1 1); }\n' \
+        > "$c/system/decomposeParDict"
+    cp "$c/system/decomposeParDict" "$c/system/wallFilmRegion/"
+    rm -rf "${WORK:?}/refpar"
+    mkdir -p "$WORK/refpar"
+    for f in $FILM_FIELDS; do gunzip -c "$DATA/refpar/base/${f#*:}.gz" > "$WORK/refpar/$f"; done
+    # shellcheck disable=SC2086 # MPIRUN holds its options
+    if (cd "$c" && "$VELA" decomposePar > log.decomposePar 2>&1 &&
+        "$VELA" decomposePar -region wallFilmRegion > log.decomposeParFilm 2>&1 &&
+        OMP_NUM_THREADS=1 $MPIRUN -np 2 "$VELA" -parallel -strict > log.vela 2>&1 < /dev/null &&
+        "$VELA" reconstructPar > log.reconstructPar 2>&1 &&
+        "$VELA" reconstructPar -region wallFilmRegion > log.reconstructParFilm 2>&1); then
+        # shellcheck disable=SC2086
+        python3 "$FIELDS" "$c/0.02/wallFilmRegion" "$WORK/refpar" "$TOL" $FILM_FIELDS || { echo "FAILED"; fail=1; }
+    else
+        tail -20 "$c"/log.* 2>/dev/null
+        echo "decomposed run FAILED"
+        fail=1
+    fi
+fi
 
 echo "== determinism"
 d="$WORK/rerun"

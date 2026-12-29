@@ -28,6 +28,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/utilities/per_processor.hpp"
 #include "vela/utilities/topo_sources.hpp"
 
 namespace vela::utilities {
@@ -316,6 +317,7 @@ int runTopoSet(const std::vector<std::string>& argv) {
         ctx.extras = &extras;
         ctx.geometry = &geo;
         ctx.polyMeshDir = pmDir;
+        ctx.caseName = perProcessorCaseName(caseDir);
         ctx.timeDir = (fs::path(caseDir) / timeName / region).string();
         const fs::path setsDir = fs::path(pmDir) / "sets";
 

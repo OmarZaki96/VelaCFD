@@ -17,6 +17,11 @@
 # file under processor*/ (from the FoamFile line; links by their target)
 # must be identical, and -cellDist's 0/cellDist and
 # constant/cellDecomposition too.
+# "overset": an overset back patch (libs overset, a pointMesh/boundary).
+# "flux": binary, fixedFluxPressure patches, a 0/cellDist field. "random":
+# method random. "ami": cyclicAMI patches whose fields take their
+# entries from v2412's caseDicts/setConstraintTypes (value: the internal
+# field).
 # Must-fail control: one vertex of "cyclic" moved by 0.01 must FAIL.
 # MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
 #
@@ -33,7 +38,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/decomposePar2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="cyclic zones region regions collated coded expr func1 timeMesh"
+CASES="cyclic zones region regions collated coded overset flux random ami expr func1 timeMesh"
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/control" 2.51
@@ -47,6 +52,113 @@ u, n = re.subn(r"    front \{ type fixedValue; value uniform \(1 0 0\); \}\n",
                "        name frontU;\n        code #{ operator==(vector(1, 0, 0)); #};\n    }\n", u)
 assert n == 1
 open(sys.argv[1], "w").write(u)
+EOF
+
+# "overset": "cyclic" (no cloud, no area mesh) with its back patch an
+# overset patch (first, as overset wants) and libs (overset), -cellDist,
+# and a constant/polyMesh/pointMesh/boundary of the mesh's own patches:
+# v2412 writes no processor pointMesh/boundary for it, and its overset
+# patch fields keep a given value (else the cells' values).
+ov="$WORK/cases/overset"
+cp -r "$WORK/cases/cyclic" "$ov"
+rm -rf "$ov/post.py" "$ov/faMesh" "$ov/system/finite-area" "$ov/0/finite-area"
+echo "-cellDist" > "$ov/args"
+printf '\nlibs (overset);\n' >> "$ov/system/controlDict"
+python3 - "$ov" << 'EOF'
+import re, sys, os
+d = sys.argv[1]
+b = open(d + "/system/blockMeshDict").read()
+line = re.search(r"\n    back \{ type patch;[^\n]*\n", b).group(0)
+b = b.replace(line, "\n", 1).replace("\n    left {", line.replace("type patch;", "type overset;") + "    left {", 1)
+open(d + "/system/blockMeshDict", "w").write(b)
+for name, new in (("T", "back { type overset; }"), ("U", "back { type overset; }"),
+                  ("p", "back { type overset; value uniform 0; }")):
+    t = open(d + "/0/" + name).read()
+    t, n = re.subn(r"    back \{ type [^\n]*\n", "    " + new + "\n", t)
+    assert n == 1
+    open(d + "/0/" + name, "w").write(t)
+os.makedirs(d + "/extra/pointMesh")
+with open(d + "/extra/pointMesh/boundary", "w") as f:
+    f.write("FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       pointBoundaryMesh;\n"
+            "    location    \"constant/polyMesh/pointMesh\";\n    object      boundary;\n}\n\n6\n(\n")
+    for n, t, g in (("back", "patch", "overset"), ("left", "cyclic", "cyclic"), ("right", "cyclic", "cyclic"),
+                    ("bottom", "wall", "wall"), ("top", "wall", "wall"), ("front", "patch", "")):
+        f.write("    %s\n    {\n        type            %s;\n" % (n, t))
+        if g:
+            f.write("        inGroups        1(%s);\n" % g)
+        f.write("    }\n")
+    f.write(")\n")
+EOF
+
+# "flux": "zones" (binary) without -cellDist and with a 0/cellDist field
+# (v2412 leaves it out), p's bottom a fixedFluxPressure with only a value
+# (written back as the cells' values with a zero gradient) and its front
+# one with a nonuniform gradient and value (kept as they are).
+fx="$WORK/cases/flux"
+cp -r "$WORK/cases/zones" "$fx"
+: > "$fx/args"
+cat > "$fx/post.py" << 'EOF'
+import re
+b = open("constant/polyMesh/boundary").read()
+n = int(re.search(r"\n    front\n    \{[^}]*nFaces\s+(\d+);", b).group(1))
+p = open("0/p").read()
+grad = "nonuniform List<scalar> %d(%s)" % (n, " ".join("%g" % (0.1 * i - 0.3) for i in range(n)))
+val = "nonuniform List<scalar> %d(%s)" % (n, " ".join("%g" % (1.5 + 0.01 * i) for i in range(n)))
+p, k1 = re.subn(r"    bottom \{ type zeroGradient; \}", "    bottom { type fixedFluxPressure; value uniform 0; }", p)
+p, k2 = re.subn(r"    front \{ type zeroGradient; \}",
+                "    front { type fixedFluxPressure; gradient %s; value %s; }" % (grad, val), p)
+assert k1 == 1 and k2 == 1
+open("0/p", "w").write(p)
+open("0/cellDist", "w").write(re.sub(r"object\s+p;", "object      cellDist;", open("0/p").read()))
+EOF
+
+# "random": "cyclic" with method random (agglom 2) on 3 processors and no
+# constraints (its cyclics split into processorCyclic patches).
+rd="$WORK/cases/random"
+cp -r "$WORK/cases/cyclic" "$rd"
+python3 - "$rd/system/decomposeParDict" << 'EOF'
+import sys
+t = open(sys.argv[1]).read()
+k = t.index("numberOfSubdomains")
+open(sys.argv[1], "w").write(t[:k] + "numberOfSubdomains 3;\nmethod          random;\nrandomCoeffs { agglom 2; }\n")
+EOF
+
+# "ami": "cyclic" (no cloud, no area mesh) with its cyclics as cyclicAMI
+# patches and the fields' coupled patches from #includeEtc
+# "caseDicts/setConstraintTypes": v2412's copy gives cyclicAMI the
+# internal field as its value (no AMI evaluation). Vela reads its own
+# built-in copy (no OpenFOAM etc directory). Its U's bottom is a
+# rotatingWallVelocity without a value (the constructor evaluates the
+# wall velocity).
+am="$WORK/cases/ami"
+cp -r "$WORK/cases/cyclic" "$am"
+rm -rf "$am/post.py" "$am/faMesh" "$am/system/finite-area" "$am/0/finite-area"
+: > "$am/args"
+python3 - "$am" << 'EOF'
+import re, sys
+d = sys.argv[1]
+b = open(d + "/system/blockMeshDict").read()
+b, n = re.subn(r"type cyclic; neighbourPatch (\w+);",
+               lambda m: "type cyclicAMI; neighbourPatch %s; transform translational; separationVector (%s 0 0);"
+               % (m.group(1), "3.4" if m.group(1) == "right" else "-3.4"), b)
+assert n == 2
+open(d + "/system/blockMeshDict", "w").write(b)
+for name in ("T", "U", "p"):
+    t = open(d + "/0/" + name).read()
+    t, n = re.subn(r"    left \{ type cyclic; \}\n    right \{ type cyclic; \}\n",
+                   "    #includeEtc \"caseDicts/setConstraintTypes\"\n", t)
+    assert n == 1
+    # (v2412 cannot expand $internalField from a nonuniform list there)
+    t = re.sub(r"internalField\s+nonuniform List<scalar> \d+\s*\([^)]*\)\s*;", "internalField   uniform 0.5;", t)
+    if name == "U":
+        # (a rotating wall without a value: the constructor evaluates it)
+        t, n = re.subn(r"    bottom \{ type noSlip; \}\n",
+                       "    bottom { type rotatingWallVelocity; origin (0.3 -0.2 0.1); axis (0.2 0.1 1); omega 7.5; }\n", t)
+        assert n == 1
+    open(d + "/0/" + name, "w").write(t)
+t = open(d + "/system/decomposeParDict").read()
+open(d + "/system/decomposeParDict", "w").write(t[:t.index("numberOfSubdomains")] +
+                                                "numberOfSubdomains 4;\nmethod          simple;\ncoeffs { n (2 2 1); }\n")
 EOF
 
 # "expr": "cyclic" with T's bottom a uniformFixedValue whose uniformValue
@@ -156,7 +268,11 @@ run() {  # case dir
         { [ ! -f faMesh ] || "${FAMESH[@]}" > log.makeFaMesh 2>&1; } &&
         { [ ! -f post.py ] || python3 post.py; } &&
         { [ "$(basename "$PWD")" != coded ] || codedLib "${args[@]}"; } &&
-        "${DECOMPOSE[@]}" "${args[@]}" > log.decomposePar 2>&1)
+        if [ "$(basename "$PWD")" = ami ] && [ "${MAKE_REFERENCE:-}" != 1 ]; then
+            env -u FOAM_ETC -u WM_PROJECT_DIR "${DECOMPOSE[@]}" "${args[@]}" > log.decomposePar 2>&1
+        else
+            "${DECOMPOSE[@]}" "${args[@]}" > log.decomposePar 2>&1
+        fi)
 }
 
 # Every output file (sorted), as "=== path" and its body from the FoamFile

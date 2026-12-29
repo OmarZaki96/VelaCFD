@@ -51,8 +51,9 @@ void writeFoamHeader(std::ostream& os, const std::string& cls, const std::string
     os << "/*--------------------------------*- C++ -*----------------------------------*\\\n"
           "  VelaCFD                                                                    \n"
           "\\*---------------------------------------------------------------------------*/\n"
-          "FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       "
-       << cls << ";\n    location    \"" << loc << "\";\n    object      " << obj
+          "FoamFile\n{\n    version     2.0;\n    format      ascii;\n"
+       << (io::v2412Dialect() ? "    arch        \"LSB;label=32;scalar=64\";\n" : "") << "    class       " << cls
+       << ";\n    location    \"" << loc << "\";\n    object      " << obj
        << ";\n}\n// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //\n\n";
 }
 
@@ -328,24 +329,20 @@ label readParticleCount(const std::string& caseDir, const std::string& timeDir, 
 }
 
 void writeCloudProperties(const std::string& timeDir, const std::string& cloud, label particleCount) {
+    writeCloudProperties(timeDir, cloud, std::vector<label>{particleCount});
+}
+
+void writeCloudProperties(const std::string& timeDir, const std::string& cloud, const std::vector<label>& counts) {
     const std::string time = timeDir.substr(timeDir.find_last_of('/') + 1);
     const std::string udir = timeDir + "/uniform/lagrangian/" + cloud;
     std::filesystem::create_directories(udir);
     std::ofstream os(udir + "/cloudProperties");
     writeFoamHeader(os, "dictionary", time + "/uniform/lagrangian/" + cloud, "cloudProperties");
-    if (!parallel::active()) {
-        if (!io::foundationDialect()) os << "geometry        coordinates;\n\n";
-        os << "processor0\n{\n    particleCount   " << particleCount
-           << ";\n}\n\n\n// ************************************************************************* //\n";
-        return;
-    }
-    // Decomposed: every processor's count, in each processor's file.
-    const std::vector<long long> counts = parallel::allGather(static_cast<long long>(particleCount));
     // (OpenFOAM 13 writes no geometry entry.)
     if (!io::foundationDialect()) os << "geometry        coordinates;\n\n";
-    for (std::size_t q = 0; q < counts.size(); ++q)
-        os << (q ? "\n" : "") << "processor" << q << "\n{\n    particleCount   " << counts[q] << ";\n}\n";
-    os << "\n\n// ************************************************************************* //\n";
+    for (std::size_t i = 0; i < counts.size(); ++i)
+        os << "processor" << i << "\n{\n    particleCount   " << counts[i] << ";\n}\n\n";
+    os << "\n// ************************************************************************* //\n";
 }
 
 bool positionsAreBarycentric(const std::string& path) {

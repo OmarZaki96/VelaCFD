@@ -682,6 +682,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     ctx_->registry().setTime(time_->value());  // seconds (t0.value is in user time)
     ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
     ctx_->registry().setSchemes(&schemes_);
+    ctx_->registry().setFvSolution(&case_.fvSolution());
     // fvSolution cache { grad(U); ... }: gradients reused while their field
     // is unchanged (OpenFOAM solution::cache; "active false" turns it off).
     if (case_.fvSolution().isDict("cache")) {
@@ -1128,7 +1129,10 @@ void IncompressibleSolver::adoptFunctionObjects(ResumeState& st) {
 }
 
 void IncompressibleSolver::executeFunctionObjects() {
-    if (!functionObjects_ || functionObjects_->empty()) return;
+    if (!functionObjects_) return;
+    // Without functions OpenFOAM v1912/v2412 still write the empty
+    // functionObjectProperties at write times (execute() does only that).
+    if (functionObjects_->empty() && (io::foundationDialect() || !time_ || !time_->writeTime())) return;
     functionObjects_->execute();
     profileMark("function objects");
 }
@@ -2307,9 +2311,11 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     // after the loop. Only this SIMPLE pressure loop keeps it.
     fv::FieldRegistry& reg = ctx_->registry();
     if (!o.transient) reg.setFirstIterationTracked(true);
+    const bool trackTransient = o.transient && reg.firstIterationTracked();
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
         const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
         if (!o.transient) reg.setFirstIteration(nonOrth == 0);
+        if (trackTransient) reg.setFirstIteration(o.firstIterFlag && nonOrth == 0);
         fv::fvScalarMatrix pEqn = (o.trTU ? fv::fvm::laplacian(*o.trTU, p, lapS, gradP)
                                           : fv::fvm::laplacian(*rAtU, p, lapS, gradP)) == divPhiHbyA.internal();
         if (volSrc.size()) {
@@ -2333,6 +2339,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         }
     }
     if (!o.transient) reg.setFirstIteration(true);
+    if (trackTransient) reg.setFirstIteration(o.firstIterFlag);
 
     // Continuity errors (continuityErrs.H).
     {

@@ -1425,6 +1425,10 @@ std::vector<label> tetBasePointsOF13(const PolyMesh& mesh, const MeshGeometry& g
     return tetBasePts13(mesh, geometry);
 }
 
+double tetFaceQualityOF13(const PolyMesh& mesh, const Vec3& cellCentre, label face, bool isOwner, label base) {
+    return minQuality13(mesh, cellCentre, face, isOwner, base);
+}
+
 // ------------------------------------------------------ InterfaceHeightOF13
 
 struct InterfaceHeightOF13::Cache {

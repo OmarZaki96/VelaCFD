@@ -1,0 +1,3 @@
+- Refining runs (v1912 and v2412 cases) write the whole mesh, empty zone files and the hexRef8 data at every write time once the topology has changed, as OpenFOAM does, with OpenFOAM's list forms and its compacted `refinementHistory` (children in hexRef8's anchor order; a processor's history is its clone of the whole mesh's).
+- v2412 interFoam writes `alpha.<phase>_0` (the step's starting alpha) once alpha has sub-cycled, as v2412 does.
+- `sets` function object: face/midPoint sets no longer hang decomposed runs where only some processors hold sample points.
