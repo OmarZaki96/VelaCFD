@@ -35,6 +35,11 @@ SolverInfo::SolverInfo(Host& host, std::string name, const io::Dictionary& dict,
 // iteration), zero, for the selected scalar fields; the linear solves fill
 // them from then on (vela/fv/fv_context.hpp, residualField).
 void SolverInfo::execute() {
+    if (rowsAtExecute()) writeRow();
+    initialiseResiduals();
+}
+
+void SolverInfo::initialiseResiduals() {
     if (!writeResidualFields_ || residualsInitialised_) return;
     residualsInitialised_ = true;
     fv::FieldRegistry& reg = host_.context().registry();
@@ -94,7 +99,15 @@ double SolverInfo::storedDigits(double x) const {
     return std::strtod(buf, nullptr);
 }
 
+// v1912 and OpenFOAM 13 write the table row at the write times; v2412
+// writes it at every execution.
+bool SolverInfo::rowsAtExecute() const { return io::v2412Dialect() && !io::foundationDialect(); }
+
 void SolverInfo::write() {
+    if (!rowsAtExecute()) writeRow();
+}
+
+void SolverInfo::writeRow() {
     const auto& perf = host_.solverPerformance();
     DatFile& f = file(residualsOnly_ ? "residuals" : "solverInfo");
     if (foundation_) {

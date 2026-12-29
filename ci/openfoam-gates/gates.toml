@@ -255,6 +255,13 @@ script = "tests/functionObjects/v2412_function_objects_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "cavityFOsV2412"
+title = "v2412 pisoFoam/RAS/cavity function objects and CoBlended against a stored v2412 reference"
+shard = "multiphase-a"
+script = "tests/functionObjects/cavity_fos_v2412_validation.sh"
+estimate = 20
+
+[[gate]]
 name = "meshedSurfaceV2412"
 title = "v2412 meshedSurface sampling (maxDistance, defaultValue, point values) and surfaceFieldValue weightFields against stored v2412 output"
 shard = "solvers-2"

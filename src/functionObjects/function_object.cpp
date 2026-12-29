@@ -499,6 +499,9 @@ io::FieldData FunctionObject::readStartField(const std::string& name) const {
 io::DimensionSet FunctionObject::dimensionsOf(const std::string& name) const {
     const auto it = host_.functionObjectDimensions.find(name);
     if (it != host_.functionObjectDimensions.end()) return it->second;
+    // An old-time level "<field>_0" has the field's dimensions.
+    if (name.size() > 2 && name.compare(name.size() - 2, 2, "_0") == 0)
+        return dimensionsOf(name.substr(0, name.size() - 2));
     const io::Case& c = host_.caseRef();
     if (c.hasField(name, host_.startTimeName())) {
         const io::DimensionSet d = readStartField(name).dimensions;

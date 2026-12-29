@@ -118,7 +118,9 @@ void totalPressure(label n, const scalar* rho, scalar rr, const scalar* p, const
         });
 }
 
-void lambda2(label n, const Tensor* G, scalar* out) {
+// v1912: -(middle eigenvalue) of S&S + W&W; v2412: +(middle eigenvalue)
+// of symm(S&S + W&W), with the symmTensor eigenvalue roots.
+void lambda2(label n, const Tensor* G, bool v2412, scalar* out) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const Tensor g = G[i];
@@ -138,7 +140,15 @@ void lambda2(label n, const Tensor* G, scalar* out) {
                     m[a][b] = ss + ww;
                 }
             }
-            out[i] = -tensorMiddleEigenvalue(m);
+            if (v2412) {
+                scalar ms[3][3], l[3];
+                for (int a = 0; a < 3; ++a)
+                    for (int b = 0; b < 3; ++b) ms[a][b] = scalar(0.5) * (m[a][b] + m[b][a]);
+                foamEigen::v2412::symmEigenValues(ms, l);
+                out[i] = l[1];
+            } else {
+                out[i] = -tensorMiddleEigenvalue(m);
+            }
         });
 }
 
@@ -455,7 +465,12 @@ void FieldOperation::execute() {
                 }
                 break;
             case Kind::div:
-                scalarResult(resultName_, perLength(dimensionsOf(fields_[0]), 3), "extrapolatedCalculated");
+                // A face flux carries the face area (L^3 per volume); a vol field
+                // is divided by a length.
+                scalarResult(resultName_,
+                             perLength(dimensionsOf(fields_[0]),
+                                       fields_[0] == host_.phi().name() || host_.findSurfaceField(fields_[0]) ? 3 : 1),
+                             "extrapolatedCalculated");
                 break;
             case Kind::Lambda2:
                 scalarResult(resultName_, solvers::dimensions(0, 0, -2), "calculated");
@@ -636,8 +651,9 @@ void FieldOperation::execute() {
         case Kind::Lambda2: {
             const fv::volVectorField& U = host_.U();
             const auto G = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
-            lambda2(G.internal().size(), G.internal().data(), results_[0].s->internal().data());
-            lambda2(G.boundary().size(), G.boundary().data(), results_[0].s->boundary().data());
+            const bool v2412 = io::v2412Dialect() && !io::foundationDialect();
+            lambda2(G.internal().size(), G.internal().data(), v2412, results_[0].s->internal().data());
+            lambda2(G.boundary().size(), G.boundary().data(), v2412, results_[0].s->boundary().data());
             break;
         }
         case Kind::flowType:
@@ -1246,7 +1262,10 @@ void VolFieldValue::writeRegionFields() const {
 
 void VolFieldValue::write() {
     if (writeFields_) writeRegionFields();
-    if (operation_ == "none") return;
+    // v1912 and OpenFOAM 13 write nothing for operation none; v2412 writes
+    // the header and a row of times without values.
+    const bool none = operation_ == "none";
+    if (none && (!io::v2412Dialect() || io::foundationDialect())) return;
     // The Foundation's writeFile makes the file at the first write, in that
     // time's directory; a write that finds none of the fields (say, at the
     // start time, before the solver makes them) writes nothing.
@@ -1294,6 +1313,11 @@ void VolFieldValue::write() {
             continue;
         }
         Out o{operation_ + "(" + f + ")", f, n, {0, 0, 0}};
+        if (none) {
+            o.n = 0;
+            outs.push_back(o);
+            continue;
+        }
         if (io::foundationDialect() && (magOp || (n == 1 && (operation_ == "min" || operation_ == "max")))) {
             const bool mn = operation_ == "min" || operation_ == "minMag";
             auto value = [&](label i) {
@@ -1423,6 +1447,7 @@ void VolFieldValue::write() {
         file.time(host_.timeName());
     }
     for (const auto& o : outs) {
+        if (o.n == 0) continue;  // v2412 operation none: the time only
         if (o.n == 1) {
             file << o.v[0];
         } else {

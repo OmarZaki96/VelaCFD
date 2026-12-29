@@ -39,6 +39,7 @@
 
 #include "point_interpolation.hpp"
 #include "types.hpp"
+#include "vela/functionObjects/cell_point_face.hpp"
 #include "vela/functionObjects/tet_base_points13.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -1400,6 +1401,43 @@ CellPointFaceWeight cellPointFaceWeight(const SampleMesh& sm, const Vec3& x, lab
 }
 
 }  // namespace
+
+// The same weights for the OpenFOAM v2412 sets (v2412 and 13 share the
+// algorithm), with the internal faces' linear weights.
+struct CellPointFaceLocator::Impl {
+    SampleMesh sm;
+    std::vector<double> lambda;
+    explicit Impl(const PolyMesh& pm) : sm(pm) {
+        // surfaceInterpolation::makeWeights.
+        lambda.resize(static_cast<std::size_t>(pm.nInternalFaces()));
+        for (label f = 0; f < pm.nInternalFaces(); ++f) {
+            const std::size_t fs = static_cast<std::size_t>(f);
+            const Vec3& Sf = sm.geo.faceAreas[fs];
+            const Vec3& Cf = sm.geo.faceCentres[fs];
+            const Vec3& Co = sm.geo.cellCentres[static_cast<std::size_t>(pm.owner[fs])];
+            const Vec3& Cn = sm.geo.cellCentres[static_cast<std::size_t>(pm.neighbour[fs])];
+            const double so = std::abs(static_cast<double>(lg::dotOF(Sf, Cf - Co)));
+            const double sn = std::abs(static_cast<double>(lg::dotOF(Sf, Cn - Cf)));
+            lambda[fs] = sn / (so + sn);
+        }
+    }
+};
+
+CellPointFaceLocator::CellPointFaceLocator(const PolyMesh& mesh) : impl_(std::make_unique<Impl>(mesh)) {}
+CellPointFaceLocator::~CellPointFaceLocator() = default;
+
+CellPointFaceWeights CellPointFaceLocator::weights(const Vec3& x, label cell) const {
+    const CellPointFaceWeight w = cellPointFaceWeight(impl_->sm, x, cell, -1);
+    CellPointFaceWeights out;
+    out.mode = w.mode;
+    out.p[0] = w.p[0];
+    out.p[1] = w.p[1];
+    out.face = w.face;
+    for (int k = 0; k < 4; ++k) out.phi[k] = w.phi[k];
+    return out;
+}
+
+const std::vector<double>& CellPointFaceLocator::faceWeights() const { return impl_->lambda; }
 
 std::vector<label> tetBasePointsOF13(const PolyMesh& mesh, const MeshGeometry& geometry) {
     return tetBasePts13(mesh, geometry);

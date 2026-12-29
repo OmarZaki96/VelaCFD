@@ -112,6 +112,111 @@ VELA_HD inline int eigenValues(const scalar t[3][3], scalar l[3]) {
     return nComplex;
 }
 
+// OpenFOAM v2412's linearEqn/quadraticEqn/cubicEqn roots: VSMALL leading
+// terms, discriminants below VSMALL taken as 0, p and the quadratic
+// discriminant with fma (JLM), and complex pairs as (real part, imaginary
+// part) values.
+namespace v2412 {
+
+VELA_HD inline Root linearRoot(scalar a, scalar b) {
+    if (fabs(a) < scalar(1e-300)) return {4, 0};
+    if (fabs(b / scalar(1e300)) >= fabs(a)) return {signOf(a) == signOf(b) ? 3 : 2, 0};
+    return {0, -b / a};
+}
+
+VELA_HD inline void quadraticRoots(scalar a, scalar b, scalar c, Root* r) {
+    if (fabs(a) < scalar(1e-300)) {
+        r[0] = v2412::linearRoot(b, c);
+        r[1] = {4, 0};
+        return;
+    }
+    const scalar w = a * c;
+    const scalar numDiscr = fma(-a, c, w) + fma(b, b / 4, -w);
+    const scalar discr = fabs(numDiscr) > scalar(1e-300) ? numDiscr : scalar(0);
+    if (discr > 0) {
+        const scalar x = -b / 2 - signOf(b) * sqrt(discr);
+        r[0] = v2412::linearRoot(-a, x);
+        r[1] = v2412::linearRoot(-x, c);
+    } else if (discr < 0) {
+        r[0] = {1, -b / 2 / a};
+        r[1] = {1, signOf(b) * sqrt(fabs(discr)) / a};
+    } else {
+        r[0] = r[1] = v2412::linearRoot(a, b / 2);
+    }
+}
+
+// Roots of x^3 + b x^2 + c x + d.
+VELA_HD inline void cubicRoots(scalar b, scalar c, scalar d, Root* r) {
+    const scalar a = 1;
+    const scalar w0 = a * c;
+    const scalar p = -(fma(-a, c, w0) + fma(b, b / scalar(3.0), -w0));
+    const scalar q = b * b * b * scalar(2) / 27 - b * c * a / 3 + d * a * a;
+    const scalar numDiscr = p * p * p / 27 + q * q / 4;
+    const scalar discr = fabs(numDiscr) > scalar(1e-300) ? numDiscr : scalar(0);
+    const bool threeReal = discr < 0, oneRealTwoComplex = discr > 0;
+    const bool twoReal = fabs(p) > sqrt(scalar(1e-15)) && !(threeReal || oneRealTwoComplex);
+    const scalar sqrt3 = sqrt(scalar(3.0));
+    scalar x = 0;
+    if (threeReal) {
+        const scalar wCbRe = -q / 2, wCbIm = sqrt(-discr);
+        const scalar wAbs = cbrt(hypot(wCbRe, wCbIm));
+        const scalar wArg = atan2(wCbIm, wCbRe) / 3;
+        const scalar wRe = wAbs * cos(wArg), wIm = wAbs * sin(wArg);
+        x = b > 0 ? -wRe - fabs(wIm) * sqrt3 - b / 3 : 2 * wRe - b / 3;
+    } else if (oneRealTwoComplex) {
+        const scalar wCb = -q / 2 - signOf(q) * sqrt(discr);
+        const scalar w = cbrt(wCb);
+        const scalar t = w - p / (3 * w);
+        if (p + t * b < 0) {
+            x = t - b / 3;
+        } else {
+            const scalar xRe = -t / 2 - b / 3, xIm = sqrt3 / 2 * (w + p / 3 / w);
+            r[0] = {0, -a * d / (xRe * xRe + xIm * xIm)};
+            r[1] = {1, xRe};
+            r[2] = {1, xIm};
+            return;
+        }
+    } else if (twoReal) {
+        if (q * b > 0) {
+            x = -2 * cbrt(q / 2) - b / 3;
+        } else {
+            x = cbrt(q / 2) - b / 3;
+            r[0] = r[1] = v2412::linearRoot(-a, x);
+            r[2] = v2412::linearRoot(x * x, a * d);
+            return;
+        }
+    } else {
+        r[0] = r[1] = r[2] = v2412::linearRoot(a, b / 3);
+        return;
+    }
+    r[0] = v2412::linearRoot(-a, x);
+    v2412::quadraticRoots(-x * x, c * x + a * d, d * x, r + 1);
+}
+
+// Sorted eigenvalues of a symmetric tensor (eigenValues(symmTensor)): the
+// sorted diagonal when the off-diagonal squares sum below ROOTSMALL; root
+// values whatever their type.
+VELA_HD inline void symmEigenValues(const scalar t[3][3], scalar l[3]) {
+    if (t[0][1] * t[0][1] + t[0][2] * t[0][2] + t[1][2] * t[1][2] < sqrt(scalar(1e-15))) {
+        l[0] = t[0][0], l[1] = t[1][1], l[2] = t[2][2];
+    } else {
+        const scalar b = -t[0][0] - t[1][1] - t[2][2];
+        const scalar c = t[0][0] * t[1][1] + t[0][0] * t[2][2] + t[1][1] * t[2][2] - t[0][1] * t[1][0] -
+                         t[1][2] * t[2][1] - t[2][0] * t[0][2];
+        const scalar d = -t[0][0] * t[1][1] * t[2][2] - t[0][1] * t[1][2] * t[2][0] - t[0][2] * t[2][1] * t[1][0] +
+                         t[0][0] * t[1][2] * t[2][1] + t[1][1] * t[2][0] * t[0][2] + t[2][2] * t[0][1] * t[1][0];
+        Root r[3];
+        v2412::cubicRoots(b, c, d, r);
+        for (int k = 0; k < 3; ++k) l[k] = r[k].x;
+    }
+    scalar tmp;
+    if (l[0] > l[1]) tmp = l[0], l[0] = l[1], l[1] = tmp;
+    if (l[1] > l[2]) tmp = l[1], l[1] = l[2], l[2] = tmp;
+    if (l[0] > l[1]) tmp = l[0], l[0] = l[1], l[1] = tmp;
+}
+
+}  // namespace v2412
+
 VELA_HD inline void unitVector(scalar ev[3], scalar x, scalar y, scalar z) {
     const scalar m = sqrt(x * x + y * y + z * z);
     ev[0] = x / m, ev[1] = y / m, ev[2] = z / m;

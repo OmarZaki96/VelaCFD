@@ -16,10 +16,11 @@
 
 #include "../fv/coded/coded_library.hpp"
 #include "point_interpolation.hpp"
+#include "vela/functionObjects/cell_point_face.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/function1.hpp"
-#include "vela/io/mesh_io.hpp"
 #include "vela/fv/fv_options.hpp"
+#include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/lagrangian/cloud13.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
@@ -395,6 +396,13 @@ public:
     bool foundationExecuteAtStart() const override { return residualsOnly_; }
     void execute() override;
     void write() override;
+
+private:
+    bool rowsAtExecute() const;
+    void writeRow();
+    void initialiseResiduals();
+
+public:
     std::vector<io::FieldData> writeData() const override;
 
 private:
@@ -1094,6 +1102,7 @@ private:
     std::shared_ptr<io::Dictionary> setsDict_;
     std::string file_, scope_;
     bool cellPointScheme_ = false, built_ = false;
+    bool cellPointFaceScheme_ = false;  // v2412 interpolationScheme cellPointFace
     struct Set {
         std::string name, type, axis;
         Vec3 start{};
@@ -1104,11 +1113,13 @@ private:
         std::vector<label> cells;
         std::vector<int> priority;
         std::vector<CellPointInterpolation::Weights> weights;  // cellPoint
+        std::vector<CellPointFaceWeights> cpfWeights;          // v2412 cellPointFace
         Array<label> deviceCells;
     };
     std::vector<std::string> fields_;
     std::vector<Set> sets_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
+    std::unique_ptr<CellPointFaceLocator> cellPointFace_;  // v2412 cellPointFace
     bool disabled_ = false;
     bool vtk_ = false;  // setFormat vtk (else raw)
 };
