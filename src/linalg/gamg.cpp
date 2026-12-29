@@ -354,7 +354,9 @@ void gsSweep(const CycleLevel<V>& L, bool forward) {
     updateLevelHalo(L, px);
 #if !defined(VELA_ENABLE_CUDA)
     if (L.natural) {
-        naturalGaussSeidel(L, forward);
+        // As one launch, so that a recorded cycle (VELA_AUTO_GRAPH) replays it.
+        const CycleLevel<V> l = L;
+        single_block(VELA_LAMBDA(const BlockContext&) { naturalGaussSeidel(l, forward); });
         return;
     }
 #endif
