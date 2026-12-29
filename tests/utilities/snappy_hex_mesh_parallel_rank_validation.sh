@@ -29,10 +29,20 @@
 #   fsz    3, hierarchical (1 3 1): the ball and a box overlapping it both
 #          faceZones without cellZones: free-standing zone faces split into
 #          regions and oriented across the processors
+#   snap   4, hierarchical (2 2 1): the ball castellated and snapped
+#          (displacement smoothing and the scaling back across the
+#          processors, processor patch points free to move)
+#   sfeat  3, simple (3 1 1): a box (searchableBox) snapped with implicit
+#          feature snapping (the faces' normals of a point gathered over the
+#          processors, feature edges by their lowest rank)
+#   szb    4, hierarchical (2 2 1): the box, and a smaller ball as a
+#          faceZone of faceType boundary cutting it: zone baffles made,
+#          duplicated non-manifold points and merged back over the
+#          processors, implicit feature snapping
 # The log from "Create time" on (timings masked) and every polyMesh file of
 # every processor (from the FoamFile line) must be identical to OpenFOAM
 # v2412's (tests/utilities/data/snappyHexMeshParallelRank2412).
-# Must-fail controls: "bal" and "zone" meshed by the serial approximation
+# Must-fail controls: "bal", "zone" and "snap" meshed by the serial approximation
 # (VELA_SNAPPY_PARALLEL_SERIAL=1: the serial mesher, decomposed again) must
 # FAIL.
 # MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
@@ -55,7 +65,7 @@ if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
 fi
-CASES="nb bal h4 s3 local fsb gap zone fsz"
+CASES="nb bal h4 s3 local fsb gap zone fsz snap sfeat szb"
 
 header() {  # object
     printf '%s\n' '/*--------------------------------*- C++ -*----------------------------------*\' \
@@ -87,7 +97,7 @@ boundary ( walls { type wall; faces ((0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2) (0 
 E
     } > "$d/system/blockMeshDict"
     { header snappyHexMeshDict; cat << E
-castellatedMesh true; snap false; addLayers false;
+castellatedMesh true; snap ${SNAP:-false}; addLayers false;
 geometry { ball { type sphere; centre (0.13 0.07 0.05); radius 0.55; } }
 castellatedMeshControls
 {
@@ -177,7 +187,32 @@ setup() {  # case -> its directory, made
             zone_case "$d" "bx { type searchableBox; min (-0.3 -0.2 -0.1); max (0.35 0.3 0.4); }" \
                 "faceZone ballZone;" "bx { level (1 1); faceZone bxZone; }"
             ;;
+        snap | scontrol) SNAP=true make_case "$d" 4 hierarchical "2 2 1" "$LIMITS" ;;
+        sfeat)
+            SNAP=true make_case "$d" 3 simple "3 1 1" "$LIMITS"
+            box_case "$d" ""
+            ;;
+        szb)
+            SNAP=true make_case "$d" 4 hierarchical "2 2 1" "$LIMITS"
+            box_case "$d" "faceZone ballZone; faceType boundary;"
+            ;;
     esac
+}
+box_case() {  # case dir, ball surface entries ("" for no ball): the box, implicit features
+    python3 - "$1/system/snappyHexMeshDict" "$2" << 'PY'
+import sys
+p, ball = sys.argv[1:]
+s = open(p).read()
+s = s.replace('geometry { ball', 'geometry { bx { type searchableBox; min (-0.43 -0.37 -0.41); max (0.47 0.39 0.45); } ball')
+if ball:
+    s = s.replace('ball { type sphere; centre (0.13 0.07 0.05); radius 0.55; }', 'ball { type sphere; centre (0.53 0.47 0.45); radius 0.3; }')
+    surf = 'bx { level (2 2); } ball { level (2 2); %s }' % ball
+else:
+    surf = 'bx { level (2 2); }'
+s = s.replace('refinementSurfaces { ball { level (2 2); } }', 'refinementSurfaces { %s }' % surf)
+s = s.replace('nRelaxIter 5; }', 'nRelaxIter 5; nFeatureSnapIter 10; implicitFeatureSnap true; explicitFeatureSnap false; }')
+open(p, 'w').write(s)
+PY
 }
 nprocs() { sed -n 's/^numberOfSubdomains \([0-9]*\);.*/\1/p' "$1/system/decomposeParDict"; }
 
@@ -247,6 +282,12 @@ if VELA_SNAPPY_PARALLEL_SERIAL=1 run "$V" "$WORK/zcontrol" && compare "$WORK/zco
     echo "FAIL zcontrol (the serial approximation, zoned) matched"; fail=1
 else
     echo "zcontrol (the serial approximation, zoned) FAILED as expected"
+fi
+setup scontrol
+if VELA_SNAPPY_PARALLEL_SERIAL=1 run "$V" "$WORK/scontrol" && compare "$WORK/scontrol" snap > /dev/null; then
+    echo "FAIL scontrol (the serial approximation, snapped) matched"; fail=1
+else
+    echo "scontrol (the serial approximation, snapped) FAILED as expected"
 fi
 [ $fail = 0 ] && echo "snappyHexMeshParallelRank2412 validation PASSED" ||
     { echo "snappyHexMeshParallelRank2412 validation FAILED"; exit 1; }

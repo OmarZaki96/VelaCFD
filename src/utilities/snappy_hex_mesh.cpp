@@ -59,6 +59,7 @@
 #include "foam_octree.hpp"
 #include "foam_tri_geometry.hpp"
 #include "snappy_parallel.hpp"
+#include "vela/parallel/shared_points.hpp"
 #endif
 #include "../functionObjects/vtk_xml.hpp"
 #include "hex_refinement_faces.hpp"
@@ -508,13 +509,102 @@ struct PointCoupling {
         std::array<double, 9> T;
     };
     std::vector<WavePatch> wave;
-    bool empty() const { return pairs.empty(); }
+    // -parallel: the points of the processor faces, all copies of each
+    // combined in rank order (globalMeshData::syncData: the lowest rank's
+    // copy is the master, the others are added in rank order). procPts:
+    // the local points; procOrder: per local entry the positions of its
+    // copies in the gathered lists; procSlaveEdge: processor-face edges
+    // held by a lower rank too (syncTools::getMasterEdges).
+    bool par = false;
+    std::vector<label> procPts;
+    std::vector<std::vector<std::size_t> > procCopies;
+    std::unordered_map<std::uint64_t, char> procSlaveEdge;
+    // processor-face edge (local key) -> its points' global ids (min, max)
+    std::unordered_map<std::uint64_t, std::pair<long long, long long> > procEdgeGids;
+    // meshRefinement::getMasterEdges(mesh, meshEdges) over a subset of the
+    // edges (local point pairs): syncEdgeList among the copies that are in
+    // the subset too; a lower rank having the edge in its subset makes it a
+    // slave. Returns per given edge whether it is a slave.
+    std::vector<char> subsetSlaveEdges(const std::vector<std::pair<label, label> >& es) const {
+        std::vector<char> slaveOut(es.size(), 0);
+        if (!par) return slaveOut;
+        std::vector<long long> send;
+        std::vector<std::size_t> idx;
+        for (std::size_t e = 0; e < es.size(); ++e) {
+            const auto it = procEdgeGids.find(key(es[e].first, es[e].second));
+            if (it == procEdgeGids.end()) continue;
+            idx.push_back(e);
+            send.insert(send.end(), {it->second.first, it->second.second, static_cast<long long>(parallel::myRank())});
+        }
+        const std::vector<long long> all = parallel::allGathervOf(send);
+        std::map<std::pair<long long, long long>, long long> lowest;
+        for (std::size_t i = 0; i + 3 <= all.size(); i += 3) {
+            const auto k = std::make_pair(all[i], all[i + 1]);
+            const auto it = lowest.find(k);
+            if (it == lowest.end() || all[i + 2] < it->second) lowest[k] = all[i + 2];
+        }
+        for (std::size_t j = 0; j < idx.size(); ++j)
+            if (lowest.at({send[3 * j], send[3 * j + 1]}) < parallel::myRank()) slaveOut[idx[j]] = 1;
+        return slaveOut;
+    }
+    bool empty() const { return pairs.empty() && !par; }
     bool isMasterPoint(label q) const { return !slave[static_cast<std::size_t>(q)]; }
+    template <class V, class Op>
+    void procSync(std::vector<V>& v, const std::vector<label>* pointMap, Op op, const V& nullValue) const {
+        if (!par) return;
+        std::vector<V> mine(procPts.size(), nullValue);
+        for (std::size_t k = 0; k < procPts.size(); ++k) {
+            const label q = pointMap ? (*pointMap)[static_cast<std::size_t>(procPts[k])] : procPts[k];
+            if (q >= 0) mine[k] = v[static_cast<std::size_t>(q)];
+        }
+        const std::vector<V> all = parallel::allGathervOf(mine);
+        for (std::size_t k = 0; k < procPts.size(); ++k) {
+            const label q = pointMap ? (*pointMap)[static_cast<std::size_t>(procPts[k])] : procPts[k];
+            if (q < 0) continue;
+            const auto& c = procCopies[k];
+            V e = all[c[0]];
+            for (std::size_t j = 1; j < c.size(); ++j) op(e, all[c[j]]);
+            v[static_cast<std::size_t>(q)] = e;
+        }
+    }
+    // syncPointList with listPlusEqOp over the processor copies: the
+    // copies' lists concatenated in copy order (master first), given to
+    // every copy. T is trivially copyable.
+    template <class T>
+    void procSyncLists(std::vector<std::vector<T> >& v, const std::vector<label>* pointMap) const {
+        if (!par) return;
+        std::vector<long long> cnt(procPts.size(), 0);
+        std::vector<T> flat;
+        for (std::size_t k = 0; k < procPts.size(); ++k) {
+            const label q = pointMap ? (*pointMap)[static_cast<std::size_t>(procPts[k])] : procPts[k];
+            if (q < 0) continue;
+            const auto& l = v[static_cast<std::size_t>(q)];
+            cnt[k] = static_cast<long long>(l.size());
+            flat.insert(flat.end(), l.begin(), l.end());
+        }
+        const std::vector<long long> allCnt = parallel::allGathervOf(cnt);
+        const std::vector<T> allFlat = parallel::allGathervOf(flat);
+        std::vector<std::size_t> start(allCnt.size() + 1, 0);
+        for (std::size_t i = 0; i < allCnt.size(); ++i) start[i + 1] = start[i] + static_cast<std::size_t>(allCnt[i]);
+        for (std::size_t k = 0; k < procPts.size(); ++k) {
+            const label q = pointMap ? (*pointMap)[static_cast<std::size_t>(procPts[k])] : procPts[k];
+            if (q < 0) continue;
+            std::vector<T> e;
+            for (std::size_t c : procCopies[k])
+                e.insert(e.end(), allFlat.begin() + static_cast<std::ptrdiff_t>(start[c]),
+                         allFlat.begin() + static_cast<std::ptrdiff_t>(start[c + 1]));
+            v[static_cast<std::size_t>(q)] = std::move(e);
+        }
+    }
     static std::uint64_t key(label a, label b) {
         if (a > b) std::swap(a, b);
         return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(a)) << 32) | static_cast<std::uint32_t>(b);
     }
     bool isSlaveEdge(label a, label b) const {
+        if (par) {
+            const auto ip = procSlaveEdge.find(key(a, b));
+            if (ip != procSlaveEdge.end() && ip->second) return true;
+        }
         const auto it = edgeIsSlave.find(key(a, b));
         return it != edgeIsSlave.end() && it->second;
     }
@@ -539,6 +629,7 @@ struct PointCoupling {
             v[static_cast<std::size_t>(p.master)] = e;
             v[static_cast<std::size_t>(p.slave)] = e;
         }
+        procSync(v, nullptr, op, V{});
     }
     // The same for vectors (rotated across the pair).
     template <class Op>
@@ -549,6 +640,7 @@ struct PointCoupling {
             v[static_cast<std::size_t>(p.master)] = e;
             v[static_cast<std::size_t>(p.slave)] = toSlave(p, e);
         }
+        procSync(v, nullptr, op, Vec3{0, 0, 0});
     }
     // syncTools::syncPointList(mesh, meshPoints, values, cop, nullValue):
     // patch-local values (pointMap: mesh point -> local index, -1).
@@ -563,6 +655,7 @@ struct PointCoupling {
             if (a >= 0) v[static_cast<std::size_t>(a)] = e;
             if (b >= 0) v[static_cast<std::size_t>(b)] = e;
         }
+        procSync(v, &pointMap, op, nullValue);
     }
     template <class Op>
     void syncPatchVec(const std::vector<label>& pointMap, std::vector<Vec3>& v, Op op, const Vec3& nullValue) const {
@@ -575,6 +668,7 @@ struct PointCoupling {
             if (a >= 0) v[static_cast<std::size_t>(a)] = e;
             if (b >= 0) v[static_cast<std::size_t>(b)] = toSlave(p, e);
         }
+        procSync(v, &pointMap, op, nullValue);
     }
     // meshRefinement::getMasterPoints: per patch point whether it has the
     // lowest patch-local index of its coupled set.
@@ -585,9 +679,125 @@ struct PointCoupling {
             const label b = pointMap[static_cast<std::size_t>(p.slave)];
             if (a >= 0 && b >= 0) m[static_cast<std::size_t>(std::max(a, b))] = 0;
         }
+        if (par) {
+            // (the lowest global patch index over the copies)
+            const std::vector<long long> ns = parallel::allGather(static_cast<long long>(meshPoints.size()));
+            long long off = 0;
+            for (int r = 0; r < parallel::myRank(); ++r) off += ns[static_cast<std::size_t>(r)];
+            std::vector<long long> g(meshPoints.size());
+            for (std::size_t i = 0; i < g.size(); ++i) g[i] = off + static_cast<long long>(i);
+            const std::vector<long long> mineG = g;
+            procSync(
+                g, &pointMap, [](long long& x, long long y) { x = std::min(x, y); },
+                std::numeric_limits<long long>::max());
+            for (std::size_t i = 0; i < g.size(); ++i)
+                if (g[i] != mineG[i]) m[i] = 0;
+        }
         return m;
     }
 };
+
+// -parallel PointEdgeWave::handleProcPatches: per processor patch its
+// points (processorPolyPatch::meshPoints, first use over the faces) and the
+// neighbour's labels of the same points (neighbPoints). Collective.
+struct ProcPointLinks {
+    std::vector<std::vector<label> > pts, nbrPts;  // per mesh patch (empty if not processor)
+};
+ProcPointLinks procPointLinks(const PolyMesh& m) {
+    ProcPointLinks L;
+    L.pts.resize(m.patches.size());
+    L.nbrPts.resize(m.patches.size());
+    std::vector<std::vector<double> > send(m.patches.size());
+    for (std::size_t p = 0; p < m.patches.size(); ++p) {
+        if (snappy_par::patchNeighbour(m, p) < 0) continue;
+        for (label f = m.patches[p].start; f < m.patches[p].start + m.patches[p].size; ++f)
+            for (label k = 0; k < m.faceSize(f); ++k) send[p].push_back(static_cast<double>(m.face(f)[k]));
+    }
+    const auto recv = snappy_par::swapPatchData(m, send);
+    for (std::size_t p = 0; p < m.patches.size(); ++p) {
+        if (snappy_par::patchNeighbour(m, p) < 0) continue;
+        std::unordered_set<label> seen;
+        std::size_t o = 0;
+        for (label f = m.patches[p].start; f < m.patches[p].start + m.patches[p].size; ++f) {
+            const label n = m.faceSize(f);
+            for (label k = 0; k < n; ++k) {
+                const label q = m.face(f)[k];
+                if (seen.insert(q).second) {
+                    L.pts[p].push_back(q);
+                    L.nbrPts[p].push_back(static_cast<label>(recv[p][o + static_cast<std::size_t>((n - k) % n)]));
+                }
+            }
+            o += static_cast<std::size_t>(n);
+        }
+    }
+    return L;
+}
+
+// -parallel: adds the processor-face points and edges to `pc` (collective).
+void addProcessorCoupling(PointCoupling& pc, const PolyMesh& m) {
+    if (!snappy_par::on()) return;
+    std::vector<parallel::ProcessorPatch> pps;
+    for (std::size_t p = 0; p < m.patches.size(); ++p) {
+        const int nb = snappy_par::patchNeighbour(m, p);
+        if (nb < 0) continue;
+        parallel::ProcessorPatch pp;
+        pp.patchi = static_cast<label>(p);
+        pp.neighbProcNo = nb;
+        pp.start = m.patches[p].start;
+        pp.size = m.patches[p].size;
+        pps.push_back(pp);
+    }
+    const parallel::SharedPoints sp(m, pps);
+    pc.par = true;
+    pc.procPts = sp.points();
+    const std::vector<long long> all = parallel::allGathervOf(sp.gids());
+    std::vector<std::size_t> order(all.size());
+    std::iota(order.begin(), order.end(), std::size_t(0));
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) { return all[x] < all[y]; });
+    std::vector<long long> sorted(order.size());
+    for (std::size_t e = 0; e < order.size(); ++e) sorted[e] = all[order[e]];
+    pc.procCopies.resize(pc.procPts.size());
+    for (std::size_t k = 0; k < pc.procPts.size(); ++k) {
+        const long long id = sp.gids()[k];
+        const auto lo = std::lower_bound(sorted.begin(), sorted.end(), id) - sorted.begin();
+        const auto hi = std::upper_bound(sorted.begin(), sorted.end(), id) - sorted.begin();
+        for (auto e = lo; e < hi; ++e) pc.procCopies[k].push_back(order[static_cast<std::size_t>(e)]);
+    }
+    // Processor-face edges by their points' global ids: slaves where a
+    // lower rank holds the edge too.
+    std::unordered_map<label, long long> gidOf;
+    for (std::size_t k = 0; k < pc.procPts.size(); ++k) gidOf[pc.procPts[k]] = sp.gids()[k];
+    std::vector<std::pair<label, label> > myEdges;
+    std::vector<long long> send;
+    {
+        std::set<std::pair<label, label> > seen;
+        for (const auto& pp : pps)
+            for (label f = pp.start; f < pp.start + pp.size; ++f) {
+                const label n = m.faceSize(f);
+                for (label k = 0; k < n; ++k) {
+                    label a = m.face(f)[k], b = m.face(f)[(k + 1) % n];
+                    if (a > b) std::swap(a, b);
+                    if (!seen.emplace(a, b).second) continue;
+                    myEdges.emplace_back(a, b);
+                    const long long ga = gidOf.at(a), gb = gidOf.at(b);
+                    pc.procEdgeGids[PointCoupling::key(a, b)] = {std::min(ga, gb), std::max(ga, gb)};
+                    send.push_back(std::min(ga, gb));
+                    send.push_back(std::max(ga, gb));
+                    send.push_back(parallel::myRank());
+                }
+            }
+    }
+    const std::vector<long long> allE = parallel::allGathervOf(send);
+    std::map<std::pair<long long, long long>, long long> lowest;
+    for (std::size_t i = 0; i + 3 <= allE.size(); i += 3) {
+        const auto k = std::make_pair(allE[i], allE[i + 1]);
+        const auto it = lowest.find(k);
+        if (it == lowest.end() || allE[i + 2] < it->second) lowest[k] = allE[i + 2];
+    }
+    for (std::size_t e = 0; e < myEdges.size(); ++e)
+        if (lowest.at({send[3 * e], send[3 * e + 1]}) < parallel::myRank())
+            pc.procSlaveEdge[PointCoupling::key(myEdges[e].first, myEdges[e].second)] = 1;
+}
 
 // Builds the coupling of the cyclic pairs; fwd(pair index) gives the
 // forward transform of the pair's first half. Refuses points coupled more
@@ -3131,7 +3341,12 @@ LineHit nearestOnShape(const Shape& sh, const Vec3& sample, double distSqr) {
         const double dr = magN - sh.radius;
         if (distSqr >= dr * dr) {
             h.hit = true;
-            h.p = magN < fk::rootVSmall() ? sh.a + Vec3{1, 0, 0} * sh.radius : sh.a + n / magN * sh.radius;
+            // (ESI v2006+ (spheroid support): radius*n/magN; v1912 and the
+            // Foundation: n/magN*radius)
+            const bool esiForm = !io::foundationDialect() && io::esiVersion() >= 2006;
+            h.p = magN < fk::rootVSmall() ? sh.a + Vec3{1, 0, 0} * sh.radius
+                  : esiForm               ? sh.a + (sh.radius * n) / magN
+                                          : sh.a + n / magN * sh.radius;
         }
         return h;
     }
@@ -5348,7 +5563,16 @@ bool snappyPerRank(const std::vector<std::string>& argv) {
                             : fs::path(dictPath).is_absolute() ? fs::path(dictPath)
                                                                : root / dictPath;
         const io::Dictionary s = io::readDictionary(sd.string(), popts);
-        if (s.getOrDefault<bool>("snap", true) || s.getOrDefault<bool>("addLayers", false)) return false;
+        if (s.getOrDefault<bool>("addLayers", false)) return false;
+        if (s.getOrDefault<bool>("snap", true))
+            if (const io::Dictionary* sc = s.findDict("snapControls")) {
+                // (snap per rank: the buffer layer, the internal smoothing
+                // and the face splits are not ported)
+                if (s.getOrDefault<std::string>("type", "castellated") != "castellated" ||
+                    sc->getOrDefault<label>("nSmoothInternal", 0) > 0 ||
+                    sc->getOrDefault<label>("nFaceSplitInterval", -1) > 0)
+                    return false;
+            }
         if (!s.getOrDefault<bool>("castellatedMesh", true)) return false;
         if (const io::Dictionary* c = s.findDict("castellatedMeshControls")) {
             // (faceZoneNaming: per-region zones not tried per rank)
@@ -5366,6 +5590,11 @@ bool snappyPerRank(const std::vector<std::string>& argv) {
                 return false;
             };
             if (hasGap(*c)) return false;
+            // (explicit feature refinement: its particles crossing the
+            // processors are not ported per rank)
+            if (c->found("features"))
+                for (const auto& tok : c->lookupStream("features"))
+                    if (tok.isPunct('{')) return false;
         }
     } catch (const std::exception&) {
         return false;
@@ -7046,7 +7275,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         const bool mergePatchFacesOn = dict.getOrDefault<bool>("mergePatchFaces", true);
         if (mergePatchFacesOn && dict.getOrDefault<bool>("mergeAcrossPatches", false))
             io::refuse(kTool, "mergeAcrossPatches");
-        const quality::Controls qc = quality::readControls(motionDict, of13);
+        const quality::Controls qc = [&] {
+            quality::Controls c = quality::readControls(motionDict, of13);
+            if (snappy_par::on()) c.sum = &snappy_par::sum;
+            return c;
+        }();
         if (motionDict.getOrDefault<double>("minVolCollapseRatio", -1) > 0)
             io::refuse(kTool, "minVolCollapseRatio (collapse checks on problem cells)");
         if (nonManifoldPoints(st.mesh, quality::cellFaces(st.mesh)) > 0)
@@ -7288,11 +7521,33 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         auto coupledFaces = [&](const MeshGeometry& g) {
             quality::CoupledFaces cf;
             const std::vector<std::pair<label, label> > cycPairs = cyclicPairs(mesh);
-            if (cycPairs.empty()) return cf;
+            if (cycPairs.empty() && !snappy_par::on()) return cf;
             const std::size_t nF = static_cast<std::size_t>(mesh.nFaces());
             cf.coupled.assign(nF, 0);
             cf.neiCc.assign(nF, Vec3{0, 0, 0});
             cf.neiVol.assign(nF, 0.0);
+            if (snappy_par::on()) {
+                // (processor faces checked against the cell across)
+                const label nInt = mesh.nInternalFaces();
+                std::vector<Vec3> bCc(nF - static_cast<std::size_t>(nInt));
+                std::vector<double> bVol(bCc.size());
+                for (label f = nInt; f < mesh.nFaces(); ++f) {
+                    const label o = mesh.owner[static_cast<std::size_t>(f)];
+                    bCc[static_cast<std::size_t>(f - nInt)] = g.cellCentres[static_cast<std::size_t>(o)];
+                    bVol[static_cast<std::size_t>(f - nInt)] = g.cellVolumes[static_cast<std::size_t>(o)];
+                }
+                snappy_par::swapBoundaryFaceList(mesh, bCc);
+                snappy_par::swapBoundaryFaceList(mesh, bVol);
+                for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                    if (snappy_par::patchNeighbour(mesh, pi) < 0) continue;
+                    const Patch& pt = mesh.patches[pi];
+                    for (label f = pt.start; f < pt.start + pt.size; ++f) {
+                        cf.coupled[static_cast<std::size_t>(f)] = 1;
+                        cf.neiCc[static_cast<std::size_t>(f)] = bCc[static_cast<std::size_t>(f - nInt)];
+                        cf.neiVol[static_cast<std::size_t>(f)] = bVol[static_cast<std::size_t>(f - nInt)];
+                    }
+                }
+            }
             for (const auto& [a, b] : cycPairs)
                 for (const label side : {a, b}) {
                     const label other = side == a ? b : a;
@@ -10051,10 +10306,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             mesh = r.mesh;
             if (snappy_par::on()) {
                 // (processorPolyPatch::order: these changes keep the two
-                // sides' processor faces in step)
-                const std::vector<label> before = mesh.faceVertices;
+                // sides' processor faces in the same order; a neighbour face
+                // that lost its first point starts again at the owner's)
                 const std::vector<label> o = snappy_par::orderProcessorFaces(mesh);
-                bool same = before == mesh.faceVertices;
+                bool same = true;
                 for (std::size_t f = 0; same && f < o.size(); ++f) same = o[f] == static_cast<label>(f);
                 if (!same) fatal("internal: processor faces out of step after a topology change");
             }
@@ -14747,8 +15002,26 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     neiPatch[static_cast<std::size_t>(f)] = flip ? mp : sp;
                     ++nBaffles[static_cast<std::size_t>(z)];
                 }
+                if (snappy_par::on()) {
+                    // (getZoneFaces also takes the coupled faces; their
+                    // baffles and the later merge back onto the processor
+                    // patch are not ported)
+                    bool onProc = false;
+                    for (const Patch& pt : mesh.patches)
+                        if (pt.type == "processor")
+                            for (label f = pt.start; f < pt.start + pt.size; ++f)
+                                onProc = onProc || st.faceZone[static_cast<std::size_t>(f)] >= 0;
+                    if (snappy_par::any(onProc)) io::refuse(kTool, "-parallel: faceZone faces on processor boundaries");
+                }
                 label nTotal = 0;
                 for (label n : nBaffles) nTotal += n;
+                // (-parallel: the counts summed over the processors; the
+                // baffles themselves stay local)
+                const bool haveLocal = nTotal > 0;
+                if (snappy_par::on() && !of13) {
+                    nTotal = snappy_par::sum(nTotal);
+                    for (label& n : nBaffles) n = snappy_par::sum(n);
+                }
                 if (of13) {
                     // OpenFOAM 13 getZoneBafflePatches: the patches of region
                     // 0 of each named surface; always reports the count.
@@ -14770,7 +15043,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         std::cout << std::setw(30) << st.extras.faceZones[z].name << std::setw(10) << zoneFaceType[z]
                                   << std::setw(10) << nBaffles[z] << "\n";
                     std::cout << "\n";
-                    createBaffles(ownPatch, neiPatch);
+                    if (haveLocal || snappy_par::on()) createBaffles(ownPatch, neiPatch);
                 }
                 std::cout << "Created " << nTotal << " baffles in = " << timer.increment() << " s\n\n\n";
             }
@@ -14860,7 +15133,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                                               "nonuniformTransformCyclic"};
             for (const Patch& pt : mesh.patches)
                 if (kConstraint.count(pt.type) && pt.type != "symmetry" && pt.type != "symmetryPlane" &&
-                    pt.type != "empty" && pt.type != "cyclic" && pt.type != "cyclicSlip" && pt.size > 0)
+                    pt.type != "empty" && pt.type != "cyclic" && pt.type != "cyclicSlip" &&
+                    !(pt.type == "processor" && snappy_par::on()) && pt.size > 0)
                     io::refuse(kTool, "snapping meshes with " + pt.type + " patches");
             // faceZones: every one needs its master/slave patches (zoned
             // refinement surfaces, inter-cellZone faceZones; faceType
@@ -14922,6 +15196,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         ps = std::max(ps, v);
                     }
                 }
+                if (snappy_par::on()) {
+                    // (syncPointList maxEqOp)
+                    std::vector<label> sv(status.begin(), status.end());
+                    snappy_par::syncPointMax(mesh, sv);
+                    for (std::size_t p = 0; p < sv.size(); ++p) status[p] = static_cast<unsigned char>(sv[p]);
+                }
                 std::vector<char> cand(status.size(), 0);
                 label n = 0;
                 if (of13) {
@@ -14952,9 +15232,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             cand[p] = 1;
                             ++n;
                         }
-                    std::cout << "Duplicating " << n << " points on faceZones of type boundary\n";
+                    std::cout << "Duplicating " << gsum(n) << " points on faceZones of type boundary\n";
                 }
-                if (n > 0) dupNonManifoldPoints(&cand);
+                if (snappy_par::on() && !of13 ? gsum(n) > 0 : n > 0) dupNonManifoldPoints(&cand);
                 if (of13) std::cout << "\n";  // after the duplication's log
             }
             // (The trial snap of the geometric snap-problem detection has no
@@ -14983,7 +15263,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 cpl.partner.assign(static_cast<std::size_t>(mesh.nPoints()), -1);
                 cpl.slave.assign(static_cast<std::size_t>(mesh.nPoints()), 0);
             }
-            auto isCoupledPatchType = [](const std::string& t) { return t == "cyclic" || t == "cyclicSlip"; };
+            if (snappy_par::on() && !cycPairs.empty())
+                io::refuse(kTool, "-parallel: snapping meshes with cyclic patches");
+            addProcessorCoupling(cpl, mesh);
+            auto isCoupledPatchType = [](const std::string& t) {
+                return t == "cyclic" || t == "cyclicSlip" || t == "processor";
+            };
             const std::vector<char> isCyclicSlip = cyclicSlipFlags();
 
             // meshedPatches(): the surface patches (not constraint types).
@@ -15160,6 +15445,16 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     cornerT.emplace_back(q, t);
                 }
             }
+            if (snappy_par::on()) {
+                // (pointConstraints combines the constraints of coupled
+                // points across the processors: not ported)
+                std::vector<char> onProc(static_cast<std::size_t>(mesh.nPoints()), 0);
+                for (label q : cpl.procPts) onProc[static_cast<std::size_t>(q)] = 1;
+                bool bad = false;
+                for (const auto& qt : cornerT) bad = bad || onProc[static_cast<std::size_t>(qt.first)];
+                if (snappy_par::any(bad))
+                    io::refuse(kTool, "-parallel: snapping with symmetry-patch corner constraints on processor points");
+            }
             auto constrainCorners = [&](std::vector<Vec3>& fld) {
                 for (const auto& [q, t] : cornerT) {
                     const Vec3 v = fld[static_cast<std::size_t>(q)];
@@ -15192,7 +15487,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         continue;
                     // emptyPointPatchField: no values, nothing to evaluate;
                     // cyclicPointPatchField: evaluate does nothing.
-                    if (mesh.patches[pi].type == "empty" || (mesh.patches[pi].type == "cyclic" && !isCyclicSlip[pi]))
+                    // (processorPointPatchField: coupled, nothing to evaluate)
+                    if (mesh.patches[pi].type == "empty" || mesh.patches[pi].type == "processor" ||
+                        (mesh.patches[pi].type == "cyclic" && !isCyclicSlip[pi]))
                         continue;
                     if (isAdapt[pi]) {
                         if (restoreAdapt)
@@ -15214,6 +15511,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 constrainCorners(fld);
             };
             // motionSmootherAlgo::setDisplacement.
+            constexpr double kGreatSnap = 1e15;
+            const bool minMagSync = !of13 && !io::foundationDialect() && io::esiVersion() >= 2606;
             auto charMaxEq = [](char& x, char y) { x = std::max(x, y); };
             auto setDisplacement = [&](std::vector<Vec3>& patchDisp) {
                 // Coupled points coupled to a patch point lose their value
@@ -15225,8 +15524,24 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     for (const auto& pr : cpl.pairs)
                         for (label q : {pr.master, pr.slave})
                             if (isPP[static_cast<std::size_t>(q)]) disp[static_cast<std::size_t>(q)] = Vec3{0, 0, 0};
+                    // (processor copies: v2606 sets GREAT, then the patch
+                    // values, combined with minMagSqrEqOp; v2412 zero,
+                    // combined with maxMagEqOp per component)
+                    for (label q : cpl.procPts)
+                        if (isPP[static_cast<std::size_t>(q)])
+                            disp[static_cast<std::size_t>(q)] =
+                                minMagSync ? Vec3{kGreatSnap, kGreatSnap, kGreatSnap} : Vec3{0, 0, 0};
                 }
                 for (std::size_t i = 0; i < nPP; ++i) disp[static_cast<std::size_t>(pp.meshPoints[i])] = patchDisp[i];
+                if (cpl.par && minMagSync)
+                    cpl.procSync(
+                        disp, nullptr,
+                        [](Vec3& x, const Vec3& y) {
+                            if (dotV(y, y) < dotV(x, x)) x = y;
+                        },
+                        Vec3{kGreatSnap, kGreatSnap, kGreatSnap});
+                else if (cpl.par)
+                    cpl.procSync(disp, nullptr, maxMagEq, Vec3{0, 0, 0});
                 cpl.syncVec(disp, maxMagEq);
                 slipPatches(disp, false);
                 for (std::size_t i = 0; i < nPP; ++i) patchDisp[i] = disp[static_cast<std::size_t>(pp.meshPoints[i])];
@@ -15276,9 +15591,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             auto scaleMesh = [&](std::vector<label>& checkFaces, label nAllowable) {
                 cpl.syncVec(disp, maxMagEq);
                 std::cout << "Moving mesh using displacement scaling : min:"
-                          << out.num(*std::min_element(scale.begin(), scale.end()))
+                          << out.num(snappy_par::minD(*std::min_element(scale.begin(), scale.end())))
                           << (io::esiVersion() >= 2606 ? " max:" : "  max:")
-                          << out.num(*std::max_element(scale.begin(), scale.end())) << "\n";
+                          << out.num(snappy_par::maxD(*std::max_element(scale.begin(), scale.end()))) << "\n";
                 // curPoints: oldPoints + slip-corrected scale*disp.
                 std::vector<Vec3> total(static_cast<std::size_t>(nP));
                 for (std::size_t q = 0; q < total.size(); ++q) total[q] = scale[q] * disp[q];
@@ -15296,8 +15611,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::vector<char> wrong;
                 std::string log;
                 const quality::CoupledFaces cf = coupledFaces(g);
-                const label nWrong = quality::checkMesh(mesh, g, cellsF, qc, checkFaces, internalBaffles, wrong, log,
-                                                        nullptr, true, &cf);
+                const label nWrong = gsum(quality::checkMesh(mesh, g, cellsF, qc, checkFaces, internalBaffles, wrong,
+                                                             log, nullptr, true, &cf));
                 std::cout << log;
                 if (nWrong <= nAllowable) return true;
                 syncFaceFlags(wrong);
@@ -15368,6 +15683,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 scale[static_cast<std::size_t>(q)] = std::min(
                                     oldScale[static_cast<std::size_t>(q)],
                                     0.5 * oldScale[static_cast<std::size_t>(q)] + 0.5 * a[static_cast<std::size_t>(q)]);
+                        // (minSmooth ends with pointConstraints::constrain:
+                        // the coupled points synced, maxMagSqrEqOp)
+                        cpl.procSync(
+                            scale, nullptr,
+                            [](double& x, double y) {
+                                if (y * y > x * x) x = y;
+                            },
+                            0.0);
                     }
                     {
                         const std::vector<double> oldScale = scale;
@@ -15377,6 +15700,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 scale[static_cast<std::size_t>(q)] = std::min(
                                     oldScale[static_cast<std::size_t>(q)],
                                     0.5 * oldScale[static_cast<std::size_t>(q)] + 0.5 * a[static_cast<std::size_t>(q)]);
+                        // (minSmooth ends with pointConstraints::constrain:
+                        // the coupled points synced, maxMagSqrEqOp)
+                        cpl.procSync(
+                            scale, nullptr,
+                            [](double& x, double y) {
+                                if (y * y > x * x) x = y;
+                            },
+                            0.0);
                     }
                 }
                 cpl.sync(scale, [](double& x, double y) { x = std::max(x, y); });
@@ -15415,8 +15746,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     std::vector<char> wrong;
                     std::string log;
                     const quality::CoupledFaces cf = coupledFaces(g);
-                    nInitErrors = quality::checkMesh(mesh, g, quality::cellFaces(mesh), qc, allFaces, {}, wrong, log,
-                                                     nullptr, true, &cf);
+                    nInitErrors = gsum(quality::checkMesh(mesh, g, quality::cellFaces(mesh), qc, allFaces, {}, wrong,
+                                                          log, nullptr, true, &cf));
                     std::cout << log;
                 }
                 std::cout << "Detected " << nInitErrors
@@ -15492,7 +15823,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 ++nNonManifold;
                             }
                 }
-                std::cout << "Found " << nNonManifold << " non-manifold point(s).\n";
+                std::cout << "Found " << gsum(nNonManifold) << " non-manifold point(s).\n";
                 std::vector<Vec3> avgBoundary(nPP, Vec3{0, 0, 0});
                 std::vector<label> nBoundary(nPP, 0);
                 // Only the first face of a faceZone baffle pair counts.
@@ -15532,6 +15863,20 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         for (label k = 0; k < mesh.faceSize(f); ++k) {
                             globalSum[static_cast<std::size_t>(mesh.face(f)[k])] +=
                                 g.faceCentres[static_cast<std::size_t>(f)];
+                            ++globalNum[static_cast<std::size_t>(mesh.face(f)[k])];
+                        }
+                }
+                // (processor faces: once, from the owner side, the lower rank)
+                for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                    const int nb = snappy_par::patchNeighbour(mesh, pi);
+                    if (nb < 0 || nb < snappy_par::state().rank) continue;
+                    const Patch& cp = mesh.patches[pi];
+                    for (label f = cp.start; f < cp.start + cp.size; ++f)
+                        for (label k = 0; k < mesh.faceSize(f); ++k) {
+                            globalSum[static_cast<std::size_t>(mesh.face(f)[k])] +=
+                                of13 ? g.faceCentres[static_cast<std::size_t>(f)] -
+                                           mesh.points[static_cast<std::size_t>(mesh.face(f)[k])]
+                                     : g.faceCentres[static_cast<std::size_t>(f)];
                             ++globalNum[static_cast<std::size_t>(mesh.face(f)[k])];
                         }
                 }
@@ -16350,7 +16695,18 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         sum += magDisp[i];
                         ++nMaster;
                     }
-                    if (nPP > 0)
+                    if (snappy_par::on()) {
+                        // (meshRefinement::gAverage, gMinMax)
+                        const std::vector<double> t = parallel::treeSum({sum, static_cast<double>(nMaster)});
+                        double lo = fk::great(), hi = -fk::great();
+                        for (double m : magDisp) {
+                            lo = std::min(lo, m);
+                            hi = std::max(hi, m);
+                        }
+                        std::cout << "Wanted displacement : average:" << out.num(t[1] > 0 ? t[0] / t[1] : 0.0)
+                                  << " min:" << out.num(snappy_par::minD(lo))
+                                  << " max:" << out.num(snappy_par::maxD(hi)) << "\n";
+                    } else if (nPP > 0)
                         std::cout << "Wanted displacement : average:" << out.num(sum / static_cast<double>(nMaster))
                                   << " min:" << out.num(*std::min_element(magDisp.begin(), magDisp.end()))
                                   << " max:" << out.num(*std::max_element(magDisp.begin(), magDisp.end())) << "\n";
@@ -16460,8 +16816,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     for (std::size_t i = 0; i < nPP; ++i) gapTest(i, unzonedSurfaces);
                     for (const label si : zonedSurfaces)
                         for (const label i : zonePoints(si)) gapTest(static_cast<std::size_t>(i), {si});
-                    std::cout << "Overriding nearest with intersection of close gaps at " << nOverride << " out of "
-                              << nPP << " points.\n";
+                    std::cout << "Overriding nearest with intersection of close gaps at " << gsum(nOverride)
+                              << " out of " << gsum(static_cast<label>(nPP)) << " points.\n";
                 }
                 // calcNearestSurfaceFeature without any attraction: every point
                 // unconstrained; the displacement is smoothed and relaxed.
@@ -16736,6 +17092,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     pfP[ua] = std::move(mP);
                                 }
                             }
+                            // (-parallel: the processor copies' lists
+                            // appended in copy order)
+                            cpl.procSyncLists(pfN, &pp.pointMap);
+                            cpl.procSyncLists(pfD, &pp.pointMap);
+                            cpl.procSyncLists(pfC, &pp.pointMap);
+                            cpl.procSyncLists(pfP, &pp.pointMap);
                             if (esiCentreOffsets)
                                 for (std::size_t i = 0; i < nPP; ++i) {
                                     const Vec3 pt = mesh.points[static_cast<std::size_t>(pp.meshPoints[i])];
@@ -17601,6 +17963,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         Vec3 m = v.empty() ? Vec3{0, 0, 0} : v[0];
                         for (const Vec3& x : v)
                             if (dotV(x, x) >= dotV(m, m)) m = x;
+                        if (snappy_par::on()) {
+                            // (gMaxMagSqr: the lower rank's value on a tie)
+                            const std::vector<Vec3> all = parallel::allGathervOf(std::vector<Vec3>{m});
+                            m = all[0];
+                            for (std::size_t r = 1; r < all.size(); ++r)
+                                if (!(dotV(m, m) >= dotV(all[r], all[r]))) m = all[r];
+                        }
                         return m;
                     };
                     const std::vector<char> isMasterPt = cpl.patchMasters(pp.meshPoints, pp.pointMap);
@@ -17612,6 +17981,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 sum += v[i];
                                 ++n;
                             }
+                        if (snappy_par::on()) {
+                            // (meshRefinement::gAverage: reduce sumOp)
+                            const std::vector<double> t =
+                                parallel::treeSum({sum.x, sum.y, sum.z, static_cast<double>(n)});
+                            sum = Vec3{t[0], t[1], t[2]};
+                            n = static_cast<label>(t[3]);
+                        }
                         return n == 0 ? Vec3{1e300, 1e300, 1e300} : sum / static_cast<double>(n);
                     };
                     std::cout << (of13 ? "Attraction:\n     linear   : max:" : "Attraction:\n    linear   : max:")
@@ -17635,6 +18011,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             else if (c.first == 3)
                                 ++nPoint;
                         }
+                        nMaster = gsum(nMaster);
+                        nPlanar = gsum(nPlanar);
+                        nEdge = gsum(nEdge);
+                        nPoint = gsum(nPoint);
                         std::cout << (of13 ? "Feature analysis : total master points:"
                                            : "Feature analysis : total master points :")
                                   << nMaster << (of13 ? " attraction to :\n" : " of which attracted to :\n")
@@ -17661,6 +18041,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 if (it == cpl.edgePartner.end()) continue;
                                 const auto jt = edgeIndex.find(it->second);
                                 if (jt != edgeIndex.end() && jt->second < e) isPatchMasterEdge[e] = 0;
+                            }
+                            // (-parallel: an edge a lower rank has as a
+                            // patch edge too)
+                            if (cpl.par) {
+                                std::vector<std::pair<label, label> > me(ppEdges.size());
+                                for (std::size_t e = 0; e < ppEdges.size(); ++e)
+                                    me[e] = {pp.meshPoints[static_cast<std::size_t>(ppEdges[e].first)],
+                                             pp.meshPoints[static_cast<std::size_t>(ppEdges[e].second)]};
+                                const std::vector<char> sl = cpl.subsetSlaveEdges(me);
+                                for (std::size_t e = 0; e < ppEdges.size(); ++e)
+                                    if (sl[e]) isPatchMasterEdge[e] = 0;
                             }
                         }
                         // Per point its (edge, other end) in ascending edge order.
@@ -17693,6 +18084,20 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 n /= magV(n) + 1e-300;
                                 if (a >= 0) pn[static_cast<std::size_t>(a)] = n;
                                 if (b >= 0) pn[static_cast<std::size_t>(b)] = cpl.toSlave(pr, n);
+                            }
+                            if (cpl.par) {
+                                // (processor copies: each copy's own sum, added
+                                // in copy order, then normalised)
+                                std::vector<Vec3> ps(nPP, Vec3{0, 0, 0});
+                                for (std::size_t i = 0; i < nPP; ++i)
+                                    for (label f : pp.pointFaces[i]) ps[i] += fnU[static_cast<std::size_t>(f)];
+                                cpl.procSync(ps, &pp.pointMap, plusEq, Vec3{0, 0, 0});
+                                for (label q : cpl.procPts) {
+                                    const label i = pp.pointMap[static_cast<std::size_t>(q)];
+                                    if (i < 0) continue;
+                                    const Vec3 n = ps[static_cast<std::size_t>(i)];
+                                    pn[static_cast<std::size_t>(i)] = n / (magV(n) + 1e-300);
+                                }
                             }
                         }
                         auto smooth = [&](std::vector<Vec3>& d) {
@@ -17849,8 +18254,81 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             }
                         }
                     };
+                    // (-parallel: PointEdgeWave::handleProcPatches, the origin
+                    // sent relative to the point; handleCollocatedPoints, the
+                    // first valid copy in rank order)
+                    const bool parW = snappy_par::on();
+                    const ProcPointLinks links = parW ? procPointLinks(mesh) : ProcPointLinks{};
+                    auto markP = [&](label q) {
+                        if (!chP[static_cast<std::size_t>(q)]) {
+                            chP[static_cast<std::size_t>(q)] = 1;
+                            changedP.push_back(q);
+                        }
+                    };
+                    auto handleProc = [&]() {
+                        std::vector<std::vector<double> > out(mesh.patches.size());
+                        for (std::size_t p = 0; p < mesh.patches.size(); ++p)
+                            for (std::size_t k = 0; k < links.pts[p].size(); ++k) {
+                                const label q = links.pts[p][k];
+                                if (!chP[static_cast<std::size_t>(q)]) continue;
+                                const PE& w = pInfo[static_cast<std::size_t>(q)];
+                                const Vec3& c = mesh.points[static_cast<std::size_t>(q)];
+                                out[p].insert(out[p].end(), {static_cast<double>(links.nbrPts[p][k]), w.o.x - c.x,
+                                                             w.o.y - c.y, w.o.z - c.z, w.d2});
+                            }
+                        const auto in = snappy_par::swapPatchData(mesh, out);
+                        for (std::size_t p = 0; p < mesh.patches.size(); ++p)
+                            for (std::size_t r = 0; r + 5 <= in[p].size(); r += 5) {
+                                const auto q = static_cast<label>(in[p][r]);
+                                const Vec3& c = mesh.points[static_cast<std::size_t>(q)];
+                                PE w;
+                                w.o = Vec3{in[p][r + 1] + c.x, in[p][r + 2] + c.y, in[p][r + 3] + c.z};
+                                w.d2 = in[p][r + 4];
+                                PE& pi = pInfo[static_cast<std::size_t>(q)];
+                                if (pi.same(w)) continue;
+                                if (pi.update(c, w)) markP(q);
+                            }
+                    };
+                    // (globalMeshData::coupledPatch: the processor faces
+                    // in face order, points in first-use order)
+                    std::vector<label> coupledOrder;
+                    if (parW) {
+                        std::vector<char> seen(static_cast<std::size_t>(nP), 0);
+                        for (const Patch& pt : mesh.patches) {
+                            if (pt.type != "processor") continue;
+                            for (label f = pt.start; f < pt.start + pt.size; ++f)
+                                for (label k = 0; k < mesh.faceSize(f); ++k) {
+                                    const label q = mesh.face(f)[k];
+                                    if (!seen[static_cast<std::size_t>(q)]) {
+                                        seen[static_cast<std::size_t>(q)] = 1;
+                                        coupledOrder.push_back(q);
+                                    }
+                                }
+                        }
+                    }
+                    auto handleCollocated = [&]() -> long long {
+                        std::vector<PE> v = pInfo;
+                        cpl.procSync(
+                            v, nullptr,
+                            [](PE& x, const PE& y) {
+                                if (!x.valid() && y.valid()) x = y;
+                            },
+                            PE{});
+                        for (label q : coupledOrder) {
+                            const PE& e = v[static_cast<std::size_t>(q)];
+                            PE& pi = pInfo[static_cast<std::size_t>(q)];
+                            if (!e.valid() || pi.same(e)) continue;
+                            pi = e;
+                            markP(q);
+                        }
+                        return snappy_par::sum(static_cast<long long>(changedP.size()));
+                    };
+                    if (parW) {
+                        handleCollocated();
+                        handleProc();
+                    }
                     handleCyclic();
-                    for (label iter = 0; iter < nP; ++iter) {
+                    for (label iter = 0; iter < nP || parW; ++iter) {
                         for (label q : changedP) {
                             const PE info = pInfo[static_cast<std::size_t>(q)];
                             for (label e : pointEdges[static_cast<std::size_t>(q)]) {
@@ -17867,7 +18345,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             chP[static_cast<std::size_t>(q)] = 0;
                         }
                         changedP.clear();
-                        if (changedE.empty()) break;
+                        if (parW ? !snappy_par::any(!changedE.empty()) : changedE.empty()) {
+                            if (parW && handleCollocated() != 0) continue;
+                            break;
+                        }
                         for (label e : changedE) {
                             const PE info = eInfo[static_cast<std::size_t>(e)];
                             const auto [a, b] = edges[static_cast<std::size_t>(e)];
@@ -17884,7 +18365,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         }
                         changedE.clear();
                         handleCyclic();
-                        if (changedP.empty()) break;
+                        if (parW) handleProc();
+                        if (parW ? !snappy_par::any(!changedP.empty()) : changedP.empty()) {
+                            if (parW && handleCollocated() != 0) continue;
+                            break;
+                        }
                     }
                     std::vector<double> edgeGamma(edges.size());
                     for (std::size_t e = 0; e < edges.size(); ++e)
@@ -17898,6 +18383,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 disp[static_cast<std::size_t>(q)] =
                                     0.5 * oldDisp[static_cast<std::size_t>(q)] + 0.5 * a[static_cast<std::size_t>(q)];
                         slipPatches(disp, true);
+                        // (smooth ends with pointConstraints::constrain: the
+                        // coupled points synced, maxMagSqrEqOp)
+                        cpl.procSync(
+                            disp, nullptr,
+                            [](Vec3& x, const Vec3& y) {
+                                if (dotV(y, y) > dotV(x, x)) x = y;
+                            },
+                            Vec3{0, 0, 0});
                     }
                 }
                 std::cout << "Displacement smoothed in = " << timer.increment() << " s\n\n\n";
@@ -18029,8 +18522,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             const MeshGeometry& g = *gP_;
                             std::string log;
                             const quality::CoupledFaces cf = coupledFaces(g);
-                            const label nErr = quality::checkMesh(mesh, g, quality::cellFaces(mesh), qc, allNow, {},
-                                                                  wrong, log, nullptr, true, &cf);
+                            const label nErr = gsum(quality::checkMesh(mesh, g, quality::cellFaces(mesh), qc, allNow,
+                                                                       {}, wrong, log, nullptr, true, &cf));
                             std::cout << log;
                             if (nErr == 0) break;
                         }
@@ -18088,7 +18581,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const auto couples = zoneBaffles();
                 if (of13 && !couples.empty())
                     std::cout << "Converting " << couples.size() << " baffles back into zoned faces ...\n";
-                if (!couples.empty()) mergeBaffles(couples);
+                // (-parallel: nTotalBaffles summed over the processors)
+                if (snappy_par::on() ? snappy_par::any(!couples.empty()) : !couples.empty()) mergeBaffles(couples);
                 if (of13 && !couples.empty()) std::cout << "Converted baffles in = " << timer.increment() << " s\n\n\n";
             }
 
@@ -19108,9 +19602,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 auto scaleMesh = [&](std::vector<label>& checkFaces, label nAllowable) {
                     layerCpl.syncVec(disp, maxMagEq);
                     std::cout << "Moving mesh using displacement scaling : min:"
-                              << out.num(*std::min_element(scale.begin(), scale.end()))
+                              << out.num(snappy_par::minD(*std::min_element(scale.begin(), scale.end())))
                               << (io::esiVersion() >= 2606 ? " max:" : "  max:")
-                              << out.num(*std::max_element(scale.begin(), scale.end())) << "\n";
+                              << out.num(snappy_par::maxD(*std::max_element(scale.begin(), scale.end()))) << "\n";
                     std::vector<Vec3> total(static_cast<std::size_t>(nP));
                     for (std::size_t q = 0; q < total.size(); ++q) total[q] = scale[q] * disp[q];
                     slipOthers(total);
@@ -19127,8 +19621,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     std::vector<char> wrong;
                     std::string log;
                     const quality::CoupledFaces cf = coupledFaces(g);
-                    const label nWrong = quality::checkMesh(mesh, g, cellsF, *layerQc, checkFaces, moverBaffles, wrong,
-                                                            log, nullptr, true, &cf);
+                    const label nWrong = gsum(quality::checkMesh(mesh, g, cellsF, *layerQc, checkFaces, moverBaffles,
+                                                                 wrong, log, nullptr, true, &cf));
                     std::cout << log;
                     if (nWrong <= nAllowable) return true;
                     syncFaceFlags(wrong);
@@ -20156,7 +20650,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::vector<char> wrong;
             std::vector<label> order;
             std::string log;
-            const label nErrors = quality::checkMesh(mesh, g, cells, qc, all, {}, wrong, log, &order);
+            const label nLocalErrors = quality::checkMesh(mesh, g, cells, qc, all, {}, wrong, log, &order);
+            // (In parallel the count is the global sum.)
+            const label nErrors = snappy_par::on() ? gsum(nLocalErrors) : nLocalErrors;
             std::cout << log;
             if (nErrors > 0) {
                 std::cout << "Finished meshing with " << nErrors
