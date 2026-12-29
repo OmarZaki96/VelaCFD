@@ -73,6 +73,27 @@ runVela "$c"
 compare "$c" || { echo "FAILED"; fail=1; }
 grep -q "Using dynamicCode for scale" "$c/log.vela" || { echo "  the coded scale was not compiled  FAILED"; fail=1; }
 
+# The same on 2 processors (the baffle on one of them): decomposePar must
+# accept the time-varying scale, and the reconstructed fields match the
+# same reference (OpenFOAM v2412's own 2-processor run agrees with its
+# serial run to 1e-12). Skipped where mpirun is missing.
+if command -v mpirun > /dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    echo "== the same on 2 processors, reconstructed"
+    c="$WORK/parallel"
+    makeCase "$c"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+        'numberOfSubdomains 2;' 'method simple;' 'coeffs { n (2 1 1); delta 0.001; }' > "$c/system/decomposeParDict"
+    if (cd "$c" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+        "$BUILD/vela" reconstructPar > log.reconstructPar 2>&1); then
+        compare "$c" || { echo "FAILED"; fail=1; }
+    else
+        echo "decomposed vela failed"; tail -20 "$c"/log.*; fail=1
+    fi
+fi
+
 control() {  # <label> <opening time>
     local label=$1 c="$WORK/control"
     makeCase "$c" "$2"

@@ -1281,9 +1281,12 @@ void acmiCreationLog2412(const PolyMesh& mesh) {
                                      [&](const Patch& q) { return q.name == src.coupling.neighbourPatch; });
         if (it == mesh.patches.end()) continue;
         if (static_cast<std::size_t>(it - mesh.patches.begin()) < i) continue;  // the owner side builds it
+        // The weight-sum and coverage lines are left out (the decomposition
+        // itself does not depend on them).
         if (src.size > 0)
-            io::refuse("decomposePar",
-                       "cyclicACMI patch " + src.name + ": OpenFOAM v2412's AMI coverage log is not matched yet");
+            io::notices().approximated("constant/polyMesh/boundary", src.name,
+                                       "decomposePar's AMI weight-sum and coverage log lines for cyclicACMI patch " +
+                                           src.name + " are not written (the decomposition is the same)");
         std::cout << "AMI: Creating AMI for source:" << src.name << " and target:" << it->name << "\n";
     }
 }
@@ -3461,13 +3464,17 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
     // OpenFOAM 13 non-conformal couples keep their patches as written
     // (no cyclicAMI stand-in), moving or decomposed.
     struct CoupleScope {
+        // A time-varying cyclicACMI scale only changes face areas while
+        // the solver runs; the decomposition does not depend on it.
         CoupleScope() {
             allowMovingNonConformalStitch(true);
             allowDecomposedNonConformalStitch(true);
+            allowAcmiScale(true);
         }
         ~CoupleScope() {
             allowMovingNonConformalStitch(false);
             allowDecomposedNonConformalStitch(false);
+            allowAcmiScale(false);
         }
     } coupleScope;
     Args a;
@@ -5233,13 +5240,17 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
     // OpenFOAM 13 non-conformal couples keep their patches as written
     // (no cyclicAMI stand-in), moving or decomposed.
     struct CoupleScope {
+        // A time-varying cyclicACMI scale only changes face areas while
+        // the solver runs; the decomposition does not depend on it.
         CoupleScope() {
             allowMovingNonConformalStitch(true);
             allowDecomposedNonConformalStitch(true);
+            allowAcmiScale(true);
         }
         ~CoupleScope() {
             allowMovingNonConformalStitch(false);
             allowDecomposedNonConformalStitch(false);
+            allowAcmiScale(false);
         }
     } coupleScope;
     Args a;
