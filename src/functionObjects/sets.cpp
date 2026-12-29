@@ -938,7 +938,6 @@ void Sets::write() {
     // components (xx xy xz yy yz zz) per value.
     std::vector<std::vector<double>> tCellsAll, tBoundaryAll;
     for (const auto& f : fields_) {
-        const auto st = host_.functionObjectSymmTensors.find(f);
         if (const fv::volScalarField* s = scalarField(f)) {
             sf.push_back(s);
             sNames.push_back(f);
