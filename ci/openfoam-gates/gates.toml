@@ -1846,6 +1846,13 @@ script = "tests/io/foundation_region_ncc_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of14ElectricalHeating"
+title = "OpenFOAM 14 solidElectricalConduction (T-dependent conductivity, Joule heating) in a steady foamMultiRun case with a kOmegaSST fluid across a nonConformalMappedWall couple (wall distance from the couple's faces) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/cht/of14_electrical_heating_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationRegionNccParallel"
 title = "OpenFOAM 13 foamMultiRun notchedRoller decomposed (4 processors: rotating solid and fluid part, non-conformal couples inside the fluid and between regions stitched again after the move, kEpsilon wall functions) against a stored OpenFOAM 13 run"
 shard = "heat-b"
