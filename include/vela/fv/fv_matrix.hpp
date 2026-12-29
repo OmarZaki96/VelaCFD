@@ -11,6 +11,25 @@
 
 namespace vela::fv {
 
+// Within this scope (per thread), implicit Laplacians add their
+// non-orthogonal correction to the source only and keep no face-flux
+// correction on the matrix, as OpenFOAM's gaussLaplacianScheme does for a
+// field that is not fluxRequired; flux() of such a matrix leaves the
+// correction out. For equations whose flux() is never taken (the momentum
+// equation of the incompressible solvers): the correction field, one value
+// per face, is then not kept with the matrix.
+class NoFaceFluxCorrection {
+public:
+    NoFaceFluxCorrection() noexcept;
+    ~NoFaceFluxCorrection();
+    NoFaceFluxCorrection(const NoFaceFluxCorrection&) = delete;
+    NoFaceFluxCorrection& operator=(const NoFaceFluxCorrection&) = delete;
+    static bool active() noexcept;
+
+private:
+    bool previous_;
+};
+
 namespace detail {
 template <class T>
 struct FvMatrixArrays;

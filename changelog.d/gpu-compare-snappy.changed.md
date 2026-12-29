@@ -1,0 +1,1 @@
+- The GPU comparison workflow can mesh a tutorial with OpenFOAM's snappyHexMesh on the build runner (`tut:` options `snappy`, `geom=<file>`, `bg=<N>`), so 3-D cases such as motorBike can be benchmarked.
