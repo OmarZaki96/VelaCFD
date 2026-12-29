@@ -268,6 +268,11 @@ void DeviceGeometry::gatherInto(const Array<label>& faces, const Array<label>& c
     for (label i = 0; i < nc; ++i) g.cellCentres[static_cast<std::size_t>(hc[i])] = hcc[i];
 }
 
+bool DeviceGeometry::computedAt(const std::vector<Vec3>& p) const {
+    return p.size() == hp1_.size() && p1_.size() == static_cast<label>(p.size()) &&
+           (p.empty() || std::memcmp(p.data(), hp1_.data(), sizeof(Vec3) * p.size()) == 0);
+}
+
 MeshGeometry DeviceGeometry::toHost() const {
     MeshGeometry g;
     g.faceCentres = Cf_.toHost();
