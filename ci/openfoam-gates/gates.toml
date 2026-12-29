@@ -3286,3 +3286,10 @@ title = "Forms OpenFOAM 13 refuses are refused (bounded 01 scheme on a vector, n
 shard = "solvers-1"
 script = "tests/io/foundation_refusals_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "reactingParcel2412"
+title = "OpenFOAM v2412 hPolynomial enthalpy (no heat of formation in Ha) on the v2412 parcelInBox droplet against stored v2412 results"
+shard = "heat-b"
+script = "tests/lagrangian/reacting_parcel2412_validation.sh"
+estimate = 1
