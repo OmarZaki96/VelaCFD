@@ -1,0 +1,1 @@
+- OpenFOAM 14's `sixDoFRigidBodyMotion` point mover (`mover { type sixDoFRigidBodyMotion; ... }`, wingMotion2D_transient): no pointDisplacement is read or written, and each point takes OpenFOAM 14's weighted average of the body's motion and the still exterior's. wingMotion2D_transient matches OpenFOAM 14 to 3e-13 after two steps.

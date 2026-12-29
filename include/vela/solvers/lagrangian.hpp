@@ -55,6 +55,9 @@ private:
     void updateWallVelocity();
     void moveMeshAndCloudGeometry();
     void updateAmiCrossing();
+    // The couple rays' mesh points at the previous update (the start of the
+    // step).
+    std::vector<Vec3> rayPointsPrev_;
 };
 
 // icoUncoupledKinematicParcelDyMFoam.

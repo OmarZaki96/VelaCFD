@@ -470,6 +470,12 @@ c="$WORK/fluidRoom"
 fluidCase heatTransfer/buoyantPimpleFoam/hotRoom "$c" 20 10 "10 5 10" chtMultiRegionFoam
 fd -entry boundaryField/ceiling -set "{ type fixedValue; value uniform 300; }" "$c/0/air/T"
 cases+=("fluidRoom chtMultiRegionFoam 20 $muCtl")
+# A restart of the closed room from OpenFOAM's t = 10: chtMultiRegionFoam
+# keeps the file's p level (no pRefValue shift, unlike buoyantPimpleFoam).
+c="$WORK/fluidRoomRestart"
+newCase "$WORK/fluidRoom" "$c"
+warm[fluidRoomRestart]=10
+cases+=("fluidRoomRestart chtMultiRegionFoam 20 $muCtl")
 # The same with lumped-mass walls (kappa of the fluid with alphat).
 c="$WORK/fluidRoomLumped"
 newCase "$WORK/fluidRoom" "$c"
@@ -1281,7 +1287,8 @@ parCases=("transientSolids 2000 2_1_1 2 $kappaCtl" "steadySolids 30 3_1_1 3 $kap
     "heatSourceSolids 30 1_2_1 2 $kappaCtl" "anisotropicSolids 30 2_1_1 2 $kappaCtl" "fluidRoom 20 2_1_2 4 $muCtl"
     "wallSolidsInertia 2000 2_1_1 2 $kappaCtl"
     "multiRegionHeater 0.02 2_1_1 2 constant/topAir/thermophysicalProperties mu 1.001"
-    "externalCoupledHeaterPimple 0.008 2_2_1 4 constant/topAir/thermophysicalProperties mu 1.001")
+    "externalCoupledHeaterPimple 0.008 2_2_1 4 constant/topAir/thermophysicalProperties mu 1.001"
+    "solarBeamWithTrees 3 2_1_1 2 constant/air/radiationProperties A 1.001")
 # The tutorial's decomposed run (4 processors): the master gathers the
 # processors' patch rows and merged patch geometry into the comms files
 # (compareRegions also compares those with OpenFOAM's).

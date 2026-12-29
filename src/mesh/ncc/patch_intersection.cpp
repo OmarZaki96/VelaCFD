@@ -653,6 +653,12 @@ bool PatchIntersection::intersectFaces(const NccPatch& src, const std::vector<D3
     const auto& tgtFace = tgt.faces[static_cast<std::size_t>(tgtFacei)];
     const Box sbox = srcFaceBox(srcFace, src.points, ns);
     if (!overlaps(BBox{sbox.min, sbox.max}, boxOf(tgt.points, tgtFace))) return false;
+    if (rays_) {
+        // rays::intersectFaces: the boxes' overlap is the pair.
+        srcLocalTgtFaces_[static_cast<std::size_t>(srcFacei)].push_back(tgtFacei);
+        tgtLocalSrcFaces_[static_cast<std::size_t>(tgtFacei)].push_back(srcFacei);
+        return true;
+    }
 
     auto triangulate = [&](const NccPatch& p, const std::vector<int>& f, std::vector<std::array<int, 3>>& tps,
                            std::vector<std::array<int, 3>>& tes) {

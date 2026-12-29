@@ -845,6 +845,13 @@ SurfaceField<scalar> cellCoBlendingFactor(const FvContext& ctx, const surfaceSca
         throw std::runtime_error(
             "cellCoBlended scheme: not available in this solver (no time step reaches the schemes)");
     const scalar half = scalar(0.5) * ctx.registry().deltaT();
+    // Overset: fvc::surfaceSum's field corrects its boundary conditions,
+    // which interpolates the acceptors (Co's own pass is its
+    // correctBoundaryConditions below).
+    const Overset* ov = ctx.overset();
+    const bool oversetPasses = ov && !ov->solving();
+    Array<scalar> sums(oversetPasses ? v.m.nCells : 0);
+    scalar* ps = sums.data();
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
             scalar sum = 0;
@@ -852,8 +859,15 @@ SurfaceField<scalar> cellCoBlendingFactor(const FvContext& ctx, const surfaceSca
                 const label f = v.m.cellFaces[k];
                 sum += f < v.m.nInternalFaces ? pm[f] : v.boundaryActive[f - v.m.nInternalFaces] * pm[f];
             }
-            pc[c] = sum / v.m.V[c] * half;
+            if (ps)
+                ps[c] = sum;
+            else
+                pc[c] = sum / v.m.V[c] * half;
         });
+    if (oversetPasses) {
+        ov->interpolate(ps);
+        parallel_for(v.m.nCells, VELA_LAMBDA(label c) { pc[c] = ps[c] / v.m.V[c] * half; });
+    }
     Co.correctBoundaryConditions();
     SurfaceField<scalar> f = fvc::interpolate(Co);
     scalar* pf = f.values().data();
@@ -2361,7 +2375,21 @@ FvMatrix<T> assembleDiv(const surfaceScalarField& phi, VolField<T>& psi, const A
         const T* pc = corr->data();
         const scalar* pphi = phi.values().data();
         parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { pf[f] = pphi[f] * pc[f]; });
-        surfaceSumKernel(v, ffc.data(), -1, false, true, M.source().data());
+        // Overset: fvc::surfaceIntegrate's field interpolates its
+        // interpolated cells (correctBoundaryConditions), so an acceptor
+        // row takes its donors' correction.
+        const Overset* ov = ctx.overset();
+        bool done = false;
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+            if (ov && !ov->solving()) {
+                Array<T> d(ctx.nCells());
+                surfaceSumKernel(v, ffc.data(), 1, true, false, d.data());
+                ov->interpolate(d.data());
+                subtractVolumeScaledKernel(v, d.data(), M.source().data());
+                done = true;
+            }
+        }
+        if (!done) surfaceSumKernel(v, ffc.data(), -1, false, true, M.source().data());
     }
 
     if (bounded) {

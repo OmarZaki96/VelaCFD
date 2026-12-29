@@ -249,6 +249,15 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     // OpenFOAM 13 (Foundation) cases: its viscous stress form and, for e,
     // its pressure work div(phi, p/rho).
     foundationStress_ = foundationPressureWork_ = io::foundationCompressibleForms();
+    // OpenFOAM 13 isothermalFluid: no energy equation (thermophysicalPredictor
+    // is thermo.correct()).
+    if (io::foundationDialect() && region.empty()) {
+        try {
+            isothermal_ = io::readDictionary(caseDir + "/system/controlDict")
+                              .getOrDefault<std::string>("solver", "") == "isothermalFluid";
+        } catch (const std::exception&) {
+        }
+    }
     // Legacy applications on OpenFOAM 13 cases: OpenFOAM 13's momentum
     // transport library (its stress form), with the application's own
     // energy equation.
@@ -387,8 +396,13 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     }
 
     // Density: read if present (OpenFOAM READ_IF_PRESENT), else thermo.rho().
-    // The buoyant solvers, XiFoam and coldEngineFoam never read it (NO_READ).
-    if (!buoyant_ && !premixed && !engineMesh && rhoIO_ && case_.hasField("rho", startTimeName_)) {
+    // The v1912 buoyant solvers, XiFoam and coldEngineFoam never read it
+    // (NO_READ); OpenFOAM 13's fluid modules always do (isothermalFluid's
+    // rho, also on a restart, where it is the density the last step ended
+    // with, not the thermo's of the written p and T).
+    // (OpenFOAM 13/14 XiFluid is an isothermalFluid too.)
+    const bool foundationRho = io::foundationCompressibleForms() && !engineMesh;
+    if (((!buoyant_ && !premixed && !engineMesh && rhoIO_) || foundationRho) && case_.hasField("rho", startTimeName_)) {
         rhoData_ = case_.readField("rho", startTimeName_);
         rho_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, rhoData_));
         rhoFromFile_ = true;
@@ -615,6 +629,12 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     // Momentum transport model ("Creating turbulence model"), then the
     // turbulent thermal diffusivity alphat of RAS models.
     log_ << "Creating turbulence model\n\n";
+    // v2412 chtMultiRegionFoam (createFluidFields.H) constructs each fluid
+    // region's UEqn matrix before validating its turbulence model: the
+    // fvMatrix constructor updates U's boundary coefficients
+    // (pressureInletOutletVelocity's value fraction from phi), which the
+    // validation's grad(U) sees. (v1912 has no such matrix.)
+    if (!case_.region().empty() && io::v2412Dialect() && !io::foundationDialect() && U_) U_->updateCoeffs();
     createTurbulence(nullptr, validateTurbulence);
     // OpenFOAM 13 eddyDiffusivity / Fourier heat flux in T (see
     // addNonUnityLewisHeatFlux); unityLewis models stay fvm::laplacian(alphaEff, he).
@@ -3492,7 +3512,8 @@ void CompressibleSolver::writeFieldsRho() {
         // OpenFOAM 13's fluid module writes its density field as well.
         if (io::foundationCompressibleForms() && rhoIO_)
             data.push_back(rhoFromFile_ ? toFieldData(*rho_, rhoData_) : toFieldData(*rho_, dimensions(1, -3, 0)));
-    } else if (writeRho_ && rhoIO_) {
+    } else if (writeRho_ && (rhoIO_ || io::foundationCompressibleForms())) {
+        // (OpenFOAM 13's fluid modules write their density field.)
         data.push_back(rhoFromFile_ ? toFieldData(*rho_, rhoData_) : toFieldData(*rho_, dimensions(1, -3, 0)));
     }
     if (writePhi_) data.push_back(toFieldData(*phi_, dimensions(1, 0, -1)));
@@ -3990,6 +4011,9 @@ void RhoPimpleSolver::step() {
     // readDyMControls.H: correctPhi defaults to on for a moving mesh.
     const bool correctPhi = meshDynamic() && d.getOrDefault<bool>("correctPhi", true);
     const bool moveMeshOuter = meshMoving() && d.getOrDefault<bool>("moveMeshOuterCorrectors", false);
+    // OpenFOAM 13 repeats the flux correction after a refinement in every outer corrector.
+    const bool topoOuter =
+        io::foundationDialect() && topoChanged_ && d.getOrDefault<bool>("moveMeshOuterCorrectors", false);
     if (meshDynamic()) d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
     // pimpleControl::loop (v1912), with the PIMPLE residualControl; OpenFOAM
     // Foundation cases: the outerCorrectorResidualControl.
@@ -4015,7 +4039,10 @@ void RhoPimpleSolver::step() {
         if (meshMoving() && (outer == 1 || moveMeshOuter)) {
             moveMesh(correctPhi, final);
             profileMark("mesh motion");
-        } else if (outer == 1 && topoChanged_ && correctPhi) {
+        } else if (topoChanged_ && correctPhi && (outer == 1 || topoOuter)) {
+            // OpenFOAM 13 (motionCorrector) repeats this in every outer
+            // corrector that moves the mesh (moveMeshOuterCorrectors), from
+            // the Uf of the previous corrector; v1912/v2412 only once.
             // The mesh was refined: phi from the mapped rhoUf, CorrectPhi.
             correctPhiTopoChange();
             profileMark("mesh motion");

@@ -7,6 +7,7 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 
 #include "vela/io/case.hpp"
 #include "vela/mesh/geometry.hpp"
@@ -429,6 +430,22 @@ void TrackMesh::setAmiReceive(const std::vector<label>& receive) {
     if (!receive.empty()) amiReceive_.assign(receive);
 }
 
+void TrackMesh::setNonConformalRays(const NonConformalRays& r) {
+    nccHost_ = r;
+    auto up = [](auto& dev, const auto& host) {
+        using T = typename std::decay_t<decltype(host)>::value_type;
+        dev = Array<T>(static_cast<label>(host.size()));
+        if (!host.empty()) dev.assign(host);
+    };
+    up(nccOffsets_, r.offsets);
+    up(nccTargets_, r.targets);
+    up(nccTargetOffsets_, r.targetOffsets);
+    up(nccTargetOld_, r.targetOld);
+    up(nccTargetNew_, r.targetNew);
+    up(nccTargetCell_, r.targetCell);
+    up(nccTargetFace_, r.targetFace);
+}
+
 TrackMeshView TrackMesh::view() const {
     TrackMeshView v;
     v.points = points_.data();
@@ -451,6 +468,15 @@ TrackMeshView TrackMesh::view() const {
         v.cellCentresNew = ccNew_.data();
     }
     if (!amiReceiveHost_.empty()) v.amiReceive = amiReceive_.data();
+    if (!nccHost_.offsets.empty()) {
+        v.nccOffsets = nccOffsets_.data();
+        v.nccTargets = nccTargets_.data();
+        v.nccTargetOffsets = nccTargetOffsets_.data();
+        v.nccTargetOld = nccTargetOld_.data();
+        v.nccTargetNew = nccTargetNew_.data();
+        v.nccTargetCell = nccTargetCell_.data();
+        v.nccTargetFace = nccTargetFace_.data();
+    }
     v.spanStart = spanStart_;
     v.spanScale = spanScale_;
     v.v2412 = io::v2412Dialect();
@@ -479,6 +505,15 @@ TrackMeshView TrackMesh::hostView() const {
         v.cellCentresNew = ccNewHost_.data();
     }
     if (!amiReceiveHost_.empty()) v.amiReceive = amiReceiveHost_.data();
+    if (!nccHost_.offsets.empty()) {
+        v.nccOffsets = nccHost_.offsets.data();
+        v.nccTargets = nccHost_.targets.data();
+        v.nccTargetOffsets = nccHost_.targetOffsets.data();
+        v.nccTargetOld = nccHost_.targetOld.data();
+        v.nccTargetNew = nccHost_.targetNew.data();
+        v.nccTargetCell = nccHost_.targetCell.data();
+        v.nccTargetFace = nccHost_.targetFace.data();
+    }
     v.spanStart = spanStart_;
     v.spanScale = spanScale_;
     v.v2412 = io::v2412Dialect();
