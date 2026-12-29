@@ -237,6 +237,11 @@ public:
     // now) until the field's next evaluation, as OpenFOAM's processor patch
     // values do when the cells change without a boundary update.
     void holdProcessorGhostsUntilEvaluated();
+    // The processor ghosts keep the values they hold now, without taking the
+    // neighbours' cells first: the patchwise result of a field function
+    // (OpenFOAM computes a result's processor values from its operands'
+    // processor values, and evaluateLocal leaves them).
+    void holdProcessorGhostsAsComputed();
     bool ghostsFrozen() const { return frozenSlots_.size() > 0; }
 
 private:
@@ -256,6 +261,7 @@ private:
     Array<T> frozenValues_;
     bool heldAtOwn_ = false;  // holdGhostsAtOwnUntilEvaluated
     void releaseHeldGhosts();
+    void holdProcessorGhosts(bool fill);
     Array<T> old_, oldOld_, oldB_, oldOldB_;
     label nOld_ = 0;
     bool freshOld_ = false;

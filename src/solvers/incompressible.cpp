@@ -685,6 +685,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     ctx_->registry().setTime(time_->value());  // seconds (t0.value is in user time)
     ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
     ctx_->registry().setSchemes(&schemes_);
+    ctx_->registry().setFvSolution(&case_.fvSolution());
     // fvSolution cache { grad(U); ... }: gradients reused while their field
     // is unchanged (OpenFOAM solution::cache; "active false" turns it off).
     if (case_.fvSolution().isDict("cache")) {
@@ -1108,7 +1109,10 @@ void IncompressibleSolver::adoptFunctionObjects(ResumeState& st) {
 }
 
 void IncompressibleSolver::executeFunctionObjects() {
-    if (!functionObjects_ || functionObjects_->empty()) return;
+    if (!functionObjects_) return;
+    // Without functions OpenFOAM v1912/v2412 still write the empty
+    // functionObjectProperties at write times (execute() does only that).
+    if (functionObjects_->empty() && (io::foundationDialect() || !time_ || !time_->writeTime())) return;
     functionObjects_->execute();
     profileMark("function objects");
 }
@@ -1282,6 +1286,9 @@ void IncompressibleSolver::logTimingSummary() {
 }
 
 std::unique_ptr<fv::fvVectorMatrix> IncompressibleSolver::assembleMomentum(bool transient, bool finalIter) {
+    const mem::MemOwner memOwner_("U equation");
+    // Its flux() is never taken (U is not fluxRequired, as in OpenFOAM).
+    const fv::NoFaceFluxCorrection noFfc;
     updateActiveBaffles();
     updateAcmiScales();
     fv::volVectorField& U = *U_;
@@ -1425,7 +1432,9 @@ CnStep IncompressibleSolver::cnStep(const std::string& term, long long start, lo
 template <class T>
 CnStep IncompressibleSolver::cnStep(const std::string& term, const CnDdt0<T>& z, bool evaluates) const {
     CnStep st = cnStep(term, z.start, z.index);
-    if (st.evaluate && io::v2412Dialect()) {
+    // OpenFOAM 13 and 14 also stamp it: their DDt0Field::operator= goes
+    // through internalFieldRef(), whose storeOldTimes() sets the time index.
+    if (st.evaluate && (io::v2412Dialect() || (io::foundationDialect() && !io::foundationCnV1912()))) {
         const long long ti = time_->timeIndex();
         if (z.evaluated == ti) {
             st.evaluate = false;
@@ -2076,6 +2085,7 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
 }
 
 void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
+    const mem::MemOwner memOwner_("pressure equation");
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const label nc = ctx.nCells(), nf = ctx.nFaces(), nb = ctx.nBoundaryFaces();
@@ -2222,6 +2232,9 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         Vec3* hb = HbyA.internal().data();
         parallel_for(nc, VELA_LAMBDA(label c) { hb[c] -= (ri[c] - ti[c]) * g[c]; });
     }
+    // UEqn is not read past this point: the caller may free it before the
+    // pressure solve (whose solver hierarchy then sets the memory peak).
+    if (o.releaseUEqn) o.releaseUEqn();
 
     // constrainPressure: fixedFluxPressure gradient consistent with phiHbyA
     // (with MRF, the boundary flux of U relative to the rotating frames).
@@ -2283,9 +2296,11 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     // after the loop. Only this SIMPLE pressure loop keeps it.
     fv::FieldRegistry& reg = ctx_->registry();
     if (!o.transient) reg.setFirstIterationTracked(true);
+    const bool trackTransient = o.transient && reg.firstIterationTracked();
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
         const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
         if (!o.transient) reg.setFirstIteration(nonOrth == 0);
+        if (trackTransient) reg.setFirstIteration(o.firstIterFlag && nonOrth == 0);
         fv::fvScalarMatrix pEqn = (o.trTU ? fv::fvm::laplacian(*o.trTU, p, lapS, gradP)
                                           : fv::fvm::laplacian(*rAtU, p, lapS, gradP)) == divPhiHbyA.internal();
         if (volSrc.size()) {
@@ -2309,6 +2324,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         }
     }
     if (!o.transient) reg.setFirstIteration(true);
+    if (trackTransient) reg.setFirstIteration(o.firstIterFlag);
 
     // Continuity errors (continuityErrs.H).
     {

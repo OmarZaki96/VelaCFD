@@ -181,10 +181,25 @@ struct WallDistance {
 // wallData (per boundary face; read on wall faces): a scalar carried with
 // the wall point, and yPlusCutOff > 0 stops the wave where distance/data
 // exceeds it (OpenFOAM wallDistData<wallPointYPlus>, used by vanDriest).
+// Extra wall seeds (OpenFOAM 13/14 non-conformal wall faces, e.g. of a
+// nonConformalMappedWall): fv faces that are pieces of boundary poly face
+// `face`, with their own centre and area. They seed the waves after the
+// wall patches' own faces, in this order; the wallFace correction measures
+// to the polygon of `face`, fanned about `polyCentre`.
+struct ExtraWallSeeds {
+    std::vector<label> face;
+    std::vector<Vec3> centre, area;
+    // Poly faces whose own (fv) face centre differs from the poly centre
+    // (the stitch changed them), and that poly centre.
+    std::vector<label> changedFace;
+    std::vector<Vec3> polyCentre;
+    bool empty() const { return face.empty(); }
+};
 WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls = true,
                                   const Couplings* couplings = nullptr, bool withNormals = false,
                                   const std::vector<scalar>* wallData = nullptr, scalar yPlusCutOff = 0,
-                                  const std::vector<char>* skipWallFaces = nullptr, const Vec3* direction = nullptr);
+                                  const std::vector<char>* skipWallFaces = nullptr, const Vec3* direction = nullptr,
+                                  const ExtraWallSeeds* extraSeeds = nullptr);
 
 // OpenFOAM v2412's exactDistance wall distance (serial): each cell centre's
 // distance to the nearest point of the triangulated wall faces (cells);
@@ -208,7 +223,8 @@ WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& ce
 // distance/data reaches yPlusCutOff.
 void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, label nCorrections, WallDistance& d,
                                    const Couplings* ncc = nullptr, const std::vector<char>* skipWallFaces = nullptr,
-                                   const std::vector<scalar>* wallData = nullptr, scalar yPlusCutOff = 0);
+                                   const std::vector<scalar>* wallData = nullptr, scalar yPlusCutOff = 0,
+                                   const ExtraWallSeeds* extraSeeds = nullptr);
 
 // OpenFOAM v2412 wallFunctionBlenders (`blending`, `n`) of nutkWallFunction,
 // nutUWallFunction, epsilonWallFunction and omegaWallFunction: how the
@@ -844,8 +860,10 @@ public:
     // Hooks of the derived models (OpenFOAM kOmegaSSTBase::Pk, epsilonByk),
     // on cells. Production of k from G: min(G, c1 betaStar k omega).
     virtual void Pk(const Array<scalar>& G, Array<scalar>& out) const;
-    // Dissipation of k divided by k: betaStar omega.
-    virtual void epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const;
+    // Dissipation of k divided by k: betaStar omega. gradU is null unless
+    // epsilonBykUsesGradU() (correct() frees grad(U) early otherwise).
+    virtual void epsilonByk(const fv::volScalarField& F1, const fv::volTensorField* gradU, Array<scalar>& out) const;
+    virtual bool epsilonBykUsesGradU() const { return false; }
     // F23 of this correct() while epsilonByk runs (OpenFOAM 13/14
     // kOmegaSSTDES FDES), else null.
     const fv::volScalarField* epsF23_ = nullptr;
@@ -992,7 +1010,7 @@ public:
     // Public for nvcc (device lambdas).
     void F1(const fv::volScalarField& CDkOmega, fv::volScalarField& F1) const override;
     void Pk(const Array<scalar>& G, Array<scalar>& out) const override;
-    void epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const override;
+    void epsilonByk(const fv::volScalarField& F1, const fv::volTensorField* gradU, Array<scalar>& out) const override;
     // The ReThetat and gammaInt equations, then gammaIntEff.
     void correctReThetatGammaInt(bool finalIter);
 

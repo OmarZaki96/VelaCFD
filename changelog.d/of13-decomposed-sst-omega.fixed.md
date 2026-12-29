@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 and v1912 decomposed kOmegaSST: omega's processor values keep their last evaluation while the omega wall function sets the wall cells, as for epsilon, so the omega equation's limiter and gradients see the old wall-cell values across the processor patch (3-D step on 2 processes: omega 4e-3 -> 1e-10 against OpenFOAM 13).

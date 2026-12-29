@@ -259,7 +259,16 @@ void writeDictionary(std::string& out, const Dictionary& dict, int indent, const
     const std::string pad(static_cast<std::size_t>(indent), ' ');
     for (const Entry* e : dict.entries()) {
         const std::string kw = e->isPattern() ? "\"" + e->keyword() + "\"" : e->keyword();
-        if (e->isDict()) {
+        if (e->isDict() && !kw.empty() && kw[0] == kOldStyleDictMark) {
+            // OpenFOAM v1912's `os.writeKeyword(k) << dict << nl`: the
+            // keyword padded, the dictionary, then a blank line.
+            const std::string k = kw.substr(1);
+            out += pad + k;
+            out.append(static_cast<std::size_t>(std::max(1, 16 - static_cast<int>(k.size()))), ' ');
+            out += "\n" + pad + "{\n";
+            writeDictionary(out, e->dict(), indent + 4, opts);
+            out += pad + "}\n\n";
+        } else if (e->isDict()) {
             out += pad + kw + "\n" + pad + "{\n";
             writeDictionary(out, e->dict(), indent + 4, opts);
             out += pad + "}\n";

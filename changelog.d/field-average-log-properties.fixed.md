@@ -1,0 +1,2 @@
+- `fieldAverage` logs as OpenFOAM v1912 and v2412 do: the "Reading/initialising field" lines at its first averaging step, "Calculating averages" at every step, "Writing average fields" at write times, and "Restarting averaging for fields" when no restart option is set. It also writes each field's `totalIter` and `totalTime` to `functionObjectProperties`, which decomposed runs now write on every processor.
+- `dsmcFields` in v2412 cases logs v2412's message when `rhoNMean` is too small, with the minimum over all processors.

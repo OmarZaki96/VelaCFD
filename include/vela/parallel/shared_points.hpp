@@ -25,6 +25,8 @@ public:
     // Local indices of the shared points (ascending).
     const std::vector<label>& points() const { return points_; }
     bool shared(label point) const;
+    // Global id of points()[k], equal on every copy of the point.
+    const std::vector<long long>& gids() const { return gid_; }
     // values: nComp entries per mesh point (host). Each shared point gets
     // the sum of its copies' values, added in rank order. Collective.
     void sum(std::vector<double>& values, int nComp) const;

@@ -1,0 +1,1 @@
+- `vela decomposePar` and `vela reconstructPar` accept `-noFunctionObjects`, as OpenFOAM's (mixerVesselAMI's Allrun). Gate `reconstructPar2412` case regionsNew.

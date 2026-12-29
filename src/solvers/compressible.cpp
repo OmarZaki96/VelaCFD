@@ -536,7 +536,10 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         // createDpdt.H evaluates fvc::ddt(p) before the time loop, so a
         // Crank-Nicolson ddt0(p) starts one step before the others (its
         // coefficient is 1 + ocCoeff from the first step on).
-        if (crankNicolson("ddt(p)")) cnScalar("ddt0(p)", ctx.nBoundaryFaces());
+        // OpenFOAM 13/14's fluid modules have no createDpdt.H (dpdt is set
+        // after each pressure solve), so their ddt0(p) starts in step 1.
+        if (crankNicolson("ddt(p)") && (!io::foundationCompressibleForms() || io::foundationCnV1912()))
+            cnScalar("ddt0(p)", ctx.nBoundaryFaces());
     }
     // pressureControl (rhoSimpleFoam: reference level required when p has
     // no fixed level; rhoPimpleFoam and buoyantPimpleFoam: never;
@@ -1136,6 +1139,11 @@ void CompressibleSolver::readCrankNicolsonMaps() {
     if (p_->name() != "p") scalars.push_back("ddt0(" + p_->name() + ")");
     for (const auto& [name, f] : ctx_->registry().scalarFields())
         if (f && f->name() == name) scalars.push_back("ddt0(rho," + name + ")");
+    // The species (multicomponent thermo), which are not in the registry.
+    for (label i = 0; i < thermo_->nSpecies(); ++i) {
+        const std::string key = "ddt0(rho," + thermo_->Y(i).name() + ")";
+        if (std::find(scalars.begin(), scalars.end(), key) == scalars.end()) scalars.push_back(key);
+    }
     for (const std::string& key : scalars) {
         if (!case_.hasField(key, t)) continue;
         CnDdt0<scalar>& z = cnScalar_[key];
@@ -1510,6 +1518,10 @@ std::unique_ptr<fv::fvVectorMatrix> CompressibleSolver::assembleMomentumRho(bool
 }
 
 // ============================================================== energy
+
+bool CompressibleSolver::algorithmSwitch(const std::string& key) const {
+    return algorithmDict().getOrDefault<bool>(key, false);
+}
 
 void CompressibleSolver::solveEnergy(bool finalIter) {
     // OpenFOAM 13 isothermalFluid: thermophysicalPredictor only corrects the
@@ -3791,7 +3803,12 @@ void CompressibleSolver::correctPhiAfterMotion() {
         E.addSource(divPhi.internal(), -1);
         E.setPlainSolve(!pcorrOversetRows_);
         E.addSource(divRhoU_, 1);
-        logSolve(E.solve(linearSolver("pcorr")), false);
+        // pcorrFinal on the last non-orthogonal pass (CorrectPhi's
+        // pcorr.select(finalNonOrthogonalIter()) in v1912/v2412/v2606;
+        // OpenFOAM 13 and 14 keep pcorr), as IncompressibleSolver.
+        const bool finalName = nonOrth == nNonOrth &&
+                               (!io::foundationDialect() || !case_.fvSolution().subDict("solvers").findEntry("pcorr"));
+        logSolve(E.solve(linearSolver(finalName ? "pcorrFinal" : "pcorr")), false);
         if (nonOrth == nNonOrth) {
             const auto fl = E.flux();
             const scalar* b = fl.values().data();

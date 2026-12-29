@@ -949,7 +949,7 @@ SolverPerformance PCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scal
         controls_.smallMeshPreconditioner.clear();
     }
     SolverPerformance perf;
-    perf.solverName = controls_.preconditioner + "PCG";  // OpenFOAM prints e.g. DICPCG
+    perf.solverName = controls_.printedPreconditioner() + "PCG";  // OpenFOAM prints e.g. DICPCG
     ensureSize(r_, n);
     ensureSize(w_, n);
     ensureSize(p_, n);
@@ -1014,7 +1014,7 @@ void PCG::solveOnDevice(const LduMatrix& A, Span<scalar> x, Span<const scalar> b
     const LduMatrixView M = A.view();
     std::vector<const void*> key = precon_->graphKey();
     key.insert(key.end(), {px, b.data(), pr, pw, pp, st, &A.addressing(), M.diag, M.upper, M.lower, M.rowValues});
-    (void)A.addressing().coloring();  // lazily built: not while the loop is recorded
+    (void)A.addressing().positionColoring();  // lazily built: not while the loop is recorded
     // Small systems: the whole loop as one kernel (same results).
     FusedPcg F;
     bool fused =
@@ -1031,7 +1031,7 @@ void PCG::solveOnDevice(const LduMatrix& A, Span<scalar> x, Span<const scalar> b
     }
     if (fused) {
         A.cacheSweepValues();
-        const Coloring& col = A.addressing().coloring();
+        const Coloring& col = A.addressing().positionColoring();
         F.n = n;
         F.nColors = col.nColors;
         F.offsets = col.offsets.data();
@@ -1087,7 +1087,7 @@ PBiCGStab::~PBiCGStab() = default;
 SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) {
     const label n = A.nCells();
     SolverPerformance perf;
-    perf.solverName = controls_.preconditioner + "PBiCGStab";
+    perf.solverName = controls_.printedPreconditioner() + "PBiCGStab";
     for (Array<scalar>* a : {&r_, &r0_, &p_, &y_, &Ay_, &s_, &z_, &t_}) ensureSize(*a, n);
     Span<scalar> r = r_.span(), r0 = r0_.span(), p = p_.span(), y = y_.span(), Ay = Ay_.span(), s = s_.span(),
                  z = z_.span(), t = t_.span();
@@ -1609,7 +1609,7 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
     const detail::Convergence cv(controls_);
     const LduMatrixView M = A.view();
     const label n = A.nCells();
-    const Coloring& col = A.addressing().coloring();
+    const Coloring& col = A.addressing().positionColoring();
     const scalar* ev = A.sweepValues();
 #if defined(VELA_ENABLE_CUDA)
     const bool natural = forceNatural;
@@ -1690,7 +1690,7 @@ PBiCG::~PBiCG() = default;
 SolverPerformance PBiCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) {
     const label n = A.nCells();
     SolverPerformance perf;
-    perf.solverName = controls_.preconditioner + "PBiCG";
+    perf.solverName = controls_.printedPreconditioner() + "PBiCG";
     for (Array<scalar>* a : {&rA_, &rT_, &wA_, &wT_, &pA_, &pT_}) ensureSize(*a, n);
     Span<scalar> rA = rA_.span(), rT = rT_.span(), wA = wA_.span(), wT = wT_.span(), pA = pA_.span(), pT = pT_.span();
     // A x, A^T x; rA = b - A x, rT = b - A^T x
@@ -1766,7 +1766,7 @@ std::vector<SolverPerformance> PBiCCCG::solveCoupled(const LduMatrix& A, const s
     if (nc > 3) throw std::logic_error("PBiCCCG: at most 3 components");
     const label n = A.nCells();
     std::vector<SolverPerformance> perfs(nc);
-    for (auto& p : perfs) p.solverName = controls_.preconditioner + "PBiCCCG";
+    for (auto& p : perfs) p.solverName = controls_.printedPreconditioner() + "PBiCCCG";
     const scalar* tol = controls_.cmptTolerance;
     const scalar* rel = controls_.cmptRelTol;
     auto converged = [&]() {

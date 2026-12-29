@@ -231,6 +231,14 @@ std::string gradingText(const GridCtrl& g) {
     return s + " )";
 }
 
+// PDRblock::outerControl::report.
+std::string outerReport(const OuterCtl& outer, const Out& out) {
+    if (outer.type == "none") return "No outer region\n";
+    return "Has outer region: " + outer.type + "\n onGround : " + (outer.onGround ? "true" : "false") +
+           "\n    sizes : (" + out.num(outer.size[0]) + " " + out.num(outer.size[1]) + ")\n   nCells : (" +
+           std::to_string(outer.nCells[0]) + " " + std::to_string(outer.nCells[1]) + ")\n";
+}
+
 // The outer region meshed as v2412 does: the inner block and an O-grid of
 // five (on the ground) or six blocks out to a box or (projected) sphere,
 // written as a blockMeshDict and meshed by `vela blockMesh`.
@@ -418,6 +426,14 @@ void meshOuter(const std::string& caseDir, const std::array<GridCtrl, 3>& ctl, c
 
 }  // namespace
 
+std::string pdrOuterReport(const io::Dictionary& dict, int precision) {
+    OuterCtl outer;
+    if (const io::Dictionary* od = dict.findDict("outer")) outer = readOuter(*od);
+    Out out;
+    out.precision = precision;
+    return outerReport(outer, out);
+}
+
 std::array<std::vector<double>, 3> readPDRblockGrid(const io::Dictionary& dict, int precision) {
     Out out;
     out.precision = precision;
@@ -591,13 +607,8 @@ int runPDRblockMesh(const std::vector<std::string>& argv) {
         OuterCtl outer;
         if (esi24) {
             if (const io::Dictionary* od = dict.findDict("outer")) outer = readOuter(*od);
-            if (outer.type == "none") {
-                std::cout << "No outer region\n";
-            } else {
-                std::cout << "Has outer region: " << outer.type
-                          << "\n onGround : " << (outer.onGround ? "true" : "false") << "\n    sizes : ("
-                          << out.num(outer.size[0]) << " " << out.num(outer.size[1]) << ")\n   nCells : ("
-                          << outer.nCells[0] << " " << outer.nCells[1] << ")\n";
+            std::cout << outerReport(outer, out);
+            if (outer.type != "none") {
                 if (!noOuter && outer.type == "extend")
                     io::refuse(kTool, "an outer region of type extend (blockMesh generation of the extended block)");
                 if (!noOuter && (useTime || noClean))

@@ -40,6 +40,7 @@
 #include "../mesh/ncc/stitcher.hpp"
 #include "field_files.hpp"
 #include "tri_surface_io.hpp"
+#include "vela/lagrangian/random.hpp"
 #include "vela/utilities/topo_sources.hpp"
 
 #ifdef VELA_HAVE_SCOTCH
@@ -731,6 +732,211 @@ void applyConstraints2412(const ConstraintSet& cs, const PolyMesh& mesh, std::ve
 
 }  // namespace
 
+namespace {
+
+// polyMesh::calcDirections: -1 for a direction the empty faces (or, when
+// there are wedges, the wedge planes) span, else 1.
+std::array<int, 3> geometricDirs(const std::vector<Vec3>& emptyAreas, const std::vector<Vec3>& wedgeNormals) {
+    std::array<int, 3> d{1, 1, 1};
+    auto knock = [&](const std::vector<Vec3>& v) {
+        double s[3] = {0, 0, 0};
+        for (const Vec3& a : v) {
+            s[0] += std::abs(static_cast<double>(a.x));
+            s[1] += std::abs(static_cast<double>(a.y));
+            s[2] += std::abs(static_cast<double>(a.z));
+        }
+        const double m = std::sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
+        for (int k = 0; k < 3; ++k) d[k] = (m > 0 ? s[k] / m : 0.0) > 1e-6 ? -1 : 1;
+    };
+    if (!emptyAreas.empty()) knock(emptyAreas);
+    if (!wedgeNormals.empty()) knock(wedgeNormals);
+    return d;
+}
+
+// wedgePolyPatch::centreNormal, as the patch's mean unit face normal.
+Vec3 wedgeCentreNormal(const MeshGeometry& geo, const Patch& pp) {
+    Vec3 s{0, 0, 0};
+    for (label f = pp.start; f < pp.start + pp.size; ++f) {
+        const Vec3& a = geo.faceAreas[f];
+        const double m = std::sqrt(static_cast<double>(a.x * a.x + a.y * a.y + a.z * a.z));
+        if (m > 0) s += Vec3(static_cast<scalar>(a.x / m), static_cast<scalar>(a.y / m), static_cast<scalar>(a.z / m));
+    }
+    return s;
+}
+
+std::array<int, 3> meshDirs(const PolyMesh& mesh, const MeshGeometry& geo) {
+    std::vector<Vec3> empty, wedge;
+    for (const Patch& pp : mesh.patches) {
+        if (pp.size == 0) continue;
+        if (pp.type == "empty")
+            for (label f = pp.start; f < pp.start + pp.size; ++f) empty.push_back(geo.faceAreas[f]);
+        else if (pp.type == "wedge")
+            wedge.push_back(wedgeCentreNormal(geo, pp));
+    }
+    return geometricDirs(empty, wedge);
+}
+
+// geomDecomp::checkDecompositionDirections (OpenFOAM v1912 and v2412).
+void checkDirections(const std::array<label, 3>& n, const std::array<int, 3>& dirs) {
+    const bool v24 = io::esiVersion() >= 2412;
+    for (int k = 0; k < 3; ++k) {
+        if (n[k] > 1 && dirs[k] == -1) {
+            std::cout << "--> FOAM Warning : \n    From " << (v24 ? "" : "function ")
+                      << "void Foam::geomDecomp::checkDecompositionDirections(const Foam::Vector<int>&) const\n"
+                      << "    in file geomDecomp/geomDecomp.C at line " << (v24 ? 139 : 72) << "\n"
+                      << "    Trying to decompose a 1/2D mesh into " << n[k] << " parts in direction " << "xyz"[k]
+                      << "\n";
+        }
+    }
+}
+
+// simple / hierarchical on cell centres (no constraints).
+std::vector<label> geometricCells(const io::Dictionary& dict, const std::string& methodName,
+                                  const std::vector<Vec3>& centres, int nProcs, bool parallel,
+                                  const std::array<int, 3>* dirs) {
+    const label nCells = static_cast<label>(centres.size());
+    std::vector<label> proc(static_cast<std::size_t>(nCells), 0);
+    const io::Dictionary* c = methodCoeffs(dict, methodName);
+    if (!c) throw std::runtime_error(dict.path() + ": " + methodName + " needs coeffs { n (nx ny nz); }");
+    const auto n = readN(*c, nProcs, methodName);
+    if (dirs) checkDirections(n, *dirs);
+    const double delta = c->getOrDefault<double>("delta", 0.001);
+    const auto pts = rotated(centres, delta);
+    const label mult[3] = {1, n[0], n[0] * n[1]};
+    if (methodName == "simple") {
+        std::vector<label> order(static_cast<std::size_t>(nCells));
+        for (int a = 0; a < 3; ++a) {
+            std::iota(order.begin(), order.end(), 0);
+            std::stable_sort(order.begin(), order.end(), [&](label i, label j) { return pts[i][a] < pts[j][a]; });
+            const label each = nCells / n[a], extra = nCells - n[a] * each;
+            label k = 0;
+            for (label g = 0; g < n[a]; ++g)
+                for (label m = 0; m < each + (g < extra ? 1 : 0); ++m) proc[order[k++]] += g * mult[a];
+        }
+    } else {
+        const std::string ord = c->getOrDefault<std::string>("order", "xyz");
+        if (ord.size() != 3 || !std::is_permutation(ord.begin(), ord.end(), std::string("xyz").begin()))
+            throw std::runtime_error(c->path() + "/order: " + ord + " (a permutation of xyz)");
+        std::vector<label> all(static_cast<std::size_t>(nCells));
+        std::iota(all.begin(), all.end(), 0);
+        // In parallel (redistributePar) every split but the last is the
+        // pivot findBinary settles on, within sizeTol cells.
+        const label sizeTol = std::max<label>(1, static_cast<label>(1e-3 * nCells / nProcs));
+        hierarchicalSort(pts, nullptr, n, ord, 0, 1, parallel, sizeTol, all, proc);
+    }
+    return proc;
+}
+
+// v2412 structuredDecomp: the layer of cells next to `patches` split by the
+// inner method (its coefficients in structuredCoeffs), then carried through
+// the mesh by a FaceCellWave (first value to reach a cell wins).
+std::vector<label> structuredCells(const io::Dictionary& dict, const std::string& caseDir, const PolyMesh& mesh,
+                                   const MeshGeometry& geo, int nProcs, bool parallel, const io::MeshExtras* extras) {
+    (void)caseDir;
+    if (parallel) io::refuse("decomposePar", "method structured in a parallel redistribution");
+    const io::Dictionary* sc = dict.findDict("structuredCoeffs");
+    if (!sc) sc = dict.findDict("coeffs");
+    if (!sc) throw std::runtime_error(dict.path() + ": method structured needs structuredCoeffs");
+    const std::string inner = sc->get<std::string>("method");
+    std::cout << "Decomposition method " << inner << " [" << nProcs << "]\n";
+    if (inner != "simple" && inner != "hierarchical")
+        io::refuse("decomposePar",
+                   "method structured with inner method " + inner + " (simple and hierarchical are supported)");
+    const auto pats = dictWordRes(*sc, "patches");
+    const label nCells = mesh.nCells, nFaces = mesh.nFaces();
+    std::vector<label> patchIds;
+    for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+        bool hit = matchesWordRes(pats, mesh.patches[p].name, "decomposePar");
+        if (!hit && extras && p < extras->patches.size())
+            for (const std::string& g : extras->patches[p].groups) hit = hit || matchesWordRes(pats, g, "decomposePar");
+        if (hit) patchIds.push_back(static_cast<label>(p));
+    }
+    std::vector<char> inLayer(static_cast<std::size_t>(nCells), 0);
+    for (label p : patchIds) {
+        const Patch& pp = mesh.patches[p];
+        for (label f = pp.start; f < pp.start + pp.size; ++f) inLayer[mesh.owner[f]] = 1;
+    }
+    std::vector<label> layer;  // fvMeshSubset cellMap: ascending
+    std::vector<Vec3> subCc;
+    for (label c = 0; c < nCells; ++c)
+        if (inLayer[c]) {
+            layer.push_back(c);
+            subCc.push_back(geo.cellCentres[c]);
+        }
+    // The submesh's directions: its exposed faces go to the empty patch
+    // oldInternalFaces; the original empty/wedge patches keep their faces
+    // of the layer.
+    std::vector<Vec3> empty, wedge;
+    for (const Patch& pp : mesh.patches) {
+        if (pp.type != "empty" && pp.type != "wedge") continue;
+        bool any = false;
+        for (label f = pp.start; f < pp.start + pp.size; ++f)
+            if (inLayer[mesh.owner[f]]) {
+                any = true;
+                if (pp.type == "empty") empty.push_back(geo.faceAreas[f]);
+            }
+        if (any && pp.type == "wedge") io::refuse("decomposePar", "method structured on a mesh with wedge patches");
+    }
+    for (label f = 0; f < mesh.nInternalFaces(); ++f)
+        if (inLayer[mesh.owner[f]] != inLayer[mesh.neighbour[f]]) empty.push_back(geo.faceAreas[f]);
+    const std::array<int, 3> dirs = geometricDirs(empty, wedge);
+    const std::vector<label> subProc = geometricCells(*sc, inner, subCc, nProcs, false, &dirs);
+    std::vector<label> cellProc(static_cast<std::size_t>(nCells), -1);
+    for (std::size_t i = 0; i < layer.size(); ++i) cellProc[layer[i]] = subProc[i];
+
+    // FaceCellWave<topoDistanceData<label>> from the patch faces.
+    std::vector<label> faceVal(static_cast<std::size_t>(nFaces), -1), cellVal(static_cast<std::size_t>(nCells), -1);
+    std::vector<label> changedFaces, changedCells;
+    for (label p : patchIds) {
+        const Patch& pp = mesh.patches[p];
+        for (label f = pp.start; f < pp.start + pp.size; ++f) {
+            faceVal[f] = cellProc[mesh.owner[f]];
+            changedFaces.push_back(f);
+        }
+    }
+    // primitiveMesh::cells(): owned faces ascending, then neighboured ones.
+    std::vector<label> cfStart(static_cast<std::size_t>(nCells) + 1, 0), cf;
+    for (label f = 0; f < nFaces; ++f) ++cfStart[mesh.owner[f] + 1];
+    for (label f = 0; f < mesh.nInternalFaces(); ++f) ++cfStart[mesh.neighbour[f] + 1];
+    for (label c = 0; c < nCells; ++c) cfStart[c + 1] += cfStart[c];
+    cf.resize(static_cast<std::size_t>(cfStart[nCells]));
+    {
+        std::vector<label> fill(cfStart.begin(), cfStart.end() - 1);
+        for (label f = 0; f < nFaces; ++f) cf[fill[mesh.owner[f]]++] = f;
+        for (label f = 0; f < mesh.nInternalFaces(); ++f) cf[fill[mesh.neighbour[f]]++] = f;
+    }
+    while (!changedFaces.empty()) {
+        changedCells.clear();
+        for (label f : changedFaces) {
+            auto visit = [&](label c) {
+                if (cellVal[c] == -1) {
+                    cellVal[c] = faceVal[f];
+                    changedCells.push_back(c);
+                }
+            };
+            visit(mesh.owner[f]);
+            if (f < mesh.nInternalFaces()) visit(mesh.neighbour[f]);
+        }
+        changedFaces.clear();
+        for (label c : changedCells)
+            for (label k = cfStart[c]; k < cfStart[c + 1]; ++k) {
+                const label f = cf[k];
+                if (faceVal[f] == -1) {
+                    faceVal[f] = cellVal[c];
+                    changedFaces.push_back(f);
+                }
+            }
+    }
+    for (label c = 0; c < nCells; ++c)
+        if (cellVal[c] == -1)
+            io::refuse("decomposePar",
+                       "method structured: cells the patches do not reach (OpenFOAM puts them on "
+                       "processor 0 with a warning)");
+    return cellVal;
+}
+
+}  // namespace
+
 std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string& caseDir, const PolyMesh& mesh,
                                   const MeshGeometry& geo, int nProcs, std::string& methodName, bool parallel,
                                   const io::MeshExtras* extras, const std::string& region) {
@@ -819,35 +1025,15 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
         applyConstraints2412(cs, mesh, proc);
         return proc;
     }
+    if (methodName == "structured" && !io::foundationDialect() && io::esiVersion() >= 2412) {
+        if (cs.any) io::refuse("decomposePar", "method structured with decomposition constraints");
+        return structuredCells(dict, caseDir, mesh, geo, nProcs, parallel, extras);
+    }
     if (methodName == "simple" || methodName == "hierarchical") {
-        const io::Dictionary* c = methodCoeffs(dict, methodName);
-        if (!c) throw std::runtime_error(dict.path() + ": " + methodName + " needs coeffs { n (nx ny nz); }");
-        const auto n = readN(*c, nProcs, methodName);
-        const double delta = c->getOrDefault<double>("delta", 0.001);
-        const auto pts = rotated(geo.cellCentres, delta);
-        const label mult[3] = {1, n[0], n[0] * n[1]};
-        if (methodName == "simple") {
-            std::vector<label> order(static_cast<std::size_t>(nCells));
-            for (int a = 0; a < 3; ++a) {
-                std::iota(order.begin(), order.end(), 0);
-                std::stable_sort(order.begin(), order.end(), [&](label i, label j) { return pts[i][a] < pts[j][a]; });
-                const label each = nCells / n[a], extra = nCells - n[a] * each;
-                label k = 0;
-                for (label g = 0; g < n[a]; ++g)
-                    for (label m = 0; m < each + (g < extra ? 1 : 0); ++m) proc[order[k++]] += g * mult[a];
-            }
-        } else {
-            const std::string ord = c->getOrDefault<std::string>("order", "xyz");
-            if (ord.size() != 3 || !std::is_permutation(ord.begin(), ord.end(), std::string("xyz").begin()))
-                throw std::runtime_error(c->path() + "/order: " + ord + " (a permutation of xyz)");
-            std::vector<label> all(static_cast<std::size_t>(nCells));
-            std::iota(all.begin(), all.end(), 0);
-            // In parallel (redistributePar) every split but the last is the
-            // pivot findBinary settles on, within sizeTol cells.
-            const label sizeTol = std::max<label>(1, static_cast<label>(1e-3 * nCells / nProcs));
-            hierarchicalSort(pts, nullptr, n, ord, 0, 1, parallel, sizeTol, all, proc);
-        }
-        return proc;
+        std::array<int, 3> dirs{1, 1, 1};
+        if (!io::foundationDialect() && !parallel) dirs = meshDirs(mesh, geo);
+        return geometricCells(dict, methodName, geo.cellCentres, nProcs, parallel,
+                              !io::foundationDialect() && !parallel ? &dirs : nullptr);
     }
     if (methodName == "manual") {
         const io::Dictionary* c = methodCoeffs(dict, methodName);
@@ -871,6 +1057,31 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
         }
         return proc;
     }
+    if (methodName == "random" && esi2412) {
+        // randomDecomp::randomMap: Random(0), each cell (or run of agglom
+        // cells) Random::position<label>(0, n - 1) = min(label(r*n), n - 1).
+        const io::Dictionary* c = methodCoeffs(dict, methodName);
+        const label agglom = c ? c->getOrDefault<label>("agglom", 0) : 0;
+        lagrangian::CloudRandom rnd(0);
+        auto draw = [&] {
+            const label v = static_cast<label>(rnd.sample01() * static_cast<double>(nProcs));
+            return std::min<label>(v, nProcs - 1);
+        };
+        label cached = 0, repeat = 0;
+        for (label i = 0; i < nCells; ++i) {
+            if (agglom > 1) {
+                if (!repeat) {
+                    cached = draw();
+                    repeat = agglom;
+                }
+                --repeat;
+                proc[i] = cached;
+            } else {
+                proc[i] = draw();
+            }
+        }
+        return proc;
+    }
     if (methodName == "scotch") {
 #ifdef VELA_HAVE_SCOTCH
         if (esi2412) return scotchCells2412(dict, mesh, nProcs);
@@ -881,10 +1092,10 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
                    "use hierarchical with coeffs { n (nx ny nz); } instead");
 #endif
     }
-    io::refuse("decomposePar",
-               "method " + methodName +
-                   " is not supported yet (simple, hierarchical, manual and scotch are). Use scotch or hierarchical "
-                   "with coeffs { n (nx ny nz); } for a geometric split.");
+    io::refuse("decomposePar", "method " + methodName +
+                                   " is not supported yet (simple, hierarchical, manual, scotch and v2412's random "
+                                   "are). Use scotch or hierarchical "
+                                   "with coeffs { n (nx ny nz); } for a geometric split.");
 }
 
 std::vector<std::vector<label>> stitchedNonConformalPolyFaces(const PolyMesh& mesh) {
@@ -1059,8 +1270,29 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
                                               mesh.patches[q].name,
                                           "nonConformalProcessorCyclic", n, q});
                 }
-            for (auto& [k, v] : L.procCyclic) {
-                if (k.first != n) continue;
+            // ESI's domainDecomposition::processInterCyclics: toward a
+            // higher processor the sub-patches of owner cyclics (lower
+            // index than their neighbour) come first, then the others; toward
+            // a lower one the other way round (each group in patch order).
+            std::vector<std::pair<label, label>> keys;
+            for (const auto& [k, v] : L.procCyclic)
+                if (k.first == n) keys.push_back(k);
+            if (!io::foundationDialect()) {
+                auto ownerCyclic = [&](label q) {
+                    for (std::size_t r = 0; r < mesh.patches.size(); ++r)
+                        if (mesh.patches[r].name == mesh.patches[static_cast<std::size_t>(q)].coupling.neighbourPatch)
+                            return q < static_cast<label>(r);
+                    return true;
+                };
+                std::stable_sort(keys.begin(), keys.end(), [&](const auto& a, const auto& b) {
+                    const bool oa = ownerCyclic(a.second), ob = ownerCyclic(b.second);
+                    if (oa != ob) return (p < n) ? oa : ob;
+                    return a.second < b.second;
+                });
+            }
+            for (const auto& key : keys) {
+                auto& k = key;
+                auto& v = L.procCyclic.at(key);
                 const label start = static_cast<label>(pm.faces.size());
                 pm.faces.insert(pm.faces.end(), v.begin(), v.end());
                 ranges.push_back({start, static_cast<label>(v.size())});

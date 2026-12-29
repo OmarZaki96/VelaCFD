@@ -14,6 +14,7 @@
 #include "../functionObjects/point_interpolation.hpp"
 #include "euler_kernels.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
@@ -99,13 +100,30 @@ InterIsoSolver::InterIsoSolver(const std::string& caseDir, std::ostream& log)
     readTurbulenceDensity();
     createTurbulence(nullptr, !rhoVariable_);
     setupCorrectPhiAndMotion();
-    if (isoControls_.v2412 && parallel::nRanks() > 1)
-        io::refuse("isoAdvectionV2412",
-                   "the v2412 isoAdvection (reconstructionScheme) on decomposed meshes is "
-                   "not implemented yet");
     refuseIsoContactAngle(isoControls_, *alpha1_);
     iso_ = std::make_unique<fv::IsoAdvection>(polyMeshRef(), isoControls_);
+    // The `interface` sampled surface (v2412 reconstructionScheme).
+    if (isoControls_.v2412)
+        functionObjectHost().reconstructedInterface = [this](std::vector<label>& cells,
+                                                             std::vector<std::vector<Vec3>>& faces) {
+            // v2412 reconstructs again, once per time step, from the alpha of
+            // the end of the step (reconstructionSchemes::alreadyReconstructed).
+            if (interfaceSurfaceStep_ != time_->timeIndex()) {
+                interfaceSurfaceStep_ = time_->timeIndex();
+                mem::synchronize();
+                std::vector<scalar> a = alpha1_->internalToHost();
+                a.resize(static_cast<std::size_t>(ctx_->nCells()));
+                std::vector<Vec3> u = U_->internalToHost();
+                u.resize(static_cast<std::size_t>(ctx_->nCells()));
+                iso_->reconstructV2412(a, alpha1_->boundaryToHost(), u, time_->deltaT());
+            }
+            iso_->interfaceSurface(cells, faces);
+        };
     if (porosity_) iso_->setPorosity(porosity_->internalToHost());
+    // Before the first reconstruction: the v2412 stencil reaches across
+    // the processor patches.
+    if (parallel::nRanks() > 1)
+        iso_->setProcessorPatches(parallel::processorPatches(polyMeshRef(), case_.meshExtras()));
     if (isoControls_.v2412 && isoControls_.plicRDF && refinement_ && io::caseOverlay() &&
         case_.hasField("velaPlicNormal", startTimeName_)) {
         // Rebuilt after a refinement: the mapped planes and RDF.
@@ -121,8 +139,6 @@ InterIsoSolver::InterIsoSolver(const std::string& caseDir, std::ostream& log)
         a.resize(static_cast<std::size_t>(ctx_->nCells()));
         iso_->initPlicRdf(a, alpha1_->boundaryToHost());
     }
-    if (parallel::nRanks() > 1)
-        iso_->setProcessorPatches(parallel::processorPatches(polyMeshRef(), case_.meshExtras()));
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();
@@ -309,6 +325,34 @@ void InterIsoSolver::blendFlow(bool average) {
 
 void InterIsoSolver::isoAlphaEqn(scalar dt, const std::vector<scalar>* Vsc0, const std::vector<scalar>* Vsc) {
     const fv::FvContext& ctx = *ctx_;
+    const auto logStats = [&](const fv::IsoAdvection::Stats& st) {
+        log_ << "Number of isoAdvector surface cells = " << st.nSurfaceCells << "\n";
+        log_ << "isoAdvection: Before conservative bounding: min(alpha) = " << num(st.minBefore)
+             << ", max(alpha) = 1 + " << num(st.maxBefore) << "\n";
+        log_ << "isoAdvection: After conservative bounding: min(alpha) = " << num(st.minAfter) << ", max(alpha) = 1 + "
+             << num(st.maxAfter) << "\n";
+    };
+    // rhoPhi = (rho1 - rho2) dVf/dt + rho2 phi, alpha2 and the mixture.
+    const auto finish = [&](const Array<scalar>& dVf) {
+        alpha1_->correctBoundaryConditions();
+        isoRhoPhi(ctx, rho1_ - rho2_, rho2_, dt, dVf.data(), phi_->values().data(), rhoPhi_->values().data());
+        oneMinusField(*alpha2_, *alpha1_);
+        if (ctx.nGhosts() > 0) alpha2_->updateGhosts();
+        correctMixture();
+        if (porosity_) porousRhoPhi();
+        logPhaseFraction();
+    };
+    // Static meshes: the step on the device (the same results).
+    if (!Vsc0 && (!Vsc || Vsc->empty()) && !(meshMoving() && ctx.mesh().moving()) && iso_->deviceCapable(ctx)) {
+        if (ctx.nGhosts() > 0) alpha1_->updateGhosts();
+        Array<scalar> a = alpha1_->internal().clone();
+        Array<scalar> dVf;
+        logStats(
+            iso_->advectDevice(ctx, a, alpha1_->boundary(), U_->internal(), U_->boundary(), phi_->values(), dt, dVf));
+        alpha1_->setInternal(a);
+        finish(dVf);
+        return;
+    }
     const PolyMesh& pm = polyMeshRef();
     const std::vector<label>& pf = ctx.mesh().polyFaces();
 
@@ -389,26 +433,11 @@ void InterIsoSolver::isoAlphaEqn(scalar dt, const std::vector<scalar>* Vsc0, con
         U_->setInternal(U);
         U_->boundary().assign(UB);
     }
-    log_ << "Number of isoAdvector surface cells = " << st.nSurfaceCells << "\n";
-    log_ << "isoAdvection: Before conservative bounding: min(alpha) = " << num(st.minBefore) << ", max(alpha) = 1 + "
-         << num(st.maxBefore) << "\n";
-    log_ << "isoAdvection: After conservative bounding: min(alpha) = " << num(st.minAfter) << ", max(alpha) = 1 + "
-         << num(st.maxAfter) << "\n";
-
+    logStats(st);
     alpha1_->setInternal(alpha);
-    alpha1_->correctBoundaryConditions();
-
-    // rhoPhi = (rho1 - rho2) dVf/dt + rho2 phi.
     std::vector<scalar> dVfFv(phiFv.size());
     for (std::size_t i = 0; i < dVfFv.size(); ++i) dVfFv[i] = dVfPoly[static_cast<std::size_t>(pf[i])];
-    const Array<scalar> dVf(dVfFv);
-    isoRhoPhi(ctx, rho1_ - rho2_, rho2_, dt, dVf.data(), phi_->values().data(), rhoPhi_->values().data());
-
-    oneMinusField(*alpha2_, *alpha1_);
-    if (ctx.nGhosts() > 0) alpha2_->updateGhosts();
-    correctMixture();
-    if (porosity_) porousRhoPhi();
-    logPhaseFraction();
+    finish(Array<scalar>(dVfFv));
 }
 
 void InterIsoSolver::solveIsoAlpha(bool firstIter, bool multipleOuter) {
@@ -591,14 +620,18 @@ void InterIsoSolver::readPorosity() {
         io::refuse("interIsoFoamPorosity", file + ": porosity with MRF zones is not implemented yet");
     if (schemes_.ddt("ddt(rho,U)").kind != fv::DdtScheme::Kind::Euler)
         io::refuse("interIsoFoamPorosity", file + ": porosity needs the Euler ddt(rho,U) scheme here");
-    const io::Dictionary* cdp = pd.findDict("JensenEtAl2014Coeffs");
-    if (!cdp) io::refuse("interIsoFoamPorosity", file + ": JensenEtAl2014Coeffs dictionary is missing");
-    const io::Dictionary& cd = *cdp;
-    porAlpha_ = cd.get<scalar>("alpha");
-    porBeta_ = cd.get<scalar>("beta");
-    porD50_ = cd.get<scalar>("d50");
-    porKC_ = cd.get<scalar>("KC");
-    porGammaP_ = cd.get<scalar>("gamma_p");
+    // v2412 reads the coefficients where it assembles UEqn, so a frozen
+    // flow (discInConstantPorousFlow) needs none.
+    if (const io::Dictionary* cdp = pd.findDict("JensenEtAl2014Coeffs")) {
+        const io::Dictionary& cd = *cdp;
+        porAlpha_ = cd.get<scalar>("alpha");
+        porBeta_ = cd.get<scalar>("beta");
+        porD50_ = cd.get<scalar>("d50");
+        porKC_ = cd.get<scalar>("KC");
+        porGammaP_ = cd.get<scalar>("gamma_p");
+    } else {
+        porCoeffsMissing_ = file;
+    }
     porosityData_ = case_.readField("porosity", startTimeName_);
     porosity_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(*ctx_, porosityData_));
     const std::vector<scalar> ph = porosity_->internalToHost();
@@ -616,6 +649,8 @@ void InterIsoSolver::readPorosity() {
 
 void InterIsoSolver::finishMomentumEquation(fv::fvVectorMatrix& UEqn) {
     if (!porosity_) return;
+    if (!porCoeffsMissing_.empty())
+        throw std::runtime_error(porCoeffsMissing_ + ": keyword JensenEtAl2014Coeffs is undefined in dictionary");
     // Vela keeps the laplacian's non-orthogonal correction as a face-flux
     // correction already in the source (OpenFOAM: in the source, as U is not
     // flux-required), so scaling the source covers it.

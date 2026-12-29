@@ -223,6 +223,47 @@ agree with v1912 to about the tolerance, not to round-off: the gate
 `tests/combustion/isat_validation.sh` requires VelaCFD's error against
 untabulated chemistry to stay within 3x v1912's own.
 
+### The table of OpenFOAM 13 and 14 cases
+
+OpenFOAM 13 and 14 cases use the same class with the 1997 paper's own
+constructions, which is what OpenFOAM's table turns out to do:
+
+- The first ellipsoid of accuracy of a record comes from the singular values
+  of A, none taken smaller than 1/2 (Pope, eqs. 26-37). It grows to the
+  smallest centred ellipsoid that also holds the query.
+- The cutting plane between two records bisects them where the older
+  record's ellipsoid is a sphere. There is no secondary search.
+
+The paper leaves the record keeping open. The rules below were measured by
+running OpenFOAM 13 and 14 on small cases and reading the `TabulationResults`
+they write (what the table did in each cell).
+
+- A query is retrieved within 1 + `tolerance` of the ellipsoid's radius, and
+  negative mass fractions of the linear approximation are set to zero.
+- Growth needs the error of the mass fractions (not T, p or deltaT) within
+  the tolerance. A record grows `maxGrowth` + 1 times, and is dropped at the
+  end of the step that used up the last one.
+- With mechanism reduction, growth is refused when more than `maxNumNewDim`
+  species are kept by only one of the record's and the query's reductions, or
+  dropped by both but different. When a record takes up new species, its
+  ellipsoid loses the tilt towards deltaT that earlier growths gave it.
+- `chPMaxLifeTime` counts time steps from a record's creation.
+- A full table (`maxNLeafs`) first drops the expired and worn-out records; if
+  there are none it starts again empty.
+- The tree is cleaned and checked for balance every step, whatever
+  `checkEntireTreeInterval` says. It is rebuilt when deeper than
+  `maxDepthFactor` log2(records) and larger than `minBalanceThreshold`, by
+  inserting the records sorted along the variable of largest variance.
+
+The gate `tests/io/foundation_isat_validation.sh` compares every decision
+with stored OpenFOAM 13 and OpenFOAM 14 results. On OpenFOAM 13's four
+tutorials with a table (counterFlowFlame2D_GRI_TDAC,
+counterFlowFlame2DLTS_GRI_TDAC, DLR_A_LTS and SandiaD_LTS) every cell takes
+the same decision over the 12 to 25 steps compared, with upwind convection
+and a tighter ODE tolerance than the tutorials'. With the tutorials' own
+schemes the results differ by as much as OpenFOAM's do when its start
+temperature is changed by 1e-12.
+
 ## Not yet supported
 
 Refused by name until implemented: other reaction rates (SRI fall-off,

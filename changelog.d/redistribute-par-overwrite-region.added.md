@@ -1,0 +1,4 @@
+- `vela redistributePar -overwrite` (the meshes replace the processor meshes in `constant`; processors past a smaller count keep empty meshes and fields) and `-region` (v1912 and v2412), as the v2412 snappyMultiRegionHeater tutorial runs them.
+- Decomposed runs accept more processor directories than ranks when `system/decomposeParDict` asks for as many processors as there are ranks, as OpenFOAM does.
+- `vela changeDictionary -parallel` changes each processor's files.
+- Utilities run with `-parallel` on the merged mesh (splitMeshRegions, createBaffles, ...) keep restore0Dir -processor copies of `0.orig` and decompose the fields they write from them (splitMeshRegions' region fields); linked files in `constant` stay links.

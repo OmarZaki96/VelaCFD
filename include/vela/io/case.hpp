@@ -75,6 +75,10 @@ void setStartTimeOverride(const std::string& name);
 // differently, Foundation's rules apply.
 void setFoundationDialect(bool on);
 bool foundationDialect();
+// VELA_FOUNDATION_CN_V1912=1 (validation only): Crank-Nicolson in OpenFOAM
+// 13/14 cases with v1912's rules (ddt0 advanced at every use, dpdt's ddt0(p)
+// started before the first step).
+bool foundationCnV1912();
 // The file a solver's restart field is written to and read from first:
 // OpenFOAM 13/14 name the Crank-Nicolson old-time fields by the scheme
 // ("CrankNicolson:ddt0(U)", "CrankNicolson:ddtCorrDdt0(phi)",
@@ -368,6 +372,10 @@ public:
                    double deltaT0 = 0) const;
     void writeTime(double t, const std::vector<const FieldData*>& fields, const WriteOptions& opts,
                    long long timeIndex = 0, double deltaT = 0, double deltaT0 = 0) const;
+
+    // Write fields into <case>/<timeName>/<sub>/ (location "<timeName>/<sub>"),
+    // e.g. v2412's finite-area/ subdirectory; no uniform/time.
+    void writeSubFields(double t, const std::string& sub, const std::vector<const FieldData*>& fields) const;
 
     // Delete old time directories beyond controlDict purgeWrite.
     void purgeOldTimes() const;
