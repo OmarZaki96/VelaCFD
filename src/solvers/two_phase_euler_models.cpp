@@ -2139,15 +2139,22 @@ void TwoPhaseEulerSolver::liftCoefficient(const ForceModel& m, int t, int disp, 
             });
         return;
     }
+    const bool clampRange = io::v2412Dialect() && !io::foundationLibraries();
     cellsAndFaces(
         ctx, VELA_LAMBDA(label kk, bool b) {
             const Tensor& G = b ? gb[kk] : gi[kk];
             scalar Re = magV(Ud(kk, b) - Uc(kk, b)) * dd(kk, b) / nu(kk, b);
             scalar sqrSr = sqrS(dd(kk, b)) / nu(kk, b) * std::sqrt(magSqrT(G));
-            // v1912 clamps with Re.min(1200) then Re.max(18800), i.e.
-            // max(min(Re, 1200), 18800) = 18800 (and sqrSr = 0.04).
-            Re = maxS(minS(Re, scalar(1200.0)), scalar(18800.0));
-            sqrSr = maxS(minS(sqrSr, scalar(0.0016)), scalar(0.04));
+            if (clampRange) {
+                // v2412 clamps to the range [1200, 18800] and [0.0016, 0.04].
+                Re = minS(maxS(Re, scalar(1200.0)), scalar(18800.0));
+                sqrSr = minS(maxS(sqrSr, scalar(0.0016)), scalar(0.04));
+            } else {
+                // v1912 clamps with Re.min(1200) then Re.max(18800), i.e.
+                // max(min(Re, 1200), 18800) = 18800 (and sqrSr = 0.04).
+                Re = maxS(minS(Re, scalar(1200.0)), scalar(18800.0));
+                sqrSr = maxS(minS(sqrSr, scalar(0.0016)), scalar(0.04));
+            }
             w(kk, b) = scalar(0.2) * std::exp((-Re) * sqrSr / scalar(3.6e5) - scalar(0.12)) *
                        std::exp(Re * sqrSr / scalar(3.0e7));
         });

@@ -2889,7 +2889,12 @@ void TwoPhaseEulerSolver::solveAlpha(bool finalIter_) {
             // restores only the old level afterwards: with Crank-Nicolson,
             // alpha1's old-old level is then the old level (two sub-steps)
             // or the result of sub-step n - 2.
-            const bool shiftOldOld = cn_ && p1.alpha00.has;
+            // v2412's subCycleField creates the old-old level when it is
+            // constructed and restores it (with the old one) afterwards: the
+            // old-old level is then that of an ordinary field.
+            const bool esi2412 = !io::foundationLibraries() && io::v2412Dialect();
+            if (cn_ && esi2412) (void)p1.alpha00.use(p1.alpha0);
+            const bool shiftOldOld = cn_ && p1.alpha00.has && !esi2412;
             if (shiftOldOld && nAlphaSubCycles_ == 2) p1.alpha00.v = p1.alpha0.clone();
             for (label idx = 1; idx <= nAlphaSubCycles_; ++idx) {
                 if (shiftOldOld && nAlphaSubCycles_ > 2 && idx == nAlphaSubCycles_ - 1)
