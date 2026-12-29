@@ -1,5 +1,6 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/core/env.hpp"
 #include "vela/linalg/solver.hpp"
 
 #include <algorithm>
@@ -299,7 +300,7 @@ private:
 
 bool wantsSequentialFallback(const SolverControls& c) {
     if (!c.sequentialFallback || c.coupled || c.maxIter <= 0) return false;
-    if (const char* e = std::getenv("VELA_DIC_SEQUENTIAL_FALLBACK"); e && std::string(e) == "0") return false;
+    if (!env::flag("VELA_DIC_SEQUENTIAL_FALLBACK", true)) return false;
 #if !defined(VELA_ENABLE_CUDA)
     // Natural-order factorisation for every size (VELA_NATURAL_DIC=1): a
     // retry would repeat the same solve.

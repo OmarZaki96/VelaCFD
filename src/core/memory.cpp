@@ -1,5 +1,6 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/core/env.hpp"
 #include "vela/core/memory.hpp"
 
 #include <algorithm>
@@ -215,8 +216,7 @@ void* allocateImpl(std::size_t bytes) {
     // MALLOC_MMAP_THRESHOLD_ / MALLOC_TRIM_THRESHOLD_; VELA_MALLOC_TUNE=0 off.
     static const bool tuned = [] {
 #if defined(__GLIBC__)
-        const char* e = std::getenv("VELA_MALLOC_TUNE");
-        if (e && std::string(e) == "0") return false;
+        if (!env::flag("VELA_MALLOC_TUNE", true)) return false;
         if (std::getenv("MALLOC_MMAP_THRESHOLD_") || std::getenv("MALLOC_TRIM_THRESHOLD_")) return false;
         mallopt(M_MMAP_THRESHOLD, 32 << 20);
         mallopt(M_TRIM_THRESHOLD, 1 << 30);
@@ -518,8 +518,7 @@ void installLazyHandler() {
 }
 bool lazyHostScope() {
     static const bool on = [] {
-        const char* e = std::getenv("VELA_HOST_SCOPE_LAZY");
-        return e && std::atoi(e) == 1;
+        return env::flag("VELA_HOST_SCOPE_LAZY", false);
     }();
     return on;
 }
@@ -627,8 +626,8 @@ namespace vela::mem {
 
 bool hostScopeEnabled() {
     static const int env = [] {
-        const char* e = std::getenv("VELA_HOST_SCOPE");
-        return e && *e ? std::atoi(e) : -1;
+        const auto f = env::flag("VELA_HOST_SCOPE");
+        return f ? int(*f) : -1;
     }();
 #if defined(VELA_ENABLE_CUDA)
     return env != 0;
@@ -928,7 +927,7 @@ int otherVelaThreads(int threads) {
 }
 
 void chooseOmpWait() {
-    if (const char* e = std::getenv("VELA_OMP_WAIT"); e && std::strcmp(e, "spin") == 0) return;
+    if (env::choice("VELA_OMP_WAIT", {"spin"})) return;
     const int threads = omp_get_max_threads();
     const int cores = omp_get_num_procs();
     if (threads <= 1 || cores <= 0) return;

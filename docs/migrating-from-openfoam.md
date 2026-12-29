@@ -199,3 +199,9 @@ a GPU gains little over a few CPU cores there.
    setting stops the run instead of producing a notice nobody reads.
 6. If something you need is refused, open an issue with the `unsupported
    [...]` line: the refusals are how the roadmap is prioritised.
+
+## Environment variables
+
+No `VELA_*` variable is needed to run a case. The few that exist choose
+between documented alternatives or tune speed; [environment.md](environment.md)
+lists them, with the ones that stay stable through 1.x.

@@ -1,6 +1,7 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 
+#include "vela/core/env.hpp"
 #include "vela/thermo/chemistry.hpp"
 
 #include <algorithm>
@@ -3974,8 +3975,7 @@ namespace {
 // backend, where it only tests the plumbing).
 bool chemHostEnabled() {
     static const int env = [] {
-        const char* e = std::getenv("VELA_CHEM_HOST");
-        return e && *e ? std::atoi(e) : -1;
+        return static_cast<int>(env::integer("VELA_CHEM_HOST", -1, 0));
     }();
 #if defined(VELA_ENABLE_CUDA)
     return env != 0;
@@ -3984,8 +3984,7 @@ bool chemHostEnabled() {
 #endif
 }
 double envDouble(const char* name, double def) {
-    const char* e = std::getenv(name);
-    return e && *e ? std::atof(e) : def;
+    return env::real(name, def, 0);
 }
 
 // A100, counterFlowFlame2D (4000 cells), ms/step one thread / warp per cell:
@@ -4000,8 +3999,7 @@ double envDouble(const char* name, double def) {
 // a warp's lanes; 0 otherwise (the CPU backend has one lane per cell).
 int chemWarpMode(int nSpecie) {
     static const int env = [] {
-        const char* e = std::getenv("VELA_CHEM_WARP");
-        return e && *e ? std::atoi(e) : -1;
+        return static_cast<int>(env::integer("VELA_CHEM_WARP", -1, 0));
     }();
     if (env >= 0) return env;
 #if defined(VELA_ENABLE_CUDA)

@@ -1,5 +1,6 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/core/env.hpp"
 #include "vela/linalg/krylov.hpp"
 
 #include <cmath>
@@ -852,21 +853,19 @@ void pcgFusedSolveShared(const FusedPcg F, scalar* px, scalar* pr, scalar* pw, s
 // fits (VELA_PCG_FUSE_SHARED=0 keeps only w and p there).
 bool pcgFuseShared() {
     static const bool on = [] {
-        const char* e = std::getenv("VELA_PCG_FUSE_SHARED");
-        return e ? std::atoi(e) != 0 : true;
+        return env::flag("VELA_PCG_FUSE_SHARED", true);
     }();
     return on;
 }
 
 label pcgFuseCells() {
     static const label t = [] {
-        const char* e = std::getenv("VELA_PCG_FUSE_CELLS");
 #if defined(VELA_ENABLE_CUDA)
         const label def = pcgSharedCells;
 #else
         const label def = 0;
 #endif
-        const label v = e ? static_cast<label>(std::atol(e)) : def;
+        const label v = static_cast<label>(env::integer("VELA_PCG_FUSE_CELLS", def, 0));
         return v < pcgSharedCells ? v : pcgSharedCells;
     }();
     return t;
@@ -1318,8 +1317,7 @@ void bicgFullStep(label n, scalar* px, scalar* pr, const scalar* py, const scala
 
 static bool pbicgstabOnDevice() {
     static const bool on = [] {
-        const char* e = std::getenv("VELA_PBICGSTAB_DEVICE");
-        return !(e && std::string(e) == "0");
+        return env::flag("VELA_PBICGSTAB_DEVICE", true);
     }();
     return on;
 }
@@ -1498,7 +1496,7 @@ void SmoothSolver::gsSolve(LduMatrix* mutableA, const LduMatrix& A, const std::v
                            const std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs) {
     const int nc = static_cast<int>(xs.size());
     bool fallback = controls_.sequentialFallback && controls_.maxIter > 0;
-    if (const char* e = std::getenv("VELA_DIC_SEQUENTIAL_FALLBACK"); e && std::string(e) == "0") fallback = false;
+    if (!env::flag("VELA_DIC_SEQUENTIAL_FALLBACK", true)) fallback = false;
 #if !defined(VELA_ENABLE_CUDA)
     if (naturalDICRequested(A.nCells())) fallback = false;  // already natural order
 #endif

@@ -28,7 +28,8 @@ Until 1.0, this page shows what is planned to be stable.
   `-world`, `-cloud`, `-help` and `-version`.
 - **Utilities.** `vela <utility>` for the OpenFOAM utilities listed in
   [utilities.md](utilities.md), with OpenFOAM's names and options.
-- **Environment variables:**
+- **Environment variables** ([environment.md](environment.md) gives each
+  one's values and default; a value of the wrong form stops the run):
   - `VELA_OPENFOAM_DIALECT` chooses the OpenFOAM version when a case doesn't say.
   - `VELA_ALLOW_SYSTEM_OPERATIONS` allows `#codeStream` and coded entries ([coded.md](coded.md)).
   - `VELA_SOLVER_SELECTION` sets solver selection (`auto` or `exact`, [numerics.md](numerics.md)).
@@ -45,7 +46,8 @@ Until 1.0, this page shows what is planned to be stable.
   ([poly-hexcore-guide.md](poly-hexcore-guide.md)), `delaunayMesh` and
   `surfaceWrap` ([meshing.md](meshing.md)).
 - **`vela ensemble`** ([ensemble.md](ensemble.md)).
-- **Linear-solver and GPU tuning variables.** Each is documented in
+- **Linear-solver and GPU tuning variables.** Each is listed in
+  [environment.md](environment.md), with details in
   [numerics.md](numerics.md) or [parallel.md](parallel.md), and VelaCFD
   picks a value automatically when it isn't set. They can be renamed, or
   removed once the automatic choice covers them:
@@ -54,7 +56,8 @@ Until 1.0, this page shows what is planned to be stable.
     `VELA_DIC_SEQUENTIAL_FALLBACK` families.
   - `VELA_AUTO_GRAPH*`, `VELA_HALO_*`, `VELA_GATHER_SOLVE_CELLS`,
     `VELA_OMP_WAIT`, `VELA_HOST_SCOPE_LAZY`, `VELA_MALLOC_TUNE`,
-    `VELA_PBICGSTAB_DEVICE`, `VELA_CHEM_*`, `VELA_OVERSET_BATCH` and
+    `VELA_PBICGSTAB_DEVICE`, `VELA_CHEM_*`, `VELA_OVERSET_BATCH`,
+    `VELA_GS_PERMUTE_CELLS`, `VELA_HOST_GEOMETRY`, `VELA_CODED_CXX` and
     `VELA_PHC_TIMING`.
 
 ## Validation only

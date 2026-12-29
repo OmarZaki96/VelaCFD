@@ -4,6 +4,7 @@
 // Shared parts of the incompressible SIMPLE and PIMPLE solvers: case set-up,
 // momentum assembly, and the Rhie-Chow pressure corrector (simpleFoam and
 // pimpleFoam pEqn.H). Every field operation is a device kernel.
+#include "vela/core/env.hpp"
 #include "vela/solvers/incompressible.hpp"
 
 #include <cfloat>
@@ -909,8 +910,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     resetProfileMark();
     loopStart_ = lastMark_;
     setupSeconds_ = std::chrono::duration<double>(loopStart_ - start_).count();
-    const char* prof = std::getenv("VELA_PROFILE");
-    profile_ = prof && *prof && std::string(prof) != "0";
+    profile_ = prof::level() > 0;
 }
 
 IncompressibleSolver::~IncompressibleSolver() = default;

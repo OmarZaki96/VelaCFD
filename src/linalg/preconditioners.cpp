@@ -1,10 +1,12 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/core/env.hpp"
 #include "vela/linalg/preconditioners.hpp"
 
 #include <algorithm>
 #include <cstdlib>
 #include <string>
+#include <stdexcept>
 
 #include "vela/core/exec.hpp"
 #include "vela/linalg/vector_ops.hpp"
@@ -291,9 +293,9 @@ namespace {
 // VELA_NATURAL_DIC: "1" forces OpenFOAM's natural order, "0" the
 // multicolour order; unset = natural below naturalDICCells() cells.
 int naturalDICSetting() {
-    const char* e = std::getenv("VELA_NATURAL_DIC");
-    if (!e || !*e) return -1;
-    return std::string(e) == "0" ? 0 : 1;
+    const auto f = env::flag("VELA_NATURAL_DIC");
+    if (!f) return -1;
+    return *f ? 1 : 0;
 }
 }  // namespace
 
@@ -301,9 +303,7 @@ label naturalDICCells() {
     // Break-even of the sequential sweep against the threaded multicolour
     // one on 4 CPU threads (pitzDaily, buoyantCavity, multiRegionHeater):
     // about 25k cells. VELA_NATURAL_DIC_CELLS changes it.
-    const char* e = std::getenv("VELA_NATURAL_DIC_CELLS");
-    if (e && *e) return static_cast<label>(std::strtol(e, nullptr, 10));
-    return 25000;
+    return static_cast<label>(env::integer("VELA_NATURAL_DIC_CELLS", 25000, 0));
 }
 
 namespace {
@@ -333,9 +333,19 @@ bool naturalDICForced() {
 }
 
 label naturalDICBlocks(label nCells) {
-    const char* e = std::getenv("VELA_NATURAL_DIC_BLOCKS");
-    if (!e || !*e) return 1;
-    const std::string v(e);
+    const auto setting = env::raw("VELA_NATURAL_DIC_BLOCKS");
+    if (!setting) return 1;
+    const std::string& v = *setting;
+    const char* e = v.c_str();
+    // threads, nN (N >= 1) or a range size N >= 1; anything else is refused.
+    {
+        const std::string digits = v.size() > 1 && v[0] == 'n' ? v.substr(1) : v;
+        const bool number = !digits.empty() && digits.find_first_not_of("0123456789") == std::string::npos &&
+                            std::atol(digits.c_str()) >= 1;
+        if (v != "threads" && !number)
+            throw std::runtime_error("VELA_NATURAL_DIC_BLOCKS=" + v +
+                                     ": expected threads, nN (N ranges) or N (cells per range), N >= 1");
+    }
 #if defined(_OPENMP) && !defined(VELA_ENABLE_CUDA)
     if (v == "threads") return std::max(1, omp_get_max_threads());
 #else
@@ -455,8 +465,7 @@ void NaturalDILUPreconditioner::preconditionT(Span<scalar> w, Span<const scalar>
 }
 
 label blockDICSize() {
-    const char* e = std::getenv("VELA_BLOCK_DIC");
-    return e && *e ? std::max<label>(static_cast<label>(std::atol(e)), 0) : label(0);
+    return static_cast<label>(env::integer("VELA_BLOCK_DIC", 0, 0));
 }
 
 void BlockColoredDILUPreconditioner::update(const LduMatrix& A) {

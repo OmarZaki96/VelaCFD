@@ -1,5 +1,6 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/core/env.hpp"
 #include "vela/parallel/processor_patches.hpp"
 
 #include <algorithm>
@@ -289,8 +290,7 @@ void ProcessorHalo::updateBytes(const void* x, std::size_t bytesPerCell, unsigne
 // cudaMemcpy. VELA_HALO_ZERO_COPY=0 stages with copies instead.
 static bool zeroCopyStaging() {
     static const bool on = [] {
-        const char* e = std::getenv("VELA_HALO_ZERO_COPY");
-        return !(e && std::string(e) == "0");
+        return env::flag("VELA_HALO_ZERO_COPY", true);
     }();
     return on;
 }
@@ -316,8 +316,7 @@ Side& side() {
 // VELA_HALO_OVERLAP=0 queues device exchanges on the current stream.
 bool overlapStreams() {
     static const bool on = [] {
-        const char* e = std::getenv("VELA_HALO_OVERLAP");
-        return !(e && std::string(e) == "0");
+        return env::flag("VELA_HALO_OVERLAP", true);
     }();
     return on;
 }

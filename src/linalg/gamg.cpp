@@ -1,5 +1,6 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/core/env.hpp"
 #include "vela/linalg/gamg.hpp"
 
 #include <algorithm>
@@ -50,8 +51,7 @@ constexpr label fusedCoarsestTarget = 32;
 // VELA_GAMG_AGGLOMERATE_CELLS, 0 disables).
 label agglomerateCells() {
     static const label t = [] {
-        const char* e = std::getenv("VELA_GAMG_AGGLOMERATE_CELLS");
-        return e ? static_cast<label>(std::atol(e)) : label(32768);
+        return static_cast<label>(env::integer("VELA_GAMG_AGGLOMERATE_CELLS", 32768, 0));
     }();
     return t;
 }
@@ -567,8 +567,7 @@ inline void gatherRowCoeffs(const LduMatrixView& M, label n, const label* entRow
 // a wavefront holds a few cells, and a one-warp block's barriers are cheap.
 inline int dicThreads() {
     static const int t = [] {
-        const char* e = std::getenv("VELA_GAMG_DIC_THREADS");
-        const int v = e && *e ? std::atoi(e) : 32;
+        const int v = static_cast<int>(env::integer("VELA_GAMG_DIC_THREADS", 32, 1));
         return std::min(std::max(v / 32 * 32, 32), static_cast<int>(BlockContext::maxThreads));
     }();
     return t;
@@ -1238,8 +1237,7 @@ void invertOnDevice(const DeviceInverse& Dg) {
 // VELA_GAMG_BLOCK_GS=0 restores one kernel per colour).
 bool blockLocalSmoothing() {
     static const bool on = [] {
-        const char* e = std::getenv("VELA_GAMG_BLOCK_GS");
-        return e ? std::atoi(e) != 0 : true;
+        return env::flag("VELA_GAMG_BLOCK_GS", true);
     }();
     return on && !dist::active();
 }
@@ -1248,8 +1246,7 @@ bool blockLocalSmoothing() {
 // VELA_GAMG_FACE_WEIGHTS=magnitude for every GAMG solve (benchmarks).
 bool magnitudeFaceWeights(const SolverControls& c) {
     static const bool env = [] {
-        const char* e = std::getenv("VELA_GAMG_FACE_WEIGHTS");
-        return e && std::string(e) == "magnitude";
+        return env::choice("VELA_GAMG_FACE_WEIGHTS", {"directional", "magnitude"}, "directional") == "magnitude";
     }();
     return env || c.faceAreaWeights == "magnitude";
 }
@@ -1259,8 +1256,7 @@ bool magnitudeFaceWeights(const SolverControls& c) {
 // summed over all processes, which a single thread block cannot do.
 label fuseThreshold() {
     static const label t = [] {
-        const char* e = std::getenv("VELA_GAMG_FUSE_CELLS");
-        return e ? static_cast<label>(std::atol(e)) : label(1024);
+        return static_cast<label>(env::integer("VELA_GAMG_FUSE_CELLS", 1024, 0));
     }();
     return dist::active() ? label(0) : t;
 }
@@ -1371,10 +1367,9 @@ constexpr bool gpuBackend = false;
 label dicBlockSize() {
     static const label b = [] {
         bool on = !gpuBackend;
-        if (const char* e = std::getenv("VELA_GAMG_DIC"); e && *e) on = std::atoi(e) != 0;
+        if (const auto f = env::flag("VELA_GAMG_DIC")) on = *f;
         if (!on) return label(0);
-        const char* s = std::getenv("VELA_GAMG_DIC_BLOCK");
-        return s && *s ? std::max<label>(std::atol(s), 1) : label(1024);
+        return static_cast<label>(env::integer("VELA_GAMG_DIC_BLOCK", 1024, 1));
     }();
     return b;
 }
@@ -1391,13 +1386,12 @@ label dicBlockSize() {
 // pairing makes poor aggregates (OpenFOAM's pairing too). Results do not
 // depend on the thread count either way.
 int localOrderMode() {
-    const char* e = std::getenv("VELA_GAMG_LOCAL_ORDER");
 #if defined(VELA_ENABLE_CUDA)
     constexpr int dflt = 0;
 #else
     constexpr int dflt = 1;
 #endif
-    return e && *e ? std::atoi(e) : dflt;
+    return static_cast<int>(env::integer("VELA_GAMG_LOCAL_ORDER", dflt, 0));
 }
 bool useLocalOrder(const LduAddressing& a) {
     const int m = localOrderMode();
@@ -1430,8 +1424,7 @@ label levelDicBlock(label level, const LduAddressing& a) {
 // (VELA_GAMG_DIC_SHARED=0: always from global memory).
 bool dicSharedKernel() {
     static const bool on = [] {
-        const char* e = std::getenv("VELA_GAMG_DIC_SHARED");
-        return !(e && *e && std::atoi(e) == 0);
+        return env::flag("VELA_GAMG_DIC_SHARED", true);
     }();
     return on;
 }
@@ -1440,8 +1433,7 @@ bool dicSharedKernel() {
 // swept with separate kernels).
 label dicLevels() {
     static const label n = [] {
-        const char* e = std::getenv("VELA_GAMG_DIC_LEVELS");
-        return e && *e ? static_cast<label>(std::atol(e)) : label(1 << 30);
+        return static_cast<label>(env::integer("VELA_GAMG_DIC_LEVELS", 1 << 30, 0));
     }();
     return n;
 }
@@ -2697,8 +2689,7 @@ std::vector<SharedHierarchy>& sharedHierarchies() {
 // VELA_GAMG_SHARE=0: one hierarchy per solver, as before.
 bool shareHierarchies() {
     static const bool on = [] {
-        const char* e = std::getenv("VELA_GAMG_SHARE");
-        return !(e && *e && std::atoi(e) == 0);
+        return env::flag("VELA_GAMG_SHARE", true);
     }();
     return on;
 }

@@ -25,6 +25,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "vela/core/env.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/code_stream.hpp"
 #include "vela/io/dictionary.hpp"
@@ -274,7 +275,7 @@ EntryFunction load(const Source& src, std::ostream& log) {
     static std::map<std::string, EntryFunction> loaded;
     const std::lock_guard<std::mutex> lock(mutex);
 
-    if (const char* a = std::getenv("VELA_ALLOW_SYSTEM_OPERATIONS"); a && std::string(a) == "0") {
+    if (!env::flag("VELA_ALLOW_SYSTEM_OPERATIONS", true)) {
         io::refuse("coded", src.where +
                                 ": coded conditions and sources compile and run code from the case, and "
                                 "VELA_ALLOW_SYSTEM_OPERATIONS=0 forbids it");

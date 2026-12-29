@@ -1,5 +1,6 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/core/env.hpp"
 #include "vela/mesh/fv_mesh.hpp"
 
 #include <algorithm>
@@ -470,10 +471,7 @@ void FvMesh::setFaceDeltaCoeffs(label start, const Array<scalar>& values) {
 }
 
 namespace {
-bool envFlag(const char* name) {
-    const char* v = std::getenv(name);
-    return v && *v && std::string(v) != "0";
-}
+bool envFlag(const char* name) { return env::flag(name, false); }
 
 // VELA_CHECK_DEVICE_GEOMETRY: the backend geometry against the host loops,
 // bit for bit.
