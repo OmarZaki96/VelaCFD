@@ -100,7 +100,8 @@ void diffusiveInPhase(fv::volScalarField& D, const fv::volScalarField& alpha) {
 // alpha*eqn (OpenFOAM volScalarField::Internal * fvMatrix) for a matrix of
 // sources only (diagonal and source; the fvOptions of a scalar).
 void scaleByCells(fv::fvScalarMatrix& M, const fv::volScalarField& alpha) {
-    const label n = alpha.internal().size();
+    // The matrix's cells (a decomposed field also holds its ghost cells).
+    const label n = static_cast<label>(M.ldu().diag().size());
     const scalar* a = alpha.internal().data();
     scalar* d = M.ldu().diag().data();
     scalar* src = M.source().data();
