@@ -66,6 +66,9 @@ public:
     // Building blocks; public because nvcc does not allow device lambdas in
     // private member functions.
     void updateCoupledTemperature(Region& r, bool externalWalls = true);
+    void updateWallOldTemperature(Region& r, Coupling& c, const fv::MixedPatchField<scalar>& mp,
+                                  const fv::volScalarField& T);
+    bool startingUp_ = false;  // the start-up update of the coupled walls
     void updateMultiphaseCoupling(Region& r, Coupling& c);
     // OpenFOAM 13 mapped `method intersection`: the overlaps of a coupling.
     void intersectCoupling(Region& r, Coupling& c);

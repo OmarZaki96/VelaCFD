@@ -35,7 +35,6 @@ void CompressibleSolver::setupSpecies(bool rhoThermo, bool fire) {
     if (chem.on) chemistry_ = std::make_unique<thermo::Chemistry>(*ctx_, *thermo_, chem);
     // v1912 TDAC tabulation: the time step is a composition variable with
     // adjustTimeStep or local time stepping.
-    if (chemistry_) chemistry_->setVariableTimeStep(case_.control().adjustTimeStep || lts_);
     if (chemistry_ && chemistry_->tdac()) {
         for (label i = 0; i < thermo_->nSpecies(); ++i)
             if (case_.hasField(thermo_->Y(i).name(), startTimeName_)) chemistry_->setActive(i);

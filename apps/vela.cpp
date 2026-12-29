@@ -1211,6 +1211,7 @@ int runCase(const apps::Options& o, std::ostream& out) {
             case Kind::adjointShape:
                 return apps::runSolver<solvers::AdjointShapeSolver>(o, label.c_str(), out);
             case Kind::adjointOptimisation:
+                mem::setHostVisibleArrays();
                 solvers::AdjointOptimisationSolver::detectV2412Layout(o.caseDir);
                 return apps::runSolver<solvers::AdjointOptimisationSolver>(o, label.c_str(), out);
             case Kind::ico:
@@ -1967,6 +1968,7 @@ int main(int argc, char** argv) {
                 return 2;
             }
         }
+        mem::setHostVisibleArrays();
         solvers::AdjointOptimisationSolver::setSensitivitiesOnly(true);
         solvers::AdjointOptimisationSolver::detectV2412Layout(o.caseDir);
         return apps::runSolver<solvers::AdjointOptimisationSolver>(o, "computeSensitivities");

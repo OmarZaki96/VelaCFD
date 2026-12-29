@@ -885,6 +885,9 @@ public:
         return nullptr;
     }
     const io::FieldData& Tdata() const { return Tdata_; }
+    // The T file's patch entries, for solvers that write extra entries
+    // (OpenFOAM 14 coupledTemperature qrPrevious).
+    io::FieldData& TdataMutable() { return Tdata_; }
 
     // Multi-component mixtures (OpenFOAM basicSpecieMixture): mass
     // fractions, one per specie; empty for a pure mixture.

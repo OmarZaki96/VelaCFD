@@ -488,7 +488,7 @@ P1::P1(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes
     gamma_ = static_cast<scalar>(1.0 / (3.0 * static_cast<double>(a_) + sigmaEff + 1e-150));
     gammaField_ = std::make_unique<fv::volScalarField>(ctx, "gammaRad", gamma_, "calculated");
     aField_ = std::make_unique<fv::volScalarField>(ctx, "a", a_, "calculated");
-    qr_ = startQr(ctx, c, startTime, io::v2412Dialect());
+    qr_ = startQr(ctx, c, startTime, io::v2412Dialect() || io::foundationDialect());
     log_ << "Reading field G\n\n";
     Gdata_ = c.readField("G", startTime);
     G_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, Gdata_));

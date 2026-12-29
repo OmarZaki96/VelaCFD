@@ -1,5 +1,13 @@
 vela_add_test(test_exec test_exec.cpp)
 vela_add_test(test_host_scope test_host_scope.cpp)
+# VELA_DEVICE_CHECK (CPU backend, Linux with glibc): finds host code that uses
+# a device pointer and, with the heap guard preloaded, the reverse.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT VELA_ENABLE_CUDA)
+  add_library(vela_heap_guard MODULE tools/heap_guard.cpp)
+  add_executable(test_device_check test_device_check.cpp)
+  target_link_libraries(test_device_check PRIVATE vela)
+  add_test(NAME test_device_check COMMAND test_device_check $<TARGET_FILE:vela_heap_guard>)
+endif()
 vela_add_test(test_box_mesh test_box_mesh.cpp)
 vela_add_test(test_hex_refinement test_hex_refinement.cpp)
 vela_add_test(test_distorted_mesh test_distorted_mesh.cpp)

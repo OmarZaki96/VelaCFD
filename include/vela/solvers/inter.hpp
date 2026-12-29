@@ -23,6 +23,7 @@
 
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <typeinfo>
 #include <vector>
@@ -410,6 +411,11 @@ protected:
     long long stepAlphaCoIndex_ = -1;
     void updateAlphaSubCycles();
     bool MULESCorr_ = false, alphaApplyPrevCorr_ = false;
+    // MULESCorr predictor solves whose tolerance was tightened for the
+    // multicolour sweep order (see alphaPredictorSolver).
+    std::set<std::string> alphaTolChecked_;
+    // The linear solver of the MULESCorr predictor `name` (nCells cells).
+    linalg::LinearSolver& alphaPredictorSolver(const std::string& name, label nCells);
     scalar cAlpha_ = 0, icAlpha_ = 0, scAlpha_ = 0;
     fv::mules::Controls mulesControls_;
     // OpenFOAM Foundation (13) VoF: div(phi,alpha) is "Gauss

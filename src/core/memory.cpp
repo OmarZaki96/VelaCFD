@@ -50,6 +50,8 @@
 #endif
 
 #if defined(__linux__)
+#include <dlfcn.h>
+#include <execinfo.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -109,6 +111,217 @@ void syncOutsideCapture() {
 }  // namespace
 #endif
 
+bool hostVisibleArrays = false;
+#if defined(VELA_ENABLE_CUDA)
+void setHostVisibleArrays() { hostVisibleArrays = true; }
+#endif
+#if !defined(VELA_ENABLE_CUDA)
+// VELA_DEVICE_CHECK: the arrays' pages are readable only while a kernel or a
+// copy runs. An access at another time faults; the handler records the call
+// stack, opens that array's pages until the next kernel closes them, and the
+// run goes on.
+bool deviceCheckOn = false;
+#if defined(__linux__) && defined(__GLIBC__)
+namespace {
+constexpr std::size_t kCheckArena = std::size_t(1) << 36;  // address space only
+constexpr int kCheckFrames = 24, kCheckSites = 512;
+unsigned char* gCheckBase = nullptr;
+std::size_t gCheckUsed = 0;
+// Never destroyed: arrays with static lifetime are freed at exit.
+auto& gCheckBlocks = *new std::map<std::size_t, std::size_t>;     // offset, bytes (whole pages)
+auto& gCheckFree = *new std::multimap<std::size_t, std::size_t>;  // bytes, offset
+std::mutex gCheckMutex;
+std::atomic<int> gCheckDepth{0};
+struct CheckSite {
+    void* frames[kCheckFrames];
+    int n;
+    bool kernel;  // a kernel on host memory (else the host on device memory)
+};
+CheckSite gCheckSites[kCheckSites];
+std::atomic<int> gCheckSiteCount{0};
+std::atomic_flag gCheckLock = ATOMIC_FLAG_INIT;
+struct sigaction gCheckPrev;
+// tests/tools/heap_guard.cpp, when preloaded: the region of operator new.
+using HeapRegion = void (*)(unsigned char** base, std::size_t* used);
+HeapRegion gHeapRegion = nullptr;
+std::atomic<bool> gHeapClosed{false};
+
+std::size_t checkPage() {
+    static const std::size_t p = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+    return p;
+}
+void checkProtect(unsigned char* p, std::size_t n, int prot) {
+    if (n && mprotect(p, n, prot) != 0) {
+        static const char msg[] = "vela: mprotect failed (VELA_DEVICE_CHECK)\n";
+        (void)!write(2, msg, sizeof msg - 1);
+        std::abort();
+    }
+}
+char gCheckLog[512] = "";  // the log file, if VELA_DEVICE_CHECK_LOG is set
+void checkWrite(int fd, const CheckSite& c, int number) {
+    dprintf(fd, "VELA_DEVICE_CHECK %d: %s\n", number,
+            c.kernel ? "a kernel uses host memory" : "the host uses device memory");
+    backtrace_symbols_fd(c.frames, c.n, fd);
+}
+void checkRecord(bool kernel) {
+    CheckSite c{};
+    void* f[kCheckFrames + 4];
+    const int n = backtrace(f, kCheckFrames + 4);
+    // Skip this function, the handler and the signal trampoline.
+    for (int i = 3; i < n; ++i) c.frames[c.n++] = f[i];
+    c.kernel = kernel;
+    while (gCheckLock.test_and_set(std::memory_order_acquire)) {
+    }
+    const int m = gCheckSiteCount.load();
+    bool seen = false;
+    for (int s = 0; s < m && !seen; ++s) seen = c.n && gCheckSites[s].n && gCheckSites[s].frames[0] == c.frames[0];
+    if (!seen && m < kCheckSites) {
+        gCheckSites[m] = c;
+        gCheckSiteCount.store(m + 1);
+        if (gCheckLog[0]) {
+            const int fd = open(gCheckLog, O_WRONLY | O_CREAT | O_APPEND, 0644);
+            if (fd >= 0) {
+                checkWrite(fd, c, m + 1);
+                close(fd);
+            }
+        }
+    }
+    gCheckLock.clear(std::memory_order_release);
+}
+void checkSegv(int sig, siginfo_t* si, void* ctx) {
+    auto* a = static_cast<unsigned char*>(si->si_addr);
+    const int saved = errno;
+    if (a >= gCheckBase && a < gCheckBase + gCheckUsed) {
+        // (With a kernel running, another thread opened or closed the pages
+        // just now: only open this one.)
+        if (gCheckDepth.load() == 0) checkRecord(false);
+        auto* page = reinterpret_cast<unsigned char*>(reinterpret_cast<std::uintptr_t>(a) & ~(checkPage() - 1));
+        checkProtect(page, checkPage(), PROT_READ | PROT_WRITE);
+        errno = saved;
+        return;
+    }
+    if (gHeapRegion) {
+        unsigned char* base = nullptr;
+        std::size_t used = 0;
+        gHeapRegion(&base, &used);
+        if (a >= base && a < base + used) {
+            if (gHeapClosed.load()) checkRecord(true);
+            auto* page = reinterpret_cast<unsigned char*>(reinterpret_cast<std::uintptr_t>(a) & ~(checkPage() - 1));
+            checkProtect(page, checkPage(), PROT_READ | PROT_WRITE);
+            errno = saved;
+            return;
+        }
+    }
+    if (gCheckPrev.sa_flags & SA_SIGINFO) {
+        if (gCheckPrev.sa_sigaction) {
+            gCheckPrev.sa_sigaction(sig, si, ctx);
+            return;
+        }
+    } else if (gCheckPrev.sa_handler != SIG_DFL && gCheckPrev.sa_handler != SIG_IGN) {
+        gCheckPrev.sa_handler(sig);
+        return;
+    }
+    signal(sig, SIG_DFL);
+}
+// The findings, on stderr at exit (status 86). With VELA_DEVICE_CHECK_LOG=<dir>
+// each is in a file there as soon as it happens (checkRecord), and the run's
+// own exit status is kept.
+void checkReport() {
+    const int m = gCheckSiteCount.load();
+    if (m == 0 || gCheckLog[0]) return;
+    std::fflush(nullptr);
+    for (int s = 0; s < m; ++s) checkWrite(2, gCheckSites[s], s + 1);
+    _exit(86);
+}
+void* checkedAllocate(std::size_t bytes) {
+    const std::size_t size = (bytes + checkPage() - 1) / checkPage() * checkPage();
+    std::lock_guard<std::mutex> g(gCheckMutex);
+    std::size_t off;
+    if (auto it = gCheckFree.find(size); it != gCheckFree.end()) {
+        off = it->second;
+        gCheckFree.erase(it);
+    } else {
+        off = gCheckUsed;
+        if (off + size > kCheckArena) throw std::bad_alloc();
+        gCheckUsed += size;
+    }
+    gCheckBlocks[off] = size;
+    if (hostVisibleArrays) checkProtect(gCheckBase + off, size, PROT_READ | PROT_WRITE);
+    return gCheckBase + off;
+}
+bool checkedDeallocate(void* p) noexcept {
+    auto* a = static_cast<unsigned char*>(p);
+    if (a < gCheckBase || a >= gCheckBase + kCheckArena) return false;
+    std::lock_guard<std::mutex> g(gCheckMutex);
+    const auto it = gCheckBlocks.find(static_cast<std::size_t>(a - gCheckBase));
+    if (it == gCheckBlocks.end()) return false;
+    gCheckFree.emplace(it->second, it->first);
+    gCheckBlocks.erase(it);
+    return true;
+}
+[[maybe_unused]] const bool checkStarted = [] {
+    const char* e = std::getenv("VELA_DEVICE_CHECK");
+    if (!e || std::atoi(e) != 1) return false;
+    void* m = mmap(nullptr, kCheckArena, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (m == MAP_FAILED) {
+        std::fprintf(stderr, "VELA_DEVICE_CHECK: no address space\n");
+        std::abort();
+    }
+    madvise(m, kCheckArena, MADV_HUGEPAGE);
+    gCheckBase = static_cast<unsigned char*>(m);
+    if (const char* dir = std::getenv("VELA_DEVICE_CHECK_LOG"); dir && *dir)
+        std::snprintf(gCheckLog, sizeof gCheckLog, "%s/%d.log", dir, static_cast<int>(getpid()));
+    void* f[2];
+    backtrace(f, 2);  // loads the unwinder now, not in the handler
+    gHeapRegion = reinterpret_cast<HeapRegion>(dlsym(RTLD_DEFAULT, "vela_heap_guard_region"));
+    struct sigaction sa;
+    std::memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = checkSegv;
+    sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, &gCheckPrev);
+    std::atexit(checkReport);
+    deviceCheckOn = true;
+    return true;
+}();
+void heapProtect(int prot) {
+    unsigned char* base = nullptr;
+    std::size_t used = 0;
+    gHeapRegion(&base, &used);
+    checkProtect(base, used, prot);
+}
+}  // namespace
+void kernelAccessBegin(bool kernel) {
+    if (gCheckDepth.fetch_add(1) == 0 && !hostVisibleArrays)
+        checkProtect(gCheckBase, gCheckUsed, PROT_READ | PROT_WRITE);
+    if (kernel && gHeapRegion && gCheckDepth.load() == 1) {
+        heapProtect(PROT_NONE);
+        gHeapClosed.store(true);
+    }
+}
+void kernelAccessEnd(bool) {
+    if (gHeapClosed.load() && gCheckDepth.load() == 1) {
+        gHeapClosed.store(false);
+        heapProtect(PROT_READ | PROT_WRITE);
+    }
+    if (gCheckDepth.fetch_sub(1) == 1 && !hostVisibleArrays) checkProtect(gCheckBase, gCheckUsed, PROT_NONE);
+}
+void setHostVisibleArrays() {
+    // Only the check for kernels on host memory stays.
+    hostVisibleArrays = true;
+    if (deviceCheckOn) checkProtect(gCheckBase, gCheckUsed, PROT_READ | PROT_WRITE);
+}
+#else
+void setHostVisibleArrays() { hostVisibleArrays = true; }
+void kernelAccessBegin(bool) {}
+void kernelAccessEnd(bool) {}
+namespace {
+void* checkedAllocate(std::size_t) { return nullptr; }
+bool checkedDeallocate(void*) noexcept { return false; }
+}  // namespace
+#endif
+#endif
+
 TransferCounters& transferCounters() {
     static thread_local TransferCounters c;
     return c;
@@ -119,7 +332,9 @@ namespace {
 void* deviceAllocate(std::size_t bytes) {
     RelaxedCapture relaxed;
     void* p = nullptr;
-    const cudaError_t e = usePool() ? cudaMallocAsync(&p, bytes, cudaStreamPerThread) : cudaMalloc(&p, bytes);
+    const cudaError_t e = hostVisibleArrays ? cudaMallocManaged(&p, bytes)
+                          : usePool()       ? cudaMallocAsync(&p, bytes, cudaStreamPerThread)
+                                            : cudaMalloc(&p, bytes);
     if (e != cudaSuccess) {
         (void)cudaGetLastError();
         return nullptr;
@@ -134,7 +349,7 @@ void deviceFree(void* p) noexcept {
     } catch (...) {
     }
     RelaxedCapture relaxed;
-    if (usePool()) {
+    if (!hostVisibleArrays && usePool()) {
         cudaFreeAsync(p, cudaStreamPerThread);
     } else {
         cudaFree(p);
@@ -226,7 +441,7 @@ void* allocateImpl(std::size_t bytes) {
 #endif
     }();
     (void)tuned;
-    const bool cached = vela::detail::autoGraphEnabled();
+    const bool cached = vela::detail::autoGraphEnabled() && !deviceCheckOn;
     // Debugging aid: VELA_POISON_ALLOC=1 fills new and reused memory with
     // all-ones bytes (NaN as floating point), so reads of unset values show up.
     static const bool poison = std::getenv("VELA_POISON_ALLOC") != nullptr;
@@ -235,9 +450,20 @@ void* allocateImpl(std::size_t bytes) {
         if (!list.empty()) {
             void* p = list.back();
             list.pop_back();
-            if (poison) std::memset(p, 0xff, rounded);
+            if (poison) {
+                const KernelAccess access(false);
+                std::memset(p, 0xff, rounded);
+            }
             return p;
         }
+    }
+    if (deviceCheckOn) {
+        void* q = checkedAllocate(bytes);
+        if (poison) {
+            const KernelAccess access(false);
+            std::memset(q, 0xff, bytes);
+        }
+        return q;
     }
     void* p = platform::alignedAlloc(256, rounded);
     if (!p) throw std::bad_alloc();
@@ -262,6 +488,7 @@ void deallocateImpl(void* ptr) noexcept {
         deviceFree(ptr);
     }
 #else
+    if (deviceCheckOn && checkedDeallocate(ptr)) return;
     CpuBlockCache& c = cpuCache();
     auto it = c.sizeOf.find(ptr);
     if (it != c.sizeOf.end()) {
@@ -375,6 +602,7 @@ void rawToHost(void* dst, const void* src, std::size_t bytes) {
     RelaxedCapture relaxed;
     VELA_CUDA_CHECK(cudaMemcpy(dst, src, bytes, cudaMemcpyDeviceToHost));
 #else
+    const KernelAccess access(false);
     std::memcpy(dst, src, bytes);
 #endif
 }
@@ -383,6 +611,7 @@ void rawToBackend(void* dst, const void* src, std::size_t bytes) {
     RelaxedCapture relaxed;
     VELA_CUDA_CHECK(cudaMemcpy(dst, src, bytes, cudaMemcpyHostToDevice));
 #else
+    const KernelAccess access(false);
     std::memcpy(dst, src, bytes);
 #endif
 }
@@ -829,6 +1058,7 @@ void copyHostToBackend(void* dst, const void* src, std::size_t bytes) {
         VELA_CUDA_CHECK(cudaMemcpy(dst, src, bytes, cudaMemcpyHostToDevice));
     });
 #else
+    const KernelAccess access(false);
     std::memcpy(dst, src, bytes);
 #endif
 }
@@ -850,6 +1080,7 @@ void copyBackendToHost(void* dst, const void* src, std::size_t bytes) {
         VELA_CUDA_CHECK(cudaMemcpy(dst, src, bytes, cudaMemcpyDeviceToHost));
     });
 #else
+    const KernelAccess access(false);
     std::memcpy(dst, src, bytes);
 #endif
 }
@@ -884,7 +1115,9 @@ void copyBackendToBackend(void* dst, const void* src, std::size_t bytes) {
         RelaxedCapture relaxed;
         VELA_CUDA_CHECK(cudaMemcpy(dst, src, bytes, cudaMemcpyDeviceToDevice));
     });
+    if (hostVisibleArrays && !vela::detail::capturing()) synchronize();
 #else
+    const KernelAccess access(false);
     std::memcpy(dst, src, bytes);
 #endif
 }

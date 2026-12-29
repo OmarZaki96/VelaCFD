@@ -660,6 +660,10 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         mesh_ = std::make_unique<FvMesh>(pm, std::move(cp));
     }
     ctx_ = std::make_unique<fv::FvContext>(*mesh_);
+    // The motion's inverseDistance diffusivity makes OpenFOAM's wall
+    // distance before the turbulence model does (v1912/v2412).
+    if (motion_ && !motion_->multi() && !motion_->list() && !motion_->bodyMotion() && !motion_->solidBody())
+        LaplacianMotion::shareWallDist(*ctx_, *polyMesh_, *motion_);
     ctx_->registry().setPolyMesh(polyMesh_);
     ctx_->registry().setStartTime(case_.dataDir(), t0.name);
     // pimpleFoam makes its flux relative with the ddt scheme's mesh flux.
@@ -938,7 +942,9 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     profile_ = prof && *prof && std::string(prof) != "0";
 }
 
-IncompressibleSolver::~IncompressibleSolver() = default;
+IncompressibleSolver::~IncompressibleSolver() {
+    if (motion_ && ctx_) LaplacianMotion::unshareWallDist(*ctx_, *motion_);
+}
 
 void IncompressibleSolver::releaseSetupMemory() {
     if (ctx_) ctx_->mesh().releaseHostGeometry();

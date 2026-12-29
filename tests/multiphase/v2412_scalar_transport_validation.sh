@@ -16,12 +16,12 @@
 # 5 steps. OpenFOAM v1912, which CI installs, has no v2412, so s, U and
 # p_rgh are compared with what OpenFOAM v2412 computed for the same case,
 # stored gzipped in tests/multiphase/data/v2412ScalarTransport (15 digits),
-# every linear solver converged to 1e-12; s to TOL_S 1e-9, U and p_rgh to
-# TOL 2e-7 (the default of the v1912 interFoam gates: from the second step
-# the MULES limiter carries round-off to about 6e-8 in U, against v1912
-# too). Checks: the log names the v2412 forms; the same case decomposed over
-# 2 processors matches too; s of the same case with a v1912 banner must FAIL
-# against the reference.
+# every linear solver converged to 1e-12; s, U and p_rgh to 1e-9 (they
+# agree to about 2e-13 with the stored v2412 reference; the 6e-8 in U that
+# the v1912 interFoam gates allow is against OpenFOAM v1912). Checks: the
+# log names the v2412 forms; the same case decomposed over 2 processors
+# matches too; s of the same case with a v1912 banner must FAIL against the
+# reference.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored references
 # (with FOAM_TUTORIALS pointing at the v1912 tutorials, the case CI runs).
@@ -38,7 +38,7 @@ mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/v2412ScalarTransport"
 FIELDS="$HERE/../solvers/compare_fields.py"
-TOL=2e-7
+TOL=1e-9
 TOL_S=1e-9
 CMP="s U p_rgh"
 STEPS=5

@@ -6015,7 +6015,8 @@ void KinematicCloud::readConeNozzle(Injector& in, const std::string& rel, const 
     const std::string ft = d.get<std::string>("flowType");
     if (ft == "constantVelocity") {
         in.flowType = 0;
-        in.UMag = d.get<double>("UMag");
+        // OpenFOAM v2606 names it Umag (UMag still read).
+        in.UMag = io::esiVersion() >= 2606 && d.findEntry("Umag") ? d.get<double>("Umag") : d.get<double>("UMag");
     } else if (ft == "flowRateAndDischarge") {
         in.flowType = 1;
         in.Cd = readTimeFunction(d, "Cd", where, case_.userTimeScale());
@@ -7863,7 +7864,11 @@ void KinematicCloud::inject(double time, double deltaT) {
                         if (cell < 0) continue;  // another processor's
                     } else {
                         in.t0 = tn;
-                        const double frac = globalSample01();
+                        // OpenFOAM v2606 samples the disc radius as
+                        // sqrt(rnd) (uniform over the annulus' width
+                        // fraction); v2412 and older take rnd itself.
+                        const double rnd = globalSample01();
+                        const double frac = io::esiVersion() >= 2606 ? std::sqrt(rnd) : rnd;
                         const double dr = in.outerDiameter - in.innerDiameter;
                         const double r = 0.5 * (in.innerDiameter + frac * dr);
                         p = Vec3{static_cast<scalar>(in.position.x + r * coneNormal.x),
