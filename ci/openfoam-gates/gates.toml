@@ -3358,10 +3358,10 @@ estimate = 1
 
 [[gate]]
 name = "filmIbmV2606"
-title = "v2606 kinematicThinFilmIBM (immersed moving bodies on a velocityFilmShell film: sine and constant rotation, direct and inverse-distance stencils) vs stored v2606 references"
+title = "v2606 kinematicThinFilmIBM (immersed moving bodies on a velocityFilmShell film: sine and constant rotation, direct and inverse-distance stencils) vs stored v2606 references, serial and on 2 processors"
 shard = "solvers-2"
 script = "tests/finiteArea/film_ibm_v2606_validation.sh"
-estimate = 1
+estimate = 2
 
 [[gate]]
 name = "filmCloudV2412"
