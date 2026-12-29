@@ -629,6 +629,59 @@ void CellPointInterpolation::constrain(std::vector<Vec3>& v) const {
     }
 }
 
+void CellPointInterpolation::constrainPoints(std::vector<Vec3>& v, const std::vector<label>& points) const {
+    const std::size_t nPoints = static_cast<std::size_t>(mesh_.nPoints());
+    if (pointOpOffsets_.size() != nPoints + 1) {
+        std::vector<label> count(nPoints + 1, 0);
+        for (const PointOp& op : patchOps_)
+            for (label p : op.points) ++count[static_cast<std::size_t>(p) + 1];
+        for (std::size_t p = 0; p < nPoints; ++p) count[p + 1] += count[p];
+        pointOpOffsets_ = count;
+        pointOps_.assign(static_cast<std::size_t>(count[nPoints]), {0, 0});
+        std::vector<label> fill(count.begin(), count.end() - 1);
+        for (std::size_t o = 0; o < patchOps_.size(); ++o)
+            for (std::size_t i = 0; i < patchOps_[o].points.size(); ++i)
+                pointOps_[static_cast<std::size_t>(fill[static_cast<std::size_t>(patchOps_[o].points[i])]++)] = {
+                    static_cast<label>(o), static_cast<label>(i)};
+        pointCorner_.assign(nPoints, -1);
+        for (std::size_t i = 0; i < cornerPoints_.size(); ++i)
+            pointCorner_[static_cast<std::size_t>(cornerPoints_[i])] = static_cast<label>(i);
+    }
+    for (label pt : points) {
+        Vec3& x = v[static_cast<std::size_t>(pt)];
+        for (label k = pointOpOffsets_[static_cast<std::size_t>(pt)];
+             k < pointOpOffsets_[static_cast<std::size_t>(pt) + 1]; ++k) {
+            const PointOp& op = patchOps_[static_cast<std::size_t>(pointOps_[static_cast<std::size_t>(k)].first)];
+            const Vec3& n = op.normals[static_cast<std::size_t>(pointOps_[static_cast<std::size_t>(k)].second)];
+            if (op.project) {
+                x = Vec3{(1 - n.x * n.x) * x.x + (-n.x * n.y) * x.y + (-n.x * n.z) * x.z,
+                         (-n.y * n.x) * x.x + (1 - n.y * n.y) * x.y + (-n.y * n.z) * x.z,
+                         (-n.z * n.x) * x.x + (-n.z * n.y) * x.y + (1 - n.z * n.z) * x.z};
+            } else {
+                const Vec3 r{(1 - 2 * n.x * n.x) * x.x + (-2 * n.x * n.y) * x.y + (-2 * n.x * n.z) * x.z,
+                             (-2 * n.y * n.x) * x.x + (1 - 2 * n.y * n.y) * x.y + (-2 * n.y * n.z) * x.z,
+                             (-2 * n.z * n.x) * x.x + (-2 * n.z * n.y) * x.y + (1 - 2 * n.z * n.z) * x.z};
+                x = (x + r) / scalar(2);
+            }
+        }
+        const label ci = pointCorner_[static_cast<std::size_t>(pt)];
+        if (ci < 0) continue;
+        const Vec3& d = cornerDir_[static_cast<std::size_t>(ci)];
+        const int rank = cornerRank_[static_cast<std::size_t>(ci)];
+        if (rank == 1) {
+            x = Vec3{(1 - d.x * d.x) * x.x + (-d.x * d.y) * x.y + (-d.x * d.z) * x.z,
+                     (-d.y * d.x) * x.x + (1 - d.y * d.y) * x.y + (-d.y * d.z) * x.z,
+                     (-d.z * d.x) * x.x + (-d.z * d.y) * x.y + (1 - d.z * d.z) * x.z};
+        } else if (rank == 2) {
+            x = Vec3{(d.x * d.x) * x.x + (d.x * d.y) * x.y + (d.x * d.z) * x.z,
+                     (d.y * d.x) * x.x + (d.y * d.y) * x.y + (d.y * d.z) * x.z,
+                     (d.z * d.x) * x.x + (d.z * d.y) * x.y + (d.z * d.z) * x.z};
+        } else {
+            x = Vec3{0, 0, 0};
+        }
+    }
+}
+
 bool CellPointInterpolation::foundationNonConformal(const FvMesh& fvm) {
     const PolyMesh& mesh = mesh_;
     const Couplings& cp = fvm.couplings();

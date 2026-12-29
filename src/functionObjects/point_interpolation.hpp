@@ -82,6 +82,15 @@ public:
     bool foundationNonConformal(const FvMesh& fvMesh);
 
     const MeshGeometry& geometry() const { return geo_; }
+    // The interpolation weights: per point, sources (cell >= 0, or
+    // -(boundary face)-1) and weights; pointValues() without the coupled
+    // sums and constraints.
+    const std::vector<label>& pointOffsets() const { return pointOffsets_; }
+    const std::vector<label>& pointSources() const { return pointSources_; }
+    const std::vector<scalar>& pointWeights() const { return pointWeights_; }
+    // pointValues()' symmetry/wedge constraints on the listed points only:
+    // each point's transforms in the same order.
+    void constrainPoints(std::vector<Vec3>& v, const std::vector<label>& points) const;
     const std::vector<label>& cellFaceOffsets() const { return cellFaceOffsets_; }
     const std::vector<label>& cellFaces() const { return cellFaces_; }
 
@@ -146,6 +155,11 @@ private:
         std::vector<Vec3> normals;
     };
     std::vector<PointOp> patchOps_;
+    // Per point: its (patch op, index) entries in constrain()'s order,
+    // built on first use by constrainPoints.
+    mutable std::vector<label> pointOpOffsets_;
+    mutable std::vector<std::pair<label, label>> pointOps_;
+    mutable std::vector<label> pointCorner_;  // per point: corner entry or -1
     std::vector<label> cornerPoints_;
     std::vector<int> cornerRank_;
     std::vector<Vec3> cornerDir_;
