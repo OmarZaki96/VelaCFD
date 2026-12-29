@@ -619,6 +619,13 @@ script = "tests/utilities/set_atm_boundary_layer13_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of13ExternalCoupledGeometry"
+title = "OpenFOAM 13/14 createExternalCoupledPatchGeometry <fieldName> (collated patchPoints/patchFaces in the first patch's commsDir, logs) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/external_coupled_geometry13_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of13AllrunForms"
 title = "OpenFOAM 13 tutorial Allrun forms (foamDictionary -quiet, splitMeshRegions overwrite, mappedWall and mappedInternal forms, blockMesh triSurface projection (also with convertToMeters), multi-line -func with raw patchSurface, removeObjects, codedFixedValue transform API, decomposed CSV tables) against stored OpenFOAM 13 output"
 shard = "utilities"
