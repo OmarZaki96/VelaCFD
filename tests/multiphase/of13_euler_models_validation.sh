@@ -98,6 +98,11 @@ FIELDS="$HERE/../solvers/compare_fields.py"
 VELA="$BUILD/vela"
 [ -x "$VELA" ] || { echo "missing $VELA"; exit 1; }
 TOL=1e-8
+# Per-case tolerance where the multicolour DIC/DILU order (GPU builds,
+# VELA_NATURAL_DIC=0 on CPU) alone moves a field past TOL: L's reference
+# phase velocity is 1.2e-8 off with it (2e-10 in OpenFOAM's natural
+# order); its control is 1.8e-3 off.
+declare -A CTOL=([L]=1e-7)
 export VELA_SOLVER_SELECTION=exact
 
 declare -A STORE END
@@ -143,7 +148,7 @@ compare() {  # compare <case> <dir>: 0 if it matches the reference
     rm -rf "${refDir:?}"
     mkdir -p "$refDir"
     for f in ${STORE[$1]}; do gunzip -c "$REF/case$1.$f.gz" > "$refDir/$f"; done
-    python3 "$FIELDS" "$2/${END[$1]}" "$refDir" "$TOL" ${STORE[$1]}
+    python3 "$FIELDS" "$2/${END[$1]}" "$refDir" "${CTOL[$1]:-$TOL}" ${STORE[$1]}
 }
 control() {  # control <label> <case> <dir>: the run must FAIL
     if compare "$2" "$3" > "$3/compare.log" 2>&1; then

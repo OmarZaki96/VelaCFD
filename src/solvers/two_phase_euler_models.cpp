@@ -1746,19 +1746,6 @@ void TwoPhaseEulerSolver::heatTransferK(int type, scalar Nu0, int disp, int cont
             } else if (type == 5) {
                 // OpenFOAM 13 nonSpherical: factor (in Nu0) times spherical.
                 o[c] = Nu0 * (scalar(60.0) * maxS(ad[c], resA) * ka[c] / sqrS(dd[c]));
-            } else if (type == 4) {
-                // OpenFOAM 13 Gunn: alpha2 = max(alpha_c, residualAlpha_c),
-                // Nu = (7 - 10 alpha2 + 5 alpha2^2)(1 + 0.7 Re^0.2 cbrt(Pr))
-                //    + (1.33 - 2.4 alpha2 + 1.2 alpha2^2) Re^0.7 cbrt(Pr).
-                const scalar a2 = maxS(ac[c], raC);
-                const scalar sa2 = sqrS(a2);
-                const scalar Re = magV(Ud[c] - Uc[c]) * dd[c] / nu[c];
-                const scalar Pr = nu[c] * cp[c] * rc[c] / ka[c];
-                const scalar Nu =
-                    (scalar(7) - scalar(10) * a2 + scalar(5) * sa2) *
-                        (scalar(1) + scalar(0.7) * std::pow(Re, scalar(0.2)) * cbrtS(Pr)) +
-                    (scalar(1.33) - scalar(2.4) * a2 + scalar(1.2) * sa2) * std::pow(Re, scalar(0.7)) * cbrtS(Pr);
-                o[c] = scalar(6.0) * maxS(ad[c], resA) * ka[c] * Nu / sqrS(dd[c]);
             } else if (type == 2) {
                 o[c] = scalar(6.0) * maxS(ad[c], resA) * ka[c] * Nu0 / sqrS(dd[c]);
             } else {
