@@ -14,7 +14,6 @@
 // separator), dictionaryValue (an entry of a dictionary file or of a case
 // dictionary), environmentVariable, userValue and functionObjectValue (a
 // result another function object publishes).
-#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -32,6 +31,7 @@
 
 #include "types.hpp"
 #include "vela/core/config.hpp"
+#include "vela/core/platform.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -107,16 +107,14 @@ std::string twoDigits(int v) {
 std::string dateNow() {
     static const char* months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
     const std::time_t t = std::time(nullptr);
-    std::tm tm{};
-    localtime_r(&t, &tm);
+    const std::tm tm = platform::localTime(t);
     char buf[32];
     std::snprintf(buf, sizeof buf, "%s %02d %04d", months[tm.tm_mon], tm.tm_mday, tm.tm_year + 1900);
     return buf;
 }
 std::string clockNow() {
     const std::time_t t = std::time(nullptr);
-    std::tm tm{};
-    localtime_r(&t, &tm);
+    const std::tm tm = platform::localTime(t);
     return twoDigits(tm.tm_hour) + ":" + twoDigits(tm.tm_min) + ":" + twoDigits(tm.tm_sec);
 }
 
@@ -243,9 +241,7 @@ FoamReport::FoamReport(Host& host, std::string name, const io::Dictionary& dict)
     lines_.emplace_back();
 
     // The built-ins fixed at the start.
-    char host_[256] = {};
-    if (gethostname(host_, sizeof host_ - 1) != 0) host_[0] = '\0';
-    builtins_["OF_HOST"] = host_;
+    builtins_["OF_HOST"] = platform::hostName();
     builtins_["OF_PROC_ZERO_DIR"] = parallel::nRanks() > 1 ? "processor0" : "";
     builtins_["OF_API"] = "2412";
     builtins_["OF_PATCH"] = "";
