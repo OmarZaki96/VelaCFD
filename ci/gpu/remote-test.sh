@@ -115,6 +115,27 @@ fi
 # (840: below the workflow's 900 s stall guard).
 if [ -n "${GATES:-}" ]; then
   command -v python3 >/dev/null || { $SUDO apt-get update -qq; $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 >/dev/null; }
+  # OpenFOAM v1912 as the CPU gate shards have it (the tutorials, the
+  # utilities, bashrc): many gates copy a tutorial or prepare their case with
+  # OpenFOAM's tools. Its solver runs are replayed from the CPU shards'
+  # result cache (/tmp/of-cache.tgz, packed by the workflow) when the case is
+  # unchanged, and run here on the CPU otherwise.
+  echo "== Installing OpenFOAM v1912 for the gates"
+  # The CUDA image excludes /usr/share/doc from packages; the tutorials live there.
+  if $SUDO apt-get update -qq && $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+       -o Dpkg::Options::=--path-include='/usr/share/doc/openfoam-examples/*' openfoam openfoam-examples > /tmp/of-install.log 2>&1; then
+    # shellcheck disable=SC1091
+    set +u; source /usr/share/openfoam/etc/bashrc > /dev/null 2>&1; set -u
+    export VELA_OF_CACHE_SALT="openfoam-$(dpkg-query -W -f='${Version}' openfoam)"
+    if [ -f /tmp/of-cache.tgz ]; then
+      tar -xzf /tmp/of-cache.tgz -C /tmp
+      export VELA_OF_CACHE_DIR=/tmp/of-cache VELA_OF_CACHE_MODE=use
+      python3 /opt/vela/src/ci/openfoam-gates/of_cache.py install /tmp/of-shim && export PATH="/tmp/of-shim:$PATH"
+    fi
+    echo "OpenFOAM: $(command -v blockMesh), $VELA_OF_CACHE_SALT, cached results: $(find /tmp/of-cache -name '*.tar.gz' 2>/dev/null | wc -l)"
+  else
+    echo "::warning::OpenFOAM could not be installed; gates that need it will fail"; tail -5 /tmp/of-install.log
+  fi
   mkdir -p /tmp/gates
   gsum=""
   # An entry may carry environment settings for that run: name@VAR=value,VAR2=value.
@@ -151,5 +172,6 @@ PY
   done
   echo "== Gate summary (GPU build vs stored OpenFOAM references)"
   printf '%s' "$gsum"
+  [ -z "${VELA_OF_CACHE_DIR:-}" ] || python3 /opt/vela/src/ci/openfoam-gates/of_cache.py stats "$VELA_OF_CACHE_DIR"
 fi
 exit $rc

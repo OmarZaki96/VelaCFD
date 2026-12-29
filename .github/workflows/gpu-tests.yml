@@ -163,9 +163,105 @@ jobs:
       RP: ci/gpu/runpod.py
     steps:
       - uses: actions/checkout@v4
-        with: { sparse-checkout: ci/gpu }
+        with: { sparse-checkout: "ci/gpu\nci/openfoam-gates" }
       - uses: actions/download-artifact@v4
         with: { name: vela-build }
+
+      # Gate runs: the pod installs OpenFOAM v1912 (tutorials, utilities and
+      # bashrc, as the CPU gate shards have) and replays OpenFOAM's solver
+      # results from the CPU shards' result cache (ci/openfoam-gates/of_cache.py),
+      # so a gate needs no OpenFOAM solver run on the pod unless its case
+      # changed since main last ran it.
+      - name: Gate shards
+        id: shards
+        if: inputs.gates != ''
+        env:
+          GATES: ${{ inputs.gates }}
+        run: |
+          list=$(python3 - <<'PY'
+          import os, re
+          s = open("ci/openfoam-gates/gates.toml").read()
+          shard = {}
+          for b in s.split("[[gate]]")[1:]:
+              n, sh = re.search(r'name = "([^"]+)"', b), re.search(r'shard = "([^"]+)"', b)
+              if n and sh: shard[n.group(1)] = sh.group(1)
+          want = {shard[g.split("@")[0]] for g in os.environ["GATES"].split() if g.split("@")[0] in shard}
+          print(" ".join(sorted(want)))
+          PY
+          )
+          echo "Gate shards: $list"
+          echo "list= $list " >> "$GITHUB_OUTPUT"
+      - name: Restore OpenFOAM results (utilities)
+        if: contains(steps.shards.outputs.list, ' utilities ')
+        uses: actions/cache/restore@v4
+        with:
+          path: of-cache-utilities
+          key: of-results-utilities-gpu-${{ github.run_id }}
+          restore-keys: of-results-utilities-
+      - name: Restore OpenFOAM results (solvers-1)
+        if: contains(steps.shards.outputs.list, ' solvers-1 ')
+        uses: actions/cache/restore@v4
+        with:
+          path: of-cache-solvers-1
+          key: of-results-solvers-1-gpu-${{ github.run_id }}
+          restore-keys: of-results-solvers-1-
+      - name: Restore OpenFOAM results (solvers-2)
+        if: contains(steps.shards.outputs.list, ' solvers-2 ')
+        uses: actions/cache/restore@v4
+        with:
+          path: of-cache-solvers-2
+          key: of-results-solvers-2-gpu-${{ github.run_id }}
+          restore-keys: of-results-solvers-2-
+      - name: Restore OpenFOAM results (compressible-1)
+        if: contains(steps.shards.outputs.list, ' compressible-1 ')
+        uses: actions/cache/restore@v4
+        with:
+          path: of-cache-compressible-1
+          key: of-results-compressible-1-gpu-${{ github.run_id }}
+          restore-keys: of-results-compressible-1-
+      - name: Restore OpenFOAM results (compressible-2)
+        if: contains(steps.shards.outputs.list, ' compressible-2 ')
+        uses: actions/cache/restore@v4
+        with:
+          path: of-cache-compressible-2
+          key: of-results-compressible-2-gpu-${{ github.run_id }}
+          restore-keys: of-results-compressible-2-
+      - name: Restore OpenFOAM results (heat-a)
+        if: contains(steps.shards.outputs.list, ' heat-a ')
+        uses: actions/cache/restore@v4
+        with:
+          path: of-cache-heat-a
+          key: of-results-heat-a-gpu-${{ github.run_id }}
+          restore-keys: of-results-heat-a-
+      - name: Restore OpenFOAM results (heat-b)
+        if: contains(steps.shards.outputs.list, ' heat-b ')
+        uses: actions/cache/restore@v4
+        with:
+          path: of-cache-heat-b
+          key: of-results-heat-b-gpu-${{ github.run_id }}
+          restore-keys: of-results-heat-b-
+      - name: Restore OpenFOAM results (multiphase-a)
+        if: contains(steps.shards.outputs.list, ' multiphase-a ')
+        uses: actions/cache/restore@v4
+        with:
+          path: of-cache-multiphase-a
+          key: of-results-multiphase-a-gpu-${{ github.run_id }}
+          restore-keys: of-results-multiphase-a-
+      - name: Restore OpenFOAM results (multiphase-b)
+        if: contains(steps.shards.outputs.list, ' multiphase-b ')
+        uses: actions/cache/restore@v4
+        with:
+          path: of-cache-multiphase-b
+          key: of-results-multiphase-b-gpu-${{ github.run_id }}
+          restore-keys: of-results-multiphase-b-
+      - name: Pack OpenFOAM results
+        if: inputs.gates != ''
+        run: |
+          mkdir -p of-cache
+          for d in of-cache-*/; do [ -d "$d" ] && cp -rn "$d". of-cache/; done
+          rm -f of-cache/stats.log
+          echo "OpenFOAM results: $(find of-cache -name '*.tar.gz' | wc -l)"
+          tar -czf of-cache.tgz of-cache
 
       - name: Launch pod
         id: launch
@@ -240,6 +336,7 @@ jobs:
           PKG_MPI: ${{ inputs.package_mpi }}
         run: |
           $SCP vela-build.tgz ci/gpu/remote-test.sh "$DEST:/tmp/"
+          [ ! -f of-cache.tgz ] || $SCP of-cache.tgz "$DEST:/tmp/"
           ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH \
             "PROFILE='$PROFILE' CTEST_ARGS='${{ inputs.ctest_args }}' GATES='$GATES' GATE_LOGS='${{ inputs.gate_logs || 0 }}' PKG_MPI='$PKG_MPI' timeout 3300 bash /tmp/remote-test.sh"
 
