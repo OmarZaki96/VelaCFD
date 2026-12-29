@@ -33,6 +33,11 @@
 # Must-fail control: the blade's stencilRadiusFactor 2 -> 2.1 on 2
 # processors.
 #
+# DarcyWeisbachField (data/filmIbmV2606/dwf): the same case with friction
+# DarcyWeisbach and a per-face friction factor field fdw (v2606's
+# DarcyWeisbachField, read from 0/finite-area), which VelaCFD refused
+# before. Must-fail control: fdw scaled by 1.01.
+#
 # MAKE_REFERENCE=1 with OpenFOAM v2606 sourced rewrites the stored reference.
 #
 # Usage: tests/finiteArea/film_ibm_v2606_validation.sh <build-dir> [work-dir]
@@ -266,7 +271,49 @@ decomposeDict() {  # dir
         > "$1/system/decomposeParDict"
 }
 
+# DarcyWeisbach friction from the area field fdw (after makeFaMesh, which
+# gives the face count): 0.03 (1 + 0.5 sin i) for film face i, times $2.
+dwfFriction() {  # dir
+    sed -i 's/friction ManningStrickler; n 0.005;/friction DarcyWeisbach; DarcyWeisbachField fdw;/' "$1/0/U"
+    grep -q "DarcyWeisbachField fdw" "$1/0/U" || { echo "DarcyWeisbachField edit failed"; exit 1; }
+}
+dwfField() {  # dir [scale]
+    local labels
+    labels=$(find "$1/constant" -path "*faMesh*" -name faceLabels | head -n 1)
+    [ -n "$labels" ] || { echo "no faceLabels under $1/constant"; exit 1; }
+    python3 - "$labels" "$1/0/finite-area/fdw" "${2:-1}" <<'PY'
+import math, re, sys
+txt = open(sys.argv[1]).read()
+txt = re.sub(r"/\*.*?\*/", "", txt, flags=re.S)
+txt = txt[txt.index("}") + 1:]
+n = int(re.search(r"(\d+)\s*\(", txt).group(1))
+k = float(sys.argv[3])
+vals = "\n".join(repr(k * 0.03 * (1 + 0.5 * math.sin(i))) for i in range(n))
+with open(sys.argv[2], "w") as f:
+    f.write("// OpenFOAM v2606 case (Version: v2606)\n"
+            "FoamFile { version 2.0; format ascii; class areaScalarField; object fdw; }\n"
+            "dimensions [0 0 0 0 0 0 0];\n"
+            f"internalField nonuniform List<scalar> {n}\n(\n{vals}\n);\n"
+            "boundaryField { edges { type zeroGradient; } }\n")
+PY
+}
+DWF_FIELDS="hf_film Uf_film pf_film fdw"
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    dw=$WORK/of_dwf
+    makeCase "$dw"
+    dwfFriction "$dw"
+    (cd "$dw" && blockMesh > log.blockMesh 2>&1 && makeFaMesh > log.makeFaMesh 2>&1) ||
+        { echo "OpenFOAM v2606 mesh failed (see $dw)"; exit 1; }
+    dwfField "$dw"
+    (cd "$dw" && kinematicParcelFoam > log.run 2>&1) || { echo "OpenFOAM v2606 failed (see $dw)"; exit 1; }
+    rm -rf "${REF:?}/dwf"
+    for t in $TIMES; do
+        mkdir -p "$REF/dwf/$t/finite-area"
+        cp "$dw/$t/U" "$dw/$t/p" "$REF/dwf/$t/"
+        for f in $DWF_FIELDS; do cp "$dw/$t/finite-area/$f" "$REF/dwf/$t/finite-area/"; done
+    done
+    if [ "${DWF_ONLY:-}" = 1 ]; then echo "references written to $REF/dwf"; exit 0; fi
     of=$WORK/of
     makeCase "$of"
     (cd "$of" && blockMesh > log.blockMesh 2>&1 && makeFaMesh > log.makeFaMesh 2>&1 &&
@@ -336,6 +383,41 @@ control() {
 control constant/regionFaIBMProperties 's/scale 0.6;/scale 0.61;/' "wiper sine scale 0.6 -> 0.61"
 control constant/regionFaIBMProperties 's/stencilRadiusFactor 2;/stencilRadiusFactor 2.1;/' \
     "blade stencilRadiusFactor 2 -> 2.1"
+
+# DarcyWeisbachField.
+runDwf() {  # dir [scale]
+    local c=$1
+    makeCase "$c"
+    dwfFriction "$c"
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" makeFaMesh > log.makeFaMesh 2>&1) ||
+        { echo "vela mesh failed in $c"; return 1; }
+    dwfField "$c" "${2:-1}"
+    (cd "$c" && "$BUILD/vela" -strict -case . > log.run 2>&1) || { echo "vela failed in $c"; tail -20 "$c/log.run"; return 1; }
+}
+compareDwf() {  # dir
+    local d=$1 ok=0 t
+    for t in $TIMES; do
+        python3 "$FIELDS" "$d/$t" "$REF/dwf/$t" "$TOL" U p || ok=1
+        # shellcheck disable=SC2086
+        python3 "$FIELDS" "$d/$t/finite-area" "$REF/dwf/$t/finite-area" "$TOL" $DWF_FIELDS || ok=1
+    done
+    return $ok
+}
+echo "-- film friction from a DarcyWeisbachField"
+if runDwf "$WORK/dwf"; then
+    if compareDwf "$WORK/dwf"; then echo "DarcyWeisbachField: PASS"; else echo "DarcyWeisbachField: FAIL"; fail=1; fi
+else
+    fail=1
+fi
+if runDwf "$WORK/dwf_control" 1.01; then
+    if compareDwf "$WORK/dwf_control" > "$WORK/dwf_control/compare.log" 2>&1; then
+        echo "must-fail control (fdw x 1.01) PASSED: the comparison cannot see it"; fail=1
+    else
+        echo "must-fail control (fdw x 1.01): FAIL as required"
+    fi
+else
+    fail=1
+fi
 
 compareDecomposed() {  # label dir
     local label=$1 d=$2 ok=0 r
