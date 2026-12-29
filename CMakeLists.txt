@@ -586,6 +586,10 @@ set_source_files_properties(src/mesh/device_geometry.cpp PROPERTIES COMPILE_OPTI
 # same way.
 set_source_files_properties(src/fv/dfsem_kernels.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
 set_source_files_properties(src/mesh/overset_overlap_device.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
+# OpenFOAM 13 film: the contact-line force points along grad(delta), which
+# at a cell wetted on its own is round-off; the device must round as the host
+# (OpenFOAM) does for the film to take the same direction.
+set_source_files_properties(src/solvers/isothermal_film.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
 
 add_library(vela STATIC ${VELA_HOST_SOURCES} ${VELA_CUDA_SOURCES})
 add_library(Vela::vela ALIAS vela)

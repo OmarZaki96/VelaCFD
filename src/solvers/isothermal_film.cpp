@@ -675,6 +675,11 @@ Array<Vec3> IsothermalFilmSolver::contactForce() const {
                 if (film[b] != scalar(0)) db[b] = 0;
             });
     }
+    if (std::getenv("VELA_DEBUG_DNUDGE")) {
+        scalar* dd = delta_->internal().data();
+        for (label c = 0; c < nc; ++c)
+            if (dd[c] > scalar(1e-7) && dd[c] < scalar(1.2e-7)) dd[c] = std::nextafter(dd[c], scalar(1));
+    }
     const fv::volVectorField gd = filmGrad<scalar>(*delta_, dB);
     ContactData& cd = contact_;
     if (cd.nCells != nc) {
