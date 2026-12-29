@@ -391,7 +391,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     // (NO_READ); OpenFOAM 13's fluid modules always do (isothermalFluid's
     // rho, also on a restart, where it is the density the last step ended
     // with, not the thermo's of the written p and T).
-    const bool foundationRho = io::foundationCompressibleForms() && !premixed && !engineMesh;
+    // (OpenFOAM 13/14 XiFluid is an isothermalFluid too.)
+    const bool foundationRho = io::foundationCompressibleForms() && !engineMesh;
     if (((!buoyant_ && !premixed && !engineMesh && rhoIO_) || foundationRho) && case_.hasField("rho", startTimeName_)) {
         rhoData_ = case_.readField("rho", startTimeName_);
         rho_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, rhoData_));
