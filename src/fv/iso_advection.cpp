@@ -994,9 +994,15 @@ void IsoAdvection::meshMoved() {
     dev_.reset();
     geo_ = computeGeometry(mesh_);
     for (label f = 0; f < mesh_.nFaces(); ++f) magSf_[sz(f)] = mag(geo_.faceAreas[sz(f)]);
-    interp_ = parallel::nRanks() > 1 && !procPatches_.empty()
-                  ? std::make_unique<functionObjects::CellPointInterpolation>(mesh_, procPatches_)
-                  : std::make_unique<functionObjects::CellPointInterpolation>(mesh_);
+    // Same topology: the interpolation keeps its sources and renews its
+    // weights (AMI sides are rebuilt).
+    if (interp_ && !interp_->amiPoints()) {
+        interp_->meshMoved(geo_);
+    } else {
+        interp_ = parallel::nRanks() > 1 && !procPatches_.empty()
+                      ? std::make_unique<functionObjects::CellPointInterpolation>(mesh_, procPatches_)
+                      : std::make_unique<functionObjects::CellPointInterpolation>(mesh_);
+    }
     cutter_ = std::make_unique<Cutter>(mesh_, geo_, cellFaceOffsets_, cellFaces_, cellPointOffsets_, cellPoints_);
     cutter_->v2412 = controls_.v2412;
     cutter_->plic = controls_.plicGradAlpha || controls_.plicRDF;

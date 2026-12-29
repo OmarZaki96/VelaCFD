@@ -5,9 +5,11 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <stdexcept>
 #include <tuple>
 #include <type_traits>
 
+#include "vela/core/host_parallel.hpp"
 #include "vela/io/case.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/parallel/comm.hpp"
@@ -627,6 +629,43 @@ void CellPointInterpolation::constrain(std::vector<Vec3>& v) const {
             x = Vec3{0, 0, 0};
         }
     }
+}
+
+void CellPointInterpolation::meshMoved(const MeshGeometry& g) {
+    if (!amiPairs_.empty()) throw std::logic_error("CellPointInterpolation::meshMoved: AMI sides need a rebuild");
+    geo_ = g;
+    const label nPoints = mesh_.nPoints(), nInt = mesh_.nInternalFaces();
+    // build()'s inverse-distance weights over the same sources, per point
+    // in source order.
+    std::vector<double> raw(pointSources_.size()), sums(static_cast<std::size_t>(nPoints), 0);
+    hostParallelFor(nPoints, [&](label p) {
+        const Vec3 x = mesh_.points[static_cast<std::size_t>(p)];
+        double s = 0;
+        for (label i = pointOffsets_[static_cast<std::size_t>(p)]; i < pointOffsets_[static_cast<std::size_t>(p) + 1];
+             ++i) {
+            const label k = pointSources_[static_cast<std::size_t>(i)];
+            const Vec3 c = k >= 0 ? geo_.cellCentres[static_cast<std::size_t>(k)]
+                                  : geo_.faceCentres[static_cast<std::size_t>(nInt - k - 1)];
+            raw[static_cast<std::size_t>(i)] = 1.0 / std::sqrt(static_cast<double>(magSqr(x - c)));
+            s += raw[static_cast<std::size_t>(i)];
+        }
+        sums[static_cast<std::size_t>(p)] = s;
+    });
+    syncPoints(sums);
+    hostParallelFor(nPoints, [&](label p) {
+        for (label i = pointOffsets_[static_cast<std::size_t>(p)]; i < pointOffsets_[static_cast<std::size_t>(p) + 1];
+             ++i)
+            pointWeights_[static_cast<std::size_t>(i)] =
+                static_cast<scalar>(raw[static_cast<std::size_t>(i)] / sums[static_cast<std::size_t>(p)]);
+    });
+    patchOps_.clear();
+    cornerPoints_.clear();
+    cornerRank_.clear();
+    cornerDir_.clear();
+    pointOpOffsets_.clear();
+    pointOps_.clear();
+    pointCorner_.clear();
+    makeConstraints();
 }
 
 void CellPointInterpolation::constrainPoints(std::vector<Vec3>& v, const std::vector<label>& points) const {

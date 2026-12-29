@@ -82,6 +82,11 @@ public:
     bool foundationNonConformal(const FvMesh& fvMesh);
 
     const MeshGeometry& geometry() const { return geo_; }
+    // The points moved (same topology; g = computeGeometry(mesh) of the
+    // moved points): the geometry, weights and constraints renewed from the
+    // kept sources, as a new interpolation would make them. Not with AMI
+    // sides (amiPoints(): their weights follow the geometry). Collective.
+    void meshMoved(const MeshGeometry& g);
     // The interpolation weights: per point, sources (cell >= 0, or
     // -(boundary face)-1) and weights; pointValues() without the coupled
     // sums and constraints.
