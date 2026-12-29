@@ -547,6 +547,36 @@ struct PointCoupling {
             if (lowest.at({send[3 * j], send[3 * j + 1]}) < parallel::myRank()) slaveOut[idx[j]] = 1;
         return slaveOut;
     }
+    // syncEdgeList with listPlusEqOp over the processor copies of mesh
+    // edges (local point pairs): each copy's list, concatenated in rank
+    // order, given to every copy. T is trivially copyable.
+    template <class T>
+    void procSyncEdgeLists(const std::vector<std::pair<label, label> >& es, std::vector<std::vector<T> >& v) const {
+        if (!par) return;
+        std::vector<long long> head;
+        std::vector<T> flat;
+        std::vector<std::size_t> idx;
+        for (std::size_t e = 0; e < es.size(); ++e) {
+            const auto it = procEdgeGids.find(key(es[e].first, es[e].second));
+            if (it == procEdgeGids.end()) continue;
+            idx.push_back(e);
+            head.insert(head.end(), {it->second.first, it->second.second, static_cast<long long>(v[e].size())});
+            flat.insert(flat.end(), v[e].begin(), v[e].end());
+        }
+        const std::vector<long long> allHead = parallel::allGathervOf(head);
+        const std::vector<T> allFlat = parallel::allGathervOf(flat);
+        // (allGathervOf concatenates in rank order)
+        std::map<std::pair<long long, long long>, std::vector<T> > joined;
+        std::size_t at = 0;
+        for (std::size_t i = 0; i + 3 <= allHead.size(); i += 3) {
+            auto& l = joined[{allHead[i], allHead[i + 1]}];
+            const std::size_t n = static_cast<std::size_t>(allHead[i + 2]);
+            l.insert(l.end(), allFlat.begin() + static_cast<std::ptrdiff_t>(at),
+                     allFlat.begin() + static_cast<std::ptrdiff_t>(at + n));
+            at += n;
+        }
+        for (std::size_t j = 0; j < idx.size(); ++j) v[idx[j]] = joined.at({head[3 * j], head[3 * j + 1]});
+    }
     bool empty() const { return pairs.empty() && !par; }
     bool isMasterPoint(label q) const { return !slave[static_cast<std::size_t>(q)]; }
     template <class V, class Op>
@@ -5590,17 +5620,6 @@ bool snappyPerRank(const std::vector<std::string>& argv) {
                 return false;
             };
             if (hasGap(*c)) return false;
-            // (explicit feature snapping: its baffle features, reverse
-            // attraction and releases are not ported per rank)
-            bool explicitFeatures = false;
-            if (c->found("features"))
-                for (const auto& tok : c->lookupStream("features"))
-                    if (tok.isPunct('{')) explicitFeatures = true;
-            if (explicitFeatures && s.getOrDefault<bool>("snap", true))
-                if (const io::Dictionary* sc = s.findDict("snapControls"))
-                    if (sc->getOrDefault<label>("nFeatureSnapIter", -1) > 0 &&
-                        sc->getOrDefault<bool>("explicitFeatureSnap", true))
-                        return false;
         }
     } catch (const std::exception&) {
         return false;
@@ -17638,23 +17657,39 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     }
                                     const double baffleCos =
                                         std::cos((of13 ? 91.0 : 110.0) * 3.14159265358979323846 / 180.0);
+                                    // (the face normals of each edge, with
+                                    // the other processors' faces of it)
+                                    std::vector<std::pair<label, label> > eKeys;
+                                    std::vector<std::vector<Vec3> > eNormals;
+                                    for (const auto& [e, fs] : ef) {
+                                        eKeys.push_back({pp.meshPoints[static_cast<std::size_t>(e.first)],
+                                                         pp.meshPoints[static_cast<std::size_t>(e.second)]});
+                                        std::vector<Vec3> l;
+                                        for (label f : fs) l.push_back(fnrm[static_cast<std::size_t>(f)]);
+                                        eNormals.push_back(std::move(l));
+                                    }
+                                    cpl.procSyncEdgeLists(eKeys, eNormals);
                                     std::vector<char> status(nPP, 0);
                                     label nBaffleEdges = 0;
-                                    for (const auto& [e, fs] : ef)
-                                        if (fs.size() == 2 && dotV(fnrm[static_cast<std::size_t>(fs[0])],
-                                                                   fnrm[static_cast<std::size_t>(fs[1])]) < baffleCos) {
+                                    std::size_t ei = 0;
+                                    for (const auto& [e, fs] : ef) {
+                                        const auto& efn = eNormals[ei++];
+                                        if (efn.size() == 2 && dotV(efn[0], efn[1]) < baffleCos) {
                                             ++nBaffleEdges;
                                             status[static_cast<std::size_t>(e.first)] = 1;
                                             status[static_cast<std::size_t>(e.second)] = 1;
                                         }
-                                    std::cout << "Detected " << nBaffleEdges << " baffle edges out of " << ef.size()
-                                              << " edges.\n";
+                                    }
+                                    std::cout << "Detected " << gsum(nBaffleEdges) << " baffle edges out of "
+                                              << gsum(static_cast<label>(ef.size())) << " edges.\n";
                                     label nBafflePoints = 0, nEdgeAttract = 0;
                                     for (std::size_t i = 0; i < nPP; ++i)
                                         if (status[i]) {
                                             ++nBafflePoints;
                                             if (nearFeatureEdge(i, lp[i])) ++nEdgeAttract;
                                         }
+                                    nBafflePoints = gsum(nBafflePoints);
+                                    nEdgeAttract = gsum(nEdgeAttract);
                                     if (!of13)
                                         std::cout
                                             << "Baffle points     : " << nBafflePoints
@@ -17672,9 +17707,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                             sel[i] = 1;
                                             ++nFeats;
                                         }
-                                    std::cout << "Initially selected " << nFeats
-                                              << (of13 ? " points out of " : " mesh points out of ") << nPP
-                                              << " for reverse attraction.\n";
+                                    std::cout << "Initially selected " << gsum(nFeats)
+                                              << (of13 ? " points out of " : " mesh points out of ")
+                                              << gsum(static_cast<label>(nPP)) << " for reverse attraction.\n";
+                                    auto charOrEq = [](char& x, char y) { x = x || y; };
+                                    cpl.syncPatch(pp.pointMap, sel, charOrEq, char(0));
                                     std::vector<char> grown = sel;
                                     for (std::size_t f = 0; f < pp.faces.size(); ++f) {
                                         const label mf = pp.faces[f];
@@ -17687,12 +17724,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                                 grown[static_cast<std::size_t>(
                                                     pp.pointMap[static_cast<std::size_t>(mesh.face(mf)[k])])] = 1;
                                     }
+                                    cpl.syncPatch(pp.pointMap, grown, charOrEq, char(0));
                                     std::vector<label> attractPoints;
                                     for (std::size_t i = 0; i < nPP; ++i)
                                         if (grown[i]) attractPoints.push_back(static_cast<label>(i));
-                                    std::cout << "Selected " << attractPoints.size()
-                                              << (of13 ? " points out of " : " mesh points out of ") << nPP
-                                              << " for reverse attraction.\n";
+                                    std::cout << "Selected " << gsum(static_cast<label>(attractPoints.size()))
+                                              << (of13 ? " points out of " : " mesh points out of ")
+                                              << gsum(static_cast<label>(nPP)) << " for reverse attraction.\n";
                                     octree::Tree ppTree;
                                     ppTree.build(treeDomain(lp), static_cast<label>(attractPoints.size()),
                                                  [&](label k, const octree::Box& b) {
@@ -17845,6 +17883,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                                 ++nChanged;
                                             }
                                         }
+                                        nChanged = gsum(nChanged);
                                         std::cout << "Stringing feature edges : changed " << nChanged << " points\n";
                                         if (nChanged == 0) break;
                                     }

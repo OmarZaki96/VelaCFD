@@ -42,6 +42,9 @@
 #   feat   4, hierarchical (2 2 1): the box as a triangulated surface with its
 #          12 edges as explicit features at level 3, castellatedMesh only:
 #          the feature particles tracked across the processor faces
+#   fsnap  3, simple (3 1 1): "feat" at level 2, snapped with explicit and
+#          multi-region feature snapping (feature attractors per processor,
+#          baffle edges and reverse attraction over the processors)
 # The log from "Create time" on (timings masked) and every polyMesh file of
 # every processor (from the FoamFile line) must be identical to OpenFOAM
 # v2412's (tests/utilities/data/snappyHexMeshParallelRank2412).
@@ -68,7 +71,7 @@ if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
 fi
-CASES="nb bal h4 s3 local fsb gap zone fsz snap sfeat szb feat"
+CASES="nb bal h4 s3 local fsb gap zone fsz snap sfeat szb feat fsnap"
 
 header() {  # object
     printf '%s\n' '/*--------------------------------*- C++ -*----------------------------------*\' \
@@ -194,6 +197,10 @@ setup() {  # case -> its directory, made
             make_case "$d" 4 hierarchical "2 2 1" "$LIMITS"
             feature_case "$d"
             ;;
+        fsnap)
+            SNAP=true make_case "$d" 3 simple "3 1 1" "$LIMITS"
+            feature_case "$d" 2
+            ;;
         snap | scontrol) SNAP=true make_case "$d" 4 hierarchical "2 2 1" "$LIMITS" ;;
         sfeat)
             SNAP=true make_case "$d" 3 simple "3 1 1" "$LIMITS"
@@ -221,11 +228,11 @@ s = s.replace('nRelaxIter 5; }', 'nRelaxIter 5; nFeatureSnapIter 10; implicitFea
 open(p, 'w').write(s)
 PY
 }
-feature_case() {  # case dir: box.stl and its edges (box.eMesh) at level 3
+feature_case() {  # case dir [level]: box.stl and its edges (box.eMesh) at level 3
     mkdir -p "$1/constant/triSurface"
-    python3 - "$1" << 'PY'
+    python3 - "$1" "${2:-3}" << 'PY'
 import sys
-d = sys.argv[1]
+d, level = sys.argv[1:]
 x0, x1, y0, y1, z0, z1 = -0.43, 0.47, -0.37, 0.39, -0.41, 0.45
 P = {'a': (x0, y0, z0), 'b': (x0, y1, z0), 'c': (x1, y1, z0), 'd': (x1, y0, z0),
      'e': (x0, y0, z1), 'f': (x1, y0, z1), 'g': (x1, y1, z1), 'h': (x0, y1, z1)}
@@ -251,7 +258,8 @@ p = d + '/system/snappyHexMeshDict'
 s = open(p).read()
 s = s.replace('geometry { ball', 'geometry { box.stl { type triSurfaceMesh; name bx; } ball')
 s = s.replace('refinementSurfaces { ball { level (2 2); } }', 'refinementSurfaces { bx { level (2 2); } }')
-s = s.replace('features ();', 'features ( { file "box.eMesh"; level 3; } );')
+s = s.replace('features ();', 'features ( { file "box.eMesh"; level %s; } );' % level)
+s = s.replace('nRelaxIter 5; }', 'nRelaxIter 5; nFeatureSnapIter 10; implicitFeatureSnap false; explicitFeatureSnap true; multiRegionFeatureSnap true; }')
 open(p, 'w').write(s)
 PY
 }
