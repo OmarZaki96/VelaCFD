@@ -20849,8 +20849,16 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                                    out);
                         }
                         // shrinkMesh
-                        // setDisplacementPatchFields: slip patches evaluated, corners.
+                        // setDisplacementPatchFields: slip patches evaluated, corners
+                        // (v2606: then the coupled points combined, smallest wins).
                         slipOthers(disp);
+                        if (layerMinMag && layerCpl.par)
+                            layerCpl.procSync(
+                                disp, nullptr,
+                                [](Vec3& x, const Vec3& y) {
+                                    if (dotV(y, y) < dotV(x, x)) x = y;
+                                },
+                                Vec3{1e15, 1e15, 1e15});
                         std::cout << moverName << " : Moving mesh ...\n";
                         const double savedReduction = errorReduction;
                         std::vector<label> checkFaces(static_cast<std::size_t>(mesh.nFaces()));
