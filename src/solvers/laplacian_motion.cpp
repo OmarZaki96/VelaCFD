@@ -2618,9 +2618,20 @@ std::vector<Vec3> LaplacianMotionImpl<T>::layeredPoints(const PolyMesh& mesh) {
             if (f < mesh.nInternalFaces()) cellFaces[mesh.neighbour[f]].push_back(f);
         }
         for (const LayeredRegion& r : layered_) {
+            // uniformFollow: the mean displacement of the patch's points over
+            // all processors (gAverage of its patchInternalField); a
+            // processor without faces of the patch still moves its region.
             const PointPatch& fp = pointPatches_[static_cast<std::size_t>(r.followPatch)];
-            if (fp.points.empty()) continue;
-            const Vec3 d = pointValues_[static_cast<std::size_t>(fp.points.front())];
+            scalar acc[4] = {0, 0, 0, static_cast<scalar>(fp.points.size())};
+            for (label q : fp.points) {
+                const Vec3& v = pointValues_[static_cast<std::size_t>(q)];
+                acc[0] += v.x;
+                acc[1] += v.y;
+                acc[2] += v.z;
+            }
+            parallel::sum(acc, 4);
+            if (acc[3] == 0) continue;
+            const Vec3 d{acc[0] / acc[3], acc[1] / acc[3], acc[2] / acc[3]};
             for (label c : r.cells) {
                 for (label f : cellFaces[static_cast<std::size_t>(c)]) {
                     const label* v = mesh.face(f);

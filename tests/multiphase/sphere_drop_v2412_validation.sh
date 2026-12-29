@@ -114,9 +114,19 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     (cd "$ofl" && compressibleInterDyMFoam "${local_libs[@]}" > log.compressibleInterDyMFoam 2>&1)
     [ "$(grep -c '^Executing mesh topology update' "$ofl/log.compressibleInterDyMFoam")" = 3 ] ||
         { echo "layers: v2412 did not add the three layers"; exit 1; }
-    rm -rf "${REF:?}"; mkdir -p "$REF/layers"
+    ofp="$WORK/layersParallel_v2412"
+    rm -rf "${ofp:?}"; cp -r "$WORK/layers" "$ofp"
+    (cd "$ofp" && decomposePar > log.decomposePar 2>&1 &&
+        for d in processor*; do cp constant/polyMesh/meshModifiers "$d/constant/polyMesh/"; done &&
+        mpirun --oversubscribe -np 2 compressibleInterDyMFoam "${local_libs[@]}" -parallel > log.compressibleInterDyMFoam 2>&1)
+    [ "$(grep -c '^Executing mesh topology update' "$ofp/log.compressibleInterDyMFoam")" = 3 ] ||
+        { echo "layersParallel: v2412 did not add the three layers"; exit 1; }
+    rm -rf "${REF:?}"; mkdir -p "$REF/layers" "$REF/layersParallel/processor0" "$REF/layersParallel/processor1"
     for f in $FIELDLIST; do gzip -c "$of/$TEND/$f" > "$REF/$f.gz"; done
     for f in $FIELDLIST; do gzip -c "$ofl/$LEND/$f" > "$REF/layers/$f.gz"; done
+    for p in 0 1; do
+        for f in $FIELDLIST; do gzip -c "$ofp/processor$p/$LEND/$f" > "$REF/layersParallel/processor$p/$f.gz"; done
+    done
     echo "reference written to $REF ($WM_PROJECT_VERSION)"
     exit 0
 fi
@@ -125,6 +135,10 @@ ref="$WORK/ref"
 rm -rf "${ref:?}"; mkdir -p "$ref/layers"
 for f in $FIELDLIST; do gunzip -c "$REF/$f.gz" > "$ref/$f"; done
 for f in $FIELDLIST; do gunzip -c "$REF/layers/$f.gz" > "$ref/layers/$f"; done
+for p in 0 1; do
+    mkdir -p "$ref/layersParallel/processor$p"
+    for f in $FIELDLIST; do gunzip -c "$REF/layersParallel/processor$p/$f.gz" > "$ref/layersParallel/processor$p/$f"; done
+done
 
 fail=0
 vela() {  # case-dir
@@ -153,6 +167,72 @@ if vela "$WORK/layers"; then
     fi
 else
     fail=1
+fi
+
+# Decomposed (the tutorial's simple 1 2 1): the layers case on 2
+# processors against OpenFOAM v2412's own decomposed run, processor by
+# processor (v2412's reconstructParMesh crashes on these meshes, so there
+# is no reconstructed reference). Each processor adds its part of the layer
+# (the other's part is empty), deciding on the thickness over both
+# processors, and the processor without sphere faces moves its layered
+# region with the sphere's mean displacement over all processors. The
+# processor meshes must have the same topology as v2412's; the fields agree
+# to ~4e-7 of their largest value over both processors.
+compareProcs() {  # case-dir
+    python3 - "$1" "$ref/layersParallel" "$TOL" $FIELDLIST <<'PY'
+import os
+import sys
+sys.path.insert(0, os.environ["FIELDS_DIR"])
+from compare_fields import read_internal
+case, refdir, tol = sys.argv[1], sys.argv[2], float(sys.argv[3])
+bad = False
+for name in sys.argv[4:]:
+    diff = big = 0.0
+    for p in (0, 1):
+        a = read_internal(f"{case}/processor{p}/0.0002/{name}")
+        b = read_internal(f"{refdir}/processor{p}/{name}")
+        n = max(len(a), len(b))
+        if len(a) not in (1, n) or len(b) not in (1, n):
+            sys.exit(f"{name}: processor{p} has {len(a)} values, the reference {len(b)}")
+        for i in range(n):
+            for u, v in zip(a[min(i, len(a) - 1)], b[min(i, len(b) - 1)]):
+                diff = max(diff, abs(u - v))
+                big = max(big, abs(v))
+    rel = diff / big if big > 0 else diff
+    ok = rel <= tol
+    bad = bad or not ok
+    print(f"  {name}: max |diff| = {diff:.3e} (max |ref| = {big:.3e}, rel {rel:.2e}){'' if ok else '  FAILED'}")
+sys.exit(1 if bad else 0)
+PY
+}
+if command -v mpirun > /dev/null; then
+    c="$WORK/layersParallel"
+    rm -rf "${c:?}"; cp -r "$WORK/layers" "$c"; rm -rf "${c:?}/$LEND" "$c"/log.*
+    # The tutorial's Allrun-parallel links meshModifiers into each processor.
+    if (cd "$c" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        for d in processor*; do cp constant/polyMesh/meshModifiers "$d/constant/polyMesh/"; done &&
+        timeout 1800 mpirun --allow-run-as-root --oversubscribe -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1); then
+        n=$(grep -c "^Layer addition at faceZone top" "$c/log.vela" || true)
+        if [ "$n" != 3 ]; then
+            echo "layersParallel: $n layer additions, expected 3"; fail=1
+        else
+            echo "-- layersParallel"
+            if FIELDS_DIR=$(dirname "$FIELDS") compareProcs "$c"; then echo "layersParallel: PASS"; else
+                echo "layersParallel: FAIL"; fail=1; fi
+            # The tutorial's Allrun-parallel then runs reconstructParMesh and
+            # reconstructPar: the fields at the changed time on the complete
+            # mesh (4580 cells).
+            if (cd "$c" && "$BUILD/vela" reconstructParMesh -latestTime > log.reconstructParMesh 2>&1 &&
+                "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) &&
+                [ "$(python3 -c "import sys; sys.path.insert(0, '$(dirname "$FIELDS")'); from compare_fields import read_internal; print(len(read_internal('$c/$LEND/U')))")" = 4580 ]; then
+                echo "layersParallel reconstructed: PASS"
+            else
+                echo "layersParallel reconstructed: FAIL"; tail -3 "$c/log.reconstructPar"; fail=1
+            fi
+        fi
+    else
+        echo "layersParallel: decomposed run failed"; tail -5 "$c/log.vela"; fail=1
+    fi
 fi
 
 control() {  # sed-expression file label

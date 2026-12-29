@@ -1966,9 +1966,6 @@ void IncompressibleSolver::createLayerTopology() {
         io::refuse("dynamicMesh", "dynamicMotionSolverTopoFvMesh with the " + motion_->solver() +
                                       " motion solver is not supported yet (displacementLayeredMotion is)");
     }
-    if (parallel::active()) {
-        io::refuse("dynamicMesh", "dynamicMotionSolverTopoFvMesh in a decomposed run is not supported yet");
-    }
     std::string file = case_.meshDir() + "/meshModifiers";
     if (!io::fileExists(file)) file = case_.dataDir() + "/constant/polyMesh/meshModifiers";
     auto l = std::make_shared<LayerTopology>();

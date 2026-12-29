@@ -6101,7 +6101,13 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 bool splitAmi = false;
                 if (io::fileExists((pt / "polyMesh/faces").string())) splitAmi = esi24r && splitAmiTime(t, tdir);
                 if (!splitAmi && io::fileExists((pt / "polyMesh/faces").string()) && t != meshInst) {
-                    if (!of13) io::refuse(tool, "processor meshes with a changed topology at time " + t);
+                    // v2412 (processorMeshes::readUpdate, mesh.readUpdate):
+                    // the processor meshes and their addressing at this
+                    // time, and the complete mesh reconstructParMesh wrote.
+                    if (!of13 && !(esi24r && io::fileExists((tdir / "polyMesh/faces").string()) &&
+                                   io::fileExists((pt / "polyMesh/cellProcAddressing").string())))
+                        io::refuse(tool, "processor meshes with a changed topology at time " + t +
+                                             " (run reconstructParMesh first)");
                     // domainDecomposition::readUpdateReconstruct: the meshes at
                     // this time, the complete one rebuilt from the processors'.
                     meshInst = t;
