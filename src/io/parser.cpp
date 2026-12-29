@@ -530,7 +530,14 @@ bool readHeader(Lexer& lexer, FileHeader& header) {
     header.format = d.getOrDefault<std::string>("format", "ascii");
     header.className = d.getOrDefault<std::string>("class", "");
     header.object = d.getOrDefault<std::string>("object", "");
-    header.location = d.getOrDefault<std::string>("location", "");
+    // OpenFOAM never reads the location entry, so any tokens are accepted
+    // there (hotBoxes' Allrun.pre rewrites "wallFilm" inside it, leaving
+    // "0/region0_to_"(region0_to.*)"Region_masterRegion").
+    try {
+        header.location = d.getOrDefault<std::string>("location", "");
+    } catch (const ParseError&) {
+        header.location.clear();
+    }
     header.arch = d.getOrDefault<std::string>("arch", "");
     header.note = d.getOrDefault<std::string>("note", "");
 
