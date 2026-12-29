@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gate of OpenFOAM 13's XiFluid engine2Valve2D tutorial run
+# decomposed (4 processors) against a stored OpenFOAM 13 run: the
+# multiValveEngine mover (valve and piston distances over the whole mesh),
+# the meshToMesh topology changer (the mesh of crank angle 0 swapped in at
+# the first step: every processor's new mesh from decomposePar -mesh 0, the
+# fields mapped on the undecomposed meshes, the non-conformal couples across
+# processors stitched again), the flowRateInletVelocity turbulentBL profile
+# (wall distance over the whole patch), the zonesGenerator ignition zone of
+# the case's constant directory, and the uniformTotalPressure table of
+# crank-angle time as decomposePar writes it (no units: arguments in the
+# user time). Two steps of 0.001 CAD (stored case: the tutorial's meshes
+# after Allmesh, decomposed by OpenFOAM 13, the tutorial's function objects
+# left out).
+# Must-fail control: engine speed 500 -> 550 rpm.
+#
+# Usage: tests/io/foundation_xi_engine_parallel_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "foundation_xi_engine_parallel_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: foundation_xi_engine_parallel_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+DATA="$HERE/data/foundationXiEngineParallel"
+FIELDS="$HERE/../solvers/compare_fields.py"
+TOL=${VELA_XI_ENGINE_PAR_TOL:-1e-8}
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+
+ref() {  # dir: the stored reference fields, unpacked
+    for p in 0 1 2 3; do
+        mkdir -p "$1/processor$p"
+        for g in "$DATA/ref/processor$p"/*.gz; do
+            gunzip -c "$g" > "$1/processor$p/$(basename "$g" .gz)"
+        done
+    done
+}
+
+run() {  # dir [rpm]
+    rm -rf "${1:?}"
+    mkdir -p "$1"
+    tar -xzf "$DATA/case.tgz" -C "$1"
+    if [ -n "${2:-}" ]; then
+        sed -i "s/omega           500 \[rpm\];/omega           $2 [rpm];/" "$1/system/controlDict"
+        grep -q "omega           $2 \[rpm\];" "$1/system/controlDict" || { echo "no omega"; exit 1; }
+    fi
+    (cd "$1" && OMP_NUM_THREADS=1 $MPIRUN -np 4 "$BUILD/vela" -parallel > log.vela 2>&1) ||
+        { tail -20 "$1/log.vela"; echo "FAIL: vela -parallel ($1)"; exit 1; }
+    grep -q '^End' "$1/log.vela" || { echo "FAIL: no End ($1)"; exit 1; }
+}
+
+compare() {  # dir: 0 when every processor's fields match
+    local ok=0
+    for p in 0 1 2 3; do
+        python3 "$FIELDS" "$1/processor$p/0.002" "$WORK/ref/processor$p" "$TOL" U p T k omega phi || ok=1
+    done
+    return $ok
+}
+
+ref "$WORK/ref"
+run "$WORK/case"
+compare "$WORK/case" || { echo "FAIL: decomposed engine2Valve2D differs from OpenFOAM 13"; exit 1; }
+echo "PASS: decomposed engine2Valve2D (4 processors, mesh swap) matches OpenFOAM 13 (rtol $TOL)"
+
+run "$WORK/control" 550
+if compare "$WORK/control" > /dev/null; then
+    echo "FAIL: control (550 rpm) matched the 500 rpm reference"
+    exit 1
+fi
+echo "PASS: control (550 rpm) differs"

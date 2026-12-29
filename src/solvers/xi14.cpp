@@ -395,8 +395,10 @@ bool XiSolver::igniting14(const Ign14& g, double duration) const {
     return r > -0.5 * dt && r < std::max(duration, 0.5 * dt);
 }
 
-bool XiSolver::ignited14() const {
-    const double t = time_->value(), dt = time_->deltaT();
+bool XiSolver::ignited14() const { return ignited14At(time_->value()); }
+
+bool XiSolver::ignited14At(double t) const {
+    const double dt = time_->deltaT();
     for (const Ign14& g : ign14_)
         if (g.always || t - g.start > -0.5 * dt) return true;
     return false;
@@ -1188,6 +1190,16 @@ void XiSolver::burn14(bool finalIter) {
 
 void XiSolver::thermophysicalPredictor14(bool finalIter) {
     if (predictTransport14_) correctAlphat14();  // thermophysicalTransportPredictor()
+    if (!restartChecked14_) {
+        // XiFluid's constructor: a restart (start time != beginTime) that
+        // is already ignited at the start time keeps the burnt gas as read
+        // (no h.b = h.u + hf_u - hf_b initialisation).
+        restartChecked14_ = true;
+        const double start = startTimeValue_, begin = time_->beginTime();
+        if (std::abs(start - begin) > 1e-12 * std::max(std::abs(start), 1.0) &&
+            ignited14At(time_->value() - time_->deltaT()))
+            ignited14_ = true;
+    }
     const bool ignitedNow = ignited14();
     if (!ignitedNow && !ignited14_) {
         // Before ignition: alphaPhiu = phi, alphaPhib = 0, the unburnt gas

@@ -32,7 +32,8 @@
 #                    mesh, own dictionaries), 3 steps; rotatingSquareLimited
 #                    the same with limitedLinear, 2 steps; rotatingSquareSymmetry
 #                    with the walls a symmetry patch, 3 steps;
-#                    rotatingSquareRestart: 1 step, then 2 restarted from it
+#                    rotatingSquareRestart: 1 step, then 2 restarted from it;
+#                    rotatingSquareCN(Restart): Crank-Nicolson + cellCoBlended
 # (The tutorial meshes: on coarser ones acceptors tie between donors.)
 # The listed fields must agree within 1e-8 of their largest reference value
 # (they agree to ~1e-11). VelaCFD runs with -strict.
@@ -222,10 +223,10 @@ check "$C" 0.003 U p cellTypes
 # setting a hole value. It has POROUS cells, holes that become calculated
 # cells, a moving wall around the hole and acceptors that are donors of
 # other acceptors.
-# rotatingSquare case divScheme nSteps
+# rotatingSquare case divScheme nSteps [ddtScheme]
 RSQ_MESH="$REF/rotatingSquareMesh"
 rotatingSquare() {
-local c=$1 div=$2 n=$3 end
+local c=$1 div=$2 n=$3 ddt=${4:-Euler} end
 end=$(python3 -c "print(repr(0.02 * $n))")
 rm -rf "$c"
 mkdir -p "$c/constant/polyMesh" "$c/system" "$c/0"
@@ -249,7 +250,7 @@ adjustTimeStep no;
 EOF
 } > "$c/system/controlDict"
 { rsqHeader dictionary fvSchemes; cat <<EOF
-ddtSchemes { default Euler; }
+ddtSchemes { default $ddt; }
 gradSchemes { default Gauss linear; }
 divSchemes
 {
@@ -372,22 +373,61 @@ if [ "${MAKE_REFERENCE:-0}" != 1 ]; then
     fi
 fi
 
-# The same on 2 processors, against the same v2412 results: holes next to
-# live cells copy their value on one processor only (the ghost exchange
-# after it must run on every processor).
-if [ "${MAKE_REFERENCE:-0}" != 1 ] && command -v mpirun > /dev/null; then
+# The same on 2 processors, against v2412's own 2-processor run (which
+# differs from its serial one by 2e-2). Decomposed, v2412 computes the
+# processor values of field operations patch by patch (rAU, HbyA, the
+# viscous stress miss the acceptor passes), keeps U's and p's processor
+# values from the solve through the hole copy and the next mesh update, and
+# its segregated vector solve adds the stale processor values as a source.
+# The second case has no hole value (holes keep their own value).
+# MAKE_REFERENCE runs v2412 on VelaCFD's decomposition (v2412's own
+# decomposePar wants values on the overset patches; the result is the same).
+# Control: VELA_OVERSET_PROCESSOR_FRESH=1 (fresh processor values) fails.
+if command -v mpirun > /dev/null; then
     MPIRUN=${MPIRUN:-mpirun --oversubscribe}
     [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
-    D="$WORK/rotatingSquareParallel"
-    echo "== rotatingSquareParallel"
-    rotatingSquare "$D" "Gauss linear" 3
-    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
-        'numberOfSubdomains 2;' 'method simple;' 'coeffs { n (2 1 1); }' > "$D/system/decomposeParDict"
-    (cd "$D" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
-        OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
-        "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
-        { echo "decomposed vela failed in $D"; tail -20 "$D"/log.*; exit 1; }
-    CHECK_NAME=rotatingSquare check "$D" 0.06 U p cellTypes
+    rsqParallel() {
+        local d=$1 name=$2
+        shift 2
+        (cd "$d" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1) ||
+            { echo "decomposePar failed in $d"; tail -20 "$d/log.decomposePar"; exit 1; }
+        if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
+            (cd "$d" && bash -c "source '$OF2412' >/dev/null 2>&1 && $MPIRUN -np 2 overPimpleDyMFoam -parallel &&
+                reconstructPar -latestTime" > log.of 2>&1 < /dev/null) ||
+                { echo "v2412 failed in $d"; tail -20 "$d/log.of"; exit 1; }
+        else
+            (cd "$d" && env "$@" OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+                "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+                { echo "decomposed vela failed in $d"; tail -20 "$d"/log.*; exit 1; }
+        fi
+        CHECK_NAME=$name check "$d" 0.06 U p cellTypes
+    }
+    for variant in holeValue ownValue; do
+        D="$WORK/rotatingSquareParallel-$variant"
+        echo "== rotatingSquareParallel ($variant)"
+        rotatingSquare "$D" "Gauss linear" 3
+        [ $variant = ownValue ] && sed -i 's/ setHoleCellValue true; holeCellValue (0.5 0.25 0);//' "$D/0/U"
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+            'numberOfSubdomains 2;' 'method simple;' 'coeffs { n (2 1 1); }' > "$D/system/decomposeParDict"
+        rsqParallel "$D" "rotatingSquareParallel-$variant"
+    done
+    if [ "${MAKE_REFERENCE:-0}" != 1 ]; then
+        D="$WORK/rotatingSquareParallel-control"
+        echo "== rotatingSquareParallel control (fresh processor values, must fail)"
+        rotatingSquare "$D" "Gauss linear" 3
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+            'numberOfSubdomains 2;' 'method simple;' 'coeffs { n (2 1 1); }' > "$D/system/decomposeParDict"
+        SAVED=$FAILED
+        FAILED=0
+        rsqParallel "$D" "rotatingSquareParallel-holeValue" VELA_OVERSET_PROCESSOR_FRESH=1
+        if [ $FAILED = 0 ]; then
+            echo "  control: PASSED BUT SHOULD FAIL"
+            FAILED=1
+        else
+            echo "  control: fails as it should"
+            FAILED=$SAVED
+        fi
+    fi
 fi
 
 # limitedLinear limits on magSqr(U), a field result that v2412 interpolates
@@ -397,6 +437,29 @@ echo "== rotatingSquareLimited"
 rotatingSquare "$C" "Gauss limitedLinear 1" 2
 run "$C" overPimpleDyMFoam
 check "$C" 0.04 U p cellTypes
+
+# Crank-Nicolson with cellCoBlended (linearUpwind below Co 1, upwind above
+# 10), 3 steps, then the same restarted after its first step. v2412:
+# fvc::surfaceIntegrate of the explicit correction and fvc::surfaceSum of
+# cellCoBlended's Courant number build fields, so both take donor values
+# at the acceptors; Crank-Nicolson's ddt0 and meshPhiCN_0 advance once per
+# step (evaluate() sets their time index); the mesh update interpolates U's
+# old-old level always and ddt0(U) once it exists (not in a run's first
+# step, a restart reads it at the first momentum equation); the moving
+# wall takes its velocity at every overset move.
+C="$WORK/rotatingSquareCN"
+echo "== rotatingSquareCN"
+rotatingSquare "$C" "Gauss cellCoBlended 1 linearUpwind grad(U) 10 upwind" 3 "CrankNicolson 1"
+run "$C" overPimpleDyMFoam
+check "$C" 0.06 U p cellTypes
+C="$WORK/rotatingSquareCNRestart"
+echo "== rotatingSquareCNRestart"
+rotatingSquare "$C" "Gauss cellCoBlended 1 linearUpwind grad(U) 10 upwind" 1 "CrankNicolson 1"
+run "$C" overPimpleDyMFoam
+sed -i 's/^startFrom .*/startFrom latestTime;/; s/^endTime .*/endTime 0.06;/; s/^writeInterval .*/writeInterval 1;/' \
+    "$C/system/controlDict"
+run "$C" overPimpleDyMFoam
+check "$C" 0.06 U p cellTypes
 
 # The walls as a symmetry patch: HbyA is a copy of U assigned rAU*H, so the
 # symmetry condition evaluates and carries no normal flux.

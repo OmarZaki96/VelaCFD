@@ -1411,6 +1411,12 @@ const PolyMesh& Case::readMesh(bool validate) {
             fs::path zg = fs::path(dataDir_) / "constant";
             if (!region_.empty()) zg /= region_;
             zg /= "zonesGenerator";
+            // (a decomposed case: the case's constant directory)
+            if (!fs::exists(zg) && dataDir_ != dir_) {
+                zg = fs::path(dir_) / "constant";
+                if (!region_.empty()) zg /= region_;
+                zg /= "zonesGenerator";
+            }
             if (fs::exists(zg)) {
                 ParseOptions po;
                 po.caseDir = dataDir_;
@@ -1438,40 +1444,41 @@ std::string fieldPath(const std::string& dir, const std::string& region, const s
 }
 }  // namespace
 
-namespace {
-// OpenFOAM 13 and 14 write the Crank-Nicolson scheme's state under the
-// scheme's name (typedName): CrankNicolson:ddt0(U),
-// CrankNicolson:ddtCorrDdt0(phi).
-std::string crankNicolsonStateName(const std::string& name) {
-    if (foundationDialect() && (name.rfind("ddt0(", 0) == 0 || name.rfind("ddtCorrDdt0(", 0) == 0))
-        return "CrankNicolson:" + name;
-    return std::string();
-}
-}  // namespace
-
-std::string Case::storedFieldName(const std::string& name, const std::string& time) const {
-    const CaseOverlay* o = caseOverlay();
-    auto exists = [&](const std::string& n) {
-        return fileExists(o && o->time.name == time ? o->fieldDir + "/" + n : fieldPath(dataDir_, region_, time, n));
-    };
-    if (exists(name)) return name;
-    const std::string cn = crankNicolsonStateName(name);
-    if (!cn.empty() && exists(cn)) return cn;
+std::string restartFileName(const std::string& name) {
+    if (!foundationDialect()) return name;
+    if (name.rfind("ddt0(", 0) == 0 || name.rfind("ddtCorrDdt0(", 0) == 0) return "CrankNicolson:" + name;
+    if (name == "meshPhiCN_0") return "CrankNicolson:meshPhi0";
+    // twoPhaseSolver's alphaPhi.<phase1> (READ_IF_PRESENT, AUTO_WRITE): the
+    // flux that v1912 keeps as alphaPhi0.<phase1>.
+    if (name.rfind("alphaPhi0.", 0) == 0) return "alphaPhi." + name.substr(10);
+    if (name == "V0") return "Vc0";
+    if (name == "V00") return "Vc00";
     return name;
 }
 
+namespace {
+// The file of a field: the restart name (restartFileName) when that file
+// exists, else the name itself (restarts that earlier Vela versions wrote).
+std::string fieldFile(const std::string& dir, const std::string& name) {
+    const std::string r = restartFileName(name);
+    if (r != name && fileExists(dir + "/" + r)) return dir + "/" + r;
+    return dir + "/" + name;
+}
+}  // namespace
+
 bool Case::hasField(const std::string& name, const std::string& time) const {
-    const std::string stored = storedFieldName(name, time);
-    if (const CaseOverlay* o = caseOverlay(); o && o->time.name == time) return fileExists(o->fieldDir + "/" + stored);
-    return fileExists(fieldPath(dataDir_, region_, time, stored));
+    if (const CaseOverlay* o = caseOverlay(); o && o->time.name == time)
+        return fileExists(fieldFile(o->fieldDir, name));
+    return fileExists(fieldFile(fs::path(fieldPath(dataDir_, region_, time, name)).parent_path().string(), name));
 }
 
 FieldData Case::readField(const std::string& name, const std::string& time) const {
     if (!meshRead_) throw ParseError("Case::readField: read the mesh first");
     const CaseOverlay* o = caseOverlay();
-    const std::string stored = storedFieldName(name, time);
     const std::string path =
-        o && o->time.name == time ? o->fieldDir + "/" + stored : fieldPath(dataDir_, region_, time, stored);
+        o && o->time.name == time
+            ? fieldFile(o->fieldDir, name)
+            : fieldFile(fs::path(fieldPath(dataDir_, region_, time, name)).parent_path().string(), name);
     FieldData f = io::readField(path, &extras_.patches, &patchSizes_, -1, parse_);
     // OpenFOAM names a field by its file (the IOobject), whatever the
     // header's `object` says (condensatingVessel's 0/U has `object U.air;`).
@@ -1526,13 +1533,13 @@ void Case::writeTime(double t, const std::vector<const FieldData*>& fields, cons
     fs::create_directories(dir, ec);
     if (ec) throw ParseError("cannot create directory " + dir.string() + ": " + ec.message());
     for (const FieldData* f : fields) {
-        const std::string cn = crankNicolsonStateName(f->name);
-        if (cn.empty()) {
+        const std::string fn = restartFileName(f->name);
+        if (fn == f->name) {
             writeField((dir / f->name).string(), *f, tn, opts);
         } else {
-            FieldData named = *f;
-            named.name = cn;
-            writeField((dir / cn).string(), named, tn, opts);
+            FieldData g = *f;
+            g.name = fn;
+            writeField((dir / fn).string(), g, tn, opts);
         }
     }
 

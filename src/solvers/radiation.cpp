@@ -1317,8 +1317,6 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
     if (beam_) {
         // v1912 solarCalculator: the sun direction and the direct normal
         // irradiance of the beam that enters through transparent patches.
-        if (parallel::active())
-            io::refuse("radiation", "fvDOM useExternalBeam in decomposed runs is not supported yet");
         if (nD != 3) throw std::runtime_error("fvDOMCoeffs: the external beam needs a 3-D mesh");
         spectral_ = fc->get<std::vector<double>>("spectralDistribution");
         double sum = 0;
