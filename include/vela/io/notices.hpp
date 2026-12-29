@@ -97,10 +97,12 @@ public:
 
     // Print notices not printed yet. `all` includes defaulted and quiet
     // notices; otherwise they are only counted. Returns the number printed.
-    std::size_t print(std::ostream& os, bool all);
+    // countHidden false: no line counting the hidden ones.
+    std::size_t print(std::ostream& os, bool all, bool countHidden = true);
     // One-line summary of everything recorded (for the end of the log).
-    // Prints notices raised after the last report (to stderr, as report
-    // does), then the counts.
+    // Prints notices raised after the last report that a report would show
+    // (to stderr, as report does; late defaulted keywords are not counted
+    // again), then the counts.
     void printSummary(std::ostream& os);
 
     // Number of notices that `-strict` turns into an error (ignored and
