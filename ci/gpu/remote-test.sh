@@ -19,6 +19,10 @@ command -v ctest >/dev/null || pkgs="$pkgs cmake"
 command -v c++ >/dev/null || pkgs="$pkgs g++"
 # A build with MPI (gate runs) needs Open MPI's runtime and mpirun.
 ldd /opt/vela/build/vela 2>/dev/null | grep -q 'libmpi.*not found' && pkgs="$pkgs openmpi-bin"
+# decomposePar's scotch method (a gate build links Scotch).
+ldd /opt/vela/build/vela 2>/dev/null | grep -q 'scotch.*not found' && pkgs="$pkgs libscotch-dev"
+# Gate scripts make blockMesh dictionaries with m4 (mixerVessel2D and others).
+[ -z "${GATES:-}" ] || command -v m4 >/dev/null || pkgs="$pkgs m4"
 if [ -n "$pkgs" ]; then
   echo "== Installing$pkgs"
   $SUDO apt-get update -qq && $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $pkgs >/dev/null

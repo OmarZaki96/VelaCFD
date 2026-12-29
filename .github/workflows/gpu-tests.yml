@@ -48,6 +48,10 @@ on:
         type: number
         required: false
         default: 0
+      max_cost:
+        description: "With gates: dollars the pod may cost; the gate deadline and the run's time limit are cut to fit the pod's hourly price at launch"
+        required: false
+        default: "1"
       gate_logs:
         description: "With gates: print the first N lines of each solver log of a failing gate"
         required: false
@@ -133,7 +137,7 @@ jobs:
         run: |
           apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev
           # gates: decomposed gate cases run with mpirun on the pod's GPU.
-          if [ -n "$GATES" ]; then apt-get install -y -qq --no-install-recommends libopenmpi-dev openmpi-bin; fi
+          if [ -n "$GATES" ]; then apt-get install -y -qq --no-install-recommends libopenmpi-dev openmpi-bin libscotch-dev; fi
       - name: Configure and build
         run: |
           # Fixed path so the build tree works unchanged on the GPU pod.
@@ -165,7 +169,11 @@ jobs:
         if: steps.count.outputs.ntests != '0'
         run: |
           dirs="src build"; [ -s /opt/vela/cases/cases.txt ] && dirs="$dirs cases"
-          tar -C /opt/vela -czf vela-build.tgz $dirs
+          # Objects and static libraries stay behind (5-6 GB): the pod needs only
+          # the executables, the test files and the sources (gate scripts, the
+          # coded-code header). Copying the whole tree took 28-40 min of pod time.
+          tar -C /opt/vela --exclude='*.o' --exclude='*.a' --exclude='*.o.d' -czf vela-build.tgz $dirs
+          ls -l vela-build.tgz
       - uses: actions/upload-artifact@v4
         if: steps.count.outputs.ntests != '0'
         with:
@@ -311,6 +319,7 @@ jobs:
             read -r id cost pname <<< "$out"
             echo "id=$id" >> "$GITHUB_OUTPUT"
             echo "Launched RunPod pod $id: $pname at \$$cost/hr"
+            echo "COST_PER_HR=$cost" >> "$GITHUB_ENV"; echo "LAUNCH_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
             read -r user ip port < <($RP wait "$id" 900)
             [ -n "${port:-}" ] || { echo "::error::no SSH endpoint for pod $id"; exit 1; }
             echo "::add-mask::$ip"; [ ${#port} -lt 4 ] || echo "::add-mask::$port"
@@ -363,9 +372,23 @@ jobs:
           GATES_DEADLINE: ${{ needs.build.outputs.deadline_seconds }}
           REMOTE_TIMEOUT: ${{ needs.build.outputs.remote_seconds || '3300' }}
           PKG_MPI: ${{ inputs.package_mpi }}
+          MAX_COST: ${{ inputs.max_cost || '1' }}
         run: |
           $SCP vela-build.tgz ci/gpu/remote-test.sh "$DEST:/tmp/"
           [ ! -f of-cache.tgz ] || $SCP of-cache.tgz "$DEST:/tmp/"
+          # Gate runs: fit the pod's whole life to max_cost at the launch
+          # price. Leave 15 minutes after the deadline (one gate's timeout and
+          # the summary) and 3 for fetching and terminating.
+          if [ -n "$GATES" ] && [ -n "${COST_PER_HR:-}" ]; then
+            budget=$(python3 -c "print(int(float('$MAX_COST') / float('$COST_PER_HR') * 3600))")
+            left=$((budget - ($(date +%s) - LAUNCH_EPOCH) - 180))  # after the copies
+            echo "Pod at \$$COST_PER_HR/h, max_cost \$$MAX_COST: $((left / 60)) min left for the run"
+            [ "$left" -gt 1200 ] || { echo "::error::max_cost \$$MAX_COST leaves under 20 minutes at \$$COST_PER_HR/h; not running"; exit 1; }
+            [ "$REMOTE_TIMEOUT" -le "$left" ] || REMOTE_TIMEOUT=$left
+            d=$((left - 900 - 300))
+            if [ -z "$GATES_DEADLINE" ] || [ "$GATES_DEADLINE" -gt "$d" ]; then GATES_DEADLINE=$d; fi
+            echo "Gate deadline $((GATES_DEADLINE / 60)) min, run limit $((REMOTE_TIMEOUT / 60)) min"
+          fi
           ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH \
             "PROFILE='$PROFILE' CTEST_ARGS='${{ inputs.ctest_args }}' GATES='$GATES' GATE_LOGS='${{ inputs.gate_logs || 0 }}' PKG_MPI='$PKG_MPI' GATES_DEADLINE='$GATES_DEADLINE' timeout $REMOTE_TIMEOUT bash /tmp/remote-test.sh"
 
