@@ -887,9 +887,11 @@ int runRegionPasses(const std::vector<std::string>& argv, const Args& a, bool de
             for (std::size_t i = 2; i + 1 < S.size(); ++i) std::cout << pre(r) << S[i] << "\n";
             std::cout << glob << "\n";
         }
-        // OpenFOAM 13 reconstructPar: then the time's own uniform directory
-        // (processor0's), copied into the case.
-        if (!decompose && io::foundationDialect()) {
+        // OpenFOAM 13/14: then the time's own uniform directory and each
+        // region's, in region order: reconstructPar copies processor0's
+        // into the case, decomposePar links (or with -copyUniform or a
+        // distributed case copies) the case's into every processor.
+        if (io::foundationDialect()) {
             const std::string& head = segs[0][k][0];
             std::string t = head.substr(std::string("Time = ").size());
             for (const char* u : {"CAD", "s"})
@@ -899,10 +901,41 @@ int runRegionPasses(const std::vector<std::string>& argv, const Args& a, bool de
                 }
             const fs::path root(a.caseDir);
             std::error_code ec;
-            if (!t.empty() && fs::is_directory(root / "processor0" / t / "uniform", ec)) {
-                std::cout << glob << "Collecting uniform files\n" << glob << "\n";
-                copyDir(root / "processor0" / t / "uniform", root / t / "uniform");
+            int nProcs = 0;
+            while (fs::is_directory(root / ("processor" + std::to_string(nProcs)), ec)) ++nProcs;
+            bool copy = a.copyUniform;
+            if (decompose && !copy) {
+                io::ParseOptions po;
+                po.caseDir = a.caseDir;
+                const fs::path dd = root / "system" / "decomposeParDict";
+                if (io::fileExists(dd.string()))
+                    copy = io::readDictionary(dd.string(), po).getOrDefault<bool>("distributed", false);
             }
+            // rel: "" for the time's own directory, else the region's.
+            auto uniform = [&](const std::string& rel, const std::string& prefix) {
+                const fs::path from = rel.empty() ? fs::path(t) / "uniform" : fs::path(t) / rel / "uniform";
+                if (t.empty()) return;
+                if (!decompose) {
+                    if (!fs::is_directory(root / "processor0" / from, ec)) return;
+                    std::cout << prefix << "Collecting uniform files\n" << glob << "\n";
+                    copyDir(root / "processor0" / from, root / from);
+                    return;
+                }
+                if (!fs::is_directory(root / from, ec)) return;
+                std::cout << prefix << "Distributing uniform files\n" << glob << "\n";
+                for (int p = 0; p < nProcs; ++p) {
+                    const fs::path pt = root / ("processor" + std::to_string(p)) / from;
+                    fs::create_directories(pt.parent_path(), ec);
+                    if (fs::exists(pt, ec) || fs::is_symlink(pt, ec)) continue;
+                    if (copy)
+                        copyDir(root / from, pt);
+                    else
+                        fs::create_directory_symlink((rel.empty() ? fs::path("../..") : fs::path("../../..")) / from,
+                                                     pt, ec);
+                }
+            };
+            uniform("", glob);
+            for (std::size_t r = 0; r < names.size(); ++r) uniform(names[r], pre(r));
         }
     }
     std::cout << glob << "End\n" << glob << "\n";
@@ -4762,9 +4795,11 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     if (!a.region.empty()) io::refuse(tool, "Lagrangian fields of a region");
                     decomposeLagrangian13(tdir, t, root, mesh, procs, opts, tool);
                 }
-                if (fs::is_directory(tdir / "uniform", ec) && !a.region.empty())
+                // (A region's uniform directory: -allRegions distributes it
+                // after the regions' fields.)
+                if (fs::is_directory(tdir / "uniform", ec) && !a.region.empty() && a.regionOption)
                     io::refuse(tool, "uniform files of a region");
-                if (fs::is_directory(tdir / "uniform", ec)) {
+                if (fs::is_directory(tdir / "uniform", ec) && a.region.empty()) {
                     // decomposeUniform: copied with -copyUniform or a
                     // distributed case, else linked ("../../<time>/uniform").
                     std::cout << "Distributing uniform files\n";
@@ -6488,7 +6523,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 // order of its object table.
                 std::set<std::string> clouds;
                 for (int p = 0; p < nProcs; ++p)
-                    for (const auto& e : fs::directory_iterator(procDir(p) / t / "lagrangian", ec))
+                    for (const auto& e : fs::directory_iterator(procDir(p) / t / rdir / "lagrangian", ec))
                         if (e.is_directory(ec)) clouds.insert(e.path().filename().string());
                 for (const std::string& cloudName : clouds) {
                     // OpenFOAM 13 writes the coordinates as positions
@@ -6501,13 +6536,13 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     };
                     bool any = false, barycentricPositions = false;
                     for (int p = 0; p < nProcs && !any; ++p) {
-                        const std::string c = coordPath(procDir(p) / t / "lagrangian" / cloudName);
+                        const std::string c = coordPath(procDir(p) / t / rdir / "lagrangian" / cloudName);
                         any = !c.empty();
                         barycentricPositions = any && fs::path(c).filename() == "positions";
                     }
                     if (!any) continue;
                     std::cout << "Reconstructing lagrangian fields for cloud " << cloudName << "\n";
-                    const std::string loc = t + "/lagrangian/" + cloudName;
+                    const std::string loc = t + (a.region.empty() ? "" : "/" + a.region) + "/lagrangian/" + cloudName;
                     const fs::path outDir = tdir / "lagrangian" / cloudName;
                     fs::create_directories(outDir, ec);
                     cloud::ListFile coords;
@@ -6515,7 +6550,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     std::vector<std::string> names;  // other files, in order of first appearance
                     std::map<std::string, cloud::ListFile> joined;
                     for (int p = 0; p < nProcs; ++p) {
-                        const fs::path cdir = procDir(p) / t / "lagrangian" / cloudName;
+                        const fs::path cdir = procDir(p) / t / rdir / "lagrangian" / cloudName;
                         const std::string cpath = coordPath(cdir);
                         if (!cpath.empty()) {
                             cloud::ListFile c = cloud::readList(cpath);
@@ -6568,7 +6603,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                         // table as large as that list.
                         std::vector<std::string> objects{"positions"};
                         for (int p = 0; p < nProcs; ++p) {
-                            const fs::path cdir = procDir(p) / t / "lagrangian" / cloudName;
+                            const fs::path cdir = procDir(p) / t / rdir / "lagrangian" / cloudName;
                             if (coordPath(cdir).empty()) continue;
                             objects.clear();
                             for (const auto& e : fs::directory_iterator(cdir, ec))
@@ -6649,9 +6684,11 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     reconstructLagrangian13(ptd, tdir, t, mesh, ca, fa, pn, a.lagrangianFields, opts, tool);
                 }
                 if (!a.noLagrangian) reconstructClouds();
-                if (fs::is_directory(pt / "uniform", ec) && !a.region.empty())
+                // (A region's uniform directory: -allRegions collects it
+                // after the regions' fields.)
+                if (fs::is_directory(pt / "uniform", ec) && !a.region.empty() && a.regionOption)
                     io::refuse(tool, "uniform files of a region");
-                if (fs::is_directory(pt / "uniform", ec)) {
+                if (fs::is_directory(pt / "uniform", ec) && a.region.empty()) {
                     std::cout << "Collecting uniform files\n";
                     // reconstructUniform copies the directory into the time
                     // directory, or as it when there is none yet.

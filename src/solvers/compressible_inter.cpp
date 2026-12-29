@@ -622,7 +622,13 @@ void CompressibleInterSolver::extraWriteData(std::vector<io::FieldData>& data) c
     data.push_back(thermo1_->TwriteData());
     data.push_back(thermo2_->TwriteData());
     data.push_back(toFieldData(*rho_, dimensions(1, -3, 0), "calculated"));
-    if (foundation_) data.push_back(cellFieldData<scalar>(*ctx_, "vDot", dimensions(0, 0, -1), dgdt_.toHost(), {}));
+    if (foundation_) {
+        // OpenFOAM 13/14 keep vDot as a DimensionedField: no boundary.
+        io::FieldData d = cellFieldData<scalar>(*ctx_, "vDot", dimensions(0, 0, -1), dgdt_.toHost(), {});
+        d.className = "volScalarField::Internal";
+        d.patches.clear();
+        data.push_back(std::move(d));
+    }
     if (staticUf_) data.push_back(toFieldData(*ctx_, "Uf", Uf_, dimensions(0, 1, -1)));
     phaseTransportWriteData(data);
     if (vofMelting_)

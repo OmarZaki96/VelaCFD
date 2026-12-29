@@ -11,6 +11,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "vela/io/case.hpp"
 #include "vela/io/parser.hpp"
 
 namespace vela::utilities::cloud {
@@ -412,8 +413,15 @@ std::string listText(const ListFile& f, const std::string& location, const io::W
         if (!type.empty()) cls = type + (o.binary ? "FieldCompactField" : "FieldField");
     }
     std::string s = io::fileHeader(cls, location, f.object, h);
-    s += '\n';
     const bool cloudForm = f.kind == ListFile::Kind::coordinates || f.kind == ListFile::Kind::positions;
+    const bool uniformList = f.uniformForm && !o.binary && f.kind == ListFile::Kind::plain && f.size() > 1 &&
+                             std::equal(f.s.begin(), f.s.end() - f.nScalar, f.s.begin() + f.nScalar) &&
+                             std::equal(f.l.begin(), f.l.end() - f.nLabel, f.l.begin() + f.nLabel);
+    // OpenFOAM 13/14: positions and a uniform list follow the header after
+    // one blank line (v1912 two), and a uniform list is followed by one
+    // (v1912 two).
+    const bool foundation = io::foundationDialect() && (cloudForm || uniformList);
+    if (!foundation) s += '\n';
     if (f.kind == ListFile::Kind::compact && !o.binary) {
         const std::size_t n = f.size();
         s += std::to_string(n) + "\n(\n";
@@ -433,12 +441,11 @@ std::string listText(const ListFile& f, const std::string& location, const io::W
         off.l = f.offsets.empty() ? std::vector<long long>{0} : f.offsets;
         writeElements(s, off, 0, off.l.size(), o.binary, false, o.precision);
         writeElements(s, f, 0, elements(f), o.binary, false, o.precision);
-    } else if (f.uniformForm && !o.binary && f.kind == ListFile::Kind::plain && f.size() > 1 &&
-               std::equal(f.s.begin(), f.s.end() - f.nScalar, f.s.begin() + f.nScalar) &&
-               std::equal(f.l.begin(), f.l.end() - f.nLabel, f.l.begin() + f.nLabel)) {
+    } else if (uniformList) {
         std::string one;
         appendAscii(one, f, 0, false, o.precision);
         s += std::to_string(f.size()) + "{" + one + "}\n";
+        if (foundation) return s + io::fileFooter().substr(1);
     } else {
         writeElements(s, f, 0, elements(f), o.binary, cloudForm, o.precision);
     }

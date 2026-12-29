@@ -652,8 +652,10 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
                 // with its type) with writeKeyword: the keyword padded.
                 if (foundationDialect())
                     for (const Entry* e : d.entries()) {
+                        // (filmContactAngle's contactAngle is a model, not a
+                        // Function1: written as a plain dictionary.)
                         if (!e->isDict() || e->dict().entries().empty() ||
-                            e->dict().entries().front()->keyword() != "type")
+                            e->dict().entries().front()->keyword() != "type" || e->keyword() == "contactAngle")
                             continue;
                         const std::string& kw = e->keyword();
                         const std::string from = "        " + kw + "\n        {\n";

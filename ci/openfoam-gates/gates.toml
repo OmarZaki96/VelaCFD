@@ -759,6 +759,13 @@ script = "tests/utilities/foundation_par_regions_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationRegionClouds"
+title = "reconstructPar -allRegions of a decomposed OpenFOAM 14 case with a cloud and uniform files in a region against stored OpenFOAM 14 output"
+shard = "utilities"
+script = "tests/utilities/foundation_region_clouds_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationParRebuild"
 title = "reconstructPar rebuilding missing complete meshes from the processor meshes on an OpenFOAM 13 case against stored OpenFOAM 13 output"
 shard = "utilities"

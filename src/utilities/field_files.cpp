@@ -3524,8 +3524,8 @@ void patchGroupWarnings(const std::vector<io::PatchInfo>& patches) {
     for (const io::PatchInfo& pi : patches) groups.insert(pi.groups.begin(), pi.groups.end());
     for (std::size_t i = 0; i < patches.size(); ++i)
         if (groups.count(patches[i].name))
-            std::cout << "--> FOAM Warning : \n"
-                         "    From function const Foam::HashTable<Foam::List<int>, Foam::word>& "
+            std::cout << (io::foundationVersion() >= 14 ? "--> FOAM Warning: \n" : "--> FOAM Warning : \n")
+                      << "    From function const Foam::HashTable<Foam::List<int>, Foam::word>& "
                          "Foam::polyBoundaryMesh::groupPatchIndices() const\n"
                          "    in file meshes/polyMesh/polyBoundaryMesh/polyBoundaryMesh.C at line 506\n"
                          "    Removing patchGroup '"
