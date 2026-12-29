@@ -1220,6 +1220,12 @@ void IncompressibleSolver::createRefinement() {
     // on every processor instead.
     const bool localEngine = [&] {
         if (!distributed) return false;
+        // OpenFOAM 13/14 cases refine the whole mesh on every processor, so
+        // that a decomposed run follows the serial one: the new faces inside
+        // a refined cell take their master face by the undecomposed mesh's
+        // face order, where a processor face is an internal face (with its
+        // movers and non-conformal couples).
+        if (io::foundationDialect() || (motion_ && !motion_->refining()) || nccDecomposed_) return false;
         const char* v = std::getenv("VELA_LOCAL_REFINER");
         return !(v && std::string(v) == "0");
     }();
@@ -1871,8 +1877,6 @@ void restoreBoundaryValues(fv::VolField<T>& f, const io::FieldData& d) {
     const auto& ghostStart = ctx.mesh().couplings().patchGhostStart;
     bool processor = false;
     for (const Patch& p : ctx.patches()) processor = processor || p.type == "processor";
-    // OpenFOAM 13 evaluates the processor patches after the change (its
-    // decomposed refiner run matches its serial one).
     // OpenFOAM 13 evaluates the processor patches after the change (its
     // decomposed refiner runs match its serial ones).
     if (!processor || io::foundationDialect()) return;
