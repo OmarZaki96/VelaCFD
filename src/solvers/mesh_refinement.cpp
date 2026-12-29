@@ -73,6 +73,7 @@ struct MeshRefinement {
     std::string snapshotDir;   // the rebuilt solvers' fields
     bool meshWritten = false;  // the current mesh is written
     bool changed = false;      // the topology changed in this run
+    bool memoryWarned = false;  // the whole-mesh memory warning is out
     // Values OpenFOAM computes once on the starting mesh (interfaceProperties'
     // deltaN), kept for the rebuilt solvers.
     std::map<std::string, scalar> startValues;
@@ -113,6 +114,35 @@ struct MeshRefinement {
         fs::remove(snapshotDir, ec);
     }
 };
+
+// A decomposed run that refines the whole mesh on every processor (OpenFOAM
+// 13/14 refiner cases): roughly the host memory that mesh takes on each
+// processor (about 2.8 kB a cell, measured on a refining cavity) against
+// this node's memory shared by its processors. Warned once, by the master.
+void warnWholeMeshMemory(MeshRefinement& r, long long cells, std::ostream& log) {
+    if (r.memoryWarned || !parallel::master()) return;
+    long long totalKb = 0;
+    if (std::ifstream mi("/proc/meminfo"); mi) {
+        std::string key, unit;
+        long long v = 0;
+        while (mi >> key >> v >> unit)
+            if (key == "MemTotal:") totalKb = v;
+    }
+    if (totalKb <= 0) return;
+    long long ranksHere = parallel::nRanks();
+    if (const char* l = std::getenv("OMPI_COMM_WORLD_LOCAL_SIZE")) ranksHere = std::max(1LL, std::atoll(l));
+    const double need = 2.8e3 * static_cast<double>(cells);
+    const double share = 1024.0 * static_cast<double>(totalKb) / static_cast<double>(ranksHere);
+    if (need < 0.5 * share) return;
+    r.memoryWarned = true;
+    std::ostringstream m;
+    m.precision(1);
+    m << std::fixed << "--> VelaCFD warning: this decomposed refinement keeps the whole mesh on every processor "
+      << "(OpenFOAM 13/14 refiner cases do, to match the serial run); at " << cells << " cells that is about "
+      << need / 1e9 << " GB per processor, and each of the " << ranksHere << " processors on this node has about "
+      << share / 1e9 << " GB. Fewer processors per node leave more memory to each.\n";
+    log << m.str();
+}
 
 struct LayerTopology {
     std::unique_ptr<LayerAdditionRemoval> engine;
@@ -1584,6 +1614,7 @@ bool IncompressibleSolver::refineMesh() {
         },
         log_, dist ? &candidates : nullptr);
     if (!changed) return false;
+    if (dist) warnWholeMeshMemory(*refinement_, refinement_->engine->hex().mesh().nCells, log_);
     if (movingV2412) {
         // points0MotionSolver::updateMesh, per change: a kept point keeps
         // its initial point; a new one is its master's initial point plus

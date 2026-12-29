@@ -908,6 +908,18 @@ OpenFOAM or Vela): they are assembled into one mesh, the refinement is
 replayed onto it, and cells refined before the restart can be unrefined.
 Cell, face and point zones follow the refinement as in serial runs and
 are split between the processors as `decomposePar` splits them.
+Each processor refines its own part of the mesh (as OpenFOAM's hexRef8
+does), so host memory per processor follows its part: a 262k-cell cavity
+refined to 2M cells on 4 processors needs about 2 GB per processor.
+OpenFOAM 13/14 `refiner` cases (also with a mover or non-conformal
+couples) instead refine the whole mesh on every processor, so that a
+decomposed run matches the serial one: OpenFOAM's refinement can take a
+processor face, an internal face of the whole mesh, as the master of a
+refined cell's new faces, which only the whole mesh knows. That needs
+about 2.8 kB of host memory per cell of the whole mesh on every
+processor; Vela warns once when that comes near the node's memory shared
+by its processors. `VELA_LOCAL_REFINER=0` selects the whole-mesh path
+for every case.
 Once the topology has changed in a run, the whole mesh, empty zone files
 and the hexRef8 data are written at every write time, on every processor
 (v1912 and v2412), with OpenFOAM's list forms and `refinementHistory` (a
