@@ -664,8 +664,8 @@ The same default runs the `GaussSeidel` and `symGaussSeidel` sweeps of
 another, as OpenFOAM does. On the OpenFOAM 13 pitzDailySteady tutorial
 (12k cells) the GAMG change is small: it converges in 285 to 287 SIMPLE
 iterations against OpenFOAM's 285, and takes 1155 to 1168 p V-cycles
-against 1153 (1189 to 1196 in the multicolour order), at the same speed
-within 3% on 1 and 4 threads. On the v1912 pimpleFoam pitzDaily tutorial refined to 49k cells the
+against 1153 (1189 to 1196 in the multicolour order), about 3.5% slower
+per iteration on 1 thread and 1-3% on 4. On the v1912 pimpleFoam pitzDaily tutorial refined to 49k cells the
 U, k and epsilon solves then take OpenFOAM's sweep counts (Ux 326 against
 605 in 20 steps; OpenFOAM 326).
 
