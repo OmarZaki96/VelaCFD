@@ -580,6 +580,22 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         { tail -20 "$x/log.foamMultiRun"; echo "OpenFOAM failed"; exit 1; }
     for f in U p_rgh T k epsilon alphat; do gzip -9 -n -c "$x/$END/air/$f" > "$REF/air/$f.gz"; done
     for f in T p_rgh; do gzip -9 -n -c "$x/$END/porous/$f" > "$REF/porous/$f.gz"; done
+    # The exchanger on 2 processors (simple (2 1 1)), OpenFOAM 13's own
+    # decomposed run: it differs from the serial one (near-wall distance
+    # and epsilon on the processor faces).
+    xp="$WORK/refExchangerPar"
+    rm -rf "$xp"
+    cp -r "$x" "$xp"
+    rm -rf "${xp:?}/$END" "${xp:?}"/processor*
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); }\n' \
+        > "$xp/system/decomposeParDict"
+    (cd "$xp" && decomposePar -allRegions > log.decomposePar 2>&1 &&
+        mpirun --oversubscribe -np 2 foamMultiRun -parallel > log.foamMultiRun 2>&1 &&
+        reconstructPar -allRegions > log.reconstructPar 2>&1) ||
+        { tail -20 "$xp"/log.*; echo "OpenFOAM decomposed run failed"; exit 1; }
+    mkdir -p "$REF/airPar" "$REF/porousPar"
+    for f in U p_rgh T k epsilon alphat; do gzip -9 -n -c "$xp/$END/air/$f" > "$REF/airPar/$f.gz"; done
+    for f in T p_rgh; do gzip -9 -n -c "$xp/$END/porous/$f" > "$REF/porousPar/$f.gz"; done
     echo "reference written to $REF (OpenFOAM $WM_PROJECT_VERSION)"
     exit 0
 fi
@@ -612,10 +628,11 @@ runExchanger() {  # dir
     (cd "$1" && "$BUILD/vela" -strict > log.vela 2>&1) || { tail -n 20 "$1/log.vela"; exit 1; }
 }
 
-compareExchanger() {  # dir
+compareExchanger() {  # dir [reference suffix]
+    local sfx=${2:-}
     # shellcheck disable=SC2086
-    python3 "$FIELDS" "$1/$END/air" "$WORK/reference/air" "$TOL" $AIR_NAMES &&
-        python3 "$FIELDS" "$1/$END/porous" "$WORK/reference/porous" "$TOL" $WATER_NAMES
+    python3 "$FIELDS" "$1/$END/air" "$WORK/reference/air$sfx" "$TOL" $AIR_NAMES &&
+        python3 "$FIELDS" "$1/$END/porous" "$WORK/reference/porous$sfx" "$TOL" $WATER_NAMES
 }
 
 compareRoom() {  # dir
@@ -630,7 +647,7 @@ compareBoard() {  # dir
 }
 
 rm -rf "$WORK/reference"
-for d in room fluid baffle3D air porous; do
+for d in room fluid baffle3D air porous airPar porousPar; do
     mkdir -p "$WORK/reference/$d"
     for f in "$REF/$d"/*.gz; do b=$(basename "$f" .gz); gunzip -c "$f" > "$WORK/reference/$d/$b"; done
 done
@@ -715,11 +732,11 @@ else
 fi
 # Decomposed exchanger (2 processors, simple (2 1 1)): the inter-region
 # heat transfer and porosity map against the other region's cells on every
-# processor. Compared with the serial reference: Vela's decomposed run
-# equals its serial run to 1e-13. (OpenFOAM 13's own 2-processor run moves
-# the air by 5e-4 through its near-wall distance, which depends on the
-# decomposition; with laminar air its serial and decomposed runs agree to
-# 1e-13.)
+# processor. Compared with OpenFOAM 13's own 2-processor run, which moves
+# the air by 5e-4 from its serial run: the kEpsilon wall functions keep
+# epsilon's processor values stale and the processor patches take the
+# neighbour cell's near-wall distance (with laminar air the serial and
+# decomposed runs agree to 1e-13).
 if command -v mpirun > /dev/null; then
     if [ -z "${MPIRUN:-}" ]; then
         MPIRUN="mpirun --oversubscribe"
@@ -740,12 +757,12 @@ if command -v mpirun > /dev/null; then
     }
     setUpExchanger "$WORK/exchangerPar"
     runExchangerDecomposed "$WORK/exchangerPar"
-    if compareExchanger "$WORK/exchangerPar"; then echo "PASS decomposed heat exchanger (2 processors)"; else
+    if compareExchanger "$WORK/exchangerPar" Par; then echo "PASS decomposed heat exchanger (2 processors)"; else
         echo "FAIL decomposed heat exchanger (2 processors)"; fail=1
     fi
     setUpExchanger "$WORK/control5" 10.1
     runExchangerDecomposed "$WORK/control5"
-    if compareExchanger "$WORK/control5" > "$WORK/control5/compare.log" 2>&1; then
+    if compareExchanger "$WORK/control5" Par > "$WORK/control5/compare.log" 2>&1; then
         cat "$WORK/control5/compare.log"
         echo "must-fail control PASSED: the comparison cannot see the change"; fail=1
     else

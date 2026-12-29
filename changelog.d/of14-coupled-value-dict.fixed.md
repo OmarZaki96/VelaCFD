@@ -1,0 +1,1 @@
+- Coupled patches ignore a `value $internalField;` that expands to an OpenFOAM 14 field function (a dictionary), so OpenFOAM 14 VoF mixers with zonal initial fields start (mixerVesselHorizontal2D matches to 1e-10).

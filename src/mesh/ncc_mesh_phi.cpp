@@ -5,7 +5,9 @@
 // couples (PIMPLE `correctMeshPhi yes`), see vela/mesh/ncc_remap.hpp.
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -15,6 +17,7 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/ncc_remap.hpp"
 #include "vela/mesh/poly_mesh.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela {
 
@@ -28,6 +31,57 @@ constexpr label kNoLayer = -std::numeric_limits<label>::max();
 std::uint64_t edgeKey(label a, label b) {
     const auto lo = static_cast<std::uint64_t>(std::min(a, b)), hi = static_cast<std::uint64_t>(std::max(a, b));
     return (lo << 32) | hi;
+}
+
+bool isProcessorType(const std::string& t) {
+    return t == "processor" || t == "processorCyclic" || t == "nonConformalProcessorCyclic";
+}
+
+bool decomposed() { return parallel::nRanks() > 1; }
+
+label findPatch(const std::vector<Patch>& patches, const std::string& name) {
+    for (std::size_t i = 0; i < patches.size(); ++i)
+        if (patches[i].name == name) return static_cast<label>(i);
+    return -1;
+}
+scalar gSum(scalar x) { return decomposed() ? parallel::sum(x) : x; }
+long long gSum(long long x) { return decomposed() ? parallel::sum(x) : x; }
+
+// The values `send` holds for the faces of each processor patch of `m`
+// (patch indices `procPatches`) swapped with the neighbour processor's: the
+// two sides list their faces in the same order. One patch per neighbour.
+template <class T>
+std::vector<std::vector<T>> swapProcessorFaces(const PolyMesh& m, const std::vector<label>& procPatches,
+                                               const std::vector<std::vector<T>>& send, int tag) {
+    std::vector<std::vector<T>> recv(procPatches.size());
+    parallel::Exchange ex;
+    for (std::size_t i = 0; i < procPatches.size(); ++i) {
+        const Patch& p = m.patches[static_cast<std::size_t>(procPatches[i])];
+        recv[i].resize(static_cast<std::size_t>(p.size));
+        ex.receive(p.coupling.neighbProcNo, tag, recv[i].data(), recv[i].size() * sizeof(T));
+        ex.send(p.coupling.neighbProcNo, tag, send[i].data(), send[i].size() * sizeof(T));
+    }
+    ex.waitAll();
+    return recv;
+}
+
+// The patches of type processor (in patch order), checked to have one per
+// neighbour processor.
+std::vector<label> processorPatches(const PolyMesh& m) {
+    std::vector<label> list;
+    std::vector<int> seen;
+    for (std::size_t pi = 0; pi < m.patches.size(); ++pi) {
+        const Patch& p = m.patches[pi];
+        if (p.type == "processorCyclic" && p.size > 0)
+            throw std::runtime_error("correctMeshPhi: processorCyclic patch " + p.name + " is not supported yet");
+        if (p.type != "processor") continue;
+        if (std::find(seen.begin(), seen.end(), p.coupling.neighbProcNo) != seen.end())
+            throw std::runtime_error("correctMeshPhi: two processor patches to processor " +
+                                     std::to_string(p.coupling.neighbProcNo) + " are not supported yet");
+        seen.push_back(p.coupling.neighbProcNo);
+        list.push_back(static_cast<label>(pi));
+    }
+    return list;
 }
 
 // The cells of an OpenFOAM polyMesh in primitiveMesh::calcCells order: per
@@ -52,9 +106,13 @@ struct CellFaces {
     label at(label k) const { return faces[static_cast<std::size_t>(k)]; }
 };
 
-// fvMeshSubset::setLargeCellSubset of the cells in `inSet` (serial, no
-// coupled patches): the sub-mesh, its cells' face lists (the base mesh's
-// lists renumbered) and the maps back.
+// fvMeshSubset::setLargeCellSubset of the cells in `inSet` (syncPar): the
+// sub-mesh, its cells' face lists (the base mesh's lists renumbered) and
+// the maps back. `nbrUsing`, per boundary face of a processor patch,
+// whether the neighbour processor's cell of the face is in its set (-1
+// elsewhere): a processor face whose other side is not becomes an exposed
+// face. The exposed faces' patch goes before the first processor patch
+// (last in a serial run).
 struct SubMesh {
     PolyMesh mesh;
     std::vector<label> cellMap, faceMap;
@@ -64,7 +122,8 @@ struct SubMesh {
     std::vector<label> patchMap;  // sub patch -> base patch (-1: exposed)
 };
 
-SubMesh subsetMesh(const PolyMesh& base, const CellFaces& baseCells, const std::vector<char>& inSet) {
+SubMesh subsetMesh(const PolyMesh& base, const CellFaces& baseCells, const std::vector<char>& inSet,
+                   const std::vector<int>& nbrUsing) {
     SubMesh S;
     const label nF = base.nFaces(), nIF = base.nInternalFaces();
     std::vector<label> cellRenum(static_cast<std::size_t>(base.nCells), -1);
@@ -80,6 +139,10 @@ SubMesh subsetMesh(const PolyMesh& base, const CellFaces& baseCells, const std::
         if (f < nIF && inSet[static_cast<std::size_t>(base.neighbour[static_cast<std::size_t>(f)])])
             ++nUsing[static_cast<std::size_t>(f)];
     }
+    // doCoupledPatches: a face whose neighbour is no longer there is 3.
+    for (label f = nIF; f < nF; ++f)
+        if (nUsing[static_cast<std::size_t>(f)] == 1 && nbrUsing[static_cast<std::size_t>(f - nIF)] == 0)
+            nUsing[static_cast<std::size_t>(f)] = 3;
     std::vector<label> faceRenum(static_cast<std::size_t>(nF), -1);
     auto take = [&](label f) {
         faceRenum[static_cast<std::size_t>(f)] = static_cast<label>(S.faceMap.size());
@@ -88,24 +151,37 @@ SubMesh subsetMesh(const PolyMesh& base, const CellFaces& baseCells, const std::
     for (label f = 0; f < nIF; ++f)
         if (nUsing[static_cast<std::size_t>(f)] == 2) take(f);
     const label nSubIF = static_cast<label>(S.faceMap.size());
-    // Serial runs: the exposed faces' patch goes last.
     const std::size_t nOld = base.patches.size();
+    std::size_t firstProc = nOld;
+    for (std::size_t pi = 0; pi < nOld; ++pi)
+        if (isProcessorType(base.patches[pi].type)) {
+            firstProc = pi;
+            break;
+        }
+    // sizes[pi] of base patch pi; sizes[nOld] of the exposed faces.
     std::vector<label> sizes(nOld + 1, 0);
-    for (std::size_t pi = 0; pi < nOld; ++pi) {
-        const Patch& p = base.patches[pi];
-        if (p.type == "processor" || p.type == "processorCyclic")
-            throw std::runtime_error("correctMeshPhi: decomposed cases are not supported");
-        for (label f = p.start; f < p.start + p.size; ++f)
-            if (nUsing[static_cast<std::size_t>(f)] == 1) {
-                take(f);
-                ++sizes[pi];
-            }
-    }
+    auto takePatches = [&](std::size_t from, std::size_t to) {
+        for (std::size_t pi = from; pi < to; ++pi) {
+            const Patch& p = base.patches[pi];
+            for (label f = p.start; f < p.start + p.size; ++f)
+                if (nUsing[static_cast<std::size_t>(f)] == 1) {
+                    take(f);
+                    ++sizes[pi];
+                }
+        }
+    };
+    takePatches(0, firstProc);
     for (label f = 0; f < nIF; ++f)
         if (nUsing[static_cast<std::size_t>(f)] == 1) {
             take(f);
             ++sizes[nOld];
         }
+    for (label f = nIF; f < nF; ++f)
+        if (nUsing[static_cast<std::size_t>(f)] == 3) {
+            take(f);
+            ++sizes[nOld];
+        }
+    takePatches(firstProc, nOld);
     // Points in base order.
     std::vector<label> pointRenum(static_cast<std::size_t>(base.nPoints()), -1);
     for (label f : S.faceMap)
@@ -144,15 +220,21 @@ SubMesh subsetMesh(const PolyMesh& base, const CellFaces& baseCells, const std::
         }
     }
     label start = nSubIF;
-    for (std::size_t pi = 0; pi <= nOld; ++pi) {
+    std::vector<std::size_t> order;
+    for (std::size_t pi = 0; pi < firstProc; ++pi) order.push_back(pi);
+    order.push_back(nOld);
+    for (std::size_t pi = firstProc; pi < nOld; ++pi) order.push_back(pi);
+    for (const std::size_t pi : order) {
         Patch p;
         if (pi < nOld) {
             p.name = base.patches[pi].name;
             // No stitching of the sub-mesh: it is conformal (fvMeshSubset).
             p.type = base.patches[pi].type.rfind("nonConformal", 0) == 0 ? "patch" : base.patches[pi].type;
+            if (p.type == "processor") p.coupling.neighbProcNo = base.patches[pi].coupling.neighbProcNo;
         } else {
             p.name = "oldInternalFaces";
             p.type = "internal";
+            S.exposedPatch = static_cast<label>(m.patches.size());
         }
         p.start = start;
         p.size = sizes[pi];
@@ -160,7 +242,6 @@ SubMesh subsetMesh(const PolyMesh& base, const CellFaces& baseCells, const std::
         m.patches.push_back(p);
         S.patchMap.push_back(pi < nOld ? static_cast<label>(pi) : -1);
     }
-    S.exposedPatch = static_cast<label>(nOld);
     // The cells' face lists: the base mesh's, renumbered.
     S.cellFaceOffsets.push_back(0);
     for (label c : S.cellMap) {
@@ -171,12 +252,18 @@ SubMesh subsetMesh(const PolyMesh& base, const CellFaces& baseCells, const std::
     return S;
 }
 
-// OpenFOAM's lduMatrix on the sub-mesh (symmetric, no interfaces).
+// OpenFOAM's lduMatrix on the sub-mesh (symmetric), with the processor
+// faces as interfaces: per interface face its cell and interfaceBouCoeffs,
+// and `nbr` giving the neighbour processor's values of a cell field there.
 struct SubMatrix {
     const std::vector<label>& l;
     const std::vector<label>& u;
     std::vector<scalar> diag, upper;
     std::vector<label> ownerStart;
+    std::vector<label> ifCell;
+    std::vector<scalar> ifBou;
+    std::function<std::vector<scalar>(const std::vector<scalar>&)> nbr;
+    std::vector<scalar> neighbours(const std::vector<scalar>& x) const { return nbr ? nbr(x) : std::vector<scalar>(); }
     std::vector<scalar> Amul(const std::vector<scalar>& x) const {
         std::vector<scalar> y(diag.size());
         for (std::size_t c = 0; c < diag.size(); ++c) y[c] = diag[c] * x[c];
@@ -184,6 +271,8 @@ struct SubMatrix {
             y[static_cast<std::size_t>(u[f])] += upper[f] * x[static_cast<std::size_t>(l[f])];
             y[static_cast<std::size_t>(l[f])] += upper[f] * x[static_cast<std::size_t>(u[f])];
         }
+        const std::vector<scalar> pN = neighbours(x);
+        for (std::size_t k = 0; k < ifCell.size(); ++k) y[static_cast<std::size_t>(ifCell[k])] -= ifBou[k] * pN[k];
         return y;
     }
     std::vector<scalar> sumA() const {
@@ -192,6 +281,7 @@ struct SubMatrix {
             s[static_cast<std::size_t>(u[f])] += upper[f];
             s[static_cast<std::size_t>(l[f])] += upper[f];
         }
+        for (std::size_t k = 0; k < ifCell.size(); ++k) s[static_cast<std::size_t>(ifCell[k])] -= ifBou[k];
         return s;
     }
     std::vector<scalar> residual(const std::vector<scalar>& x, const std::vector<scalar>& b) const {
@@ -201,12 +291,20 @@ struct SubMatrix {
             r[static_cast<std::size_t>(u[f])] -= upper[f] * x[static_cast<std::size_t>(l[f])];
             r[static_cast<std::size_t>(l[f])] -= upper[f] * x[static_cast<std::size_t>(u[f])];
         }
+        const std::vector<scalar> pN = neighbours(x);
+        for (std::size_t k = 0; k < ifCell.size(); ++k) r[static_cast<std::size_t>(ifCell[k])] -= -ifBou[k] * pN[k];
         return r;
     }
     // OpenFOAM's GaussSeidel / symGaussSeidel sweep (bPrime carried from
-    // the forward into the backward pass).
+    // the forward into the backward pass; the interfaces from x before the
+    // sweep, with the sign turned round).
     void sweep(std::vector<scalar>& x, const std::vector<scalar>& b, bool symmetric) const {
         std::vector<scalar> bp = b;
+        {
+            const std::vector<scalar> pN = neighbours(x);
+            for (std::size_t k = 0; k < ifCell.size(); ++k)
+                bp[static_cast<std::size_t>(ifCell[k])] -= -ifBou[k] * pN[k];
+        }
         const label n = static_cast<label>(diag.size());
         auto cell = [&](label c) {
             const label f0 = ownerStart[static_cast<std::size_t>(c)], f1 = ownerStart[static_cast<std::size_t>(c) + 1];
@@ -227,7 +325,7 @@ struct SubMatrix {
 scalar sumMag(const std::vector<scalar>& v) {
     scalar s = 0;
     for (scalar x : v) s += std::abs(x);
-    return s;
+    return gSum(s);
 }
 
 // OpenFOAM 13 smoothSolver with a GaussSeidel or symGaussSeidel smoother.
@@ -247,10 +345,13 @@ linalg::SolverPerformance smoothSolve(const SubMatrix& A, std::vector<scalar>& x
     std::vector<scalar> t = A.sumA();
     scalar avg = 0;
     for (scalar v : x) avg += v;
-    avg /= static_cast<scalar>(std::max<std::size_t>(x.size(), 1));
+    avg = gSum(avg);
+    const long long n = gSum(static_cast<long long>(x.size()));
+    avg = n > 0 ? avg / static_cast<scalar>(n) : scalar(0);
     for (scalar& v : t) v *= avg;
     scalar nf = 0;
     for (std::size_t i = 0; i < x.size(); ++i) nf += std::abs(Ax[i] - t[i]) + std::abs(b[i] - t[i]);
+    nf = gSum(nf);
     nf += scalar(1e-20);
     {
         std::vector<scalar> r(x.size());
@@ -288,7 +389,9 @@ std::vector<scalar> surfaceIntegrate(const PolyMesh& m, const std::vector<scalar
 
 // FvFaceCellWave on the (conformal) sub-mesh: faces by sub-mesh face index,
 // internal faces then the patches' faces, as OpenFOAM's (patch, face) pairs
-// order them.
+// order them. In a decomposed run the changed faces of the processor
+// patches go to the neighbour processor at the start and after each
+// cellToFace (handleProcPatches), and the counts are over all processors.
 template <class Info, class Rules>
 struct FaceCellWave {
     const SubMesh& S;
@@ -297,8 +400,49 @@ struct FaceCellWave {
     Rules& rules;
     std::vector<char> faceChanged, cellChanged;
     std::vector<label> changedFaces, changedCells;
-    FaceCellWave(const SubMesh& s, std::vector<Info>& fi, std::vector<Info>& ci, Rules& r)
-        : S(s), faceInfo(fi), cellInfo(ci), rules(r), faceChanged(fi.size(), 0), cellChanged(ci.size(), 0) {}
+    std::vector<label> procPatches;
+    int tag = 0;
+    FaceCellWave(const SubMesh& s, std::vector<Info>& fi, std::vector<Info>& ci, Rules& r, std::vector<label> pp = {},
+                 int t = 0)
+        : S(s),
+          faceInfo(fi),
+          cellInfo(ci),
+          rules(r),
+          faceChanged(fi.size(), 0),
+          cellChanged(ci.size(), 0),
+          procPatches(std::move(pp)),
+          tag(t) {}
+    struct Sent {
+        char changed;
+        Info info;
+    };
+    void handleProcPatches() {
+        if (!decomposed()) return;
+        const PolyMesh& m = S.mesh;
+        std::vector<std::vector<Sent>> send(procPatches.size());
+        for (std::size_t i = 0; i < procPatches.size(); ++i) {
+            const Patch& p = m.patches[static_cast<std::size_t>(procPatches[i])];
+            for (label f = p.start; f < p.start + p.size; ++f)
+                send[i].push_back(
+                    Sent{faceChanged[static_cast<std::size_t>(f)], faceInfo[static_cast<std::size_t>(f)]});
+        }
+        const std::vector<std::vector<Sent>> recv = swapProcessorFaces(m, procPatches, send, tag);
+        for (std::size_t i = 0; i < procPatches.size(); ++i) {
+            const Patch& p = m.patches[static_cast<std::size_t>(procPatches[i])];
+            for (label k = 0; k < p.size; ++k) {
+                const Sent& r = recv[i][static_cast<std::size_t>(k)];
+                if (!r.changed) continue;
+                const label f = p.start + k;
+                Info& me = faceInfo[static_cast<std::size_t>(f)];
+                if (me == r.info) continue;
+                if (rules.mergeFace(f, r.info, me) && !faceChanged[static_cast<std::size_t>(f)]) {
+                    faceChanged[static_cast<std::size_t>(f)] = 1;
+                    changedFaces.push_back(f);
+                }
+            }
+        }
+    }
+    static label total(std::size_t n) { return static_cast<label>(gSum(static_cast<long long>(n))); }
     void setFaceInfo(const std::vector<label>& faces, const std::vector<Info>& infos) {
         for (std::size_t i = 0; i < faces.size(); ++i) {
             const label f = faces[i];
@@ -324,7 +468,7 @@ struct FaceCellWave {
             faceChanged[static_cast<std::size_t>(f)] = 0;
         }
         changedFaces.clear();
-        return static_cast<label>(changedCells.size());
+        return total(changedCells.size());
     }
     label cellToFace() {
         for (label c : changedCells) {
@@ -342,9 +486,11 @@ struct FaceCellWave {
             cellChanged[static_cast<std::size_t>(c)] = 0;
         }
         changedCells.clear();
-        return static_cast<label>(changedFaces.size());
+        handleProcPatches();
+        return total(changedFaces.size());
     }
     label iterate(label maxIter) {
+        handleProcPatches();
         label iter = 0;
         while (iter < maxIter) {
             if (faceToCell() == 0) break;
@@ -382,6 +528,14 @@ struct PreRules {
             return true;
         }
         return false;
+    }
+    // From the other side of a processor face.
+    bool mergeFace(label, const PreInfo& nb, PreInfo& me) {
+        if (me.layer < nb.layer) {
+            me.layer = nb.layer;
+            me.weight = nb.weight;
+        }
+        return true;
     }
 };
 
@@ -442,12 +596,20 @@ struct CorrRules {
         }
         return false;
     }
+    bool mergeFace(label, const CorrInfo& nb, CorrInfo& me) {
+        if (!me.valid()) {
+            me.shape = CorrInfo::Shape::face;
+            me.delta = 0;
+        }
+        me.delta = -nb.deltaPhi();
+        return true;
+    }
 };
 
 }  // namespace
 
 void correctNonConformalMeshPhi(const NonConformalMeshPhiCorrection& C, const NonConformalStitchLayout& L, Lists& side,
-                                Lists& orig, Lists& error, Array<scalar>& meshFlux) {
+                                const Lists& remote, Lists& orig, Lists& error, Array<scalar>& meshFlux) {
     const PolyMesh& pm = *C.poly;
     const FvMesh& mesh = *C.mesh;
     const std::vector<Patch>& fvPatches = mesh.patches();
@@ -462,15 +624,41 @@ void correctNonConformalMeshPhi(const NonConformalMeshPhiCorrection& C, const No
     for (std::size_t pi = 0; pi < pm.patches.size(); ++pi)
         for (label f = pm.patches[pi].start; f < pm.patches[pi].start + pm.patches[pi].size; ++f)
             bFacePatch[static_cast<std::size_t>(f - nIF)] = static_cast<label>(pi);
-    // The FvMesh face of a (non-stitched) poly boundary face.
+    // The FvMesh face of a (non-stitched) poly boundary face: on a coupled
+    // (processor) patch the coupled internal face that holds its flux.
     auto fvFace = [&](label f) {
         const label pi = bFacePatch[static_cast<std::size_t>(f - nIF)];
-        return fvPatches[static_cast<std::size_t>(pi)].start + (f - pm.patches[static_cast<std::size_t>(pi)].start);
+        const label k = f - pm.patches[static_cast<std::size_t>(pi)].start;
+        if (mesh.coupledPatch(pi)) return mesh.coupledFace(pi, k);
+        return fvPatches[static_cast<std::size_t>(pi)].start + k;
     };
     auto origPolyFace = [&](const NonConformalStitchLayout::Orig& o, label k) {
         return pm.patches[static_cast<std::size_t>(o.patch)].start + k;
     };
-    auto isOwner = [&](std::size_t i) { return L.sides[i].nbr >= 0 && static_cast<label>(i) < L.sides[i].nbr; };
+    // A nonConformalProcessorCyclic side owns as its couple patch does.
+    std::vector<char> ownerSide(L.sides.size(), 0);
+    for (std::size_t i = 0; i < L.sides.size(); ++i) {
+        const auto& s = L.sides[i];
+        if (s.nbrProc >= 0) {
+            const Patch& p = pm.patches[static_cast<std::size_t>(s.patch)];
+            const label ri = findPatch(pm.patches, p.coupling.referPatch);
+            const label ni =
+                ri < 0 ? -1 : findPatch(pm.patches, pm.patches[static_cast<std::size_t>(ri)].coupling.neighbourPatch);
+            if (ri < 0 || ni < 0) throw std::runtime_error("correctMeshPhi: no couple patch for " + p.name);
+            ownerSide[i] = ri < ni;
+        } else {
+            ownerSide[i] = s.nbr >= 0 && static_cast<label>(i) < s.nbr;
+        }
+    }
+    auto isOwner = [&](std::size_t i) { return ownerSide[i] != 0; };
+    // The other side's values of a stitched face.
+    auto other = [&](std::size_t i) -> const std::vector<scalar>& {
+        const auto& s = L.sides[i];
+        const std::vector<scalar>& o = s.nbrProc >= 0 ? remote[i] : side[static_cast<std::size_t>(s.nbr)];
+        if (o.size() != side[i].size())
+            throw std::logic_error("correctMeshPhi: the two sides have different stitched faces");
+        return o;
+    };
 
     // Step 1: the owner original faces with stitched parts and their
     // stitched area.
@@ -505,6 +693,36 @@ void correctNonConformalMeshPhi(const NonConformalMeshPhiCorrection& C, const No
             }
         }
     }
+    // (decomposed: as OpenFOAM's nonConformalBoundary, also the edges of this
+    // processor's processor faces that are edges of another processor's
+    // owner original faces, which none of its own may touch)
+    if (decomposed()) {
+        if (!C.pointAddr || C.pointAddr->size() != static_cast<std::size_t>(pm.nPoints()))
+            throw std::logic_error("correctMeshPhi: a decomposed run needs the global point numbers");
+        const std::vector<label>& gp = *C.pointAddr;
+        auto globalKey = [&](std::uint64_t e) {
+            return edgeKey(gp[static_cast<std::size_t>(e >> 32)], gp[static_cast<std::size_t>(e & 0xffffffffu)]);
+        };
+        std::vector<std::uint64_t> mine;
+        mine.reserve(edgeCount.size());
+        for (const auto& en : edgeCount) mine.push_back(globalKey(en.first));
+        const std::vector<std::uint64_t> all = parallel::allGathervOf(mine);
+        const std::unordered_set<std::uint64_t> origEdges(all.begin(), all.end());
+        for (const label pi : processorPatches(pm)) {
+            const Patch& p = pm.patches[static_cast<std::size_t>(pi)];
+            for (label f = p.start; f < p.start + p.size; ++f) {
+                const label n = pm.faceSize(f);
+                const label* v = pm.face(f);
+                for (label k = 0; k < n; ++k) {
+                    const label a = v[k], b = v[(k + 1) % n];
+                    const std::uint64_t e = edgeKey(a, b);
+                    if (edgeCount.count(e) || !origEdges.count(globalKey(e))) continue;
+                    edgeCount.emplace(e, 0);
+                    onOrig[static_cast<std::size_t>(a)] = onOrig[static_cast<std::size_t>(b)] = 1;
+                }
+            }
+        }
+    }
     std::unordered_map<std::uint64_t, std::vector<label>> edgeFaces;
     for (label f = 0; f < nF; ++f) {
         const label n = pm.faceSize(f);
@@ -518,6 +736,40 @@ void correctNonConformalMeshPhi(const NonConformalMeshPhiCorrection& C, const No
             if (f >= nIF && bOwnerOrig[static_cast<std::size_t>(f - nIF)]) ++it->second;
         }
     }
+    // syncEdgeList (plusEqOp) of the counts over the processors that share
+    // an edge (by the edge's global points).
+    const std::vector<label> baseProc = processorPatches(pm);
+    if (decomposed()) {
+        if (!C.pointAddr || C.pointAddr->size() != static_cast<std::size_t>(pm.nPoints()))
+            throw std::logic_error("correctMeshPhi: a decomposed run needs the global point numbers");
+        const std::vector<label>& gp = *C.pointAddr;
+        std::vector<char> onProc(static_cast<std::size_t>(pm.nPoints()), 0);
+        for (const label pi : baseProc) {
+            const Patch& p = pm.patches[static_cast<std::size_t>(pi)];
+            for (label f = p.start; f < p.start + p.size; ++f)
+                for (label k = 0; k < pm.faceSize(f); ++k) onProc[static_cast<std::size_t>(pm.face(f)[k])] = 1;
+        }
+        struct EdgeCount {
+            std::uint64_t key;
+            long long n;
+        };
+        std::vector<EdgeCount> shared;
+        std::unordered_map<std::uint64_t, std::uint64_t> globalKey;
+        for (const auto& [e, n] : edgeCount) {
+            const label a = static_cast<label>(e >> 32), b = static_cast<label>(e & 0xffffffffu);
+            if (!onProc[static_cast<std::size_t>(a)] || !onProc[static_cast<std::size_t>(b)]) continue;
+            const std::uint64_t g = edgeKey(gp[static_cast<std::size_t>(a)], gp[static_cast<std::size_t>(b)]);
+            globalKey[e] = g;
+            shared.push_back(EdgeCount{g, n});
+        }
+        const std::vector<EdgeCount> all = parallel::allGathervOf(shared);
+        std::unordered_map<std::uint64_t, long long> sum;
+        for (const EdgeCount& c : all) sum[c.key] += c.n;
+        for (auto& [e, n] : edgeCount) {
+            const auto it = globalKey.find(e);
+            if (it != globalKey.end()) n = static_cast<int>(sum[it->second]);
+        }
+    }
     std::vector<char> inSet(static_cast<std::size_t>(pm.nCells), 0);
     for (const auto& [e, n] : edgeCount) {
         if (n < 2) continue;
@@ -526,8 +778,24 @@ void correctNonConformalMeshPhi(const NonConformalMeshPhiCorrection& C, const No
             if (f < nIF) inSet[static_cast<std::size_t>(pm.neighbour[static_cast<std::size_t>(f)])] = 1;
         }
     }
+    // Whether the other side's cell of each processor face is in its set.
+    std::vector<int> nbrUsing(static_cast<std::size_t>(nB), -1);
+    if (decomposed()) {
+        std::vector<std::vector<int>> send(baseProc.size());
+        for (std::size_t i = 0; i < baseProc.size(); ++i) {
+            const Patch& p = pm.patches[static_cast<std::size_t>(baseProc[i])];
+            for (label f = p.start; f < p.start + p.size; ++f)
+                send[i].push_back(inSet[static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(f)])] ? 1 : 0);
+        }
+        const auto recv = swapProcessorFaces(pm, baseProc, send, 7361);
+        for (std::size_t i = 0; i < baseProc.size(); ++i) {
+            const Patch& p = pm.patches[static_cast<std::size_t>(baseProc[i])];
+            for (label k = 0; k < p.size; ++k)
+                nbrUsing[static_cast<std::size_t>(p.start + k - nIF)] = recv[i][static_cast<std::size_t>(k)];
+        }
+    }
     const CellFaces baseCells(pm.nCells, pm.owner, pm.neighbour);
-    const SubMesh S = subsetMesh(pm, baseCells, inSet);
+    const SubMesh S = subsetMesh(pm, baseCells, inSet, nbrUsing);
     const PolyMesh& sm = S.mesh;
     const label sNC = sm.nCells, sNF = sm.nFaces(), sNIF = sm.nInternalFaces();
     for (std::size_t pi = 0; pi < sm.patches.size(); ++pi) {
@@ -570,7 +838,59 @@ void correctNonConformalMeshPhi(const NonConformalMeshPhiCorrection& C, const No
             }
         }
     }
-    const std::size_t nRegions = refCells.size();
+    // regionSplit over all processors: each local region starts with its
+    // global number (processor offset + local number) and takes the least
+    // number met across the processor faces until none changes. A region's
+    // reference cell is its first cell on the lowest processor holding it,
+    // the one whose number it ends with.
+    const std::vector<label> subProc = processorPatches(sm);
+    std::size_t nRegions = refCells.size();
+    if (decomposed()) {
+        const std::vector<long long> counts = parallel::allGather(static_cast<long long>(refCells.size()));
+        long long offset = 0, nGlobal = 0;
+        for (int r = 0; r < static_cast<int>(counts.size()); ++r) {
+            if (r < parallel::myRank()) offset += counts[static_cast<std::size_t>(r)];
+            nGlobal += counts[static_cast<std::size_t>(r)];
+        }
+        std::vector<long long> number(refCells.size());
+        for (std::size_t r = 0; r < number.size(); ++r) number[r] = offset + static_cast<long long>(r);
+        for (;;) {
+            std::vector<std::vector<long long>> send(subProc.size());
+            for (std::size_t i = 0; i < subProc.size(); ++i) {
+                const Patch& p = sm.patches[static_cast<std::size_t>(subProc[i])];
+                for (label f = p.start; f < p.start + p.size; ++f)
+                    send[i].push_back(number[static_cast<std::size_t>(
+                        region[static_cast<std::size_t>(sm.owner[static_cast<std::size_t>(f)])])]);
+            }
+            const auto recv = swapProcessorFaces(sm, subProc, send, 7362);
+            bool changed = false;
+            for (std::size_t i = 0; i < subProc.size(); ++i) {
+                const Patch& p = sm.patches[static_cast<std::size_t>(subProc[i])];
+                for (label k = 0; k < p.size; ++k) {
+                    const std::size_t r = static_cast<std::size_t>(
+                        region[static_cast<std::size_t>(sm.owner[static_cast<std::size_t>(p.start + k)])]);
+                    if (recv[i][static_cast<std::size_t>(k)] < number[r]) {
+                        number[r] = recv[i][static_cast<std::size_t>(k)];
+                        changed = true;
+                    }
+                }
+            }
+            if (!parallel::any(changed)) break;
+        }
+        // Renumber: region = global number; keep the reference cells this
+        // processor holds.
+        std::vector<label> refs(static_cast<std::size_t>(nGlobal), -1);
+        for (std::size_t r = 0; r < number.size(); ++r)
+            if (number[r] == offset + static_cast<long long>(r))
+                refs[static_cast<std::size_t>(number[r])] = refCells[r];
+        for (label c = 0; c < sNC; ++c)
+            region[static_cast<std::size_t>(c)] =
+                static_cast<label>(number[static_cast<std::size_t>(region[static_cast<std::size_t>(c)])]);
+        refCells.clear();
+        for (const label rc : refs)
+            if (rc >= 0) refCells.push_back(rc);
+        nRegions = static_cast<std::size_t>(nGlobal);
+    }
     auto regionOfOrigFace = [&](label polyFace) {
         const label sf = subOfBFace[static_cast<std::size_t>(polyFace - nIF)];
         if (sf < 0)
@@ -585,7 +905,7 @@ void correctNonConformalMeshPhi(const NonConformalMeshPhiCorrection& C, const No
         if (!isOwner(i)) continue;
         const auto& s = L.sides[i];
         const auto& o = L.origs[static_cast<std::size_t>(s.orig)];
-        const auto& nbr = side[static_cast<std::size_t>(s.nbr)];
+        const auto& nbr = other(i);
         for (label k = 0; k < s.nActive; ++k) {
             const std::size_t kk = static_cast<std::size_t>(k);
             const std::size_t r = static_cast<std::size_t>(regionOfOrigFace(origPolyFace(o, s.origFace[kk])));
@@ -593,11 +913,15 @@ void correctNonConformalMeshPhi(const NonConformalMeshPhiCorrection& C, const No
             regionMagSf[r] += s.magSf[kk];
         }
     }
+    if (decomposed() && nRegions > 0) {
+        parallel::sum(regionError.data(), static_cast<int>(nRegions));
+        parallel::sum(regionMagSf.data(), static_cast<int>(nRegions));
+    }
     for (std::size_t i = 0; i < L.sides.size(); ++i) {
         if (!isOwner(i)) continue;
         const auto& s = L.sides[i];
         const auto& o = L.origs[static_cast<std::size_t>(s.orig)];
-        const auto& nbr = side[static_cast<std::size_t>(s.nbr)];
+        const std::vector<scalar> nbr = other(i);
         for (label k = 0; k < s.nActive; ++k) {
             const std::size_t kk = static_cast<std::size_t>(k);
             const std::size_t r = static_cast<std::size_t>(regionOfOrigFace(origPolyFace(o, s.origFace[kk])));
@@ -666,7 +990,7 @@ void correctNonConformalMeshPhi(const NonConformalMeshPhiCorrection& C, const No
     }
     // fvm::laplacian(MeshPhi) + vce, zeroGradient (closed) boundaries; the
     // explicit non-orthogonal correction of the zero start is zero.
-    SubMatrix A{sm.owner, sm.neighbour, {}, {}, {}};
+    SubMatrix A{sm.owner, sm.neighbour, {}, {}, {}, {}, {}, {}};
     A.diag.assign(static_cast<std::size_t>(sNC), scalar(0));
     A.upper.resize(static_cast<std::size_t>(sNIF));
     for (label f = 0; f < sNIF; ++f) {
@@ -697,6 +1021,54 @@ void correctNonConformalMeshPhi(const NonConformalMeshPhiCorrection& C, const No
         source[cc] += A.diag[cc] * scalar(0);
         A.diag[cc] += A.diag[cc];
     }
+    // The processor faces (coupled): delta = (Cf - C) - (the neighbour's
+    // Cf - C), internalCoeffs = boundaryCoeffs = -|Sf| deltaCoeffs, the
+    // internal ones added to the diagonal in solve (after setReference).
+    std::vector<scalar> procCoeff;  // per interface face: internalCoeffs
+    if (decomposed()) {
+        struct Centres {
+            Vec3 cf, cc;
+        };
+        std::vector<std::vector<Centres>> send(subProc.size());
+        for (std::size_t i = 0; i < subProc.size(); ++i) {
+            const Patch& p = sm.patches[static_cast<std::size_t>(subProc[i])];
+            for (label f = p.start; f < p.start + p.size; ++f)
+                send[i].push_back(
+                    Centres{sg.faceCentres[static_cast<std::size_t>(f)],
+                            sg.cellCentres[static_cast<std::size_t>(sm.owner[static_cast<std::size_t>(f)])]});
+        }
+        const auto recv = swapProcessorFaces(sm, subProc, send, 7363);
+        for (std::size_t i = 0; i < subProc.size(); ++i) {
+            const Patch& p = sm.patches[static_cast<std::size_t>(subProc[i])];
+            for (label k = 0; k < p.size; ++k) {
+                const label f = p.start + k;
+                const std::size_t ff = static_cast<std::size_t>(f);
+                const label c = sm.owner[ff];
+                const Vec3& Sf = sg.faceAreas[ff];
+                const scalar magSf = mag(Sf);
+                const Centres& n = recv[i][static_cast<std::size_t>(k)];
+                const Vec3 delta = (sg.faceCentres[ff] - sg.cellCentres[static_cast<std::size_t>(c)]) - (n.cf - n.cc);
+                const scalar dc = scalar(1) / std::max(dot(Sf / magSf, delta), scalar(0.05) * mag(delta));
+                const scalar coeff = magSf * -dc;
+                A.ifCell.push_back(c);
+                A.ifBou.push_back(coeff);
+                procCoeff.push_back(coeff);
+            }
+        }
+        for (std::size_t k = 0; k < A.ifCell.size(); ++k) A.diag[static_cast<std::size_t>(A.ifCell[k])] += procCoeff[k];
+        A.nbr = [&](const std::vector<scalar>& x) {
+            std::vector<std::vector<scalar>> out(subProc.size());
+            for (std::size_t i = 0; i < subProc.size(); ++i) {
+                const Patch& p = sm.patches[static_cast<std::size_t>(subProc[i])];
+                for (label f = p.start; f < p.start + p.size; ++f)
+                    out[i].push_back(x[static_cast<std::size_t>(sm.owner[static_cast<std::size_t>(f)])]);
+            }
+            const auto in = swapProcessorFaces(sm, subProc, out, 7364);
+            std::vector<scalar> flat;
+            for (const auto& v : in) flat.insert(flat.end(), v.begin(), v.end());
+            return flat;
+        };
+    }
     std::vector<scalar> psi(static_cast<std::size_t>(sNC), scalar(0));
     const linalg::SolverPerformance perf = smoothSolve(A, psi, source, C.controls);
     if (C.report) C.report(perf);
@@ -706,6 +1078,18 @@ void correctNonConformalMeshPhi(const NonConformalMeshPhiCorrection& C, const No
         const scalar flux = A.upper[ff] * psi[static_cast<std::size_t>(sm.neighbour[ff])] -
                             A.upper[ff] * psi[static_cast<std::size_t>(sm.owner[ff])];
         subDeltaPhi[ff] = flux / dt;
+    }
+    if (!A.ifCell.empty() || A.nbr) {
+        const std::vector<scalar> pN = A.neighbours(psi);
+        std::size_t k = 0;
+        for (const label pi : subProc) {
+            const Patch& p = sm.patches[static_cast<std::size_t>(pi)];
+            for (label f = p.start; f < p.start + p.size; ++f, ++k) {
+                // internalCoeffs psi - boundaryCoeffs psi_neighbour
+                const scalar flux = procCoeff[k] * psi[static_cast<std::size_t>(A.ifCell[k])] - A.ifBou[k] * pN[k];
+                subDeltaPhi[static_cast<std::size_t>(f)] = flux / dt;
+            }
+        }
     }
 
     // Step 5: the remaining error swept back to the couples by layers.
@@ -722,9 +1106,9 @@ void correctNonConformalMeshPhi(const NonConformalMeshPhiCorrection& C, const No
             }
         }
         PreRules rules;
-        FaceCellWave<PreInfo, PreRules> wave(S, facePci, cellPci, rules);
+        FaceCellWave<PreInfo, PreRules> wave(S, facePci, cellPci, rules, subProc, 7365);
         wave.setFaceInfo(seeds, infos);
-        nLayers = wave.iterate(sNC + 1);
+        nLayers = wave.iterate(static_cast<label>(gSum(static_cast<long long>(sNC))) + 1);
     }
     std::vector<scalar> dVdtError(static_cast<std::size_t>(sNC));
     {
@@ -748,7 +1132,7 @@ void correctNonConformalMeshPhi(const NonConformalMeshPhiCorrection& C, const No
             infos.push_back(faceCi[static_cast<std::size_t>(sf)].valid() ? faceCi[static_cast<std::size_t>(sf)]
                                                                          : CorrInfo::face());
         }
-        FaceCellWave<CorrInfo, CorrRules> wave(S, faceCi, cellCi, corr);
+        FaceCellWave<CorrInfo, CorrRules> wave(S, faceCi, cellCi, corr, subProc, 7366);
         wave.setFaceInfo(seeds, infos);
         wave.iterate(1);
     }
@@ -763,9 +1147,13 @@ void correctNonConformalMeshPhi(const NonConformalMeshPhiCorrection& C, const No
     for (std::size_t spi = 0; spi < sm.patches.size(); ++spi) {
         if (S.patchMap[spi] < 0) continue;
         const Patch& sp = sm.patches[spi];
-        for (label sf = sp.start; sf < sp.start + sp.size; ++sf)
-            deltaB[static_cast<std::size_t>(S.faceMap[static_cast<std::size_t>(sf)] - nIF)] =
-                subDeltaPhi[static_cast<std::size_t>(sf)];
+        const bool coupled = sp.type == "processor";
+        for (label sf = sp.start; sf < sp.start + sp.size; ++sf) {
+            const label f = S.faceMap[static_cast<std::size_t>(sf)];
+            const std::size_t ss = static_cast<std::size_t>(sf);
+            deltaB[static_cast<std::size_t>(f - nIF)] =
+                coupled ? subPhi[ss] + subDeltaPhi[ss] - m[static_cast<std::size_t>(fvFace(f))] : subDeltaPhi[ss];
+        }
     }
     Lists sideDelta(L.sides.size());
     for (std::size_t i = 0; i < L.sides.size(); ++i) sideDelta[i].assign(side[i].size(), scalar(0));
