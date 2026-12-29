@@ -730,6 +730,7 @@ public:
     // Start-up phi = (interpolate(rho)*interpolate(U)) & Sf and phiByRho =
     // phi/interpolate(rho), each unless read (the constructor's).
     void initAdiabaticFluxes();
+    void psiFromT(const Array<scalar>& T, const Array<scalar>& Cp, const Array<scalar>& Cv, Array<scalar>& psi);
     // fvc::ddtCorr(U, phiByRho), added to phiHbyA multiplied by rhorAUf*rhof.
     void addDdtCorrPhiByRho(const fv::surfaceScalarField& rhorAUf, const fv::surfaceScalarField& rhof,
                             fv::surfaceScalarField& phiHbyA);

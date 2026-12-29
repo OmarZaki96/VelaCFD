@@ -4737,17 +4737,24 @@ RhoPimpleAdiabaticSolver::RhoPimpleAdiabaticSolver(const std::string& caseDir, s
         const fv::volScalarField T0 = makeOldTimeField<scalar>(ctx, case_.readField("T_0", startTimeName_));
         Array<scalar> CpC, CpB, CvC, CvB;
         heatCapacities(CpC, CpB, CvC, CvB);
-        const label nc = ctx.nCells();
-        const scalar* t0 = T0.internal().data();
-        const scalar* cp = CpC.data();
-        const scalar* cv = CvC.data();
-        scalar* o = psiA0_.data();
-        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = scalar(1) / ((cp[c] - cv[c]) * t0[c]); });
+        psiFromT(T0.internal(), CpC, CvC, psiA0_);
         psiA00_ = psiA0_.clone();
         TOldC_ = T0.internal().clone();
         TOldB_ = T0.boundary().clone();
         hasTOld_ = true;
     }
+}
+
+// psi = 1/((Cp - Cv) T) cell by cell (outside the constructor: nvcc needs
+// an addressable parent function for a device lambda).
+void RhoPimpleAdiabaticSolver::psiFromT(const Array<scalar>& T, const Array<scalar>& Cp, const Array<scalar>& Cv,
+                                        Array<scalar>& psi) {
+    const label nc = ctx_->nCells();
+    const scalar* t0 = T.data();
+    const scalar* cp = Cp.data();
+    const scalar* cv = Cv.data();
+    scalar* o = psi.data();
+    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = scalar(1) / ((cp[c] - cv[c]) * t0[c]); });
 }
 
 void RhoPimpleAdiabaticSolver::initAdiabaticFluxes() {
