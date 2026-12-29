@@ -50,8 +50,8 @@ label findLower(const std::vector<double>& list, double val, label first, label 
 // hierarchGeomDecomp::findBinary (weighted, parallel): with unit weights the
 // cumulative sizes are the indices themselves; the bin's size is summed over
 // the ranks.
-bool findBinaryPar(label sizeTol, const std::vector<double>& sizes, const std::vector<double>& values,
-                   label minIndex, double minValue, double maxValue, double wantedSize, label& mid, double& midValue) {
+bool findBinaryPar(label sizeTol, const std::vector<double>& sizes, const std::vector<double>& values, label minIndex,
+                   double minValue, double maxValue, double wantedSize, label& mid, double& midValue) {
     label low = minIndex;
     double lowValue = minValue, highValue = maxValue;
     label high = static_cast<label>(values.size());
@@ -79,9 +79,8 @@ bool findBinaryPar(label sizeTol, const std::vector<double>& sizes, const std::v
 // hierarchGeomDecomp::sortComponent (weighted overload), every rank on its
 // own points with global reductions.
 label sortComponentPar(label sizeTol, const std::vector<double>& weights, const std::vector<std::array<double, 3>>& pts,
-                       const std::array<label, 3>& n,
-                       const std::string& order, const std::vector<label>& current, int componentIndex, label mult,
-                       std::vector<label>& finalDecomp) {
+                       const std::array<label, 3>& n, const std::string& order, const std::vector<label>& current,
+                       int componentIndex, label mult, std::vector<label>& finalDecomp) {
     const int a = order[static_cast<std::size_t>(componentIndex)] - 'x';
     label nWarnings = 0;
     std::vector<label> idx(current.size());
@@ -131,7 +130,8 @@ label sortComponentPar(label sizeTol, const std::vector<double>& weights, const 
             slice[static_cast<std::size_t>(i)] = pointi;
         }
         if (componentIndex < 2)
-            nWarnings += sortComponentPar(sizeTol, weights, pts, n, order, slice, componentIndex + 1, mult * nBins, finalDecomp);
+            nWarnings +=
+                sortComponentPar(sizeTol, weights, pts, n, order, slice, componentIndex + 1, mult * nBins, finalDecomp);
         leftIndex += localSize;
         leftCoord = rightCoord;
     }
@@ -161,7 +161,14 @@ struct Piece {
 };
 
 void pack(const Piece& p, int kc, int kp, int kf, std::vector<label>& I, std::vector<double>& D) {
-    I = {p.nCells, p.nInt, p.nPoints(), p.nFaces(), static_cast<label>(p.patchSize.size()), kc, kp, kf,
+    I = {p.nCells,
+         p.nInt,
+         p.nPoints(),
+         p.nFaces(),
+         static_cast<label>(p.patchSize.size()),
+         kc,
+         kp,
+         kf,
          static_cast<label>(p.fv.size())};
     auto put = [&](const std::vector<label>& v) { I.insert(I.end(), v.begin(), v.end()); };
     put(p.patchSize);
@@ -187,7 +194,8 @@ Piece unpack(const std::vector<label>& I, const std::vector<double>& D) {
     std::size_t at = 0;
     auto get = [&](std::size_t n) {
         if (at + n > I.size()) throw std::runtime_error("snappyHexMesh -parallel: a received mesh is incomplete");
-        std::vector<label> v(I.begin() + static_cast<std::ptrdiff_t>(at), I.begin() + static_cast<std::ptrdiff_t>(at + n));
+        std::vector<label> v(I.begin() + static_cast<std::ptrdiff_t>(at),
+                             I.begin() + static_cast<std::ptrdiff_t>(at + n));
         at += n;
         return v;
     };
@@ -241,8 +249,8 @@ std::vector<int> decomposeCells(const std::vector<Vec3>& centres, const std::vec
     const io::Dictionary dict = io::readDictionary(s.decomposeDict, popts);
     if (dict.get<label>("numberOfSubdomains") != s.nProcs)
         io::refuse(kTool, "-parallel: a decomposeParDict whose numberOfSubdomains is not the number of processors");
-    for (const char* k : {"constraints", "preservePatches", "preserveFaceZones", "preserveBaffles",
-                          "singleProcessorFaceSets"})
+    for (const char* k :
+         {"constraints", "preservePatches", "preserveFaceZones", "preserveBaffles", "singleProcessorFaceSets"})
         if (dict.found(k)) io::refuse(kTool, std::string("-parallel: decomposition constraints (") + k + ")");
     const GeomSetup g = geomSetup(dict, s.method, centres, s.nProcs);
     const std::size_t n = centres.size();
@@ -263,7 +271,8 @@ std::vector<int> decomposeCells(const std::vector<Vec3>& centres, const std::vec
     const int me = s.rank;
     std::vector<double> mine(4 * n);
     for (std::size_t i = 0; i < n; ++i) {
-        for (int k = 0; k < 3; ++k) mine[4 * i + static_cast<std::size_t>(k)] = g.points[i][static_cast<std::size_t>(k)];
+        for (int k = 0; k < 3; ++k)
+            mine[4 * i + static_cast<std::size_t>(k)] = g.points[i][static_cast<std::size_t>(k)];
         mine[4 * i + 3] = weights[i];
     }
     if (me == 0) {
@@ -656,7 +665,9 @@ void distribute(PolyMesh& m, std::vector<io::PatchInfo>& info, const std::vector
         for (label p = 0; p < pc.nPoints(); ++p)
             if (pAddr[ui(i)][ui(p)] == offsets[ui(i)] + p) {
                 globalToCompact[ui(offsets[ui(i)] + p)] = static_cast<label>(base.points.size());
-                base.points.push_back({static_cast<scalar>(pc.pts[3 * ui(p)]), static_cast<scalar>(pc.pts[3 * ui(p) + 1]), static_cast<scalar>(pc.pts[3 * ui(p) + 2])});
+                base.points.push_back({static_cast<scalar>(pc.pts[3 * ui(p)]),
+                                       static_cast<scalar>(pc.pts[3 * ui(p) + 1]),
+                                       static_cast<scalar>(pc.pts[3 * ui(p) + 2])});
                 pointOrigin.emplace_back(i, p);
             }
     }
@@ -745,8 +756,8 @@ void distribute(PolyMesh& m, std::vector<io::PatchInfo>& info, const std::vector
             start += pc.patchSize[q];
         }
     }
-    TopoResult r = changeMesh(base, tf, std::vector<char>(ui(base.nCells), 0),
-                              std::vector<char>(base.points.size(), 0));
+    TopoResult r =
+        changeMesh(base, tf, std::vector<char>(ui(base.nCells), 0), std::vector<char>(base.points.size(), 0));
     tf.clear();
     tf.shrink_to_fit();
     PolyMesh nm = std::move(r.mesh);
@@ -852,9 +863,9 @@ void distribute(PolyMesh& m, std::vector<io::PatchInfo>& info, const std::vector
     for (label b = 0; b < nBN; ++b) {
         const label v = bNN[ui(b)];
         if (v != -1 && v != me)
-            newPatch[ui(b)] = static_cast<label>(P) +
-                              static_cast<label>(std::lower_bound(nbrs.begin(), nbrs.end(), static_cast<int>(v)) -
-                                                 nbrs.begin());
+            newPatch[ui(b)] =
+                static_cast<label>(P) +
+                static_cast<label>(std::lower_bound(nbrs.begin(), nbrs.end(), static_cast<int>(v)) - nbrs.begin());
     }
     (void)bPa;
     std::vector<Patch> patches(nm.patches.begin(), nm.patches.end());
@@ -869,10 +880,11 @@ void distribute(PolyMesh& m, std::vector<io::PatchInfo>& info, const std::vector
         pi.name = pt.name;
         pi.type = pt.type;
         pi.groups = {"processor"};
-        pi.dict = io::parseDictionary("type processor; inGroups 1(processor); nFaces 0; startFace 0; "
-                                      "matchTolerance 0.0001; transform unknown; myProcNo " +
-                                          std::to_string(me) + "; neighbProcNo " + std::to_string(nb) + ";",
-                                      pt.name);
+        pi.dict = io::parseDictionary(
+            "type processor; inGroups 1(processor); nFaces 0; startFace 0; "
+            "matchTolerance 0.0001; transform unknown; myProcNo " +
+                std::to_string(me) + "; neighbProcNo " + std::to_string(nb) + ";",
+            pt.name);
         newInfo.push_back(std::move(pi));
         st.neighbour[pt.name] = nb;
     }

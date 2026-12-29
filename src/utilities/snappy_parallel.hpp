@@ -144,7 +144,6 @@ void silenceSlaves();
 // parallel), a slave printing the error that stopped it.
 [[noreturn]] void abortRun(int rc);
 
-
 // ---- final balancing (meshRefinement::balance) ---------------------------
 
 // A geometric method's divisions, order (hierarchical) and the cell

@@ -9832,7 +9832,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // Applies a mesh change: the engine, the zones and surfaceIndex
         // follow; `changed` (old faces) are retested.
         auto applyChange = [&](const TopoResult& r, const std::vector<label>& changed, bool engine) {
-            const PolyMesh old = mesh;
+            const std::vector<label> oldOwner = mesh.owner;
             if (!engine && engineOn) {
                 fixedCellLevel = hex.cellLevel();
                 fixedPointLevel = hex.pointLevel();
@@ -9861,7 +9861,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             for (std::size_t f = 0; f < r.faceMap.size(); ++f) {
                 const std::size_t o = static_cast<std::size_t>(r.faceMap[f]);
                 fz[f] = st.faceZone[o];
-                const bool flipped = r.cellMap[static_cast<std::size_t>(r.mesh.owner[f])] != old.owner[o];
+                const bool flipped = r.cellMap[static_cast<std::size_t>(r.mesh.owner[f])] != oldOwner[o];
                 ff[f] = static_cast<char>(st.faceFlip[o] != flipped);
                 si[f] = surfaceIndex[o];
             }
@@ -9869,7 +9869,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::vector<std::vector<std::pair<label, char> > > fe(r.faceMap.size());
                 for (std::size_t f = 0; f < r.faceMap.size(); ++f) {
                     const std::size_t o = static_cast<std::size_t>(r.faceMap[f]);
-                    const bool flipped = r.cellMap[static_cast<std::size_t>(r.mesh.owner[f])] != old.owner[o];
+                    const bool flipped = r.cellMap[static_cast<std::size_t>(r.mesh.owner[f])] != oldOwner[o];
                     for (const auto& [z, fl] : st.faceZoneExtra[o]) fe[f].emplace_back(z, (fl != 0) != flipped);
                 }
                 st.faceZoneExtra = std::move(fe);
@@ -9883,9 +9883,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             if (snappy_par::on()) {
                 // (processorPolyPatch::order: these changes keep the two
                 // sides' processor faces in step)
-                PolyMesh check = mesh;
-                const std::vector<label> o = snappy_par::orderProcessorFaces(check);
-                bool same = check.faceVertices == mesh.faceVertices;
+                const std::vector<label> before = mesh.faceVertices;
+                const std::vector<label> o = snappy_par::orderProcessorFaces(mesh);
+                bool same = before == mesh.faceVertices;
                 for (std::size_t f = 0; same && f < o.size(); ++f) same = o[f] == static_cast<label>(f);
                 if (!same) fatal("internal: processor faces out of step after a topology change");
             }

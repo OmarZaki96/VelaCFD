@@ -4,11 +4,11 @@
 
 #include <algorithm>
 #include <array>
-#include <cstdio>
 #include <cstdint>
+#include <cstdio>
 #include <iostream>
-#include <stdexcept>
 #include <sstream>
+#include <stdexcept>
 #include <streambuf>
 #include <unordered_map>
 #include <unordered_set>
@@ -24,7 +24,8 @@ int patchNeighbour(const PolyMesh& m, std::size_t p) {
     const State& s = state();
     if (!s.on || m.patches[p].type != "processor") return -1;
     const auto it = s.neighbour.find(m.patches[p].name);
-    if (it == s.neighbour.end()) throw std::runtime_error("snappyHexMesh -parallel: unknown processor patch " + m.patches[p].name);
+    if (it == s.neighbour.end())
+        throw std::runtime_error("snappyHexMesh -parallel: unknown processor patch " + m.patches[p].name);
     return it->second;
 }
 
@@ -120,7 +121,8 @@ ProcSplits procSplits(const PolyMesh& m, const std::vector<label>& cl, const std
     std::vector<label> newLevel(nB, 0);
     for (label f = nInt; f < m.nFaces(); ++f) {
         const label o = m.owner[static_cast<std::size_t>(f)];
-        newLevel[static_cast<std::size_t>(f - nInt)] = cl[static_cast<std::size_t>(o)] + (refine[static_cast<std::size_t>(o)] ? 1 : 0);
+        newLevel[static_cast<std::size_t>(f - nInt)] =
+            cl[static_cast<std::size_t>(o)] + (refine[static_cast<std::size_t>(o)] ? 1 : 0);
     }
     std::vector<label> nbrLevel(newLevel);
     swapBoundaryFaceList(m, nbrLevel);
@@ -155,7 +157,8 @@ ProcSplits procSplits(const PolyMesh& m, const std::vector<label>& cl, const std
     for (label f = 0; f < m.nFaces(); ++f) {
         const label n = m.faceSize(f);
         const label* v = m.face(f);
-        const label cells[2] = {m.owner[static_cast<std::size_t>(f)], f < nInt ? m.neighbour[static_cast<std::size_t>(f)] : -1};
+        const label cells[2] = {m.owner[static_cast<std::size_t>(f)],
+                                f < nInt ? m.neighbour[static_cast<std::size_t>(f)] : -1};
         for (label k = 0; k < n; ++k) {
             const label a = v[k], b = v[(k + 1) % n];
             const auto it = mark.find(edgeKey(a, b));
@@ -216,8 +219,8 @@ ProcSplits procSplits(const PolyMesh& m, const std::vector<label>& cl, const std
                     const Vec3& b = m.points[static_cast<std::size_t>(v[n - 1])];
                     const double* r = recv[p].data() + at;
                     if (r[0] != a.x || r[1] != a.y || r[2] != a.z || r[3] != b.x || r[4] != b.y || r[5] != b.z)
-                        throw std::runtime_error("snappyHexMesh -parallel: processor face " + std::to_string(f) + " of " +
-                                                 m.patches[p].name + " is not the reverse of its neighbour's");
+                        throw std::runtime_error("snappyHexMesh -parallel: processor face " + std::to_string(f) +
+                                                 " of " + m.patches[p].name + " is not the reverse of its neighbour's");
                     at += 6;
                 }
             }
@@ -335,8 +338,8 @@ std::vector<label> globalRegions(const PolyMesh& m, const std::vector<label>& re
             const Patch& pt = m.patches[p];
             for (label f = pt.start; f < pt.start + pt.size; ++f)
                 if (!isBlocked(f))
-                    nbr[static_cast<std::size_t>(f - nInt)] =
-                        toGlobal[static_cast<std::size_t>(region[static_cast<std::size_t>(m.owner[static_cast<std::size_t>(f)])])];
+                    nbr[static_cast<std::size_t>(f - nInt)] = toGlobal[static_cast<std::size_t>(
+                        region[static_cast<std::size_t>(m.owner[static_cast<std::size_t>(f)])])];
         }
         swapBoundaryFaceList(m, nbr);
         std::map<long long, long long> update;
@@ -345,8 +348,8 @@ std::vector<label> globalRegions(const PolyMesh& m, const std::vector<label>& re
             const Patch& pt = m.patches[p];
             for (label f = pt.start; f < pt.start + pt.size; ++f) {
                 if (isBlocked(f)) continue;
-                const long long sent =
-                    toGlobal[static_cast<std::size_t>(region[static_cast<std::size_t>(m.owner[static_cast<std::size_t>(f)])])];
+                const long long sent = toGlobal[static_cast<std::size_t>(
+                    region[static_cast<std::size_t>(m.owner[static_cast<std::size_t>(f)])])];
                 const long long recv = nbr[static_cast<std::size_t>(f - nInt)];
                 if (recv < 0) throw std::runtime_error("snappyHexMesh -parallel: blocked faces not synchronised");
                 if (recv < sent) {
@@ -412,7 +415,8 @@ void syncPointMax(const PolyMesh& m, std::vector<label>& v) {
             for (label f = pt.start; f < pt.start + pt.size; ++f) {
                 const label n = m.faceSize(f);
                 if (at + static_cast<std::size_t>(n) > recv[p].size())
-                    throw std::runtime_error("snappyHexMesh -parallel: processor faces of " + pt.name + " do not match");
+                    throw std::runtime_error("snappyHexMesh -parallel: processor faces of " + pt.name +
+                                             " do not match");
                 for (label j = 0; j < n; ++j) {
                     const label r = static_cast<label>(recv[p][at + static_cast<std::size_t>(j)]);
                     label& x = v[static_cast<std::size_t>(m.face(f)[(n - j) % n])];
@@ -461,7 +465,8 @@ void syncEdgeSum(const PolyMesh& m, std::map<std::pair<label, label>, label>& v)
     const std::vector<double> all = parallel::allGathervOf(send);
     std::map<Key, label> total;
     for (std::size_t i = 0; i + 7 <= all.size(); i += 7)
-        total[Key{all[i], all[i + 1], all[i + 2], all[i + 3], all[i + 4], all[i + 5]}] += static_cast<label>(all[i + 6]);
+        total[Key{all[i], all[i + 1], all[i + 2], all[i + 3], all[i + 4], all[i + 5]}] +=
+            static_cast<label>(all[i + 6]);
     for (const auto& [e, k] : mine) v[e] = total.at(k);
 }
 
@@ -489,7 +494,8 @@ void syncEdgeOr(const PolyMesh& m, const std::function<bool(label, label)>& has,
                 const label n = m.faceSize(f);
                 const label* v = m.face(f);
                 if (at + static_cast<std::size_t>(n) > recv[p].size())
-                    throw std::runtime_error("snappyHexMesh -parallel: processor faces of " + pt.name + " do not match");
+                    throw std::runtime_error("snappyHexMesh -parallel: processor faces of " + pt.name +
+                                             " do not match");
                 for (label j = 0; j < n; ++j) {
                     if (recv[p][at + static_cast<std::size_t>(j)] == 0) continue;
                     const label k = (n - 1 - j) % n;
