@@ -1,1 +1,0 @@
-- The Windows build compiles again: the v2412 `foamReport` function object read the host name and local time with POSIX-only calls, which stopped the v0.10.0 Windows zip from building. It now uses the platform wrappers the rest of VelaCFD uses (on Windows the host name comes from `COMPUTERNAME`).

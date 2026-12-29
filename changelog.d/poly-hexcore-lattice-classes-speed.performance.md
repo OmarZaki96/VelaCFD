@@ -1,1 +1,0 @@
-- `vela polyHexcoreMesh`: the lattice-class stage finds the uncut cubes' neighbours on threads and sizes its tables up front, with the same mesh (6M-cell motorBike, 4 threads: 17 to 9 s).

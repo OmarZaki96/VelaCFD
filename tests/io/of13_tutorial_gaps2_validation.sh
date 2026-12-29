@@ -154,6 +154,28 @@ compare() {
         [ "$sub" = "$f" ] && sub=.
         python3 "$FIELDS" "$2/$t/$sub" "$r/$sub" "$TOL" "$name" || ok=1
     done
+    # Stored patch values ("<field> <patch>" per line of patchValues): the
+    # free surface's zeta lives on the waveSurfacePressure patch only.
+    if [ -f "$DATA/$1/patchValues" ]; then
+        while read -r name patch; do
+            python3 - "$2/$t/$name" "$r/$name" "$patch" "$TOL" <<'PY1' || ok=1
+import re, sys
+def values(p, patch):
+    s = open(p).read()
+    m = re.search(r'\n\s*' + re.escape(patch) + r'\s*\{(.*?)\n\s*\}', s[s.index('boundaryField'):], re.S)
+    v = re.search(r'value\s+nonuniform\s+List<\w+>\s*\d+\s*\((.*)\)\s*;', m.group(1), re.S)
+    return [float(x) for x in re.findall(r'[-+0-9.eE]+', v.group(1))]
+a, b, tol = values(sys.argv[1], sys.argv[3]), values(sys.argv[2], sys.argv[3]), float(sys.argv[4])
+if len(a) != len(b):
+    sys.exit(sys.argv[3] + ": different sizes")
+scale = max(abs(x) for x in b) or 1.0
+d = max(abs(x - y) for x, y in zip(a, b))
+print(f"  {sys.argv[3]} patch: max |diff| = {d:.3e} (max |ref| = {scale:.3e})")
+if d > tol * scale and d > 1e-15:
+    sys.exit("patch values: FAILED")
+PY1
+        done < "$DATA/$1/patchValues"
+    fi
     # A stored graph (sets line): the sampled values, relative to their maximum.
     if [ -f "$DATA/$1/graph/line.xy.gz" ]; then
         gunzip -c "$DATA/$1/graph/line.xy.gz" > "$r/line.xy"

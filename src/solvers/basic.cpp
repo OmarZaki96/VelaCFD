@@ -188,6 +188,11 @@ void zeroVelocity(const fv::FvContext& ctx, fv::volVectorField& U) {
     for (label i = 0; i < U.nPatches(); ++i) {
         const fv::PatchField<Vec3>& pf = U.patchField(i);
         if (!pf.assignable() || pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
+        // (OpenFOAM's U = Zero leaves directionMixed conditions as they are:
+        // their assignment from a value does nothing)
+        const std::string t = pf.type();
+        if (t == "pressureInletOutletVelocity" || t == "rotatingPressureInletOutletVelocity" || t == "directionMixed")
+            continue;
         pf.assign(zeros.data(), U.boundary().data());
     }
     if (ctx.nGhosts() > 0) U.updateGhosts();

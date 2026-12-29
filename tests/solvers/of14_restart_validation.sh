@@ -49,6 +49,15 @@
 # Also: capillaryRise with 2 alpha sub-cycles for one step, where the
 # written alphaPhi.water must be the sub-cycles' mean, as OpenFOAM 13/14
 # keep it (VelaCFD wrote the last sub-cycle's). Control: 3 sub-cycles.
+# Sixth case: OpenFOAM 14's XiFluid (xi1D-like 1-D flame, bXiIgnited)
+# restarted from 3e-05 for one step. A restart (start time != beginTime)
+# that is already ignited keeps the burnt gas as read; VelaCFD re-ran the
+# ignition step (h.b = h.u + hf_u - hf_b) and T.b came out 1e-3 off.
+# Control: beginTime 3e-05 in uniform/time (so not a restart) must FAIL.
+# Also: the same with nOuterCorrectors 3 and relaxation 0.7. XiFluid is
+# an isothermalFluid, which reads the written rho (the density the last
+# step ended with, not the thermo's); VelaCFD took the thermo's (phi 4e-3
+# off). Control: no rho file must FAIL.
 #
 # Usage: tests/solvers/of14_restart_validation.sh <build-dir> [work-dir]
 set -eo pipefail
@@ -183,6 +192,8 @@ restartCase() {
 }
 restartCase of14HotRoomRestart 12 1e-4 "U p_rgh T k epsilon" "no U_0" 'rm -f 6/U_0'
 restartCase of14DamBreakRestart 0.006 1e-9 "U p_rgh alpha.water" "no CrankNicolson:ddt0(rho,U)" 'rm -f "0.003/CrankNicolson:ddt0(rho,U)"'
+restartCase of14XiRestart 4e-05 1e-9 "U p T.b T.u b" "beginTime 3e-05 (not a restart)" 'sed -i "s/^beginTime .*/beginTime       3e-05;/" 3e-05/uniform/time'
+restartCase of14XiOuterRestart 4e-05 1e-9 "U p T.b T.u b" "no rho file" 'rm -f 3e-05/rho'
 VER=13 restartCase of13CavityCnRestart 0.03 1e-9 "U p k epsilon" "no CrankNicolson:* files" 'rm -f 0.015/CrankNicolson:*'
 VER=13 restartCase of13HotRoomCn 6 1e-9 "U p_rgh T k epsilon" "v1912's Crank-Nicolson rules" 'true' VELA_FOUNDATION_CN_V1912=1
 
