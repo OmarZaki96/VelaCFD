@@ -597,6 +597,16 @@ set_source_files_properties(src/fv/iso_advection_device.cpp PROPERTIES COMPILE_O
 set_source_files_properties(src/mesh/overset_overlap_device.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
 # The motion solvers' point interpolation matches the host loop it replaced.
 set_source_files_properties(src/solvers/laplacian_motion_device.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
+# Particle tracking decides which side of a face a parcel is on from the
+# sign of small differences (v2412 hits a face only below -detA*SMALL), and
+# collisions and parcel sources follow from where the parcels are: a fused
+# multiply-add rounds those differently from the host and moves parcels to
+# the other cell. The cloud kernels round like the host.
+set_source_files_properties(
+  src/lagrangian/track_mesh.cpp src/lagrangian/kinematic_cloud.cpp src/lagrangian/cloud13.cpp
+  src/lagrangian/reacting_settings.cpp src/lagrangian/point_interpolation.cpp src/lagrangian/pair_collision.cpp
+  src/lagrangian/mppic.cpp src/lagrangian/cloud_files.cpp
+  PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
 
 add_library(vela STATIC ${VELA_HOST_SOURCES} ${VELA_CUDA_SOURCES})
 add_library(Vela::vela ALIAS vela)

@@ -3800,7 +3800,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         lastCarrier_.resize(kLastCarrier * n);
         if (n > 0) {
             scalar* l = lastCarrier_.data();
-            parallel_for(n, VELA_LAMBDA(label i) { l[kLastCarrier * i + kLastCarrier - 1] = 0; });
+            parallel_for(n, VELA_HD_LAMBDA(label i) { l[kLastCarrier * i + kLastCarrier - 1] = 0; });
             lcP = l;
         }
     }
