@@ -326,6 +326,13 @@ exchanges go through MPI. The log's `Exchanges:` line says which is used.
   (splashPanel: film velocity 3e-6 m/s at the cut from the first step).
   Films coupled to a VOF liquid (compressibleInterFilmFoam) are still
   refused in decomposed runs.
+- OpenFOAM 14 `zonalMixture` solids: OpenFOAM 14 takes a processor face's
+  material from its own side (the face owner's zone), so where two zones
+  meet on a processor boundary its decomposed result differs from its
+  serial one. Vela follows that: the face's kappa and Cv are the own
+  zone's, its energy before the first solution is the own zone's e(T), and
+  after it its T is the own zone's T of the neighbour's e. Decomposed runs
+  match OpenFOAM 14's own decomposed run to round-off, restarts included.
 
 ## Validation
 

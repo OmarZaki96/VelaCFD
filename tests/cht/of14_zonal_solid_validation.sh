@@ -18,12 +18,14 @@
 #   zonal_par  the zonal bar on 2 processors (simple 2 1 1, so the steel and
 #          copper boundary lies on the processor boundary): vela decomposePar
 #          -allRegions, mpirun -np 2 vela -parallel, vela reconstructPar,
-#          against the SERIAL OpenFOAM 14 result. OpenFOAM 14's own 2-rank
-#          run of this split differs from its serial run by 2e-4 K next to
-#          the processor boundary (a 1 3 1 split that keeps each zone's
-#          boundary inside one processor matches its serial run to 1e-16);
-#          Vela gives the serial result for both splits. Skipped without
-#          mpirun or an MPI build.
+#          against OpenFOAM 14's own 2-processor run of the same split
+#          (reference zonal_par). That run differs from the serial one by
+#          0.06 K next to the processor boundary, because OpenFOAM 14 takes a
+#          processor face's material from its own side (patchFaceComposition
+#          = the face owner's zone): kappa and Cv there are the own zone's,
+#          the face e before the first solution is the own zone's e(T), and
+#          after it the face T is the own zone's T of the neighbour's e.
+#          Skipped without mpirun or an MPI build.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 14 sourced rewrites the stored reference.
 #
@@ -137,6 +139,13 @@ EOF2
     } > "$c/0/solid/p"
 }
 
+decomposeDict() {  # dir
+    { header dictionary decomposeParDict
+      echo 'numberOfSubdomains 2; method simple; simpleCoeffs { n (2 1 1); delta 0.001; }'
+    } > "$1/system/decomposeParDict"
+    cp "$1/system/decomposeParDict" "$1/system/solid/"
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for k in $CASES; do
         rm -rf "${REF:?}/$k"; mkdir -p "$REF/$k"
@@ -146,6 +155,16 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         gzip -9 -n -c "$WORK/ref-$k/$END/solid/T" > "$REF/$k/T.gz"
         gzip -9 -n -c "$WORK/ref-$k/constant/solid/polyMesh/points" > "$REF/$k/points.gz"
     done
+    # zonal_par: OpenFOAM 14 on the zonal case's 2-processor split.
+    c="$WORK/ref-zonal_par"
+    rm -rf "${REF:?}/zonal_par"; mkdir -p "$REF/zonal_par"
+    setUp "$c" zonal
+    decomposeDict "$c"
+    (cd "$c" && blockMesh -region solid > log.blockMesh 2>&1 && decomposePar -allRegions > log.decomposePar 2>&1 &&
+        mpirun --oversubscribe -np 2 foamMultiRun -parallel > log.foamMultiRun 2>&1 &&
+        reconstructPar -allRegions -latestTime > log.reconstructPar 2>&1) ||
+        { tail -20 "$c"/log.*; echo "OpenFOAM failed (zonal_par)"; exit 1; }
+    gzip -9 -n -c "$c/$END/solid/T" > "$REF/zonal_par/T.gz"
     echo "reference written to $REF (OpenFOAM $WM_PROJECT_VERSION)"
     exit 0
 fi
@@ -188,14 +207,13 @@ if [[ " $CASES " == *" zonal "* ]]; then
     elif "$BUILD/vela" -parallel -case "$WORK/none" 2>&1 | grep -q "unsupported \[parallel\]"; then
         echo "== zonal_par: SKIPPED (VelaCFD built without MPI)"
     else
-        r="$WORK/reference-zonal/$END"
+        r="$WORK/reference-zonal_par/$END"
+        rm -rf "$WORK/reference-zonal_par"; mkdir -p "$r"
+        gunzip -c "$REF/zonal_par/T.gz" > "$r/T"
         for k in par control_par; do
             c="$WORK/case-zonal_$k"
             if [ "$k" = par ]; then setUp "$c" zonal; else setUp "$c" zonal 81; fi
-            { header dictionary decomposeParDict
-              echo 'numberOfSubdomains 2; method simple; simpleCoeffs { n (2 1 1); delta 0.001; }'
-            } > "$c/system/decomposeParDict"
-            cp "$c/system/decomposeParDict" "$c/system/solid/"
+            decomposeDict "$c"
             (cd "$c" && "$BUILD/vela" blockMesh -region solid > log.blockMesh 2>&1 &&
                 gunzip -c "$REF/zonal/points.gz" > constant/solid/polyMesh/points &&
                 "$BUILD/vela" decomposePar -allRegions > log.decomposePar 2>&1 &&
