@@ -1010,6 +1010,15 @@ void TwoPhaseEulerSolver::correctMixtureKEpsilon(bool finalIter) {
         mx.initialised = true;
         mx.Ct2 = std::make_unique<fv::volScalarField>(calculated(ctx, "Ct2"));
         mixtureCt2(*mx.Ct2);
+        // v1912 constructs Ct2 READ_IF_PRESENT at the start time: a restart
+        // takes the written Ct2 (the last step's) instead of a fresh one.
+        if (!f13 && case_.hasField("Ct2", startTimeName_)) {
+            const fv::volScalarField g = makeVolField<scalar>(ctx, case_.readField("Ct2", startTimeName_));
+            // Calculated everywhere: the written values, boundary included.
+            mx.Ct2->internal() = g.internal().clone();
+            mx.Ct2->boundary() = g.boundary().clone();
+            mx.Ct2->updateGhosts();
+        }
         mx.rhom = std::make_unique<fv::volScalarField>(calculated(ctx, "rhom"));
         computeRhom(*mx.rhom);
         // km and epsilonm with the inletOutlet values of the liquid's k and

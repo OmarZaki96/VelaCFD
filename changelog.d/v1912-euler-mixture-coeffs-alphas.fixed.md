@@ -1,2 +1,3 @@
 - mixtureKEpsilon on v1912/v2412 cases reads the bubble-induced turbulence coefficient `Cp` and `Cmu` (in Ct2) from the gas phase's dictionary, as OpenFOAM does, instead of the liquid's.
 - reactingMultiphaseEulerFoam (v1912/v2412) writes the `alphas` field (the phase-index sum OpenFOAM writes).
+- mixtureKEpsilon on v1912/v2412 restarts reads the written `Ct2` back, as OpenFOAM does (it was computed afresh, 1e-3 off a step after the restart).

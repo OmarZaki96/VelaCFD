@@ -755,6 +755,41 @@ for entry in "${cases[@]}"; do
     fi
 done
 
+# mixtureKEpsilon restart: v1912 constructs Ct2 READ_IF_PRESENT at the start
+# time, so a restart uses the written Ct2 of the last step, not a fresh one
+# (the two differ by 1e-3 a step later). OpenFOAM and VelaCFD restart from
+# OpenFOAM's 0.02 directory and run to 0.04. Control: VelaCFD without that
+# Ct2 file must not match.
+c="$WORK/bubbleColumnMixtureKEpsilon"
+if [ -d "$c/0.02" ]; then
+    r="$WORK/bubbleColumnMixtureRestart"
+    rm -rf "$r" "${r}_vela" "${r}_control"
+    mkdir -p "$r"
+    cp -r "$c/constant" "$c/system" "$c/0.02" "$r/"
+    fd -entry startFrom -set latestTime "$r/system/controlDict"
+    fd -entry endTime -set 0.04 "$r/system/controlDict"
+    cp -r "$r" "${r}_vela"
+    cp -r "$r" "${r}_control"
+    rm -f "${r}_control/0.02/Ct2"
+    (cd "$r" && of twoPhaseEulerFoam > log.twoPhaseEulerFoam 2>&1) ||
+        { echo "bubbleColumnMixtureRestart: twoPhaseEulerFoam failed"; tail "$r/log.twoPhaseEulerFoam"; exit 1; }
+    echo "== bubbleColumnMixtureRestart (gate 1e-7)"
+    rfields="$fields ${extraFields[bubbleColumnMixtureKEpsilon]}"
+    # shellcheck disable=SC2086
+    if vela "${r}_vela" "${r}_vela/log.vela"; then
+        python3 "$COMPARE" "${r}_vela/0.04" "$r/0.04" 1e-7 $rfields || fail=1
+    else
+        echo "  vela failed"; tail "${r}_vela/log.vela"; fail=1
+    fi
+    # shellcheck disable=SC2086
+    if vela "${r}_control" "${r}_control/log.vela" &&
+        python3 "$COMPARE" "${r}_control/0.04" "$r/0.04" 1e-7 $rfields > "${r}_control/compare.txt"; then
+        echo "  must-fail control: PASSED without the written Ct2, so the gate cannot see whether it is read"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+fi
+
 if [ -n "${VELA_CASES:-}" ]; then
     if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
     echo "== selected cases passed"; exit 0
