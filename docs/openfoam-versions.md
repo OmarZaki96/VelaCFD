@@ -669,7 +669,7 @@ the reduction first keeps them), and a `tabulation` dictionary with method
 13's mapping gradient (I - deltaT J)^-1 with zero T and p rows (maxNLeafs
 required). The table takes the same decision as OpenFOAM's in every cell
 (add, grow or retrieve), so the fields agree to round-off as without a
-table: see [combustion.md](combustion.md#the-table-of-openfoam-13-and-14-cases);
+table: see [combustion.md](combustion.md#the-isat-table);
 gate `foundationIsat`. `MRURetrieve true` is refused, and the statistics
 files of `log` are not written (a notice says so).
 EulerImplicit's step follows the fastest-consumed specie, often one near
@@ -755,7 +755,8 @@ Foundation files that are read:
   notice (v1912's SIMPLE corrects once per iteration; the converged
   solution is the same).
 - `radiationProperties` with the short model names (`absorptionEmissionModel
-  constant` and `constantCoeffs`, also greyMean, wideBand, multiBand, binary,
+  constant` and `constantCoeffs`, also greyMean (without v1912's `EhrrCoeff` term),
+  greyMeanCombustion, wideBand, multiBand, binary,
   cloud; `scatterModel constant`/`cloud`), and the wall emissivity in the
   radiation field's condition (`MarshakRadiation` or
   `greyDiffusiveRadiation` with `emissivityMode lookup; emissivity uniform

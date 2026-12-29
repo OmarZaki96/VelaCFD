@@ -3035,6 +3035,18 @@ void foundationRadiationNames(Dictionary& d, bool of14 = false) {
             d.set(full + "Coeffs", Dictionary(*c));
         d.setText(key, full);
     };
+    // Foundation greyMean has no reaction heat term (greyMeanCombustion and
+    // greyMeanReaction do); v1912's model reads EhrrCoeff.
+    if (const Entry* e = d.findEntry("absorptionEmissionModel");
+        e && e->isStream() && e->stream().size() == 1 && e->stream()[0].text == "greyMean") {
+        if (const Dictionary* c = d.findDict("greyMeanCoeffs")) {
+            Dictionary copy(*c);
+            copy.setText("EhrrCoeff", "0");
+            d.set("greyMeanCoeffs", std::move(copy));
+        } else {
+            d.setText("EhrrCoeff", "0");
+        }
+    }
     rename("absorptionEmissionModel", "AbsorptionEmission",
            {"constant", "greyMean", "greyMeanSolid", "wideBand", "multiBand", "binary", "cloud"});
     rename("scatterModel", "Scatter", {"constant", "cloud"});

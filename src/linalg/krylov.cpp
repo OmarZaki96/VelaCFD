@@ -196,6 +196,7 @@ void naturalSweepComponents(const LduMatrix& A, const Components& C, bool forwar
         });
     return;
 #endif
+    const mem::KernelAccess access(false);  // the CPU backend's kernel (x0 is host memory)
     bool act[maxComponents] = {};
     for (int d = 0; d < C.n; ++d) act[d] = C.active[d] != 0;
     if (C.n == 1 && M.rowValues && A.addressing().nHalo() == 0 && !x0) {
@@ -246,6 +247,7 @@ void naturalSweep(const LduMatrix& A, const Components& C, bool symmetric) {
         thread_local std::vector<scalar> buf;
         const label n = A.nCells();
         buf.resize(static_cast<std::size_t>(C.n) * n);
+        const mem::KernelAccess access(false);
         for (int d = 0; d < C.n; ++d) {
             std::copy(C.x[d], C.x[d] + n, buf.data() + std::size_t(d) * n);
             x0[d] = buf.data() + std::size_t(d) * n;
