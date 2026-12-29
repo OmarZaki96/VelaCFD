@@ -20,7 +20,8 @@
 //
 // Refused: the command-line form (-field/-expression/...), -region,
 // correctResultBoundaryFields, stored/delayed variables and global scopes,
-// coupled patches, polyMesh in time directories, controlDict libs, patch
+// coupled patches, polyMesh in time directories, controlDict libs when an
+// existing field is modified, patch
 // types whose assignment is not decoded, and expressions whose patch values
 // OpenFOAM leaves uninitialised when they would be written.
 #include "vela/utilities/set_expr_fields.hpp"
@@ -28,10 +29,12 @@
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <set>
 #include <stdexcept>
 
 #include "field_files.hpp"
+#include "primitive_patch.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -130,6 +133,12 @@ struct Item {
     io::Dictionary dict;
 };
 
+std::string trimmed(const std::string& s) {
+    const std::size_t a = s.find_first_not_of(" \t\n\r");
+    if (a == std::string::npos) return "";
+    return s.substr(a, s.find_last_not_of(" \t\n\r") + 1 - a);
+}
+
 std::vector<Item> expressionItems(const io::Dictionary& top, const std::string& path, const io::ParseOptions& opts) {
     const io::TokenList& t = top.lookupStream("expressions");
     std::vector<Item> out;
@@ -205,7 +214,9 @@ int runSetExprFields(const std::vector<std::string>& argv) {
         io::Case c(caseDir);
         const io::WriteOptions wo = c.control().writeOptions();
         const int precision = wo.precision > 0 ? wo.precision : 6;
-        refuseControlDictLibs(caseDir, kTool, c.parseOptions());
+        const bool v24 = io::v2412Dialect();
+        // (Libraries change only how existing fields' patches are written:
+        // refused when one is modified.)
         std::cout.precision(precision);
 
         const std::vector<io::TimeDir> all = io::listTimes(caseDir);
@@ -254,8 +265,30 @@ int runSetExprFields(const std::vector<std::string>& argv) {
         const io::Dictionary top = io::readDictionary(dictPath, c.parseOptions());
         const std::vector<Item> items = expressionItems(top, dictPath, c.parseOptions());
 
+        // v2412 readFields (readFieldsHandler): fields loaded at the first
+        // time they are found and kept for the later times.
+        std::vector<std::string> readNames;
+        if (top.found("readFields")) {
+            if (!io::v2412Dialect()) io::refuse(kTool, dictPath + ": readFields (OpenFOAM v2412)");
+            readNames = top.get<std::vector<std::string>>("readFields");
+        }
+        std::map<std::string, VolFieldValues> loaded;
+        std::vector<std::array<double, 3>> meshPts;
+        const bool libs = hasControlDictLibs(caseDir, c.parseOptions());
+
         for (const io::TimeDir& t : times) {
             std::cout << "\nTime = " << t.name << "\n";
+            for (const std::string& n : readNames) {
+                if (loaded.count(n)) continue;
+                const std::string path = caseDir + "/" + t.name + "/" + n;
+                if (!fs::is_regular_file(path)) continue;
+                if (meshPts.empty()) meshPts = readMeshPointsDouble(io::polyMeshDir(caseDir));
+                VolFieldValues v;
+                if (!readVolFieldValues(path, mesh, extras.patches, meshPts, libs, wo, c.parseOptions(), kTool, v))
+                    continue;
+                std::cout << "    Reading " << n << " (" << v.cls << ")\n";
+                loaded.emplace(n, std::move(v));
+            }
             for (const Item& item : items) {
                 const io::Dictionary& d = item.dict;
                 for (const char* k : {"storedVariables", "delayedVariables", "globalScopes", "aliases"})
@@ -268,16 +301,28 @@ int runSetExprFields(const std::vector<std::string>& argv) {
                 const std::string fieldName = textOf(d, "field");
                 const std::string expression =
                     expr::expandExpression(textOf(d, "expression"), d, nullptr, precision, kTool);
+                // v2412: fieldMask (or condition), dimensions (unit names
+                // allowed); v1912: condition, dimension.
+                const char* maskKey = v24 && d.found("fieldMask") ? "fieldMask" : "condition";
                 std::string condition;
-                if (d.found("condition"))
-                    condition = expr::expandExpression(textOf(d, "condition"), d, nullptr, precision, kTool);
-                const bool useDimension = d.found("dimension");
+                if (d.found(maskKey)) {
+                    condition = expr::expandExpression(textOf(d, maskKey), d, nullptr, precision, kTool);
+                    if (v24) condition = trimmed(condition);
+                }
+                const char* dimKey = v24 ? "dimensions" : "dimension";
+                const bool useDimension = d.found(dimKey);
                 io::DimensionSet dims;
                 if (useDimension) {
-                    io::TokenStream ts(d.lookupStream("dimension"), dictPath + "/dimension");
-                    for (const io::Token& tok : d.lookupStream("dimension"))
-                        if (tok.isWord()) io::refuse(kTool, "unit names in dimension");
+                    io::TokenStream ts(d.lookupStream(dimKey), dictPath + "/" + dimKey);
+                    if (!v24)
+                        for (const io::Token& tok : d.lookupStream(dimKey))
+                            if (tok.isWord()) io::refuse(kTool, "unit names in dimension");
                     dims = io::readDimensions(ts);
+                }
+                if (v24 && d.found("valuePatches") && !d.lookupStream("valuePatches").empty()) {
+                    const io::TokenList& vp = d.lookupStream("valuePatches");
+                    if (!(vp.size() == 2 && vp[0].isPunct('(') && vp[1].isPunct(')')))
+                        io::refuse(kTool, "valuePatches in " + item.name);
                 }
 
                 const std::string path = caseDir + "/" + t.name + "/" + fieldName;
@@ -285,15 +330,25 @@ int runSetExprFields(const std::vector<std::string>& argv) {
                 if (create) {
                     std::cout << "Set new field: " << fieldName;
                 } else {
+                    if (hasControlDictLibs(caseDir, c.parseOptions()))
+                        io::refuse(kTool,
+                                   "controlDict libs with an existing field modified (their patch types are "
+                                   "written in their own form)");
                     oldType = fs::exists(path) ? fieldClass(path) : "";
                     if (oldType.empty())
                         throw std::runtime_error("Field " + fieldName +
                                                  " is  IOobject. Seems that it does not exist. Use 'create'");
-                    std::cout << "Modify field: " << fieldName << " (type " << oldType << ")";
+                    std::cout << "Modify field: " << fieldName << (v24 ? " (type: " : " (type ") << oldType << ")";
                 }
-                std::cout << " time=" << t.name << "\nExpression:\n>>>>\n"
-                          << expression << "\n<<<<\nCondition:\n>>>>\n"
-                          << condition << "\n<<<<\n";
+                if (v24) {
+                    std::cout << " time=" << t.name << "\nExpression:\n>>>>\n" << expression << "\n<<<<\n";
+                    if (!condition.empty() && condition != "true" && condition != "1")
+                        std::cout << "field-mask:\n>>>>\n" << condition << "\n<<<<\n";
+                } else {
+                    std::cout << " time=" << t.name << "\nExpression:\n>>>>\n"
+                              << expression << "\n<<<<\nCondition:\n>>>>\n"
+                              << condition << "\n<<<<\n";
+                }
                 if (keepPatches) std::cout << "Keeping patches unaltered\n";
                 std::cout << "\n";
 
@@ -304,15 +359,26 @@ int runSetExprFields(const std::vector<std::string>& argv) {
                 ctx.precision = precision;
                 ctx.tool = kTool;
                 ctx.faceCentres = &faceCentres;
+                if (!loaded.empty())
+                    ctx.field = [&loaded](const std::string& n, int patch, expr::VolValue& out) {
+                        const auto it = loaded.find(n);
+                        if (patch >= 0 || it == loaded.end()) return false;
+                        out.kind = it->second.nc == 3 ? expr::Kind::vector : expr::Kind::scalar;
+                        out.cells = it->second.cells;
+                        out.patches = it->second.patches;
+                        out.known.assign(out.patches.size(), 1);
+                        // (v2412 setExprFields checks no dimensions)
+                        return true;
+                    };
                 expr::VolDriver driver(ctx);
                 driver.addVariables(expr::variableStrings(d, nullptr, precision, kTool));
 
                 std::vector<double> cond;
-                const bool haveCondition = !condition.empty() && condition != "true";
+                const bool haveCondition = !condition.empty() && condition != "true" && !(v24 && condition == "1");
                 if (haveCondition) {
                     const expr::VolValue cv = driver.parse(condition);
                     if (cv.kind != expr::Kind::logical)
-                        throw std::runtime_error(" condition: " + condition +
+                        throw std::runtime_error((v24 ? " mask: " : " condition: ") + condition +
                                                  " does not evaluate to a logical expression: " + className(cv.kind));
                     cond = cv.cells;
                 }
@@ -363,7 +429,12 @@ int runSetExprFields(const std::vector<std::string>& argv) {
                 f.internalUniform = false;
 
                 std::size_t setCells = 0;
-                if (!haveCondition) {
+                if (!haveCondition && v24) {
+                    // v2412 setField: the cells, and of the patches only the
+                    // coupled ones (none here: refused above).
+                    f.internal = result.cells;
+                    setCells = nC;
+                } else if (!haveCondition) {
                     f.internal = result.cells;
                     setCells = nC;
                     for (std::size_t p = 0; p < f.patches.size(); ++p) {
@@ -379,7 +450,7 @@ int runSetExprFields(const std::vector<std::string>& argv) {
                             pd.valueUniform = false;
                             pd.value = result.patches[p];
                             if (pd.valueInPlace)
-                                pd.dict.setText("value", entryText(pd.value, nc, nc == 1 ? "scalar" : "vector", wo));
+                                setFieldEntry(pd.dict, "value", pd.value, nc, nc == 1 ? "scalar" : "vector", wo);
                         } else if (!create && !keptTypes().count(pd.type) && !writesNoValue(pd)) {
                             io::refuse(kTool, "patch " + mp.name + " of type " + pd.type +
                                                   " (how OpenFOAM assigns it is not decoded)");
@@ -396,10 +467,10 @@ int runSetExprFields(const std::vector<std::string>& argv) {
                     std::cout << "Set all ";
                 else
                     std::cout << "Set " << setCells << " of ";
-                std::cout << nC << " cells\n";
+                std::cout << nC << (v24 ? " values\n" : " cells\n");
                 if (useDimension) {
                     f.dimensions = dims;
-                    std::cout << "Setting dimension to [";
+                    std::cout << (v24 ? "Setting dimensions to [" : "Setting dimension to [");
                     for (std::size_t k = 0; k < dims.exponents.size(); ++k)
                         std::cout << (k ? " " : "") << dims.exponents[k];
                     std::cout << "]\n";

@@ -180,10 +180,15 @@ for spec in ${MORE_CASES:-}; do
           # case's input, so a CPU run can be compared with the GPU one. pre runs the tutorial's
           # Allrun.pre (or its Allrun, solver left out) with stand-in RunFunctions in place of
           # blockMesh/topoSet/setFields, for cases meshed with subsetMesh, regions or baffles.
+          # snappy meshes with OpenFOAM's blockMesh, surfaceFeatureExtract and snappyHexMesh
+          # (serial, -overwrite; 0/ is copied again from 0.orig); geom=<file> copies
+          # resources/geometry/<file> into constant/triSurface first; bg=<N> multiplies the
+          # background block counts by N in all three directions (motorBike: bg=2 ~ 1.8M cells).
       name=${f%%=*}; rest=${f#*=}; rel=${rest%@*}; n=${rest##*@}; [ "$n" != "$rest" ] || n=30
-      setdt=""; ofapp=""; mech=""; tref=1; keep=""; pre=""; IFS=, read -ra topts <<< "$n"; n=${topts[0]}
+      setdt=""; ofapp=""; mech=""; tref=1; keep=""; pre=""; snap=""; geom=""; bg=1; IFS=, read -ra topts <<< "$n"; n=${topts[0]}
       for o in "${topts[@]:1}"; do
-        case $o in dt=*) setdt=${o#dt=} ;; of=*) ofapp=${o#of=} ;; mech=*) mech=${o#mech=} ;; ref=*) tref=${o#ref=} ;; keep) keep=1 ;; pre) pre=1 ;; esac
+        case $o in dt=*) setdt=${o#dt=} ;; of=*) ofapp=${o#of=} ;; mech=*) mech=${o#mech=} ;; ref=*) tref=${o#ref=} ;; keep) keep=1 ;; pre) pre=1 ;;
+          snappy) snap=1 ;; geom=*) geom=${o#geom=} ;; bg=*) bg=${o#bg=} ;; esac
       done
       c="$OUT/$name"
       [ -d "$TUT/$rel" ] || { echo "WARNING: no tutorial $rel; $name skipped"; continue; }
@@ -229,7 +234,19 @@ for spec in ${MORE_CASES:-}; do
         fd -entry writePrecision -set 17 "$c/system/controlDict"
         touch "$c/.keep"
       fi
-      if [ -n "$pre" ]; then
+      if [ -n "$geom" ]; then
+        mkdir -p "$c/constant/triSurface"; cp "$TUT/resources/geometry/$geom" "$c/constant/triSurface/"
+      fi
+      if [ -n "$snap" ]; then
+        hexRefine "$c" "$bg" 3
+        (cd "$c" && blockMesh > log.blockMesh 2>&1) || { tail "$c/log.blockMesh"; exit 1; }
+        if [ -f "$c/system/surfaceFeatureExtractDict" ]; then
+          (cd "$c" && LD_PRELOAD="$SHIM" surfaceFeatureExtract > log.surfaceFeatureExtract 2>&1) || { tail "$c/log.surfaceFeatureExtract"; exit 1; }
+        fi
+        (cd "$c" && LD_PRELOAD="$SHIM" timeout 5400 snappyHexMesh -overwrite > log.snappyHexMesh 2>&1) || { tail "$c/log.snappyHexMesh"; exit 1; }
+        if [ -d "$c/0.orig" ]; then rm -rf "$c/0"; mkdir "$c/0"; cp -r "$c/0.orig/." "$c/0/"; fi
+        echo "$name: $(grep -E 'mesh : cells:' "$c/log.snappyHexMesh" | tail -1) ($(grep -m1 -oE 'Finished meshing in = [0-9.]+ s' "$c/log.snappyHexMesh"))"
+      elif [ -n "$pre" ]; then
         allrunPre "$c" "$SHIM" || exit 1
       else
         mesh "$c"
@@ -274,6 +291,13 @@ for spec in ${MORE_CASES:-}; do
       (cd /tmp/of-$name && LD_PRELOAD="$SHIM" timeout 1500 pimpleFoam > log.pimpleFoam 2>&1) || echo "pimpleFoam exit $?"
       grep -E '^ExecutionTime' /tmp/of-$name/log.pimpleFoam | awk '{print NR, $3}' | tr '\n' ' '; echo
       tail -20 /tmp/of-$name/log.pimpleFoam
+      echo "$name cli 22" >> "$OUT/cases.txt.tmp" ;;
+    deformBox)  # deformBox:N  pimpleFoam on an N^3 box whose bottom wall oscillates, the mesh moved by
+                # displacementLaplacian with inverseDistance diffusivity (ci/gpu/compare/deform_box.sh;
+                # N=100: 1M cells), deltaT 1e-3, 20 steps, run by the vela CLI.
+      name=deformBox_r$f; c="$OUT/$name"
+      bash "$(dirname "$0")/deform_box.sh" "$c" "$f" 20
+      mesh "$c"
       echo "$name cli 22" >> "$OUT/cases.txt.tmp" ;;
     of13mixer)  # of13mixer:N  OpenFOAM 13 incompressibleFluid mixerVessel2D: a rotor turning inside
                 # non-conformal couples (the mesh is stitched again every step), cell counts x N

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/models/momentum_transport.hpp"
 
+#include <memory>
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
@@ -130,7 +131,10 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
 
     // Stress tensor field nuEff*dev2(T(grad(U))) with boundary values.
     // Every value is set below (empty-patch faces are never read).
-    fv::volTensorField tau(U.context(), "(nuEff*dev2(T(grad(U))))", fv::volTensorField::Unset{}, "calculated");
+    // (Freed once div(tau) is formed, before the Laplacian is assembled.)
+    auto tauField = std::make_unique<fv::volTensorField>(U.context(), "(nuEff*dev2(T(grad(U))))",
+                                                         fv::volTensorField::Unset{}, "calculated");
+    fv::volTensorField& tau = *tauField;
     {
         const label nc = U.context().nCells(), nb = U.context().view().nActiveBoundaryFaces;
         const scalar* nui = nuEff.internal().data();
@@ -211,6 +215,7 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
     // cases, is accepted.
     auto divTau = foundation_ ? fv::fvc::div(nuEff, tau) : fv::fvc::div(tau);
     if (pinTau) uctx.unpinGhosts(tau.internal().data());
+    tauField.reset();
     // v2412 overset: div(tau) is a field result too (one more pass).
     if (io::v2412Dialect()) {
         const fv::Overset* ov = U.context().overset();

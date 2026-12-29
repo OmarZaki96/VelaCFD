@@ -393,6 +393,53 @@ def zoned_layers_case(root):
           "writeFlags\n(\n    layerSets\n    layerFields\n);\n\nmergeTolerance 1e-6;\n")
 
 
+SIDE_ZONES_PY = """import re
+
+def body(name):
+    s = open("constant/polyMesh/" + name).read()
+    s = s[s.index("}", s.index("FoamFile")) + 1:]
+    n = int(re.search(r"\\d+", s).group(0))
+    return s, n
+
+pts_s, _ = body("points")
+pts = [tuple(map(float, m.groups())) for m in re.finditer(r"\\(([-+0-9.eE]+) ([-+0-9.eE]+) ([-+0-9.eE]+)\\)", pts_s)]
+fs, _ = body("faces")
+faces = [list(map(int, m.group(1).split())) for m in re.finditer(r"\\d+\\(([\\d\\s]+)\\)", fs)]
+nInternal = int(re.search(r"nInternalFaces:\\s*(\\d+)", open("constant/polyMesh/owner").read()).group(1))
+cx = lambda f, k: sum(pts[i][k] for i in f) / len(f)
+def normalAxis(f):
+    a, b, c = pts[f[0]], pts[f[1]], pts[f[2]]
+    u = [b[k] - a[k] for k in range(3)]; v = [c[k] - a[k] for k in range(3)]
+    n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+    return max(range(3), key=lambda k: abs(n[k]))
+xs = sorted({round(cx(faces[i], 0), 9) for i in range(nInternal) if normalAxis(faces[i]) == 0})
+ys = sorted({round(cx(faces[i], 1), 9) for i in range(nInternal) if normalAxis(faces[i]) == 1})
+X = xs[len(xs) // 2]
+Y = ys[len(ys) // 3]
+planeX = [i for i in range(nInternal) if normalAxis(faces[i]) == 0 and abs(cx(faces[i], 0) - X) < 1e-9]
+planeY = [i for i in range(nInternal) if normalAxis(faces[i]) == 1 and abs(cx(faces[i], 1) - Y) < 1e-9]
+flips = ["1" if cx(faces[i], 1) > 0 else "0" for i in planeX]
+body = ("planeX\\n{\\n    type faceZone;\\n    faceLabels List<label> %d(%s);\\n    flipMap List<bool> %d(%s);\\n}\\n"
+        % (len(planeX), " ".join(map(str, planeX)), len(planeX), " ".join(flips)))
+body += ("planeY\\n{\\n    type faceZone;\\n    faceLabels List<label> %d(%s);\\n}\\n"
+         % (len(planeY), " ".join(map(str, planeY))))
+open("constant/polyMesh/faceZones", "w").write(
+    "FoamFile\\n{\\n    format      ascii;\\n    class       faceZoneList;\\n"
+    "    location    \\"constant/polyMesh\\";\\n    object      faceZones;\\n}\\n\\n2\\n(\\n" + body + ")\\n")
+"""
+
+
+def side_zone_layers_case(root):
+    """zonedLayers' layers on the ends next to internal faceZones that meet
+    them (sideZones.py): an oriented one across x (flip by the sign of y)
+    and an unoriented one across y. OpenFOAM 13 puts the side faces of the
+    layers next to the oriented zone's faces into that zone."""
+    zoned_layers_case(root)
+    os.remove(f"{root}/addZones.py")
+    with open(f"{root}/addZones.py", "w") as f:
+        f.write(SIDE_ZONES_PY)
+
+
 def poly_background_case(root):
     """A background mesh refined in two directions inside a box by
     refineMesh (the cells around the box get split faces, so they are not
@@ -441,6 +488,7 @@ def main():
         baffles_case(os.path.join(out, "baffles"))
         baffles_case(os.path.join(out, "boundaryPlate"), "boundary")
         zoned_layers_case(os.path.join(out, "zonedLayers"))
+        side_zone_layers_case(os.path.join(out, "sideZoneLayers"))
         poly_background_case(os.path.join(out, "polyBackground"))
 
 

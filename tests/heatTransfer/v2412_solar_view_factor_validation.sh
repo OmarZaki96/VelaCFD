@@ -27,9 +27,19 @@
 # edges), 2 steps of 1 s, tight linear solvers, no time-step adjustment.
 # Stored: the view factor files of each version (vf24, vf26) and the fields
 # at t = 2 (ref24, ref26), 17 digits.
+# - A restart (v2606): from OpenFOAM's own t = 2 (stored, mid26.tar.gz)
+#   one more step, against OpenFOAM's restart from the same state (rst26).
+#   The coupled walls have thermalInertia: OpenFOAM creates T's old time
+#   lazily, so the first restarted step's first update takes the previous
+#   wall temperature from the file's wall values (not from the walls as
+#   evaluated at start-up), and the next update takes the walls it produced.
+#   Same tolerances as above, but the solid's T within 1e-5 of its change
+#   from 300 K (the step moves it 4e-8 K, near one ulp of 300 K).
 # Must-fail controls: the v2412 run against v2606's results (the direct
 # sunlight's sign), the floor's band-2 absorptivity and emissivity 0.69
-# instead of 0.7, and viewFactorsGen with GaussQuadTol 0.1 instead of 0.01.
+# instead of 0.7, viewFactorsGen with GaussQuadTol 0.1 instead of 0.01, and
+# the restart with the air's wall values in the t = 2 file shifted by
+# 1e-3 K (the previous wall temperature of the first restarted step).
 # Determinism: a second run writes identical bytes.
 #
 # MAKE_REFERENCE=24 (or 26) with OpenFOAM v2412 (or v2606) sourced rewrites
@@ -49,6 +59,7 @@ DATA="$HERE/data/v2412SolarViewFactor"
 FIELDS="$HERE/../solvers/compare_fields.py"
 PATCHES="$HERE/../solvers/compare_patches.py"
 END=2
+RSTEND=3
 VFFILES="F globalFaceFaces mapDist"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 VELA="$BUILD/vela"
@@ -94,6 +105,20 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
     for f in $VFFILES; do body "$c/constant/air/$f" | gzip -9 > "$DATA/vf$v/$f.gz"; done
     for f in T U p_rgh qr; do gzip -9c "$c/$END/air/$f" > "$DATA/ref$v/air/$f.gz"; done
     for r in floor solid; do gzip -9c "$c/$END/$r/T" > "$DATA/ref$v/$r/T.gz"; done
+    if [ "$v" = 26 ]; then
+        # OpenFOAM's restart from its own t = 2, one more step
+        rm -rf "${DATA:?}/rst$v"
+        mkdir -p "$DATA/rst$v/air" "$DATA/rst$v/floor" "$DATA/rst$v/solid"
+        tar -C "$c" --exclude=functionObjects -czf "$DATA/mid$v.tar.gz" "$END"
+        rs="$WORK/restart$v"
+        rm -rf "$rs"
+        cp -r "$c" "$rs"
+        rm -rf "$rs/$RSTEND"
+        sed -i "s/^startFrom .*/startFrom       latestTime;/; s/^endTime .*/endTime         $RSTEND;/" "$rs/system/controlDict"
+        (cd "$rs" && chtMultiRegionFoam > log.run 2>&1)
+        for f in T U p_rgh qr; do gzip -9c "$rs/$RSTEND/air/$f" > "$DATA/rst$v/air/$f.gz"; done
+        for r in floor solid; do gzip -9c "$rs/$RSTEND/$r/T" > "$DATA/rst$v/$r/T.gz"; done
+    fi
     echo "view factors and reference of v$v written to $DATA"
     exit 0
 fi
@@ -105,6 +130,12 @@ for v in 24 26; do
     for f in T U p_rgh qr; do gunzip -c "$DATA/ref$v/air/$f.gz" > "$ref/air/$f"; done
     for r in floor solid; do gunzip -c "$DATA/ref$v/$r/T.gz" > "$ref/$r/T"; done
 done
+
+ref="$WORK/rst26"
+rm -rf "$ref"
+mkdir -p "$ref/air" "$ref/floor" "$ref/solid"
+for f in T U p_rgh qr; do gunzip -c "$DATA/rst26/air/$f.gz" > "$ref/air/$f"; done
+for r in floor solid; do gunzip -c "$DATA/rst26/$r/T.gz" > "$ref/$r/T"; done
 
 # viewFactors dir version: Vela's view factor files against the stored ones
 viewFactors() {
@@ -120,20 +151,35 @@ viewFactors() {
     return $ok
 }
 
-compare() {  # case-dir version
-    local ok=0 r ref="$WORK/ref$2"
-    python3 "$FIELDS" "$1/$END/air" "$ref/air" 1e-8 T@300 || ok=1
-    python3 "$FIELDS" "$1/$END/air" "$ref/air" 1e-6 U p_rgh@100000 || ok=1
-    python3 "$PATCHES" "$1/$END/air" "$ref/air" 1e-9 qr || ok=1
-    for r in floor solid; do python3 "$FIELDS" "$1/$END/$r" "$ref/$r" 1e-8 T@300 || ok=1; done
+compare() {  # case-dir version|rst26 [time]
+    local ok=0 r ref="$WORK/ref$2" t=${3:-$END}
+    local tsolid=1e-8
+    # (the restarted step moves the solid only 4e-8 K from 300 K: one ulp
+    # of 300 is 1.5e-6 of that)
+    [ "$2" = rst26 ] && ref="$WORK/rst26" && tsolid=1e-5
+    python3 "$FIELDS" "$1/$t/air" "$ref/air" 1e-8 T@300 || ok=1
+    python3 "$FIELDS" "$1/$t/air" "$ref/air" 1e-6 U p_rgh@100000 || ok=1
+    python3 "$PATCHES" "$1/$t/air" "$ref/air" 1e-9 qr || ok=1
+    python3 "$FIELDS" "$1/$t/floor" "$ref/floor" 1e-8 T@300 || ok=1
+    python3 "$FIELDS" "$1/$t/solid" "$ref/solid" "$tsolid" T@300 || ok=1
     return $ok
 }
+
+# restartCase dir: the v2606 case with OpenFOAM's t = 2 state, to run one step
+restartCase() {
+    fresh "$1" 26
+    prep "$1" "$VELA" || { echo "preparing failed in $1"; return 1; }
+    tar -C "$1" -xzf "$DATA/mid26.tar.gz"
+    sed -i "s/^startFrom .*/startFrom       latestTime;/; s/^endTime .*/endTime         $RSTEND;/" \
+        "$1/system/controlDict"
+}
+solve() { (cd "$1" && "$VELA" -strict > log.vela 2>&1) || { tail -20 "$1/log.vela" 2>/dev/null; return 1; }; }
 
 # run dir version: prep with Vela and solve
 run() {
     fresh "$1" "$2"
     prep "$1" "$VELA" || { echo "preparing failed in $1"; return 1; }
-    (cd "$1" && "$VELA" -strict > log.vela 2>&1) || { tail -20 "$1/log.vela" 2>/dev/null; return 1; }
+    solve "$1"
 }
 
 fail=0
@@ -146,6 +192,10 @@ for v in 24 26; do
     viewFactors "$c" "$v" || { echo "FAILED"; fail=1; }
     compare "$c" "$v" || { echo "FAILED"; fail=1; }
 done
+
+echo "== v2606 restart from OpenFOAM's t = $END, one step, against OpenFOAM's restart"
+restartCase "$WORK/restart26" && solve "$WORK/restart26"
+compare "$WORK/restart26" rst26 "$RSTEND" || { echo "FAILED"; fail=1; }
 
 echo "== determinism"
 d="$WORK/rerun"
@@ -196,6 +246,29 @@ control "floor band-2 absorptivity and emissivity 0.69" fields 's/(0.3 0.7)/(0.3
     constant/air/boundaryRadiationProperties
 control "viewFactorsGen GaussQuadTol 0.1" vf 's/^maxDynListLength .*/&\nGaussQuadTol 0.1;/' \
     constant/air/viewFactorsDict
+
+# the air's coupled wall values in the restart file, shifted by 1e-3 K
+ctl="$WORK/control-restart"
+restartCase "$ctl"
+python3 - "$ctl/$END/air/T" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+def bump(m):
+    body = m.group(0)
+    i = body.index("\n        value")
+    return body[:i] + re.sub(r"(?m)^-?[0-9]+\.[0-9eE.+-]*$", lambda n: repr(float(n.group(0)) + 1e-3), body[i:])
+s2 = re.sub(r"\n    air_to_(floor|solid)\n    \{.*?\n    \}", bump, s, flags=re.S)
+assert s2 != s
+open(p, "w").write(s2)
+PY
+if solve "$ctl" && compare "$ctl" rst26 "$RSTEND" > "$ctl/compare.log" 2>&1; then
+    cat "$ctl/compare.log"
+    echo "must-fail control (restart file's air wall values +1e-3 K) PASSED: the comparison cannot see it"
+    fail=1
+else
+    echo "  must-fail control (restart file's air wall values +1e-3 K): fails as required"
+fi
 
 if [ $fail = 0 ]; then echo "v2412 solar viewFactor validation passed"; else echo "v2412 solar viewFactor validation FAILED"; fi
 exit $fail

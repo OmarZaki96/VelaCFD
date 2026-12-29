@@ -611,10 +611,12 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
     if (f.className.size() > internalSuffix.size() &&
         f.className.compare(f.className.size() - internalSuffix.size(), internalSuffix.size(), internalSuffix) == 0) {
         // A DimensionedField (e.g. the mesh's V0): values only, no boundary.
-        // (OpenFOAM 13: one blank line after the dimensions, as elsewhere.)
-        s += (foundationDialect() ? "value           " : "\nvalue           ") +
+        // (OpenFOAM 13 and v2412: one blank line after the dimensions, as
+        // elsewhere; v1912 two.)
+        const bool oneBlank = foundationDialect() || esiVersion() >= 2412;
+        s += (oneBlank ? "value           " : "\nvalue           ") +
              fieldValueText(f.internal, f.internalUniform, f.nComponents, f.className, opts) +
-             (foundationDialect() ? ";\n" : ";\n\n");
+             (oneBlank ? ";\n" : ";\n\n");
         s += fileFooter();
         writeFileContents(path, s, opts.compress);
         return;
