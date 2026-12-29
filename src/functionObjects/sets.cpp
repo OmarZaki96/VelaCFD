@@ -1277,8 +1277,9 @@ InterfaceHeight::InterfaceHeight(Host& host, std::string name, const io::Diction
             cellPoint_ = std::make_unique<CellPointInterpolation>(
                 mesh, parallel::processorPatches(mesh, host.caseRef().meshExtras()));
             if (cellPoint_->coupledPoints())
-                io::refuse("functionObjects", "interfaceHeight: cellPoint values across coupled patches other than "
-                                              "processor and translational cyclic patches in decomposed runs");
+                io::refuse("functionObjects",
+                           "interfaceHeight: cellPoint values across coupled patches other than "
+                           "processor and translational cyclic patches in decomposed runs");
         } else {
             cellPoint_ = makeCellPoint(host, mesh);
         }
@@ -1288,8 +1289,8 @@ InterfaceHeight::InterfaceHeight(Host& host, std::string name, const io::Diction
     }
     // mesh.bounds().mag(): the diagonal of the points' bounding box (of
     // every processor's points in a decomposed run).
-    scalar box[6] = {std::numeric_limits<scalar>::max(), std::numeric_limits<scalar>::max(),
-                     std::numeric_limits<scalar>::max(), std::numeric_limits<scalar>::lowest(),
+    scalar box[6] = {std::numeric_limits<scalar>::max(),    std::numeric_limits<scalar>::max(),
+                     std::numeric_limits<scalar>::max(),    std::numeric_limits<scalar>::lowest(),
                      std::numeric_limits<scalar>::lowest(), std::numeric_limits<scalar>::lowest()};
     for (const Vec3& x : mesh.points) {
         box[0] = std::min(box[0], x.x);
