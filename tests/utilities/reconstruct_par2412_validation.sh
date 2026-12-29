@@ -133,6 +133,7 @@ run() {  # case dir, extra shift
         else
             mkdir -p "$1/dynamicCode/platforms/linux64GccDPInt32Opt/lib"
             : > "$1/dynamicCode/platforms/linux64GccDPInt32Opt/lib/libfrontU_0.so"
+            : > "$1/dynamicCode/platforms/linux64GccDPInt32Opt/lib/libfrontDisp_0.so"
         fi
     fi
     (cd "$1" && "${RECONSTRUCT[@]}" -time 0.25 "${recArgs[@]}" > log.reconstructPar 2>&1)
@@ -160,7 +161,7 @@ for d in sys.argv[1:]:
 EOF
 }
 
-# "coded": U's front patch a codedFixedValue, T's bottom patch a
+# "coded": U's and pointDisplacement's front patches a codedFixedValue, T's bottom patch a
 # uniformFixedValue of an expression PatchFunction1, in every processor's
 # 0.25/fluid.
 coded() {  # case dir
@@ -179,6 +180,18 @@ for d in sys.argv[1:]:
                "            type            expression;\n            variables       ( \"a = 300\" );\n"
                "            expression      #{ a + 10 #};\n        }\n", t)
     open(d + "/T", "w").write(t)
+    # A point field with a codedFixedValue patch (the XiDyMFoam
+    # oscillatingCylinder form).
+    pv = ("FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       pointVectorField;\n"
+          "    object      pointDisplacement;\n}\n\ndimensions      [0 1 0 0 0 0 0];\n\n"
+          "internalField   uniform (0 0 0);\n\nboundaryField\n{\n"
+          "    \"(left|right)\"\n    {\n        type            cyclic;\n    }\n"
+          "    \"(bottom|top|back)\"\n    {\n        type            fixedValue;\n        value           uniform (0 0 0);\n    }\n"
+          "    front\n    {\n        type            codedFixedValue;\n        value           uniform (0 0.001 0);\n"
+          "        name            frontDisp;\n        code            #{\n"
+          "            operator==(vector(0, 0.001, 0));\n        #};\n    }\n"
+          "    \"procBoundary.*\"\n    {\n        type            processor;\n    }\n}\n")
+    open(d + "/pointDisplacement", "w").write(pv)
 EOF
 }
 

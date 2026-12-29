@@ -1311,7 +1311,7 @@ int dictStartLine(const io::Dictionary& d, const std::set<std::string>& skip = {
 // PatchFunction1, "CodedFunction1" for the flow rates' Function1).
 // proc -1: decomposePar's single Time.
 // (Without a compiled library in <case>/dynamicCode, v2412 compiles it
-// there, reporting wmake's output: refused.)
+// there, reporting wmake's output: a notice, the log leaves that out.)
 void codedPatchLog2412(const io::FieldData& f, const std::string& path, int proc,
                        std::map<int, std::set<std::string>>& seen, const fs::path& root, const char* tool) {
     const std::string file = fs::absolute(path).lexically_normal().string();
@@ -1338,7 +1338,10 @@ void codedPatchLog2412(const io::FieldData& f, const std::string& path, int proc
             code.remove("type");
             code.remove("value");
             if (!seen[proc].insert(name + "\n" + code.toString()).second) continue;
-            if (!compiled(name)) io::refuse(tool, where + ": coded library " + name + " not compiled in dynamicCode/");
+            if (!compiled(name))
+                io::notices().approximated(where, "coded library " + name,
+                                           "not compiled in dynamicCode/: OpenFOAM compiles it here and logs "
+                                           "wmake's output, left out of this log (the written files are the same)");
             std::cout << "Using dynamicCode for patch " << pd.name << " on field " << f.name << " at line "
                       << dictStartLine(pd.dict, {"type", "value"}) << " in \"" << where << "\"\n";
             continue;
@@ -1358,7 +1361,10 @@ void codedPatchLog2412(const io::FieldData& f, const std::string& path, int proc
             std::string name;
             e->dict().readIfPresent("name", name);
             if (!seen[proc].insert(std::string(what) + name + "\n" + e->dict().toString()).second) continue;
-            if (!compiled(name)) io::refuse(tool, where + ": coded library " + name + " not compiled in dynamicCode/");
+            if (!compiled(name))
+                io::notices().approximated(where, "coded library " + name,
+                                           "not compiled in dynamicCode/: OpenFOAM compiles it here and logs "
+                                           "wmake's output, left out of this log (the written files are the same)");
             std::cout << "Using dynamicCode for " << what << " " << name << " at line " << dictStartLine(e->dict())
                       << " in \"" << where << "/" << e->keyword() << "\"\n";
         }
@@ -6581,9 +6587,8 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     // (codedFixedValue::write: type, value, name, then the
                     // code entries in codedBase::writeCodeDict's order.)
                     if (esi24r && (pds[q].type == "codedFixedValue" || pds[q].type == "codedMixed")) {
-                        if (pds[q].type == "codedMixed" || kind == FieldKind::point)
-                            io::refuse(tool, (tdir / name).string() + ": patch " + pds[q].name + ": " + pds[q].type +
-                                                 (kind == FieldKind::point ? " point field" : ""));
+                        if (pds[q].type == "codedMixed")
+                            io::refuse(tool, (tdir / name).string() + ": patch " + pds[q].name + ": " + pds[q].type);
                         const io::Dictionary d = pds[q].dict;
                         io::Dictionary rest;
                         const auto copy = [&](const std::string& from, const std::string& to) {
