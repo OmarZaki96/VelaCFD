@@ -454,9 +454,15 @@ void ReactingParcelSolver::areaFilmBeforeEvolve() {
             bool any = false;
             for (const label f : faceLabels) any = any || (f >= pp.start && f < pp.start + pp.size);
             if (!any) {
-                if (dynamic_cast<fv::VelocityFilmShellPatchField*>(&U_->patchField(static_cast<label>(pi))))
-                    io::refuse("surfaceFilmModel",
-                               "thermoSurfaceFilm with films of several regions is not supported yet");
+                if (dynamic_cast<fv::VelocityFilmShellPatchField*>(&U_->patchField(static_cast<label>(pi)))) {
+                    // A decomposed film patch can have no faces on this
+                    // processor: it is the film's, with nothing to number.
+                    if (pp.size == 0)
+                        names.push_back(pp.name);
+                    else
+                        io::refuse("surfaceFilmModel",
+                                   "thermoSurfaceFilm with films of several regions is not supported yet");
+                }
                 continue;
             }
             names.push_back(pp.name);

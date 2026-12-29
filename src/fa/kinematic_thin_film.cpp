@@ -533,7 +533,8 @@ void KinematicThinFilm::Impl::correctLimitHeight() {
                     any = true;
                 }
         }
-        if (any) h.evaluate();
+        // v2412 sums the limited counts over the processors.
+        if (parallel::any(any)) h.evaluate();
     }
 }
 

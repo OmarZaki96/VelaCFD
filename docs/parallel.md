@@ -327,7 +327,10 @@ exchanges go through MPI. The log's `Exchanges:` line says which is used.
   sends the cell values before the mapped patch pushes the new ones, so the
   processor value is the one from before this step's push. The v2412
   filmFlux function object and clouds on a velocityFilmShell wall run
-  decomposed too. Films coupled to a VOF liquid (compressibleInterFilmFoam)
+  decomposed too, also with processors that hold none of the film. In v2412
+  cases the area film's velocity solve couples processor edges as v2412
+  does (the neighbour's values subtracted, as in a serial run); v1912's
+  form differs and is kept for v1912 cases. Films coupled to a VOF liquid (compressibleInterFilmFoam)
   are still refused in decomposed runs.
 
 ## Validation
