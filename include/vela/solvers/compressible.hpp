@@ -161,6 +161,8 @@ public:
     // Energy equation (EEqn.H of rhoSimpleFoam / rhoPimpleFoam), followed
     // by thermo.correct().
     void solveEnergy(bool finalIter);
+    // A boolean entry of the PIMPLE/SIMPLE dictionary (false when absent).
+    bool algorithmSwitch(const std::string& key) const;
     // Momentum resistance added after the momentum equation's relaxation
     // (rhoPorousSimpleFoam's porosity zones).
     void addMomentumResistance(fv::fvVectorMatrix& /*UEqn*/) override {}

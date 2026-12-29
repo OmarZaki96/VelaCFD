@@ -6,9 +6,11 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <stdexcept>
 #include <tuple>
 #include <type_traits>
 
+#include "vela/core/host_parallel.hpp"
 #include "vela/io/case.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/parallel/comm.hpp"
@@ -720,6 +722,96 @@ void CellPointInterpolation::constrain(std::vector<SymmTensor>& v) const {
     }
 }
 
+void CellPointInterpolation::meshMoved(const MeshGeometry& g) {
+    if (!amiPairs_.empty()) throw std::logic_error("CellPointInterpolation::meshMoved: AMI sides need a rebuild");
+    geo_ = g;
+    const label nPoints = mesh_.nPoints(), nInt = mesh_.nInternalFaces();
+    // build()'s inverse-distance weights over the same sources, per point
+    // in source order.
+    std::vector<double> raw(pointSources_.size()), sums(static_cast<std::size_t>(nPoints), 0);
+    hostParallelFor(nPoints, [&](label p) {
+        const Vec3 x = mesh_.points[static_cast<std::size_t>(p)];
+        double s = 0;
+        for (label i = pointOffsets_[static_cast<std::size_t>(p)]; i < pointOffsets_[static_cast<std::size_t>(p) + 1];
+             ++i) {
+            const label k = pointSources_[static_cast<std::size_t>(i)];
+            const Vec3 c = k >= 0 ? geo_.cellCentres[static_cast<std::size_t>(k)]
+                                  : geo_.faceCentres[static_cast<std::size_t>(nInt - k - 1)];
+            raw[static_cast<std::size_t>(i)] = 1.0 / std::sqrt(static_cast<double>(magSqr(x - c)));
+            s += raw[static_cast<std::size_t>(i)];
+        }
+        sums[static_cast<std::size_t>(p)] = s;
+    });
+    syncPoints(sums);
+    hostParallelFor(nPoints, [&](label p) {
+        for (label i = pointOffsets_[static_cast<std::size_t>(p)]; i < pointOffsets_[static_cast<std::size_t>(p) + 1];
+             ++i)
+            pointWeights_[static_cast<std::size_t>(i)] =
+                static_cast<scalar>(raw[static_cast<std::size_t>(i)] / sums[static_cast<std::size_t>(p)]);
+    });
+    patchOps_.clear();
+    cornerPoints_.clear();
+    cornerRank_.clear();
+    cornerDir_.clear();
+    pointOpOffsets_.clear();
+    pointOps_.clear();
+    pointCorner_.clear();
+    makeConstraints();
+}
+
+void CellPointInterpolation::constrainPoints(std::vector<Vec3>& v, const std::vector<label>& points) const {
+    const std::size_t nPoints = static_cast<std::size_t>(mesh_.nPoints());
+    if (pointOpOffsets_.size() != nPoints + 1) {
+        std::vector<label> count(nPoints + 1, 0);
+        for (const PointOp& op : patchOps_)
+            for (label p : op.points) ++count[static_cast<std::size_t>(p) + 1];
+        for (std::size_t p = 0; p < nPoints; ++p) count[p + 1] += count[p];
+        pointOpOffsets_ = count;
+        pointOps_.assign(static_cast<std::size_t>(count[nPoints]), {0, 0});
+        std::vector<label> fill(count.begin(), count.end() - 1);
+        for (std::size_t o = 0; o < patchOps_.size(); ++o)
+            for (std::size_t i = 0; i < patchOps_[o].points.size(); ++i)
+                pointOps_[static_cast<std::size_t>(fill[static_cast<std::size_t>(patchOps_[o].points[i])]++)] = {
+                    static_cast<label>(o), static_cast<label>(i)};
+        pointCorner_.assign(nPoints, -1);
+        for (std::size_t i = 0; i < cornerPoints_.size(); ++i)
+            pointCorner_[static_cast<std::size_t>(cornerPoints_[i])] = static_cast<label>(i);
+    }
+    for (label pt : points) {
+        Vec3& x = v[static_cast<std::size_t>(pt)];
+        for (label k = pointOpOffsets_[static_cast<std::size_t>(pt)];
+             k < pointOpOffsets_[static_cast<std::size_t>(pt) + 1]; ++k) {
+            const PointOp& op = patchOps_[static_cast<std::size_t>(pointOps_[static_cast<std::size_t>(k)].first)];
+            const Vec3& n = op.normals[static_cast<std::size_t>(pointOps_[static_cast<std::size_t>(k)].second)];
+            if (op.project) {
+                x = Vec3{(1 - n.x * n.x) * x.x + (-n.x * n.y) * x.y + (-n.x * n.z) * x.z,
+                         (-n.y * n.x) * x.x + (1 - n.y * n.y) * x.y + (-n.y * n.z) * x.z,
+                         (-n.z * n.x) * x.x + (-n.z * n.y) * x.y + (1 - n.z * n.z) * x.z};
+            } else {
+                const Vec3 r{(1 - 2 * n.x * n.x) * x.x + (-2 * n.x * n.y) * x.y + (-2 * n.x * n.z) * x.z,
+                             (-2 * n.y * n.x) * x.x + (1 - 2 * n.y * n.y) * x.y + (-2 * n.y * n.z) * x.z,
+                             (-2 * n.z * n.x) * x.x + (-2 * n.z * n.y) * x.y + (1 - 2 * n.z * n.z) * x.z};
+                x = (x + r) / scalar(2);
+            }
+        }
+        const label ci = pointCorner_[static_cast<std::size_t>(pt)];
+        if (ci < 0) continue;
+        const Vec3& d = cornerDir_[static_cast<std::size_t>(ci)];
+        const int rank = cornerRank_[static_cast<std::size_t>(ci)];
+        if (rank == 1) {
+            x = Vec3{(1 - d.x * d.x) * x.x + (-d.x * d.y) * x.y + (-d.x * d.z) * x.z,
+                     (-d.y * d.x) * x.x + (1 - d.y * d.y) * x.y + (-d.y * d.z) * x.z,
+                     (-d.z * d.x) * x.x + (-d.z * d.y) * x.y + (1 - d.z * d.z) * x.z};
+        } else if (rank == 2) {
+            x = Vec3{(d.x * d.x) * x.x + (d.x * d.y) * x.y + (d.x * d.z) * x.z,
+                     (d.y * d.x) * x.x + (d.y * d.y) * x.y + (d.y * d.z) * x.z,
+                     (d.z * d.x) * x.x + (d.z * d.y) * x.y + (d.z * d.z) * x.z};
+        } else {
+            x = Vec3{0, 0, 0};
+        }
+    }
+}
+
 bool CellPointInterpolation::foundationNonConformal(const FvMesh& fvm) {
     const PolyMesh& mesh = mesh_;
     const Couplings& cp = fvm.couplings();
@@ -869,6 +961,31 @@ std::vector<T> CellPointInterpolation::pointValues(const std::vector<T>& cellVal
 template <class T>
 std::vector<T> CellPointInterpolation::pointValues(const fv::VolField<T>& f) const {
     return pointValues(f.internalToHost(), f.boundaryToHost());
+}
+
+template <class T>
+void CellPointInterpolation::synchronise(std::vector<T>& v) const {
+    syncPoints(v);
+}
+template void CellPointInterpolation::synchronise(std::vector<scalar>&) const;
+template void CellPointInterpolation::synchronise(std::vector<Vec3>&) const;
+
+std::vector<label> CellPointInterpolation::synchronisedPoints() const {
+    std::vector<label> out;
+    for (std::size_t p = 0; p < sharedEntry_.size(); ++p)
+        if (sharedEntry_[p] >= 0) out.push_back(static_cast<label>(p));
+    for (const auto& pairs : cyclicPairs_)
+        for (const auto& [a, b] : pairs) {
+            out.push_back(a);
+            out.push_back(b);
+        }
+    for (const ProcCyclic& pc : procCyclic_) {
+        out.insert(out.end(), pc.slotPoints.begin(), pc.slotPoints.end());
+        for (const auto& [p, slot] : pc.add) out.push_back(p);
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
 }
 
 template std::vector<scalar> CellPointInterpolation::pointValues(const std::vector<scalar>&,
