@@ -641,16 +641,37 @@ On large meshes with several threads the parallel multicolour sweeps win
 default switches to the multicolour order from 25k cells. A matrix whose faces are
 not in OpenFOAM's order keeps the multicolour factorisation. GPU builds
 always use the multicolour order. The two orders give results that differ
-within the solver tolerances, but a solve that stops after one sweep is
-not held to a tolerance: a `maxIter 1` smoother solve, such as the
-alpha.water predictor of a VoF case (`MULESCorr yes`), then differs by the
-sweep order itself. On the OpenFOAM 13 DTCHullMoving tutorial (850k cells,
-so multicolour by default even on a CPU build) that left the fields
-2e-3 off in the cells near the free surface, against OpenFOAM's own
-round-off of 1e-8; with
-`VELA_NATURAL_DIC=1` the run matched OpenFOAM to its own round-off
-(U 4.5e-9). To reproduce OpenFOAM's sweeps on such a case, run a CPU build
-with `VELA_NATURAL_DIC=1`; a GPU build cannot sweep in that order. The natural order runs the same code as the
+within the solver tolerances. Mostly that holds for whole runs too, but
+a VoF alpha.water solve stopped at a loose absolute tolerance can settle
+somewhere else in the colour order. Two OpenFOAM 14 tutorials on CPU
+builds (both above 25k cells, so colour-ordered by default) were run to
+their end in both orders, against OpenFOAM 14 and against OpenFOAM's own
+spread with every tolerance and relTol 10x tighter:
+
+- hotRadiationRoomFvDOM (104k cells, steady, converged in 914-918
+  iterations in all runs): in the colour order the wall heat flux is
+  within 0.13% of OpenFOAM's on every patch, and the temperatures are
+  within 0.11 K. OpenFOAM's own spread is 0.05% and 0.15 K. The natural
+  order matches OpenFOAM to 1.5e-4 K. The two orders end in the same
+  place.
+- DTCHull on a coarser mesh (105k cells, 4000 LTS iterations): the lift
+  agrees within 0.003% in both orders. The colour order's drag settles
+  0.6% from OpenFOAM's (-15.43 N against -15.34 N), where OpenFOAM's
+  spread is 0.016% and the natural order 0.001%. The difference comes
+  from the alpha.water solve (`symGaussSeidel`, `tolerance 1e-8`,
+  `relTol 0`), which stops after about two sweeps. Started from the
+  natural-order state, the colour order drifts back to the same drag
+  within 300 iterations. Tightening the k and omega solves changes
+  nothing, but an alpha.water `tolerance` of 1e-9 or 1e-10 brings the
+  colour order's drag back to within 0.01% of OpenFOAM's. That costs 4
+  or 5 sweeps per solve instead of 2, and 1-2% more run time on this
+  case.
+
+So on a GPU build, or on a CPU build above 25k cells, a VoF case whose
+forces matter should solve alpha.water to about 1e-10. On a CPU build,
+`VELA_NATURAL_DIC=1` instead reproduces OpenFOAM's sweeps exactly (on the
+OpenFOAM 13 DTCHullMoving tutorial, U then matched to 4.5e-9). A GPU build
+cannot sweep in that order. The natural order runs the same code as the
 fvSolution name `sequentialDIC`, so the two give identical results on CPU
 builds; `sequentialDILU` sweeps forward in neighbour order, as OpenFOAM's
 DILU does, which rounds slightly differently. The natural order also avoids
