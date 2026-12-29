@@ -1121,10 +1121,6 @@ CloudSurfaceDistribution::CloudSurfaceDistribution(Host& host, std::string name,
     for (const std::string& f : weightFields_)
         if (fieldComponents(dict.path(), f, age) != 1)
             io::refuse("functionObjects", dict.path() + ": weight field " + f + " is not a scalar");
-    const fs::path props =
-        fs::path(host.caseRef().dataDir()) / host.fileStartTimeName() / "uniform" / (name_ + "Properties");
-    if (fs::exists(props))
-        io::refuse("functionObjects", dict.path() + ": cloudSurfaceDistribution restarted from " + props.string());
     // Every field's sums and ranges set up from the first execution (also
     // without particles crossing).
     sums_.resize(fields_.size());
@@ -1135,9 +1131,87 @@ CloudSurfaceDistribution::CloudSurfaceDistribution(Host& host, std::string name,
         sums_[fi].assign(nc, std::vector<scalar>(static_cast<std::size_t>(nBins_) + 1, 0));
         ranges_[fi].assign(nc, {kDistVGreat, -kDistVGreat});
     }
+    // A restart continues the stored state (the cloud's
+    // uniform/<name>Properties: sums, ranges and nSamples, this process's
+    // own when decomposed).
+    const fs::path props = fs::path(host.caseRef().dataDir()) / host.fileStartTimeName() / "Lagrangian" / cloudName /
+                           "uniform" / (name_ + "Properties");
+    if (fs::exists(props)) readState(props.string(), dict.path());
     c->cloud().addPatchObserver([this](label patch, const std::vector<lagrangian::Cloud13::Values>& v) {
         if (patch == patch_) add(v);
     });
+}
+
+void CloudSurfaceDistribution::readState(const std::string& file, const std::string& where) {
+    static thread_local io::Dictionary d;
+    d = io::readDictionary(file, host_.caseRef().parseOptions());
+    io::notices().watch(d, file, {});
+    auto value = [&](const std::string& k) {
+        const std::string t = io::toString(d.lookupStream(k));
+        std::size_t i = 0;
+        return lagrangian::parseValue13(t, i, file + "/" + k);
+    };
+    // (readCoeffs: the stored fields are matched to the listed ones by name;
+    // other bins are re-binned.)
+    std::vector<std::string> stored;
+    {
+        const std::string t = io::toString(d.lookupStream("fields"));
+        std::string w;
+        bool in = false;
+        for (const char ch : t) {
+            if (ch == '(') {
+                in = true;
+                continue;
+            }
+            if (!in) continue;
+            if (std::isspace(static_cast<unsigned char>(ch)) || ch == ')') {
+                if (!w.empty()) stored.push_back(w);
+                w.clear();
+                continue;
+            }
+            w += ch;
+        }
+    }
+    // OpenFOAM 13 reads the stored coefficients first, then the function's
+    // own: a field continues by name; with any field continued, the weight
+    // fields (not stored: none) and the number of bins must not change, and
+    // the selected surface never.
+    bool continued = false;
+    for (const std::string& f : fields_)
+        continued = continued || std::find(stored.begin(), stored.end(), f) != stored.end();
+    const std::string sel = d.found("select") ? d.get<std::string>("select") : "patch";
+    if (sel != "patch" || !d.found("patch") || d.get<std::string>("patch") != patchName_)
+        throw std::runtime_error(where + ": Cannot change the selected surface at run-time (" + file + ")");
+    if (continued && !weightFields_.empty())
+        throw std::runtime_error(where + ": Cannot change weight fields at run-time (OpenFOAM 13 does not store "
+                                         "them in " + file + ")");
+    if (continued && d.get<int>("nBins") != nBins_)
+        throw std::runtime_error(where + ": Cannot change the number of bins at run-time (" + file + ")");
+    const lagrangian::Value13 sums = value("sums"), ranges = value("ranges"), ns = value("nSamples");
+    if (sums.items.size() != stored.size() || ranges.items.size() != stored.size() ||
+        ns.items.size() != stored.size())
+        throw std::runtime_error(file + ": sums, ranges and nSamples for " + std::to_string(stored.size()) +
+                                 " fields expected");
+    for (std::size_t fi = 0; fi < fields_.size(); ++fi) {
+        const auto it = std::find(stored.begin(), stored.end(), fields_[fi]);
+        if (it == stored.end()) continue;
+        const std::size_t si = static_cast<std::size_t>(it - stored.begin());
+        const std::size_t nc = sums_[fi].size();
+        // (A field stored without samples has no sums yet.)
+        if (sums.items[si].items.empty()) continue;
+        if (sums.items[si].items.size() != nc || ranges.items[si].items.size() != nc)
+            throw std::runtime_error(file + ": field " + fields_[fi] + " has the wrong number of components");
+        for (std::size_t c = 0; c < nc; ++c) {
+            const auto& sc = sums.items[si].items[c].items;
+            if (sc.size() != sums_[fi][c].size())
+                throw std::runtime_error(file + ": field " + fields_[fi] + " has the wrong number of bins");
+            for (std::size_t b = 0; b < sc.size(); ++b) sums_[fi][c][b] = sc[b].x;
+            const auto& r = ranges.items[si].items[c].items;
+            if (r.size() != 2) throw std::runtime_error(file + ": a range is a pair");
+            ranges_[fi][c] = {r[0].x, r[1].x};
+        }
+        nSamples_[fi] = static_cast<long long>(ns.items[si].x);
+    }
 }
 
 void CloudSurfaceDistribution::add(const std::vector<lagrangian::Cloud13::Values>& v) {

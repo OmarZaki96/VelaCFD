@@ -339,6 +339,13 @@ void setFoundationDialect(bool on) {
     setStrtodScalars(on);
 }
 bool foundationDialect() { return foundationFlag(); }
+bool foundationCnV1912() {
+    static const bool on = [] {
+        const char* e = std::getenv("VELA_FOUNDATION_CN_V1912");
+        return e && std::string(e) == "1";
+    }();
+    return on;
+}
 namespace {
 CaseLocal<bool> foundationLegacyFlagValue(false);  // per case (vela ensemble)
 bool& foundationLegacyFlag() { return foundationLegacyFlagValue.get(); }

@@ -78,6 +78,10 @@ void setStartTimeOverride(const std::string& name);
 // differently, Foundation's rules apply.
 void setFoundationDialect(bool on);
 bool foundationDialect();
+// VELA_FOUNDATION_CN_V1912=1 (validation only): Crank-Nicolson in OpenFOAM
+// 13/14 cases with v1912's rules (ddt0 advanced at every use, dpdt's ddt0(p)
+// started before the first step).
+bool foundationCnV1912();
 // The file a solver's restart field is written to and read from first:
 // OpenFOAM 13/14 name the Crank-Nicolson old-time fields by the scheme
 // ("CrankNicolson:ddt0(U)", "CrankNicolson:ddtCorrDdt0(phi)",

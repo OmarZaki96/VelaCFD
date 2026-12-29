@@ -484,7 +484,9 @@ std::string polyHexcoreDictFromSnappy(const std::string& caseDir) {
         << ";\n"
         // snappyHexMesh refines both cells of every face whose centre-to-
         // centre line crosses a surface.
-        << "    surfaceMarking centreLines;\n}\n"
+        << "    surfaceMarking centreLines;\n"
+        // and its curvature test between neighbouring cells.
+        << "    curvatureNeighbours true;\n}\n"
         << "cutCells " << (snapOn ? "true" : "false") << ";\n";
     if (!sheets.empty()) out << "regionSheets (" << sheets << " );\n";
     nt.ignored(cmc, "features",

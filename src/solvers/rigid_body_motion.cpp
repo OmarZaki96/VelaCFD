@@ -1088,8 +1088,10 @@ void RigidBodyMotion::writeState(const std::string& timeDir, const std::string& 
         std::string tv, dtv;
         io::appendScalar(tv, time_, p);
         io::appendScalar(dtv, dt_, p);
-        s += "\nq               " + flist(q_) + ";\n\nqDot            " + flist(qd_) + ";\n\nqDdot           " +
-             flist(qdd_) + ";\n\nt               " + tv + ";\n\ndeltaT          " + dtv + ";\n\n\n" + io::fileFooter();
+        // (One blank line after the header, two before the end line.)
+        s += "q               " + flist(q_) + ";\n\nqDot            " + flist(qd_) + ";\n\nqDdot           " +
+             flist(qdd_) + ";\n\nt               " + tv + ";\n\ndeltaT          " + dtv + ";\n\n\n" +
+             "// ************************************************************************* //\n";
     } else {
         s += "\nq               " + list(q_) + ";\n\nqDot            " + list(qd_) + ";\n\nqDdot           " +
              list(qdd_) + ";\n\nt               " + tn + ";\n\n" + io::fileFooter();

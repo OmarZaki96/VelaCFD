@@ -6940,6 +6940,11 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
         if (surfaceMarking != "crossed" && surfaceMarking != "centreLines")
             throw std::runtime_error("surfaceMarking: crossed or centreLines");
         const bool centreLines = surfaceMarking == "centreLines";
+        // snappyHexMesh's second curvature test: face-neighbour cubes whose
+        // surface normals differ by more than resolveFeatureAngle are both
+        // refined to the surfaces' finest level (a smooth surface curving
+        // over a few cubes, which no single cube sees).
+        const bool curvatureNeighbours = refinement.getOrDefault<bool>("curvatureNeighbours", false);
         // Thin parts and other places the cut loses: where the surface next
         // to the fluid has no wall within half a cube after the cut (a
         // plate thinner than the cubes, a narrow slot), those cubes are
@@ -7468,10 +7473,16 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
 
         std::vector<int> hits;
         const double cosFeature = std::cos(featureAngle * M_PI / 180.0);
+        std::size_t nCurvNeighbour = 0;
         for (int iter = 0; iter < 2 * mesher::Octree::kMaxLevel + 4; ++iter) {
             std::vector<char> flags(tree.size(), 0);
             std::size_t nFlag = 0;
             const auto nLeavesNow = static_cast<long long>(tree.size());
+            // Per cube for the neighbour curvature test: the normal of its
+            // first surface hit and the finest level its hits ask for (-1:
+            // none, or already marked by the within-cube test).
+            std::vector<D3> cubeNormal(curvatureNeighbours ? tree.size() : 0);
+            std::vector<int> cubeMax(curvatureNeighbours ? tree.size() : 0, -1);
 #pragma omp parallel for schedule(dynamic, 256) reduction(+ : nFlag)
             for (long long li = 0; li < nLeavesNow; ++li) {
                 const auto l = static_cast<std::size_t>(li);
@@ -7531,6 +7542,18 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                     }
                     if (curved)
                         for (int t : hits) want = std::max(want, tris[static_cast<std::size_t>(t)].maxLevel);
+                    if (curvatureNeighbours && !curved) {
+                        int mx = -1;
+                        for (int t : hits) mx = std::max(mx, tris[static_cast<std::size_t>(t)].maxLevel);
+                        if (mx > level) {
+                            // A sheet and its shadow are one surface: one normal for both.
+                            const auto t0 = static_cast<std::size_t>(hits[0]);
+                            const int tw = tris[t0].twin;
+                            const D3 n0 = t0 < realNormal.size() ? realNormal[t0] : tris[t0].normal;
+                            cubeNormal[l] = tw >= 0 && static_cast<std::size_t>(tw) < t0 ? mul(-1.0, n0) : n0;
+                            cubeMax[l] = mx;
+                        }
+                    }
                 }
                 const D3 c = tree.centre(l);
                 for (const auto& nameAndBox : boxes) {
@@ -7747,11 +7770,32 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                     ++nFlag;
                 }
             }
+            if (curvatureNeighbours) {
+                std::vector<std::size_t> nb;
+                for (std::size_t l = 0; l < static_cast<std::size_t>(nLeavesNow); ++l) {
+                    if (cubeMax[l] < 0) continue;
+                    for (int dir = 1; dir < 6; dir += 2) {  // +x +y +z: each pair once
+                        tree.neighbours(l, dir, nb);
+                        for (std::size_t q : nb) {
+                            if (cubeMax[q] < 0 || dot(cubeNormal[l], cubeNormal[q]) >= cosFeature) continue;
+                            for (std::size_t a : {l, q})
+                                if (!flags[a]) {
+                                    flags[a] = 1;
+                                    ++nFlag;
+                                    ++nCurvNeighbour;
+                                }
+                        }
+                    }
+                }
+            }
             if (nFlag == 0) break;
             const std::size_t nSplit = tree.refine(flags, std::max(0, nBetween - 1));
             std::cout << "Refinement iteration " << iter << ": " << nFlag << " cubes marked, " << nSplit << " split, "
                       << tree.size() << " cubes\n";
         }
+        if (curvatureNeighbours)
+            std::cout << "Curvature between neighbouring cubes: " << nCurvNeighbour
+                      << " cubes marked (resolveFeatureAngle " << featureAngle << ")\n";
 
         const D3 loc = toCube(getPoint(dict, "locationInMesh"));
         std::size_t nLeaves = 0;
