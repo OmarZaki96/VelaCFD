@@ -1832,6 +1832,13 @@ script = "tests/io/foundation_chemistry13_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationIsat"
+title = "OpenFOAM 13 and 14 ISAT chemistry table (every add, grow and retrieve decision; growth, expiry, a full table, balancing, mechanism reduction, local time steps) against stored OpenFOAM 13 and OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/io/foundation_isat_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationReverseBurner"
 title = "OpenFOAM 13 multi-region burner (coarse reverseBurner: nonUnityLewisEddyDiffusivity, P1 radiation, externalTemperature, ignition fraction) against stored OpenFOAM 13 results"
 shard = "heat-b"

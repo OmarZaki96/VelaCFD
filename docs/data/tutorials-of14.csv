@@ -219,14 +219,14 @@ multiRegion/film/hotBoxes,matches,
 multiRegion/film/rivuletBox,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiRegion/film/rivuletPanel,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiRegion/film/splashPanel,openfoam-fails,OpenFOAM 14 itself stopped on this tutorial on the test machine.
-multicomponentFluid/DLR_A_LTS,refused,Not supported yet: ISAT chemistry tabulation for OpenFOAM 14 cases.
-multicomponentFluid/SandiaD_LTS,refused,Not supported yet: ISAT chemistry tabulation for OpenFOAM 14 cases.
+multicomponentFluid/DLR_A_LTS,matches,Matches OpenFOAM 14.
+multicomponentFluid/SandiaD_LTS,refused,The greyMeanReaction radiation absorption model is not supported yet.
 multicomponentFluid/aachenBomb,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multicomponentFluid/counterFlowFlame2D,matches,
 multicomponentFluid/counterFlowFlame2DLTS,matches,
-multicomponentFluid/counterFlowFlame2DLTS_GRI_TDAC,refused,Not supported yet: ISAT chemistry tabulation for OpenFOAM 14 cases.
+multicomponentFluid/counterFlowFlame2DLTS_GRI_TDAC,matches,Matches OpenFOAM 14.
 multicomponentFluid/counterFlowFlame2D_GRI,matches,
-multicomponentFluid/counterFlowFlame2D_GRI_TDAC,refused,Not supported yet: ISAT chemistry tabulation for OpenFOAM 14 cases.
+multicomponentFluid/counterFlowFlame2D_GRI_TDAC,runs,Runs; the ISAT table takes the same decisions as OpenFOAM 14's until the chemistry's minor species drift.
 multicomponentFluid/filter,matches,
 multicomponentFluid/lockExchange,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multicomponentFluid/membrane,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
