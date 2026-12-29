@@ -701,8 +701,9 @@ thread_local const char* memOwnerTag = nullptr;
 struct MemTracker {
     std::mutex m;
     std::unordered_map<void*, std::pair<std::size_t, const char*>> live;
-    std::map<std::string, long long> byOwner, atPeak, ownPeak;
+    std::map<std::string, long long> byOwner, atPeak, ownPeak, totalAtOwnPeak;
     long long total = 0, peak = 0, sampledAt = 0;
+    std::string peakIn;  // owner of the allocation that made the last sampled peak
     std::size_t deviceUsedAtPeak = 0, deviceUsedMax = 0;
 };
 MemTracker& memTracker() {
@@ -730,9 +731,11 @@ void printMemReport() {
     std::vector<std::pair<long long, std::string>> rows;
     for (const auto& [k, v] : t.atPeak) rows.emplace_back(v, k);
     std::sort(rows.rbegin(), rows.rend());
-    std::fprintf(stderr, "  %-28s %10s %16s\n", "owner", "at peak", "own largest");
+    std::fprintf(stderr, "  peak reached while allocating for: %s\n", t.peakIn.c_str());
+    std::fprintf(stderr, "  %-28s %10s %16s %16s\n", "owner", "at peak", "own largest", "total then");
     for (const auto& [v, k] : rows)
-        std::fprintf(stderr, "  %-28s %10.1f MiB %10.1f MiB\n", k.c_str(), v / MiB, t.ownPeak[k] / MiB);
+        std::fprintf(stderr, "  %-28s %10.1f MiB %10.1f MiB %10.1f MiB\n", k.c_str(), v / MiB, t.ownPeak[k] / MiB,
+                     t.totalAtOwnPeak[k] / MiB);
     if (t.deviceUsedMax > 0)
         std::fprintf(stderr, "  device memory in use: %.1f MiB at the peak, %.1f MiB most seen\n",
                      t.deviceUsedAtPeak / MiB, t.deviceUsedMax / MiB);
@@ -764,8 +767,11 @@ void* allocate(std::size_t bytes) {
         long long& own = t.byOwner[owner];
         own += static_cast<long long>(bytes);
         long long& op = t.ownPeak[owner];
-        op = std::max(op, own);
         t.total += static_cast<long long>(bytes);
+        if (own > op) {
+            op = own;
+            t.totalAtOwnPeak[owner] = t.total;
+        }
         if (t.total > t.peak) {
             t.peak = t.total;
             // Owner shares and device use are resampled when the peak has
@@ -773,6 +779,7 @@ void* allocate(std::size_t bytes) {
             if (t.peak - t.sampledAt >= (16ll << 20) || t.atPeak.empty()) {
                 t.atPeak = t.byOwner;
                 t.sampledAt = t.peak;
+                t.peakIn = owner;
                 t.deviceUsedAtPeak = deviceUsedNow();
                 t.deviceUsedMax = std::max(t.deviceUsedMax, t.deviceUsedAtPeak);
             }

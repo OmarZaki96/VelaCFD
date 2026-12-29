@@ -743,9 +743,9 @@ bool KOmegaSSTDES::lesRegionBoundary(scalar* boundary) const {
     return true;
 }
 
-void KOmegaSSTDES::epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const {
+void KOmegaSSTDES::epsilonByk(const fv::volScalarField& F1, const fv::volTensorField* gradU, Array<scalar>& out) const {
     if (!foundationDes_) {
-        dTildaCells(F1, gradU, out, false);
+        dTildaCells(F1, *gradU, out, false);
         return;
     }
     // OpenFOAM 13/14: betaStar omega max(Lt (1 - F)/(CDES delta), 1).
