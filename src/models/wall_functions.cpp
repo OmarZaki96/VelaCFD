@@ -716,8 +716,8 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
     const label maxIter = distributed ? static_cast<label>(parallel::sum(static_cast<long long>(nC))) : nC;
     detail::DeviceWaveResult r;
     if (onDevice) {
-        detail::deviceMeshWave(mesh, *kept, C, Cf, seedInfo, changedFaces, yPlusCutOff, direction, maxIter, withNormals,
-                               wallData != nullptr, r);
+        detail::deviceMeshWave(mesh, *kept, C, Cf, geom.deviceCellCentres, geom.deviceFaceCentres, seedInfo,
+                               changedFaces, yPlusCutOff, direction, maxIter, withNormals, wallData != nullptr, r);
         changedFaces.clear();
         if (!lean) {
             for (label c = 0; c < nC; ++c) {

@@ -2634,7 +2634,12 @@ std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double
     if (sbrGradAfter) sbrGradient();
     fv::surfaceScalarField gamma(ctx_, "diffusivity", scalar(1));
     const DeviceGeometry* dgNow = deviceGeometryAt(mesh);
-    const MeshGeometry pg = dgNow ? dgNow->toHost() : computeGeometry(mesh);
+    MeshGeometry pg = dgNow ? dgNow->toHost() : computeGeometry(mesh);
+    if (dgNow) {
+        // The device wall-distance wave reads the centres where they are.
+        pg.deviceCellCentres = dgNow->cellCentres().data();
+        pg.deviceFaceCentres = dgNow->faceCentres().data();
+    }
     if (firstMotionSolve_) {
         firstMotionSolve_ = false;
         fv::FvMatrix<T> eqn =

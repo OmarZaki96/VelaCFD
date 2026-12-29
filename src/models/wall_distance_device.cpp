@@ -92,8 +92,9 @@ bool deviceWaveEnabled() {
 }
 
 void deviceMeshWave(const PolyMesh& mesh, const CellFaces& cf, const std::vector<Vec3>& C, const std::vector<Vec3>& Cf,
-                    const std::vector<WallPoint>& seedInfo, const std::vector<label>& seeds, scalar yPlusCutOff,
-                    const Vec3* direction, label maxIter, bool normals, bool data, DeviceWaveResult& out) {
+                    const Vec3* devC, const Vec3* devCf, const std::vector<WallPoint>& seedInfo,
+                    const std::vector<label>& seeds, scalar yPlusCutOff, const Vec3* direction, label maxIter,
+                    bool normals, bool data, DeviceWaveResult& out) {
     const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
     const auto t0 = std::chrono::steady_clock::now();
     State& s = state();
@@ -104,10 +105,16 @@ void deviceMeshWave(const PolyMesh& mesh, const CellFaces& cf, const std::vector
         s.dFaces.assign(cf.faces);
         s.version = cf.version;
     }
-    s.dC.resize(nC);
-    mem::copyHostToBackend(s.dC.data(), C.data(), sizeof(Vec3) * static_cast<std::size_t>(nC));
-    s.dCf.resize(nF);
-    mem::copyHostToBackend(s.dCf.data(), Cf.data(), sizeof(Vec3) * static_cast<std::size_t>(nF));
+    if (!devC) {
+        s.dC.resize(nC);
+        mem::copyHostToBackend(s.dC.data(), C.data(), sizeof(Vec3) * static_cast<std::size_t>(nC));
+        devC = s.dC.data();
+    }
+    if (!devCf) {
+        s.dCf.resize(nF);
+        mem::copyHostToBackend(s.dCf.data(), Cf.data(), sizeof(Vec3) * static_cast<std::size_t>(nF));
+        devCf = s.dCf.data();
+    }
     s.dFaceInfo.resize(nF);
     s.dCellInfo.resize(nC);
     {
@@ -138,9 +145,9 @@ void deviceMeshWave(const PolyMesh& mesh, const CellFaces& cf, const std::vector
     t.neighbour = s.dNeighbour.data();
     t.cellFaceOffsets = s.dOffsets.data();
     t.cellFaces = s.dFaces.data();
-    WallWavePolicy pol{s.dFaceInfo.data(),  s.dCellInfo.data(), s.dC.data(),
-                       s.dCf.data(),        yPlusCutOff,        direction ? *direction : Vec3{},
-                       direction != nullptr};
+    WallWavePolicy pol{
+        s.dFaceInfo.data(),  s.dCellInfo.data(), devC, devCf, yPlusCutOff, direction ? *direction : Vec3{},
+        direction != nullptr};
     static const bool stats = std::getenv("VELA_WAVE_STATS") != nullptr;
     if (stats) mem::synchronize();
     const auto t1 = std::chrono::steady_clock::now();

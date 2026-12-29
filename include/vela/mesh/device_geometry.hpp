@@ -65,6 +65,9 @@ public:
     bool computedAt(const std::vector<Vec3>& p) const;
     // The points of the last compute, on the backend.
     const Array<Vec3>& points() const { return p1_; }
+    // The poly cell and face centres of the last compute, on the backend.
+    const Array<Vec3>& cellCentres() const { return C_; }
+    const Array<Vec3>& faceCentres() const { return Cf_; }
 
 private:
     label nP_ = 0, nF_ = 0, nIF_ = 0, nC_ = 0;

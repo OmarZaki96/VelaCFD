@@ -36,10 +36,11 @@ struct DeviceWaveResult {
 
 // seedInfo: the values of the seed faces, in list order. C and Cf: cell
 // and face centres. Normals and data of every cell and face only when
-// asked for.
+// asked for. devC and devCf: the same centres already on the backend
+// (skips their upload), or null.
 void deviceMeshWave(const PolyMesh& mesh, const CellFaces& cellFaces, const std::vector<Vec3>& C,
-                    const std::vector<Vec3>& Cf, const std::vector<WallPoint>& seedInfo,
-                    const std::vector<label>& seeds, scalar yPlusCutOff, const Vec3* direction, label maxIter,
-                    bool normals, bool data, DeviceWaveResult& out);
+                    const std::vector<Vec3>& Cf, const Vec3* devC, const Vec3* devCf,
+                    const std::vector<WallPoint>& seedInfo, const std::vector<label>& seeds, scalar yPlusCutOff,
+                    const Vec3* direction, label maxIter, bool normals, bool data, DeviceWaveResult& out);
 
 }  // namespace vela::models::detail
