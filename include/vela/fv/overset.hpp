@@ -40,9 +40,10 @@ class FvContext;
 
 class Overset {
 public:
-    // A decomposed run: the undecomposed mesh and decomposePar's addressing.
-    // The stencil is computed on the whole mesh by every processor (as in a
-    // serial run); donors on other processors are fetched as remote values.
+    // A decomposed run: decomposePar's addressing (and, for the whole-mesh
+    // search, the undecomposed mesh, where every processor computes the
+    // stencil as in a serial run). Donors on other processors are fetched
+    // as remote values.
     struct Decomposition {
         PolyMesh global;
         std::vector<label> cellAddr;   // own cell -> global cell
@@ -51,7 +52,14 @@ public:
         std::vector<int> cellProc;     // global cell -> processor
         std::vector<label> cellLocal;  // global cell -> cell on its processor
         std::vector<label> zoneID;     // global zoneID
+        overset::ProcessorAddressing addr;
     };
+
+    // Decomposed runs: whether the stencil is searched on the whole mesh
+    // (cellVolumeWeight, or VELA_OVERSET_WHOLE_MESH=1), which needs
+    // Decomposition::global, cellProc, cellLocal and zoneID; otherwise each
+    // processor searches its own cells (Decomposition::addr only).
+    static bool wholeMeshSearch(const overset::InverseDistanceSettings& settings);
 
     Overset(const FvContext& ctx, std::vector<label> zoneID, overset::InverseDistanceSettings settings,
             std::unique_ptr<Decomposition> decomposition = nullptr);
@@ -182,6 +190,10 @@ private:
     std::shared_ptr<parallel::RemoteCells> remote_;
     // The global stencil of the last update, mapped to this processor.
     void distributedStencil(const PolyMesh& mesh);
+    void localStencil(const PolyMesh& mesh);
+    void checkSearchPart(const PolyMesh& mesh, const MeshGeometry& wholeGeometry) const;
+    void checkDistributedStencil(const PolyMesh& mesh, const overset::CellCellStencil& whole,
+                                 const std::vector<label>& previous) const;
     std::vector<label> ghostTypes_;
     // Interface coefficients of the base addressing: the row of each
     // (device), and their number.
