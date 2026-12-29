@@ -2120,10 +2120,10 @@ estimate = 1
 
 [[gate]]
 name = "foundationXiEngineParallel"
-title = "OpenFOAM 13 XiFluid engine2Valve2D decomposed (4 processors: multiValveEngine mover, meshToMesh swap with non-conformal couples across processors, user-time tables) against a stored OpenFOAM 13 run"
+title = "OpenFOAM 13 XiFluid engine2Valve2D decomposed (4 processors: multiValveEngine mover, meshToMesh swap with non-conformal couples across processors, user-time tables; serial 1.4 CAD with couple face order) against a stored OpenFOAM 13 run"
 shard = "heat-b"
 script = "tests/io/foundation_xi_engine_parallel_validation.sh"
-estimate = 1
+estimate = 2
 
 [[gate]]
 name = "surfaceFilm"
