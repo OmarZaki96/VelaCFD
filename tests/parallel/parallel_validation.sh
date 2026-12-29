@@ -1103,7 +1103,7 @@ cyclicChannelCase "$WORK/movingChannelCyclicVelocityP" \
 cases+=("movingChannelCyclicP pimpleFoam 0.02 3_1_1 3 U p phi meshPhi cellDisplacement pointDisplacement")
 cases+=("movingChannelCyclicP pimpleFoam 0.02 1_2_1 2 U p phi meshPhi cellDisplacement pointDisplacement")
 cases+=("movingChannelCyclicVelocityP pimpleFoam 0.02 3_2_1 6 U p phi meshPhi cellMotionUy pointMotionUy")
-# Cut in x at 0.25 and 0.5 (4 processors) instead: the points where the
+# Cut in x at 0.25 and 0.5 (4 processors) instead, for both solvers: the points where the
 # moving wall meets the fixed one are on the moving patch on one processor
 # and on the fixed one on the other. OpenFOAM evaluates the point conditions
 # on each processor and then syncs the shared points to the copy of largest
@@ -1112,6 +1112,8 @@ cases+=("movingChannelCyclicVelocityP pimpleFoam 0.02 3_2_1 6 U p phi meshPhi ce
 # decomposed run (decompRef).
 rm -rf "$WORK/movingChannelCyclicSplit" && cp -r "$WORK/movingChannelCyclicP" "$WORK/movingChannelCyclicSplit"
 cases+=("movingChannelCyclicSplit pimpleFoam 0.02 4_1_1 4 U p phi meshPhi cellDisplacement pointDisplacement")
+rm -rf "$WORK/movingChannelCyclicVelocitySplit" && cp -r "$WORK/movingChannelCyclicVelocityP" "$WORK/movingChannelCyclicVelocitySplit"
+cases+=("movingChannelCyclicVelocitySplit pimpleFoam 0.02 4_1_1 4 U p phi meshPhi cellMotionUy pointMotionUy")
 
 # OpenFOAM v1912's own decomposed k-epsilon (and SST) runs are not decomposition
 # invariant: pitzDaily k-epsilon differs from its serial run by up to 1e-3
@@ -1174,7 +1176,7 @@ velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 # run: only their loose linear solves depend on the decomposition
 # (cavityPBiCG, relTol 0.1).
 gatherSerialRef=" cavityPBiCG "
-decompRef=" movingChannelCyclicSplit pitzDailyKEpsilon pipeCyclicAMIRefined discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS cavityPBiCG "
+decompRef=" movingChannelCyclicSplit movingChannelCyclicVelocitySplit pitzDailyKEpsilon pipeCyclicAMIRefined discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS cavityPBiCG "
 
 # --- run and compare -------------------------------------------------------------
 fail=0
