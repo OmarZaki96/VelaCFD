@@ -16,6 +16,10 @@ linear solvers are converged tightly. `phi` is the mass flux.
 | `velaSonicLiquid` | `sonicLiquidFoam` | transient PIMPLE, liquid of constant compressibility, laminar | `PIMPLE` |
 | `velaRhoCentral` | `rhoCentralFoam` | density-based, explicit central schemes (Kurganov, Tadmor) | none |
 
+For steady transonic external flow (an aerofoil at Mach 0.73), see
+[Transonic aerofoil validation](transonic-validation.md): the settings that
+work, and how robust and accurate the pressure-based solvers are there.
+
 ```bash
 vela -case path/to/squareBend      # application rhoSimpleFoam
 velaRhoPimple -case path/to/cavity # direct entry point, same options
