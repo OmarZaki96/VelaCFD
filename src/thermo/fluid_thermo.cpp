@@ -1045,16 +1045,21 @@ FluidThermo::FluidThermo(const fv::FvContext& ctx, const io::Case& c, const std:
 
 std::vector<io::FieldData> FluidThermo::readMassFractions(const io::Case& c, const std::string& startTime,
                                                           const ThermoSettings& s) {
-    // Each specie's file, else Ydefault (OpenFOAM basicSpecieMixture).
+    // Each specie's file, else Ydefault (OpenFOAM basicMultiComponentMixture):
+    // from the start time, else constant, else 0 (a restart time holds only
+    // the species OpenFOAM wrote).
     std::vector<io::FieldData> Y;
+    std::string ydefTime;
+    for (const char* t : {startTime.c_str(), "constant", "0"})
+        if (ydefTime.empty() && c.hasField("Ydefault", t)) ydefTime = t;
     for (const std::string& n : s.species) {
         if (c.hasField(n, startTime)) {
             Y.push_back(c.readField(n, startTime));
         } else {
-            if (!c.hasField("Ydefault", startTime))
+            if (ydefTime.empty())
                 throw std::runtime_error("specie " + n + ": no field file " + startTime + "/" + n +
                                          " and no Ydefault to take it from");
-            io::FieldData d = c.readField("Ydefault", startTime);
+            io::FieldData d = c.readField("Ydefault", ydefTime);
             d.name = n;
             Y.push_back(std::move(d));
         }

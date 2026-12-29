@@ -122,6 +122,12 @@ InterCondensatingEvaporatingSolver::InterCondensatingEvaporatingSolver(const std
     initRhoCp();
     rhoCp0_ = rhoCp_->internal().clone();
 
+    // v2412 (not v1912) includes initCorrectPhi.H: on a static mesh,
+    // CorrectPhi(U, phi, p_rgh, 1, divU = 0) at the start. It changes nothing
+    // from a still start, but on a restart it projects the read flux, whose
+    // divergence is the phase-change source, onto a divergence-free one.
+    if (v2412_) correctPhiInitial();
+
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();

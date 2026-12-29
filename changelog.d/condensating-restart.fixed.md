@@ -1,0 +1,2 @@
+- v2412 `interCondensatingEvaporatingFoam` now corrects the flux at the start as OpenFOAM v2412 does (`initCorrectPhi.H`), so a restart continues like OpenFOAM's restart. Before, a restarted condensatingVessel was 2.5e-2 off in alpha and U. v1912 cases are unchanged.
+- A restart of a multi-species case no longer stops when `Ydefault` is missing from the restart time: as in OpenFOAM, it is also looked for in `constant` and `0`.

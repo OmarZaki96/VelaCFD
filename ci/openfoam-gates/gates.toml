@@ -3371,3 +3371,10 @@ title = "rhoPimpleAdiabaticFoam across a restart (T_0 for psi's old levels, phiB
 shard = "solvers-2"
 script = "tests/solvers/rho_pimple_adiabatic_restart_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "condensatingVesselRestart"
+title = "v2412 interCondensatingEvaporatingFoam across a restart (initCorrectPhi projects the read flux at the start) against OpenFOAM v2412's restarted condensatingVessel"
+shard = "solvers-2"
+script = "tests/solvers/condensating_vessel_restart_validation.sh"
+estimate = 1
