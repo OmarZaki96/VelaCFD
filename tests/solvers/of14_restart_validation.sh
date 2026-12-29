@@ -42,6 +42,11 @@
 # Also: capillaryRise with 2 alpha sub-cycles for one step, where the
 # written alphaPhi.water must be the sub-cycles' mean, as OpenFOAM 13/14
 # keep it (VelaCFD wrote the last sub-cycle's). Control: 3 sub-cycles.
+# Sixth case: OpenFOAM 14's XiFluid (xi1D-like 1-D flame, bXiIgnited)
+# restarted from 3e-05 for one step. A restart (start time != beginTime)
+# that is already ignited keeps the burnt gas as read; VelaCFD re-ran the
+# ignition step (h.b = h.u + hf_u - hf_b) and T.b came out 1e-3 off.
+# Control: beginTime 3e-05 in uniform/time (so not a restart) must FAIL.
 #
 # Usage: tests/solvers/of14_restart_validation.sh <build-dir> [work-dir]
 set -eo pipefail
@@ -176,6 +181,7 @@ restartCase() {
 }
 restartCase of14HotRoomRestart 12 1e-4 "U p_rgh T k epsilon" "no U_0" 'rm -f 6/U_0'
 restartCase of14DamBreakRestart 0.006 1e-9 "U p_rgh alpha.water" "no CrankNicolson:ddt0(rho,U)" 'rm -f "0.003/CrankNicolson:ddt0(rho,U)"'
+restartCase of14XiRestart 4e-05 1e-9 "U p T.b T.u b" "beginTime 3e-05 (not a restart)" 'sed -i "s/^beginTime .*/beginTime       3e-05;/" 3e-05/uniform/time'
 VER=13 restartCase of13CavityCnRestart 0.03 1e-9 "U p k epsilon" "no CrankNicolson:* files" 'rm -f 0.015/CrankNicolson:*'
 
 if [ -n "$FAILED" ]; then echo "== OpenFOAM 14 restart validation: FAILED:$FAILED"; exit 1; fi
