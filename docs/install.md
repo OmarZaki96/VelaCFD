@@ -13,6 +13,32 @@ of them give the same `vela` as a build from source (see the
 > Please report problems on the
 > [issue tracker](https://github.com/OmarZaki96/VelaCFD/issues).
 
+## Known issues in 0.11.0
+
+These give a wrong result without a warning in 0.11.0 and every earlier
+release. Their fixes are in testing for the next release:
+
+- OpenFOAM 13/14 compressible and buoyant cases with `CrankNicolson`: up to
+  1e-1 off ([PR 681](https://github.com/OmarZaki96/VelaCFD/pull/681)).
+- k-epsilon and k-omega SST on 2 or more processes: off next to processor
+  boundaries, by 1e-4 and 1.5e-3
+  ([PR 677](https://github.com/OmarZaki96/VelaCFD/pull/677)).
+- Restarts of multi-region heat-transfer cases
+  ([PR 684](https://github.com/OmarZaki96/VelaCFD/pull/684)):
+  - v1912, v2412 and v2606 chtMultiRegionFoam and chtMultiRegionSimpleFoam
+    move a restarted fluid region's pressure to `pRefValue`, which OpenFOAM
+    doesn't (snappyMultiRegionHeater: U 2.6e-2 off).
+  - v2412 and v2606 chtMultiRegionFoam with `pressureInletOutletVelocity` and
+    kOmegaSST start with nut 1.5e-3 off on inflow faces.
+  - Coupled walls with `thicknessLayers`/`kappaLayers` misread the form
+    OpenFOAM writes back (`List<scalar> 1(0.003)`), which every restart and
+    every decomposed case contains (wall T 4.7e-4 K off).
+  - `directionalPressureGradientExplicitSource` and `meanVelocityForce` in a
+    region re-read the saved gradient on a restart, where OpenFOAM starts
+    from the initial one (windshieldCondensation: cabin U 27% off).
+- v2412 and v2606 solar-load and view-factor walls with `thermalInertia` use
+  the wrong wall temperature in the first step after a restart.
+
 ## Linux package (Ubuntu 24.04)
 
 From 0.8.0, each [release](https://github.com/OmarZaki96/VelaCFD/releases) has two packages, built on Ubuntu 24.04 for x86-64:
@@ -28,8 +54,11 @@ vela -help
 ```
 
 `apt` installs what `vela` links to (OpenMP, zlib, Open MPI, Scotch). The
-two packages replace each other; both install `/usr/bin/vela` and the
-documentation in `/usr/share/doc/velacfd`.
+two packages replace each other; both install `/usr/bin/vela`, the
+documentation in `/usr/share/doc/velacfd` and the OpenFOAM run environment
+in `/usr/share/velacfd/openfoam-env` (`source
+/usr/share/velacfd/openfoam-env/etc/bashrc` runs OpenFOAM tutorial
+scripts unchanged, see [openfoam-env.md](openfoam-env.md)).
 
 The same files are also published as `.tar.gz` archives (`bin/vela` and
 `share/doc/velacfd`) for other distributions: unpack anywhere and put

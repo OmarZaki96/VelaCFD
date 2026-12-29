@@ -170,15 +170,10 @@ ChemistrySettings readChemistryProperties13(const io::Dictionary& d, const std::
         const std::string tm = tab.get<std::string>("method");
         if (tm != "none" && tm != "ISAT")
             io::refuse("tabulation", ch + ": tabulation method " + tm + " is not supported (none, ISAT)");
-        if (tm == "ISAT" && of14) io::refuse("tabulation", ch + ": OpenFOAM 14 ISAT tabulation is not supported yet");
         if (tm == "ISAT") {
-            // VelaCFD's own ISAT, as for v1912: results agree with OpenFOAM
-            // 13's to about the tolerance, not to round-off.
+            // Pope's (1997) table with the record keeping measured on
+            // OpenFOAM 13 (isat::Settings::pope1997).
             s.tabulation = true;
-            io::notices().approximated(tab, "method",
-                                       "OpenFOAM 13 ISAT runs with VelaCFD's own table (its v1912-style tree and "
-                                       "growth rules): retrieve/grow/add decisions differ from OpenFOAM 13's, so "
-                                       "fields agree to about the ISAT tolerance, not to round-off");
             s.isatTolerance = tab.getOrDefault<double>("tolerance", 1e-4);
             const io::Dictionary& sf = tab.subDict("scaleFactor");
             s.scaleOther = sf.get<double>("otherSpecies");
@@ -3713,9 +3708,13 @@ void Chemistry::solveTdac13(scalar deltaTUniform, const std::vector<scalar>& del
         is.scale[n] = s.scaleT;
         is.scale[n + 1] = s.scaleP;
         is.scale[n + 2] = s.scaleDeltaT;
+        is.pope1997 = true;
+        is.maxSecondary = 0;
+        is.errorDims = n;  // T and p are not taken from the table
         is.maxLeafs = s.maxNLeafs;
         is.maxLifeTime = s.chPMaxLifeTime;
-        is.maxGrowth = s.maxGrowth;
+        // (OpenFOAM 13 grows a record maxGrowth + 1 times: measured)
+        is.maxGrowth = s.maxGrowth < std::numeric_limits<int>::max() ? s.maxGrowth + 1 : s.maxGrowth;
         is.checkInterval = s.checkEntireTreeInterval;
         is.maxDepthFactor = s.maxDepthFactor;
         is.minBalanceThreshold = s.minBalanceThreshold;
@@ -3807,7 +3806,7 @@ void Chemistry::solveTdac13(scalar deltaTUniform, const std::vector<scalar>& del
                     for (int j = 0; j < Ns; ++j) M[i * (Ns + 1) + j] = -dt * J[i * Ns + j];
                 for (int i = 0; i < Ns; ++i) M[i * (Ns + 1) + i] += 1;
                 M[Ns * (Ns + 1) + Ns] = 1;
-                if (!isat::invert(Ns + 1, M)) {
+                if (!isat::invertScaled(Ns + 1, M)) {
                     M.assign(M.size(), 0);
                     for (int i = 0; i <= Ns; ++i) M[i * (Ns + 1) + i] = 1;
                 }

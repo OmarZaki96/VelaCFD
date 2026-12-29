@@ -27,16 +27,21 @@
 #include <vector>
 
 #include "vela/core/config.hpp"
+#include "vela/core/memory.hpp"
 #include "vela/core/vector.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 #include "vela/parallel/processor_patches.hpp"
+#include "vela/parallel/remote_cells.hpp"
+#include "vela/parallel/shared_points.hpp"
 
 namespace vela::functionObjects {
 class CellPointInterpolation;
 }
 
 namespace vela::fv {
+
+class FvContext;
 
 class IsoAdvection {
 public:
@@ -139,6 +144,18 @@ public:
     // interfaceNormal/interfaceCentre fields, written with writeFields).
     const std::vector<Vec3>& interfaceNormal() const { return interfaceNormal_; }
     const std::vector<Vec3>& interfaceCentre() const { return interfaceCentre_; }
+    // v2412 reconstructionSchemes::surface() (the `interface` sampled
+    // surface): in each cell of the last reconstruction with an interface
+    // (ascending), the cell cut by the plane through interfaceCentre with
+    // normal -interfaceNormal (cutCellPLIC); the face's points in the order
+    // of their angle about its centre (cutCell::calcIsoFacePointsFromEdges).
+    void interfaceSurface(std::vector<label>& cells, std::vector<std::vector<Vec3>>& faces) const;
+    // v2412 reconstructionSchemes::reconstruct outside the advection (the
+    // `interface` surface reconstructs once more, from the alpha at the
+    // end of the step): interfaceNormal/interfaceCentre and plicRDF's
+    // planes, which the next step's reconstruction starts from.
+    void reconstructV2412(const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB,
+                          const std::vector<Vec3>& U, scalar dt);
     // plicRDF: the reconstructed distance function of the last
     // reconstruction (cells; boundary faces, index f - nInternalFaces),
     // OpenFOAM's RDF field (written at every write time). Empty before.
@@ -174,6 +191,19 @@ public:
     // (Vsc during a moving-mesh advect()).
     std::vector<scalar> surfaceIntegrate(const std::vector<scalar>& faceValues) const;
 
+    // advect / advectV2412 (Sp = Su = 0) with the fields on the device in
+    // the FvContext's numbering: the point values, upwind volumes, surface
+    // cell search, divergence, update and bounds run on the device; only
+    // the surface cells are cut on the host, and the conservative bounding
+    // runs there on the cells around them. The same results as the host
+    // version. deviceCapable(): static meshes whose coupled patches are
+    // processor and plain cyclic ones, without porosity and the
+    // gradAlphaNormal / PLIC normals (the rest stays on the host).
+    // VELA_ISO_HOST=1 turns it off.
+    bool deviceCapable(const FvContext& ctx) const;
+    Stats advectDevice(const FvContext& ctx, Array<scalar>& alpha, const Array<scalar>& alphaB, const Array<Vec3>& U,
+                       const Array<Vec3>& UB, const Array<scalar>& phi, scalar dt, Array<scalar>& dVf);
+
 private:
     std::vector<scalar> porosity_;
     scalar poreVolume(label c) const {
@@ -182,6 +212,46 @@ private:
     }
     struct Cutter;
     std::vector<Vec3> interfaceNormal_, interfaceCentre_;
+    struct BoundaryFace {
+        label f;
+        Vec3 x0, n0;
+        scalar Un0, f0;
+    };
+    // The fluxes through the downwind faces of the cell just cut (boundary
+    // faces queued in bsFaces); cutFaces collects the faces written.
+    void cutCellFaceFluxes(Cutter& cut, label c, const std::vector<Vec3>& U, const std::vector<Vec3>& Up,
+                           const std::vector<scalar>& phi, scalar dt, std::vector<scalar>& dVf,
+                           std::vector<char>* checkBounding, std::vector<BoundaryFace>& bsFaces,
+                           std::vector<label>* cutFaces) const;
+    void boundaryFaceFluxes(const std::vector<BoundaryFace>& bsFaces, const std::vector<scalar>& phi, scalar dt,
+                            std::vector<scalar>& dVf, std::vector<label>* cutFaces) const;
+    // Cuts the listed cells (ascending) at their volume fraction: the
+    // default (point-value) normals. Returns the cells cut (v2412).
+    std::vector<label> cutCells(const std::vector<label>& cells, const std::vector<scalar>& alpha,
+                                const std::vector<Vec3>& U, const std::vector<Vec3>& Up, const std::vector<scalar>& phi,
+                                scalar dt, std::vector<scalar>& dVf, std::vector<label>& cutFaces);
+    // The cells limitFluxes (v1912) / limitFluxesV2412 bound around the
+    // surface cells, ascending; facesOf: all faces of a cell list.
+    std::vector<label> boundingCellsV1912(const std::vector<label>& surfCells) const;
+    std::vector<label> boundingCellsV2412(const std::vector<label>& surfCells) const;
+    std::vector<label> facesOf(const std::vector<label>& cells) const;
+    // The cutter's point values at the listed points (the others keep theirs).
+    void setCutPointValues(const std::vector<label>& points, const std::vector<scalar>& values);
+    std::vector<label> faceCellsOf(const std::vector<label>& faces) const;
+    void boundFromAboveCells(const std::vector<scalar>& a, const std::vector<scalar>& phi, scalar dt,
+                             std::vector<scalar>& dVf, const std::vector<label>& cells,
+                             std::vector<label>& correctedFaces) const;
+    void boundPassV2412(std::vector<scalar>& alpha, const std::vector<scalar>& alphaOld, const std::vector<scalar>& Sp,
+                        const std::vector<scalar>& Su, const std::vector<scalar>& phi, scalar dt,
+                        std::vector<scalar>& dVf, std::vector<scalar>& corr, const std::vector<label>& cells,
+                        std::vector<char>& updated, std::vector<label>* changedCells,
+                        std::vector<label>* changedFaces) const;
+    struct DeviceState;
+    struct DeviceStateDelete {
+        void operator()(DeviceState* d) const;
+    };
+    std::unique_ptr<DeviceState, DeviceStateDelete> dev_;
+    DeviceState& deviceState(const FvContext& ctx);
 
     label timeIntegratedFlux(const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB,
                              const std::vector<Vec3>& U, const std::vector<Vec3>& UB, const std::vector<scalar>& phi,
@@ -197,6 +267,7 @@ private:
     // stencil, polyDegree1 fit in the geometric directions).
     Vec3 lsGradient(label c, const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB);
     void buildStencil();
+    bool cutSurfaceCell(label c, const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB);
     // A PLIC plane with normal n (any length) cutting cell c into the
     // volume fraction a1: its area vector (pointing into the fluid, as
     // OpenFOAM's normal_) and centre, zero when the cell is not cut.
@@ -253,13 +324,41 @@ private:
     std::vector<char> rdfMirror_;  // per boundary face: symmetry/wedge
     bool rdfReady_ = false;
     std::vector<parallel::ProcessorPatch> procPatches_;
+    // v2412 zoneCPCStencil on a decomposed mesh: the stencil also holds the
+    // cells and boundary faces of other processors that share a point with
+    // the cell. Stencil entries from remoteCellBase_ are remote cells (slot
+    // e - remoteCellBase_), from remoteBFaceBase_ remote boundary faces.
+    // Their positions are fetched once, their values before each use
+    // (fetchRemote*, collective).
+    label remoteCellBase_ = 0, remoteBFaceBase_ = 0;
+    std::unique_ptr<parallel::SharedPoints> sharedPoints_;
+    std::unique_ptr<parallel::RemoteCells> remoteCells_, remoteBFaces_;
+    std::vector<Vec3> remoteCC_, remoteFC_;
+    std::vector<scalar> remoteCellVals_, remoteBFVals_;
+    std::vector<Vec3> remoteNormal_, remoteCentre_;
+    bool remoteStencil() const { return remoteCells_ != nullptr; }
+    void buildRemoteStencil(const std::vector<std::vector<label>>& pointCells,
+                            const std::vector<std::vector<label>>& pointBFaces);
+    void fetchRemoteValues(const std::vector<scalar>& cells, const std::vector<scalar>& bfaces);
+    void fetchRemotePlanes();
+    // Stencil entry e (not a local boundary face): its cell centre.
+    bool stencilIsCell(label e) const {
+        return e < mesh_.nCells || (e >= remoteCellBase_ && e < remoteBFaceBase_ && remoteStencil());
+    }
+    // OpenFOAM's syncFaceList with orEqOp on the processor faces (flags per
+    // boundary face). Collective.
+    void orProcFaces(std::vector<char>& faceFlags) const;
+    // syncProcPatches returning the faces whose values came from the
+    // neighbour (v2412 limitFluxes' synced faces).
+    std::vector<label> syncProcPatchesFaces(std::vector<scalar>& dVf) const;
     std::vector<char> procFace_;          // per boundary face
     mutable std::vector<char> procMark_;  // per boundary face: send at the next sync
     void markProc(label f) const {
         if (f >= nInternal_ && !procFace_.empty() && procFace_[static_cast<std::size_t>(f - nInternal_)])
             procMark_[static_cast<std::size_t>(f - nInternal_)] = 1;
     }
-    void syncProcPatches(std::vector<scalar>& dVf) const;
+    // received: the faces whose values came from the other side.
+    void syncProcPatches(std::vector<scalar>& dVf, std::vector<label>* received = nullptr) const;
 };
 
 }  // namespace vela::fv

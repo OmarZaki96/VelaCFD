@@ -25,6 +25,9 @@
 #     about the ODE tolerance (1e-5 here; again the same against a
 #     perturbed Vela run). The rates and the jacobian are the ones the
 #     EulerImplicit run checks to round-off.
+#   dac, tdac: the seulex run with DAC mechanism reduction, and with DAC and
+#     the ISAT table (whose decisions foundation_isat_validation.sh checks
+#     cell by cell).
 #   edc: EDC v2005 over k-epsilon, EulerImplicit, 3 steps, to 1e-9: kappa from
 #     nu = mu/rho of the thermo, the chemistry over tauStar from the old time.
 #   radiation: the EulerImplicit run with P1 radiation from OpenFOAM 13's
@@ -362,43 +365,6 @@ for run in $RUNS; do
     r=$(reference "$name" "$end")
     setUp "$WORK/$name" "$solver" "$end" "$steps" "" "$mode"
     runVela "$WORK/$name" "$mode"
-    if [ "$name" = tdac ]; then
-        # ISAT's results move with the tree's history, which differs from
-        # OpenFOAM 13's (VelaCFD's own ISAT): the tabulation's error against
-        # the untabulated seulex run must be no larger than OpenFOAM 13's.
-        if python3 - "$WORK/$name/$end" "$r" "$(reference seulex 2e-05)" $NAMES <<'PY'
-import gzip, re, sys
-def field(d, f):
-    s = open(f"{d}/{f}").read()
-    i = s.index("internalField")
-    m = re.match(r"internalField\s+uniform\s+(\S+);", s[i:])
-    if m:
-        return None
-    j = s.index("(", s.index("\n", i))
-    return [float(x) for x in s[j + 1:s.index(")", j)].split()]
-vela, of13, exact = sys.argv[1:4]
-ok = True
-for f in sys.argv[4:]:
-    if f == "U":
-        continue
-    a, b, e = field(vela, f), field(of13, f), field(exact, f)
-    if a is None:
-        continue
-    scale = max(abs(x) for x in e) or 1
-    ev = max(abs(x - y) for x, y in zip(a, e)) / scale
-    eo = max(abs(x - y) for x, y in zip(b, e)) / scale
-    bad = ev > 2 * eo + 1e-9
-    ok &= not bad
-    print(f"  {f}: tabulation error VelaCFD {ev:.3e}, OpenFOAM 13 {eo:.3e}{'  FAILED' if bad else ''}")
-sys.exit(0 if ok else 1)
-PY
-        then
-            echo "PASS $name"
-        else
-            echo "FAIL $name"; fail=1
-        fi
-        continue
-    fi
     tol=$TOL; [ "${solver#ode}" != "$solver" ] && tol=$ODE_TOL
     # (seulex's order and step choices: OH moves by 1.2e-4 of its peak)
     [ "$name" = ltsdac ] && tol=${VELA_CHEMISTRY13_LTS_TOL:-5e-4}

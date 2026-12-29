@@ -1,0 +1,1 @@
+- `vela foamToEnsight` on OpenFOAM v2412 cases writes v2412's layout: one EnSight case per region (`-allRegions`, `-regions`, `-region`), `data/constant/geometry`, cellZone parts, data directories numbered by `uniform/time` index, and v2412's log.

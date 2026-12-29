@@ -436,8 +436,8 @@ void InterSolver::readAlphaControls() {
     } else {
         nAlphaSubCycles_ = foundation ? ad.getOrDefault<label>("nAlphaSubCycles", 1) : ad.get<label>("nAlphaSubCycles");
     }
-    if ((nAlphaSubCycles_ > 1 || nAlphaSubCyclesFn_) &&
-        schemes_.ddt("ddt(alpha)").kind == fv::DdtScheme::Kind::CrankNicolson)
+    // (A Function1 is checked when it is evaluated, at each step.)
+    if (nAlphaSubCycles_ > 1 && schemes_.ddt("ddt(alpha)").kind == fv::DdtScheme::Kind::CrankNicolson)
         throw std::runtime_error(case_.fvSolution().sourceName() + ": " + alphaName +
                                  ": sub-cycling (nAlphaSubCycles > 1) is not supported with the "
                                  "CrankNicolson ddt scheme");
@@ -476,8 +476,10 @@ void InterSolver::readFoundationAlphaControls(const io::Dictionary& ad) {
     } else {
         nAlphaSubCycles_ = static_cast<label>(std::ceil(ad.getOrDefault<scalar>(subKey, 1)));
     }
-    if ((nAlphaSubCycles_ > 1 || nAlphaSubCyclesFn_) &&
-        schemes_.ddt("ddt(alpha)").kind == fv::DdtScheme::Kind::CrankNicolson)
+    // A Function1 (nSubCycles polynomial ...) is checked when it is
+    // evaluated, at each step, as OpenFOAM 13/14's alphaSolve does: the
+    // capillaryRise tutorial's polynomial (0 4) gives no sub-cycles.
+    if (nAlphaSubCycles_ > 1 && schemes_.ddt("ddt(alpha)").kind == fv::DdtScheme::Kind::CrankNicolson)
         throw std::runtime_error(src + ": sub-cycling is not supported with the CrankNicolson ddt scheme");
     MULESCorr_ = ad.getOrDefault<bool>("MULESCorr", false);
     alphaApplyPrevCorr_ = ad.getOrDefault<bool>("alphaApplyPrevCorr", false);
@@ -880,7 +882,7 @@ scalar InterSolver::phaseVolume() const {
     return parallel::sum(parallel_sum<scalar>(v.m.nCells, VELA_LAMBDA(label c) { return a[c] * v.m.V[c]; }));
 }
 
-void InterSolver::logPhaseFraction() {
+void InterSolver::logPhaseFraction(bool maxMinusOne) {
     const fv::FvView v = ctx_->view();
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
     const scalar* a = alpha1_->internal().data();
@@ -922,7 +924,8 @@ void InterSolver::logPhaseFraction() {
     mx = parallel::max(mx);
     mn = -parallel::max(-mn);
     log_ << "Phase-1 volume fraction = " << num(s[0] / s[1]) << "  Min(" << alpha1_->name() << ") = " << num(mn)
-         << "  Max(" << alpha1_->name() << ") = " << num(mx) << "\n";
+         << "  Max(" << alpha1_->name() << (maxMinusOne ? ") - 1 = " : ") = ") << num(maxMinusOne ? mx - 1 : mx)
+         << "\n";
 }
 
 // ============================================================== alpha
@@ -940,6 +943,11 @@ void InterSolver::updateAlphaSubCycles() {
         co0 = double(co) * time_->deltaT0() / time_->deltaT();
     }
     nAlphaSubCycles_ = std::max<label>(1, static_cast<label>(std::ceil(nAlphaSubCyclesFn_->value(co0))));
+    if (nAlphaSubCycles_ > 1 && schemes_.ddt("ddt(alpha)").kind == fv::DdtScheme::Kind::CrankNicolson)
+        throw std::runtime_error(case_.fvSolution().sourceName() + ": solvers/alpha." + phase1_ + ": " +
+                                 std::to_string(nAlphaSubCycles_) +
+                                 " sub-cycles this step: sub-cycling is not supported with the CrankNicolson "
+                                 "ddt scheme");
 }
 
 void InterSolver::solveAlpha(bool finalIter) {
@@ -2081,6 +2089,17 @@ void InterSolver::setRDeltaT() {
     }
 }
 
+void InterSolver::appendOldTimeData(std::vector<io::FieldData>& data) const {
+    IncompressibleSolver::appendOldTimeData(data);
+    if (!writeAlpha0_) return;
+    for (std::size_t i = 0; i < data.size(); ++i)
+        if (data[i].name == alpha1_->name()) {
+            data.push_back(
+                toOldTimeFieldData(*alpha1_, data[i], nAlphaSubCycles_ > 1 ? alphaStepOld_ : alphaOld_, alphaOldB_));
+            break;
+        }
+}
+
 void InterSolver::step() {
     clearSolverRecords();
     storeOldTimes();
@@ -2090,6 +2109,7 @@ void InterSolver::step() {
     alphaOld_ = alpha1_->internal().clone();
     if (nAlphaSubCycles_ > 1) alphaStepOld_ = alpha1_->internal().clone();
     alphaOldB_ = alpha1_->boundary().clone();
+    if (nAlphaSubCycles_ > 1 && !io::foundationDialect() && io::esiVersion() >= 2412) writeAlpha0_ = true;
     {
         // Crank-Nicolson ddt(alpha) off-centres from the second step (or
         // from the first one on a restart with the alpha flux).

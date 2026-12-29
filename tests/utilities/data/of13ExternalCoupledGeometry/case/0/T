@@ -1,0 +1,30 @@
+FoamFile
+{
+    format      ascii;
+    class       volScalarField;
+    object      T;
+}
+dimensions      [0 0 0 1 0 0 0];
+internalField   uniform 300;
+boundaryField
+{
+    hot
+    {
+        type            externalCoupledTemperature;
+        commsDir        "${FOAM_CASE}/comms";
+        file            "data";
+        initByExternal  yes;
+        log             true;
+        value           uniform 310;
+    }
+    walls { type zeroGradient; }
+    cold
+    {
+        type            externalCoupledTemperature;
+        commsDir        "${FOAM_CASE}/elsewhere";
+        file            "data";
+        initByExternal  yes;
+        value           uniform 290;
+    }
+    frontAndBack { type zeroGradient; }
+}

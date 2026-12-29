@@ -40,6 +40,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/utilities/foam_dictionary.hpp"
+#include "vela/utilities/per_processor.hpp"
 
 namespace vela::utilities {
 
@@ -64,6 +65,34 @@ io::Dictionary readKeep(const fs::path& file, const std::string& caseDir) {
     po.caseDir = caseDir;
     po.keepVariables = true;
     return io::readDictionary(file.string(), po);
+}
+
+// The templates: files below a template directory, or VelaCFD's built-in
+// ones (keys relative to gTemplateBase).
+const std::map<std::string, std::string>* gBuiltinTemplates = nullptr;
+fs::path gTemplateBase;
+
+const std::string* builtinTemplate(const fs::path& file) {
+    if (!gBuiltinTemplates) return nullptr;
+    const auto it = gBuiltinTemplates->find(file.lexically_relative(gTemplateBase).generic_string());
+    return it == gBuiltinTemplates->end() ? nullptr : &it->second;
+}
+
+bool templateExists(const fs::path& file) {
+    if (gBuiltinTemplates) return builtinTemplate(file) != nullptr;
+    return fs::is_regular_file(file);
+}
+
+io::Dictionary readTemplate(const fs::path& file, const std::string& caseDir) {
+    if (gBuiltinTemplates) {
+        const std::string* text = builtinTemplate(file);
+        if (!text) fatal("cannot find file \"" + file.string() + "\"");
+        io::ParseOptions po;
+        po.caseDir = caseDir;
+        po.keepVariables = true;
+        return io::parseDictionary(*text, file.string(), po);
+    }
+    return readKeep(file, caseDir);
 }
 
 std::string word(const io::Dictionary& d, const std::string& key) {
@@ -255,26 +284,26 @@ BoundaryTemplates readBoundaryTemplates(const fs::path& baseDir, const std::stri
                                         const std::string& caseDir) {
     std::cout << "    Reading boundary templates\n";
     const fs::path bcDir = baseDir / "boundaryConditions";
-    const io::Dictionary regionBCs = readKeep(bcDir / "boundaries", caseDir);
+    const io::Dictionary regionBCs = readTemplate(bcDir / "boundaries", caseDir);
     BoundaryTemplates bt;
     for (const io::Entry* e : regionBCs.entries()) {
         const std::string& regionType = e->keyword();
         const std::vector<std::string> patchTypes = words(e->stream(), "boundaries/" + regionType);
         io::Dictionary tmpl, opts;
-        for (const std::string& pt : patchTypes) tmpl.set(pt, readKeep(bcDir / regionType / pt, caseDir));
+        for (const std::string& pt : patchTypes) tmpl.set(pt, readTemplate(bcDir / regionType / pt, caseDir));
         for (const std::string& pt : patchTypes) {
             const fs::path f = bcDir / regionType / solverType / pt;
-            if (io::fileExists(f.string())) tmpl.subDict(pt).merge(readKeep(f, caseDir));
+            if (templateExists(f)) tmpl.subDict(pt).merge(readTemplate(f, caseDir));
         }
         for (const std::string& pt : patchTypes) {
             const fs::path f = bcDir / regionType / (pt + "Options");
-            if (fs::is_regular_file(f)) opts.set(pt, readKeep(f, caseDir));
+            if (templateExists(f)) opts.set(pt, readTemplate(f, caseDir));
         }
         for (const std::string& pt : patchTypes) {
             const fs::path f = bcDir / regionType / solverType / (pt + "Options");
-            if (fs::is_regular_file(f)) {
+            if (templateExists(f)) {
                 if (!opts.findDict(pt)) fatal("no " + pt + "Options for region type " + regionType);
-                opts.subDict(pt).merge(readKeep(f, caseDir));
+                opts.subDict(pt).merge(readTemplate(f, caseDir));
             }
         }
         bt.templates.set(regionType, tmpl);
@@ -390,21 +419,34 @@ int runCreateZeroDirectory(const std::vector<std::string>& argv) {
                 io::refuse(kTool, s + " is not supported");
             }
         }
+        // Under an MPI launcher (runParallel) the first rank writes every
+        // processor directory; the others have nothing to do.
+        if (parallel && launcherRank() > 0) return 0;
         const fs::path root = fs::absolute(caseDir).lexically_normal();
         std::cout << "Create time\n\n";
         std::cout << "Reading controlDict\n\n";
         const io::Dictionary controlDict = readKeep(root / "system" / "controlDict", root.string());
 
+        // Without -templateDir: an OpenFOAM installation's templates when
+        // WM_PROJECT_DIR has them, else VelaCFD's own (the same settings).
+        bool builtin = false;
         if (templateDir.empty()) {
             const char* wm = std::getenv("WM_PROJECT_DIR");
-            if (!wm || !*wm)
-                io::refuse(kTool,
-                           "the case set-up templates are OpenFOAM's: set WM_PROJECT_DIR or give -templateDir "
-                           "(<OpenFOAM>/etc/caseDicts/createZeroDirectoryTemplates)");
-            templateDir = std::string(wm) + "/etc/caseDicts/createZeroDirectoryTemplates";
+            const std::string dir = std::string(wm && *wm ? wm : "") + "/etc/caseDicts/createZeroDirectoryTemplates";
+            if (wm && *wm && fs::is_directory(dir))
+                templateDir = dir;
+            else {
+                builtin = true;
+                templateDir = dir;
+            }
         }
         const fs::path baseDir = fs::absolute(templateDir).lexically_normal();
-        if (!fs::is_directory(baseDir))
+        if (builtin) {
+            gBuiltinTemplates = &builtinZeroDirectoryTemplates(io::esiVersion() >= 2412);
+            gTemplateBase = baseDir;
+            io::notices().defaulted(baseDir.string(), "templateDir",
+                                    "VelaCFD's own case set-up templates (no OpenFOAM installation has them here)");
+        } else if (!fs::is_directory(baseDir))
             fatal("templateDir \"" + baseDir.string() +
                   "\"\nDoes not point to a folder containing case set-up templates");
 
@@ -415,7 +457,7 @@ int runCreateZeroDirectory(const std::vector<std::string>& argv) {
                 io::refuse(kTool, "writeCompression " + c + " (OpenFOAM writes the boundary file compressed)");
         }
         const std::string solverName = word(controlDict, "application");
-        const io::Dictionary solverDict = readKeep(baseDir / "solvers" / solverName, root.string());
+        const io::Dictionary solverDict = readTemplate(baseDir / "solvers" / solverName, root.string());
         std::cout << "Selecting " << solverName << ": ";
         const std::string solverType = word(solverDict, "solverType");
         if (solverType != "compressible" && solverType != "incompressible" && solverType != "buoyant" &&
@@ -449,7 +491,7 @@ int runCreateZeroDirectory(const std::vector<std::string>& argv) {
                     fatal("Unhandled turbulence model option " + sim + ". Valid options are laminar, RAS, LES");
             }
             std::cout << "    Selecting " << turbulenceType << ": " << model << "\n";
-            const io::Dictionary turbModel = readKeep(baseDir / "models" / "turbulence" / model, root.string());
+            const io::Dictionary turbModel = readTemplate(baseDir / "models" / "turbulence" / model, root.string());
             fields.merge(turbModel.subDict("fluidFields"));
             if (solverType == "incompressible")
                 fields.merge(turbModel.subDict("incompressibleFields"));
@@ -566,11 +608,9 @@ int runCreateZeroDirectory(const std::vector<std::string>& argv) {
                         for (const io::Entry* e : p.dict.entries())
                             if (!e->isDict())
                                 for (const io::Token& t : e->stream())
-                                    if (t.isScalar() || t.type == io::Token::Type::Compound)
-                                        io::refuse(kTool,
-                                                   "a binary-format boundary file with numbers other than "
-                                                   "labels (" +
-                                                       p.name + "/" + e->keyword() + ")");
+                                    if (t.type == io::Token::Type::Compound)
+                                        io::refuse(kTool, "a binary-format boundary file with a list entry (" + p.name +
+                                                              "/" + e->keyword() + ")");
                 io::writeFileContents(c.boundaryFile.string(), boundaryText(c.patches, location + "polyMesh", binary),
                                       false);
             }

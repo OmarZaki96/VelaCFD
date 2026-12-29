@@ -404,10 +404,12 @@ cases+=("coalSiwek coalChemistryFoam 0.003 2_1_1 2 U T p G CH4 O2 CO2 H2O")
 # the decomposition: compared with OpenFOAM -parallel). filmEvap: a
 # thermoSingleLayer film entering at 350 K that evaporates into the solved
 # gas (closed except at its outlet), contact angle fixed at 75 degrees.
-# OpenFOAM's own decomposed filmEvap drifts from its serial run (2.5e-4 in
-# Uf at 0.01 s, from the second step) while VelaCFD's decomposed run stays
-# at its serial run (1e-12), which agrees with OpenFOAM's serial run to
-# 1e-11: compared with OpenFOAM serial.
+# OpenFOAM's own decomposed filmEvap drifts from its serial run (3e-4 in Uf
+# at 0.01 s, from the second step): its correctBoundaryConditions of the
+# mapped pPrimary and pSp sends the cell values before the mapped patch
+# pushes the new ones, so the processor patches lag one step in the film's
+# pressure gradient. VelaCFD reproduces that (6e-10 from OpenFOAM's
+# decomposed run): compared with OpenFOAM -parallel.
 filmBase() {  # dst
     newCase "$TUT/lagrangian/reactingParcelFoam/rivuletPanel" "$1"
     rm -rf "$1/0" "$1/constant/polyMesh" "$1/constant/wallFilmRegion/polyMesh"
@@ -865,6 +867,48 @@ sed -i 's/omega *104.72;/omega table ((0 50) (0.01 150));/; s/nonRotatingPatches
 grep -q "nonRotatingPatches (stator);" "$c/constant/MRFProperties" || { echo "$c: MRF edit failed"; exit 1; }
 cases+=("mixerMRFPimple pimpleFoam 0.0025 2_2_1 4 U p phi")
 
+# MRF across a cyclicAMI rotating interface, decomposed: mixerVesselAMI2D's
+# rotor frozen as an MRF zone (simpleFoam, laminar, 20 iterations), the AMI
+# patches cut by the processor boundary.
+c="$WORK/mixerAMIMRFSimple"
+newCase "$TUT/incompressible/pimpleFoam/laminar/mixerVesselAMI2D" "$c"
+m4 "$c/system/blockMeshDict.m4" > "$c/system/blockMeshDict"
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && LD_PRELOAD="$OFENV" topoSet > log.topoSet 2>&1) ||
+    { echo "$c: blockMesh/topoSet failed"; exit 1; }
+rm -f "$c/constant/dynamicMeshDict"
+cat > "$c/constant/MRFProperties" <<'EOD'
+FoamFile { version 2.0; format ascii; class dictionary; object MRFProperties; }
+MRF1 { cellZone rotor; active yes; nonRotatingPatches (); origin (0 0 0); axis (0 0 1); omega 6.2832; }
+EOD
+sed -i '/^ *rotor/,/}/ s/movingWallVelocity/fixedValue/' "$c/0/U"
+fd -entry application -set simpleFoam "$c/system/controlDict"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry deltaT -set 1 "$c/system/controlDict"
+fd -entry endTime -set 20 "$c/system/controlDict"
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 20 "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry runTimeModifiable -set false "$c/system/controlDict"
+cat > "$c/system/fvSchemes" <<'EOD'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }
+ddtSchemes { default steadyState; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) bounded Gauss limitedLinearV 1; div((nuEff*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOD
+cat > "$c/system/fvSolution" <<'EOD'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers {
+ p { solver GAMG; smoother GaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; }
+ U { solver smoothSolver; smoother GaussSeidel; nSweeps 2; tolerance 1e-13; relTol 0; maxIter 5000; }
+}
+SIMPLE { nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }
+relaxationFactors { fields { p 0.3; } equations { U 0.5; } }
+EOD
+cases+=("mixerAMIMRFSimple simpleFoam 20 2_1_1 2 U p phi")
+
 # Kinetic theory with Schaeffer friction across processor patches: the RAS
 # LBend tutorial with a seeded solids fraction 0.2-0.51 (as the
 # LBendFriction case of the reacting two-phase gate), 3 steps of 1e-6 s.
@@ -973,7 +1017,7 @@ cases+=("movingConeSolidBodyBackward pimpleFoam 3e-05 2_1_1 2 U p phi meshPhi")
 # Rigid bodies moved by the flow (sixDoFRigidBodyMotion, rigidBodyMotion)
 # on the floatingObject mesh, the body split between the processors: the
 # patch force is summed over them and each point's motion weight comes from
-# the nearest body point on any processor. The closed box leaves p without
+# OpenFOAM's point-edge distance wave, carried across the processor patches. The closed box leaves p without
 # a fixed level: pRefPoint (an interior point, the same cell whatever the
 # decomposition) sets it. A body free to turn about every axis amplifies
 # round-off (OpenFOAM's own decomposed run then differs from its serial one
@@ -1130,7 +1174,7 @@ cases+=("movingChannelCyclicVelocityP pimpleFoam 0.02 3_2_1 6 U p phi meshPhi ce
 # the cells next to the processor faces (its displacement solve reports a
 # "solution singularity" there, from the 1/SMALL wall diffusivity), while
 # VelaCFD's serial run matches OpenFOAM's serial run exactly.
-serialRef=" channelCyclic channelCyclicCrankNicolson pipeCyclicRotational movingChannel_inverseDistance simpleRotorOverset4 filmEvap "
+serialRef=" channelCyclic channelCyclicCrankNicolson pipeCyclicRotational movingChannel_inverseDistance simpleRotorOverset4 "
 # Next to a cyclicAMI, OpenFOAM v1912's wall distance moves wall points by
 # the face centres, which is wrong unless faces match one to one (see
 # docs/solvers.md); VelaCFD's differs on purpose, so the k-omega SST AMI pipe
@@ -1143,6 +1187,10 @@ serialRef=" channelCyclic channelCyclicCrankNicolson pipeCyclicRotational moving
 # decomposed run differs from its serial one by 1e-4), so after 10
 # iterations the two serial runs are 1e-6 apart.
 velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
+# (mixerAMIMRFSimple: the cyclicAMI faces of the MRF zone are rotating-wall
+# faces in OpenFOAM, whose zero relative flux leaves the closed mixer's flux
+# unbalanced; the imbalance lands in pRefCell, a different cell on processor 0,
+# so OpenFOAM's decomposed run differs from its serial one by 100% in U.)
 # Cases whose solution depends on the decomposition in OpenFOAM too, so the
 # comparison with the serial run is printed for information. The mixer's
 # walls leave p without a fixed level: pRefCell 0 is a different cell on
@@ -1165,7 +1213,7 @@ velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 # run: only their loose linear solves depend on the decomposition
 # (cavityPBiCG, relTol 0.1).
 gatherSerialRef=" cavityPBiCG "
-decompRef=" pitzDailyKEpsilon pipeCyclicAMIRefined discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS cavityPBiCG "
+decompRef=" pitzDailyKEpsilon pipeCyclicAMIRefined discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel filmEvap mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS cavityPBiCG mixerAMIMRFSimple "
 
 # --- run and compare -------------------------------------------------------------
 fail=0

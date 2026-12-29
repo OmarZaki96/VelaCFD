@@ -633,6 +633,14 @@ Sets::Sets(Host& host, std::string name, const io::Dictionary& dict) : FunctionO
             "sets: setFormat " + format + " is not implemented (raw and vtk are) and the sets are not written");
         disabled_ = true;
     }
+    if (!vtk_ && io::v2412Dialect() && !io::foundationDialect()) {
+        const io::Dictionary* fo = dict.findDict("formatOptions");
+        const io::Dictionary* raw = fo ? fo->findDict("raw") : nullptr;
+        if (raw && raw->found("buffer") && !raw->get<bool>("buffer"))
+            io::refuse("functionObjects", scope +
+                                              "/formatOptions/raw/buffer false: v2412's unbuffered raw sets "
+                                              "output is not implemented");
+    }
     if (interp == "cellPoint") {
         cellPointScheme_ = true;
         cellPoint_ = makeCellPoint(host, host.polyMesh());
@@ -784,8 +792,10 @@ void Sets::buildSets() {
             // ROOTSMALL*|end - start|, any face, even one along the line)
             // is sampled too, in its cell (OpenFOAM's faceOnlySet: the
             // first tracking point, findNearFace).
+            // (findCells is collective: every processor looks the point up.)
+            const label start0 = findCells(host, std::vector<Vec3>{set.start})[0];
             if (unique.empty() || unique[0].t > 1e-10) {
-                const label c0 = findCells(host, std::vector<Vec3>{set.start})[0];
+                const label c0 = start0;
                 bool near = false;
                 const double small = 3.1622776601683794e-8 * mag(dir);
                 for (label f = 0; c0 >= 0 && f < mesh.nFaces() && !near; ++f) {
@@ -878,7 +888,12 @@ void Sets::buildSets() {
     }
     // OpenFOAM v1912 (sampledSets::read) lists the sets once, and writes
     // nothing per sample.
-    if (!sets_.empty()) {
+    // v2412 (sampledSets::read): "Sampled set:" with each set's writer.
+    if (!sets_.empty() && io::v2412Dialect() && !io::foundationDialect()) {
+        host.log() << "Sampled set:\n";
+        for (const auto& s : sets_) host.log() << "    " << s.name << " -> " << (vtk_ ? "vtk" : "raw") << "\n";
+        host.log() << "\n";
+    } else if (!sets_.empty()) {
         host.log() << "Reading set description:\n";
         for (const auto& s : sets_) host.log() << "    " << s.name << "\n";
         host.log() << "\n";
@@ -889,7 +904,11 @@ void Sets::write() {
     if (disabled_) return;
     std::vector<const fv::volScalarField*> sf;
     std::vector<const fv::volVectorField*> vf;
-    std::vector<std::string> sNames, vNames;
+    std::vector<std::string> sNames, vNames, tNames;
+    // Symmetric tensors (turbulenceProperties:R read by postProcess, or
+    // published by turbulenceFields): cell and boundary values, six
+    // components (xx xy xz yy yz zz) per value.
+    std::vector<std::vector<double>> tCellsAll, tBoundaryAll;
     for (const auto& f : fields_) {
         if (const fv::volScalarField* s = scalarField(f)) {
             sf.push_back(s);
@@ -897,6 +916,22 @@ void Sets::write() {
         } else if (const fv::volVectorField* v = vectorField(f)) {
             vf.push_back(v);
             vNames.push_back(f);
+        } else if (const auto ht = host_.functionObjectSymmTensors.find(f);
+                   ht != host_.functionObjectSymmTensors.end() && ht->second.internal && ht->second.boundary) {
+            tNames.push_back(f);
+            tCellsAll.push_back(*ht->second.internal);
+            tBoundaryAll.push_back(*ht->second.boundary);
+        } else if (const fv::VolField<SymmTensor>* t = host_.context().registry().symmTensorField(f)) {
+            const auto flat = [](const std::vector<SymmTensor>& x) {
+                std::vector<double> o;
+                o.reserve(6 * x.size());
+                for (const SymmTensor& v : x)
+                    for (const scalar c : {v.xx, v.xy, v.xz, v.yy, v.yz, v.zz}) o.push_back(c);
+                return o;
+            };
+            tNames.push_back(f);
+            tCellsAll.push_back(flat(t->internalToHost()));
+            tBoundaryAll.push_back(flat(t->boundaryToHost()));
         } else {
             io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/fields/" + f,
                                   "sets: field " + f + " not found");
@@ -904,9 +939,11 @@ void Sets::write() {
     }
     // OpenFOAM (v1912 and v2412) writes nothing, not even the time directory, when none of the
     // fields exist (a kOmegaSST field list in a kEpsilon setup).
-    if (sf.empty() && vf.empty()) return;
+    if (sf.empty() && vf.empty() && tNames.empty()) return;
     const int P = host_.caseRef().control().writePrecision;
-    const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
+    // OpenFOAM: postProcessing/<name>/<region>/<time> for another region.
+    const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.regionName() /
+                         host_.timeName();
     if (parallel::master()) fs::create_directories(dir);
     // cellPoint: host copies of the cell and point values.
     std::vector<std::vector<scalar>> sCells, sPoints;
@@ -921,9 +958,33 @@ void Sets::write() {
             vPoints.push_back(cellPoint_->pointValues(vCells.back(), f->boundaryToHost()));
         }
     }
+    // Per tensor field: cell values, and point values for cellPoint (the
+    // constraint patches transform them, as OpenFOAM's do).
+    std::vector<std::vector<SymmTensor>> tCells, tPoints;
+    for (std::size_t j = 0; j < tNames.size(); ++j) {
+        const auto unflat = [](const std::vector<double>& x) {
+            std::vector<SymmTensor> o(x.size() / 6);
+            for (std::size_t i = 0; i < o.size(); ++i) {
+                const double* c = x.data() + 6 * i;
+                o[i] = SymmTensor(static_cast<scalar>(c[0]), static_cast<scalar>(c[1]), static_cast<scalar>(c[2]),
+                                  static_cast<scalar>(c[3]), static_cast<scalar>(c[4]), static_cast<scalar>(c[5]));
+            }
+            return o;
+        };
+        tCells.push_back(unflat(tCellsAll[j]));
+        if (cellPoint_) tPoints.push_back(cellPoint_->pointValues(tCells.back(), unflat(tBoundaryAll[j])));
+    }
+    const std::size_t tFirst = 5 + sf.size() + 3 * vf.size();
+    struct Ensemble {
+        std::vector<double> sum, mn, mx;
+        long long size = 0;
+    };
+    const bool v2412Results = io::v2412Dialect() && !io::foundationDialect();
+    std::vector<Ensemble> ensemble(sf.size() + vf.size() + tNames.size());
     for (const Set& set : sets_) {
-        // Row per sample: key, priority, x, y, z, scalars..., vectors...
-        const std::size_t width = 5 + sf.size() + 3 * vf.size();
+        // Row per sample: key, priority, x, y, z, scalars..., vectors...,
+        // symmetric tensors...
+        const std::size_t width = tFirst + 6 * tNames.size();
         const label n = static_cast<label>(set.cells.size());
         std::vector<double> rows(static_cast<std::size_t>(n) * width, 0.0);
         for (label k = 0; k < n; ++k) {
@@ -971,6 +1032,20 @@ void Sets::write() {
                 }
             }
         }
+        for (std::size_t j = 0; j < tCells.size(); ++j)
+            for (label k = 0; k < n; ++k) {
+                const std::size_t ks = static_cast<std::size_t>(k);
+                const SymmTensor t = cellPoint_
+                                         ? CellPointInterpolation::interpolate(set.weights[ks], tCells[j], tPoints[j])
+                                         : tCells[j][static_cast<std::size_t>(set.cells[ks])];
+                double* r = rows.data() + ks * width + tFirst + 6 * j;
+                r[0] = t.xx;
+                r[1] = t.xy;
+                r[2] = t.xz;
+                r[3] = t.yy;
+                r[4] = t.yz;
+                r[5] = t.zz;
+            }
         // All processors' samples, in order along the set.
         if (parallel::nRanks() > 1) {
             const std::vector<long long> counts = parallel::allGather(static_cast<long long>(n));
@@ -998,6 +1073,50 @@ void Sets::write() {
         for (std::size_t i : order) {
             if (!keep.empty() && std::abs(rows[i * width] - rows[keep.back() * width]) <= 1e-10) continue;
             keep.push_back(i);
+        }
+        // v2412 (sampledSets::performAction): min/max/average/size of each
+        // field's samples as results, per set ("average(<set>,<field>)")
+        // and over all sets ("average(<field>)").
+        if (v2412Results) {
+            const auto stats = [&](std::size_t col, int nc, std::vector<double>& sum, std::vector<double>& mn,
+                                   std::vector<double>& mx) {
+                for (std::size_t i : keep)
+                    for (int c = 0; c < nc; ++c) {
+                        const double x = rows[i * width + col + static_cast<std::size_t>(c)];
+                        sum[c] += x;
+                        mn[c] = std::min(mn[c], x);
+                        mx[c] = std::max(mx[c], x);
+                    }
+            };
+            const auto field = [&](const std::string& f, std::size_t col, int nc, std::size_t slot) {
+                std::vector<double> sum(nc, 0.0), mn(nc, std::numeric_limits<double>::max()),
+                    mx(nc, std::numeric_limits<double>::lowest());
+                stats(col, nc, sum, mn, mx);
+                Ensemble& e = ensemble[slot];
+                if (e.sum.empty()) {
+                    e.sum.assign(nc, 0.0);
+                    e.mn.assign(nc, std::numeric_limits<double>::max());
+                    e.mx.assign(nc, std::numeric_limits<double>::lowest());
+                }
+                for (int c = 0; c < nc; ++c) {
+                    e.sum[c] += sum[c];
+                    e.mn[c] = std::min(e.mn[c], mn[c]);
+                    e.mx[c] = std::max(e.mx[c], mx[c]);
+                }
+                e.size += static_cast<long long>(keep.size());
+                std::vector<double> avg = sum;
+                if (!keep.empty())
+                    for (double& x : avg) x /= static_cast<double>(keep.size());
+                const std::string arg = "(" + set.name + "," + f + ")";
+                namedResults_["average" + arg] = avg;
+                namedResults_["min" + arg] = mn;
+                namedResults_["max" + arg] = mx;
+                namedResults_["size" + arg] = {static_cast<double>(keep.size())};
+            };
+            for (std::size_t j = 0; j < sf.size(); ++j) field(sNames[j], 5 + j, 1, j);
+            for (std::size_t j = 0; j < vf.size(); ++j) field(vNames[j], 5 + sf.size() + 3 * j, 3, sf.size() + j);
+            for (std::size_t j = 0; j < tNames.size(); ++j)
+                field(tNames[j], tFirst + 6 * j, 6, sf.size() + vf.size() + j);
         }
         if (!parallel::master()) continue;
         // Axis coordinate(s).
@@ -1069,6 +1188,17 @@ void Sets::write() {
             };
             if (!sNames.empty()) writeVtk(sNames, 5, 1);
             if (!vNames.empty()) writeVtk(vNames, 5 + sNames.size(), 3);
+            if (!tNames.empty()) writeVtk(tNames, tFirst, 6);
+            continue;
+        }
+        if (v2412Results) {
+            // v2412's raw writer buffers every field of the set and writes
+            // them in one file: scalars first, then vectors.
+            std::string fn = set.name;
+            for (const auto& s : sNames) fn += "_" + s;
+            for (const auto& v : vNames) fn += "_" + v;
+            for (const auto& t : tNames) fn += "_" + t;
+            writeFile(fn + ".xy", 5, sNames.size() + 3 * vNames.size() + 6 * tNames.size());
             continue;
         }
         if (!sNames.empty()) {
@@ -1080,6 +1210,28 @@ void Sets::write() {
             std::string fn = set.name;
             for (const auto& v : vNames) fn += "_" + v;
             writeFile(fn + ".xy", 5 + sNames.size(), 3 * vNames.size());
+        }
+        if (!tNames.empty()) {
+            std::string fn = set.name;
+            for (const auto& t : tNames) fn += "_" + t;
+            writeFile(fn + ".xy", tFirst, 6 * tNames.size());
+        }
+    }
+    if (v2412Results && !sets_.empty()) {
+        for (std::size_t j = 0; j < ensemble.size(); ++j) {
+            const Ensemble& e = ensemble[j];
+            const std::string arg = "(" +
+                                    (j < sf.size()               ? sNames[j]
+                                     : j < sf.size() + vf.size() ? vNames[j - sf.size()]
+                                                                 : tNames[j - sf.size() - vf.size()]) +
+                                    ")";
+            std::vector<double> avg = e.sum;
+            if (e.size > 0)
+                for (double& x : avg) x /= static_cast<double>(e.size);
+            namedResults_["average" + arg] = avg;
+            namedResults_["min" + arg] = e.mn;
+            namedResults_["max" + arg] = e.mx;
+            namedResults_["size" + arg] = {static_cast<double>(e.size)};
         }
     }
 }
@@ -1346,7 +1498,9 @@ Surfaces::Format Surfaces::readFormat(const io::Dictionary& d, const std::string
             f.translate = static_cast<double>(dot(f.origin, f.origin)) > rootVSmall;
         }
     }
-    if (format == "vtk") {
+    // (v2412 also selects its vtk writer as "vtp", which reads its
+    // formatOptions from the vtp sub-dictionary.)
+    if (format == "vtk" || (format == "vtp" && !io::foundationDialect() && io::esiVersion() >= 2412)) {
         f.kind = Format::Vtk;
         const std::string fmt = opts.getOrDefault<std::string>("format", "binary");
         if (fmt != "ascii" && fmt != "binary")
@@ -1554,9 +1708,9 @@ void Surfaces::build() {
             // OpenFOAM 13 plane(dict): planeEquation, embeddedPoints or
             // pointAndNormal, read from <planeType>Dict if present.
             // (OpenFOAM 14: planeType defaults to pointAndNormal.)
-            const std::string planeType =
-                io::foundationDialect() ? d.getOrDefault<std::string>("planeType", "pointAndNormal")
-                                        : d.get<std::string>("planeType");
+            const std::string planeType = io::foundationDialect()
+                                              ? d.getOrDefault<std::string>("planeType", "pointAndNormal")
+                                              : d.get<std::string>("planeType");
             const io::Dictionary& pd = d.findDict(planeType + "Dict") ? d.subDict(planeType + "Dict") : d;
             double nv[3], pt[3];
             const auto readVec = [&](std::initializer_list<const char*> keys, double* out) {
@@ -1976,12 +2130,14 @@ void Surfaces::build() {
                 const std::string key = scope + "/surfaces/" + e->keyword();
                 if (parallel::nRanks() > 1)
                     io::refuse("functionObjects", d.path() + ": v2412 isoSurface (topo) in a decomposed run");
-                for (const Patch& pp : host.polyMesh().patches) {
-                    if (pp.type == "cyclic" || pp.type == "cyclicAMI" || pp.type == "cyclicACMI" ||
-                        pp.type == "cyclicSlip")
+                // (The cut's point values come from volPointInterpolation:
+                // coupled patches whose points it does not couple here, and
+                // cyclicACMI faces, which the cut ignores, are refused.)
+                if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
+                for (const Patch& pp : host.polyMesh().patches)
+                    if (pp.type == "cyclicACMI" || (cellPoint_->coupledPoints() && pp.type != "processor"))
                         io::refuse("functionObjects",
                                    d.path() + ": v2412 isoSurface (topo) on a mesh with " + pp.type + " patches");
-                }
                 for (const char* k : {"zone", "zones"})
                     if (d.found(k))
                         io::refuse("functionObjects", d.path() + "/" + k + ": v2412 isoSurface (topo) on cellZones");
@@ -2047,6 +2203,27 @@ void Surfaces::build() {
                     file, scope + "/surfaces/" + e->keyword() + "/isoMethod",
                     "surfaces: isoSurface isoMethod " + method + " is cut with the point algorithm");
             }
+        }
+        if (type == "interface" && !io::foundationDialect()) {
+            // v2412 sampledInterface (geometricVoF): the interface of the
+            // solver's reconstructionScheme, one PLIC face per interface
+            // cell, taken anew at every write; cell values (v2412 has no
+            // point interpolation for it). Its cell-zone subset is made but
+            // not used: the surface covers the whole mesh.
+            const std::string key = scope + "/surfaces/" + e->keyword();
+            if (d.getOrDefault<bool>("interpolate", false))
+                io::refuse("functionObjects",
+                           key +
+                               "/interpolate: interface surface with interpolate true (not implemented in OpenFOAM "
+                               "v2412)");
+            for (const char* k : {"zone", "zones", "exposedPatchName"}) d.findEntry(k);
+            Surface s;
+            s.name = e->keyword();
+            s.onCells = true;
+            s.iso = true;
+            s.isoInterface = true;
+            surfaces_.push_back(std::move(s));
+            continue;
         }
         if (type == "isoSurface") {
             // v1912 sampledIsoSurface (point algorithm): cut at every write
@@ -2331,8 +2508,9 @@ void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d)
         io::refuse("functionObjects",
                    d.path() + ": sampledTriSurfaceMesh source " + source + " is not implemented (cells, insideCells)");
     }
-    if (parallel::nRanks() > 1) io::refuse("functionObjects", d.path() + ": sampledTriSurfaceMesh in decomposed runs");
     const bool interpolate = d.getOrDefault<bool>("interpolate", false);
+    if (interpolate && parallel::nRanks() > 1)
+        io::refuse("functionObjects", d.path() + ": sampledTriSurfaceMesh with interpolate true in decomposed runs");
     if (interpolate && !io::v2412Dialect())
         io::refuse("functionObjects", d.path() + ": sampledTriSurfaceMesh with interpolate true");
     // v2412: faces whose nearest cell centre is maxDistance or farther away
@@ -2386,7 +2564,9 @@ void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d)
         fc[k] = Vec3{static_cast<scalar>(c[0] / 3), static_cast<scalar>(c[1] / 3), static_cast<scalar>(c[2] / 3)};
     }
     std::vector<label> cellOf(nTri, -1);
-    std::vector<double> nearD2(nTri, 0.0);
+    // Squared distance of each triangle's centre to its cell (decomposed
+    // runs keep the triangle on the processor with the nearest).
+    std::vector<double> nearD2(nTri, std::numeric_limits<double>::max());
     if (source == "cells") {
         // v1912 searches an octree holding only the cells whose bounding
         // box overlaps the surface's (intersected with the mesh's, grown by
@@ -2410,6 +2590,11 @@ void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d)
         for (const Vec3& p : mesh.points) {
             lo(mMin, p);
             hi(mMax, p);
+        }
+        // (the whole mesh's bounds in decomposed runs: polyMesh::bounds())
+        if (parallel::nRanks() > 1) {
+            mMin = Vec3{parallel::min(mMin.x), parallel::min(mMin.y), parallel::min(mMin.z)};
+            mMax = Vec3{parallel::max(mMax.x), parallel::max(mMax.y), parallel::max(mMax.z)};
         }
         Vec3 bMin = sMin, bMax = sMax;
         hi(bMin, mMin);
@@ -2468,11 +2653,33 @@ void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d)
                 }
             }
             cellOf[static_cast<std::size_t>(k)] = bc;
-            nearD2[static_cast<std::size_t>(k)] = best;
+            if (bc >= 0) nearD2[static_cast<std::size_t>(k)] = best;
         }
     } else {
         const std::vector<label> found = findCells(host, fc);
-        for (std::size_t k = 0; k < nTri; ++k) cellOf[k] = found[k] >= 0 ? found[k] : -1;
+        for (std::size_t k = 0; k < nTri; ++k) {
+            cellOf[k] = found[k] >= 0 ? found[k] : -1;
+            if (found[k] >= 0) nearD2[k] = 0;
+        }
+    }
+    // Decomposed (v2412 sampledMeshedSurface::update): each triangle goes to
+    // the processor whose nearest cell is nearest, the lowest such processor
+    // on a tie; a triangle no processor finds is left out.
+    if (parallel::nRanks() > 1) {
+        const std::vector<double> all = parallel::allGathervOf(nearD2);
+        const int me = parallel::myRank();
+        for (std::size_t k = 0; k < nTri; ++k) {
+            int win = -1;
+            double bestD = std::numeric_limits<double>::max();
+            for (int r = 0; r < parallel::nRanks(); ++r) {
+                const double v = all[static_cast<std::size_t>(r) * nTri + k];
+                if (v < bestD) {
+                    bestD = v;
+                    win = r;
+                }
+            }
+            if (win != me) cellOf[k] = -1;
+        }
     }
     // Kept triangles, stably sorted by region.
     std::vector<std::size_t> order;
@@ -2505,7 +2712,7 @@ void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d)
         st.Sf.push_back(cross(b - a, c - a) * scalar(0.5));
     }
     st.cells = cells;
-    st.nFaces = static_cast<long long>(cells.size());
+    st.nFaces = parallel::sum(static_cast<long long>(cells.size()));
     s.faces.assign(cells);
     std::vector<char> far(order.size(), 0);
     bool anyFar = false;
@@ -2620,8 +2827,10 @@ void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d)
 void Surfaces::buildTopoCuttingPlane(Surface& s, const io::Dictionary& d, const Vec3& point, const Vec3& normal,
                                      const std::string& file, const std::string& key) {
     Host& host = host_;
-    const TopoIsoSurface t = topoCuttingPlane(host.polyMesh(), cutGeometry(host), d, point, normal);
     const bool interpolate = d.getOrDefault<bool>("interpolate", false);
+    if (interpolate && parallel::nRanks() > 1)
+        io::refuse("functionObjects", key + ": v2412 cuttingPlane (topo) with interpolate true in a decomposed run");
+    const TopoIsoSurface t = topoCuttingPlane(host.polyMesh(), cutGeometry(host), d, point, normal, true);
     if (interpolate && scheme_ != "cellPoint") {
         io::notices().approximated(file, key + "/interpolationScheme",
                                    "surfaces: point values are interpolated with cellPoint, not " + scheme_);
@@ -2636,7 +2845,7 @@ void Surfaces::buildTopoCuttingPlane(Surface& s, const io::Dictionary& d, const 
                 fp.push_back(t.points[static_cast<std::size_t>(t.conn[static_cast<std::size_t>(q)])]);
             st.Sf.push_back(foamFaceAreaNormal(fp));
         }
-        st.nFaces = static_cast<long long>(t.cells.size());
+        st.nFaces = parallel::sum(static_cast<long long>(t.cells.size()));
         host.functionObjectSurfaces[name_ + "." + s.name] = std::move(st);
     }
 }
@@ -2666,6 +2875,10 @@ void Surfaces::fillTopo(Surface& s, const TopoIsoSurface& t, bool interpolate) {
         s.interpolate = true;
         s.cutPoints = s.geomPoints;
         if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(mesh);
+        if (cellPoint_->coupledPoints())
+            io::refuse("functionObjects", "surfaces/" + s.name +
+                                              ": interpolated values of a v2412 topological cut next to coupled "
+                                              "patches other than translational cyclics and cyclicAMI");
         s.pointCellWeights.resize(s.cutPoints.size());
         for (std::size_t i = 0; i < s.cutPoints.size(); ++i)
             s.pointCellWeights[i] = cellPoint_->weights(s.cutPoints[i], firstCell[i]);
@@ -3413,6 +3626,47 @@ void Surfaces::cutIso(Surface& s) {
     s.cutSourceStart.clear();
     s.cutSources.clear();
     s.faces = Array<label>();
+    if (s.isoInterface) {
+        if (!host_.reconstructedInterface)
+            io::refuse("functionObjects", "functions/" + name_ + "/surfaces/" + s.name +
+                                              ": an interface surface needs a solver with a v2412 "
+                                              "reconstructionScheme (interIsoFoam, compressibleInterIsoFoam)");
+        std::vector<label> cells;
+        std::vector<std::vector<Vec3>> faces;
+        host_.reconstructedInterface(cells, faces);
+        s.faces.assign(cells);
+        for (const std::vector<Vec3>& fp : faces) {
+            const label start = static_cast<label>(s.geomPoints.size());
+            for (std::size_t k = 0; k < fp.size(); ++k) {
+                s.geomPoints.push_back(fp[k]);
+                s.conn.push_back(start + static_cast<label>(k));
+            }
+            s.offsets.push_back(static_cast<label>(s.conn.size()));
+            // face::centre: triangles directly, else the area-weighted
+            // centres of the triangles about the points' average.
+            const std::size_t n = fp.size();
+            Vec3 c{};
+            if (n == 3) {
+                c = (fp[0] + fp[1] + fp[2]) * scalar(1.0 / 3.0);
+            } else if (n > 0) {
+                Vec3 mid{};
+                for (const Vec3& q : fp) mid = mid + q;
+                mid = mid / static_cast<scalar>(n);
+                scalar sumA = 0;
+                Vec3 sumAc{};
+                for (std::size_t k = 0; k < n; ++k) {
+                    const Vec3& next = fp[(k + 1) % n];
+                    const Vec3 ttc = fp[k] + next + mid;
+                    const scalar ta = mag(cross(fp[k] - mid, next - mid));
+                    sumA += ta;
+                    sumAc = sumAc + ta * ttc;
+                }
+                c = static_cast<double>(sumA) > 1e-300 ? sumAc / (scalar(3) * sumA) : mid;
+            }
+            s.centres.push_back(c);
+        }
+        return;
+    }
     const fv::volScalarField* f = scalarField(s.isoField);
     if (!f) {
         io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/surfaces/" + s.name + "/isoField",
@@ -3572,9 +3826,10 @@ void Surfaces::writeSymmTensor(const std::string& field, const Host::HostSymmTen
         const fs::path path = dir / (field + "_" + s.name + ".raw");
         std::ofstream os(path);
         const std::size_t m = faces.size();
-        os << "# " << field << "  FACE_DATA " << m << "\n# x  y  z  ";
+        const bool v24 = io::v2412Dialect();
+        os << "# " << field << "  FACE_DATA " << m << (v24 ? "\n# x y z  " : "\n# x  y  z  ");
         const char* comp[6] = {"xx", "xy", "xz", "yy", "yz", "zz"};
-        for (int c = 0; c < 6; ++c) os << field << "_" << comp[c] << (c < 5 ? "  " : "\n");
+        for (int c = 0; c < 6; ++c) os << field << "_" << comp[c] << (c < 5 ? (v24 ? " " : "  ") : "\n");
         for (std::size_t i = 0; i < m; ++i)
             for (std::size_t c = 0; c < width; ++c)
                 os << fmtG(rows[i * width + c], precision) << (c + 1 < width ? " " : "\n");
@@ -3626,6 +3881,7 @@ void Surfaces::write() {
     for (Surface& s : surfaces_)
         if (s.iso) cutIso(s);
     const int P = host_.caseRef().control().writePrecision;
+    // OpenFOAM v2412 surfaces: postProcessing/<name>/<time> in any region.
     const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
     bool rawDir = surfaces_.empty();
     for (const Surface& s : surfaces_)
@@ -3928,11 +4184,22 @@ void Surfaces::write() {
             const fs::path path = dir / (field + "_" + s.name + ".raw");
             std::ofstream os(path);
             const std::size_t m = rows.size() / width;
-            os << "# " << field << (s.interpolate ? "  POINT_DATA " : "  FACE_DATA ") << m << "\n# x  y  z  ";
-            if (nc == 1) {
-                os << field << "\n";
+            os << "# " << field << (s.interpolate ? "  POINT_DATA " : "  FACE_DATA ") << m << "\n";
+            if (io::v2412Dialect()) {
+                // (v2412: "# x y z", two spaces, the names one space apart)
+                os << "# x y z  ";
+                if (nc == 1) {
+                    os << field << "\n";
+                } else {
+                    os << field << "_x " << field << "_y " << field << "_z\n";
+                }
             } else {
-                os << field << "_x  " << field << "_y  " << field << "_z\n";
+                os << "# x  y  z  ";
+                if (nc == 1) {
+                    os << field << "\n";
+                } else {
+                    os << field << "_x  " << field << "_y  " << field << "_z\n";
+                }
             }
             for (std::size_t i = 0; i < m; ++i) {
                 for (std::size_t c = 0; c < width; ++c)

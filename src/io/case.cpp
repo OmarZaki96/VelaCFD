@@ -326,6 +326,13 @@ void setFoundationDialect(bool on) {
     setStrtodScalars(on);
 }
 bool foundationDialect() { return foundationFlag(); }
+bool foundationCnV1912() {
+    static const bool on = [] {
+        const char* e = std::getenv("VELA_FOUNDATION_CN_V1912");
+        return e && std::string(e) == "1";
+    }();
+    return on;
+}
 namespace {
 CaseLocal<bool> foundationLegacyFlagValue(false);  // per case (vela ensemble)
 bool& foundationLegacyFlag() { return foundationLegacyFlagValue.get(); }
@@ -731,6 +738,11 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                 } else if (type == "bXiIgnited" || type == "constantbXiIgnition" ||
                            type == "multiCycleConstantbXiIgnition") {
                     r.bXiIgnition.emplace_back(n, p.string());
+                } else if (type == "solidElectricalConduction") {
+                    // OpenFOAM 14: electric potential and Joule heating in a
+                    // solid region (ChtMultiRegionSolver's region option).
+                    r.text += n + "\n{\ntype foundationSolidElectricalConduction;\n" +
+                              foundationCopy(o, {"type", "libs"}) + "}\n";
                 } else if (type == "bXiKernelCorr") {
                     // OpenFOAM 14 XiFluid's ignition-kernel correction.
                     r.bXiKernelCorr.emplace_back(n, p.string());
@@ -1511,6 +1523,19 @@ void Case::writeTime(double t, const std::vector<const FieldData*>& fields, long
     writeTime(t, fields, control_.writeOptions(), timeIndex, deltaT, deltaT0);
 }
 
+void Case::writeSubFields(double t, const std::string& sub, const std::vector<const FieldData*>& fields) const {
+    if (userScale_ != 1) t *= userScale_;
+    const std::string tn = timeName(t, control_);
+    fs::path dir = fs::path(dataDir_) / tn;
+    if (!region_.empty()) dir /= region_;
+    dir /= sub;
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    if (ec) throw ParseError("cannot create directory " + dir.string() + ": " + ec.message());
+    const WriteOptions opts = control_.writeOptions();
+    for (const FieldData* f : fields) writeField((dir / f->name).string(), *f, tn + "/" + sub, opts);
+}
+
 void Case::writeTime(double t, const std::vector<const FieldData*>& fields, const WriteOptions& opts,
                      long long timeIndex, double deltaT, double deltaT0) const {
     if (userScale_ != 1) {
@@ -1541,6 +1566,26 @@ void Case::writeTime(double t, const std::vector<const FieldData*>& fields, cons
     ascii.compress = false;
     ascii.precision = 0;
     std::string s = fileHeader("dictionary", tn + "/uniform", "time", ascii);
+    if (!foundationDialect()) {
+        // OpenFOAM v1912/v2412 Time::writeTimeDict: the value as a time
+        // name of maxPrecision (3 - log10(SMALL) = 18) digits, the steps at
+        // the write precision, a blank line after each entry.
+        auto prec = [&](double x) {
+            std::ostringstream os;
+            os.precision(control_.writePrecision);
+            os << x;
+            return os.str();
+        };
+        const double dtv = deltaT > 0 ? deltaT : control_.deltaT;
+        s += "value           " + timeName(t, control_.timeFormat, 18) + ";\n\n";
+        s += "name            \"" + tn + "\";\n\n";
+        s += "index           " + std::to_string(timeIndex) + ";\n\n";
+        s += "deltaT          " + prec(dtv) + ";\n\n";
+        s += "deltaT0         " + prec(deltaT0 > 0 ? deltaT0 : dtv) + ";\n";
+        s += fileFooter();
+        writeFileContents((fs::path(dataDir_) / tn / "uniform" / "time").string(), s, false);
+        return;
+    }
     // OpenFOAM 13/14 Time::writeTimeDict: beginTime first, the value as a
     // time name at maxPrecision (3 + digits10), a blank line after each entry.
     const bool foundation = foundationDialect();

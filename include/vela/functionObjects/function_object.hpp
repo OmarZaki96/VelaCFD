@@ -240,6 +240,7 @@ public:
     // FunctionObject::publish, emptied with the function-object list.
     std::map<std::string, const fv::volScalarField*> functionObjectScalars;
     std::map<std::string, const fv::volVectorField*> functionObjectVectors;
+    std::map<std::string, const fv::VolField<Tensor>*> functionObjectTensors;
     // Symmetric-tensor fields kept on the host (turbulenceFields R,
     // devReff): internal and boundary values, 6 components (xx xy xz yy yz zz).
     struct HostSymmTensorField {
@@ -247,6 +248,10 @@ public:
         const std::vector<double>* boundary = nullptr;
     };
     std::map<std::string, HostSymmTensorField> functionObjectSymmTensors;
+    // The v2412 geometricVoF reconstructionScheme of a VoF solver (the
+    // `interface` sampled surface): per interface cell (ascending) the
+    // points of its interface face; empty without one.
+    std::function<void(std::vector<label>& cells, std::vector<std::vector<Vec3>>& faces)> reconstructedInterface;
     // Symmetric-tensor fields kept on the device as their diagonal (xx yy zz)
     // and off-diagonal (xy xz yz) vectors (fieldAverage's <field>Prime2Mean).
     struct DeviceSymmTensorField {
@@ -535,6 +540,7 @@ protected:
     // objects that run after it. A solver field of the same name wins.
     void publish(const fv::volScalarField& f, const io::DimensionSet* dims = nullptr) const;
     void publish(const fv::volVectorField& f, const io::DimensionSet* dims = nullptr) const;
+    void publish(const fv::VolField<Tensor>& f, const io::DimensionSet* dims = nullptr) const;
     // Dimensions of a field by name: published ones, the start-time field
     // file's, then those of the usual solver fields (dimensionless if none).
     io::DimensionSet dimensionsOf(const std::string& name) const;

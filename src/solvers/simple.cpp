@@ -41,6 +41,9 @@ void SimpleSolver::iterate() {
     o.consistent = !porous_ && d.getOrDefault<bool>("consistent", false);
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     correctPressure(*UEqn, o);
+    // As simpleFoam's scope ends it: the momentum matrix is not needed by
+    // the turbulence update, which then runs without it in memory.
+    UEqn.reset();
     profileMark("pressure correction");
     updateDerivedVelocity();
     turbulence_->correctViscosity();

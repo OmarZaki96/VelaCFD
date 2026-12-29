@@ -1,0 +1,1 @@
+- Decomposed v2412 overset runs with a limited (TVD) scheme on a vector field, such as `Gauss vanLeer`, now match v2412: the limited field magSqr(U) keeps the processor values computed from U's, as v2412's field functions do, instead of taking the other processor's interpolated values.

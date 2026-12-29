@@ -1,0 +1,9 @@
+
+
+--> FOAM FATAL ERROR:
+Unable to find pressure field name pCurle in list of available fields: 1(pOther)
+
+    From void Foam::noiseModels::surfaceNoise::initialise(const Foam::fileName&)
+    in file noise/noiseModels/surfaceNoise/surfaceNoise.C at line 68.
+
+

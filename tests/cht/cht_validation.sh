@@ -389,11 +389,13 @@ cases+=("heatSourceTransient chtMultiRegionFoam 2000 $kappaCtl")
 # The jouleHeatingSolid tutorial, 20 iterations with converged linear
 # solves (with the tutorial's relTol 0.1 the result depends on the
 # preconditioner's ordering).
-joule() {  # case
+joule() {  # case [keep-functions]
     rm -rf "$1" && cp -r "$TUT/heatTransfer/chtMultiRegionSimpleFoam/jouleHeatingSolid" "$1"
     rm -rf "$1/0" && cp -r "$1/0.orig" "$1/0"
     (cd "$1" && blockMesh -region solid > log.blockMesh 2>&1) || { echo "$1: blockMesh failed"; exit 1; }
-    fd -entry functions -remove "$1/system/controlDict"
+    # The tutorial's sets function object of the solid region (a case
+    # without fluid regions) is kept in the first case.
+    [ -n "${2:-}" ] || fd -entry functions -remove "$1/system/controlDict"
     fd -entry endTime -set 20 "$1/system/controlDict"
     fd -entry writeInterval -set 20 "$1/system/controlDict"
     fd -entry writePrecision -set 12 "$1/system/controlDict"
@@ -404,7 +406,7 @@ joule() {  # case
     done
 }
 c="$WORK/jouleHeating"
-joule "$c"
+joule "$c" functions
 cases+=("jouleHeating chtMultiRegionSimpleFoam 20 $voltCtl")
 c="$WORK/jouleHeatingSigmaT"
 joule "$c"
@@ -470,6 +472,12 @@ c="$WORK/fluidRoom"
 fluidCase heatTransfer/buoyantPimpleFoam/hotRoom "$c" 20 10 "10 5 10" chtMultiRegionFoam
 fd -entry boundaryField/ceiling -set "{ type fixedValue; value uniform 300; }" "$c/0/air/T"
 cases+=("fluidRoom chtMultiRegionFoam 20 $muCtl")
+# A restart of the closed room from OpenFOAM's t = 10: chtMultiRegionFoam
+# keeps the file's p level (no pRefValue shift, unlike buoyantPimpleFoam).
+c="$WORK/fluidRoomRestart"
+newCase "$WORK/fluidRoom" "$c"
+warm[fluidRoomRestart]=10
+cases+=("fluidRoomRestart chtMultiRegionFoam 20 $muCtl")
 # The same with lumped-mass walls (kappa of the fluid with alphat).
 c="$WORK/fluidRoomLumped"
 newCase "$WORK/fluidRoom" "$c"
@@ -1219,6 +1227,27 @@ print(f"  exchanged files ({len(fb)}): max rel diff {worst:.2e}")
 sys.exit(0 if worst < 1e-6 else 1)
 PYEOF
     fi
+    # Sets function objects of a region (postProcessing/<name>/<region>/<time>).
+    for g in "$2"/../postProcessing/*/*/"$(basename "$2")"/*.xy; do
+        [ -f "$g" ] || continue
+        f=${g#"$2/../"}
+        python3 - "$1/../$f" "$g" <<'PYEOF' || ok=1
+import os, sys
+a, b = sys.argv[1], sys.argv[2]
+if not os.path.exists(a):
+    sys.exit(f"  {b.split('postProcessing/')[1]}: not written")
+x = [[float(v) for v in l.split()] for l in open(a)]
+y = [[float(v) for v in l.split()] for l in open(b)]
+if len(x) != len(y) or any(len(p) != len(q) for p, q in zip(x, y)):
+    sys.exit(f"  {b}: {len(x)} rows vs {len(y)}")
+worst = 0.0
+for k in range(len(y[0])):
+    scale = max(abs(r[k]) for r in y) or 1.0
+    worst = max([worst] + [abs(p[k] - q[k]) / scale for p, q in zip(x, y)])
+print(f"  {b.split('postProcessing/')[1]}: max rel diff {worst:.2e}")
+sys.exit(0 if worst < 1e-6 else 1)
+PYEOF
+    done
     # ... and the patch geometry written for the external program.
     for g in "$2"/../comms/*/*/patchPoints "$2"/../comms/*/*/patchFaces; do
         [ -f "$g" ] || continue
@@ -1281,7 +1310,14 @@ parCases=("transientSolids 2000 2_1_1 2 $kappaCtl" "steadySolids 30 3_1_1 3 $kap
     "heatSourceSolids 30 1_2_1 2 $kappaCtl" "anisotropicSolids 30 2_1_1 2 $kappaCtl" "fluidRoom 20 2_1_2 4 $muCtl"
     "wallSolidsInertia 2000 2_1_1 2 $kappaCtl"
     "multiRegionHeater 0.02 2_1_1 2 constant/topAir/thermophysicalProperties mu 1.001"
-    "externalCoupledHeaterPimple 0.008 2_2_1 4 constant/topAir/thermophysicalProperties mu 1.001")
+    "externalCoupledHeaterPimple 0.008 2_2_1 4 constant/topAir/thermophysicalProperties mu 1.001"
+    "heatExchangerPorosity 1 2_1_1 2 constant/air/fvOptions d 1.001"
+    "solarBeamWithTrees 3 2_1_1 2 constant/air/radiationProperties A 1.001")
+# heatExchangerPorosity: constantHeatTransfer and
+# interRegionExplicitPorositySource across processors. v1912's porous zone
+# is each processor's list of face neighbours (a cell counted once per
+# internal face on that processor), so its decomposed porosity differs
+# from its serial one; VelaCFD follows the decomposed run.
 # The tutorial's decomposed run (4 processors): the master gathers the
 # processors' patch rows and merged patch geometry into the comms files
 # (compareRegions also compares those with OpenFOAM's).
@@ -1319,7 +1355,8 @@ EOF
         scaleEntry "${o}_control/$ctlFile" "$ctlKey" "$ctlFactor"
         for k in vela control; do
             # shellcheck disable=SC2086 # MPIRUN holds its options
-            (runCase "${o}_$k" log.vela $MPIRUN -np "$n" "$BUILD/vela" -parallel -strict &&
+            # shellcheck disable=SC2086 # velaEnv holds VAR=value words
+            (runCase "${o}_$k" log.vela $MPIRUN -np "$n" env ${velaEnv[$name]:-} "$BUILD/vela" -parallel -strict &&
                 cd "${o}_$k" && reconstructPar -allRegions -latestTime > log.reconstructPar 2>&1) ||
                 { echo "$name: vela decomposed run ($k) failed"; tail "${o}_$k/log.vela"; fail=1; continue 2; }
         done

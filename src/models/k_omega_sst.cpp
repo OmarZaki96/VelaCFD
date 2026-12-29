@@ -104,7 +104,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
     const auto& patches = mc.U.context().patches();
     const label nIn = mc.U.context().nInternalFaces();  // fv numbering, like patches
     std::vector<bool> omegaWall(patches.size(), false);
-    std::vector<scalar> beta1(static_cast<std::size_t>(polyMesh_.nBoundaryFaces()), 0);
+    std::vector<scalar> beta1(static_cast<std::size_t>(mc.U.context().nBoundaryFaces()), 0);
     std::vector<scalar> blended(beta1.size(), 0);
     std::vector<scalar> blendN(beta1.size(), 2);
     for (std::size_t i = 0; i < patches.size(); ++i) {
@@ -396,6 +396,15 @@ void KOmegaSST::correctNut(const fv::volScalarField& S2, const fv::volScalarFiel
 
 void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
     if (wall_.nWallCells == 0) return;
+    // Decomposed runs (v1912, OpenFOAM 13 and 14): omega's processor values
+    // stay those of its last evaluation while the wall function changes the
+    // wall cells, so the omega equation (convection limiter, gradients)
+    // sees the old ones; solve() thaws them. v2412 evaluates the coupled
+    // patches after the wall function (evaluateCoupled<coupledFvPatch>).
+    if (!io::v2412Dialect() && !omegaWallPatches_.empty()) {
+        const Array<label> slots = processorGhostSlots();
+        if (slots.size() > 0) omega_.freezeGhosts(slots);
+    }
     // omega.boundaryFieldRef().updateCoeffs(): patch by patch, the first
     // omegaWallFunction patch setting the wall cells' omega for all of
     // them, so a mapped patch before it samples the cells as they were.

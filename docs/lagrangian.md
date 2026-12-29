@@ -85,10 +85,19 @@ moves through it. Supported:
 - `solution cellValueSourceCorrection on` (coupled clouds): the carrier
   velocity a parcel sees includes the momentum the parcels before it gave
   its cell this step. That makes the parcels' moves depend on each other
-  in order, so with it on VelaCFD moves them one after the other in a
-  single device thread (exact, but not parallel).
+  in order, so with it on VelaCFD moves them one after the other on one
+  host core (exact, but not parallel). Stochastic dispersion, breakup
+  that draws random numbers, `splashBai` and steady coupled clouds move
+  the same way. On GPU builds such a move works on host copies of the
+  arrays it uses. By default each array is copied in full, both ways.
+  With `VELA_HOST_SCOPE_LAZY=1` (Linux, opt-in for now), large arrays are
+  copied in 64 KB blocks when first touched, and only written blocks go
+  back. A move of a few parcels on a large mesh then copies a few
+  megabytes instead of every carrier field, with identical results.
+  Arrays a move reads almost whole get full copies for the next 16
+  moves.
   `VELA_PARALLEL_CELL_VALUE_CORRECTION=1` (opt-in, off by default) moves
-  such a cloud in parallel instead. Each parcel then sees the sources
+  a cloud with `cellValueSourceCorrection` in parallel instead. Each parcel then sees the sources
   already in its cell when the move starts, plus k/N of the cell's
   sources of the last step, where k is its rank among the N parcels that
   start the move in that cell (in parcel order), as an estimate of what

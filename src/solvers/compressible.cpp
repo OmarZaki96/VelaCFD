@@ -536,7 +536,10 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         // createDpdt.H evaluates fvc::ddt(p) before the time loop, so a
         // Crank-Nicolson ddt0(p) starts one step before the others (its
         // coefficient is 1 + ocCoeff from the first step on).
-        if (crankNicolson("ddt(p)")) cnScalar("ddt0(p)", ctx.nBoundaryFaces());
+        // OpenFOAM 13/14's fluid modules have no createDpdt.H (dpdt is set
+        // after each pressure solve), so their ddt0(p) starts in step 1.
+        if (crankNicolson("ddt(p)") && (!io::foundationCompressibleForms() || io::foundationCnV1912()))
+            cnScalar("ddt0(p)", ctx.nBoundaryFaces());
     }
     // pressureControl (rhoSimpleFoam: reference level required when p has
     // no fixed level; rhoPimpleFoam and buoyantPimpleFoam: never;
@@ -629,6 +632,12 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     // Momentum transport model ("Creating turbulence model"), then the
     // turbulent thermal diffusivity alphat of RAS models.
     log_ << "Creating turbulence model\n\n";
+    // v2412 chtMultiRegionFoam (createFluidFields.H) constructs each fluid
+    // region's UEqn matrix before validating its turbulence model: the
+    // fvMatrix constructor updates U's boundary coefficients
+    // (pressureInletOutletVelocity's value fraction from phi), which the
+    // validation's grad(U) sees. (v1912 has no such matrix.)
+    if (!case_.region().empty() && io::v2412Dialect() && !io::foundationDialect() && U_) U_->updateCoeffs();
     createTurbulence(nullptr, validateTurbulence);
     // OpenFOAM 13 eddyDiffusivity / Fourier heat flux in T (see
     // addNonUnityLewisHeatFlux); unityLewis models stay fvm::laplacian(alphaEff, he).
@@ -982,6 +991,15 @@ io::FieldData oldLevelData(const fv::FvContext& ctx, const TimeLevels<T>& levels
 void CompressibleSolver::readExtraRestartOldTimes() {
     const std::string& t = startTimeName_;
     readCrankNicolsonMaps();
+    // OpenFOAM 13/14 write <specie>_0 for the species they solve with a
+    // backward ddt (multicomponent and XiFluid's b, ft, fu, ...): a restart
+    // reads it as the old level, as for the other fields.
+    if (io::foundationDialect()) {
+        for (label i = 0; i < thermo_->nSpecies(); ++i) {
+            fv::volScalarField& Y = thermo_->Y(i);
+            if (case_.hasField(Y.name() + "_0", t)) seedOldTime(Y, case_.readField(Y.name() + "_0", t));
+        }
+    }
     const bool hasU0 = seedLevels(*ctx_, case_, t, U0_, *U_);
     // (OpenFOAM 13/14: K makes its old level lazily, as K itself when the
     // energy equation first asks for it.)
@@ -994,6 +1012,8 @@ void CompressibleSolver::readExtraRestartOldTimes() {
     const bool hasPt0 = buoyant_ && pt_ ? seedLevels(*ctx_, case_, t, pt0_, *pt_) : hasP0;
     if (time_->timeIndex() >= 1) {
         restartLazy13_ = {&thermo_->he(), K_.get()};
+        // XiFluid's unburnt energy is not written either (heheuPsiThermo).
+        if (thermo_->unburnt()) restartLazy13_.push_back(&thermo_->heu());
         if (!hasU0) restartLazy13_.push_back(U_.get());
         if (!hasP0) restartLazy13_.push_back(p_.get());
         if (!hasRho0) restartLazy13_.push_back(rho_.get());
@@ -1119,6 +1139,11 @@ void CompressibleSolver::readCrankNicolsonMaps() {
     if (p_->name() != "p") scalars.push_back("ddt0(" + p_->name() + ")");
     for (const auto& [name, f] : ctx_->registry().scalarFields())
         if (f && f->name() == name) scalars.push_back("ddt0(rho," + name + ")");
+    // The species (multicomponent thermo), which are not in the registry.
+    for (label i = 0; i < thermo_->nSpecies(); ++i) {
+        const std::string key = "ddt0(rho," + thermo_->Y(i).name() + ")";
+        if (std::find(scalars.begin(), scalars.end(), key) == scalars.end()) scalars.push_back(key);
+    }
     for (const std::string& key : scalars) {
         if (!case_.hasField(key, t)) continue;
         CnDdt0<scalar>& z = cnScalar_[key];
@@ -1181,6 +1206,19 @@ void CompressibleSolver::appendOldTimeData(std::vector<io::FieldData>& data) con
             io::FieldData d = toFieldData(phi0, data[i].dimensions);
             d.name = name + "_0";
             data.push_back(std::move(d));
+        }
+    }
+    if (io::foundationDialect()) {
+        const label inert = thermo_->inertIndex();
+        for (label s = 0; s < thermo_->nSpecies(); ++s) {
+            if (s == inert) continue;
+            const fv::volScalarField& Y = thermo_->Y(s);
+            if (Y.nOldTimes() < 1 || !ddtBackward(Y.name()) || has(Y.name() + "_0")) continue;
+            for (std::size_t i = 0; i < n; ++i)
+                if (data[i].name == Y.name()) {
+                    data.push_back(toOldTimeFieldData(Y, data[i]));
+                    break;
+                }
         }
     }
     appendCrankNicolsonMaps(data);
@@ -1480,6 +1518,10 @@ std::unique_ptr<fv::fvVectorMatrix> CompressibleSolver::assembleMomentumRho(bool
 }
 
 // ============================================================== energy
+
+bool CompressibleSolver::algorithmSwitch(const std::string& key) const {
+    return algorithmDict().getOrDefault<bool>(key, false);
+}
 
 void CompressibleSolver::solveEnergy(bool finalIter) {
     // OpenFOAM 13 isothermalFluid: thermophysicalPredictor only corrects the
@@ -3761,7 +3803,12 @@ void CompressibleSolver::correctPhiAfterMotion() {
         E.addSource(divPhi.internal(), -1);
         E.setPlainSolve(!pcorrOversetRows_);
         E.addSource(divRhoU_, 1);
-        logSolve(E.solve(linearSolver("pcorr")), false);
+        // pcorrFinal on the last non-orthogonal pass (CorrectPhi's
+        // pcorr.select(finalNonOrthogonalIter()) in v1912/v2412/v2606;
+        // OpenFOAM 13 and 14 keep pcorr), as IncompressibleSolver.
+        const bool finalName = nonOrth == nNonOrth &&
+                               (!io::foundationDialect() || !case_.fvSolution().subDict("solvers").findEntry("pcorr"));
+        logSolve(E.solve(linearSolver(finalName ? "pcorrFinal" : "pcorr")), false);
         if (nonOrth == nNonOrth) {
             const auto fl = E.flux();
             const scalar* b = fl.values().data();

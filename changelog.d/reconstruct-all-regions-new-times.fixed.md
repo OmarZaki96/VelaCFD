@@ -1,0 +1,2 @@
+- `reconstructPar -allRegions -newTimes` (v1912 and v2412 cases, the reverseBurner tutorial's Allrun): every region reconstructs the times the case did not have before the run, as OpenFOAM does. For v2412 the reconstructed files now match v2412's exactly: list entries whose values are all the same are written `uniform` (Field::writeEntry), and generic (libthermoTools) patch fields write their value last.
+- OpenFOAM v1912 and v2412 cases read an ASCII number within 1e-300 of zero as 0 (OpenFOAM's ScalarRead); OpenFOAM 13 cases keep it.

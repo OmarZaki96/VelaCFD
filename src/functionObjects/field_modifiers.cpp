@@ -155,6 +155,7 @@ Reference::Reference(Host& host, std::string name, const io::Dictionary& dict)
     field_ = dict.get<std::string>("field");
     result_ = dict.getOrDefault<std::string>("result", "reference(" + field_ + ")");
     scale_ = dict.getOrDefault<double>("scale", 1.0);
+    dict.findEntry("offset");  // read at each execution
     if (dict.findEntry("position")) {
         sample_ = true;
         position_ = dict.get<Vec3>("position");
@@ -1930,7 +1931,8 @@ namespace vela::functionObjects {
 
 StreamFunction::StreamFunction(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    phi_ = dict.getOrDefault<std::string>("phi", "phi");
+    // OpenFOAM's fieldExpression `field` (default phi) is the flux.
+    phi_ = dict.getOrDefault<std::string>("field", dict.getOrDefault<std::string>("phi", "phi"));
     result_ = dict.getOrDefault<std::string>("result", "streamFunction");
     if (parallel::nRanks() > 1) {
         io::refuse("functionObjects", dict.path() +
@@ -2207,7 +2209,9 @@ SetFlow::SetFlow(Host& host, std::string name, const io::Dictionary& dict)
         const auto& U = host.U();
         for (std::size_t i = 0; i < pl.size(); ++i) {
             const std::string& t = U.patchField(static_cast<label>(i)).type();
-            if (t != "zeroGradient" && t != "empty")
+            // (processor patches take the neighbour cells' values, and their
+            // faces get phi from the raw face centres as other boundary faces)
+            if (t != "zeroGradient" && t != "empty" && pl[i].type != "processor")
                 io::refuse("functionObjects", dict.path() + ": setFlow mode " + mode + " with a " + t + " U patch (" +
                                                   pl[i].name + "); zeroGradient and empty are implemented");
         }
@@ -2364,19 +2368,20 @@ ValueAverage::ValueAverage(Host& host, std::string name, const io::Dictionary& d
     fields_ = dict.get<std::vector<std::string>>("fields");
     window_ = dict.getOrDefault<double>("window", -1.0);
     // v2412: a window needs windowType; approximate is v1912's average,
-    // none ignores the window, exact (a moving window of stored values) is
-    // not ported.
-    if (io::v2412Dialect() && dict.found("window")) {
+    // none ignores the window, exact averages the values of the last
+    // `window` seconds.
+    if (io::v2412Dialect() && dict.found("window") && window_ > 0) {
         const std::string wt = dict.get<std::string>("windowType");
         if (wt == "none")
             window_ = -1;
         else if (wt == "exact")
-            io::refuse("functionObjects", dict.path() + ": valueAverage windowType exact (approximate, none)");
+            exact_ = true;
         else if (wt != "approximate")
             throw std::runtime_error(dict.path() + "/windowType: unknown type " + wt + " (none, approximate, exact)");
     }
     dict.getOrDefault<bool>("resetOnRestart", false);  // nothing is restarted from a state file
     means_.resize(fields_.size());
+    windows_.resize(fields_.size());
 }
 
 void ValueAverage::execute() {
@@ -2387,6 +2392,7 @@ void ValueAverage::execute() {
     const std::map<std::string, std::vector<double>>* results =
         it != host_.functionObjectsByName.end() ? &it->second->namedResults() : nullptr;
     std::vector<bool> found(fields_.size(), false);
+    std::vector<std::vector<double>> current(fields_.size());
     for (std::size_t k = 0; k < fields_.size(); ++k) {
         if (!results) continue;
         const auto r = results->find(fields_[k]);
@@ -2402,9 +2408,30 @@ void ValueAverage::execute() {
                 std::snprintf(buf, sizeof(buf), "%.*g", P, v);
                 v = std::strtod(buf, nullptr);
             }
-            m[c] = (1 - beta) * m[c] + beta * v;
+            if (!exact_) m[c] = (1 - beta) * m[c] + beta * v;
+            current[k].push_back(v);
+        }
+        if (exact_) {
+            // valueAverageBase EXACT: age the stored values, drop those
+            // older than the window, add this one, then the time-weighted
+            // mean of the piecewise-constant history over the oldest age.
+            auto& w = windows_[k];
+            for (auto& [age, vals] : w) age += dt;
+            while (!w.empty() && w.front().first > window_) w.pop_front();
+            w.emplace_back(dt, current[k]);
+            std::fill(m.begin(), m.end(), 0.0);
+            for (std::size_t c = 0; c < m.size(); ++c) {
+                const std::vector<double>* old = nullptr;
+                for (const auto& [age, vals] : w) {
+                    m[c] += age * vals[c];
+                    if (old) m[c] -= age * (*old)[c];
+                    old = &vals;
+                }
+                m[c] /= w.front().first;
+            }
         }
         found[k] = true;
+        namedResults_[fields_[k] + "Mean"] = m;
     }
     std::ostream& log = host_.log();
     if (log_) {
@@ -2417,6 +2444,11 @@ void ValueAverage::execute() {
                 log << host_.num(m[0]);
             else
                 log << "(" << host_.num(m[0]) << " " << host_.num(m[1]) << " " << host_.num(m[2]) << ")";
+            if (io::v2412Dialect()) {
+                double d2 = 0;
+                for (std::size_t c = 0; c < m.size(); ++c) d2 += (m[c] - current[k][c]) * (m[c] - current[k][c]);
+                log << ", delta: " << host_.num(std::sqrt(d2));
+            }
             log << "\n";
         }
         bool missing = false;

@@ -100,10 +100,12 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
       reacting_(reacting),
       nonBuoyant_(!buoyant_) {
     fv::setSingleRegionExternalTemperatureActive(false);
-    if (nonBuoyant_ && (algorithm != "PIMPLE" || reacting))
+    // Steady regions run OpenFOAM 13's PIMPLE loop in SIMPLE mode
+    // (ChtMultiRegionSolver::runFoamMultiRun), as the buoyant ones.
+    if (nonBuoyant_ && reacting)
         io::refuse("foundationDialect", "region " + region +
-                                            ": a fluid region without p_rgh (OpenFOAM 13 solves p without "
-                                            "buoyancy) is supported in transient foamMultiRun cases only");
+                                            ": a reacting fluid region without p_rgh (OpenFOAM 13 solves p "
+                                            "without buoyancy)");
     if (region.empty() && io::foundationDialect()) {
         externalTemperatures_ = std::make_unique<FoundationExternalTemperatures>(*this);
         if (externalTemperatures_->empty()) externalTemperatures_.reset();
@@ -182,7 +184,9 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
     // consistent with p.
     if (!nonBuoyant_ && !foundationHydrostaticInitialisation()) pRghFromP();
     // buoyantPimpleFoam: p takes the reference level when p_rgh has no
-    // fixed level (p_rgh keeps its values).
+    // fixed level (p_rgh keeps its values). A fluid region of v1912/v2412
+    // chtMultiRegionFoam does not (createFluidFields.H only sets the
+    // reference cell): a restart keeps the file's p.
     // (Not OpenFOAM 13 with a compressible thermo: no reference level.)
     const int eos = thermo_->properties().eos;
     const bool incompressibleEos = eos == thermo::ThermoProperties::rhoConst ||
@@ -190,7 +194,8 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
                                    eos == thermo::ThermoProperties::icoPolynomial ||
                                    eos == thermo::ThermoProperties::Boussinesq;
     const bool foundationNoRef = io::foundationCompressibleForms() && !incompressibleEos;
-    if (transient_ && !reacting_ && p_->needReference() && !foundationNoRef)
+    const bool chtRegion = !region.empty() && !io::foundationDialect();
+    if (transient_ && !reacting_ && p_->needReference() && !foundationNoRef && !chtRegion)
         shiftThermoPressure(pRefValue_ - cellValue(*pt_, pRefCell_));
     // createDpdt.H: fvc::ddt(p) creates p's old level. A fluid region of
     // chtMultiRegionFoam has no createDpdt.H: the level is created by the

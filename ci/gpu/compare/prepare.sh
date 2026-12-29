@@ -275,6 +275,13 @@ for spec in ${MORE_CASES:-}; do
       grep -E '^ExecutionTime' /tmp/of-$name/log.pimpleFoam | awk '{print NR, $3}' | tr '\n' ' '; echo
       tail -20 /tmp/of-$name/log.pimpleFoam
       echo "$name cli 22" >> "$OUT/cases.txt.tmp" ;;
+    deformBox)  # deformBox:N  pimpleFoam on an N^3 box whose bottom wall oscillates, the mesh moved by
+                # displacementLaplacian with inverseDistance diffusivity (ci/gpu/compare/deform_box.sh;
+                # N=100: 1M cells), deltaT 1e-3, 20 steps, run by the vela CLI.
+      name=deformBox_r$f; c="$OUT/$name"
+      bash "$(dirname "$0")/deform_box.sh" "$c" "$f" 20
+      mesh "$c"
+      echo "$name cli 22" >> "$OUT/cases.txt.tmp" ;;
     of13mixer)  # of13mixer:N  OpenFOAM 13 incompressibleFluid mixerVessel2D: a rotor turning inside
                 # non-conformal couples (the mesh is stitched again every step), cell counts x N
                 # (N=6: 110,592 cells), deltaT 1e-3/N, 20 steps, run by the vela CLI. Meshed with
@@ -286,7 +293,15 @@ for spec in ${MORE_CASES:-}; do
       perl -pi -e "s/^(nCellsRootTip|nCellsMid|nCellsBladeBlade)(\\s+)(\\d+);/\$1.\$2.(\$3*$f).';'/e" "$c/system/blockMeshDict"
       grep -E '^nCells' "$c/system/blockMeshDict"
       dt=$(awk -v f="$f" 'BEGIN{printf "%.10g", 1e-3/f}')
-      (cd "$c" && env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "set --; source $of13/etc/bashrc > /dev/null 2>&1; set -e
+      # The mesh's #codeStream: OpenFOAM refuses dynamic code run by root, as in the GPU
+      # build container, so there the tools run as an unprivileged user.
+      runAs=(env -i HOME="$HOME" PATH=/usr/bin:/bin)
+      if [ "$(id -u)" = 0 ]; then
+        id vela-of >/dev/null 2>&1 || useradd -m vela-of
+        chown -R vela-of "$c"
+        runAs=(runuser -u vela-of -- env -i HOME=/home/vela-of PATH=/usr/bin:/bin)
+      fi
+      (cd "$c" && "${runAs[@]}" bash -c "set --; source $of13/etc/bashrc > /dev/null 2>&1; set -e
         blockMesh > log.blockMesh 2>&1; createBaffles -overwrite > log.createBaffles 2>&1
         splitBaffles -overwrite > log.splitBaffles 2>&1
         createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1
@@ -298,6 +313,7 @@ for spec in ${MORE_CASES:-}; do
         foamDictionary -entry adjustTimeStep -set no system/controlDict > /dev/null
         foamDictionary -entry writeFormat -set binary system/controlDict > /dev/null") ||
         { tail -5 "$c"/log.*; exit 1; }
+      [ "$(id -u)" = 0 ] && chown -R 0:0 "$c"
       echo "$name: $(grep -m1 -oE 'nCells: [0-9]+' "$c/log.blockMesh")"
       echo "$name cli 22" >> "$OUT/cases.txt.tmp" ;;
     of13bcl)  # of13bcl:N  OpenFOAM 13 multiphaseEuler bubbleColumnLaminar made 3-D: (6N 40N 4N)

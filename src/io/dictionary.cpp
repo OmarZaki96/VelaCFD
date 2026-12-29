@@ -208,8 +208,7 @@ const Entry* Dictionary::findEntry(std::string_view key, bool recursive, bool pa
     if (const Entry* e = findEntryExact(key, recursive, patterns, mark)) return e;
     // OpenFOAM 14's dictionary::typeDict: a model's coefficients are the
     // sub-dictionary named by its type, or by its type with "Coeffs".
-    if (typeDictFallbackFlag() && key.size() > kCoeffs.size() &&
-        key.substr(key.size() - kCoeffs.size()) == kCoeffs) {
+    if (typeDictFallbackFlag() && key.size() > kCoeffs.size() && key.substr(key.size() - kCoeffs.size()) == kCoeffs) {
         const Entry* t = findEntryExact(key.substr(0, key.size() - kCoeffs.size()), recursive, true, mark);
         if (t && t->isDict()) return t;
     }
@@ -223,6 +222,17 @@ const Entry* Dictionary::findEntryExact(std::string_view key, bool recursive, bo
             const Entry* e = d->entries_[it->second].get();
             mark ? e->markUsed() : e->markReferenced();
             return e;
+        }
+        // OpenFOAM hashes a regex keyword by its text too, so a lookup of
+        // exactly that text finds it before any pattern is tried
+        // ("snGrad(p)" 0.5; is found by snGrad(p), which the regex itself
+        // does not match).
+        for (std::size_t i : d->patternIdx_) {
+            const Entry* e = d->entries_[i].get();
+            if (e->keyword() == key) {
+                mark ? e->markUsed() : e->markReferenced();
+                return e;
+            }
         }
         if (patterns) {
             for (auto r = d->patternIdx_.rbegin(); r != d->patternIdx_.rend(); ++r) {

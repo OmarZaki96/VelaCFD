@@ -171,6 +171,17 @@ In both models the panel's outer faces may use
 solidThermo`, `qr none`), which like v1912's does not fix the wall
 temperature (the wall takes it from the enthalpy after each solve).
 
+Decomposed runs (`-parallel`, the gas and the region each decomposed by
+`decomposePar`, the region typically with `method structured` over its
+coupled patches as the panel tutorials do) evolve each processor's part of
+the region: the region's processor faces couple its cells to the
+neighbouring processors' (conduction across them, with the faces'
+conductivities from both sides), each side of a mapped wall pairs its
+faces with the nearest face of the other side on any processor, and the
+log's pyrolysis lines and the solid time-step limit are global (OpenFOAM's
+gSum, gMin/gMax and returnReduce). `moveMesh true`, `qrHSource true` and a
+film-covered panel are refused in decomposed runs.
+
 ## Surface film on the panel
 
 With `constant/surfaceFilmProperties` active (the thermo film of

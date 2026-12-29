@@ -45,6 +45,11 @@ void setListEntry(io::Dictionary& d, const std::string& key, const std::vector<d
 bool allSame(const std::vector<double>& v, int nc);
 // "uniform X" when all tuples are equal, else listText (as OpenFOAM writes).
 std::string entryText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& opts);
+// Sets a patch field entry from values: "uniform x" when every value is the
+// same (and uniformOk), else a nonuniform list, as a binary compound when the
+// case writes binary (list text in binary form can't be read back as text).
+void setFieldEntry(io::Dictionary& d, const std::string& key, const std::vector<double>& v, int nc, const char* type,
+                   const io::WriteOptions& opts, bool uniformOk = true);
 // A Field entry as text a Dictionary can hold (setText): entryText, empty
 // lists without their type ("nonuniform 0()", binary "nonuniform 0"), and
 // in binary mode lists as ASCII at 17 digits (the writer renders the
@@ -125,6 +130,8 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
 
 // Refuses a non-empty top-level controlDict `libs` list: patch types from
 // libraries are written in their own form.
+// True if system/controlDict lists libraries (libs, not empty).
+bool hasControlDictLibs(const std::string& caseDir, const io::ParseOptions& opts);
 void refuseControlDictLibs(const std::string& caseDir, const char* tool, const io::ParseOptions& opts);
 
 // Every patch of a vol field read from `path` and modified in its cells, in
@@ -173,6 +180,9 @@ LibraryPatchType libraryPatchType(const std::string& cls, const std::string& typ
 // one of the libraries patch_field_types.inc knows (false: a type only a
 // solver or another library defines, read as generic).
 bool anyLibraryPatchType(const std::string& cls, const std::string& type);
+// OpenFOAM v2412's libthermoTools patch field types (generic in utilities
+// that do not load it).
+bool thermoToolsPatchType(const std::string& type);
 
 // A GeometricField value entry as OpenFOAM writes it at run time: "uniform
 // X;" or "nonuniform List<T> " with the list on its own lines and ';' on the
@@ -219,6 +229,23 @@ std::vector<double> patchValueOnRead(const io::FieldData& f, std::size_t q, cons
                                      const io::WriteOptions& wo, const std::string& where, const char* tool,
                                      bool generic = false);
 
+// A volScalarField or volVectorField file as OpenFOAM v2412's readFields
+// handler (setExprFields, setExprBoundaryFields) reads it: the cells'
+// values and every patch's values as its condition constructs them
+// (patchValueOnRead; slip and symmetry types transformed; with controlDict
+// libs, atmBoundaryLayerInlet* with initABL false keep their value). False
+// for files of other classes (not loaded); refuses what it cannot decode.
+struct VolFieldValues {
+    std::string cls;
+    int nc = 1;
+    std::array<double, 7> dims{};
+    std::vector<double> cells;
+    std::vector<std::vector<double>> patches;  // per patch (empty patches: none)
+};
+bool readVolFieldValues(const std::string& path, const PolyMesh& mesh, const std::vector<io::PatchInfo>& infos,
+                        const std::vector<std::array<double, 3>>& pts, bool libs, const io::WriteOptions& wo,
+                        const io::ParseOptions& po, const char* tool, VolFieldValues& out);
+
 // Puts a file written by VelaCFD's writer in OpenFOAM's header layout: the
 // arch line only in binary files, after the class.
 void openfoamArchLine(const std::string& path, const io::WriteOptions& wo);
@@ -233,6 +260,13 @@ struct WordRe {
 std::vector<WordRe> parseWordRes(const std::string& arg, const std::string& option, const char* tool);
 // Whether a name matches an item (literal or whole-name regex).
 bool matchesWordRes(const std::vector<WordRe>& pats, const std::string& name, const char* tool);
+
+// The name of the mesh whose fields are being written (OpenFOAM's
+// polyMesh name: "region0" for the default region), for written forms
+// that default to their own mesh (v2412 mappedField sampleRegion). Empty
+// when the tool does not say; such forms are then refused.
+void setWrittenFormMeshName(const std::string& name);
+const std::string& writtenFormMeshName();
 
 // Iteration order of an OpenFOAM labelHashSet constructed with `requested`
 // buckets and filled in `inserted` order (repeats ignored).
@@ -295,6 +329,22 @@ std::string absolutePath(const std::filesystem::path& p);
 void pointPatchWrittenForms(io::FieldData& f, const std::string& cls, const PolyMesh& mesh,
                             const std::vector<std::string>& libNames, double t, const io::WriteOptions& wo,
                             const std::string& path, const char* tool);
+
+// lumpedPointDisplacementPointPatchVectorField::write on the patch's entries
+// as read (its value entry kept where it is written): v1912 type and value;
+// v2412 also controllers (when given) and, on the owner patch (the first
+// one written, which makes the movement object), dataWritten.
+void lumpedPointWrittenForm(io::PatchFieldData& pd, bool owner, const std::string& where, const io::WriteOptions& wo,
+                            const char* tool);
+
+// v2412: true when the point field has a lumpedPointDisplacement patch
+// (writing it makes the mesh's lumpedPointMovement object).
+bool makesLumpedPointMovement(const io::FieldData& f);
+
+// v2412 lumpedPointMovement construction log on the master (once per
+// mesh): externalFileCoupler::readDict's "initialize" lines, from the case's
+// system/lumpedPointMovement (a processor directory reads its parent's).
+void printLumpedPointMovement(const std::filesystem::path& caseDir, const char* tool);
 
 // The entries of OpenFOAM v2412's pointMesh/boundary for the mesh's patches
 // (each "    name\n    {...}\n"): facePointPatch's type for the polyPatch

@@ -1,0 +1,1 @@
+- `redistributePar -parallel` no longer hangs when the reading code makes a collective call: the master works as a serial run while the other processes wait. Plain (not decomposedBlockData) files in a collated `processors<N>/` directory are read as one file every processor shares, as v2412 does (v2412's iglooWithFridges Allrun writes its fields there).
