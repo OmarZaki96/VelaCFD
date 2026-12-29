@@ -2330,7 +2330,7 @@ estimate = 80
 
 [[gate]]
 name = "recycleInteractionV2412"
-title = "v2412 multiInteraction and recycleInteraction patch interaction models against a stored v2412 reference"
+title = "v2412 multiInteraction and recycleInteraction patch interaction models (serial, restart, 2 processors) against stored v2412 references"
 shard = "multiphase-a"
 script = "tests/lagrangian/recycle_interaction_v2412_validation.sh"
 estimate = 5

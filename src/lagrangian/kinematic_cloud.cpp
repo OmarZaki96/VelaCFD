@@ -3349,8 +3349,6 @@ void KinematicCloud::readProperties() {
             } else if (sub == "recycleInteraction") {
                 if (!transient_)
                     refuse("recycleInteraction", rel + ": recycleInteraction in a steady cloud is not supported yet");
-                if (parallel::active())
-                    refuse("recycleInteraction", rel + ": recycleInteraction in decomposed runs is not supported yet");
                 if (collision_ || mppicCloud_)
                     refuse("recycleInteraction",
                            rel + ": recycleInteraction with pair collisions or MPPIC is not supported yet");
@@ -5121,9 +5119,20 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
             if (fh[k] == 0) continue;
             if (fh[k] < 0) {
                 // RecycleInteraction::correct: nParticle*mass().
-                RecyclePair& rp = recycle_[static_cast<std::size_t>(-fh[k] - 1)];
-                ++rp.nRemoved;
-                rp.massRemoved.cur += double(nh[k]) * (double(rh[k]) * (kPi / 6 * (double(dh[k]) * dh[k] * dh[k])));
+                const auto a = static_cast<std::size_t>(-fh[k] - 1);
+                const double m = double(nh[k]) * (double(rh[k]) * (kPi / 6 * (double(dh[k]) * dh[k] * dh[k])));
+                if (par) {
+                    PendingFates& pf = pendingFates_;
+                    if (pf.recycleRemovedN.size() != recycle_.size()) {
+                        pf.recycleRemovedN.assign(recycle_.size(), 0);
+                        pf.recycleRemovedMass.assign(recycle_.size(), 0.0);
+                    }
+                    ++pf.recycleRemovedN[a];
+                    pf.recycleRemovedMass[a] += m;
+                } else {
+                    ++recycle_[a].nRemoved;
+                    recycle_[a].massRemoved.cur += m;
+                }
                 continue;
             }
             const auto g = static_cast<std::size_t>((fh[k] - 1) / 2);
@@ -7322,9 +7331,11 @@ void KinematicCloud::setPatchGeometry(Injector& in, const std::string& rel, cons
     }
 }
 
-bool KinematicCloud::patchInjectionPosition(Injector& in, Vec3& p, label& cell, bool sFirst) {
-    // patchInjectionBase::setPositionAndCell
-    const double areaFraction = 0.0 + globalSample01() * (in.patchArea - 0.0);
+bool KinematicCloud::patchInjectionPosition(Injector& in, Vec3& p, label& cell, bool sFirst, double fraction01) {
+    // patchInjectionBase::setPositionAndCell (fraction01 given: its overload
+    // with the area fraction, RecycleInteraction in parallel)
+    const double areaFraction =
+        fraction01 < 0 ? 0.0 + globalSample01() * (in.patchArea - 0.0) : fraction01 * in.patchArea;
     // The processor whose share of the patch area holds areaFraction (none
     // beyond the last).
     if (in.cellOwners.empty()) return false;
@@ -9344,8 +9355,22 @@ void KinematicCloud::transferParcels(scalar dt, bool correct) {
                 HostParcels stay;
                 stay.nY = h.nY;
                 stay.nSpray = h.nSpray;
+                // RecycleInteraction::correct: the parcels removed at a
+                // recycle patch in this pass, in parcel order.
+                std::vector<label> fate;
+                if (!recycle_.empty()) {
+                    fate = parcels_.fate.toHost();
+                    recycled_.nY = h.nY;
+                    recycled_.nSpray = h.nSpray;
+                }
                 for (std::size_t k = 0; k < h.size(); ++k) {
-                    if (!keep[k]) continue;
+                    if (!keep[k]) {
+                        if (!fate.empty() && fate[k] < 0) {
+                            recycled_.append(h, k);
+                            recycledPair_.push_back(static_cast<int>(-fate[k] - 1));
+                        }
+                        continue;
+                    }
                     if (!sw[k]) {
                         stay.append(h, k);
                         continue;
@@ -9453,19 +9478,38 @@ void KinematicCloud::transferParcels(scalar dt, bool correct) {
                 kept.nY = h.nY;
                 kept.nSpray = h.nSpray;
                 std::vector<label> swKept;
+                const std::vector<label> fate = recycle_.empty() ? std::vector<label>{} : parcels_.fate.toHost();
                 for (std::size_t k = 0; k < keep.size(); ++k)
                     if (keep[k]) {
                         kept.append(h, k);
                         swKept.push_back(sw0[k]);
+                    } else if (k < fate.size() && fate[k] < 0) {
+                        // RecycleInteraction::correct (see the first pass).
+                        recycled_.nY = h.nY;
+                        recycled_.nSpray = h.nSpray;
+                        recycled_.append(h, k);
+                        recycledPair_.push_back(static_cast<int>(-fate[k] - 1));
                     }
                 parcels_.upload(kept);
                 sw0 = std::move(swKept);
             }
         }
         std::vector<label> keepAll(rkeep.size(), 1);
+        const std::vector<label> rfate = recycle_.empty() ? std::vector<label>{} : rp.fate.toHost();
+        const bool anyRecycled =
+            std::any_of(rfate.begin(), rfate.end(), [](label f) { return f < 0; });
+        const HostParcels rh = anyRecycled ? rp.download() : HostParcels{};
         for (std::size_t k = 0; k < rkeep.size(); ++k) {
             keepAll[k] = rkeep[k];
-            if (rkeep[k]) sw0.push_back(rsw[k]);
+            if (rkeep[k]) {
+                sw0.push_back(rsw[k]);
+            } else if (anyRecycled && k < rfate.size() && rfate[k] < 0) {
+                // A received parcel that reached a recycle patch.
+                recycled_.nY = rh.nY;
+                recycled_.nSpray = rh.nSpray;
+                recycled_.append(rh, k);
+                recycledPair_.push_back(static_cast<int>(-rfate[k] - 1));
+            }
         }
         parcels_.appendKept(rp, keepAll);
         parcels_.sw.assign(sw0);
@@ -9528,6 +9572,10 @@ void KinematicCloud::recycleParcels() {
     // (patchInjectionBase::setPositionAndCell, relocated from the cell
     // centre) with nParticle *= recycleFraction and the carrier velocity
     // of their cell; they join the cloud at its end.
+    if (parallel::active()) {
+        recycleParcelsDecomposed();
+        return;
+    }
     if (recycled_.size() == 0) return;
     const std::vector<Vec3> Uc = U_->toHost();
     HostParcels hn;
@@ -9562,6 +9610,95 @@ void KinematicCloud::recycleParcels() {
     }
     recycled_ = HostParcels{};
     recycledPair_.clear();
+    appendNewParcels(hn, pos);
+}
+
+void KinematicCloud::recycleParcelsDecomposed() {
+    // RecycleInteraction::postEvolve (parallel): per recyclePatches entry,
+    // each of this processor's parcels in removal order draws fraction01
+    // (its own random stream) and goes to the processor whose share of the
+    // inlet patch area holds it (whichProc). The receivers take them in
+    // processor order, each placed with that fraction (setPositionAndCell's
+    // overload, their own random stream for the point), nParticle *=
+    // recycleFraction, the carrier velocity; they join the cloud at its end.
+    // Collective.
+    std::vector<unsigned char> out;
+    for (std::size_t a = 0; a < recycle_.size(); ++a) {
+        RecyclePair& rp = recycle_[a];
+        for (std::size_t k = 0; k < recycled_.size(); ++k) {
+            if (recycledPair_[k] != static_cast<int>(a)) continue;
+            const double fraction01 = rnd_.sample01();
+            const double areaFraction = fraction01 * rp.inlet.patchArea;
+            int to = 0;
+            for (std::size_t i = rp.inlet.sumTriProc.size(); i-- > 0;)
+                if (areaFraction >= rp.inlet.sumTriProc[i]) {
+                    to = static_cast<int>(i);
+                    break;
+                }
+            const label al = static_cast<label>(a);
+            const auto* b = reinterpret_cast<const unsigned char*>(&al);
+            out.insert(out.end(), b, b + sizeof(label));
+            b = reinterpret_cast<const unsigned char*>(&to);
+            out.insert(out.end(), b, b + sizeof(int));
+            b = reinterpret_cast<const unsigned char*>(&fraction01);
+            out.insert(out.end(), b, b + sizeof(double));
+            packParcel(recycled_, k, out);
+        }
+    }
+    const int nY = parcels_.nY, nSpray = parcels_.nSpray;
+    recycled_ = HostParcels{};
+    recycledPair_.clear();
+    const std::vector<unsigned char> all = parallel::allGathervOf(out);
+    if (all.empty()) return;
+    const int me = parallel::myRank();
+    const std::vector<Vec3> Uc = U_->toHost();
+    PendingFates& pf = pendingFates_;
+    pf.recycleInjectedN.resize(recycle_.size(), 0);
+    pf.recycleInjectedMass.resize(recycle_.size(), 0.0);
+    HostParcels R;
+    R.nY = nY;
+    R.nSpray = nSpray;
+    HostParcels hn;
+    hn.nY = nY;
+    hn.nSpray = nSpray;
+    std::vector<Vec3> pos;
+    const unsigned char* p = all.data();
+    const unsigned char* end = all.data() + all.size();
+    while (p < end) {
+        label a = 0;
+        int to = 0;
+        double fraction01 = 0;
+        std::memcpy(&a, p, sizeof(label));
+        p += sizeof(label);
+        std::memcpy(&to, p, sizeof(int));
+        p += sizeof(int);
+        std::memcpy(&fraction01, p, sizeof(double));
+        p += sizeof(double);
+        unpackParcel(p, R);
+        if (to != me) continue;
+        RecyclePair& rp = recycle_[static_cast<std::size_t>(a)];
+        Vec3 x{};
+        label cell = -1;
+        if (!patchInjectionPosition(rp.inlet, x, cell, true, fraction01))
+            throw std::logic_error("cloud " + name_ + ": recycleInteraction: a parcel came to a processor without "
+                                   "that part of inlet patch " + rp.in);
+        hn.append(R, R.size() - 1);
+        TrackState& st = hn.state.back();
+        st.cell = cell;
+        st.y = Bary{scalar(1) - 3 * kTrackSmall, kTrackSmall, kTrackSmall, kTrackSmall};
+        st.tetFace =
+            mesh_.cellFaces()[static_cast<std::size_t>(mesh_.cellOffsets()[static_cast<std::size_t>(cell)])];
+        st.tetPt = 1;
+        st.face = -1;
+        const std::size_t j = hn.size() - 1;
+        hn.nParticle[j] = static_cast<scalar>(double(hn.nParticle[j]) * recycleFraction_);
+        hn.U[j] = Uc[static_cast<std::size_t>(cell)];
+        const double d = hn.d[j];
+        ++pf.recycleInjectedN[static_cast<std::size_t>(a)];
+        pf.recycleInjectedMass[static_cast<std::size_t>(a)] +=
+            double(hn.nParticle[j]) * (double(hn.rho[j]) * (kPi / 6 * (d * d * d)));
+        pos.push_back(x);
+    }
     appendNewParcels(hn, pos);
 }
 
@@ -9639,9 +9776,17 @@ void KinematicCloud::reduceFates() const {
         pf.escapeMass.assign(ng, 0.0);
         pf.stickMass.assign(ng, 0.0);
     }
+    const std::size_t nr = recycle_.size();
+    pf.recycleRemovedN.resize(nr, 0);
+    pf.recycleInjectedN.resize(nr, 0);
+    pf.recycleRemovedMass.resize(nr, 0.0);
+    pf.recycleInjectedMass.resize(nr, 0.0);
     std::vector<double> v{double(pf.escapedParcels), pf.escapedMass};
     for (std::size_t g = 0; g < ng; ++g)
         v.insert(v.end(), {double(pf.escapeN[g]), pf.escapeMass[g], double(pf.stickN[g]), pf.stickMass[g]});
+    for (std::size_t i = 0; i < nr; ++i)
+        v.insert(v.end(), {double(pf.recycleRemovedN[i]), pf.recycleRemovedMass[i], double(pf.recycleInjectedN[i]),
+                           pf.recycleInjectedMass[i]});
     const std::size_t m = v.size();
     const std::vector<double> all = parallel::allGathervOf(v);
     std::vector<double> t(m, 0.0);
@@ -9655,6 +9800,15 @@ void KinematicCloud::reduceFates() const {
         escapeMass_[g].cur += t[3 + 4 * g];
         self.stickN_[g] += static_cast<label>(t[4 + 4 * g]);
         stickMass_[g].cur += t[5 + 4 * g];
+    }
+    // RecycleInteraction::info: listCombineGather of every processor's counts.
+    for (std::size_t i = 0; i < nr; ++i) {
+        const std::size_t o = 2 + 4 * ng + 4 * i;
+        RecyclePair& rp = self.recycle_[i];
+        rp.nRemoved += static_cast<label>(t[o]);
+        rp.massRemoved.cur += t[o + 1];
+        rp.nInjected += static_cast<label>(t[o + 2]);
+        rp.massInjected.cur += t[o + 3];
     }
     pf = PendingFates{};
 }

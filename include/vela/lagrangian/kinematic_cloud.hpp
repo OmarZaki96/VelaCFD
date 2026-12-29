@@ -748,6 +748,9 @@ private:
         double escapedMass = 0;
         std::vector<label> escapeN, stickN;
         std::vector<double> escapeMass, stickMass;
+        // recycleInteraction, per recyclePatches entry.
+        std::vector<label> recycleRemovedN, recycleInjectedN;
+        std::vector<double> recycleRemovedMass, recycleInjectedMass;
     };
     mutable PendingFates pendingFates_;
     void reduceFates() const;
@@ -908,7 +911,7 @@ private:
     double sampleSize(const Injector& in);
     // patchInjectionBase::setPositionAndCell (false: the point falls in the
     // area beyond the last triangle, "another processor's").
-    bool patchInjectionPosition(Injector& in, Vec3& p, label& cell, bool sFirst = false);
+    bool patchInjectionPosition(Injector& in, Vec3& p, label& cell, bool sFirst = false, double fraction01 = -1);
     void setPatchGeometry(Injector& in, const std::string& rel, const std::string& key, const std::string& patch);
     void steadyEvolve(double time);
     // KinematicCloud::storeState / restoreState of a steady evolve: the
@@ -990,6 +993,7 @@ private:
     HostParcels recycled_;
     std::vector<int> recycledPair_;
     void recycleParcels();
+    void recycleParcelsDecomposed();
     // Patch interaction writeToFile: postProcessing/lagrangian/<cloud>/
     // patchInteractionModel/<start time>/<model>.dat, a line per info().
     std::string interactionFile_;
