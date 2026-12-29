@@ -45,7 +45,10 @@ struct Couple : Part {
 
 class PatchIntersection {
 public:
-    explicit PatchIntersection(bool reverse = false) : reverse_(reverse) {}
+    // rays: OpenFOAM 13's patchToPatches::rays instead (the particle
+    // crossing): the face pairs are those whose boxes overlap, found in
+    // the same advancing-front order, with no couples.
+    explicit PatchIntersection(bool reverse = false, bool rays = false) : reverse_(reverse), rays_(rays) {}
 
     // srcPointNormals: unit normals at the source patch's local points.
     void update(const NccPatch& src, const std::vector<D3>& srcPointNormals, const NccPatch& tgt);
@@ -78,6 +81,7 @@ private:
     void finalise(const NccPatch& src, const NccPatch& tgt);
 
     bool reverse_;
+    bool rays_;
     std::vector<std::vector<int>> srcLocalTgtFaces_, tgtLocalSrcFaces_;
     std::vector<std::vector<Couple>> srcCouples_, tgtCouples_;
     std::vector<Part> srcEdgeParts_, srcErrorParts_;

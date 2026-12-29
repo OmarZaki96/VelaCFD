@@ -128,36 +128,24 @@ void meshFaceAreaAndCentre(const StitchMesh& mesh, int f, D3& area, D3& centre) 
     centre = polygonCentre(ps);
 }
 
-StitchResult stitch(const StitchMesh& mesh, const std::vector<NccCoupleSpec>& couplesIn) {
-    const int nPatches = static_cast<int>(mesh.patches.size());
-    StitchResult res;
-    res.polyFaces.assign(static_cast<std::size_t>(nPatches), {});
-    res.Sf.assign(static_cast<std::size_t>(nPatches), {});
-    res.Cf.assign(static_cast<std::size_t>(nPatches), {});
-    if (couplesIn.empty()) return res;
+namespace {
 
-    std::vector<NccCoupleSpec> specs = couplesIn;
-    std::sort(specs.begin(), specs.end(), [](const auto& a, const auto& b) { return a.patch < b.patch; });
-    std::map<int, const NccCoupleSpec*> specOf;
-    for (const auto& s : specs) specOf[s.patch] = &s;
-    auto isOwner = [](const NccCoupleSpec& s) { return s.owner >= 0 ? s.owner == 1 : s.patch < s.nbrPatch; };
-
-    // Face geometry being stitched (all faces; changed marks the modified).
-    const int nFaces = mesh.nFaces();
-    std::vector<D3> Sf(static_cast<std::size_t>(nFaces)), Cf(static_cast<std::size_t>(nFaces));
-    for (int f = 0; f < nFaces; ++f)
-        meshFaceAreaAndCentre(mesh, f, Sf[static_cast<std::size_t>(f)], Cf[static_cast<std::size_t>(f)]);
-    std::vector<char> changed(static_cast<std::size_t>(nFaces), 0);
-    auto addTo = [&](int f, const Part& p) {
-        Part q{Sf[static_cast<std::size_t>(f)], Cf[static_cast<std::size_t>(f)]};
-        q += p;
-        Sf[static_cast<std::size_t>(f)] = q.area;
-        Cf[static_cast<std::size_t>(f)] = q.centre;
-        changed[static_cast<std::size_t>(f)] = 1;
-    };
-
-    // nonConformalBoundary: the owner original patches, then all of them
+// nonConformalBoundary's owner original boundary: the owner couples'
+// original patches as one patch, and its point normals (summed face
+// normals, synced across the cyclics, normalised).
+struct OrigBoundary {
     std::vector<int> ownerOrigPatches, allOrigPatches;
+    NccPatch boundary;
+    std::unordered_map<int, int> meshPointBoundaryPoint;
+    std::vector<D3> pointNormals;
+};
+
+template <class IsOwner>
+OrigBoundary origBoundary(const StitchMesh& mesh, const std::vector<NccCoupleSpec>& specs, IsOwner isOwner) {
+    // nonConformalBoundary: the owner original patches, then all of them
+    OrigBoundary ob;
+    std::vector<int>& ownerOrigPatches = ob.ownerOrigPatches;
+    std::vector<int>& allOrigPatches = ob.allOrigPatches;
     for (const auto& s : specs) {
         if (isOwner(s) &&
             std::find(ownerOrigPatches.begin(), ownerOrigPatches.end(), s.origPatch) == ownerOrigPatches.end())
@@ -170,11 +158,13 @@ StitchResult stitch(const StitchMesh& mesh, const std::vector<NccCoupleSpec>& co
         auto fs = patchFaces(mesh, p);
         boundaryFaces.insert(boundaryFaces.end(), fs.begin(), fs.end());
     }
-    const NccPatch boundary = NccPatch::build(boundaryFaces, mesh.points);
-    std::unordered_map<int, int> meshPointBoundaryPoint;
+    ob.boundary = NccPatch::build(boundaryFaces, mesh.points);
+    const NccPatch& boundary = ob.boundary;
+    std::unordered_map<int, int>& meshPointBoundaryPoint = ob.meshPointBoundaryPoint;
     for (std::size_t i = 0; i < boundary.meshPoints.size(); ++i)
         meshPointBoundaryPoint[boundary.meshPoints[i]] = static_cast<int>(i);
-    std::vector<D3> boundaryPointNormals(boundary.points.size(), D3{});
+    std::vector<D3>& boundaryPointNormals = ob.pointNormals;
+    boundaryPointNormals.assign(boundary.points.size(), D3{});
     for (int f = 0; f < boundary.size(); ++f)
         for (int pi : boundary.faces[static_cast<std::size_t>(f)])
             boundaryPointNormals[static_cast<std::size_t>(pi)] += boundary.faceNormals[static_cast<std::size_t>(f)];
@@ -217,6 +207,45 @@ StitchResult stitch(const StitchMesh& mesh, const std::vector<NccCoupleSpec>& co
             boundaryPointNormals[static_cast<std::size_t>(ib->second)] = t.invTransform(sum);
     }
     for (D3& n : boundaryPointNormals) n = n / (mag(n) + kVSmall);
+    return ob;
+}
+
+}  // namespace
+
+StitchResult stitch(const StitchMesh& mesh, const std::vector<NccCoupleSpec>& couplesIn) {
+    const int nPatches = static_cast<int>(mesh.patches.size());
+    StitchResult res;
+    res.polyFaces.assign(static_cast<std::size_t>(nPatches), {});
+    res.Sf.assign(static_cast<std::size_t>(nPatches), {});
+    res.Cf.assign(static_cast<std::size_t>(nPatches), {});
+    if (couplesIn.empty()) return res;
+
+    std::vector<NccCoupleSpec> specs = couplesIn;
+    std::sort(specs.begin(), specs.end(), [](const auto& a, const auto& b) { return a.patch < b.patch; });
+    std::map<int, const NccCoupleSpec*> specOf;
+    for (const auto& s : specs) specOf[s.patch] = &s;
+    auto isOwner = [](const NccCoupleSpec& s) { return s.owner >= 0 ? s.owner == 1 : s.patch < s.nbrPatch; };
+
+    // Face geometry being stitched (all faces; changed marks the modified).
+    const int nFaces = mesh.nFaces();
+    std::vector<D3> Sf(static_cast<std::size_t>(nFaces)), Cf(static_cast<std::size_t>(nFaces));
+    for (int f = 0; f < nFaces; ++f)
+        meshFaceAreaAndCentre(mesh, f, Sf[static_cast<std::size_t>(f)], Cf[static_cast<std::size_t>(f)]);
+    std::vector<char> changed(static_cast<std::size_t>(nFaces), 0);
+    auto addTo = [&](int f, const Part& p) {
+        Part q{Sf[static_cast<std::size_t>(f)], Cf[static_cast<std::size_t>(f)]};
+        q += p;
+        Sf[static_cast<std::size_t>(f)] = q.area;
+        Cf[static_cast<std::size_t>(f)] = q.centre;
+        changed[static_cast<std::size_t>(f)] = 1;
+    };
+
+    OrigBoundary ob = origBoundary(mesh, specs, isOwner);
+    const std::vector<int>& ownerOrigPatches = ob.ownerOrigPatches;
+    const std::vector<int>& allOrigPatches = ob.allOrigPatches;
+    const NccPatch& boundary = ob.boundary;
+    const std::unordered_map<int, int>& meshPointBoundaryPoint = ob.meshPointBoundaryPoint;
+    const std::vector<D3>& boundaryPointNormals = ob.pointNormals;
     std::vector<std::array<int, 2>> boundaryMeshEdges;
     std::unordered_map<long long, int> boundaryEdgeOfMeshEdge;
     for (std::size_t e = 0; e < boundary.edges.size(); ++e) {
@@ -516,6 +545,35 @@ StitchResult stitch(const StitchMesh& mesh, const std::vector<NccCoupleSpec>& co
             res.changedCf.push_back(Cf[static_cast<std::size_t>(f)]);
         }
     return res;
+}
+
+std::vector<std::vector<std::vector<int>>> rayCandidates(const StitchMesh& mesh,
+                                                         const std::vector<NccCoupleSpec>& couplesIn) {
+    const int nPatches = static_cast<int>(mesh.patches.size());
+    std::vector<std::vector<std::vector<int>>> out(static_cast<std::size_t>(nPatches));
+    if (couplesIn.empty()) return out;
+    std::vector<NccCoupleSpec> specs = couplesIn;
+    std::sort(specs.begin(), specs.end(), [](const auto& a, const auto& b) { return a.patch < b.patch; });
+    std::map<int, const NccCoupleSpec*> specOf;
+    for (const auto& s : specs) specOf[s.patch] = &s;
+    auto isOwner = [](const NccCoupleSpec& s) { return s.owner >= 0 ? s.owner == 1 : s.patch < s.nbrPatch; };
+    const OrigBoundary ob = origBoundary(mesh, specs, isOwner);
+    for (const auto& s : specs) {
+        if (!isOwner(s)) continue;
+        if (!s.transform.identity())
+            throw std::runtime_error("particle tracking across transformed non-conformal couples is not supported yet");
+        const NccCoupleSpec& nbr = *specOf.at(s.nbrPatch);
+        const NccPatch src = NccPatch::build(patchFaces(mesh, s.origPatch), mesh.points);
+        const NccPatch tgt = NccPatch::build(patchFaces(mesh, nbr.origPatch), mesh.points);
+        std::vector<D3> normals;
+        for (int mp : src.meshPoints)
+            normals.push_back(ob.pointNormals[static_cast<std::size_t>(ob.meshPointBoundaryPoint.at(mp))]);
+        PatchIntersection rays(false, true);
+        rays.update(src, normals, tgt);
+        out[static_cast<std::size_t>(s.patch)] = rays.srcLocalTgtFaces();
+        out[static_cast<std::size_t>(s.nbrPatch)] = rays.tgtLocalSrcFaces();
+    }
+    return out;
 }
 
 }  // namespace vela::ncc
