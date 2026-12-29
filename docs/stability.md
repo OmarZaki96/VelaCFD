@@ -71,8 +71,9 @@ compare with a particular OpenFOAM build. Leave them unset:
 ## Debug
 
 `VELA_*_DEBUG*`, `VELA_WRAP_*`, `VELA_DM_*`, `VELA_PHC_SKEWDBG`,
-`VELA_POISON_ALLOC`, `VELA_DEBUG_WAVES`, `VELA_HOST_SCOPE_REPORT` and
-`VELA_ZONE_DEBUG` print or dump internals. They can change at any time.
+`VELA_POISON_ALLOC`, `VELA_DEBUG_WAVES`, `VELA_DEVICE_CHECK`,
+`VELA_DEVICE_CHECK_LOG`, `VELA_HOST_SCOPE_REPORT` and `VELA_ZONE_DEBUG`
+print or dump internals. They can change at any time.
 
 ## Keeping this page current
 

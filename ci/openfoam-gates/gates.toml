@@ -2615,6 +2615,13 @@ script = "tests/compressible/overset_validation.sh"
 estimate = 240
 
 [[gate]]
+name = "overRhoSimpleV2412"
+title = "overRhoSimpleFoam v2412 (hotCylinder with a relaxed density) vs stored v2412 results"
+shard = "compressible-2"
+script = "tests/compressible/over_rho_simple_v2412_validation.sh"
+estimate = 15
+
+[[gate]]
 name = "oversetV2412"
 title = "OpenFOAM v2412 overset solvers (overLaplacian, overPimple, overInter, overInterPhaseChange, overCompressibleInter, overRho, overBuoyant) against stored v2412 results"
 shard = "multiphase-b"

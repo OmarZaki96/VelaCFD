@@ -26,6 +26,12 @@
 # VELA_ISAT_STORED=1 runs only the v2412 case and its control, without
 # OpenFOAM (GPU machines): VelaCFD's utilities prepare it, and the tutorials
 # come from Ubuntu's openfoam-examples package when they are not installed.
+# GPU builds use another ordering in the preconditioners, and this case then
+# takes 2 decisions differently from step 6 on (3e-2 of H2O2), as a CPU run
+# with that ordering (VELA_NATURAL_DIC=0) does. OpenFOAM v2412 moves as much
+# itself: 1 decision and 7e-3 of HO2 with the diagonal preconditioner, 201
+# and 4e-1 with solver tolerances of 1e-16. This mode allows 5 decisions and
+# 0.1; its control is 4.5e-1 off.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/combustion/isat_validation.sh <build-dir> [work-dir]
 
@@ -43,6 +49,8 @@ export VELA_SOLVER_SELECTION=${VELA_SOLVER_SELECTION:-exact}
 CASE="$HERE/isat_case.py"
 STORED="$HERE/data/isat/dlr2412.json.gz"
 TOL=${VELA_ISAT_TOL:-1e-6}
+ALLOWED=0
+if [ "${VELA_ISAT_STORED:-0}" = 1 ]; then TOL=0.1; ALLOWED=5; fi
 
 TUT=""
 EXAMPLES=""
@@ -106,11 +114,11 @@ fi
 fail=0
 check() {  # title vela-case reference [first]
     echo "== $1"
-    python3 "$CASE" compare "$WORK/$2" "$3" "$TOL" ${4:+"$4"} || fail=1
+    python3 "$CASE" compare "$WORK/$2" "$3" "$TOL" "${4:-0}" "$ALLOWED" || fail=1
 }
 mustFail() {  # title vela-case reference
     local out
-    if out=$(python3 "$CASE" compare "$WORK/$2" "$3" "$TOL"); then
+    if out=$(python3 "$CASE" compare "$WORK/$2" "$3" "$TOL" 0 "$ALLOWED"); then
         echo "  must-fail control ($1): PASSED the check, so the gate cannot see the change"; fail=1
     elif grep -q "  FAILED$" <<< "$out"; then
         echo "  must-fail control ($1): detected (as required)"
@@ -170,4 +178,8 @@ if [ "$fail" -ne 0 ]; then
     echo "isat validation: FAILED"
     exit 1
 fi
-echo "isat validation: VelaCFD's table takes OpenFOAM's decision in every cell"
+if [ "$STORED_ONLY" = 1 ]; then
+    echo "isat validation: the stored v2412 case is within its limits"
+else
+    echo "isat validation: VelaCFD's table takes OpenFOAM's decision in every cell"
+fi

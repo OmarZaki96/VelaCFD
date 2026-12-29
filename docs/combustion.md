@@ -266,20 +266,24 @@ start temperature is changed by 1e-12.
 
 Speed: the table is searched and filled cell by cell on one host thread, while
 the chemistry without a table, with or without reduction, is solved in one
-batch on the GPU (or on all CPU threads). The table is still faster there.
+batch on the GPU (or on all CPU threads). The table is still faster than direct
+chemistry there, but not always than reduction alone.
 Wall-clock seconds per time step of the whole solver on a methane
 counterflow flame (GRI-Mech species subset, 36 species, the tutorials'
 tolerance 3e-3, double precision, RTX 4090; early and late in the run):
 
-| Mesh | Steps | No table | ISAT | DAC reduction and ISAT |
-|---|---:|---:|---:|---:|
-| 64 x 64 | 40 | 0.068, 0.082 | 0.020, 0.023 | 0.016, 0.023 |
-| 200 x 200 | 16 | 0.344, 0.305 | 0.069, 0.093 | 0.066, 0.086 |
+| Mesh | Steps | Direct | DAC reduction | ISAT | DAC and ISAT |
+|---|---:|---:|---:|---:|---:|
+| 64 x 64 | 40 | 0.080, 0.096 | 0.068, 0.099 | 0.039, 0.055 | 0.032, 0.052 |
+| 200 x 200 | 16 | 0.370, 0.376 | 0.147, 0.201 | 0.173, 0.252 | 0.159, 0.238 |
 
-So the table makes these steps 3.3 to 5 times shorter on this GPU, and 7 to 9
-times on four CPU cores (64 x 64, 12 steps). Reduction alone
-takes as long as no reduction there (about 0.30 seconds per step early and 0.23
-late, medians of four runs): for this mechanism it saves no time without a table.
+The table runs on the host, so its speed depends on the CPU beside the GPU:
+here it makes the steps 1.5 to 2.1 times shorter, and on another machine with
+the same GPU 3.3 to 5 times (0.020 and 0.023 seconds at 64 x 64, 0.069 and
+0.093 at 200 x 200). On four CPU cores it is 7 to 9 times (64 x 64, 12 steps).
+Reduction alone takes about as long as direct chemistry at 64 x 64, on the GPU
+and on four CPU cores (0.30 seconds per step early and 0.23 late there,
+medians of four runs), and about half as long at 200 x 200 on the GPU.
 
 The table trades accuracy for that speed. At 64 x 64 the temperature after 40
 steps is up to 320 K from the run without a table, where a cell ignites at

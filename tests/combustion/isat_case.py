@@ -7,11 +7,12 @@
       fixed steps written every step in full precision, upwind convection,
       tight linear solvers and a tight ODE tolerance; banner 2412 makes it a
       v2412 case.
-  isat_case.py compare <vela> <reference> <tolerance> [first]
+  isat_case.py compare <vela> <reference> <tolerance> [first] [allowed]
       <reference>: a case directory or a file written by store. Every step's
       TabulationResults (from step <first> on) must be the same in every cell
       and every specie, T and Qdot (a stored reference: the fields it holds)
-      within <tolerance> of the field's largest value. Decomposed cases are
+      within <tolerance> of the field's largest value; <allowed> decisions may
+      differ (default 0). Decomposed cases are
       compared processor by processor.
   isat_case.py store <case> <file.json.gz>
 """
@@ -140,7 +141,7 @@ def compare_stored(v, file):
     return steps, off, where, worst, who, count
 
 
-def compare(v, ref, tol, first=0.0):
+def compare(v, ref, tol, first=0.0, allowed=0):
     if os.path.isfile(ref):
         parts = [("", compare_stored(v, ref))]
     elif os.path.isdir(f"{ref}/processor0"):
@@ -150,7 +151,7 @@ def compare(v, ref, tol, first=0.0):
         parts = [("", compare_dirs(v, ref, first))]
     ok = True
     for name, (steps, off, where, worst, who, count) in parts:
-        good = steps > 0 and off == 0 and worst <= tol
+        good = steps > 0 and off <= allowed and worst <= tol
         ok = ok and good
         print(f"  {name}{steps} steps, OpenFOAM added/grew/retrieved {'/'.join(map(str, count))}; "
               f"decisions that differ: {off}{f' (first at {where})' if off else ''}; "
@@ -176,7 +177,8 @@ def main():
     elif what == "store":
         store(*args)
     elif what == "compare":
-        sys.exit(0 if compare(args[0], args[1], float(args[2]), float(args[3]) if len(args) > 3 else 0.0) else 1)
+        sys.exit(0 if compare(args[0], args[1], float(args[2]), float(args[3]) if len(args) > 3 else 0.0,
+                             int(args[4]) if len(args) > 4 else 0) else 1)
     else:
         raise SystemExit(__doc__)
 
