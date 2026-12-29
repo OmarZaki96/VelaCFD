@@ -3705,6 +3705,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         // (v2412: the cells are split on those points; the processors get
         // the constant points in constant and these at their time.)
         std::string pointsInstance;
+        // v2412: a complete mesh at that time (PDRMesh writes its baffled
+        // mesh to 0/polyMesh): the processors' meshes go to their time too.
+        std::string facesInstance;
         std::vector<Vec3> constantPoints;
         if (!load && !hooks) {
             const StartTime st = startTimeOf(control, a.caseDir);
@@ -3723,12 +3726,17 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 if (!esi24)
                     io::refuse(tool, "a mesh with points at time " + pointsInstance +
                                          " (moved points are decomposed only for OpenFOAM v2412 cases)");
-                if (fs::exists(root / pointsInstance / rdir / "polyMesh" / "faces", ec))
-                    io::refuse(tool, "a mesh with a changed topology at time " + pointsInstance);
+                if (fs::exists(root / pointsInstance / rdir / "polyMesh" / "faces", ec)) {
+                    facesInstance = pointsInstance;
+                    pointsInstance.clear();
+                }
             }
         }
+        setDecomposeMeshInstance2412(facesInstance.empty() ? std::string("constant") : facesInstance);
         const PolyMesh mesh = [&] {
-            PolyMesh m = io::readPolyMesh(io::polyMeshDir(a.caseDir, a.region), &extras);
+            PolyMesh m = io::readPolyMesh(facesInstance.empty() ? io::polyMeshDir(a.caseDir, a.region)
+                                                                : (root / facesInstance / rdir / "polyMesh").string(),
+                                          &extras);
             if (!pointsInstance.empty()) {
                 std::vector<Vec3> moved =
                     io::readPoints((root / pointsInstance / rdir / "polyMesh" / "points").string());
@@ -3903,9 +3911,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     for (const char* stage : {"add", "apply"})
                         for (const io::Entry* e : cd->entries()) {
                             (void)e;
-                            std::cout << "refinementHistory " << stage
-                                      << " : reading refinementHistory from time \"constant\"\nrefinementHistory "
-                                      << stage << " : adding refinementHistory \n";
+                            std::cout << "refinementHistory " << stage << " : reading refinementHistory from time \""
+                                      << (facesInstance.empty() ? std::string("constant") : facesInstance)
+                                      << "\"\nrefinementHistory " << stage << " : adding refinementHistory \n";
                         }
                 }
             } else if (!esi24) {
@@ -4049,12 +4057,13 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                               << "\" for use in manual decomposition.\n";
             }
 
-            const std::string loc = "constant" + rsuf + "/polyMesh";
+            const std::string meshInst = facesInstance.empty() ? std::string("constant") : facesInstance;
+            const std::string loc = meshInst + rsuf + "/polyMesh";
             std::size_t totalProcFaces = 0, maxCells = 0, totalProcPatches = 0, maxProcPatches = 0, maxProcFaces = 0;
             for (int p = 0; p < nProcs; ++p) {
                 const ProcMesh& pm = procs[p];
                 const fs::path dir = root / ("processor" + std::to_string(p));
-                const fs::path pmDir = dir / "constant" / rdir / "polyMesh";
+                const fs::path pmDir = dir / meshInst / rdir / "polyMesh";
                 if (pointsInstance.empty()) {
                     io::writePolyMesh(pm.mesh, pmDir.string(), opts, &pm.extras, loc);
                 } else {
@@ -4235,7 +4244,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             if (hooks && hooks->meshesWritten) hooks->meshesWritten(mesh, extras, cellProc, procs);
 
             // Sets.
-            const fs::path setsDir = fs::path(io::polyMeshDir(a.caseDir, a.region)) / "sets";
+            const fs::path setsDir = (facesInstance.empty() ? fs::path(io::polyMeshDir(a.caseDir, a.region))
+                                                            : root / facesInstance / rdir / "polyMesh") /
+                                     "sets";
             if (!a.noSets && fs::is_directory(setsDir, ec)) {
                 for (const auto& e : fs::directory_iterator(setsDir, ec)) {
                     if (!e.is_regular_file()) continue;
@@ -4262,8 +4273,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                             if (it != back.end()) out.push_back(it->second);
                         }
                         std::sort(out.begin(), out.end());
-                        const fs::path d =
-                            root / ("processor" + std::to_string(p)) / "constant" / rdir / "polyMesh/sets";
+                        const fs::path d = root / ("processor" + std::to_string(p)) /
+                                           (facesInstance.empty() ? std::string("constant") : facesInstance) / rdir /
+                                           "polyMesh/sets";
                         fs::create_directories(d, ec);
                         if (esi24) {
                             // v2412: the processor set is a HashSet sized for
@@ -5432,6 +5444,15 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
         const bool esi24r = !io::foundationDialect() && io::esiVersion() >= 2412 && !hooks;
         // Coded patch field libraries each processor's Time has loaded.
         std::map<int, std::set<std::string>> codedSeen;
+        // v2412: processor meshes only at a time (decomposePar of a mesh in
+        // 0/polyMesh, PDRMesh's baffles): the earliest of them.
+        if (esi24r && !io::fileExists(procMeshDir(0) + "/faces") && !io::fileExists(procMeshDir(0) + "/faces.gz")) {
+            for (const auto& ti : io::listTimes(procDir(0).string()))
+                if (io::fileExists((procDir(0) / ti.name / rdir / "polyMesh/faces").string())) {
+                    meshInst = ti.name;
+                    break;
+                }
+        }
         if (!of13) readMeshes();
         if (of13) {
             if (a.noFields) std::cout << "Skipping reconstructing fields\n\n";

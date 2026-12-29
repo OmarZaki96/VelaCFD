@@ -598,6 +598,8 @@ void addGeometric2412(const io::Dictionary& c, const io::Dictionary& cc, const s
     cs.addLog += log.str();
 }
 
+std::string decomposeMeshInstance2412 = "constant";
+
 ConstraintSet readConstraints2412(const io::Dictionary& dict, const std::string& caseDir, const PolyMesh& mesh,
                                   const MeshGeometry& geo, const io::MeshExtras* extras) {
     ConstraintSet cs;
@@ -632,9 +634,10 @@ ConstraintSet readConstraints2412(const io::Dictionary& dict, const std::string&
         else if (type == "preserveBaffles")
             std::cout << "preserveBaffles : setting constraints to preserve baffles\n";
         if (type == "refinementHistory") {
-            cs.addLog += "refinementHistory : reading refinementHistory from time \"constant\"\n";
-            if (io::fileExists((fs::path(caseDir) / "constant/polyMesh/refinementHistory").string()) ||
-                io::fileExists((fs::path(caseDir) / "constant/polyMesh/refinementHistory.gz").string()))
+            cs.addLog +=
+                "refinementHistory : reading refinementHistory from time \"" + decomposeMeshInstance2412 + "\"\n";
+            const fs::path rh = fs::path(caseDir) / decomposeMeshInstance2412 / "polyMesh/refinementHistory";
+            if (io::fileExists(rh.string()) || io::fileExists(rh.string() + ".gz"))
                 io::refuse("decomposePar", "refinementHistory constraint with a refinement history");
             continue;  // no history: nothing constrained
         }
@@ -1278,5 +1281,7 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
     }
     return out;
 }
+
+void setDecomposeMeshInstance2412(const std::string& instance) { decomposeMeshInstance2412 = instance; }
 
 }  // namespace vela::utilities

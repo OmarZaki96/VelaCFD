@@ -33,7 +33,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/decomposePar2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="cyclic zones region regions collated coded expr func1"
+CASES="cyclic zones region regions collated coded expr func1 timeMesh"
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/control" 2.51
@@ -93,6 +93,33 @@ for name, old, new in (
     assert old in t, (name, old)
     open(p, "w").write(t.replace(old, new))
 EOF
+
+# "timeMesh": "cyclic" without its cloud and finite-area mesh, the mesh
+# also in 0/polyMesh (its points stretched in x, a cellSet in its sets), as
+# PDRMesh leaves a case: the processors get that mesh, in their 0/polyMesh.
+cp -r "$WORK/cases/cyclic" "$WORK/cases/timeMesh"
+rm -f "$WORK/cases/timeMesh/faMesh"
+cat > "$WORK/cases/timeMesh/post.py" << 'PYEOF'
+import os
+import re
+import shutil
+
+shutil.copytree("constant/polyMesh", "0/polyMesh")
+src = open("0/polyMesh/points").read()
+m = re.search(r"\n(\d+)\n\(\n", src)
+n = int(m.group(1))
+lines = src[m.end():].split("\n")
+pts = []
+for line in lines[:n]:
+    x, y, z = (float(v) for v in line.strip("()").split())
+    pts.append("(%.10g %.10g %.10g)" % (1.5 * x, y, z))
+head = src[:m.start()].replace('"constant/polyMesh"', '"0/polyMesh"')
+open("0/polyMesh/points", "w").write(head + "\n%d\n(\n" % n + "\n".join(pts) + "\n" + "\n".join(lines[n:]))
+os.makedirs("0/polyMesh/sets", exist_ok=True)
+open("0/polyMesh/sets/someCells", "w").write(
+    "FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       cellSet;\n"
+    "    location    \"0/polyMesh/sets\";\n    object      someCells;\n}\n\n5\n(\n0\n3\n7\n12\n20\n)\n")
+PYEOF
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     BLOCK=(blockMesh); DECOMPOSE=(decomposePar); FAMESH=(makeFaMesh)

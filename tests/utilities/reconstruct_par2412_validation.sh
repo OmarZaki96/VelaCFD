@@ -35,7 +35,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/reconstructPar2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES=${RECONSTRUCT_PAR2412_CASES:-"cyclic region regions collated coded collisions moved"}
+CASES=${RECONSTRUCT_PAR2412_CASES:-"cyclic region regions collated coded collisions moved timeMesh"}
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases"
 mkdir -p "$WORK/control"
@@ -46,6 +46,27 @@ cp -r "$WORK/cases/region" "$WORK/cases/coded"
 # several entries, components written as -0).
 cp -r "$WORK/cases/cyclic" "$WORK/cases/collisions"
 cp -r "$WORK/cases/cyclic" "$WORK/cases/moved"
+# "timeMesh": "cyclic" without its cloud and finite-area mesh, the mesh in
+# 0/polyMesh too (its points stretched in x), as PDRMesh leaves a case: the
+# processors' meshes are only in their 0/polyMesh.
+cp -r "$WORK/cases/cyclic" "$WORK/cases/timeMesh"
+rm -f "$WORK/cases/timeMesh/faMesh"
+cat > "$WORK/cases/timeMesh/post.py" << 'PYEOF'
+import re
+import shutil
+
+shutil.copytree("constant/polyMesh", "0/polyMesh")
+src = open("0/polyMesh/points").read()
+m = re.search(r"\n(\d+)\n\(\n", src)
+n = int(m.group(1))
+lines = src[m.end():].split("\n")
+pts = []
+for line in lines[:n]:
+    x, y, z = (float(v) for v in line.strip("()").split())
+    pts.append("(%.10g %.10g %.10g)" % (1.5 * x, y, z))
+head = src[:m.start()].replace('"constant/polyMesh"', '"0/polyMesh"')
+open("0/polyMesh/points", "w").write(head + "\n%d\n(\n" % n + "\n".join(pts) + "\n" + "\n".join(lines[n:]))
+PYEOF
 cat >> "$WORK/cases/collisions/post.py" << 'PYEOF'
 
 
@@ -124,6 +145,7 @@ run() {  # case dir, extra shift
         "${DECOMPOSE[@]}" "${args[@]}" > log.decomposePar 2>&1) || return 1
     later "$1" "$2"
     [ "$(basename "$1")" != moved ] || moved "$1"
+    [ "$(basename "$1")" != timeMesh ] || rm -rf "$1"/processor*/0.25/polyMesh
     if [ "$(basename "$1")" = coded ]; then
         coded "$1"
         if [ "${MAKE_REFERENCE:-}" = 1 ]; then
