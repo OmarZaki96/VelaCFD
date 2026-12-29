@@ -674,6 +674,17 @@ private:
     void constrainPoints(const PolyMesh& mesh, const MeshGeometry& pg);
     std::vector<Vec3> layeredPoints(const PolyMesh& mesh);
 
+    // The mesh the wall-distance wave runs on: this mesh with the listed
+    // patches made walls and the other walls plain patches. Kept between
+    // moves (only its points change), so a move copies the points only.
+    const PolyMesh& waveMesh(const Diffusivity& d, const PolyMesh& mesh) const;
+    struct WaveMesh {
+        const Diffusivity* d = nullptr;
+        std::uint64_t topology = ~std::uint64_t(0);
+        PolyMesh mesh;
+    };
+    mutable WaveMesh waveMesh_;
+
     const fv::FvContext& ctx_;
     const FvMesh* diffFv_ = nullptr;
     std::vector<Patch> diffPatches_;
@@ -1826,6 +1837,34 @@ void LaplacianMotionImpl<T>::updatePointBoundary(double t, double deltaT, const 
 }
 
 template <class T>
+const PolyMesh& LaplacianMotionImpl<T>::waveMesh(const Diffusivity& d, const PolyMesh& mesh) const {
+    WaveMesh& w = waveMesh_;
+    const std::uint64_t topology = ctx_.mesh().topologyVersion();
+    const bool same =
+        w.d == &d && w.topology == topology && w.mesh.nCells == mesh.nCells && w.mesh.owner == mesh.owner &&
+        w.mesh.neighbour == mesh.neighbour && w.mesh.faceOffsets == mesh.faceOffsets &&
+        w.mesh.faceVertices == mesh.faceVertices && w.mesh.patches.size() == mesh.patches.size() &&
+        std::equal(
+            mesh.patches.begin(), mesh.patches.end(), w.mesh.patches.begin(),
+            [](const Patch& a, const Patch& b) { return a.name == b.name && a.start == b.start && a.size == b.size; });
+    if (same) {
+        w.mesh.points = mesh.points;
+        return w.mesh;
+    }
+    w.mesh = mesh;
+    for (Patch& p : w.mesh.patches) {
+        const bool sel = std::find(d.patches.begin(), d.patches.end(), p.name) != d.patches.end();
+        if (sel)
+            p.type = "wall";
+        else if (p.type == "wall")
+            p.type = "patch";
+    }
+    w.d = &d;
+    w.topology = topology;
+    return w.mesh;
+}
+
+template <class T>
 std::vector<scalar> LaplacianMotionImpl<T>::diffusivityValues(const Diffusivity& d, const PolyMesh& meshIn,
                                                               const MeshGeometry& pg) const {
     PolyMesh coupledCopy;
@@ -1908,14 +1947,7 @@ std::vector<scalar> LaplacianMotionImpl<T>::diffusivityValues(const Diffusivity&
         // exact near-wall values (cells and boundary faces; the listed
         // patches' faces get SMALL), interpolated linearly to the internal
         // faces.
-        PolyMesh m = mesh;
-        for (Patch& p : m.patches) {
-            const bool sel = std::find(d.patches.begin(), d.patches.end(), p.name) != d.patches.end();
-            if (sel)
-                p.type = "wall";
-            else if (p.type == "wall")
-                p.type = "patch";
-        }
+        const PolyMesh& m = waveMesh(d, mesh);
         // OpenFOAM 13 (fvPatchDistWave::calculate) takes the wave's cell
         // distances without the near-wall correction, and the boundary faces
         // their owner cell's (zeroGradient y).
@@ -1942,14 +1974,7 @@ std::vector<scalar> LaplacianMotionImpl<T>::diffusivityValues(const Diffusivity&
         // FaceCellWave from the listed patches' face centres (no wall
         // correction): the wave's own face distance, except on the listed
         // patches' faces, which take their owner cell's (OpenFOAM v1912).
-        PolyMesh m = mesh;
-        for (Patch& p : m.patches) {
-            const bool sel = std::find(d.patches.begin(), d.patches.end(), p.name) != d.patches.end();
-            if (sel)
-                p.type = "wall";
-            else if (p.type == "wall")
-                p.type = "patch";
-        }
+        const PolyMesh& m = waveMesh(d, mesh);
         const models::WallDistance y = models::meshWaveWallDistance(m, pg, false, cp.empty() ? nullptr : &cp);
         for (std::size_t f = 0; f < nF; ++f) v[f] = scalar(1) / y.faces[f];
         for (std::size_t pi = 0; pi < m.patches.size(); ++pi) {
