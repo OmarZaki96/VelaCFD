@@ -1,1 +1,0 @@
-- `vela viewFactorsGen` follows OpenFOAM v2412 on v2412 cases: no face agglomeration needed, v2412's ray test, its contour-integral view factors for close faces, and its file layouts. The externalSolarLoad and multiRegionHeaterRadiation tutorials get v2412's files.

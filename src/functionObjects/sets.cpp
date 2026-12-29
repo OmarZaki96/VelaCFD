@@ -2557,6 +2557,8 @@ void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d)
                    d.path() + ": sampledTriSurfaceMesh source " + source + " is not implemented (cells, insideCells)");
     }
     const bool interpolate = d.getOrDefault<bool>("interpolate", false);
+    if (interpolate && parallel::nRanks() > 1)
+        io::refuse("functionObjects", d.path() + ": sampledTriSurfaceMesh with interpolate true in decomposed runs");
     if (interpolate && !io::v2412Dialect())
         io::refuse("functionObjects", d.path() + ": sampledTriSurfaceMesh with interpolate true");
     // v2412: faces whose nearest cell centre is maxDistance or farther away

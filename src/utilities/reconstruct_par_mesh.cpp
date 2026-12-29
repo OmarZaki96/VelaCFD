@@ -50,8 +50,8 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
-#include "vela/utilities/decompose_par.hpp"
 #include "vela/mesh/coupling.hpp"
+#include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/patch_entries.hpp"
 
 namespace vela::utilities {

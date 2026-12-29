@@ -6510,7 +6510,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 }
             }
             std::size_t esiFv = 0, esiPoint = 0;
-            std::vector<std::string> esiClouds;  // (in directory order, as v2412)
+            std::vector<std::string> esiClouds;
             if (esi24r) {
                 // What v2412 reconstructs that is not done here.
                 for (int p = 0; p < nProcs; ++p) {
@@ -6531,6 +6531,14 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                                 if (fs::exists(pm / "points", ec))
                                     io::refuse(tool, "lagrangian clouds on a moved mesh at time " + t);
                             }
+                }
+                // v2412 reconstructs the clouds in the order of its
+                // HashTable of them (filled from each processor's
+                // directory listing), not in directory order.
+                {
+                    FoamHashOrder order(128);
+                    for (const std::string& c : esiClouds) order.insert(c);
+                    esiClouds = order.keys();
                 }
                 if (!rdir.empty() && fs::is_directory(pt / "finite-area", ec))
                     for (const auto& e : fs::directory_iterator(pt / "finite-area", ec))

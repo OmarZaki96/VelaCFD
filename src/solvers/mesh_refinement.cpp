@@ -1446,9 +1446,11 @@ bool IncompressibleSolver::refineMesh() {
     // dynamicRefineFvMesh with motion solvers: before the motion of this
     // time step).
     const bool movingV2412 = motion_ && motion_->refining();
-    if (movingV2412)
+    if (movingV2412 && dist)
         refinement_->engine->hex().setPoints(
-            dist ? globalPoints(polyMesh_->points, refinement_->engine->hex().mesh().points) : polyMesh_->points);
+            gatherEnginePoints(polyMesh_->points, dist->pointAddr, refinement_->engine->hex().mesh().points.size()));
+    else if (movingV2412)
+        refinement_->engine->hex().setPoints(polyMesh_->points);
     else if (motion_)
         refinement_->engine->hex().setPoints(
             dist ? globalPoints(movedMesh_->points, refinement_->engine->hex().mesh().points) : movedMesh_->points);
@@ -1612,9 +1614,14 @@ bool IncompressibleSolver::refineMesh() {
             for (std::size_t k = 0; k < mine.size(); ++k) mine[k] = v[static_cast<std::size_t>(dist->pointAddr[k])];
             v = std::move(mine);
         };
-        // (v2412's moving refiner keeps the engine's points0 in dist.)
-        if (movingV2412) refinement_->points0 = dist->points0;
-        part(refinement_->points0);
+        if (movingV2412) {
+            // (the engine's points0, mapped above)
+            refinement_->points0.resize(dist->pointAddr.size());
+            for (std::size_t k = 0; k < dist->pointAddr.size(); ++k)
+                refinement_->points0[k] = dist->points0[static_cast<std::size_t>(dist->pointAddr[k])];
+        } else {
+            part(refinement_->points0);
+        }
         part(refinement_->bodyWeights);
         part(refinement_->bodyDisplacement);
         // Non-conformal couples: the rebuilt solver stitches the refined
