@@ -28,7 +28,8 @@
 #                 hierarchical on cavity (solved times with phi), pitzDaily,
 #                 channel395 (cyclics, zones) and a sheared 3D box; then
 #                 `vela reconstructPar` against reconstructPar on the
-#                 OpenFOAM-decomposed cavity
+#                 OpenFOAM-decomposed cavity; multiRegionHeater with
+#                 -allRegions and -region both ways
 #   map           `vela mapFields` (-consistent, and with mapFieldsDict) against mapFields (every
 #                 written field, compare_trees.py) for the three map
 #                 methods: a cavity solved on a strongly graded mesh onto
@@ -1130,6 +1131,45 @@ EOF
         fi
         if [ $ok = 1 ]; then echo "ok   $name (max $max cells of $total on 6)"; else echo "FAIL $name"; fail=1; fi
     done
+
+    # multiRegionHeater as its Allrun splits it (regions of regionProperties,
+    # each with its own system/<region>/decomposeParDict, heater's from its
+    # regions entry): -allRegions and -region, both ways, and a must-fail
+    # control with a different split of one region.
+    MRH="$TUT/heatTransfer/chtMultiRegionFoam/multiRegionHeater"
+    if [ -d "$MRH" ]; then
+        cp -r "$MRH" "$D/mrh"
+        (cd "$D/mrh" && blockMesh >log.blockMesh 2>&1 && topoSet >log.topoSet 2>&1 && cp -r 0.orig 0 &&
+            splitMeshRegions -cellZones -overwrite >log.split 2>&1) || { echo "FAIL decompose_allRegions: prep"; fail=1; }
+        for r in heater leftSolid rightSolid; do
+            (cd "$D/mrh/0/$r" && rm -f nut alphat epsilon k U p_rgh)
+        done
+        for r in bottomWater topAir heater leftSolid rightSolid; do
+            (cd "$D/mrh" && changeDictionary -region $r >log.changeDictionary.$r 2>&1) ||
+                { echo "FAIL decompose_allRegions: changeDictionary $r"; fail=1; }
+            # (scotch is a stub in the v1912 package)
+            sed -i 's/^method .*/method simple;/' "$D/mrh/system/$r/decomposeParDict"
+        done
+        sed -i 's/^method .*/method simple;/' "$D/mrh/system/decomposeParDict"
+        decompose_pair decompose_allRegions "$D/mrh" pass -allRegions
+        decompose_pair decompose_regionHeater "$D/mrh" pass -region heater
+        decompose_pair decompose_regionTopAir "$D/mrh" pass -region topAir
+        cp -r "$D/mrh" "$D/mrhBad"
+        sed -i 's/(2 2 1)/(4 1 1)/' "$D/mrhBad/system/topAir/decomposeParDict"
+        rm -rf "$WORK/decompose_allRegionsBad.of" "$WORK/decompose_allRegionsBad.vela"
+        cp -r "$D/mrh" "$WORK/decompose_allRegionsBad.of"
+        cp -r "$D/mrhBad" "$WORK/decompose_allRegionsBad.vela"
+        (cd "$WORK/decompose_allRegionsBad.of" && decomposePar -allRegions >log.decomposePar 2>&1)
+        (cd "$WORK/decompose_allRegionsBad.vela" && "$BUILD/vela" decomposePar -allRegions >log.decomposePar 2>&1)
+        if python3 "$TREES" "$WORK/decompose_allRegionsBad.of" "$WORK/decompose_allRegionsBad.vela" log.decomposePar \
+            0 0.orig constant system Allrun Allrun.pre Allclean README.txt >/dev/null 2>&1; then
+            echo "FAIL decompose_allRegionsBad: must-fail control passed"; fail=1
+        else
+            echo "ok   decompose_allRegionsBad (must-fail control failed as it should)"
+        fi
+        reconstruct_pair reconstruct_allRegions "$WORK/decompose_allRegions.of" -allRegions -withZero
+        reconstruct_pair reconstruct_regionHeater "$WORK/decompose_allRegions.of" -region heater -withZero
+    fi
 
     # Methods VelaCFD does not have must stop with the unsupported exit code.
     write_dpd "$D/box/system/decomposeParDict" metis "2 1 1"

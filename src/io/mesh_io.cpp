@@ -824,7 +824,16 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
         bool plain = g && g->isStream();
         if (plain)
             for (const Token& t : g->stream()) {
-                if (t.isWord() && t.text != "List<word>")
+                if (t.isWord() && !foundationDialect() && t.text.find('(') != std::string::npos) {
+                    // (A sized list read as one word: "1(empty)".)
+                    const auto open = t.text.find('('), close = t.text.rfind(')');
+                    if (close == std::string::npos || close < open) {
+                        plain = false;
+                        continue;
+                    }
+                    std::istringstream is(t.text.substr(open + 1, close - open - 1));
+                    for (std::string w; is >> w;) groups.push_back(w);
+                } else if (t.isWord() && t.text != "List<word>")
                     groups.push_back(t.text);
                 else if (!t.isLabel() && !t.isPunct('(') && !t.isPunct(')'))
                     plain = false;

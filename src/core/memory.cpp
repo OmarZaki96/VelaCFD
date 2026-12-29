@@ -1319,6 +1319,27 @@ void shareHostThreads(int processesOnNode) {
 #endif
 }
 
+std::string hostThreadsWarning(int processesOnNode) {
+#if defined(_OPENMP)
+    const int cores = omp_get_num_procs();
+    const int threads = omp_get_max_threads();
+    if (processesOnNode <= 1 || cores <= 0 || processesOnNode * threads <= cores) return {};
+    const char* set = std::getenv("OMP_NUM_THREADS");
+    return std::to_string(processesOnNode) + " processes on this machine with " + std::to_string(threads) +
+           " OpenMP thread" + (threads == 1 ? "" : "s") + " each" +
+           (set && *set ? " (OMP_NUM_THREADS=" + std::string(set) + ")" : std::string()) + " use " +
+           std::to_string(processesOnNode * threads) + " threads on " + std::to_string(cores) +
+           " cores: the processes wait on each other at every exchange and the run can be many times slower. " +
+           (processesOnNode > cores ? "Start at most " + std::to_string(cores) + " processes"
+                                    : "Unset OMP_NUM_THREADS, or set it to " +
+                                          std::to_string(std::max(1, cores / processesOnNode))) +
+           " (the results are the same either way)";
+#else
+    (void)processesOnNode;
+    return {};
+#endif
+}
+
 const char* backendName() {
 #if defined(VELA_ENABLE_CUDA)
     return "cuda";
