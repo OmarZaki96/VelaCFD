@@ -1327,7 +1327,9 @@ struct GAMGHierarchy::Level {
 
     // CPU builds, block-local Gauss-Seidel: each block's cells grouped by
     // colour (see CycleLevel::bgsStart), built for the colouring bgsColor.
-    std::vector<label> bgsStart, bgsCells;
+#if !defined(VELA_ENABLE_CUDA)
+    mem::KernelVector<label> bgsStart, bgsCells;
+#endif
     const label* bgsColor = nullptr;
     const void* bgsMaps = nullptr;
     label bgsN = -1, bgsNColors = -1;
@@ -2502,6 +2504,7 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
 #if !defined(VELA_ENABLE_CUDA)
         if (d.blockLocal) {
             const label n = A.addressing().nCells();
+            const mem::KernelAccess access(false);
             if (lev.bgsColor != d.color || lev.bgsMaps != lev.m.get() || lev.bgsN != n || lev.bgsNColors != d.nColors ||
                 lev.bgsStart.empty()) {
                 constexpr label B = BlockContext::maxThreads;

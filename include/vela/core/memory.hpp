@@ -3,7 +3,9 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdlib>
 #include <iosfwd>
+#include <new>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -52,6 +54,73 @@ TransferCounters& transferCounters();
 // the step's allocations then get the same addresses every time, so its
 // launch sequences repeat exactly and replay as graphs (autoGraphEnabled()).
 void orderFreeBlocks();
+
+// Arrays the host may use directly: for solvers whose own code loops over
+// fields on the host (adjointOptimisationFoam). In a CUDA build arrays are
+// then managed memory and the host waits for the device after every kernel, so
+// host loops see finished values; slower than device memory, but correct. Call
+// it once, before the first Array is made.
+extern bool hostVisibleArrays;
+void setHostVisibleArrays();
+
+// Debug check of the CPU backend (Linux): VELA_DEVICE_CHECK=1 makes it treat
+// memory as a GPU build does. Array memory lies in pages that only kernels and
+// the copies above may touch; any other access is a host loop using a device
+// pointer, which crashes on a GPU. With tests/tools/heap_guard.cpp preloaded,
+// kernels cannot touch memory from operator new either (a kernel using a host
+// pointer). The run goes on after a finding; at its end the distinct places
+// are listed on stderr and the exit status is 86. See docs/architecture.md.
+#if defined(VELA_ENABLE_CUDA)
+inline constexpr bool deviceCheckOn = false;
+class KernelAccess {
+public:
+    explicit KernelAccess(bool = true) {}
+};
+#else
+extern bool deviceCheckOn;
+void kernelAccessBegin(bool kernel);
+void kernelAccessEnd(bool kernel);
+// While alive the calling code is a kernel (true) or a host<->device copy.
+class KernelAccess {
+public:
+    explicit KernelAccess(bool kernel = true) : on_(deviceCheckOn), kernel_(kernel) {
+        if (on_) kernelAccessBegin(kernel_);
+    }
+    ~KernelAccess() {
+        if (on_) kernelAccessEnd(kernel_);
+    }
+    KernelAccess(const KernelAccess&) = delete;
+    KernelAccess& operator=(const KernelAccess&) = delete;
+
+private:
+    bool on_, kernel_;
+};
+// Allocator of the CPU kernels' own work space (thread partial sums, "shared
+// memory"), which is not host data for VELA_DEVICE_CHECK.
+template <class T>
+struct KernelAllocator {
+    using value_type = T;
+    KernelAllocator() = default;
+    template <class U>
+    KernelAllocator(const KernelAllocator<U>&) {}
+    T* allocate(std::size_t n) {
+        void* p = std::malloc(n * sizeof(T));
+        if (!p) throw std::bad_alloc();
+        return static_cast<T*>(p);
+    }
+    void deallocate(T* p, std::size_t) noexcept { std::free(p); }
+    template <class U>
+    bool operator==(const KernelAllocator<U>&) const {
+        return true;
+    }
+    template <class U>
+    bool operator!=(const KernelAllocator<U>&) const {
+        return false;
+    }
+};
+template <class T>
+using KernelVector = std::vector<T, KernelAllocator<T>>;
+#endif
 
 // Host execution of device code. Inside a HostScope, Array::data() returns
 // a host copy of the array (copied from the device at its first use in the

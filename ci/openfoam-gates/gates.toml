@@ -14,6 +14,8 @@
 #             cases) and VELA_SKIP_CASES (skip them): the last part of each
 #             split skips everything the other parts run, so a new case or
 #             group always runs somewhere.
+#             VELA_DEVICE_CHECK = "1" also fails the gate when host code uses
+#             device memory (docs/architecture.md); runs take 2 to 7 times longer
 #   estimate  seconds on a GitHub runner; longest gates start first
 #
 # Adding a gate: add a [[gate]] here (pick the shard with the least work).
@@ -192,6 +194,7 @@ name = "isat"
 title = "TDAC tabulation (ISAT) of v1912 and v2412 cases: every decision against OpenFOAM's"
 shard = "heat-a"
 script = "tests/combustion/isat_validation.sh"
+env = { VELA_DEVICE_CHECK = "1" }
 estimate = 90
 
 [[gate]]
@@ -1689,6 +1692,7 @@ name = "foundationSingleStep"
 title = "OpenFOAM 13 multicomponentFluid with infinitelyFastChemistry, buoyancy, fvDOM radiation and mixtureFraction soot against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_single_step_validation.sh"
+env = { VELA_DEVICE_CHECK = "1" }
 estimate = 1
 
 [[gate]]
@@ -1724,6 +1728,7 @@ name = "foundationRAS"
 title = "OpenFOAM 13 RAS turbulence in Foundation cases (kEpsilon, kOmegaSST, kOmega and v2f nutMaxCoeff bounds, SpalartAllmaras nut from the pre-solve fv1, realizableKE, decomposed kEpsilon and kOmegaSST, wall functions, stress form) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_ras_validation.sh"
+env = { VELA_DEVICE_CHECK = "1" }
 estimate = 1
 
 [[gate]]
