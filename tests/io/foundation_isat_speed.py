@@ -11,7 +11,7 @@ the 36-species GRI subset of OpenFOAM's DLR_A_LTS and SandiaD_LTS tutorials
 from Ubuntu's openfoam-examples package). It runs with no table and no mechanism
 reduction (batched on the GPU in a CUDA build), with DAC reduction, with the ISAT
 table, and with both (the last three solve on the host). Prints one line per run:
-seconds per step over the first and the last quarter of the steps, the
+wall-clock seconds per step over the first and the last quarter of the steps, the
 table's hits, and the largest temperature difference from the direct run.
 """
 import os
@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 from foundation_isat_case import BANNER, header, read
 
@@ -134,12 +135,15 @@ def main():
         dac, isat = MODES[mode]
         d = os.path.join(work, f"speed-{mode}-{n}")
         make(d, chemkin, vela, n, steps, dac, isat)
-        with open(os.path.join(d, "log.vela"), "w") as log:
-            r = subprocess.run([vela, "-case", d], stdout=log, stderr=subprocess.STDOUT)
-        if r.returncode:
-            print(f"SPEED {n}x{n} {mode}: failed", open(os.path.join(d, "log.vela")).read()[-600:])
+        clock, log = [], []  # wall-clock time at the end of each step
+        with subprocess.Popen([vela, "-case", d], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as run:
+            for line in run.stdout:
+                log.append(line)
+                if line.startswith("ExecutionTime ="):
+                    clock.append(time.monotonic())
+        if run.returncode:
+            print(f"SPEED {n}x{n} {mode}: failed", "".join(log)[-600:])
             continue
-        clock = [float(x) for x in re.findall(r"^ExecutionTime = (\S+)", open(os.path.join(d, "log.vela")).read(), re.M)]
         q = max(1, steps // 4)
         out = os.path.join(d, f"{steps}e-06" if steps < 10 else "%.8g" % (steps * 1e-6))
         T = read(os.path.join(out, "T"), n * n)
