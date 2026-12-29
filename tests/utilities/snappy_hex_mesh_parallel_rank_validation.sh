@@ -79,10 +79,17 @@ if [ -z "${MPIRUN:-}" ]; then
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
 fi
 CASES="nb bal h4 s3 local fsb gap zone fsz snap sfeat szb feat fsnap layers ltrunc"
+# v2606 cases (v2606 headers; their references from OpenFOAM v2606 with
+# MAKE_REFERENCE=2606): l26 is ltrunc, where v2606 combines the processor
+# copies of the displacement differently (setDisplacement's GREAT and
+# minMagSqrEqOp after the other patches' conditions, scaleMesh's
+# maxMagSqrEqOp on whole vectors).
+CASES26="l26"
+HDRV=v2412
 
 header() {  # object
     printf '%s\n' '/*--------------------------------*- C++ -*----------------------------------*\' \
-        '|  \\    /   O peration     | Version:  v2412                                 |' \
+        "|  \\\\    /   O peration     | Version:  $HDRV                                 |" \
         '\*---------------------------------------------------------------------------*/'
     printf 'FoamFile\n{\n    version 2.0;\n    format ascii;\n    class dictionary;\n    object %s;\n}\n' "$1"
 }
@@ -180,6 +187,7 @@ PY
 LIMITS="maxLocalCells 100000; maxGlobalCells 2000000; minRefinementCells 0;"
 setup() {  # case -> its directory, made
     local d=$WORK/$1
+    case $1 in *26) HDRV=v2606 ;; *) HDRV=v2412 ;; esac
     case $1 in
         nb) make_case "$d" 2 hierarchical "2 1 1" "$LIMITS maxLoadUnbalance 10;" ;;
         bal | control) make_case "$d" 2 hierarchical "2 1 1" "$LIMITS maxLoadUnbalance 0.10;" ;;
@@ -215,7 +223,7 @@ setup() {  # case -> its directory, made
                 -e 's/layers { }/layers { ball { nSurfaceLayers 3; } "walls.*" { nSurfaceLayers 2; } }/' \
                 "$d/system/snappyHexMeshDict"
             ;;
-        ltrunc)
+        ltrunc | l26)
             SNAP=true make_case "$d" 4 hierarchical "2 2 1" "$LIMITS"
             sed -i -e 's/addLayers false;/addLayers true;/' \
                 -e 's/layers { }/layers { ball { nSurfaceLayers 3; } "walls.*" { nSurfaceLayers 2; } }/' \
@@ -289,7 +297,8 @@ logpart() {  # log -> from "Create time", timings and the case path masked
     local dir
     dir=$(cd "$(dirname "$1")" && pwd)
     sed -n '/^Create time/,$p' "$1" | sed "s|$dir|CASE|g" |
-        sed -E 's/ in = [0-9.e+-]+ s(\.?)$/ in = T s\1/; s/^(ExecutionTime|ClockTime|TotalTime) = .*/\1 = T/'
+        sed -E 's/ in = [0-9.e+-]+ s(\.?)$/ in = T s\1/; s/^(ExecutionTime|ClockTime|TotalTime) = .*/\1 = T/' |
+        grep -v '^Memory per-node'  # (v2606; Vela leaves it out)
 }
 outputs() {  # case dir -> the processor polyMesh files (relative)
     (cd "$1" && find processor*/constant/polyMesh -type f | sort)
@@ -300,10 +309,12 @@ run() {  # tools prefix ("" for OpenFOAM), case dir
         $MPIRUN -np "$(nprocs "$2")" ${1}snappyHexMesh -parallel -overwrite > log.snappyHexMesh 2>&1)
 }
 
-if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    command -v snappyHexMesh > /dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
-    rm -rf "$REF" && mkdir -p "$REF"
-    for c in $CASES; do
+if [ -n "${MAKE_REFERENCE:-}" ]; then
+    command -v snappyHexMesh > /dev/null || { echo "OpenFOAM is not sourced"; exit 1; }
+    mkdir -p "$REF"
+    [ "$MAKE_REFERENCE" = 2606 ] && list=$CASES26 || list=$CASES
+    for c in $list; do
+        rm -rf "${REF:?}/$c"
         setup "$c"
         d=$WORK/$c R=$REF/$c
         mkdir -p "$R"
@@ -332,7 +343,7 @@ compare() {  # case dir, reference case
 
 V="$BUILD/vela "
 fail=0
-for c in $CASES; do
+for c in $CASES $CASES26; do
     setup "$c"
     if run "$V" "$WORK/$c" && compare "$WORK/$c" "$c"; then
         echo "PASS $c"
@@ -363,6 +374,12 @@ if VELA_SNAPPY_PARALLEL_SERIAL=1 run "$V" "$WORK/lcontrol" && compare "$WORK/lco
     echo "FAIL lcontrol (the serial approximation, with layers) matched"; fail=1
 else
     echo "lcontrol (the serial approximation, with layers) FAILED as expected"
+fi
+# (v2412's combination of the copies, the ltrunc run, is not v2606's)
+if compare "$WORK/ltrunc" l26 > /dev/null; then
+    echo "FAIL l26control (v2412's ltrunc mesh) matched v2606's"; fail=1
+else
+    echo "l26control (v2412's ltrunc mesh against v2606's) FAILED as expected"
 fi
 [ $fail = 0 ] && echo "snappyHexMeshParallelRank2412 validation PASSED" ||
     { echo "snappyHexMeshParallelRank2412 validation FAILED"; exit 1; }

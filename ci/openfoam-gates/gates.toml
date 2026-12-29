@@ -3234,7 +3234,7 @@ estimate = 1
 
 [[gate]]
 name = "snappyHexMeshParallelRank2412"
-title = "snappyHexMesh -parallel castellating on each processor (parallel refinement and gap refinement, faceZones and cellZones, snapping with zone baffles and implicit features, explicit feature-edge refinement and snapping, layer addition, load balancing with empty processors and final balancing with fvMeshDistribute's numbering, patch-face merging), hierarchical and simple, against OpenFOAM v2412's processor meshes and log"
+title = "snappyHexMesh -parallel castellating on each processor (parallel refinement and gap refinement, faceZones and cellZones, snapping with zone baffles and implicit features, explicit feature-edge refinement and snapping, layer addition, load balancing with empty processors and final balancing with fvMeshDistribute's numbering, patch-face merging), hierarchical and simple, against OpenFOAM v2412's processor meshes and log, and v2606's way of combining the processor copies of the displacement"
 shard = "utilities"
 script = "tests/utilities/snappy_hex_mesh_parallel_rank_validation.sh"
 estimate = 1

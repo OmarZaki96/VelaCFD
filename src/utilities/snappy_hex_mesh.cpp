@@ -7950,6 +7950,16 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             one(x.y, y.y);
             one(x.z, y.z);
         };
+        // scaleMesh's syncs: v2412 maxMagEqOp per component, v2606
+        // maxMagSqrEqOp<vector> (the larger vector whole).
+        const bool scaleSqrSync = !of13Mode() && !io::foundationDialect() && io::esiVersion() >= 2606;
+        auto scaleSyncEq = [&](Vec3& x, const Vec3& y) {
+            if (scaleSqrSync) {
+                if (dotV(y, y) > dotV(x, x)) x = y;
+            } else {
+                maxMagEq(x, y);
+            }
+        };
         auto minMagSqrEq = [](Vec3& x, const Vec3& y) {
             if (dotV(y, y) < dotV(x, x)) x = y;
         };
@@ -16159,17 +16169,22 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 minMagSync ? Vec3{kGreatSnap, kGreatSnap, kGreatSnap} : Vec3{0, 0, 0};
                 }
                 for (std::size_t i = 0; i < nPP; ++i) disp[static_cast<std::size_t>(pp.meshPoints[i])] = patchDisp[i];
-                if (cpl.par && minMagSync)
+                if (cpl.par && minMagSync) {
+                    // (v2606 setDisplacementPatchFields: the other patches'
+                    // conditions and the corner constraints first, then the
+                    // copies combined)
+                    slipPatches(disp, false);
                     cpl.procSync(
                         disp, nullptr,
                         [](Vec3& x, const Vec3& y) {
                             if (dotV(y, y) < dotV(x, x)) x = y;
                         },
                         Vec3{kGreatSnap, kGreatSnap, kGreatSnap});
-                else if (cpl.par)
-                    cpl.procSync(disp, nullptr, maxMagEq, Vec3{0, 0, 0});
-                cpl.syncVec(disp, maxMagEq);
-                slipPatches(disp, false);
+                } else {
+                    if (cpl.par) cpl.procSync(disp, nullptr, maxMagEq, Vec3{0, 0, 0});
+                    cpl.syncVec(disp, maxMagEq);
+                    slipPatches(disp, false);
+                }
                 for (std::size_t i = 0; i < nPP; ++i) patchDisp[i] = disp[static_cast<std::size_t>(pp.meshPoints[i])];
                 fixedVals = patchDisp;
             };
@@ -16215,7 +16230,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             auto modifyMotionPoints = [&](std::vector<Vec3>& newPts) { twoD.modify(mesh, edges, newPts); };
             // motionSmootherAlgo::scaleMesh.
             auto scaleMesh = [&](std::vector<label>& checkFaces, label nAllowable) {
-                cpl.syncVec(disp, maxMagEq);
+                cpl.syncVec(disp, scaleSyncEq);
                 std::cout << "Moving mesh using displacement scaling : min:"
                           << out.num(snappy_par::minD(*std::min_element(scale.begin(), scale.end())))
                           << (io::esiVersion() >= 2606 ? " max:" : "  max:")
@@ -16224,7 +16239,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::vector<Vec3> total(static_cast<std::size_t>(nP));
                 for (std::size_t q = 0; q < total.size(); ++q) total[q] = scale[q] * disp[q];
                 slipPatches(total, false);
-                cpl.syncVec(total, maxMagEq);
+                cpl.syncVec(total, scaleSyncEq);
                 {
                     std::vector<Vec3> newPts(total.size());
                     for (std::size_t q = 0; q < total.size(); ++q) newPts[q] = oldPoints[q] + total[q];
@@ -19301,7 +19316,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         ++nChanged;
                     }
                 }
-                std::cout << "Repatched " << nChanged << " faces in = " << timer.increment() << " s\n\n\n";
+                std::cout << "Repatched " << gsum(nChanged) << " faces in = " << timer.increment() << " s\n\n\n";
                 createBaffles(ownPatch, ownPatch);
             }
             {
@@ -20486,7 +20501,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const quality::Controls* layerQc = &qc;
                 quality::Controls relaxedQc;
                 auto scaleMesh = [&](std::vector<label>& checkFaces, label nAllowable) {
-                    layerCpl.syncVec(disp, maxMagEq);
+                    layerCpl.syncVec(disp, scaleSyncEq);
                     std::cout << "Moving mesh using displacement scaling : min:"
                               << out.num(snappy_par::minD(*std::min_element(scale.begin(), scale.end())))
                               << (io::esiVersion() >= 2606 ? " max:" : "  max:")
@@ -20494,7 +20509,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     std::vector<Vec3> total(static_cast<std::size_t>(nP));
                     for (std::size_t q = 0; q < total.size(); ++q) total[q] = scale[q] * disp[q];
                     slipOthers(total);
-                    layerCpl.syncVec(total, maxMagEq);
+                    layerCpl.syncVec(total, scaleSyncEq);
                     {
                         std::vector<Vec3> newPts(total.size());
                         for (std::size_t q = 0; q < total.size(); ++q) newPts[q] = oldPoints[q] + total[q];
@@ -20634,6 +20649,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         if (!of13)  // OpenFOAM 13 keeps the outward patch displacement
                             for (Vec3& d : patchDisp) d = -1.0 * d;
                         // motionSmootherAlgo::setDisplacement
+                        const bool layerMinMag = !of13 && !io::foundationDialect() && io::esiVersion() >= 2606;
                         if (me.coupled()) {
                             std::vector<char> isPP(static_cast<std::size_t>(nP), 0);
                             for (label q : pp.meshPoints) isPP[static_cast<std::size_t>(q)] = 1;
@@ -20642,15 +20658,28 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 for (label q : {pr.master, pr.slave})
                                     if (isPP[static_cast<std::size_t>(q)])
                                         disp[static_cast<std::size_t>(q)] = Vec3{0, 0, 0};
-                            // (the processor copies too: coupledPatch's points)
+                            // (the processor copies too: coupledPatch's points;
+                            // v2606 GREAT, combined with minMagSqrEqOp after
+                            // the other patches' conditions)
                             for (label q : layerCpl.procPts)
                                 if (isPP[static_cast<std::size_t>(q)])
-                                    disp[static_cast<std::size_t>(q)] = Vec3{0, 0, 0};
+                                    disp[static_cast<std::size_t>(q)] =
+                                        layerMinMag ? Vec3{1e15, 1e15, 1e15} : Vec3{0, 0, 0};
                         }
                         for (std::size_t i = 0; i < nPP; ++i)
                             disp[static_cast<std::size_t>(pp.meshPoints[i])] = patchDisp[i];
-                        layerCpl.syncVec(disp, maxMagEq);
-                        slipOthers(disp);
+                        if (layerMinMag && layerCpl.par) {
+                            slipOthers(disp);
+                            layerCpl.procSync(
+                                disp, nullptr,
+                                [](Vec3& x, const Vec3& y) {
+                                    if (dotV(y, y) < dotV(x, x)) x = y;
+                                },
+                                Vec3{1e15, 1e15, 1e15});
+                        } else {
+                            layerCpl.syncVec(disp, maxMagEq);
+                            slipOthers(disp);
+                        }
                         for (std::size_t i = 0; i < nPP; ++i)
                             patchDisp[i] = disp[static_cast<std::size_t>(pp.meshPoints[i])];
                         // medialAxisMeshMover::move
