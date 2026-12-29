@@ -2452,7 +2452,6 @@ SemiPermeableBaffleMassFractionPatchField::SemiPermeableBaffleMassFractionPatchF
     // OpenFOAM looks the sample patch up only when c is not zero.
     if (c_ == scalar(0)) return;
     if (samplePatch_.empty()) throw std::runtime_error(where + " with c != 0 needs samplePatch");
-    if (parallel::active()) io::refuse("semiPermeableBaffleMassFraction", where + " is supported in serial runs only");
     buildSampling();
 }
 
@@ -2467,6 +2466,7 @@ void SemiPermeableBaffleMassFractionPatchField::buildSampling() {
         throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": samplePatch " + samplePatch_ + " not found");
     const auto& Cf = ctx_.mesh().hostGeometry().faceCentres;
     const Patch& p = patches[patchi_];
+    bool remote = false;
     std::vector<label> nbr(static_cast<std::size_t>(p.size), -1);
     for (label i = 0; i < p.size; ++i) {
         const Vec3 x = Cf[p.start + i];
@@ -2478,7 +2478,19 @@ void SemiPermeableBaffleMassFractionPatchField::buildSampling() {
                 nbr[static_cast<std::size_t>(i)] = sp->start + j;
             }
         }
+        // Decomposed runs: the sampled face must be on this process. A
+        // coincident face here (the other side of the same baffle) is the
+        // nearest one anywhere, as OpenFOAM's global search would find.
+        if (parallel::active()) {
+            const scalar tol = scalar(1e-6) * mag(ctx_.mesh().hostGeometry().faceAreas[p.start + i]);
+            if (nbr[static_cast<std::size_t>(i)] < 0 || best > tol) remote = true;
+        }
     }
+    if (parallel::active() && parallel::any(remote))
+        io::refuse("semiPermeableBaffleMassFraction",
+                   "patch " + patchName(ctx_, patchi_) +
+                       ": semiPermeableBaffleMassFraction in a decomposed run with baffle sides on different "
+                       "processors (keep each baffle on one processor or run the case serially)");
     nbrFaces_.assign(nbr);
 }
 
@@ -2687,7 +2699,6 @@ SpecieTransferMassFraction13PatchField::SpecieTransferMassFraction13PatchField(c
     if (property != "massFraction") io::refuse("semiPermeableBaffleMassFraction", where + " with property " + property);
     phiYp_.resize(size_);
     if (c_ == scalar(0)) return;
-    if (parallel::active()) io::refuse("semiPermeableBaffleMassFraction", where + " is supported in serial runs only");
     const auto& patches = ctx.patches();
     const Patch& p = patches[patchi];
     if (p.type != "mappedWall" && p.type != "mappedPatch") throw std::runtime_error(where + " needs a mapped patch");
@@ -2701,6 +2712,7 @@ SpecieTransferMassFraction13PatchField::SpecieTransferMassFraction13PatchField(c
     // The patches of createBaffles coincide: the nearest neighbour face.
     const auto& Cf = ctx.mesh().hostGeometry().faceCentres;
     std::vector<label> nbr(static_cast<std::size_t>(p.size), -1);
+    bool remote = false;
     for (label i = 0; i < p.size; ++i) {
         const Vec3 x = Cf[p.start + i];
         scalar best = std::numeric_limits<scalar>::max();
@@ -2711,7 +2723,17 @@ SpecieTransferMassFraction13PatchField::SpecieTransferMassFraction13PatchField(c
                 nbr[static_cast<std::size_t>(i)] = sp->start + j;
             }
         }
+        // Decomposed runs: only a coincident face on this process (the
+        // other side of the same baffle), which a global search would find.
+        if (parallel::active() && (nbr[static_cast<std::size_t>(i)] < 0 ||
+                                   best > scalar(1e-6) * mag(ctx.mesh().hostGeometry().faceAreas[p.start + i])))
+            remote = true;
     }
+    if (parallel::active() && parallel::any(remote))
+        io::refuse("semiPermeableBaffleMassFraction",
+                   where +
+                       " in a decomposed run with baffle sides on different processors (keep each baffle on "
+                       "one processor or run the case serially)");
     nbrFaces_.assign(nbr);
 }
 
