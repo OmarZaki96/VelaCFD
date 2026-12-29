@@ -25,6 +25,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/inter_iso.hpp"
 #include "vela/thermo/thermo_kernels.hpp"
@@ -194,11 +195,9 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
         if (movingMesh || meshDynamic())
             io::refuse("compressibleInterIsoFoamDynamic",
                        "compressibleInterIsoFoam on a moving or refining mesh is not implemented yet");
-        if (parallel::nRanks() > 1)
-            io::refuse("compressibleInterIsoFoamParallel", "decomposed compressibleInterIsoFoam runs are not "
-                                                           "implemented yet");
         for (const Patch& p : polyMeshRef().patches) {
-            if (functionObjects::isCoupledPatchType(p.type))
+            // (processor patches: the isoAdvector exchanges across them.)
+            if (functionObjects::isCoupledPatchType(p.type) && p.type != "processor")
                 io::refuse("compressibleInterIsoFoamCoupled",
                            "compressibleInterIsoFoam with " + p.type + " patches is not implemented yet");
         }
@@ -335,6 +334,8 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
     if (isoAdvector) {
         refuseIsoContactAngle(isoControls_, *alpha1_);
         isoAdv_ = std::make_unique<fv::IsoAdvection>(polyMeshRef(), isoControls_);
+        if (parallel::nRanks() > 1)
+            isoAdv_->setProcessorPatches(parallel::processorPatches(polyMeshRef(), case_.meshExtras()));
         // createUf.H: Uf (read if present, else interpolate(U)), kept and
         // written on the static mesh for ddtCorr(U, Uf).
         staticUf_ = true;
@@ -702,7 +703,7 @@ void CompressibleInterSolver::updateViscosity() {
     // compressibleInterIsoFoam: alpha is advected without mixture.correct(),
     // so the mixture mu stays that of the last temperature equation (or of
     // the start) while nu = mu/rho takes the current density.
-    if (isoAdv_ && muMixI_.size() == nc) {
+    if (isoAdv_ && muMixI_.size() == mu_->internal().size()) {  // (with the ghost slots)
         const scalar* si = muMixI_.data();
         const scalar* sb = muMixB_.data();
         parallel_for(nc, VELA_LAMBDA(label i) { mi[i] = si[i]; });
@@ -710,6 +711,8 @@ void CompressibleInterSolver::updateViscosity() {
     } else {
         parallel_for(nc, VELA_LAMBDA(label i) { mi[i] = a1[i] * m1i[i] + a2[i] * m2i[i]; });
         parallel_for(nb, VELA_LAMBDA(label i) { mb[i] = a1b[i] * m1b[i] + a2b[i] * m2b[i]; });
+        // (the processor neighbours' values: the lagged copy keeps them too)
+        if (ctx_->nGhosts() > 0) mu_->updateGhosts();
         if (isoAdv_) {
             muMixI_ = mu_->internal().clone();
             muMixB_ = mu_->boundary().clone();

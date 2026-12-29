@@ -99,9 +99,9 @@ InterIsoSolver::InterIsoSolver(const std::string& caseDir, std::ostream& log)
     readTurbulenceDensity();
     createTurbulence(nullptr, !rhoVariable_);
     setupCorrectPhiAndMotion();
-    if (isoControls_.v2412 && parallel::nRanks() > 1)
+    if (isoControls_.v2412 && isoControls_.plicRDF && parallel::nRanks() > 1)
         io::refuse("isoAdvectionV2412",
-                   "the v2412 isoAdvection (reconstructionScheme) on decomposed meshes is "
+                   "the v2412 isoAdvection with reconstructionScheme plicRDF on decomposed meshes is "
                    "not implemented yet");
     refuseIsoContactAngle(isoControls_, *alpha1_);
     iso_ = std::make_unique<fv::IsoAdvection>(polyMeshRef(), isoControls_);

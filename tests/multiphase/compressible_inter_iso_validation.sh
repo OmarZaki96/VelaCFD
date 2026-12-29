@@ -286,6 +286,30 @@ for entry in "${cases[@]}"; do
     compare "$name" "$WORK/$name/$tEnd" "$REF/$name" "$dim" || fail=1
 done
 
+# iso2D and plic2D on 2 processors, reconstructed, against the same serial
+# reference, within the same tolerance. The interface crosses the processor
+# boundary, so the isoAdvector bounding sync and the gradAlpha point
+# stencil across processors are both used. Skipped where mpirun is missing.
+if command -v mpirun > /dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    for entry in "${cases[@]}"; do
+        read -r name dim scheme sub outer corr mom tEnd <<<"$entry"
+        [ "$dim" = 2 ] || continue
+        c="$WORK/${name}_np2"
+        rm -rf "${c:?}"; makeCase "$c" "$dim" "$scheme" "$sub" "$outer" "$corr" "$mom" "$tEnd"
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+            'numberOfSubdomains 2;' 'method simple;' 'coeffs { n (2 1 1); delta 0.001; }' > "$c/system/decomposeParDict"
+        if (cd "$c" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+            OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+            "$BUILD/vela" reconstructPar > log.reconstructPar 2>&1); then
+            compare "$name on 2 processors" "$c/$tEnd" "$REF/$name" "$dim" || fail=1
+        else
+            echo "$name on 2 processors: vela failed"; tail -20 "$c"/log.*; fail=1
+        fi
+    done
+fi
+
 rst=$WORK/restart2D
 rm -rf "${rst:?}"; mkdir -p "$rst"
 cp -r "$WORK/iso2D/constant" "$WORK/iso2D/system" "$WORK/iso2D/0.00015" "$rst/"

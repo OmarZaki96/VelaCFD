@@ -289,6 +289,17 @@ private:
     // plicGradAlpha: per cell the stencil (cells, then nCells + boundary
     // face index), the geometric directions.
     std::vector<label> stencilOffsets_, stencil_;
+    // Decomposed runs (zoneDistribute): the cells of other processors that
+    // share a point with each cell, as indices into remoteValues_ (the
+    // gathered values of every processor's cells at processor-boundary
+    // points, exportCells_ here), with their centres.
+    bool remoteStencil_ = false;
+    std::vector<label> remoteOffsets_, remoteRefs_;
+    std::vector<Vec3> remoteCentres_;  // per remoteRefs_ entry
+    std::vector<label> exportCells_;
+    std::vector<scalar> remoteValues_;
+    void buildRemoteStencil();
+    void gatherRemoteValues(const std::vector<scalar>& alpha);
     // v2412 zoneDistribute across cyclics: per cell its cyclic patches (as
     // face cells), each patch's separation (neighbour minus own), per patch
     // a flag per cell of being one of its face cells, and the cells

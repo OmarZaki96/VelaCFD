@@ -2286,9 +2286,9 @@ SetFlow::SetFlow(Host& host, std::string name, const io::Dictionary& dict)
         const auto& U = host.U();
         for (std::size_t i = 0; i < pl.size(); ++i) {
             const std::string& t = U.patchField(static_cast<label>(i)).type();
-            if (t != "zeroGradient" && t != "empty")
+            if (t != "zeroGradient" && t != "empty" && t != "processor")
                 io::refuse("functionObjects", dict.path() + ": setFlow mode " + mode + " with a " + t + " U patch (" +
-                                                  pl[i].name + "); zeroGradient and empty are implemented");
+                                                  pl[i].name + "); zeroGradient, empty and processor are implemented");
         }
     }
     if (log_) host.log() << name_ << ":\n    operating mode: " << mode << "\n\n";
@@ -2356,13 +2356,15 @@ void SetFlow::execute() {
         // (zeroGradient) patches, so only the cells matter.
         U.setInternal(Uc);
         U.correctBoundaryConditions();
+        if (ctx.nGhosts() > 0) U.updateGhosts();  // (setInternal zeroes them)
         std::vector<scalar> f(static_cast<std::size_t>(ctx.nFaces()), scalar(0));
+        // OpenFOAM's internal faces: processor faces are boundary faces there.
+        const label nif = host_.polyMesh().nInternalFaces();
         if (mode_ == Mode::rotation) {
             f = fv::fvc::flux(U).values().toHost();
         } else if (mode_ == Mode::vortex2D && io::v2412Dialect()) {
             // v2412: the field at the face centres, relative to origin on
             // the internal faces only (as vortex3D); R is not applied.
-            const label nif = ctx.nInternalFaces();
             for (std::size_t k = 0; k < f.size(); ++k) {
                 const Vec3 cf = geo.faceCentres[k];
                 const Vec3 d = static_cast<label>(k) < nif ? cf - origin_ : cf;
@@ -2397,7 +2399,6 @@ void SetFlow::execute() {
         } else {
             // The field at the face centres, relative to origin on the
             // internal faces only (v1912); R is not applied.
-            const label nif = ctx.nInternalFaces();
             for (std::size_t k = 0; k < f.size(); ++k) {
                 const Vec3 cf = geo.faceCentres[k];
                 const Vec3 d = static_cast<label>(k) < nif ? cf - origin_ : cf;
@@ -2417,6 +2418,7 @@ void SetFlow::execute() {
         for (auto& v : f) v = (reverse ? -v : v) * s;
         U.setInternal(Uc);
         U.correctBoundaryConditions();
+        if (ctx.nGhosts() > 0) U.updateGhosts();
         phi.values().assign(f);
     }
     if (log_) {

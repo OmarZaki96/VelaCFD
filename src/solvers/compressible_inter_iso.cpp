@@ -75,15 +75,28 @@ void CompressibleInterSolver::isoAlphaEqn(scalar dt) {
     const std::vector<scalar> divU = divUA.toHost();
 
     // Host copies in PolyMesh numbering.
+    // Coupled (processor) faces: the flux of their internal (ghost) copy,
+    // and alphaB = the neighbour (ghost) cell value, as interIsoFoam's.
+    const label nIntP = pm.nInternalFaces(), nIntFv = ctx.nInternalFaces();
     std::vector<scalar> alpha = alpha1_->internalToHost();
     alpha.resize(static_cast<std::size_t>(nCells));
-    const std::vector<scalar> alphaB = alpha1_->boundaryToHost();
+    std::vector<scalar> alphaB = alpha1_->boundaryToHost();
     std::vector<Vec3> U = U_->internalToHost();
     U.resize(static_cast<std::size_t>(nCells));
     const std::vector<Vec3> UB = U_->boundaryToHost();
     const std::vector<scalar> phiFv = phi_->values().toHost();
     std::vector<scalar> phi(static_cast<std::size_t>(pm.nFaces()), scalar(0));
-    for (std::size_t i = 0; i < phiFv.size(); ++i) phi[static_cast<std::size_t>(pf[i])] = phiFv[i];
+    for (std::size_t i = static_cast<std::size_t>(nIntFv); i < phiFv.size(); ++i)
+        phi[static_cast<std::size_t>(pf[i])] = phiFv[i];
+    for (std::size_t i = 0; i < static_cast<std::size_t>(nIntFv); ++i) phi[static_cast<std::size_t>(pf[i])] = phiFv[i];
+    if (nIntFv > nIntP) {
+        alpha1_->updateGhosts();
+        const std::vector<scalar> full = alpha1_->internal().toHost();
+        for (label i = nIntP; i < nIntFv; ++i) {
+            const std::size_t b = static_cast<std::size_t>(pf[static_cast<std::size_t>(i)] - nIntP);
+            alphaB[b] = full[static_cast<std::size_t>(nCells + i - nIntP)];
+        }
+    }
 
     // advect(Sp, Su + divU min(alpha1, 1)).
     for (std::size_t c = 0; c < Su.size(); ++c) Su[c] = Su[c] + divU[c] * std::min(alpha[c], scalar(1));
@@ -94,6 +107,7 @@ void CompressibleInterSolver::isoAlphaEqn(scalar dt) {
          << num(st.maxAfter) << "\n";
     alpha1_->setInternal(alpha);
     alpha1_->correctBoundaryConditions();
+    if (ctx.nGhosts() > 0) alpha1_->updateGhosts();  // (setInternal zeroes them)
 
     // alphaPhi10 = dVf/dt; rhoPhi = interpolate(rho1 - rho2) alphaPhi10 +
     // interpolate(rho2) phi.
@@ -117,6 +131,7 @@ void CompressibleInterSolver::isoAlphaEqn(scalar dt) {
             parallel_for(nc, VELA_LAMBDA(label c) { oi[c] = ai[c] - bi[c]; });
             parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = ab[b] - bb[b]; });
         }
+        if (ctx.nGhosts() > 0) dr.updateGhosts();
         const auto drf = fv::fvc::interpolate(dr);
         const auto r2f = fv::fvc::interpolate(r2);
         const fv::FvView v = ctx.view();
@@ -139,6 +154,7 @@ void CompressibleInterSolver::isoAlphaEqn(scalar dt) {
         parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { oi[c] = scalar(1.0) - ai[c]; });
         parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = scalar(1.0) - ab[b]; });
     }
+    if (ctx.nGhosts() > 0) alpha2_->updateGhosts();
     logPhaseFraction();
 }
 

@@ -6,11 +6,13 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <stdexcept>
 
 #include "../functionObjects/point_interpolation.hpp"
 #include "vela/core/host_parallel.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
 
 namespace vela::fv {
@@ -963,6 +965,96 @@ void IsoAdvection::setProcessorPatches(std::vector<parallel::ProcessorPatch> pat
     // patches (collective).
     if (parallel::nRanks() > 1)
         interp_ = std::make_unique<functionObjects::CellPointInterpolation>(mesh_, procPatches_);
+    // v2412 gradAlpha: the least-squares stencil reaches the cells of the
+    // other processors (collective).
+    if (parallel::nRanks() > 1 && controls_.v2412 && controls_.plicGradAlpha) buildRemoteStencil();
+}
+
+void IsoAdvection::buildRemoteStencil() {
+    for (const auto& p : procPatches_)
+        if (p.referPatch >= 0)
+            io::refuse("isoAdvectionGradAlpha",
+                       "reconstructionScheme gradAlpha with processorCyclic patches is not implemented yet");
+    const label nCells = mesh_.nCells, nPoints = mesh_.nPoints();
+    // The points on processor patches and the cells using them.
+    std::vector<char> procPoint(sz(nPoints), 0);
+    for (const auto& p : procPatches_)
+        for (label f = p.start; f < p.start + p.size; ++f) {
+            const label* v = mesh_.face(f);
+            for (label i = 0; i < mesh_.faceSize(f); ++i) procPoint[sz(v[i])] = 1;
+        }
+    std::vector<label> exportIndex(sz(nCells), -1);
+    exportCells_.clear();
+    std::vector<scalar> payload;  // per (point, cell): point x y z, export index, cell centre x y z
+    for (label c = 0; c < nCells; ++c) {
+        for (label k = cellPointOffsets_[sz(c)]; k < cellPointOffsets_[sz(c) + 1]; ++k) {
+            const label pt = cellPoints_[sz(k)];
+            if (!procPoint[sz(pt)]) continue;
+            if (exportIndex[sz(c)] < 0) {
+                exportIndex[sz(c)] = static_cast<label>(exportCells_.size());
+                exportCells_.push_back(c);
+            }
+            const Vec3& x = mesh_.points[sz(pt)];
+            const Vec3& cc = geo_.cellCentres[sz(c)];
+            payload.insert(payload.end(), {x.x, x.y, x.z, static_cast<scalar>(exportIndex[sz(c)]), cc.x, cc.y, cc.z});
+        }
+    }
+    std::vector<int> counts;
+    const std::vector<scalar> all = parallel::allGathervOf(payload, &counts);
+    const std::vector<long long> nExport = parallel::allGather(static_cast<long long>(exportCells_.size()));
+    std::vector<long long> exportOffset(nExport.size() + 1, 0);
+    for (std::size_t r = 0; r < nExport.size(); ++r) exportOffset[r + 1] = exportOffset[r] + nExport[r];
+    // Processor-boundary points are copied exactly by the decomposition:
+    // match them by their coordinates.
+    using Key = std::array<scalar, 3>;
+    std::map<Key, label> localPoint;
+    for (label pt = 0; pt < nPoints; ++pt)
+        if (procPoint[sz(pt)])
+            localPoint[Key{mesh_.points[sz(pt)].x, mesh_.points[sz(pt)].y, mesh_.points[sz(pt)].z}] = pt;
+    std::vector<std::vector<std::pair<label, Vec3>>> pointRemote(sz(nPoints));
+    const int me = parallel::myRank();
+    std::size_t off = 0;
+    for (std::size_t r = 0; r < counts.size(); ++r) {
+        const std::size_t n = static_cast<std::size_t>(counts[r]);
+        if (static_cast<int>(r) != me) {
+            for (std::size_t i = off; i + 7 <= off + n; i += 7) {
+                const auto it = localPoint.find(Key{all[i], all[i + 1], all[i + 2]});
+                if (it == localPoint.end()) continue;
+                const label ref = static_cast<label>(exportOffset[r] + static_cast<long long>(all[i + 3]));
+                pointRemote[sz(it->second)].push_back({ref, Vec3{all[i + 4], all[i + 5], all[i + 6]}});
+            }
+        }
+        off += n;
+    }
+    remoteOffsets_.assign(sz(nCells) + 1, 0);
+    remoteRefs_.clear();
+    remoteCentres_.clear();
+    std::vector<std::pair<label, Vec3>> cellRemote;
+    for (label c = 0; c < nCells; ++c) {
+        cellRemote.clear();
+        for (label k = cellPointOffsets_[sz(c)]; k < cellPointOffsets_[sz(c) + 1]; ++k) {
+            const label pt = cellPoints_[sz(k)];
+            if (procPoint[sz(pt)])
+                cellRemote.insert(cellRemote.end(), pointRemote[sz(pt)].begin(), pointRemote[sz(pt)].end());
+        }
+        std::sort(cellRemote.begin(), cellRemote.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        cellRemote.erase(std::unique(cellRemote.begin(), cellRemote.end(),
+                                     [](const auto& a, const auto& b) { return a.first == b.first; }),
+                         cellRemote.end());
+        for (const auto& e : cellRemote) {
+            remoteRefs_.push_back(e.first);
+            remoteCentres_.push_back(e.second);
+        }
+        remoteOffsets_[sz(c) + 1] = static_cast<label>(remoteRefs_.size());
+    }
+    remoteStencil_ = true;
+}
+
+void IsoAdvection::gatherRemoteValues(const std::vector<scalar>& alpha) {
+    if (!remoteStencil_) return;
+    std::vector<scalar> local(exportCells_.size());
+    for (std::size_t i = 0; i < local.size(); ++i) local[i] = alpha[sz(exportCells_[i])];
+    remoteValues_ = parallel::allGathervOf(local);
 }
 
 void IsoAdvection::syncProcPatches(std::vector<scalar>& dVf, std::vector<label>* received) const {
@@ -1654,6 +1746,14 @@ Vec3 IsoAdvection::lsGradient(label c, const std::vector<scalar>& alpha, const s
         if (geomD_[d]) dirs[nDims++] = d;
     // polyDegree1: terms (1, x_d...) of the position relative to C; the
     // normal equations A = sum t t^T, b = sum t value, solved by LU.
+    const auto add = [&](auto& A, auto& b, int m, const Vec3& x, scalar value) {
+        scalar t[4] = {1, 0, 0, 0};
+        for (int d = 0; d < nDims; ++d) t[d + 1] = dirs[d] == 0 ? x.x : dirs[d] == 1 ? x.y : x.z;
+        for (int i = 0; i < m; ++i) {
+            b[i] += t[i] * value;
+            for (int j = 0; j < m; ++j) A[i][j] += t[i] * t[j];
+        }
+    };
     const auto fit = [&](auto& A, auto& b, int m) {
         for (label k = stencilOffsets_[sz(c)]; k < stencilOffsets_[sz(c) + 1]; ++k) {
             const label e = stencil_[sz(k)];
@@ -1666,14 +1766,11 @@ Vec3 IsoAdvection::lsGradient(label c, const std::vector<scalar>& alpha, const s
                 x = geo_.faceCentres[sz(e - nCells + nInternal_)];
                 value = alphaB[sz(e - nCells)];
             }
-            x = x - C;
-            scalar t[4] = {1, 0, 0, 0};
-            for (int d = 0; d < nDims; ++d) t[d + 1] = dirs[d] == 0 ? x.x : dirs[d] == 1 ? x.y : x.z;
-            for (int i = 0; i < m; ++i) {
-                b[i] += t[i] * value;
-                for (int j = 0; j < m; ++j) A[i][j] += t[i] * t[j];
-            }
+            add(A, b, m, x - C, value);
         }
+        if (remoteStencil_)
+            for (label k = remoteOffsets_[sz(c)]; k < remoteOffsets_[sz(c) + 1]; ++k)
+                add(A, b, m, remoteCentres_[sz(k)] - C, remoteValues_[sz(remoteRefs_[sz(k)])]);
     };
     Vec3 g{};
     if (nDims == 3) {
@@ -1950,6 +2047,11 @@ void IsoAdvection::limitFluxesV2412(std::vector<scalar>& alpha, const std::vecto
             mx = std::max(mx, alpha[sz(c)]);
             mn = std::min(mn, alpha[sz(c)]);
         }
+        // (gMax/gMin)
+        if (parallel::nRanks() > 1) {
+            mx = parallel::max(mx);
+            mn = parallel::min(mn);
+        }
         maxM1 = mx - 1;
     };
     scalar maxAlphaMinus1, minAlpha;
@@ -1963,6 +2065,20 @@ void IsoAdvection::limitFluxesV2412(std::vector<scalar>& alpha, const std::vecto
             if (needBounding[sz(c)])
                 for (label i = cellFaceOffsets_[sz(c)]; i < cellFaceOffsets_[sz(c) + 1]; ++i)
                     markedFace[sz(cellFaces_[sz(i)])] = 1;
+        // (syncTools::syncFaceList orEqOp: a processor face marked on
+        // either side.)
+        if (parallel::nRanks() > 1 && !procPatches_.empty()) {
+            label n = 0;
+            for (const auto& p : procPatches_) n = std::max(n, p.ghostStart + p.size);
+            std::vector<Vec3> send(sz(n));
+            for (const auto& p : procPatches_)
+                for (label k = 0; k < p.size; ++k)
+                    send[sz(p.ghostStart + k)] = Vec3{scalar(markedFace[sz(p.start + k)]), 0, 0};
+            const std::vector<Vec3> recv = parallel::exchangeFaceVectors(procPatches_, send);
+            for (const auto& p : procPatches_)
+                for (label k = 0; k < p.size; ++k)
+                    if (recv[sz(p.ghostStart + k)].x != 0) markedFace[sz(p.start + k)] = 1;
+        }
         for (label f = 0; f < nFaces; ++f) {
             if (!markedFace[sz(f)]) continue;
             needBounding[sz(mesh_.owner[sz(f)])] = 1;
@@ -2031,7 +2147,10 @@ void IsoAdvection::boundPassV2412(std::vector<scalar>& alpha, const std::vector<
                     nFacesToPass += static_cast<label>(pos0(dVfmax[k] - pass));
                     pass = std::min(pass, dVfmax[k]);
                     if (!emptyFace(f)) corr[sz(f)] += sgn(phis[k]) * pass * sgn(fluidToPassOn);
-                    if (firstLoop) correctedFaces.push_back(f);
+                    if (firstLoop) {
+                        markProc(f);
+                        correctedFaces.push_back(f);
+                    }
                 }
                 firstLoop = false;
                 const scalar alpha1New = (alphaOld[sz(c)] * rDeltaT + Su[sz(c)] - netFlux(dVf, c) / Vi * rDeltaT -
@@ -2041,10 +2160,16 @@ void IsoAdvection::boundPassV2412(std::vector<scalar>& alpha, const std::vector<
                 fluidToPassOn = alphaOvershoot * Vi;
             }
         }
+        // syncProcPatches(dVfcorrectionValues, phi, true): the neighbour's
+        // corrections on the processor faces it marked, negated, and those
+        // faces corrected here too.
+        const bool par = parallel::nRanks() > 1 && !procPatches_.empty();
+        if (par) syncProcPatches(corr, &correctedFaces);
         // The corrections move fluid between the face's cells.
         for (label f : correctedFaces) {
             if (updated[sz(f)]) continue;
             updated[sz(f)] = 1;
+            if (par) markProc(f);
             const scalar cv = faceValue(corr, f);
             const label own = mesh_.owner[sz(f)];
             alpha[sz(own)] -= cv / poreVolume(own);
@@ -2071,6 +2196,7 @@ void IsoAdvection::boundPassV2412(std::vector<scalar>& alpha, const std::vector<
             }
         }
         for (label f : correctedFaces) updated[sz(f)] = 0;
+        if (par) syncProcPatches(dVf);
     }
 }
 
@@ -2083,6 +2209,7 @@ IsoAdvection::Stats IsoAdvection::advectV2412(std::vector<scalar>& alpha, const 
     const label nCells = mesh_.nCells;
     Stats stats;
     upwindVolumes(alpha, alphaB, phi, dt, dVf);
+    gatherRemoteValues(alpha);  // collective
     if (controls_.plicGradAlpha || controls_.plicRDF) {
         cutter_->ap.resize(mesh_.points.size(), scalar(0));
         if (controls_.plicRDF) reconstructPlicRdf(alpha, alphaB, U, dt);
