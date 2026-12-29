@@ -180,7 +180,8 @@ void RunTime::increment() {
             writeTimeIndex_ = wIndex;
         }
     } else {
-        throw std::runtime_error("controlDict: writeControl " + wc + " is not supported");
+        throw std::runtime_error("system/controlDict: writeControl " + wc +
+                                 " is not supported (timeStep, runTime and adjustableRunTime are)");
     }
     // OpenFOAM Time::operator++: controlDict stopAt other than endTime ends
     // the run at this step (writeNow also writes it; nextWrite at the next

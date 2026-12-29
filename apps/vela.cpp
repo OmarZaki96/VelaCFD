@@ -1789,6 +1789,7 @@ int main(int argc, char** argv) {
         if (!apps::parseOptions(pargc, pargv, "vela", true, po)) return 1;
         if (!apps::startParallel(pargc, pargv, "vela", po)) return 2;
         io::setNonConformalAsAMI(true);
+        io::setSolverDimensionChecks(true);
         return runCase(po, std::cout);
     }
     if (argc > 1 && std::string(argv[1]) == "refinementLevel")
@@ -2214,5 +2215,6 @@ int main(int argc, char** argv) {
     }
     if (!apps::startParallel(argc, argv, "vela", o)) return 2;
     io::setNonConformalAsAMI(true);
+    io::setSolverDimensionChecks(true);
     return runCase(o, std::cout);
 }

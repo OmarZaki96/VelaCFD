@@ -251,6 +251,21 @@ ControlDict readControlDict(const std::string& caseDir) {
     d.readIfPresent("maxCo", c.maxCo);
     d.readIfPresent("maxDeltaT", c.maxDeltaT);
     notices().watch(c.dict, c.dict.sourceName(), controlDictRules);
+    {
+        static const std::vector<std::string> controls = {
+            "timeStep", "runTime", "adjustableRunTime", "adjustable", "clockTime", "cpuTime", "none"};
+        if (std::find(controls.begin(), controls.end(), c.writeControl) == controls.end()) {
+            const std::string near = closestNames(c.writeControl, controls, 1);
+            throw ParseError(caseDir + "/system/controlDict: unknown writeControl '" + c.writeControl + "'" +
+                             (near.empty() ? std::string() : " (did you mean " + near + "?)") +
+                             "; it is timeStep, runTime, adjustableRunTime, clockTime, cpuTime or none");
+        }
+    }
+    // OpenFOAM stops on this too: a time step count below 1 never writes.
+    if (c.writeControl == "timeStep" && static_cast<long long>(c.writeInterval) < 1)
+        throw ParseError(
+            caseDir + "/system/controlDict: writeInterval " + d.lookupStream("writeInterval").front().toString() +
+            " with writeControl timeStep: the interval is a number of time steps, so it must be 1 or more");
     if (c.writeFormat != "ascii" && c.writeFormat != "binary")
         throw ParseError(caseDir + "/system/controlDict: unknown writeFormat '" + c.writeFormat + "'");
     raiseStartTimePrecision(c, caseDir);
@@ -813,7 +828,12 @@ TimeDir startTimeDir(const std::string& caseDir, const ControlDict& c) {
     }
     if (c.startFrom == "firstTime") return times.front();
     if (c.startFrom == "latestTime") return times.back();
-    if (c.startFrom != "startTime") throw ParseError(caseDir + ": unknown startFrom '" + c.startFrom + "'");
+    if (c.startFrom != "startTime") {
+        const std::string near = closestNames(c.startFrom, {"startTime", "firstTime", "latestTime"}, 1);
+        throw ParseError(caseDir + "/system/controlDict: unknown startFrom '" + c.startFrom + "'" +
+                         (near.empty() ? std::string() : " (did you mean " + near + "?)") +
+                         "; it is startTime, firstTime or latestTime");
+    }
     // Closest existing time to startTime, as OpenFOAM does.
     const TimeDir* best = &times.front();
     for (const auto& t : times)
@@ -912,6 +932,26 @@ std::string firstExisting(const std::string& caseDir, std::initializer_list<cons
     return {};
 }
 
+// A case with both the Foundation's file name and the older OpenFOAM's
+// (a leftover after converting a case): each OpenFOAM reads only its own,
+// so the case's dialect picks one, and a notice names the file not read.
+std::string dialectFile(const std::string& caseDir, const char* foundationName, const char* esiName,
+                        const std::string& region = "") {
+    const std::string f = firstExisting(caseDir, {foundationName}, region);
+    const std::string e = firstExisting(caseDir, {esiName}, region);
+    if (f.empty() || e.empty()) return f.empty() ? e : f;
+    const bool foundation = foundationDialect();
+    const std::string& used = foundation ? f : e;
+    const std::string& other = foundation ? e : f;
+    notices().ignored(other, "",
+                      std::string("this case is read as ") +
+                          (foundation ? "an OpenFOAM Foundation" : "an ESI OpenFOAM") + " case, which reads " +
+                          fs::path(used).filename().string() +
+                          " and not this file; delete "
+                          "the one that is left over");
+    return used;
+}
+
 }  // namespace
 
 namespace {
@@ -993,7 +1033,7 @@ void translateFoundationVoF(Dictionary& schemes, Dictionary& solution, bool keep
 
 TransportProperties readTransportProperties(const std::string& caseDir) {
     TransportProperties tp;
-    tp.file = firstExisting(caseDir, {"physicalProperties", "transportProperties"});
+    tp.file = dialectFile(caseDir, "physicalProperties", "transportProperties");
     if (tp.file.empty())
         throw ParseError(caseDir + "/constant: neither physicalProperties nor transportProperties found");
     ParseOptions po;
@@ -1015,6 +1055,32 @@ TransportProperties readTransportProperties(const std::string& caseDir) {
             if (it->isPunct(']')) break;
         }
         if (!found) throw ParseError(tp.file + ": cannot read a value for nu");
+        // OpenFOAM stops on dimensions that are not a kinematic viscosity's;
+        // a negative value makes it fail with a floating point exception.
+        TokenList dims;
+        bool in = false;
+        for (const Token& tok : t) {
+            if (tok.isPunct('[')) in = true;
+            if (in) dims.push_back(tok);
+            if (in && tok.isPunct(']')) break;
+        }
+        if (!dims.empty()) {
+            TokenStream ts(dims, tp.file + ": nu");
+            const DimensionSet got = readDimensions(ts);
+            DimensionSet want;
+            want.exponents = {0, 2, -1, 0, 0, 0, 0};
+            if (got != want)
+                throw ParseError(tp.file + ": nu has dimensions " + got.toString() + ", but a kinematic viscosity is " +
+                                 want.toString() +
+                                 " (m^2/s): correct the dimensions, and the value if it was meant as a dynamic "
+                                 "viscosity mu (nu = mu/rho) (OpenFOAM stops on this too)");
+        }
+        if (tp.nu < 0) {
+            std::ostringstream v;
+            v << tp.nu;
+            throw ParseError(tp.file + ": nu is negative (" + v.str() +
+                             "); a kinematic viscosity is positive, in m^2/s");
+        }
     } else if (tp.model == "Newtonian") {
         throw ParseError(tp.file + ": nu not found");
     }
@@ -1054,7 +1120,7 @@ Dictionary readPhaseTransportProperties(const std::string& caseDir, const ParseO
 }
 
 TurbulenceProperties readTurbulenceProperties(const std::string& caseDir, const std::string& region) {
-    return readTurbulencePropertiesFile(firstExisting(caseDir, {"momentumTransport", "turbulenceProperties"}, region),
+    return readTurbulencePropertiesFile(dialectFile(caseDir, "momentumTransport", "turbulenceProperties", region),
                                         caseDir);
 }
 

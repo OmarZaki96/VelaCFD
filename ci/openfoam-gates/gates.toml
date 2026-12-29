@@ -3607,3 +3607,10 @@ title = "Transonic aerofoil RAE 2822 case 9 (rhoSimpleFoam transonic, rhoPimpleF
 shard = "compressible-2"
 script = "tests/solvers/transonic_rae2822_validation.sh"
 estimate = 90
+
+[[gate]]
+name = "userCaseMistakes"
+title = "Mistakes in a user's own case stop with a message naming the file and what to change (wrong U and nu dimensions, negative nu, misspelt scheme, turbulence model and linear solver with the closest names, patch without value, 4 processor directories on 2 processes); a leftover momentumTransport is not read in a v2412-style case"
+shard = "solvers-1"
+script = "tests/io/user_case_mistakes_validation.sh"
+estimate = 1

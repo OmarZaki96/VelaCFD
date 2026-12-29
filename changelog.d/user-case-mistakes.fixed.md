@@ -1,0 +1,5 @@
+- Solvers stop, as OpenFOAM does, when U, p, p_rgh, k, epsilon, omega, nut or nuTilda is written with the wrong dimensions, or when a Newtonian `nu` has the wrong dimensions or is negative. These ran on silently before.
+- A case that has both `turbulenceProperties` and `momentumTransport` (or both `transportProperties` and `physicalProperties`) reads the file of its own OpenFOAM version, with a notice naming the file left over. Vela used to read the Foundation file in an ESI case.
+- Misspelt schemes, turbulence models, linear solvers, preconditioners and boundary condition types name the file entry and suggest the closest names, instead of listing every supported name. A patch entry that is missing names its field file and patch.
+- interFoam-family solvers warn once when a fixed time step gives an interface Courant number above 5.
+- `writeInterval` below 1 with `writeControl timeStep` stops, as in OpenFOAM (Vela wrote every step). A misspelt `writeControl`, `startFrom` or ddt scheme, and U, p, k, epsilon, omega or nut written with the wrong field class, say what to write.

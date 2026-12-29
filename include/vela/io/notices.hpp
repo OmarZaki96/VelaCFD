@@ -72,6 +72,9 @@ struct UnreadRule {
     UnreadLevel level;
 };
 bool globMatch(const std::string& pattern, const std::string& path);
+// Up to `max` of `candidates` closest to a misspelt `name` (containing it,
+// or a few edits away, case ignored), joined with ", "; empty if none is.
+std::string closestNames(const std::string& name, const std::vector<std::string>& candidates, std::size_t max = 3);
 
 class Notices {
 public:
