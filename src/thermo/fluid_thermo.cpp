@@ -145,6 +145,10 @@ const std::vector<io::UnreadRule> thermoRules = {
     {"stoichiometricAirFuelMassRatio", L::quiet},
     {"*/transport/As", L::quiet},
     {"*/transport/Ts", L::quiet},
+    // An equationOfState dictionary kept for another equation of state
+    // (the chtMultiRegionTwoPhaseEulerFoam tutorials: rho beside
+    // perfectGas), which OpenFOAM does not read either.
+    {"mixture/equationOfState", L::quiet},
 };
 
 std::string word(const io::Dictionary& d, const char* key) { return d.get<std::string>(key); }

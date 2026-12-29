@@ -3276,6 +3276,7 @@ void ChtMultiRegionSolver::createFunctionObjects() {
         const std::string type = d.getOrDefault<std::string>("type", "");
         if (d.found("enabled") && !d.get<bool>("enabled")) continue;
         if (regionEntries.count(e->keyword())) {
+            e->markUsed();
             for (const io::Entry* k : d.entries()) k->markUsed();
             continue;
         }
@@ -3286,10 +3287,12 @@ void ChtMultiRegionSolver::createFunctionObjects() {
             if (!root.empty())
                 io::refuse("functionObjects",
                            "functions/" + e->keyword() + ": syncObjects root " + root + " (the time database only)");
+            e->markUsed();
             for (const io::Entry* k : d.entries()) k->markUsed();
             syncObjects_ = true;
             continue;
         }
+        e->markUsed();  // run below, or reported as ignored
         if (type != "externalCoupled") {
             io::notices().ignored(
                 *fos, e->keyword(),
@@ -5368,6 +5371,22 @@ void ChtMultiRegionSolver::resume(std::shared_ptr<ResumeState> st) {
     resuming_ = true;
 }
 
+void ChtMultiRegionSolver::scanUnreadNotices() {
+    if (unreadScanned_) return;
+    unreadScanned_ = true;
+    // libs: nothing to load (as single-region runs, io::checkCaseSupport).
+    const io::Dictionary& control = case_->control().dict;
+    if (const io::Entry* e = control.findEntry("libs", false, false)) {
+        if (io::knownLibraries(*e))
+            e->markUsed();
+        else
+            io::notices().ignored(control, "libs",
+                                  "OpenFOAM libraries cannot be loaded; VelaCFD has its own implementations");
+    }
+    io::notices().scanUnread();
+    io::notices().report(log_);
+}
+
 int ChtMultiRegionSolver::run() {
     if (!filmRegionNames_.empty() || vofRegions_) return runFoamMultiRun();
     // OpenFOAM 13 multiphaseEuler fluid regions: foamMultiRun's loop.
@@ -5520,6 +5539,9 @@ int ChtMultiRegionSolver::run() {
         char buf[128];
         std::snprintf(buf, sizeof(buf), "ExecutionTime = %g s  ClockTime = %d s\n\n", cpuSeconds() - cpu0_, 0);
         log_ << buf;
+        // Entries nothing read during the first step (misspelt or unsupported
+        // keywords in any region's files), as the single-region solvers.
+        scanUnreadNotices();
         // Function objects run after the step (OpenFOAM: at the start of the
         // next loop, and once more with end() after the last step).
         for (auto& rp : regions_)
@@ -5550,6 +5572,7 @@ int ChtMultiRegionSolver::run() {
     if (solidFunctions_) solidFunctions_->end();
     if (external_) external_->end();
     log_ << "End\n\n" << std::flush;
+    scanUnreadNotices();
     // Notices recorded during the run (a linear-solver fallback, say).
     io::notices().print(std::cerr, io::notices().showAll());
     io::notices().printSummary(log_);
@@ -5582,8 +5605,9 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
     for (Region* r : order)
         if (r->fluid) r->fluid->keepThermoCp();
     const io::Dictionary* pimple = case_->fvSolution().findDict("PIMPLE");
-    const label nOuter =
-        pimple && transient_ ? std::max<label>(1, pimple->getOrDefault<label>("nOuterCorrectors", 1)) : 1;
+    // OpenFOAM 13 pimpleMultiRegionControl: the outer loop runs in steady
+    // (SIMPLE-mode) cases too.
+    const label nOuter = pimple ? std::max<label>(1, pimple->getOrDefault<label>("nOuterCorrectors", 1)) : 1;
     const label nEnergy = pimple ? std::max<label>(1, pimple->getOrDefault<label>("nEnergyCorrectors", 1)) : 1;
     const io::ControlDict& control = case_->control();
     const bool adjust = control.adjustTimeStep && transient_;
@@ -5767,6 +5791,9 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
         char buf[128];
         std::snprintf(buf, sizeof(buf), "ExecutionTime = %g s  ClockTime = %d s\n\n", cpuSeconds() - cpu0_, 0);
         log_ << buf;
+        // Entries nothing read during the first step (misspelt or unsupported
+        // keywords in any region's files), as the single-region solvers.
+        scanUnreadNotices();
         for (Region* r : order)
             if (IncompressibleSolver* f = r->functionSolver()) f->executeFunctionObjects();
         if (solidFunctions_) solidFunctions_->execute();
@@ -5779,6 +5806,7 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
         if (IncompressibleSolver* f = r->functionSolver()) f->endFunctionObjects();
     if (solidFunctions_) solidFunctions_->end();
     log_ << "End\n\n" << std::flush;
+    scanUnreadNotices();
     // Notices recorded during the run (a linear-solver fallback, say).
     io::notices().print(std::cerr, io::notices().showAll());
     io::notices().printSummary(log_);
