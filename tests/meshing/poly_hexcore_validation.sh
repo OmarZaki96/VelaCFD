@@ -880,18 +880,23 @@ snap_off_check() {
         grep -q "not 1D or 2D" "$dir2/log.checkMesh" && res="mesh not 2-D (two faces of one cell on an empty side)"
     fi
     if [ "$res" = ok ]; then echo "ok   cut2D"; else echo "FAIL cut2D: $res"; fail=1; fi
-    # Must-fail control: several locationsInMesh (a multi-region mesh) are
-    # refused, not meshed as the first region alone.
-    local dir3="$WORK/multiRegionRefused"
+    # Several locationsInMesh in 2-D (a multi-region mesh): both regions are
+    # kept as cell zones, with the face zone between them, and the mesh
+    # stays 2-D.
+    local dir3="$WORK/multiRegion2D"
     rm -rf "$dir3" && cp -r "$dir2" "$dir3" && rm -rf "$dir3/constant/polyMesh"
     sed -i 's/locationInMesh (-0.9 -0.85 0);/locationsInMesh (((-0.9 -0.85 0) fluid) ((0.01 0.02 0) solid));/' "$dir3/system/snappyHexMeshDict"
-    local rc=0
-    (cd "$dir3" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1 && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || rc=$?
-    if [ $rc = 2 ] && grep -q "locationsInMesh with 2 locations" "$dir3/log.mesh"; then
-        echo "ok   control_multiRegionRefused (must-fail control refused as it should)"
-    else
-        echo "FAIL control_multiRegionRefused: rc=$rc, expected a refusal"; fail=1
+    res=ok
+    (cd "$dir3" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1 && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || res="vela failed: $(grep -A1 FATAL "$dir3/log.mesh" | tail -1)"
+    if [ "$res" = ok ]; then
+        grep -qE "^Region fluid: [1-9][0-9]* cells" "$dir3/log.mesh" || res="no fluid cells"
+        grep -qE "^Region solid: [1-9][0-9]* cells" "$dir3/log.mesh" || res="no solid cells"
+        grep -qE "^Region faces fluid_to_solid: [1-9]" "$dir3/log.mesh" || res="no fluid_to_solid faces"
+        (cd "$dir3" && checkMesh >log.checkMesh 2>&1) || true
+        grep -q "^Mesh OK\." "$dir3/log.checkMesh" || res="checkMesh failed: $(grep '\*\*\*' "$dir3/log.checkMesh" | head -1)"
+        grep -q "not 1D or 2D" "$dir3/log.checkMesh" && res="mesh not 2-D"
     fi
+    if [ "$res" = ok ]; then echo "ok   multiRegion2D"; else echo "FAIL multiRegion2D: $res"; fail=1; fi
 }
 snap_off_check
 
@@ -1193,18 +1198,23 @@ snap_off_check() {
         grep -q "not 1D or 2D" "$dir2/log.checkMesh" && res="mesh not 2-D (two faces of one cell on an empty side)"
     fi
     if [ "$res" = ok ]; then echo "ok   cut2D"; else echo "FAIL cut2D: $res"; fail=1; fi
-    # Must-fail control: several locationsInMesh (a multi-region mesh) are
-    # refused, not meshed as the first region alone.
-    local dir3="$WORK/multiRegionRefused"
+    # Several locationsInMesh in 2-D (a multi-region mesh): both regions are
+    # kept as cell zones, with the face zone between them, and the mesh
+    # stays 2-D.
+    local dir3="$WORK/multiRegion2D"
     rm -rf "$dir3" && cp -r "$dir2" "$dir3" && rm -rf "$dir3/constant/polyMesh"
     sed -i 's/locationInMesh (-0.9 -0.85 0);/locationsInMesh (((-0.9 -0.85 0) fluid) ((0.01 0.02 0) solid));/' "$dir3/system/snappyHexMeshDict"
-    local rc=0
-    (cd "$dir3" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1 && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || rc=$?
-    if [ $rc = 2 ] && grep -q "locationsInMesh with 2 locations" "$dir3/log.mesh"; then
-        echo "ok   control_multiRegionRefused (must-fail control refused as it should)"
-    else
-        echo "FAIL control_multiRegionRefused: rc=$rc, expected a refusal"; fail=1
+    res=ok
+    (cd "$dir3" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1 && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || res="vela failed: $(grep -A1 FATAL "$dir3/log.mesh" | tail -1)"
+    if [ "$res" = ok ]; then
+        grep -qE "^Region fluid: [1-9][0-9]* cells" "$dir3/log.mesh" || res="no fluid cells"
+        grep -qE "^Region solid: [1-9][0-9]* cells" "$dir3/log.mesh" || res="no solid cells"
+        grep -qE "^Region faces fluid_to_solid: [1-9]" "$dir3/log.mesh" || res="no fluid_to_solid faces"
+        (cd "$dir3" && checkMesh >log.checkMesh 2>&1) || true
+        grep -q "^Mesh OK\." "$dir3/log.checkMesh" || res="checkMesh failed: $(grep '\*\*\*' "$dir3/log.checkMesh" | head -1)"
+        grep -q "not 1D or 2D" "$dir3/log.checkMesh" && res="mesh not 2-D"
     fi
+    if [ "$res" = ok ]; then echo "ok   multiRegion2D"; else echo "FAIL multiRegion2D: $res"; fail=1; fi
 }
 snap_off_check
 
@@ -1255,6 +1265,50 @@ if [ -z "$FL" ]; then echo "FAIL fromSnappy: flange tutorial not found (set FOAM
         echo "ok   control_fromSnappyCastellatedOff (must-fail control refused as it should)"
     else
         echo "FAIL control_fromSnappyCastellatedOff: exit $rc"; fail=1
+    fi
+fi
+
+# Several locationsInMesh (snappyMultiRegionHeater, read from its
+# snappyHexMeshDict): one cell zone per location and one face zone per
+# pair of regions, as snappyHexMesh makes them for splitMeshRegions
+# -cellZones. The heater, both solids and the top air must have
+# snappyHexMesh's cell counts (640, 1040, 1040, 3300 at this resolution),
+# and checkMesh must pass. Must-fail control: two locations in one region
+# are refused.
+MR=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    [ -n "$d" ] && [ -f "$d/heatTransfer/chtMultiRegionFoam/snappyMultiRegionHeater/system/snappyHexMeshDict" ] && { MR=$d; break; }
+done
+if [ -z "$MR" ]; then echo "FAIL multiRegion: snappyMultiRegionHeater tutorial not found (set FOAM_TUTORIALS)"; fail=1; else
+    rm -rf "$WORK/multiRegion" && cp -r "$MR/heatTransfer/chtMultiRegionFoam/snappyMultiRegionHeater" "$WORK/multiRegion"
+    res=ok
+    (cd "$WORK/multiRegion" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1) || res="blockMesh failed"
+    cp -r "$WORK/multiRegion" "$WORK/multiRegionSame"
+    if [ $res = ok ]; then
+        (cd "$WORK/multiRegion" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || res="vela failed: $(grep -A1 FATAL "$WORK/multiRegion/log.mesh" | tail -1)"
+    fi
+    if [ $res = ok ]; then
+        for want in "heater: 640" "rightSolid: 1040" "leftSolid: 1040" "topAir: 3300"; do
+            grep -q "^Region $want cells" "$WORK/multiRegion/log.mesh" || res="region $want cells expected, got: $(grep '^Region [a-zA-Z]*:' "$WORK/multiRegion/log.mesh" | tr '\n' ' ')"
+        done
+        n=$(grep -c "^Region faces .*_to_" "$WORK/multiRegion/log.mesh")
+        [ "$n" = 8 ] || res="$n interface zones (expected 8)"
+        for z in heater rightSolid leftSolid topAir bottomAir; do
+            grep -qE "^$z\s*$" "$WORK/multiRegion/constant/polyMesh/cellZones" || res="cellZone $z missing"
+        done
+        grep -qE "^heater_to_topAir\s*$" "$WORK/multiRegion/constant/polyMesh/faceZones" || res="faceZone heater_to_topAir missing"
+    fi
+    if [ $res = ok ]; then
+        (cd "$WORK/multiRegion" && checkMesh >log.checkMesh 2>&1) || true
+        grep -q "^Mesh OK\." "$WORK/multiRegion/log.checkMesh" || res="checkMesh: $(grep -m1 '\*\*\*' "$WORK/multiRegion/log.checkMesh" | tr -s ' ')"
+    fi
+    if [ "$res" = ok ]; then echo "ok   multiRegion"; else echo "FAIL multiRegion: $res"; fail=1; fi
+    sed -i 's/((-0.05  0.005  0.005) leftSolid)/((0.06  0.005  0.005) leftSolid)/' "$WORK/multiRegionSame/system/snappyHexMeshDict"
+    rc=0; (cd "$WORK/multiRegionSame" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || rc=$?
+    if [ $rc != 0 ] && grep -q "are in the same region" "$WORK/multiRegionSame/log.mesh"; then
+        echo "ok   control_multiRegionSameRegion (must-fail control refused as it should)"
+    else
+        echo "FAIL control_multiRegionSameRegion: exit $rc"; fail=1
     fi
 fi
 

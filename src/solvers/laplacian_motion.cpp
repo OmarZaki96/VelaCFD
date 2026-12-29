@@ -326,8 +326,7 @@ struct Diffusivity {
 // nearest patch point. A positive maxDist stops the wave at points and
 // edges farther than that from their origin (OpenFOAM's pointDist).
 std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vector<std::string>& patches,
-                                          const std::vector<Vec3>* points, double maxDist,
-                                          const std::vector<parallel::ProcessorPatch>* procs) {
+                                          const std::vector<Vec3>* points, double maxDist) {
     std::vector<label> seeds;
     for (const Patch& p : mesh.patches) {
         if (std::find(patches.begin(), patches.end(), p.name) == patches.end()) continue;
@@ -336,13 +335,12 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
             for (label k = 0; k < mesh.faceSize(f); ++k) seeds.push_back(v[k]);
         }
     }
-    return pointEdgeWaveDistance(mesh, seeds, points ? *points : mesh.points, maxDist, kGreat, procs);
+    return pointEdgeWaveDistance(mesh, seeds, points ? *points : mesh.points, maxDist, kGreat);
 }
 
 std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vector<label>& seeds,
                                           const std::vector<Vec3>& X, double maxDist, scalar unreached,
-                                          const std::vector<parallel::ProcessorPatch>* procs) {
-    const bool par = procs && parallel::active() && parallel::nRanks() > 1;
+                                          const std::vector<label>& ends) {
     const double maxDistSqr = maxDist > 0 ? maxDist * maxDist : 1e300;
     const label nP = mesh.nPoints();
     std::vector<std::pair<label, label>> edges;
@@ -372,8 +370,10 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
     struct Info {
         Vec3 origin{0, 0, 0};
         scalar distSqr = -1;
-        bool valid() const { return distSqr > -0.5; }
+        bool end = false;  // blocks the wave
+        bool valid() const { return distSqr > -0.5 || end; }
         bool update(const Vec3& x, const Info& w, double maxD2) {
+            if (end || w.end) return false;
             const scalar d2 = magSqr(x - w.origin);
             if (valid()) {
                 const scalar diff = distSqr - d2;
@@ -384,9 +384,9 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
             return double(distSqr) <= maxD2;
         }
         bool sameOrigin(const Info& o) const {
-            return valid() == o.valid() && origin.x == o.origin.x && origin.y == o.origin.y && origin.z == o.origin.z;
+            return valid() == o.valid() && end == o.end && origin.x == o.origin.x && origin.y == o.origin.y &&
+                   origin.z == o.origin.z;
         }
-        bool equal(const Info& o) const { return distSqr == o.distSqr && sameOrigin(o); }
     };
     std::vector<Info> pInfo(static_cast<std::size_t>(nP)), eInfo(edges.size());
     std::vector<char> pChanged(static_cast<std::size_t>(nP), 0), eChanged(edges.size(), 0);
@@ -398,134 +398,12 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
         pChanged[q] = 1;
         changedPoints.push_back(q);
     }
-    if (par) {
-        // OpenFOAM's PointEdgeWave in a decomposed run: after the seeds and
-        // after every edge-to-point sweep, each processor patch sends its
-        // changed points (in its point order, the origin relative to the
-        // point: leaveDomain/enterDomain) to the neighbour, which takes them
-        // in that order; collocated points (all copies of a shared point)
-        // take the first valid copy when a sweep loop ends.
-        struct ProcLink {
-            int nbr;
-            std::vector<label> pts;     // patch points (first use over the faces)
-            std::vector<label> nbrPts;  // the same points' labels on the neighbour
-        };
-        std::vector<ProcLink> links;
-        for (const parallel::ProcessorPatch& pp : *procs) {
-            if (pp.referPatch >= 0) io::refuse("dynamicMesh", "point-edge wave across processorCyclic patches");
-            ProcLink l;
-            l.nbr = pp.neighbProcNo;
-            std::vector<label> fv;  // every face vertex, face order
-            for (label f = pp.start; f < pp.start + pp.size; ++f)
-                for (label k = 0; k < mesh.faceSize(f); ++k) fv.push_back(mesh.face(f)[k]);
-            const std::vector<label> nfv = parallel::swap(l.nbr, 9401, fv, fv.size());
-            std::map<label, label> seen;
-            std::size_t o = 0;
-            for (label f = pp.start; f < pp.start + pp.size; ++f) {
-                const label n = mesh.faceSize(f);
-                for (label k = 0; k < n; ++k) {
-                    const label q = mesh.face(f)[k];
-                    if (seen.emplace(q, 1).second) {
-                        l.pts.push_back(q);
-                        l.nbrPts.push_back(nfv[o + static_cast<std::size_t>((n - k) % n)]);
-                    }
-                }
-                o += static_cast<std::size_t>(n);
-            }
-            links.push_back(std::move(l));
-        }
-        const parallel::SharedPoints shared(mesh, *procs);
-        auto markPoint = [&](label q) {
-            if (!pChanged[q]) {
-                pChanged[q] = 1;
-                changedPoints.push_back(q);
-            }
-        };
-        auto handleProcPatches = [&] {
-            for (const ProcLink& l : links) {
-                std::vector<double> out;  // neighbour label, origin - point, distSqr
-                for (std::size_t k = 0; k < l.pts.size(); ++k) {
-                    const label q = l.pts[k];
-                    if (!pChanged[q]) continue;
-                    const Vec3& c = mesh.points[static_cast<std::size_t>(q)];
-                    const Info& w = pInfo[q];
-                    out.insert(out.end(), {double(l.nbrPts[k]), double(w.origin.x - c.x), double(w.origin.y - c.y),
-                                           double(w.origin.z - c.z), double(w.distSqr)});
-                }
-                const std::vector<long long> nOut{static_cast<long long>(out.size())};
-                const std::vector<long long> nIn = parallel::swap(l.nbr, 9403, nOut, 1);
-                const std::vector<double> in = parallel::swap(l.nbr, 9405, out, static_cast<std::size_t>(nIn[0]));
-                for (std::size_t r = 0; r + 4 < in.size(); r += 5) {
-                    const auto q = static_cast<label>(in[r]);
-                    const Vec3& c = mesh.points[static_cast<std::size_t>(q)];
-                    Info w;
-                    w.origin = Vec3{scalar(in[r + 1]) + c.x, scalar(in[r + 2]) + c.y, scalar(in[r + 3]) + c.z};
-                    w.distSqr = scalar(in[r + 4]);
-                    if (pInfo[q].equal(w)) continue;
-                    if (pInfo[q].update(X[q], w, maxDistSqr)) markPoint(q);
-                }
-            }
-        };
-        auto handleCollocated = [&]() -> long long {
-            const std::vector<label>& sp = shared.points();
-            const std::vector<long long>& gid = shared.gids();
-            std::vector<double> rec;  // gid, valid, origin, distSqr
-            for (std::size_t k = 0; k < sp.size(); ++k) {
-                const Info& w = pInfo[sp[k]];
-                rec.insert(rec.end(), {double(gid[k]), w.valid() ? 1.0 : 0.0, double(w.origin.x), double(w.origin.y),
-                                       double(w.origin.z), double(w.distSqr)});
-            }
-            const std::vector<double> all = parallel::allGathervOf(rec);
-            std::map<long long, Info> first;  // the first valid copy, in processor order
-            for (std::size_t r = 0; r + 5 < all.size(); r += 6) {
-                if (all[r + 1] == 0) continue;
-                Info w;
-                w.origin = Vec3{scalar(all[r + 2]), scalar(all[r + 3]), scalar(all[r + 4])};
-                w.distSqr = scalar(all[r + 5]);
-                first.emplace(static_cast<long long>(all[r]), w);
-            }
-            for (std::size_t k = 0; k < sp.size(); ++k) {
-                const auto it = first.find(gid[k]);
-                if (it == first.end() || pInfo[sp[k]].equal(it->second)) continue;
-                pInfo[sp[k]] = it->second;
-                markPoint(sp[k]);
-            }
-            return parallel::sum(static_cast<long long>(changedPoints.size()));
-        };
-        handleCollocated();
-        handleProcPatches();
-        for (;;) {
-            for (;;) {
-                for (label p : changedPoints) {
-                    for (label k = peOff[p]; k < peOff[p + 1]; ++k) {
-                        const label e = pe[k];
-                        if (eInfo[e].sameOrigin(pInfo[p])) continue;
-                        const Vec3 mid = (X[edges[e].first] + X[edges[e].second]) * scalar(0.5);
-                        if (eInfo[e].update(mid, pInfo[p], maxDistSqr) && !eChanged[e]) {
-                            eChanged[e] = 1;
-                            changedEdges.push_back(e);
-                        }
-                    }
-                    pChanged[p] = 0;
-                }
-                changedPoints.clear();
-                if (parallel::sum(static_cast<long long>(changedEdges.size())) == 0) break;
-                for (label e : changedEdges) {
-                    for (label p : {edges[e].first, edges[e].second}) {
-                        if (pInfo[p].sameOrigin(eInfo[e])) continue;
-                        if (pInfo[p].update(X[p], eInfo[e], maxDistSqr)) markPoint(p);
-                    }
-                    eChanged[e] = 0;
-                }
-                changedEdges.clear();
-                handleProcPatches();
-                if (parallel::sum(static_cast<long long>(changedPoints.size())) == 0) break;
-            }
-            if (handleCollocated() == 0) break;
-        }
-        std::vector<scalar> d(static_cast<std::size_t>(nP));
-        for (label i = 0; i < nP; ++i) d[i] = pInfo[i].valid() ? std::sqrt(pInfo[i].distSqr) : unreached;
-        return d;
+    for (label q : ends) {
+        pInfo[q].origin = X[q];
+        pInfo[q].end = true;
+        if (pChanged[q]) continue;
+        pChanged[q] = 1;
+        changedPoints.push_back(q);
     }
     for (label iter = 0; iter <= nP && !changedPoints.empty(); ++iter) {
         for (label p : changedPoints) {
@@ -554,7 +432,7 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
         changedEdges.clear();
     }
     std::vector<scalar> d(static_cast<std::size_t>(nP));
-    for (label i = 0; i < nP; ++i) d[i] = pInfo[i].valid() ? std::sqrt(pInfo[i].distSqr) : unreached;
+    for (label i = 0; i < nP; ++i) d[i] = pInfo[i].valid() && !pInfo[i].end ? std::sqrt(pInfo[i].distSqr) : unreached;
     return d;
 }
 
@@ -650,12 +528,16 @@ public:
     explicit TwoDCorrector(const PolyMesh& mesh) {
         const MeshGeometry g = computeGeometry(mesh);
         for (const Patch& p : mesh.patches) {
-            if (p.type == "wedge" && p.size > 0 && mode_ == 0) {
-                Vec3 s{0, 0, 0};
-                for (label f = p.start; f < p.start + p.size; ++f) s = s + g.faceAreas[f] / mag(g.faceAreas[f]);
-                // OpenFOAM's wedge patch normal: the plain average of the
-                // face unit normals (not normalised again).
-                const Vec3 n = s / static_cast<scalar>(p.size);
+            if (p.type != "wedge" || mode_ != 0) continue;
+            Vec3 s{0, 0, 0};
+            for (label f = p.start; f < p.start + p.size; ++f) s = s + g.faceAreas[f] / mag(g.faceAreas[f]);
+            // OpenFOAM's wedge patch normal: the plain average of the face
+            // unit normals (not normalised again), over all processors
+            // (gAverage) in a decomposed run.
+            scalar sums[4] = {s.x, s.y, s.z, static_cast<scalar>(p.size)};
+            if (parallel::active()) parallel::sum(sums, 4);
+            if (sums[3] > 0) {
+                const Vec3 n = Vec3{sums[0], sums[1], sums[2]} / sums[3];
                 auto part = [](scalar x) {
                     return x > 0 ? std::max(x, scalar(0.5)) - scalar(0.5) : -(std::max(-x, scalar(0.5)) - scalar(0.5));
                 };
@@ -2386,17 +2268,26 @@ void LaplacianMotionImpl<T>::constrainPoints(const PolyMesh& mesh, const MeshGeo
         for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
             const Patch& p = mesh.patches[i];
             const PointPatch& pp = pointPatches_[i];
-            if (p.size == 0) continue;
             const bool planar = p.type == "wedge" || p.type == "symmetryPlane";
             const bool slip = p.type == "symmetry" || p.type == "empty";
             if (!planar && !slip) continue;
-            any = true;
             if (planar) {
+                // The patch normal of OpenFOAM's wedge and symmetryPlane
+                // patches averages the face normals over all processors.
                 Vec3 s{0, 0, 0};
                 for (label f = p.start; f < p.start + p.size; ++f) s = s + g.faceAreas[f] / mag(g.faceAreas[f]);
+                if (parallel::active()) {
+                    scalar sv[3] = {s.x, s.y, s.z};
+                    parallel::sum(sv, 3);
+                    s = Vec3{sv[0], sv[1], sv[2]};
+                }
+                if (p.size == 0) continue;
+                any = true;
                 const Vec3 n = unit(s);
                 for (label q : pp.points) pc[static_cast<std::size_t>(q)].apply(n);
             } else {
+                if (p.size == 0) continue;
+                any = true;
                 const std::vector<Vec3> pn = pointNormals(p);
                 for (label q : pp.points) {
                     if (mag(pn[q]) > 0) pc[static_cast<std::size_t>(q)].apply(unit(pn[q]));

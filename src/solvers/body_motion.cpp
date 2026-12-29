@@ -3,9 +3,11 @@
 //
 // The mesh points that follow a rigid body, and the body-motion factory.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <map>
 #include <stdexcept>
+#include <tuple>
 
 #include "body_motion_detail.hpp"
 #include "vela/core/tensor.hpp"
@@ -21,18 +23,6 @@ namespace vela::solvers {
 namespace bodymotion {
 
 namespace {
-// reduce(sumOp) over OpenFOAM's tree communication: process p takes the
-// sums of p + 2^j (2^j below p's lowest set bit), in order. n values each.
-std::vector<double> treeSum(const std::vector<double>& mine) {
-    const std::size_t n = mine.size();
-    std::vector<double> all = parallel::allGathervOf(mine);
-    const std::size_t np = n ? all.size() / n : 0;
-    for (std::size_t step = 1; step < np; step *= 2)
-        for (std::size_t q = 0; q + step < np; q += 2 * step)
-            for (std::size_t j = 0; j < n; ++j) all[q * n + j] = all[q * n + j] + all[(q + step) * n + j];
-    return std::vector<double>(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(n));
-}
-
 // Whether every face of the patch has the same unit normal (to 1e-8).
 bool planarPatch(const PolyMesh& mesh, const Patch& p) {
     if (p.size == 0) return true;
@@ -63,14 +53,26 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
         patchIds.push_back(id);
     }
     std::vector<char> onBody(points0.size(), 0);
+    std::vector<Vec3> bodyPts;
     for (label id : patchIds) {
         const Patch& p = mesh.patches[id];
         for (label f = p.start; f < p.start + p.size; ++f) {
             const label* fv = mesh.face(f);
             for (label k = 0; k < mesh.faceSize(f); ++k) {
-                onBody[fv[k]] = 1;
+                if (!onBody[fv[k]]) {
+                    onBody[fv[k]] = 1;
+                    bodyPts.push_back(points0[fv[k]]);
+                }
             }
         }
+    }
+    // Decomposed runs: the body points of every processor.
+    if (parallel::nRanks() > 1) bodyPts = parallel::allGathervOf(bodyPts);
+    // Nearest body point: a uniform grid over the body points.
+    Vec3 lo = bodyPts.empty() ? Vec3{} : bodyPts[0], hi = lo;
+    for (const Vec3& p : bodyPts) {
+        lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+        hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
     }
     // OpenFOAM measures the distance with a wave through the mesh edges from
     // the patch points: points of mesh regions that do not touch the patches
@@ -126,17 +128,29 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
     // Serial runs: OpenFOAM's point-edge wave distance (not always the exact
     // nearest body point; up to ~1% of outerDistance apart on snapped meshes).
     // OpenFOAM 13's pointDist stops the wave beyond outerDistance.
-    // Decomposed runs: the same wave across the processor patches.
     std::vector<scalar> wave;
-    if (parallel::nRanks() == 1) {
+    if (parallel::nRanks() == 1)
         wave = pointEdgeWaveDistance(mesh, patches, &points0, io::foundationDialect() ? outerDistance : 0.0);
-    } else {
-        const std::vector<parallel::ProcessorPatch> procs = parallel::processorPatches(mesh, c.meshExtras());
-        wave = pointEdgeWaveDistance(mesh, patches, &points0, io::foundationDialect() ? outerDistance : 0.0, &procs);
-    }
     for (std::size_t i = 0; i < points0.size(); ++i) {
         if (!reached[i]) continue;
-        const double dist = wave[i];
+        if (!wave.empty()) {
+            const double dist = wave[i];
+            const double lin = std::min(std::max((dO - dist) / (dO - di), 0.0), 1.0);
+            scale[i] = std::min(std::max(0.5 - 0.5 * std::cos(lin * pi), 0.0), 1.0);
+            continue;
+        }
+        const Vec3& p = points0[i];
+        // Lower bound of the distance from the bounding box: skip far points.
+        const double bx = std::max({double(lo.x - p.x), 0.0, double(p.x - hi.x)});
+        const double by = std::max({double(lo.y - p.y), 0.0, double(p.y - hi.y)});
+        const double bz = std::max({double(lo.z - p.z), 0.0, double(p.z - hi.z)});
+        if (bx * bx + by * by + bz * bz >= dO * dO) continue;
+        double best = 1e300;
+        for (const Vec3& b : bodyPts) {
+            const double dx = double(p.x - b.x), dy = double(p.y - b.y), dz = double(p.z - b.z);
+            best = std::min(best, dx * dx + dy * dy + dz * dz);
+        }
+        const double dist = std::sqrt(best);
         const double lin = std::min(std::max((dO - dist) / (dO - di), 0.0), 1.0);
         scale[i] = std::min(std::max(0.5 - 0.5 * std::cos(lin * pi), 0.0), 1.0);
     }
@@ -158,6 +172,12 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
         }
         sizes.push_back(static_cast<label>(pp.size()));
         pts.push_back(std::move(pp));
+    }
+    if (!readPointConditions) {
+        fixedPoint.assign(points0.size(), 0);
+        fixedValue.assign(points0.size(), Vec3{});
+        points = points0;
+        return;
     }
     const std::string path = c.dataDir() + "/" + startTime + "/pointDisplacement";
     pointData = io::readField(path, &c.meshExtras().patches, &sizes, mesh.nPoints(), c.parseOptions());
@@ -190,45 +210,33 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
         }
     }
     if (!symmetryPatches.empty()) {
-        const bool par = parallel::nRanks() > 1;
-        if (par)
-            shared = std::make_shared<parallel::SharedPoints>(mesh, parallel::processorPatches(mesh, c.meshExtras()));
+        const bool decomposed = parallel::nRanks() > 1;
         const MeshGeometry g = computeGeometry(mesh);
         std::vector<Vec3> normal(mesh.patches.size());
-        // symmetryPlanePolyPatch::n(): the average unit face normal over all
-        // processors (gAverage: the local sums in face order, reduced over
-        // OpenFOAM's tree, divided by the global face count).
-        // (per symmetry patch: the same list on every processor, unlike the
-        // processor patches)
-        const std::size_t ns = symmetryPatches.size();
-        std::vector<double> nsum(3 * ns, 0.0);
-        std::vector<long long> nfaces(ns, 0);
-        for (std::size_t k = 0; k < ns; ++k) {
-            const Patch& p = mesh.patches[static_cast<std::size_t>(symmetryPatches[k])];
-            Vec3 sum{};
-            for (label f = p.start; f < p.start + p.size; ++f) {
-                const Vec3& a = g.faceAreas[static_cast<std::size_t>(f)];
-                sum = sum + a / mag(a);
-            }
-            nsum[3 * k] = double(sum.x);
-            nsum[3 * k + 1] = double(sum.y);
-            nsum[3 * k + 2] = double(sum.z);
-            nfaces[k] = p.size;
-        }
-        if (par) {
-            nsum = treeSum(nsum);
-            for (long long& n : nfaces) n = parallel::sum(n);
-        }
-        for (std::size_t k = 0; k < ns; ++k) {
-            const auto i = static_cast<std::size_t>(symmetryPatches[k]);
-            if (nfaces[k] > 0)
-                normal[i] =
-                    Vec3{scalar(nsum[3 * k]), scalar(nsum[3 * k + 1]), scalar(nsum[3 * k + 2])} / scalar(nfaces[k]);
-        }
         for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
             const Patch& p = mesh.patches[i];
             const bool sym = std::find(symmetryPatches.begin(), symmetryPatches.end(), static_cast<label>(i)) !=
                              symmetryPatches.end();
+            if (sym && p.size > 0) {
+                // symmetryPlanePolyPatch::n(): the average unit face normal.
+                Vec3 sum{};
+                for (label f = p.start; f < p.start + p.size; ++f) {
+                    const Vec3& a = g.faceAreas[static_cast<std::size_t>(f)];
+                    sum = sum + a / mag(a);
+                }
+                normal[i] = sum / scalar(p.size);
+            }
+            if (sym && decomposed) {
+                // Over the whole patch (gAverage).
+                scalar v[4] = {0, 0, 0, scalar(p.size)};
+                for (label f = p.start; f < p.start + p.size; ++f) {
+                    const Vec3& a = g.faceAreas[static_cast<std::size_t>(f)];
+                    const Vec3 u = a / mag(a);
+                    v[0] += u.x, v[1] += u.y, v[2] += u.z;
+                }
+                parallel::sum(v, 4);
+                normal[i] = v[3] > 0 ? Vec3{v[0], v[1], v[2]} / v[3] : Vec3{};
+            }
             if (pointData.patches[i].type == "fixedValue" || (sym && p.size > 0)) {
                 PatchCondition pc;
                 pc.symmetry = sym;
@@ -244,11 +252,35 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
             Vec3 d{};
         };
         std::vector<Constraint> con(points0.size());
+        // pointConstraint::applyConstraint: a plane, then the line of two
+        // planes, then a fixed point.
+        auto addConstraint = [](Constraint& c, const Vec3& cd) {
+            if (c.n == 0) {
+                c.n = 1;
+                c.d = cd;
+            } else if (c.n == 1) {
+                const Vec3 pn = cross(cd, c.d);
+                const scalar m = mag(pn);
+                if (m > scalar(1e-3)) {
+                    c.n = 2;
+                    c.d = pn / m;
+                }
+            } else if (c.n == 2) {
+                if (std::abs(dot(cd, c.d)) > scalar(1e-3)) {
+                    c.n = 3;
+                    c.d = Vec3{};
+                }
+            }
+        };
+        std::vector<std::vector<label>> memberOf(decomposed ? points0.size() : 0);
         std::vector<char> listed(points0.size(), 0);
         std::vector<label> order;
         for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
             const Patch& p = mesh.patches[i];
-            if (p.type == "empty" || p.size == 0) continue;
+            const bool symPatch = p.type == "symmetryPlane";
+            // (Decomposed: every processor joins a symmetry patch's edge
+            // count, also where it has none of its faces.)
+            if (p.type == "empty" || (p.size == 0 && !(decomposed && symPatch))) continue;
             std::map<std::pair<label, label>, int> edges;
             for (label f = p.start; f < p.start + p.size; ++f) {
                 const label* fv = mesh.face(f);
@@ -259,8 +291,34 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
                 }
             }
             std::vector<label> bp;
-            for (const auto& [e, cnt] : edges)
-                if (cnt == 1) bp.insert(bp.end(), {e.first, e.second});
+            if (decomposed && symPatch) {
+                // An edge cut by a processor boundary is used once on each
+                // side: count the edges over the processors (by the
+                // points' coordinates, the same on every processor).
+                std::vector<double> mine;
+                std::vector<std::pair<label, label>> local;
+                for (const auto& [e, cnt] : edges)
+                    if (cnt == 1) {
+                        local.push_back(e);
+                        const Vec3 &x = points0[e.first], &y = points0[e.second];
+                        const bool sw = std::make_tuple(y.x, y.y, y.z) < std::make_tuple(x.x, x.y, x.z);
+                        const Vec3 &u = sw ? y : x, &w = sw ? x : y;
+                        mine.insert(mine.end(),
+                                    {double(u.x), double(u.y), double(u.z), double(w.x), double(w.y), double(w.z)});
+                    }
+                const std::vector<double> all = parallel::allGathervOf(mine);
+                std::map<std::array<double, 6>, int> count;
+                for (std::size_t k = 0; k + 5 < all.size(); k += 6)
+                    ++count[{all[k], all[k + 1], all[k + 2], all[k + 3], all[k + 4], all[k + 5]}];
+                for (std::size_t k = 0; k < local.size(); ++k) {
+                    const std::array<double, 6> key{mine[6 * k],     mine[6 * k + 1], mine[6 * k + 2],
+                                                    mine[6 * k + 3], mine[6 * k + 4], mine[6 * k + 5]};
+                    if (count[key] == 1) bp.insert(bp.end(), {local[k].first, local[k].second});
+                }
+            } else {
+                for (const auto& [e, cnt] : edges)
+                    if (cnt == 1) bp.insert(bp.end(), {e.first, e.second});
+            }
             std::sort(bp.begin(), bp.end());
             bp.erase(std::unique(bp.begin(), bp.end()), bp.end());
             const bool sym = p.type == "symmetryPlane";
@@ -271,92 +329,38 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
                     order.push_back(q);
                 }
                 if (!sym) continue;
-                Constraint& c = con[qi];
-                const Vec3& cd = normal[i];
-                if (c.n == 0) {
-                    c.n = 1;
-                    c.d = cd;
-                } else if (c.n == 1) {
-                    const Vec3 pn = cross(cd, c.d);
-                    const scalar m = mag(pn);
-                    if (m > scalar(1e-3)) {
-                        c.n = 2;
-                        c.d = pn / m;
-                    }
-                } else if (c.n == 2) {
-                    if (std::abs(dot(cd, c.d)) > scalar(1e-3)) {
-                        c.n = 3;
-                        c.d = Vec3{};
-                    }
+                if (decomposed) {
+                    memberOf[qi].push_back(static_cast<label>(i));
+                    continue;
                 }
+                addConstraint(con[qi], normal[i]);
             }
         }
-        if (shared) {
-            // syncPointList(combineConstraintsEqOp): every copy of a shared
-            // point combines the copies' constraints (pointConstraint::
-            // combine, in processor order).
-            auto apply = [](Constraint& x, const Vec3& cd) {
-                if (x.n == 0) {
-                    x.n = 1;
-                    x.d = cd;
-                } else if (x.n == 1) {
-                    const Vec3 pn = cross(cd, x.d);
-                    const scalar m = mag(pn);
-                    if (m > scalar(1e-3)) {
-                        x.n = 2;
-                        x.d = pn / m;
-                    }
-                } else if (x.n == 2) {
-                    if (std::abs(dot(cd, x.d)) > scalar(1e-3)) {
-                        x.n = 3;
-                        x.d = Vec3{};
-                    }
+        if (decomposed) {
+            // A point on a processor boundary takes the constraints of the
+            // symmetry patches it is an edge point of on any processor
+            // (pointConstraints' synchronisation), in patch order.
+            std::vector<double> mine;
+            for (std::size_t q = 0; q < memberOf.size(); ++q)
+                for (const label i : memberOf[q]) {
+                    const Vec3& x = points0[q];
+                    mine.insert(mine.end(), {double(x.x), double(x.y), double(x.z), double(i)});
                 }
-            };
-            auto combine = [&](Constraint& x, const Constraint& y) {
-                if (x.n == 0) {
-                    x = y;
-                } else if (x.n == 1) {
-                    const Vec3 n = x.d;
-                    x = y;
-                    apply(x, n);
-                } else if (x.n == 2) {
-                    if (y.n == 1) {
-                        apply(x, y.d);
-                    } else if (y.n == 2) {
-                        if (std::abs(dot(x.d, y.d)) <= scalar(1.0 - 1e-3)) {
-                            x.n = 3;
-                            x.d = Vec3{};
-                        }
-                    } else if (y.n == 3) {
-                        x = y;
-                    }
-                }
-            };
-            const std::vector<label>& sp = shared->points();
-            const std::vector<long long>& gid = shared->gids();
-            std::vector<double> rec;  // gid, n, d per constrained shared point
-            for (std::size_t k = 0; k < sp.size(); ++k) {
-                const Constraint& x = con[static_cast<std::size_t>(sp[k])];
-                if (x.n == 0) continue;
-                rec.insert(rec.end(), {double(gid[k]), double(x.n), double(x.d.x), double(x.d.y), double(x.d.z)});
-            }
-            const std::vector<double> all = parallel::allGathervOf(rec);
-            std::map<long long, Constraint> merged;
-            for (std::size_t r = 0; r + 4 < all.size(); r += 5) {
-                Constraint y;
-                y.n = static_cast<int>(all[r + 1]);
-                y.d = Vec3{scalar(all[r + 2]), scalar(all[r + 3]), scalar(all[r + 4])};
-                combine(merged[static_cast<long long>(all[r])], y);
-            }
-            for (std::size_t k = 0; k < sp.size(); ++k) {
-                const auto it = merged.find(gid[k]);
-                if (it == merged.end()) continue;
-                const auto qi = static_cast<std::size_t>(sp[k]);
-                con[qi] = it->second;
-                if (!listed[qi]) {
-                    listed[qi] = 1;
-                    order.push_back(sp[k]);
+            const std::vector<double> all = parallel::allGathervOf(mine);
+            std::map<std::array<double, 3>, std::vector<label>> byPoint;
+            for (std::size_t k = 0; k + 3 < all.size(); k += 4)
+                byPoint[{all[k], all[k + 1], all[k + 2]}].push_back(static_cast<label>(all[k + 3]));
+            for (std::size_t q = 0; q < points0.size(); ++q) {
+                const Vec3& x = points0[q];
+                const auto it = byPoint.find({double(x.x), double(x.y), double(x.z)});
+                if (it == byPoint.end()) continue;
+                std::vector<label> ps = it->second;
+                std::sort(ps.begin(), ps.end());
+                ps.erase(std::unique(ps.begin(), ps.end()), ps.end());
+                for (const label i : ps) addConstraint(con[q], normal[static_cast<std::size_t>(i)]);
+                if (!listed[q]) {
+                    listed[q] = 1;
+                    order.push_back(static_cast<label>(q));
                 }
             }
         }
@@ -376,7 +380,7 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
 }
 
 void BodyPoints::constrain(std::vector<Vec3>& points) const {
-    if (!shared && conditions.empty() && cornerPts.empty()) return;  // (shared: collective)
+    if (conditions.empty() && cornerPts.empty()) return;
     for (const PatchCondition& pc : conditions) {
         if (!pc.symmetry) {
             for (const label q : pc.pts) {
@@ -394,26 +398,6 @@ void BodyPoints::constrain(std::vector<Vec3>& points) const {
             points[qi] = points0[qi] + (d + dot(T, d)) / scalar(2);
         }
     }
-    if (shared) {
-        // syncUntransformedData(maxMagSqrEqOp): each shared point takes the
-        // copy of its displacement of largest magnitude.
-        const std::vector<label>& sp = shared->points();
-        std::vector<double> d(3 * points.size(), 0.0);
-        for (const label q : sp) {
-            const auto qi = static_cast<std::size_t>(q);
-            const Vec3 dq = points[qi] - points0[qi];
-            d[3 * qi] = double(dq.x);
-            d[3 * qi + 1] = double(dq.y);
-            d[3 * qi + 2] = double(dq.z);
-        }
-        const std::vector<double> mine = d;
-        shared->maxMagSqr(d, 3);
-        for (const label q : sp) {
-            const auto qi = static_cast<std::size_t>(q);
-            if (d[3 * qi] != mine[3 * qi] || d[3 * qi + 1] != mine[3 * qi + 1] || d[3 * qi + 2] != mine[3 * qi + 2])
-                points[qi] = points0[qi] + Vec3{scalar(d[3 * qi]), scalar(d[3 * qi + 1]), scalar(d[3 * qi + 2])};
-        }
-    }
     for (std::size_t k = 0; k < cornerPts.size(); ++k) {
         const auto qi = static_cast<std::size_t>(cornerPts[k]);
         points[qi] = points0[qi] + dot(cornerT[k], points[qi] - points0[qi]);
@@ -421,6 +405,7 @@ void BodyPoints::constrain(std::vector<Vec3>& points) const {
 }
 
 io::FieldData BodyPoints::writeData() const {
+    if (!readPointConditions) return {};
     io::FieldData p = pointData;
     p.internalUniform = false;
     p.internal.clear();

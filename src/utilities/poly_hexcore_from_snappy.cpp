@@ -319,6 +319,8 @@ std::string polyHexcoreDictFromSnappy(const std::string& caseDir) {
         }
     out << "}\n";
 
+    bool multiRegion = false;
+    std::string sheets;
     double cubeEdge = 0, minEdge = 0, cubeSpan = 0;
     out << domainEntry(caseDir, cubeEdge, minEdge, cubeSpan) << "\n";
 
@@ -328,14 +330,24 @@ std::string polyHexcoreDictFromSnappy(const std::string& caseDir) {
         std::vector<double> v;
         for (const io::Token& t : tl)
             if (t.isNumber()) v.push_back(t.number());
-        // A multi-region mesh (one cellZone per location, for
-        // splitMeshRegions -cellZones) is not built: meshing only the first
-        // region would leave a conjugate heat transfer case without its
-        // solids.
-        if (v.size() > 3)
-            io::refuse("polyHexcoreMesh",
-                       "castellatedMeshControls/locationsInMesh with " + std::to_string(v.size() / 3) +
-                           " locations (a multi-region mesh); use snappyHexMesh for multi-region cases");
+        // Several locations: a multi-region mesh (one cellZone per
+        // location, for splitMeshRegions -cellZones). Every refinement
+        // surface without a zone of its own is meshed as an internal zone
+        // sheet (regionSheets), so that both of its sides are kept.
+        if (v.size() > 3) {
+            multiRegion = true;
+            std::vector<std::string> names;
+            for (const io::Token& t : tl)
+                if (t.isStringOrWord()) names.push_back(t.text);
+            if (names.size() * 3 != v.size())
+                throw std::runtime_error("castellatedMeshControls/locationsInMesh: expected ((x y z) name) entries");
+            out << "locationInMesh (" << num(v[0]) << " " << num(v[1]) << " " << num(v[2])
+                << ");\nlocationsInMesh\n(\n";
+            for (std::size_t i = 0; i < names.size(); ++i)
+                out << "    ((" << num(v[3 * i]) << " " << num(v[3 * i + 1]) << " " << num(v[3 * i + 2]) << ") "
+                    << names[i] << ")\n";
+            out << ");\n";
+        }
         if (v.size() == 3) out << "locationInMesh (" << num(v[0]) << " " << num(v[1]) << " " << num(v[2]) << ");\n";
     } else {
         const std::string key = cmc.found("locationInMesh") ? "locationInMesh" : "insidePoint";
@@ -364,6 +376,10 @@ std::string polyHexcoreDictFromSnappy(const std::string& caseDir) {
             }
             for (const char* zk : {"faceZone", "cellZone", "faceType"})
                 if (s.found(zk)) t += std::string(" ") + zk + " " + s.get<std::string>(zk) + ";";
+            if (multiRegion && !s.found("faceZone") && !s.found("cellZone")) {
+                t += " faceZone " + quoteKey(*e) + "; faceType internal;";
+                sheets += " " + quoteKey(*e);
+            }
             // OpenFOAM 13 writes cellZoneInside as `mode`.
             const std::string side = s.found("cellZoneInside") ? s.get<std::string>("cellZoneInside")
                                      : s.found("mode")         ? s.get<std::string>("mode")
@@ -470,6 +486,7 @@ std::string polyHexcoreDictFromSnappy(const std::string& caseDir) {
         // centre line crosses a surface.
         << "    surfaceMarking centreLines;\n}\n"
         << "cutCells " << (snapOn ? "true" : "false") << ";\n";
+    if (!sheets.empty()) out << "regionSheets (" << sheets << " );\n";
     nt.ignored(cmc, "features",
                "feature-edge refinement and snapping are not needed: sharp edges come from the surface "
                "(sharpEdgeAngle)");

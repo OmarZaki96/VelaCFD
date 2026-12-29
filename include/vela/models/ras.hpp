@@ -541,6 +541,9 @@ public:
     // epsilonWallFunction: epsilon and G in the wall cells, epsilon on the
     // wall faces (OpenFOAM calculateTurbulenceFields).
     void epsilonWallFunction(Array<scalar>& G);
+    // OpenFOAM 13/14: a field without a read old level makes it at its
+    // first ddt, after the wall function has set the wall cells.
+    bool lazyOld_ = false;
     // buoyantKEpsilon: per cell, Gcoef (k equation) or
     // C1 tanh(|v|/u) Gcoef (epsilon equation); empty without gravity.
     Array<scalar> buoyancyCoeff(bool epsilonEqn) const;
@@ -812,6 +815,7 @@ public:
     virtual void addNutExtra() {}
     // omegaWallFunction: omega and G in the wall cells, omega on the wall faces.
     void omegaWallFunction(Array<scalar>& G);
+    bool lazyOld_ = false;  // as KEpsilon::lazyOld_
     // OpenFOAM 13 forms (Foundation cases; public: device lambdas).
     void foundationOmegaWallFunction(Array<scalar>& G);
     void boundOmega13();
@@ -857,9 +861,9 @@ protected:
     // distance, which F1's processor-patch value uses).
     Array<label> procFaces_;
     Array<scalar> procY_;
-    void setProcessorWallDistance(const WallDistance& wd);
 
 public:  // device lambdas
+    void setProcessorWallDistance(const WallDistance& wd);
     // DkEff/DomegaEff processor-patch values: alpha(F1p) nut + nu from the
     // neighbour cell's k, omega, CDkOmega, nut and nu with the face's y.
     // omegaP, cdP: omega's and CDkOmega's processor-patch values.

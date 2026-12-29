@@ -251,6 +251,7 @@ nonConformalProcessorCyclic { type nonConformalProcessorCyclic; value $internalF
 nonuniformTransformCyclic { type nonuniformTransformCyclic; }
 processor { type processor; value $internalField; }
 processorCyclic { type processorCyclic; value $internalField; }
+nonConformalProcessorCyclic { type nonConformalProcessorCyclic; value $internalField; }
 symmetryPlane { type symmetryPlane; }
 symmetry { type symmetry; }
 wedge { type wedge; }

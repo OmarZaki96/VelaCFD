@@ -32,6 +32,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | Type | Output | Notes |
 |---|---|---|
 | `forces` | `force.dat`, `moment.dat` | pressure, viscous and total force and moment (about `CofR`); `directForceDensity` integrates a force-per-area field ([details](#forces-and-forcecoeffs)) |
+| `rigidBodyForces` | `rigidBodyForces.dat` | OpenFOAM 13 only: the `forces` of a `rigidBodyMotion` body (`body <name>;`) about its origin, in OpenFOAM 13's single-file format (as `forces` in Foundation cases, `forces.dat`) |
 | `forceCoeffs` | `coefficient.dat` | Cd, Cs, Cl, CmRoll, CmPitch, CmYaw and the front/rear split |
 | `scalarTransport` | the scalar field (default `s`) | passive scalar carried by `phi` |
 | `solverInfo` | `solverInfo.dat` | solver, initial and final residual, iterations, convergence per field |

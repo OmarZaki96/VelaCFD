@@ -1,1 +1,0 @@
-- `thermalBaffle1D` runs in decomposed cases: `vela decomposePar` writes its v1912 and v2412 forms (as OpenFOAM's decomposePar does), and the two sides of a baffle may be on different processors. Validated against OpenFOAM v2412's own 10-processor run of circuitBoardCooling's 1D baffle (gate `v2412Baffle1DDecomposed`).

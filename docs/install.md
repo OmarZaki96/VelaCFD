@@ -15,7 +15,7 @@ of them give the same `vela` as a build from source (see the
 
 ## Linux package (Ubuntu 24.04)
 
-From 0.8.0, each [release](https://github.com/OmarZaki96/VelaCFD/releases) has two packages, built on Ubuntu 24.04 for x86-64 (for 0.10.0 the NVIDIA package and its container image are still to come: use 0.9.0 or a source build for a GPU until they are attached):
+From 0.8.0, each [release](https://github.com/OmarZaki96/VelaCFD/releases) has two packages, built on Ubuntu 24.04 for x86-64:
 
 | Package | Runs on | Needs |
 |---|---|---|
@@ -23,7 +23,7 @@ From 0.8.0, each [release](https://github.com/OmarZaki96/VelaCFD/releases) has t
 | `velacfd-<version>-linux-x86_64-cpu.deb` | any x86-64 CPU (OpenMP) | nothing |
 
 ```bash
-sudo apt install ./velacfd-0.9.0-linux-x86_64-cuda.deb
+sudo apt install ./velacfd-0.11.0-linux-x86_64-cuda.deb
 vela -help
 ```
 
@@ -80,7 +80,7 @@ runs every solver from `application` in `system/controlDict`.
 
 ## Windows
 
-Each release from 0.8.0 has `velacfd-<version>-windows-x86_64-cpu.zip`: unzip
+Each release from 0.8.0 except 0.10.0 has `velacfd-<version>-windows-x86_64-cpu.zip`: unzip
 it and run `bin\vela.exe` from a case directory, as on Linux. It is one
 self-contained executable (no DLLs or runtime to install) and runs on the CPU
 with OpenMP threads. Compared with the Linux build it leaves out:

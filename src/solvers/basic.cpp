@@ -191,8 +191,7 @@ void zeroVelocity(const fv::FvContext& ctx, fv::volVectorField& U) {
         // (OpenFOAM's U = Zero leaves directionMixed conditions as they are:
         // their assignment from a value does nothing)
         const std::string t = pf.type();
-        if (t == "pressureInletOutletVelocity" || t == "rotatingPressureInletOutletVelocity" ||
-            t == "directionMixed")
+        if (t == "pressureInletOutletVelocity" || t == "rotatingPressureInletOutletVelocity" || t == "directionMixed")
             continue;
         pf.assign(zeros.data(), U.boundary().data());
     }

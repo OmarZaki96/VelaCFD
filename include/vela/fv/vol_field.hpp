@@ -138,6 +138,7 @@ public:
     const Array<T>& oldTime() const { return old_; }
     Array<T>& oldTimeRef() { return old_; }
     const Array<T>& oldOldTime() const { return oldOld_; }
+    Array<T>& oldOldTimeRef() { return oldOld_; }
     // Sets the old-time level (a field built to write an old level).
     void setOldTime(const Array<T>& internal, const Array<T>& boundary) {
         old_ = internal.clone();
@@ -153,6 +154,7 @@ public:
         restartOldB_ = boundary.clone();
         hasRestartOld_ = true;
     }
+    bool hasRestartOldTime() const { return hasRestartOld_; }
     // Boundary values at the old-time levels (stored with the internal ones).
     const Array<T>& oldTimeBoundary() const { return oldB_; }
     const Array<T>& oldOldTimeBoundary() const { return oldOldB_; }
@@ -222,7 +224,19 @@ public:
     void thawGhosts() {
         frozenSlots_ = Array<label>();
         frozenValues_ = Array<T>();
+        heldAtOwn_ = false;
     }
+    // A processor patch read without a `value` entry starts with the values
+    // of its own cells (OpenFOAM's processorFvPatchField: patchInternalField)
+    // and keeps them until the field's first evaluation: the ghost slots of
+    // these coupled faces hold their owner cells' values until then
+    // (correctBoundaryConditions, evaluateCoupled, evaluateBoundaries).
+    void holdGhostsAtOwnUntilEvaluated(const Array<label>& coupledFaces);
+    bool ghostsHeldAtOwn() const { return heldAtOwn_; }
+    // The processor ghosts keep their current values (the neighbours' cells
+    // now) until the field's next evaluation, as OpenFOAM's processor patch
+    // values do when the cells change without a boundary update.
+    void holdProcessorGhostsUntilEvaluated();
     bool ghostsFrozen() const { return frozenSlots_.size() > 0; }
 
 private:
@@ -240,6 +254,8 @@ private:
     std::vector<label> jumpOwners_;  // owner patches of jump cyclics
     Array<label> frozenSlots_;       // freezeGhosts
     Array<T> frozenValues_;
+    bool heldAtOwn_ = false;  // holdGhostsAtOwnUntilEvaluated
+    void releaseHeldGhosts();
     Array<T> old_, oldOld_, oldB_, oldOldB_;
     label nOld_ = 0;
     bool freshOld_ = false;

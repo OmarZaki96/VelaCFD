@@ -18,6 +18,7 @@
 #include "point_interpolation.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/function1.hpp"
+#include "vela/io/mesh_io.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/lagrangian/cloud13.hpp"
@@ -46,8 +47,11 @@ namespace vela::functionObjects {
 // C(f) = C/2 + Cm, C(r) = C/2 - Cm.
 class Forces : public FunctionObject {
 public:
-    Forces(Host& host, std::string name, const io::Dictionary& dict, bool coeffs, const std::string& logType = "");
-    std::string type() const override { return coeffs_ ? "forceCoeffs" : "forces"; }
+    // rigidBody: OpenFOAM 13's rigidBodyForces (the moments about the
+    // current origin of the rigidBodyMotion body `body`).
+    Forces(Host& host, std::string name, const io::Dictionary& dict, bool coeffs, bool rigidBody = false,
+           const std::string& logType = "");
+    std::string type() const override { return coeffs_ ? "forceCoeffs" : rigidBody_ ? "rigidBodyForces" : "forces"; }
     void execute() override;
     bool supportsMeshChange() const override { return true; }
     // OpenFOAM 13/14 forces write a row at the start time (forceCoeffs too).
@@ -68,6 +72,9 @@ protected:
     void writeForces();
     void writeForcesFoundation(const Vec3& fp, const Vec3& fv, const Vec3& fo, const Vec3& mp, const Vec3& mv,
                                const Vec3& mo);
+    void writeForces13();
+    void writeBinsFoundation();
+    Vec3 currentCofR() const;
     void writeBins();
     void writeCoefficients();
     void writeCoefficientsFoundation();
@@ -75,6 +82,11 @@ protected:
                                   const std::vector<Vec3>& faces, const io::DimensionSet& dims) const;
 
     bool coeffs_;
+    // OpenFOAM 13 forces/rigidBodyForces: computed and written by the write
+    // control (execute does nothing), one <type>.dat file.
+    bool of13_ = false;
+    bool rigidBody_ = false;
+    std::string body_;
     std::vector<label> patches_;
     std::string pName_, UName_;
     // directForceDensity: the force per area is the field fDName_.
@@ -639,9 +651,8 @@ private:
     std::vector<label> cutCells_;   // sampledSurface: cell of each triangle
     std::string region_;            // "patch <name>", "faceZone <name>", ...
     std::vector<label> zoneFaces_;  // faceZone: FvMesh faces
+    std::unique_ptr<io::Zone> generatedZone_;  // OpenFOAM 13 faceZone generator
     std::vector<double> zoneSign_;  // faceZone: -1 where flipMap
-    // OpenFOAM 13: the face zone of a `faceZone { type ...; }` generator.
-    std::unique_ptr<io::Zone> generatedZone_;
     std::string operation_, weightField_;
     // OpenFOAM 13: weightField or weightFields, multiplied together and
     // applied to every summing operation.
@@ -1255,6 +1266,11 @@ public:
     void write() override;
     // OpenFOAM 13 sampledSurfaces writes at the start too (executeAtStart).
     bool foundationExecuteAtStart() const override { return true; }
+    // A topology change (refinement) cuts every surface again on the new
+    // mesh, invariant ones too (sampledSurface::topoChange clears them).
+    bool supportsMeshChange() const override { return true; }
+    void releaseMesh() override;
+    void attachMesh() override;
 
 private:
     // A surface's writer: the function object's surfaceFormat, or the
@@ -1985,6 +2001,8 @@ class SixDoFRigidBodyState : public FunctionObject {
 public:
     SixDoFRigidBodyState(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "sixDoFRigidBodyState"; }
+    // (the body's state only: nothing of the mesh is kept)
+    bool supportsMeshChange() const override { return true; }
     void execute() override {}
     void write() override;
 
@@ -1992,6 +2010,24 @@ private:
     void header();
     bool degrees_ = false;
     DatFile* file_ = nullptr;
+};
+
+// OpenFOAM 13's rigidBodyState (rigidBodyMotion bodies): see forces.cpp.
+class RigidBodyState : public FunctionObject {
+public:
+    RigidBodyState(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "rigidBodyState"; }
+    // (the bodies' state only: nothing of the mesh is kept)
+    bool supportsMeshChange() const override { return true; }
+    // OpenFOAM 13/14 write the state at the start time too.
+    bool foundationExecuteAtStart() const override { return true; }
+    void execute() override {}
+    void write() override;
+
+private:
+    double angleFactor_ = 1, omegaFactor_ = 1;
+    std::string angleName_, omegaName_;
+    std::set<std::string> headerDone_;
 };
 
 // multiValveEngineState (OpenFOAM 13): a row per write of the piston's
