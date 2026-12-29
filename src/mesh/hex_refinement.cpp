@@ -38,7 +38,46 @@ Vec3 tripleCheck(const Vec3& a, const Vec3& b) { return cross(a, b); }
 
 // The 8 corners of a hexahedron given as each corner's 3 neighbours,
 // in binary corner order i + 2j + 4k (right-handed).
-std::array<label, 8> orderedAnchors(std::map<label, std::set<label>>& adj, const std::vector<Vec3>& points) {
+// A sorted list of a corner's neighbours.
+struct NbList {
+    std::vector<label> v;
+    std::vector<label>::const_iterator begin() const { return v.begin(); }
+    std::vector<label>::const_iterator end() const { return v.end(); }
+    std::size_t size() const { return v.size(); }
+    std::size_t count(label q) const { return std::binary_search(v.begin(), v.end(), q) ? 1 : 0; }
+};
+// The corners of a cell and their neighbours, by ascending corner (the
+// order of std::map<label, std::set<label>>), kept between cells.
+struct FlatAdj {
+    std::vector<std::pair<label, NbList>> e;
+    std::size_t n = 0;
+    void clear() { n = 0; }
+    std::size_t size() const { return n; }
+    // Corners must be added in ascending order.
+    NbList& add(label k) {
+        if (n == e.size()) e.emplace_back();
+        e[n].first = k;
+        e[n].second.v.clear();
+        return e[n++].second;
+    }
+    void finish() {
+        for (std::size_t i = 0; i < n; ++i) {
+            auto& v = e[i].second.v;
+            std::sort(v.begin(), v.end());
+            v.erase(std::unique(v.begin(), v.end()), v.end());
+        }
+    }
+    const std::pair<label, NbList>* begin() const { return e.data(); }
+    const std::pair<label, NbList>* end() const { return e.data() + n; }
+    const NbList& operator[](label k) const {
+        const auto it =
+            std::lower_bound(begin(), end(), k, [](const std::pair<label, NbList>& x, label y) { return x.first < y; });
+        return it->second;
+    }
+};
+
+template <class Adj>
+std::array<label, 8> orderedAnchors(Adj& adj, const std::vector<Vec3>& points) {
     const auto common = [&](label a, label b, label not1) {
         for (label q : adj[a]) {
             if (q != not1 && adj[b].count(q)) return q;
@@ -361,6 +400,7 @@ HexRefinement::HexRefinement(const PolyMesh& mesh, const std::vector<label>& cel
     frozen_.assign(static_cast<std::size_t>(nCells), -1);
     std::vector<std::pair<label, label>> link;
     std::vector<label> path;
+    FlatAdj adj;
     for (label c = 0; c < nCells; ++c) {
         const label lev = cellLevel[c];
         if (cellFaces[c].size() < 6)
@@ -396,18 +436,21 @@ HexRefinement::HexRefinement(const PolyMesh& mesh, const std::vector<label>& cel
         // The anchors and their neighbours along the cell's edges: directly,
         // or through the midpoint of a split edge (a corner of a finer
         // face linked to exactly two anchors).
-        std::map<label, std::set<label>> adj;
+        adj.clear();
         for (std::size_t i = 0; i < link.size(); ++i)
-            if ((i == 0 || link[i].first != link[i - 1].first) && pointLevel[link[i].first] <= lev) adj[link[i].first];
+            if ((i == 0 || link[i].first != link[i - 1].first) && pointLevel[link[i].first] <= lev)
+                adj.add(link[i].first);
         if (adj.size() != 8)
             throw std::runtime_error("cell " + std::to_string(c) + " has " + std::to_string(adj.size()) +
                                      " anchor points (protected)");
-        for (auto& [a, out] : adj) {
+        for (std::size_t ai = 0; ai < adj.size(); ++ai) {
+            const label a = adj.e[ai].first;
+            std::vector<label>& out = adj.e[ai].second.v;
             const auto [lo, hi] = linked(a);
             for (auto it = lo; it != hi; ++it) {
                 const label x = it->second;
                 if (pointLevel[x] <= lev) {
-                    out.insert(x);
+                    out.push_back(x);
                     continue;
                 }
                 label b = -1;
@@ -418,11 +461,12 @@ HexRefinement::HexRefinement(const PolyMesh& mesh, const std::vector<label>& cel
                 }
                 if (b < 0)
                     throw std::runtime_error("cell " + std::to_string(c) + ": a split edge without its two anchors");
-                out.insert(b);
+                out.push_back(b);
                 const auto [et, added] = edgeMid_.emplace(edgeKey(a, b), x);
                 if (!added && et->second != x) throw std::runtime_error("an edge with two different midpoints");
             }
         }
+        adj.finish();
         for (const auto& [p, nb] : adj)
             if (nb.size() != 3)
                 throw std::runtime_error("cell " + std::to_string(c) + " is not a hexahedron of its anchor points");
@@ -539,6 +583,10 @@ HexRefinement::HexRefinement(const PolyMesh& mesh, const std::vector<label>& cel
                             bufB.begin() + static_cast<std::ptrdiff_t>(offB[y + 1])))
                 throw std::runtime_error("the mesh rebuilt from its anchors differs from the mesh");
         }
+        // The face users the rebuild found are this description's too.
+        users_ = std::move(copy.users_);
+        usersValid_ = copy.usersValid_;
+        usersEmpty_ = copy.usersEmpty_;
     }
 }
 
