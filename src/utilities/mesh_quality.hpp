@@ -24,6 +24,9 @@ struct Controls {
     double maxNonOrtho = 0, minVol = 0, minTetQuality = 0, maxConcave = 0, minArea = 0;
     double maxIntSkew = 0, maxBounSkew = 0, minWeight = 0, minVolRatio = 0, minTwist = 0;
     double minTriangleTwist = 0, minFaceFlatness = -1, minDet = 0;
+    // A decomposed run's sum over the processors of the counts printed
+    // (none: this processor's).
+    long long (*sum)(long long) = nullptr;
 };
 Controls readControls(const io::Dictionary& dict, bool of13 = false);
 

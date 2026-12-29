@@ -18,6 +18,11 @@
 #   local  4, hierarchical (1 2 2), maxLocalCells 1500 (balance, then refine)
 #   fsb    4, hierarchical (2 2 1), 12 cells a side: a free-standing baffle
 #          merged (its edge counts and the counts summed over the processors)
+#   gap    4, hierarchical (2 2 1), ONE cell: two turned boxes (triSurface)
+#          0.1 m apart in a gap shell (gapLevel (4 0 5), gapMode outside):
+#          processors without cells, gap rays across processor faces (from
+#          the lower rank's cell), small-gap refinement, then the refined
+#          patch faces and straight-edge points merged over the processors
 # The log from "Create time" on (timings masked) and every polyMesh file of
 # every processor (from the FoamFile line) must be identical to OpenFOAM
 # v2412's (tests/utilities/data/snappyHexMeshParallelRank2412).
@@ -44,7 +49,7 @@ if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
 fi
-CASES="nb bal h4 s3 local fsb"
+CASES="nb bal h4 s3 local fsb gap"
 
 header() {  # object
     printf '%s\n' '/*--------------------------------*- C++ -*----------------------------------*\' \
@@ -99,6 +104,40 @@ E
     } > "$d/system/snappyHexMeshDict"
 }
 
+gap_case() {  # dir: the two boxes and the gap shell
+    mkdir -p "$1/constant/triSurface"
+    python3 - "$1" << 'PY'
+import math, re, sys
+d = sys.argv[1]
+ca, sa, cb, sb = math.cos(math.radians(30)), math.sin(math.radians(30)), math.cos(math.radians(20)), math.sin(math.radians(20))
+def place(x, y, z):  # turned 30 degrees about z, then 20 about y, and moved
+    x, y = x * ca - y * sa, x * sa + y * ca
+    x, z = x * cb - z * sb, x * sb + z * cb
+    return (x + 0.013, y + 0.021, z + 0.017)
+v, f = [], []
+for x0, x1 in ((-0.6, -0.05), (0.05, 0.6)):
+    b = len(v)
+    for z in (-0.5, 0.5):
+        for y in (-0.5, 0.5):
+            for x in (x0, x1):
+                v.append(place(x, y, z))
+    for q in ((0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)):
+        f.append((b + q[0], b + q[1], b + q[2]))
+        f.append((b + q[0], b + q[2], b + q[3]))
+with open(d + '/constant/triSurface/boxes.obj', 'w') as o:
+    for p in v:
+        o.write('v %.6f %.6f %.6f\n' % p)
+    for t in f:
+        o.write('f %d %d %d\n' % (t[0] + 1, t[1] + 1, t[2] + 1))
+p = d + '/system/snappyHexMeshDict'
+s = open(p).read()
+s = re.sub(r'geometry \{[^\n]*\}\n', 'geometry { boxes.obj { type triSurfaceMesh; } all { type box; min (-5 -5 -5); max (5 5 5); } }\n', s)
+s = s.replace('nCellsBetweenLevels 2;', 'nCellsBetweenLevels 1;')
+s = s.replace('refinementSurfaces { ball { level (2 2); } }', 'refinementSurfaces { boxes.obj { level (0 0); } }')
+s = s.replace('refinementRegions { }', 'refinementRegions { all { mode inside; levels ((10000 0)); gapLevel (4 0 5); gapMode outside; } }')
+open(p, 'w').write(s)
+PY
+}
 LIMITS="maxLocalCells 100000; maxGlobalCells 2000000; minRefinementCells 0;"
 setup() {  # case -> its directory, made
     local d=$WORK/$1
@@ -109,6 +148,10 @@ setup() {  # case -> its directory, made
         s3) make_case "$d" 3 simple "3 1 1" "$LIMITS" ;;
         fsb) make_case "$d" 4 hierarchical "2 2 1" "$LIMITS" 12 ;;
         local) make_case "$d" 4 hierarchical "1 2 2" "maxLocalCells 1500; maxGlobalCells 2000000; minRefinementCells 0;" ;;
+        gap)
+            make_case "$d" 4 hierarchical "2 2 1" "$LIMITS" 1
+            gap_case "$d"
+            ;;
     esac
 }
 nprocs() { sed -n 's/^numberOfSubdomains \([0-9]*\);.*/\1/p' "$1/system/decomposeParDict"; }

@@ -571,12 +571,6 @@ void distribute(PolyMesh& m, std::vector<io::PatchInfo>& info, const std::vector
                 recvD[ui(r)].shrink_to_fit();
             }
     }
-    {
-        long long nNew = 0;
-        for (const Piece& pc : pieces)
-            if (pc.set) nNew += pc.nCells;
-        if (any(nNew == 0)) io::refuse(kTool, "-parallel: balancing that leaves a processor without cells");
-    }
     // The old mesh is no longer needed.
     const std::vector<Patch> oldPatches(m.patches.begin(), m.patches.begin() + static_cast<std::ptrdiff_t>(P));
     m = PolyMesh{};

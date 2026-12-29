@@ -279,7 +279,7 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
     os << "Checking faces in error :\n";
     label nReported = 0;
     auto report = [&](const std::string& head, const std::string& tail) {
-        os << head << tail << nWrong - nReported << "\n";
+        os << head << tail << (c.sum ? c.sum(nWrong - nReported) : nWrong - nReported) << "\n";
         nReported = nWrong;
     };
     // A check over checkFaces: bad(f) evaluated on several threads, the
@@ -375,7 +375,7 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
         for (const auto& [f0, f1] : baffles)
             if (faceSkewness(m, g, f0, cc(own(f0)), cc(own(f1))) > c.maxIntSkew) insert(f0);
         os << "    faces with skewness > " << num(c.maxIntSkew, 3) << " (internal) or " << num(c.maxBounSkew, 3)
-           << " (boundary) : " << nWrong - nReported << "\n";
+           << " (boundary) : " << (c.sum ? c.sum(nWrong - nReported) : nWrong - nReported) << "\n";
         nReported = nWrong;
     }
     if (c.minWeight >= 0 && c.minWeight < 1) {
