@@ -613,6 +613,7 @@ void KOmegaSST::boundOmega13() {
 }
 
 void KOmegaSST::correct(bool finalIter) {
+    const mem::MemOwner memOwner_("turbulence");
     const fv::FvView v = k_.context().view();
     const label nc = v.m.nCells;
     const fv::FvContext& ctx = k_.context();

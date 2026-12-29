@@ -696,14 +696,98 @@ void* hostView(void* dev, std::size_t bytes, bool write) {
     return it->second.data();
 }
 
+namespace {
+thread_local const char* memOwnerTag = nullptr;
+struct MemTracker {
+    std::mutex m;
+    std::unordered_map<void*, std::pair<std::size_t, const char*>> live;
+    std::map<std::string, long long> byOwner, atPeak;
+    long long total = 0, peak = 0, sampledAt = 0;
+    std::size_t deviceUsedAtPeak = 0, deviceUsedMax = 0;
+};
+MemTracker& memTracker() {
+    static MemTracker* t = new MemTracker;  // never destroyed: used until exit
+    return *t;
+}
+std::size_t deviceUsedNow() {
+#if defined(VELA_ENABLE_CUDA)
+    std::size_t freeB = 0, totalB = 0;
+    if (cudaMemGetInfo(&freeB, &totalB) != cudaSuccess) {
+        (void)cudaGetLastError();
+        return 0;
+    }
+    return totalB - freeB;
+#else
+    return 0;
+#endif
+}
+void printMemReport() {
+    MemTracker& t = memTracker();
+    std::lock_guard<std::mutex> lock(t.m);
+    const double MiB = 1024.0 * 1024.0;
+    std::fprintf(stderr, "\nMemory report (%s backend allocations): peak %.1f MiB live\n", backendName(),
+                 t.peak / MiB);
+    std::vector<std::pair<long long, std::string>> rows;
+    for (const auto& [k, v] : t.atPeak) rows.emplace_back(v, k);
+    std::sort(rows.rbegin(), rows.rend());
+    for (const auto& [v, k] : rows) std::fprintf(stderr, "  %-28s %10.1f MiB\n", k.c_str(), v / MiB);
+    if (t.deviceUsedMax > 0)
+        std::fprintf(stderr, "  device memory in use: %.1f MiB at the peak, %.1f MiB most seen\n",
+                     t.deviceUsedAtPeak / MiB, t.deviceUsedMax / MiB);
+}
+}  // namespace
+
+bool memReportEnabled() {
+    static const bool on = [] {
+        const char* e = std::getenv("VELA_MEM_REPORT");
+        const bool b = e && *e && std::string(e) != "0";
+        if (b) std::atexit(printMemReport);
+        return b;
+    }();
+    return on;
+}
+
+MemOwner::MemOwner(const char* owner) noexcept : previous_(memOwnerTag) { memOwnerTag = owner; }
+MemOwner::~MemOwner() { memOwnerTag = previous_; }
+
 void* allocate(std::size_t bytes) {
     if (bytes == 0) return nullptr;
     ++transferCounters().allocations;
-    return timed("mem::allocate", [&] { return allocateImpl(bytes); });
+    void* p = timed("mem::allocate", [&] { return allocateImpl(bytes); });
+    if (memReportEnabled()) {
+        MemTracker& t = memTracker();
+        std::lock_guard<std::mutex> lock(t.m);
+        const char* owner = memOwnerTag ? memOwnerTag : "other";
+        t.live[p] = {bytes, owner};
+        t.byOwner[owner] += static_cast<long long>(bytes);
+        t.total += static_cast<long long>(bytes);
+        if (t.total > t.peak) {
+            t.peak = t.total;
+            // Owner shares and device use are resampled when the peak has
+            // grown by 16 MiB, and at every new peak while it is small.
+            if (t.peak - t.sampledAt >= (16ll << 20) || t.atPeak.empty()) {
+                t.atPeak = t.byOwner;
+                t.sampledAt = t.peak;
+                t.deviceUsedAtPeak = deviceUsedNow();
+                t.deviceUsedMax = std::max(t.deviceUsedMax, t.deviceUsedAtPeak);
+            }
+        }
+    }
+    return p;
 }
 
 void deallocate(void* ptr) noexcept {
     if (!ptr) return;
+    if (memReportEnabled()) {
+        MemTracker& t = memTracker();
+        std::lock_guard<std::mutex> lock(t.m);
+        auto it = t.live.find(ptr);
+        if (it != t.live.end()) {
+            t.byOwner[it->second.second] -= static_cast<long long>(it->second.first);
+            t.total -= static_cast<long long>(it->second.first);
+            t.live.erase(it);
+        }
+    }
     if (hostModeDepth > 0) hostMirrors().erase(ptr);
     if (prof::kernelTiming()) {
         try {

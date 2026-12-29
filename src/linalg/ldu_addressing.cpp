@@ -77,6 +77,7 @@ void LduAddressing::upload() {
 }
 
 void LduAddressing::build() {
+    const mem::MemOwner memOwner_("addressing");
     if (hLower_.size() != hUpper_.size()) {
         throw std::invalid_argument("LduAddressing: lower/upper size mismatch");
     }
@@ -301,6 +302,7 @@ constexpr std::size_t coloringCacheEntries = 24;
 }  // namespace
 
 const Coloring& LduAddressing::coloring() const {
+    const mem::MemOwner memOwner_("colourings");
     if (coloring_) return *coloring_;
     auto& cache = coloringCache();
     const ColoringKey key = coloringKey(nCells_, nFaces_, hRowOffsets_, hRowCols_, hRowEntries_);
@@ -483,6 +485,7 @@ bool LduAddressing::numberingScattered() const {
 }
 
 const Coloring& LduAddressing::diluColoring() const {
+    const mem::MemOwner memOwner_("colourings");
     const Coloring& col = coloring();
     static std::mutex m;
     std::lock_guard<std::mutex> lock(m);

@@ -1276,6 +1276,7 @@ void IncompressibleSolver::logTimingSummary() {
 }
 
 std::unique_ptr<fv::fvVectorMatrix> IncompressibleSolver::assembleMomentum(bool transient, bool finalIter) {
+    const mem::MemOwner memOwner_("U equation");
     updateActiveBaffles();
     updateAcmiScales();
     fv::volVectorField& U = *U_;
@@ -2072,6 +2073,7 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
 }
 
 void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
+    const mem::MemOwner memOwner_("pressure equation");
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const label nc = ctx.nCells(), nf = ctx.nFaces(), nb = ctx.nBoundaryFaces();

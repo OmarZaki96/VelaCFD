@@ -41,6 +41,23 @@ std::size_t deviceMemoryBytes();
 // each other's spinning threads.
 void shareHostThreads(int processesOnNode);
 
+// Memory report (VELA_MEM_REPORT=1): backend allocations are counted by
+// owner, the innermost MemOwner scope of the allocating thread ("other"
+// outside any), and at exit the peak of the live total is printed to
+// stderr with each owner's share at that moment (and, on the GPU, the
+// device memory in use then). Off by default: no cost without the variable.
+class MemOwner {
+public:
+    explicit MemOwner(const char* owner) noexcept;
+    ~MemOwner();
+    MemOwner(const MemOwner&) = delete;
+    MemOwner& operator=(const MemOwner&) = delete;
+
+private:
+    const char* previous_;
+};
+bool memReportEnabled();
+
 // Host<->device copies and allocations since start (for VELA_PROFILE).
 struct TransferCounters {
     long long hostToDevice = 0, deviceToHost = 0, allocations = 0;
