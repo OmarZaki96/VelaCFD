@@ -1216,11 +1216,10 @@ void IncompressibleSolver::createRefinement() {
     const std::string timeMesh = case_.dataDir() + "/" + startTimeName_ + "/polyMesh";
     const bool restart = io::fileExists(timeMesh + "/faces");
     // Each processor refines its own mesh (dynamicRefineFvMesh in parallel,
-    // as OpenFOAM's hexRef8) where that is ported (not with mesh motion
-    // yet); the other decomposed runs refine the whole mesh on every
-    // processor (VELA_LOCAL_REFINER=0 forces that).
+    // as OpenFOAM's hexRef8); VELA_LOCAL_REFINER=0 refines the whole mesh
+    // on every processor instead.
     const bool localEngine = [&] {
-        if (!distributed || motion_) return false;
+        if (!distributed) return false;
         const char* v = std::getenv("VELA_LOCAL_REFINER");
         return !(v && std::string(v) == "0");
     }();
@@ -1590,13 +1589,17 @@ bool IncompressibleSolver::refineMesh() {
         for (std::size_t i = 0; i < maps.size(); ++i) {
             const HexRefinementMap& m = maps[i];
             const std::vector<Vec3>& pts = meshes[i + 1]->points;
-            const auto span = [](const std::vector<Vec3>& p) {
+            const auto span = [&](const std::vector<Vec3>& p) {
                 Vec3 lo{std::numeric_limits<scalar>::max(), std::numeric_limits<scalar>::max(),
                         std::numeric_limits<scalar>::max()};
                 Vec3 hi{-lo.x, -lo.y, -lo.z};
                 for (const Vec3& x : p) {
                     lo = Vec3{std::min(lo.x, x.x), std::min(lo.y, x.y), std::min(lo.z, x.z)};
                     hi = Vec3{std::max(hi.x, x.x), std::max(hi.y, x.y), std::max(hi.z, x.z)};
+                }
+                if (refinement_->local) {  // the global boxes, on each processor's own points
+                    lo = Vec3{parallel::min(lo.x), parallel::min(lo.y), parallel::min(lo.z)};
+                    hi = Vec3{parallel::max(hi.x), parallel::max(hi.y), parallel::max(hi.z)};
                 }
                 return hi - lo;
             };
