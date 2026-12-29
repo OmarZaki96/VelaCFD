@@ -2287,8 +2287,15 @@ overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
   first 500 steps, and gate `filmIbmV2606` (two bodies, sine and constant
   rotation, both stencil weightings, rain absorbed by the film) to 5e-11.
   `makeFaMesh` matches `polyMeshPatches` against patch groups too, as
-  OpenFOAM does (the tutorial lists the group `wall`). Refused: decomposed
-  runs, surfaces with line elements and paths not under the case.
+  OpenFOAM does (the tutorial lists the group `wall`). Decomposed runs
+  follow v2606: the stencil radius comes from the forcing faces of every
+  processor, donors are searched on every processor and ordered as v2606's
+  mapDistribute orders them (the forcing face's own processor first), and
+  faces are typed from internal edges only, so a decomposed run differs
+  from the serial one next to processor edges as v2606's does (windshield
+  on 2 processors matches v2606's 2-processor run to 1e-11; gate
+  `filmIbmV2606` has a 2-processor stage). Refused: surfaces with line
+  elements and paths not under the case.
 
 ## Where newer releases compute something else
 
