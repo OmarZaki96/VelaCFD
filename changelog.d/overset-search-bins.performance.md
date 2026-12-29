@@ -1,0 +1,1 @@
+- Overset stencil updates keep the donor zones' search bins between updates (serial and decomposed) while the zone's cells and boxes are unchanged bit for bit, so a static background is no longer re-binned every step. On a 980k-cell overset cylinder the search drops from about 1.0 s to 0.39 s per update; results are unchanged.

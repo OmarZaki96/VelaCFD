@@ -516,24 +516,83 @@ DistributedStencil inverseDistanceDistributed(const PolyMesh& local, const Proce
                 return i < nb[d] ? i : nb[d] - 1;
             };
             const label nBins = nb[0] * nb[1] * nb[2];
-            std::vector<std::vector<label>> bins(static_cast<std::size_t>(nBins));
-            for (label c = 0; c < nOwn; ++c) {
-                if (zoneID[c] != dI) continue;
-                const Box& b = boxes[c];
-                std::array<label, 3> lo{}, hi{};
-                for (int d = 0; d < 3; ++d) {
-                    lo[d] = binOf(cmpt(b.min, d) - tol, d);
-                    hi[d] = binOf(cmpt(b.max, d) + tol, d);
+            // The bins (CSR, cells ascending in each) depend only on the
+            // donor cells, their boxes and the tolerance: kept per zone and
+            // reused while all three are equal bit for bit (a zone that does
+            // not move).
+            struct BinCache {
+                label zone = -1;
+                std::vector<label> zoneID;
+                std::vector<Box> boxes;
+                scalar tol = 0;
+                Box mine;
+                std::vector<label> off, cells;
+            };
+            thread_local std::vector<BinCache> binCaches;
+            const auto sameBytes = [](const auto& x, const auto& y) {
+                return x.size() == y.size() &&
+                       (x.empty() || std::memcmp(x.data(), y.data(), x.size() * sizeof(x[0])) == 0);
+            };
+            BinCache* hit = nullptr;
+            for (BinCache& bc : binCaches)
+                if (bc.zone == dI && bc.tol == tol && std::memcmp(&bc.mine, &mine, sizeof(Box)) == 0 &&
+                    sameBytes(bc.zoneID, zoneID) && sameBytes(bc.boxes, boxes))
+                    hit = &bc;
+            if (!hit) {
+                std::vector<label> off(static_cast<std::size_t>(nBins) + 1, 0);
+                std::vector<std::array<label, 6>> rng;
+                std::vector<label> zc;
+                for (label c = 0; c < nOwn; ++c) {
+                    if (zoneID[c] != dI) continue;
+                    const Box& b = boxes[c];
+                    std::array<label, 6> r{};
+                    for (int d = 0; d < 3; ++d) {
+                        r[d] = binOf(cmpt(b.min, d) - tol, d);
+                        r[3 + d] = binOf(cmpt(b.max, d) + tol, d);
+                    }
+                    for (label z = r[2]; z <= r[5]; ++z)
+                        for (label y = r[1]; y <= r[4]; ++y)
+                            for (label x = r[0]; x <= r[3]; ++x)
+                                ++off[static_cast<std::size_t>((z * nb[1] + y) * nb[0] + x) + 1];
+                    rng.push_back(r);
+                    zc.push_back(c);
                 }
-                for (label z = lo[2]; z <= hi[2]; ++z)
-                    for (label y = lo[1]; y <= hi[1]; ++y)
-                        for (label x = lo[0]; x <= hi[0]; ++x) bins[(z * nb[1] + y) * nb[0] + x].push_back(c);
+                for (label k = 0; k < nBins; ++k)
+                    off[static_cast<std::size_t>(k) + 1] += off[static_cast<std::size_t>(k)];
+                std::vector<label> cells(static_cast<std::size_t>(off.back()));
+                std::vector<label> fill(off.begin(), off.end() - 1);
+                for (std::size_t i = 0; i < zc.size(); ++i) {
+                    const auto& r = rng[i];
+                    for (label z = r[2]; z <= r[5]; ++z)
+                        for (label y = r[1]; y <= r[4]; ++y)
+                            for (label x = r[0]; x <= r[3]; ++x)
+                                cells[static_cast<std::size_t>(
+                                    fill[static_cast<std::size_t>((z * nb[1] + y) * nb[0] + x)]++)] = zc[i];
+                }
+                for (BinCache& bc : binCaches)
+                    if (bc.zone == dI) hit = &bc;
+                if (!hit) {
+                    if (binCaches.size() >= 8) binCaches.erase(binCaches.begin());
+                    binCaches.emplace_back();
+                    hit = &binCaches.back();
+                    hit->zone = dI;
+                }
+                hit->zoneID = zoneID;
+                hit->boxes = boxes;
+                hit->tol = tol;
+                hit->mine = mine;
+                hit->off = std::move(off);
+                hit->cells = std::move(cells);
             }
+            const std::vector<label>& binOff = hit->off;
+            const std::vector<label>& binCells = hit->cells;
             for (int r = 0; r < nr; ++r) {
                 for (const Query& q : rq[r]) {
                     const Vec3 p{scalar(q.x), scalar(q.y), scalar(q.z)};
                     const label k = (binOf(p.z, 2) * nb[1] + binOf(p.y, 1)) * nb[0] + binOf(p.x, 0);
-                    for (label c : bins[k]) {
+                    for (label j = binOff[static_cast<std::size_t>(k)]; j < binOff[static_cast<std::size_t>(k) + 1];
+                         ++j) {
+                        const label c = binCells[static_cast<std::size_t>(j)];
                         const Box& b = boxes[c];
                         if (p.x < b.min.x - tol || p.x > b.max.x + tol || p.y < b.min.y - tol || p.y > b.max.y + tol ||
                             p.z < b.min.z - tol || p.z > b.max.z + tol)
