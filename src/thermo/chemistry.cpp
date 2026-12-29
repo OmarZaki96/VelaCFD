@@ -7,10 +7,12 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <numeric>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -2698,7 +2700,16 @@ void fillArray(Array<scalar>& a, scalar v) {
 
 }  // namespace
 
-Chemistry::~Chemistry() = default;
+Chemistry::~Chemistry() {
+    const double sum = tableSeconds_[0] + tableSeconds_[1] + tableSeconds_[2] + tableSeconds_[3];
+    if (sum <= 0 || !std::getenv("VELA_PROFILE")) return;
+    const double st = timeSteps_ > 0 ? 1e3 / static_cast<double>(timeSteps_) : 0;
+    std::printf(
+        "Chemistry table (VELA_PROFILE, ms per solve): copies in %.3g, lookups %.3g, solves and growth %.3g, "
+        "copies out %.3g; %ld solves, %.4g%% of the cells retrieved\n",
+        st * tableSeconds_[0], st * tableSeconds_[1], st * tableSeconds_[2], st * tableSeconds_[3],
+        static_cast<long>(timeSteps_), tableLookups_ > 0 ? 100.0 * tableHits_ / tableLookups_ : 0.0);
+}
 
 Chemistry::Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const ChemistrySettings& settings)
     : thermo_(thermo), settings_(settings) {
@@ -2764,15 +2775,6 @@ Chemistry::Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const 
     }
     buildGathers(mech);
 }
-
-namespace {
-std::vector<scalar> hostCopy(const scalar* d, label n) {
-    Array<scalar> a(n);
-    scalar* o = a.data();
-    parallel_for(n, VELA_LAMBDA(label i) { o[i] = d[i]; });
-    return a.toHost();
-}
-}  // namespace
 
 void Chemistry::syncActive() {
     // OpenFOAM's syncSpeciesActive: a specie active on any process is active
@@ -2886,8 +2888,7 @@ void Chemistry::solveFoundation(scalar deltaTUniform, const scalar* deltaTCells,
     if (!settings_.on) return;
     if (settings_.tdac) {
         if (settings_.tabulation) {
-            solveTdac13(deltaTUniform, deltaTCells ? hostCopy(deltaTCells, nCells_) : std::vector<scalar>(),
-                        hostCopy(rho0, nCells_), hostCopy(p0, nCells_));
+            solveTdac13(deltaTUniform, deltaTCells, rho0, p0);
         } else {
             ++timeSteps_;
             std::fill(tabulationResults_.begin(), tabulationResults_.end(), scalar(2));
@@ -3707,6 +3708,339 @@ void Chemistry::solveReduced(scalar deltaTUniform, const scalar* deltaTCells, co
     }
 }
 
+// What the table is asked for, per cell (backend pointers).
+struct TableQueries {
+    const scalar* const* Y = nullptr;
+    const scalar* T = nullptr;
+    const scalar* p = nullptr;
+    const scalar* rho = nullptr;  // null: psi p
+    const scalar* psi = nullptr;
+    const scalar* dtCells = nullptr;  // null: dtUniform
+    scalar dtUniform = 0;
+    const scalar* dtChem = nullptr;
+    const ThermoProperties* sp = nullptr;
+    int n = 0;
+    label nc = 0;
+    bool of13 = false;
+
+    VELA_HD scalar density(label c) const { return rho ? rho[c] : psi[c] * p[c]; }
+    VELA_HD scalar dt(label c) const { return dtCells ? dtCells[c] : dtUniform; }
+    // The reaction rate that takes Y0 to Y, as each release forms it.
+    VELA_HD scalar rate(scalar rhoi, scalar Y0, scalar Y, scalar W, scalar dti) const {
+        if (of13) return rhoi * (Y - Y0) / dti;
+        const scalar c0 = rhoi * Y0 / W, c = rhoi * Y / W;
+        return (c - c0) * W / dti;
+    }
+};
+
+// The most dimensions (species + 3) looked up in one batch; more are looked
+// up on the host.
+constexpr int kTableDims = 128;
+
+// Looks up k cells at once (cells null: all). code: the record found, or
+// -2 - record when the query is outside its EOA (-1: an empty table); the
+// rates of the cells found go to RR.
+void lookupTableCells(const TableQueries& in, const isat::View& t, const label* cells, label k, int* code, scalar* RR) {
+    const TableQueries q = in;
+    const isat::View v = t;
+    parallel_for(
+        k, VELA_LAMBDA(label m) {
+            double phi[kTableDims], d[kTableDims], y[kTableDims];
+            const label c = cells ? cells[m] : m;
+            const int n = q.n;
+            const scalar dti = q.dt(c);
+            for (int i = 0; i < n; ++i) phi[i] = q.Y[i][c];
+            phi[n] = q.T[c];
+            phi[n + 1] = q.p[c];
+            phi[n + 2] = dti;
+            const int r = v.search(phi);
+            if (r < 0 || !v.inside(r, phi, d, y)) {
+                code[m] = -2 - r;
+                return;
+            }
+            code[m] = r;
+            const scalar rhoi = q.density(c);
+            for (int i = 0; i < n; ++i)
+                RR[static_cast<std::size_t>(i) * q.nc + c] =
+                    q.rate(rhoi, q.Y[i][c], static_cast<scalar>(v.value(r, d, i)), q.sp[i].W, dti);
+        });
+}
+
+// Y, T, p, rho, deltaT and deltaTChem of the listed cells, one after another.
+void gatherTableCells(const TableQueries& in, const label* cells, label k, scalar* g) {
+    const TableQueries q = in;
+    parallel_for(
+        k, VELA_LAMBDA(label j) {
+            const label c = cells[j];
+            scalar* o = g + static_cast<std::size_t>(j) * (q.n + 5);
+            for (int i = 0; i < q.n; ++i) o[i] = q.Y[i][c];
+            o += q.n;
+            o[0] = q.T[c];
+            o[1] = q.p[c];
+            o[2] = q.density(c);
+            o[3] = q.dt(c);
+            o[4] = q.dtChem[c];
+        });
+}
+
+// Rates, smallest step and deltaTChem of the listed cells (n + 2 each).
+void scatterTableCells(const label* cells, label k, int n, label nc, const scalar* g, scalar* RR, scalar* dtMin,
+                       scalar* dtChem) {
+    parallel_for(
+        k, VELA_LAMBDA(label j) {
+            const label c = cells[j];
+            const scalar* o = g + static_cast<std::size_t>(j) * (n + 2);
+            for (int i = 0; i < n; ++i) RR[static_cast<std::size_t>(i) * nc + c] = o[i];
+            dtMin[c] = o[n];
+            dtChem[c] = o[n + 1];
+        });
+}
+
+// Puts packed items of the given size into their slots.
+template <class T>
+void storeSlots(const int* ids, label k, std::size_t size, const T* packed, T* out) {
+    parallel_for(
+        k * static_cast<label>(size), VELA_LAMBDA(label j) {
+            const std::size_t r = static_cast<std::size_t>(j) / size, m = static_cast<std::size_t>(j) % size;
+            out[static_cast<std::size_t>(ids[r]) * size + m] = packed[j];
+        });
+}
+
+void fillValue(scalar* a, label n, scalar v) {
+    parallel_for(n, VELA_LAMBDA(label c) { a[c] = v; });
+}
+
+// The table on the backend.
+struct TableStore {
+    Array<double> records, planes;
+    Array<int> links;
+    int recordCapacity = 0, nodeCapacity = 0;
+
+    // Sends what has changed.
+    isat::View update(isat::Table& t, int n, int errorDims, double tolerance) {
+        const std::size_t size = isat::Table::recordSize(n), nPlane = static_cast<std::size_t>(n) + 1;
+        const bool allRecords = t.slots() > recordCapacity, allNodes = t.nodeSlots() > nodeCapacity;
+        if (allRecords) {
+            recordCapacity = std::max(t.slots(), 2 * recordCapacity);
+            records.resize(static_cast<label>(size * static_cast<std::size_t>(recordCapacity)));
+        }
+        if (allNodes) {
+            nodeCapacity = std::max(t.nodeSlots(), 2 * nodeCapacity);
+            planes.resize(static_cast<label>(nPlane * static_cast<std::size_t>(nodeCapacity)));
+            links.resize(3 * nodeCapacity);
+        }
+        std::vector<int> ids, lk;
+        std::vector<double> data;
+        t.packRecords(allRecords, ids, data);
+        if (!ids.empty()) {
+            const Array<int> dIds(ids);
+            const Array<double> dData(data);
+            storeSlots(dIds.data(), dIds.size(), size, dData.data(), records.data());
+        }
+        ids.clear();
+        data.clear();
+        t.packNodes(allNodes, ids, lk, data);
+        if (!ids.empty()) {
+            const Array<int> dIds(ids), dLinks(lk);
+            const Array<double> dData(data);
+            storeSlots(dIds.data(), dIds.size(), 3, dLinks.data(), links.data());
+            storeSlots(dIds.data(), dIds.size(), nPlane, dData.data(), planes.data());
+        }
+        isat::View v;
+        v.n = n;
+        v.errorDims = errorDims;
+        v.root = t.root();
+        v.limit = (1 + tolerance) * (1 + tolerance);
+        v.recordSize = size;
+        v.links = links.data();
+        v.planes = planes.data();
+        v.records = records.data();
+        return v;
+    }
+};
+
+// One chemistry solve with the table, with the answers of a loop over the
+// cells in order. All cells are looked up at once in the table as it stands,
+// and the host then goes through the misses in order. Adding or growing a
+// record changes the answer only for later cells that reach the same record:
+// those are looked up again, a window of them at a time, when the pass
+// arrives there. Once records have been dropped (a full table) that holds for
+// all later cells.
+void Chemistry::tabulate(const TableQueries& in, const TableMiss& solveMiss) {
+    const bool timed = std::getenv("VELA_PROFILE") != nullptr;
+    const auto now = [timed] {
+        return timed ? std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() : 0.0;
+    };
+    double mark = now();
+    const auto lap = [&](int k) {
+        const double e = now();
+        tableSeconds_[k] += e - mark;
+        mark = e;
+    };
+    const label nc = in.nc;
+    const int n = in.n, nd = n + 3;
+    const std::size_t nIn = static_cast<std::size_t>(n) + 5, nOut = static_cast<std::size_t>(n) + 2;
+    label misses = 0;
+    std::fill(tabulationResults_.begin(), tabulationResults_.end(), scalar(2));
+    if (!table_) makeTable();
+    if (RR_.size() != n * nc) RR_.resize(n * nc);
+    if (dtMin_.size() != nc) dtMin_.resize(nc);
+    fillValue(dtMin_.data(), nc, scalar(1e300));
+
+    const auto gather = [&](const std::vector<label>& cells) {
+        const Array<label> idx(cells);
+        Array<scalar> g(static_cast<label>(cells.size() * nIn));
+        gatherTableCells(in, idx.data(), idx.size(), g.data());
+        return g.toHost();
+    };
+    // Results of the cells the host answered.
+    std::vector<label> done;
+    std::vector<scalar> out;
+    std::vector<double> phiq(static_cast<std::size_t>(nd)), Rphiq(static_cast<std::size_t>(nd));
+    // Asks the table on the host; integrates the cell when it has no answer.
+    const auto onHost = [&](label cell, const scalar* Y) {
+        const scalar T = Y[n], p = Y[n + 1], rhoi = Y[n + 2], dti = Y[n + 3];
+        for (int i = 0; i < n; ++i) phiq[i] = Y[i];
+        phiq[n] = T;
+        phiq[n + 1] = p;
+        phiq[n + 2] = dti;
+        done.push_back(cell);
+        out.resize(out.size() + nOut);
+        scalar* o = out.data() + out.size() - nOut;
+        o[n] = scalar(1e300);
+        o[n + 1] = Y[n + 4];
+        const bool hit = table_->retrieve(phiq.data(), Rphiq.data());
+        lap(1);
+        if (hit) {
+            for (int i = 0; i < n; ++i)
+                o[i] = in.rate(rhoi, Y[i], static_cast<scalar>(Rphiq[i]), hostSpecies_[i].W, dti);
+            return true;
+        }
+        ++misses;
+        scalar sub = Y[n + 4];
+        tabulationResults_[cell] = solveMiss(cell, Y, T, p, rhoi, dti, sub, o, phiq) ? 1 : 0;
+        o[n] = sub;
+        o[n + 1] = minS(sub, settings_.deltaTChemMax);
+        lap(2);
+        return false;
+    };
+
+    // VELA_ISAT_SERIAL=1: every cell on the host (for timing).
+    static const bool serial = std::getenv("VELA_ISAT_SERIAL") != nullptr;
+    if (serial || nd > kTableDims) {
+        std::vector<label> cells(static_cast<std::size_t>(nc));
+        std::iota(cells.begin(), cells.end(), label(0));
+        const std::vector<scalar> g = gather(cells);
+        lap(0);
+        for (label c = 0; c < nc; ++c) onHost(c, g.data() + static_cast<std::size_t>(c) * nIn);
+    } else {
+        if (!tableStore_) tableStore_ = std::make_unique<TableStore>();
+        std::vector<int> code;
+        // Looks cells up; the inputs of the misses among them go to missIn.
+        std::vector<scalar> missIn;
+        std::vector<std::size_t> missAt(static_cast<std::size_t>(nc), 0);  // place in missIn, + 1
+        const auto lookup = [&](const std::vector<label>* cells) {
+            const isat::View v = tableStore_->update(*table_, nd, n, settings_.isatTolerance);
+            const label k = cells ? static_cast<label>(cells->size()) : nc;
+            Array<int> dCode(k);
+            const Array<label> idx(cells ? *cells : std::vector<label>());
+            lap(0);
+            lookupTableCells(in, v, cells ? idx.data() : nullptr, k, dCode.data(), RR_.data());
+            std::vector<int> found = dCode.toHost();
+            lap(1);
+            return found;
+        };
+        // A record's version counts its changes; a cell's answer holds while
+        // the version it was looked up with is the record's (index record + 1).
+        std::vector<int> version, seen(static_cast<std::size_t>(nc), 0);
+        const auto versionOf = [&](int k) -> int& {
+            const std::size_t r = static_cast<std::size_t>(k >= 0 ? k + 1 : -1 - k);
+            if (r >= version.size()) version.resize(std::max(r + 1, 2 * version.size()), 0);
+            return version[r];
+        };
+        code = lookup(nullptr);
+        std::vector<char> missed(static_cast<std::size_t>(table_->slots()) + 1, 0);
+        std::vector<label> cells;  // those the pass has to visit
+        bool any = false;
+        for (const int k : code)
+            if (k < 0) missed[static_cast<std::size_t>(-1 - k)] = any = true;
+        if (any)
+            for (label c = 0; c < nc; ++c)
+                if (missed[static_cast<std::size_t>(code[c] >= 0 ? code[c] + 1 : -1 - code[c])]) cells.push_back(c);
+#if defined(VELA_ENABLE_CUDA)
+        const std::size_t firstWindow = 16384;
+#else
+        const std::size_t firstWindow = 64;
+#endif
+        std::size_t window = firstWindow;
+        std::vector<label> stale, wanted;
+        const auto fetch = [&] {  // inputs of the misses in `wanted`
+            if (wanted.empty()) return;
+            const std::vector<scalar> g = gather(wanted);
+            for (std::size_t m = 0; m < wanted.size(); ++m) missAt[wanted[m]] = missIn.size() / nIn + m + 1;
+            missIn.insert(missIn.end(), g.begin(), g.end());
+            wanted.clear();
+            lap(0);
+        };
+        for (const label c : cells)
+            if (code[c] < 0) {
+                wanted.push_back(c);
+                if (wanted.size() >= firstWindow) break;
+            }
+        fetch();
+        for (std::size_t j = 0; j < cells.size(); ++j) {
+            const label cell = cells[j];
+            if (seen[cell] != versionOf(code[cell])) {
+                stale.clear();
+                for (std::size_t m = j; m < cells.size() && stale.size() < window; ++m)
+                    if (seen[cells[m]] != versionOf(code[cells[m]])) stale.push_back(cells[m]);
+                window *= 2;
+                const std::vector<int> found = lookup(&stale);
+                for (std::size_t m = 0; m < stale.size(); ++m) {
+                    const label c = stale[m];
+                    code[c] = found[m];
+                    seen[c] = versionOf(found[m]);
+                    if (found[m] < 0 && !missAt[c]) wanted.push_back(c);
+                }
+                // The first miss is certain, those after it may be answered
+                // by what it adds.
+                if (wanted.size() > firstWindow) wanted.resize(firstWindow);
+                fetch();
+            }
+            if (code[cell] >= 0) continue;
+            if (!missAt[cell]) {
+                wanted.push_back(cell);
+                fetch();
+            }
+            const long rebuilds = table_->rebuilds();
+            const bool hit = onHost(cell, missIn.data() + (missAt[cell] - 1) * nIn);
+            if (hit) continue;  // (round-off between the GPU and the host)
+            window = firstWindow;
+            ++versionOf(code[cell]);
+            if (table_->rebuilds() != rebuilds) {
+                // Any later answer may have changed.
+                cells.clear();
+                for (label c = cell + 1; c < nc; ++c) {
+                    cells.push_back(c);
+                    seen[c] = -1;
+                }
+                j = static_cast<std::size_t>(-1);
+            }
+        }
+    }
+    lap(1);
+    if (!done.empty()) {
+        const Array<label> idx(done);
+        const Array<scalar> res(out);
+        scatterTableCells(idx.data(), idx.size(), n, nc, res.data(), RR_.data(), dtMin_.data(), deltaTChem_.data());
+    }
+    lap(3);
+    tableLookups_ += nc;
+    tableHits_ += nc - misses;
+    table_->update();
+    lap(2);
+}
+
 void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
     ++timeSteps_;
     std::fill(tabulationResults_.begin(), tabulationResults_.end(), scalar(2));
@@ -3717,7 +4051,6 @@ void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
         return;
     }
     const int n = nSpecie_, N = n + 2;
-    const label nc = nCells_;
     const MechView m{hostReactions_.data(),
                      static_cast<int>(hostReactions_.size()),
                      hostEfficiencies_.data(),
@@ -3727,18 +4060,6 @@ void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
                      nullptr,
                      0,
                      settings_.minKc};
-    std::vector<std::vector<scalar>> Y(static_cast<std::size_t>(n));
-    for (int i = 0; i < n; ++i) Y[i] = thermo_.Y(i).internal().toHost();
-    const std::vector<scalar> T = thermo_.T().internal().toHost();
-    const std::vector<scalar> p = thermo_.p().internal().toHost();
-    const std::vector<scalar> rho =
-        thermo_.rhoField() ? thermo_.rhoField()->internal().toHost() : std::vector<scalar>();
-    const std::vector<scalar> psi = thermo_.psi().internal().toHost();
-    std::vector<scalar> dt =
-        deltaTCells ? hostCopy(deltaTCells, nc) : std::vector<scalar>(static_cast<std::size_t>(nc), deltaTUniform);
-    std::vector<scalar> dtChem = deltaTChem_.toHost();
-    std::vector<scalar> dtMin(static_cast<std::size_t>(nc), scalar(1e300));
-    std::vector<scalar> RR(static_cast<std::size_t>(n) * nc, 0);
     const ChemistrySettings& s = settings_;
     const OdeParams P{s.odeSolver == "seulex" ? 0 : 1,
                       s.absTol,
@@ -3765,27 +4086,14 @@ void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
     const DacView D{s.reduction, false, static_cast<int>(initialSet_.size()), initialSet_.data(), s.reductionTol};
     // ISAT's composition: Y, T, p and deltaT.
     const int nd = n + 3;
-    if (!table_) makeTable();
-    std::vector<double> phiq(static_cast<std::size_t>(nd)), Rphiq(static_cast<std::size_t>(nd)), Amap;
+    std::vector<double> Rphiq(static_cast<std::size_t>(nd)), Amap;
     std::vector<char> activeDims(static_cast<std::size_t>(nd), 1);
-    for (label cell = 0; cell < nc; ++cell) {
-        const scalar rhoi = rho.empty() ? psi[cell] * p[cell] : rho[cell];
-        const scalar pi = p[cell];
-        scalar Ti = T[cell];
+    const TableMiss solveMiss = [&](label cell, const scalar* Y, scalar T, scalar pi, scalar rhoi, scalar dti,
+                                    scalar& sub, scalar* rate, const std::vector<double>& phiq) {
+        scalar Ti = T;
         for (int i = 0; i < n; ++i) {
-            c[i] = rhoi * Y[i][cell] / m.sp[i].W;
+            c[i] = rhoi * Y[i] / m.sp[i].W;
             c0[i] = c[i];
-        }
-        for (int i = 0; i < n; ++i) phiq[i] = Y[i][cell];
-        phiq[n] = Ti;
-        phiq[n + 1] = pi;
-        phiq[n + 2] = dt[cell];
-        if (table_->retrieve(phiq.data(), Rphiq.data())) {
-            for (int i = 0; i < n; ++i) {
-                c[i] = rhoi * static_cast<scalar>(Rphiq[i]) / m.sp[i].W;
-                RR[static_cast<std::size_t>(i) * nc + cell] = (c[i] - c0[i]) * m.sp[i].W / dt[cell];
-            }
-            continue;  // TabulationResults 2 (retrieved)
         }
         int ns = n;
         if (s.reduction) {
@@ -3793,8 +4101,7 @@ void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
             for (int i = 0; i < ns; ++i) active_[mp.s2c[i]] = 1;
         }
         const auto sp = [&](int i) { return s.reduction ? mp.s2c[i] : i; };
-        scalar sub = dtChem[cell];
-        if (!tdacIntegrate(m, s.reduction, ns, mp, P, c, Ti, pi, dt[cell], sub, work, piv))
+        if (!tdacIntegrate(m, s.reduction, ns, mp, P, c, Ti, pi, dti, sub, work, piv))
             throw std::runtime_error("chemistry: the ODE solver " + s.odeSolver +
                                      " did not reach the end of the time step within maxSteps " +
                                      std::to_string(s.maxSteps) + " steps in cell " + std::to_string(cell));
@@ -3811,7 +4118,7 @@ void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
         x[ns + 1] = pi;
         ode.jacobian(SV{x.data(), 1}, SV{dxdt.data(), 1}, SV{J.data(), 1});
         std::vector<double> M(static_cast<std::size_t>(Ns) * Ns, 0);
-        for (int i = 0; i < Ns * Ns; ++i) M[i] = -dt[cell] * J[i];
+        for (int i = 0; i < Ns * Ns; ++i) M[i] = -dti * J[i];
         for (int i = 0; i < Ns; ++i) M[i * Ns + i] += 1;
         if (!isat::invert(Ns, M)) {
             M.assign(static_cast<std::size_t>(Ns) * Ns, 0);
@@ -3838,17 +4145,24 @@ void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
         }
         Rphiq[n] = Ti;
         Rphiq[n + 1] = pi;
-        Rphiq[n + 2] = dt[cell];
-        const int grown = table_->add(phiq.data(), Rphiq.data(), Amap.data(), activeDims.data());
-        tabulationResults_[cell] = grown ? 1 : 0;
-        dtMin[cell] = sub;
-        dtChem[cell] = minS(sub, s.deltaTChemMax);
-        for (int i = 0; i < n; ++i) RR[static_cast<std::size_t>(i) * nc + cell] = (c[i] - c0[i]) * m.sp[i].W / dt[cell];
-    }
-    table_->update();
-    deltaTChem_.assign(dtChem);
-    dtMin_.assign(dtMin);
-    RR_.assign(RR);
+        Rphiq[n + 2] = dti;
+        for (int i = 0; i < n; ++i) rate[i] = (c[i] - c0[i]) * m.sp[i].W / dti;
+        return table_->add(phiq.data(), Rphiq.data(), Amap.data(), activeDims.data()) != 0;
+    };
+    const FluidThermo::MixtureView mv = thermo_.mixtureView();
+    TableQueries q;
+    q.Y = mv.Yc;
+    q.T = thermo_.T().internal().data();
+    q.p = thermo_.p().internal().data();
+    q.rho = thermo_.rhoField() ? thermo_.rhoField()->internal().data() : nullptr;
+    q.psi = thermo_.psi().internal().data();
+    q.dtCells = deltaTCells;
+    q.dtUniform = deltaTUniform;
+    q.dtChem = deltaTChem_.data();
+    q.sp = mv.species;
+    q.n = n;
+    q.nc = nCells_;
+    tabulate(q, solveMiss);
 }
 
 // OpenFOAM 13 chemistryModel::solve with reduction (DAC) and tabulation
@@ -3856,11 +4170,9 @@ void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
 // the mechanism at the cell's concentrations, integrate the active species'
 // mass fractions with T and p (the inactive ones fixed), and add the result
 // with A = (I - deltaT J)^-1 at the end state to the table.
-void Chemistry::solveTdac13(scalar deltaTUniform, const std::vector<scalar>& deltaTCells,
-                            const std::vector<scalar>& rho0, const std::vector<scalar>& p0) {
+void Chemistry::solveTdac13(scalar deltaTUniform, const scalar* deltaTCells, const scalar* rho0, const scalar* p0) {
     ++timeSteps_;
     const int n = nSpecie_, N = n + 2;
-    const label nc = nCells_;
     const MechView m{hostReactions_.data(),
                      static_cast<int>(hostReactions_.size()),
                      hostEfficiencies_.data(),
@@ -3870,12 +4182,6 @@ void Chemistry::solveTdac13(scalar deltaTUniform, const std::vector<scalar>& del
                      nullptr,
                      0,
                      settings_.minKc};
-    std::vector<std::vector<scalar>> Yv(static_cast<std::size_t>(n));
-    for (int i = 0; i < n; ++i) Yv[i] = thermo_.Y(i).internal().toHost();
-    const std::vector<scalar> T0 = thermo_.T().internal().toHost();
-    std::vector<scalar> dtChem = deltaTChem_.toHost();
-    std::vector<scalar> dtMin(static_cast<std::size_t>(nc), scalar(1e300));
-    std::vector<scalar> RR(static_cast<std::size_t>(n) * nc, 0);
     const ChemistrySettings& s = settings_;
     const bool ode = s.solver == "ode";
     const OdeParams P{0, s.absTol, s.relTol, s.maxSteps, s.safeScale, s.alphaInc, s.alphaDec, s.minScale, s.maxScale};
@@ -3896,85 +4202,79 @@ void Chemistry::solveTdac13(scalar deltaTUniform, const std::vector<scalar>& del
     const SV work = vec(tdacOdeWork13(n));
     IV piv{iw.data(), 1};
     const DacView D{s.reduction, true, static_cast<int>(initialSet_.size()), initialSet_.data(), s.reductionTol};
-    std::fill(tabulationResults_.begin(), tabulationResults_.end(), scalar(2));
     // ISAT's composition: Y, T, p and deltaT.
     const int nd = n + 3;
-    if (!table_) makeTable();
-    std::vector<double> phiq(static_cast<std::size_t>(nd)), Rphiq(static_cast<std::size_t>(nd)), Amap;
+    std::vector<double> Rphiq(static_cast<std::size_t>(nd)), Amap;
     std::vector<char> activeDims(static_cast<std::size_t>(nd), 1);
-    std::vector<scalar> Ared;
-    for (label cell = 0; cell < nc; ++cell) {
-        const scalar rhoi = rho0[cell], dt = deltaTCells.empty() ? deltaTUniform : deltaTCells[cell];
-        scalar p = p0[cell], T = T0[cell];
-        for (int i = 0; i < n; ++i) Y[i] = Y0[i] = Yv[i][cell];
-        for (int i = 0; i < n; ++i) phiq[i] = Y[i];
-        phiq[n] = T;
-        phiq[n + 1] = p;
-        phiq[n + 2] = dt;
-        if (table_->retrieve(phiq.data(), Rphiq.data())) {
-            for (int i = 0; i < n; ++i) Y[i] = static_cast<scalar>(Rphiq[i]);
-        } else {
-            int ns = n;
-            if (s.reduction) {
-                for (int i = 0; i < n; ++i) cR[i] = rhoi * Y[i] / m.sp[i].W;
-                ns = reduceMechanism(m, D, cR, T, mp);
-                for (int i = 0; i < ns; ++i) active_[mp.s2c[i]] = 1;
-            }
-            const int Ns = ns + 2;
-            const Red13 red{ns, mp.disabled, mp.s2c, mp.c2s, Yc};
-            const Red13* rd = s.reduction ? &red : nullptr;
-            const auto sp = [&](int i) { return s.reduction ? mp.s2c[i] : i; };
-            scalar sub = dtChem[cell];
-            if (!tdacIntegrate13(m, s.reduction, ns, mp, ode, s.exactJacobian, s.cTauChem, P, Y, T, p, dt, sub, work,
-                                 piv))
-                throw std::runtime_error(
-                    "chemistry: the ODE solver seulex did not reach the end of the time "
-                    "step within maxSteps " +
-                    std::to_string(s.maxSteps) + " steps in cell " + std::to_string(cell));
-            // ISAT::computeA: A = (I - deltaT J)^-1 of the (reduced)
-            // system at the end state, with zero T and p rows but for
-            // their diagonals.
-            for (int i = 0; i < n; ++i) Yc[i] = Y[i];
-            for (int i = 0; i < ns; ++i) y[i] = Y[sp(i)];
-            y[ns] = T;
-            y[ns + 1] = p;
-            jacobianFull13(m, y, s.exactJacobian, jY, jc, jv, jha, jCp, jrow, dY, J, rd);
-            std::vector<double> M(static_cast<std::size_t>(Ns + 1) * (Ns + 1), 0);
-            for (int i = 0; i < Ns; ++i)
-                for (int j = 0; j < Ns; ++j) M[i * (Ns + 1) + j] = -dt * J[i * Ns + j];
-            for (int i = 0; i < Ns; ++i) M[i * (Ns + 1) + i] += 1;
-            M[Ns * (Ns + 1) + Ns] = 1;
-            if (!isat::invert(Ns + 1, M)) {
-                M.assign(M.size(), 0);
-                for (int i = 0; i <= Ns; ++i) M[i * (Ns + 1) + i] = 1;
-            }
-            for (int i = 0; i < ns; ++i) {
-                M[ns * (Ns + 1) + i] = 0;
-                M[(ns + 1) * (Ns + 1) + i] = 0;
-            }
-            Amap.assign(static_cast<std::size_t>(nd) * nd, 0);
-            const auto full = [&](int i) { return i < ns ? sp(i) : n + (i - ns); };
-            for (int i = 0; i < nd; ++i) Amap[i * nd + i] = 1;  // inactive species
-            for (int i = 0; i <= Ns; ++i)
-                for (int j = 0; j <= Ns; ++j) Amap[full(i) * nd + full(j)] = M[i * (Ns + 1) + j];
-            for (int i = 0; i < n; ++i) {
-                Rphiq[i] = Y[i];
-                activeDims[i] = s.reduction ? static_cast<char>(mp.c2s[i] >= 0) : 1;
-            }
-            Rphiq[n] = T;
-            Rphiq[n + 1] = p;
-            Rphiq[n + 2] = dt;
-            const int grown = table_->add(phiq.data(), Rphiq.data(), Amap.data(), activeDims.data());
-            tabulationResults_[cell] = grown ? 1 : 0;
-            dtMin[cell] = sub;
-            dtChem[cell] = minS(sub, s.deltaTChemMax);
+    const TableMiss solveMiss = [&](label cell, const scalar* Yq, scalar Tq, scalar pq, scalar rhoi, scalar dt,
+                                    scalar& sub, scalar* rate, const std::vector<double>& phiq) {
+        scalar p = pq, T = Tq;
+        for (int i = 0; i < n; ++i) Y[i] = Y0[i] = Yq[i];
+        int ns = n;
+        if (s.reduction) {
+            for (int i = 0; i < n; ++i) cR[i] = rhoi * Y[i] / m.sp[i].W;
+            ns = reduceMechanism(m, D, cR, T, mp);
+            for (int i = 0; i < ns; ++i) active_[mp.s2c[i]] = 1;
         }
-        for (int i = 0; i < n; ++i) RR[static_cast<std::size_t>(i) * nc + cell] = rhoi * (Y[i] - Y0[i]) / dt;
-    }
-    table_->update();
-    deltaTChem_.assign(dtChem);
-    dtMin_.assign(dtMin);
-    RR_.assign(RR);
+        const int Ns = ns + 2;
+        const Red13 red{ns, mp.disabled, mp.s2c, mp.c2s, Yc};
+        const Red13* rd = s.reduction ? &red : nullptr;
+        const auto sp = [&](int i) { return s.reduction ? mp.s2c[i] : i; };
+        if (!tdacIntegrate13(m, s.reduction, ns, mp, ode, s.exactJacobian, s.cTauChem, P, Y, T, p, dt, sub, work, piv))
+            throw std::runtime_error(
+                "chemistry: the ODE solver seulex did not reach the end of the time "
+                "step within maxSteps " +
+                std::to_string(s.maxSteps) + " steps in cell " + std::to_string(cell));
+        // ISAT::computeA: A = (I - deltaT J)^-1 of the (reduced)
+        // system at the end state, with zero T and p rows but for
+        // their diagonals.
+        for (int i = 0; i < n; ++i) Yc[i] = Y[i];
+        for (int i = 0; i < ns; ++i) y[i] = Y[sp(i)];
+        y[ns] = T;
+        y[ns + 1] = p;
+        jacobianFull13(m, y, s.exactJacobian, jY, jc, jv, jha, jCp, jrow, dY, J, rd);
+        std::vector<double> M(static_cast<std::size_t>(Ns + 1) * (Ns + 1), 0);
+        for (int i = 0; i < Ns; ++i)
+            for (int j = 0; j < Ns; ++j) M[i * (Ns + 1) + j] = -dt * J[i * Ns + j];
+        for (int i = 0; i < Ns; ++i) M[i * (Ns + 1) + i] += 1;
+        M[Ns * (Ns + 1) + Ns] = 1;
+        if (!isat::invert(Ns + 1, M)) {
+            M.assign(M.size(), 0);
+            for (int i = 0; i <= Ns; ++i) M[i * (Ns + 1) + i] = 1;
+        }
+        for (int i = 0; i < ns; ++i) {
+            M[ns * (Ns + 1) + i] = 0;
+            M[(ns + 1) * (Ns + 1) + i] = 0;
+        }
+        Amap.assign(static_cast<std::size_t>(nd) * nd, 0);
+        const auto full = [&](int i) { return i < ns ? sp(i) : n + (i - ns); };
+        for (int i = 0; i < nd; ++i) Amap[i * nd + i] = 1;  // inactive species
+        for (int i = 0; i <= Ns; ++i)
+            for (int j = 0; j <= Ns; ++j) Amap[full(i) * nd + full(j)] = M[i * (Ns + 1) + j];
+        for (int i = 0; i < n; ++i) {
+            Rphiq[i] = Y[i];
+            activeDims[i] = s.reduction ? static_cast<char>(mp.c2s[i] >= 0) : 1;
+        }
+        Rphiq[n] = T;
+        Rphiq[n + 1] = p;
+        Rphiq[n + 2] = dt;
+        for (int i = 0; i < n; ++i) rate[i] = rhoi * (Y[i] - Y0[i]) / dt;
+        return table_->add(phiq.data(), Rphiq.data(), Amap.data(), activeDims.data()) != 0;
+    };
+    const FluidThermo::MixtureView mv = thermo_.mixtureView();
+    TableQueries q;
+    q.Y = mv.Yc;
+    q.T = thermo_.T().internal().data();
+    q.p = p0;
+    q.rho = rho0;
+    q.dtCells = deltaTCells;
+    q.dtUniform = deltaTUniform;
+    q.dtChem = deltaTChem_.data();
+    q.sp = mv.species;
+    q.n = n;
+    q.nc = nCells_;
+    q.of13 = true;
+    tabulate(q, solveMiss);
 }
 
 void Chemistry::tc(scalar* out) const {

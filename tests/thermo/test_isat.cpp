@@ -133,6 +133,83 @@ static void records() {
     }
 }
 
+// The batched lookup (isat::View) on arrays kept up to date by the pack
+// functions gives the answers of the table itself, whatever happens to it:
+// new records, growth, dropped records, balancing.
+static void view() {
+    isat::Settings s;
+    s.tolerance = 1e-3;
+    s.scale = {1, 1, 1};
+    s.errorDims = 2;
+    s.maxGrowth = 2;
+    s.maxLifeTime = 6;
+    s.maxLeafs = 40;
+    s.minBalanceThreshold = 8;
+    s.maxDepthFactor = 1.5;
+    s.maxNumNewDim = 1;
+    const int n = 3;
+    isat::Table t(n, s);
+    const std::size_t size = isat::Table::recordSize(n), nPlane = n + 1;
+    std::vector<double> records, planes, data;
+    std::vector<int> links, ids, lk;
+    const auto store = [&](const auto& from, auto& to, std::size_t each, int slots) {
+        CHECK(from.size() == ids.size() * each);
+        to.resize(each * static_cast<std::size_t>(slots));
+        for (std::size_t k = 0; k < ids.size(); ++k)
+            for (std::size_t m = 0; m < each; ++m) to[static_cast<std::size_t>(ids[k]) * each + m] = from[k * each + m];
+    };
+    unsigned seed = 7;
+    const auto random = [&seed] {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) / 16777216.0;
+    };
+    std::vector<double> R, A, out(n), d(n), y(n);
+    int hits = 0, misses = 0;
+    long rebuilds = 0;
+    for (int step = 0; step < 40; ++step) {
+        for (int q = 0; q < 60; ++q) {
+            ids.clear();
+            data.clear();
+            t.packRecords(false, ids, data);
+            store(data, records, size, t.slots());
+            ids.clear();
+            lk.clear();
+            data.clear();
+            t.packNodes(false, ids, lk, data);
+            store(lk, links, 3, t.nodeSlots());
+            store(data, planes, nPlane, t.nodeSlots());
+            isat::View v;
+            v.n = n;
+            v.errorDims = s.errorDims;
+            v.root = t.root();
+            v.limit = (1 + s.tolerance) * (1 + s.tolerance);
+            v.recordSize = size;
+            v.links = links.data();
+            v.planes = planes.data();
+            v.records = records.data();
+            // near one of a few states, some with a slightly negative value
+            const std::vector<double> phi = {0.05 * static_cast<int>(6 * random()) + 4e-3 * (random() - 0.5),
+                                             0.2 + 0.1 * static_cast<int>(4 * random()) + 4e-3 * random(),
+                                             1e-3 * random()};
+            const int r = v.search(phi.data());
+            const bool in = r >= 0 && v.inside(r, phi.data(), d.data(), y.data());
+            const bool hit = t.retrieve(phi.data(), out.data());
+            CHECK(in == hit);
+            if (hit) {
+                ++hits;
+                for (int i = 0; i < n; ++i) CHECK(v.value(r, d.data(), i) == out[i]);
+            } else {
+                ++misses;
+                mapping(phi, R, A);
+                t.add(phi.data(), R.data(), A.data(), nullptr);
+            }
+        }
+        t.update();
+        rebuilds = t.rebuilds();
+    }
+    CHECK(hits > 300 && misses > 300 && rebuilds > 3);
+}
+
 static void run() {
     isat::Settings s;
     s.tolerance = 1e-3;
@@ -201,6 +278,7 @@ static void run() {
     CHECK(put(5.0) == 0);
     CHECK(t3.nLeafs() == 12 && t3.depth() <= 6);
     records();
+    view();
 }
 
 VELA_TEST_MAIN(run)

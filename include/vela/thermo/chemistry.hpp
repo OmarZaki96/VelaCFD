@@ -19,6 +19,7 @@
 // and the pressure, with OpenFOAM's Jacobian). Each cell is one GPU thread,
 // with its work arrays in a global scratch buffer.
 
+#include <functional>
 #include <limits>
 #include <memory>
 #include <string>
@@ -202,6 +203,9 @@ struct ChemGatherItem {
     scalar s = 0;
 };
 
+struct TableQueries;
+struct TableStore;
+
 class Chemistry {
 public:
     Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const ChemistrySettings& settings);
@@ -327,11 +331,15 @@ private:
     // Reduction without a table: all cells in one batch (on the GPU in a CUDA
     // build). rho: the density, or null for psi p.
     void solveReduced(scalar deltaTUniform, const scalar* deltaTCells, const scalar* rho, const scalar* p);
-    // OpenFOAM 13 chemistryModel with tabulation (and reduction): each cell
-    // on the host, in cell order, from the old-time Y, T and the given
-    // density and pressure (host copies).
-    void solveTdac13(scalar deltaTUniform, const std::vector<scalar>& deltaTCells, const std::vector<scalar>& rho0,
-                     const std::vector<scalar>& p0);
+    // OpenFOAM 13 chemistryModel with tabulation (and reduction), from the
+    // old-time Y, T and the given density and pressure.
+    void solveTdac13(scalar deltaTUniform, const scalar* deltaTCells, const scalar* rho0, const scalar* p0);
+    // Integrates a cell the table has no answer for (cell, Y, T, p, rho,
+    // deltaT, deltaTChem, the rates to fill, the query) and adds it to the
+    // table; true when a record grew.
+    using TableMiss = std::function<bool(label, const scalar*, scalar, scalar, scalar, scalar, scalar&, scalar*,
+                                         const std::vector<double>&)>;
+    void tabulate(const TableQueries& in, const TableMiss& solveMiss);
     std::vector<scalar> hostEfficiencies_;
     std::vector<ThermoProperties> hostSpecies_;
     std::vector<int> initialSet_;  // species indices, ascending
@@ -339,6 +347,10 @@ private:
     std::vector<scalar> tabulationResults_;
     label timeSteps_ = 0;
     std::unique_ptr<isat::Table> table_;
+    std::unique_ptr<TableStore> tableStore_;
+    // VELA_PROFILE: copies in, lookups, solves and growth, copies out.
+    double tableSeconds_[4] = {0, 0, 0, 0};
+    double tableLookups_ = 0, tableHits_ = 0;
 };
 
 }  // namespace vela::thermo

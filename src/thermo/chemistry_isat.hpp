@@ -23,6 +23,8 @@
 #include <cstddef>
 #include <vector>
 
+#include "vela/core/config.hpp"
+
 namespace vela::thermo::isat {
 
 // The table follows the 1997 paper to the letter: the initial EOA from the
@@ -69,6 +71,25 @@ public:
     void update();
 
     long nLeafs() const { return static_cast<long>(liveLeafs_); }
+
+    // The table as flat arrays, for looking up many cells at once (View).
+    // Record slots in use or free; slots keep their index for the life of a
+    // record.
+    int slots() const { return static_cast<int>(leaves_.size()); }
+    // Doubles per record: phi0, R0, L (lower triangle by rows), A.
+    static std::size_t recordSize(int n) { return static_cast<std::size_t>(2 * n + n * (n + 1) / 2 + n * n); }
+    // Appends the records added or grown since the last call (or all of
+    // them) to data and their slots to ids.
+    void packRecords(bool all, std::vector<int>& ids, std::vector<double>& data);
+    int nodeSlots() const { return static_cast<int>(nodes_.size()); }
+    // The same for the tree nodes changed: per node links (left child, right
+    // child, record or -1) and plane (v, a).
+    void packNodes(bool all, std::vector<int>& ids, std::vector<int>& links, std::vector<double>& planes);
+    int root() const { return root_; }
+    // Counts the times records were dropped or the tree rebuilt: what other
+    // queries found before then no longer holds. Adding or growing a record
+    // changes the answer only for queries that reach the same record.
+    long rebuilds() const { return rebuilds_; }
     int depth() const;
 
 private:
@@ -98,6 +119,9 @@ private:
     int root_ = -1;
     long step_ = 0;
     int lastLeaf_ = -1;  // leaf reached by the last failed retrieve
+    long rebuilds_ = 0;
+    std::vector<int> changed_;       // records added or grown since packRecords
+    std::vector<int> changedNodes_;  // tree nodes changed since packNodes
 
     int search(const double* phi) const;
     bool inside(const Leaf& l, const double* phi) const;
@@ -112,6 +136,52 @@ private:
     void insert(int li, int other);
     void balance();
     int depthOf(int node) const;
+};
+
+// Looks a query up in the packed table, with the arithmetic and the order of
+// Table::retrieve (the same bits on a CPU).
+struct View {
+    int n = 0;
+    int errorDims = 0;
+    int root = -1;
+    double limit = 0;  // (1 + tolerance)^2
+    std::size_t recordSize = 0;
+    const int* links = nullptr;
+    const double* planes = nullptr;
+    const double* records = nullptr;
+
+    VELA_HD int search(const double* phi) const {
+        int k = root;
+        while (k >= 0 && links[3 * k + 2] < 0) {
+            const double* v = planes + static_cast<std::size_t>(k) * (n + 1);
+            double d = 0;
+            for (int i = 0; i < n; ++i) d += v[i] * phi[i];
+            k = links[3 * k + (d <= v[n] ? 0 : 1)];
+        }
+        return k < 0 ? -1 : links[3 * k + 2];
+    }
+    // d = phi - phi0; y: work of n
+    VELA_HD bool inside(int record, const double* phi, double* d, double* y) const {
+        const double* phi0 = records + static_cast<std::size_t>(record) * recordSize;
+        const double* L = phi0 + 2 * n;
+        for (int i = 0; i < n; ++i) {
+            d[i] = phi[i] - phi0[i];
+            y[i] = 0;
+        }
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j <= i; ++j) y[j] += *L++ * d[i];
+        double s = 0;
+        for (int j = 0; j < n; ++j) s += y[j] * y[j];
+        return !(s > limit);
+    }
+    // Component i of the linear approximation at phi0 + d.
+    VELA_HD double value(int record, const double* d, int i) const {
+        const double* r0 = records + static_cast<std::size_t>(record) * recordSize + n;
+        const double* A = r0 + n + n * (n + 1) / 2 + static_cast<std::size_t>(i) * n;
+        double r = r0[i];
+        for (int j = 0; j < n; ++j) r += A[j] * d[j];
+        return i < errorDims && r < 0.0 ? 0.0 : r;
+    }
 };
 
 // Dense helpers (row-major).

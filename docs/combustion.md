@@ -264,10 +264,11 @@ decisions change too when its species are listed in another order (OpenFOAM
 tutorials' own schemes the results differ by as much as OpenFOAM's do when its
 start temperature is changed by 1e-12.
 
-Speed: the table is searched and filled cell by cell on one host thread, while
-the chemistry without a table, with or without reduction, is solved in one
-batch on the GPU (or on all CPU threads). The table is still faster than direct
-chemistry there, but not always than reduction alone.
+Speed: all cells are looked up in the table at once, on the GPU or on all CPU
+threads. Cells without an answer are then integrated and added to the table one
+after another on one host thread, and cells whose record this changes are looked
+up again, so every cell gets the answer of a loop over the cells in order.
+Chemistry without a table, with or without reduction, is solved in one batch.
 Wall-clock seconds per time step of the whole solver on a methane
 counterflow flame (GRI-Mech species subset, 36 species, the tutorials'
 tolerance 3e-3, double precision, RTX 4090; early and late in the run):

@@ -10,9 +10,10 @@ the 36-species GRI subset of OpenFOAM's DLR_A_LTS and SandiaD_LTS tutorials
 (<chemkin dir>: grimech30.dat, thermo30.dat, transportProperties, for example
 from Ubuntu's openfoam-examples package). It runs with no table and no mechanism
 reduction, with DAC reduction (both batched on the GPU in a CUDA build), with the
-ISAT table, and with both (the last two solve on the host). Prints one line per run:
+ISAT table, and with both. A run name ending in -serial looks every cell up on
+one host thread instead of in one batch (VELA_ISAT_SERIAL). Prints one line per run:
 wall-clock seconds per step over the first and the last quarter of the steps, the
-table's hits, and the largest temperature difference from the direct run.
+table's hits, and the largest temperature difference from the first run.
 """
 import os
 import re
@@ -130,13 +131,16 @@ def main():
     vela, chemkin, work = map(os.path.abspath, sys.argv[1:4])
     n = int(sys.argv[4]) if len(sys.argv) > 4 else 60
     steps = int(sys.argv[5]) if len(sys.argv) > 5 else 40
-    direct = None
+    direct, first = None, ""
     for mode in sys.argv[6:] or MODES:
-        dac, isat = MODES[mode]
+        dac, isat = MODES[mode.removesuffix("-serial")]
         d = os.path.join(work, f"speed-{mode}-{n}")
         make(d, chemkin, vela, n, steps, dac, isat)
         clock, log = [], []  # wall-clock time at the end of each step
-        with subprocess.Popen([vela, "-case", d], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as run:
+        env = dict(os.environ, VELA_PROFILE="1")
+        if mode.endswith("-serial"):
+            env["VELA_ISAT_SERIAL"] = "1"
+        with subprocess.Popen([vela, "-case", d], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env) as run:
             for line in run.stdout:
                 log.append(line)
                 if line.startswith("ExecutionTime ="):
@@ -147,13 +151,15 @@ def main():
         q = max(1, steps // 4)
         out = os.path.join(d, f"{steps}e-06" if steps < 10 else "%.8g" % (steps * 1e-6))
         T = read(os.path.join(out, "T"), n * n)
-        direct = direct or T
+        if not direct:
+            direct, first = T, mode
         hits = ""
         if isat:
             t = read(os.path.join(out, "TabulationResults"), n * n)
             hits = f", last step {100 * sum(round(x) == 2 for x in t) / len(t):.0f}% retrieved"
+            hits += "".join(", " + x.split("): ")[1].strip() for x in log if x.startswith("Chemistry table"))
         print(f"SPEED {n}x{n} {mode}: {(clock[q] - clock[0]) / q:.4f} s/step early, {(clock[-1] - clock[-1 - q]) / q:.4f} late{hits}, "
-              f"T off direct {max(abs(a - b) for a, b in zip(T, direct)):.2g} K", flush=True)
+              f"T off {first} {max(abs(a - b) for a, b in zip(T, direct)):.2g} K", flush=True)
 
 
 if __name__ == "__main__":
