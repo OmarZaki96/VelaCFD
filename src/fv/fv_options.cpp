@@ -961,8 +961,10 @@ public:
         }
         coeffs().readIfPresent("relaxation", relaxation_);
         flowDir_ = Ubar_ / mag(Ubar_);
-        const fs::path props =
-            fs::path(host.caseDir) / host.startTime / host.region / "uniform" / (name_ + "Properties");
+        // OpenFOAM reads <time>/uniform/<name>Properties from the time path,
+        // without the region: a region case writes it under <time>/<region>/uniform
+        // and so starts a restart from the initial gradient (all releases).
+        const fs::path props = fs::path(host.caseDir) / host.startTime / "uniform" / (name_ + "Properties");
         if (fs::exists(props)) {
             io::ParseOptions po;
             po.caseDir = host.caseDir;

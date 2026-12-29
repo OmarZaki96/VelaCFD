@@ -8,13 +8,17 @@
 #include <ostream>
 #include <set>
 #include <stdexcept>
+#include <unordered_map>
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/parallel/split_ncc.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::solvers {
@@ -30,6 +34,9 @@ IcoUncoupledKinematicParcelSolver::IcoUncoupledKinematicParcelSolver(const std::
           Setup s;
           s.passive = true;
           s.movingMesh = movingMesh;
+          // OpenFOAM 13 (a clouds fvModel): non-conformal couples are
+          // stitched again at each move, and particles cross them by rays.
+          s.stitchMovingCouples = movingMesh && io::foundationDialect();
           s.writeUf = false;
           return s;
       }()) {
@@ -72,8 +79,23 @@ IcoUncoupledKinematicParcelSolver::IcoUncoupledKinematicParcelSolver(const std::
 
     polyGeometry_ = computeGeometry(*polyMesh_);
     trackMesh_ = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, polyGeometry_, nullptr, &case_.meshExtras());
+    // OpenFOAM 13 clouds fvModel: the cloud type picks the cloud (`cloud`
+    // has no collisions; v1912's solver always collides).
+    bool colliding = true;
+    if (of13) {
+        const std::string cpFile = case_.constantDir() + "/" + cloudName() + "Properties";
+        if (io::fileExists(cpFile)) {
+            const std::string type = io::readDictionary(cpFile, po).getOrDefault<std::string>("type", "collidingCloud");
+            if (type == "cloud")
+                colliding = false;
+            else if (type != "collidingCloud")
+                io::refuse("cloudProperties", cpFile + ": cloud type " + type +
+                                                  " is not supported yet in this solver (cloud, collidingCloud)");
+        }
+    }
     log_ << "Constructing kinematicCloud " << cloudName() << "\n";
-    cloud_ = std::make_unique<lagrangian::KinematicCloud>(cloudName(), case_, *trackMesh_, g_, log_);
+    cloud_ = std::make_unique<lagrangian::KinematicCloud>(cloudName(), case_, *trackMesh_, g_, log_, "", false,
+                                                          lagrangian::CloudKind::kinematic, false, "", colliding);
     cloud_->readRestart(case_.dataDir() + "/" + startTimeName_);
     if (const std::string un = cloud_->collisionUName(); !un.empty() && un != "U")
         io::refuse("pairCollisionCoeffs", "constant/" + cloudName() + "Properties: pairCollisionCoeffs U " + un +
@@ -151,7 +173,62 @@ void setCloudWallVelocity(const fv::volVectorField& U, lagrangian::KinematicClou
     cloud.setWallVelocity(Ub, fix, lazyOld);
 }
 
-void IcoUncoupledKinematicParcelSolver::updateAmiCrossing() { setAmiCrossing(*polyMesh_, *mesh_, *trackMesh_); }
+void IcoUncoupledKinematicParcelSolver::updateAmiCrossing() {
+    setAmiCrossing(*polyMesh_, *mesh_, *trackMesh_);
+    // OpenFOAM 13 non-conformal couples (stitched): the rays on the moved
+    // points, onto the faces of the couple region (in the whole mesh's
+    // numbering) in a decomposed run.
+    const PolyMesh& local = *polyMesh_;
+    const parallel::DecomposedNcc* ctx = nccDecomposed_.get();
+    const PolyMesh& rm = ctx ? parallel::decomposedRegionMesh(*ctx) : local;
+    std::vector<label> goff, gfaces;
+    nonConformalRayFaces(rm, goff, gfaces);
+    lagrangian::TrackMesh::NonConformalRays r;
+    if (rayPointsPrev_.size() != rm.points.size()) rayPointsPrev_ = rm.points;
+    if (!goff.empty()) {
+        const label nIn = local.nInternalFaces(), nb = local.nFaces() - nIn, gIn = rm.nInternalFaces();
+        std::unordered_map<label, label> targetOf;
+        r.offsets.assign(static_cast<std::size_t>(nb) + 1, 0);
+        r.targetOffsets.push_back(0);
+        for (label b = 0; b < nb; ++b) {
+            const label g =
+                ctx ? parallel::decomposedRegionFace(*ctx, ctx->faceAddr[static_cast<std::size_t>(nIn + b)]) : nIn + b;
+            const label gb = g < 0 ? -1 : g - gIn;
+            if (gb >= 0 && gb < static_cast<label>(goff.size()) - 1) {
+                for (label k = goff[static_cast<std::size_t>(gb)]; k < goff[static_cast<std::size_t>(gb) + 1]; ++k) {
+                    const label tf = gfaces[static_cast<std::size_t>(k)];
+                    auto [it, added] = targetOf.emplace(tf, static_cast<label>(r.targetCell.size()));
+                    if (added) {
+                        for (label v = rm.faceOffsets[static_cast<std::size_t>(tf)];
+                             v < rm.faceOffsets[static_cast<std::size_t>(tf) + 1]; ++v) {
+                            const auto pi = static_cast<std::size_t>(rm.faceVertices[static_cast<std::size_t>(v)]);
+                            r.targetOld.push_back(rayPointsPrev_[pi]);
+                            r.targetNew.push_back(rm.points[pi]);
+                        }
+                        r.targetOffsets.push_back(static_cast<label>(r.targetNew.size()));
+                        // The cell a parcel entering the face is located
+                        // from: the owner of the face on its processor.
+                        label cell = -1, face = tf;
+                        if (ctx) {
+                            face = parallel::decomposedGlobalFace(*ctx, tf);
+                            const label lf = ctx->localFaceOf(face);
+                            cell = lf >= 0 ? local.owner[static_cast<std::size_t>(lf)] : -1;
+                        } else {
+                            cell = local.owner[static_cast<std::size_t>(tf)];
+                        }
+                        r.targetCell.push_back(cell);
+                        r.targetFace.push_back(face);
+                    }
+                    r.targets.push_back(it->second);
+                }
+            }
+            r.offsets[static_cast<std::size_t>(b) + 1] = static_cast<label>(r.targets.size());
+        }
+    }
+    rayPointsPrev_ = rm.points;
+    trackMesh_->setNonConformalRays(r);
+    if (ctx) cloud_->setNonConformalTransfer(ctx);
+}
 
 void IcoUncoupledKinematicParcelSolver::updateWallVelocity() { setCloudWallVelocity(*U_, *cloud_); }
 

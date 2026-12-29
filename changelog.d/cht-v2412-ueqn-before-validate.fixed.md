@@ -1,0 +1,1 @@
+- OpenFOAM v2412 `chtMultiRegionFoam` cases: a fluid region's velocity boundary conditions are now updated before its turbulence model starts, as v2412 does by building the momentum matrix first. With a `pressureInletOutletVelocity` patch, the first turbulent viscosity on its inflow faces was off (windshieldDefrost restart: exterior `nut` 1.5e-3 off).

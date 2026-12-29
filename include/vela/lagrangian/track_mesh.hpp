@@ -74,6 +74,15 @@ public:
     // (TrackMeshView::amiReceive); empty to clear.
     void setAmiReceive(const std::vector<label>& receive);
     bool hasAmi() const { return !amiReceiveHost_.empty(); }
+    // OpenFOAM 13 non-conformal couple crossing (TrackMeshView::nccOffsets
+    // ... nccTargetFace); offsets empty to clear.
+    struct NonConformalRays {
+        std::vector<label> offsets, targets;  // per boundary face: target indices
+        std::vector<label> targetOffsets;     // per target: its polygon's points
+        std::vector<Vec3> targetOld, targetNew;
+        std::vector<label> targetCell, targetFace;
+    };
+    void setNonConformalRays(const NonConformalRays& r);
     // particle::stepFractionSpan of the current sub-cycle ((0, 1) outside).
     void setStepFractionSpan(scalar start, scalar scale) const {
         spanStart_ = start;
@@ -99,6 +108,9 @@ private:
     std::vector<label> amiReceiveHost_;
     mutable scalar spanStart_ = 0, spanScale_ = 1;
     Array<label> amiReceive_;
+    NonConformalRays nccHost_;
+    Array<label> nccOffsets_, nccTargets_, nccTargetOffsets_, nccTargetCell_, nccTargetFace_;
+    Array<Vec3> nccTargetOld_, nccTargetNew_;
     const PolyMesh& mesh_;
     const MeshGeometry& geometry_;
     std::vector<label> cellOffsetsHost_, cellFacesHost_, tetBaseHost_, facePatchHost_;

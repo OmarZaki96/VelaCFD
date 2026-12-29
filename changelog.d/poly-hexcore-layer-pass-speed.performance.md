@@ -1,1 +1,0 @@
-- `vela polyHexcoreMesh`: the layer stage's per-pass face compaction and the skewed-cell merge's rebuild run in parallel, with the same mesh (6M-cell motorBike with layers: 324 to 284 s on 1 thread, 206 to 199 s on 4).

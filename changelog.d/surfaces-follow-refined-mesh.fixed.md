@@ -1,0 +1,1 @@
+- Surface function objects (patchSurface, isoSurface and other `surfaces`) now run on OpenFOAM 13/14 cases whose mesh is refined while it moves (rotatingCube): they are cut again after each mesh change and after the step's motion, as OpenFOAM does, instead of being refused. OpenFOAM 14 `functionalFixedValue` conditions also read back after a refinement.
