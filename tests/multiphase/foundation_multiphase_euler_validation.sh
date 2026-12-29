@@ -164,6 +164,15 @@ PSD_FILES="f0.air f1.air f2.air f3.air f4.air f5.air"
 STORE_PB="alpha.air U.air U.water p_rgh d.air f1.air f2.air f3.air f4.air f5.air k.water epsilon.water"
 STORE_PB2="alpha.air1 alpha.air2 U.air1 U.air2 U.water p_rgh d.air1 d.air2 f1.air1 f2.air1 f3.air2 f4.air2 k.air1 k.air2 k.water epsilon.water"
 END_PB2=0.015
+# pbForces: pbTwo with the models of OpenFOAM 13 bubblePipe (air dispersed in
+# water only, continuous blending on the water; its SaffmanMei lift kept) plus
+# wall lubrication for both air groups (no turbulent dispersion: in the
+# water-free top cells VelaCFD's turbulentDispersionForce still differs; the
+# tutorial, all under water, matches), and phaseForces for the water (in two pairs, so each force is the sum over
+# both) and for air1; one step. Compared to 1e-7: OpenFOAM 13 itself moves
+# U.air1 1.6e-8 when p_rgh moves 1e-12.
+STORE_PBF="dragForce.water virtualMassForce.water liftForce.water wallLubricationForce.water dragForce.air1 virtualMassForce.air1 liftForce.air1 wallLubricationForce.air1 U.water U.air1"
+END_PBF=0.005
 STORE_IATE="alpha.air U.air U.water p_rgh kappai.air d.air k.water epsilon.water k.air"
 COMPARE_IATE="alpha.air U.air U.water p_rgh kappai.air d.air k.water epsilon.water k.air"
 STORE_KT="alpha.particles U.particles U.air p_rgh T.particles T.air Theta.particles nut.particles"
@@ -1353,6 +1362,34 @@ PYEOF
     grep -q "endTime $END_PB2;" "$c/system/controlDict" || { echo "case edit failed (pbTwo)"; exit 1; }
 }
 
+writeCasePBForces() {  # dir: pbTwo with more forces and two phaseForces functions
+    local c=$1
+    writeCasePBTwo "$c"
+    python3 - "$c/constant/momentumTransfer" "$c/constant/phaseProperties" <<'PYEOF'
+import re, sys
+p, pp = sys.argv[1], sys.argv[2]
+s = open(p).read()
+# As OpenFOAM 13's bubblePipe: models of the air dispersed in the water
+# only, blended continuously on the water (validated; the free surface's
+# segregated and water-in-air blending is not).
+s = s.replace("    blending segregated;\n", "")
+s = re.sub(r" ?(water_dispersedIn_air[12]|air[12]_segregatedWith_water) \{[^{}]*\}", "", s)
+assert "segregated" not in s and "water_dispersedIn" not in s, p
+t = open(pp).read()
+i = t.index("\nblending\n{"); j = t.index("\n}\n", i) + 3
+open(pp, "w").write(t[:i + 1] + "blending\n{\n    default\n    {\n        type continuous;\n        phase water;\n    }\n}\n" + t[j:])
+def both(t):
+    return " ".join(t.replace("AIR", n) for n in ("air1", "air2"))
+s2 = (s.replace("wallLubrication {}", "wallLubrication { " + both("AIR_dispersedIn_water { type Antal; Cw1 -0.01; Cw2 0.05; }") + " }")
+)
+assert s2.count("_dispersedIn_water {") == s.count("_dispersedIn_water {") + 2, p
+open(p, "w").write(s2)
+PYEOF
+    sed -i "s/endTime $END_PB2;/endTime $END_PBF;/; s/writeInterval 3;/writeInterval 1;/" "$c/system/controlDict"
+    printf 'functions\n{\n    #includeFunc phaseForces(phase=water)\n    #includeFunc phaseForces(phase=air1)\n}\n' >> "$c/system/controlDict"
+    grep -q "endTime $END_PBF;" "$c/system/controlDict" || { echo "case edit failed (pbForces)"; exit 1; }
+}
+
 writeCaseFace() {  # dir
     local c=$1
     writeCaseKT "$c"
@@ -1456,6 +1493,10 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCasePBTwo "$c"; mkdir -p "$REF/pbTwo"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (pbTwo)"; exit 1; }
     for f in $STORE_PB2; do gzip -9 -n -c "$c/$END_PB2/$f" > "$REF/pbTwo/$f.gz"; done
+    c=$WORK/refPBForces
+    rm -rf "${c:?}"; writeCasePBForces "$c"; mkdir -p "$REF/pbForces"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (pbForces)"; exit 1; }
+    for f in $STORE_PBF; do gzip -9 -n -c "$c/$END_PBF/$f" > "$REF/pbForces/$f.gz"; done
     c=$WORK/caseIATE
     rm -rf "${c:?}"; writeCaseIATE "$c"; mkdir -p "$REF/iate"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (iate)"; exit 1; }
@@ -2197,6 +2238,30 @@ if comparePB2 "$ctlPB2" > "$ctlPB2/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the second velocity group's sizes"; fail=1
 else
     echo "PASS must-fail control (pbTwo first air2 group 2.6 mm)"
+fi
+
+# pbForces: phaseForces of a phase in two pairs (OpenFOAM 13 sums them).
+refPBF=$WORK/refPBF
+rm -rf "${refPBF:?}"; mkdir -p "$refPBF"
+for f in $STORE_PBF; do gunzip -c "$REF/pbForces/$f.gz" > "$refPBF/$f"; done
+cPBF=$WORK/casePBF
+rm -rf "${cPBF:?}"; writeCasePBForces "$cPBF"
+(cd "$cPBF" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (pbForces)"; exit 1; }
+(cd "$cPBF" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (pbForces)"; tail -20 "$cPBF/log.vela"; exit 1; }
+comparePBF() {  # dir
+    python3 "$FIELDS" "$1/$END_PBF" "$refPBF" "${VELA_OF13_EULER_PBF_TOL:-1e-7}" $STORE_PBF
+}
+if comparePBF "$cPBF"; then echo "PASS pbForces"; else echo "FAIL pbForces"; fail=1; fi
+ctlPBF=$WORK/controlPBF
+rm -rf "${ctlPBF:?}"; cp -r "$cPBF" "$ctlPBF"; rm -rf "${ctlPBF:?}/$END_PBF"
+sed -i 's/Cvm 0.5;/Cvm 0.55;/g' "$ctlPBF/constant/momentumTransfer"
+grep -q "Cvm 0.55;" "$ctlPBF/constant/momentumTransfer" || { echo "control edit failed (pbForces)"; exit 1; }
+(cd "$ctlPBF" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the pbForces control"; exit 1; }
+if comparePBF "$ctlPBF" > "$ctlPBF/compare.log" 2>&1; then
+    cat "$ctlPBF/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the virtual mass Cvm"; fail=1
+else
+    echo "PASS must-fail control (pbForces virtual mass Cvm 0.55)"
 fi
 
 [ $fail = 0 ] && echo "foundationMultiphaseEuler: all cases passed" || { echo "foundationMultiphaseEuler: FAILED"; exit 1; }
