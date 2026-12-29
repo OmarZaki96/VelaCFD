@@ -3155,6 +3155,13 @@ script = "tests/solvers/gauss_seidel_fallback_validation.sh"
 estimate = 30
 
 [[gate]]
+name = "pbicgstabMinIter"
+title = "PBiCGStab half-step exit with minIter 1 on OpenFOAM.com cases (simpleFoam pitzDaily, loose tolerance) against OpenFOAM v1912"
+shard = "solvers-2"
+script = "tests/solvers/pbicgstab_min_iter_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "of14CaseSyntax"
 title = "OpenFOAM 14 case syntax (named dimensions, units, #codeBlock, zonal internalField and functionalFixedValue, renamed turbulence inlets) against stored OpenFOAM 14 results"
 shard = "heat-b"
