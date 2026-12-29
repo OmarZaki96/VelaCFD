@@ -30,6 +30,9 @@ public:
              bool pdr = false);
     int run() override;
     void step();
+    // OpenFOAM 14 bSource/bXiQdot fields after the b solve (public: CUDA
+    // device lambdas need a public enclosing function).
+    void storeBSource14(const Array<scalar>* bSource);
 
     // constant/combustionProperties: ignite/ignitionSites (OpenFOAM's
     // ignition and ignitionSite).
@@ -232,7 +235,6 @@ protected:
     // release rate bSource (hf_b - hf_u) that the bXiQdot function object
     // writes, both of the last corrector.
     std::unique_ptr<fv::volScalarField> bSource14_, bXiQdot14_;
-    void storeBSource14(const Array<scalar>* bSource);
 };
 
 // XiDyMFoam: XiFoam on a moving mesh.
