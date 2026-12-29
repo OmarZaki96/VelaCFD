@@ -11514,7 +11514,9 @@ KinematicCloud::Objects KinematicCloud::objects() const {
         o.vectors.push_back({"angularMomentum", h.angularMomentum});
         o.vectors.push_back({"torque", h.torque});
     }
-    if (mppic_ || writeUCorrect_) o.vectors.push_back({"UCorrect", h.UCorrect});
+    // v2412 KinematicParcel writes UCorrect for every cloud (zero outside MPPIC).
+    if (mppic_ || writeUCorrect_ || io::v2412Dialect())
+        o.vectors.push_back({"UCorrect", h.UCorrect.size() == np ? h.UCorrect : std::vector<Vec3>(np)});
     if (reacting_.kind != CloudKind::kinematic) {
         o.scalars.push_back({"T", dbl(h.T)});
         o.scalars.push_back({"Cp", dbl(h.Cp)});
@@ -11839,7 +11841,11 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
         writeList(out + "/position0", "vectorField", loc, "position0", p0, vec);
     }
     const HostParcels h = parcels_.download();
-    if (mppic_ || writeUCorrect_) writeList(out + "/UCorrect", "vectorField", loc, "UCorrect", h.UCorrect, vec);
+    if (mppic_ || writeUCorrect_ || io::v2412Dialect()) {
+        const std::size_t nw = h.U.size();
+        writeList(out + "/UCorrect", "vectorField", loc, "UCorrect",
+                  h.UCorrect.size() == nw ? h.UCorrect : std::vector<Vec3>(nw), vec);
+    }
     if (colliding_) {
         // CollidingParcel fields and collision records.
         writeList(out + "/f", "vectorField", loc, "f", h.f, vec);
