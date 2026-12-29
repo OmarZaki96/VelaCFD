@@ -1515,6 +1515,7 @@ GAMGHierarchy::AgglomerationCache& GAMGHierarchy::agglomerationCache() {
 }
 
 void GAMGHierarchy::agglomerate(const LduMatrix& A) {
+    const mem::MemOwner memOwner_("GAMG hierarchy");
     levels_.clear();
     sharedLevels_.reset();
     agglomerated_ = false;
@@ -1816,6 +1817,7 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
 }
 
 void GAMGHierarchy::finishLevels() {
+    const mem::MemOwner memOwner_("GAMG hierarchy");
     for (std::size_t l = 0; l < levels_.size(); ++l) {
         Level& lev = *levels_[l];
         const label n = nCells(static_cast<label>(l));
@@ -1838,6 +1840,7 @@ void GAMGHierarchy::finishLevels() {
 }
 
 void GAMGHierarchy::update(const LduMatrix& A) {
+    const mem::MemOwner memOwner_("GAMG hierarchy");
     if (!fineAddr_ || &A.addressing() != fineAddr_ || A.addressing().id() != fineId_ || levels_.empty()) {
         agglomerate(A);
     }

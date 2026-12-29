@@ -1306,6 +1306,9 @@ void IncompressibleSolver::logTimingSummary() {
 }
 
 std::unique_ptr<fv::fvVectorMatrix> IncompressibleSolver::assembleMomentum(bool transient, bool finalIter) {
+    const mem::MemOwner memOwner_("U equation");
+    // Its flux() is never taken (U is not fluxRequired, as in OpenFOAM).
+    const fv::NoFaceFluxCorrection noFfc;
     updateActiveBaffles();
     updateAcmiScales();
     fv::volVectorField& U = *U_;
@@ -2103,6 +2106,7 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
 }
 
 void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
+    const mem::MemOwner memOwner_("pressure equation");
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const label nc = ctx.nCells(), nf = ctx.nFaces(), nb = ctx.nBoundaryFaces();
@@ -2250,6 +2254,9 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         Vec3* hb = HbyA.internal().data();
         parallel_for(nc, VELA_LAMBDA(label c) { hb[c] -= (ri[c] - ti[c]) * g[c]; });
     }
+    // UEqn is not read past this point: the caller may free it before the
+    // pressure solve (whose solver hierarchy then sets the memory peak).
+    if (o.releaseUEqn) o.releaseUEqn();
 
     // constrainPressure: fixedFluxPressure gradient consistent with phiHbyA
     // (with MRF, the boundary flux of U relative to the rotating frames).

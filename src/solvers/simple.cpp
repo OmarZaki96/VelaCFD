@@ -40,6 +40,9 @@ void SimpleSolver::iterate() {
     }
     o.consistent = !porous_ && d.getOrDefault<bool>("consistent", false);
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    // The momentum matrix is freed before the pressure solve (its last use
+    // is the corrector's A, H and H1).
+    o.releaseUEqn = [&UEqn] { UEqn.reset(); };
     correctPressure(*UEqn, o);
     // As simpleFoam's scope ends it: the momentum matrix is not needed by
     // the turbulence update, which then runs without it in memory.
