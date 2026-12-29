@@ -251,7 +251,8 @@ std::vector<int> decomposeCells(const std::vector<Vec3>& centres, const std::vec
         io::refuse(kTool, "-parallel: a decomposeParDict whose numberOfSubdomains is not the number of processors");
     for (const char* k :
          {"constraints", "preservePatches", "preserveFaceZones", "preserveBaffles", "singleProcessorFaceSets"})
-        if (dict.found(k)) io::refuse(kTool, std::string("-parallel: decomposition constraints (") + k + ")");
+        if (dict.found(k) && !(s.refinementHistoryConstraint && std::string(k) == "constraints"))
+            io::refuse(kTool, std::string("-parallel: decomposition constraints (") + k + ")");
     const GeomSetup g = geomSetup(dict, s.method, centres, s.nProcs);
     const std::size_t n = centres.size();
     if (weights.size() != n) throw std::runtime_error("internal: cell weights");
@@ -347,7 +348,8 @@ void distribute(PolyMesh& m, std::vector<io::PatchInfo>& info, const std::vector
         if (patchNeighbour(m, q) < 0) io::refuse(kTool, "-parallel: patches after the processor patches");
     for (std::size_t q = 0; q < P; ++q) {
         const std::string& t = m.patches[q].type;
-        if (t != "patch" && t != "wall" && t != "empty" && t != "symmetry" && t != "symmetryPlane" && t != "wedge")
+        if (t != "patch" && t != "wall" && t != "empty" && t != "symmetry" && t != "symmetryPlane" && t != "wedge" &&
+            t != "overset")
             io::refuse(kTool, "-parallel: balancing a mesh with " + t + " patches (" + m.patches[q].name + ")");
     }
     // fvMeshDistribute::findNonEmptyPatch: the last patch that is neither

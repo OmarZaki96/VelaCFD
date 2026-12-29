@@ -48,6 +48,10 @@
 #   layers 4, hierarchical (2 2 1): "snap" with 3 layers on the ball and 2 on
 #          the outer walls (layers truncated where they meet), the final
 #          balancing after the layers
+#   ltrunc 4, hierarchical (2 2 1): "layers" with thicker layers and
+#          maxNonOrtho 20: extrusion removed at faces in error over several
+#          layer iterations (stopping at processor boundaries), errorReduction
+#          0, the final check across the processor faces
 # The log from "Create time" on (timings masked) and every polyMesh file of
 # every processor (from the FoamFile line) must be identical to OpenFOAM
 # v2412's (tests/utilities/data/snappyHexMeshParallelRank2412).
@@ -74,7 +78,7 @@ if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
 fi
-CASES="nb bal h4 s3 local fsb gap zone fsz snap sfeat szb feat fsnap layers"
+CASES="nb bal h4 s3 local fsb gap zone fsz snap sfeat szb feat fsnap layers ltrunc"
 
 header() {  # object
     printf '%s\n' '/*--------------------------------*- C++ -*----------------------------------*\' \
@@ -209,6 +213,13 @@ setup() {  # case -> its directory, made
             SNAP=true make_case "$d" 4 hierarchical "2 2 1" "$LIMITS"
             sed -i -e 's/addLayers false;/addLayers true;/' \
                 -e 's/layers { }/layers { ball { nSurfaceLayers 3; } "walls.*" { nSurfaceLayers 2; } }/' \
+                "$d/system/snappyHexMeshDict"
+            ;;
+        ltrunc)
+            SNAP=true make_case "$d" 4 hierarchical "2 2 1" "$LIMITS"
+            sed -i -e 's/addLayers false;/addLayers true;/' \
+                -e 's/layers { }/layers { ball { nSurfaceLayers 3; } "walls.*" { nSurfaceLayers 2; } }/' \
+                -e 's/maxNonOrtho 65;/maxNonOrtho 20;/' -e 's/finalLayerThickness 0.3;/finalLayerThickness 0.5;/' \
                 "$d/system/snappyHexMeshDict"
             ;;
         sfeat)

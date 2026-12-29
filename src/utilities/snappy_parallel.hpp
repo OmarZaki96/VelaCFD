@@ -29,6 +29,9 @@ struct State {
     // The decomposeParDict of the run (its rebalancing).
     std::string method;
     std::string decomposeDict;
+    // A refinementHistory decomposition constraint (with no history to
+    // hold together: only its messages).
+    bool refinementHistoryConstraint = false;
     // neighbProcNo of each processor patch, by name.
     std::map<std::string, int> neighbour;
 };

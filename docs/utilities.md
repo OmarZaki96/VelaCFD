@@ -5005,9 +5005,9 @@ not read; `-fileHandler` only as `uncollated`.)
 With `-parallel` and a hierarchical or simple decomposeParDict, each rank
 meshes its own processor mesh as OpenFOAM does: castellation with the load
 balancing, snapping and layer addition (the medial-axis mover, the layer
-truncation and the final balancing) run across the processor faces, and
-the log and processor meshes are OpenFOAM v2412's. Layers on cases with
-faceZones, with the layerSets or layerFields writeFlags, with the initial
+truncation and the final balancing, the layerSets and layerFields output)
+run across the processor faces, and the log and processor meshes are
+OpenFOAM v2412's. Layers on cases with faceZones, with the initial
 balancing (maxLocalCells reached) or needing new inter-processor patches,
 as well as the settings listed in the notice, are not meshed per rank.
 Otherwise (`mpirun -np <n> vela snappyHexMesh -parallel
