@@ -1006,13 +1006,13 @@ void Cloud13::readParticles(const std::string& dir) {
     p_.reserve(n);
     for (std::size_t k = 0; k < n; ++k) {
         Particle p;
-        p.y = Bary{y[k][0], y[k][1], y[k][2], y[k][3]};
+        p.y = Bary{scalar(y[k][0]), scalar(y[k][1]), scalar(y[k][2]), scalar(y[k][3])};
         p.cell = static_cast<label>(cell[k][0]);
         p.face = static_cast<label>(face[k][0]);
         p.faceTri = static_cast<label>(tri[k][0]);
         if (p.cell < 0 || p.cell >= nc || p.face < 0 || p.face >= mesh_.nFaces())
             throw std::runtime_error(dir + ": particle " + std::to_string(k) + " is outside the mesh");
-        p.U = Vec3{U[k][0], U[k][1], U[k][2]};
+        p.U = Vec3{scalar(U[k][0]), scalar(U[k][1]), scalar(U[k][2])};
         p.d = d[k][0];
         if (!age.empty()) p.age = age[k][0];
         if (parcel_) {
@@ -1021,7 +1021,7 @@ void Cloud13::readParticles(const std::string& dir) {
             if (turbDisp_) {
                 p.fractionTurb = fT[k][0];
                 p.tTurb = tT[k][0];
-                p.Uturb = Vec3{Ut[k][0], Ut[k][1], Ut[k][2]};
+                p.Uturb = Vec3{scalar(Ut[k][0]), scalar(Ut[k][1]), scalar(Ut[k][2])};
             }
         }
         p_.push_back(p);
