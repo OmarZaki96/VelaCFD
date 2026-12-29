@@ -1559,6 +1559,13 @@ script = "tests/heatTransfer/v2606_hot_room_thermal_shell_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of14ZonalSolid"
+title = "OpenFOAM 14 zonalMixture solid (steel and copper zones, skewed mesh, non-orthogonal correctors) and the pure solid thermo update per corrector against stored OpenFOAM 14 results"
+shard = "heat-a"
+script = "tests/cht/of14_zonal_solid_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2606MultiAreaThermalShell"
 title = "OpenFOAM v2606 thermal shells on named area meshes (makeFaMesh -allAreas, per-area dictionaries, faOptions.<area> and fields) on our own two-shell room case against stored v2606 results"
 shard = "heat-a"
