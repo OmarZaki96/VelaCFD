@@ -3705,6 +3705,13 @@ movingParallelGate() {  # name base-case nProcs end
     fd -entry endTime -set "$end" "$c/system/controlDict"
     fd -entry writeControl -set timeStep "$c/system/controlDict"
     fd -entry writeInterval -set 1 "$c/system/controlDict"
+    # Solved to 1e-15: at the base case's 1e-12 the pressure is only fixed to
+    # ~2e-10 (two converged GAMG paths, natural or multicolour Gauss-Seidel,
+    # land up to 2e-10 apart; at 1e-15 both are within 1e-12 of OpenFOAM).
+    for k in p pFinal U UFinal '"pcorr.*"' cellMotionUx; do
+        fd -entry "solvers/$k/tolerance" -set 1e-15 "$c/system/fvSolution"
+    done
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
     printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains %s;\nmethod simple;\nsimpleCoeffs { n (%s 1 1); delta 0.001; }\n' \
         "$n" "$n" > "$c/system/decomposeParDict"
     (cd "$c" && decomposePar > log.decomposePar 2>&1) || { echo "$name: decomposePar failed"; fail=1; return; }
