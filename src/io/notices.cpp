@@ -544,10 +544,10 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         if (!hasMesh)
             refuse("decomposedCase",
                    "the case exists only in decomposed form (processor* directories); run it with "
-                   "mpirun -np <n> vela -parallel, or reconstructPar -constant first to run on one GPU");
+                   "mpirun -np <n> vela -parallel, or reconstructPar -constant first to run it as one process");
         notices().ignored((c / "processor0").string(), "processor*",
-                          "decomposed data is not read without -parallel; the case runs on the reconstructed mesh on "
-                          "one GPU");
+                          "decomposed data is not read without -parallel; the case runs on the reconstructed mesh as "
+                          "one process");
     }
 
     // Function objects are read (and unknown types reported) by

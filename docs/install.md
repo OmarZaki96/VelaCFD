@@ -4,6 +4,10 @@ VelaCFD is a single executable, `vela`. Pick one of the ways below; all
 of them give the same `vela` as a build from source (see the
 [README](../README.md#building)).
 
+> **Tested for 0.11.0:** the CPU `.deb`, installed in a clean Ubuntu 24.04
+> container by following this page, meshes and runs pitzDaily, cavity (with a
+> restart), damBreak on 4 processes, multiRegionHeater and forwardStep.
+>
 > **Tested for 0.9.0:** the CPU `.deb` is installed and runs the icoFoam
 > cavity with the same fields as a source build. The CUDA `.deb` is installed on an
 > NVIDIA A100 and gives solver output identical, line for line, to a source build on
@@ -49,11 +53,29 @@ From 0.8.0, each [release](https://github.com/OmarZaki96/VelaCFD/releases) has t
 | `velacfd-<version>-linux-x86_64-cpu.deb` | any x86-64 CPU (OpenMP) | nothing |
 
 ```bash
+# NVIDIA GPU
+curl -LO https://github.com/OmarZaki96/VelaCFD/releases/download/v0.11.0/velacfd-0.11.0-linux-x86_64-cuda.deb
 sudo apt install ./velacfd-0.11.0-linux-x86_64-cuda.deb
+
+# CPU only
+curl -LO https://github.com/OmarZaki96/VelaCFD/releases/download/v0.11.0/velacfd-0.11.0-linux-x86_64-cpu.deb
+sudo apt install ./velacfd-0.11.0-linux-x86_64-cpu.deb
+
 vela -help
 ```
 
-`apt` installs what `vela` links to (OpenMP, zlib, Open MPI, Scotch). The
+The `./` matters: without it `apt` looks for a package of that name in its
+repositories. `apt` installs what `vela` links to (OpenMP, zlib, the Open MPI
+library, Scotch), but not the `mpirun` launcher. For decomposed runs
+(`mpirun -np 4 vela -parallel`) install it too:
+
+```bash
+sudo apt install openmpi-bin
+```
+
+On a machine shared with other work, start decomposed CPU runs with
+`OMP_NUM_THREADS=1` so the processes and their threads don't add up to more
+than the cores ([details](parallel.md)). The
 two packages replace each other; both install `/usr/bin/vela`, the
 documentation in `/usr/share/doc/velacfd` and the OpenFOAM run environment
 in `/usr/share/velacfd/openfoam-env` (`source

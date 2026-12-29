@@ -36,8 +36,19 @@ Without it, a typical tutorial `Allrun` becomes:
 | `decomposePar` | `vela decomposePar` |
 | `mpirun -np 4 simpleFoam -parallel` | `mpirun -np 4 vela -parallel` |
 | `reconstructPar` | `vela reconstructPar` |
+| `foamListRegions solid` | `vela foamListRegions solid` |
+| `cp -r 0.orig 0` (`restore0Dir`) | `cp -r 0.orig 0` |
 | `simpleFoam -postProcess -func yPlus` | `vela -postProcess -func yPlus` |
 | `postProcess -func 'mag(U)' -latestTime` | `vela -postProcess -func 'mag(U)' -latestTime` |
+
+`mpirun` comes from your MPI installation (`sudo apt install openmpi-bin` on
+Ubuntu), not from the VelaCFD package.
+
+The tutorial cases themselves come with OpenFOAM. Without an OpenFOAM
+installation, download them from OpenFOAM's source tree (for v2412, the
+`tutorials` folder of https://develop.openfoam.com/Development/openfoam,
+tag `OpenFOAM-v2412`; for OpenFOAM 13, https://github.com/OpenFOAM/OpenFOAM-13)
+and copy the case directory you want.
 
 Mixing is fine: VelaCFD reads meshes and fields written by OpenFOAM's
 utilities, and OpenFOAM reads what VelaCFD writes. You can mesh with
@@ -190,8 +201,9 @@ a GPU gains little over a few CPU cores there.
 
 ## Migration checklist
 
-1. Build VelaCFD (see the [README](../README.md#building)) and check that
-   `vela -help` lists your case's application.
+1. Install VelaCFD ([install.md](install.md); building from source is in
+   the [README](../README.md#building)) and check that `vela -help` lists
+   your case's application.
 2. Look up your boundary conditions, turbulence model, fvOptions and
    function objects in the [matrix](features.md).
 3. Run `vela -case mycase -notices all` for a few iterations and read the

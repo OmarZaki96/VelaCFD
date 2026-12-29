@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -656,11 +657,43 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
         }
         if (!fo) {
             markAllUsed(d);
+            // The implemented types closest to the name (by edit distance),
+            // not the whole list of about 180.
+            const auto distance = [](const std::string& a, const std::string& b) {
+                std::vector<std::size_t> row(b.size() + 1);
+                for (std::size_t j = 0; j <= b.size(); ++j) row[j] = j;
+                for (std::size_t i = 1; i <= a.size(); ++i) {
+                    std::size_t diag = row[0];
+                    row[0] = i;
+                    for (std::size_t j = 1; j <= b.size(); ++j) {
+                        const std::size_t up = row[j];
+                        const bool same = std::tolower(static_cast<unsigned char>(a[i - 1])) ==
+                                          std::tolower(static_cast<unsigned char>(b[j - 1]));
+                        row[j] = std::min({row[j] + 1, row[j - 1] + 1, diag + (same ? 0 : 1)});
+                        diag = up;
+                    }
+                }
+                return row[b.size()];
+            };
+            // Names that contain the type, or are a few edits away from it.
+            const auto lower = [](std::string x) {
+                for (char& ch : x) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                return x;
+            };
+            std::vector<std::pair<std::size_t, std::string>> near;
+            for (const auto& t : availableTypes()) {
+                if (lower(t).find(lower(type)) != std::string::npos)
+                    near.emplace_back(0, t);
+                else if (const std::size_t dist = distance(type, t); dist <= std::max<std::size_t>(2, type.size() / 3))
+                    near.emplace_back(dist, t);
+            }
+            std::stable_sort(near.begin(), near.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
             std::string avail;
-            for (const auto& t : availableTypes()) avail += (avail.empty() ? "" : ", ") + t;
-            io::notices().ignored(
-                file, "functions/" + name,
-                "function object type " + type + " is not implemented and is not run (implemented: " + avail + ")");
+            for (std::size_t k = 0; k < near.size() && k < 3; ++k) avail += (k ? ", " : "") + near[k].second;
+            io::notices().ignored(file, "functions/" + name,
+                                  "function object type " + type + " is not implemented and is not run (" +
+                                      (avail.empty() ? std::string() : "closest: " + avail + "; ") +
+                                      "docs/function-objects.md lists the implemented types)");
             continue;
         }
         auto item = std::make_unique<Item>();
