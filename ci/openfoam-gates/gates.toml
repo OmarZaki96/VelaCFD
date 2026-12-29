@@ -3364,3 +3364,10 @@ title = "valueAverage across a restart (v2412 totalTime, exact-window and hashed
 shard = "solvers-2"
 script = "tests/functionObjects/value_average_restart_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "rhoPimpleAdiabaticRestart"
+title = "rhoPimpleAdiabaticFoam across a restart (T_0 for psi's old levels, phiByRho_0 for ddtCorr) against OpenFOAM v2412's restarted rutlandVortex2D"
+shard = "solvers-2"
+script = "tests/solvers/rho_pimple_adiabatic_restart_validation.sh"
+estimate = 1
