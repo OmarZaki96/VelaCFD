@@ -1635,6 +1635,11 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
             const SW a = wr(*ph.alpha);
             const scalar mx = ph.alphaMax;
             cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { a(k, b) = minS(maxS(a(k, b), scalar(0)), mx); });
+            // alpha = min(alpha, alphaVoid) with stationary phases.
+            if (anyStill) {
+                const SP av = rd(alphaVoid);
+                cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { a(k, b) = minS(a(k, b), av(k, b)); });
+            }
         }
     }
     if (of13Reference_ >= 0) {

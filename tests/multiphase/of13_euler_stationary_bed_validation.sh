@@ -20,7 +20,9 @@
 #     never continuous, heat transfer between the solid and both fluids.
 # OpenFOAM v1912, which CI installs, has no such module, so the case is
 # compared with results OpenFOAM 13's foamRun computed for it, stored
-# gzipped in tests/multiphase/data/of13EulerStationaryBed.
+# gzipped in tests/multiphase/data/of13EulerStationaryBed (the 20260624
+# package, build 13-18870c24d21c: packages up to 20260212 used E2 for
+# AttouFerschneider's gas-liquid viscous term and give other results).
 #
 # Case: a 2-D column of 12 x 36 cells, a solid bed (fraction 0.5 at the
 # floor falling linearly to 0 at y = 0.15) holding water below y = 0.1,
