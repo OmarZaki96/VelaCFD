@@ -441,6 +441,13 @@ script = "tests/lagrangian/moving_injector_v2412_validation.sh"
 estimate = 15
 
 [[gate]]
+name = "kinematicParcelV2606"
+title = "v2606 kinematicParcelFoam: momentum source over rhoInf, disc injector radius sqrt(rnd), Umag (point and disc cases, v2412-read controls) against a stored v2606 reference"
+shard = "compressible-2"
+script = "tests/lagrangian/kinematic_parcel_v2606_validation.sh"
+estimate = 15
+
+[[gate]]
 name = "particleDragV2412"
 title = "v2412 TomiyamaDrag, FreezeParticles and solvePrimaryRegion (kinematicParcelFoam) against a stored v2412 reference"
 shard = "compressible-2"
@@ -2026,6 +2033,13 @@ name = "v2412ViewFactorsParallel"
 title = "OpenFOAM v2412 and v2606 viewFactorsGen -parallel on a room around a pillar cut by the decomposition (F, globalFaceFaces, mapDist, viewFactorField per processor, and the serial run) against stored v2412 and v2606 files"
 shard = "heat-b"
 script = "tests/heatTransfer/v2412_view_factors_parallel_validation.sh"
+estimate = 20
+
+[[gate]]
+name = "v1912ViewFactorsParallel"
+title = "OpenFOAM v1912 faceAgglomerate -parallel and viewFactorsGen -parallel on a room around a pillar (serial, 2 and 3 processors; finalAgglom, F, globalFaceFaces, visibleFaceFaces, mapDist bytes, viewFactorField and facesAgglomeration values) against stored v1912 files"
+shard = "heat-b"
+script = "tests/heatTransfer/v1912_view_factors_parallel_validation.sh"
 estimate = 20
 
 [[gate]]

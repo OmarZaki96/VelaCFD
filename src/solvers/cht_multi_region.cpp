@@ -124,6 +124,10 @@ struct ChtMultiRegionSolver::Coupling {
     bool thermalInertia = false;
     Array<scalar> Told;
     long long toldIndex = -1;
+    // OpenFOAM creates T's old time lazily (no T_0 file): the first update
+    // of the first time step sees the file's wall values, and the old time
+    // is stored again at the next access, after that update was evaluated.
+    int toldLazy = 0;  // 0 not started, 1 start-up copy taken, 2 refresh due
     // humidityTemperatureCoupledMixed: condensation/evaporation on the
     // fluid side's wall (host values, one per face of this patch).
     std::shared_ptr<cht_detail::HumidityWall> humidity;
@@ -3053,7 +3057,9 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         // OpenFOAM 13 likewise: the coupled walls keep the file's values
         // until their first update (start-time function objects see them).
         if (io::foundationDialect()) continue;
+        startingUp_ = true;
         updateCoupledTemperature(*rp, false);
+        startingUp_ = false;
         rp->temperature().correctBoundaryConditions();
     }
     setUpImplicitEnergy();
@@ -4106,6 +4112,34 @@ cht_detail::LumpedMassWall ChtMultiRegionSolver::parseLumpedMassWall(Region& r, 
     return w;
 }
 
+// The previous time step's wall temperature for thermalInertia, as
+// OpenFOAM's T.oldTime() on the patch: taken at the first update of each
+// step, except in the first step of the run, whose first update keeps the
+// wall values of the start time's file (OpenFOAM's lazily created old time)
+// and whose next update takes the wall values that update produced (the old
+// time is stored again at the next access; restarted runs differ from an
+// uninterrupted one there).
+void ChtMultiRegionSolver::updateWallOldTemperature(Region& r, Coupling& c, const fv::MixedPatchField<scalar>& mp,
+                                                    const fv::volScalarField& T) {
+    const long long idx = time_->timeIndex();
+    const label off = mp.start() - r.ctx->nInternalFaces();
+    if (c.toldIndex != idx) {
+        if (c.toldLazy == 1) {
+            c.toldLazy = 2;
+        } else {
+            copyPatchKernel(mp.size(), off, T.boundary().data(), c.Told.data());
+            // (the start-up update before the time loop takes the file's
+            // values for the first step; a first copy in the first step is
+            // that step's first update)
+            c.toldLazy = c.toldIndex >= 0 ? 0 : startingUp_ ? 1 : 2;
+        }
+        c.toldIndex = idx;
+    } else if (c.toldLazy == 2) {
+        copyPatchKernel(mp.size(), off, T.boundary().data(), c.Told.data());
+        c.toldLazy = 0;
+    }
+}
+
 void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWalls) {
     fv::volScalarField& T = r.temperature();
     if (r.couplings.empty() && r.externalWalls.empty() && r.lumpedWalls.empty()) return;
@@ -4264,11 +4298,7 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
                 mp.valueFraction().data(), c.baffleLayers, c.layerR, c.nbrLayerR, c.hOwn, c.hNbr);
             if (c.thermalInertia) {
                 // As below (AMI is refused with thermalInertia at setup).
-                if (c.toldIndex != time_->timeIndex()) {
-                    copyPatchKernel(mp.size(), mp.start() - r.ctx->nInternalFaces(), T.boundary().data(),
-                                    c.Told.data());
-                    c.toldIndex = time_->timeIndex();
-                }
+                updateWallOldTemperature(r, c, mp, T);
                 const std::size_t nf = c.nbrFaceHost.size();
                 std::vector<scalar> tc(nf), tb(nf), kd(nf), m(nf);
                 for (std::size_t k = 0; k < nf; ++k) {
@@ -4354,10 +4384,7 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
                                  c.hOwn, c.hNbr);
         if (c.thermalInertia) {
             // The wall temperature of the previous time step.
-            if (c.toldIndex != time_->timeIndex()) {
-                copyPatchKernel(mp.size(), mp.start() - r.ctx->nInternalFaces(), T.boundary().data(), c.Told.data());
-                c.toldIndex = time_->timeIndex();
-            }
+            updateWallOldTemperature(r, c, mp, T);
             const scalar* rhoMe = wallDensity(r);
             const scalar* rhoNbr = wallDensity(s);
             coupledInertiaKernel(mp.size(), mp.start(), r.ctx->mesh().view(), s.ctx->mesh().view(),

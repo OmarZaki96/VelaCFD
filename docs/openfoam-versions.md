@@ -352,6 +352,13 @@ anisotropic transport (`...AnIso`) or `pureZoneMixture`, the log says
 `solid heat diffusion follows v2412, not v2606` and an approximated notice
 is recorded.
 
+v2606's kinematicParcelFoam adds the parcels' momentum source to the gas as
+`invRhoInf*parcels.SU(U)`. v2412 adds `parcels.SU(U, true)`, which leaves the
+source `rhoInf` times larger. v2606's `coneNozzleInjection` with
+`injectionMethod disc` puts each parcel at the radius fraction `sqrt(rnd)`
+between the inner and outer diameters (v2412: `rnd`), and reads the speed as
+`Umag` (`UMag` still works). VelaCFD follows the case's banner for all three.
+
 v2606 renamed the thermal shell's fields (`compressible::thermalShell`):
 the shell fields carry no region suffix unless `suffixing` asks for one
 (`default` or a true switch gives `_<region>`, any other word is the suffix
