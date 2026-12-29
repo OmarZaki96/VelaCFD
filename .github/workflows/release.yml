@@ -239,6 +239,38 @@ jobs:
           (cd dist && sha256sum * > SHA256SUMS-windows)
           gh release upload "$TAG" dist/*
 
+  image-check:
+    # Pulls the CPU image as published on ghcr.io and runs the cavity the way
+    # docs/install.md says (mounted case, --user, mpirun on 2 processes),
+    # against the Linux package's result. Release runs only.
+    needs: [packages, windows]
+    if: ${{ !cancelled() && needs.packages.result == 'success' && needs.windows.result == 'success' && !inputs.windows_only && inputs.packages_only != 'cuda' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cavity-linux
+          path: ref
+      - name: Run the cavity in the published image
+        if: ${{ !contains(env.TAG, '-') }}
+        run: |
+          image="ghcr.io/$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]'):${TAG#v}-cpu"
+          docker pull "$image"
+          cp -r ref/case serial && cp -r ref/case split
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/serial:/case" "$image" blockMesh -case /case > serial.blockMesh.log
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/serial:/case" "$image" -case /case > serial.log
+          for f in U p; do diff <(sed 1,3d serial/0.5/$f) <(sed 1,3d ref/linux-0.5/$f); done
+          printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\ncoeffs { n (2 1 1); }\n' > split/system/decomposeParDict
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/split:/case" "$image" blockMesh -case /case > split.blockMesh.log
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/split:/case" "$image" decomposePar -case /case > split.decomposePar.log
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/split:/case" --entrypoint mpirun "$image" -np 2 vela -parallel -case /case > split.log
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/split:/case" "$image" reconstructPar -latestTime -case /case > split.reconstructPar.log
+          test -f split/0.5/U && test -f split/0.5/p
+          echo "The published image runs the cavity as the Linux package does, serial and on 2 processes"
+
   windows-native:
     # Runs the zip as released on real Windows and compares the cavity with the Linux package.
     needs: windows
