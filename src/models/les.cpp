@@ -20,6 +20,8 @@
 #include "vela/fv/fvm.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/parallel/comm.hpp"
+#include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::models {
@@ -296,8 +298,8 @@ VorticityDelta::VorticityDelta(const ModelContext& mc, const io::Dictionary& les
         if (std::abs(a2_ - a1_) < detail::kSmall)
             throw std::runtime_error(model + ": SLADelta coefficients a1 = a2 cannot be equal");
         for (const Patch& p : mc.polyMesh.patches) {
-            if (p.type != "cyclic" && (p.type.find("cyclic") != std::string::npos ||
-                                       p.type.find("processor") != std::string::npos))
+            if (p.type != "cyclic" &&
+                (p.type.find("cyclic") != std::string::npos || p.type.find("processor") != std::string::npos))
                 io::refuse("LESdelta", model + ": delta SLADelta with " + p.type + " patches (only cyclic)");
         }
     }
@@ -405,9 +407,8 @@ void VorticityDelta::compute(const fv::volTensorField& gradCurl, const fv::volTe
             }
             const scalar ave = (sum + vt[i]) / (w + 1);
             const scalar nu = nuCells ? nuCells[i] : nu0;
-            const scalar rd = minS((nut[i] + nu) / (maxS(std::sqrt(magSqr(gu[i])), small) * sqr(kappa * y[i]) +
-                                                    rootSmall),
-                                   scalar(10));
+            const scalar rd = minS(
+                (nut[i] + nu) / (maxS(std::sqrt(magSqr(gu[i])), small) * sqr(kappa * y[i]) + rootSmall), scalar(10));
             const scalar fd = scalar(1.0) - std::tanh(std::pow(Cd1 * rd, Cd2));
             scalar FKH = maxS(FKHmin, minS(FKHmax, FKHmin + (FKHmax - FKHmin) * (ave - a1) / (a2 - a1)));
             if (shielding && fd < scalar(1.0) - eps) FKH = 1;
@@ -439,27 +440,65 @@ std::vector<scalar> lesDelta(const ModelContext& mc, const io::Dictionary& lesDi
         const io::Dictionary* c = requiredCoeffs(lesDict, "smooth");
         if (!c) throw std::runtime_error(model + ": delta smooth needs a smoothCoeffs dictionary");
         const scalar ratio = c->get<scalar>("maxDeltaRatio");
-        return smoothDelta(mc.polyMesh, mc.U.context().mesh().nGhosts() > 0, lesDelta(mc, *c, model), ratio, model);
+        return smoothDelta(mc.polyMesh, &mc.U.context().mesh().couplings(), lesDelta(mc, *c, model), ratio, model);
     }
     return geometricDelta(mc, lesDict, model);
 }
 
-std::vector<scalar> smoothDelta(const PolyMesh& mesh, bool coupled, const std::vector<scalar>& geometric,
+std::vector<scalar> smoothDelta(const PolyMesh& mesh, const Couplings* couplings, const std::vector<scalar>& geometric,
                                 scalar maxDeltaRatio, const std::string& model) {
-    if (coupled) {
-        io::refuse("LESdelta", model +
-                                   ": delta smooth is not implemented on meshes with coupled (cyclic or "
-                                   "processor) patches");
-    }
     // OpenFOAM FaceCellWave of smoothDelta::deltaData: a cell takes over
     // delta/maxDeltaRatio from a face whose delta exceeds (1 + tol)
     // maxDeltaRatio times its own; a face takes over a cell's delta when it
-    // exceeds (1 + tol) times the face's. Faces start unset (-GREAT).
+    // exceeds (1 + tol) times the face's. Faces start unset (-GREAT). The
+    // seeds are the internal faces with a large jump and every face of a
+    // coupled patch (own cell's delta); changed faces of a cyclic go to the
+    // partner patch's face of the same index, those of a processor patch to
+    // the neighbouring process (handleCyclicPatches, handleProcPatches).
     constexpr scalar great = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);
     constexpr scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
     constexpr scalar vSmall = kVSmall;
     const scalar tol = scalar(0.01);
     const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
+    // Coupled patches: plain cyclics (in-process partner) and processor
+    // patches; AMI and non-conformal couples are refused.
+    std::vector<std::pair<label, label>> cyclics;  // (patch, neighbour patch)
+    std::vector<parallel::ProcessorPatch> procs;
+    std::vector<char> coupledPatch(mesh.patches.size(), 0);
+    {
+        label slot = 0;
+        for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+            const Patch& p = mesh.patches[pi];
+            const bool proc = couplings && !couplings->patchNeighbProc.empty() && couplings->patchNeighbProc[pi] >= 0;
+            if (proc) {
+                parallel::ProcessorPatch pp;
+                pp.patchi = static_cast<label>(pi);
+                pp.neighbProcNo = couplings->patchNeighbProc[pi];
+                pp.start = p.start;
+                pp.size = p.size;
+                pp.ghostStart = slot;
+                if (!couplings->patchProcTag.empty()) pp.tag = couplings->patchProcTag[pi];
+                slot += pp.size;
+                procs.push_back(pp);
+                coupledPatch[pi] = 1;
+                continue;
+            }
+            if (p.type.find("cyclic") == std::string::npos && p.type.find("nonConformal") == std::string::npos)
+                continue;
+            if (p.type != "cyclic" && p.type != "cyclicSlip") {
+                if (p.size == 0) continue;
+                io::refuse("LESdelta",
+                           model + ": delta smooth is not implemented across " + p.type + " patches (" + p.name + ")");
+            }
+            label nbr = -1;
+            for (std::size_t q = 0; q < mesh.patches.size(); ++q)
+                if (mesh.patches[q].name == p.coupling.neighbourPatch) nbr = static_cast<label>(q);
+            if (nbr < 0 || mesh.patches[nbr].size != p.size)
+                io::refuse("LESdelta", model + ": delta smooth: cyclic patch " + p.name + " has no matching neighbour");
+            cyclics.emplace_back(static_cast<label>(pi), nbr);
+            coupledPatch[pi] = 1;
+        }
+    }
     std::vector<label> cOff(static_cast<std::size_t>(nC) + 1, 0), cFaces(static_cast<std::size_t>(nF + nIn));
     for (label f = 0; f < nF; ++f) ++cOff[mesh.owner[f] + 1];
     for (label f = 0; f < nIn; ++f) ++cOff[mesh.neighbour[f] + 1];
@@ -486,19 +525,61 @@ std::vector<scalar> smoothDelta(const PolyMesh& mesh, bool coupled, const std::v
     std::vector<scalar> faceInfo(static_cast<std::size_t>(nF), -great);
     std::vector<char> faceChanged(static_cast<std::size_t>(nF), 0), cellChanged(static_cast<std::size_t>(nC), 0);
     std::vector<label> changedFaces, changedCells;
+    auto seed = [&](label f, scalar v) {
+        faceInfo[f] = v;
+        if (!faceChanged[f]) {
+            faceChanged[f] = 1;
+            changedFaces.push_back(f);
+        }
+    };
     for (label f = 0; f < nIn; ++f) {
         const scalar own = cellInfo[mesh.owner[f]], nei = cellInfo[mesh.neighbour[f]];
         if (own > maxDeltaRatio * nei) {
-            faceInfo[f] = own;
+            seed(f, own);
         } else if (nei > maxDeltaRatio * own) {
-            faceInfo[f] = nei;
-        } else {
-            continue;
+            seed(f, nei);
         }
-        faceChanged[f] = 1;
-        changedFaces.push_back(f);
     }
-    for (label iter = 0; iter <= nC; ++iter) {
+    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+        if (!coupledPatch[pi]) continue;
+        const Patch& p = mesh.patches[pi];
+        for (label f = p.start; f < p.start + p.size; ++f) seed(f, cellInfo[mesh.owner[f]]);
+    }
+    // FaceCellWave::mergeFaceInfo: a received face value updates the face
+    // (scale 1) unless it is equal.
+    auto merge = [&](label f, scalar v) {
+        if (faceInfo[f] == v) return;
+        if (update(faceInfo[f], v, 1) && !faceChanged[f]) {
+            faceChanged[f] = 1;
+            changedFaces.push_back(f);
+        }
+    };
+    auto handleCoupled = [&]() {
+        for (const auto& [pi, ni] : cyclics) {
+            const Patch& p = mesh.patches[pi];
+            const Patch& nb = mesh.patches[ni];
+            std::vector<std::pair<label, scalar>> sent;
+            for (label i = 0; i < nb.size; ++i)
+                if (faceChanged[nb.start + i]) sent.emplace_back(p.start + i, faceInfo[nb.start + i]);
+            for (const auto& [f, v] : sent) merge(f, v);
+        }
+        if (procs.empty()) return;
+        std::vector<Vec3> out;
+        for (const auto& p : procs)
+            for (label i = 0; i < p.size; ++i)
+                out.push_back(Vec3{faceInfo[p.start + i], faceChanged[p.start + i] ? scalar(1) : scalar(0), 0});
+        const std::vector<Vec3> in = parallel::exchangeFaceVectors(procs, out);
+        for (const auto& p : procs)
+            for (label i = 0; i < p.size; ++i) {
+                const Vec3& r = in[static_cast<std::size_t>(p.ghostStart + i)];
+                if (r.y > 0) merge(p.start + i, r.x);
+            }
+    };
+    const bool distributed = parallel::active() && parallel::nRanks() > 1;
+    auto anyLeft = [&](bool local) { return distributed ? parallel::any(local) : local; };
+    const label maxIter = (distributed ? static_cast<label>(parallel::sum(static_cast<long long>(nC))) : nC) + 1;
+    handleCoupled();
+    for (label iter = 0; iter < maxIter; ++iter) {
         for (label f : changedFaces) {
             const scalar info = faceInfo[f];
             const label cs[2] = {mesh.owner[f], f < nIn ? mesh.neighbour[f] : label(-1)};
@@ -512,7 +593,7 @@ std::vector<scalar> smoothDelta(const PolyMesh& mesh, bool coupled, const std::v
             faceChanged[f] = 0;
         }
         changedFaces.clear();
-        if (changedCells.empty()) break;
+        if (!anyLeft(!changedCells.empty())) break;
         for (label c : changedCells) {
             const scalar info = cellInfo[c];
             for (label k = cOff[c]; k < cOff[c + 1]; ++k) {
@@ -526,7 +607,8 @@ std::vector<scalar> smoothDelta(const PolyMesh& mesh, bool coupled, const std::v
             cellChanged[c] = 0;
         }
         changedCells.clear();
-        if (changedFaces.empty()) break;
+        handleCoupled();
+        if (!anyLeft(!changedFaces.empty())) break;
     }
     return cellInfo;
 }

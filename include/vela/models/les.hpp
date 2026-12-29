@@ -32,7 +32,7 @@ IDDESDeltaFields iddesDelta(const ModelContext& mc, const io::Dictionary& lesDic
 
 // smooth: the geometric delta raised so that neighbouring cells differ by at
 // most maxDeltaRatio (OpenFOAM smoothDelta's face-cell wave).
-std::vector<scalar> smoothDelta(const PolyMesh& mesh, bool coupled, const std::vector<scalar>& geometric,
+std::vector<scalar> smoothDelta(const PolyMesh& mesh, const Couplings* couplings, const std::vector<scalar>& geometric,
                                 scalar maxDeltaRatio, const std::string& model);
 
 // vanDriest (OpenFOAM vanDriestDelta): min(geometric delta, kappa/Cdelta

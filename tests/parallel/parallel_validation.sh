@@ -273,6 +273,12 @@ tight "$c5d" p pFinal '"(U|k|B|nuTilda|s)"'
 fd -entry endTime -set 2e-05 "$c5d/system/controlDict"
 fd -entry writeInterval -set 2 "$c5d/system/controlDict"
 cases+=("pitzDailyDynamicKEqn pisoFoam 2e-05 2_1_1 2 U p phi nut k")
+# The same with the smooth delta (FaceCellWave across the processor
+# faces: every processor face starts the wave, as in OpenFOAM).
+c5s="$WORK/pitzDailySmoothDelta"
+rm -rf "$c5s" && cp -r "$c5d" "$c5s"
+fd -entry LES/delta -set smooth "$c5s/constant/turbulenceProperties"
+cases+=("pitzDailySmoothDelta pisoFoam 2e-05 2_1_1 2 U p phi nut k")
 # porousSimpleFoam with pressure-implicit porosity (SIMPLE/nUCorrectors 2,
 # laplacian(trTU, p)), the zone axes aligned so that the Debian v1912
 # aliasing defect (tests/solvers) stays out; cut through the porous zone.
@@ -1284,7 +1290,7 @@ velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 # run: only their loose linear solves depend on the decomposition
 # (cavityPBiCG, relTol 0.1).
 gatherSerialRef=" cavityPBiCG "
-decompRef=" pitzDailyKEpsilon pitzDailyDynamicKEqn pipeCyclicAMIRefined discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS cavityPBiCG elbowFaceMD elbowPointLinear movingConePointLinear mixerAMIMRFSimple "
+decompRef=" pitzDailyKEpsilon pitzDailyDynamicKEqn pitzDailySmoothDelta pipeCyclicAMIRefined discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS cavityPBiCG elbowFaceMD elbowPointLinear movingConePointLinear mixerAMIMRFSimple "
 
 # --- run and compare -------------------------------------------------------------
 fail=0

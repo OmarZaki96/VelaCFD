@@ -1,0 +1,1 @@
+- LES `delta smooth` now works across cyclic and processor patches, so decomposed LES cases that use it run instead of being refused (OpenFOAM's face-cell wave: every coupled face starts it). Matches OpenFOAM v1912 on 2 processors (pitzDaily) and v2412's nozzleFlow2D within OpenFOAM's own noise.
