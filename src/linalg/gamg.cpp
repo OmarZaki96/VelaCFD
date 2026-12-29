@@ -1242,14 +1242,9 @@ bool blockLocalSmoothing() {
     return on && !dist::active();
 }
 
-// faceAreaPair weights: faceAreaWeights magnitude in fvSolution, or
-// VELA_GAMG_FACE_WEIGHTS=magnitude for every GAMG solve (benchmarks).
-bool magnitudeFaceWeights(const SolverControls& c) {
-    static const bool env = [] {
-        return env::choice("VELA_GAMG_FACE_WEIGHTS", {"directional", "magnitude"}, "directional") == "magnitude";
-    }();
-    return env || c.faceAreaWeights == "magnitude";
-}
+// faceAreaPair weights: faceAreaWeights in fvSolution, else
+// VELA_GAMG_FACE_WEIGHTS (applied when the solver dictionary is read).
+bool magnitudeFaceWeights(const SolverControls& c) { return c.faceAreaWeights == "magnitude"; }
 
 // Cells below which levels are fused (VELA_GAMG_FUSE_CELLS, 0 disables).
 // Decomposed runs do not fuse: the correction scaling of every level is

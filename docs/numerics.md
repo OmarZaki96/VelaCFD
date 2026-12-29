@@ -747,7 +747,7 @@ These change iteration counts slightly but not the converged solution:
    OpenFOAM's; the squareBend tutorial's loosely solved epsilon went
    negative and the run stopped). `faceAreaWeights magnitude` in a GAMG
    solver dictionary (a VelaCFD extension; `VELA_GAMG_FACE_WEIGHTS=magnitude`
-   for every GAMG solve) uses the plain areas |Sf| instead, as VelaCFD did
+   for every GAMG entry that doesn't set it) uses the plain areas |Sf| instead, as VelaCFD did
    before. With the Gauss-Seidel smoother used on GPUs it needs 5-7% fewer
    p V-cycles on pitzDaily refined 3x and 9x (110k and 990k cells), but
    3.7x fewer at 20x (4.9M cells: 90/61/39/34/37 V-cycles in the first five
@@ -819,7 +819,7 @@ These change iteration counts slightly but not the converged solution:
    smoothed by DIC alone keep no colour-ordered copy of their
    coefficients, which only Gauss-Seidel sweeps read.
    `krylovAcceleration yes;` in a GAMG solver entry (or
-   `VELA_KRYLOV_ACCELERATION=1` for every GAMG entry) is a VelaCFD
+   `VELA_KRYLOV_ACCELERATION=1` for every GAMG entry that doesn't set it) is a VelaCFD
    extension that solves symmetric matrices with PCG preconditioned by
    GAMG instead of with GAMG alone (asymmetric matrices keep GAMG). The CG
    iteration around the V-cycles cuts their number several-fold when the

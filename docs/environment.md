@@ -10,6 +10,10 @@ through 1.x ([stability.md](stability.md)). The tuning variables are
 experimental and can be renamed or removed once the automatic choice
 covers them.
 
+Where a variable and an entry in the case set the same thing, the case
+wins: the variable only fills in what the case leaves out, and a notice says
+when it was not applied.
+
 An unset or empty variable takes its default. Any other value must have
 the form shown: a switch is `0` or `1` (`off`/`on`, `no`/`yes` and
 `false`/`true` also work), a count is a whole number. A value of the wrong
@@ -35,13 +39,13 @@ tolerances, though some take a different iteration path from OpenFOAM's.
 
 | Variable | Values (default) | What it does |
 |---|---|---|
-| `VELA_KRYLOV_ACCELERATION` | switch (from `fvSolution`) | Run every symmetric GAMG entry as PCG preconditioned by GAMG (`krylovAcceleration` per entry). |
+| `VELA_KRYLOV_ACCELERATION` | switch (from `fvSolution`) | `krylovAcceleration` for every GAMG entry that doesn't set it: symmetric systems run as PCG preconditioned by GAMG. |
 | `VELA_PCG_GAMG` | switch (`0`) | Give every PCG entry a GAMG preconditioner. Setting it to either value also stops `solverSelection auto` from making that swap itself. |
 | `VELA_PCG_GAMG_MIN_CELLS` | count (`20000`) | With `VELA_PCG_GAMG=1`, smaller systems keep their own preconditioner. |
 | `VELA_AUTO_PCG_GAMG_MIN_CELLS` | count (`500000`) | `solverSelection auto`: the size from which PCG gets a GAMG preconditioner; `0` never. |
 | `VELA_AUTO_KRYLOV_MIN_CELLS` | count (GPU `10000`, CPU `0`) | `solverSelection auto`: the size from which GAMG runs Krylov-accelerated; `0` never. |
 | `VELA_AUTO_WEIGHTS_MIN_CELLS` | count (`2000000`) | `solverSelection auto`: the size from which GAMG agglomerates with magnitude face weights; `0` never. |
-| `VELA_GAMG_FACE_WEIGHTS` | `directional`, `magnitude` (from `fvSolution`) | The faceAreaPair weights for every GAMG solve (`faceAreaWeights` per entry). |
+| `VELA_GAMG_FACE_WEIGHTS` | `directional`, `magnitude` (from `fvSolution`) | `faceAreaWeights` for every GAMG entry that doesn't set it. |
 | `VELA_GAMG_SHARE` | switch (`1`) | `0` gives every solver its own GAMG hierarchy instead of sharing one per matrix structure. |
 | `VELA_GAMG_FUSE_CELLS` | count (`1024`) | Coarse levels below this size are solved in one fused kernel; `0` off. |
 | `VELA_GAMG_AGGLOMERATE_CELLS` | count (`32768`) | Decomposed runs: coarse levels below this size over all processes are gathered on one process; `0` off. |

@@ -77,6 +77,11 @@ compare with a particular OpenFOAM build. Leave them unset:
 `VELA_POISON_ALLOC`, `VELA_DEBUG_WAVES`, `VELA_HOST_SCOPE_REPORT` and
 `VELA_ZONE_DEBUG` print or dump internals. They can change at any time.
 
+## Internal
+
+`VELA_OMP_WAIT_SET` is set by VelaCFD itself when it restarts a CPU run
+with different OpenMP wait settings. Don't set it.
+
 ## Keeping this page current
 
 A new environment variable, `vela` option or utility goes on this page

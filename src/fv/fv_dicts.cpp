@@ -202,8 +202,30 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
         throw std::runtime_error(d.path() + ": faceAreaWeights " + c.faceAreaWeights + " (directional or magnitude)");
     }
     if (c.nVcycles < 1) throw std::runtime_error(d.path() + ": nVcycles must be at least 1");
+    // VELA_GAMG_FACE_WEIGHTS and VELA_KRYLOV_ACCELERATION fill in what the
+    // case leaves out; an entry in the case wins (with a notice if they differ).
+    if (const auto w = env::choice("VELA_GAMG_FACE_WEIGHTS", {"directional", "magnitude"})) {
+        const bool inCase = d.found("faceAreaWeights") || (pd && pd->found("faceAreaWeights"));
+        if (!inCase)
+            c.faceAreaWeights = *w;
+        else if (*w != c.faceAreaWeights)
+            io::notices().add({io::NoticeKind::ignored, d.sourceName(), d.path() + "/faceAreaWeights",
+                               "VELA_GAMG_FACE_WEIGHTS=" + *w + " not applied: the case sets faceAreaWeights " +
+                                   c.faceAreaWeights,
+                               false});
+    }
+    const bool krylovInCase = d.found("krylovAcceleration");
     d.readIfPresent("krylovAcceleration", c.krylovAcceleration);
-    if (const auto f = env::flag("VELA_KRYLOV_ACCELERATION")) c.krylovAcceleration = *f;
+    if (const auto f = env::flag("VELA_KRYLOV_ACCELERATION")) {
+        if (!krylovInCase)
+            c.krylovAcceleration = *f;
+        else if (*f != c.krylovAcceleration)
+            io::notices().add({io::NoticeKind::ignored, d.sourceName(), d.path() + "/krylovAcceleration",
+                               std::string("VELA_KRYLOV_ACCELERATION=") + (*f ? "1" : "0") +
+                                   " not applied: the case sets krylovAcceleration " +
+                                   (c.krylovAcceleration ? "yes" : "no"),
+                               false});
+    }
     // With krylovAcceleration, one V-cycle per PCG iteration unless nVcycles
     // is given: the extra cycle costs more than the iterations it saves.
     if (c.krylovAcceleration && c.solver == "GAMG" && !d.found("nVcycles")) c.nVcycles = 1;
