@@ -922,7 +922,7 @@ void Sets::write() {
     }
     // OpenFOAM (v1912 and v2412) writes nothing, not even the time directory, when none of the
     // fields exist (a kOmegaSST field list in a kEpsilon setup).
-    if (sf.empty() && vf.empty()) return;
+    if (sf.empty() && vf.empty() && tf.empty()) return;
     const int P = host_.caseRef().control().writePrecision;
     const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
     if (parallel::master()) fs::create_directories(dir);
