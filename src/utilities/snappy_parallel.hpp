@@ -32,6 +32,9 @@ struct State {
     // A refinementHistory decomposition constraint (with no history to
     // hold together: only its messages).
     bool refinementHistoryConstraint = false;
+    // distribute(): also merge uncoupled points at one position (set while
+    // balancing during refinement, before any baffles).
+    bool mergeLooseCollocated = false;
     // neighbProcNo of each processor patch, by name.
     std::map<std::string, int> neighbour;
 };
@@ -161,6 +164,10 @@ struct GeomSetup {
 };
 GeomSetup geomSetup(const io::Dictionary& dict, const std::string& method, const std::vector<Vec3>& centres,
                     int nProcs);
+// v2412 scotchDecomp::decomposeSerial of a whole graph (CSR, global
+// numbering; weights empty: each 1), with the dict's scotchCoeffs.
+std::vector<label> scotchGraphMap(const io::Dictionary& dict, int nProcs, std::vector<long long>&& xadj,
+                                  std::vector<long long>&& adj, const std::vector<double>& weights);
 std::vector<label> simpleWeightedSplit(const std::vector<std::array<double, 3>>& pts, const std::vector<double>& w,
                                        const std::array<label, 3>& n);
 // decompositionMethod::decompose(mesh, cellWeights) of the run's
@@ -168,7 +175,10 @@ std::vector<label> simpleWeightedSplit(const std::vector<std::array<double, 3>>&
 // sortComponent with global reductions; simple: the points gathered on
 // the master). Returns the new rank of each local cell; `warnings` gets
 // hierarchGeomDecomp's count of splits it could not satisfy.
-std::vector<int> decomposeCells(const std::vector<Vec3>& centres, const std::vector<double>& weights, label& warnings);
+// `mesh` (and `agglom`, cell -> index into centres; null: the cells
+// themselves): scotch's cell graph.
+std::vector<int> decomposeCells(const std::vector<Vec3>& centres, const std::vector<double>& weights, label& warnings,
+                                const PolyMesh* mesh = nullptr, const std::vector<label>* agglom = nullptr);
 // Data carried along by distribute(): label arrays per cell, per point and
 // per face of the mesh.
 struct CarriedData {

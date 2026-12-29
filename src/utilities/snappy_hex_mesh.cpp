@@ -6263,7 +6263,10 @@ bool snappyPerRank(const std::vector<std::string>& argv) {
                                                                  : root / decompDict;
         const io::Dictionary d = io::readDictionary(dd.string(), popts);
         const std::string method = d.get<std::string>("method");
-        if (method != "hierarchical" && method != "simple") return false;
+        // (scotch per rank: v2412's graph split, gathered on the master)
+        if (method != "hierarchical" && method != "simple" &&
+            !((method == "scotch" || method == "ptscotch") && io::v2412Dialect()))
+            return false;
         // (decomposition constraints: only refinementHistory, which holds
         // nothing together without a refinement history)
         for (const char* k : {"preservePatches", "preserveFaceZones", "preserveBaffles", "singleProcessorFaceSets"})
@@ -6294,6 +6297,11 @@ bool snappyPerRank(const std::vector<std::string>& argv) {
                         if (e->isDict() && e->dict().found("faceZone")) return false;
         }
         if (s.getOrDefault<std::string>("type", "castellated") != "castellated") return false;
+        // (the displacementMotionSolver layer shrinker is not run per rank)
+        if (s.getOrDefault<bool>("addLayers", false))
+            if (const io::Dictionary* l = s.findDict("addLayersControls"))
+                if (l->getOrDefault<std::string>("meshShrinker", "displacementMedialAxis") != "displacementMedialAxis")
+                    return false;
         if (!s.getOrDefault<bool>("castellatedMesh", true)) return false;
         if (const io::Dictionary* c = s.findDict("castellatedMeshControls")) {
             // (faceZoneNaming: per-region zones not tried per rank)
@@ -6312,6 +6320,15 @@ bool snappyPerRank(const std::vector<std::string>& argv) {
             };
             // (blockLevel per rank: v2412's markFakeGapRefinement only)
             if (hasGap(*c) && !io::v2412Dialect()) return false;
+            // (directional refinement is not split per rank)
+            std::function<bool(const io::Dictionary&)> hasDir = [&](const io::Dictionary& d) {
+                for (const io::Entry* e : d.entries()) {
+                    if (e->keyword() == "levelIncrement") return true;
+                    if (e->isDict() && hasDir(e->dict())) return true;
+                }
+                return false;
+            };
+            if (hasDir(*c)) return false;
         }
     } catch (const std::exception&) {
         return false;
@@ -6544,7 +6561,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // topology changes.
         std::map<std::string, Vec3> symPlaneN;
         for (const auto& p : st.mesh.patches) {
-            if (p.type != "symmetryPlane" || p.size == 0) continue;
+            // -parallel: a patch with faces on any processor (OpenFOAM's
+            // returnReduceOr(size()), normal from gSum of the face areas).
+            const bool parSym = snappy_par::on() && p.type == "symmetryPlane";
+            if (p.type != "symmetryPlane" || (parSym ? snappy_par::sum(p.size) : p.size) == 0) continue;
             Vec3 sum{0, 0, 0};
             std::vector<Vec3> nf;
             for (label i = 0; i < p.size; ++i) {
@@ -6562,6 +6582,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (label i = 0; i < p.size; ++i)
                     sa =
                         sa + ofFaceAreaNormal(st.mesh.points, st.mesh.face(p.start + i), st.mesh.faceSize(p.start + i));
+                if (parSym) sa = Vec3{snappy_par::sumD(sa.x), snappy_par::sumD(sa.y), snappy_par::sumD(sa.z)};
                 const double m = magV(sa);
                 n = m > fk::rootVSmall() ? sa / m : Vec3{0, 0, 0};
             }
@@ -9974,7 +9995,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     refineFlag[static_cast<std::size_t>(c)] = 1;
                 }
             label nWarn = 0;
-            const std::vector<int> dist = snappy_par::decomposeCells(fvGeometryP(mesh)->cellCentres, w, nWarn);
+            const std::vector<int> dist = snappy_par::decomposeCells(fvGeometryP(mesh)->cellCentres, w, nWarn, &mesh);
             if (nWarn > 0)  // hierarchGeomDecomp::decompose (master only)
                 std::cout << "--> FOAM Warning : \n    From virtual Foam::labelList "
                              "Foam::hierarchGeomDecomp::decompose(const "
@@ -9992,7 +10013,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             if (!userFaceData.empty()) cd.face.push_back(&userFaceData);
             std::vector<char> flipped;
             dropGeometryCache();
+            snappy_par::state().mergeLooseCollocated = true;
             snappy_par::distribute(mesh, st.extras.patches, dist, cd, flipped);
+            snappy_par::state().mergeLooseCollocated = false;
             st.faceFlip.assign(flipL.size(), 0);
             for (std::size_t f = 0; f < flipL.size(); ++f)
                 st.faceFlip[f] = static_cast<char>((flipL[f] != 0) != (flipped[f] != 0));
@@ -16829,6 +16852,60 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         }
                     }
                 }
+                if (snappy_par::on()) {
+                    // pointConstraints::makePatchPatchAddressing: the copies'
+                    // constraints combined (master first) and combined into
+                    // each copy's own (new constrained points appended).
+                    auto apply = [](std::pair<int, Vec3>& c, const Vec3& cd) {
+                        if (c.first == 0) {
+                            c = {1, cd};
+                        } else if (c.first == 1) {
+                            const Vec3 pn = crossV(cd, c.second);
+                            const double m = magV(pn);
+                            if (m > 1e-3) c = {2, pn / m};
+                        } else if (c.first == 2) {
+                            if (std::abs(dotV(cd, c.second)) > 1e-3) c = {3, Vec3{0, 0, 0}};
+                        }
+                    };
+                    auto combine = [&](std::pair<int, Vec3>& x, const std::pair<int, Vec3>& y) {
+                        if (x.first == 0) {
+                            x = y;
+                        } else if (x.first == 1) {
+                            const Vec3 nx = x.second;
+                            x = y;
+                            apply(x, nx);
+                        } else if (x.first == 2) {
+                            if (y.first == 1) {
+                                apply(x, y.second);
+                            } else if (y.first == 2) {
+                                if (std::abs(dotV(x.second, y.second)) <= 1.0 - 1e-3) x = {3, Vec3{0, 0, 0}};
+                            } else if (y.first == 3) {
+                                x = {3, Vec3{0, 0, 0}};
+                            }
+                        }
+                    };
+                    std::vector<std::vector<std::array<double, 4> > > lists(static_cast<std::size_t>(mesh.nPoints()));
+                    for (label q : cpl.procPts) {
+                        const auto it = pc.find(q);
+                        if (it != pc.end())
+                            lists[static_cast<std::size_t>(q)] = {{static_cast<double>(it->second.first),
+                                                                   it->second.second.x, it->second.second.y,
+                                                                   it->second.second.z}};
+                    }
+                    cpl.procSyncLists(lists, nullptr);
+                    for (label q : cpl.procPts) {
+                        std::pair<int, Vec3> c{0, Vec3{0, 0, 0}};
+                        for (const auto& a : lists[static_cast<std::size_t>(q)])
+                            combine(c, {static_cast<int>(a[0]), Vec3{a[1], a[2], a[3]}});
+                        if (c.first == 0) continue;
+                        auto it = pc.find(q);
+                        if (it == pc.end()) {
+                            it = pc.emplace(q, std::make_pair(0, Vec3{0, 0, 0})).first;
+                            order.push_back(q);
+                        }
+                        combine(it->second, c);
+                    }
+                }
                 for (label q : order) {
                     const auto& [first, n] = pc[q];
                     if (first == 0) continue;
@@ -16841,16 +16918,6 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                              n.y * n.z, n.z * n.x, n.z * n.y, n.z * n.z};
                     cornerT.emplace_back(q, t);
                 }
-            }
-            if (snappy_par::on()) {
-                // (pointConstraints combines the constraints of coupled
-                // points across the processors: not ported)
-                std::vector<char> onProc(static_cast<std::size_t>(mesh.nPoints()), 0);
-                for (label q : cpl.procPts) onProc[static_cast<std::size_t>(q)] = 1;
-                bool bad = false;
-                for (const auto& qt : cornerT) bad = bad || onProc[static_cast<std::size_t>(qt.first)];
-                if (snappy_par::any(bad))
-                    io::refuse(kTool, "-parallel: snapping with symmetry-patch corner constraints on processor points");
             }
             auto constrainCorners = [&](std::vector<Vec3>& fld) {
                 for (const auto& [q, t] : cornerT) {
@@ -18974,6 +19041,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                             sel[i] = 1;
                                             ++nFeats;
                                         }
+                                    // (treeBoundBox of the master's patch
+                                    // points: none, a warning)
+                                    if (snappy_par::on() && nPP == 0) {
+                                        std::cerr << "--> FOAM Warning : \n";
+                                        std::cout << "    From Foam::treeBoundBox::treeBoundBox(const "
+                                                     "Foam::UList<Foam::Vector<double> >&)\n    in file "
+                                                     "meshes/treeBoundBox/treeBoundBox."
+                                                  << (io::esiVersion() >= 2606 ? "cxx" : "C")
+                                                  << " at line 70\n    No "
+                                                     "bounding box for zero-sized pointField\n";
+                                    }
                                     std::cout << "Initially selected " << gsum(nFeats)
                                               << (of13 ? " points out of " : " mesh points out of ")
                                               << gsum(static_cast<label>(nPP)) << " for reverse attraction.\n";
@@ -20139,7 +20217,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const auto& cc = fvGeometryP(mesh)->cellCentres;
             if (nZoned == 0) {
                 dist = snappy_par::decomposeCells(cc, std::vector<double>(static_cast<std::size_t>(mesh.nCells), 1.0),
-                                                  nWarn);
+                                                  nWarn, &mesh);
             } else {
                 // decompositionMethod::decompose with blocked faces: local
                 // regions (regionSplit, numbered by their lowest cell) at
@@ -20177,7 +20255,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     ++nRegions;
                 }
                 cellNbrs.clear();
-                const std::vector<int> rd = snappy_par::decomposeCells(rc, rw, nWarn);
+                const std::vector<int> rd = snappy_par::decomposeCells(rc, rw, nWarn, &mesh, &region);
                 // (FaceCellWave<minData> across processor faces: a region
                 // reaching over unblocked processor faces goes to the
                 // lowest destination of its parts)
@@ -22273,7 +22351,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     label nWarn = 0;
                     const auto& cc = fvGeometryP(mesh)->cellCentres;
                     const std::vector<int> dist = snappy_par::decomposeCells(
-                        cc, std::vector<double>(static_cast<std::size_t>(mesh.nCells), 1.0), nWarn);
+                        cc, std::vector<double>(static_cast<std::size_t>(mesh.nCells), 1.0), nWarn, &mesh);
                     if (nWarn > 0)  // hierarchGeomDecomp::decompose (master only)
                         std::cout << "--> FOAM Warning : \n    From virtual Foam::labelList "
                                      "Foam::hierarchGeomDecomp::decompose(const "
@@ -22487,6 +22565,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         }
         std::cout << "Finished meshing in = " << timer.elapsed() << " s.\nEnd\n\n";
         if (snappy_par::on()) std::cout << "Finalising parallel run\n";
+        // (per-processor runs: the approximations made, if any)
+        bool approx = false;
+        for (const auto& x : io::notices().list())
+            approx =
+                approx || (!x.quiet && (x.kind == io::NoticeKind::approximated || x.kind == io::NoticeKind::ignored));
+        if (snappy_par::on() && approx) {
+            std::cout << std::flush;
+            io::notices().print(std::cerr, false);
+        }
     } catch (const io::UnsupportedError& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela snappyHexMesh):\n" << e.what() << "\n";
         return 2;

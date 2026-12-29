@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <map>
 #include <numeric>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -241,7 +242,8 @@ void appendFace(std::vector<label>& out, const label* v, label n, bool reverse, 
 
 // ---------------------------------------------------------------- decompose
 
-std::vector<int> decomposeCells(const std::vector<Vec3>& centres, const std::vector<double>& weights, label& warnings) {
+std::vector<int> decomposeCells(const std::vector<Vec3>& centres, const std::vector<double>& weights, label& warnings,
+                                const PolyMesh* mesh, const std::vector<label>* agglom) {
     namespace fs = std::filesystem;
     const State& s = state();
     io::ParseOptions popts;
@@ -253,11 +255,136 @@ std::vector<int> decomposeCells(const std::vector<Vec3>& centres, const std::vec
          {"constraints", "preservePatches", "preserveFaceZones", "preserveBaffles", "singleProcessorFaceSets"})
         if (dict.found(k) && !(s.refinementHistoryConstraint && std::string(k) == "constraints"))
             io::refuse(kTool, std::string("-parallel: decomposition constraints (") + k + ")");
-    const GeomSetup g = geomSetup(dict, s.method, centres, s.nProcs);
     const std::size_t n = centres.size();
     if (weights.size() != n) throw std::runtime_error("internal: cell weights");
     std::vector<int> out(n, 0);
     warnings = 0;
+    if (s.method == "ptscotch") {
+        static bool told = false;
+        if (!told)
+            io::notices().approximated(dict, "method",
+                                       "ptscotch: snappyHexMesh -parallel balances with Scotch run on the whole cell "
+                                       "graph on the master processor (OpenFOAM's scotch in parallel); OpenFOAM's "
+                                       "PT-Scotch splits the cells differently, so the processor meshes differ "
+                                       "(each is valid and balanced)");
+        told = true;
+    }
+    if (s.method == "scotch" || s.method == "ptscotch") {
+        // metisLikeDecomp::decomposeGeneral in parallel: the whole graph
+        // (globalMeshData::calcCellCells, global numbering) and the weights
+        // gathered on the master, scotchDecomp::decomposeSerial there, the
+        // parts sent back.
+        if (!mesh) throw std::runtime_error("internal: scotch needs the mesh");
+        const PolyMesh& m = *mesh;
+        auto ag = [&](label c) { return agglom ? (*agglom)[static_cast<std::size_t>(c)] : c; };
+        const std::vector<long long> counts = parallel::allGather(static_cast<long long>(n));
+        long long offset = 0;
+        for (int r = 0; r < s.rank; ++r) offset += counts[static_cast<std::size_t>(r)];
+        const label nInt = m.nInternalFaces(), nF = m.nFaces();
+        std::vector<long long> gNbr(static_cast<std::size_t>(nF - nInt));
+        for (label f = nInt; f < nF; ++f) {
+            const label a = ag(m.owner[static_cast<std::size_t>(f)]);
+            gNbr[static_cast<std::size_t>(f - nInt)] = a >= 0 ? a + offset : a;
+        }
+        swapBoundaryFaceList(m, gNbr);
+        std::vector<std::vector<long long>> nbr(n);
+        for (label f = 0; f < nInt; ++f) {
+            const label o = ag(m.owner[static_cast<std::size_t>(f)]), q = ag(m.neighbour[static_cast<std::size_t>(f)]);
+            if (o < 0 || q < 0) continue;
+            nbr[static_cast<std::size_t>(o)].push_back(q + offset);
+            nbr[static_cast<std::size_t>(q)].push_back(o + offset);
+        }
+        for (std::size_t p = 0; p < m.patches.size(); ++p) {
+            const Patch& pt = m.patches[p];
+            if (pt.type == "cyclic" || pt.type == "cyclicSlip" || pt.type == "cyclicAMI" ||
+                pt.type == "processorCyclic")
+                io::refuse(kTool, "-parallel scotch balancing with " + pt.type + " patches");
+            if (patchNeighbour(m, p) < 0) continue;
+            for (label f = pt.start; f < pt.start + pt.size; ++f) {
+                const label o = ag(m.owner[static_cast<std::size_t>(f)]);
+                const long long q = gNbr[static_cast<std::size_t>(f - nInt)];
+                if (o < 0 || q < 0) continue;
+                if (q != o + offset) nbr[static_cast<std::size_t>(o)].push_back(q);
+            }
+        }
+        std::vector<long long> head;  // per coarse cell: its count, then its neighbours
+        for (std::size_t c = 0; c < n; ++c) {
+            // (self links and repeats dropped, the first kept: a short list)
+            const std::size_t at = head.size();
+            head.push_back(0);
+            const long long self = static_cast<long long>(c) + offset;
+            for (long long q : nbr[c])
+                if (q != self &&
+                    std::find(head.begin() + static_cast<std::ptrdiff_t>(at + 1), head.end(), q) == head.end())
+                    head.push_back(q);
+            head[at] = static_cast<long long>(head.size() - at - 1);
+            nbr[c].clear();
+            nbr[c].shrink_to_fit();
+        }
+        // (to the master only: its graph and weights, then each its part)
+        const std::vector<long long> hs = parallel::allGather(static_cast<long long>(head.size()));
+        if (s.rank == 0) {
+            std::vector<std::vector<long long>> rh(static_cast<std::size_t>(s.nProcs));
+            std::vector<std::vector<double>> rw(static_cast<std::size_t>(s.nProcs));
+            {
+                parallel::Exchange ex;
+                for (int r = 1; r < s.nProcs; ++r) {
+                    rh[static_cast<std::size_t>(r)].resize(static_cast<std::size_t>(hs[static_cast<std::size_t>(r)]));
+                    rw[static_cast<std::size_t>(r)].resize(
+                        static_cast<std::size_t>(counts[static_cast<std::size_t>(r)]));
+                    ex.receive(r, 9402, rh[static_cast<std::size_t>(r)].data(),
+                               rh[static_cast<std::size_t>(r)].size() * sizeof(long long));
+                    ex.receive(r, 9403, rw[static_cast<std::size_t>(r)].data(),
+                               rw[static_cast<std::size_t>(r)].size() * sizeof(double));
+                }
+                ex.waitAll();
+            }
+            rh[0] = std::move(head);
+            rw[0] = weights;
+            std::vector<long long> xadj(1, 0), adj;
+            std::vector<double> allW;
+            for (int r = 0; r < s.nProcs; ++r) {
+                const std::vector<long long>& h = rh[static_cast<std::size_t>(r)];
+                for (std::size_t at = 0; at < h.size();) {
+                    const std::size_t k = static_cast<std::size_t>(h[at]);
+                    adj.insert(adj.end(), h.begin() + static_cast<std::ptrdiff_t>(at + 1),
+                               h.begin() + static_cast<std::ptrdiff_t>(at + 1 + k));
+                    xadj.push_back(static_cast<long long>(adj.size()));
+                    at += 1 + k;
+                }
+                rh[static_cast<std::size_t>(r)] = {};
+                allW.insert(allW.end(), rw[static_cast<std::size_t>(r)].begin(), rw[static_cast<std::size_t>(r)].end());
+                rw[static_cast<std::size_t>(r)] = {};
+            }
+            const std::vector<label> part = scotchGraphMap(dict, s.nProcs, std::move(xadj), std::move(adj), allW);
+            std::size_t at = 0;
+            std::vector<std::vector<label>> parts(static_cast<std::size_t>(s.nProcs));
+            for (int r = 0; r < s.nProcs; ++r) {
+                const auto k = static_cast<std::size_t>(counts[static_cast<std::size_t>(r)]);
+                parts[static_cast<std::size_t>(r)].assign(part.begin() + static_cast<std::ptrdiff_t>(at),
+                                                          part.begin() + static_cast<std::ptrdiff_t>(at + k));
+                at += k;
+            }
+            {
+                parallel::Exchange ex;
+                for (int r = 1; r < s.nProcs; ++r)
+                    ex.send(r, 9404, parts[static_cast<std::size_t>(r)].data(),
+                            parts[static_cast<std::size_t>(r)].size() * sizeof(label));
+                ex.waitAll();
+            }
+            for (std::size_t i = 0; i < n; ++i) out[i] = static_cast<int>(parts[0][i]);
+        } else {
+            std::vector<label> part(n);
+            parallel::Exchange ex;
+            ex.send(0, 9402, head.data(), head.size() * sizeof(long long));
+            ex.send(0, 9403, weights.data(), weights.size() * sizeof(double));
+            ex.receive(0, 9404, part.data(), part.size() * sizeof(label));
+            ex.waitAll();
+            for (std::size_t i = 0; i < n; ++i) out[i] = static_cast<int>(part[i]);
+        }
+        return out;
+    }
+    const GeomSetup g = geomSetup(dict, s.method, centres, s.nProcs);
     if (s.method == "hierarchical") {
         const label allSize = static_cast<label>(sum(static_cast<long long>(n)));
         const label sizeTol = std::max<label>(1, static_cast<label>(1e-3 * allSize / s.nProcs));
@@ -766,6 +893,7 @@ void distribute(PolyMesh& m, std::vector<io::PatchInfo>& info, const std::vector
         if (!pc.set) continue;
         const int i = posOf[ui(s)];
         for (label p = 0; p < pc.nPoints(); ++p) pm[ui(pAddr[ui(i)][ui(p)])] = pc.pm[ui(p)];
+
         for (std::size_t b = 0; b < pc.sF.size(); ++b) {
             const label nf = r.reverseFaceMap[ui(fpa[ui(i)][ui(pc.nInt + static_cast<label>(b))])];
             if (nf >= nIntN) {
@@ -821,6 +949,63 @@ void distribute(PolyMesh& m, std::vector<io::PatchInfo>& info, const std::vector
             } else {
                 toMaster[p] = it->second;
                 ++nMatch;
+            }
+        }
+        // (while refining: two points at one position that no processor
+        // face joined, each the midpoint between the same two points in a
+        // face: the copies of a hanging point where the source processors
+        // met only along an edge. OpenFOAM keeps them apart; the refinement
+        // here needs them as one, so they are merged.)
+        long long nLoose = 0;
+        if (st.mergeLooseCollocated) {
+            std::map<std::array<double, 3>, std::vector<label>> at;
+            for (std::size_t p = 0; p < nm.points.size(); ++p)
+                if (toMaster[p] == static_cast<label>(p))
+                    at[{nm.points[p].x, nm.points[p].y, nm.points[p].z}].push_back(static_cast<label>(p));
+            std::vector<char> cand(nm.points.size(), 0);
+            bool anyCand = false;
+            for (const auto& [k, g] : at)
+                if (g.size() > 1)
+                    for (label p : g) cand[ui(p)] = 1, anyCand = true;
+            if (anyCand) {
+                // per candidate: its (previous, next) point pairs in its faces
+                std::map<label, std::set<std::pair<label, label>>> ends;
+                for (label f = 0; f < nm.nFaces(); ++f) {
+                    const label* fv = nm.face(f);
+                    const label ns = nm.faceSize(f);
+                    for (label i = 0; i < ns; ++i) {
+                        const label v = toMaster[ui(fv[i])];
+                        if (!cand[ui(v)]) continue;
+                        label a = toMaster[ui(fv[(i + ns - 1) % ns])], b = toMaster[ui(fv[(i + 1) % ns])];
+                        if (a > b) std::swap(a, b);
+                        ends[v].insert({a, b});
+                    }
+                }
+                for (const auto& [k, g] : at) {
+                    if (g.size() < 2) continue;
+                    for (std::size_t j = 1; j < g.size(); ++j)
+                        for (std::size_t i = 0; i < j; ++i) {
+                            if (toMaster[ui(g[i])] != g[i]) continue;
+                            const auto& ei = ends[g[i]];
+                            bool common = false;
+                            for (const auto& e : ends[g[j]]) common = common || ei.count(e);
+                            if (common) {
+                                toMaster[ui(g[j])] = g[i];
+                                ++nLoose;
+                                break;
+                            }
+                        }
+                }
+            }
+            nMatch += nLoose;
+            if (sum(nLoose) > 0) {
+                static bool told = false;
+                if (!told)
+                    io::notices().approximated(
+                        io::Dictionary(), "snappyHexMesh -parallel",
+                        "balancing merged the copies of hanging points where processors met only along an edge "
+                        "(OpenFOAM keeps such copies apart); the mesh may differ from OpenFOAM's there");
+                told = true;
             }
         }
         if (sum(nMatch) > 0 && nMatch > 0) {

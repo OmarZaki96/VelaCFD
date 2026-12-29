@@ -62,7 +62,9 @@
 # Must-fail controls: "bal", "blk", "zone", "snap" and "layers" meshed by the serial approximation
 # (VELA_SNAPPY_PARALLEL_SERIAL=1: the serial mesher, decomposed again) must
 # FAIL.
-# MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
+# MAKE_REFERENCE=1 with v2412 sourced rewrites the reference (with
+# SCOTCH_PTHREAD_NUMBER=1: OpenFOAM's Scotch on several threads splits
+# differently each run; sc4 and scl balance with scotch).
 #
 # Usage: tests/utilities/snappy_hex_mesh_parallel_rank_validation.sh <build-dir> [work-dir]
 
@@ -82,7 +84,7 @@ if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
 fi
-CASES="nb bal h4 s3 local fsb gap blk zone fsz snap sfeat szb feat fsnap layers ltrunc leak"
+CASES="nb bal h4 s3 local fsb gap blk zone fsz snap sfeat szb feat fsnap layers ltrunc leak sc4 scl"
 # v2606 cases (v2606 headers; their references from OpenFOAM v2606 with
 # MAKE_REFERENCE=2606): l26 is ltrunc, where v2606 combines the processor
 # copies of the displacement differently (setDisplacement's GREAT and
@@ -241,6 +243,13 @@ setup() {  # case -> its directory, made
         nb) make_case "$d" 2 hierarchical "2 1 1" "$LIMITS maxLoadUnbalance 10;" ;;
         bal | control) make_case "$d" 2 hierarchical "2 1 1" "$LIMITS maxLoadUnbalance 0.10;" ;;
         h4) make_case "$d" 4 hierarchical "2 2 1" "$LIMITS" ;;
+        sc4 | sccontrol) make_case "$d" 4 scotch "2 2 1" "$LIMITS" ;;
+        scl)
+            SNAP=true make_case "$d" 4 scotch "2 2 1" "$LIMITS"
+            sed -i -e 's/addLayers false;/addLayers true;/' \
+                -e 's/layers { }/layers { ball { nSurfaceLayers 3; } "walls.*" { nSurfaceLayers 2; } }/' \
+                "$d/system/snappyHexMeshDict"
+            ;;
         s3) make_case "$d" 3 simple "3 1 1" "$LIMITS" ;;
         fsb) make_case "$d" 4 hierarchical "2 2 1" "$LIMITS" 12 ;;
         local) make_case "$d" 4 hierarchical "1 2 2" "maxLocalCells 1500; maxGlobalCells 2000000; minRefinementCells 0;" ;;
@@ -360,7 +369,7 @@ logpart() {  # log -> from "Create time", timings and the case path masked
         grep -v '^Memory per-node'  # (v2606; Vela leaves it out)
 }
 outputs() {  # case dir -> the processor polyMesh files and the leak/closure output (relative)
-    (cd "$1" && find processor*/constant/polyMesh -type f | sort && { find postProcessing -type f 2> /dev/null | sort; })
+    (cd "$1" && find processor*/constant/polyMesh -type f | sort && if [ -d postProcessing ]; then find postProcessing -type f | sort; fi)
 }
 body() { case $1 in */postProcessing/*) cat "$1" ;; *) sed -n '/^FoamFile/,$p' "$1" ;; esac; }
 run() {  # tools prefix ("" for OpenFOAM), case dir
@@ -433,6 +442,12 @@ if VELA_SNAPPY_PARALLEL_SERIAL=1 run "$V" "$WORK/bcontrol" && compare "$WORK/bco
     echo "FAIL bcontrol (the serial approximation, gap blocking) matched"; fail=1
 else
     echo "bcontrol (the serial approximation, gap blocking) FAILED as expected"
+fi
+setup sccontrol
+if VELA_SNAPPY_PARALLEL_SERIAL=1 run "$V" "$WORK/sccontrol" && compare "$WORK/sccontrol" sc4 > /dev/null; then
+    echo "FAIL sccontrol (the serial approximation, scotch) matched"; fail=1
+else
+    echo "sccontrol (the serial approximation, scotch) FAILED as expected"
 fi
 setup lkcontrol
 if VELA_SNAPPY_PARALLEL_SERIAL=1 run "$V" "$WORK/lkcontrol" && compare "$WORK/lkcontrol" leak > /dev/null; then
