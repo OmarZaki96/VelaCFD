@@ -1,1 +1,0 @@
-- `vela polyHexcoreMesh`: an internal face whose pyramid from a cell centre is inverted (checkMesh's face-pyramid error, a concave merged cell) now joins its two cells in the final merge pass (mixerVesselAMI from its snappyHexMeshDict: 4 inverted faces -> Mesh OK).

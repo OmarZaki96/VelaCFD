@@ -1,1 +1,0 @@
-- `vela polyHexcoreMesh`: with layers and no mitring, a note names flat mitring when most sharp convex edges lie between flat faces (boxes, buildings), where default layers can lower the drag and make the solver diverge.
