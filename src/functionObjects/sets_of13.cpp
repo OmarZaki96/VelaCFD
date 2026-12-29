@@ -539,10 +539,12 @@ void cloudMove(const SetTrack& td, const std::vector<parallel::ProcessorPatch>& 
 // points::calcSamples: each point not yet sampled starts a track on the
 // lowest-numbered processor whose mesh holds it; the track runs through the
 // following points (across processor patches in decomposed runs) and the
-// global sample count says where the next track starts.
+// global sample count says where the next track starts. With pp the call is
+// collective over the processors; without it, it samples this mesh alone
+// (streamlines seeds on the reconstructed mesh, one processor only).
 void pointSamples(const SampleMesh& sm, const std::vector<Vec3>& pts, Samples& out,
-                  const std::vector<parallel::ProcessorPatch>& pp = {}) {
-    const bool par = parallel::nRanks() > 1;
+                  const std::vector<parallel::ProcessorPatch>* pp = nullptr) {
+    const bool par = pp && parallel::nRanks() > 1;
     const int me = par ? parallel::myRank() : 0, nProcs = par ? parallel::nRanks() : 1;
     label segi = 0;
     std::size_t pointi = 0, pointi0 = static_cast<std::size_t>(-1);
@@ -571,7 +573,7 @@ void pointSamples(const SampleMesh& sm, const std::vector<Vec3>& pts, Samples& o
             store(td, sp);
         }
         if (par)
-            cloudMove(td, pp, sp, have);
+            cloudMove(td, *pp, sp, have);
         else
             move(td, sp);
         out.seg.resize(out.x.size(), segi);
@@ -1859,7 +1861,7 @@ void SetsOF13::write() {
                 const double t = static_cast<double>(i) / static_cast<double>(s.nPoints - 1);
                 pts.push_back(static_cast<scalar>(1 - t) * s.start + static_cast<scalar>(t) * s.end);
             }
-            pointSamples(sm, pts, smp, procPatches);
+            pointSamples(sm, pts, smp, &procPatches);
             for (std::size_t i = 0; i < smp.x.size(); ++i) smp.dist[i] = mag(smp.x[i] - s.start);
         } else {
             lineSamples(sm, s.start, s.end, s.type != "lineCell", s.type != "lineFace", smp, procPatches);
