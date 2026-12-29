@@ -1693,6 +1693,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     std::unordered_map<label, Lattice> latOf;  // lattice point ids
     latticeId.reserve(nLeaves + nLeaves / 4);  // about one corner point per cube
     std::vector<char> isSheetPoint;            // on a sheet: crossings, sheet-snapped points
+    std::vector<char> isZoneCrossing;          // a sheet crossing of a zone surface
     // Where a point not yet numbered goes, and whether it is snapped (1)
     // or a sheet point (2), looked up with blockIds.
     struct NewPoint {
@@ -1795,6 +1796,10 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         const label id = static_cast<label>(points.size()) - 1;
         isSheetPoint.resize(points.size(), 0);
         isSheetPoint[static_cast<std::size_t>(id)] = 1;
+        if (zoneSheet) {
+            isZoneCrossing.resize(points.size(), 0);
+            isZoneCrossing[static_cast<std::size_t>(id)] = 1;
+        }
         sheetId.emplace(k, id);
         return id;
     };
@@ -2463,6 +2468,8 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 quad = {sa.f, sb.f, sb.o, sa.o};
         }
         bool quadSplit = false;
+        // Wall lines where a zone surface ends on the wall (addWallSplit).
+        std::set<std::pair<label, label>> zoneWallLines;
         // A wall loop of more than wallFanPoints points is split into a fan
         // of triangles around its centre moved onto the surface, which
         // follows the surface inside the cube and keeps the faces planar.
@@ -2506,11 +2513,20 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     at.push_back(i);
                     anyChord = anyChord || chordSheetPoint(loop[i]);
                 }
-            if (anyChord && at.size() == 2 && at[1] - at[0] >= 2 && loop.size() - (at[1] - at[0]) >= 2) {
+            // Or two crossings of a zone surface on the cube's edges: the
+            // zone ends on this wall (propeller's cylinder cap on the
+            // stem) and is closed along the same line.
+            auto zoneCrossing = [&](label q) {
+                return static_cast<std::size_t>(q) < isZoneCrossing.size() &&
+                       isZoneCrossing[static_cast<std::size_t>(q)];
+            };
+            const bool zoneEnds = at.size() == 2 && zoneCrossing(loop[at[0]]) && zoneCrossing(loop[at[1]]);
+            if ((anyChord || zoneEnds) && at.size() == 2 && at[1] - at[0] >= 2 && loop.size() - (at[1] - at[0]) >= 2) {
                 std::vector<label> a(loop.begin() + static_cast<std::ptrdiff_t>(at[0]),
                                      loop.begin() + static_cast<std::ptrdiff_t>(at[1]) + 1);
                 std::vector<label> b(loop.begin() + static_cast<std::ptrdiff_t>(at[1]), loop.end());
                 b.insert(b.end(), loop.begin(), loop.begin() + static_cast<std::ptrdiff_t>(at[0]) + 1);
+                if (!anyChord) zoneWallLines.insert(std::minmax(loop[at[0]], loop[at[1]]));
                 ++stats.sheetWallSplits;
                 addWall(a);
                 addWall(b);
@@ -2633,7 +2649,9 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     const label p0 = f.v[k], p1 = f.v[(k + 1) % f.v.size()];
                     // On a wall face only the line across it that ends at a
                     // chord sheet point (addWallSplit).
-                    if (f.wall && !(chordSheetPoint(p0) || chordSheetPoint(p1))) continue;
+                    if (f.wall && !(chordSheetPoint(p0) || chordSheetPoint(p1)) &&
+                        !zoneWallLines.count(std::minmax(p0, p1)))
+                        continue;
                     if (sheetPoint(p0) && sheetPoint(p1)) chords.emplace(p0, p1);
                 }
             }
@@ -6922,6 +6940,11 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
         if (surfaceMarking != "crossed" && surfaceMarking != "centreLines")
             throw std::runtime_error("surfaceMarking: crossed or centreLines");
         const bool centreLines = surfaceMarking == "centreLines";
+        // snappyHexMesh's second curvature test: face-neighbour cubes whose
+        // surface normals differ by more than resolveFeatureAngle are both
+        // refined to the surfaces' finest level (a smooth surface curving
+        // over a few cubes, which no single cube sees).
+        const bool curvatureNeighbours = refinement.getOrDefault<bool>("curvatureNeighbours", false);
         // Thin parts and other places the cut loses: where the surface next
         // to the fluid has no wall within half a cube after the cut (a
         // plate thinner than the cubes, a narrow slot), those cubes are
@@ -7450,283 +7473,349 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
 
         std::vector<int> hits;
         const double cosFeature = std::cos(featureAngle * M_PI / 180.0);
+        std::size_t nCurvNeighbour = 0;
+        // Per cube: the level it had when last tested (-1: not yet; a split
+        // cube's first child keeps its index at a finer level), its wanted
+        // level and its curvature data.
+        std::vector<int> cacheLevel, cacheWant, cacheMax;
+        std::vector<D3> cacheNormal;
         for (int iter = 0; iter < 2 * mesher::Octree::kMaxLevel + 4; ++iter) {
             std::vector<char> flags(tree.size(), 0);
             std::size_t nFlag = 0;
             const auto nLeavesNow = static_cast<long long>(tree.size());
+            cacheLevel.resize(tree.size(), -1);
+            cacheWant.resize(tree.size(), 0);
+            if (curvatureNeighbours) {
+                cacheMax.resize(tree.size(), -1);
+                cacheNormal.resize(tree.size());
+            }
+            // Per cube for the neighbour curvature test: the normal of its
+            // first surface hit and the finest level its hits ask for (-1:
+            // none, or already marked by the within-cube test).
+            std::vector<D3> cubeNormal(curvatureNeighbours ? tree.size() : 0);
+            std::vector<int> cubeMax(curvatureNeighbours ? tree.size() : 0, -1);
 #pragma omp parallel for schedule(dynamic, 256) reduction(+ : nFlag)
             for (long long li = 0; li < nLeavesNow; ++li) {
                 const auto l = static_cast<std::size_t>(li);
                 std::vector<int> hits;
                 const int level = tree.leaves()[l].level;
                 int want = 0;
-                if (centreLines) {
-                    const D3 cc = tree.centre(l);
-                    const double h = tree.cellSize(level);
-                    D3 qlo = cc, qhi = cc;
-                    for (int k = 0; k < 3; ++k) {
-                        qlo[k] -= h;
-                        qhi[k] += h;
+                // What a cube asks for depends on it alone (its surfaces, boxes,
+                // regions and gaps), so a cube left whole keeps last pass's answer.
+                if (cacheLevel[l] == level) {
+                    want = cacheWant[l];
+                    if (curvatureNeighbours) {
+                        cubeNormal[l] = cacheNormal[l];
+                        cubeMax[l] = cacheMax[l];
                     }
-                    gridPtr->query(qlo, qhi, hits);
-                    std::size_t nk = 0;
-                    const D3 blo = tree.lower(l), bhi = tree.upper(l);
-                    for (int t : hits) {
-                        const Triangle& tr = tris[static_cast<std::size_t>(t)];
-                        // The cubes it crosses too: their wall faces need the level.
-                        bool on = triBoxOverlap(blo, bhi, tr.p[0], tr.p[1], tr.p[2]);
-                        for (int axis = 0; axis < 3 && !on; ++axis) {
-                            // Segment cc - h e_axis .. cc + h e_axis.
-                            D3 a = cc, dv{0, 0, 0};
-                            a[axis] -= h;
-                            dv[axis] = 2 * h;
-                            const D3 e1 = sub(tr.p[1], tr.p[0]), e2 = sub(tr.p[2], tr.p[0]);
-                            const D3 pv = cross(dv, e2);
-                            const double det = dot(e1, pv);
-                            if (std::abs(det) < 1e-300) continue;
-                            const double inv = 1.0 / det;
-                            const D3 tv = sub(a, tr.p[0]);
-                            const double u = dot(tv, pv) * inv;
-                            if (u < 0 || u > 1) continue;
-                            const D3 qv = cross(tv, e1);
-                            const double v = dot(dv, qv) * inv;
-                            if (v < 0 || u + v > 1) continue;
-                            const double sp = dot(e2, qv) * inv;
-                            on = sp >= 0 && sp <= 1;
-                        }
-                        if (on) hits[nk++] = t;
-                    }
-                    hits.resize(nk);
                 } else {
-                    gridPtr->query(tree.lower(l), tree.upper(l), hits);
-                }
-                if (!hits.empty()) {
-                    bool curved = false;
-                    for (int t : hits) {
-                        const Triangle& tr = tris[static_cast<std::size_t>(t)];
-                        want = std::max(want, tr.minLevel);
-                        const auto nrm = [&](int i) -> const D3& {
-                            const auto u = static_cast<std::size_t>(i);
-                            return u < realNormal.size() ? realNormal[u] : tris[u].normal;
-                        };
-                        if (!curved && dot(nrm(t), nrm(hits[0])) < cosFeature) curved = true;
-                    }
-                    if (curved)
-                        for (int t : hits) want = std::max(want, tris[static_cast<std::size_t>(t)].maxLevel);
-                }
-                const D3 c = tree.centre(l);
-                for (const auto& nameAndBox : boxes) {
-                    const auto& b = nameAndBox.second;
-                    if (b.level > want && c[0] >= b.lo[0] && c[0] <= b.hi[0] && c[1] >= b.lo[1] && c[1] <= b.hi[1] &&
-                        c[2] >= b.lo[2] && c[2] <= b.hi[2])
-                        want = b.level;
-                }
-                for (const RefinementShell& sh : shells) {
-                    const int floor = std::max(want, level);
-                    if (sh.maxLevel() <= floor) continue;
-                    if (sh.mode == 2) {
-                        double reach = 0;
-                        for (const auto& dl : sh.levels)
-                            if (dl.second > floor) reach = std::max(reach, dl.first);
-                        const double dist = sh.distance(c, reach, hits);
-                        for (const auto& dl : sh.levels)
-                            if (dist < dl.first) want = std::max(want, dl.second);
-                    } else if (sh.inside(c, hits) == (sh.mode == 0)) {
-                        want = std::max(want, sh.maxLevel());
-                    }
-                }
-                // Gap refinement: the nearest surface hit along each axis
-                // both ways, within n cubes; a gap is two hits whose
-                // surfaces face each other (normals toward the cube centre
-                // for outside, away for inside, either for mixed).
-                for (const auto& nameAndBox : boxes) {
-                    const auto& b = nameAndBox.second;
-                    if (b.gapCells <= 0 || level < b.gapMin || level >= b.gapMax || want > level) continue;
-                    if (c[0] < b.lo[0] || c[0] > b.hi[0] || c[1] < b.lo[1] || c[1] > b.hi[1] || c[2] < b.lo[2] ||
-                        c[2] > b.hi[2])
-                        continue;
-                    const double reach = b.gapCells * tree.cellSize(level);
-                    auto nearestHit = [&](int axis, double sign, double& dist, D3& normal) {
-                        D3 e = c;
-                        e[axis] += sign * reach;
-                        D3 lo, hi;
+                    if (centreLines) {
+                        const D3 cc = tree.centre(l);
+                        const double h = tree.cellSize(level);
+                        D3 qlo = cc, qhi = cc;
                         for (int k = 0; k < 3; ++k) {
-                            lo[k] = std::min(c[k], e[k]);
-                            hi[k] = std::max(c[k], e[k]);
+                            qlo[k] -= h;
+                            qhi[k] += h;
                         }
-                        gridPtr->query(lo, hi, hits);
-                        dist = 1e300;
-                        const D3 dv = sub(e, c);
+                        gridPtr->query(qlo, qhi, hits);
+                        std::size_t nk = 0;
+                        const D3 blo = tree.lower(l), bhi = tree.upper(l);
                         for (int t : hits) {
                             const Triangle& tr = tris[static_cast<std::size_t>(t)];
-                            const D3 e1 = sub(tr.p[1], tr.p[0]), e2 = sub(tr.p[2], tr.p[0]);
-                            const D3 pv = cross(dv, e2);
-                            const double det = dot(e1, pv);
-                            if (std::abs(det) < 1e-300) continue;
-                            const double inv = 1.0 / det;
-                            const D3 tv = sub(c, tr.p[0]);
-                            const double u = dot(tv, pv) * inv;
-                            if (u < 0 || u > 1) continue;
-                            const D3 qv = cross(tv, e1);
-                            const double v = dot(dv, qv) * inv;
-                            if (v < 0 || u + v > 1) continue;
-                            const double sp = dot(e2, qv) * inv;
-                            if (sp <= 0 || sp >= 1 || sp * reach >= dist) continue;
-                            dist = sp * reach;
-                            // A sheet faces both ways: take the side facing the ray.
-                            normal = tr.normal;
-                            if (tr.twin >= 0 && dot(normal, dv) > 0) normal = mul(-1.0, normal);
+                            // The cubes it crosses too: their wall faces need the level.
+                            bool on = triBoxOverlap(blo, bhi, tr.p[0], tr.p[1], tr.p[2]);
+                            for (int axis = 0; axis < 3 && !on; ++axis) {
+                                // Segment cc - h e_axis .. cc + h e_axis.
+                                D3 a = cc, dv{0, 0, 0};
+                                a[axis] -= h;
+                                dv[axis] = 2 * h;
+                                const D3 e1 = sub(tr.p[1], tr.p[0]), e2 = sub(tr.p[2], tr.p[0]);
+                                const D3 pv = cross(dv, e2);
+                                const double det = dot(e1, pv);
+                                if (std::abs(det) < 1e-300) continue;
+                                const double inv = 1.0 / det;
+                                const D3 tv = sub(a, tr.p[0]);
+                                const double u = dot(tv, pv) * inv;
+                                if (u < 0 || u > 1) continue;
+                                const D3 qv = cross(tv, e1);
+                                const double v = dot(dv, qv) * inv;
+                                if (v < 0 || u + v > 1) continue;
+                                const double sp = dot(e2, qv) * inv;
+                                on = sp >= 0 && sp <= 1;
+                            }
+                            if (on) hits[nk++] = t;
                         }
-                        return dist < 1e300;
-                    };
-                    // Probed at the centre, then at the centres of the
-                    // eight octants (a centre on a surface sees no gap).
-                    auto gapAt = [&](const D3& c) {
-                        bool gap = false;
-                        // From the nearest surface point p1 (normal n1) through
-                        // the centre to the next hit p2 (as snappyHexMesh).
-                        {
+                        hits.resize(nk);
+                    } else {
+                        gridPtr->query(tree.lower(l), tree.upper(l), hits);
+                    }
+                    if (!hits.empty()) {
+                        bool curved = false;
+                        for (int t : hits) {
+                            const Triangle& tr = tris[static_cast<std::size_t>(t)];
+                            want = std::max(want, tr.minLevel);
+                            const auto nrm = [&](int i) -> const D3& {
+                                const auto u = static_cast<std::size_t>(i);
+                                return u < realNormal.size() ? realNormal[u] : tris[u].normal;
+                            };
+                            if (!curved && dot(nrm(t), nrm(hits[0])) < cosFeature) curved = true;
+                        }
+                        if (curved)
+                            for (int t : hits) want = std::max(want, tris[static_cast<std::size_t>(t)].maxLevel);
+                        if (curvatureNeighbours && !curved) {
+                            int mx = -1;
+                            for (int t : hits) mx = std::max(mx, tris[static_cast<std::size_t>(t)].maxLevel);
+                            if (mx > level) {
+                                // A sheet and its shadow are one surface: one normal for both.
+                                const auto t0 = static_cast<std::size_t>(hits[0]);
+                                const int tw = tris[t0].twin;
+                                const D3 n0 = t0 < realNormal.size() ? realNormal[t0] : tris[t0].normal;
+                                cubeNormal[l] = tw >= 0 && static_cast<std::size_t>(tw) < t0 ? mul(-1.0, n0) : n0;
+                                cubeMax[l] = mx;
+                            }
+                        }
+                    }
+                    const D3 c = tree.centre(l);
+                    for (const auto& nameAndBox : boxes) {
+                        const auto& b = nameAndBox.second;
+                        if (b.level > want && c[0] >= b.lo[0] && c[0] <= b.hi[0] && c[1] >= b.lo[1] &&
+                            c[1] <= b.hi[1] && c[2] >= b.lo[2] && c[2] <= b.hi[2])
+                            want = b.level;
+                    }
+                    for (const RefinementShell& sh : shells) {
+                        const int floor = std::max(want, level);
+                        if (sh.maxLevel() <= floor) continue;
+                        if (sh.mode == 2) {
+                            double reach = 0;
+                            for (const auto& dl : sh.levels)
+                                if (dl.second > floor) reach = std::max(reach, dl.first);
+                            const double dist = sh.distance(c, reach, hits);
+                            for (const auto& dl : sh.levels)
+                                if (dist < dl.first) want = std::max(want, dl.second);
+                        } else if (sh.inside(c, hits) == (sh.mode == 0)) {
+                            want = std::max(want, sh.maxLevel());
+                        }
+                    }
+                    // Gap refinement: the nearest surface hit along each axis
+                    // both ways, within n cubes; a gap is two hits whose
+                    // surfaces face each other (normals toward the cube centre
+                    // for outside, away for inside, either for mixed).
+                    for (const auto& nameAndBox : boxes) {
+                        const auto& b = nameAndBox.second;
+                        if (b.gapCells <= 0 || level < b.gapMin || level >= b.gapMax || want > level) continue;
+                        if (c[0] < b.lo[0] || c[0] > b.hi[0] || c[1] < b.lo[1] || c[1] > b.hi[1] || c[2] < b.lo[2] ||
+                            c[2] > b.hi[2])
+                            continue;
+                        const double reach = b.gapCells * tree.cellSize(level);
+                        auto nearestHit = [&](int axis, double sign, double& dist, D3& normal) {
+                            D3 e = c;
+                            e[axis] += sign * reach;
                             D3 lo, hi;
                             for (int k = 0; k < 3; ++k) {
-                                lo[k] = c[k] - reach;
-                                hi[k] = c[k] + reach;
+                                lo[k] = std::min(c[k], e[k]);
+                                hi[k] = std::max(c[k], e[k]);
                             }
                             gridPtr->query(lo, hi, hits);
-                            double best = 1e300;
-                            D3 p1{0, 0, 0}, n1{0, 0, 0};
+                            dist = 1e300;
+                            const D3 dv = sub(e, c);
                             for (int t : hits) {
                                 const Triangle& tr = tris[static_cast<std::size_t>(t)];
-                                const D3 q = closestOnTriangle(c, tr.p[0], tr.p[1], tr.p[2]);
-                                const D3 dq = sub(q, c);
-                                const double d2 = dot(dq, dq);
-                                if (d2 < best) {
-                                    best = d2;
-                                    p1 = q;
-                                    n1 = tr.normal;
-                                    if (tr.twin >= 0 && dot(n1, dq) > 0) n1 = mul(-1.0, n1);
-                                }
+                                const D3 e1 = sub(tr.p[1], tr.p[0]), e2 = sub(tr.p[2], tr.p[0]);
+                                const D3 pv = cross(dv, e2);
+                                const double det = dot(e1, pv);
+                                if (std::abs(det) < 1e-300) continue;
+                                const double inv = 1.0 / det;
+                                const D3 tv = sub(c, tr.p[0]);
+                                const double u = dot(tv, pv) * inv;
+                                if (u < 0 || u > 1) continue;
+                                const D3 qv = cross(tv, e1);
+                                const double v = dot(dv, qv) * inv;
+                                if (v < 0 || u + v > 1) continue;
+                                const double sp = dot(e2, qv) * inv;
+                                if (sp <= 0 || sp >= 1 || sp * reach >= dist) continue;
+                                dist = sp * reach;
+                                // A sheet faces both ways: take the side facing the ray.
+                                normal = tr.normal;
+                                if (tr.twin >= 0 && dot(normal, dv) > 0) normal = mul(-1.0, normal);
                             }
-                            if (best < reach * reach) {
-                                const double d1 = std::sqrt(best);
-                                // A centre on the surface looks along the
-                                // normal (into the side the mode measures).
-                                const D3 dir = d1 > 1e-12 * reach ? mul(1.0 / d1, sub(c, p1))
-                                                                  : mul(b.gapMode == 1 ? -1.0 : 1.0, n1);
-                                const D3 e = add(c, mul(reach, dir));
-                                double d2 = 1e300;
-                                D3 n2{0, 0, 0};
+                            return dist < 1e300;
+                        };
+                        // Probed at the centre, then at the centres of the
+                        // eight octants (a centre on a surface sees no gap).
+                        auto gapAt = [&](const D3& c) {
+                            bool gap = false;
+                            // From the nearest surface point p1 (normal n1) through
+                            // the centre to the next hit p2 (as snappyHexMesh).
+                            {
+                                D3 lo, hi;
                                 for (int k = 0; k < 3; ++k) {
-                                    lo[k] = std::min(c[k], e[k]);
-                                    hi[k] = std::max(c[k], e[k]);
+                                    lo[k] = c[k] - reach;
+                                    hi[k] = c[k] + reach;
                                 }
                                 gridPtr->query(lo, hi, hits);
-                                const D3 dv = sub(e, c);
+                                double best = 1e300;
+                                D3 p1{0, 0, 0}, n1{0, 0, 0};
                                 for (int t : hits) {
                                     const Triangle& tr = tris[static_cast<std::size_t>(t)];
-                                    const D3 e1 = sub(tr.p[1], tr.p[0]), e2 = sub(tr.p[2], tr.p[0]);
-                                    const D3 pv = cross(dv, e2);
-                                    const double det = dot(e1, pv);
-                                    if (std::abs(det) < 1e-300) continue;
-                                    const double inv = 1.0 / det;
-                                    const D3 tv = sub(c, tr.p[0]);
-                                    const double u = dot(tv, pv) * inv;
-                                    if (u < 0 || u > 1) continue;
-                                    const D3 qv = cross(tv, e1);
-                                    const double v = dot(dv, qv) * inv;
-                                    if (v < 0 || u + v > 1) continue;
-                                    const double sp = dot(e2, qv) * inv;
-                                    if (sp <= 0 || sp >= 1 || sp * reach >= d2) continue;
-                                    d2 = sp * reach;
-                                    n2 = tr.normal;
-                                    if (tr.twin >= 0 && dot(n2, dv) > 0) n2 = mul(-1.0, n2);
+                                    const D3 q = closestOnTriangle(c, tr.p[0], tr.p[1], tr.p[2]);
+                                    const D3 dq = sub(q, c);
+                                    const double d2 = dot(dq, dq);
+                                    if (d2 < best) {
+                                        best = d2;
+                                        p1 = q;
+                                        n1 = tr.normal;
+                                        if (tr.twin >= 0 && dot(n1, dq) > 0) n1 = mul(-1.0, n1);
+                                    }
                                 }
-                                if (d2 < 1e300 && d1 + d2 < reach) {
-                                    // dir points from p1 to p2: facing toward the
-                                    // centre means n1 along dir, n2 against it.
-                                    const bool towards = dot(n1, dir) > 0 && dot(n2, dir) < 0;
-                                    const bool away = dot(n1, dir) < 0 && dot(n2, dir) > 0;
-                                    gap = b.gapMode == 0 ? (towards || away) : b.gapMode == 1 ? away : towards;
+                                if (best < reach * reach) {
+                                    const double d1 = std::sqrt(best);
+                                    // A centre on the surface looks along the
+                                    // normal (into the side the mode measures).
+                                    const D3 dir = d1 > 1e-12 * reach ? mul(1.0 / d1, sub(c, p1))
+                                                                      : mul(b.gapMode == 1 ? -1.0 : 1.0, n1);
+                                    const D3 e = add(c, mul(reach, dir));
+                                    double d2 = 1e300;
+                                    D3 n2{0, 0, 0};
+                                    for (int k = 0; k < 3; ++k) {
+                                        lo[k] = std::min(c[k], e[k]);
+                                        hi[k] = std::max(c[k], e[k]);
+                                    }
+                                    gridPtr->query(lo, hi, hits);
+                                    const D3 dv = sub(e, c);
+                                    for (int t : hits) {
+                                        const Triangle& tr = tris[static_cast<std::size_t>(t)];
+                                        const D3 e1 = sub(tr.p[1], tr.p[0]), e2 = sub(tr.p[2], tr.p[0]);
+                                        const D3 pv = cross(dv, e2);
+                                        const double det = dot(e1, pv);
+                                        if (std::abs(det) < 1e-300) continue;
+                                        const double inv = 1.0 / det;
+                                        const D3 tv = sub(c, tr.p[0]);
+                                        const double u = dot(tv, pv) * inv;
+                                        if (u < 0 || u > 1) continue;
+                                        const D3 qv = cross(tv, e1);
+                                        const double v = dot(dv, qv) * inv;
+                                        if (v < 0 || u + v > 1) continue;
+                                        const double sp = dot(e2, qv) * inv;
+                                        if (sp <= 0 || sp >= 1 || sp * reach >= d2) continue;
+                                        d2 = sp * reach;
+                                        n2 = tr.normal;
+                                        if (tr.twin >= 0 && dot(n2, dv) > 0) n2 = mul(-1.0, n2);
+                                    }
+                                    if (d2 < 1e300 && d1 + d2 < reach) {
+                                        // dir points from p1 to p2: facing toward the
+                                        // centre means n1 along dir, n2 against it.
+                                        const bool towards = dot(n1, dir) > 0 && dot(n2, dir) < 0;
+                                        const bool away = dot(n1, dir) < 0 && dot(n2, dir) > 0;
+                                        gap = b.gapMode == 0 ? (towards || away) : b.gapMode == 1 ? away : towards;
+                                    }
+                                }
+                            }
+                            for (int axis = 0; axis < 3 && !gap; ++axis) {
+                                double dp, dm;
+                                D3 np, nm;
+                                if (!nearestHit(axis, 1.0, dp, np) || !nearestHit(axis, -1.0, dm, nm)) continue;
+                                if (dp + dm >= reach) continue;
+                                // Normals toward the centre: np along -axis, nm along +axis.
+                                const bool towards = np[axis] < 0 && nm[axis] > 0, away = np[axis] > 0 && nm[axis] < 0;
+                                gap = b.gapMode == 0 ? (towards || away) : b.gapMode == 1 ? away : towards;
+                            }
+                            return gap;
+                        };
+                        // From the surface in the cube (as snappyHexMesh's
+                        // small-feature refinement): along each crossing
+                        // triangle's normal, into the measured side, to the
+                        // next surface facing back.
+                        bool gap = false;
+                        {
+                            const D3 lo = tree.lower(l), hi = tree.upper(l);
+                            gridPtr->query(lo, hi, hits);
+                            const std::vector<int> own(hits.begin(),
+                                                       hits.begin() + std::min<std::size_t>(hits.size(), 64));
+                            std::vector<int> h2;
+                            for (int t : own) {
+                                if (gap) break;
+                                const Triangle& tr = tris[static_cast<std::size_t>(t)];
+                                const D3 p0 = closestOnTriangle(c, tr.p[0], tr.p[1], tr.p[2]);
+                                for (int side = 0; side < 2 && !gap; ++side) {
+                                    const double sg = side ? -1.0 : 1.0;  // along / against the normal
+                                    if ((b.gapMode == 2 && side == 1 && tr.twin < 0) ||
+                                        (b.gapMode == 1 && side == 0 && tr.twin < 0))
+                                        continue;
+                                    const D3 dir = mul(sg, tr.normal), e = add(p0, mul(reach, dir));
+                                    D3 qlo, qhi;
+                                    for (int k = 0; k < 3; ++k) {
+                                        qlo[k] = std::min(p0[k], e[k]);
+                                        qhi[k] = std::max(p0[k], e[k]);
+                                    }
+                                    gridPtr->query(qlo, qhi, h2);
+                                    const D3 dv = sub(e, p0);
+                                    double dist = 1e300;
+                                    D3 n2{0, 0, 0};
+                                    for (int u2 : h2) {
+                                        if (u2 == t || u2 == tr.twin) continue;
+                                        const Triangle& q = tris[static_cast<std::size_t>(u2)];
+                                        const D3 e1 = sub(q.p[1], q.p[0]), e2 = sub(q.p[2], q.p[0]);
+                                        const D3 pv = cross(dv, e2);
+                                        const double det = dot(e1, pv);
+                                        if (std::abs(det) < 1e-300) continue;
+                                        const double inv = 1.0 / det;
+                                        const D3 tv = sub(p0, q.p[0]);
+                                        const double uu = dot(tv, pv) * inv;
+                                        if (uu < 0 || uu > 1) continue;
+                                        const D3 qv = cross(tv, e1);
+                                        const double vv = dot(dv, qv) * inv;
+                                        if (vv < 0 || uu + vv > 1) continue;
+                                        const double sp = dot(e2, qv) * inv;
+                                        if (sp <= 1e-9 || sp >= 1 || sp * reach >= dist) continue;
+                                        dist = sp * reach;
+                                        n2 = q.normal;
+                                        if (q.twin >= 0 && dot(n2, dv) > 0) n2 = mul(-1.0, n2);
+                                    }
+                                    // Facing back: the far surface's normal opposes
+                                    // the ray (outside) or follows it (inside).
+                                    if (dist < reach)
+                                        gap = b.gapMode == 2   ? dot(n2, dir) < 0
+                                              : b.gapMode == 1 ? dot(n2, dir) > 0
+                                                               : true;
                                 }
                             }
                         }
-                        for (int axis = 0; axis < 3 && !gap; ++axis) {
-                            double dp, dm;
-                            D3 np, nm;
-                            if (!nearestHit(axis, 1.0, dp, np) || !nearestHit(axis, -1.0, dm, nm)) continue;
-                            if (dp + dm >= reach) continue;
-                            // Normals toward the centre: np along -axis, nm along +axis.
-                            const bool towards = np[axis] < 0 && nm[axis] > 0, away = np[axis] > 0 && nm[axis] < 0;
-                            gap = b.gapMode == 0 ? (towards || away) : b.gapMode == 1 ? away : towards;
+                        if (!gap) gap = gapAt(c);
+                        for (int o = 0; o < 8 && !gap; ++o) {
+                            D3 q = c;
+                            for (int k = 0; k < 3; ++k) q[k] += ((o >> k) & 1 ? 0.25 : -0.25) * tree.cellSize(level);
+                            gap = gapAt(q);
                         }
-                        return gap;
-                    };
-                    // From the surface in the cube (as snappyHexMesh's
-                    // small-feature refinement): along each crossing
-                    // triangle's normal, into the measured side, to the
-                    // next surface facing back.
-                    bool gap = false;
-                    {
-                        const D3 lo = tree.lower(l), hi = tree.upper(l);
-                        gridPtr->query(lo, hi, hits);
-                        const std::vector<int> own(hits.begin(), hits.begin() + std::min<std::size_t>(hits.size(), 64));
-                        std::vector<int> h2;
-                        for (int t : own) {
-                            if (gap) break;
-                            const Triangle& tr = tris[static_cast<std::size_t>(t)];
-                            const D3 p0 = closestOnTriangle(c, tr.p[0], tr.p[1], tr.p[2]);
-                            for (int side = 0; side < 2 && !gap; ++side) {
-                                const double sg = side ? -1.0 : 1.0;  // along / against the normal
-                                if ((b.gapMode == 2 && side == 1 && tr.twin < 0) ||
-                                    (b.gapMode == 1 && side == 0 && tr.twin < 0))
-                                    continue;
-                                const D3 dir = mul(sg, tr.normal), e = add(p0, mul(reach, dir));
-                                D3 qlo, qhi;
-                                for (int k = 0; k < 3; ++k) {
-                                    qlo[k] = std::min(p0[k], e[k]);
-                                    qhi[k] = std::max(p0[k], e[k]);
-                                }
-                                gridPtr->query(qlo, qhi, h2);
-                                const D3 dv = sub(e, p0);
-                                double dist = 1e300;
-                                D3 n2{0, 0, 0};
-                                for (int u2 : h2) {
-                                    if (u2 == t || u2 == tr.twin) continue;
-                                    const Triangle& q = tris[static_cast<std::size_t>(u2)];
-                                    const D3 e1 = sub(q.p[1], q.p[0]), e2 = sub(q.p[2], q.p[0]);
-                                    const D3 pv = cross(dv, e2);
-                                    const double det = dot(e1, pv);
-                                    if (std::abs(det) < 1e-300) continue;
-                                    const double inv = 1.0 / det;
-                                    const D3 tv = sub(p0, q.p[0]);
-                                    const double uu = dot(tv, pv) * inv;
-                                    if (uu < 0 || uu > 1) continue;
-                                    const D3 qv = cross(tv, e1);
-                                    const double vv = dot(dv, qv) * inv;
-                                    if (vv < 0 || uu + vv > 1) continue;
-                                    const double sp = dot(e2, qv) * inv;
-                                    if (sp <= 1e-9 || sp >= 1 || sp * reach >= dist) continue;
-                                    dist = sp * reach;
-                                    n2 = q.normal;
-                                    if (q.twin >= 0 && dot(n2, dv) > 0) n2 = mul(-1.0, n2);
-                                }
-                                // Facing back: the far surface's normal opposes
-                                // the ray (outside) or follows it (inside).
-                                if (dist < reach)
-                                    gap = b.gapMode == 2 ? dot(n2, dir) < 0 : b.gapMode == 1 ? dot(n2, dir) > 0 : true;
-                            }
-                        }
+                        if (gap) want = std::max(want, level + 1);
                     }
-                    if (!gap) gap = gapAt(c);
-                    for (int o = 0; o < 8 && !gap; ++o) {
-                        D3 q = c;
-                        for (int k = 0; k < 3; ++k) q[k] += ((o >> k) & 1 ? 0.25 : -0.25) * tree.cellSize(level);
-                        gap = gapAt(q);
+                    cacheWant[l] = want;
+                    cacheLevel[l] = level;
+                    if (curvatureNeighbours) {
+                        cacheNormal[l] = cubeNormal[l];
+                        cacheMax[l] = cubeMax[l];
                     }
-                    if (gap) want = std::max(want, level + 1);
                 }
                 if (level < want) {
                     flags[l] = 1;
                     ++nFlag;
+                }
+            }
+            if (curvatureNeighbours) {
+                std::vector<std::size_t> nb;
+                for (std::size_t l = 0; l < static_cast<std::size_t>(nLeavesNow); ++l) {
+                    if (cubeMax[l] < 0) continue;
+                    for (int dir = 1; dir < 6; dir += 2) {  // +x +y +z: each pair once
+                        tree.neighbours(l, dir, nb);
+                        for (std::size_t q : nb) {
+                            if (cubeMax[q] < 0 || dot(cubeNormal[l], cubeNormal[q]) >= cosFeature) continue;
+                            for (std::size_t a : {l, q})
+                                if (!flags[a]) {
+                                    flags[a] = 1;
+                                    ++nFlag;
+                                    ++nCurvNeighbour;
+                                }
+                        }
+                    }
                 }
             }
             if (nFlag == 0) break;
@@ -7734,6 +7823,13 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             std::cout << "Refinement iteration " << iter << ": " << nFlag << " cubes marked, " << nSplit << " split, "
                       << tree.size() << " cubes\n";
         }
+        std::vector<int>().swap(cacheLevel);
+        std::vector<int>().swap(cacheWant);
+        std::vector<int>().swap(cacheMax);
+        std::vector<D3>().swap(cacheNormal);
+        if (curvatureNeighbours)
+            std::cout << "Curvature between neighbouring cubes: " << nCurvNeighbour
+                      << " cubes marked (resolveFeatureAngle " << featureAngle << ")\n";
 
         const D3 loc = toCube(getPoint(dict, "locationInMesh"));
         std::size_t nLeaves = 0;
@@ -8773,8 +8869,28 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 // wall's crossings of the next lattice plane): all its points
                 // within a tenth of its size of the surface, between cells on
                 // the surface's two sides.
+                // Points on walls (boundary faces of patches other than the
+                // zone's own sides): for a cell zone (a rotating zone, whose
+                // interface weights suffer from stray faces at its rim), a
+                // near face must touch one. Face zones alone (sheets between
+                // regions, meeting at T junctions) take every near face.
+                std::vector<char> onWall(static_cast<std::size_t>(mesh.nPoints()), 0);
+                for (const Patch& pp : mesh.patches) {
+                    if (pp.name == patchNames[static_cast<std::size_t>(z.patchOut)] ||
+                        pp.name == patchNames[static_cast<std::size_t>(z.patchIn)])
+                        continue;
+                    for (label f = pp.start; f < pp.start + pp.size; ++f)
+                        for (label k = 0; k < mesh.faceSize(f); ++k)
+                            onWall[static_cast<std::size_t>(mesh.face(f)[k])] = 1;
+                }
                 auto nearZone = [&](label f) -> int {
                     const label n = mesh.faceSize(f);
+                    if (!z.cellZone.empty()) {
+                        bool touches = false;
+                        for (label k = 0; k < n && !touches; ++k)
+                            touches = onWall[static_cast<std::size_t>(mesh.face(f)[k])] != 0;
+                        if (!touches) return -1;
+                    }
                     D3 c{0, 0, 0};
                     double edge = 0;
                     for (label k = 0; k < n; ++k) {
@@ -9421,6 +9537,318 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
     }
 }
 
+// Several locationsInMesh ((point name) ...): a multi-region mesh, as
+// snappyHexMesh makes it for splitMeshRegions -cellZones. The surfaces
+// between the regions were meshed as internal zone sheets (regionSheets,
+// added by the snappyHexMeshDict reader): the cells reached from each point
+// without crossing a face zone become the cell zone of that point's name,
+// cells reached from no point go (their faces to kept cells joining a wall
+// patch named after the sheet), the sheet face zones are replaced by one
+// zone per pair of regions, <first>_to_<second> in the order of the list,
+// and two points in one region are refused, as snappyHexMesh does.
+static void applyLocationRegions(PolyMesh& m, io::MeshExtras& zones, const io::Dictionary& dict) {
+    if (!dict.found("locationsInMesh")) return;
+    std::vector<D3> locPts;
+    std::vector<std::string> locNames;
+    {
+        std::vector<double> num;
+        for (const io::Token& t : dict.lookupStream("locationsInMesh")) {
+            if (t.isNumber()) num.push_back(t.number());
+            if (t.isStringOrWord()) {
+                if (num.size() != 3) throw std::runtime_error("locationsInMesh: expected ((x y z) name) entries");
+                locPts.push_back({num[0], num[1], num[2]});
+                locNames.push_back(t.text);
+                num.clear();
+            }
+        }
+        if (!num.empty() || locPts.empty())
+            throw std::runtime_error("locationsInMesh: expected ((x y z) name) entries");
+    }
+    std::set<std::string> sheets;
+    if (dict.found("regionSheets"))
+        for (const io::Token& t : dict.lookupStream("regionSheets"))
+            if (t.isStringOrWord()) sheets.insert(t.text);
+
+    const auto nF = static_cast<std::size_t>(m.nFaces());
+    const auto nC = static_cast<std::size_t>(m.nCells);
+    const std::size_t nInt = m.neighbour.size();
+    // Faces of any face zone stop the flood; sheet faces remember their sheet.
+    std::vector<char> barrier(nInt, 0);
+    std::vector<int> sheetOf(nF, -1);
+    std::vector<std::string> sheetNames;
+    for (const io::Zone& z : zones.faceZones) {
+        const bool sheet = sheets.count(z.name) != 0;
+        if (sheet) sheetNames.push_back(z.name);
+        for (label f : z.labels) {
+            if (static_cast<std::size_t>(f) < nInt) barrier[static_cast<std::size_t>(f)] = 1;
+            if (sheet) sheetOf[static_cast<std::size_t>(f)] = static_cast<int>(sheetNames.size()) - 1;
+        }
+    }
+    // Regions: cells joined across faces that are not barriers.
+    std::vector<label> parent(nC);
+    for (std::size_t c = 0; c < nC; ++c) parent[c] = static_cast<label>(c);
+    auto find = [&](label c) {
+        while (parent[static_cast<std::size_t>(c)] != c) {
+            parent[static_cast<std::size_t>(c)] = parent[static_cast<std::size_t>(parent[static_cast<std::size_t>(c)])];
+            c = parent[static_cast<std::size_t>(c)];
+        }
+        return c;
+    };
+    for (std::size_t f = 0; f < nInt; ++f) {
+        if (barrier[f]) continue;
+        const label a = find(m.owner[f]), b = find(m.neighbour[f]);
+        if (a != b) parent[static_cast<std::size_t>(std::max(a, b))] = std::min(a, b);
+    }
+    // Face centres and area vectors, cell centres (face-centre mean).
+    std::vector<D3> fc(nF), fa(nF), cc(nC, D3{0, 0, 0});
+    std::vector<int> nfc(nC, 0);
+    for (std::size_t f = 0; f < nF; ++f) {
+        const label* v = m.face(static_cast<label>(f));
+        const label n = m.faceSize(static_cast<label>(f));
+        D3 pc{0, 0, 0};
+        for (label k = 0; k < n; ++k) {
+            const Vec3& q = m.points[static_cast<std::size_t>(v[k])];
+            pc = add(pc, D3{q.x, q.y, q.z});
+        }
+        pc = mul(1.0 / static_cast<double>(n), pc);
+        D3 s{0, 0, 0};
+        for (label k = 0; k < n; ++k) {
+            const Vec3& a = m.points[static_cast<std::size_t>(v[k])];
+            const Vec3& b = m.points[static_cast<std::size_t>(v[(k + 1) % n])];
+            s = add(s, cross(sub(D3{a.x, a.y, a.z}, pc), sub(D3{b.x, b.y, b.z}, pc)));
+        }
+        fc[f] = pc;
+        fa[f] = mul(0.5, s);
+        for (int side = 0; side < (f < nInt ? 2 : 1); ++side) {
+            const auto c = static_cast<std::size_t>(side ? m.neighbour[f] : m.owner[f]);
+            cc[c] = add(cc[c], pc);
+            ++nfc[c];
+        }
+    }
+    for (std::size_t c = 0; c < nC; ++c) cc[c] = mul(1.0 / std::max(1, nfc[c]), cc[c]);
+    std::vector<std::vector<label>> cellFaces(nC);
+    for (std::size_t f = 0; f < nF; ++f) {
+        cellFaces[static_cast<std::size_t>(m.owner[f])].push_back(static_cast<label>(f));
+        if (f < nInt) cellFaces[static_cast<std::size_t>(m.neighbour[f])].push_back(static_cast<label>(f));
+    }
+    // The cell holding each point: of the 32 nearest centres, the first
+    // with the point behind every face; else the nearest.
+    std::vector<label> regionLoc(nC, -1);
+    for (std::size_t i = 0; i < locPts.size(); ++i) {
+        const D3 p = locPts[i];
+        std::vector<std::pair<double, label>> near;
+        near.reserve(nC);
+        for (std::size_t c = 0; c < nC; ++c) {
+            const D3 d = sub(cc[c], p);
+            near.emplace_back(dot(d, d), static_cast<label>(c));
+        }
+        const std::size_t k = std::min<std::size_t>(32, near.size());
+        std::partial_sort(near.begin(), near.begin() + static_cast<long>(k), near.end());
+        label cell = near.empty() ? -1 : near[0].second;
+        for (std::size_t j = 0; j < k; ++j) {
+            const label c = near[j].second;
+            bool inside = true;
+            for (label f : cellFaces[static_cast<std::size_t>(c)]) {
+                const double sgn = m.owner[static_cast<std::size_t>(f)] == c ? 1.0 : -1.0;
+                if (sgn * dot(fa[static_cast<std::size_t>(f)], sub(fc[static_cast<std::size_t>(f)], p)) < 0) {
+                    inside = false;
+                    break;
+                }
+            }
+            if (inside) {
+                cell = c;
+                break;
+            }
+        }
+        if (cell < 0) throw std::runtime_error("locationsInMesh: no cell for " + locNames[i]);
+        const label r = find(cell);
+        if (regionLoc[static_cast<std::size_t>(r)] >= 0 && std::getenv("VELA_REGION_DEBUG")) {
+            std::cout << "Region debug: " << locNames[i] << " shares a region (cell " << cell << ")\n";
+            continue;
+        }
+        if (regionLoc[static_cast<std::size_t>(r)] >= 0)
+            throw std::runtime_error(
+                "locationsInMesh: " + locNames[static_cast<std::size_t>(regionLoc[static_cast<std::size_t>(r)])] +
+                " and " + locNames[i] + " are in the same region");
+        regionLoc[static_cast<std::size_t>(r)] = static_cast<label>(i);
+    }
+    std::vector<int> zoneOf(nC, -1);
+    for (std::size_t c = 0; c < nC; ++c)
+        zoneOf[c] = static_cast<int>(regionLoc[static_cast<std::size_t>(find(static_cast<label>(c)))]);
+
+    // Drop the cells of no region; their faces to kept cells go to a wall
+    // patch named after the sheet (or wall).
+    std::vector<label> renum(nC, -1);
+    label nNew = 0;
+    for (std::size_t c = 0; c < nC; ++c)
+        if (zoneOf[c] >= 0) renum[c] = nNew++;
+    std::size_t nDropped = nC - static_cast<std::size_t>(nNew);
+    std::map<std::string, label> extraPatch;
+    auto patchFor = [&](std::size_t f) {
+        const std::string name = sheetOf[f] >= 0 ? sheetNames[static_cast<std::size_t>(sheetOf[f])] : "walls";
+        for (std::size_t p = 0; p < m.patches.size(); ++p)
+            if (m.patches[p].name == name) return static_cast<label>(p);
+        auto it = extraPatch.find(name);
+        if (it != extraPatch.end()) return it->second;
+        const auto p = static_cast<label>(m.patches.size() + extraPatch.size());
+        extraPatch[name] = p;
+        return p;
+    };
+    struct F {
+        std::size_t src;
+        label own, nei, patch;
+        bool rev;
+    };
+    std::vector<F> faces;
+    faces.reserve(nF);
+    for (std::size_t f = 0; f < nF; ++f) {
+        const auto o = static_cast<std::size_t>(m.owner[f]);
+        if (f < nInt) {
+            const auto n = static_cast<std::size_t>(m.neighbour[f]);
+            if (renum[o] < 0 && renum[n] < 0) continue;
+            if (renum[o] < 0)
+                faces.push_back({f, renum[n], -1, patchFor(f), true});
+            else if (renum[n] < 0)
+                faces.push_back({f, renum[o], -1, patchFor(f), false});
+            else
+                faces.push_back({f, renum[o], renum[n], -1, false});
+        } else if (renum[o] >= 0) {
+            faces.push_back({f, renum[o], -1, m.whichPatch(static_cast<label>(f)), false});
+        }
+    }
+    std::stable_sort(faces.begin(), faces.end(), [](const F& a, const F& b) {
+        const bool ia = a.nei >= 0, ib = b.nei >= 0;
+        if (ia != ib) return ia;
+        if (ia) return std::tie(a.own, a.nei) < std::tie(b.own, b.nei);
+        return std::tie(a.patch, a.src) < std::tie(b.patch, b.src);
+    });
+    std::vector<Patch> patches = m.patches;
+    std::vector<std::pair<label, std::string>> extras;
+    for (const auto& [name, p] : extraPatch) extras.emplace_back(p, name);
+    std::sort(extras.begin(), extras.end());
+    for (const auto& [p, name] : extras) {
+        (void)p;
+        Patch P;
+        P.name = name;
+        P.type = "wall";
+        patches.push_back(P);
+        if (!zones.patches.empty()) {
+            io::PatchInfo info;
+            info.name = name;
+            info.type = "wall";
+            zones.patches.push_back(info);
+        }
+    }
+    PolyMesh r;
+    r.nCells = nNew;
+    std::vector<label> pointNew(m.points.size(), -1), faceNew(nF, -1);
+    r.faceOffsets.push_back(0);
+    std::vector<label> patchSize(patches.size(), 0);
+    std::vector<label> v;
+    for (const F& f : faces) {
+        faceNew[f.src] = static_cast<label>(r.owner.size());
+        const label* x = m.face(static_cast<label>(f.src));
+        v.assign(x, x + m.faceSize(static_cast<label>(f.src)));
+        if (f.rev) std::reverse(v.begin(), v.end());
+        for (label q : v) {
+            label& np = pointNew[static_cast<std::size_t>(q)];
+            if (np < 0) {
+                np = static_cast<label>(r.points.size());
+                r.points.push_back(m.points[static_cast<std::size_t>(q)]);
+            }
+            r.faceVertices.push_back(np);
+        }
+        r.faceOffsets.push_back(static_cast<label>(r.faceVertices.size()));
+        r.owner.push_back(f.own);
+        if (f.nei >= 0)
+            r.neighbour.push_back(f.nei);
+        else
+            ++patchSize[static_cast<std::size_t>(f.patch)];
+    }
+    label start = static_cast<label>(r.neighbour.size());
+    for (std::size_t p = 0; p < patches.size(); ++p) {
+        Patch pp = patches[p];
+        pp.start = start;
+        pp.size = patchSize[p];
+        start += pp.size;
+        r.patches.push_back(pp);
+    }
+    r.validate();
+
+    // Zones: the user's own face and cell zones follow the renumbering; the
+    // sheets give way to the region pairs.
+    std::vector<io::Zone> fzs, czs;
+    for (io::Zone& z : zones.faceZones) {
+        if (sheets.count(z.name) && !std::getenv("VELA_REGION_DEBUG")) continue;
+        io::Zone n = z;
+        n.labels.clear();
+        n.flipMap.clear();
+        for (std::size_t i = 0; i < z.labels.size(); ++i) {
+            const label f = faceNew[static_cast<std::size_t>(z.labels[i])];
+            if (f < 0) continue;
+            n.labels.push_back(f);
+            if (i < z.flipMap.size()) n.flipMap.push_back(z.flipMap[i]);
+        }
+        fzs.push_back(std::move(n));
+    }
+    for (std::size_t i = 0; i < locNames.size(); ++i) {
+        io::Zone z;
+        z.name = locNames[i];
+        z.type = "cellZone";
+        for (std::size_t c = 0; c < nC; ++c)
+            if (zoneOf[c] == static_cast<int>(i)) z.labels.push_back(renum[c]);
+        std::cout << "Region " << z.name << ": " << z.labels.size() << " cells\n";
+        czs.push_back(std::move(z));
+    }
+    for (io::Zone& z : zones.cellZones) {
+        io::Zone n = z;
+        n.labels.clear();
+        for (label c : z.labels)
+            if (renum[static_cast<std::size_t>(c)] >= 0) n.labels.push_back(renum[static_cast<std::size_t>(c)]);
+        czs.push_back(std::move(n));
+    }
+    std::map<std::pair<int, int>, io::Zone> pairs;
+    std::vector<int> newZone(static_cast<std::size_t>(nNew), -1);
+    for (std::size_t c = 0; c < nC; ++c)
+        if (renum[c] >= 0) newZone[static_cast<std::size_t>(renum[c])] = zoneOf[c];
+    for (std::size_t f = 0; f < r.neighbour.size(); ++f) {
+        const int a = newZone[static_cast<std::size_t>(r.owner[f])],
+                  b = newZone[static_cast<std::size_t>(r.neighbour[f])];
+        if (a == b) continue;
+        io::Zone& z = pairs[std::minmax(a, b)];
+        z.labels.push_back(static_cast<label>(f));
+        z.flipMap.push_back(a != std::min(a, b));
+    }
+    for (auto& [ab, z] : pairs) {
+        z.name = locNames[static_cast<std::size_t>(ab.first)] + "_to_" + locNames[static_cast<std::size_t>(ab.second)];
+        z.type = "faceZone";
+        std::cout << "Region faces " << z.name << ": " << z.labels.size() << "\n";
+        fzs.push_back(std::move(z));
+    }
+    // Patches left without faces (the sheets' sides) go.
+    for (std::size_t p = r.patches.size(); p-- > 0;) {
+        const std::string& ty = r.patches[p].type;
+        if (r.patches[p].size == 0 && ty.rfind("cyclic", 0) != 0 && ty != "processor") {
+            r.patches.erase(r.patches.begin() + static_cast<long>(p));
+            if (p < zones.patches.size()) zones.patches.erase(zones.patches.begin() + static_cast<long>(p));
+        }
+    }
+    zones.faceZones = std::move(fzs);
+    zones.cellZones = std::move(czs);
+    if (nDropped) {
+        D3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+        for (std::size_t c = 0; c < nC; ++c)
+            if (zoneOf[c] < 0)
+                for (int k = 0; k < 3; ++k) {
+                    lo[k] = std::min(lo[k], cc[c][k]);
+                    hi[k] = std::max(hi[k], cc[c][k]);
+                }
+        std::cout << "Regions: " << nDropped << " cells reached from no location dropped (centres between (" << lo[0]
+                  << " " << lo[1] << " " << lo[2] << ") and (" << hi[0] << " " << hi[1] << " " << hi[2] << "))\n";
+    }
+    m = std::move(r);
+}
+
 int runPolyHexcoreMesh(const std::vector<std::string>& args) {
     std::string caseDir = ".";
     bool fromSnappy = false;
@@ -9477,7 +9905,8 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
         }
         const io::ControlDict control = io::readControlDict(caseDir);
         io::MeshExtras zones;
-        const PolyMesh mesh = buildPolyHexcoreMesh(caseDir, dict, nullptr, &zones);
+        PolyMesh mesh = buildPolyHexcoreMesh(caseDir, dict, nullptr, &zones);
+        applyLocationRegions(mesh, zones, dict);
         if (fromSnappy) io::notices().print(std::cerr, false);
         const fs::path out = root / "constant" / "polyMesh";
         fs::create_directories(out);

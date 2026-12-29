@@ -96,10 +96,15 @@ bool parseCaseArgs(const std::vector<std::string>& argv, const char* tool, std::
 // default patch. Every defined patch is written (also without edges), then
 // the -empty-patch / emptyPatch placeholder, then the default patch when
 // used. Written to constant/finite-area/faMesh with v2412's log.
-// v2412+ makeFaMesh. `parallel`: -parallel over the existing processor
-// meshes (the serial area mesh written in ASCII as faMeshReconstructor
-// writes it, then decomposed with the start time's area fields).
-int makeFaMesh2412(const std::string& caseDir, const std::string& dictArg, const std::string& emptyArg, bool parallel) {
+// v2412+ makeFaMesh. A named `area` (v2606 -allAreas / -area-region): the
+// definition from -dict, else system/finite-area/<area>/faMeshDefinition,
+// else system/finite-area/faMeshDefinition.<area>; written to
+// constant/finite-area/<area>/faMesh. `header`: the time/mesh lines.
+// `parallel`: -parallel over the existing processor meshes (the serial area
+// mesh written in ASCII as faMeshReconstructor writes it, then decomposed
+// with the start time's area fields).
+int makeFaMesh2412(const std::string& caseDir, const std::string& dictArg, const std::string& emptyArg,
+                   const std::string& area = "", bool header = true, bool parallel = false) {
     // v2606 (findMeshDefinitionDict, makeFaMesh.C): the canonical location
     // first, other log lines.
     const bool v2606 = io::esiVersion() >= 2606;
@@ -112,6 +117,10 @@ int makeFaMesh2412(const std::string& caseDir, const std::string& dictArg, const
     if (!dictArg.empty()) {
         dictRel = dictArg;
         if (fs::is_directory(fs::path(caseDir) / dictRel)) dictRel /= "faMeshDefinition";
+    } else if (!area.empty()) {
+        dictRel = fs::path("system") / "finite-area" / area / "faMeshDefinition";
+        if (!fs::exists(fs::path(caseDir) / dictRel))
+            dictRel = fs::path("system") / "finite-area" / ("faMeshDefinition." + area);
     } else if (v2606) {
         dictRel = fs::path("system") / "finite-area" / "faMeshDefinition";
         if (!fs::exists(fs::path(caseDir) / dictRel) && fs::exists(fs::path(caseDir) / "system" / "faMeshDefinition"))
@@ -123,8 +132,12 @@ int makeFaMesh2412(const std::string& caseDir, const std::string& dictArg, const
     }
     const fs::path dictPath = dictRel.is_absolute() ? dictRel : fs::path(caseDir) / dictRel;
     if (!fs::exists(dictPath)) throw std::runtime_error("cannot find file " + dictPath.string());
-    std::cout << "Create time\n\nCreate polyMesh for time = " << timeName << "\n\n";
-    if (v2606)
+    const std::string tag = area.empty() ? std::string() : " [" + area + "]";
+    if (header) std::cout << "Create time\n\nCreate polyMesh for time = " << timeName << "\n\n";
+    if (!area.empty())
+        std::cout << "----------------\nUsing area-mesh definition" << tag << "\n    \"" << dictRel.generic_string()
+                  << "\"\n";
+    else if (v2606)
         std::cout << "----------------\nUsing area-mesh definition\n    \"" << dictRel.generic_string() << "\"\n\n";
     else
         std::cout << "Creating faMesh from definition: \"" << dictRel.generic_string() << "\"\n";
@@ -191,8 +204,11 @@ int makeFaMesh2412(const std::string& caseDir, const std::string& dictArg, const
         if (dp->found("type")) undef.type = dp->get<std::string>("type");
     }
 
-    std::cout << (v2606 ? "Create area-mesh with polyMesh at time = " : "Create areaMesh for polyMesh at time = ")
-              << timeName << "\n";
+    if (!area.empty())
+        std::cout << "Create area-mesh" << tag << " with polyMesh at time = " << timeName << "\n";
+    else
+        std::cout << (v2606 ? "Create area-mesh with polyMesh at time = " : "Create areaMesh for polyMesh at time = ")
+                  << timeName << "\n";
     std::vector<std::vector<label>> faces;
     for (label f : faceLabels) faces.emplace_back(mesh.face(f), mesh.face(f) + mesh.faceSize(f));
     const PrimitivePatch pp(faces);
@@ -316,10 +332,12 @@ int makeFaMesh2412(const std::string& caseDir, const std::string& dictArg, const
         minMax(am.magLe, static_cast<std::size_t>(p.start), static_cast<std::size_t>(p.start + p.size()), eMin, eMax);
     }
     std::cout << "Edge length:\n    min = " << fmt(eMin, prec) << " max = " << fmt(eMax, prec) << "\n";
-    std::cout << (v2606 ? "\nWrite finite area mesh\n\n" : "\nWrite finite area mesh.\n\n");
+    const std::string sub = area.empty() ? std::string("faMesh") : area + "/faMesh";
+    std::cout << "\nWrite finite area mesh" << (!area.empty() ? tag : v2606 ? std::string() : std::string("."))
+              << "\n\n";
     if (!parallel) {
-        fa::writeFaMeshFiles((fs::path(caseDir) / "constant" / "finite-area" / "faMesh").string(), faceLabels, out,
-                             "constant/finite-area/faMesh", true, control.writeOptions());
+        fa::writeFaMeshFiles((fs::path(caseDir) / "constant" / "finite-area" / sub).string(), faceLabels, out,
+                             "constant/finite-area/" + sub, true, control.writeOptions());
     } else {
         // (decomposeFaFields.H)
         std::cout << "Wrote proc-addressing and serial mesh\n\n";
@@ -333,7 +351,6 @@ int makeFaMesh2412(const std::string& caseDir, const std::string& dictArg, const
             std::cout << "\n";
         }
     }
-    std::cout << "\nEnd\n\n";
     return 0;
 }
 
@@ -345,10 +362,13 @@ int makeFaMeshWork(const std::vector<std::string>& argv) {
     std::string caseDir = ".", emptyPatch;
     try {
         if (io::esiVersion() >= 2412) {
-            // v2412: -dict, -empty-patch.
+            // v2412: -dict, -empty-patch; v2606 also -allAreas
+            // (-all-area-regions) and -area-region(s) name(s).
             std::string dict;
             bool parallel = false;
             std::string decompDict;
+            bool allAreas = false;
+            std::vector<std::string> areas;
             for (std::size_t i = 0; i < argv.size(); ++i) {
                 const std::string& s = argv[i];
                 if (s == "-case" && i + 1 < argv.size())
@@ -361,14 +381,72 @@ int makeFaMeshWork(const std::vector<std::string>& argv) {
                     dict = argv[++i];
                 else if (s == "-empty-patch" && i + 1 < argv.size())
                     emptyPatch = argv[++i];
+                else if (io::esiVersion() >= 2606 && (s == "-allAreas" || s == "-all-area-regions"))
+                    allAreas = true;
+                else if (io::esiVersion() >= 2606 && (s == "-area-region" || s == "-area-regions") &&
+                         i + 1 < argv.size())
+                    areas.push_back(argv[++i]);
                 else if (s == "-help" || s == "--help") {
-                    std::cout << "Usage: vela makeFaMesh [-case dir] [-dict file] [-empty-patch name] [-parallel]\n";
+                    std::cout << "Usage: vela makeFaMesh [-case dir] [-dict file] [-empty-patch name] [-parallel]"
+                              << (io::esiVersion() >= 2606 ? " [-allAreas] [-area-region name]" : "") << "\n";
                     return 0;
                 } else
                     io::refuse("makeFaMesh", "option " + s);
             }
             if (!decompDict.empty() && !parallel) io::refuse("makeFaMesh", "-decomposeParDict without -parallel");
-            return makeFaMesh2412(caseDir, dict, emptyPatch, parallel);
+            if (allAreas) {
+                // constant/finite-area/regionProperties: regions (shell (a b) ...).
+                areas.clear();
+                const fs::path rp = fs::path(caseDir) / "constant" / "finite-area" / "regionProperties";
+                if (fs::exists(rp)) {
+                    const io::Dictionary d = io::readDictionary(rp.string());
+                    const io::Entry* e = d.findEntry("regions");
+                    if (e) {
+                        // A list of group (names) pairs: ( shell (a b) ... ).
+                        const io::TokenList& toks = e->stream();
+                        bool inner = false;
+                        int depth = 0;
+                        for (const auto& t : toks) {
+                            if (t.isPunct('(')) {
+                                ++depth;
+                                inner = depth == 2;
+                            } else if (t.isPunct(')')) {
+                                --depth;
+                                inner = false;
+                            } else if (inner && t.type == io::Token::Type::Word) {
+                                if (std::find(areas.begin(), areas.end(), t.text) == areas.end())
+                                    areas.push_back(t.text);
+                            }
+                        }
+                    }
+                }
+                if (areas.empty()) areas.push_back("region0");
+            }
+            std::vector<std::string> named;
+            for (const std::string& a : areas)
+                if (a != "region0") named.push_back(a);
+            if (named.empty() || named.size() != areas.size()) {
+                if (!named.empty()) io::refuse("makeFaMesh", "the default area mesh together with named ones");
+                const int rc = makeFaMesh2412(caseDir, dict, emptyPatch, "", true, parallel);
+                std::cout << "\nEnd\n\n";
+                return rc;
+            }
+            if (parallel) io::refuse("makeFaMesh", "-parallel with named area meshes");
+            if (!dict.empty() && named.size() > 1) io::refuse("makeFaMesh", "-dict with several area meshes");
+            {
+                const io::ControlDict control = io::readControlDict(caseDir);
+                std::cout << "Create time\n\nCreate polyMesh for time = "
+                          << io::timeName(control.startTime, control.timeFormat, control.timePrecision) << "\n\n";
+            }
+            std::string list;
+            for (const std::string& a : named) list += (list.empty() ? "" : " ") + a;
+            std::cout << (allAreas ? "Using all area-regions: (" : "Using area-regions: (") << list << ")\n";
+            for (const std::string& a : named) {
+                const int rc = makeFaMesh2412(caseDir, dict, emptyPatch, a, false);
+                if (rc) return rc;
+            }
+            std::cout << "\nEnd\n\n";
+            return 0;
         }
         if (!parseCaseArgs(argv, "makeFaMesh", caseDir, &emptyPatch)) return 0;
         const std::string polyDir = io::polyMeshDir(caseDir);

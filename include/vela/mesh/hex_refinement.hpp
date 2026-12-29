@@ -50,6 +50,10 @@ struct HexRefinementMap {
     // (scalar surface fields; layer addition's v1912 mapping).
     std::vector<char> faceFlip;
     std::vector<std::vector<label>> faceSources;
+    // Per merged face (empty: none): sources whose flux enters negated (a
+    // processor's part of a change, where its faces' orientation differs
+    // from the undecomposed mesh's).
+    std::vector<std::vector<char>> faceSourceFlip;
     // Old -> new cell (the cell that keeps an old cell's index; -1 removed).
     std::vector<label> reverseCellMap;
     // New cells of a refinement: the parent's index survives for one child;

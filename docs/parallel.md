@@ -276,6 +276,33 @@ exchanges go through MPI. The log's `Exchanges:` line says which is used.
   (it has no `cyclicPeriodicAMI` face-field type). Split `cyclicACMI`
   pairs are still refused: keep them on one processor with
   `preservePatches`.
+- OpenFOAM 13 non-conformal couples (`nonConformalCyclic`, made by
+  `createNonConformalCouples`) may cross processors, static or moving
+  (incompressibleFluid). `vela decomposePar` writes OpenFOAM 13's faceless
+  `nonConformalProcessorCyclic` patches (one per couple patch and pair of
+  processors that hold its two original patches), and runs decomposed by
+  OpenFOAM 13 read as they are. Every process holds the undecomposed mesh
+  and stitches its couples as a serial run does, from the faces around the
+  couples' original patches only (on a moving mesh again after every move,
+  gathering only those faces' moved points), and keeps its part: the
+  stitched faces whose two sides are its own on its `nonConformalCyclic`
+  patches, the others on its `nonConformalProcessorCyclic` patch to the
+  other side's process, whose ghosts an `AmiHalo` fills. On a moving mesh
+  the face fields are mapped across the new stitch as in a serial run, the
+  two sides of each processor couple face exchanged between their
+  processes, and `vela reconstructPar` writes the moved points of each
+  time. Results do not depend on the decomposition (2, 3, 4 and 6
+  processors match a serial run to round-off). With the refiner as well
+  (incompressibleVoF rotatingCube) the stitch follows the refined whole
+  mesh: the refiner's mesh and each processor's new addressing go to the
+  rebuilt solver, and the refiner's `cellZone` is the whole mesh's.
+  `vela reconstructParMesh` keeps the couples' patches as they are
+  (OpenFOAM 13's own reconstructPar of a mesh that snappyHexMesh made in
+  parallel works too). Refused in decomposed runs: PIMPLE
+  `correctMeshPhi yes` (incompressibleFluid/propeller sets it: run that
+  case serially, or with `correctMeshPhi no`, where the decomposed run
+  matches Vela's serial run to round-off), and couples together with split
+  `cyclicAMI` pairs.
 - Wall distance (meshWave, for k-omega SST, Spalart-Allmaras, LES/DES)
   crosses processor patches like OpenFOAM's FaceCellWave, iterating until
   no process has changes left.

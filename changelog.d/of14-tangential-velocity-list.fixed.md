@@ -1,0 +1,1 @@
+- OpenFOAM 14 `pressureInletOutletVelocity` patches whose `tangentialVelocity` was written as a `nonuniform` list (by decomposePar or a solver write) are read as fixed values instead of being refused as an unknown Function1 type.

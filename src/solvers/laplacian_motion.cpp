@@ -337,13 +337,15 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
             for (label k = 0; k < mesh.faceSize(f); ++k) seeds.push_back(v[k]);
         }
     }
-    return pointEdgeWaveDistance(mesh, seeds, points ? *points : mesh.points, maxDist, kGreat, procs);
+    return pointEdgeWaveDistance(mesh, seeds, points ? *points : mesh.points, maxDist, kGreat, {}, procs);
 }
 
 std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vector<label>& seeds,
                                           const std::vector<Vec3>& X, double maxDist, scalar unreached,
+                                          const std::vector<label>& ends,
                                           const std::vector<parallel::ProcessorPatch>* procs) {
     const bool par = procs && parallel::active() && parallel::nRanks() > 1;
+    if (par && !ends.empty()) io::refuse("dynamicMesh", "pointDist end patches or zones in a decomposed run");
     const double maxDistSqr = maxDist > 0 ? maxDist * maxDist : 1e300;
     const label nP = mesh.nPoints();
     std::vector<std::pair<label, label>> edges;
@@ -373,8 +375,10 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
     struct Info {
         Vec3 origin{0, 0, 0};
         scalar distSqr = -1;
-        bool valid() const { return distSqr > -0.5; }
+        bool end = false;  // blocks the wave
+        bool valid() const { return distSqr > -0.5 || end; }
         bool update(const Vec3& x, const Info& w, double maxD2) {
+            if (end || w.end) return false;
             const scalar d2 = magSqr(x - w.origin);
             if (valid()) {
                 const scalar diff = distSqr - d2;
@@ -385,7 +389,8 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
             return double(distSqr) <= maxD2;
         }
         bool sameOrigin(const Info& o) const {
-            return valid() == o.valid() && origin.x == o.origin.x && origin.y == o.origin.y && origin.z == o.origin.z;
+            return valid() == o.valid() && end == o.end && origin.x == o.origin.x && origin.y == o.origin.y &&
+                   origin.z == o.origin.z;
         }
         bool equal(const Info& o) const { return distSqr == o.distSqr && sameOrigin(o); }
     };
@@ -396,6 +401,13 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
         if (pChanged[q]) continue;
         pInfo[q].origin = X[q];
         pInfo[q].distSqr = 0;
+        pChanged[q] = 1;
+        changedPoints.push_back(q);
+    }
+    for (label q : ends) {
+        pInfo[q].origin = X[q];
+        pInfo[q].end = true;
+        if (pChanged[q]) continue;
         pChanged[q] = 1;
         changedPoints.push_back(q);
     }
@@ -555,7 +567,7 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
         changedEdges.clear();
     }
     std::vector<scalar> d(static_cast<std::size_t>(nP));
-    for (label i = 0; i < nP; ++i) d[i] = pInfo[i].valid() ? std::sqrt(pInfo[i].distSqr) : unreached;
+    for (label i = 0; i < nP; ++i) d[i] = pInfo[i].valid() && !pInfo[i].end ? std::sqrt(pInfo[i].distSqr) : unreached;
     return d;
 }
 
@@ -651,12 +663,16 @@ public:
     explicit TwoDCorrector(const PolyMesh& mesh) {
         const MeshGeometry g = computeGeometry(mesh);
         for (const Patch& p : mesh.patches) {
-            if (p.type == "wedge" && p.size > 0 && mode_ == 0) {
-                Vec3 s{0, 0, 0};
-                for (label f = p.start; f < p.start + p.size; ++f) s = s + g.faceAreas[f] / mag(g.faceAreas[f]);
-                // OpenFOAM's wedge patch normal: the plain average of the
-                // face unit normals (not normalised again).
-                const Vec3 n = s / static_cast<scalar>(p.size);
+            if (p.type != "wedge" || mode_ != 0) continue;
+            Vec3 s{0, 0, 0};
+            for (label f = p.start; f < p.start + p.size; ++f) s = s + g.faceAreas[f] / mag(g.faceAreas[f]);
+            // OpenFOAM's wedge patch normal: the plain average of the face
+            // unit normals (not normalised again), over all processors
+            // (gAverage) in a decomposed run.
+            scalar sums[4] = {s.x, s.y, s.z, static_cast<scalar>(p.size)};
+            if (parallel::active()) parallel::sum(sums, 4);
+            if (sums[3] > 0) {
+                const Vec3 n = Vec3{sums[0], sums[1], sums[2]} / sums[3];
                 auto part = [](scalar x) {
                     return x > 0 ? std::max(x, scalar(0.5)) - scalar(0.5) : -(std::max(-x, scalar(0.5)) - scalar(0.5));
                 };
@@ -2401,17 +2417,26 @@ void LaplacianMotionImpl<T>::constrainPoints(const PolyMesh& mesh, const MeshGeo
         for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
             const Patch& p = mesh.patches[i];
             const PointPatch& pp = pointPatches_[i];
-            if (p.size == 0) continue;
             const bool planar = p.type == "wedge" || p.type == "symmetryPlane";
             const bool slip = p.type == "symmetry" || p.type == "empty";
             if (!planar && !slip) continue;
-            any = true;
             if (planar) {
+                // The patch normal of OpenFOAM's wedge and symmetryPlane
+                // patches averages the face normals over all processors.
                 Vec3 s{0, 0, 0};
                 for (label f = p.start; f < p.start + p.size; ++f) s = s + g.faceAreas[f] / mag(g.faceAreas[f]);
+                if (parallel::active()) {
+                    scalar sv[3] = {s.x, s.y, s.z};
+                    parallel::sum(sv, 3);
+                    s = Vec3{sv[0], sv[1], sv[2]};
+                }
+                if (p.size == 0) continue;
+                any = true;
                 const Vec3 n = unit(s);
                 for (label q : pp.points) pc[static_cast<std::size_t>(q)].apply(n);
             } else {
+                if (p.size == 0) continue;
+                any = true;
                 const std::vector<Vec3> pn = pointNormals(p);
                 for (label q : pp.points) {
                     if (mag(pn[q]) > 0) pc[static_cast<std::size_t>(q)].apply(unit(pn[q]));

@@ -10,7 +10,7 @@
 # refinementHistory without a history, preserveFaceZones, simple, order
 # zyx, -cellDist, -region, a linked uniform/ directory, DebugSwitches,
 # ASCII and binary, a lagrangian cloud, a finite-area mesh on a wall with
-# area fields); the meshes are made by `vela blockMesh` (and `vela
+# area fields, an expression uniformValue); the meshes are made by `vela blockMesh` (and `vela
 # makeFaMesh`).
 #
 # The log from "Create time" on (the decomposition time masked) and every
@@ -38,7 +38,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/decomposePar2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="cyclic zones region regions collated coded expr overset flux random ami"
+CASES="cyclic zones region regions collated coded overset flux random ami expr"
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/control" 2.51
@@ -54,25 +54,6 @@ assert n == 1
 open(sys.argv[1], "w").write(u)
 EOF
 
-# "expr": "region" with U's front patch a uniformFixedValue whose
-# uniformValue is a v2412 patch expression (functions, variables, a
-# verbatim expression): written back as read, the value kept.
-cp -r "$WORK/cases/region" "$WORK/cases/expr"
-python3 - "$WORK/cases/expr/0/fluid/U" << 'EOF'
-import re, sys
-u = open(sys.argv[1]).read()
-u, n = re.subn(r"    front \{ type fixedValue; value uniform \(1 0 0\); \}\n",
-               "    front\n    {\n        type uniformFixedValue;\n        uniformValue\n        {\n"
-               "            type expression;\n"
-               "            functions<scalar> { trigger { type functionObjectTrigger; triggers (2 4); "
-               "defaultValue true; } }\n"
-               "            variables ( \"Ucrit = 2\" \"ratio = mag(internalField(U))/(1 + mag(snGrad(U)))\" );\n"
-               "            expression\n            #{\n                vector(Ucrit, 0, 0)\n"
-               "              * max(ratio*deltaT()/time(), 0)\n            #};\n        }\n"
-               "        value uniform (1 0 0);\n    }\n", u)
-assert n == 1
-open(sys.argv[1], "w").write(u)
-EOF
 # "overset": "cyclic" (no cloud, no area mesh) with its back patch an
 # overset patch (first, as overset wants) and libs (overset), -cellDist,
 # and a constant/polyMesh/pointMesh/boundary of the mesh's own patches:
@@ -178,6 +159,31 @@ for name in ("T", "U", "p"):
 t = open(d + "/system/decomposeParDict").read()
 open(d + "/system/decomposeParDict", "w").write(t[:t.index("numberOfSubdomains")] +
                                                 "numberOfSubdomains 4;\nmethod          simple;\ncoeffs { n (2 2 1); }\n")
+EOF
+
+# "expr": "cyclic" with T's bottom a uniformFixedValue whose uniformValue
+# is an expression with variables and functions (squareBendLiq's walls):
+# written as read, token by token, and the value mapped.
+cp -r "$WORK/cases/cyclic" "$WORK/cases/expr"
+python3 - "$WORK/cases/expr/0/T" << 'EOF'
+import sys
+t = open(sys.argv[1]).read()
+old = "    bottom { type fixedValue; value uniform 310; }\n"
+assert old in t
+t = t.replace(old, """    bottom
+    {
+        type uniformFixedValue;
+        uniformValue
+        {
+            type expression;
+            functions<scalar> { trigger { type functionObjectTrigger; triggers (2 4); defaultValue true; } }
+            variables ( "Tcrit = 500" "par1 = mag(internalField(U))/snGrad(T)" );
+            expression #{ Tcrit + par1*internalField(T)*max((Tcrit-T)/(Tcrit)*deltaT()/time(),0) #};
+        }
+        value uniform 350;
+    }
+""")
+open(sys.argv[1], "w").write(t)
 EOF
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then

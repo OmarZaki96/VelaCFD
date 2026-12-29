@@ -16,12 +16,25 @@
 # can restart from it.
 # Must-fail control: the restart without the CrankNicolson:* files must
 # FAIL the comparison.
+# OpenFOAM 13 species with a backward ddt: OpenFOAM 13 writes <specie>_0
+# and reads it on a restart. VelaCFD neither wrote nor read it
+# (counterFlowFlame2D-type flameChem: phi 1e-1 off). Case
+# of13FlameChemRestart restarts from 3e-06 to 6e-06 (1e-9); control: no
+# species _0 files must FAIL. Case of13Xi1DRestart is XiFluid's b_0 plus
+# the unburnt energy hau, which OpenFOAM 13 does not write and so steps
+# with Euler first on a restart (Tu 9e-2 off before): one step from 3e-05,
+# to 1e-5 (the case's own solver noise is 1e-7 after one step). Control:
+# no b_0 must FAIL.
 # Second case: OpenFOAM 14's capillaryRise (incompressibleVoF) restarted
 # from 3e-05 to 6e-05. OpenFOAM 13/14 write the contact-angle wall back as
 # contactAngle { type constant; theta0 45; } with the gradient it reached,
 # which VelaCFD must read (data in tests/solvers/data/of14CapillaryRestart;
 # U, p_rgh and alpha.water to 1e-9). Must-fail control: theta0 60 in the
 # written sub-dictionary must FAIL.
+# Another case: OpenFOAM 13's dahl (incompressibleDriftFlux) restarted from
+# 0.3 to 0.6. OpenFOAM 13 reads the stored Udm and its first alpha solve
+# uses it (Udm is corrected only after the alpha equation); VelaCFD
+# started from zero (alpha.sludge 4e-3 off). Control: no Udm must FAIL.
 # Third case: OpenFOAM 14's hotRoom (buoyantFluid, kEpsilon, backward)
 # restarted from 6 to 12. OpenFOAM 13/14 start dpdt at 0, and he and K,
 # which have no _0 file, take one Euler step (backwardDdtScheme's
@@ -34,6 +47,13 @@
 # (CrankNicolson:ddt0(k), ...); VelaCFD read those names only for
 # OpenFOAM 14 and restarted OpenFOAM 13 cases cold (p 6e-2 off). Control:
 # no CrankNicolson:* files must FAIL.
+# Sixth case: OpenFOAM 13's hotRoom (buoyantFluid, kEpsilon, CrankNicolson
+# 0.9, tight solvers) from 0 to 6 in three steps, no restart. OpenFOAM 13
+# and 14 advance each ddt0 once per time step (DDt0Field::operator= goes
+# through internalFieldRef(), which stamps the time index), and their
+# fluid modules have no createDpdt.H, so ddt0(p) starts in the first step
+# with the others. VelaCFD had v1912's rules (p_rgh 1e-1 off). Control:
+# VELA_FOUNDATION_CN_V1912=1 must FAIL.
 # Fourth case: OpenFOAM 14's damBreak (incompressibleVoF, CrankNicolson
 # 0.9) from 0.003 to 0.006: the mixture density has no stored old level on
 # a restart, so ddt0(rho,U) advances with rho00 = rho0 = the density after
@@ -42,6 +62,15 @@
 # Also: capillaryRise with 2 alpha sub-cycles for one step, where the
 # written alphaPhi.water must be the sub-cycles' mean, as OpenFOAM 13/14
 # keep it (VelaCFD wrote the last sub-cycle's). Control: 3 sub-cycles.
+# Sixth case: OpenFOAM 14's XiFluid (xi1D-like 1-D flame, bXiIgnited)
+# restarted from 3e-05 for one step. A restart (start time != beginTime)
+# that is already ignited keeps the burnt gas as read; VelaCFD re-ran the
+# ignition step (h.b = h.u + hf_u - hf_b) and T.b came out 1e-3 off.
+# Control: beginTime 3e-05 in uniform/time (so not a restart) must FAIL.
+# Also: the same with nOuterCorrectors 3 and relaxation 0.7. XiFluid is
+# an isothermalFluid, which reads the written rho (the density the last
+# step ended with, not the thermo's); VelaCFD took the thermo's (phi 4e-3
+# off). Control: no rho file must FAIL.
 #
 # Usage: tests/solvers/of14_restart_validation.sh <build-dir> [work-dir]
 set -eo pipefail
@@ -154,9 +183,9 @@ else
     echo "   control: FAILED as it must"
 fi
 
-# restartCase <name> <end> <tol> <fields> <control description> <control command on $1>
+# restartCase <name> <end> <tol> <fields> <control description> <control command on $1> [control env NAME=value]
 restartCase() {
-    local name=$1 end=$2 tol=$3 fields=$4 what=$5 ctl=$6
+    local name=$1 end=$2 tol=$3 fields=$4 what=$5 ctl=$6 cenv=${7:-}
     REF="$HERE/data/$name"
     FIELDS=$fields
     END=$end
@@ -166,7 +195,7 @@ restartCase() {
     echo "-- control: $what (must FAIL)"
     unpack "$WORK/${name}Control"
     (cd "$WORK/${name}Control" && eval "$ctl")
-    if ! run "$WORK/${name}Control"; then
+    if ! ( if [ -n "$cenv" ]; then export "${cenv?}"; fi; run "$WORK/${name}Control" ); then
         FAILED="$FAILED ${name}Control"
     elif TOL=$tol compare "$WORK/${name}Control" > "$WORK/${name}Control.log" 2>&1; then
         echo "   control: the comparison passed"; FAILED="$FAILED ${name}Control"
@@ -174,9 +203,34 @@ restartCase() {
         echo "   control: FAILED as it must"
     fi
 }
+VER=13 restartCase of13DahlRestart 0.6 1e-9 "U p_rgh alpha.sludge" "no Udm" 'rm -f 0.3/Udm'
 restartCase of14HotRoomRestart 12 1e-4 "U p_rgh T k epsilon" "no U_0" 'rm -f 6/U_0'
+VER=13 restartCase of13FlameChemRestart 6e-06 1e-9 "U p T CH4 O2" "no species _0 files" 'rm -f 3e-06/CH4_0 3e-06/CO2_0 3e-06/H2O_0 3e-06/O2_0'
+VER=13 restartCase of13Xi1DRestart 4e-05 1e-5 "U p Tu b" "no b_0" 'rm -f 3e-05/b_0'
 restartCase of14DamBreakRestart 0.006 1e-9 "U p_rgh alpha.water" "no CrankNicolson:ddt0(rho,U)" 'rm -f "0.003/CrankNicolson:ddt0(rho,U)"'
+restartCase of14XiRestart 4e-05 1e-9 "U p T.b T.u b" "beginTime 3e-05 (not a restart)" 'sed -i "s/^beginTime .*/beginTime       3e-05;/" 3e-05/uniform/time'
+restartCase of14XiOuterRestart 4e-05 1e-9 "U p T.b T.u b" "no rho file" 'rm -f 3e-05/rho'
 VER=13 restartCase of13CavityCnRestart 0.03 1e-9 "U p k epsilon" "no CrankNicolson:* files" 'rm -f 0.015/CrankNicolson:*'
+VER=13 restartCase of13HotRoomCn 6 1e-9 "U p_rgh T k epsilon" "v1912's Crank-Nicolson rules" 'true' VELA_FOUNDATION_CN_V1912=1
+
+# OpenFOAM 13's capillaryRise with CrankNicolson 0.9, from 0 to 3e-05: its
+# nSubCycles polynomial (0 4) gives no sub-cycles, which OpenFOAM 13 checks
+# against CrankNicolson only when it evaluates it, at each step (VelaCFD
+# refused the case at start-up). Control: nSubCycles 2 must be refused.
+REF="$HERE/data/of13CapillaryCn"; FIELDS="U p_rgh alpha.water"; END=3e-05
+echo "== VelaCFD runs OpenFOAM 13's capillaryRise with CrankNicolson, compared at $END"
+unpack "$WORK/of13CapillaryCn"
+if run "$WORK/of13CapillaryCn" && compare "$WORK/of13CapillaryCn"; then echo "   PASS"; else echo "   FAILED"; FAILED="$FAILED of13CapillaryCn"; fi
+echo "-- control: nSubCycles 2 (must be refused)"
+unpack "$WORK/of13CapillaryCnControl"
+sed -i 's/nSubCycles *polynomial (0 4);/nSubCycles 2;/' "$WORK/of13CapillaryCnControl/system/fvSolution"
+if run "$WORK/of13CapillaryCnControl" > /dev/null 2>&1; then
+    echo "   control: VelaCFD ran it"; FAILED="$FAILED of13CapillaryCnControl"
+elif grep -q 'sub-cycling is not supported with the CrankNicolson' "$WORK/of13CapillaryCnControl/log.vela"; then
+    echo "   control: refused as it must"
+else
+    echo "   control: failed for another reason"; tail -n 3 "$WORK/of13CapillaryCnControl/log.vela"; FAILED="$FAILED of13CapillaryCnControl"
+fi
 
 if [ -n "$FAILED" ]; then echo "== OpenFOAM 14 restart validation: FAILED:$FAILED"; exit 1; fi
 echo "== OpenFOAM 14 restart validation: PASS"

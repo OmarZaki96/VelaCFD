@@ -1,0 +1,3 @@
+- OpenFOAM 13/14 Crank-Nicolson cases: each ddt0 now advances once per time step, and the compressible and buoyant modules' ddt0(p) starts in the first step, as OpenFOAM 13 and 14 do (they have no createDpdt.H). Compressible and buoyant Crank-Nicolson cases such as angledDuct and hotRoom were up to 1e-1 off; now 1e-11.
+- OpenFOAM 13/14 VoF cases with a Function1 for the alpha sub-cycles (capillaryRise's `nSubCycles polynomial (0 4)`) and CrankNicolson: the sub-cycle count is checked against CrankNicolson when it is evaluated, at each step, as OpenFOAM does; VelaCFD refused these cases at start-up.
+- OpenFOAM 13/14 multicomponent restarts with CrankNicolson: the species' `CrankNicolson:ddt0(rho,<specie>)` states are read back, so the species do not restart cold.

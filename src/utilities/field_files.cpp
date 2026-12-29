@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -716,6 +717,31 @@ void writeFunction1Esi2412(const io::Dictionary& d, const std::string& key, int 
         out.setText(key, type);
         return;
     }
+    if (type == "expression" && e->isDict()) {
+        // PatchFunction1 expression (PatchExprField): its dictionary as
+        // read, entries in their order (variables, functions<..>,
+        // expression as a verbatim string).
+        // OpenFOAM writes the entries token by token, one space apart:
+        // "( 2 4 )".
+        std::function<io::Dictionary(const io::Dictionary&)> spaced = [&](const io::Dictionary& in) {
+            io::Dictionary o;
+            for (const io::Entry* x : in.entries()) {
+                if (x->isDict()) {
+                    o.set(x->keyword(), spaced(x->dict()));
+                    continue;
+                }
+                std::string text;
+                for (const io::Token& t : x->stream()) text += (text.empty() ? "" : " ") + t.toString();
+                io::Token w;
+                w.type = io::Token::Type::Word;
+                w.text = text;
+                o.set(x->keyword(), io::TokenList{w});
+            }
+            return o;
+        };
+        out.set(key, spaced(e->dict()));
+        return;
+    }
     if (type != "table" && type != "tableFile") io::refuse(tool, at + ": Function1 type " + type + " (v2412 form)");
     io::Dictionary sub;
     const std::string ob = C ? C->getOrDefault<std::string>("outOfBounds", "clamp") : "clamp";
@@ -1389,8 +1415,12 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
             }
             if (k.how == Key::func1) {
                 writeFunction1(d, k.key, f1Components(k.key), out, tool, where, &wo);
+                // (a v2412 expression keeps the mapped value, as its
+                // decomposePar writes it)
+                const bool expr =
+                    e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "expression" && has("value");
                 if (form.valueFrom && std::string(form.valueFrom) == k.key &&
-                    (!has("value") || t == "uniformFixedValue"))
+                    (!has("value") || t == "uniformFixedValue") && !expr)
                     f1Value = evaluateFunction1(d, k.key, f1Components(k.key), tool, where);
                 continue;
             }
@@ -1414,6 +1444,10 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
             return;
         }
         if (const io::Entry* v = d.findEntry("value", false, false)) out.set("value", v->stream());
+        // v2412 expression: the value as read (mapped).
+        const io::Entry* fe = form.valueFrom ? d.findEntry(form.valueFrom, false, false) : nullptr;
+        const bool exprValue =
+            fe && fe->isDict() && fe->dict().getOrDefault<std::string>("type", "") == "expression" && has("value");
         d = std::move(out);
         // uniformFixedValue: OpenFOAM 13/14 re-evaluate it from its Function1
         // at construction. v1912/v2412 keep the value entry: the dictionary
@@ -1432,7 +1466,7 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
             // v2412 starts these from the cell values next to the patch
             // (extrapolateInternal); v1912 and OpenFOAM 13 from inletValue.
             setValue(pi);
-        else if (evaluated && form.valueFrom)
+        else if (evaluated && form.valueFrom && !exprValue)
             setValue(entryValues(form.valueFrom));
         // (outletPhaseMeanVelocity without a value: its constructor takes
         // the patch internal values.)

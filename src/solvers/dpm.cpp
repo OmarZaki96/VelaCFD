@@ -222,15 +222,15 @@ DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log, bool movingM
     if (motion_) {
         if (turbulent_) io::refuse("dynamicMesh", "DPMDyMFoam with a turbulence model is not supported yet (laminar)");
         // MPPICCloud::motion: "MPPIC packing/damping modelling does not
-        // support moving meshes" (v1912 stops in the first step; v2412+
-        // correct inside the kinematic cloud's move, on any mesh).
-        if (cloud_->mppicPackingOrDamping() && !cloud_->mppicV2412())
-            io::refuse("dynamicMesh", "constant/" + cloudName() +
-                                          "Properties: MPPIC packing and damping models do not support moving meshes "
-                                          "(as in OpenFOAM); use packingModel none and dampingModel none");
+        // support moving meshes" (v1912 stops in the first step). From
+        // v2412 on, OpenFOAM stops only for a damping model.
+        if (io::v2412Dialect() ? cloud_->mppicDamping() : cloud_->mppicPackingOrDamping())
+            io::refuse("dynamicMesh", "constant/" + cloudName() + "Properties: MPPIC " +
+                                          (io::v2412Dialect() ? "damping models do" : "packing and damping models do") +
+                                          " not support moving meshes (as in OpenFOAM)");
         const io::Dictionary* pd = case_.fvSolution().findDict("PIMPLE");
         // createDyMControls: correctPhi defaults to on for a dynamic mesh.
-        if (pd) correctPhi_ = pd->getOrDefault<bool>("correctPhi", true);
+        dpmCorrectPhi_ = !pd || pd->getOrDefault<bool>("correctPhi", true);
         if (pd && pd->getOrDefault<bool>("checkMeshCourantNo", false))
             io::refuse("checkMeshCourantNo", "system/fvSolution PIMPLE: checkMeshCourantNo is not supported yet");
         if (pd && pd->getOrDefault<bool>("moveMeshOuterCorrectors", false))
@@ -241,15 +241,14 @@ DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log, bool movingM
 }
 
 // mesh.update(); phic = Sf & Ucf; CorrectPhi (rAUf 1) and the continuity
-// errors when correctPhi is on; phic made relative. The parcels keep their
-// barycentric coordinates and are tracked through tets that move across
-// the step.
+// errors; phic made relative. The parcels keep their barycentric
+// coordinates and are tracked through tets that move across the step.
 void DPMSolver::moveMeshAndCloudGeometry() {
     const std::vector<Vec3> oldPoints = polyMesh_->points;
-    moveMesh(correctPhi_, true);
-    if (!correctPhi_) {
-        // phic = Sf & Ucf (the absolute flux through the moved faces), then
-        // fvc::makeRelative(phic, Uc), without CorrectPhi.
+    moveMesh(dpmCorrectPhi_, true);
+    if (!dpmCorrectPhi_) {
+        // correctPhi off: phic = Sf & Ucf on the moved faces, made relative
+        // (no CorrectPhi, no continuity errors).
         const fv::FvView v = ctx_->view();
         const Vec3* uf = Uf_.data();
         scalar* ph = phi_->values().data();
@@ -1299,9 +1298,9 @@ void DPMSolver::step() {
     if (!alphacOld_.empty()) alphacOld_ = alphac_->internal().clone();
     if (meshMoving()) {
         // CorrectPhi's continuity errors use ddt(alphac) before the cloud
-        // moves: the old level of the first step is then the initial alphac.
-        // Without correctPhi it is first used after the cloud moved.
-        if (correctPhi_ && alphacOld_.empty()) alphacOld_ = alphac_->internal().clone();
+        // moves: the old level of the first step is the initial alphac.
+        // Without CorrectPhi the first use comes after the cloud (none).
+        if (alphacOld_.empty() && dpmCorrectPhi_) alphacOld_ = alphac_->internal().clone();
         moveMeshAndCloudGeometry();
     }
 

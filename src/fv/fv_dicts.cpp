@@ -158,6 +158,7 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
     }
     d.readIfPresent("maxIter", c.maxIter);
     d.readIfPresent("minIter", c.minIter);
+    c.halfStepCountsIteration = io::foundationDialect();
     // v2412 residual normalisation: default and L1_scaled are OpenFOAM's
     // usual normFactor (the only one v1912 has); none divides by 1.
     if (d.found("norm")) {

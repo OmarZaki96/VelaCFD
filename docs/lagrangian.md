@@ -15,7 +15,7 @@ summary and patch statistics are copied back to the host.
 | `vela` | `uncoupledKinematicParcelFoam` | done: a kinematic cloud in a given compressible flow (`hePsiThermo`), with `stochasticDispersionRAS` or `gradientDispersionRAS` from the kEpsilon-family or kOmegaSST fields; validated on the hopper tutorial with a compressible carrier |
 | `velaDPM`, `vela` | `DPMFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt tutorial |
 | `vela` | `DPMDyMFoam` | done (laminar continuous phase): DPMFoam on a moving mesh (`dynamicMeshDict`), with the face velocity `Ucf`, CorrectPhi and the mesh-relative flux; validated on the Goldschmidt bed translating (with and without pair collisions) and rotating |
-| `vela` | `MPPICDyMFoam` | done (laminar): MPPICFoam on a moving mesh with averaging and isotropy models; packing and damping models are refused on moving meshes, as in OpenFOAM v1912; from v2412 (whose MPPIC runs inside the kinematic cloud) they run on moving meshes, `correctPhi no` is supported (phic = Sf & Ucf made relative, alphac's old level first taken after the cloud moved) and an injection position outside the moved mesh stays on the wall face its track reached; validated on the MPPICFoam Goldschmidt tutorial translating and on the column translating (v2412, gate v2412MPPIC) |
+| `vela` | `MPPICDyMFoam` | done (laminar): MPPICFoam on a moving mesh with averaging and isotropy models; packing and damping models are refused on moving meshes, as in OpenFOAM v1912; validated on the MPPICFoam Goldschmidt tutorial translating |
 | `velaMPPIC`, `vela` | `MPPICFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt and column tutorials and the column with patch injectors and a kEqn LES carrier |
 | `vela` | `reactingParcelFoam` | in progress: one- or two-way coupled reacting multiphase cloud with heat transfer and evaporation (liquids H2O, C7H16), kinematic surface films; validated on the parcelInBox, filter, rivuletPanel, splashPanel and hotBoxes tutorials; local time stepping (counterFlowFlame2DLTS) |
 | `vela` | `reactingHeterogenousParcelFoam` | reactingParcelFoam with a heterogeneous reacting cloud: solid parcels reacting with the carrier's O2 (`MUCSheterogeneousRate`, e.g. magnetite to hematite); validated on the rectangularDuct tutorial |
@@ -85,10 +85,19 @@ moves through it. Supported:
 - `solution cellValueSourceCorrection on` (coupled clouds): the carrier
   velocity a parcel sees includes the momentum the parcels before it gave
   its cell this step. That makes the parcels' moves depend on each other
-  in order, so with it on VelaCFD moves them one after the other in a
-  single device thread (exact, but not parallel).
+  in order, so with it on VelaCFD moves them one after the other on one
+  host core (exact, but not parallel). Stochastic dispersion, breakup
+  that draws random numbers, `splashBai` and steady coupled clouds move
+  the same way. On GPU builds such a move works on host copies of the
+  arrays it uses. By default each array is copied in full, both ways.
+  With `VELA_HOST_SCOPE_LAZY=1` (Linux, opt-in for now), large arrays are
+  copied in 64 KB blocks when first touched, and only written blocks go
+  back. A move of a few parcels on a large mesh then copies a few
+  megabytes instead of every carrier field, with identical results.
+  Arrays a move reads almost whole get full copies for the next 16
+  moves.
   `VELA_PARALLEL_CELL_VALUE_CORRECTION=1` (opt-in, off by default) moves
-  such a cloud in parallel instead. Each parcel then sees the sources
+  a cloud with `cellValueSourceCorrection` in parallel instead. Each parcel then sees the sources
   already in its cell when the move starts, plus k/N of the cell's
   sources of the last step, where k is its rank among the N parcels that
   start the move in that cell (in parcel order), as an estimate of what

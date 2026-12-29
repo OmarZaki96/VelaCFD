@@ -35,6 +35,10 @@
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/parallel/processor_patches.hpp"
 
+namespace vela::parallel {
+struct DecomposedNcc;
+}
+
 namespace vela::lagrangian {
 
 // Per-patch behaviour when a parcel hits a boundary face.
@@ -50,7 +54,7 @@ struct PatchRule {
     int symmetry = 0;    // symmetry, symmetryPlane: particle::hitSymmetryPatch
     int transfer = 0;    // 1: processor patch (the parcel moves to the neighbouring processor)
     int handled = 0;
-    int group = -1;  // statistics entry of the interaction model
+    int group = -1;   // statistics entry of the interaction model
     int recycle = 0;  // RecycleInteraction: 1 + the recyclePatches entry this patch is the outlet of
 };
 
@@ -548,9 +552,7 @@ public:
     // An MPPIC cloud with a packing or damping model (v1912 supports neither
     // on a moving mesh).
     bool mppicPackingOrDamping() const { return mppic_ && (mppic_->packingActive() || mppic_->dampingActive()); }
-    // OpenFOAM v2412+ MPPIC: the damping and packing corrections inside the
-    // kinematic cloud's move (no separate MPPICCloud motion).
-    bool mppicV2412() const;
+    bool mppicDamping() const { return mppic_ && mppic_->dampingActive(); }
     void setImplicitPackingSolver(ImplicitPackingSolver s) {
         if (mppic_) mppic_->setImplicitPackingSolver(std::move(s));
     }
@@ -602,6 +604,10 @@ public:
     // (public: holds device lambdas).
     void injectSteady(double time);
 
+    // OpenFOAM 13 non-conformal couples in a decomposed run: parcels whose
+    // ray hits a face of another processor are sent there (null: none).
+    void setNonConformalTransfer(const parallel::DecomposedNcc* ctx) { nccTransfer_ = ctx; }
+
 private:
     void readProperties();
     // Thermo properties of the new parcel k of h (setParcelThermoProperties
@@ -612,6 +618,7 @@ private:
     };
     SprayLiquid sprayLiquid(double pc, double T) const;
     void mppicMotion(scalar dt);
+    bool mppicV2412() const;
     void foundationMppicMotion(scalar dt);
     void info() const;
     std::vector<Vec3> cartesianPositions(const std::vector<TrackState>& st) const;
@@ -674,8 +681,8 @@ private:
     Array<int> srcMGid_;    // carrier specie of each srcM component
     Array<label> srcOffsets_, srcList_, srcFill_, srcTot_;
     scalar alphaMax_ = 1;
-    bool colliding_ = true;       // a CollidingCloud (basicKinematicCollidingCloud)
-    bool writeUCorrect_ = false;  // v2412 KinematicParcel writes UCorrect
+    bool colliding_ = true;        // a CollidingCloud (basicKinematicCollidingCloud)
+    bool writeUCorrect_ = false;   // v2412 KinematicParcel writes UCorrect
     bool v2412Injection_ = false;  // v2412 injection forms (coneInjection's injector shuffle)
     bool mppicCloud_ = false;
     std::unique_ptr<MPPIC> mppic_;
@@ -931,6 +938,7 @@ private:
     // nearest-cell retry for positions no processor finds. Collective.
     std::vector<label> findOwnedCells(std::vector<Vec3>& positions) const;
     std::vector<parallel::ProcessorPatch> procPatches_;
+    const parallel::DecomposedNcc* nccTransfer_ = nullptr;
     // solution cellValueSourceCorrection: the carrier velocity a parcel sees
     // includes the momentum the parcels before it gave the cell, so the
     // parcels move one after the other (in order, one device thread).
