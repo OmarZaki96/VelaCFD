@@ -7,14 +7,17 @@
 #pragma once
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "vela/core/config.hpp"
 
 namespace vela {
 struct PolyMesh;
+struct MeshGeometry;
 namespace io {
 struct MeshExtras;
+struct Zone;
 class Dictionary;
 }  // namespace io
 }  // namespace vela
@@ -58,8 +61,25 @@ GeneratedZone generateZone(const PolyMesh& mesh, io::MeshExtras& extras, const s
 // zone's value on the cells its zone generator selects, in order. The
 // zones are generated on the mesh of the field's case (or region).
 void registerZonalInternalField();
+// OpenFOAM 14 waveAlpha/waveVelocity internal fields (set_waves.cpp).
+std::vector<double> waveFieldFunctionValues(const std::string& caseDir, const std::string& region,
+                                            const std::string& timeName, const io::Dictionary& spec, int nComp,
+                                            const PolyMesh& mesh);
+
+// OpenFOAM 13 createBaffles' `surface` face selection
+// (searchableSurfaceSelection): the internal faces whose owner-to-neighbour
+// centre segment hits the surface of `dict` (plate, disk, cylinder or
+// triSurface), flipped when the hit normal opposes the segment.
+std::vector<std::pair<label, bool>> surfaceLineSelection(const PolyMesh& mesh, const MeshGeometry& geo,
+                                                         const io::Dictionary& dict, const std::string& caseDir);
+
 // controlDict InfoSwitches/writeOptionalEntries set.
 bool writeOptionalEntries(const std::string& caseDir);
+
+// OpenFOAM 13 generatedZoneSet::read(name, face, ...): the face zone of one
+// zone-generator dictionary (zoneType face unless given), with its flips.
+io::Zone generateFaceZone(const PolyMesh& mesh, const io::MeshExtras& extras, const io::Dictionary& dict,
+                          const std::string& name, const std::string& caseDir);
 
 // Arguments after "createZones". Returns the process exit code.
 int runCreateZones(const std::vector<std::string>& args);

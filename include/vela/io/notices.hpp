@@ -153,6 +153,7 @@ Notices& notices();
 bool knownLibraries(const Entry& libs);
 
 void checkCaseSupport(const std::string& caseDir, const Dictionary& controlDict, bool movingMesh = false,
-                      bool refiningMesh = false, bool interfaceTracking = false, bool meshToMesh = false);
+                      bool refiningMesh = false, bool interfaceTracking = false, bool meshToMesh = false,
+                      bool staticSolver = false);
 
 }  // namespace vela::io

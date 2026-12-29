@@ -1,0 +1,1 @@
+- OpenFOAM 14's multiValveEngine mover: its piston and valve distance waves end at the other object's points (kivaTest and engine2Valve2D points equal OpenFOAM 14's). The movingMesh solver module swaps meshes at a meshToMesh topology changer's times, as OpenFOAM's does.

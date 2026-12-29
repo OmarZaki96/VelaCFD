@@ -58,6 +58,13 @@ script = "tests/cht/foundation_multi_run_validation.sh"
 estimate = 10
 
 [[gate]]
+name = "foundationEulerRegion"
+title = "OpenFOAM 13 multiphaseEuler region beside a solid (foamMultiRun, multiphaseCoupledTemperature), serial and decomposed"
+shard = "heat-b"
+script = "tests/cht/foundation_euler_region_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationVoFRegion"
 title = "OpenFOAM 13 compressibleVoF region beside a solid (foamMultiRun)"
 shard = "heat-b"
@@ -237,6 +244,13 @@ script = "tests/functionObjects/v2412_function_objects_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "meshedSurfaceV2412"
+title = "v2412 meshedSurface sampling (maxDistance, defaultValue, point values) and surfaceFieldValue weightFields against stored v2412 output"
+shard = "solvers-2"
+script = "tests/functionObjects/meshed_surface_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412Atmospheric"
 title = "v2412 atmospheric boundary layer, atmNutkWallFunction and actuationDiskSource against stored v2412 output"
 shard = "solvers-2"
@@ -329,10 +343,10 @@ estimate = 5
 
 [[gate]]
 name = "v2412MPPIC"
-title = "OpenFOAM v2412 MPPIC (MPPICFoam column with an unread dynamicMeshDict, parcel UCorrect, and injectionChannel) against stored v2412 references"
+title = "OpenFOAM v2412 MPPIC (MPPICFoam column with an unread dynamicMeshDict, parcel UCorrect, injectionChannel, and the column as MPPICDyMFoam on a moving mesh) against stored v2412 references"
 shard = "compressible-2"
 script = "tests/lagrangian/v2412_mppic_validation.sh"
-estimate = 5
+estimate = 8
 
 [[gate]]
 name = "v2412Forms"
@@ -605,6 +619,34 @@ script = "tests/utilities/set_atm_boundary_layer13_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of13AllrunForms"
+title = "OpenFOAM 13 tutorial Allrun forms (foamDictionary -quiet, splitMeshRegions overwrite, mappedWall and mappedInternal forms, blockMesh triSurface projection (also with convertToMeters), multi-line -func with raw patchSurface, removeObjects, codedFixedValue transform API, decomposed CSV tables) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/of13_allrun_forms_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14DecomposeForms"
+title = "OpenFOAM 13/14 decomposePar written forms (pressureInletOutletVelocity evaluated without a value, omegaWallFunction, turbulentOmega, patch libs, mappedValue samePatch) against stored OpenFOAM 14 output"
+shard = "utilities"
+script = "tests/utilities/of14_decompose_forms_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14RefineMesh"
+title = "OpenFOAM 13/14 refineMesh -region with hexRef8 over successive zones (box, hemispheres; multi-level 2:1 refinement, compacted refinementHistory) and blockMesh units [mm] against stored OpenFOAM 14 output"
+shard = "utilities"
+script = "tests/utilities/of14_refine_mesh_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13SetsDecomposed"
+title = "OpenFOAM 13 sets function object in decomposed runs (lineCell and lineFace tracks across processor patches, cell and cellPoint interpolation with shared processor points, start-time write) against stored OpenFOAM 13 4-processor output"
+shard = "utilities"
+script = "tests/functionObjects/of13_sets_decomposed_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "blockMesh13"
 title = "blockMesh on OpenFOAM 13 cases (log, gradings, arcs, cyclic transforms, mapped patches, -mesh) against stored OpenFOAM 13 output"
 shard = "utilities"
@@ -739,7 +781,7 @@ estimate = 1
 
 [[gate]]
 name = "renumberMesh2412"
-title = "renumberMesh on OpenFOAM v2412 cases (v2412 log and Cuthill-McKee, -overwrite, next time, -region, -no-fields, hexRef8 data) against stored v2412 output"
+title = "renumberMesh on OpenFOAM v2412 cases (v2412 log and Cuthill-McKee, -overwrite, next time, -region, -no-fields, hexRef8 data, -parallel) against stored v2412 output"
 shard = "utilities"
 script = "tests/utilities/renumber_mesh2412_validation.sh"
 estimate = 1
@@ -837,9 +879,16 @@ estimate = 1
 
 [[gate]]
 name = "refineMesh13"
-title = "refineMesh on OpenFOAM 13 cases (zone generators in sequence, coordinates e1/e2/e3, geometric fallback, cellSet, cellZone, hexRef8, -all) against stored OpenFOAM 13 output"
+title = "refineMesh on OpenFOAM 13 cases (zone generators in sequence, coordinates e1/e2/e3, geometric fallback, cellSet, cellZone, hexRef8, hexRef8 yes across a cyclic, -all) against stored OpenFOAM 13 output"
 shard = "utilities"
 script = "tests/utilities/refine_mesh13_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "refineSector13"
+title = "OpenFOAM 13 refine-in-sector workflow (coded vectorIOField directions, foamDictionary -set substitutions and -output, fieldBased refineMesh) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/refine_sector13_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -861,6 +910,41 @@ name = "foundationParForms"
 title = "OpenFOAM 13 file forms, setFields, decomposePar and reconstructPar on a Foundation case against stored OpenFOAM 13 output"
 shard = "utilities"
 script = "tests/utilities/foundation_par_forms_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationParAllrun"
+title = "OpenFOAM 13 decomposed-Allrun utilities (processorCyclic, lone .orig fields, setFields -parallel, foamDictionary on a list file and -output) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/foundation_par_allrun_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationDecomposeLibs"
+title = "OpenFOAM 13 decomposePar with controlDict libs (atmosphericModels patch forms, hexRef8 levels, Lagrangian cloud sources) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/foundation_decompose_libs_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundation14MeshSteps"
+title = "OpenFOAM 14 mesh and utility steps (blockMesh precision, mirrorMesh plane forms, splitMeshRegions -cellZones, decomposePar wave field functions and processor files) against stored OpenFOAM 14 output"
+shard = "utilities"
+script = "tests/utilities/foundation14_mesh_steps_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationParticleTracks"
+title = "OpenFOAM 13 particleTracks and steadyParticleTracks (system dictionaries, barycentric positions, raw tracks.xy) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/foundation_particle_tracks_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationPostProcessSolver"
+title = "OpenFOAM 13 foamPostProcess -solver (the solver module's flux and viscosity, age function object) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/foundation_post_process_solver_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -906,6 +990,13 @@ script = "tests/fvOptions/openfoam_validation.sh"
 estimate = 11
 
 [[gate]]
+name = "foundationIOField"
+title = "IOFields (scalar, vector, uniform vector) written by an OpenFOAM 13 coded function object through foamPostProcess -func, against stored OpenFOAM 13 files"
+shard = "multiphase-b"
+script = "tests/coded/foundation_io_field_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationModelSource"
 title = "OpenFOAM 13 fvModel source fields (cacheTemporaryObjects gradPUSu) read by a coded function object and writeObjects, against stored OpenFOAM 13 results"
 shard = "multiphase-b"
@@ -931,6 +1022,20 @@ name = "v2412GradSchemes"
 title = "Gradient schemes of OpenFOAM v2412's skewnessCavity (iterativeGauss, faceLimited, faceMDLimited, Gauss pointLinear and the limiters over them) on vector and scalar fields, against stored OpenFOAM v2412 results"
 shard = "multiphase-b"
 script = "tests/fv/v2412_grad_schemes_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationFaceLimitedCoupled"
+title = "faceLimited, faceMDLimited and pointLinear gradients across cyclic and processor patches (periodic box, serial and on 2 processors) against stored OpenFOAM 13 results"
+shard = "multiphase-b"
+script = "tests/fv/foundation_face_limited_coupled_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2606FieldFunctions"
+title = "OpenFOAM v2412/v2606 log, pow and relativeVelocity function objects (clip, scale/offset, whole-mesh and per-zone rotation, background modes) against stored v2606 results"
+shard = "multiphase-b"
+script = "tests/functionObjects/v2606_field_functions_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -973,6 +1078,13 @@ name = "foundationPrghCyclic"
 title = "OpenFOAM 13 prghCyclicPressure (periodic p_rgh along gravity, incompressibleVoF) against stored OpenFOAM 13 results"
 shard = "multiphase-a"
 script = "tests/multiphase/foundation_prgh_cyclic_validation.sh"
+estimate = 2
+
+[[gate]]
+name = "foundationVoFDecomposed"
+title = "OpenFOAM 13 incompressibleVoF decomposed on 3 processes (Crank-Nicolson ddt, interfaceHeight) against stored OpenFOAM 13 parallel results"
+shard = "multiphase-a"
+script = "tests/multiphase/foundation_vof_decomposed_validation.sh"
 estimate = 2
 
 [[gate]]
@@ -1032,10 +1144,103 @@ script = "tests/multiphase/foundation_plic_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationPotentialFreeSurface"
+title = "OpenFOAM 13 potential free surface (isothermalFluid, static and moving box) against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/multiphase/foundation_potential_free_surface_validation.sh"
+estimate = 5
+
+[[gate]]
+name = "foundationRigidBodyVoF"
+title = "OpenFOAM 13 floating box (incompressibleVoF, rigidBodyMotion, rigidBodyForces, rigidBodyState) against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/multiphase/foundation_rigid_body_vof_validation.sh"
+estimate = 3
+
+[[gate]]
 name = "of13MultiphaseEuler"
-title = "OpenFOAM 13 multiphaseEuler module (phase-system alpha solve, implicit drag and virtual-mass pressure corrector, OF13 blending, energy and compressibility equations) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 multiphaseEuler module (phase-system alpha solve, implicit drag and virtual-mass pressure corrector, OF13 blending, energy and compressibility equations; foamPostProcess -solver populationBalanceSetSizeDistribution, also decomposed) against stored OpenFOAM 13 results"
 shard = "compressible-1"
 script = "tests/multiphase/foundation_multiphase_euler_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13EulerPhaseChange"
+title = "OpenFOAM 13 multiphaseEuler heatTransferLimitedPhaseChange (mDot, mass, momentum and energy sources) and two-resistance heat transfer against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_phase_change_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13EulerEvaporation"
+title = "OpenFOAM 13 multiphaseEuler multi-component phases (species equations, normaliseY) and massDiffusionLimitedPhaseChange (saturated composition, interface temperature, spherical/Frossling, Henry, reacting phases, phase change into turbulence fields through field sources) against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_evaporation_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13EulerTitania"
+title = "OpenFOAM 13 multiphaseEuler aerosol models (fractal aggregates with their kappa equations, DahnekeInterpolation coalescence, KochFriedlanderSintering, aerosolDrag and constantNu under timeScaleFiltered, reactionDrivenPhaseChange into size-group sources, a reacting vapour) against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_titania_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13EulerDecomposed"
+title = "OpenFOAM 13 multiphaseEuler decomposed on 2 processors (Grossetete: samePatch mappedValue as decomposePar writes it, a mapped inlet sampling another processor, wallDamped lift keeping the undamped value on processor faces) against OpenFOAM 13's own decomposed run"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_decomposed_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13EulerRestart"
+title = "OpenFOAM 13 multiphaseEuler restarted from a written time (bubbleColumn: mixtureKEpsilon epsilonm walls written as the wall function, fieldAverage continuing the stored averages; mixerVessel2DMRF: Uf kept and read with MRF zones) against OpenFOAM 13's own restarted runs"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_restart_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13EulerMovingMesh"
+title = "OpenFOAM 13 multiphaseEuler on a moving mesh (mixerVessel2D: phase face velocities, correctPhi, phase fluxes across restitched non-conformal couples, gh from the moved mesh, the reference phase in coupled ghost cells) against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_moving_mesh_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13EulerStationaryBed"
+title = "OpenFOAM 13 multiphaseEuler stationary phases (pureStationaryPhaseModel: void-fraction bounded MULES, solid energy with isotropic conduction), drag displaced by a third phase, AttouFerschneider and never-continuous blending against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_stationary_bed_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14EulerStationaryBed"
+title = "OpenFOAM 14 multiphaseEuler stationary bed (the of13EulerStationaryBed case as an OpenFOAM 14 case: AttouFerschneider gas-liquid viscous term with E1) against stored OpenFOAM 14 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_stationary_bed_validation.sh"
+env = { VELA_FOUNDATION = "14" }
+estimate = 1
+
+[[gate]]
+name = "of13EulerSurfaceBoiling"
+title = "OpenFOAM 13 multiphaseEuler phaseSurfaceBoiling fvModel (boiling on a stationary solid bed: surface temperature from the two-resistance heat transfer, Lavieville, TolubinskiKostanchuk, KocamustafaogullariIshii, LemmertChawla, quenching), residualDiameter, Gunn and nonSpherical heat transfer against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_surface_boiling_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14EulerSurfaceBoiling"
+title = "OpenFOAM 14 multiphaseEuler phaseSurfaceBoiling (the of13EulerSurfaceBoiling case as an OpenFOAM 14 case: latent heat at the saturation temperature) against stored OpenFOAM 14 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_surface_boiling_validation.sh"
+env = { VELA_FOUNDATION = "14" }
+estimate = 1
+
+[[gate]]
+name = "of13EulerWallBoiling"
+title = "OpenFOAM 13 multiphaseEuler wallBoiling fvModel (Lavieville, LemmertChawla, TolubinskiKostanchuk, KocamustafaogullariIshii; alphatBoilingWallFunction), multiphaseExternalTemperature walls, phase thermophysicalTransport files, tabulated properties and wall boiling into a population balance (nucleationSizeGroup), also across two velocity groups, against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_wall_boiling_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -1193,6 +1398,13 @@ script = "tests/parallel/parallel_validation.sh"
 estimate = 1210
 
 [[gate]]
+name = "v2412MDLimitedParallel"
+title = "cellMDLimited gradients on a 2-processor mesh (TJunction k-epsilon, one step) against stored OpenFOAM v2412 results"
+shard = "heat-a"
+script = "tests/parallel/v2412_md_limited_parallel_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "fileHandler"
 title = "OpenFOAM file handlers (collated, masterUncollated, ioRanks, roots) on the v1912 IO/fileHandler tutorial"
 shard = "heat-a"
@@ -1263,6 +1475,13 @@ script = "tests/solvers/field_average2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "fieldAverageRestart"
+title = "fieldAverage across a restart in the v1912 and v2412 forms (totalIter and totalTime in functionObjectProperties, means and prime2Means read back, restartOnRestart) against OpenFOAM v1912's restarted run"
+shard = "heat-a"
+script = "tests/functionObjects/field_average_restart_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "forces2412"
 title = "OpenFOAM v2412 forces and forceCoeffs (coordinate systems, file layout, write times, coefficient selection) against stored v2412 output"
 shard = "heat-a"
@@ -1274,6 +1493,13 @@ name = "les2412"
 title = "OpenFOAM v2412 wall distance on non-wall patches, DeltaOmegaTilde/SLADelta, useSigma and IDDES fe (v2412 banner) against stored v2412 results"
 shard = "heat-a"
 script = "tests/solvers/les2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "turbulentInflow2412"
+title = "OpenFOAM v2412 planeChannel LES inlets (turbulentDigitalFilterInlet DFM/FSM with mappedFile mean/R, v2412 turbulentDFSEMInlet, v2412 vanDriest) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/turbulent_inflow2412_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -1306,9 +1532,16 @@ estimate = 1
 
 [[gate]]
 name = "v2412HotRoomThermalShell"
-title = "OpenFOAM v2412 hotRoomWithThermalShell (finite-area thermal shell, faOptions heat flux sources) against stored v2412 results"
+title = "OpenFOAM v2412 hotRoomWithThermalShell (finite-area thermal shell, faOptions heat flux sources), serial and on 2 processors, against stored v2412 results"
 shard = "heat-a"
 script = "tests/heatTransfer/v2412_hot_room_thermal_shell_validation.sh"
+estimate = 2
+
+[[gate]]
+name = "v2412Baffle1DDecomposed"
+title = "OpenFOAM v2412 circuitBoardCooling 1D thermal baffle (thermalBaffle1D), serial and on 10 processors with the baffle's sides on different processors, against stored v2412 results"
+shard = "heat-a"
+script = "tests/heatTransfer/v2412_baffle1d_decomposed_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -1376,14 +1609,14 @@ estimate = 1
 
 [[gate]]
 name = "foundationDsmc"
-title = "OpenFOAM 13 legacy dsmcFoam and dsmcInitialise (3-D, 2-D and periodic cases) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 legacy dsmcFoam and dsmcInitialise (3-D, 2-D, periodic and decomposed cases) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/lagrangian/foundation_dsmc_validation.sh"
 estimate = 1
 
 [[gate]]
 name = "foundationMd"
-title = "OpenFOAM 13 legacy mdFoam and mdEquilibrationFoam (barycentric positions files) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 legacy mdFoam and mdEquilibrationFoam (barycentric positions files, serial and decomposed) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/lagrangian/foundation_md_validation.sh"
 estimate = 1
@@ -1467,16 +1700,37 @@ estimate = 1
 
 [[gate]]
 name = "foundationRAS"
-title = "OpenFOAM 13 RAS turbulence in Foundation cases (kEpsilon, wall functions, stress form) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 RAS turbulence in Foundation cases (kEpsilon, kOmegaSST, kOmega and v2f nutMaxCoeff bounds, SpalartAllmaras nut from the pre-solve fv1, realizableKE, decomposed kEpsilon and kOmegaSST, wall functions, stress form) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_ras_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationVoFParallel"
+title = "Decomposed OpenFOAM 14 incompressibleVoF: processor patches read without values keep their own cells' values until first evaluated, against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/io/foundation_vof_parallel_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationLES"
-title = "OpenFOAM 13 LES in Foundation cases (kEqn wall functions, WALE, dynamicKEqn, turbulentInlet draws) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 LES in Foundation cases (kEqn wall functions, WALE, dynamicKEqn, turbulentInlet draws, vanDriest wall distance) and OpenFOAM 14 coefficient dictionaries (LES model and delta, fvModel) against stored OpenFOAM 13 and 14 results"
 shard = "heat-b"
 script = "tests/io/foundation_les_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "bcVersions"
+title = "Boundary conditions that changed between OpenFOAM releases (v2412 wall-function blending and kLowRe coefficients, pressure-normal/directed inlet-outlet start values, outletInlet assignment, OpenFOAM 13 Spalding/rough/nutU wall functions, flowRate profile, ramp, fixedMean) against stored v1912, v2412 and OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/bc_version_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationExternalWall"
+title = "OpenFOAM 13/14 external heat-flux walls on a single-region fluid (externalTemperature without mode, alias with layers, OpenFOAM 14 layered h; Foundation walls fix their value) against stored OpenFOAM 13 and 14 results"
+shard = "heat-b"
+script = "tests/heatTransfer/foundation_external_wall_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -1492,6 +1746,20 @@ title = "OpenFOAM 13 refiner topology changer, alone, with a solidBody mover and
 shard = "heat-b"
 script = "tests/io/foundation_refiner_validation.sh"
 estimate = 3
+
+[[gate]]
+name = "foundationRotatingCube"
+title = "OpenFOAM 13 incompressibleVoF/rotatingCube (solidBody cellZone across moving non-conformal couples with the refiner, refinement and unrefinement) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_rotating_cube_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationFloatingObjectParallel"
+title = "OpenFOAM 13 incompressibleVoF/floatingObject (rigidBodyMotion mover with the refiner) decomposed over 2 processors against a serial run and OpenFOAM 13's refinement history"
+shard = "heat-b"
+script = "tests/io/foundation_floating_object_parallel_validation.sh"
+estimate = 1
 
 [[gate]]
 name = "foundationMeshToMesh"
@@ -1530,7 +1798,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationChemistry13"
-title = "OpenFOAM 13 chemistryModel (mass-fraction ODE, analytic jacobian, every rate form, reaction Tlow/Thigh; EulerImplicit and seulex) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 chemistryModel (mass-fraction ODE, analytic jacobian, every rate form, reaction Tlow/Thigh; EulerImplicit and seulex) against stored OpenFOAM 13 results, and the OpenFOAM 14 chemistry layout against stored OpenFOAM 14 results"
 shard = "heat-b"
 script = "tests/io/foundation_chemistry13_validation.sh"
 estimate = 1
@@ -1564,6 +1832,13 @@ script = "tests/cht/of14_electrical_heating_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationRegionNccParallel"
+title = "OpenFOAM 13 foamMultiRun notchedRoller decomposed (4 processors: rotating solid and fluid part, non-conformal couples inside the fluid and between regions stitched again after the move, kEpsilon wall functions) against a stored OpenFOAM 13 run"
+shard = "heat-b"
+script = "tests/io/foundation_region_ncc_parallel_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationEngineCht"
 title = "OpenFOAM 13 multiRegion/CHT/engine2Valve2D (fluid swap mesh moving with multiValveEngine, valve couples and couples to the moving solids stitched again at every move, rho*U re-interpolated onto the couple faces) against stored OpenFOAM 13 results"
 shard = "heat-b"
@@ -1579,7 +1854,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationSteadyHeatTransfer"
-title = "OpenFOAM 13 steady buoyant heat transfer (Boussinesq room with Jayatilleke walls; circuit-board foamMultiRun with a 3-D solid baffle and thermalBaffle1D; heat exchanger with inter-region heat transfer, porosity and MRF) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 steady buoyant heat transfer (Boussinesq room with Jayatilleke walls; circuit-board foamMultiRun with a 3-D solid baffle and thermalBaffle1D; heat exchanger with inter-region heat transfer, porosity and MRF) against stored OpenFOAM 13 results; the exchanger also on 2 processors"
 shard = "heat-b"
 script = "tests/io/foundation_steady_heat_transfer_validation.sh"
 estimate = 1
@@ -1642,9 +1917,58 @@ estimate = 1
 
 [[gate]]
 name = "v2412AutoPatch"
-title = "OpenFOAM v2412 multiRegionHeater_autoPatch (createPatch -allRegions autoPatch, AMI-mapped walls between separately meshed regions, v2412 contact layers, vtkWrite of several regions) against stored v2412 results"
+title = "OpenFOAM v2412 multiRegionHeater_autoPatch (createPatch -allRegions autoPatch, AMI-mapped walls between separately meshed regions, v2412 contact layers on radiative and baffle walls, v2412 external-wall radiation and relaxation, vtkWrite of several regions) against stored v2412 results"
 shard = "heat-b"
 script = "tests/heatTransfer/v2412_auto_patch_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412SolarTracking"
+title = "OpenFOAM v2412 solarLoad sun tracking in a run from the second day (one-day solar clock, sun moved at the first step) against stored v2412 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_solar_tracking_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412FvDomExternalFlux"
+title = "OpenFOAM v2412 greyDiffusiveRadiation external flux (qRadExt with and without qRadExtDir) in fvDOM against stored v2412 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_fvdom_external_flux_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412ChtRestart"
+title = "OpenFOAM v2412 chtMultiRegionFoam restart of a closed fluid region (file p level kept, no pRefValue shift) against stored v2412 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_cht_restart_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412WindshieldRestart"
+title = "OpenFOAM v2412 windshieldDefrost restart (UEqn built before turbulence validation, contact layers in OpenFOAM's written list form) against stored v2412 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_windshield_restart_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412GradientSourceRestart"
+title = "OpenFOAM v2412 chtMultiRegionFoam restart with a directionalPressureGradientExplicitSource in a region (saved gradient not re-read) against stored v2412 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_gradient_source_restart_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14ContactH"
+title = "OpenFOAM 14 contact and wall-layer conductance h on coupledTemperature and externalTemperature walls, ignored bare thicknessLayers, and model coefficients in <model> sub-dictionaries or the RAS dictionary itself, against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/cht/of14_contact_h_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14RadiationProperties"
+title = "OpenFOAM 14 radiationProperties with model coefficients in <model> sub-dictionaries (P1, fvDOM) and the Foundation greyDiffusiveRadiation reflected flux, against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/heatTransfer/of14_radiation_properties_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -1767,6 +2091,41 @@ script = "tests/io/of13_floating_body_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of14OscillatingInlet"
+title = "OpenFOAM 14 oscillatingInlet on a coarse mesh (solidBody inlet channel sliding across a non-conformal couple, realizableKE with OpenFOAM 13/14's SMALL) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/io/of14_oscillating_inlet_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationCnRestart"
+title = "Crank-Nicolson restarts in OpenFOAM 13/14 cases both ways (typed CrankNicolson:ddt0 names, meshPhi0, Vc0, alphaPhi; cavity, moving cone, dam break) against stored OpenFOAM 13/14 restarts"
+shard = "heat-b"
+script = "tests/io/foundation_cn_restart_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14SloshingTank"
+title = "OpenFOAM 14 incompressibleVoF sloshingTank2D3DoF (multiMotion, three alpha sub-cycles: alphaPhi is the sub-cycles' summed flux) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/io/of14_sloshing_tank_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14MovingCone"
+title = "OpenFOAM 14 incompressibleFluid movingCone (velocityComponentLaplacian on a wedge mesh; wedge transforms kept from the first mesh while the points move) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/io/of14_moving_cone_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14FloatingWaves"
+title = "OpenFOAM 14 floatingObjectWaves on a coarse mesh (rigid body with exterior motion, waveForcing, wave field functions; the tet decomposition kept while the points move) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/multiphase/of14_floating_waves_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationMultiphaseEuler"
 title = "OpenFOAM Foundation multiphaseEuler layout (momentumTransfer, heatTransfer, interface names, named blending) gives the same bits as the v1912 reactingMultiphaseEulerFoam layout"
 shard = "heat-b"
@@ -1785,6 +2144,13 @@ name = "foundationXiFluid"
 title = "OpenFOAM 13 XiFluid (b-Xi premixed combustion, ignition fvModels incl. multi-cycle with EGR reset, transported fu and egr, RaviPetersen) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_xifluid_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationXiEngineParallel"
+title = "OpenFOAM 13 XiFluid engine2Valve2D decomposed (4 processors: multiValveEngine mover, meshToMesh swap with non-conformal couples across processors, user-time tables) against a stored OpenFOAM 13 run"
+shard = "heat-b"
+script = "tests/io/foundation_xi_engine_parallel_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -2254,7 +2620,7 @@ name = "icoReactingV2412"
 title = "icoReactingMultiphaseInterFoam in the v2412 dialect (rotating mixer, evaporation, tabulated thermo)"
 shard = "multiphase-a"
 script = "tests/multiphase/ico_reacting_v2412_validation.sh"
-estimate = 30
+estimate = 40
 
 [[gate]]
 name = "interMRF"
@@ -2425,6 +2791,13 @@ script = "tests/utilities/mesh_path13_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of13MeshOverwrite"
+title = "OpenFOAM 13 mesh utilities overwrite by default (collapseEdges, autoPatch, splitMeshRegions, -noOverwrite) and the seven-line file banner tutorial scripts splice by line number"
+shard = "utilities"
+script = "tests/utilities/of13_mesh_overwrite_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "adjointParallel"
 title = "adjointOptimisationFoam decomposed on 4 processors and continued from a BFGS state (sbend BFGS-continuation)"
 shard = "solvers-1"
@@ -2454,10 +2827,10 @@ estimate = 30
 
 [[gate]]
 name = "v2412TutorialRules"
-title = "OpenFOAM v2412 rules that v2412 tutorials rely on (wall functions, baffles, engine and PDR kEpsilon), run on four v1912 tutorials with a v2412 banner against stored v2412 results"
+title = "OpenFOAM v2412 rules that v2412 tutorials rely on (wall functions, baffles, engine and PDR kEpsilon, inletOutlet start, CrankNicolson once per step, SpalartAllmaras k for k wall functions), run on v1912 tutorials with a v2412 banner against stored v2412 results"
 shard = "solvers-2"
 script = "tests/solvers/v2412_tutorial_rules_validation.sh"
-estimate = 15
+estimate = 16
 
 [[gate]]
 name = "adjointTopologyV2412"
@@ -2475,10 +2848,10 @@ estimate = 120
 
 [[gate]]
 name = "v2412VibrationShell"
-title = "vibrationShell (v2412 KirchhoffShell plate, clampedPlate, externalFileSource ensight samples) vs stored v2412 references"
+title = "vibrationShell (v2412 KirchhoffShell plate, clampedPlate, externalFileSource ensight samples; serial and 2 processors) vs stored v2412 references"
 shard = "solvers-2"
 script = "tests/finiteArea/vibration_shell_validation.sh"
-estimate = 1
+estimate = 2
 
 [[gate]]
 name = "avalanche"
@@ -2579,6 +2952,104 @@ script = "tests/io/foundation_zero_dimensional_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "PDRblockMesh2412"
+title = "PDRblockMesh on v2412 cases (relative expansion, outer report, -no-outer, box and sphere outer regions) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/pdr_block_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "snappyHexMesh2412"
+title = "snappyHexMesh on v2412 cases (castellation removal and buffer cells, interface refinement, growCellZone, feature snap and layer round-off, castellatedBufferLayer buffer layer, displacementPointSmoothing layer shrinker, blockLevel, insidePoints, leak closure and leak path, face splitting, symmetryPlane normal, layer log, level fields) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/snappy_hex_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "snappyHexMeshParallel"
+title = "snappyHexMesh -parallel (the serial mesher on a decomposed case, decomposed again) against the serial route, and per-processor topoSet, checkMesh and patchSummary -parallel"
+shard = "utilities"
+script = "tests/utilities/snappy_hex_mesh_parallel_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "cellDecomposer2412"
+title = "postProcess cellDecomposer (v2412 tet decomposition into a mesh region) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/cell_decomposer2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "reconstructPointMesh2412"
+title = "decomposePar and reconstructPar with v2412 meshPoint point patches (pointMesh/boundary) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/reconstruct_par_point_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "desBlendingFactor"
+title = "blendingFactor function object on a DEShybrid scheme (v1912 internal faces, 1 - minimum; v2412 all faces, minimum) against live v1912 and stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/des_blending_factor_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "acmiScale2412"
+title = "OpenFOAM v2412 cyclicACMI forms (time-varying scale, area split, wall distance's more-cyclic-than-wall faces) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/acmi_scale2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "zdes2412"
+title = "OpenFOAM v2412 SpalartAllmarasDDES ZDES2020 shielding, exactDistance wall normals (nRequired) and the DEShybrid nut limiter against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/zdes2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "omegaBlending2412"
+title = "OpenFOAM v2412 omegaWallFunction blending (stepwise, binomial n, max, exponential, tanh) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/omega_blending2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "dmd2412"
+title = "OpenFOAM v2412 DMD function object (STDMD: tables, modes, snapshot0) on stored v2412 fields against stored v2412 output"
+shard = "heat-a"
+script = "tests/solvers/dmd2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "decomposeParScotch2412"
+title = "decomposePar method scotch (plain, processorWeights, domains tree, cyclic) against stored v2412 cell decompositions"
+shard = "utilities"
+script = "tests/utilities/decompose_par_scotch2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "mapFieldsPatchMap2412"
+title = "mapFields without -consistent with a mapFieldsDict patchMap (non-aligned meshes, zeroGradient source) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/map_fields_patch_map2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "builtinEtc2412"
+title = "v2412 #includeEtc files and #includeFunc templates read without an OpenFOAM installation, against stored v2412 foamDictionary -expand"
+shard = "utilities"
+script = "tests/utilities/builtin_etc2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "decompositionConstraints2412"
+title = "decomposePar geometric and preserveBaffles constraints, -dry-run with cellDist.vtu, and foamToVTK on 'constant' against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/decomposition_constraints2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412IsoSurfaceCell"
 title = "isoSurfaceCell sampled surfaces (v2412 porousDamBreak form) under -strict, against stored OpenFOAM v2412 results"
 shard = "multiphase-a"
@@ -2660,4 +3131,88 @@ name = "of14CaseSyntax"
 title = "OpenFOAM 14 case syntax (named dimensions, units, #codeBlock, zonal internalField and functionalFixedValue, renamed turbulence inlets) against stored OpenFOAM 14 results"
 shard = "heat-b"
 script = "tests/io/of14_case_syntax_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2606FusedModels"
+title = "OpenFOAM v2606 fused incompressible models and schemes (incompressibleKOmegaSST, incompressibleKEpsilon, fusedGauss, fusedLeastSquares) against stored v2606 fields"
+shard = "solvers-1"
+script = "tests/solvers/v2606_fused_models_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14Wave"
+title = "OpenFOAM 14 waveAlpha and waveVelocity field functions and value-less wave conditions on a 2-D wave channel against stored OpenFOAM 14 fields"
+shard = "solvers-1"
+script = "tests/solvers/of14_wave_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14CodedField"
+title = "OpenFOAM 14 coded field functions (internalField and functionalFixedValue, named dimensions, $variables in the code) against stored OpenFOAM 14 fields"
+shard = "solvers-1"
+script = "tests/io/of14_coded_field_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14Atmospheric"
+title = "OpenFOAM 14 atmospheric boundary layer (field functions, atmosphericBoundaryLayer* inlets with Ulower offsets, nutAtmosphericBoundaryLayerWallFunction) against stored OpenFOAM 14 fields"
+shard = "solvers-1"
+script = "tests/io/of14_atmospheric_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14SurfacesField"
+title = "OpenFOAM 14 surfaces field function (cylinder, sphere and plane inside fractions, internalField and functionalFixedValue) against stored OpenFOAM 14 fields"
+shard = "solvers-1"
+script = "tests/io/of14_surfaces_field_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14XiFluid"
+title = "OpenFOAM 14 XiFluid (ubRhoThermo unburnt/burnt gases, bounded b predictor with MULES, h.u and h.b; RAS, transported Gulder/KTS Xi, Gulder flame speed, timed ignition and kernel correction) on a 1-D flame and a 2-D turbulent kernel against stored OpenFOAM 14 fields"
+shard = "solvers-1"
+script = "tests/solvers/of14_xifluid_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14Restart"
+title = "OpenFOAM 14 restarts (CrankNicolson:ddt0 state files, written contactAngle, buoyant backward and VoF Crank-Nicolson old levels) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/solvers/of14_restart_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationFinancial"
+title = "OpenFOAM 13/14 financialFoam set file (postProcessing/financialFoam/<time>/financialFoam.xy) byte-identical to stored OpenFOAM 13 output"
+shard = "solvers-1"
+script = "tests/solvers/foundation_financial_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13VoFPcorrNames"
+title = "OpenFOAM 13 incompressibleVoF first flux correction with the pcorr settings, alphaPhi.<phase> and rho written, and a restart from OpenFOAM 13's own fields, against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/solvers/of13_vof_pcorr_names_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationFluidPRef"
+title = "OpenFOAM 13 pressure reference in a transient fluid case with an incompressible thermo (closed rhoConst cavity) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_fluid_pref_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationBeginTime"
+title = "OpenFOAM 13/14 beginTime: written in uniform/time and read back on a restart (controlDict first), so runTime writes keep the first run's schedule; uniform/time byte-identical to OpenFOAM 13's"
+shard = "solvers-1"
+script = "tests/solvers/foundation_begin_time_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationRefusals"
+title = "Forms OpenFOAM 13 refuses are refused (bounded 01 scheme on a vector, nutUBlendedWallFunction, wall-distance model without wallDist); control case runs"
+shard = "solvers-1"
+script = "tests/io/foundation_refusals_validation.sh"
 estimate = 1

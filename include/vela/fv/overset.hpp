@@ -56,6 +56,11 @@ public:
     Overset(const FvContext& ctx, std::vector<label> zoneID, overset::InverseDistanceSettings settings,
             std::unique_ptr<Decomposition> decomposition = nullptr);
     ~Overset();
+    // OpenFOAM's cellCellStencil reads the start time's cellTypes (if
+    // present) as the old-time cell types: the first stencil update turns
+    // former holes that became calculated into interpolated cells (or holes)
+    // as in a run that never stopped. Cells of this processor.
+    void setStartCellTypes(const std::vector<label>& cellTypes);
 
     // Recomputes the stencil on the context's current mesh (call after the
     // mesh moved and FvContext::meshMoved). previous: use the cell types of
@@ -171,6 +176,9 @@ private:
     // Decomposed runs.
     std::unique_ptr<Decomposition> dec_;
     std::vector<label> globalTypes_;
+    // The start time's cellTypes (undecomposed numbering when decomposed;
+    // empty: every cell calculated).
+    std::vector<label> startTypes_;
     std::shared_ptr<parallel::RemoteCells> remote_;
     // The global stencil of the last update, mapped to this processor.
     void distributedStencil(const PolyMesh& mesh);

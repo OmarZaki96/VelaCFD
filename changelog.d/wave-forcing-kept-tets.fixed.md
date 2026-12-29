@@ -1,0 +1,1 @@
+- Wave forcing, wave fractions and wave velocities on moving meshes cut the cells with the tet decomposition the mesh had when it was first needed, kept while the points move, as OpenFOAM does (polyMesh::tetBasePtIs). Before, the decomposition came from the moved mesh, which put OpenFOAM 14's floatingObjectWaves 2.4e-5 off in U after one step; it now matches to 3e-11.

@@ -100,6 +100,11 @@ struct StitchResult {
     // And the neighbour region's original (poly) face of each stitched face,
     // in that region's numbering.
     std::vector<std::vector<int>> nbrPolyFaces;
+    // A processor's nonConformalMappedWall patches (decomposed stitch): its
+    // faces are in blocks by the processor of the neighbour face's cell, and
+    // this is where each processor's block starts (OpenFOAM 13's
+    // procOffsets); empty elsewhere.
+    std::vector<std::vector<int>> procOffsets;
     // The mesh faces whose area or centre the stitch changes (original
     // patch faces and faces at their edges), with the new geometry.
     std::vector<int> changedFaces;
@@ -114,6 +119,13 @@ struct StitchResult {
 void meshFaceAreaAndCentre(const StitchMesh& mesh, int f, D3& area, D3& centre);
 
 StitchResult stitch(const StitchMesh& mesh, const std::vector<NccCoupleSpec>& couples);
+
+// OpenFOAM 13's nonConformalCyclicPolyPatch rays (the particle crossing,
+// patchToPatches::rays on the current points): per nonConformalCyclic patch
+// and face of its original patch, the faces of the neighbour's original
+// patch (local indices) whose boxes overlap it, in OpenFOAM's order.
+std::vector<std::vector<std::vector<int>>> rayCandidates(const StitchMesh& mesh,
+                                                         const std::vector<NccCoupleSpec>& couples);
 
 }  // namespace vela::ncc
 

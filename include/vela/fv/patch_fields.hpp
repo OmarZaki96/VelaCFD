@@ -117,6 +117,9 @@ public:
     // Called when the face values were mapped onto a changed mesh
     // (adaptive refinement) rather than evaluated.
     virtual void valueMapped() const {}
+    // True while the face values are still the mapped ones (no evaluation
+    // since the change).
+    virtual bool valueStillMapped() const { return false; }
     // True if updateCoeffs() sets the face values themselves, as
     // OpenFOAM's fixedValue-derived conditions do (operator==): the field
     // then evaluates this patch right after the update, so explicit terms
@@ -222,23 +225,28 @@ public:
     // value for the pressure-reference decision.
     // (v1912's externalWallHeatFluxTemperature does not: the thermo then
     // takes its wall temperature from the energy after each solve.)
-    bool fixesValue() const override {
-        if (kind_ == Kind::mixed && typeName_ == "externalWallHeatFluxTemperature") return false;
-        if (freeCalculated_) return false;
-        return kind_ == Kind::fixedValue || kind_ == Kind::calculated || kind_ == Kind::mixed ||
-               kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet;
+    // ESI's externalWallHeatFluxTemperature does not fix its value (the
+    // thermo then takes the wall temperature from the energy after each
+    // solve); the Foundation's (externalTemperature and its alias) does.
+    bool fixesValue() const override;
+    // As OpenFOAM, a plain mixed condition is not assignable, inletOutlet is;
+    // outletInlet is not either (no assignable() or operator= override in
+    // any OpenFOAM version): HbyA keeps its value, assignment overwrites.
+    bool assignable() const override {
+        return kind_ != Kind::fixedValue && kind_ != Kind::mixed && kind_ != Kind::outletInlet;
     }
-    // As OpenFOAM, a plain mixed condition is not assignable (inletOutlet and
-    // outletInlet are).
-    bool assignable() const override { return kind_ != Kind::fixedValue && kind_ != Kind::mixed; }
     bool valueSetOnUpdate() const override { return kind_ == Kind::fixedValue; }
-    // inletOutlet and outletInlet keep refValue where the value fraction is
-    // 1 (OpenFOAM inletOutletFvPatchField::operator=).
+    // inletOutlet keeps refValue where the value fraction is 1 (OpenFOAM
+    // inletOutletFvPatchField::operator=); outletInlet takes the values.
     void assign(const T* values, T* boundary) const override;
     // inletOutlet and outletInlet (and freestream) start from the file's
     // "value" entry, as OpenFOAM's: the flux that selects the inflow faces
     // is not known until the first update.
-    bool initialValueFromFile() const override { return kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet; }
+    // OpenFOAM 13's multiphaseExternalTemperature (externalTemperature)
+    // also starts from the file's value, with the file's coefficients.
+    bool initialValueFromFile() const override {
+        return kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet || coeffSnGrad_;
+    }
     void valueLoadedFromFile() const override { fromFile_ = initialValueFromFile(); }
     // v2412 inletOutlet and outletInlet without a "value" entry start from
     // the cell values (extrapolateInternal), v1912's from inletValue
@@ -251,6 +259,7 @@ public:
     void valueMapped() const override {
         mapped_ = kind_ != Kind::fixedValue && kind_ != Kind::calculated && typeid(*this) == typeid(MixedPatchField<T>);
     }
+    bool valueStillMapped() const override { return mapped_; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     void evaluate(const T* internal, T* boundary) const override;
     void valueInternalCoeffs(T* out) const override;
@@ -269,6 +278,9 @@ public:
     // refGradient), as OpenFOAM's mixed snGrad (an outlet's stored value
     // at the first step is not its gradient).
     bool snGradFromValue() const override {
+        // (multiphaseExternalTemperature: OpenFOAM's mixed snGrad, from the
+        // coefficients the solver sets)
+        if (coeffSnGrad_) return false;
         if (fluxSeen_ && (fromFile_ || coeffsSinceEval_)) return false;
         // Read from a file and not updated yet: OpenFOAM's dictionary
         // constructors set valueFraction 0 and refGradient 0, so the snGrad
@@ -322,6 +334,7 @@ private:
     Kind kind_;
     // inletOutlet/outletInlet holding the file's value (not yet evaluated).
     mutable bool fromFile_ = false;
+    bool coeffSnGrad_ = false;
     // updateCoeffs changed the valueFraction after the last evaluation: the
     // stored value is stale, and OpenFOAM's mixed snGrad (always from the
     // coefficients) differs from (value - cell)*deltaCoeffs, e.g. at a face
@@ -379,9 +392,14 @@ public:
     void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
     void gradientInternalCoeffs(T* out) const override;
     void gradientBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
+    // OpenFOAM keeps the mapped face values (a merged face: the mean of its
+    // parts) until the field is next evaluated.
+    void valueMapped() const override { mapped_ = true; }
+    bool valueStillMapped() const override { return mapped_; }
 
 private:
     std::string typeName_;
+    mutable bool mapped_ = false;
 };
 
 // Coupled patch (cyclic): the faces are internal faces of the FvMesh
@@ -435,6 +453,15 @@ void setRegionCouplingActive(bool active);
 // buoyant solver turns this on while it reads its fields and then sets the
 // coefficients itself (FoundationExternalTemperatures).
 void setSingleRegionExternalTemperatureActive(bool active);
+// OpenFOAM 13 multiphaseEuler cases: multiphaseExternalTemperature and
+// alphatBoilingWallFunction patches.
+void setMultiphaseExternalTemperatureActive(bool active);
+// The wall boiling fvModel's alphat condition: OpenFOAM 13's
+// alphatBoilingWallFunction, renamed alphatPhaseChangeWallFunction in
+// OpenFOAM 14 (unchanged for one wall phase-change model).
+inline bool isWallBoilingAlphatType(const std::string& t) {
+    return t == "alphatBoilingWallFunction" || t == "alphatPhaseChangeWallFunction";
+}
 inline const char* coupledTemperatureType() { return "compressible::turbulentTemperatureCoupledBaffleMixed"; }
 // The same with radiative fluxes (qr, qrNbr) in the energy balance.
 inline const char* radCoupledTemperatureType() { return "compressible::turbulentTemperatureRadCoupledMixed"; }
@@ -459,9 +486,12 @@ inline const char* twoPhaseCoupledTemperatureType() {
 // pyrolysis region; the fire solver turns it on and sets the coefficients).
 void setFilmPyrolysisCouplingActive(bool active);
 inline const char* filmPyrolysisTemperatureType() { return "filmPyrolysisRadiativeCoupledMixed"; }
+// OpenFOAM 13's multiphaseCoupledTemperature: each phase temperature of a
+// multiphaseEuler region against a coupledTemperature wall of a solid.
+inline const char* multiphaseCoupledTemperatureType() { return "multiphaseCoupledTemperature"; }
 inline bool isCoupledTemperatureType(const std::string& t) {
     return t == coupledTemperatureType() || t == radCoupledTemperatureType() || t == humidityCoupledTemperatureType() ||
-           t == twoPhaseCoupledTemperatureType();
+           t == twoPhaseCoupledTemperatureType() || t == multiphaseCoupledTemperatureType();
 }
 
 }  // namespace vela::fv

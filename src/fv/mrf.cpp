@@ -320,6 +320,12 @@ bool MRFZoneList::zoneOmega(const std::string& name, double t, Vec3& Omega) cons
     return false;
 }
 
+std::vector<MRFZoneList::Frame> MRFZoneList::frames(double t) const {
+    std::vector<Frame> out;
+    for (const auto& z : zones_) out.push_back({z->name, z->cells.toHost(), z->origin, z->Omega(t)});
+    return out;
+}
+
 bool MRFZoneList::zoneFrame(const std::string& name, double t, Vec3& Omega, Vec3& origin) const {
     for (const auto& z : zones_) {
         if (name.empty() ? zones_.size() == 1 : z->name == name) {

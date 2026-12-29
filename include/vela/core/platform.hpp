@@ -43,6 +43,18 @@ inline bool runningAsRoot() {
 #endif
 }
 
+// The machine's host name, or "" when it can't be read.
+inline std::string hostName() {
+#if defined(_WIN32)
+    const char* h = std::getenv("COMPUTERNAME");
+    return h ? h : "";
+#else
+    char buf[256] = {};
+    if (gethostname(buf, sizeof buf - 1) != 0) return "";
+    return buf;
+#endif
+}
+
 // Local time of t (thread-safe localtime).
 inline std::tm localTime(std::time_t t) {
     std::tm tm{};

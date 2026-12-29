@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "vela/fv/vol_field.hpp"
+#include "vela/mesh/fv_mesh.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 #include "vela/parallel/processor_patches.hpp"
@@ -69,6 +70,17 @@ public:
     // this implementation does not add.
     bool coupledPoints() const { return coupledPoints_; }
 
+    // OpenFOAM 13/14 volPointInterpolation at the points of the original
+    // faces of nonConformalCyclic couples (serial runs): a point's boundary
+    // factor f is the largest uncoupled fraction of its boundary faces; the
+    // cells around it weigh (1 - f)/d (none when f is 1), each stitched part
+    // of a face the neighbour cell at (1 - f) a/d from its centre seen
+    // across, each uncoupled part its boundary value at f a/d from the
+    // part's centre (a: the part's share of the poly face's area).
+    // False when the mesh has such couples but the weights were left as
+    // they are (decomposed runs, rotational couples).
+    bool foundationNonConformal(const FvMesh& fvMesh);
+
     const MeshGeometry& geometry() const { return geo_; }
     const std::vector<label>& cellFaceOffsets() const { return cellFaceOffsets_; }
     const std::vector<label>& cellFaces() const { return cellFaces_; }
@@ -90,6 +102,7 @@ private:
     std::vector<label> cellFaceOffsets_, cellFaces_;
     bool coupledPoints_ = false;
     label nShared_ = 0;               // points shared with other processors
+    bool foundationRules_ = false;    // OpenFOAM 13 point synchronisation across cyclics
     std::vector<label> sharedEntry_;  // per point: entry among them, or -1
     std::vector<char> sharedMaster_;  // per point: this processor holds the master copy
     // processorCyclic patches of translational cyclics: per face vertex (in

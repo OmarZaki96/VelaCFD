@@ -31,7 +31,14 @@ struct PatchCoupling {
     // cyclicAMI options
     scalar lowWeightCorrection{-1};  // < 0: off (OpenFOAM default)
     std::string nonOverlapPatch;     // cyclicACMI: the blockage patch
-    bool hasScale{false};            // cyclicACMI (v2412): a `scale` PatchFunction1
+    // cyclicACMI (OpenFOAM v2412): the boundary-file entry of a `scale`
+    // PatchFunction1 of time (the patch dictionary), which multiplies the
+    // overlap mask; the owner's scales both halves. acmiScaleValue is its
+    // value at the current time, set by the solver (fv::AcmiScales); < 0
+    // while unset (the geometry refuses then).
+    std::shared_ptr<const io::Dictionary> acmiScale;
+    mutable scalar acmiScaleValue{-1};
+    bool hasScale{false};  // cyclicACMI (v2412): a `scale` PatchFunction1
     // The boundary-file entry holding `scale` (its PatchFunction1 is built
     // by the solvers that rescale the overlap in time, fv/acmi_scaling).
     std::shared_ptr<const io::Dictionary> scaleOwner;
@@ -42,6 +49,11 @@ struct PatchCoupling {
     // source of the intersection).
     std::string neighbourRegion;
     bool nonConformalOwner{false};
+    // nonConformalProcessorCyclic (a decomposed run): the nonConformalCyclic
+    // patch it carries the cross-processor part of, and the processor on the
+    // other side.
+    std::string referPatch;
+    int neighbProcNo{-1};
     // nonConformalCyclic on a moving mesh: stitched again at every move,
     // with room for more stitched faces than the first stitch makes.
     bool stitchMoving{false};
@@ -94,6 +106,10 @@ struct PatchMapping {
     std::string sampleRegion;
     std::string samplePatch;
     std::string offsetMode;  // uniform / nonuniform / normal
+    // OpenFOAM 13 mappedInternal (meshSearch::findCell, indexedOctree
+    // findInside): a point on a face shared by two cells samples the
+    // lower-numbered one, not the one with the nearer centre.
+    bool lowestCell{false};
     Vec3 offset{};
     std::vector<Vec3> offsets;
     scalar distance{0};

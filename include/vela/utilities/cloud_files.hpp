@@ -27,6 +27,9 @@ struct ListFile {
     std::vector<double> s;          // element-major
     std::vector<long long> l;       // element-major
     std::vector<long long> offsets; // compact: n + 1 offsets into the elements
+    // Written ASCII as N{value} when all of more than one element are equal
+    // (OpenFOAM 13's reconstructPar).
+    bool uniformForm = false;
     std::size_t size() const;       // elements (compact: lists)
 };
 

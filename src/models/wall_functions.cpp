@@ -7,6 +7,7 @@
 // meshWave method).
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -258,34 +259,85 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
                                scalar yPlusCutOff, const std::vector<char>* skipWallFaces, const Vec3* direction,
                                const ExtraWallSeeds* extraSeeds) {
     const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
-    // Extra seeds are faces nF.. (owned by their poly face's cell; only
-    // ever changed faces of the first sweep).
-    const label nX = extraSeeds ? static_cast<label>(extraSeeds->face.size()) : 0;
     const auto& C = geom.cellCentres;
-    const auto& Cf = geom.faceCentres;
+    std::vector<Vec3> Cf(geom.faceCentres.begin(), geom.faceCentres.begin() + nF);
+    // OpenFOAM 13 non-conformal couples: the wave (FvFaceCellWave) also
+    // crosses the stitched faces (fv faces of the nonConformalCyclic
+    // patches), faces nF.. here, each a boundary face of its own side;
+    // handleCyclicPatches hands a changed one's wall point to the matching
+    // face on the other side (leaving relative to the one face centre and
+    // entering relative to the other).
+    std::vector<label> xOwner, xPartner;
+    if (couplings && !couplings->ghostOwnGeometry.empty()) {
+        std::map<std::pair<label, label>, label> sided;
+        std::vector<std::pair<label, label>> keys;
+        for (label g = 0; g < couplings->nGhosts; ++g) {
+            const std::size_t gi = static_cast<std::size_t>(g);
+            if (!couplings->ghostOwnGeometry[gi] ||
+                (!couplings->ghostPlaceholder.empty() && couplings->ghostPlaceholder[gi]))
+                continue;
+            if (couplings->donorOffsets[gi + 1] - couplings->donorOffsets[gi] != 1) continue;
+            const label df = couplings->donorFaces.empty()
+                                 ? label(-1)
+                                 : couplings->donorFaces[static_cast<std::size_t>(couplings->donorOffsets[gi])];
+            sided[{couplings->ghostFace[gi], df}] = static_cast<label>(xOwner.size());
+            keys.push_back({couplings->ghostFace[gi], df});
+            xOwner.push_back(mesh.owner[couplings->ghostFace[gi]]);
+            Cf.push_back(couplings->ghostCf[gi]);
+        }
+        xPartner.assign(xOwner.size(), -1);
+        for (std::size_t k = 0; k < keys.size(); ++k) {
+            const auto it = sided.find({keys[k].second, keys[k].first});
+            if (keys[k].second >= 0 && it != sided.end()) xPartner[k] = nF + it->second;
+        }
+    }
+    const label nX = static_cast<label>(xOwner.size());
+    const label nT = nF + nX;
+    // Extra wall seeds are faces nT.. (owned by their poly face's cell; only
+    // ever changed faces of the first sweep, in no cell's face list).
+    const label nE = extraSeeds ? static_cast<label>(extraSeeds->face.size()) : 0;
+    const auto ownerOf = [&](label f) {
+        return f < nF   ? mesh.owner[f]
+               : f < nT ? xOwner[static_cast<std::size_t>(f - nF)]
+                        : mesh.owner[extraSeeds->face[static_cast<std::size_t>(f - nT)]];
+    };
 
     // Faces of each cell in OpenFOAM primitiveMesh::cells() order: the faces
-    // it owns, then those it neighbours, each in face order.
-    std::vector<label> cOff(static_cast<std::size_t>(nC) + 1, 0), cFaces(static_cast<std::size_t>(nF + nIn));
-    for (label f = 0; f < nF; ++f) ++cOff[mesh.owner[f] + 1];
+    // it owns, then those it neighbours, each in face order (stitched faces
+    // last).
+    std::vector<label> cOff(static_cast<std::size_t>(nC) + 1, 0), cFaces(static_cast<std::size_t>(nF + nIn + nX));
+    for (label f = 0; f < nT; ++f) ++cOff[ownerOf(f) + 1];
     for (label f = 0; f < nIn; ++f) ++cOff[mesh.neighbour[f] + 1];
     for (label c = 0; c < nC; ++c) cOff[c + 1] += cOff[c];
     {
         std::vector<label> fill(cOff.begin(), cOff.end() - 1);
         for (label f = 0; f < nF; ++f) cFaces[fill[mesh.owner[f]]++] = f;
         for (label f = 0; f < nIn; ++f) cFaces[fill[mesh.neighbour[f]]++] = f;
+        for (label f = nF; f < nT; ++f) cFaces[fill[ownerOf(f)]++] = f;
     }
 
     // FaceCellWave of wallPoint from the centres of the wall faces.
-    std::vector<WallPoint> faceInfo(static_cast<std::size_t>(nF + nX)), cellInfo(static_cast<std::size_t>(nC));
-    std::vector<char> faceChanged(static_cast<std::size_t>(nF + nX), 0), cellChanged(static_cast<std::size_t>(nC), 0);
+    std::vector<WallPoint> faceInfo(static_cast<std::size_t>(nT + nE)), cellInfo(static_cast<std::size_t>(nC));
+    std::vector<char> faceChanged(static_cast<std::size_t>(nT + nE), 0), cellChanged(static_cast<std::size_t>(nC), 0);
     std::vector<label> changedFaces, changedCells;
     std::vector<label> wallPatches;
+    // OpenFOAM v2412 cyclicACMI area fractions: a face with at most half of
+    // its area as wall is "more cyclic than wall": it seeds no distance,
+    // corrects no cell and takes no value across the AMI (patchWave,
+    // cellDistFuncs, FaceCellWave::handleAMICyclicPatches). v1912 has no
+    // such test.
+    const std::vector<scalar> areaFraction = io::v2412Dialect() ? acmiAreaFractions(mesh) : std::vector<scalar>{};
+    const auto moreCyclic = [&](label f) {
+        if (areaFraction.empty() || f < nIn) return false;
+        const scalar a = areaFraction[static_cast<std::size_t>(f - nIn)];
+        return a >= 0 && a <= scalar(0.5);
+    };
     for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
         const Patch& p = mesh.patches[pi];
         if (!isWallPatchType(p.type)) continue;
         wallPatches.push_back(static_cast<label>(pi));
         for (label f = p.start; f < p.start + p.size; ++f) {
+            if (moreCyclic(f)) continue;
             if (skipWallFaces && (*skipWallFaces)[static_cast<std::size_t>(f)]) continue;
             faceInfo[f].origin = Cf[f];
             faceInfo[f].distSqr = 0;
@@ -295,17 +347,16 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
             changedFaces.push_back(f);
         }
     }
-    for (label x = 0; x < nX; ++x) {
-        const std::size_t i = static_cast<std::size_t>(x), f = static_cast<std::size_t>(nF + x);
+    for (label x = 0; x < nE; ++x) {
+        const std::size_t i = static_cast<std::size_t>(x), f = static_cast<std::size_t>(nT + x);
         const label pf = extraSeeds->face[i];
         faceInfo[f].origin = extraSeeds->centre[i];
         faceInfo[f].distSqr = 0;
         faceInfo[f].normal = extraSeeds->area[i] / mag(extraSeeds->area[i]);
         if (wallData) faceInfo[f].data = (*wallData)[pf - nIn];
         faceChanged[f] = 1;
-        changedFaces.push_back(nF + x);
+        changedFaces.push_back(nT + x);
     }
-    const auto ownerOf = [&](label f) { return f < nF ? mesh.owner[f] : mesh.owner[extraSeeds->face[f - nF]]; };
     // Cyclic patches: partner patch and forward transform of each coupled
     // patch (FaceCellWave::handleCyclicPatches).
     struct CyclicPatch {
@@ -336,6 +387,24 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
     // cyclic's own faces: the wall point leaves the domain relative to the
     // neighbour face centre, is rotated, and enters relative to this face.
     auto handleCyclics = [&]() {
+        if (nX > 0) {
+            std::vector<std::pair<label, WallPoint>> sent;
+            for (label f : changedFaces) {
+                if (f < nF || f >= nT) continue;
+                const label to = xPartner[static_cast<std::size_t>(f - nF)];
+                if (to < 0) continue;
+                WallPoint w = faceInfo[f];
+                w.origin = Cf[to] + (w.origin - Cf[f]);
+                sent.emplace_back(to, w);
+            }
+            for (const auto& [f, w] : sent) {
+                if (faceInfo[f].sameOrigin(w)) continue;
+                if (faceInfo[f].update(Cf[f], w, yPlusCutOff) && !faceChanged[f]) {
+                    faceChanged[f] = 1;
+                    changedFaces.push_back(f);
+                }
+            }
+        }
         for (const CyclicPatch& cy : cyclics) {
             if (cy.ami) continue;
             const Patch& p = mesh.patches[cy.patch];
@@ -423,7 +492,7 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
                 if (x.valid()) received.emplace_back(f, x);
             }
             for (const auto& [f, w] : received) {
-                if (faceInfo[f].sameOrigin(w)) continue;
+                if (moreCyclic(f) || faceInfo[f].sameOrigin(w)) continue;
                 if (faceInfo[f].update(Cf[f], w, yPlusCutOff, direction) && !faceChanged[f]) {
                     faceChanged[f] = 1;
                     changedFaces.push_back(f);
@@ -601,7 +670,8 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
     // one combined patch in patch order (v2412 cellDistFuncs::
     // useCombinedWallPatch: neighbours and point faces across patches).
     std::vector<std::vector<label>> groups;
-    if (io::v2412Dialect() && io::useCombinedWallPatch()) {
+    const bool combinedWalls = io::v2412Dialect() && io::useCombinedWallPatch();
+    if (combinedWalls) {
         groups.emplace_back();
         for (label pi : wallPatches) {
             const Patch& p = mesh.patches[pi];
@@ -634,6 +704,7 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
         std::vector<label> nbrs;
         for (label i = 0; i < n; ++i) {
             const label f = faces[i];
+            if (moreCyclic(f)) continue;  // still a neighbour of the other faces
             nbrs.assign(1, i);
             for (label k = 0; k < mesh.faceSize(f); ++k)
                 for (label j : pointFaces[mesh.face(f)[k]]) nbrs.push_back(j);
@@ -644,18 +715,21 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
                 const scalar dj = faceDistance(mesh, faces[j], ctr[j], C[c]);
                 if (dj < dist) {
                     dist = dj;
-                    // v2412 correctBoundaryCells records the nearest face as
-                    // (own index + nearest index) in the combined wall patch
-                    // and reads the wave data of that MESH face: the normal
-                    // and data of wall cells come from that face.
-                    nearest = io::v2412Dialect() ? i + j : faces[j];
+                    // v2412 correctBoundaryCells (the combined wall patch)
+                    // records the nearest face as (own index + nearest
+                    // index) and reads the wave data of that MESH face: the
+                    // normal and data of wall cells come from that face.
+                    nearest = combinedWalls ? i + j : faces[j];
                 }
             }
             d.cells[c] = dist;
             // The normal comes from the cell's first wall face (OpenFOAM
             // keeps the first nearest face it records for a cell).
+            if (nearest >= nF) throw std::runtime_error("wall distance: nearest wall face index out of range");
             if (withNormals && !found[c]) d.normals[c] = faceInfo[nearest].normal;
-            if (wallData && !found[c]) d.data[c] = faceInfo[nearest].data;
+            if (wallData && !found[c]) {
+                d.data[c] = faceInfo[nearest].data;
+            }
             found[c] = 1;
         }
     }
@@ -665,6 +739,12 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
         for (const auto& faces : groups)
             for (label f : faces)
                 for (label k = 0; k < mesh.faceSize(f); ++k) wallPoint[mesh.face(f)[k]] = 1;
+        // The points of a face that is more cyclic than wall are no wall
+        // points (cellDistFuncs::correctBoundaryPointCells).
+        for (const auto& faces : groups)
+            for (label f : faces)
+                if (moreCyclic(f))
+                    for (label k = 0; k < mesh.faceSize(f); ++k) wallPoint[mesh.face(f)[k]] = 0;
         std::vector<std::vector<label>> pointCells(static_cast<std::size_t>(mesh.nPoints()));
         for (label c = 0; c < nC; ++c) {
             for (label k = cOff[c]; k < cOff[c + 1]; ++k) {
@@ -772,6 +852,10 @@ void EddyViscosity::updateNearWallDistance() {
     // fractions of the new stitch.
     if (wall_.of13 && !wall_.cellFraction.empty())
         setFoundationWallFractions(wall_, polyMesh_, U_.context().mesh(), false);
+}
+
+void EddyViscosity::acmiAreasChanged() {
+    if (wall_.faceWeight.size() > 0) updateAcmiWallWeights(wall_, polyMesh_);
 }
 
 void EddyViscosity::validateMapped() {
@@ -964,6 +1048,7 @@ void updateAcmiWallWeights(WallData& w, const PolyMesh& mesh) {
 
 void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, label nCorrections, WallDistance& d,
                                    const Couplings* ncc, const std::vector<char>* skipWallFaces,
+                                   const std::vector<scalar>* wallData, scalar yPlusCutOff,
                                    const ExtraWallSeeds* extraSeeds) {
     if (nCorrections <= 0) return;
     const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
@@ -1040,6 +1125,9 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
             if (diff < 0) return false;
             if (diff < kSmall || (x.distSqr > kSmall && diff / x.distSqr < scalar(0.01))) return false;
         }
+        // WallLocationYPlus::update: no change where y/y* reaches the cut-off.
+        if (wallData && yPlusCutOff > 0 && dd / (*wallData)[static_cast<std::size_t>(w.wall - nIn)] >= yPlusCutOff)
+            return false;
         x.distSqr = dist2;
         x.wall = w.wall;
         return true;
@@ -1116,8 +1204,24 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
     faceToCell();
     for (label c = 0; c < nC; ++c)
         if (cellInfo[c].valid()) d.cells[c] = std::sqrt(cellInfo[c].distSqr);
+    // The wall normal travels with the nearest wall face (WallLocationData
+    // of the face wave): the cells it reached take that face's unit normal.
+    if (d.normals.size() == static_cast<std::size_t>(nC))
+        for (label c = 0; c < nC; ++c)
+            if (cellInfo[c].valid() && cellInfo[c].wall < nF) {
+                const Vec3& a = geom.faceAreas[static_cast<std::size_t>(cellInfo[c].wall)];
+                d.normals[c] = a / mag(a);
+            }
+    if (wallData && d.data.size() == static_cast<std::size_t>(nC))
+        for (label c = 0; c < nC; ++c)
+            if (cellInfo[c].valid() && cellInfo[c].wall < nF)
+                d.data[c] = (*wallData)[static_cast<std::size_t>(cellInfo[c].wall - nIn)];
+    // OpenFOAM 13/14 add small (DBL_EPSILON; v1912 SMALL) to the face
+    // distances: the wall faces' y is small, which models such as
+    // LienCubicKE's fMu see.
+    const scalar faceSmall = sizeof(scalar) == 8 ? std::numeric_limits<scalar>::epsilon() : kSmall;
     for (label f = nIn; f < nF; ++f)
-        if (faceInfo[f].valid()) d.boundary[f - nIn] = std::sqrt(faceInfo[f].distSqr) + kSmall;
+        if (faceInfo[f].valid()) d.boundary[f - nIn] = std::sqrt(faceInfo[f].distSqr) + faceSmall;
     // y.correctBoundaryConditions(): the non-wall patches are zeroGradient,
     // so they take their cells' distance (coupled patches keep the wave's).
     for (const Patch& p : mesh.patches) {
@@ -1149,7 +1253,7 @@ std::vector<scalar> foundationNearWallDistance(const PolyMesh& mesh, const std::
 }
 
 #ifndef VELA_SINGLE_PRECISION
-WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres) {
+WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres, bool withNormals) {
     // patchDistMethods::exact (serial): the wall patches' faces triangulated
     // by face::triangles (patches in index order), the locally numbered
     // surface searched through triSurfaceSearch's octree for each cell
@@ -1185,6 +1289,7 @@ WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& ce
     WallDistance d;
     const std::size_t nC = cellCentres.size();
     d.cells.assign(nC, scalar(0));
+    if (withNormals) d.normals.assign(nC, Vec3{0, 0, 0});
     if (!lt.empty()) {
         ut::octree::Tree tree;
         tree.build(
@@ -1218,12 +1323,39 @@ WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& ce
                 });
             // (point::dist: mag(cc - nearest))
             if (idx >= 0) d.cells[c] = mag(best - cc);
+            if (idx >= 0 && withNormals) {
+                // triangle::unitNormal: 0.5 (b - a) ^ (c - a), normalised
+                // (zero below VSMALL).
+                const auto& f = lt[static_cast<std::size_t>(idx)];
+                const Vec3& a = lp[static_cast<std::size_t>(f[0])];
+                const Vec3 n =
+                    scalar(0.5) * cross(lp[static_cast<std::size_t>(f[1])] - a, lp[static_cast<std::size_t>(f[2])] - a);
+                const scalar mn = mag(n);
+                d.normals[c] = mn > scalar(1e-300) ? n / mn : Vec3{0, 0, 0};
+            }
         }
     }
     d.boundary.assign(static_cast<std::size_t>(nF - nIn), scalar(0));
     for (label f = nIn; f < nF; ++f)
         d.boundary[static_cast<std::size_t>(f - nIn)] =
             isWallFace[static_cast<std::size_t>(f)] ? scalar(1e-15) : d.cells[static_cast<std::size_t>(mesh.owner[f])];
+    if (withNormals) {
+        // wallDist n: the wall faces' unit normals (fixedValue), the cell
+        // value elsewhere (zeroGradient).
+        d.boundaryNormals.assign(static_cast<std::size_t>(nF - nIn), Vec3{});
+        for (label f = nIn; f < nF; ++f) {
+            Vec3 n;
+            if (isWallFace[static_cast<std::size_t>(f)]) {
+                Vec3 fc, fa;
+                faceCentreAndArea(mesh, f, fc, fa);
+                const scalar m = mag(fa);
+                n = Vec3{fa.x / m, fa.y / m, fa.z / m};
+            } else {
+                n = d.normals[static_cast<std::size_t>(mesh.owner[f])];
+            }
+            d.boundaryNormals[static_cast<std::size_t>(f - nIn)] = n;
+        }
+    }
     return d;
 }
 #endif

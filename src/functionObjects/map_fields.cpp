@@ -18,6 +18,7 @@
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/mesh/coupling.hpp"
+#include "vela/mesh/gather_mesh.hpp"
 #include "vela/mesh/mesh_to_mesh.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
@@ -28,94 +29,6 @@
 namespace vela::functionObjects {
 
 namespace fs = std::filesystem;
-
-namespace {
-
-// Decomposed runs: every processor's part of the mesh gathered as one
-// (disconnected) mesh: the cells in rank order; internal faces first, then
-// the faces of each non-processor patch in rank order (the patches keep
-// their indices), then every processor-patch face in one last patch (each
-// side owned by its own cell). The geometry is each processor's own.
-// Collective.
-void gatherMesh(const PolyMesh& m, const MeshGeometry& g, PolyMesh& out, MeshGeometry& go) {
-    label nPatches = 0;  // non-processor patches (the same list on every processor)
-    while (nPatches < static_cast<label>(m.patches.size()) &&
-           m.patches[static_cast<std::size_t>(nPatches)].type != "processor")
-        ++nPatches;
-    std::vector<label> head{m.nCells, m.nPoints(), m.nFaces(), m.nInternalFaces()};
-    for (label p = 0; p < nPatches; ++p) head.push_back(m.patches[static_cast<std::size_t>(p)].size);
-    const std::vector<label> heads = parallel::allGathervOf(head);
-    const std::size_t hs = head.size();
-    const int nr = parallel::nRanks();
-    std::vector<label> sizes(static_cast<std::size_t>(m.nFaces()));
-    for (label f = 0; f < m.nFaces(); ++f) sizes[static_cast<std::size_t>(f)] = m.faceSize(f);
-    const std::vector<Vec3> points = parallel::allGathervOf(m.points);
-    const std::vector<label> faceSizes = parallel::allGathervOf(sizes);
-    const std::vector<label> verts = parallel::allGathervOf(m.faceVertices);
-    const std::vector<label> owner = parallel::allGathervOf(m.owner);
-    const std::vector<label> neighbour = parallel::allGathervOf(m.neighbour);
-    const std::vector<Vec3> fc = parallel::allGathervOf(g.faceCentres), fa = parallel::allGathervOf(g.faceAreas);
-    go.cellCentres = parallel::allGathervOf(g.cellCentres);
-    go.cellVolumes = parallel::allGathervOf(g.cellVolumes);
-    // Per rank: first cell, point, face, internal face and vertex.
-    std::vector<std::size_t> c0(nr + 1, 0), p0(c0), f0(c0), i0(c0), v0(c0);
-    for (int r = 0; r < nr; ++r) {
-        const label* h = &heads[hs * static_cast<std::size_t>(r)];
-        c0[r + 1] = c0[r] + static_cast<std::size_t>(h[0]);
-        p0[r + 1] = p0[r] + static_cast<std::size_t>(h[1]);
-        f0[r + 1] = f0[r] + static_cast<std::size_t>(h[2]);
-        i0[r + 1] = i0[r] + static_cast<std::size_t>(h[3]);
-        std::size_t nv = 0;
-        for (std::size_t f = f0[r]; f < f0[r + 1]; ++f) nv += static_cast<std::size_t>(faceSizes[f]);
-        v0[r + 1] = v0[r] + nv;
-    }
-    std::vector<std::size_t> vStart(f0[nr] + 1, 0);  // gathered face -> first vertex
-    for (std::size_t f = 0; f < f0[nr]; ++f) vStart[f + 1] = vStart[f] + static_cast<std::size_t>(faceSizes[f]);
-    out = PolyMesh{};
-    out.points = points;
-    out.nCells = static_cast<label>(c0[nr]);
-    out.faceOffsets.push_back(0);
-    auto addFace = [&](int r, std::size_t f) {  // f: gathered face index of rank r
-        for (std::size_t k = vStart[f]; k < vStart[f + 1]; ++k)
-            out.faceVertices.push_back(verts[k] + static_cast<label>(p0[r]));
-        out.faceOffsets.push_back(static_cast<label>(out.faceVertices.size()));
-        out.owner.push_back(owner[f] + static_cast<label>(c0[r]));
-        go.faceCentres.push_back(fc[f]);
-        go.faceAreas.push_back(fa[f]);
-    };
-    for (int r = 0; r < nr; ++r) {
-        for (std::size_t i = 0; i < i0[r + 1] - i0[r]; ++i) {
-            addFace(r, f0[r] + i);
-            out.neighbour.push_back(neighbour[i0[r] + i] + static_cast<label>(c0[r]));
-        }
-    }
-    for (label p = 0; p < nPatches; ++p) {
-        Patch q = m.patches[static_cast<std::size_t>(p)];
-        q.start = out.nFaces();
-        for (int r = 0; r < nr; ++r) {
-            const label* h = &heads[hs * static_cast<std::size_t>(r)];
-            label start = h[3];
-            for (label k = 0; k < p; ++k) start += h[4 + k];
-            for (label k = 0; k < h[4 + p]; ++k) addFace(r, f0[r] + static_cast<std::size_t>(start + k));
-        }
-        q.size = out.nFaces() - q.start;
-        out.patches.push_back(std::move(q));
-    }
-    Patch proc;
-    proc.name = "processorFaces";
-    proc.type = "processor";
-    proc.start = out.nFaces();
-    for (int r = 0; r < nr; ++r) {
-        const label* h = &heads[hs * static_cast<std::size_t>(r)];
-        label start = h[3];
-        for (label k = 0; k < nPatches; ++k) start += h[4 + k];
-        for (label f = start; f < h[2]; ++f) addFace(r, f0[r] + static_cast<std::size_t>(f));
-    }
-    proc.size = out.nFaces() - proc.start;
-    out.patches.push_back(std::move(proc));
-}
-
-}  // namespace
 
 MapFields::MapFields(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
@@ -184,6 +97,32 @@ MapFields::MapFields(Host& host, std::string name, const io::Dictionary& dict)
     }
     // Each cell of the mapped region from the cells of this mesh it overlaps.
     cells_ = cellOverlapVolumes(tgt, gt, src, gs);
+    // The region with the mapped fields for the function objects after this
+    // one (serial runs; v2412 stores them in the region's registry).
+    if (!par && !host.mappedRegions.count(region_)) {
+        auto mr = std::make_shared<MappedRegion>();
+        mr->polyMesh = std::make_unique<PolyMesh>(targetMesh_);
+        mr->mesh = std::make_unique<FvMesh>(*mr->polyMesh);
+        mr->ctx = std::make_unique<fv::FvContext>(*mr->mesh);
+        mr->schemes = std::make_unique<fv::FvSchemes>(mr->schemesDict);
+        RegionHost::Region r;
+        r.name = region_;
+        r.mesh = mr->polyMesh.get();
+        r.context = mr->ctx.get();
+        r.schemes = mr->schemes.get();
+        MappedRegion* raw = mr.get();
+        r.scalar = [raw](const std::string& n) -> const fv::volScalarField* {
+            const auto it = raw->scalars.find(n);
+            return it == raw->scalars.end() ? nullptr : it->second.get();
+        };
+        r.vector = [raw](const std::string& n) -> const fv::volVectorField* {
+            const auto it = raw->vectors.find(n);
+            return it == raw->vectors.end() ? nullptr : it->second.get();
+        };
+        mr->host = std::make_unique<RegionHost>(host, std::move(r));
+        host.mappedRegions[region_] = mr;
+    }
+    mapped_ = host.mappedRegions.count(region_) ? host.mappedRegions[region_] : nullptr;
     if (corrected_) {
         for (const Vec3& c : gs.cellCentres)
             srcCentres_.insert(srcCentres_.end(), {double(c.x), double(c.y), double(c.z)});
@@ -316,7 +255,10 @@ io::FieldData MapFields::map(const fv::VolField<T>& f, int nc) const {
     }
     double x[3];
     for (label c = 0; c < tgtCells_; ++c) {
+        // OpenFOAM's meshToMesh: weights normalised by their sum first, then
+        // the weighted values summed (exact for a single overlap).
         double vs = 0, acc[3] = {0, 0, 0};
+        for (label k = cells_.offsets[c]; k < cells_.offsets[c + 1]; ++k) vs += cells_.amounts[k];
         for (label k = cells_.offsets[c]; k < cells_.offsets[c + 1]; ++k) {
             const std::size_t j = static_cast<std::size_t>(cells_.items[k]);
             comps(in[j], x);
@@ -333,12 +275,11 @@ io::FieldData MapFields::map(const fv::VolField<T>& f, int nc) const {
                     x[0] += dx[0] * G.x + dx[1] * G.y + dx[2] * G.z;
                 }
             }
-            const double w = cells_.amounts[k];
-            vs += w;
+            const double w = cells_.amounts[k] / vs;
             for (int j = 0; j < nc; ++j) acc[j] += w * x[j];
         }
         if (vs > 0)
-            for (int j = 0; j < nc; ++j) d.internal[static_cast<std::size_t>(c) * nc + j] = acc[j] / vs;
+            for (int j = 0; j < nc; ++j) d.internal[static_cast<std::size_t>(c) * nc + j] = acc[j];
     }
     // Processor patches: the mapped values of the cells across them.
     std::vector<Vec3> across;
@@ -421,6 +362,14 @@ void MapFields::run(bool doWrite) {
             continue;
         }
         done.push_back(name);
+        if (mapped_) {
+            if (scalarField(name))
+                mapped_->scalars[name] =
+                    std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(*mapped_->ctx, d));
+            else
+                mapped_->vectors[name] =
+                    std::make_unique<fv::volVectorField>(solvers::makeVolField<Vec3>(*mapped_->ctx, d));
+        }
         if (doWrite && host_.writeTime()) {
             const io::Case& c = host_.caseRef();
             const fs::path dir = fs::path(c.dataDir()) / host_.timeName() / region_;

@@ -242,8 +242,9 @@ The LDU matrix's off-diagonal addressing follows the same pattern.
 
 Double precision by default. Consumer GPUs (RTX series) have roughly 1/64-rate
 FP64, data-centre GPUs (A100, H100) roughly 1/2 rate; performance work should
-be measured on both. Mixed precision (for example FP32 preconditioners inside
-an FP64 Krylov solve) is planned as an option, not a default.
+be measured on both. Mixed precision is an option, not a default: `mixedPrecision yes;` in a GAMG
+solver runs its V-cycle in FP32 inside the FP64 Krylov solve
+([numerics.md](numerics.md)).
 
 ## Testing
 

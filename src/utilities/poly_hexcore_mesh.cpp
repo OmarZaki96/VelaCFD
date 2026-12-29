@@ -20,12 +20,16 @@
 // name for a single region); the box faces are patches xMin ... zMax.
 #include "vela/utilities/poly_hexcore_mesh.hpp"
 
+#if __has_include(<malloc.h>)
+#include <malloc.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -42,6 +46,7 @@
 #include "mesh_cleanup.hpp"
 #include "meshed_surface_io.hpp"
 #include "poly_hexcore_core.hpp"
+#include "poly_hexcore_from_snappy.hpp"
 #include "tri_surface_io.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -331,8 +336,20 @@ TriSurfaceData analyticSurface(const io::Dictionary& geom, const io::Dictionary&
     };
     if (t == "sphere" || t == "searchableSphere") {
         const D3 o = g.found("origin") ? getPoint(g, "origin") : getPoint(g, "centre");
-        const double r = g.get<double>("radius");
-        if (g.found("radii")) io::refuse(kTool, "geometry " + key + ": spheroids (radii)");
+        // radius r, or (rx ry rz) for a spheroid (OpenFOAM v2412).
+        D3 rk{0, 0, 0};
+        if (g.found("radii")) {
+            rk = getPoint(g, "radii");
+        } else {
+            const io::TokenList& rt = g.lookupStream("radius");
+            if (rt.size() == 1) {
+                const double r1 = g.get<double>("radius");
+                rk = {r1, r1, r1};
+            } else {
+                rk = getPoint(g, "radius");
+            }
+        }
+        const double r = std::max({rk[0], rk[1], rk[2]});
         // Icosahedron, each triangle split in four until short enough.
         const double a = (1 + std::sqrt(5.0)) / 2;
         std::vector<D3> v = {{-1, a, 0},  {1, a, 0},  {-1, -a, 0}, {1, -a, 0}, {0, -1, a},  {0, 1, a},
@@ -363,7 +380,7 @@ TriSurfaceData analyticSurface(const io::Dictionary& geom, const io::Dictionary&
             }
             f.swap(f2);
         }
-        for (const D3& x : v) addPoint(add(o, mul(r, x)));
+        for (const D3& x : v) addPoint(add(o, D3{rk[0] * x[0], rk[1] * x[1], rk[2] * x[2]}));
         s.faces = f;
     } else if (t == "box" || t == "searchableBox") {
         const D3 lo = getPoint(g, "min"), hi = getPoint(g, "max");
@@ -513,7 +530,9 @@ TriSurfaceData analyticSurface(const io::Dictionary& geom, const io::Dictionary&
             // Coordinate system: origin, and e1/e3 (or e1/e2, e2/e3) given
             // directly or in a rotation { type axesRotation; } dictionary.
             D3 org{0, 0, 0}, ax[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-            if (const io::Dictionary* tr = inst.findDict("transform")) {
+            if (const io::Dictionary* tr0 = inst.findDict("transform")) {
+                // OpenFOAM 13 nests it: transform { coordinateSystem { ... } }.
+                const io::Dictionary* tr = tr0->findDict("coordinateSystem") ? tr0->findDict("coordinateSystem") : tr0;
                 if (tr->found("origin")) org = getPoint(*tr, "origin");
                 const io::Dictionary* rot =
                     tr->findDict("rotation") ? tr->findDict("rotation") : tr->findDict("coordinateRotation");
@@ -651,6 +670,13 @@ struct Triangle {
     // Layered triangles of the offset surface: +1 / -1 where the fluid is
     // on the side the normal points to / away from (0: unknown).
     signed char fluidSide = 0;
+    // Layered with mitred corners (layerControls mitreEdges): its convex
+    // edges stay sharp in the cut.
+    bool mitred = false;
+    // With mitreFlatSpan: bit k set where corner p[k] was mitred; then only
+    // edges with both ends mitred stay sharp.
+    unsigned char mitredCorners = 0;
+    bool mitreByCorner = false;
     // The refinement surface it came from (its first triangle's index), or -1.
     int surface = -1;
     // Closed parts (triangles joined by shared corners, every edge used
@@ -735,25 +761,35 @@ public:
         out.clear();
         std::array<int, 3> a{}, b{};
         range(lo, hi, a, b);
+        // Triangles whose bounding box misses the box are dropped as they
+        // are gathered, so that only the few left are sorted. A bin's list
+        // is in increasing order already, so one bin needs no sort.
+        int nBins = 0;
         for (int k = a[2]; k <= b[2]; ++k)
             for (int j = a[1]; j <= b[1]; ++j)
                 for (int i = a[0]; i <= b[0]; ++i) {
                     const std::uint64_t key = bin(i, j, k);
                     for (std::size_t h = slot(key); key_[h] != kEmpty; h = (h + 1) & mask_)
                         if (key_[h] == key) {
-                            out.insert(out.end(), tri_.begin() + static_cast<std::ptrdiff_t>(begin_[h]),
-                                       tri_.begin() + static_cast<std::ptrdiff_t>(end_[h]));
+                            const std::size_t n0 = out.size();
+                            for (std::size_t q = begin_[h]; q < end_[h]; ++q) {
+                                const Triangle& tr = tris_[static_cast<std::size_t>(tri_[q])];
+                                bool apart = false;
+                                for (int r = 0; r < 3; ++r) apart = apart || tr.lo[r] > hi[r] || tr.hi[r] < lo[r];
+                                if (!apart) out.push_back(tri_[q]);
+                            }
+                            nBins += out.size() > n0;
                             break;
                         }
                 }
-        std::sort(out.begin(), out.end());
-        out.erase(std::unique(out.begin(), out.end()), out.end());
+        if (nBins > 1) {
+            std::sort(out.begin(), out.end());
+            out.erase(std::unique(out.begin(), out.end()), out.end());
+        }
         std::size_t n = 0;
         for (int t : out) {
             const Triangle& tr = tris_[static_cast<std::size_t>(t)];
-            bool apart = false;
-            for (int q = 0; q < 3; ++q) apart = apart || tr.lo[q] > hi[q] || tr.hi[q] < lo[q];
-            if (!apart && triBoxOverlap(lo, hi, tr.p[0], tr.p[1], tr.p[2])) out[n++] = t;
+            if (triBoxOverlap(lo, hi, tr.p[0], tr.p[1], tr.p[2])) out[n++] = t;
         }
         out.resize(n);
     }
@@ -805,6 +841,92 @@ struct RefinementBox {
     int gapMode = 0;  // 0 mixed, 1 inside, 2 outside
 };
 
+// A refinement region on any closed shape, or any region in mode outside or
+// distance (snappyHexMesh's shells): cubes whose centre is inside (outside)
+// the shape go to `levels[0].second`; in mode distance, to the level of
+// the nearest distance band (distance, level) holding the centre.
+struct RefinementShell {
+    std::string name;
+    int mode = 0;                                // 0 inside, 1 outside, 2 distance
+    std::vector<std::pair<double, int>> levels;  // by distance, increasing
+    std::vector<Triangle> tris;
+    D3 lo{0, 0, 0}, hi{0, 0, 0};
+    std::unique_ptr<TriangleGrid> grid;
+    int maxLevel() const {
+        int m = 0;
+        for (const auto& dl : levels) m = std::max(m, dl.second);
+        return m;
+    }
+    // Inside by the parity of crossings along a ray towards +x (slightly
+    // tilted, off lattice planes and triangle edges).
+    bool inside(const D3& c, std::vector<int>& hits) const {
+        for (int k = 0; k < 3; ++k)
+            if (c[k] < lo[k] || c[k] > hi[k]) return false;
+        const double len = hi[0] - c[0] + 1e-6 * (hi[0] - lo[0]) + 1e-300;
+        const D3 dv{len, 3.7e-4 * len, 1.9e-4 * len};
+        const D3 e = add(c, dv);
+        D3 ql, qh;
+        for (int k = 0; k < 3; ++k) {
+            ql[k] = std::min(c[k], e[k]);
+            qh[k] = std::max(c[k], e[k]);
+        }
+        grid->query(ql, qh, hits);
+        int n = 0;
+        for (int t : hits) {
+            const Triangle& tr = tris[static_cast<std::size_t>(t)];
+            const D3 e1 = sub(tr.p[1], tr.p[0]), e2 = sub(tr.p[2], tr.p[0]);
+            const D3 pv = cross(dv, e2);
+            const double det = dot(e1, pv);
+            if (std::abs(det) < 1e-300) continue;
+            const double inv = 1.0 / det;
+            const D3 tv = sub(c, tr.p[0]);
+            const double u = dot(tv, pv) * inv;
+            if (u < 0 || u > 1) continue;
+            const D3 qv = cross(tv, e1);
+            const double v = dot(dv, qv) * inv;
+            if (v < 0 || u + v > 1) continue;
+            const double sp = dot(e2, qv) * inv;
+            if (sp > 0 && sp <= 1) ++n;
+        }
+        return n % 2 == 1;
+    }
+    // Distance from c to the surface, if below `reach` (else `reach`).
+    double distance(const D3& c, double reach, std::vector<int>& hits) const {
+        D3 ql, qh;
+        for (int k = 0; k < 3; ++k) {
+            if (c[k] < lo[k] - reach || c[k] > hi[k] + reach) return reach;
+            ql[k] = c[k] - reach;
+            qh[k] = c[k] + reach;
+        }
+        grid->query(ql, qh, hits);
+        double best = reach * reach;
+        for (int t : hits) {
+            const Triangle& tr = tris[static_cast<std::size_t>(t)];
+            const D3 d = sub(closestOnTriangle(c, tr.p[0], tr.p[1], tr.p[2]), c);
+            best = std::min(best, dot(d, d));
+        }
+        return std::sqrt(best);
+    }
+};
+
+// A refinement region's (distance, level) bands: `levels ((d l) ...)`, or
+// `level l` (mode inside or outside: any distance).
+std::vector<std::pair<double, int>> shellLevels(const io::Dictionary& d, const std::string& where) {
+    std::vector<std::pair<double, int>> out;
+    if (d.found("levels")) {
+        std::vector<double> v;
+        for (const io::Token& t : d.lookupStream("levels"))
+            if (t.isNumber()) v.push_back(t.number());
+        if (v.empty() || v.size() % 2) throw std::runtime_error(where + ": levels must be ((distance level) ...)");
+        for (std::size_t i = 0; i + 1 < v.size(); i += 2)
+            out.emplace_back(v[i], static_cast<int>(std::lround(v[i + 1])));
+    } else {
+        out.emplace_back(1e300, static_cast<int>(std::lround(d.get<double>("level"))));
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 std::array<int, 2> readLevel(const io::Dictionary& d, const std::string& where) {
     const std::vector<double> l = d.get<std::vector<double>>("level");
     if (l.size() != 2) throw std::runtime_error(where + ": level must be (min max)");
@@ -823,6 +945,91 @@ std::array<int, 2> readLevel(const io::Dictionary& d, const std::string& where) 
 // share edges form one cell (a cube can hold several). The same lattice
 // points and crossings give the same runs on both sides of a shared piece,
 // so the mesh stays conformal.
+
+// A face's point loop with room for six points in place: the cut makes
+// tens of millions of faces, nearly all with six points or fewer, and a
+// heap block for each (with the gaps freeing them leaves) was most of the
+// cut's memory.
+class FaceLoop {
+public:
+    static constexpr std::uint32_t kInline = 6;
+    FaceLoop() = default;
+    FaceLoop(const std::vector<label>& v) { assign(v.data(), v.data() + v.size()); }
+    FaceLoop(std::initializer_list<label> v) { assign(v.begin(), v.end()); }
+    FaceLoop(const FaceLoop& o) { assign(o.begin(), o.end()); }
+    FaceLoop(FaceLoop&& o) noexcept { take(o); }
+    FaceLoop& operator=(const FaceLoop& o) {
+        if (this != &o) assign(o.begin(), o.end());
+        return *this;
+    }
+    FaceLoop& operator=(FaceLoop&& o) noexcept {
+        if (this != &o) {
+            release();
+            take(o);
+        }
+        return *this;
+    }
+    FaceLoop& operator=(const std::vector<label>& v) {
+        assign(v.data(), v.data() + v.size());
+        return *this;
+    }
+    ~FaceLoop() { release(); }
+    explicit operator std::vector<label>() const { return std::vector<label>(begin(), end()); }
+    std::size_t size() const { return n_; }
+    bool empty() const { return n_ == 0; }
+    label* data() { return heap_ ? heap_ : buf_; }
+    const label* data() const { return heap_ ? heap_ : buf_; }
+    label* begin() { return data(); }
+    label* end() { return data() + n_; }
+    const label* begin() const { return data(); }
+    const label* end() const { return data() + n_; }
+    label& operator[](std::size_t i) { return data()[i]; }
+    const label& operator[](std::size_t i) const { return data()[i]; }
+    label& front() { return data()[0]; }
+    const label& front() const { return data()[0]; }
+    label& back() { return data()[n_ - 1]; }
+    const label& back() const { return data()[n_ - 1]; }
+    void clear() { n_ = 0; }
+    void reserve(std::size_t n) {
+        if (n <= cap()) return;
+        label* h = new label[n];
+        std::copy(begin(), end(), h);
+        delete[] heap_;
+        heap_ = h;
+        cap_ = static_cast<std::uint32_t>(n);
+    }
+    void push_back(label x) {
+        if (n_ == cap()) reserve(2 * cap());
+        data()[n_++] = x;
+    }
+    template <class It>
+    void assign(It b, It e) {
+        n_ = 0;
+        reserve(static_cast<std::size_t>(std::distance(b, e)));
+        for (; b != e; ++b) data()[n_++] = *b;
+    }
+
+private:
+    std::size_t cap() const { return heap_ ? cap_ : kInline; }
+    void release() {
+        delete[] heap_;
+        heap_ = nullptr;
+        cap_ = 0;
+        n_ = 0;
+    }
+    void take(FaceLoop& o) {
+        n_ = o.n_;
+        cap_ = o.cap_;
+        heap_ = o.heap_;
+        if (!heap_) std::copy(o.buf_, o.buf_ + n_, buf_);
+        o.heap_ = nullptr;
+        o.cap_ = 0;
+        o.n_ = 0;
+    }
+    label buf_[kInline];
+    std::uint32_t n_ = 0, cap_ = 0;
+    label* heap_ = nullptr;
+};
 
 struct LatticeKeyHash {
     std::size_t operator()(const mesher::Lattice& p) const {
@@ -843,8 +1050,10 @@ struct CutStats {
     std::set<mesher::Lattice> unsnap;  // on points of cubes that could not be cut
     std::size_t pockets = 0, splitWalls = 0, cutCubes = 0, cutCells = 0, wallFaces = 0, dropped = 0, broken = 0,
                 unmatched = 0, merged = 0, agglomerated = 0, joined = 0, sheetWalls = 0, sheetSnapped = 0,
-                invertedWalls = 0, cornerSnapped = 0, skewJoined = 0, skewMerged = 0, sheetFallback = 0,
-                featurePoints = 0, featureSplits = 0;
+                invertedWalls = 0, cornerSnapped = 0, cornerCells = 0, skewJoined = 0, skewMerged = 0,
+                sheetFallback = 0, sheetWallSplits = 0, featurePoints = 0, featureSplits = 0, tangentSides = 0,
+                zoneMerged = 0;
+    std::vector<long> splitLeaves;  // cubes split in two along a corner
 };
 
 // Crossings of the segment a-b with the surface: parameters t in (0, 1)
@@ -945,11 +1154,53 @@ bool joinFaces(const std::vector<Face>& faces, const std::vector<std::size_t>& i
     return out.size() == next.size();
 }
 
+// The uncut face neighbours of each uncut cube (none for a cut one):
+// those of cube l are nbList[nbBegin[l] .. nbBegin[l + 1]). The octree
+// lookups are most of a flood's work, so they are made on all threads.
+void uncutNeighbours(const mesher::Octree& tree, const std::vector<char>& cut, std::vector<std::uint32_t>& nbBegin,
+                     std::vector<std::uint32_t>& nbList) {
+    const std::size_t nLeaves = tree.size();
+    nbBegin.assign(nLeaves + 1, 0);
+    nbList.clear();
+    {
+        constexpr std::size_t kChunks = 64;
+        std::vector<std::vector<std::uint32_t>> part(kChunks);
+#pragma omp parallel for schedule(dynamic, 1)
+        for (long long ch = 0; ch < static_cast<long long>(kChunks); ++ch) {
+            const std::size_t l0 = nLeaves * static_cast<std::size_t>(ch) / kChunks;
+            const std::size_t l1 = nLeaves * static_cast<std::size_t>(ch + 1) / kChunks;
+            std::vector<std::size_t> nb;
+            auto& mine = part[static_cast<std::size_t>(ch)];
+            for (std::size_t l = l0; l < l1; ++l) {
+                if (!cut[l])
+                    for (int d = 0; d < 6; ++d) {
+                        tree.neighbours(l, d, nb);
+                        for (std::size_t n : nb)
+                            if (!cut[n]) mine.push_back(static_cast<std::uint32_t>(n));
+                    }
+                nbBegin[l + 1] = static_cast<std::uint32_t>(mine.size());
+            }
+        }
+        std::vector<std::size_t> start(kChunks + 1, 0);
+        for (std::size_t ch = 0; ch < kChunks; ++ch) start[ch + 1] = start[ch] + part[ch].size();
+        nbList.resize(start[kChunks]);
+#pragma omp parallel for schedule(dynamic, 1)
+        for (long long ch = 0; ch < static_cast<long long>(kChunks); ++ch) {
+            const auto c = static_cast<std::size_t>(ch);
+            const std::size_t l0 = nLeaves * c / kChunks, l1 = nLeaves * (c + 1) / kChunks;
+            for (std::size_t l = l0; l < l1; ++l) nbBegin[l + 1] += static_cast<std::uint32_t>(start[c]);
+            std::copy(part[c].begin(), part[c].end(), nbList.begin() + static_cast<std::ptrdiff_t>(start[c]));
+            std::vector<std::uint32_t>().swap(part[c]);
+        }
+    }
+}
+
 PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, long seed, TriangleGrid& grid,
                      const std::vector<Triangle>& tris, const std::vector<std::string>& patchNames,
                      const std::vector<std::string>& patchTypes, double clampFraction, double snapFraction,
                      double minVolumeFraction, int wallFanPoints, const std::set<mesher::Lattice>& noSnap,
-                     CutStats& stats, std::vector<double>& cellSize, double featureAngle) {
+                     CutStats& stats, std::vector<double>& cellSize, double featureAngle,
+                     const std::set<long>& noCornerSplit) {
     static const bool timing = std::getenv("VELA_PHC_TIMING") != nullptr;
     auto tPrev = std::chrono::steady_clock::now();
     // Patches of zone surfaces: their walls are joined in pairs at the end,
@@ -1016,7 +1267,23 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             // On a layered offset surface, not where the solid is convex
             // (the fluid wraps round the edge): the wall there stays one
             // face, and a bent one keeps the layer columns from forming.
-            if (t1.fluidSide != 0 && t2.fluidSide != 0) {
+            const auto& ek = e.k;  // (a lambda cannot capture a structured binding before C++20)
+            auto mitredEdge = [&](const Triangle& tr) {
+                if (!tr.mitred) return false;
+                if (!tr.mitreByCorner) return true;
+                int n = 0;
+                for (int k = 0; k < 3; ++k)
+                    if ((tr.mitredCorners >> k & 1u) &&
+                        (tr.p[k] == D3{ek[0], ek[1], ek[2]} || tr.p[k] == D3{ek[3], ek[4], ek[5]}))
+                        ++n;
+                return n == 2;
+            };
+            // With mitreFlatSpan only the mitred (flat-sided) edges of the
+            // offset surface stay sharp, convex or not.
+            if (t1.fluidSide != 0 && t2.fluidSide != 0 && t1.mitreByCorner && t2.mitreByCorner &&
+                !(mitredEdge(t1) && mitredEdge(t2)))
+                continue;
+            if (t1.fluidSide != 0 && t2.fluidSide != 0 && !(mitredEdge(t1) && mitredEdge(t2))) {
                 const D3 n1f = mul(static_cast<double>(t1.fluidSide), unitNormal(t1));
                 D3 far = t2.p[0];
                 for (const D3& q : t2.p)
@@ -1068,7 +1335,11 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     std::vector<long> region(nLeaves, -1);
     std::vector<std::vector<std::size_t>> regionLeaves;
     {
-        std::vector<std::size_t> stack, nb;
+        // Uncut neighbours of each uncut cube, found on all threads, then
+        // the flood in order.
+        std::vector<std::uint32_t> nbBegin, nbList;
+        uncutNeighbours(tree, cut, nbBegin, nbList);
+        std::vector<std::size_t> stack;
         for (std::size_t l0 = 0; l0 < nLeaves; ++l0) {
             if (cut[l0] || region[l0] >= 0) continue;
             const long r = static_cast<long>(regionLeaves.size());
@@ -1079,13 +1350,12 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 const std::size_t l = stack.back();
                 stack.pop_back();
                 regionLeaves.back().push_back(l);
-                for (int d = 0; d < 6; ++d) {
-                    tree.neighbours(l, d, nb);
-                    for (std::size_t n : nb)
-                        if (!cut[n] && region[n] < 0) {
-                            region[n] = r;
-                            stack.push_back(n);
-                        }
+                for (std::uint32_t i = nbBegin[l]; i < nbBegin[l + 1]; ++i) {
+                    const std::size_t n = nbList[i];
+                    if (region[n] < 0) {
+                        region[n] = r;
+                        stack.push_back(n);
+                    }
                 }
             }
         }
@@ -1109,6 +1379,12 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     std::vector<char> edgeFromFirst;  // the edge was first seen from k.first
     {
         std::unordered_set<EdgeKey, EdgeKeyHash> seen;
+        std::size_t nSides = 0;
+        for (std::size_t l = 0; l < nLeaves; ++l)
+            for (const auto& pc : pieces[l]) nSides += pc.v.size();
+        seen.reserve(nSides / 2 + 1);  // most edges are on two pieces
+        edgeOrder.reserve(nSides / 2 + 1);
+        edgeFromFirst.reserve(nSides / 2 + 1);
         for (std::size_t l = 0; l < nLeaves; ++l)
             for (const auto& pc : pieces[l]) {
                 const std::size_t m = pc.v.size();
@@ -1142,6 +1418,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 if (sheetHere.size() == 1) edgeOneSheet[e] = sheetHere.front();
             }
         }
+        edgeT.reserve(nE);
         for (std::size_t e = 0; e < nE; ++e) {
             const EdgeKey& k = edgeOrder[e];
             edgeT.emplace(k, std::move(edgeTs[e]));
@@ -1171,6 +1448,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     // second seeds all regions with their class and spreads again.
     std::vector<signed char> regionClass(regionLeaves.size(), 0);
     regionClass[static_cast<std::size_t>(region[static_cast<std::size_t>(seed)])] = 1;
+    cls.reserve(adj.size());  // a class per point of the cut cubes
     std::vector<Lattice> queue;
     // Points spread from a fluid seed keep how many closed parts they are
     // inside (relative to the seed) and the parity of the open surfaces
@@ -1263,6 +1541,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     // (the mean of those crossings) and becomes an "on" point (class 2), so
     // no tiny wall faces or slivers are cut next to it.
     std::unordered_map<Lattice, D3, LatticeKeyHash> snapped;
+    const bool splitCorners = featureAngle > 0;  // with sharp edges: corner cubes split in two
     if (snapFraction > 0)
         for (const auto& [p, nbrs] : adj) {
             const auto cp = cls.find(p);
@@ -1414,6 +1693,13 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     std::unordered_map<label, Lattice> latOf;  // lattice point ids
     latticeId.reserve(nLeaves + nLeaves / 4);  // about one corner point per cube
     std::vector<char> isSheetPoint;            // on a sheet: crossings, sheet-snapped points
+    std::vector<char> isZoneCrossing;          // a sheet crossing of a zone surface
+    // Where a point not yet numbered goes, and whether it is snapped (1)
+    // or a sheet point (2), looked up with blockIds.
+    struct NewPoint {
+        D3 x;
+        char kind;
+    };
     auto latId = [&](const Lattice& p) {
         // Looked up first: emplace builds a node even when the key exists.
         if (const auto found = latticeId.find(p); found != latticeId.end()) return found->second;
@@ -1425,6 +1711,20 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             points.push_back(sp != snapped.end() ? sp->second : ss != sheetSnapped.end() ? ss->second : tree.point(p));
             pointOn.push_back(sp != snapped.end() || ss != sheetSnapped.end());
             if (ss != sheetSnapped.end()) {
+                isSheetPoint.resize(points.size(), 0);
+                isSheetPoint.back() = 1;
+            }
+        }
+        return it->second;
+    };
+    // latId for a point whose place was looked up beforehand.
+    auto latIdKnown = [&](const Lattice& p, const NewPoint& np) {
+        const auto [it, added] = latticeId.try_emplace(p, static_cast<label>(points.size()));
+        if (added) {
+            if (!edgeSheet.empty()) latOf.emplace(it->second, p);
+            points.push_back(np.x);
+            pointOn.push_back(np.kind != 0);
+            if (np.kind == 2) {
                 isSheetPoint.resize(points.size(), 0);
                 isSheetPoint.back() = 1;
             }
@@ -1496,21 +1796,88 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         const label id = static_cast<label>(points.size()) - 1;
         isSheetPoint.resize(points.size(), 0);
         isSheetPoint[static_cast<std::size_t>(id)] = 1;
+        if (zoneSheet) {
+            isZoneCrossing.resize(points.size(), 0);
+            isZoneCrossing[static_cast<std::size_t>(id)] = 1;
+        }
         sheetId.emplace(k, id);
         return id;
     };
     // The run with its sheet points inserted, cut in two along the chord
     // when it has exactly two.
+    std::map<std::pair<label, label>, label> chordSheetId;
+    std::vector<char> isChordSheet;  // sheet points on a run's closing chord (see sheetSplit)
+    auto chordSheetPoint = [&](label q) {
+        return static_cast<std::size_t>(q) < isChordSheet.size() && isChordSheet[static_cast<std::size_t>(q)];
+    };
+    std::vector<double> chordTs;
+    std::vector<int> chordHits;
+    std::vector<std::pair<double, int>> chordSheet;
+    // The sheet point where a sheet crosses the segment between two points
+    // (once), keyed by the two points; -1 if none.
+    auto chordSheetOn = [&](label a, label b) -> label {
+        const std::pair<label, label> key{std::min(a, b), std::max(a, b)};
+        auto it = chordSheetId.find(key);
+        if (it != chordSheetId.end()) return it->second;
+        label id = -1;
+        segmentCrossings(grid, tris, points[static_cast<std::size_t>(key.first)],
+                         points[static_cast<std::size_t>(key.second)], chordTs, chordHits, chordSheet);
+        // Zone surfaces only (a thin wall sheet keeps its cut as before).
+        if (chordSheet.size() == 1 && tris[static_cast<std::size_t>(chordSheet.front().second)].zone) {
+            const double t = std::clamp(chordSheet.front().first, clampFraction, 1.0 - clampFraction);
+            const D3 pa = points[static_cast<std::size_t>(key.first)];
+            const D3 pb = points[static_cast<std::size_t>(key.second)];
+            points.push_back(add(pa, mul(t, sub(pb, pa))));
+            pointOn.push_back(1);
+            id = static_cast<label>(points.size()) - 1;
+            isSheetPoint.resize(points.size(), 0);
+            isSheetPoint[static_cast<std::size_t>(id)] = 1;
+            isChordSheet.resize(points.size(), 0);
+            isChordSheet[static_cast<std::size_t>(id)] = 1;
+        }
+        chordSheetId.emplace(key, id);
+        return id;
+    };
     auto sheetSplit = [&](const std::vector<label>& r, std::vector<std::vector<label>>& out) {
         std::vector<label> v;
         std::vector<std::size_t> at;
         for (std::size_t i = 0; i < r.size(); ++i) {
             if (sheetPoint(r[i])) at.push_back(v.size());
             v.push_back(r[i]);
-            const label q = sheetOn(r[i], r[(i + 1) % r.size()]);
+            const label nx = r[(i + 1) % r.size()];
+            label q = sheetOn(r[i], nx);
+            // A lattice edge whose ends both snapped onto a wall (it runs
+            // along the wall) crossed by a sheet at its snapped position.
+            if (q < 0 && !edgeSheet.empty() && pointOn[static_cast<std::size_t>(r[i])] &&
+                pointOn[static_cast<std::size_t>(nx)] && !sheetPoint(r[i]) && !sheetPoint(nx) &&
+                (maybeSheetEnd(r[i]) || maybeSheetEnd(nx)) && latOf.count(r[i]) && latOf.count(nx))
+                q = chordSheetOn(r[i], nx);
             if (q >= 0) {
                 at.push_back(v.size());
                 v.push_back(q);
+            }
+        }
+        // One sheet point: where a wall also crosses the cube face (a zone
+        // surface that crosses a wall), the sheet leaves through the run's
+        // closing chord along the wall. That crossing becomes a sheet point
+        // too, keyed by the chord's ends so both cubes insert the same one.
+        if (at.size() < 2 && !edgeSheet.empty()) {
+            std::vector<label> w;
+            std::vector<std::size_t> atW;
+            for (std::size_t i = 0; i < v.size(); ++i) {
+                const label a = v[i], b = v[(i + 1) % v.size()];
+                if (sheetPoint(a)) atW.push_back(w.size());
+                w.push_back(a);
+                if (sheetPoint(a) || sheetPoint(b)) continue;
+                if (latOf.count(a) && latOf.count(b)) continue;  // a lattice edge: above
+                const label q = chordSheetOn(a, b);
+                if (q < 0) continue;
+                atW.push_back(w.size());
+                w.push_back(q);
+            }
+            if (atW.size() == 2) {
+                v = std::move(w);
+                at = std::move(atW);
             }
         }
         // Both halves need three points (two sheet points next to each
@@ -1871,6 +2238,17 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         bool sheet = false;  // a wall on a thin sheet
     };
     std::vector<std::vector<CellFace>> cellFaces;
+    // Corner splits of the leaf being built: on a whole cube face with one
+    // solid corner whose run bends through a sharp-edge point F (a convex
+    // corner of the solid crossing the face), the run is split from F to
+    // the face's opposite corner O, so the cube's cell can be split in two
+    // along the edge (two convex cells, each with a flat wall) instead of
+    // one cell with a wall bent across it.
+    struct CornerSplit {
+        label f, o;
+        Lattice oLat;
+    };
+    std::vector<CornerSplit> cornerSplits;
     std::unordered_map<RunKey, std::array<label, 2>, RunKeyHash> runCells;  // up to 2 cells (-1: none)
     auto pieceKey = [](std::size_t l, const mesher::Octree::Piece& pc) {
         if (pc.nbr < 0) return std::pair<long, long>{static_cast<long>(l), -1 - pc.boxFace};
@@ -1893,6 +2271,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             tree.facePieces(l, pcs);
         leafPieces = cut[l] ? lp : nullptr;
         leafReady = false;
+        cornerSplits.clear();
         for (const auto& pc : *lp) {
             const auto [ka, kb] = pieceKey(l, pc);
             const std::size_t m = pc.v.size();
@@ -1942,6 +2321,42 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             std::vector<std::vector<label>> split;
             for (const auto& r : runs) sheetSplit(r, split);
             if (!edgeSheet.empty()) insertSheetFeatures(ka, kb, pc, split);
+            if (splitCorners && split.size() == 1 && m == 4 && edgeSheet.empty()) {
+                int nSolid = 0, sAt = -1;
+                for (std::size_t i = 0; i < 4; ++i)
+                    if (c[i] == 0) {
+                        ++nSolid;
+                        sAt = static_cast<int>(i);
+                    }
+                std::vector<label>& r = split[0];
+                const std::size_t oAt4 = (static_cast<std::size_t>(sAt) + 2) % 4;
+                if (nSolid == 1 && c[oAt4] == 1 && r.size() >= 4 && featurePoint(r.back())) {
+                    const Lattice& oLat = pc.v[oAt4];
+                    const label o = latId(oLat);
+                    const auto oIt = std::find(r.begin(), r.end() - 1, o);
+                    const auto k = static_cast<std::size_t>(oIt - r.begin());
+                    // Both halves: O, F and at least one more point.
+                    if (oIt != r.end() - 1 && k >= 1 && r.size() - 1 - k >= 2) {
+                        const label f = r.back();
+                        std::vector<label> a(r.begin(), r.begin() + static_cast<std::ptrdiff_t>(k) + 1);
+                        a.push_back(f);
+                        std::vector<label> b(r.begin() + static_cast<std::ptrdiff_t>(k), r.end());
+                        auto keyOf = [&](const std::vector<label>& v) {
+                            label mn = std::numeric_limits<label>::max();
+                            for (label q : v)
+                                if (q != o && q != f) mn = std::min(mn, q);
+                            return mn;
+                        };
+                        const label ka2 = keyOf(a), kb2 = keyOf(b);
+                        polys.push_back(
+                            {std::move(a), {ka, kb, ka2}, pc.nbr < 0 ? pc.boxFace : -1, false, partial, anyFluid, l});
+                        polys.push_back(
+                            {std::move(b), {ka, kb, kb2}, pc.nbr < 0 ? pc.boxFace : -1, false, partial, anyFluid, l});
+                        if (cut[l]) cornerSplits.push_back({f, o, oLat});
+                        continue;
+                    }
+                }
+            }
             for (auto& r : split) {
                 const label mn = keyPoint(r);
                 polys.push_back(
@@ -1971,6 +2386,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     constexpr std::size_t kBlock = 1 << 16;
     std::vector<std::vector<mesher::Octree::Piece>> blockPcs(kBlock);
     std::vector<std::vector<label>> blockIds(kBlock);  // see the faces loop
+    std::vector<std::vector<NewPoint>> blockNew(kBlock);
     for (std::size_t l = 0; l < nLeaves; ++l) {
         if (l % kBlock == 0) {
             const std::size_t l0 = l, l1 = std::min(nLeaves, l + kBlock);
@@ -2040,6 +2456,20 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         bool broken = false;
         for (const auto& [p, b] : balance) broken = broken || b != 0;
         std::vector<CellFace> all = polys;
+        // A corner split on two opposite faces whose corners O are the two
+        // ends of one cube edge: the cell is split by the quad F F' O' O.
+        std::array<label, 4> quad{-1, -1, -1, -1};  // F_a, F_b, O_b, O_a
+        if (cornerSplits.size() == 2) {
+            const CornerSplit& sa = cornerSplits[0];
+            const CornerSplit& sb = cornerSplits[1];
+            int diff = 0;
+            for (int k = 0; k < 3; ++k) diff += sa.oLat[k] != sb.oLat[k];
+            if (diff == 1 && sa.f != sb.f && !noCornerSplit.count(static_cast<long>(l)))
+                quad = {sa.f, sb.f, sb.o, sa.o};
+        }
+        bool quadSplit = false;
+        // Wall lines where a zone surface ends on the wall (addWallSplit).
+        std::set<std::pair<label, label>> zoneWallLines;
         // A wall loop of more than wallFanPoints points is split into a fan
         // of triangles around its centre moved onto the surface, which
         // follows the surface inside the cube and keeps the faces planar.
@@ -2074,6 +2504,35 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         // edge between them, one face on each side.
         auto addWallSplit = [&](const std::vector<label>& loop) {
             std::vector<std::size_t> at;
+            // Two sheet points, one of them on a closing chord: the sheet
+            // crosses the wall face; it is split along the line between
+            // them, one face each side.
+            bool anyChord = false;
+            for (std::size_t i = 0; i < loop.size(); ++i)
+                if (sheetPoint(loop[i])) {
+                    at.push_back(i);
+                    anyChord = anyChord || chordSheetPoint(loop[i]);
+                }
+            // Or two crossings of a zone surface on the cube's edges: the
+            // zone ends on this wall (propeller's cylinder cap on the
+            // stem) and is closed along the same line.
+            auto zoneCrossing = [&](label q) {
+                return static_cast<std::size_t>(q) < isZoneCrossing.size() &&
+                       isZoneCrossing[static_cast<std::size_t>(q)];
+            };
+            const bool zoneEnds = at.size() == 2 && zoneCrossing(loop[at[0]]) && zoneCrossing(loop[at[1]]);
+            if ((anyChord || zoneEnds) && at.size() == 2 && at[1] - at[0] >= 2 && loop.size() - (at[1] - at[0]) >= 2) {
+                std::vector<label> a(loop.begin() + static_cast<std::ptrdiff_t>(at[0]),
+                                     loop.begin() + static_cast<std::ptrdiff_t>(at[1]) + 1);
+                std::vector<label> b(loop.begin() + static_cast<std::ptrdiff_t>(at[1]), loop.end());
+                b.insert(b.end(), loop.begin(), loop.begin() + static_cast<std::ptrdiff_t>(at[0]) + 1);
+                if (!anyChord) zoneWallLines.insert(std::minmax(loop[at[0]], loop[at[1]]));
+                ++stats.sheetWallSplits;
+                addWall(a);
+                addWall(b);
+                return;
+            }
+            at.clear();
             for (std::size_t i = 0; i < loop.size(); ++i)
                 if (featurePoint(loop[i])) at.push_back(i);
             if (at.size() != 2 || at[1] - at[0] < 2 || loop.size() - (at[1] - at[0]) < 2) {
@@ -2099,7 +2558,15 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             D3 ca, na, cb, nb;
             centreNormal(a, ca, na);
             centreNormal(b, cb, nb);
-            if (dot(na, sub(cb, ca)) >= 0 || dot(nb, sub(ca, cb)) >= 0) {
+            const bool byQuad = quad[0] >= 0 && !quadSplit &&
+                                ((loop[at[0]] == quad[0] && loop[at[1]] == quad[1]) ||
+                                 (loop[at[0]] == quad[1] && loop[at[1]] == quad[0]));
+            if (byQuad) {
+                quadSplit = true;  // the cell is split along the edge: both halves convex
+                addWall(a);
+                addWall(b);
+                return;
+            } else if (dot(na, sub(cb, ca)) >= 0 || dot(nb, sub(ca, cb)) >= 0) {
                 addWall(loop);
                 return;
             }
@@ -2148,6 +2615,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         }
         // Components: polygons sharing an edge (a sheet chord joins nothing
         // when the sheet cuts the cube through).
+        std::set<std::pair<label, label>> blocked;  // edges that join no polygons (the corner split)
         auto components = [&](bool splitSheets) {
             std::vector<std::size_t> parent(all.size());
             for (std::size_t i = 0; i < parent.size(); ++i) parent[i] = i;
@@ -2161,6 +2629,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 for (std::size_t k = 0; k < v.size(); ++k) {
                     const label p0 = v[k], p1 = v[(k + 1) % v.size()];
                     if (splitSheets && sheetPoint(p0) && sheetPoint(p1)) continue;
+                    if (!blocked.empty() && blocked.count({std::min(p0, p1), std::max(p0, p1)})) continue;
                     const auto a0 = static_cast<std::uint64_t>(std::min(p0, p1));
                     const auto b0 = static_cast<std::uint64_t>(std::max(p0, p1));
                     const auto [it, added] = edgeOwner.emplace((a0 << 32) | b0, i);
@@ -2176,9 +2645,13 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         auto sheetWalls = [&](std::vector<CellFace>& faces) {
             std::set<std::pair<label, label>> chords;
             for (const CellFace& f : faces) {
-                if (f.wall) continue;
                 for (std::size_t k = 0; k < f.v.size(); ++k) {
                     const label p0 = f.v[k], p1 = f.v[(k + 1) % f.v.size()];
+                    // On a wall face only the line across it that ends at a
+                    // chord sheet point (addWallSplit).
+                    if (f.wall && !(chordSheetPoint(p0) || chordSheetPoint(p1)) &&
+                        !zoneWallLines.count(std::minmax(p0, p1)))
+                        continue;
                     if (sheetPoint(p0) && sheetPoint(p1)) chords.emplace(p0, p1);
                 }
             }
@@ -2238,6 +2711,46 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 ++stats.sheetFallback;
             } else
                 stats.sheetWalls += walls;
+        }
+        if (comps.empty() && quadSplit) {
+            // Two cells, each closed by the quad.
+            auto edge = [](label a, label b) { return std::pair<label, label>{std::min(a, b), std::max(a, b)}; };
+            blocked = {edge(quad[0], quad[1]), edge(quad[1], quad[2]), edge(quad[2], quad[3]), edge(quad[3], quad[0])};
+            comps = components(false);
+            blocked.clear();
+            std::size_t nFluid = 0;
+            for (auto& [r, faces] : comps) {
+                (void)r;
+                bool fluid = false;
+                for (const CellFace& f : faces) fluid = fluid || (!f.wall && f.fluid);
+                nFluid += fluid;
+            }
+            if (comps.size() == 2 && nFluid == 2) {
+                const label mnq = *std::min_element(quad.begin(), quad.end());
+                for (auto& [r, faces] : comps) {
+                    (void)r;
+                    D3 cc{0, 0, 0};
+                    std::size_t n = 0;
+                    for (const CellFace& f : faces)
+                        for (label q : f.v) {
+                            cc = add(cc, points[static_cast<std::size_t>(q)]);
+                            ++n;
+                        }
+                    cc = mul(1.0 / static_cast<double>(n), cc);
+                    std::vector<label> qv(quad.begin(), quad.end());
+                    D3 qc{0, 0, 0}, qn{0, 0, 0};
+                    for (label q : qv) qc = add(qc, mul(0.25, points[static_cast<std::size_t>(q)]));
+                    for (std::size_t k = 0; k < 4; ++k)
+                        qn = add(qn, cross(sub(points[static_cast<std::size_t>(qv[k])], qc),
+                                           sub(points[static_cast<std::size_t>(qv[(k + 1) % 4])], qc)));
+                    if (dot(qn, sub(qc, cc)) < 0) std::reverse(qv.begin(), qv.end());
+                    faces.push_back(
+                        {std::move(qv), {static_cast<long>(l), static_cast<long>(l), mnq}, -1, false, false, true, l});
+                }
+                ++stats.cornerCells;
+                stats.splitLeaves.push_back(static_cast<long>(l));
+            } else
+                comps.clear();
         }
         if (comps.empty()) comps = components(false);
         for (auto& [r, faces] : comps) {
@@ -2458,7 +2971,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         return dot(tr.normal, n) < 0 ? tr.patch : tris[static_cast<std::size_t>(tr.twin)].patch;
     };
     struct OutFace {
-        std::vector<label> v;
+        FaceLoop v;
         label own, nei, patch;
     };
     std::vector<OutFace> out;
@@ -2485,11 +2998,19 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     // Ids of points already numbered, looked up here in
                     // parallel (-1: numbered below, in order).
                     auto& ids = blockIds[q - c0];
+                    auto& nw = blockNew[q - c0];
                     ids.clear();
+                    nw.clear();
                     for (const auto& pc : blockPcs[q - c0])
                         for (const Lattice& x : pc.v) {
                             const auto it = latticeId.find(x);
                             ids.push_back(it != latticeId.end() ? it->second : -1);
+                            if (it != latticeId.end()) continue;
+                            const auto sp = snapped.find(x);
+                            const auto ss = sheetSnapped.find(x);
+                            nw.push_back(sp != snapped.end()        ? NewPoint{sp->second, 1}
+                                         : ss != sheetSnapped.end() ? NewPoint{ss->second, 2}
+                                                                    : NewPoint{tree.point(x), 0});
                         }
                 }
             }
@@ -2509,7 +3030,8 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 }
             if (simple) {
                 const auto& ids = blockIds[static_cast<std::size_t>(c) % kBlock];
-                std::size_t at = 0;
+                const auto& nw = blockNew[static_cast<std::size_t>(c) % kBlock];
+                std::size_t at = 0, atNew = 0;
                 for (const auto& pc : pcs) {
                     const std::size_t at0 = at;
                     at += pc.v.size();
@@ -2517,12 +3039,15 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     if (pc.nbr >= 0) {
                         const label o = cellOfLeaf[static_cast<std::size_t>(pc.nbr)];
                         no = o >= 0 ? newCell[static_cast<std::size_t>(o)] : -1;
-                        if (no >= 0 && nc > no) continue;
+                        if (no >= 0 && nc > no) {
+                            for (std::size_t i = 0; i < pc.v.size(); ++i) atNew += ids[at0 + i] < 0 ? 1 : 0;
+                            continue;
+                        }
                     }
-                    std::vector<label> v;
+                    FaceLoop v;
                     v.reserve(pc.v.size());
                     for (std::size_t i = 0; i < pc.v.size(); ++i)
-                        v.push_back(ids[at0 + i] >= 0 ? ids[at0 + i] : latId(pc.v[i]));
+                        v.push_back(ids[at0 + i] >= 0 ? ids[at0 + i] : latIdKnown(pc.v[i], nw[atNew++]));
                     if (pc.nbr < 0)
                         out.push_back({std::move(v), nc, -1, pc.boxFace});
                     else
@@ -2562,30 +3087,58 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         }
         std::vector<CellFace>().swap(cellFaces[static_cast<std::size_t>(c)]);
     }
-    decltype(cellFaces)().swap(cellFaces);
-    decltype(runCells)().swap(runCells);
     // The lattice tables are not needed past the faces: freed here, so they
-    // do not add to the peak of the stages below.
+    // do not add to the peak of the stages below. Freeing millions of hash
+    // nodes is slow, so the tables are freed side by side.
     auto release = [](auto& x) { std::decay_t<decltype(x)>().swap(x); };
-    release(pieces);
-    release(blockPcs);
-    release(cls);
-    release(adj);
-    release(edgeT);
-    release(edgeSheet);
-    release(edgeOrder);
-    release(edgeFromFirst);
-    release(pointRegions);
-    release(regionPoints);
-    release(regionLeaves);
-    release(region);
-    release(latticeId);
-    release(crossId);
-    release(latOf);
-    release(snapped);
-    release(sheetSnapped);
-    release(uncutRuns);
-    release(runBegin);
+#pragma omp parallel sections
+    {
+#pragma omp section
+        release(cellFaces);
+#pragma omp section
+        release(runCells);
+#pragma omp section
+        release(pieces);
+#pragma omp section
+        release(blockPcs);
+#pragma omp section
+        release(cls);
+#pragma omp section
+        release(adj);
+#pragma omp section
+        release(edgeT);
+#pragma omp section
+        release(edgeSheet);
+#pragma omp section
+        release(edgeOrder);
+#pragma omp section
+        release(edgeFromFirst);
+#pragma omp section
+        release(pointRegions);
+#pragma omp section
+        release(regionPoints);
+#pragma omp section
+        release(regionLeaves);
+#pragma omp section
+        release(region);
+#pragma omp section
+        release(latticeId);
+#pragma omp section
+        release(crossId);
+#pragma omp section
+        release(latOf);
+#pragma omp section
+        release(snapped);
+#pragma omp section
+        release(sheetSnapped);
+#pragma omp section
+        release(uncutRuns);
+#pragma omp section
+        release(runBegin);
+    }
+#if defined(__GLIBC__)
+    malloc_trim(0);  // the tables above and the cells' face lists
+#endif
     stage("before Agglomeration");
     // Agglomeration. Per cell: whether it is a cut piece, and the volume of
     // a whole cube of its level.
@@ -2607,34 +3160,86 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             while (rep[static_cast<std::size_t>(c)] != c) c = rep[static_cast<std::size_t>(c)];
             return c;
         };
+        // New number of each old cell (the parents are only read, so the
+        // faces are renumbered in parallel).
         std::vector<label> renum(static_cast<std::size_t>(nCellsOut), -1);
         label n = 0;
         for (label c = 0; c < nCellsOut; ++c)
-            if (find(c) == c) renum[static_cast<std::size_t>(c)] = n++;
+            if (rep[static_cast<std::size_t>(c)] == c) renum[static_cast<std::size_t>(c)] = n++;
+#pragma omp parallel for schedule(static)
+        for (long long cc = 0; cc < static_cast<long long>(nCellsOut); ++cc)
+            if (rep[static_cast<std::size_t>(cc)] != cc)
+                renum[static_cast<std::size_t>(cc)] = renum[static_cast<std::size_t>(find(static_cast<label>(cc)))];
         std::vector<char> cut2(static_cast<std::size_t>(n), 0);
         std::vector<double> ref2(static_cast<std::size_t>(n), 0.0);
         for (label c = 0; c < nCellsOut; ++c) {
-            const auto r = static_cast<std::size_t>(renum[static_cast<std::size_t>(find(c))]);
+            const auto r = static_cast<std::size_t>(renum[static_cast<std::size_t>(c)]);
             cut2[r] = cut2[r] || isCut[static_cast<std::size_t>(c)];
             ref2[r] = std::max(ref2[r], refVol[static_cast<std::size_t>(c)]);
         }
-        std::size_t w = 0;
-        for (std::size_t i = 0; i < out.size(); ++i) {
-            OutFace& f = out[i];
-            const label o = renum[static_cast<std::size_t>(find(f.own))];
+        std::vector<char> inside(out.size(), 0);
+#pragma omp parallel for schedule(static)
+        for (long long ii = 0; ii < static_cast<long long>(out.size()); ++ii) {
+            OutFace& f = out[static_cast<std::size_t>(ii)];
+            const label o = renum[static_cast<std::size_t>(f.own)];
             if (f.nei >= 0) {
-                const label q = renum[static_cast<std::size_t>(find(f.nei))];
-                if (o == q) continue;  // now inside a merged cell
+                const label q = renum[static_cast<std::size_t>(f.nei)];
+                if (o == q) {  // now inside a merged cell
+                    inside[static_cast<std::size_t>(ii)] = 1;
+                    continue;
+                }
                 if (o > q) std::reverse(f.v.begin() + 1, f.v.end());
                 f.own = std::min(o, q);
                 f.nei = std::max(o, q);
             } else {
                 f.own = o;
             }
-            if (w != i) out[w] = std::move(f);
+        }
+        std::size_t w = 0;
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            if (inside[i]) continue;
+            if (w != i) out[w] = std::move(out[i]);
             ++w;
         }
         out.resize(w);
+        std::vector<char>().swap(inside);
+        // A merged cell's faces on one box side become one polygon where
+        // they share an edge, so a 2-D mesh keeps one face per cell on
+        // each empty side.
+        {
+            std::vector<int> nOld(static_cast<std::size_t>(n), 0);
+            for (label c = 0; c < nCellsOut; ++c) ++nOld[static_cast<std::size_t>(renum[static_cast<std::size_t>(c)])];
+            std::map<std::pair<label, label>, std::vector<std::size_t>> sides;
+            for (std::size_t i = 0; i < out.size(); ++i)
+                if (out[i].nei < 0 && out[i].patch < 6 && nOld[static_cast<std::size_t>(out[i].own)] > 1)
+                    sides[{out[i].own, out[i].patch}].push_back(i);
+            std::vector<char> gone(out.size(), 0);
+            std::size_t nGone = 0;
+            for (auto& [key, ids] : sides) {
+                for (bool joined = true; joined && ids.size() > 1;) {
+                    joined = false;
+                    for (std::size_t a = 0; a < ids.size() && !joined; ++a)
+                        for (std::size_t b = a + 1; b < ids.size() && !joined; ++b) {
+                            std::vector<label> jv;
+                            if (!joinFaces(out, std::vector<std::size_t>{ids[a], ids[b]}, jv)) continue;
+                            out[ids[a]].v = std::move(jv);
+                            gone[ids[b]] = 1;
+                            ++nGone;
+                            ids.erase(ids.begin() + static_cast<std::ptrdiff_t>(b));
+                            joined = true;
+                        }
+                }
+            }
+            if (nGone) {
+                std::size_t w2 = 0;
+                for (std::size_t i = 0; i < out.size(); ++i)
+                    if (!gone[i]) {
+                        if (w2 != i) out[w2] = std::move(out[i]);
+                        ++w2;
+                    }
+                out.resize(w2);
+            }
+        }
         isCut.swap(cut2);
         refVol.swap(ref2);
         nCellsOut = n;
@@ -2646,6 +3251,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         rep[static_cast<std::size_t>(std::max(a, b))] = std::min(a, b);
         return true;
     };
+    std::vector<char> isActive;  // per face of out, this pass
     for (int pass = 0; pass < 30; ++pass) {
         std::vector<label> rep(static_cast<std::size_t>(nCellsOut));
         for (label c = 0; c < nCellsOut; ++c) rep[static_cast<std::size_t>(c)] = c;
@@ -2660,9 +3266,13 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         // single loop), else the cells merge (a saddle split one piece into
         // two runs between the same cells).
         {
+            isActive.assign(out.size(), 0);
+#pragma omp parallel for schedule(static)
+            for (long long ii = 0; ii < static_cast<long long>(out.size()); ++ii)
+                isActive[static_cast<std::size_t>(ii)] = active(out[static_cast<std::size_t>(ii)]) ? 1 : 0;
             std::vector<std::pair<std::uint64_t, std::size_t>> keys;
             for (std::size_t i = 0; i < out.size(); ++i)
-                if (out[i].nei >= 0 && active(out[i]))
+                if (isActive[i] && out[i].nei >= 0)
                     keys.emplace_back((static_cast<std::uint64_t>(out[i].own) << 32) |
                                           static_cast<std::uint64_t>(static_cast<std::uint32_t>(out[i].nei)),
                                       i);
@@ -2689,22 +3299,27 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             std::size_t w = 0;
             for (std::size_t i = 0; i < out.size(); ++i)
                 if (!drop[i]) {
-                    if (w != i) out[w] = std::move(out[i]);
+                    if (w != i) {
+                        out[w] = std::move(out[i]);
+                        isActive[w] = isActive[i];
+                    }
                     ++w;
                 }
             out.resize(w);
+            isActive.resize(w);
         }
         // Small or inverted cut pieces merge into the neighbour they share
         // the largest face with.
         std::vector<std::size_t> act;
         for (std::size_t i = 0; i < out.size(); ++i)
-            if (active(out[i])) act.push_back(i);
+            if (isActive[i]) act.push_back(i);
         std::vector<D3> fc(act.size()), fa(act.size());
         std::vector<D3> cEst(static_cast<std::size_t>(nCellsOut), D3{0, 0, 0});
         std::vector<int> nf(static_cast<std::size_t>(nCellsOut), 0);
-        for (std::size_t j = 0; j < act.size(); ++j) {
-            const OutFace& f = out[act[j]];
-            const auto& v = f.v;
+#pragma omp parallel for schedule(static)
+        for (long long jj = 0; jj < static_cast<long long>(act.size()); ++jj) {
+            const auto j = static_cast<std::size_t>(jj);
+            const auto& v = out[act[j]].v;
             D3 avg{0, 0, 0};
             for (label q : v) avg = add(avg, points[static_cast<std::size_t>(q)]);
             avg = mul(1.0 / static_cast<double>(v.size()), avg);
@@ -2721,6 +3336,9 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             }
             fc[j] = wsum > 0 ? mul(1.0 / wsum, cen) : avg;
             fa[j] = area;
+        }
+        for (std::size_t j = 0; j < act.size(); ++j) {
+            const OutFace& f = out[act[j]];
             for (label c : {f.own, f.nei})
                 if (c >= 0) {
                     cEst[static_cast<std::size_t>(c)] = add(cEst[static_cast<std::size_t>(c)], fc[j]);
@@ -2812,7 +3430,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     // loop folding around a thin part of the surface) is split along a
     // diagonal into two faces whose pyramids are not, recursively.
     {
-        auto faceGeom = [&](const std::vector<label>& v, D3& fcOut, D3& faOut) {
+        auto faceGeom = [&](const auto& v, D3& fcOut, D3& faOut) {
             D3 avg{0, 0, 0};
             for (label q : v) avg = add(avg, points[static_cast<std::size_t>(q)]);
             avg = mul(1.0 / static_cast<double>(v.size()), avg);
@@ -2902,7 +3520,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 continue;
             }
             std::vector<std::vector<label>> parts;
-            if (!split(out[i].v, centre, parts)) {
+            if (!split(std::vector<label>(out[i].v), centre, parts)) {
                 badWallCells.insert(out[i].own);
                 continue;
             }
@@ -2954,6 +3572,84 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     badWallCells.insert(out[i].nei);
             }
             if (badWallCells.empty()) break;
+            // A cell whose only inverted faces are zone-surface walls (a
+            // merged piece along a sharp edge of a box zone, its tiny wall
+            // triangle facing back) is not dropped, which would leave a hole
+            // walled by the zone's faces: it merges with the cell across
+            // those walls, the walls going. (The zone then has a cell on
+            // both of its sides there, as where the cut kept a piece of it
+            // inside a cell.)
+            if (round < 3) {
+                std::map<label, std::vector<std::size_t>> invertedOf;
+                std::set<label> otherBad;
+                for (std::size_t i = 0; i < out.size(); ++i) {
+                    const bool ownBad = dot(fa[i], sub(fc[i], cc[static_cast<std::size_t>(out[i].own)])) <= 0;
+                    const bool neiBad =
+                        out[i].nei >= 0 && dot(fa[i], sub(fc[i], cc[static_cast<std::size_t>(out[i].nei)])) >= 0;
+                    const bool zoneWall = out[i].nei < 0 && zonePatch[static_cast<std::size_t>(out[i].patch)];
+                    if (ownBad) {
+                        if (zoneWall)
+                            invertedOf[out[i].own].push_back(i);
+                        else
+                            otherBad.insert(out[i].own);
+                    }
+                    if (neiBad) otherBad.insert(out[i].nei);
+                }
+                std::multimap<std::vector<label>, std::size_t> zoneFaceAt;
+                for (std::size_t i = 0; i < out.size(); ++i)
+                    if (out[i].nei < 0 && zonePatch[static_cast<std::size_t>(out[i].patch)]) {
+                        std::vector<label> key(out[i].v.begin(), out[i].v.end());
+                        std::sort(key.begin(), key.end());
+                        zoneFaceAt.emplace(std::move(key), i);
+                    }
+                std::vector<label> rep(static_cast<std::size_t>(nCellsOut));
+                for (label c = 0; c < nCellsOut; ++c) rep[static_cast<std::size_t>(c)] = c;
+                std::vector<char> gone(out.size(), 0), touched(static_cast<std::size_t>(nCellsOut), 0);
+                std::size_t nAcross = 0;
+                for (const auto& [c, faces] : invertedOf) {
+                    if (otherBad.count(c) || !badWallCells.count(c) || touched[static_cast<std::size_t>(c)]) continue;
+                    std::vector<std::pair<std::size_t, std::size_t>> pairs;
+                    for (std::size_t i : faces) {
+                        std::vector<label> key(out[i].v.begin(), out[i].v.end());
+                        std::sort(key.begin(), key.end());
+                        // The partner: the other side's wall on the same
+                        // points (sheet walls share their points).
+                        std::size_t partner = out.size();
+                        const auto range = zoneFaceAt.equal_range(key);
+                        for (auto it = range.first; it != range.second; ++it)
+                            if (it->second != i) partner = it->second;
+                        if (partner == out.size() || out[partner].own == c) {
+                            pairs.clear();
+                            break;
+                        }
+                        pairs.emplace_back(i, partner);
+                    }
+                    if (pairs.empty()) continue;
+                    bool free = true;
+                    for (const auto& [i, j] : pairs) free = free && !touched[static_cast<std::size_t>(out[j].own)];
+                    if (!free) continue;
+                    for (const auto& [i, j] : pairs) {
+                        gone[i] = gone[j] = 1;
+                        touched[static_cast<std::size_t>(out[j].own)] = 1;
+                        unite(rep, c, out[j].own);
+                    }
+                    touched[static_cast<std::size_t>(c)] = 1;
+                    ++nAcross;
+                }
+                if (nAcross) {
+                    std::size_t w = 0;
+                    for (std::size_t i = 0; i < out.size(); ++i)
+                        if (!gone[i]) {
+                            if (w != i) out[w] = std::move(out[i]);
+                            ++w;
+                        }
+                    out.resize(w);
+                    stats.zoneMerged += nAcross;
+                    applyMerge(rep);
+                    badWallCells.clear();
+                    continue;
+                }
+            }
             stats.invertedWalls += badWallCells.size();
             // The cells are dropped (as snappyHexMesh drops cells that fail
             // its checks): their faces with kept cells become walls of the
@@ -2971,8 +3667,10 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             label n = 0;
             for (label c = 0; c < nCellsOut; ++c)
                 if (!badWallCells.count(c)) renum[static_cast<std::size_t>(c)] = n++;
-            std::vector<OutFace> kept;
-            for (OutFace& f : out) {
+            // Compacted in place (a second face list would add to the peak).
+            std::size_t w = 0;
+            for (std::size_t i = 0; i < out.size(); ++i) {
+                OutFace& f = out[i];
                 const bool ob = badWallCells.count(f.own) != 0, nb = f.nei >= 0 && badWallCells.count(f.nei) != 0;
                 if (ob && (f.nei < 0 || nb)) continue;
                 if (ob || nb) {
@@ -2985,9 +3683,10 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     f.own = renum[static_cast<std::size_t>(f.own)];
                     if (f.nei >= 0) f.nei = renum[static_cast<std::size_t>(f.nei)];
                 }
-                kept.push_back(std::move(f));
+                if (w != i) out[w] = std::move(f);
+                ++w;
             }
-            out.swap(kept);
+            out.resize(w);
             fresh = false;
             std::vector<char> cut2;
             std::vector<double> ref2;
@@ -3008,7 +3707,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         // within 45 degrees) when the joined face has a positive pyramid
         // and a lower skewness.
         {
-            auto wallSkew = [&](const std::vector<label>& v, const D3& centre) {
+            auto wallSkew = [&](const auto& v, const D3& centre) {
                 D3 c, a;
                 faceGeom(v, c, a);
                 const double ma = std::sqrt(dot(a, a));
@@ -3073,11 +3772,14 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     }
                 }
                 if (nJoin == 0) break;
-                std::vector<OutFace> kept;
+                std::size_t w = 0;
                 for (std::size_t i = 0; i < out.size(); ++i)
-                    if (!gone[i]) kept.push_back(std::move(out[i]));
-                for (OutFace& f : added) kept.push_back(std::move(f));
-                out.swap(kept);
+                    if (!gone[i]) {
+                        if (w != i) out[w] = std::move(out[i]);
+                        ++w;
+                    }
+                out.resize(w);
+                for (OutFace& f : added) out.push_back(std::move(f));
                 fresh = false;
                 stats.skewJoined += nJoin;
             }
@@ -3087,7 +3789,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             // the centre over it, when every face of the merged cell keeps a
             // positive pyramid and no face gets more skewed than it was or
             // than checkMesh allows.
-            auto intSkew = [&](const std::vector<label>& v, const D3& c, const D3& a, const D3& co, const D3& cn) {
+            auto intSkew = [&](const auto& v, const D3& c, const D3& a, const D3& co, const D3& cn) {
                 const D3 d = sub(cn, co), cpf = sub(c, co);
                 const double ad = dot(a, d);
                 if (std::abs(ad) <= 0) return 1e300;
@@ -3208,8 +3910,9 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     if (into[static_cast<std::size_t>(c)] >= 0)
                         renum[static_cast<std::size_t>(c)] =
                             renum[static_cast<std::size_t>(into[static_cast<std::size_t>(c)])];
-                std::vector<OutFace> kept;
-                for (OutFace& f : out) {
+                std::size_t w = 0;
+                for (std::size_t i = 0; i < out.size(); ++i) {
+                    OutFace& f = out[i];
                     f.own = renum[static_cast<std::size_t>(f.own)];
                     if (f.nei >= 0) {
                         f.nei = renum[static_cast<std::size_t>(f.nei)];
@@ -3219,9 +3922,10 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                             std::reverse(f.v.begin(), f.v.end());
                         }
                     }
-                    kept.push_back(std::move(f));
+                    if (w != i) out[w] = std::move(f);
+                    ++w;
                 }
-                out.swap(kept);
+                out.resize(w);
                 fresh = false;
                 std::vector<char> cut2(static_cast<std::size_t>(nNew), 0);
                 std::vector<double> ref2(static_cast<std::size_t>(nNew), 0.0);
@@ -3238,15 +3942,99 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         }
     }
     stage("skew join and merge");
-    std::sort(out.begin(), out.end(), [](const OutFace& p, const OutFace& q) {
-        const bool pi = p.nei >= 0, qi = q.nei >= 0;
-        if (pi != qi) return pi;
-        if (pi) return std::tie(p.own, p.nei) < std::tie(q.own, q.nei);
-        return std::tie(p.patch, p.own) < std::tie(q.patch, q.own);
-    });
+    // A surface tangent to a side of the box (propeller's outer cylinder
+    // touches the blockMesh box along a line) leaves slivers of box face
+    // lying on the surface. They take the surface's patch, as snappyHexMesh's
+    // snap gives them, so the box patch is not left with a few stray faces.
+    {
+        std::vector<int> near;
+        for (OutFace& f : out) {
+            if (f.nei >= 0 || f.patch >= 6) continue;
+            // Slivers only (area under 5% of the longest edge squared); a
+            // whole box face on a coplanar surface keeps the box patch.
+            D3 lo = points[static_cast<std::size_t>(f.v[0])], hi = lo, an{0, 0, 0};
+            double longest = 0;
+            for (std::size_t k = 0; k < f.v.size(); ++k) {
+                const D3& a = points[static_cast<std::size_t>(f.v[k])];
+                const D3& b = points[static_cast<std::size_t>(f.v[(k + 1) % f.v.size()])];
+                an = add(an, cross(a, b));
+                const D3 e = sub(b, a);
+                longest = std::max(longest, dot(e, e));
+                for (int d = 0; d < 3; ++d) {
+                    lo[d] = std::min(lo[d], a[d]);
+                    hi[d] = std::max(hi[d], a[d]);
+                }
+            }
+            if (0.5 * std::sqrt(dot(an, an)) > 0.05 * longest) continue;
+            // Within a hundredth of the sliver's length of the surface (the
+            // facets of a tangent cylinder sit a little inside the box).
+            const double tol = 0.01 * std::sqrt(longest);
+            grid.query(sub(lo, D3{tol, tol, tol}), add(hi, D3{tol, tol, tol}), near);
+            if (near.empty()) continue;
+            int patch = -1;
+            bool onSurface = true;
+            for (label pv : f.v) {
+                const D3& q = points[static_cast<std::size_t>(pv)];
+                double best = tol;
+                int bestPatch = -1;
+                for (int t : near) {
+                    const Triangle& tr = tris[static_cast<std::size_t>(t)];
+                    if (tr.zone || tr.twin >= 0 || tr.patch < 6) continue;
+                    const D3 d = sub(closestOnTriangle(q, tr.p[0], tr.p[1], tr.p[2]), q);
+                    const double dd = std::sqrt(dot(d, d));
+                    if (dd <= best) {
+                        best = dd;
+                        bestPatch = tr.patch;
+                    }
+                }
+                if (bestPatch < 0) {
+                    onSurface = false;
+                    break;
+                }
+                if (patch < 0) patch = bestPatch;
+            }
+            if (onSurface && patch >= 0) {
+                f.patch = patch;
+                ++stats.tangentSides;
+            }
+        }
+    }
+    // Sorted through small keys: std::sort makes the same comparisons and
+    // moves whatever the element type, so the order (ties included) is the
+    // one sorting the faces themselves gives, without moving their lists.
+    {
+        struct Key {
+            label own, nei, patch;
+            std::uint32_t at;
+        };
+        std::vector<Key> keys(out.size());
+        for (std::size_t i = 0; i < out.size(); ++i)
+            keys[i] = {out[i].own, out[i].nei, out[i].patch, static_cast<std::uint32_t>(i)};
+        std::sort(keys.begin(), keys.end(), [](const Key& p, const Key& q) {
+            const bool pi = p.nei >= 0, qi = q.nei >= 0;
+            if (pi != qi) return pi;
+            if (pi) return std::tie(p.own, p.nei) < std::tie(q.own, q.nei);
+            return std::tie(p.patch, p.own) < std::tie(q.patch, q.own);
+        });
+        std::vector<OutFace> sorted;
+        sorted.reserve(out.size());
+        for (const Key& k : keys) sorted.push_back(std::move(out[k.at]));
+        out.swap(sorted);
+    }
     PolyMesh m;
     m.nCells = nCellsOut;
     std::vector<label> pointNew(points.size(), -1);
+    {
+        std::size_t nv = 0, ni = 0;
+        for (const OutFace& f : out) {
+            nv += f.v.size();
+            ni += f.nei >= 0;
+        }
+        m.faceVertices.reserve(nv);
+        m.faceOffsets.reserve(out.size() + 1);
+        m.owner.reserve(out.size());
+        m.neighbour.reserve(ni);
+    }
     m.faceOffsets.push_back(0);
     for (const OutFace& f : out) {
         for (label p : f.v) {
@@ -3264,13 +4052,16 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         if (f.nei >= 0) m.neighbour.push_back(f.nei);
     }
     label start = static_cast<label>(m.neighbour.size());
+    std::vector<label> patchSize(patchNames.size(), 0);
+    for (const OutFace& f : out)
+        if (f.nei < 0 && f.patch >= 0 && static_cast<std::size_t>(f.patch) < patchNames.size())
+            ++patchSize[static_cast<std::size_t>(f.patch)];
     for (std::size_t p = 0; p < patchNames.size(); ++p) {
         Patch pp;
         pp.name = patchNames[p];
         pp.type = patchTypes[p];
         pp.start = start;
-        for (const OutFace& f : out)
-            if (f.nei < 0 && f.patch == static_cast<label>(p)) ++pp.size;
+        pp.size = patchSize[p];
         start += pp.size;
         m.patches.push_back(pp);
     }
@@ -3516,6 +4307,7 @@ void offsetTriangles(const mesher::Octree& tree, const std::vector<char>& keep, 
         }
         layered[t] = 1;
         tris[t].fluidSide = v < 0 ? -1 : 1;
+        tris[t].mitred = os.mitre;
         if (v < 0) {
             std::swap(oriented[t][1], oriented[t][2]);
             ++nFlipped;
@@ -3534,6 +4326,12 @@ void offsetTriangles(const mesher::Octree& tree, const std::vector<char>& keep, 
     for (std::size_t t = 0; t < nTris; ++t) {
         Triangle& tr = tris[t];
         for (int k = 0; k < 3; ++k) tr.p[k] = moved[static_cast<std::size_t>(tv[t][static_cast<std::size_t>(k)])];
+        if (tr.mitred && os.mitreFlatSpan > 0) {
+            tr.mitreByCorner = true;
+            for (int k = 0; k < 3; ++k)
+                if (st.mitredVertex[static_cast<std::size_t>(tv[t][static_cast<std::size_t>(k)])])
+                    tr.mitredCorners |= static_cast<unsigned char>(1u << k);
+        }
         for (int q = 0; q < 3; ++q) {
             tr.lo[q] = std::min({tr.p[0][q], tr.p[1][q], tr.p[2][q]});
             tr.hi[q] = std::max({tr.p[0][q], tr.p[1][q], tr.p[2][q]});
@@ -3544,9 +4342,23 @@ void offsetTriangles(const mesher::Octree& tree, const std::vector<char>& keep, 
     }
     std::cout << "Offset surface: " << st.layeredVertices << " layered vertices, " << st.stopped << " stopped, "
               << st.gapLimited << " limited by gaps, " << st.flipPasses << " unfold passes";
+    if (os.mitre) std::cout << ", " << st.mitred << " mitred";
+    if (!os.mitre && st.sharpConvexLength > 0)
+        std::cout << ", sharp convex edges " << st.sharpConvexLength << " long (" << st.flatSharpLength
+                  << " between flat faces)";
     if (nFlipped) std::cout << ", " << nFlipped << " triangles facing away from the fluid";
     if (nNoSide) std::cout << ", " << nNoSide << " triangles with fluid on both or no sides left without layers";
     std::cout << "\n";
+    // Bodies whose sharp convex edges are mostly between flat faces (boxes,
+    // buildings): layers that taper to nothing at those edges lower the
+    // drag and can make the solver diverge (windAroundBuildings, in OpenFOAM
+    // as well); flat mitring keeps them sharp.
+    if (!os.mitre && st.flatSharpLength > 0.5 * st.sharpConvexLength)
+        std::cout << "Note: most sharp edges here are between flat faces (" << st.flatSharpLength << " of "
+                  << st.sharpConvexLength
+                  << " long). Default layers taper to nothing at such edges, which lowers the drag and can make "
+                     "the solver diverge; layerControls { mitreEdges true; mitreFlatSpan 2; mitreFlatAngle 1; } "
+                     "keeps them sharp (docs/poly-hexcore-guide.md)\n";
 }
 
 // Where each wall point of the layered patches lies on the real surface:
@@ -3608,6 +4420,108 @@ std::vector<std::array<double, 3>> wallOnSurface(const PolyMesh& mesh, const std
 // Faces of patches from firstWallPatch on are handled; those before
 // firstSurfacePatch (the domain box's sides) only join faces of their own
 // patch.
+// Centres of the cells on faces whose skewness (checkMesh's measure)
+// exceeds limit.
+// Points, face centres and area vectors, and cell centres as OpenFOAM computes them.
+struct MeshCentres {
+    std::vector<D3> P, fc, fa, cc;
+};
+MeshCentres meshCentres(const PolyMesh& m) {
+    const auto nF = static_cast<std::size_t>(m.nFaces());
+    const auto nC = static_cast<std::size_t>(m.nCells);
+    const std::size_t nInt = m.neighbour.size();
+    std::vector<D3> P(m.points.size());
+    for (std::size_t i = 0; i < P.size(); ++i)
+        P[i] = {static_cast<double>(m.points[i].x), static_cast<double>(m.points[i].y),
+                static_cast<double>(m.points[i].z)};
+    std::vector<D3> fc(nF), fa(nF);
+    for (std::size_t f = 0; f < nF; ++f) {
+        const label* v = m.face(static_cast<label>(f));
+        const auto n = static_cast<std::size_t>(m.faceSize(static_cast<label>(f)));
+        D3 pc{0, 0, 0};
+        for (std::size_t k = 0; k < n; ++k) pc = add(pc, P[static_cast<std::size_t>(v[k])]);
+        pc = mul(1.0 / static_cast<double>(n), pc);
+        D3 sumN{0, 0, 0}, sumNc{0, 0, 0};
+        double sumA = 0;
+        for (std::size_t k = 0; k < n; ++k) {
+            const D3& a = P[static_cast<std::size_t>(v[k])];
+            const D3& b = P[static_cast<std::size_t>(v[(k + 1) % n])];
+            const D3 nn = cross(sub(b, a), sub(pc, a));
+            const double an = std::sqrt(dot(nn, nn));
+            sumN = add(sumN, nn);
+            sumA += an;
+            sumNc = add(sumNc, mul(an, add(add(a, b), pc)));
+        }
+        fc[f] = sumA < 1e-300 ? pc : mul(1.0 / (3.0 * sumA), sumNc);
+        fa[f] = mul(0.5, sumN);
+    }
+    std::vector<D3> est(nC, D3{0, 0, 0}), cc(nC, D3{0, 0, 0});
+    std::vector<double> nFc(nC, 0.0), vol(nC, 0.0);
+    for (std::size_t f = 0; f < nF; ++f) {
+        const auto o = static_cast<std::size_t>(m.owner[f]);
+        est[o] = add(est[o], fc[f]);
+        nFc[o] += 1;
+        if (f < nInt) {
+            const auto q = static_cast<std::size_t>(m.neighbour[f]);
+            est[q] = add(est[q], fc[f]);
+            nFc[q] += 1;
+        }
+    }
+    for (std::size_t c = 0; c < nC; ++c) est[c] = mul(1.0 / std::max(1.0, nFc[c]), est[c]);
+    auto addPyr = [&](std::size_t c, std::size_t f, double sign) {
+        const double pv = sign * dot(fa[f], sub(fc[f], est[c])) / 3.0;
+        vol[c] += pv;
+        cc[c] = add(cc[c], mul(pv, add(mul(0.75, fc[f]), mul(0.25, est[c]))));
+    };
+    for (std::size_t f = 0; f < nF; ++f) {
+        addPyr(static_cast<std::size_t>(m.owner[f]), f, 1.0);
+        if (f < nInt) addPyr(static_cast<std::size_t>(m.neighbour[f]), f, -1.0);
+    }
+    for (std::size_t c = 0; c < nC; ++c) cc[c] = std::abs(vol[c]) > 1e-300 ? mul(1.0 / vol[c], cc[c]) : est[c];
+    return {std::move(P), std::move(fc), std::move(fa), std::move(cc)};
+}
+
+std::vector<D3> skewedCellCentres(const PolyMesh& m, double limit) {
+    const auto nF = static_cast<std::size_t>(m.nFaces());
+    const std::size_t nInt = m.neighbour.size();
+    MeshCentres g = meshCentres(m);
+    const std::vector<D3>& P = g.P;
+    const std::vector<D3>& fc = g.fc;
+    const std::vector<D3>& fa = g.fa;
+    const std::vector<D3>& cc = g.cc;
+    auto skewNorm = [&](std::size_t f, const D3& sv, double fd) {
+        const double msv = std::sqrt(dot(sv, sv));
+        const D3 svh = mul(1.0 / (msv + 1e-300), sv);
+        const label* v = m.face(static_cast<label>(f));
+        for (label k = 0; k < m.faceSize(static_cast<label>(f)); ++k)
+            fd = std::max(fd, std::abs(dot(svh, sub(P[static_cast<std::size_t>(v[k])], fc[f]))));
+        return msv / fd;
+    };
+    std::vector<D3> outC;
+    for (std::size_t f = 0; f < nF; ++f) {
+        const D3& co = cc[static_cast<std::size_t>(m.owner[f])];
+        double sk;
+        if (f < nInt) {
+            const D3& cn = cc[static_cast<std::size_t>(m.neighbour[f])];
+            const D3 d = sub(cn, co), cpf = sub(fc[f], co);
+            const double ad = dot(fa[f], d);
+            sk = std::abs(ad) <= 0
+                     ? 1e300
+                     : skewNorm(f, sub(cpf, mul(dot(fa[f], cpf) / ad, d)), 0.2 * std::sqrt(dot(d, d)) + 1e-300);
+        } else {
+            const double ma = std::sqrt(dot(fa[f], fa[f]));
+            if (ma <= 0) continue;
+            const D3 n = mul(1.0 / ma, fa[f]), cpf = sub(fc[f], co);
+            const D3 d = mul(dot(n, cpf), n);
+            sk = skewNorm(f, sub(cpf, d), 0.4 * std::sqrt(dot(d, d)) + 1e-300);
+        }
+        if (sk <= limit) continue;
+        outC.push_back(co);
+        if (f < nInt) outC.push_back(cc[static_cast<std::size_t>(m.neighbour[f])]);
+    }
+    return outC;
+}
+
 std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch, const std::vector<char>& keepPatch = {},
                                  label firstSurfacePatch = -1, bool internalToo = false) {
     std::size_t total = 0;
@@ -3958,8 +4872,13 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch, const std::v
 #pragma omp parallel for schedule(dynamic, 4096)
             for (long long ii = 0; ii < static_cast<long long>(nInt); ++ii) {
                 const auto i = static_cast<std::size_t>(ii);
-                siPre[i] = intSkew(i, ccv[static_cast<std::size_t>(m.owner[i])],
-                                   ccv[static_cast<std::size_t>(m.neighbour[i])]);
+                const D3& co = ccv[static_cast<std::size_t>(m.owner[i])];
+                const D3& cn = ccv[static_cast<std::size_t>(m.neighbour[i])];
+                siPre[i] = intSkew(i, co, cn);
+                // A face whose pyramid from either cell's centre is inverted
+                // (a concave merged cell, checkMesh's face-pyramid error)
+                // goes in as the most skewed.
+                if (dot(fav[i], sub(fcv[i], co)) <= 0 || dot(fav[i], sub(cn, fcv[i])) <= 0) siPre[i] = 1e299;
             }
         }
         if (internalToo)
@@ -4034,6 +4953,22 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch, const std::v
             }
         if (nMerge == 0) break;
         total += nMerge;
+        // The geometry and the cells' face lists are not needed past here:
+        // freed, so that they do not add to the peak of the rebuild.
+        {
+            auto release = [](auto& x) { std::decay_t<decltype(x)>().swap(x); };
+            release(P);
+            release(fcv);
+            release(fav);
+            release(fDone);
+            release(cfStart);
+            release(cfList);
+            release(ccv);
+            release(cDone);
+            release(siPre);
+            release(keepFace);
+            release(touched);
+        }
         // The merged mesh: cells renumbered, faces between a merged pair
         // gone, internal faces in upper-triangular order, unused points
         // dropped.
@@ -4074,40 +5009,74 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch, const std::v
             }
             faces.push_back(g);
         }
-        std::stable_sort(faces.begin(), faces.end(), [](const F& a, const F& b) {
-            const bool ai = a.nei >= 0, bi = b.nei >= 0;
-            if (ai != bi) return ai;
-            if (ai) return std::tie(a.own, a.nei) < std::tie(b.own, b.nei);
-            return std::tie(a.patch, a.own) < std::tie(b.patch, b.own);
-        });
+        // Internal faces by (owner, neighbour), then boundary faces by
+        // (patch, owner), each stably: two counting passes per part (the
+        // order a stable comparison sort gives, in linear time).
+        {
+            std::vector<F> tmp(faces.size());
+            auto pass = [&](const F* b, const F* e, F* to, std::size_t nKeys, auto key) {
+                std::vector<std::size_t> at(nKeys + 1, 0);
+                for (const F* f = b; f != e; ++f) ++at[static_cast<std::size_t>(key(*f)) + 1];
+                for (std::size_t k = 0; k < nKeys; ++k) at[k + 1] += at[k];
+                for (const F* f = b; f != e; ++f) to[at[static_cast<std::size_t>(key(*f))]++] = *f;
+            };
+            const auto mid = std::stable_partition(faces.begin(), faces.end(), [](const F& f) { return f.nei >= 0; });
+            const auto nI = static_cast<std::size_t>(mid - faces.begin());
+            const auto nCk = static_cast<std::size_t>(nNew), nPk = m.patches.size();
+            pass(faces.data(), faces.data() + nI, tmp.data(), nCk, [](const F& f) { return f.nei; });
+            pass(tmp.data(), tmp.data() + nI, faces.data(), nCk, [](const F& f) { return f.own; });
+            pass(faces.data() + nI, faces.data() + faces.size(), tmp.data() + nI, nCk,
+                 [](const F& f) { return f.own; });
+            pass(tmp.data() + nI, tmp.data() + faces.size(), faces.data() + nI, nPk,
+                 [](const F& f) { return f.patch; });
+        }
         PolyMesh r;
         r.nCells = nNew;
+        // Offsets first; points numbered in order of first use (one pass
+        // over the vertex lists), then the lists filled in parallel.
+        const std::size_t nOut = faces.size();
+        auto vertsOf = [&](const F& f, std::size_t k) {
+            if (f.src < 0) return joinedFaces[static_cast<std::size_t>(-1 - f.src)].v[k];
+            const label n = m.faceSize(static_cast<label>(f.src));
+            const label* x = m.face(static_cast<label>(f.src));
+            return f.rev ? x[n - 1 - static_cast<label>(k)] : x[k];
+        };
+        auto sizeOf = [&](const F& f) {
+            return f.src < 0 ? joinedFaces[static_cast<std::size_t>(-1 - f.src)].v.size()
+                             : static_cast<std::size_t>(m.faceSize(static_cast<label>(f.src)));
+        };
+        r.faceOffsets.resize(nOut + 1);
+        r.faceOffsets[0] = 0;
+        for (std::size_t i = 0; i < nOut; ++i)
+            r.faceOffsets[i + 1] = r.faceOffsets[i] + static_cast<label>(sizeOf(faces[i]));
         std::vector<label> pointNew(m.points.size(), -1);
-        r.faceOffsets.reserve(faces.size() + 1);
-        r.faceVertices.reserve(m.faceVertices.size());
-        r.owner.reserve(faces.size());
-        r.neighbour.reserve(nInt);
-        r.faceOffsets.push_back(0);
-        std::vector<label> v;
-        for (const F& f : faces) {
-            if (f.src >= 0) {
-                const label* x = m.face(static_cast<label>(f.src));
-                v.assign(x, x + m.faceSize(static_cast<label>(f.src)));
-                if (f.rev) std::reverse(v.begin(), v.end());
-            } else {
-                v = joinedFaces[static_cast<std::size_t>(-1 - f.src)].v;
+        label nPts = 0;
+        for (std::size_t i = 0; i < nOut; ++i) {
+            const std::size_t n = sizeOf(faces[i]);
+            for (std::size_t k = 0; k < n; ++k) {
+                label& np = pointNew[static_cast<std::size_t>(vertsOf(faces[i], k))];
+                if (np < 0) np = nPts++;
             }
-            for (label q : v) {
-                label& np = pointNew[static_cast<std::size_t>(q)];
-                if (np < 0) {
-                    np = static_cast<label>(r.points.size());
-                    r.points.push_back(m.points[static_cast<std::size_t>(q)]);
-                }
-                r.faceVertices.push_back(np);
-            }
-            r.faceOffsets.push_back(static_cast<label>(r.faceVertices.size()));
-            r.owner.push_back(f.own);
-            if (f.nei >= 0) r.neighbour.push_back(f.nei);
+        }
+        r.points.resize(static_cast<std::size_t>(nPts));
+        r.faceVertices.resize(static_cast<std::size_t>(r.faceOffsets[nOut]));
+        r.owner.resize(nOut);
+        std::size_t nIntOut = 0;
+        while (nIntOut < nOut && faces[nIntOut].nei >= 0) ++nIntOut;
+        r.neighbour.resize(nIntOut);
+#pragma omp parallel for schedule(static)
+        for (long long qq = 0; qq < static_cast<long long>(m.points.size()); ++qq)
+            if (const label np = pointNew[static_cast<std::size_t>(qq)]; np >= 0)
+                r.points[static_cast<std::size_t>(np)] = m.points[static_cast<std::size_t>(qq)];
+#pragma omp parallel for schedule(static)
+        for (long long ii = 0; ii < static_cast<long long>(nOut); ++ii) {
+            const auto i = static_cast<std::size_t>(ii);
+            const F& f = faces[i];
+            const std::size_t n = sizeOf(f);
+            label* to = r.faceVertices.data() + r.faceOffsets[i];
+            for (std::size_t k = 0; k < n; ++k) to[k] = pointNew[static_cast<std::size_t>(vertsOf(f, k))];
+            r.owner[i] = f.own;
+            if (i < nIntOut) r.neighbour[i] = f.nei;
         }
         std::vector<label> patchSize(m.patches.size(), 0);
         for (const F& f : faces)
@@ -4123,6 +5092,741 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch, const std::v
         r.validate();
         m = std::move(r);
     }
+    return total;
+}
+
+// Cells left with an inverted face pyramid (seen from the cell's centre,
+// checkMesh's test) by the stages after the cut's own drops (the cut
+// against a mitred offset surface can leave one where a part is thinner
+// than the layers): dropped, their faces to kept cells becoming wall faces
+// of the dropped cell's wall patch. Cells with no wall face stay. Returns
+// the number dropped; cellData (one value per cell) follows the
+// renumbering.
+std::size_t dropInvertedCells(PolyMesh& m, std::vector<double>* cellData) {
+    std::size_t total = 0;
+    for (int round = 0; round < 3; ++round) {
+        const auto nF = static_cast<std::size_t>(m.nFaces());
+        const auto nC = static_cast<std::size_t>(m.nCells);
+        const std::size_t nInt = m.neighbour.size();
+        std::vector<D3> fc(nF), fa(nF);
+#pragma omp parallel
+        {
+            std::vector<D3> x;
+#pragma omp for schedule(static)
+            for (std::size_t f = 0; f < nF; ++f) {
+                const label* v = m.face(static_cast<label>(f));
+                x.clear();
+                for (label k = 0; k < m.faceSize(static_cast<label>(f)); ++k) {
+                    const Vec3& q = m.points[static_cast<std::size_t>(v[k])];
+                    x.push_back({q.x, q.y, q.z});
+                }
+                D3 pc{0, 0, 0};
+                for (const D3& q : x) pc = add(pc, q);
+                pc = mul(1.0 / static_cast<double>(x.size()), pc);
+                if (x.size() == 3) {
+                    fc[f] = pc;
+                    fa[f] = mul(0.5, cross(sub(x[1], x[0]), sub(x[2], x[0])));
+                    continue;
+                }
+                D3 sumN{0, 0, 0}, sumNc{0, 0, 0};
+                double sumA = 0;
+                for (std::size_t k = 0; k < x.size(); ++k) {
+                    const D3& p0 = x[k];
+                    const D3& p1 = x[(k + 1) % x.size()];
+                    const D3 n = cross(sub(p1, p0), sub(pc, p0));
+                    const double an = std::sqrt(dot(n, n));
+                    sumN = add(sumN, n);
+                    sumA += an;
+                    sumNc = add(sumNc, mul(an, add(add(p0, p1), pc)));
+                }
+                fc[f] = sumA < 1e-300 ? pc : mul(1.0 / (3.0 * sumA), sumNc);
+                fa[f] = mul(0.5, sumN);
+            }
+        }
+        // Cell centres (face-centre estimate, then pyramid-volume weighted),
+        // sums in face order.
+        std::vector<D3> est(nC, D3{0, 0, 0}), cc(nC, D3{0, 0, 0});
+        std::vector<int> nfc(nC, 0);
+        std::vector<double> cv(nC, 0.0);
+        for (std::size_t f = 0; f < nF; ++f)
+            for (int side = 0; side < (f < nInt ? 2 : 1); ++side) {
+                const auto c = static_cast<std::size_t>(side ? m.neighbour[f] : m.owner[f]);
+                est[c] = add(est[c], fc[f]);
+                ++nfc[c];
+            }
+        for (std::size_t c = 0; c < nC; ++c) est[c] = mul(1.0 / std::max(1, nfc[c]), est[c]);
+        for (std::size_t f = 0; f < nF; ++f)
+            for (int side = 0; side < (f < nInt ? 2 : 1); ++side) {
+                const auto c = static_cast<std::size_t>(side ? m.neighbour[f] : m.owner[f]);
+                const double pv = (side ? -1.0 : 1.0) * dot(fa[f], sub(fc[f], est[c])) / 3.0;
+                cv[c] += pv;
+                cc[c] = add(cc[c], mul(pv, add(mul(0.75, fc[f]), mul(0.25, est[c]))));
+            }
+        for (std::size_t c = 0; c < nC; ++c) cc[c] = cv[c] > 0 ? mul(1.0 / cv[c], cc[c]) : est[c];
+        std::vector<char> bad(nC, 0);
+        for (std::size_t f = 0; f < nF; ++f) {
+            const auto o = static_cast<std::size_t>(m.owner[f]);
+            if (!(dot(fa[f], sub(fc[f], cc[o])) > 0)) bad[o] = 1;
+            if (f < nInt) {
+                const auto n = static_cast<std::size_t>(m.neighbour[f]);
+                if (!(dot(fa[f], sub(fc[f], cc[n])) < 0)) bad[n] = 1;
+            }
+        }
+        // The wall patch each bad cell's faces go to: that of its largest
+        // wall face.
+        std::vector<label> wallPatch(nC, -1);
+        std::vector<double> wallArea(nC, 0.0);
+        for (std::size_t p = 0; p < m.patches.size(); ++p) {
+            if (!isWallPatchType(m.patches[p].type)) continue;
+            for (label f = m.patches[p].start; f < m.patches[p].start + m.patches[p].size; ++f) {
+                const auto o = static_cast<std::size_t>(m.owner[static_cast<std::size_t>(f)]);
+                const double a = std::sqrt(dot(fa[static_cast<std::size_t>(f)], fa[static_cast<std::size_t>(f)]));
+                if (bad[o] && a > wallArea[o]) {
+                    wallArea[o] = a;
+                    wallPatch[o] = static_cast<label>(p);
+                }
+            }
+        }
+        std::size_t nDrop = 0;
+        for (std::size_t c = 0; c < nC; ++c) {
+            if (bad[c] && wallPatch[c] < 0) bad[c] = 0;
+            if (bad[c]) ++nDrop;
+        }
+        if (nDrop == 0) break;
+        // Never drop two neighbours in one round (the face between them
+        // would have no side left); the other goes next round.
+        for (std::size_t f = 0; f < nInt; ++f) {
+            const auto o = static_cast<std::size_t>(m.owner[f]), n = static_cast<std::size_t>(m.neighbour[f]);
+            if (bad[o] && bad[n]) {
+                bad[n] = 0;
+                --nDrop;
+            }
+        }
+        total += nDrop;
+        std::vector<label> renum(nC, -1);
+        label nNew = 0;
+        for (std::size_t c = 0; c < nC; ++c)
+            if (!bad[c]) renum[c] = nNew++;
+        struct F {
+            std::size_t src;
+            label own, nei, patch;
+            bool rev;
+        };
+        std::vector<F> faces;
+        faces.reserve(nF);
+        for (std::size_t f = 0; f < nF; ++f) {
+            const auto o = static_cast<std::size_t>(m.owner[f]);
+            if (f < nInt) {
+                const auto n = static_cast<std::size_t>(m.neighbour[f]);
+                if (bad[o])
+                    faces.push_back({f, renum[n], -1, wallPatch[o], true});
+                else if (bad[n])
+                    faces.push_back({f, renum[o], -1, wallPatch[n], false});
+                else
+                    faces.push_back({f, renum[o], renum[n], -1, false});
+            } else if (!bad[o]) {
+                faces.push_back({f, renum[o], -1, m.whichPatch(static_cast<label>(f)), false});
+            }
+        }
+        std::stable_sort(faces.begin(), faces.end(), [](const F& a, const F& b) {
+            const bool ia = a.nei >= 0, ib = b.nei >= 0;
+            if (ia != ib) return ia;
+            if (ia) return std::tie(a.own, a.nei) < std::tie(b.own, b.nei);
+            return std::tie(a.patch, a.src) < std::tie(b.patch, b.src);
+        });
+        PolyMesh r;
+        r.nCells = nNew;
+        std::vector<label> pointNew(m.points.size(), -1);
+        r.faceOffsets.push_back(0);
+        std::vector<label> patchSize(m.patches.size(), 0);
+        std::vector<label> v;
+        for (const F& f : faces) {
+            const label* x = m.face(static_cast<label>(f.src));
+            v.assign(x, x + m.faceSize(static_cast<label>(f.src)));
+            if (f.rev) std::reverse(v.begin(), v.end());
+            for (label q : v) {
+                label& np = pointNew[static_cast<std::size_t>(q)];
+                if (np < 0) {
+                    np = static_cast<label>(r.points.size());
+                    r.points.push_back(m.points[static_cast<std::size_t>(q)]);
+                }
+                r.faceVertices.push_back(np);
+            }
+            r.faceOffsets.push_back(static_cast<label>(r.faceVertices.size()));
+            r.owner.push_back(f.own);
+            if (f.nei >= 0)
+                r.neighbour.push_back(f.nei);
+            else
+                ++patchSize[static_cast<std::size_t>(f.patch)];
+        }
+        label start = static_cast<label>(r.neighbour.size());
+        for (std::size_t p = 0; p < m.patches.size(); ++p) {
+            Patch pp = m.patches[p];
+            pp.start = start;
+            pp.size = patchSize[p];
+            start += pp.size;
+            r.patches.push_back(pp);
+        }
+        r.validate();
+        if (cellData && cellData->size() == nC) {
+            std::vector<double> d(static_cast<std::size_t>(nNew));
+            for (std::size_t c = 0; c < nC; ++c)
+                if (renum[c] >= 0) d[static_cast<std::size_t>(renum[c])] = (*cellData)[c];
+            *cellData = std::move(d);
+        }
+        m = std::move(r);
+    }
+    return total;
+}
+
+// Skewed faces left after the merges: most are tiny strips and triangles
+// cut where a thin sheet's edge or a sharp edge crosses a cube. Their
+// short edges (one, or a thin strip's two ends at once; or a short edge of
+// their cells) are collapsed to a point when every face of the cells
+// around gets no more skewed than the limit (or than it was), no more
+// non-orthogonal than 70 degrees (or than it was), and every cell keeps a
+// positive volume and positive face pyramids. Faces left with fewer than
+// three points go. Points on the pinned patches (the box sides, zone
+// surfaces) do not move. The collapses are kept as a point map and applied
+// in one rebuild at the end; after the first pass only the cells around
+// earlier collapses are looked at again.
+std::size_t collapseSkewedFaceEdges(PolyMesh& m, const std::vector<char>& pinnedPatch, double maxSkew = 4.0) {
+    const auto nF = static_cast<std::size_t>(m.nFaces());
+    const auto nC = static_cast<std::size_t>(m.nCells);
+    const std::size_t nInt = m.neighbour.size();
+    const std::size_t nP = m.points.size();
+    std::vector<D3> P(nP);
+    for (std::size_t i = 0; i < nP; ++i)
+        P[i] = {static_cast<double>(m.points[i].x), static_cast<double>(m.points[i].y),
+                static_cast<double>(m.points[i].z)};
+    // Point map: each point's survivor (itself unless collapsed); members
+    // of each survivor.
+    std::vector<label> mapTo(nP);
+    for (std::size_t p = 0; p < nP; ++p) mapTo[p] = static_cast<label>(p);
+    std::map<label, std::vector<label>> members;
+    auto root = [&](label q) {
+        while (mapTo[static_cast<std::size_t>(q)] != q) q = mapTo[static_cast<std::size_t>(q)];
+        return q;
+    };
+    // A face's vertices after the collapses so far (empty: gone).
+    auto vertsOf = [&](std::size_t f) {
+        const label* x = m.face(static_cast<label>(f));
+        const label n = m.faceSize(static_cast<label>(f));
+        std::vector<label> v;
+        v.reserve(static_cast<std::size_t>(n));
+        for (label k = 0; k < n; ++k) {
+            const label r = root(x[k]);
+            if (v.empty() || v.back() != r) v.push_back(r);
+        }
+        while (v.size() > 1 && v.front() == v.back()) v.pop_back();
+        if (v.size() < 3) v.clear();
+        return v;
+    };
+    // Face centre and area vector of a vertex list (OpenFOAM's way).
+    auto faceGeom = [](const std::vector<D3>& x, D3& c, D3& a) {
+        if (x.size() == 3) {
+            c = mul(1.0 / 3.0, add(add(x[0], x[1]), x[2]));
+            a = mul(0.5, cross(sub(x[1], x[0]), sub(x[2], x[0])));
+            return;
+        }
+        D3 pc{0, 0, 0};
+        for (const D3& q : x) pc = add(pc, q);
+        pc = mul(1.0 / static_cast<double>(x.size()), pc);
+        D3 sumN{0, 0, 0}, sumNc{0, 0, 0};
+        double sumA = 0;
+        for (std::size_t k = 0; k < x.size(); ++k) {
+            const D3& p0 = x[k];
+            const D3& p1 = x[(k + 1) % x.size()];
+            const D3 n = cross(sub(p1, p0), sub(pc, p0));
+            const double an = std::sqrt(dot(n, n));
+            sumN = add(sumN, n);
+            sumA += an;
+            sumNc = add(sumNc, mul(an, add(add(p0, p1), pc)));
+        }
+        c = sumA < 1e-300 ? pc : mul(1.0 / (3.0 * sumA), sumNc);
+        a = mul(0.5, sumN);
+    };
+    // Cell centre and volume from its faces (centre, area, sign).
+    struct CF {
+        D3 c, a;
+        double s;
+    };
+    auto cellGeom = [](const std::vector<CF>& fs, D3& centre, double& vol) {
+        D3 est{0, 0, 0};
+        for (const CF& q : fs) est = add(est, q.c);
+        est = mul(1.0 / static_cast<double>(fs.size()), est);
+        vol = 0;
+        D3 mm{0, 0, 0};
+        for (const CF& q : fs) {
+            const double pv = q.s * dot(q.a, sub(q.c, est)) / 3.0;
+            vol += pv;
+            mm = add(mm, mul(pv, add(mul(0.75, q.c), mul(0.25, est))));
+        }
+        centre = std::abs(vol) > 1e-300 ? mul(1.0 / vol, mm) : est;
+    };
+    // OpenFOAM's face skewness (checkMesh's).
+    auto skewOf = [](const std::vector<D3>& x, const D3& c, const D3& a, const D3& co, const D3* cn) {
+        const double ma = std::sqrt(dot(a, a));
+        if (ma <= 0) return 1e300;
+        D3 sv;
+        double ref;
+        if (cn) {
+            const D3 d = sub(*cn, co), cpf = sub(c, co);
+            const double ad = dot(a, d);
+            if (std::abs(ad) <= 0) return 1e300;
+            sv = sub(cpf, mul(dot(a, cpf) / ad, d));
+            ref = 0.2 * std::sqrt(dot(d, d)) + 1e-300;
+        } else {
+            const D3 n = mul(1.0 / ma, a), cpf = sub(c, co);
+            const D3 d = mul(dot(n, cpf), n);
+            sv = sub(cpf, d);
+            ref = 0.4 * std::sqrt(dot(d, d)) + 1e-300;
+        }
+        const double msv = std::sqrt(dot(sv, sv));
+        const D3 svh = mul(1.0 / (msv + 1e-300), sv);
+        double fd = ref;
+        for (const D3& q : x) fd = std::max(fd, std::abs(dot(svh, sub(q, c))));
+        return msv / fd;
+    };
+    auto nonOrthCos = [](const D3& a, const D3& co, const D3& cn) {
+        const D3 d = sub(cn, co);
+        return dot(a, d) / (std::sqrt(dot(a, a) * dot(d, d)) + 1e-300);
+    };
+    // Faces of each cell, faces of each point (of the mesh as given).
+    std::vector<std::size_t> cfStart(nC + 1, 0), cfList(nF + nInt);
+    for (std::size_t f = 0; f < nF; ++f) {
+        ++cfStart[static_cast<std::size_t>(m.owner[f]) + 1];
+        if (f < nInt) ++cfStart[static_cast<std::size_t>(m.neighbour[f]) + 1];
+    }
+    for (std::size_t c = 0; c < nC; ++c) cfStart[c + 1] += cfStart[c];
+    {
+        std::vector<std::size_t> fill(cfStart.begin(), cfStart.end() - 1);
+        for (std::size_t f = 0; f < nF; ++f) {
+            cfList[fill[static_cast<std::size_t>(m.owner[f])]++] = f;
+            if (f < nInt) cfList[fill[static_cast<std::size_t>(m.neighbour[f])]++] = f;
+        }
+    }
+    std::vector<std::size_t> pfStart(nP + 1, 0), pfList(m.faceVertices.size());
+    for (label q : m.faceVertices) ++pfStart[static_cast<std::size_t>(q) + 1];
+    for (std::size_t p = 0; p < nP; ++p) pfStart[p + 1] += pfStart[p];
+    {
+        std::vector<std::size_t> fill(pfStart.begin(), pfStart.end() - 1);
+        for (std::size_t f = 0; f < nF; ++f)
+            for (label k = 0; k < m.faceSize(static_cast<label>(f)); ++k)
+                pfList[fill[static_cast<std::size_t>(m.face(static_cast<label>(f))[k])]++] = f;
+    }
+    std::vector<char> pinned(nP, 0);
+    for (std::size_t p = 0; p < m.patches.size() && p < pinnedPatch.size(); ++p)
+        if (pinnedPatch[p])
+            for (label f = m.patches[p].start; f < m.patches[p].start + m.patches[p].size; ++f)
+                for (label k = 0; k < m.faceSize(f); ++k) pinned[static_cast<std::size_t>(m.face(f)[k])] = 1;
+    // Geometry of the collapsed mesh, worked out when first needed
+    // (the first pass fills it all, in parallel).
+    std::vector<D3> fc(nF), fa(nF), cc(nC);
+    std::vector<double> cv(nC);
+    std::vector<char> fOk(nF, 0), cOk(nC, 0);
+    auto FG = [&](std::size_t f) {
+        if (!fOk[f]) {
+            std::vector<D3> x;
+            for (label q : vertsOf(f)) x.push_back(P[static_cast<std::size_t>(q)]);
+            if (x.empty()) {
+                fc[f] = fa[f] = {0, 0, 0};
+            } else {
+                faceGeom(x, fc[f], fa[f]);
+            }
+            fOk[f] = 1;
+        }
+    };
+    auto cellFaces = [&](std::size_t c, std::vector<CF>& fs) {
+        fs.clear();
+        for (std::size_t k = cfStart[c]; k < cfStart[c + 1]; ++k) {
+            const std::size_t f = cfList[k];
+            FG(f);
+            if (dot(fa[f], fa[f]) > 0 || !vertsOf(f).empty())
+                fs.push_back({fc[f], fa[f], m.owner[f] == static_cast<label>(c) ? 1.0 : -1.0});
+        }
+    };
+    auto CG = [&](std::size_t c) {
+        if (!cOk[c]) {
+            std::vector<CF> fs;
+            cellFaces(c, fs);
+            cellGeom(fs, cc[c], cv[c]);
+            cOk[c] = 1;
+        }
+    };
+    auto faceSkew = [&](std::size_t f) {
+        const std::vector<label> v = vertsOf(f);
+        if (v.empty()) return 0.0;
+        std::vector<D3> x;
+        for (label q : v) x.push_back(P[static_cast<std::size_t>(q)]);
+        FG(f);
+        const auto o = static_cast<std::size_t>(m.owner[f]);
+        CG(o);
+        if (f < nInt) {
+            const auto n = static_cast<std::size_t>(m.neighbour[f]);
+            CG(n);
+            return skewOf(x, fc[f], fa[f], cc[o], &cc[n]);
+        }
+        return skewOf(x, fc[f], fa[f], cc[o], nullptr);
+    };
+    {
+#pragma omp parallel
+        {
+            std::vector<D3> x;
+#pragma omp for schedule(static)
+            for (std::size_t f = 0; f < nF; ++f) {
+                const label* v = m.face(static_cast<label>(f));
+                x.clear();
+                for (label k = 0; k < m.faceSize(static_cast<label>(f)); ++k)
+                    x.push_back(P[static_cast<std::size_t>(v[k])]);
+                faceGeom(x, fc[f], fa[f]);
+                fOk[f] = 1;
+            }
+#pragma omp barrier
+            std::vector<CF> fs;
+#pragma omp for schedule(static)
+            for (std::size_t c = 0; c < nC; ++c) {
+                fs.clear();
+                for (std::size_t k = cfStart[c]; k < cfStart[c + 1]; ++k) {
+                    const std::size_t f = cfList[k];
+                    fs.push_back({fc[f], fa[f], m.owner[f] == static_cast<label>(c) ? 1.0 : -1.0});
+                }
+                cellGeom(fs, cc[c], cv[c]);
+                cOk[c] = 1;
+            }
+        }
+    }
+    std::vector<double> skew(nF);
+#pragma omp parallel
+    {
+        std::vector<D3> x;
+#pragma omp for schedule(static)
+        for (std::size_t f = 0; f < nF; ++f) {
+            const label* v = m.face(static_cast<label>(f));
+            x.clear();
+            for (label k = 0; k < m.faceSize(static_cast<label>(f)); ++k)
+                x.push_back(P[static_cast<std::size_t>(v[k])]);
+            const auto o = static_cast<std::size_t>(m.owner[f]);
+            skew[f] =
+                skewOf(x, fc[f], fa[f], cc[o], f < nInt ? &cc[static_cast<std::size_t>(m.neighbour[f])] : nullptr);
+        }
+    }
+    std::vector<std::size_t> skewed;
+    for (std::size_t f = 0; f < nF; ++f)
+        if (skew[f] > maxSkew) skewed.push_back(f);
+    const double cosLimit = std::cos(70.0 * M_PI / 180.0);
+    // A collapse: point `from` joins point `to`, which moves to `at`.
+    struct Move {
+        label from, to;
+        D3 at;
+    };
+    // Faces holding point q (or a point collapsed into it).
+    auto facesAt = [&](label q, std::vector<std::size_t>& out) {
+        auto add1 = [&](label r) {
+            for (std::size_t k = pfStart[static_cast<std::size_t>(r)]; k < pfStart[static_cast<std::size_t>(r) + 1];
+                 ++k)
+                out.push_back(pfList[k]);
+        };
+        add1(q);
+        if (const auto it = members.find(q); it != members.end())
+            for (label r : it->second) add1(r);
+    };
+    // True when the cells around stay valid; worst skew of the faces
+    // around in `worst`, the cells around in `cellsOut`.
+    auto trial = [&](const std::vector<Move>& mv, double& worst, std::vector<std::size_t>& cellsOut) {
+        std::vector<std::size_t> af;
+        for (const Move& x : mv) {
+            facesAt(x.from, af);
+            facesAt(x.to, af);
+        }
+        std::sort(af.begin(), af.end());
+        af.erase(std::unique(af.begin(), af.end()), af.end());
+        auto pos = [&](label q) {
+            for (const Move& x : mv)
+                if (q == x.to) return x.at;
+            return P[static_cast<std::size_t>(q)];
+        };
+        auto target = [&](label q) {
+            for (const Move& x : mv)
+                if (q == x.from) return x.to;
+            return q;
+        };
+        std::map<std::size_t, std::vector<label>> nv;  // new vertex lists (empty: face gone)
+        std::map<std::size_t, std::pair<D3, D3>> ng;
+        std::set<std::vector<label>> seen;
+        for (std::size_t f : af) {
+            const std::vector<label> v0 = vertsOf(f);
+            if (v0.empty()) continue;
+            std::vector<label> v;
+            for (label q : v0) {
+                const label r = target(q);
+                if (v.empty() || v.back() != r) v.push_back(r);
+            }
+            while (v.size() > 1 && v.front() == v.back()) v.pop_back();
+            for (const Move& x : mv)
+                if (std::count(v.begin(), v.end(), x.to) > 1) return false;  // pinched face
+            if (v.size() < 3) v.clear();
+            if (!v.empty()) {
+                // Two faces of one cell made one (the two sides of a sheet
+                // share their points, but not a cell).
+                std::vector<label> key(v);
+                std::sort(key.begin(), key.end());
+                key.push_back(m.owner[f]);
+                bool dup = !seen.insert(key).second;
+                if (f < nInt) {
+                    key.back() = m.neighbour[f];
+                    dup = dup || !seen.insert(key).second;
+                }
+                if (dup) return false;
+                std::vector<D3> x;
+                for (label q : v) x.push_back(pos(q));
+                D3 c, ar;
+                faceGeom(x, c, ar);
+                if (dot(ar, ar) < 1e-28) return false;
+                ng[f] = {c, ar};
+            }
+            nv[f] = std::move(v);
+        }
+        std::vector<std::size_t> cells;
+        for (std::size_t f : af) {
+            cells.push_back(static_cast<std::size_t>(m.owner[f]));
+            if (f < nInt) cells.push_back(static_cast<std::size_t>(m.neighbour[f]));
+        }
+        std::sort(cells.begin(), cells.end());
+        cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+        std::map<std::size_t, D3> ncc;
+        for (std::size_t c : cells) {
+            std::vector<CF> fs;
+            for (std::size_t k = cfStart[c]; k < cfStart[c + 1]; ++k) {
+                const std::size_t f = cfList[k];
+                const double s = m.owner[f] == static_cast<label>(c) ? 1.0 : -1.0;
+                const auto it = nv.find(f);
+                if (it == nv.end()) {
+                    if (vertsOf(f).empty()) continue;
+                    FG(f);
+                    fs.push_back({fc[f], fa[f], s});
+                } else if (!it->second.empty()) {
+                    const auto& g = ng[f];
+                    fs.push_back({g.first, g.second, s});
+                }
+            }
+            if (fs.size() < 4) return false;
+            D3 centre;
+            double vol;
+            cellGeom(fs, centre, vol);
+            if (!(vol > 0)) return false;
+            for (const CF& q : fs)
+                if (!(q.s * dot(q.a, sub(q.c, centre)) > 0)) return false;
+            ncc[c] = centre;
+        }
+        auto centreOf = [&](std::size_t c) -> const D3& {
+            const auto it = ncc.find(c);
+            if (it != ncc.end()) return it->second;
+            CG(c);
+            return cc[c];
+        };
+        worst = 0;
+        for (std::size_t c : cells)
+            for (std::size_t k = cfStart[c]; k < cfStart[c + 1]; ++k) {
+                const std::size_t f = cfList[k];
+                const auto it = nv.find(f);
+                if (it != nv.end() && it->second.empty()) continue;
+                std::vector<label> v = it != nv.end() ? it->second : vertsOf(f);
+                if (v.empty()) continue;
+                std::vector<D3> x;
+                for (label q : v) x.push_back(pos(q));
+                FG(f);
+                const D3 fcN = it != nv.end() ? ng[f].first : fc[f];
+                const D3 faN = it != nv.end() ? ng[f].second : fa[f];
+                const auto o = static_cast<std::size_t>(m.owner[f]);
+                const D3* cn = nullptr;
+                D3 cnv;
+                if (f < nInt) {
+                    const auto n = static_cast<std::size_t>(m.neighbour[f]);
+                    cnv = centreOf(n);
+                    cn = &cnv;
+                    CG(o);
+                    CG(n);
+                    const double cNew = nonOrthCos(faN, centreOf(o), cnv);
+                    const double cOld = nonOrthCos(fa[f], cc[o], cc[n]);
+                    if (cNew < std::min(cosLimit, cOld) - 1e-9) return false;
+                }
+                const double s = skewOf(x, fcN, faN, centreOf(o), cn);
+                if (s > std::max(maxSkew, skew[f])) return false;
+                worst = std::max(worst, s);
+            }
+        cellsOut = std::move(cells);
+        return true;
+    };
+    std::size_t total = 0;
+    for (int pass = 0; pass < 6 && !skewed.empty(); ++pass) {
+        std::vector<char> lockedCell(nC, 0);
+        std::vector<std::size_t> touchedCells;
+        std::size_t done = 0;
+        for (std::size_t f : skewed) {
+            if (vertsOf(f).empty()) continue;
+            std::vector<std::size_t> fcells{static_cast<std::size_t>(m.owner[f])};
+            if (f < nInt) fcells.push_back(static_cast<std::size_t>(m.neighbour[f]));
+            bool locked = false;
+            for (std::size_t c : fcells) locked = locked || lockedCell[c];
+            if (locked) continue;
+            // Candidate edges: of the skewed face and of its cells' faces,
+            // shorter than a quarter of the cell's size, shortest first.
+            double L = 0;
+            for (std::size_t c : fcells) {
+                CG(c);
+                L = std::max(L, std::cbrt(std::max(cv[c], 0.0)));
+            }
+            std::vector<std::pair<double, std::pair<label, label>>> edges;
+            for (std::size_t c : fcells)
+                for (std::size_t k = cfStart[c]; k < cfStart[c + 1]; ++k) {
+                    const std::vector<label> v = vertsOf(cfList[k]);
+                    for (std::size_t i = 0; i < v.size(); ++i) {
+                        label p0 = v[i], p1 = v[(i + 1) % v.size()];
+                        if (p0 > p1) std::swap(p0, p1);
+                        const D3 e = sub(P[static_cast<std::size_t>(p1)], P[static_cast<std::size_t>(p0)]);
+                        const double len = std::sqrt(dot(e, e));
+                        if (len < 0.25 * L) edges.push_back({len, {p0, p1}});
+                    }
+                }
+            std::sort(edges.begin(), edges.end());
+            edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+            if (edges.size() > 12) edges.resize(12);
+            // Ways to collapse an edge: into either end (not a pinned one)
+            // or its midpoint.
+            auto ways = [&](label p0, label p1) {
+                std::vector<Move> w;
+                const bool pin0 = pinned[static_cast<std::size_t>(p0)], pin1 = pinned[static_cast<std::size_t>(p1)];
+                if (pin0 && pin1) return w;
+                if (!pin1) w.push_back({p1, p0, P[static_cast<std::size_t>(p0)]});
+                if (!pin0) w.push_back({p0, p1, P[static_cast<std::size_t>(p1)]});
+                if (!pin0 && !pin1)
+                    w.push_back(
+                        {p1, p0, mul(0.5, add(P[static_cast<std::size_t>(p0)], P[static_cast<std::size_t>(p1)]))});
+                return w;
+            };
+            std::vector<std::vector<Move>> tries;
+            for (const auto& [len, e] : edges)
+                for (const Move& x : ways(e.first, e.second)) tries.push_back({x});
+            // A thin strip: two of its three shortest edges, apart, at once.
+            {
+                const std::vector<label> v = vertsOf(f);
+                std::vector<std::pair<double, std::pair<label, label>>> fe;
+                for (std::size_t i = 0; i < v.size(); ++i) {
+                    const label p0 = v[i], p1 = v[(i + 1) % v.size()];
+                    const D3 e = sub(P[static_cast<std::size_t>(p1)], P[static_cast<std::size_t>(p0)]);
+                    fe.push_back({std::sqrt(dot(e, e)), {p0, p1}});
+                }
+                std::sort(fe.begin(), fe.end());
+                for (std::size_t i = 0; i < fe.size() && i < 3; ++i)
+                    for (std::size_t j = i + 1; j < fe.size() && j < 3; ++j) {
+                        const auto [a0, a1] = fe[i].second;
+                        const auto [b0, b1] = fe[j].second;
+                        if (a0 == b0 || a0 == b1 || a1 == b0 || a1 == b1) continue;
+                        if (fe[j].first > 0.25 * L) continue;
+                        for (const Move& x : ways(a0, a1))
+                            for (const Move& y : ways(b0, b1)) tries.push_back({x, y});
+                    }
+            }
+            double best = 1e300;
+            std::vector<Move> bMoves;
+            std::vector<std::size_t> bCells;
+            for (const std::vector<Move>& mv : tries) {
+                double worst;
+                std::vector<std::size_t> cells;
+                if (!trial(mv, worst, cells)) continue;
+                bool clash = false;
+                for (std::size_t c : cells) clash = clash || lockedCell[c];
+                if (clash) continue;
+                if (worst < best) {
+                    best = worst;
+                    bMoves = mv;
+                    bCells = cells;
+                }
+            }
+            if (bMoves.empty()) continue;
+            // Apply: the faces and cells around get their geometry again.
+            std::vector<std::size_t> af;
+            for (const Move& x : bMoves) {
+                facesAt(x.from, af);
+                facesAt(x.to, af);
+            }
+            for (const Move& x : bMoves) {
+                mapTo[static_cast<std::size_t>(x.from)] = x.to;
+                P[static_cast<std::size_t>(x.to)] = x.at;
+                auto& mt = members[x.to];
+                mt.push_back(x.from);
+                if (const auto it = members.find(x.from); it != members.end()) {
+                    mt.insert(mt.end(), it->second.begin(), it->second.end());
+                    members.erase(it);
+                }
+            }
+            for (std::size_t g : af) fOk[g] = 0;
+            for (std::size_t c : bCells) {
+                lockedCell[c] = 1;
+                cOk[c] = 0;
+                touchedCells.push_back(c);
+            }
+            ++done;
+        }
+        if (done == 0) break;
+        total += done;
+        // Next pass: the faces of the cells around the collapses.
+        std::vector<std::size_t> next;
+        for (std::size_t c : touchedCells)
+            for (std::size_t k = cfStart[c]; k < cfStart[c + 1]; ++k) next.push_back(cfList[k]);
+        std::sort(next.begin(), next.end());
+        next.erase(std::unique(next.begin(), next.end()), next.end());
+        skewed.clear();
+        for (std::size_t f : next) {
+            skew[f] = faceSkew(f);
+            if (skew[f] > maxSkew) skewed.push_back(f);
+        }
+    }
+    if (total == 0) return 0;
+    // Rebuild: faces with the collapsed points, those left with fewer than
+    // three points dropped, unused points dropped.
+    PolyMesh r;
+    r.nCells = m.nCells;
+    std::vector<label> pointNew(nP, -1);
+    r.faceOffsets.reserve(nF + 1);
+    r.faceVertices.reserve(m.faceVertices.size());
+    r.owner.reserve(nF);
+    r.neighbour.reserve(nInt);
+    r.points.reserve(nP);
+    r.faceOffsets.push_back(0);
+    std::vector<label> patchSize(m.patches.size(), 0);
+    for (std::size_t p = 0; p < m.patches.size(); ++p) {
+        const Patch& pp = m.patches[p];
+        for (label f = pp.start; f < pp.start + pp.size; ++f)
+            if (!vertsOf(static_cast<std::size_t>(f)).empty()) ++patchSize[p];
+    }
+    for (std::size_t f = 0; f < nF; ++f) {
+        const std::vector<label> v = vertsOf(f);
+        if (v.empty()) continue;
+        for (label q : v) {
+            label& np = pointNew[static_cast<std::size_t>(q)];
+            if (np < 0) {
+                np = static_cast<label>(r.points.size());
+                const D3& x = P[static_cast<std::size_t>(q)];
+                r.points.push_back({static_cast<scalar>(x[0]), static_cast<scalar>(x[1]), static_cast<scalar>(x[2])});
+            }
+            r.faceVertices.push_back(np);
+        }
+        r.faceOffsets.push_back(static_cast<label>(r.faceVertices.size()));
+        r.owner.push_back(m.owner[f]);
+        if (f < nInt) r.neighbour.push_back(m.neighbour[f]);
+    }
+    label start = static_cast<label>(r.neighbour.size());
+    for (std::size_t p = 0; p < m.patches.size(); ++p) {
+        Patch pp = m.patches[p];
+        pp.start = start;
+        pp.size = patchSize[p];
+        start += pp.size;
+        r.patches.push_back(pp);
+    }
+    r.validate();
+    m = std::move(r);
     return total;
 }
 
@@ -4335,6 +6039,19 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
         const io::Dictionary& refinement = dict.subDict("refinement");
         const io::Dictionary* surfLevels = refinement.findDict("surfaces");
         const double featureAngle = refinement.getOrDefault<double>("resolveFeatureAngle", 30.0);
+        // Refinement regions: the mode and finest level each asks for. A
+        // box in mode inside is a RefinementBox; every other region keeps
+        // its shape's triangles (shellSurfaces) to test cube centres with.
+        std::map<std::string, std::pair<std::string, int>> regionSpec;
+        std::map<std::string, TriSurfaceData> shellSurfaces;
+        if (const io::Dictionary* rb = refinement.findDict("regions"))
+            for (const io::Entry* e : rb->entries()) {
+                if (!e->isDict()) continue;
+                const auto lv = shellLevels(e->dict(), "refinement region " + e->keyword());
+                int m = 0;
+                for (const auto& dl : lv) m = std::max(m, dl.second);
+                regionSpec[e->keyword()] = {e->dict().getOrDefault<std::string>("mode", "inside"), m};
+            }
         for (const io::Entry* e : geom.entries()) {
             if (!e->isDict()) continue;
             const io::Dictionary& g = e->dict();
@@ -4343,15 +6060,22 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             const io::Dictionary* sl = findMatching(surfLevels, name);
             std::array<int, 2> level{0, 0};
             if (sl) level = readLevel(*sl, "refinement surfaces " + name);
+            auto rs = regionSpec.find(name);
+            if (rs == regionSpec.end()) rs = regionSpec.find(e->keyword());
+            const bool isBox = type == "searchableBox" || type == "box";
+            // Shapes that only refine (named by a region, not a surface)
+            // are not walls, as in snappyHexMesh.
+            const bool shell = rs != regionSpec.end() && !(isBox && rs->second.first == "inside");
+            const bool shellOnly = shell && !sl;
             TriSurfaceData s;
             if (isAnalytic(type)) {
                 // Analytic shapes are walls when listed under refinement
                 // surfaces (as in snappyHexMesh); otherwise a box is a
                 // refinement region and the rest serve collections.
                 if (!sl) {
-                    if (type == "searchableBox" || type == "box")
-                        boxes[name] = {getPoint(g, "min"), getPoint(g, "max"), -1};
-                    continue;
+                    if (isBox) boxes[name] = {getPoint(g, "min"), getPoint(g, "max"), -1};
+                    if (!shell) continue;
+                    level = {rs->second.second, rs->second.second};
                 }
                 double h0 = 0, hMax = 0;
                 D3 hk{0, 0, 0};
@@ -4419,6 +6143,8 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                               << " corners merged (closer than 1e-6 of its size), " << fixed[1]
                               << " collapsed triangles dropped, " << fixed[2] << " T-junction edges split\n";
             }
+            if (shell) shellSurfaces[rs->first] = s;
+            if (shellOnly) continue;
             const std::size_t nRegions = std::max<std::size_t>(1, s.regionNames.size());
             std::vector<int> regionPatch(nRegions);
             std::vector<std::array<int, 2>> regionLevel(nRegions, level);
@@ -4477,6 +6203,94 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 t.maxLevel = regionLevel[std::min(r, nRegions - 1)][1];
                 tris.push_back(t);
             }
+            // curvatureLevel (nCells start maxLevel ignoreLevel), as in
+            // snappyHexMesh: cubes on the surface are refined until there are
+            // nCells across its radius of curvature, up to maxLevel; radii
+            // smaller than a cube of ignoreLevel are not counted (-1: none).
+            // The radius at an edge between two triangles is the distance
+            // between their centres over the angle between their normals.
+            if (sl && sl->found("curvatureLevel")) {
+                const std::vector<double> cv = sl->get<std::vector<double>>("curvatureLevel");
+                if (cv.size() != 4 || cv[0] <= 0)
+                    throw std::runtime_error("refinement surfaces " + name +
+                                             " curvatureLevel: (cellsPerRadius startLevel maxLevel ignoreLevel)");
+                const double perRadius = cv[0];
+                const int maxCurv = static_cast<int>(cv[2]);
+                const int ignoreLevel = static_cast<int>(cv[3]);
+                double h0 = 0;
+                {
+                    const io::Dictionary& dom = dict.subDict("domain");
+                    const std::vector<io::Token>& ct = dom.lookupStream("cellSize");
+                    for (const io::Token& tk : ct)
+                        if (tk.isNumber()) h0 = h0 > 0 ? std::min(h0, tk.number()) : tk.number();
+                }
+                // Curvature at each point: the mean over its edges of
+                // 2 |n.e| / |e|^2 (n the point's area-weighted normal);
+                // points on a sharp edge (a face turned by more than
+                // resolveFeatureAngle from the point's normal) have none:
+                // sharp edges are features, refined by the surface's level.
+                const double cosFeature = std::cos(featureAngle * M_PI / 180.0);
+                const std::size_t nPts = s.points.size();
+                std::vector<D3> pn(nPts, D3{0, 0, 0});
+                std::vector<std::vector<label>> nbr(nPts);
+                for (std::size_t f = 0; f < s.faces.size(); ++f) {
+                    const Triangle& t = tris[first + f];
+                    const D3 a2 = cross(sub(t.p[1], t.p[0]), sub(t.p[2], t.p[0]));
+                    for (int k = 0; k < 3; ++k) {
+                        const auto pk = static_cast<std::size_t>(s.faces[f][static_cast<std::size_t>(k)]);
+                        pn[pk] = add(pn[pk], a2);
+                        nbr[pk].push_back(s.faces[f][static_cast<std::size_t>((k + 1) % 3)]);
+                        nbr[pk].push_back(s.faces[f][static_cast<std::size_t>((k + 2) % 3)]);
+                    }
+                }
+                for (std::size_t i = 0; i < nPts; ++i) {
+                    const double m = std::sqrt(dot(pn[i], pn[i]));
+                    if (m > 0) pn[i] = mul(1.0 / m, pn[i]);
+                }
+                std::vector<char> sharp(nPts, 0);
+                for (std::size_t f = 0; f < s.faces.size(); ++f)
+                    for (int k = 0; k < 3; ++k) {
+                        const auto pk = static_cast<std::size_t>(s.faces[f][static_cast<std::size_t>(k)]);
+                        if (dot(tris[first + f].normal, pn[pk]) < cosFeature) sharp[pk] = 1;
+                    }
+                std::vector<int> pointLevel(nPts, -1);
+                for (std::size_t i = 0; i < nPts; ++i) {
+                    if (sharp[i] || nbr[i].empty()) continue;
+                    std::sort(nbr[i].begin(), nbr[i].end());
+                    nbr[i].erase(std::unique(nbr[i].begin(), nbr[i].end()), nbr[i].end());
+                    double sum = 0;
+                    const auto& pi = s.points[i];
+                    for (label q : nbr[i]) {
+                        const auto& pq = s.points[static_cast<std::size_t>(q)];
+                        const D3 e{pq[0] - pi[0], pq[1] - pi[1], pq[2] - pi[2]};
+                        const double ee = dot(e, e);
+                        if (ee > 0) sum += 2.0 * std::abs(dot(pn[i], e)) / ee;
+                    }
+                    const double kappa = sum / static_cast<double>(nbr[i].size());
+                    if (kappa <= 0) continue;
+                    const double radius = 1.0 / kappa;
+                    if (ignoreLevel >= 0 && radius < h0 / std::pow(2.0, ignoreLevel)) continue;
+                    pointLevel[i] = std::min(
+                        maxCurv, static_cast<int>(std::ceil(std::log2(std::max(1.0, h0 * perRadius / radius)))));
+                }
+                std::size_t nRaised = 0;
+                int deepest = 0;
+                for (std::size_t f = 0; f < s.faces.size(); ++f) {
+                    int want = -1;
+                    for (int k = 0; k < 3; ++k)
+                        want = std::max(want,
+                                        pointLevel[static_cast<std::size_t>(s.faces[f][static_cast<std::size_t>(k)])]);
+                    Triangle& t = tris[first + f];
+                    if (want > t.minLevel) {
+                        ++nRaised;
+                        t.minLevel = want;
+                        t.maxLevel = std::max(t.maxLevel, want);
+                    }
+                    deepest = std::max(deepest, want);
+                }
+                std::cout << "Surface " << name << ": curvatureLevel raises " << nRaised << " of " << s.faces.size()
+                          << " triangles, up to level " << deepest << "\n";
+            }
             // A zone surface (snappyHexMesh's faceZone / cellZone keys):
             // one patch per side for now, the reversed copy making it a
             // sheet with fluid on both sides.
@@ -4517,9 +6331,13 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                     for (std::size_t t = first; t < last; ++t)
                         for (std::size_t k = 0; k < 3; ++k) ++edges[std::minmax(tris[t].p[k], tris[t].p[(k + 1) % 3])];
                     for (const auto& [e, n] : edges) z.closed = z.closed && n == 2;
+                    // Open with inside / outside and no insidePoint: the
+                    // side comes from the surface normals (against them for
+                    // inside), as OpenFOAM decides it for an open surface.
                     if (!z.closed && !z.cellZone.empty() && !z.hasPoint)
-                        io::refuse(kTool, "cellZoneInside " + side + " on zone surface " + name +
-                                              " that is not closed (insidePoint needed)");
+                        std::cout << "Zone " << z.cellZone << ": surface " << name
+                                  << " is open; its cells are those reached from the " << side
+                                  << " of it (by its normals) without crossing it\n";
                 }
                 for (std::size_t t = first; t < last; ++t) {
                     tris[t].patch = z.patchOut;
@@ -4547,12 +6365,14 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
         std::vector<std::pair<D3, double>> surfaceArea0;
         std::vector<int> surfaceArea0Patch;
         std::vector<char> surfaceArea0Hidden;
+        std::vector<std::array<D3, 3>> surfaceArea0Tri;
         for (const Triangle& t : tris) {
             if (t.patch < 6 || static_cast<std::size_t>(t.patch) >= nSurfacePatches || t.zone) continue;
             const D3 c = mul(1.0 / 3.0, add(add(t.p[0], t.p[1]), t.p[2]));
             const D3 n = cross(sub(t.p[1], t.p[0]), sub(t.p[2], t.p[0]));
             surfaceArea0.emplace_back(c, 0.5 * std::sqrt(dot(n, n)));
             surfaceArea0Patch.push_back(t.patch);
+            surfaceArea0Tri.push_back({t.p[0], t.p[1], t.p[2]});
         }
         // Gaps in closed bodies: a surface part (triangles joined by shared
         // edges) whose free edges are short against its size (a missing
@@ -5015,15 +6835,56 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                           << " patches, meshed with fluid on both sides\n";
             }
         }
+        std::vector<RefinementShell> shells;
         if (const io::Dictionary* rb = refinement.findDict("regions"))
             for (const io::Entry* e : rb->entries()) {
                 if (!e->isDict()) continue;
-                const auto it = boxes.find(e->keyword());
-                if (it == boxes.end()) throw std::runtime_error("refinement region " + e->keyword() + " is not a box");
                 const io::Dictionary& d = e->dict();
-                if (d.getOrDefault<std::string>("mode", "inside") != "inside")
-                    io::refuse(kTool, "refinement region mode other than inside");
-                it->second.level = static_cast<int>(d.get<double>("level"));
+                const std::string mode = d.getOrDefault<std::string>("mode", "inside");
+                const auto it = boxes.find(e->keyword());
+                if (it == boxes.end() || mode != "inside") {
+                    // Any other shape, or mode outside / distance.
+                    if (mode != "inside" && mode != "outside" && mode != "distance")
+                        io::refuse(kTool, "refinement region " + e->keyword() + " mode " + mode +
+                                              " (inside, outside and distance only)");
+                    if (d.found("gapLevel"))
+                        io::refuse(kTool, "refinement region " + e->keyword() +
+                                              ": gapLevel on a region other than a box in mode inside");
+                    const auto ss = shellSurfaces.find(e->keyword());
+                    if (ss == shellSurfaces.end())
+                        throw std::runtime_error("refinement region " + e->keyword() + ": no geometry of that name");
+                    RefinementShell sh;
+                    sh.name = e->keyword();
+                    sh.mode = mode == "inside" ? 0 : mode == "outside" ? 1 : 2;
+                    sh.levels = shellLevels(d, "refinement region " + e->keyword());
+                    sh.lo = {1e300, 1e300, 1e300};
+                    sh.hi = {-1e300, -1e300, -1e300};
+                    const TriSurfaceData& ts = ss->second;
+                    for (const auto& f : ts.faces) {
+                        Triangle t;
+                        for (int k = 0; k < 3; ++k) {
+                            const auto& q = ts.points[static_cast<std::size_t>(f[static_cast<std::size_t>(k)])];
+                            t.p[k] = {q[0], q[1], q[2]};
+                        }
+                        for (int q = 0; q < 3; ++q) {
+                            t.lo[q] = std::min({t.p[0][q], t.p[1][q], t.p[2][q]});
+                            t.hi[q] = std::max({t.p[0][q], t.p[1][q], t.p[2][q]});
+                            sh.lo[q] = std::min(sh.lo[q], t.lo[q]);
+                            sh.hi[q] = std::max(sh.hi[q], t.hi[q]);
+                        }
+                        t.patch = -1;
+                        t.minLevel = t.maxLevel = 0;
+                        sh.tris.push_back(t);
+                    }
+                    if (sh.tris.empty())
+                        throw std::runtime_error("refinement region " + e->keyword() +
+                                                 ": its surface has no triangles");
+                    std::cout << "Refinement region " << sh.name << ": " << mode << ", level " << sh.maxLevel() << " ("
+                              << sh.tris.size() << " triangles)\n";
+                    shells.push_back(std::move(sh));
+                    continue;
+                }
+                it->second.level = regionSpec[e->keyword()].second;
                 if (d.found("gapLevel")) {
                     const std::vector<double> g = d.get<std::vector<double>>("gapLevel");
                     if (g.size() != 3)
@@ -5040,7 +6901,50 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                     it->second.gapMode = m == "mixed" ? 0 : m == "inside" ? 1 : 2;
                 }
             }
+        // limits { <box> { mode inside; level <n>; } } (snappyHexMesh's
+        // limitRegions): surface triangles whose centre is inside (or
+        // outside) the box refine their cubes no deeper than the level.
+        if (const io::Dictionary* lim = refinement.findDict("limits"))
+            for (const io::Entry* e : lim->entries()) {
+                if (!e->isDict()) continue;
+                const io::Dictionary& d = e->dict();
+                const auto b = boxes.find(e->keyword());
+                if (b == boxes.end())
+                    io::refuse(kTool, "refinement limit " + e->keyword() + " (only boxes limit refinement)");
+                const std::string mode = d.getOrDefault<std::string>("mode", "inside");
+                if (mode != "inside" && mode != "outside")
+                    io::refuse(kTool, "refinement limit " + e->keyword() + " mode " + mode + " (inside or outside)");
+                const int cap = static_cast<int>(d.get<double>("level"));
+                std::size_t n = 0;
+                for (Triangle& t : tris) {
+                    if (t.patch < 6) continue;
+                    bool in = true;
+                    for (int k = 0; k < 3; ++k) {
+                        const double c = (t.p[0][k] + t.p[1][k] + t.p[2][k]) / 3.0;
+                        in = in && c >= b->second.lo[k] && c <= b->second.hi[k];
+                    }
+                    if (in != (mode == "inside")) continue;
+                    if (t.minLevel > cap || t.maxLevel > cap) ++n;
+                    t.minLevel = std::min(t.minLevel, cap);
+                    t.maxLevel = std::min(t.maxLevel, cap);
+                }
+                std::cout << "Refinement limit " << e->keyword() << ": " << n << " surface triangles held to level "
+                          << cap << "\n";
+            }
         const int nBetween = static_cast<int>(refinement.getOrDefault<double>("nCellsBetweenLevels", 1.0));
+        // Which cubes a surface refines: those it crosses (crossed), or also,
+        // as snappyHexMesh does, both cubes of every face whose
+        // centre-to-centre line it crosses (centreLines: the three lines
+        // through a cube's centre reaching its neighbours' centres).
+        const std::string surfaceMarking = refinement.getOrDefault<std::string>("surfaceMarking", "crossed");
+        if (surfaceMarking != "crossed" && surfaceMarking != "centreLines")
+            throw std::runtime_error("surfaceMarking: crossed or centreLines");
+        const bool centreLines = surfaceMarking == "centreLines";
+        // snappyHexMesh's second curvature test: face-neighbour cubes whose
+        // surface normals differ by more than resolveFeatureAngle are both
+        // refined to the surfaces' finest level (a smooth surface curving
+        // over a few cubes, which no single cube sees).
+        const bool curvatureNeighbours = refinement.getOrDefault<bool>("curvatureNeighbours", false);
         // Thin parts and other places the cut loses: where the surface next
         // to the fluid has no wall within half a cube after the cut (a
         // plate thinner than the cubes, a narrow slot), those cubes are
@@ -5059,6 +6963,17 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
         // as a ledge narrower than the cube): a wall face turned by more
         // than edgeRefinement's angle from the surface under it marks its
         // cube, which is refined once and the cut redone, up to `levels` times.
+        // Cells left with a skewed face (checkMesh's measure above 4, such
+        // as parts smaller than the cubes) mark their cubes, which are
+        // refined once and the cut redone, up to `levels` times. Off by
+        // default: on the tutorials it cleared most skewed faces (LES
+        // motorBike 23 to 0) but meshed up to 4x slower, and simpleFoam's
+        // motorBike went from 2 to 3 (docs/meshing.md).
+        int skewLevels = 0;
+        if (const io::Dictionary* sr = refinement.findDict("skewRefinement")) {
+            skewLevels = static_cast<int>(sr->getOrDefault<double>("levels", 4.0));
+            if (skewLevels < 0) throw std::runtime_error("skewRefinement: levels >= 0");
+        }
         int edgeLevels = 0;
         double edgeCos = std::cos(30.0 * M_PI / 180.0);
         if (const io::Dictionary* er = refinement.findDict("edgeRefinement")) {
@@ -5094,8 +7009,17 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                         matched = true;
                     }
                 }
-                if (!matched && !e->isPattern())
+                // snappyHexMesh skips a layers entry naming no patch; so
+                // does a translated snappyHexMeshDict (layerControls
+                // unmatchedLayers ignore). Written by hand, it is a typo.
+                if (!matched && !e->isPattern()) {
+                    if (controls && controls->getOrDefault<std::string>("unmatchedLayers", "error") == "ignore") {
+                        io::notices().ignored("system/snappyHexMeshDict", "addLayersControls/layers/" + e->keyword(),
+                                              "no surface or patch of that name");
+                        continue;
+                    }
                     throw std::runtime_error("layers: no surface or patch " + e->keyword());
+                }
                 if (n > 0 && nLayers > 0 && n != nLayers)
                     io::refuse(kTool, "different nSurfaceLayers per surface (" + std::to_string(nLayers) + " and " +
                                           std::to_string(n) + ")");
@@ -5118,8 +7042,28 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 os.maxGapFraction = controls->getOrDefault<double>("maxGapFraction", os.maxGapFraction);
                 os.nSmoothNormals =
                     static_cast<int>(controls->getOrDefault<double>("nSmoothNormals", os.nSmoothNormals));
-                os.nSmoothThickness = ls.nSmoothThickness;
                 os.maxSlope = controls->getOrDefault<double>("maxSlope", os.maxSlope);
+                os.mitre = controls->getOrDefault<bool>("mitreEdges", os.mitre);
+                ls.mitreEdges = os.mitre;
+                os.mitreAngle = controls->getOrDefault<double>("mitreAngle", os.mitreAngle);
+                os.mitreFlatSpan = controls->getOrDefault<double>("mitreFlatSpan", os.mitreFlatSpan);
+                os.mitreFlatAngle = controls->getOrDefault<double>("mitreFlatAngle", os.mitreFlatAngle);
+            }
+            // Unless set, the volume-ratio limit allows what the layers
+            // themselves ask for: ten times a cube over the first layer
+            // (20 layers expanding 1.5 make a first layer 1/7400 of the
+            // cube; the limit of 1000 refused every column).
+            // The offset surface smooths its thickness as the layers do
+            // (also without layerControls).
+            os.nSmoothThickness = ls.nSmoothThickness;
+            // Mitred corners (layerControls mitreEdges, off by default: on
+            // the motorBike starter dictionary they raised Cd from 0.4165
+            // to 0.4254, though they fix boxes and buildings) bend the
+            // columns at convex edges round 120 degrees unless set.
+            if (os.mitre && !(controls && controls->found("convexFeatureAngle"))) os.convexFeatureAngle = 120;
+            if (!(controls && controls->found("maxVolumeRatio"))) {
+                const double first = ls.finalLayerThickness / std::pow(ls.expansionRatio, std::max(ls.nLayers - 1, 0));
+                if (first > 0) ls.maxVolumeRatio = std::max(ls.maxVolumeRatio, 10.0 / first);
             }
             // Layers grow from the surface (default with cut cells) or out
             // of the cells at the wall.
@@ -5367,6 +7311,19 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 b.lo = toCube(b.lo);
                 b.hi = toCube(b.hi);
             }
+            // Shells too (distance bands stay in metres: approximate on
+            // stretched cells).
+            for (RefinementShell& sh : shells) {
+                for (Triangle& t : sh.tris)
+                    for (D3& q : t.p) q = toCube(q);
+                sh.lo = toCube(sh.lo);
+                sh.hi = toCube(sh.hi);
+                for (Triangle& t : sh.tris)
+                    for (int d = 0; d < 3; ++d) {
+                        t.lo[d] = std::min({t.p[0][d], t.p[1][d], t.p[2][d]});
+                        t.hi[d] = std::max({t.p[0][d], t.p[1][d], t.p[2][d]});
+                    }
+            }
             std::cout << "Cells of " << hk[0] << " x " << hk[1] << " x " << hk[2]
                       << ": meshed as cubes in stretched coordinates\n";
         }
@@ -5501,25 +7458,77 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
         int maxWanted = 0;
         for (const Triangle& t : tris) maxWanted = std::max(maxWanted, t.maxLevel);
         for (const auto& [n, b] : boxes) maxWanted = std::max({maxWanted, b.level, b.gapCells > 0 ? b.gapMax : 0});
+        for (const RefinementShell& sh : shells) maxWanted = std::max(maxWanted, sh.maxLevel());
         if (maxWanted > mesher::Octree::kMaxLevel) throw std::runtime_error("refinement level above 12");
         D3 tlo = dlo, thi = dhi;
         const double binSize = h0 / static_cast<double>(1 << std::min(maxWanted, 4));
         auto gridPtr = std::make_unique<TriangleGrid>(tris, tlo, thi, binSize);
+        for (RefinementShell& sh : shells) {
+            double ext = 0;
+            for (int k = 0; k < 3; ++k) ext = std::max(ext, sh.hi[k] - sh.lo[k]);
+            const double cell = std::max(h0 / static_cast<double>(1 << std::min(sh.maxLevel(), 6)), ext / 256);
+            sh.grid = std::make_unique<TriangleGrid>(sh.tris, sh.lo, sh.hi, cell);
+        }
         std::cout << "Domain " << n0[0] << " x " << n0[1] << " x " << n0[2] << " cubes of " << h0 << "\n";
 
         std::vector<int> hits;
         const double cosFeature = std::cos(featureAngle * M_PI / 180.0);
+        std::size_t nCurvNeighbour = 0;
         for (int iter = 0; iter < 2 * mesher::Octree::kMaxLevel + 4; ++iter) {
             std::vector<char> flags(tree.size(), 0);
             std::size_t nFlag = 0;
             const auto nLeavesNow = static_cast<long long>(tree.size());
+            // Per cube for the neighbour curvature test: the normal of its
+            // first surface hit and the finest level its hits ask for (-1:
+            // none, or already marked by the within-cube test).
+            std::vector<D3> cubeNormal(curvatureNeighbours ? tree.size() : 0);
+            std::vector<int> cubeMax(curvatureNeighbours ? tree.size() : 0, -1);
 #pragma omp parallel for schedule(dynamic, 256) reduction(+ : nFlag)
             for (long long li = 0; li < nLeavesNow; ++li) {
                 const auto l = static_cast<std::size_t>(li);
                 std::vector<int> hits;
                 const int level = tree.leaves()[l].level;
                 int want = 0;
-                gridPtr->query(tree.lower(l), tree.upper(l), hits);
+                if (centreLines) {
+                    const D3 cc = tree.centre(l);
+                    const double h = tree.cellSize(level);
+                    D3 qlo = cc, qhi = cc;
+                    for (int k = 0; k < 3; ++k) {
+                        qlo[k] -= h;
+                        qhi[k] += h;
+                    }
+                    gridPtr->query(qlo, qhi, hits);
+                    std::size_t nk = 0;
+                    const D3 blo = tree.lower(l), bhi = tree.upper(l);
+                    for (int t : hits) {
+                        const Triangle& tr = tris[static_cast<std::size_t>(t)];
+                        // The cubes it crosses too: their wall faces need the level.
+                        bool on = triBoxOverlap(blo, bhi, tr.p[0], tr.p[1], tr.p[2]);
+                        for (int axis = 0; axis < 3 && !on; ++axis) {
+                            // Segment cc - h e_axis .. cc + h e_axis.
+                            D3 a = cc, dv{0, 0, 0};
+                            a[axis] -= h;
+                            dv[axis] = 2 * h;
+                            const D3 e1 = sub(tr.p[1], tr.p[0]), e2 = sub(tr.p[2], tr.p[0]);
+                            const D3 pv = cross(dv, e2);
+                            const double det = dot(e1, pv);
+                            if (std::abs(det) < 1e-300) continue;
+                            const double inv = 1.0 / det;
+                            const D3 tv = sub(a, tr.p[0]);
+                            const double u = dot(tv, pv) * inv;
+                            if (u < 0 || u > 1) continue;
+                            const D3 qv = cross(tv, e1);
+                            const double v = dot(dv, qv) * inv;
+                            if (v < 0 || u + v > 1) continue;
+                            const double sp = dot(e2, qv) * inv;
+                            on = sp >= 0 && sp <= 1;
+                        }
+                        if (on) hits[nk++] = t;
+                    }
+                    hits.resize(nk);
+                } else {
+                    gridPtr->query(tree.lower(l), tree.upper(l), hits);
+                }
                 if (!hits.empty()) {
                     bool curved = false;
                     for (int t : hits) {
@@ -5533,6 +7542,18 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                     }
                     if (curved)
                         for (int t : hits) want = std::max(want, tris[static_cast<std::size_t>(t)].maxLevel);
+                    if (curvatureNeighbours && !curved) {
+                        int mx = -1;
+                        for (int t : hits) mx = std::max(mx, tris[static_cast<std::size_t>(t)].maxLevel);
+                        if (mx > level) {
+                            // A sheet and its shadow are one surface: one normal for both.
+                            const auto t0 = static_cast<std::size_t>(hits[0]);
+                            const int tw = tris[t0].twin;
+                            const D3 n0 = t0 < realNormal.size() ? realNormal[t0] : tris[t0].normal;
+                            cubeNormal[l] = tw >= 0 && static_cast<std::size_t>(tw) < t0 ? mul(-1.0, n0) : n0;
+                            cubeMax[l] = mx;
+                        }
+                    }
                 }
                 const D3 c = tree.centre(l);
                 for (const auto& nameAndBox : boxes) {
@@ -5540,6 +7561,20 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                     if (b.level > want && c[0] >= b.lo[0] && c[0] <= b.hi[0] && c[1] >= b.lo[1] && c[1] <= b.hi[1] &&
                         c[2] >= b.lo[2] && c[2] <= b.hi[2])
                         want = b.level;
+                }
+                for (const RefinementShell& sh : shells) {
+                    const int floor = std::max(want, level);
+                    if (sh.maxLevel() <= floor) continue;
+                    if (sh.mode == 2) {
+                        double reach = 0;
+                        for (const auto& dl : sh.levels)
+                            if (dl.second > floor) reach = std::max(reach, dl.first);
+                        const double dist = sh.distance(c, reach, hits);
+                        for (const auto& dl : sh.levels)
+                            if (dist < dl.first) want = std::max(want, dl.second);
+                    } else if (sh.inside(c, hits) == (sh.mode == 0)) {
+                        want = std::max(want, sh.maxLevel());
+                    }
                 }
                 // Gap refinement: the nearest surface hit along each axis
                 // both ways, within n cubes; a gap is two hits whose
@@ -5735,11 +7770,32 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                     ++nFlag;
                 }
             }
+            if (curvatureNeighbours) {
+                std::vector<std::size_t> nb;
+                for (std::size_t l = 0; l < static_cast<std::size_t>(nLeavesNow); ++l) {
+                    if (cubeMax[l] < 0) continue;
+                    for (int dir = 1; dir < 6; dir += 2) {  // +x +y +z: each pair once
+                        tree.neighbours(l, dir, nb);
+                        for (std::size_t q : nb) {
+                            if (cubeMax[q] < 0 || dot(cubeNormal[l], cubeNormal[q]) >= cosFeature) continue;
+                            for (std::size_t a : {l, q})
+                                if (!flags[a]) {
+                                    flags[a] = 1;
+                                    ++nFlag;
+                                    ++nCurvNeighbour;
+                                }
+                        }
+                    }
+                }
+            }
             if (nFlag == 0) break;
             const std::size_t nSplit = tree.refine(flags, std::max(0, nBetween - 1));
             std::cout << "Refinement iteration " << iter << ": " << nFlag << " cubes marked, " << nSplit << " split, "
                       << tree.size() << " cubes\n";
         }
+        if (curvatureNeighbours)
+            std::cout << "Curvature between neighbouring cubes: " << nCurvNeighbour
+                      << " cubes marked (resolveFeatureAngle " << featureAngle << ")\n";
 
         const D3 loc = toCube(getPoint(dict, "locationInMesh"));
         std::size_t nLeaves = 0;
@@ -5770,14 +7826,16 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                     }
                 }
                 // locationInMesh in a cube a surface crosses: the seed is the
-                // nearest uncut cube (by centre) within a few cubes that a
+                // nearest uncut cube (by centre) within 8 cube steps that a
                 // straight segment from locationInMesh reaches without crossing
                 // any surface, so it is on locationInMesh's side.
                 seed = seedLeaf;
                 if (cut[static_cast<std::size_t>(seed)]) {
                     std::map<std::size_t, int> depth{{static_cast<std::size_t>(seed), 0}};
                     std::vector<std::size_t> front{static_cast<std::size_t>(seed)}, nb2;
-                    for (int d = 1; d <= 4; ++d) {
+                    // 8 steps: inside a sharp corner the nearest whole cube can
+                    // be several cubes away along the diagonal.
+                    for (int d = 1; d <= 8; ++d) {
                         std::vector<std::size_t> next;
                         for (std::size_t l : front)
                             for (int dir = 0; dir < 6; ++dir) {
@@ -5805,17 +7863,31 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                     const double jit = 1e-3 * tree.cellSize(tree.leaves()[static_cast<std::size_t>(seedLeaf)].level);
                     const std::array<D3, 3> from{loc, add(loc, D3{jit, 0.7 * jit, 0.3 * jit}),
                                                  add(loc, D3{-0.4 * jit, jit, -0.8 * jit})};
-                    for (const auto& [d2, l] : cand) {
-                        (void)d2;
-                        bool clear = true;
-                        for (const D3& a : from) {
-                            segmentCrossings(*gridPtr, tris, a, tree.centre(l), ts, hits2, sh);
-                            clear = clear && ts.empty() && sh.empty();
+                    // All three clear first. A locationInMesh exactly on a
+                    // surface (rotated_block's lies on an edge of its block)
+                    // has no such cube: then two, then one of the three.
+                    for (int need = 3; need >= 1 && found < 0; --need) {
+                        for (const auto& [d2, l] : cand) {
+                            (void)d2;
+                            int nClear = 0;
+                            for (const D3& a : from) {
+                                segmentCrossings(*gridPtr, tris, a, tree.centre(l), ts, hits2, sh);
+                                // Zone surfaces have the same region on both
+                                // sides (rotorDisk's point is inside a disc
+                                // thinner than a cube): crossing them is fine.
+                                bool wallSheet = false;
+                                for (const auto& [st, ti] : sh)
+                                    wallSheet = wallSheet || !tris[static_cast<std::size_t>(ti)].zone;
+                                nClear += ts.empty() && !wallSheet;
+                            }
+                            if (nClear >= need) {
+                                found = static_cast<long>(l);
+                                break;
+                            }
                         }
-                        if (clear) {
-                            found = static_cast<long>(l);
-                            break;
-                        }
+                        if (found >= 0 && need < 3)
+                            std::cout << "Warning: locationInMesh lies on or within 1e-3 cubes of a surface; the "
+                                         "region on one side of it is kept\n";
                     }
                     if (found < 0)
                         throw std::runtime_error(
@@ -5824,18 +7896,19 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                     seed = found;
                 }
                 std::fill(keep.begin(), keep.end(), 0);
-                std::vector<std::size_t> stack{static_cast<std::size_t>(seed)}, nb;
+                std::vector<std::uint32_t> nbBegin, nbList;
+                uncutNeighbours(tree, cut, nbBegin, nbList);
+                std::vector<std::size_t> stack{static_cast<std::size_t>(seed)};
                 keep[static_cast<std::size_t>(seed)] = 1;
                 while (!stack.empty()) {
                     const std::size_t l = stack.back();
                     stack.pop_back();
-                    for (int d = 0; d < 6; ++d) {
-                        tree.neighbours(l, d, nb);
-                        for (std::size_t n : nb)
-                            if (!keep[n] && !cut[n]) {
-                                keep[n] = 1;
-                                stack.push_back(n);
-                            }
+                    for (std::uint32_t i = nbBegin[l]; i < nbBegin[l + 1]; ++i) {
+                        const std::size_t n = nbList[i];
+                        if (!keep[n]) {
+                            keep[n] = 1;
+                            stack.push_back(n);
+                        }
                     }
                 }
                 std::size_t nKept = 0;
@@ -5886,28 +7959,58 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             if (cutCellsOn) {
                 CutStats st;
                 std::set<mesher::Lattice> noSnap;
+                std::set<long> noCornerSplit;
                 const int wallFan = static_cast<int>(dict.getOrDefault<double>("wallFanPoints", 1000));
                 const double clamp = dict.getOrDefault<double>("crossingClamp", 0.02);
                 const double minVolumeFraction = dict.getOrDefault<double>("minVolumeFraction", 0.2);
                 const double snap = dict.getOrDefault<double>("snapFraction", 0.3);
-                // Sharp edges kept in the cut (0: off).
-                // Off by default with layers grown from the surface: on
+                // Sharp edges kept in the cut (0: off). Off by default with
+                // layers grown from the surface without mitred corners: on
                 // motorBike it raised the drag from 0.425 to 0.444 (snappy:
                 // 0.414) and the skewed faces from 2 to 6 (docs/meshing.md).
-                const double sharpAngle = dict.getOrDefault<double>("sharpEdgeAngle", fromSurface ? 0.0 : 45.0);
+                // With mitred corners (the default) the offset surface keeps
+                // the edges, and the cut keeps them too.
+                const double sharpAngle =
+                    dict.getOrDefault<double>("sharpEdgeAngle", fromSurface && !os.mitre ? 0.0 : 45.0);
                 for (int attempt = 0;; ++attempt) {
                     st = CutStats{};
                     mesh = cutCellMesh(tree, cut, seed, *gridPtr, tris, patchNames, patchTypes, clamp, snap,
-                                       minVolumeFraction, wallFan, noSnap, st, cellSize, sharpAngle);
-                    std::size_t added = 0;
+                                       minVolumeFraction, wallFan, noSnap, st, cellSize, sharpAngle, noCornerSplit);
+#if defined(__GLIBC__)
+                    // The cut frees tens of millions of small blocks; handed
+                    // back here, they do not add to the stages below.
+                    malloc_trim(0);
+#endif
+                    std::size_t added = 0, addedC = 0;
                     for (const auto& q : st.unsnap) added += noSnap.insert(q).second;
-                    if (added == 0 || attempt == 4) break;
-                    std::cout << "Retrying without snapping " << added << " points\n";
+                    // Corner cubes split in two next to a cell with a
+                    // skewed face (a thin half merged into a long cell)
+                    // are left whole in the next attempt.
+                    if (!st.splitLeaves.empty())
+                        for (const D3& x : skewedCellCentres(mesh, 4.0))
+                            for (const long r : st.splitLeaves) {
+                                const D3 lo = tree.lower(static_cast<std::size_t>(r));
+                                const D3 hi = tree.upper(static_cast<std::size_t>(r));
+                                bool in = true;
+                                for (int d = 0; d < 3 && in; ++d) {
+                                    const double g = 1.5 * (hi[d] - lo[d]);
+                                    in = x[d] >= lo[d] - g && x[d] <= hi[d] + g;
+                                }
+                                if (in) addedC += noCornerSplit.insert(r).second;
+                            }
+                    if ((added == 0 && addedC == 0) || attempt == 4) break;
+                    if (added) std::cout << "Retrying without snapping " << added << " points\n";
+                    if (addedC) std::cout << "Retrying with " << addedC << " corner cubes left whole\n";
                 }
                 std::cout << "Cut cells: " << st.cutCubes << " cut cubes -> " << st.cutCells << " cells, "
                           << st.wallFaces << " wall faces, " << st.dropped << " cells not connected dropped";
                 if (st.broken) std::cout << ", " << st.broken << " cubes with inconsistent cuts dropped";
                 if (st.agglomerated) std::cout << ", " << st.agglomerated << " small or inverted pieces merged";
+                if (st.zoneMerged)
+                    std::cout << ", " << st.zoneMerged
+                              << " cells with an inverted zone-surface face merged across the surface";
+                if (st.tangentSides)
+                    std::cout << ", " << st.tangentSides << " slivers of box side on a tangent surface given its patch";
                 if (st.joined) std::cout << ", " << st.joined << " face pairs joined";
                 if (st.merged) std::cout << ", " << st.merged << " merges of cells sharing two faces";
                 if (st.pockets) std::cout << ", " << st.pockets << " uncut cubes kept behind the surfaces";
@@ -5915,7 +8018,10 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 if (st.sheetFallback)
                     std::cout << ", " << st.sheetFallback
                               << " cut cubes a sheet crosses left whole (its walls did not close)";
+                if (st.sheetWallSplits)
+                    std::cout << ", " << st.sheetWallSplits << " wall faces split where a sheet crosses them";
                 if (st.skewJoined) std::cout << ", " << st.skewJoined << " skewed wall faces joined to a neighbour";
+                if (st.cornerCells) std::cout << ", " << st.cornerCells << " cubes split in two along a corner";
                 if (st.featurePoints)
                     std::cout << ", " << st.featurePoints << " sharp-edge points (" << st.featureSplits
                               << " walls split along an edge)";
@@ -5942,7 +8048,7 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             mesh.validate();
             // One redo for thin parts; one per edgeRefinement level for
             // sharp edges (each finds the faces still cut across an edge).
-            if (!cutCellsOn || thinPass >= std::max(1, edgeLevels)) break;
+            if (!cutCellsOn || thinPass >= std::max({1, edgeLevels, skewLevels})) break;
             // Surface points next to the fluid with no wall within half a
             // cube: the cubes they are in are refined thinLevels times over,
             // and the cut redone once.
@@ -6113,11 +8219,17 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             // the refinement costs coverage) and names the setting when
             // many faces are cut across an edge.
             const bool edgeWarn = edgeLevels == 0 && thinPass == 0 && !(addLayersOn && nLayers > 0);
-            if (edgeLevels > 0 || edgeWarn) {
+            if ((edgeLevels > 0 && thinPass < edgeLevels) || edgeWarn) {
                 std::vector<label> wallFaces;
+                // Zone surfaces' sides are not walls: refining at their
+                // edges (a rotating zone's rim) only adds slivers there.
+                std::vector<char> zonePatch(mesh.patches.size(), 0);
+                for (const Triangle& tr : tris)
+                    if (tr.zone && tr.patch >= 0 && static_cast<std::size_t>(tr.patch) < zonePatch.size())
+                        zonePatch[static_cast<std::size_t>(tr.patch)] = 1;
                 for (const Patch& pp : mesh.patches) {
                     const auto pi = static_cast<label>(&pp - mesh.patches.data());
-                    if (pi < 6 || pi >= nSurfacePatchesNow) continue;
+                    if (pi < 6 || pi >= nSurfacePatchesNow || zonePatch[static_cast<std::size_t>(pi)]) continue;
                     for (label f = pp.start; f < pp.start + pp.size; ++f) wallFaces.push_back(f);
                 }
                 std::vector<char> across(wallFaces.size(), 0);
@@ -6194,19 +8306,26 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                              "refinement { thinRefinement { levels 2; } } refines there (docs/meshing.md)\n";
                 lost.clear();
             }
-            if (lost.empty() && edgeLost.empty()) break;
+            // Skewed cells (skewRefinement).
+            std::vector<D3> skewAt;
+            if (thinPass < skewLevels) skewAt = skewedCellCentres(mesh, 4.0);
+            if (!skewAt.empty())
+                std::cout << "Skewed faces: " << skewAt.size() << " cells next to them; refining there\n";
+            if (lost.empty() && edgeLost.empty() && skewAt.empty()) break;
             if (!lost.empty())
                 std::cout << "Thin parts: " << nThinPatches << " patch(es) lost more than " << 100 * thinFraction
                           << "% of their area in the cut; refining there\n";
             if (!edgeLost.empty())
                 std::cout << "Sharp edges: " << edgeLost.size() << " wall faces cut across an edge; refining there\n";
             std::sort(lost.begin(), lost.end());
-            for (int k = 0; k < std::max(lost.empty() ? 0 : thinLevels, edgeLost.empty() ? 0 : 1); ++k) {
+            for (int k = 0;
+                 k < std::max({lost.empty() ? 0 : thinLevels, edgeLost.empty() ? 0 : 1, skewAt.empty() ? 0 : 1}); ++k) {
                 std::vector<char> flags(tree.size(), 0);
                 std::size_t nFlag = 0;
                 std::vector<D3> marks;
                 if (k < thinLevels) marks.insert(marks.end(), lost.begin(), lost.end());
                 if (k == 0) marks.insert(marks.end(), edgeLost.begin(), edgeLost.end());
+                if (k == 0) marks.insert(marks.end(), skewAt.begin(), skewAt.end());
                 for (const D3& q : marks) {
                     const long lq = tree.findLeaf(q);
                     if (lq < 0 || flags[static_cast<std::size_t>(lq)] ||
@@ -6227,6 +8346,8 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             }
         }
 
+        if (const std::size_t nd = dropInvertedCells(mesh, &cellSize))
+            std::cout << "Cells with an inverted face pyramid: " << nd << " dropped\n";
         // Prism layers (addLayers): on the wall patches of the surfaces (or
         // patches) named in `layers`.
         if (addLayersOn && nLayers > 0) {
@@ -6316,6 +8437,15 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             // The box's sides too (a baffle ending on one cuts small faces there).
             if (const std::size_t nm = mergeSkewedWallCells(mesh, 0, keepPatch, firstWall, true))
                 std::cout << "Skewed faces: " << nm << " joined to a neighbour face or cell\n";
+            // Those left: their short edges collapsed. Box sides keep their
+            // points; zone surfaces may lose a point, since both their sides
+            // share it and change together.
+            std::vector<char> pinnedPatch(keepPatch.size(), 0);
+            for (label p = 0; p < firstWall && p < static_cast<label>(pinnedPatch.size()); ++p)
+                pinnedPatch[static_cast<std::size_t>(p)] = 1;
+            if (dict.getOrDefault<bool>("collapseSkewedEdges", true))
+                if (const std::size_t nc = collapseSkewedFaceEdges(mesh, pinnedPatch))
+                    std::cout << "Skewed faces: " << nc << " short edges collapsed\n";
         }
         // Box side faces lying on a surface (an inlet given as a surface on
         // the block's side, as snappyHexMesh cases do) take that
@@ -6448,16 +8578,46 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             std::map<std::string, double> want, got;
             for (std::size_t i = 0; i < surfaceArea0.size(); ++i) {
                 const D3& c = surfaceArea0[i].first;
-                // Inside the box, and not on one of its sides (a car's
+                // The part inside the box (a surface running out through
+                // the domain's sides, as a 2-D wing's span, counts only its
+                // piece inside), and not on one of its sides (a car's
                 // bottom on the ground is wetted by nothing).
-                bool in = true, side = false;
+                // (1e-3 of the extent: cut points can sit a little past a
+                // side, so the mesh box is that much larger.)
+                bool side = false;
                 for (int k = 0; k < 3; ++k) {
-                    const double tol = 1e-6 * (mhi[k] - mlo[k]);
-                    in = in && c[k] > mlo[k] - tol && c[k] < mhi[k] + tol;
+                    const double tol = 1e-3 * (mhi[k] - mlo[k]);
                     side = side || std::abs(c[k] - mlo[k]) <= tol || std::abs(c[k] - mhi[k]) <= tol;
                 }
-                in = in && !side && !(i < surfaceArea0Hidden.size() && surfaceArea0Hidden[i]);
-                if (in) want[patchNames[static_cast<std::size_t>(surfaceArea0Patch[i])]] += surfaceArea0[i].second;
+                if (side || (i < surfaceArea0Hidden.size() && surfaceArea0Hidden[i])) continue;
+                std::vector<D3> poly(surfaceArea0Tri[i].begin(), surfaceArea0Tri[i].end());
+                bool clipped = false;
+                for (int k = 0; k < 3 && !poly.empty(); ++k)
+                    for (int sgn = 0; sgn < 2 && !poly.empty(); ++sgn) {
+                        const double tol = 1e-6 * (mhi[k] - mlo[k]);
+                        // inside: x[k] >= lo - tol, or x[k] <= hi + tol
+                        auto dist = [&](const D3& x) { return sgn ? mhi[k] + tol - x[k] : x[k] - (mlo[k] - tol); };
+                        std::vector<D3> outp;
+                        for (std::size_t a = 0; a < poly.size(); ++a) {
+                            const D3& pa = poly[a];
+                            const D3& pb = poly[(a + 1) % poly.size()];
+                            const double da = dist(pa), db = dist(pb);
+                            if (da >= 0) outp.push_back(pa);
+                            if ((da >= 0) != (db >= 0)) {
+                                outp.push_back(add(pa, mul(da / (da - db), sub(pb, pa))));
+                                clipped = true;
+                            }
+                        }
+                        poly.swap(outp);
+                    }
+                double area = surfaceArea0[i].second;
+                if (clipped || poly.size() < 3) {
+                    D3 sum{0, 0, 0};
+                    for (std::size_t a = 1; a + 1 < poly.size(); ++a)
+                        sum = add(sum, cross(sub(poly[a], poly[0]), sub(poly[a + 1], poly[0])));
+                    area = poly.size() < 3 ? 0.0 : 0.5 * std::sqrt(dot(sum, sum));
+                }
+                if (area > 0) want[patchNames[static_cast<std::size_t>(surfaceArea0Patch[i])]] += area;
             }
             for (const Patch& pp : mesh.patches) {
                 if (!want.count(pp.name)) continue;
@@ -6520,10 +8680,10 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             std::vector<std::pair<label, label>> joinedNow;
             std::vector<label> o2n;
             const std::size_t nj = meshing::joinBafflePairs(mesh, a, b, unmatched, &joinedNow, &o2n);
-            // Walls left without a partner that lie on another surface
-            // (where the zone surface ends on a wall or the domain's side:
-            // a face there may have taken the zone's patch) go to that
-            // surface's patch.
+            // Walls left without a partner that lie on or within their own
+            // size of another surface (where the zone surface ends on or
+            // crosses a wall or the domain's side: a face there may have
+            // taken the zone's patch) go to that surface's patch.
             std::size_t moved = 0;
             if (unmatched) {
                 std::vector<Triangle> other;
@@ -6546,7 +8706,15 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                         patchIndex[mesh.patches[p].name] = static_cast<label>(p);
                     std::vector<label> to(static_cast<std::size_t>(mesh.nFaces() - mesh.nInternalFaces()), -1);
                     std::vector<int> near;
-                    for (label p : {a, b})
+                    // The join drops a side's patch once it is empty, so
+                    // a and b may now name other patches: find the zone's
+                    // two by name.
+                    std::vector<label> sides;
+                    for (std::size_t p = 0; p < mesh.patches.size(); ++p)
+                        if (mesh.patches[p].name == patchNames[static_cast<std::size_t>(z.patchOut)] ||
+                            mesh.patches[p].name == patchNames[static_cast<std::size_t>(z.patchIn)])
+                            sides.push_back(static_cast<label>(p));
+                    for (label p : sides)
                         for (label f = mesh.patches[static_cast<std::size_t>(p)].start;
                              f < mesh.patches[static_cast<std::size_t>(p)].start +
                                      mesh.patches[static_cast<std::size_t>(p)].size;
@@ -6557,9 +8725,18 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                                 c = add(c, D3{x.x, x.y, x.z});
                             }
                             c = toCube(mul(1.0 / static_cast<double>(mesh.faceSize(f)), c));
-                            og.query(D3{c[0] - tol, c[1] - tol, c[2] - tol}, D3{c[0] + tol, c[1] + tol, c[2] + tol},
-                                     near);
-                            double best = tol * tol;
+                            // Within the face's own size: where the zone
+                            // surface crosses a wall (propeller's cylinder cap
+                            // through the shaft), the faces at the crossing
+                            // lose their partner to the solid side.
+                            double rf = tol;
+                            for (label k = 0; k < mesh.faceSize(f); ++k) {
+                                const Vec3& x = mesh.points[static_cast<std::size_t>(mesh.face(f)[k])];
+                                const D3 d = sub(toCube(D3{x.x, x.y, x.z}), c);
+                                rf = std::max(rf, std::sqrt(dot(d, d)));
+                            }
+                            og.query(D3{c[0] - rf, c[1] - rf, c[2] - rf}, D3{c[0] + rf, c[1] + rf, c[2] + rf}, near);
+                            double best = rf * rf;
                             int bt = -1;
                             for (int t : near) {
                                 const Triangle& tr = other[static_cast<std::size_t>(t)];
@@ -6658,8 +8835,28 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 // wall's crossings of the next lattice plane): all its points
                 // within a tenth of its size of the surface, between cells on
                 // the surface's two sides.
+                // Points on walls (boundary faces of patches other than the
+                // zone's own sides): for a cell zone (a rotating zone, whose
+                // interface weights suffer from stray faces at its rim), a
+                // near face must touch one. Face zones alone (sheets between
+                // regions, meeting at T junctions) take every near face.
+                std::vector<char> onWall(static_cast<std::size_t>(mesh.nPoints()), 0);
+                for (const Patch& pp : mesh.patches) {
+                    if (pp.name == patchNames[static_cast<std::size_t>(z.patchOut)] ||
+                        pp.name == patchNames[static_cast<std::size_t>(z.patchIn)])
+                        continue;
+                    for (label f = pp.start; f < pp.start + pp.size; ++f)
+                        for (label k = 0; k < mesh.faceSize(f); ++k)
+                            onWall[static_cast<std::size_t>(mesh.face(f)[k])] = 1;
+                }
                 auto nearZone = [&](label f) -> int {
                     const label n = mesh.faceSize(f);
+                    if (!z.cellZone.empty()) {
+                        bool touches = false;
+                        for (label k = 0; k < n && !touches; ++k)
+                            touches = onWall[static_cast<std::size_t>(mesh.face(f)[k])] != 0;
+                        if (!touches) return -1;
+                    }
                     D3 c{0, 0, 0};
                     double edge = 0;
                     for (label k = 0; k < n; ++k) {
@@ -6857,51 +9054,123 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                         seedB.push_back(c == own ? nei : own);
                     }
                     std::vector<std::vector<label>> nbr(in.size());
-                    for (label f = 0; f < mesh.nInternalFaces(); ++f)
-                        if (!block[static_cast<std::size_t>(f)]) {
-                            const label a = mesh.owner[static_cast<std::size_t>(f)];
-                            const label b = mesh.neighbour[static_cast<std::size_t>(f)];
-                            nbr[static_cast<std::size_t>(a)].push_back(b);
-                            nbr[static_cast<std::size_t>(b)].push_back(a);
-                        }
                     // side: 0 none, 1/2 reached from the inside / outside cells.
                     std::vector<char> side(in.size(), 0);
                     bool meet = false;
                     std::vector<label> st;
-                    for (label c : seedA) side[static_cast<std::size_t>(c)] = 1;
-                    for (label c : seedB)
-                        if (side[static_cast<std::size_t>(c)] == 1) side[static_cast<std::size_t>(c)] = 3;
-                    for (label c : seedA)
-                        if (side[static_cast<std::size_t>(c)] == 1) side[static_cast<std::size_t>(c)] = 0;
-                    for (int pass = 1; pass <= 2 && !meet; ++pass) {
-                        // A cell on both sides of joined faces (the cut kept
-                        // a piece of the surface inside it) is left to its
-                        // centre, and the floods do not pass it.
-                        for (label c : pass == 1 ? seedA : seedB)
-                            if (side[static_cast<std::size_t>(c)] == 0) {
-                                side[static_cast<std::size_t>(c)] = static_cast<char>(pass);
-                                st.push_back(c);
-                            } else if (side[static_cast<std::size_t>(c)] != pass &&
-                                       side[static_cast<std::size_t>(c)] != 3) {
-                                meet = true;
+                    // Where the floods meet, the way one took is followed
+                    // back and the faces on it between cells whose centres
+                    // are on opposite sides are blocked too (a cut that lost
+                    // a piece of the surface, where it meets a wall), and the
+                    // floods are redone; up to a few rounds.
+                    std::vector<label> parent(in.size(), -1), parentFace(in.size(), -1);
+                    std::vector<std::vector<label>> cellNbr(in.size()), cellIntFaces(in.size());
+                    for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+                        const label a = mesh.owner[static_cast<std::size_t>(f)];
+                        const label b = mesh.neighbour[static_cast<std::size_t>(f)];
+                        cellNbr[static_cast<std::size_t>(a)].push_back(b);
+                        cellNbr[static_cast<std::size_t>(b)].push_back(a);
+                        cellIntFaces[static_cast<std::size_t>(a)].push_back(f);
+                        cellIntFaces[static_cast<std::size_t>(b)].push_back(f);
+                    }
+                    std::size_t nLeakBlocked = 0;
+                    for (int round = 0; round < 100; ++round) {
+                        for (auto& v : nbr) v.clear();
+                        std::vector<std::vector<label>> nbrFace(in.size());
+                        for (label f = 0; f < mesh.nInternalFaces(); ++f)
+                            if (!block[static_cast<std::size_t>(f)]) {
+                                const label a = mesh.owner[static_cast<std::size_t>(f)];
+                                const label b = mesh.neighbour[static_cast<std::size_t>(f)];
+                                nbr[static_cast<std::size_t>(a)].push_back(b);
+                                nbr[static_cast<std::size_t>(b)].push_back(a);
+                                nbrFace[static_cast<std::size_t>(a)].push_back(f);
+                                nbrFace[static_cast<std::size_t>(b)].push_back(f);
                             }
-                        while (!st.empty() && !meet) {
-                            const label c = st.back();
-                            st.pop_back();
-                            if (side[static_cast<std::size_t>(c)] == 3) continue;
-                            for (label n : nbr[static_cast<std::size_t>(c)]) {
-                                char& sn = side[static_cast<std::size_t>(n)];
-                                if (sn == 3) continue;
-                                if (sn == 0) {
-                                    sn = static_cast<char>(pass);
-                                    st.push_back(n);
-                                } else if (sn != pass) {
+                        std::fill(side.begin(), side.end(), 0);
+                        std::fill(parent.begin(), parent.end(), -1);
+                        std::fill(parentFace.begin(), parentFace.end(), -1);
+                        meet = false;
+                        label meetAt = -1;
+                        for (label c : seedA) side[static_cast<std::size_t>(c)] = 1;
+                        for (label c : seedB)
+                            if (side[static_cast<std::size_t>(c)] == 1) side[static_cast<std::size_t>(c)] = 3;
+                        for (label c : seedA)
+                            if (side[static_cast<std::size_t>(c)] == 1) side[static_cast<std::size_t>(c)] = 0;
+                        for (int pass = 1; pass <= 2 && !meet; ++pass) {
+                            // A cell on both sides of joined faces (the cut
+                            // kept a piece of the surface inside it) is left
+                            // to its centre, and the floods do not pass it.
+                            for (label c : pass == 1 ? seedA : seedB)
+                                if (side[static_cast<std::size_t>(c)] == 0) {
+                                    side[static_cast<std::size_t>(c)] = static_cast<char>(pass);
+                                    st.push_back(c);
+                                } else if (side[static_cast<std::size_t>(c)] != pass &&
+                                           side[static_cast<std::size_t>(c)] != 3) {
                                     meet = true;
+                                    meetAt = c;
+                                    break;
+                                }
+                            while (!st.empty() && !meet) {
+                                const label c = st.back();
+                                st.pop_back();
+                                if (side[static_cast<std::size_t>(c)] == 3) continue;
+                                const auto& nc = nbr[static_cast<std::size_t>(c)];
+                                for (std::size_t k = 0; k < nc.size(); ++k) {
+                                    const label n = nc[k];
+                                    char& sn = side[static_cast<std::size_t>(n)];
+                                    if (sn == 3) continue;
+                                    if (sn == 0) {
+                                        sn = static_cast<char>(pass);
+                                        parent[static_cast<std::size_t>(n)] = c;
+                                        parentFace[static_cast<std::size_t>(n)] =
+                                            nbrFace[static_cast<std::size_t>(c)][k];
+                                        st.push_back(n);
+                                    } else if (sn != pass) {
+                                        meet = true;
+                                        meetAt = n;
+                                    }
                                 }
                             }
+                            st.clear();
                         }
-                        st.clear();
+                        if (!meet) break;
+                        // The cells on the path where it crosses, and the
+                        // cells around them two faces deep: the faces among
+                        // these between opposite sides are blocked (the lost
+                        // piece is usually a ring of cut cells).
+                        std::vector<label> around;
+                        for (label q = meetAt; q >= 0 && parent[static_cast<std::size_t>(q)] >= 0;
+                             q = parent[static_cast<std::size_t>(q)]) {
+                            const label pq = parent[static_cast<std::size_t>(q)];
+                            if (in[static_cast<std::size_t>(q)] != in[static_cast<std::size_t>(pq)]) {
+                                around.push_back(q);
+                                around.push_back(pq);
+                            }
+                        }
+                        for (int depth = 0; depth < 2; ++depth) {
+                            const std::size_t n0 = around.size();
+                            for (std::size_t i = 0; i < n0; ++i)
+                                for (label n : cellNbr[static_cast<std::size_t>(around[i])]) around.push_back(n);
+                            std::sort(around.begin(), around.end());
+                            around.erase(std::unique(around.begin(), around.end()), around.end());
+                        }
+                        std::size_t blockedNow = 0;
+                        for (label c : around)
+                            for (label f : cellIntFaces[static_cast<std::size_t>(c)]) {
+                                const label a = mesh.owner[static_cast<std::size_t>(f)];
+                                const label b = mesh.neighbour[static_cast<std::size_t>(f)];
+                                if (!block[static_cast<std::size_t>(f)] &&
+                                    in[static_cast<std::size_t>(a)] != in[static_cast<std::size_t>(b)]) {
+                                    block[static_cast<std::size_t>(f)] = 1;
+                                    ++blockedNow;
+                                }
+                            }
+                        if (blockedNow == 0) break;
+                        nLeakBlocked += blockedNow;
                     }
+                    if (nLeakBlocked && !meet)
+                        std::cout << "Zone " << z.faceZone << ": " << nLeakBlocked
+                                  << " faces between cells on opposite sides closed where the surface was lost\n";
                     if (meet) std::cout << "Zone " << z.faceZone << ": its two sides meet past the joined faces\n";
                     if (!meet && !seedA.empty()) {
                         // Each connected region takes the side most of its
@@ -6991,18 +9260,32 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                                 cellFaces[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])]
                                     .push_back(mesh.owner[static_cast<std::size_t>(f)]);
                             }
-                        const D3 x = toCube(z.point);
-                        std::size_t seed = 0;
-                        double best = 1e300;
-                        for (std::size_t c = 0; c < cen.size(); ++c) {
-                            const D3 d = sub(cen[c], x);
-                            if (dot(d, d) < best) {
-                                best = dot(d, d);
-                                seed = c;
+                        std::vector<std::size_t> st;
+                        if (z.hasPoint) {
+                            const D3 x = toCube(z.point);
+                            std::size_t seed = 0;
+                            double best = 1e300;
+                            for (std::size_t c = 0; c < cen.size(); ++c) {
+                                const D3 d = sub(cen[c], x);
+                                if (dot(d, d) < best) {
+                                    best = dot(d, d);
+                                    seed = c;
+                                }
                             }
+                            st.push_back(seed);
+                            in[seed] = 1;
+                        } else {
+                            // Every cell beside the surface on the wanted side.
+                            const signed char want = z.inside ? -1 : 1;
+                            for (std::size_t c = 0; c < cen.size(); ++c)
+                                if (sgn[c] == want) {
+                                    st.push_back(c);
+                                    in[c] = 1;
+                                }
+                            if (st.empty())
+                                throw std::runtime_error("zone " + z.cellZone + ": no cell beside the open surface " +
+                                                         z.faceZone + " on its " + (z.inside ? "inside" : "outside"));
                         }
-                        std::vector<std::size_t> st{seed};
-                        in[seed] = 1;
                         while (!st.empty()) {
                             const std::size_t c = st.back();
                             st.pop_back();
@@ -7016,7 +9299,8 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                         for (char v : in) nIn += v != 0;
                         if (nIn == in.size())
                             throw std::runtime_error("zone " + z.cellZone + ": the open surface " + z.faceZone +
-                                                     " and the walls do not close off insidePoint's side");
+                                                     " and the walls do not close off " +
+                                                     (z.hasPoint ? "insidePoint's side" : "one side"));
                     }
                 } else if (z.hasPoint) {
                     const D3 x = toCube(z.point);
@@ -7208,20 +9492,349 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 zones->patches.push_back(std::move(info));
             }
         }
+        if (cutCellsOn && skewLevels == 0) {
+            const std::size_t nSkew = skewedCellCentres(mesh, 4.0).size();
+            if (nSkew)
+                std::cout << "Note: " << nSkew
+                          << " cells next to skewed faces (often parts smaller than the cubes): "
+                             "refinement { skewRefinement { levels 4; } } refines there and recuts (docs/meshing.md)\n";
+        }
         return mesh;
     }
 }
 
+// Several locationsInMesh ((point name) ...): a multi-region mesh, as
+// snappyHexMesh makes it for splitMeshRegions -cellZones. The surfaces
+// between the regions were meshed as internal zone sheets (regionSheets,
+// added by the snappyHexMeshDict reader): the cells reached from each point
+// without crossing a face zone become the cell zone of that point's name,
+// cells reached from no point go (their faces to kept cells joining a wall
+// patch named after the sheet), the sheet face zones are replaced by one
+// zone per pair of regions, <first>_to_<second> in the order of the list,
+// and two points in one region are refused, as snappyHexMesh does.
+static void applyLocationRegions(PolyMesh& m, io::MeshExtras& zones, const io::Dictionary& dict) {
+    if (!dict.found("locationsInMesh")) return;
+    std::vector<D3> locPts;
+    std::vector<std::string> locNames;
+    {
+        std::vector<double> num;
+        for (const io::Token& t : dict.lookupStream("locationsInMesh")) {
+            if (t.isNumber()) num.push_back(t.number());
+            if (t.isStringOrWord()) {
+                if (num.size() != 3) throw std::runtime_error("locationsInMesh: expected ((x y z) name) entries");
+                locPts.push_back({num[0], num[1], num[2]});
+                locNames.push_back(t.text);
+                num.clear();
+            }
+        }
+        if (!num.empty() || locPts.empty())
+            throw std::runtime_error("locationsInMesh: expected ((x y z) name) entries");
+    }
+    std::set<std::string> sheets;
+    if (dict.found("regionSheets"))
+        for (const io::Token& t : dict.lookupStream("regionSheets"))
+            if (t.isStringOrWord()) sheets.insert(t.text);
+
+    const auto nF = static_cast<std::size_t>(m.nFaces());
+    const auto nC = static_cast<std::size_t>(m.nCells);
+    const std::size_t nInt = m.neighbour.size();
+    // Faces of any face zone stop the flood; sheet faces remember their sheet.
+    std::vector<char> barrier(nInt, 0);
+    std::vector<int> sheetOf(nF, -1);
+    std::vector<std::string> sheetNames;
+    for (const io::Zone& z : zones.faceZones) {
+        const bool sheet = sheets.count(z.name) != 0;
+        if (sheet) sheetNames.push_back(z.name);
+        for (label f : z.labels) {
+            if (static_cast<std::size_t>(f) < nInt) barrier[static_cast<std::size_t>(f)] = 1;
+            if (sheet) sheetOf[static_cast<std::size_t>(f)] = static_cast<int>(sheetNames.size()) - 1;
+        }
+    }
+    // Regions: cells joined across faces that are not barriers.
+    std::vector<label> parent(nC);
+    for (std::size_t c = 0; c < nC; ++c) parent[c] = static_cast<label>(c);
+    auto find = [&](label c) {
+        while (parent[static_cast<std::size_t>(c)] != c) {
+            parent[static_cast<std::size_t>(c)] = parent[static_cast<std::size_t>(parent[static_cast<std::size_t>(c)])];
+            c = parent[static_cast<std::size_t>(c)];
+        }
+        return c;
+    };
+    for (std::size_t f = 0; f < nInt; ++f) {
+        if (barrier[f]) continue;
+        const label a = find(m.owner[f]), b = find(m.neighbour[f]);
+        if (a != b) parent[static_cast<std::size_t>(std::max(a, b))] = std::min(a, b);
+    }
+    // Face centres and area vectors, cell centres (face-centre mean).
+    std::vector<D3> fc(nF), fa(nF), cc(nC, D3{0, 0, 0});
+    std::vector<int> nfc(nC, 0);
+    for (std::size_t f = 0; f < nF; ++f) {
+        const label* v = m.face(static_cast<label>(f));
+        const label n = m.faceSize(static_cast<label>(f));
+        D3 pc{0, 0, 0};
+        for (label k = 0; k < n; ++k) {
+            const Vec3& q = m.points[static_cast<std::size_t>(v[k])];
+            pc = add(pc, D3{q.x, q.y, q.z});
+        }
+        pc = mul(1.0 / static_cast<double>(n), pc);
+        D3 s{0, 0, 0};
+        for (label k = 0; k < n; ++k) {
+            const Vec3& a = m.points[static_cast<std::size_t>(v[k])];
+            const Vec3& b = m.points[static_cast<std::size_t>(v[(k + 1) % n])];
+            s = add(s, cross(sub(D3{a.x, a.y, a.z}, pc), sub(D3{b.x, b.y, b.z}, pc)));
+        }
+        fc[f] = pc;
+        fa[f] = mul(0.5, s);
+        for (int side = 0; side < (f < nInt ? 2 : 1); ++side) {
+            const auto c = static_cast<std::size_t>(side ? m.neighbour[f] : m.owner[f]);
+            cc[c] = add(cc[c], pc);
+            ++nfc[c];
+        }
+    }
+    for (std::size_t c = 0; c < nC; ++c) cc[c] = mul(1.0 / std::max(1, nfc[c]), cc[c]);
+    std::vector<std::vector<label>> cellFaces(nC);
+    for (std::size_t f = 0; f < nF; ++f) {
+        cellFaces[static_cast<std::size_t>(m.owner[f])].push_back(static_cast<label>(f));
+        if (f < nInt) cellFaces[static_cast<std::size_t>(m.neighbour[f])].push_back(static_cast<label>(f));
+    }
+    // The cell holding each point: of the 32 nearest centres, the first
+    // with the point behind every face; else the nearest.
+    std::vector<label> regionLoc(nC, -1);
+    for (std::size_t i = 0; i < locPts.size(); ++i) {
+        const D3 p = locPts[i];
+        std::vector<std::pair<double, label>> near;
+        near.reserve(nC);
+        for (std::size_t c = 0; c < nC; ++c) {
+            const D3 d = sub(cc[c], p);
+            near.emplace_back(dot(d, d), static_cast<label>(c));
+        }
+        const std::size_t k = std::min<std::size_t>(32, near.size());
+        std::partial_sort(near.begin(), near.begin() + static_cast<long>(k), near.end());
+        label cell = near.empty() ? -1 : near[0].second;
+        for (std::size_t j = 0; j < k; ++j) {
+            const label c = near[j].second;
+            bool inside = true;
+            for (label f : cellFaces[static_cast<std::size_t>(c)]) {
+                const double sgn = m.owner[static_cast<std::size_t>(f)] == c ? 1.0 : -1.0;
+                if (sgn * dot(fa[static_cast<std::size_t>(f)], sub(fc[static_cast<std::size_t>(f)], p)) < 0) {
+                    inside = false;
+                    break;
+                }
+            }
+            if (inside) {
+                cell = c;
+                break;
+            }
+        }
+        if (cell < 0) throw std::runtime_error("locationsInMesh: no cell for " + locNames[i]);
+        const label r = find(cell);
+        if (regionLoc[static_cast<std::size_t>(r)] >= 0 && std::getenv("VELA_REGION_DEBUG")) {
+            std::cout << "Region debug: " << locNames[i] << " shares a region (cell " << cell << ")\n";
+            continue;
+        }
+        if (regionLoc[static_cast<std::size_t>(r)] >= 0)
+            throw std::runtime_error(
+                "locationsInMesh: " + locNames[static_cast<std::size_t>(regionLoc[static_cast<std::size_t>(r)])] +
+                " and " + locNames[i] + " are in the same region");
+        regionLoc[static_cast<std::size_t>(r)] = static_cast<label>(i);
+    }
+    std::vector<int> zoneOf(nC, -1);
+    for (std::size_t c = 0; c < nC; ++c)
+        zoneOf[c] = static_cast<int>(regionLoc[static_cast<std::size_t>(find(static_cast<label>(c)))]);
+
+    // Drop the cells of no region; their faces to kept cells go to a wall
+    // patch named after the sheet (or wall).
+    std::vector<label> renum(nC, -1);
+    label nNew = 0;
+    for (std::size_t c = 0; c < nC; ++c)
+        if (zoneOf[c] >= 0) renum[c] = nNew++;
+    std::size_t nDropped = nC - static_cast<std::size_t>(nNew);
+    std::map<std::string, label> extraPatch;
+    auto patchFor = [&](std::size_t f) {
+        const std::string name = sheetOf[f] >= 0 ? sheetNames[static_cast<std::size_t>(sheetOf[f])] : "walls";
+        for (std::size_t p = 0; p < m.patches.size(); ++p)
+            if (m.patches[p].name == name) return static_cast<label>(p);
+        auto it = extraPatch.find(name);
+        if (it != extraPatch.end()) return it->second;
+        const auto p = static_cast<label>(m.patches.size() + extraPatch.size());
+        extraPatch[name] = p;
+        return p;
+    };
+    struct F {
+        std::size_t src;
+        label own, nei, patch;
+        bool rev;
+    };
+    std::vector<F> faces;
+    faces.reserve(nF);
+    for (std::size_t f = 0; f < nF; ++f) {
+        const auto o = static_cast<std::size_t>(m.owner[f]);
+        if (f < nInt) {
+            const auto n = static_cast<std::size_t>(m.neighbour[f]);
+            if (renum[o] < 0 && renum[n] < 0) continue;
+            if (renum[o] < 0)
+                faces.push_back({f, renum[n], -1, patchFor(f), true});
+            else if (renum[n] < 0)
+                faces.push_back({f, renum[o], -1, patchFor(f), false});
+            else
+                faces.push_back({f, renum[o], renum[n], -1, false});
+        } else if (renum[o] >= 0) {
+            faces.push_back({f, renum[o], -1, m.whichPatch(static_cast<label>(f)), false});
+        }
+    }
+    std::stable_sort(faces.begin(), faces.end(), [](const F& a, const F& b) {
+        const bool ia = a.nei >= 0, ib = b.nei >= 0;
+        if (ia != ib) return ia;
+        if (ia) return std::tie(a.own, a.nei) < std::tie(b.own, b.nei);
+        return std::tie(a.patch, a.src) < std::tie(b.patch, b.src);
+    });
+    std::vector<Patch> patches = m.patches;
+    std::vector<std::pair<label, std::string>> extras;
+    for (const auto& [name, p] : extraPatch) extras.emplace_back(p, name);
+    std::sort(extras.begin(), extras.end());
+    for (const auto& [p, name] : extras) {
+        (void)p;
+        Patch P;
+        P.name = name;
+        P.type = "wall";
+        patches.push_back(P);
+        if (!zones.patches.empty()) {
+            io::PatchInfo info;
+            info.name = name;
+            info.type = "wall";
+            zones.patches.push_back(info);
+        }
+    }
+    PolyMesh r;
+    r.nCells = nNew;
+    std::vector<label> pointNew(m.points.size(), -1), faceNew(nF, -1);
+    r.faceOffsets.push_back(0);
+    std::vector<label> patchSize(patches.size(), 0);
+    std::vector<label> v;
+    for (const F& f : faces) {
+        faceNew[f.src] = static_cast<label>(r.owner.size());
+        const label* x = m.face(static_cast<label>(f.src));
+        v.assign(x, x + m.faceSize(static_cast<label>(f.src)));
+        if (f.rev) std::reverse(v.begin(), v.end());
+        for (label q : v) {
+            label& np = pointNew[static_cast<std::size_t>(q)];
+            if (np < 0) {
+                np = static_cast<label>(r.points.size());
+                r.points.push_back(m.points[static_cast<std::size_t>(q)]);
+            }
+            r.faceVertices.push_back(np);
+        }
+        r.faceOffsets.push_back(static_cast<label>(r.faceVertices.size()));
+        r.owner.push_back(f.own);
+        if (f.nei >= 0)
+            r.neighbour.push_back(f.nei);
+        else
+            ++patchSize[static_cast<std::size_t>(f.patch)];
+    }
+    label start = static_cast<label>(r.neighbour.size());
+    for (std::size_t p = 0; p < patches.size(); ++p) {
+        Patch pp = patches[p];
+        pp.start = start;
+        pp.size = patchSize[p];
+        start += pp.size;
+        r.patches.push_back(pp);
+    }
+    r.validate();
+
+    // Zones: the user's own face and cell zones follow the renumbering; the
+    // sheets give way to the region pairs.
+    std::vector<io::Zone> fzs, czs;
+    for (io::Zone& z : zones.faceZones) {
+        if (sheets.count(z.name) && !std::getenv("VELA_REGION_DEBUG")) continue;
+        io::Zone n = z;
+        n.labels.clear();
+        n.flipMap.clear();
+        for (std::size_t i = 0; i < z.labels.size(); ++i) {
+            const label f = faceNew[static_cast<std::size_t>(z.labels[i])];
+            if (f < 0) continue;
+            n.labels.push_back(f);
+            if (i < z.flipMap.size()) n.flipMap.push_back(z.flipMap[i]);
+        }
+        fzs.push_back(std::move(n));
+    }
+    for (std::size_t i = 0; i < locNames.size(); ++i) {
+        io::Zone z;
+        z.name = locNames[i];
+        z.type = "cellZone";
+        for (std::size_t c = 0; c < nC; ++c)
+            if (zoneOf[c] == static_cast<int>(i)) z.labels.push_back(renum[c]);
+        std::cout << "Region " << z.name << ": " << z.labels.size() << " cells\n";
+        czs.push_back(std::move(z));
+    }
+    for (io::Zone& z : zones.cellZones) {
+        io::Zone n = z;
+        n.labels.clear();
+        for (label c : z.labels)
+            if (renum[static_cast<std::size_t>(c)] >= 0) n.labels.push_back(renum[static_cast<std::size_t>(c)]);
+        czs.push_back(std::move(n));
+    }
+    std::map<std::pair<int, int>, io::Zone> pairs;
+    std::vector<int> newZone(static_cast<std::size_t>(nNew), -1);
+    for (std::size_t c = 0; c < nC; ++c)
+        if (renum[c] >= 0) newZone[static_cast<std::size_t>(renum[c])] = zoneOf[c];
+    for (std::size_t f = 0; f < r.neighbour.size(); ++f) {
+        const int a = newZone[static_cast<std::size_t>(r.owner[f])],
+                  b = newZone[static_cast<std::size_t>(r.neighbour[f])];
+        if (a == b) continue;
+        io::Zone& z = pairs[std::minmax(a, b)];
+        z.labels.push_back(static_cast<label>(f));
+        z.flipMap.push_back(a != std::min(a, b));
+    }
+    for (auto& [ab, z] : pairs) {
+        z.name = locNames[static_cast<std::size_t>(ab.first)] + "_to_" + locNames[static_cast<std::size_t>(ab.second)];
+        z.type = "faceZone";
+        std::cout << "Region faces " << z.name << ": " << z.labels.size() << "\n";
+        fzs.push_back(std::move(z));
+    }
+    // Patches left without faces (the sheets' sides) go.
+    for (std::size_t p = r.patches.size(); p-- > 0;) {
+        const std::string& ty = r.patches[p].type;
+        if (r.patches[p].size == 0 && ty.rfind("cyclic", 0) != 0 && ty != "processor") {
+            r.patches.erase(r.patches.begin() + static_cast<long>(p));
+            if (p < zones.patches.size()) zones.patches.erase(zones.patches.begin() + static_cast<long>(p));
+        }
+    }
+    zones.faceZones = std::move(fzs);
+    zones.cellZones = std::move(czs);
+    if (nDropped) {
+        D3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+        for (std::size_t c = 0; c < nC; ++c)
+            if (zoneOf[c] < 0)
+                for (int k = 0; k < 3; ++k) {
+                    lo[k] = std::min(lo[k], cc[c][k]);
+                    hi[k] = std::max(hi[k], cc[c][k]);
+                }
+        std::cout << "Regions: " << nDropped << " cells reached from no location dropped (centres between (" << lo[0]
+                  << " " << lo[1] << " " << lo[2] << ") and (" << hi[0] << " " << hi[1] << " " << hi[2] << "))\n";
+    }
+    m = std::move(r);
+}
+
 int runPolyHexcoreMesh(const std::vector<std::string>& args) {
     std::string caseDir = ".";
+    bool fromSnappy = false;
+    std::string writeDict;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& s = args[i];
         if (s == "-case" && i + 1 < args.size()) {
             caseDir = args[++i];
+        } else if (s == "-fromSnappy") {
+            fromSnappy = true;
+        } else if (s == "-writeDict" && i + 1 < args.size()) {
+            writeDict = args[++i];
         } else if (s == "-help" || s == "-h" || s == "--help") {
-            std::cout << "Usage: vela polyHexcoreMesh [-case <dir>]\n"
+            std::cout << "Usage: vela polyHexcoreMesh [-case <dir>] [-fromSnappy] [-writeDict <file>]\n"
                          "VelaCFD's octree mesher (hexahedral core, cut cells at the surface, optional prism layers), "
-                         "driven by system/polyHexcoreMeshDict. Writes constant/polyMesh.\n";
+                         "driven by system/polyHexcoreMeshDict. Writes constant/polyMesh.\n"
+                         "  -fromSnappy        read system/snappyHexMeshDict (and the blockMesh background) instead;\n"
+                         "                     also the default when there is no polyHexcoreMeshDict\n"
+                         "  -writeDict <file>  write the dictionary translated from snappyHexMeshDict to <file>\n"
+                         "                     (relative to the case) and stop, to edit it\n";
             return 0;
         } else {
             std::cerr << "vela polyHexcoreMesh: unknown option " << s << " (see -help)\n";
@@ -7233,10 +9846,34 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
         const fs::path root(caseDir);
         io::ParseOptions po;
         po.caseDir = caseDir;
-        const io::Dictionary dict = io::readDictionary((root / "system" / "polyHexcoreMeshDict").string(), po);
+        const fs::path own = root / "system" / "polyHexcoreMeshDict";
+        if (!writeDict.empty()) fromSnappy = true;
+        if (!fromSnappy && !io::fileExists(own.string()) &&
+            io::fileExists((root / "system" / "snappyHexMeshDict").string())) {
+            std::cout << "No system/polyHexcoreMeshDict: reading system/snappyHexMeshDict\n";
+            fromSnappy = true;
+        }
+        io::Dictionary dict;
+        if (fromSnappy) {
+            io::notices().setCaseDir(caseDir);
+            const std::string text = polyHexcoreDictFromSnappy(caseDir);
+            io::notices().print(std::cerr, false);
+            if (!writeDict.empty()) {
+                const fs::path file = fs::path(writeDict).is_absolute() ? fs::path(writeDict) : root / writeDict;
+                std::ofstream os(file);
+                if (!(os << text)) throw std::runtime_error("cannot write " + file.string());
+                std::cout << "Wrote " << file.string() << " (translated from system/snappyHexMeshDict)\nEnd\n";
+                return 0;
+            }
+            dict = io::parseDictionary(text, (root / "system" / "snappyHexMeshDict").string(), po);
+        } else {
+            dict = io::readDictionary(own.string(), po);
+        }
         const io::ControlDict control = io::readControlDict(caseDir);
         io::MeshExtras zones;
-        const PolyMesh mesh = buildPolyHexcoreMesh(caseDir, dict, nullptr, &zones);
+        PolyMesh mesh = buildPolyHexcoreMesh(caseDir, dict, nullptr, &zones);
+        applyLocationRegions(mesh, zones, dict);
+        if (fromSnappy) io::notices().print(std::cerr, false);
         const fs::path out = root / "constant" / "polyMesh";
         fs::create_directories(out);
         // Zones of the mesh this one replaces (blockMesh's block zones, an

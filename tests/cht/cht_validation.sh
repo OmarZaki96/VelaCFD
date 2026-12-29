@@ -48,6 +48,9 @@
 #     opaqueSolid solids whose emissivity the walls take) for 2
 #     iterations, radiation solved on both (solverFreq 2), p_rgh to 1e-8;
 #     the walls' qr is compared too; control: the heater's emissivity.
+#   - multiRegionHeaterFvDOM: multiRegionHeaterRadiation with fvDOM in the
+#     air regions, continued from OpenFOAM's first iteration (fvDOM reads
+#     the written qr, which the solids' walls use first)
 #   - reverseBurner: the chtMultiRegionFoam tutorial, lit at once: methane
 #     combustion (one-step chemistry, PaSR, kEpsilon) in the gas region, a
 #     steady (steadyState ddt) steel solid; control: the reaction's A;
@@ -467,6 +470,12 @@ c="$WORK/fluidRoom"
 fluidCase heatTransfer/buoyantPimpleFoam/hotRoom "$c" 20 10 "10 5 10" chtMultiRegionFoam
 fd -entry boundaryField/ceiling -set "{ type fixedValue; value uniform 300; }" "$c/0/air/T"
 cases+=("fluidRoom chtMultiRegionFoam 20 $muCtl")
+# A restart of the closed room from OpenFOAM's t = 10: chtMultiRegionFoam
+# keeps the file's p level (no pRefValue shift, unlike buoyantPimpleFoam).
+c="$WORK/fluidRoomRestart"
+newCase "$WORK/fluidRoom" "$c"
+warm[fluidRoomRestart]=10
+cases+=("fluidRoomRestart chtMultiRegionFoam 20 $muCtl")
 # The same with lumped-mass walls (kappa of the fluid with alphat).
 c="$WORK/fluidRoomLumped"
 newCase "$WORK/fluidRoom" "$c"
@@ -594,6 +603,29 @@ for r in bottomAir topAir; do
     fd -entry solverFreq -set 2 "$c/constant/$r/radiationProperties"
 done
 cases+=("multiRegionHeaterRadiation chtMultiRegionSimpleFoam 2 constant/heater/radiationProperties emissivity 1.001")
+# The same with fvDOM radiation in both air regions (16 rays, grey walls),
+# from OpenFOAM's state after one iteration: fvDOM reads the written qr,
+# which the solids' radRadCoupled walls (qrNbr) use before the air's
+# radiation is solved again. The tutorial's qr files (view factor patch
+# types) are left out.
+c2="$WORK/multiRegionHeaterFvDOM"
+rm -rf "$c2" && cp -r "$c" "$c2"
+for r in bottomAir topAir; do
+    rm -f "$c2/0/$r/qr"
+    printf '%s\nradiation on; radiationModel fvDOM; solverFreq 1;
+fvDOMCoeffs { nPhi 2; nTheta 2; tolerance 1e-3; maxIter 3; }
+absorptionEmissionModel constantAbsorptionEmission;
+constantAbsorptionEmissionCoeffs { absorptivity absorptivity [0 -1 0 0 0 0 0] 0.5;
+    emissivity emissivity [0 -1 0 0 0 0 0] 0.5; E E [1 -1 -3 0 0 0 0] 0; }
+scatterModel none; sootModel none;\n' "$H" > "$c2/constant/$r/radiationProperties"
+    printf '%s\n".*" { type lookup; emissivity 0.8; absorptivity 0.8; }\n' "$H" > "$c2/constant/$r/boundaryRadiationProperties"
+    fd -entry "solvers/Ii" -add "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 1000; }" \
+        "$c2/system/$r/fvSolution"
+done
+fd -entry endTime -set 3 "$c2/system/controlDict"
+warm[multiRegionHeaterFvDOM]=1
+offsetT[multiRegionHeaterFvDOM]="heater:300 leftSolid:300 rightSolid:300"
+cases+=("multiRegionHeaterFvDOM chtMultiRegionSimpleFoam 3 constant/bottomAir/radiationProperties absorptivity 1.001")
 
 # The heatExchanger tutorial on a coarser mesh (air 10^3 cells per block,
 # porous 20x15x15), one iteration: polynomial air and water, MRF in the
@@ -1255,7 +1287,8 @@ parCases=("transientSolids 2000 2_1_1 2 $kappaCtl" "steadySolids 30 3_1_1 3 $kap
     "heatSourceSolids 30 1_2_1 2 $kappaCtl" "anisotropicSolids 30 2_1_1 2 $kappaCtl" "fluidRoom 20 2_1_2 4 $muCtl"
     "wallSolidsInertia 2000 2_1_1 2 $kappaCtl"
     "multiRegionHeater 0.02 2_1_1 2 constant/topAir/thermophysicalProperties mu 1.001"
-    "externalCoupledHeaterPimple 0.008 2_2_1 4 constant/topAir/thermophysicalProperties mu 1.001")
+    "externalCoupledHeaterPimple 0.008 2_2_1 4 constant/topAir/thermophysicalProperties mu 1.001"
+    "solarBeamWithTrees 3 2_1_1 2 constant/air/radiationProperties A 1.001")
 # The tutorial's decomposed run (4 processors): the master gathers the
 # processors' patch rows and merged patch geometry into the comms files
 # (compareRegions also compares those with OpenFOAM's).

@@ -130,6 +130,10 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& geometry, con
 // cyclicACMI (the fraction of the face not overlapped), 1 elsewhere; empty
 // without cyclicACMI patches.
 std::vector<scalar> acmiNonOverlapWeights(const PolyMesh& mesh);
+// Per boundary face: the area fraction OpenFOAM v2412 keeps on the faces
+// of a cyclicACMI patch (its mask) and of its nonOverlapPatch (1 - mask),
+// -1 on other faces; empty without cyclicACMI patches.
+std::vector<scalar> acmiAreaFractions(const PolyMesh& mesh);
 
 // True for patch types that buildCouplings turns into ghost cells.
 bool isCoupledPatchType(const std::string& patchType);
@@ -209,5 +213,15 @@ bool movingNonConformalStitchAllowed();
 // with a moving region.
 void allowMovingRegionCouples(bool allow);
 bool movingRegionCouplesAllowedNow();
+// Decomposed runs whose solver stitches non-conformal couples across
+// processors (parallel/split_ncc): the nonConformalProcessorCyclic patches
+// are read as such instead of turning the couples into cyclicAMI pairs.
+// The number of ghosts kept for a moving nonConformalCyclic (or
+// nonConformalProcessorCyclic) patch whose original patches have nOrig and
+// nNbrOrig faces: the stitched faces, then placeholders.
+label nonConformalGhostCapacity(label nOrig, label nNbrOrig);
+
+void allowDecomposedNonConformalStitch(bool allow);
+bool decomposedNonConformalStitchAllowed();
 
 }  // namespace vela

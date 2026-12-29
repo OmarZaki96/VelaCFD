@@ -16,6 +16,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/lagrangian/random.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/thermo/liquid_properties.hpp"
 
 namespace vela::fa {
@@ -184,8 +185,9 @@ KinematicThinFilm::KinematicThinFilm(const std::string& dataDir, const std::stri
         io::refuse(kApp, where + ": liquidFilmModel " + model + " (kinematicThinFilm and kinematicThinFilmIBM only)");
     s.mesh = std::make_unique<FaMesh>(FaMesh::read(dataDir));
     const FaMesh& m = *s.mesh;
+    const std::string root = caseRoot(dataDir);
     for (const char* name : {"faSchemes", "faSolution"}) {
-        const std::string path = dataDir + "/system/finite-area/" + name;
+        const std::string path = root + "/system/finite-area/" + name;
         io::Dictionary& d = std::string(name) == "faSchemes" ? s.faSchemes : s.faSolution;
         d = io::readDictionary(path, po);
         io::notices().watch(d, path);
@@ -212,19 +214,20 @@ KinematicThinFilm::KinematicThinFilm(const std::string& dataDir, const std::stri
         markUsedTree(*s.faSolution.findEntry("PIMPLE"));
     }
     {
-        const std::string controlPath = dataDir + "/system/controlDict";
+        const std::string controlPath = root + "/system/controlDict";
         const io::Dictionary cd = io::readDictionary(controlPath, po);
         s.writeOpts.binary = cd.getOrDefault<std::string>("writeFormat", "ascii") == "binary";
         s.writeOpts.compress = cd.getOrDefault<bool>("writeCompression", false);
     }
     {
-        const std::string gFile = dataDir + "/constant/g";
+        std::string gFile = dataDir + "/constant/g";
+        if (!io::fileExists(gFile)) gFile = root + "/constant/g";
         static thread_local io::Dictionary gd;
         gd = io::readDictionary(gFile, po);
         s.g = gd.get<P3>("value");
     }
     s.readModel(dict);
-    s.readFaOptions(dataDir, po);
+    s.readFaOptions(root, po);
 
     // Schemes and solvers.
     const std::string hN = "hf_" + s.region, uN = "Uf_" + s.region;
@@ -238,6 +241,7 @@ KinematicThinFilm::KinematicThinFilm(const std::string& dataDir, const std::stri
     s.divU = parseConvectionScheme(faScheme(s.faSchemes, "divSchemes", "div(" + phi2sN + "," + uN + ")"),
                                    "div(" + phi2sN + "," + uN + ")", kApp);
     if (model == "kinematicThinFilmIBM") {
+        if (parallel::active()) io::refuse(kApp, where + ": kinematicThinFilmIBM in decomposed runs");
         // regionFaIBMList: the bodies, at the start time; UEqn(Ustar)
         // takes the film's ddt and div schemes of Ustar.
         s.ibm = std::make_unique<FilmIbm>(dataDir, m, std::stod(startTime), where);
@@ -368,7 +372,8 @@ double KinematicThinFilm::courantNumber(double deltaT) const {
         co = any ? std::max(co, v) : v;
         any = true;
     }
-    return co * deltaT;
+    if (!any) co = 0;
+    return reduceMax(co) * deltaT;
 }
 
 void KinematicThinFilm::addSources(std::size_t face, double mass, const P3& momentum, double pressure) {
@@ -432,6 +437,7 @@ void KinematicThinFilm::Impl::readModel(const io::Dictionary& dict) {
     if (!inj) throw std::runtime_error(where + ": missing entry 'injectionModels'");
     for (const std::string& im : dict.get<std::vector<std::string>>("injectionModels")) {
         if (im != "filmSeparation") io::refuse(kApp, where + ": film injectionModel " + im + " (filmSeparation only)");
+        if (parallel::active()) io::refuse(kApp, where + ": film injectionModel filmSeparation in decomposed runs");
         if (separation) io::refuse(kApp, where + ": film injectionModel filmSeparation listed twice");
         separation = true;
         const io::Dictionary& c = dict.subDict("filmSeparationCoeffs");
