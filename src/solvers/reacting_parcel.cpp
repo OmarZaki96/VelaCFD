@@ -273,9 +273,6 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
         if (areaFilmPatch_ < 0)
             io::refuse("surfaceFilmModel",
                        app + ": thermoSurfaceFilm needs a surface film region or a velocityFilmShell wall");
-        if (parallel::active())
-            io::refuse("surfaceFilmModel",
-                       app + ": a cloud's surface film on a velocityFilmShell wall in decomposed runs");
         if (lts_)
             io::refuse("ddtSchemes",
                        app + ": local time stepping (localEuler) with a surface film is not supported yet");
@@ -379,7 +376,8 @@ void ReactingParcelSolver::evolveCloud() {
         // film's patches.
         if (!filmAttached_) {
             std::vector<std::string> names;
-            for (const label pi : film_->primaryPatches()) names.push_back(ctx.patches()[static_cast<std::size_t>(pi)].name);
+            for (const label pi : film_->primaryPatches())
+                names.push_back(ctx.patches()[static_cast<std::size_t>(pi)].name);
             cloud_->attachFilm(names);
             filmAttached_ = true;
         }
@@ -446,20 +444,33 @@ void ReactingParcelSolver::areaFilmBeforeEvolve() {
         // the area faces must come in that order.
         if (!shell.registeredFilm())
             throw std::logic_error("thermoSurfaceFilm: the first velocityFilmShell's film is not the registered one");
+        // faceLabels are mesh (poly) faces; decomposed FvMesh patches can
+        // start elsewhere, so each face's carrier boundary slot is mapped.
         std::vector<std::string> names;
         std::vector<label> expect;
+        areaFilmBoundary_.clear();
         for (std::size_t pi = 0; pi < ctx_->patches().size(); ++pi) {
-            const Patch& pp = ctx_->patches()[pi];
+            const Patch& pp = polyMesh_->patches[pi];
             bool any = false;
             for (const label f : faceLabels) any = any || (f >= pp.start && f < pp.start + pp.size);
             if (!any) {
-                if (dynamic_cast<fv::VelocityFilmShellPatchField*>(&U_->patchField(static_cast<label>(pi))))
-                    io::refuse("surfaceFilmModel",
-                               "thermoSurfaceFilm with films of several regions is not supported yet");
+                if (dynamic_cast<fv::VelocityFilmShellPatchField*>(&U_->patchField(static_cast<label>(pi)))) {
+                    // A decomposed film patch can have no faces on this
+                    // processor: it is the film's, with nothing to number.
+                    if (pp.size == 0)
+                        names.push_back(pp.name);
+                    else
+                        io::refuse("surfaceFilmModel",
+                                   "thermoSurfaceFilm with films of several regions is not supported yet");
+                }
                 continue;
             }
             names.push_back(pp.name);
-            for (label f = 0; f < pp.size; ++f) expect.push_back(pp.start + f);
+            const Patch& fp = ctx_->patches()[pi];
+            for (label f = 0; f < pp.size; ++f) {
+                expect.push_back(pp.start + f);
+                areaFilmBoundary_.push_back(fp.start + f - ctx_->nInternalFaces());
+            }
         }
         if (expect != faceLabels)
             io::refuse("surfaceFilmModel",
@@ -469,7 +480,6 @@ void ReactingParcelSolver::areaFilmBeforeEvolve() {
         filmAttached_ = true;
     }
     const std::vector<Vec3> Ub = U_->boundary().toHost();
-    const label nIn = ctx_->nInternalFaces();
     const std::size_t n = faceLabels.size();
     std::vector<scalar> delta(n);
     std::vector<Vec3> Uw(n);
@@ -482,7 +492,7 @@ void ReactingParcelSolver::areaFilmBeforeEvolve() {
     const std::vector<double> Tf = film.Tf(), Cp = film.Cp();
     for (std::size_t i = 0; i < n; ++i) {
         delta[i] = static_cast<scalar>(h[i]);
-        Uw[i] = Ub[static_cast<std::size_t>(faceLabels[i] - nIn)];
+        Uw[i] = Ub[static_cast<std::size_t>(areaFilmBoundary_[i])];
         fe[i].mass = mass[i];
         fe[i].d = d[i];
         fe[i].rho = rho[i];

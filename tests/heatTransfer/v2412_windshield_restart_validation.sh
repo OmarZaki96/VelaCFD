@@ -79,10 +79,15 @@ run() {
 
 compare() {
     local ok=0 r
-    for r in cabin exterior; do
-        echo "  $r:"
-        python3 "$FIELDS" "$1/$END/$r" "$WORK/ref/$r" 1e-8 T@260 U k omega nut || ok=1
-    done
+    # The exterior barely moves in three steps (T within 1.1e-3 K of 260 K,
+    # U below 2.3e-4 m/s), so its relative differences are round-off over a
+    # tiny scale: a GPU build's reduction order gives 1.2e-8 there (A40,
+    # 2026-12-29) and the CPU build 9e-9. The bugs this gate guards show in
+    # the cabin, held at 1e-8.
+    echo "  cabin:"
+    python3 "$FIELDS" "$1/$END/cabin" "$WORK/ref/cabin" 1e-8 T@260 U k omega nut || ok=1
+    echo "  exterior:"
+    python3 "$FIELDS" "$1/$END/exterior" "$WORK/ref/exterior" 1e-7 T@260 U k omega nut || ok=1
     echo "  ice:"
     python3 "$FIELDS" "$1/$END/ice" "$WORK/ref/ice" 1e-8 T || ok=1
     return $ok

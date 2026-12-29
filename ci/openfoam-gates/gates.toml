@@ -2224,6 +2224,13 @@ script = "tests/film/film_v2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412HotBoxesFilm"
+title = "v2412 hotBoxes (cloud landing on a two-patch thermoSingleLayer film; splash absorption energy) serial and on 2 processors against stored v2412 results"
+shard = "multiphase-b"
+script = "tests/film/hot_boxes_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "interFilm"
 title = "compressibleInterFilmFoam (film and VOF transfer) against OpenFOAM"
 shard = "multiphase-b"
