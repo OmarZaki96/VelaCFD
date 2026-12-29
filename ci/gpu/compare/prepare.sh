@@ -275,6 +275,13 @@ for spec in ${MORE_CASES:-}; do
       grep -E '^ExecutionTime' /tmp/of-$name/log.pimpleFoam | awk '{print NR, $3}' | tr '\n' ' '; echo
       tail -20 /tmp/of-$name/log.pimpleFoam
       echo "$name cli 22" >> "$OUT/cases.txt.tmp" ;;
+    deformBox)  # deformBox:N  pimpleFoam on an N^3 box whose bottom wall oscillates, the mesh moved by
+                # displacementLaplacian with inverseDistance diffusivity (ci/gpu/compare/deform_box.sh;
+                # N=100: 1M cells), deltaT 1e-3, 20 steps, run by the vela CLI.
+      name=deformBox_r$f; c="$OUT/$name"
+      bash "$(dirname "$0")/deform_box.sh" "$c" "$f" 20
+      mesh "$c"
+      echo "$name cli 22" >> "$OUT/cases.txt.tmp" ;;
     of13mixer)  # of13mixer:N  OpenFOAM 13 incompressibleFluid mixerVessel2D: a rotor turning inside
                 # non-conformal couples (the mesh is stitched again every step), cell counts x N
                 # (N=6: 110,592 cells), deltaT 1e-3/N, 20 steps, run by the vela CLI. Meshed with
