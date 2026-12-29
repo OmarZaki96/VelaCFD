@@ -4,6 +4,8 @@
 // OpenFOAM 13's isothermalFilm solver module (see isothermal_film.hpp).
 #include "vela/solvers/isothermal_film.hpp"
 
+#include <cstdio>
+#include <cstdlib>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -138,6 +140,7 @@ void alphaRhoU(fv::volVectorField& out, const fv::volScalarField& alpha, const f
 void contactForceKernel(const FvMeshView m, label nc, const scalar* d, const Vec3* gb, scalar dw, scalar sigma, Vec3 gv,
                         const label* cellFace, const label* face, const scalar* coeffs, const label* eo,
                         const Vec3* edges, Vec3* force) {
+    const int dbgCf = std::getenv("VELA_DEBUG_FILM") ? 1 : 0;
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             force[c] = Vec3{};
@@ -161,6 +164,17 @@ void contactForceKernel(const FvMeshView m, label nc, const scalar* d, const Vec
             for (label e = eo[j]; e < eo[j + 1]; ++e) clen += magV(cross(n, edges[e]));
             clen /= 2;
             force[c] = n * (sigma * (1 - cosTheta) * clen / m.V[c]);
+            if (dbgCf && d[c] > scalar(1e-7) && d[c] < scalar(1.2e-7))
+                for (label k = m.cellFaceOffsets[c]; k < m.cellFaceOffsets[c + 1]; ++k) {
+                    const label f = m.cellFaces[k];
+                    printf("DBGSF c %d f %d own %d nb %.17g Sf %.17g %.17g %.17g\n", int(c), int(f), int(m.owner[f]),
+                           f < m.nInternalFaces ? double(d[m.owner[f] == c ? m.neighbour[f] : m.owner[f]]) : -1.0,
+                           double(m.Sf[f].x), double(m.Sf[f].y), double(m.Sf[f].z));
+                }
+            if (dbgCf)
+                printf("DBGCF c %d g %.17g %.17g %.17g uC %.17g cos %.17g clen %.17g F %.17g %.17g %.17g d %.17g\n", int(c),
+                       double(g.x), double(g.y), double(g.z), double(uCoeff), double(cosTheta), double(clen),
+                       double(force[c].x), double(force[c].y), double(force[c].z), double(d[c]));
         });
 }
 

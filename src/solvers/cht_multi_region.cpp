@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -406,6 +407,7 @@ void filmSurfaceVelocityKernel(label n, label start, const FvMeshView film, cons
                                const scalar* muFluidB, const scalar* rhoThermoFluidB, const Vec3* UfilmB,
                                const scalar* muFilmB, const scalar* rhoFilmB, scalar Cs, Vec3* refValue,
                                scalar* valueFraction) {
+    const int dbgFsv = std::getenv("VELA_DEBUG_FILM") ? 1 : 0;
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label f = start + k;
@@ -422,6 +424,10 @@ void filmSurfaceVelocityKernel(label n, label start, const FvMeshView film, cons
                                  ? Cs * rhoFluidB[gb] * mag(ref - UfilmB[b])
                                  : rhoFluidB[gb] * (muFluidB[gb] / rhoThermoFluidB[gb]) * fluid.deltaCoeffs[g];
             valueFraction[k] = D / (muByDelta + D);
+            if (dbgFsv && (mag(UfilmB[b]) > scalar(1e-9) || mag(ref) > scalar(1e-6)))
+                printf("DBGFSV k %d g %d ref %.17g %.17g %.17g Uf %.17g %.17g %.17g muD %.17g D %.17g vf %.17g\n", int(k),
+                       int(g), double(ref.x), double(ref.y), double(ref.z), double(UfilmB[b].x), double(UfilmB[b].y),
+                       double(UfilmB[b].z), double(muByDelta), double(D), double(valueFraction[k]));
         });
 }
 
