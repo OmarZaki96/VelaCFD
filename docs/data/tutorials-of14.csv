@@ -101,7 +101,7 @@ incompressibleFluid/planarContraction,coming,"Support is written and matches Ope
 incompressibleFluid/planarCouette,matches,
 incompressibleFluid/planarPoiseuille,matches,
 incompressibleFluid/porousBlockage,matches,
-incompressibleFluid/propeller,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+incompressibleFluid/propeller,matches,
 incompressibleFluid/roomResidenceTime,matches,
 incompressibleFluid/rotor2D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleFluid/rotor2DSRF,matches,
@@ -140,13 +140,13 @@ incompressibleVoF/floatingBeam,coming,"Support is written and matches OpenFOAM; 
 incompressibleVoF/floatingObject,runs,Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed.
 incompressibleVoF/floatingObjectWaves,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleVoF/forcedUpstreamWave,matches,
-incompressibleVoF/mixerVessel,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+incompressibleVoF/mixerVessel,matches,
 incompressibleVoF/mixerVessel2DMRF,matches,
 incompressibleVoF/mixerVesselHorizontal2D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleVoF/nozzleFlow2D,matches,
 incompressibleVoF/parshallFlume,matches,
 incompressibleVoF/planingHullW3,not-checked,"Runs, but the first steps write nothing to compare."
-incompressibleVoF/propeller,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+incompressibleVoF/propeller,matches,
 incompressibleVoF/rotatingCube,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleVoF/sloshingCylinder,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleVoF/sloshingTank2D,runs,Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed.
@@ -202,7 +202,7 @@ multiRegion/CHT/coolingSphere,mesh,Mesh-only tutorial; no solver runs.
 multiRegion/CHT/engine2Valve2D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiRegion/CHT/heatExchanger,matches,
 multiRegion/CHT/heatedDuct,matches,
-multiRegion/CHT/hotWire,runs-open,Runs on 4 threads; on 1 or 2 threads the solid's electric potential solve does not converge (being fixed).
+multiRegion/CHT/hotWire,matches,
 multiRegion/CHT/misalignedDuct,matches,
 multiRegion/CHT/multiphaseCoolingCylinder2D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiRegion/CHT/notchedRoller,runs,Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed.
@@ -219,14 +219,14 @@ multiRegion/film/hotBoxes,matches,
 multiRegion/film/rivuletBox,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiRegion/film/rivuletPanel,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiRegion/film/splashPanel,openfoam-fails,OpenFOAM 14 itself stopped on this tutorial on the test machine.
-multicomponentFluid/DLR_A_LTS,refused,Not supported yet: ISAT chemistry tabulation for OpenFOAM 14 cases.
-multicomponentFluid/SandiaD_LTS,refused,Not supported yet: ISAT chemistry tabulation for OpenFOAM 14 cases.
+multicomponentFluid/DLR_A_LTS,matches,Matches OpenFOAM 14.
+multicomponentFluid/SandiaD_LTS,refused,The greyMeanReaction radiation absorption model is not supported yet.
 multicomponentFluid/aachenBomb,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multicomponentFluid/counterFlowFlame2D,matches,
 multicomponentFluid/counterFlowFlame2DLTS,matches,
-multicomponentFluid/counterFlowFlame2DLTS_GRI_TDAC,refused,Not supported yet: ISAT chemistry tabulation for OpenFOAM 14 cases.
+multicomponentFluid/counterFlowFlame2DLTS_GRI_TDAC,matches,Matches OpenFOAM 14.
 multicomponentFluid/counterFlowFlame2D_GRI,matches,
-multicomponentFluid/counterFlowFlame2D_GRI_TDAC,refused,Not supported yet: ISAT chemistry tabulation for OpenFOAM 14 cases.
+multicomponentFluid/counterFlowFlame2D_GRI_TDAC,runs,Runs; the ISAT table takes the same decisions as OpenFOAM 14's until the chemistry's minor species drift.
 multicomponentFluid/filter,matches,
 multicomponentFluid/lockExchange,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multicomponentFluid/membrane,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."

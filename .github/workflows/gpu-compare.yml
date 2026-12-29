@@ -89,7 +89,9 @@ jobs:
         (github.event.label.name == 'gpu-compare' || github.event.label.name == 'gpu-compare-runpod'))
     runs-on: ubuntu-24.04
     container: nvidia/cuda:12.6.3-devel-ubuntu24.04
-    timeout-minutes: 120
+    # One CUDA build of VelaCFD takes about 45 minutes on this runner, and
+    # vela_alt_refs adds one build per ref (no GPU is rented while it runs).
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@v4
       # Diagnostic (codes "cudaprobe <obj> <obj> -- <commit>..."): how long the

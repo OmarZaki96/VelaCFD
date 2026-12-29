@@ -286,7 +286,15 @@ for spec in ${MORE_CASES:-}; do
       perl -pi -e "s/^(nCellsRootTip|nCellsMid|nCellsBladeBlade)(\\s+)(\\d+);/\$1.\$2.(\$3*$f).';'/e" "$c/system/blockMeshDict"
       grep -E '^nCells' "$c/system/blockMeshDict"
       dt=$(awk -v f="$f" 'BEGIN{printf "%.10g", 1e-3/f}')
-      (cd "$c" && env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "set --; source $of13/etc/bashrc > /dev/null 2>&1; set -e
+      # The mesh's #codeStream: OpenFOAM refuses dynamic code run by root, as in the GPU
+      # build container, so there the tools run as an unprivileged user.
+      runAs=(env -i HOME="$HOME" PATH=/usr/bin:/bin)
+      if [ "$(id -u)" = 0 ]; then
+        id vela-of >/dev/null 2>&1 || useradd -m vela-of
+        chown -R vela-of "$c"
+        runAs=(runuser -u vela-of -- env -i HOME=/home/vela-of PATH=/usr/bin:/bin)
+      fi
+      (cd "$c" && "${runAs[@]}" bash -c "set --; source $of13/etc/bashrc > /dev/null 2>&1; set -e
         blockMesh > log.blockMesh 2>&1; createBaffles -overwrite > log.createBaffles 2>&1
         splitBaffles -overwrite > log.splitBaffles 2>&1
         createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1
@@ -298,6 +306,7 @@ for spec in ${MORE_CASES:-}; do
         foamDictionary -entry adjustTimeStep -set no system/controlDict > /dev/null
         foamDictionary -entry writeFormat -set binary system/controlDict > /dev/null") ||
         { tail -5 "$c"/log.*; exit 1; }
+      [ "$(id -u)" = 0 ] && chown -R 0:0 "$c"
       echo "$name: $(grep -m1 -oE 'nCells: [0-9]+' "$c/log.blockMesh")"
       echo "$name cli 22" >> "$OUT/cases.txt.tmp" ;;
     *) echo "unknown MORE_CASES entry $spec"; exit 1 ;;

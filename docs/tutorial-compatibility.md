@@ -10,8 +10,8 @@ Counts include the cases in each release's tutorial tree, one row per case folde
 |---|---:|---:|---:|---:|---:|---:|
 | OpenFOAM v1912 | 345 | 0 | 0 | 0 | 48 | 393 |
 | OpenFOAM v2412 | 386 | 72 | 1 | 59 | 41 | 559 |
-| OpenFOAM 13 (Foundation) | 218 | 9 | 4 | 22 | 12 | 265 |
-| OpenFOAM 14 (Foundation, early support) | 144 | 20 | 6 | 91 | 19 | 280 |
+| OpenFOAM 13 (Foundation) | 220 | 8 | 3 | 22 | 12 | 265 |
+| OpenFOAM 14 (Foundation, early support) | 150 | 20 | 3 | 88 | 19 | 280 |
 | OpenFOAM v2606 (ESI, early support) | 74 | 8 | 4 | 8 | 53 | 147 |
 
 ## OpenFOAM v1912
@@ -529,15 +529,15 @@ Foundation `foamRun` cases, compared against OpenFOAM 13.
 
 | Status | Tutorials |
 |---|---:|
-| Matches OpenFOAM | 218 |
+| Matches OpenFOAM | 220 |
 | Coming: matches OpenFOAM once changes in review are released | 22 |
-| Runs; differences explained | 9 |
+| Runs; differences explained | 8 |
 | Mesh-only tutorial (the mesh is compared, no solver runs) | 10 |
 | Not a case on its own | 1 |
-| Refused (VelaCFD stops with a message) | 4 |
+| Refused (VelaCFD stops with a message) | 3 |
 | Not checked | 1 |
 
-### Matches OpenFOAM (218)
+### Matches OpenFOAM (220)
 
 <details><summary>Show the list</summary>
 
@@ -567,7 +567,7 @@ Foundation `foamRun` cases, compared against OpenFOAM 13.
 | movingMesh | SnakeRiverCanyon |
 | multiRegion/CHT | VoFcoolingCylinder2D, circuitBoardCooling, coolingCylinder2D, engine2Valve2D, heatExchanger, heatedDuct, misalignedDuct, notchedRoller, reverseBurner, shellAndTubeHeatExchanger |
 | multiRegion/film | VoFToFilm, cylinder, cylinderDripping, cylinderVoF, hotBoxes, rivuletBox, rivuletPanel, splashPanel |
-| multicomponentFluid | aachenBomb, counterFlowFlame2D, counterFlowFlame2DLTS, counterFlowFlame2DLTS_GRI_TDAC, counterFlowFlame2D_GRI, counterFlowFlame2D_GRI_TDAC, filter, lockExchange, membrane, nc7h16, simplifiedSiwek, smallPoolFire2D, smallPoolFire3D, verticalChannel, verticalChannelLTS, verticalChannelSteady |
+| multicomponentFluid | DLR_A_LTS, SandiaD_LTS, aachenBomb, counterFlowFlame2D, counterFlowFlame2DLTS, counterFlowFlame2DLTS_GRI_TDAC, counterFlowFlame2D_GRI, counterFlowFlame2D_GRI_TDAC, filter, lockExchange, membrane, nc7h16, simplifiedSiwek, smallPoolFire2D, smallPoolFire3D, verticalChannel, verticalChannelLTS, verticalChannelSteady |
 | multiphaseEuler | Grossetete, bed, bubbleColumnEvaporating, bubbleColumnEvaporatingDissolving, bubbleColumnEvaporatingReacting, bubblePipe, fluidisedBedLaminar, hydrofoil, mixerVessel2D, mixerVessel2DMRF, pipeBend, steamInjection, titaniaSynthesis, titaniaSynthesisSurface |
 | potentialFoam | cylinder, pitzDaily |
 | shockFluid | LadenburgJet60psi, biconic25-55Run35, diffuserIntake, forwardStep, obliqueShock, shockTube, wedge15Ma5 |
@@ -602,7 +602,7 @@ Foundation `foamRun` cases, compared against OpenFOAM 13.
 | multiphaseEuler/wallBoilingPolydisperseTwoGroups | Wall boiling into a two-group population balance comes with changes in review. |
 | shockFluid/movingCone | Matches OpenFOAM 13 (1e-13) up to the mesh swap with changes in review; after it the boundary mapping differs by 1e-5, which the log reports. |
 
-### Runs; differences explained (9)
+### Runs; differences explained (8)
 
 | Tutorial | Reason |
 |---|---|
@@ -613,7 +613,6 @@ Foundation `foamRun` cases, compared against OpenFOAM 13.
 | compressibleVoF/throttle | OpenFOAM 13's own result moves as much when its mesh is perturbed by 1e-16. |
 | incompressibleVoF/angledDuct | OpenFOAM 13's own result moves as much when its mesh is perturbed by 1e-16. |
 | incompressibleVoF/climbingRod | Only fluxes of 1e-21 at the open top differ (round-off). |
-| multicomponentFluid/DLR_A_LTS | Runs; HO2 differs because OpenFOAM 13's ISAT tabulation is not reproduced exactly yet. |
 | multicomponentFluid/parcelInBox | The box is at rest (U 1e-8); OpenFOAM 13's own flux moves as much when its mesh is perturbed by 1e-15. |
 
 ### Mesh-only tutorial (the mesh is compared, no solver runs) (10)
@@ -637,14 +636,13 @@ Foundation `foamRun` cases, compared against OpenFOAM 13.
 |---|---|
 | incompressibleFluid/cylinder | Part of a multi-case tutorial. |
 
-### Refused (VelaCFD stops with a message) (4)
+### Refused (VelaCFD stops with a message) (3)
 
 | Tutorial | Reason |
 |---|---|
 | XiFluid/engine2Valve2D | The multiValveEngineState function object with crank-angle time is not supported yet. |
 | XiFluid/kivaTest | The multiValveEngineState function object with crank-angle time is not supported yet. |
 | incompressibleVoF/DTCHullMoving | The rigidBodyForces function object is not supported yet (a port is in review). |
-| multicomponentFluid/SandiaD_LTS | ISAT tabulation (on hold). |
 
 ### Not checked (1)
 
@@ -658,17 +656,17 @@ Early support. VelaCFD reads OpenFOAM 14's case syntax but runs these cases with
 
 | Status | Tutorials |
 |---|---:|
-| Matches OpenFOAM | 144 |
-| Coming: matches OpenFOAM once changes in review are released | 91 |
-| Runs; differences explained | 18 |
-| Runs; differences not yet explained | 2 |
+| Matches OpenFOAM | 150 |
+| Coming: matches OpenFOAM once changes in review are released | 88 |
+| Runs; differences explained | 19 |
+| Runs; differences not yet explained | 1 |
 | Mesh-only tutorial (the mesh is compared, no solver runs) | 14 |
 | OpenFOAM itself cannot run it | 1 |
 | Not a case on its own | 1 |
-| Refused (VelaCFD stops with a message) | 6 |
+| Refused (VelaCFD stops with a message) | 3 |
 | Not checked | 3 |
 
-### Matches OpenFOAM (144)
+### Matches OpenFOAM (150)
 
 <details><summary>Show the list</summary>
 
@@ -681,24 +679,24 @@ Early support. VelaCFD reads OpenFOAM 14's case syntax but runs these cases with
 | fluid/helmholtzResonance | modelled, resolved |
 | incompressibleDenseParticleFluid | Goldschmidt, GoldschmidtMPPIC, column, cyclone, injectionChannel |
 | incompressibleDriftFlux | dahl, mixerVessel2DMRF, tank3D |
-| incompressibleFluid | TJunctionFan, airFoil2D, blockedChannel, boxTurb16, cavity, cavityCoupledU, channel395, cylinder, ductSecondaryFlow, elipsekkLOmega, flowWithOpenBoundary, mixerSRF, mixerVessel2DMRF, motorBikeSteady, offsetCylinder, pipeCyclic, pitzDaily, pitzDailyLES, pitzDailyLESDevelopedInlet, pitzDailyLTS, pitzDailyPulse, pitzDailyScalarTransport, pitzDailySteady, pitzDailySteadyMappedToPart, pitzDailySteadyMappedToRefined, planarCouette, planarPoiseuille, porousBlockage, roomResidenceTime, rotor2DSRF, rotorDisk, simpleRushtonMRF, venturiTube, windAroundBuildings |
+| incompressibleFluid | TJunctionFan, airFoil2D, blockedChannel, boxTurb16, cavity, cavityCoupledU, channel395, cylinder, ductSecondaryFlow, elipsekkLOmega, flowWithOpenBoundary, mixerSRF, mixerVessel2DMRF, motorBikeSteady, offsetCylinder, pipeCyclic, pitzDaily, pitzDailyLES, pitzDailyLESDevelopedInlet, pitzDailyLTS, pitzDailyPulse, pitzDailyScalarTransport, pitzDailySteady, pitzDailySteadyMappedToPart, pitzDailySteadyMappedToRefined, planarCouette, planarPoiseuille, porousBlockage, propeller, roomResidenceTime, rotor2DSRF, rotorDisk, simpleRushtonMRF, venturiTube, windAroundBuildings |
 | incompressibleFluid/hopperParticles | hopperEmptying |
 | incompressibleMultiphaseVoF | damBreak4phase, damBreak4phaseFineLaminar, damBreak4phaseLaminar |
-| incompressibleVoF | DTCHull, angledDuct, capillaryRise, climbingRod, containerDischarge2D, damBreak, damBreak3D, damBreakFine, damBreakLaminar, damBreakLaminarFine, damBreakPorousBaffle, forcedUpstreamWave, mixerVessel2DMRF, nozzleFlow2D, parshallFlume, trayedPipe, wave, weirOverflow |
+| incompressibleVoF | DTCHull, angledDuct, capillaryRise, climbingRod, containerDischarge2D, damBreak, damBreak3D, damBreakFine, damBreakLaminar, damBreakLaminarFine, damBreakPorousBaffle, forcedUpstreamWave, mixerVessel, mixerVessel2DMRF, nozzleFlow2D, parshallFlume, propeller, trayedPipe, wave, weirOverflow |
 | legacy/basic | financialFoam/europeanCall, laplacianFoam/flange |
 | legacy/electromagnetics | electrostaticFoam/chargedWire, mhdFoam/hartmann |
 | legacy/incompressible | adjointShapeOptimisationFoam/pitzDaily, icoFoam/elbow, porousSimpleFoam/angledDuctExplicit, porousSimpleFoam/angledDuctImplicit, shallowWaterFoam/squareBump |
 | legacy/lagrangian | dsmcFoam/freeSpacePeriodic, dsmcFoam/freeSpaceStream, dsmcFoam/supersonicCorner, dsmcFoam/wedge15Ma5, mdEquilibrationFoam/periodicCubeArgon, mdEquilibrationFoam/periodicCubeWater, mdFoam/nanoNozzle |
-| multiRegion/CHT | VoFcoolingCylinder2D, circuitBoardCooling, coolingCylinder2D, heatExchanger, heatedDuct, misalignedDuct, shellAndTubeHeatExchanger |
+| multiRegion/CHT | VoFcoolingCylinder2D, circuitBoardCooling, coolingCylinder2D, heatExchanger, heatedDuct, hotWire, misalignedDuct, shellAndTubeHeatExchanger |
 | multiRegion/film | cylinderVoF, hotBoxes |
-| multicomponentFluid | counterFlowFlame2D, counterFlowFlame2DLTS, counterFlowFlame2D_GRI, filter, nc7h16, verticalChannel, verticalChannelLTS, verticalChannelSteady |
+| multicomponentFluid | DLR_A_LTS, counterFlowFlame2D, counterFlowFlame2DLTS, counterFlowFlame2DLTS_GRI_TDAC, counterFlowFlame2D_GRI, filter, nc7h16, verticalChannel, verticalChannelLTS, verticalChannelSteady |
 | multiphaseEuler | LBend, bubbleColumnIATE, bubbleColumnLES, bubbleColumnLaminar, damBreak4phase, fluidisedBed, fluidisedBedLaminar |
 | shockFluid | LadenburgJet60psi, biconic25-55Run35, diffuserIntake, forwardStep, obliqueShock, shockTube, wedge15Ma5 |
 | solidDisplacement | beamEndLoad, plateHole |
 
 </details>
 
-### Coming: matches OpenFOAM once changes in review are released (91)
+### Coming: matches OpenFOAM once changes in review are released (88)
 
 | Tutorial | Reason |
 |---|---|
@@ -724,7 +722,6 @@ Early support. VelaCFD reads OpenFOAM 14's case syntax but runs these cases with
 | incompressibleFluid/oscillatingInlet | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | incompressibleFluid/pitzDailySteadyExperimentalInlet | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | incompressibleFluid/planarContraction | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
-| incompressibleFluid/propeller | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | incompressibleFluid/rotor2D | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | incompressibleFluid/simpleRushtonNCC | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | incompressibleFluid/turbineSiting | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
@@ -738,9 +735,7 @@ Early support. VelaCFD reads OpenFOAM 14's case syntax but runs these cases with
 | incompressibleVoF/damBreakTracer | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | incompressibleVoF/floatingBeam | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | incompressibleVoF/floatingObjectWaves | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
-| incompressibleVoF/mixerVessel | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | incompressibleVoF/mixerVesselHorizontal2D | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
-| incompressibleVoF/propeller | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | incompressibleVoF/rotatingCube | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | incompressibleVoF/sloshingCylinder | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | incompressibleVoF/sloshingTank2D3DoF | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
@@ -794,7 +789,7 @@ Early support. VelaCFD reads OpenFOAM 14's case syntax but runs these cases with
 | potentialFoam/cylinder | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | potentialFoam/pitzDaily | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 
-### Runs; differences explained (18)
+### Runs; differences explained (19)
 
 | Tutorial | Reason |
 |---|---|
@@ -815,14 +810,14 @@ Early support. VelaCFD reads OpenFOAM 14's case syntax but runs these cases with
 | incompressibleVoF/waterChannel | Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed. |
 | multiRegion/CHT/notchedRoller | Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed. |
 | multiRegion/film/VoFToFilm | Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed. |
+| multicomponentFluid/counterFlowFlame2D_GRI_TDAC | Runs; the ISAT table takes the same decisions as OpenFOAM 14's until the chemistry's minor species drift. |
 | multiphaseEuler/bubbleColumn | Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed. |
 
-### Runs; differences not yet explained (2)
+### Runs; differences not yet explained (1)
 
 | Tutorial | Reason |
 |---|---|
 | incompressibleVoF/wave3D | Runs; the difference from OpenFOAM 14 is still being investigated. |
-| multiRegion/CHT/hotWire | Runs on 4 threads; on 1 or 2 threads the solid's electric potential solve does not converge (being fixed). |
 
 ### Mesh-only tutorial (the mesh is compared, no solver runs) (14)
 
@@ -855,14 +850,11 @@ Early support. VelaCFD reads OpenFOAM 14's case syntax but runs these cases with
 |---|---|
 | incompressibleFluid/motorBike/lesFiles | Holds files that another tutorial uses; not a case itself. |
 
-### Refused (VelaCFD stops with a message) (6)
+### Refused (VelaCFD stops with a message) (3)
 
 | Tutorial | Reason |
 |---|---|
-| multicomponentFluid/DLR_A_LTS | Not supported yet: ISAT chemistry tabulation for OpenFOAM 14 cases. |
-| multicomponentFluid/SandiaD_LTS | Not supported yet: ISAT chemistry tabulation for OpenFOAM 14 cases. |
-| multicomponentFluid/counterFlowFlame2DLTS_GRI_TDAC | Not supported yet: ISAT chemistry tabulation for OpenFOAM 14 cases. |
-| multicomponentFluid/counterFlowFlame2D_GRI_TDAC | Not supported yet: ISAT chemistry tabulation for OpenFOAM 14 cases. |
+| multicomponentFluid/SandiaD_LTS | The greyMeanReaction radiation absorption model is not supported yet. |
 | multiphaseEuler/bubbleColumnEvaporatingReacting | Not supported yet. |
 | shockFluid/movingCone | Not supported yet: this kind of moving or changing mesh. |
 
