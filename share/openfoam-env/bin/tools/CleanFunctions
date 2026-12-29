@@ -1,0 +1,132 @@
+#!/bin/sh
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# VelaCFD's tutorial clean functions: the shell functions that OpenFOAM
+# tutorial Allclean scripts call after
+#     . ${WM_PROJECT_DIR:?}/bin/tools/CleanFunctions
+# with the same names, written for VelaCFD (see docs/openfoam-env.md). They
+# remove what running a case writes and keep what it was set up with.
+
+# _vela_isTime <name>: a time directory name (a number)
+_vela_isTime() {
+    case "$1" in
+    '' | *[!0-9.eE+-]*) return 1 ;;
+    esac
+    case "$1" in
+    *[0-9]*) return 0 ;;
+    esac
+    return 1
+}
+
+# cleanTimeDirectories: every time directory but 0 (also in the processor
+# directories), and negative times
+cleanTimeDirectories() {
+    echo "Cleaning case $PWD"
+    for _vela_c in . processor*; do
+        [ -d "$_vela_c" ] || continue
+        for _vela_t in "$_vela_c"/*; do
+            _vela_n=${_vela_t##*/}
+            [ -d "$_vela_t" ] && _vela_isTime "$_vela_n" || continue
+            case "$_vela_n" in
+            0 | 0.0 | 0e0 | 0e+0 | 0e+00 | -0) ;;
+            *) rm -rf "$_vela_t" ;;
+            esac
+        done
+    done
+    return 0
+}
+
+cleanAdiosOutput() { rm -rf adiosData; }
+cleanDynamicCode() { rm -rf dynamicCode; }
+cleanOptimisation() { rm -rf optimisation constant/controlPoints* 2>/dev/null; return 0; }
+cleanSamples() { rm -rf sets samples sampleSurfaces; }
+cleanUcomponents() { rm -f 0/Ux 0/Uy 0/Uz; }
+cleanApplication() { return 0; }  # no compiled code in a VelaCFD run
+removeCase() { [ -n "$1" ] && rm -rf "$1"; return 0; }
+
+# cleanAuxiliary: logs and files written by the tutorial scripts
+cleanAuxiliary() {
+    rm -rf log.* logs logSummary.* *.foam.vtm 2>/dev/null
+    return 0
+}
+
+# cleanPostProcessing: function object and conversion output
+cleanPostProcessing() {
+    rm -rf postProcessing VTK sequencedVTK EnSight ensight Ensight graphs probes* \
+        surfaceSampling 2>/dev/null
+    return 0
+}
+
+# cleanSnappyFiles: the refinement levels and history snappyHexMesh writes
+cleanSnappyFiles() {
+    for _vela_d in constant/polyMesh constant/*/polyMesh 0 0/*; do
+        [ -d "$_vela_d" ] || continue
+        rm -f "$_vela_d"/cellLevel* "$_vela_d"/pointLevel* "$_vela_d"/level0Edge* \
+            "$_vela_d"/refinementHistory* "$_vela_d"/surfaceIndex* 2>/dev/null
+    done
+    return 0
+}
+
+# cleanFaMesh: a generated finite-area mesh (its definition is kept)
+cleanFaMesh() {
+    for _vela_d in constant/faMesh constant/finite-area/faMesh; do
+        [ -d "$_vela_d" ] || continue
+        find "$_vela_d" -maxdepth 1 -type f ! -name 'faMeshDefinition*' -exec rm -f {} + 2>/dev/null
+    done
+    return 0
+}
+
+# cleanPolyMesh: generated meshes; a blockMeshDict kept in
+# constant/polyMesh (old layout) stays
+cleanPolyMesh() {
+    for _vela_m in constant/polyMesh constant/*/polyMesh; do
+        [ -d "$_vela_m" ] || continue
+        if [ -e "$_vela_m/blockMeshDict" ] || [ -e "$_vela_m/blockMeshDict.m4" ]; then
+            echo "Warning: $_vela_m/blockMeshDict: the old layout (now system/blockMeshDict)" 1>&2
+            find "$_vela_m" -mindepth 1 -maxdepth 1 ! -name 'blockMeshDict*' -exec rm -rf {} + 2>/dev/null
+        else
+            rm -rf "$_vela_m"
+        fi
+    done
+    rm -rf constant/cellToRegion constant/meshMetaDict 2>/dev/null
+    return 0
+}
+
+# cleanExplicitFeatures: extracted feature edges
+cleanExplicitFeatures() {
+    rm -rf constant/extendedFeatureEdgeMesh constant/geometry/*.eMesh* constant/triSurface/*.eMesh* 2>/dev/null
+    return 0
+}
+
+# cleanCase: everything a run writes
+cleanCase() {
+    cleanTimeDirectories
+    cleanAdiosOutput
+    cleanAuxiliary
+    cleanDynamicCode
+    cleanOptimisation
+    cleanPostProcessing
+    cleanFaMesh
+    cleanPolyMesh
+    cleanSnappyFiles
+    cleanExplicitFeatures
+    rm -rf processor* processors* .setSet 2>/dev/null
+    rm -f constant/*/cellToRegion 2>/dev/null
+    return 0
+}
+
+# cleanCase0: cleanCase and 0/ (for cases set up from 0.orig/)
+cleanCase0() {
+    cleanCase
+    rm -rf 0
+}
+
+# cleanVoFCase: cleanCase and the fields set from their .orig copies
+cleanVoFCase() {
+    cleanCase
+    for _vela_f in 0/*.orig; do
+        [ -f "$_vela_f" ] && rm -f "${_vela_f%.orig}"
+    done
+    return 0
+}

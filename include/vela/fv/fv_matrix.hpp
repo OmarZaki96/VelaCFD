@@ -116,8 +116,10 @@ public:
     // of a GAMG or PBiCGStab solve) in the registry's residual field.
     // Public: nvcc's extended __device__ lambdas need a public enclosing
     // function.
-    void storeInitialResidual(const linalg::LinearSolver& solver, const Array<scalar>& x,
-                              const Array<scalar>& b) const;
+    // With `name` and `diag` (vector components, v2412): the component's
+    // field name ("Ux") and its own diagonal.
+    void storeInitialResidual(const linalg::LinearSolver& solver, const Array<scalar>& x, const Array<scalar>& b,
+                              const std::string& name = {}, const scalar* diag = nullptr) const;
 
     // Solve without the overset interpolation rows even when psi has an
     // overset patch (OpenFOAM mesh.fvMesh::solve); the patch still

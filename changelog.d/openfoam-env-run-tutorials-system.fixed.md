@@ -1,0 +1,1 @@
+- The OpenFOAM run environment's `foamRunTutorials` runs any directory with `system/` as a case, as OpenFOAM's does, and `getApplication` reads `system/controlDict.orig` when `system/controlDict` is missing (OpenFOAM 13 moriyoshiHomogeneous).

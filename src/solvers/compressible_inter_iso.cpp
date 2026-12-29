@@ -70,20 +70,35 @@ void CompressibleInterSolver::isoAlphaEqn(scalar dt) {
     // alphaSuSp.H: Sp and Su from the dilatation, divU = div(phi).
     Array<scalar> SpA, SuA, divUA;
     alphaSources(*phi_, SpA, SuA, divUA);
-    const std::vector<scalar> Sp = SpA.toHost();
+    std::vector<scalar> Sp = SpA.toHost();
     std::vector<scalar> Su = SuA.toHost();
-    const std::vector<scalar> divU = divUA.toHost();
+    std::vector<scalar> divU = divUA.toHost();
+    Sp.resize(static_cast<std::size_t>(nCells));
+    Su.resize(static_cast<std::size_t>(nCells));
+    divU.resize(static_cast<std::size_t>(nCells));
 
-    // Host copies in PolyMesh numbering.
+    // Host copies in PolyMesh numbering. Coupled faces: the flux of their
+    // internal (ghost) copy, and alphaB = the neighbour (ghost) cell value.
+    const label nIntP = pm.nInternalFaces(), nIntFv = ctx.nInternalFaces();
     std::vector<scalar> alpha = alpha1_->internalToHost();
+    std::vector<scalar> alphaB = alpha1_->boundaryToHost();
+    if (nIntFv > nIntP) {
+        alpha1_->updateGhosts();
+        const std::vector<scalar> full = alpha1_->internal().toHost();
+        for (label i = nIntP; i < nIntFv; ++i) {
+            const std::size_t b = static_cast<std::size_t>(pf[static_cast<std::size_t>(i)] - nIntP);
+            alphaB[b] = full[static_cast<std::size_t>(nCells + i - nIntP)];
+        }
+    }
     alpha.resize(static_cast<std::size_t>(nCells));
-    const std::vector<scalar> alphaB = alpha1_->boundaryToHost();
     std::vector<Vec3> U = U_->internalToHost();
     U.resize(static_cast<std::size_t>(nCells));
     const std::vector<Vec3> UB = U_->boundaryToHost();
     const std::vector<scalar> phiFv = phi_->values().toHost();
     std::vector<scalar> phi(static_cast<std::size_t>(pm.nFaces()), scalar(0));
-    for (std::size_t i = 0; i < phiFv.size(); ++i) phi[static_cast<std::size_t>(pf[i])] = phiFv[i];
+    for (std::size_t i = static_cast<std::size_t>(nIntFv); i < phiFv.size(); ++i)
+        phi[static_cast<std::size_t>(pf[i])] = phiFv[i];
+    for (std::size_t i = 0; i < static_cast<std::size_t>(nIntFv); ++i) phi[static_cast<std::size_t>(pf[i])] = phiFv[i];
 
     // advect(Sp, Su + divU min(alpha1, 1)).
     for (std::size_t c = 0; c < Su.size(); ++c) Su[c] = Su[c] + divU[c] * std::min(alpha[c], scalar(1));
@@ -139,7 +154,7 @@ void CompressibleInterSolver::isoAlphaEqn(scalar dt) {
         parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { oi[c] = scalar(1.0) - ai[c]; });
         parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = scalar(1.0) - ab[b]; });
     }
-    logPhaseFraction();
+    logPhaseFraction(true);
 }
 
 void CompressibleInterSolver::solveIsoAlpha(bool firstIter, bool multipleOuter) {

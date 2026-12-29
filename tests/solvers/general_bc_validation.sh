@@ -13,6 +13,9 @@
 #   helmholtzTT  rhoPimpleFoam helmholtzResonance (resolved plenum, 40
 #                steps): outlet p fixedMeanOutletInlet, inlet and outlet
 #                T inletOutletTotalTemperature
+#   helmholtzFixedMean the tutorial's fixedMean outlet p, VelaCFD on 4
+#                processors (simple 4 1 1: three hold no outlet faces),
+#                compared after reconstructPar
 #   helmholtzSyringe the same with the outlet p syringePressure (the
 #                syringe drawn out over the run; restart from OpenFOAM's
 #                0.002 with the written ams)
@@ -80,7 +83,7 @@ common() {
 }
 
 cases=()
-declare -A appOf=() endOf=() fieldsOf=() controlOf=() restartOf=()
+declare -A parOf appOf=() endOf=() fieldsOf=() controlOf=() restartOf=()
 
 # --- TJunction -------------------------------------------------------------------
 c="$WORK/tjGeneral"
@@ -133,6 +136,28 @@ endOf[helmholtzTT]=0.004
 fieldsOf[helmholtzTT]="p@1e5 U T"
 controlOf[helmholtzTT]="0/T boundaryField.inlet.T0 uniform 300.3"
 
+# --- fixedMean decomposed (helmholtzResonance, resolved) ---------------------------
+# The tutorial's own outlet: fixedMean p. VelaCFD runs it on 4 processors
+# (simple 4 1 1) where only one processor holds outlet faces and the others
+# read an empty value list; the mean is a reduction over all of them.
+c="$WORK/helmholtzFixedMean"
+rm -rf "${c:?}"
+cp -r "$WORK/helmholtzTT" "$c"
+rm -rf "$c"/0.0* "$c"/log.rhoPimpleFoam
+fd -entry boundaryField.outlet -set "{ type fixedMean; meanValue constant 1e5; value uniform 1e5; }" "$c/0/p"
+cat > "$c/system/decomposeParDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains 4;
+method simple;
+coeffs { n (4 1 1); delta 0.001; }
+EOF
+cases+=(helmholtzFixedMean)
+appOf[helmholtzFixedMean]=rhoPimpleFoam
+endOf[helmholtzFixedMean]=0.004
+fieldsOf[helmholtzFixedMean]="p@1e5 U T"
+controlOf[helmholtzFixedMean]="0/p boundaryField.outlet.meanValue constant 100010"
+parOf[helmholtzFixedMean]=4
+
 # --- syringe (helmholtzResonance, resolved) -------------------------------------
 c="$WORK/helmholtzSyringe"
 rm -rf "${c:?}"
@@ -183,7 +208,16 @@ fieldsOf[hotRoomHydro]="T U p_rgh@1e5 p@1e5"
 controlOf[hotRoomHydro]="0/p_rgh boundaryField.fixedWalls.rho 1.17"
 
 # --- run and compare ----------------------------------------------------------
-vela() { "$BUILD/vela" -strict -case "$1" > "$2" 2>&1; }
+MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+# Decomposed cases (parOf) run on that many processors and are compared
+# after reconstructPar.
+vela() {
+    local np=${parOf[$(basename "${1%_control}" | sed 's/_vela$//')]:-}
+    if [ -z "$np" ]; then "$BUILD/vela" -strict -case "$1" > "$2" 2>&1; return; fi
+    "$BUILD/vela" decomposePar -case "$1" > "$1/log.decomposePar" 2>&1 &&
+        $MPIRUN -np "$np" "$BUILD/vela" -strict -parallel -case "$1" > "$2" 2>&1 &&
+        "$BUILD/vela" reconstructPar -latestTime -case "$1" > "$1/log.reconstructPar" 2>&1
+}
 fail=0
 for name in "${cases[@]}"; do
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi

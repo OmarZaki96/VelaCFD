@@ -203,6 +203,24 @@ debug 0;
 mergeTolerance 1e-6;
 )";
     }
+    if (name == "caseDicts/setConstraintTypes" && !foundation && v2412Dialect()) {
+        // OpenFOAM v2412's copy: cyclicAMI evaluates from its value (else
+        // the AMI interpolation), processor patches carry no value.
+        return R"(
+cyclic { type cyclic; }
+cyclicAMI { type cyclicAMI; value $internalField; }
+cyclicACMI { type cyclicACMI; value $internalField; }
+cyclicSlip { type cyclicSlip; }
+empty { type empty; }
+nonuniformTransformCyclic { type nonuniformTransformCyclic; }
+processor { type processor; }
+processorCyclic { type processorCyclic; }
+symmetryPlane { type symmetryPlane; }
+symmetry { type symmetry; }
+wedge { type wedge; }
+overset { type overset; }
+)";
+    }
     if (name == "caseDicts/setConstraintTypes") {
         // OpenFOAM 14 gives the coupled constraint types no value (the
         // internal field may be a field function).
@@ -338,6 +356,107 @@ meshQualityControls
 }
 debug 0;
 mergeTolerance 1e-6;
+)";
+    }
+    if (!foundation && name == "caseDicts/foamyHexMeshDict") {
+        return R"(
+surfaceConformation
+{
+    pointPairDistanceCoeff 0.1;
+    mixedFeaturePointPPDistanceCoeff 5.0;
+    featurePointExclusionDistanceCoeff 0.65;
+    featureEdgeExclusionDistanceCoeff 0.65;
+    surfaceSearchDistanceCoeff 5;
+    maxSurfaceProtrusionCoeff 0.1;
+    maxQuadAngle 125;
+    surfaceConformationRebuildFrequency 10;
+    featurePointControls
+    {
+        specialiseFeaturePoints on;
+        edgeAiming on;
+        guardFeaturePoints off;
+        snapFeaturePoints off;
+        circulateEdges off;
+    }
+    conformationControls
+    {
+        edgeSearchDistCoeff 5;
+        surfacePtReplaceDistCoeff 0.5;
+        surfacePtExclusionDistanceCoeff 0.5;
+        maxIterations 15;
+        iterationToInitialHitRatioLimit 0.001;
+    }
+    additionalFeatures {}
+}
+initialPoints
+{
+    minimumSurfaceDistanceCoeff 0.55;
+    fixInitialPoints false;
+    initialPointsMethod autoDensity;
+    autoDensityCoeffs
+    {
+        minLevels 4;
+        maxSizeRatio 5.0;
+        sampleResolution 5;
+        surfaceSampleResolution 5;
+    }
+}
+motionControl
+{
+    maxSmoothingIterations 100;
+    maxRefinementIterations 0;
+    cellAspectRatioControl
+    {
+        aspectRatio 1.0;
+        aspectRatioDirection (1 0 0);
+    }
+    relaxationModel adaptiveLinear;
+    adaptiveLinearCoeffs
+    {
+        relaxationStart 1.0;
+        relaxationEnd 0.0;
+    }
+    objOutput no;
+    timeChecks no;
+    printVertexInfo off;
+    maxLoadUnbalance 0.2;
+    alignmentAcceptanceAngle 48;
+    pointInsertionCriteria
+    {
+        cellCentreDistCoeff 1.75;
+        faceAreaRatioCoeff 0.0025;
+        acceptanceAngle 21.5;
+    }
+    pointRemovalCriteria
+    {
+        cellCentreDistCoeff 0.65;
+    }
+    faceAreaWeightModel piecewiseLinearRamp;
+    piecewiseLinearRampCoeffs
+    {
+        lowerAreaFraction 0.5;
+        upperAreaFraction 1.0;
+    }
+}
+polyMeshFiltering
+{
+    filterEdges on;
+    filterFaces off;
+    writeTetDualMesh false;
+    writeCellShapeControlMesh false;
+    writeBackgroundMeshDecomposition false;
+}
+backgroundMeshDecomposition
+{
+    minLevels 1;
+    sampleResolution 4;
+    spanScale 20;
+    maxCellWeightCoeff 20;
+}
+meshQualityControls
+{
+    #includeEtc "caseDicts/meshQualityDict"
+}
 )";
     }
     if (!foundation && name == "caseDicts/postProcessing/numerical/solverInfo.cfg") {
@@ -1661,9 +1780,8 @@ TokenList Parser::calcDirective(Lexer& lx, const Token& at, const Dictionary& ct
     const bool foundation = foundationDialect();
     if (foundation)
         std::cout << "Expanding #calc at line " << at.line << " in file \""
-                  << (lx.sourceName().empty()
-                          ? std::string()
-                          : std::filesystem::absolute(lx.sourceName()).lexically_normal().string())
+                  << (lx.sourceName().empty() ? std::string()
+                                              : std::filesystem::absolute(lx.sourceName()).lexically_normal().string())
                   << "\"\n";
     std::string expr;
     const int passes = foundation && raw.find('!') != std::string::npos ? 2 : 1;

@@ -28,6 +28,9 @@ struct TopoContext {
     // they are not geometry->cellCentres: OpenFOAM v2412 moves them with a
     // source's solidBodyMotionFunction (fvOptions selectionMode geometric).
     const std::vector<Vec3>* cellCentres = nullptr;
+    // The case directory's name (OpenFOAM's default surfaceName of
+    // searchableSurfaceToCell, shown in its log line).
+    std::string caseName;
 };
 
 // Kind of set a source type adds to; throws an UnsupportedError naming the

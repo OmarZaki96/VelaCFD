@@ -1017,7 +1017,7 @@ cases+=("movingConeSolidBodyBackward pimpleFoam 3e-05 2_1_1 2 U p phi meshPhi")
 # Rigid bodies moved by the flow (sixDoFRigidBodyMotion, rigidBodyMotion)
 # on the floatingObject mesh, the body split between the processors: the
 # patch force is summed over them and each point's motion weight comes from
-# the nearest body point on any processor. The closed box leaves p without
+# OpenFOAM's point-edge distance wave, carried across the processor patches. The closed box leaves p without
 # a fixed level: pRefPoint (an interior point, the same cell whatever the
 # decomposition) sets it. A body free to turn about every axis amplifies
 # round-off (OpenFOAM's own decomposed run then differs from its serial one

@@ -690,7 +690,7 @@ int runMapFieldsPar(const std::vector<std::string>& argv) {
                     const char* type = ti.components[e] ? "scalar" : et;
                     const std::vector<double> in =
                         io::readPatchEntry(spd.dict, ti.fields[e], n, static_cast<std::size_t>(sp.size));
-                    tpd.dict.setText(ti.fields[e], entryText(mapList(w, in, n), n, type, wo));
+                    setFieldEntry(tpd.dict, ti.fields[e], mapList(w, in, n), n, type, wo);
                 }
                 if (spd.hasValue) {
                     std::vector<double> in = spd.value;

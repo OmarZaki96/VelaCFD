@@ -11,7 +11,10 @@
 # cyclics kept on one processor, no face or point zones) and "zones"
 # (binary, its cyclics made walls, cellZones, a faceZone, hexRef8 files
 # and cellSets), meshed by `vela blockMesh` and
-# split by `vela decomposePar`; then reconstructParMesh -constant.
+# split by `vela decomposePar`; then reconstructParMesh -constant. And
+# "split": "zones" without its extra mesh files, split into its two
+# cellZones by `vela splitMeshRegions -cellZones` and decomposed with
+# -allRegions; then reconstructParMesh -allRegions -constant.
 #
 # The log from "Create time" on (the case name masked), every file of
 # constant/polyMesh and the processors' *ProcAddressing files (from the
@@ -32,7 +35,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/reconstructParMesh2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="cyclic zones"
+CASES="cyclic zones split"
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases" > /dev/null
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/control" 2.51 > /dev/null
@@ -46,21 +49,45 @@ for d in "$WORK/cases/zones" "$WORK/control/zones"; do
     done
 done
 
+# ("split": two regions from the cellZones, after the edit above.)
+for w in "$WORK/cases" "$WORK/control"; do
+    cp -r "$w/zones" "$w/split"
+    rm -rf "$w/split/extra" "$w/split/faMesh" "$w/split/system/finite-area"
+    echo "-allRegions" > "$w/split/args"
+    for r in zoneA zoneB; do mkdir -p "$w/split/system/$r" && cp "$w/split/system/decomposeParDict" "$w/split/system/$r/"; done
+    cat > "$w/split/constant.regionProperties" << 'EOF'
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      regionProperties;
+}
+
+regions (fluid (zoneA) solid (zoneB));
+EOF
+done
+
 RECONSTRUCT=("$BUILD/vela" reconstructParMesh)
 [ "${MAKE_REFERENCE:-}" = 1 ] && RECONSTRUCT=(reconstructParMesh)
 
 run() {  # case dir
     local args
     read -r -a args < "$1/args" || true
+    local all=()
+    [ -f "$1/constant.regionProperties" ] && all=(-allRegions)
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
         { [ ! -d extra ] || cp -r extra/. constant/polyMesh/; } &&
+        { [ ${#all[@]} = 0 ] || { cp constant.regionProperties constant/regionProperties &&
+            "$BUILD/vela" splitMeshRegions -cellZones -overwrite > log.splitMeshRegions 2>&1; }; } &&
         "$BUILD/vela" decomposePar "${args[@]}" > log.decomposePar 2>&1 &&
-        "${RECONSTRUCT[@]}" -constant > log.reconstructParMesh 2>&1)
+        "${RECONSTRUCT[@]}" "${all[@]}" -constant > log.reconstructParMesh 2>&1)
 }
 
 files() {  # case dir
-    (cd "$1" && { find constant/polyMesh processor*/constant/polyMesh -type f \
-        \( -path 'constant/*' -o -name '*ProcAddressing' \) 2>/dev/null || true; } |
+    (cd "$1" && { find constant/polyMesh constant/zone*/polyMesh processor*/constant/polyMesh \
+        processor*/constant/zone*/polyMesh -type f \( -path 'constant/*' -o -name '*ProcAddressing' \) \
+        2>/dev/null || true; } |
         LC_ALL=C sort |
         while read -r f; do
             echo "=== $f"

@@ -36,7 +36,15 @@
 //   modeIm_... (dimensionless, fixedValue patches); postProcessing/<name>/
 //   <time>/dynamics_<field>.dat with every eigenvalue, then
 //   filtered_dynamics_<field>.dat with the kept ones. The basis restarts.
-// Serial runs on the solver's own mesh; volume scalar and vector fields.
+// Decomposed runs (v2412): every processor holds the rows of its own
+// cells (or patch faces); a processor with none holds one zero row. The
+// norm is an MPI sum, Q^T z, A2 and A3 sums over OpenFOAM's tree
+// communication; Rx is the parallel direct TSQR: each processor's R
+// (rounded) stacked in processor order onto its subset master (every
+// nAgglomerationProcs), QR'd and rounded there, the subset masters' R
+// stacked onto the master, QR'd and rounded again (twice on the master,
+// as v2412). Every processor writes its own snapshot0 and mode fields.
+// Volume scalar, vector and symmTensor (fieldAverage's prime2Mean) fields.
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -58,6 +66,19 @@
 namespace vela::functionObjects {
 
 namespace {
+
+// reduce(sumOp) of a list over OpenFOAM's tree communication: process p
+// takes the sums of p + 2^j (2^j below p's lowest set bit), in order.
+std::vector<double> treeSum(const std::vector<double>& mine) {
+    if (parallel::nRanks() == 1) return mine;
+    const std::size_t n = mine.size();
+    std::vector<double> all = parallel::allGathervOf(mine);
+    const std::size_t np = n ? all.size() / n : 0;
+    for (std::size_t step = 1; step < np; step *= 2)
+        for (std::size_t q = 0; q + step < np; q += 2 * step)
+            for (std::size_t j = 0; j < n; ++j) all[q * n + j] = all[q * n + j] + all[(q + step) * n + j];
+    return std::vector<double>(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(n));
+}
 
 using dmd::CMat;
 using dmd::Cplx;
@@ -125,8 +146,8 @@ Dmd::Dmd(Host& host, std::string name, const io::Dictionary& dict) : FunctionObj
     const std::string where = dict.path();
     const std::string model = dict.get<std::string>("DMDModel");
     if (model != "STDMD") io::refuse("functionObjects", where + ": DMD DMDModel " + model + " (only STDMD)");
-    if (parallel::nRanks() > 1)
-        io::refuse("functionObjects", where + ": DMD in a decomposed run (v2412's parallel TSQR is not ported)");
+    if (parallel::nRanks() > 1 && (io::foundationDialect() || !io::v2412Dialect()))
+        io::refuse("functionObjects", where + ": DMD in a decomposed run (only the OpenFOAM v2412 form)");
     if (host_.meshMoving()) io::refuse("functionObjects", where + ": DMD on a moving mesh");
     fieldName_ = dict.get<std::string>("field");
     std::vector<std::string> names;
@@ -202,50 +223,78 @@ void Dmd::initialiseSnapshots(int nComps) {
         nSnap_ = long(nComps) * ctx.mesh().nCells();
     else
         for (label p : patches_) nSnap_ += long(nComps) * ctx.patches()[static_cast<std::size_t>(p)].size;
-    if (nSnap_ <= 0) throw std::runtime_error("DMD " + name_ + ": zero-size input field = " + fieldName_);
+    if (parallel::sum(static_cast<long long>(nSnap_)) <= 0)
+        throw std::runtime_error("DMD " + name_ + ": zero-size input field = " + fieldName_);
     z_.assign(static_cast<std::size_t>(nSnap_ > 0 ? 2 * nSnap_ : 1), 0.0);
 }
 
 void Dmd::snapshot() {
     const fv::volScalarField* s = scalarField(fieldName_);
     const fv::volVectorField* v = s ? nullptr : vectorField(fieldName_);
-    if (!s && !v)
+    const auto st = host_.functionObjectDeviceSymmTensors.find(fieldName_);
+    const bool symm = !s && !v && st != host_.functionObjectDeviceSymmTensors.end();
+    if (!s && !v && !symm)
         throw std::runtime_error("functionObjects::DMD " + name_ +
                                  ": cannot find required input field during snapshot loading: " + fieldName_ +
-                                 " (Vela: volume scalar and vector fields only)");
-    const int nc = s ? 1 : 3;
+                                 " (Vela: volume scalar, vector and symmTensor fields only)");
+    const int nc = s ? 1 : v ? 3 : 6;
     if (step_ == 0) initialiseSnapshots(nc);
     if (z_.size() == 1) return;
     std::rotate(z_.begin(), z_.begin() + nSnap_, z_.end());
-    std::size_t row = static_cast<std::size_t>(nSnap_);
-    auto put = [&](const auto& vals, std::size_t from, std::size_t n) {
-        for (int d = 0; d < nc; ++d)
-            for (std::size_t i = 0; i < n; ++i) {
-                const auto& x = vals[from + i];
-                if constexpr (std::is_same_v<std::decay_t<decltype(x)>, Vec3>)
-                    z_[row++] = double(d == 0 ? x.x : d == 1 ? x.y : x.z);
-                else
-                    z_[row++] = double(x);
-            }
-    };
-    const fv::FvContext& ctx = host_.context();
-    const std::size_t nInt = static_cast<std::size_t>(ctx.mesh().nInternalFaces());
-    auto fill = [&](const auto& f) {
-        if (patches_.empty()) {
-            const auto in = f.internalToHost();
-            put(in, 0, in.size());
-        } else {
-            const auto b = f.boundaryToHost();
-            for (label p : patches_) {
-                const Patch& pp = ctx.patches()[static_cast<std::size_t>(p)];
-                if (pp.size > 0) put(b, static_cast<std::size_t>(pp.start) - nInt, static_cast<std::size_t>(pp.size));
+    // The values component by component (OpenFOAM order: xx xy xz yy yz zz
+    // for symmTensors), cells or boundary faces.
+    std::vector<double> in, bnd;
+    auto flatten = [&](const auto& f, std::vector<double>& out, bool boundary) {
+        const auto h = boundary ? f.boundaryToHost() : f.internalToHost();
+        using T = std::decay_t<decltype(h[0])>;
+        const std::size_t n =
+            boundary ? h.size() : std::min(h.size(), static_cast<std::size_t>(host_.context().mesh().nCells()));
+        out.resize(n * static_cast<std::size_t>(nc == 6 ? 3 : nc));
+        for (std::size_t i = 0; i < n; ++i) {
+            if constexpr (std::is_same_v<T, Vec3>) {
+                out[3 * i] = double(h[i].x);
+                out[3 * i + 1] = double(h[i].y);
+                out[3 * i + 2] = double(h[i].z);
+            } else {
+                out[i] = double(h[i]);
             }
         }
     };
-    if (s)
-        fill(*s);
-    else
-        fill(*v);
+    auto load = [&](std::vector<double>& out, bool boundary) {
+        if (s) {
+            flatten(*s, out, boundary);
+        } else if (v) {
+            flatten(*v, out, boundary);
+        } else {
+            std::vector<double> d, o;
+            flatten(*st->second.diag, d, boundary);
+            flatten(*st->second.off, o, boundary);
+            const std::size_t n = d.size() / 3;
+            out.resize(6 * n);
+            for (std::size_t i = 0; i < n; ++i) {
+                const double c[6] = {d[3 * i], o[3 * i], o[3 * i + 1], d[3 * i + 1], o[3 * i + 2], d[3 * i + 2]};
+                std::copy(c, c + 6, out.begin() + static_cast<std::ptrdiff_t>(6 * i));
+            }
+        }
+    };
+    std::size_t row = static_cast<std::size_t>(nSnap_);
+    auto put = [&](const std::vector<double>& vals, std::size_t from, std::size_t n) {
+        for (int d = 0; d < nc; ++d)
+            for (std::size_t i = 0; i < n; ++i)
+                z_[row++] = vals[(from + i) * static_cast<std::size_t>(nc) + static_cast<std::size_t>(d)];
+    };
+    const fv::FvContext& ctx = host_.context();
+    const std::size_t nInt = static_cast<std::size_t>(ctx.mesh().nInternalFaces());
+    if (patches_.empty()) {
+        load(in, false);
+        put(in, 0, in.size() / static_cast<std::size_t>(nc));
+    } else {
+        load(bnd, true);
+        for (label p : patches_) {
+            const Patch& pp = ctx.patches()[static_cast<std::size_t>(p)];
+            if (pp.size > 0) put(bnd, static_cast<std::size_t>(pp.start) - nInt, static_cast<std::size_t>(pp.size));
+        }
+    }
 }
 
 void Dmd::execute() {
@@ -280,6 +329,7 @@ void Dmd::end() {
 double Dmd::L2norm(const std::vector<double>& z) const {
     double r = 0;
     for (double x : z) r += x * x;
+    if (parallel::nRanks() > 1) r = double(parallel::sum(static_cast<scalar>(r)));
     return std::max(dmd::kSmall, std::sqrt(r));
 }
 
@@ -298,7 +348,7 @@ bool Dmd::modelInitialise(const std::vector<double>& z) {
             io::appendScalar(t, x, opts.precision);
             x = std::strtod(t.c_str(), nullptr);
         }
-    if (parallel::master()) {
+    {
         const std::string obj = "snapshot0_" + name_ + "_" + fieldName_;
         const std::filesystem::path dir =
             std::filesystem::path(host_.caseRef().dataDir()) / timeName0_ / host_.regionName();
@@ -353,6 +403,7 @@ void Dmd::modelUpdate(const std::vector<double>& z) {
             for (long i = 0; i < m; ++i)
                 for (long j = 0; j < Q_.n; ++j)
                     dz[static_cast<std::size_t>(j)] += Q_(i, j) * ez[static_cast<std::size_t>(i)];
+            dz = treeSum(dz);
             for (long i = 0; i < m; ++i) {
                 double t = 0;
                 for (long j = 0; j < Q_.n; ++j) t += Q_(i, j) * dz[static_cast<std::size_t>(j)];
@@ -371,6 +422,7 @@ void Dmd::modelUpdate(const std::vector<double>& z) {
     std::vector<double> zt(static_cast<std::size_t>(Q_.n), 0.0);
     for (long i = 0; i < m; ++i)
         for (long j = 0; j < Q_.n; ++j) zt[static_cast<std::size_t>(j)] += Q_(i, j) * z[static_cast<std::size_t>(i)];
+    zt = treeSum(zt);
     for (long i = 0; i < G_.m; ++i)
         for (long j = 0; j < G_.n; ++j) G_(i, j) += zt[static_cast<std::size_t>(i)] * zt[static_cast<std::size_t>(j)];
     if (Q_.n >= maxRank_) compress();
@@ -417,15 +469,56 @@ RMat Dmd::reducedKoopmanOperator() {
     log << "\tComputing Atilde\n\tComputing local Rx\n";
     RMat Rx = dmd::QR<double>(Qupper_, false, false, false).R();
     Rx.round();
+    if (parallel::nRanks() > 1) {
+        // Parallel direct TSQR. Every processor gathers all the R's and
+        // repeats the master's operations.
+        const long nc = Rx.n;
+        const std::vector<double> all = parallel::allGathervOf(Rx.v);
+        const std::vector<long long> rows = parallel::allGather(static_cast<long long>(Rx.m));
+        std::vector<std::size_t> off(rows.size() + 1, 0);
+        for (std::size_t r = 0; r < rows.size(); ++r) off[r + 1] = off[r] + static_cast<std::size_t>(rows[r] * nc);
+        auto rOf = [&](std::size_t r) {
+            RMat m(static_cast<long>(rows[r]), nc);
+            std::copy(all.begin() + static_cast<std::ptrdiff_t>(off[r]),
+                      all.begin() + static_cast<std::ptrdiff_t>(off[r + 1]), m.v.begin());
+            return m;
+        };
+        auto stack = [&](RMat& a, const RMat& b) {
+            if (b.size() == 0) return;
+            const long m0 = a.m;
+            a.resize(a.m + b.m, a.n);
+            std::copy(b.v.begin(), b.v.end(), a.v.begin() + m0 * a.n);
+        };
+        auto qr = [](const RMat& a) {
+            RMat r = dmd::QR<double>(a, false, false, false).R();
+            r.round();
+            return r;
+        };
+        const std::size_t np = rows.size(), agg = static_cast<std::size_t>(nAgglomerationProcs_);
+        RMat top;
+        for (std::size_t sm = 0; sm < np; sm += agg) {
+            RMat r = rOf(sm);
+            for (std::size_t q = sm + 1; q < std::min(sm + agg, np); ++q) stack(r, rOf(q));
+            r = qr(r);
+            if (sm == 0)
+                top = std::move(r);
+            else
+                stack(top, r);
+        }
+        log << "\tComputing TSQR\n";
+        Rx = qr(top);
+    }
     log << "\tComputing RxInv\n";
     RxInv_ = dmd::pinv(Rx, w);
     log << "\tComputing A1\n";
     const RMat A1 = dmd::mul(RxInv_, dmd::pinv(dmd::mul(Rx, dmd::mult(G_, Rx)), w));
     log << "\tComputing A2\n";
-    const RMat A2 = dmd::tmul(Qupper_, Qlower_);
+    RMat A2 = dmd::tmul(Qupper_, Qlower_);
+    A2.v = treeSum(A2.v);
     Qlower_.clear();
     log << "\tComputing A3\n";
-    const RMat A3 = dmd::tmul(Qupper_, Qupper_);
+    RMat A3 = dmd::tmul(Qupper_, Qupper_);
+    A3.v = treeSum(A3.v);
     log << "\tComputing Atilde\n";
     return dmd::tmul(RxInv_, dmd::mul(dmd::mul(A2, dmd::mul(G_, A3)), A1));
 }
@@ -472,6 +565,7 @@ void Dmd::amplitudes() {
     for (long i = 0; i < sz1; ++i)
         for (long j = 0; j < sz1; ++j)
             R[static_cast<std::size_t>(j)] += RxInv_(i, j) * tmp[static_cast<std::size_t>(i)];
+    R = treeSum(R);
     host_.log() << "\tComputing amplitudes\n";
     // (v2412 resizes the empty amplitude list and adds into the new
     // elements: taken as zero-initialised.)
@@ -550,7 +644,7 @@ void Dmd::modes() {
     for (long magi : magsi_) {
         io::FieldData re, im;
         for (io::FieldData* f : {&re, &im}) {
-            f->className = nc == 1 ? "volScalarField" : "volVectorField";
+            f->className = nc == 1 ? "volScalarField" : nc == 3 ? "volVectorField" : "volSymmTensorField";
             f->nComponents = nc;
             f->dimensions = io::DimensionSet{};
             f->internalUniform = true;
@@ -561,8 +655,9 @@ void Dmd::modes() {
                 pd.type = fv::isConstraintPatchType(p.type) ? p.type : "fixedValue";
                 pd.hasValue = !(pd.type == "empty" || pd.type == "symmetryPlane" || pd.type == "symmetry" ||
                                 pd.type == "wedge" || pd.type == "cyclic");
-                pd.valueUniform = true;
-                if (pd.hasValue) pd.value.assign(static_cast<std::size_t>(nc), 0.0);
+                // (a faceless patch of a processor: an empty nonuniform list)
+                pd.valueUniform = p.size > 0;
+                if (pd.hasValue && p.size > 0) pd.value.assign(static_cast<std::size_t>(nc), 0.0);
                 f->patches.push_back(std::move(pd));
             }
         }

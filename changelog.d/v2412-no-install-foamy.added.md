@@ -1,0 +1,1 @@
+- The built-in etc settings also cover `caseDicts/foamyHexMeshDict`, for foamyHexMesh cases read without an OpenFOAM installation.

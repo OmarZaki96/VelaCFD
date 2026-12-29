@@ -106,13 +106,15 @@ std::vector<T> gatherToHost(const Array<label>& idx, const T* src) {
 // Running mean and variance (prime2Mean = mean of sqr(x) - sqr(mean)):
 //   mean' = a mean + b x
 //   p2'   = a (p2 + sqr(mean)) + b sqr(x) - sqr(mean')
+// (sqr(x) rounded before the product with b, as OpenFOAM's field
+// operations).
 void averageScalar(label n, scalar a, scalar b, const scalar* x, scalar* mean, scalar* p2) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const scalar m0 = mean[i];
             const scalar m1 = a * m0 + b * x[i];
             mean[i] = m1;
-            if (p2) p2[i] = a * (p2[i] + m0 * m0) + b * x[i] * x[i] - m1 * m1;
+            if (p2) p2[i] = a * (p2[i] + m0 * m0) + b * (x[i] * x[i]) - m1 * m1;
         });
 }
 
@@ -125,12 +127,12 @@ void averageVector(label n, scalar a, scalar b, const Vec3* x, Vec3* mean, Vec3*
             if (diag) {
                 const Vec3 u = x[i];
                 Vec3 d = diag[i], o = off[i];
-                d.x = a * (d.x + m0.x * m0.x) + b * u.x * u.x - m1.x * m1.x;
-                d.y = a * (d.y + m0.y * m0.y) + b * u.y * u.y - m1.y * m1.y;
-                d.z = a * (d.z + m0.z * m0.z) + b * u.z * u.z - m1.z * m1.z;
-                o.x = a * (o.x + m0.x * m0.y) + b * u.x * u.y - m1.x * m1.y;
-                o.y = a * (o.y + m0.x * m0.z) + b * u.x * u.z - m1.x * m1.z;
-                o.z = a * (o.z + m0.y * m0.z) + b * u.y * u.z - m1.y * m1.z;
+                d.x = a * (d.x + m0.x * m0.x) + b * (u.x * u.x) - m1.x * m1.x;
+                d.y = a * (d.y + m0.y * m0.y) + b * (u.y * u.y) - m1.y * m1.y;
+                d.z = a * (d.z + m0.z * m0.z) + b * (u.z * u.z) - m1.z * m1.z;
+                o.x = a * (o.x + m0.x * m0.y) + b * (u.x * u.y) - m1.x * m1.y;
+                o.y = a * (o.y + m0.x * m0.z) + b * (u.x * u.z) - m1.x * m1.z;
+                o.z = a * (o.z + m0.y * m0.z) + b * (u.y * u.z) - m1.y * m1.z;
                 diag[i] = d;
                 off[i] = o;
             }
@@ -2031,21 +2033,44 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
     }
     if (log_) {
         host.log() << "fieldAverage " << name_ << ":\n";
-        bool first = true;
-        for (const auto& it : items_) {
-            if (it.restarted) continue;
-            if (first) host.log() << "    Starting averaging for fields:\n";
-            first = false;
-            host.log() << "        " << it.field << ": starting averaging at time " << host.startTimeName() << "\n";
+        if (!io::foundationDialect()) {
+            // ESI readAveragingProperties: with restartOnRestart or
+            // restartOnOutput one line, else each field (restarted ones
+            // with their state).
+            if (dict.getOrDefault<bool>("restartOnRestart", false) ||
+                dict.getOrDefault<bool>("restartOnOutput", false)) {
+                host.log() << "    Starting averaging at time " << host.startTimeName() << "\n";
+            } else {
+                host.log() << "    Restarting averaging for fields:\n";
+                for (const auto& it : items_) {
+                    if (it.restarted)
+                        host.log() << "        " << it.field << ": iters = " << it.count << " time = " << it.totalTime
+                                   << "\n";
+                    else
+                        host.log() << "        " << it.field << ": starting averaging at time "
+                                   << host.startTimeName() << "\n";
+                }
+            }
+            host.log() << "\n";
         }
-        first = true;
-        for (const auto& it : items_) {
-            if (!it.restarted) continue;
-            if (first) host.log() << "    Restarting averaging for fields:\n";
-            first = false;
-            host.log() << "        " << it.field << ": iters = " << it.count << " time = " << it.totalTime << "\n";
+        if (io::foundationDialect()) {
+            bool first = true;
+            for (const auto& it : items_) {
+                if (it.restarted) continue;
+                if (first) host.log() << "    Starting averaging for fields:\n";
+                first = false;
+                host.log() << "        " << it.field << ": starting averaging at time " << host.startTimeName()
+                           << "\n";
+            }
+            first = true;
+            for (const auto& it : items_) {
+                if (!it.restarted) continue;
+                if (first) host.log() << "    Restarting averaging for fields:\n";
+                first = false;
+                host.log() << "        " << it.field << ": iters = " << it.count << " time = " << it.totalTime << "\n";
+            }
+            host.log() << "\n";
         }
-        host.log() << "\n";
     }
 }
 
@@ -2228,6 +2253,8 @@ void FieldAverage::writeSurface() const {
             }
             if (nc == 3) out += ')';
             out += ";\n";
+        } else if (n == 0) {
+            out += "nonuniform 0();\n";  // (a processor without faces of the surface)
         } else {
             out += std::string("nonuniform List<") + (nc == 3 ? "vector" : "scalar") + "> ";
             if (!opts.binary) out += "\n";
@@ -2251,6 +2278,21 @@ void FieldAverage::execute() {
                                   "fieldAverage: field " + it.field + " not found");
             it.missing = true;
         }
+    }
+    if (log_) {
+        // calcAverages: initialize() at the first one (the mean fields, then
+        // the prime2Mean ones), then the line of every averaging step.
+        if (!initLogged_) {
+            host_.log() << "fieldAverage " << name_ << ":\n";
+            for (const auto& it : items_)
+                if (it.resolved) host_.log() << "    Reading/initialising field " << it.meanName << "\n";
+            for (const auto& it : items_)
+                if (it.resolved && it.prime2Mean)
+                    host_.log() << "    Reading/initialising field " << it.prime2MeanName << "\n";
+            host_.log() << "\n";
+            initLogged_ = true;
+        }
+        host_.log() << "fieldAverage " << name_ << " write:\n    Calculating averages\n\n";
     }
     const double dt = host_.deltaT();
     for (auto& it : items_) {
@@ -2449,12 +2491,13 @@ void FieldAverage::setMappedFields(const std::vector<io::FieldData>& fields) {
 }
 
 void FieldAverage::write() {
-    if (log_) host_.log() << "fieldAverage " << name_ << " write:\n    Calculating averages\n\n";
     if (!subRegion_.empty()) {
+        if (log_) host_.log() << "fieldAverage " << name_ << " write:\n    Calculating averages\n\n";
         if (log_) host_.log() << "    Writing average fields\n\n";
         writeSurface();
         return;
     }
+    if (log_) host_.log() << "    Writing average fields\n\n";
     for (auto& it : items_) {
         if (!it.resolved) continue;
         // Dimensions of the field, and squared for the variances.
@@ -2900,7 +2943,8 @@ void ReadFields::load(const std::string& t) {
     const io::Case& c = host_.caseRef();
     fv::FieldRegistry& reg = host_.context().registry();
     for (const std::string& f : fields_) {
-        if (reg.scalarField(f) || reg.vectorField(f) || !c.hasField(f, t)) continue;
+        // (A field the run already holds, such as the solver's phi, stays as it is.)
+        if (reg.scalarField(f) || reg.vectorField(f) || reg.surfaceScalar(f) || !c.hasField(f, t)) continue;
         io::FieldData data = c.readField(f, t);
         data.name = f;  // registered by file name, as OpenFOAM
         if (data.className == "volScalarField") {
