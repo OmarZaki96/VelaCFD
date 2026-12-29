@@ -1,1 +1,0 @@
-- OpenFOAM 13/14 cases: the kOmega2006 RAS model (Wilcox 2006: cross-diffusion, vortex-stretching factor in the omega dissipation, stress limiter in nut), incompressible and compressible. Vela refused it before.

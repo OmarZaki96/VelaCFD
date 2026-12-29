@@ -1,0 +1,1 @@
+- potentialFoam on an OpenFOAM 13/14 case whose dynamicMeshDict moves the mesh stitches its non-conformal couples (no cyclicAMI stand-in), and its zero start velocity leaves directionMixed and pressureInletOutletVelocity conditions as written, as OpenFOAM does (compressibleVoF/ballValve). rigidBodyState and sixDoFRigidBodyState accept mesh changes (floatingObject with a refiner).

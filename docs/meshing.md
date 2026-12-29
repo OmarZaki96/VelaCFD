@@ -69,10 +69,15 @@ stretched back; layer thicknesses are then relative to the cell's extent
 along the wall normal), `locationInMesh`, surfaces `{ type triSurfaceMesh;
 file <name>; regions { <region> { name <patch>; } } }` as in
 snappyHexMesh,
-`refinement { surfaces regions limits resolveFeatureAngle nCellsBetweenLevels surfaceMarking }`
+`refinement { surfaces regions limits resolveFeatureAngle nCellsBetweenLevels surfaceMarking curvatureNeighbours }`
 (surfaceMarking `crossed`, the default: a surface refines the cubes it crosses; `centreLines`: also
 both cubes of every face whose centre-to-centre line it crosses, as snappyHexMesh, which the
-snappyHexMeshDict reader sets)
+snappyHexMeshDict reader sets; a cube whose surface normals differ by more than
+resolveFeatureAngle goes to the surface's finest level, and with `curvatureNeighbours true`,
+which the reader also sets, so do two neighbouring cubes whose surface normals differ by
+that much, as snappyHexMesh's curvature test: a surface curving gently over a few cubes then
+gets its finest level too. On the propeller tutorial this puts the blades' inner half at
+level 5 as snappyHexMesh does, for 2% more cells)
 (a surface may add `curvatureLevel (n start max ignore)`, as snappyHexMesh:
 its cubes are refined until n of them span the surface's radius of
 curvature, up to level max, radii below a cube of level ignore not counted
