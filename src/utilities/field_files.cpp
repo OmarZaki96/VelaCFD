@@ -703,6 +703,46 @@ void writeFunction1Esi2412(const io::Dictionary& d, const std::string& key, int 
         out.set(key, spaced(e->dict()));
         return;
     }
+    // scale, sine/cosine/square and the ramps: "key type;" then keyCoeffs
+    // with the coefficients, each nested Function1 in its own written form
+    // (v2412 Scale/Sine/Square/ramp::writeEntries orders).
+    const auto nested = [&](const std::string& k, int n, io::Dictionary& o) {
+        writeFunction1Esi2412(*C, k, n, o, tool, at, precision);
+    };
+    const auto writeCoeffs = [&](const io::Dictionary& coeffs) {
+        out.setText(key, type);
+        out.set(key + "Coeffs", coeffs);
+    };
+    if (type == "scale" && C) {
+        io::Dictionary sc;
+        nested("scale", 1, sc);
+        nested("value", nc, sc);
+        writeCoeffs(sc);
+        return;
+    }
+    if ((type == "sine" || type == "cosine" || type == "square") && C) {
+        io::Dictionary sc;
+        if (type == "square") {
+            for (const char* k : {"mark", "space"})
+                if (const double v = C->getOrDefault<double>(k, 1.0); v != 1.0) sc.setText(k, num(v));
+        }
+        if (const double t0 = C->getOrDefault<double>("t0", 0.0); t0 != 0.0) sc.setText("t0", num(t0));
+        for (const char* k : {"amplitude", "period", "frequency"})
+            if (C->found(k)) nested(k, 1, sc);
+        nested("scale", nc, sc);
+        nested("level", nc, sc);
+        writeCoeffs(sc);
+        return;
+    }
+    if ((type == "linearRamp" || type == "quadraticRamp" || type == "halfCosineRamp" || type == "quarterCosineRamp" ||
+         type == "quarterSineRamp") &&
+        C && nc == 1) {
+        io::Dictionary sc;
+        sc.setText("start", num(C->getOrDefault<double>("start", 0.0)));
+        sc.setText("duration", num(C->get<double>("duration")));
+        writeCoeffs(sc);
+        return;
+    }
     if (type != "table" && type != "tableFile") io::refuse(tool, at + ": Function1 type " + type + " (v2412 form)");
     io::Dictionary sub;
     const std::string ob = C ? C->getOrDefault<std::string>("outOfBounds", "clamp") : "clamp";

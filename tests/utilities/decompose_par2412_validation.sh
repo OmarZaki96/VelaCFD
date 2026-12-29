@@ -10,7 +10,7 @@
 # refinementHistory without a history, preserveFaceZones, simple, order
 # zyx, -cellDist, -region, a linked uniform/ directory, DebugSwitches,
 # ASCII and binary, a lagrangian cloud, a finite-area mesh on a wall with
-# area fields, an expression uniformValue); the meshes are made by `vela blockMesh` (and `vela
+# area fields, an expression uniformValue, scale, sine, square and ramp Function1s); the meshes are made by `vela blockMesh` (and `vela
 # makeFaMesh`).
 #
 # The log from "Create time" on (the decomposition time masked) and every
@@ -33,7 +33,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/decomposePar2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="cyclic zones region regions collated coded expr"
+CASES="cyclic zones region regions collated coded expr func1"
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/control" 2.51
@@ -72,6 +72,26 @@ t = t.replace(old, """    bottom
     }
 """)
 open(sys.argv[1], "w").write(t)
+EOF
+
+# "func1": "cyclic" with U's front a uniformFixedValue scale (a sine scaled
+# by a linear ramp, the oscillatingBox tutorial's floatingObject) and T's
+# bottom a square wave scaled by a quarterSineRamp: each Function1 written
+# as "key type;" and keyCoeffs, nested ones too.
+cp -r "$WORK/cases/cyclic" "$WORK/cases/func1"
+python3 - "$WORK/cases/func1/0" << 'EOF'
+import sys
+for name, old, new in (
+        ("U", "front { type fixedValue; value uniform (1 0 0); }",
+         "front { type uniformFixedValue; uniformValue { type scale; value { type sine; frequency 1; "
+         "amplitude 0.025; scale (0 1 0); level (0 0 0); } scale { type linearRamp; duration 10; } } }"),
+        ("T", "    bottom { type fixedValue; value uniform 310; }",
+         "    bottom { type uniformFixedValue; uniformValue { type scale; scale { type quarterSineRamp; "
+         "start 0.5; duration 2; } value { type square; t0 0.25; mark 2; period 4; scale 20; level 300; } } }")):
+    p = sys.argv[1] + "/" + name
+    t = open(p).read()
+    assert old in t, (name, old)
+    open(p, "w").write(t.replace(old, new))
 EOF
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
