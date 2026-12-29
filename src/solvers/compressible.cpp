@@ -1519,6 +1519,10 @@ std::unique_ptr<fv::fvVectorMatrix> CompressibleSolver::assembleMomentumRho(bool
 
 // ============================================================== energy
 
+bool CompressibleSolver::algorithmSwitch(const std::string& key) const {
+    return algorithmDict().getOrDefault<bool>(key, false);
+}
+
 void CompressibleSolver::solveEnergy(bool finalIter) {
     // OpenFOAM 13 isothermalFluid: thermophysicalPredictor only corrects the
     // thermo (no energy equation).

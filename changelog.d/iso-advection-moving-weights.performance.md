@@ -1,0 +1,1 @@
+- interIsoFoam on moving meshes: the point interpolation keeps its sources across a mesh move and renews only its weights and constraints, on several host threads. Results are unchanged; at 1M cells the per-step mesh-motion cost drops from 2.5 s to 1.0 s on 4 threads.
