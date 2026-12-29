@@ -43,11 +43,11 @@
 # splits the film (1 2 1) and the box (2 1 1), so most film surface faces
 # and their box faces are on different processors. Each region is
 # decomposed and reconstructed on its own (one-region cases of its mesh and
-# 0/ fields). Tolerance 1e-7 in "par": OpenFOAM 13's own box velocity at
-# the two cells either side of the processor boundary next to the film
-# moves by 4e-11 (4e-8 of the largest velocity) from the first step when the
-# film's processor boundary lies on the box's, and only then (VelaCFD's run
-# matches OpenFOAM 13's "cross" and serial runs there to round-off).
+# 0/ fields). OpenFOAM 13's own box velocity at the two cells either side of
+# the processor boundary next to the film moves by 4e-11 from the first step
+# in "par": the film pressure's processor values are sent before the box
+# pressure is mapped into the film, so they lag one evaluation; VelaCFD
+# follows that (to 5e-12; before, 4e-8 and a 1e-7 tolerance).
 #
 # The meshes (box blockMesh, panel and film extruded by OpenFOAM 13's
 # extrudeToRegionMesh, the box/film coupling set by foamDictionary as in the
@@ -638,9 +638,7 @@ for e in $PAR_CASES; do
             { tail -n 20 "$t/log.reconstructPar"; echo "FAIL film clouds $k: reconstructPar $r"; exit 1; }
         mkdir -p "$c/$END"; rm -rf "${c:?}/$END/$r"; mv "$t/$END" "$c/$END/$r"
     done
-    tol=$TOL
-    [ $k = par ] && tol=1e-7
-    if compare "$c" $k "$tol"; then
+    if compare "$c" $k "$TOL"; then
         echo "PASS film clouds $k on 2 processors (box $nb, film $nf)"
     else
         echo "FAIL film clouds $k on 2 processors"; fail=1

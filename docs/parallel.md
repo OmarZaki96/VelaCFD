@@ -318,8 +318,14 @@ exchanges go through MPI. The log's `Exchanges:` line says which is used.
   processor face as v1912 does (its patch value is the neighbour cell's),
   and with distributed random angles each process draws its own sequence,
   as OpenFOAM does. Film summaries and Courant numbers are reduced over the
-  processes. Films coupled to a VOF liquid (compressibleInterFilmFoam) are
-  still refused in decomposed runs.
+  processes. In OpenFOAM 13/14 film regions (film, isothermalFilm) the film
+  pressure's processor values are the neighbours' cell values from before
+  the mappedFilmPressure patch maps the fluid's pressure in (OpenFOAM sends
+  them first), as in OpenFOAM's own decomposed runs; this makes a decomposed
+  run differ from the serial one next to processor faces, as OpenFOAM's does
+  (splashPanel: film velocity 3e-6 m/s at the cut from the first step).
+  Films coupled to a VOF liquid (compressibleInterFilmFoam) are still
+  refused in decomposed runs.
 
 ## Validation
 
