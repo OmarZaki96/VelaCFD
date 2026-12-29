@@ -2583,8 +2583,8 @@ void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& origi
                 const double r[3] = {double(c.x) - o[0], double(c.y) - o[1], double(c.z) - o[2]};
                 const double x[3] = {r[1] * a[2] - r[2] * a[1], r[2] * a[0] - r[0] * a[2], r[0] * a[1] - r[1] * a[0]};
                 const double up[3] = {-om * x[0], -om * x[1], -om * x[2]};
-                const double sm = std::sqrt(double(s.x) * double(s.x) + double(s.y) * double(s.y) +
-                                            double(s.z) * double(s.z));
+                const double sm =
+                    std::sqrt(double(s.x) * double(s.x) + double(s.y) * double(s.y) + double(s.z) * double(s.z));
                 const double n[3] = {double(s.x) / sm, double(s.y) / sm, double(s.z) / sm};
                 const double un = n[0] * up[0] + n[1] * up[1] + n[2] * up[2];
                 for (int k = 0; k < 3; ++k) v.push_back(up[k] - n[k] * un);
