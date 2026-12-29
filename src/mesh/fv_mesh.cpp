@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -360,7 +361,6 @@ void FvMesh::uploadTopology(const std::vector<label>& owner, const std::vector<l
                             label nPF) {
     const Couplings& cp = couplings_;
     const label nG = cp.nGhosts;
-    const std::vector<label>& polyFace = polyFace_;
     polyFaceDev_ = Array<label>();  // moveOnDevice uploads it again
     static std::atomic<std::uint64_t> versions{0};
     topologyVersion_ = ++versions;
@@ -401,8 +401,65 @@ void FvMesh::uploadTopology(const std::vector<label>& owner, const std::vector<l
     // where their patch is (cellFaces puts them right after the
     // internal faces). Only coupled meshes differ.
     if (nG > 0) {
+        // OpenFOAM sums a cell's faces in fvMesh order: the internal faces,
+        // then each patch's faces in patch order. A coupled face (ghost) is
+        // at its patch's place, so a nonConformalCyclic face comes after the
+        // remainder of its original patch, and the error faces last, as in
+        // the boundary list.
+        const label np = static_cast<label>(patches_.size());
+        std::vector<label> ghostPatch(static_cast<std::size_t>(nG), -1);
+        {
+            std::vector<std::pair<label, label>> starts;
+            for (label pi = 0; pi < np; ++pi)
+                if (cp.patchGhostStart[pi] >= 0) starts.emplace_back(cp.patchGhostStart[pi], pi);
+            std::sort(starts.begin(), starts.end());
+            for (std::size_t k = 0; k < starts.size(); ++k) {
+                const label e = k + 1 < starts.size() ? starts[k + 1].first : nG;
+                for (label g = starts[k].first; g < e; ++g) ghostPatch[static_cast<std::size_t>(g)] = starts[k].second;
+            }
+        }
+        std::vector<label> patchKey(static_cast<std::size_t>(np) + 1, 0);
+        {
+            label acc = nPI;
+            for (label pi = 0; pi < np; ++pi) {
+                patchKey[static_cast<std::size_t>(pi)] = acc;
+                label n = patches_[static_cast<std::size_t>(pi)].size;
+                if (cp.patchGhostStart[pi] >= 0) {
+                    label m = 0;
+                    for (label g = 0; g < nG; ++g) m += ghostPatch[static_cast<std::size_t>(g)] == pi;
+                    n = std::max(n, m);
+                }
+                acc += n;
+            }
+            patchKey[static_cast<std::size_t>(np)] = acc;
+        }
+        std::vector<label> boundaryKey(static_cast<std::size_t>(nFaces_ - nInternalFaces_), -1);
+        for (label pi = 0; pi < np; ++pi) {
+            const Patch& p = patches_[static_cast<std::size_t>(pi)];
+            if (cp.patchGhostStart[pi] >= 0) continue;
+            for (label i = 0; i < p.size; ++i) {
+                const label f = p.start + i;
+                if (f >= nInternalFaces_ && f < nFaces_)
+                    boundaryKey[static_cast<std::size_t>(f - nInternalFaces_)] =
+                        patchKey[static_cast<std::size_t>(pi)] + i;
+            }
+        }
+        // Control (VELA_COUPLED_FACE_ORDER_POLY=1): coupled faces at their
+        // poly face, appended faces last (the order before 2026-12-29).
+        const bool polyOrder = std::getenv("VELA_COUPLED_FACE_ORDER_POLY") != nullptr;
         const label nPlain = nPF + nG;
-        auto key = [&](label f) -> label { return f < nPlain ? polyFace[f] : nPlain + f; };
+        auto key = [&](label f) -> label {
+            if (polyOrder) return f < nPlain ? polyFace_[f] : nPlain + f;
+            if (f < nPI) return f;
+            if (f < nInternalFaces_) {
+                const label g = f - nPI;
+                const label pi = ghostPatch[static_cast<std::size_t>(g)];
+                return pi < 0 ? patchKey[static_cast<std::size_t>(np)] + f
+                              : patchKey[static_cast<std::size_t>(pi)] + (g - cp.patchGhostStart[pi]);
+            }
+            const label k = boundaryKey[static_cast<std::size_t>(f - nInternalFaces_)];
+            return k >= 0 ? k : patchKey[static_cast<std::size_t>(np)] + f;
+        };
         std::vector<label> order;
         order.reserve(static_cast<std::size_t>(nFaces_));
         for (label f = 0; f < nFaces_; ++f)

@@ -1,0 +1,1 @@
+- Moving meshes: correctPhi now solves its last non-orthogonal pass with `pcorrFinal` in v1912, v2412 and v2606 cases, as OpenFOAM does (OpenFOAM 13 and 14 keep `pcorr`). Cases with different `pcorr` and `pcorrFinal` settings no longer differ.
