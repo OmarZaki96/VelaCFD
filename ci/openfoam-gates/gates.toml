@@ -619,6 +619,13 @@ script = "tests/utilities/set_atm_boundary_layer13_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of13ExternalCoupledGeometry"
+title = "OpenFOAM 13/14 createExternalCoupledPatchGeometry <fieldName> (collated patchPoints/patchFaces in the first patch's commsDir, logs) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/external_coupled_geometry13_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of13AllrunForms"
 title = "OpenFOAM 13 tutorial Allrun forms (foamDictionary -quiet, splitMeshRegions overwrite, mappedWall and mappedInternal forms, blockMesh triSurface projection (also with convertToMeters), multi-line -func with raw patchSurface, removeObjects, codedFixedValue transform API, decomposed CSV tables) against stored OpenFOAM 13 output"
 shard = "utilities"
@@ -1552,6 +1559,13 @@ script = "tests/heatTransfer/v2606_hot_room_thermal_shell_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2606MultiAreaThermalShell"
+title = "OpenFOAM v2606 thermal shells on named area meshes (makeFaMesh -allAreas, per-area dictionaries, faOptions.<area> and fields) on our own two-shell room case against stored v2606 results"
+shard = "heat-a"
+script = "tests/heatTransfer/v2606_multi_area_thermal_shell_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "reactingParcel"
 title = "Reacting parcel cloud validation against OpenFOAM"
 shard = "heat-b"
@@ -1776,6 +1790,13 @@ script = "tests/io/foundation_isothermal_film_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of14IsothermalFilm"
+title = "OpenFOAM 14 isothermalFilm solver (constrainFixedFlux, film wall delta coefficients; panel and incline) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/io/of14_isothermal_film_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationFilmPanel"
 title = "OpenFOAM 13 film module coupled to a solid panel (foamMultiRun, coupledTemperature) against stored OpenFOAM 13 results"
 shard = "heat-b"
@@ -1865,6 +1886,20 @@ title = "OpenFOAM v2412 multiRegionHeaterRadiation, coarse (viewFactor radiation
 shard = "heat-b"
 script = "tests/heatTransfer/v2412_view_factor_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "v2412SolarViewFactor"
+title = "OpenFOAM v2412 and v2606 externalSolarLoad, coarse (viewFactorsGen without agglomeration, two-band viewFactor radiation with sun tracking and reflections) against stored v2412 and v2606 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_solar_view_factor_validation.sh"
+estimate = 240
+
+[[gate]]
+name = "v2412ViewFactorsParallel"
+title = "OpenFOAM v2412 and v2606 viewFactorsGen -parallel on a room around a pillar cut by the decomposition (F, globalFaceFaces, mapDist, viewFactorField per processor, and the serial run) against stored v2412 and v2606 files"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_view_factors_parallel_validation.sh"
+estimate = 20
 
 [[gate]]
 name = "v2412WallHeatFlux"
@@ -2886,7 +2921,7 @@ name = "foundationLagrangianCloud"
 title = "OpenFOAM 13 Lagrangian library (kinematicParticleCloud, patchInjection, SchillerNaumann drag, rebound/escape walls, distribution function objects) against stored OpenFOAM 13 results"
 shard = "solvers-2"
 script = "tests/lagrangian/foundation_lagrangian_cloud_validation.sh"
-estimate = 5
+estimate = 7
 
 [[gate]]
 name = "foundationStackPlumeCloud"
@@ -3125,6 +3160,13 @@ title = "smoothSolver fallback (PBiCGStab DILU, then natural order) for divergin
 shard = "solvers-2"
 script = "tests/solvers/gauss_seidel_fallback_validation.sh"
 estimate = 30
+
+[[gate]]
+name = "pbicgstabMinIter"
+title = "PBiCGStab half-step exit with minIter 1 on OpenFOAM.com cases (simpleFoam pitzDaily, loose tolerance) against OpenFOAM v1912"
+shard = "solvers-2"
+script = "tests/solvers/pbicgstab_min_iter_validation.sh"
+estimate = 2
 
 [[gate]]
 name = "of14CaseSyntax"
