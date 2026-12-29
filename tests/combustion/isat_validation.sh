@@ -23,6 +23,9 @@
 # v2412 run as a v1912 case.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites its stored results.
+# VELA_ISAT_STORED=1 runs only the v2412 case and its control, without
+# OpenFOAM (GPU machines): VelaCFD's utilities prepare it, and the tutorials
+# come from Ubuntu's openfoam-examples package when they are not installed.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/combustion/isat_validation.sh <build-dir> [work-dir]
 
@@ -34,19 +37,30 @@ BUILD=$(cd "${1:?usage: isat_validation.sh <build-dir> [work-dir]}" && pwd)
 WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
-command -v reactingFoam >/dev/null || { echo "OpenFOAM is not sourced (reactingFoam not found)"; exit 1; }
+STORED_ONLY=${VELA_ISAT_STORED:-0}
+[ "$STORED_ONLY" = 1 ] || command -v reactingFoam >/dev/null || { echo "OpenFOAM is not sourced (reactingFoam not found)"; exit 1; }
 export VELA_SOLVER_SELECTION=${VELA_SOLVER_SELECTION:-exact}
 CASE="$HERE/isat_case.py"
 STORED="$HERE/data/isat/dlr2412.json.gz"
 TOL=${VELA_ISAT_TOL:-1e-6}
 
 TUT=""
-for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+EXAMPLES=""
+if [ "$STORED_ONLY" = 1 ]; then
+    for u in chemkinToFoam blockMesh setFields; do eval "$u() { \"$BUILD/vela\" $u \"\$@\"; }"; done
+    if [ ! -d /usr/share/doc/openfoam-examples/examples ] && [ -z "${FOAM_TUTORIALS:-}" ]; then
+        EXAMPLES="$WORK/examples/usr/share/doc/openfoam-examples/examples"
+        mkdir -p "$WORK/examples"
+        (cd "$WORK/examples" && apt-get download openfoam-examples > log.apt 2>&1 && dpkg-deb -x openfoam-examples*.deb .) ||
+            { cat "$WORK/examples/log.apt"; exit 1; }
+    fi
+fi
+for d in "$EXAMPLES" "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
     if [ -n "$d" ] && [ -d "$d/combustion/reactingFoam/laminar/counterFlowFlame2D_GRI_TDAC" ]; then TUT=$d; break; fi
 done
 [ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
 TUT="$TUT/combustion/reactingFoam"
-echo "== OpenFOAM: $(command -v reactingFoam), tutorials: $TUT, work dir: $WORK"
+echo "== OpenFOAM: $(command -v reactingFoam || echo none), tutorials: $TUT, work dir: $WORK"
 
 # name tutorial steps deltaT [banner]
 setUp() {
@@ -106,6 +120,7 @@ mustFail() {  # title vela-case reference
     echo "$out"
 }
 
+if [ "$STORED_ONLY" != 1 ]; then
 setUp gri laminar/counterFlowFlame2D_GRI_TDAC 40 1e-6
 copy gri full
 foamDictionary -entry tabulation/maxNLeafs -set 40 "$WORK/full/constant/chemistryProperties" > /dev/null
@@ -142,6 +157,7 @@ copy restart restart_vela
 foam restart 2
 vela restart_vela 2
 check "the same, restarted from step 5" restart_vela "$WORK/restart" 6
+fi
 
 copy dlr2412 v1912
 sed -i 's/Version:  v2412/Version:  v1912/' "$WORK/v1912/system/controlDict"
