@@ -39,6 +39,9 @@
 #          faceZone of faceType boundary cutting it: zone baffles made,
 #          duplicated non-manifold points and merged back over the
 #          processors, implicit feature snapping
+#   feat   4, hierarchical (2 2 1): the box as a triangulated surface with its
+#          12 edges as explicit features at level 3, castellatedMesh only:
+#          the feature particles tracked across the processor faces
 # The log from "Create time" on (timings masked) and every polyMesh file of
 # every processor (from the FoamFile line) must be identical to OpenFOAM
 # v2412's (tests/utilities/data/snappyHexMeshParallelRank2412).
@@ -65,7 +68,7 @@ if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
 fi
-CASES="nb bal h4 s3 local fsb gap zone fsz snap sfeat szb"
+CASES="nb bal h4 s3 local fsb gap zone fsz snap sfeat szb feat"
 
 header() {  # object
     printf '%s\n' '/*--------------------------------*- C++ -*----------------------------------*\' \
@@ -187,6 +190,10 @@ setup() {  # case -> its directory, made
             zone_case "$d" "bx { type searchableBox; min (-0.3 -0.2 -0.1); max (0.35 0.3 0.4); }" \
                 "faceZone ballZone;" "bx { level (1 1); faceZone bxZone; }"
             ;;
+        feat)
+            make_case "$d" 4 hierarchical "2 2 1" "$LIMITS"
+            feature_case "$d"
+            ;;
         snap | scontrol) SNAP=true make_case "$d" 4 hierarchical "2 2 1" "$LIMITS" ;;
         sfeat)
             SNAP=true make_case "$d" 3 simple "3 1 1" "$LIMITS"
@@ -211,6 +218,40 @@ else:
     surf = 'bx { level (2 2); }'
 s = s.replace('refinementSurfaces { ball { level (2 2); } }', 'refinementSurfaces { %s }' % surf)
 s = s.replace('nRelaxIter 5; }', 'nRelaxIter 5; nFeatureSnapIter 10; implicitFeatureSnap true; explicitFeatureSnap false; }')
+open(p, 'w').write(s)
+PY
+}
+feature_case() {  # case dir: box.stl and its edges (box.eMesh) at level 3
+    mkdir -p "$1/constant/triSurface"
+    python3 - "$1" << 'PY'
+import sys
+d = sys.argv[1]
+x0, x1, y0, y1, z0, z1 = -0.43, 0.47, -0.37, 0.39, -0.41, 0.45
+P = {'a': (x0, y0, z0), 'b': (x0, y1, z0), 'c': (x1, y1, z0), 'd': (x1, y0, z0),
+     'e': (x0, y0, z1), 'f': (x1, y0, z1), 'g': (x1, y1, z1), 'h': (x0, y1, z1)}
+tris = [('0 0 -0.684', 'abc'), ('0 0 -0.684', 'acd'), ('0 0 0.684', 'efg'), ('0 0 0.684', 'egh'),
+        ('0 -0.774 0', 'adf'), ('0 -0.774 0', 'afe'), ('0 0.774 0', 'bhg'), ('0 0.774 0', 'bgc'),
+        ('-0.6536 0 0', 'aeh'), ('-0.6536 0 0', 'ahb'), ('0.6536 0 0', 'dcg'), ('0.6536 0 0', 'dgf')]
+with open(d + '/constant/triSurface/box.stl', 'w') as o:
+    o.write('solid box\n')
+    for n, t in tris:
+        o.write(' facet normal %s\n  outer loop\n' % n)
+        for v in t:
+            o.write('   vertex %.6f %.6f %.6f\n' % P[v])
+        o.write('  endloop\n endfacet\n')
+    o.write('endsolid box\n')
+pts = [P[v] for v in 'abcdefgh']
+edges = [(1, 2), (0, 1), (3, 0), (2, 3), (4, 5), (5, 6), (6, 7), (7, 4), (3, 5), (4, 0), (1, 7), (6, 2)]
+with open(d + '/constant/triSurface/box.eMesh', 'w') as o:
+    o.write('FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       featureEdgeMesh;\n'
+            '    location    "constant/triSurface";\n    object      box.eMesh;\n}\n\n')
+    o.write('%d(%s)\n\n' % (len(pts), ' '.join('(%g %g %g)' % q for q in pts)))
+    o.write('%d\n(\n%s)\n' % (len(edges), ''.join('(%d %d)\n' % e for e in edges)))
+p = d + '/system/snappyHexMeshDict'
+s = open(p).read()
+s = s.replace('geometry { ball', 'geometry { box.stl { type triSurfaceMesh; name bx; } ball')
+s = s.replace('refinementSurfaces { ball { level (2 2); } }', 'refinementSurfaces { bx { level (2 2); } }')
+s = s.replace('features ();', 'features ( { file "box.eMesh"; level 3; } );')
 open(p, 'w').write(s)
 PY
 }

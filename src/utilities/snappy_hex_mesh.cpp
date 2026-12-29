@@ -5590,11 +5590,17 @@ bool snappyPerRank(const std::vector<std::string>& argv) {
                 return false;
             };
             if (hasGap(*c)) return false;
-            // (explicit feature refinement: its particles crossing the
-            // processors are not ported per rank)
+            // (explicit feature snapping: its baffle features, reverse
+            // attraction and releases are not ported per rank)
+            bool explicitFeatures = false;
             if (c->found("features"))
                 for (const auto& tok : c->lookupStream("features"))
-                    if (tok.isPunct('{')) return false;
+                    if (tok.isPunct('{')) explicitFeatures = true;
+            if (explicitFeatures && s.getOrDefault<bool>("snap", true))
+                if (const io::Dictionary* sc = s.findDict("snapControls"))
+                    if (sc->getOrDefault<label>("nFeatureSnapIter", -1) > 0 &&
+                        sc->getOrDefault<bool>("explicitFeatureSnap", true))
+                        return false;
         }
     } catch (const std::exception&) {
         return false;
@@ -9791,7 +9797,23 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     } else {
                         const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
                         const MeshGeometry& g = *gP_;
-                        const lagrangian::TrackMesh tm(mesh, g);
+                        // (in parallel the processor faces' tet base
+                        // points are the lower rank's, as polyMesh's)
+                        io::MeshExtras procExtras;
+                        if (snappy_par::on()) {
+                            procExtras.patches.resize(mesh.patches.size());
+                            for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                                procExtras.patches[pi].name = mesh.patches[pi].name;
+                                procExtras.patches[pi].type = mesh.patches[pi].type;
+                                const int nb = snappy_par::patchNeighbour(mesh, pi);
+                                if (nb >= 0)
+                                    procExtras.patches[pi].dict =
+                                        io::parseDictionary("myProcNo " + std::to_string(snappy_par::state().rank) +
+                                                                "; neighbProcNo " + std::to_string(nb) + ";",
+                                                            "processor patch");
+                            }
+                        }
+                        const lagrangian::TrackMesh tm(mesh, g, nullptr, snappy_par::on() ? &procExtras : nullptr);
                         const lagrangian::TrackMeshView view = tm.hostView();
                         struct Tp {
                             lagrangian::TrackState st;
@@ -9832,13 +9854,50 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             p.nBehind = q.nTracksBehind;
                             return keep;
                         };
+                        // Processor patch of each face (-1 for others).
+                        std::vector<label> procPatchOfFace;
+                        std::vector<std::size_t> procPatchList;
+                        if (snappy_par::on()) {
+                            if (!v2412Track) io::refuse(kTool, "-parallel explicit feature refinement before v2412");
+                            procPatchOfFace.assign(static_cast<std::size_t>(mesh.nFaces()), -1);
+                            for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                                if (snappy_par::patchNeighbour(mesh, pi) < 0) continue;
+                                const Patch& pt = mesh.patches[pi];
+                                for (label f = pt.start; f < pt.start + pt.size; ++f)
+                                    procPatchOfFace[static_cast<std::size_t>(f)] =
+                                        static_cast<label>(procPatchList.size());
+                                procPatchList.push_back(pi);
+                            }
+                        }
+                        // trackedParticle::move tracks 2*|bounds| (only the
+                        // end-on-a-processor-face test uses it).
+                        double maxTrackLen = 0;
+                        {
+                            Vec3 lo{fk::great(), fk::great(), fk::great()}, hi = -1.0 * lo;
+                            for (const Vec3& q : mesh.points) {
+                                lo = Vec3{std::min(lo.x, q.x), std::min(lo.y, q.y), std::min(lo.z, q.z)};
+                                hi = Vec3{std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z)};
+                            }
+                            if (snappy_par::on()) {
+                                lo = Vec3{snappy_par::minD(lo.x), snappy_par::minD(lo.y), snappy_par::minD(lo.z)};
+                                hi = Vec3{snappy_par::maxD(hi.x), snappy_par::maxD(hi.y), snappy_par::maxD(hi.z)};
+                            }
+                            maxTrackLen = 2.0 * magV(hi - lo);
+                        }
+                        static_assert(std::is_trivially_copyable_v<Tp>, "particles are sent as bytes");
+                        bool switchProc = false;
                         // v1912 trackedParticle::move: false when it stops on the
-                        // boundary.
+                        // boundary; switchProc when it reaches a processor face.
                         auto move = [&](Tp& p) {
                             if (of13Mode()) return move13(p);
-                            p.st.stepFraction = 0;
+                            switchProc = false;
+                            // (a particle that ended on a processor face
+                            // earlier in this move is removed)
+                            if ((1 - p.st.stepFraction) * maxTrackLen <= 1e-15 &&
+                                lagrangian::onBoundaryFace(view, p.st))
+                                return false;
                             bool keep = true;
-                            while (keep && p.st.stepFraction < 1) {
+                            while (keep && !switchProc && p.st.stepFraction < 1) {
                                 label& ml = maxFeatureLevel[static_cast<std::size_t>(p.st.cell)];
                                 ml = std::max(ml, p.level);
                                 const double f = 1 - p.st.stepFraction;
@@ -9856,16 +9915,103 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 if (!ok) io::refuse(kTool, "feature edges the particle tracking cannot follow");
                                 if (lagrangian::onInternalFace(view, p.st))
                                     lagrangian::changeCell(view, p.st);
-                                else if (lagrangian::onBoundaryFace(view, p.st))
-                                    keep = false;
+                                else if (lagrangian::onBoundaryFace(view, p.st)) {
+                                    if (!procPatchOfFace.empty() &&
+                                        procPatchOfFace[static_cast<std::size_t>(p.st.face)] >= 0)
+                                        switchProc = true;
+                                    else
+                                        keep = false;
+                                }
                             }
                             return keep;
                         };
+                        // Cloud::move: every particle reset, then moved;
+                        // in parallel the ones reaching a processor face go
+                        // to the neighbour (appended there in neighbour
+                        // order) and every particle is moved again until
+                        // none moves on.
+                        std::vector<std::vector<char> > edgeVisited(features.size());
+                        for (std::size_t fi = 0; fi < features.size(); ++fi)
+                            edgeVisited[fi].assign(features[fi].edges.size(), 0);
                         auto moveCloud = [&](std::vector<Tp>& cloud) {
-                            std::vector<Tp> kept;
-                            for (Tp& p : cloud)
-                                if (move(p)) kept.push_back(p);
-                            cloud.swap(kept);
+                            for (Tp& p : cloud) {
+                                p.st.stepFraction = 0;
+                                if (v2412Track) {
+                                    p.behind = 0;
+                                    p.nBehind = 0;
+                                }
+                            }
+                            while (true) {
+                                std::vector<Tp> kept;
+                                std::vector<std::vector<Tp> > out(procPatchList.size());
+                                for (Tp& p : cloud) {
+                                    if (!move(p)) continue;
+                                    if (switchProc) {
+                                        const label k = procPatchOfFace[static_cast<std::size_t>(p.st.face)];
+                                        // prepareForParallelTransfer
+                                        p.st.face -= mesh.patches[procPatchList[static_cast<std::size_t>(k)]].start;
+                                        out[static_cast<std::size_t>(k)].push_back(p);
+                                    } else {
+                                        kept.push_back(p);
+                                    }
+                                }
+                                cloud.swap(kept);
+                                if (!snappy_par::on()) break;
+                                long long nSent = 0;
+                                for (const auto& o : out) nSent += static_cast<long long>(o.size());
+                                if (!parallel::any(nSent > 0)) break;
+                                std::vector<long long> nOut(out.size()), nIn(out.size(), 0);
+                                for (std::size_t i = 0; i < out.size(); ++i)
+                                    nOut[i] = static_cast<long long>(out[i].size());
+                                {
+                                    parallel::Exchange ex;
+                                    for (std::size_t i = 0; i < out.size(); ++i)
+                                        ex.receive(snappy_par::patchNeighbour(mesh, procPatchList[i]), 7451, &nIn[i],
+                                                   sizeof(long long));
+                                    for (std::size_t i = 0; i < out.size(); ++i)
+                                        ex.send(snappy_par::patchNeighbour(mesh, procPatchList[i]), 7451, &nOut[i],
+                                                sizeof(long long));
+                                    ex.waitAll();
+                                }
+                                std::vector<std::vector<Tp> > in(out.size());
+                                {
+                                    parallel::Exchange ex;
+                                    for (std::size_t i = 0; i < out.size(); ++i) {
+                                        in[i].resize(static_cast<std::size_t>(nIn[i]));
+                                        if (nIn[i] > 0)
+                                            ex.receive(snappy_par::patchNeighbour(mesh, procPatchList[i]), 7452,
+                                                       in[i].data(), in[i].size() * sizeof(Tp));
+                                    }
+                                    for (std::size_t i = 0; i < out.size(); ++i)
+                                        if (nOut[i] > 0)
+                                            ex.send(snappy_par::patchNeighbour(mesh, procPatchList[i]), 7452,
+                                                    out[i].data(), out[i].size() * sizeof(Tp));
+                                    ex.waitAll();
+                                }
+                                // correctAfterParallelTransfer: the patch
+                                // face, its cell, the tet point counted from
+                                // the other end of the reversed face,
+                                // reflected; the edge it is on marked.
+                                std::vector<std::size_t> order(out.size());
+                                std::iota(order.begin(), order.end(), std::size_t(0));
+                                std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+                                    return snappy_par::patchNeighbour(mesh, procPatchList[a]) <
+                                           snappy_par::patchNeighbour(mesh, procPatchList[b]);
+                                });
+                                for (std::size_t oi : order)
+                                    for (Tp p : in[oi]) {
+                                        const label face = mesh.patches[procPatchList[oi]].start + p.st.face;
+                                        p.st.face = face;
+                                        p.st.tetFace = face;
+                                        p.st.cell = mesh.owner[static_cast<std::size_t>(face)];
+                                        p.st.tetPt = mesh.faceSize(face) - 1 - p.st.tetPt;
+                                        lagrangian::reflect(p.st);
+                                        if (p.k != -1)
+                                            edgeVisited[static_cast<std::size_t>(p.i)][static_cast<std::size_t>(p.k)] =
+                                                1;
+                                        cloud.push_back(p);
+                                    }
+                            }
                         };
                         std::vector<Tp> startCloud;
                         for (const Vec3& location : locations) {
@@ -9940,11 +10086,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 }
                             }
                         }
-                        std::vector<std::vector<char> > edgeVisited(features.size());
-                        for (std::size_t fi = 0; fi < features.size(); ++fi)
-                            edgeVisited[fi].assign(features[fi].edges.size(), 0);
                         moveCloud(startCloud);
                         std::fill(maxFeatureLevel.begin(), maxFeatureLevel.end(), -1);
+                        for (auto& ev : edgeVisited) std::fill(ev.begin(), ev.end(), char(0));
                         std::vector<Tp> cloud;
                         for (const Tp& sp : startCloud) {
                             const Feature& ft = features[static_cast<std::size_t>(sp.i)];
@@ -9986,7 +10130,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 if (keepP) kept.push_back(p);
                             }
                             cloud.swap(kept);
-                            if (cloud.empty()) break;
+                            if (snappy_par::on() ? !parallel::any(!cloud.empty()) : cloud.empty()) break;
                         }
                         label nFeat = 0;
                         for (label c = 0; c < mesh.nCells; ++c)

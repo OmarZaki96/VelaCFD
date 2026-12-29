@@ -1,0 +1,1 @@
+- `snappyHexMesh -parallel` refines along explicit feature edges (`features` in `castellatedMeshControls`) on each processor too: the feature particles cross the processor faces as OpenFOAM's do, and log and processor meshes match OpenFOAM v2412. Explicit feature snapping still uses the serial mesher decomposed again.
