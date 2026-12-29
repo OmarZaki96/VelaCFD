@@ -864,7 +864,11 @@ void TwoPhaseEulerSolver::mixtureCt2(fv::volScalarField& out) {
     } else {
         dragCoefficient(Kd);
     }
-    const scalar coef = scalar(6) * ml.Cmu() / (scalar(4) * std::sqrt(scalar(3.0) / scalar(2.0)));
+    // The coefficients of the phase whose model solves the mixture: the gas
+    // on v1912 (mixtureKEpsilon::correct returns for the liquid), the
+    // liquid on OpenFOAM 13.
+    const models::MixtureKEpsilon& mc = of13_ ? ml : mixtureModel(phases_[0].turbulence);
+    const scalar coef = scalar(6) * mc.Cmu() / (scalar(4) * std::sqrt(scalar(3.0) / scalar(2.0)));
     const SP K = rd(Kd);
     const SP rl = rd(*phases_[1].thermo->rhoField());
     const SP rg = rd(*phases_[0].thermo->rhoField());
@@ -911,7 +915,8 @@ void TwoPhaseEulerSolver::mixtureBubbleG(Array<scalar>& out) const {
     const scalar* rl = pl.thermo->rhoField()->internal().data();
     const Vec3* Ul = pl.U->internal().data();
     const Vec3* Ug = pg.U->internal().data();
-    const scalar Cp = ml.Cp();
+    // Cp of the model that solves the mixture (see mixtureCt2).
+    const scalar Cp = (of13_ ? ml : mixtureModel(pg.turbulence)).Cp();
     // OpenFOAM 13: times pos(alphap - alpha_g).
     const bool f13 = of13_;
     const scalar alphap = ml.alphap();

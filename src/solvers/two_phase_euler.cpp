@@ -5785,6 +5785,21 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
             data.push_back(toFieldData(f, dimensions(0, 0, -1)));
         }
     }
+    // v1912/v2412 reactingMultiphaseEulerFoam (multiphaseSystem::calcAlphas,
+    // after each alpha solve): alphas = sum_i i alpha_i, AUTO_WRITE.
+    if (multiphaseSystem_ && !of13_) {
+        fv::volScalarField alphas = calculated(*ctx_, "alphas");
+        const SW o = wr(alphas);
+        cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = scalar(0); });
+        scalar level = 0;
+        for (const Phase& ph : phases_) {
+            const SP a = rd(*ph.alpha);
+            const scalar l = level;
+            cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) += l * a(k, b); });
+            level += 1;
+        }
+        data.push_back(toFieldData(alphas, dimensions(0, 0, 0), "calculated"));
+    }
     for (const Phase& ph : phases_) {
         data.push_back(ph.alphaFromFile ? toFieldData(*ph.alpha, ph.alphaData)
                                         : toFieldData(*ph.alpha, dimensions(0, 0, 0), "calculated"));

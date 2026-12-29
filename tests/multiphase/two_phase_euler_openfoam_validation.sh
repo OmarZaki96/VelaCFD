@@ -440,6 +440,33 @@ linearEnergy "$c"
 grep -q "RASModel mixtureKEpsilon;" "$c/constant/turbulenceProperties.water" || { echo "$c: not mixtureKEpsilon"; exit 1; }
 cases+=("bubbleColumnMixtureKEpsilon 0.05")
 
+# mixtureKEpsilon with a dense-suspension drag (WenYu, air in water), the
+# bubble-induced turbulence coefficient set only in the air's dictionary (the
+# gas's model solves the mixture: v1912 reads Cp and Cmu there), and k and
+# epsilon solved by PBiCGStab with minIter 1: v1912 never takes PBiCGStab's
+# half-step exit on the first iteration then (it tests the iteration count
+# before counting it), and the huge bubble source at the free surface makes
+# the remaining weak cells follow the solver's exact iterate. Control: the
+# air's Cp removed, which must change the result.
+c="$WORK/bubbleColumnMixtureDense"
+rm -rf "$c"
+cp -r "$WORK/bubbleColumnMixtureKEpsilon" "$c"
+setTable "$(pp "$c")" drag '    (air in water) { type WenYu; residualRe 1e-3; swarmCorrection { type none; } }
+    (water in air) { type SchillerNaumann; residualRe 1e-3; swarmCorrection { type none; } }
+    (air and water) { type segregated; m 0.5; n 8; swarmCorrection { type none; } }'
+sed -i 's/^\( *RASModel  *mixtureKEpsilon;\).*$/\1\n    mixtureKEpsilonCoeffs { Cp 0.5; }/' "$c/constant/turbulenceProperties.air"
+grep -q "Cp 0.5;" "$c/constant/turbulenceProperties.air" || { echo "$c: Cp edit failed"; exit 1; }
+fd -entry 'solvers/"(k|epsilon|Theta).*"' -set \
+    '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 1000; minIter 1; }' "$c/system/fvSolution"
+# The bed of huge bubble sources makes the flow chaotic within a few steps
+# (OpenFOAM's own result moves by 1e-5 at 0.02 s for a 1e-12 change of the
+# mesh), so two steps are compared.
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+fd -entry writeInterval -set 0.005 "$c/system/controlDict"
+cases+=("bubbleColumnMixtureDense 0.01")
+ctrlFile[bubbleColumnMixtureDense]="constant/turbulenceProperties.air"
+ctrlSed[bubbleColumnMixtureDense]='/mixtureKEpsilonCoeffs { Cp 0.5; }/d'
+
 # The LES tutorial: continuousGasKEqn for the air, NicenoKEqn for the water
 # (bubble-induced k source and viscosity), each relaxing towards the other
 # phase's k where its own fraction is low. Linear energy and k convection,
@@ -640,6 +667,7 @@ extraFields[bubbleColumnKEpsilon]="k.air epsilon.air nut.air k.water epsilon.wat
 extraFields[bubbleColumnLahey]="${extraFields[bubbleColumnKEpsilon]} nutEff.air"
 extraFields[bubbleColumnCyclicKEpsilon]="${extraFields[bubbleColumnKEpsilon]}"
 extraFields[bubbleColumnMixtureKEpsilon]="${extraFields[bubbleColumnKEpsilon]} km epsilonm Ct2 rhom"
+extraFields[bubbleColumnMixtureDense]=${extraFields[bubbleColumnMixtureKEpsilon]}
 extraFields[bubbleColumnLES]="k.air nut.air k.water nut.water"
 extraFields[bubbleColumnSmagorinskyZhang]="nut.air nut.water"
 extraFields[bubbleColumnIATE]="kappai.air d.air"

@@ -484,7 +484,7 @@ cases+=("bubbleColumnLiftForces 0.02")
 fieldsOf[bubbleColumnLiftForces]="alpha.air alpha.water p_rgh p U.air U.water T.air T.water phi.air phi.water $(forceFields "air water" drag virtualMass lift wallLubrication)"
 fieldsOf[bubbleColumnLES]="alpha.air alpha.water p_rgh p U.air U.water T.air T.water phi.air phi.water k.water nut.air nut.water alphat.air alphat.water"
 
-threeFields="alpha.air alpha.water alpha.oil p_rgh p U.air U.water U.oil T.air T.water T.oil
+threeFields="alpha.air alpha.water alpha.oil alphas p_rgh p U.air U.water U.oil T.air T.water T.oil
     phi.air phi.water phi.oil"
 c="$WORK/column3Phase"
 columnCase "$c" 0.02 0.01 3
@@ -1001,7 +1001,8 @@ fieldsOf[bubbleColumnPolydisperseN]="alpha.air1 alpha.air2 alpha.water p_rgh p U
     $(for i in $(seq 14 21); do printf 'f%d.air2.bubbles ' "$i"; done)"
 
 # --- run and compare -----------------------------------------------------------
-bubbleFields="alpha.air alpha.water p_rgh p U.air U.water T.air T.water phi.air phi.water"
+# alphas: multiphaseSystem::calcAlphas (sum of i alpha_i), written by v1912.
+bubbleFields="alpha.air alpha.water alphas p_rgh p U.air U.water T.air T.water phi.air phi.water"
 waterUp='s/^\( *rho0  *\)1027;/\11028;/'
 water=constant/thermophysicalProperties.water
 fail=0
