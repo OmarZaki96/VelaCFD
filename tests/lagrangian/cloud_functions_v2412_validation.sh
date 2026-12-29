@@ -57,6 +57,7 @@ mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/cloudFunctionsV2412"
 REFC="$HERE/data/cloudFunctionsV2412Colliding"
+REFP="$HERE/data/cloudFunctionsV2412Parallel"
 TOL=${VELA_CF_TOL:-1e-10}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 export VELA_SOLVER_SELECTION=exact
@@ -195,6 +196,57 @@ open(sys.argv[1] + '/constant/polyMesh/cellZones', 'w').write(
 PY
 }
 
+# makePar <dir>: the case of makeCase for a 2-processor run: the zone
+# straddles the processor boundary (0.07 < x < 0.13), dataCloud and
+# vtkCloud (ascii) added, split in x.
+makePar() {
+    python3 - "$1" <<'PY'
+import re, sys
+c = sys.argv[1]
+cells = [i + 20 * (j + 6 * k) for k in range(3) for j in range(6) for i in range(20) if 7 <= i < 13]
+open(c + '/constant/polyMesh/cellZones', 'w').write(
+    'FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       regIOobject;\n'
+    '    location    "constant/polyMesh";\n    object      cellZones;\n}\n\n1\n(\nmidZone\n{\n    type cellZone;\n'
+    f'cellLabels List<label> {len(cells)}({" ".join(map(str, cells))});\n}}\n)\n')
+p = c + '/system/controlDict'
+s = open(p).read()
+extra = ('    dc\n    {\n        type dataCloud;\n        libs (lagrangianFunctionObjects);\n'
+         '        cloud kinematicCloud;\n        field d;\n        writeControl timeStep;\n        writeInterval 50;\n'
+         '        selection { all { action all; } fast { action subset; source field; field U; accept (greater 1); } }\n    }\n'
+         '    vc\n    {\n        type vtkCloud;\n        libs (lagrangianFunctionObjects);\n        clouds (kinematicCloud);\n'
+         '        fields (d U origId);\n        format ascii;\n        writeControl timeStep;\n        writeInterval 50;\n    }\n')
+i = s.rindex('}')
+open(p, 'w').write(s[:i] + extra + s[i:])
+open(c + '/system/decomposeParDict', 'w').write(
+    'FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       dictionary;\n'
+    '    object      decomposeParDict;\n}\n\nnumberOfSubdomains 2;\nmethod simple;\n'
+    'coeffs { n (2 1 1); }\nsimpleCoeffs { n (2 1 1); delta 0.001; }\n')
+PY
+}
+
+# extractPar <case> <out>: the files a decomposed run writes on the master.
+extractPar() {
+    local c=$1 o=$2 t f
+    rm -rf "${o:?}"
+    mkdir -p "$o"
+    for f in ciSel ciStride; do
+        cp "$c/postProcessing/$f/0/kinematicCloud.dat" "$o/cloudInfo_$f.dat"
+    done
+    for t in 0.1 0.2 0.3; do
+        f=$c/postProcessing/lagrangian/kinematicCloud/zone1/$t
+        [ -f "$f/particles.dat" ] && cp "$f/particles.dat" "$o/zone_${t}_particles.dat"
+        f=$c/processor0/$t/uniform/lagrangian/kinematicCloud/kinematicCloudOutputProperties
+        if [ -f "$f" ] && grep -q '^cloudFunctionObject' "$f"; then
+            sed -n '/^cloudFunctionObject/,$p' "$f" | grep -A12 'zone1' > "$o/zone_${t}_properties"
+        fi
+    done
+    for f in "$c"/postProcessing/dc/*.dat; do [ -f "$f" ] && cp "$f" "$o/dataCloud_$(basename "$f")"; done
+    # vtkCloud (ascii): the points and arrays, from the piece on.
+    for f in "$c"/postProcessing/vc/*.vtp; do
+        [ -f "$f" ] && sed -n '/<Piece/,$p' "$f" > "$o/vtkCloud_$(basename "$f")"
+    done
+}
+
 # extract <case> <out>: the compared files.
 extract() {
     local c=$1 o=$2 t f
@@ -288,6 +340,15 @@ if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
         extract "$c" "$r"
         echo "== reference written: $r"
     done
+    c="$WORK/ofPar"
+    rm -rf "${c:?}"
+    makeCase "$c"
+    makePar "$c"
+    (cd "$c" && decomposePar > log.decomposePar 2>&1 &&
+        mpirun --oversubscribe -np 2 icoUncoupledKinematicParcelFoam -parallel > log.run 2>&1) ||
+        { echo "OpenFOAM failed in $c"; exit 1; }
+    extractPar "$c" "$REFP"
+    echo "== reference written: $REFP"
     exit 0
 fi
 
@@ -312,6 +373,23 @@ makeCase "$c" 0.07 1
 run "$c"
 extract "$c" "$c.out"
 compare "$REFC" "$c.out" 1e-7 1e-3 || fail=1
+
+MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+[ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+if command -v mpirun > /dev/null; then
+    echo "== cloud functions on 2 processors (cloudInfo selection, particleZoneInfo across the processor boundary, dataCloud, vtkCloud)"
+    c="$WORK/par"
+    rm -rf "${c:?}"
+    makeCase "$c"
+    makePar "$c"
+    (cd "$c" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.run 2>&1 < /dev/null) ||
+        { echo "vela failed in $c"; tail -20 "$c/log.run"; exit 1; }
+    extractPar "$c" "$c.out"
+    compare "$REFP" "$c.out" || fail=1
+else
+    echo "== cloud functions on 2 processors: skipped (no mpirun)"
+fi
 
 echo "== must-fail control: WeberNumber sigma 1% larger"
 c="$WORK/control"

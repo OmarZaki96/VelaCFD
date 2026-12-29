@@ -919,9 +919,13 @@ private:
     };
     std::unique_ptr<SteadyState> steadyCopy_;
     std::vector<Injector> injectors_;
-    // A new parcel's typeId: the injector's injectorID, or (checkParcelProperties,
-    // typeId == -1) constantProperties/parcelTypeId.
-    label newTypeId(const Injector& in) const { return in.injectorId >= 0 ? in.injectorId : parcelTypeId_; }
+    // A new parcel's typeId: the injector's injectorID, or, in OpenFOAM 13 and
+    // 14 (checkParcelProperties, typeId == -1), constantProperties/parcelTypeId.
+    // v1912 and v2412 leave it -1 whatever parcelTypeId says.
+    label newTypeId(const Injector& in) const {
+        if (in.injectorId >= 0) return in.injectorId;
+        return io::foundationDialect() ? parcelTypeId_ : label(-1);
+    }
     // Injection models of the restart's OutputProperties that are no longer
     // configured: OpenFOAM keeps the restored entries and writes them back.
     struct StaleInjector {
@@ -1150,6 +1154,10 @@ private:
         std::unordered_map<long long, std::size_t> index;
         std::vector<label> maxIDs;
         bool hasProps = false;
+        // What the last write stored as the cloud properties (data, maxIDs):
+        // decomposed, the master's combined list (others: empty lists).
+        std::vector<Rec> propData;
+        std::vector<label> propMaxIDs;
     };
     std::vector<ParticleZoneInfoFn> zoneFns_;
     Array<unsigned> zoneMask_;  // per cell: bit k for zoneFns_[k]'s zone

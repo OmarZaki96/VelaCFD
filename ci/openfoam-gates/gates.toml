@@ -2232,7 +2232,7 @@ estimate = 5
 
 [[gate]]
 name = "cloudFunctionsV2412"
-title = "v2412 cloud functions (particlePostProcessing, ReynoldsNumber, WeberNumber) and surfaceFieldValue names against a stored v2412 reference"
+title = "v2412 cloud functions (particlePostProcessing, ReynoldsNumber, WeberNumber, and on 2 processors cloudInfo selections, particleZoneInfo, dataCloud, vtkCloud) and surfaceFieldValue names against stored v2412 references"
 shard = "multiphase-a"
 script = "tests/lagrangian/cloud_functions_v2412_validation.sh"
 estimate = 3

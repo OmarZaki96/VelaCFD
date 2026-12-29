@@ -657,7 +657,8 @@ Sets::Sets(Host& host, std::string name, const io::Dictionary& dict) : FunctionO
     }
     file_ = file;
     scope_ = scope;
-    buildSets();
+    // Sets that are never written (setFormat not implemented) are not built.
+    if (!disabled_) buildSets();
 }
 
 void Sets::releaseMesh() {
@@ -668,7 +669,7 @@ void Sets::releaseMesh() {
 void Sets::attachMesh() {
     // OpenFOAM samples the sets again on the changed mesh.
     if (cellPointScheme_) cellPoint_ = std::make_unique<CellPointInterpolation>(host_.polyMesh());
-    buildSets();
+    if (!disabled_) buildSets();
 }
 
 void Sets::buildSets() {
@@ -871,7 +872,8 @@ void Sets::buildSets() {
             if (cellPoint_) set.weights.push_back(cellPoint_->weights(s.x, s.cell));
         }
         const bool faceType = set.type == "face" || set.type == "midPoint" || set.type == "midPointAndFace";
-        if (cellPointFace_ && (set.type == "uniform" || set.type == "cloud" || faceType)) {
+        const bool decomposedRun = parallel::nRanks() > 1;
+        if (cellPointFace_ && !decomposedRun && (set.type == "uniform" || set.type == "cloud" || faceType)) {
             // interpolationCellPointFace::interpolate(x, cell, face): samples
             // on a face (face sets) use that face's triangles.
             if (!faceSampler) faceSampler = std::make_unique<CellPointFaceSampler>(mesh);
@@ -881,8 +883,9 @@ void Sets::buildSets() {
         } else if (cellPointFace_ && firstBuild) {
             io::notices().approximated(file, scope + "/interpolationScheme",
                                        "sets: cellPointFace on a " + set.type +
-                                           " set uses cellPoint interpolation (cellPointFace is implemented for "
-                                           "uniform, cloud, face, midPoint and midPointAndFace sets)");
+                                           (decomposedRun ? " set in a decomposed run" : " set") +
+                                           " uses cellPoint interpolation (cellPointFace is implemented for "
+                                           "uniform, cloud, face, midPoint and midPointAndFace sets in serial runs)");
         }
         set.deviceCells.assign(set.cells);
         sets_.push_back(std::move(set));

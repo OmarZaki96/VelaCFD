@@ -3188,8 +3188,6 @@ void KinematicCloud::readProperties() {
             if (type == "particleZoneInfo") {
                 if (!transient_)
                     refuse("cloudFunctions", rel + ": particleZoneInfo on a steady cloud is not supported yet");
-                if (parallel::active())
-                    refuse("cloudFunctions", rel + ": particleZoneInfo in a decomposed run is not supported yet");
                 const std::string writer = fd->get<std::string>("writer");
                 if (writer != "vtk")
                     refuse("cloudFunctions",
@@ -10295,8 +10293,68 @@ void KinematicCloud::writeZoneFns(double time) {
         return t;
     };
     const std::string tn = io::timeName(time, case_.control());
+    using R = ParticleZoneInfoFn::Rec;
     for (ParticleZoneInfoFn& f : zoneFns_) {
         f.hasProps = true;
+        // The list written: serial, this rank's records in the order they
+        // first entered the zone. Decomposed (ParticleZoneInfo::write): the
+        // records binned by (origProc, origID), every rank's bins combined
+        // on the master (particleInfoCombineOp: the earliest time0 keeps
+        // time0, d0 and mass0, the ages add, the record ending latest gives
+        // position, d and mass), in origProc then origID order; only the
+        // master writes. Combined in rank order (OpenFOAM's tree gather is
+        // the same for two ranks).
+        std::vector<R> list = f.data;
+        std::vector<label> maxIDs = f.maxIDs;
+        if (parallel::active()) {
+            const int nr = parallel::nRanks();
+            std::vector<label> mine(static_cast<std::size_t>(nr), 0);
+            for (std::size_t r = 0; r < f.maxIDs.size() && r < mine.size(); ++r) mine[r] = f.maxIDs[r];
+            const std::vector<label> allMax = parallel::allGathervOf(mine);
+            maxIDs.assign(static_cast<std::size_t>(nr), 0);
+            for (std::size_t k = 0; k < allMax.size(); ++k)
+                maxIDs[k % static_cast<std::size_t>(nr)] =
+                    std::max(maxIDs[k % static_cast<std::size_t>(nr)], allMax[k]);
+            std::vector<int> counts;
+            const std::vector<R> all = parallel::allGathervOf(f.data, &counts);
+            list.clear();
+            if (parallel::master()) {
+                std::vector<std::vector<R>> bins(static_cast<std::size_t>(nr));
+                for (int r = 0; r < nr; ++r)
+                    bins[static_cast<std::size_t>(r)].resize(
+                        static_cast<std::size_t>(maxIDs[static_cast<std::size_t>(r)]) + 1);
+                std::size_t at = 0;
+                for (int c : counts)
+                    for (int j = 0; j < c; ++j, ++at) {
+                        const R& p2 = all[at];
+                        if (p2.origProc < 0 || p2.origProc >= nr || p2.origId < 0 ||
+                            p2.origId > maxIDs[static_cast<std::size_t>(p2.origProc)])
+                            continue;
+                        R& p1 = bins[static_cast<std::size_t>(p2.origProc)][static_cast<std::size_t>(p2.origId)];
+                        if (p1.origId == -1) {
+                            p1 = p2;
+                            continue;
+                        }
+                        if (p2.time0 < p1.time0) {
+                            p1.time0 = p2.time0;
+                            p1.d0 = p2.d0;
+                            p1.mass0 = p2.mass0;
+                        }
+                        p1.age += p2.age;
+                        if ((p1.time0 + p1.age) < (p2.time0 + p2.age)) {
+                            p1.position = p2.position;
+                            p1.d = p2.d;
+                            p1.mass = p2.mass;
+                        }
+                    }
+                for (const auto& b : bins)
+                    for (const R& q : b)
+                        if (q.origId != -1) list.push_back(q);
+            }
+        }
+        f.propData = parallel::active() && !parallel::master() ? std::vector<R>{} : list;
+        f.propMaxIDs = parallel::active() && !parallel::master() ? std::vector<label>{} : maxIDs;
+        if (parallel::active() && !parallel::master()) continue;
         const std::string dir = case_.dir() + "/postProcessing/lagrangian/" + name_ + "/" + f.name + "/" + tn;
         std::filesystem::create_directories(dir);
         std::string path = dir + "/particles.dat";
@@ -10309,26 +10367,25 @@ void KinematicCloud::writeZoneFns(double time) {
                << "' -->\n<VTKFile type='PolyData' version='0.1' byte_order='LittleEndian' header_type='UInt64'>\n"
                   "  <PolyData>\n";
             functionObjects::vtkxml::writeTimeValue(vs, "    ", time, A, prec);
-            vs << "    <Piece NumberOfPoints='" << f.data.size() << "'>\n";
+            vs << "    <Piece NumberOfPoints='" << list.size() << "'>\n";
             std::vector<Vec3> pts;
-            for (const auto& q : f.data) pts.push_back(q.position);
+            for (const auto& q : list) pts.push_back(q.position);
             functionObjects::vtkxml::writePoints(vs, pts, A, prec);
             vs << "      <PointData>\n";
             auto ints = [&](const char* nm, auto get) {
                 std::vector<std::int32_t> v;
-                for (const auto& q : f.data) v.push_back(static_cast<std::int32_t>(get(q)));
+                for (const auto& q : list) v.push_back(static_cast<std::int32_t>(get(q)));
                 functionObjects::vtkxml::openArray(vs, "Int32", nm, 1, A);
                 functionObjects::vtkxml::writeData(vs, v, A, prec);
                 vs << "        </DataArray>\n";
             };
             auto floats = [&](const char* nm, auto get) {
                 std::vector<float> v;
-                for (const auto& q : f.data) v.push_back(static_cast<float>(get(q)));
+                for (const auto& q : list) v.push_back(static_cast<float>(get(q)));
                 functionObjects::vtkxml::openArray(vs, "Float32", nm, 1, A);
                 functionObjects::vtkxml::writeData(vs, v, A, prec);
                 vs << "        </DataArray>\n";
             };
-            using R = ParticleZoneInfoFn::Rec;
             ints("origID", [](const R& q) { return q.origId; });
             ints("origProc", [](const R& q) { return q.origProc; });
             floats("time0", [](const R& q) { return q.time0; });
@@ -10343,7 +10400,7 @@ void KinematicCloud::writeZoneFns(double time) {
         os << "# " << pad("time", cw - 2) << ": " << sci(time) << "\n";
         os << "#\n";
         os << "# " << pad("origID", cw - 2) << "\torigProc\t(x y z)\ttime0\tage\td0\td\tmass0\tmass\n";
-        for (const auto& q : f.data)
+        for (const auto& q : list)
             os << q.origId << ' ' << q.origProc << " (" << sci(q.position.x) << ' ' << sci(q.position.y) << ' '
                << sci(q.position.z) << ") " << sci(q.time0) << ' ' << sci(q.age) << ' ' << sci(q.d0) << ' ' << sci(q.d)
                << ' ' << sci(q.mass0) << ' ' << sci(q.mass) << "\n";
@@ -12202,19 +12259,20 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                     auto vec = [&](const Vec3& v) {
                         return "( " + fmt(v.x, prec) + " " + fmt(v.y, prec) + " " + fmt(v.z, prec) + " )";
                     };
-                    os << "    " << z.name << "\n    {\n        data            " << z.data.size() << " (";
-                    for (const auto& q : z.data)
+                    os << "    " << z.name << "\n    {\n        data            " << z.propData.size() << " (";
+                    for (const auto& q : z.propData)
                         os << " " << q.origId << " " << q.origProc << " " << vec(q.position) << " "
                            << fmt(q.time0, prec) << " " << fmt(q.age, prec) << " " << fmt(q.d0, prec) << " "
                            << fmt(q.d, prec) << " " << fmt(q.mass0, prec) << " " << fmt(q.mass, prec);
-                    os << " );\n        maxIDs          " << z.maxIDs.size();
-                    const bool uniform = z.maxIDs.size() > 1 && std::all_of(z.maxIDs.begin(), z.maxIDs.end(),
-                                                                            [&](label x) { return x == z.maxIDs[0]; });
+                    const std::vector<label>& mx = z.propMaxIDs;
+                    os << " );\n        maxIDs          " << mx.size();
+                    const bool uniform =
+                        mx.size() > 1 && std::all_of(mx.begin(), mx.end(), [&](label x) { return x == mx[0]; });
                     if (uniform) {
-                        os << " { " << z.maxIDs[0] << " }";
+                        os << " { " << mx[0] << " }";
                     } else {
                         os << " (";
-                        for (label x : z.maxIDs) os << " " << x;
+                        for (label x : mx) os << " " << x;
                         os << " )";
                     }
                     os << ";\n    }\n";
@@ -12662,18 +12720,23 @@ void KinematicCloud::readRestartUniform(const std::string& timeDir) {
                 if (const io::Dictionary* d = cfo->findDict(z.name)) {
                     // ParticleZoneInfo: restarts with the stored particles
                     // when maxIDs has one entry per processor.
+                    // Decomposed: only the master reads them (it wrote the
+                    // combined list; the others' are empty).
+                    if (parallel::active() && !parallel::master()) continue;
                     const io::Entry* me = d->findEntry("maxIDs");
                     const io::Entry* de = d->findEntry("data");
                     if (!me || !de) continue;
                     std::size_t i = 0;
                     const NumTree mt = parseNumTree(me->stream(), i, z.name + ": maxIDs");
-                    if (mt.items.size() != 1) {
+                    const std::size_t nProcs = parallel::active() ? static_cast<std::size_t>(parallel::nRanks()) : 1u;
+                    if (mt.items.size() != nProcs) {
                         log_ << "--> FOAM Warning : " << z.name
                              << ": case restarted with a different number of processors. Restarting particle "
                                 "statistics.\n";
                         continue;
                     }
-                    z.maxIDs.assign(1, static_cast<label>(mt.items[0].value));
+                    z.maxIDs.clear();
+                    for (const auto& it : mt.items) z.maxIDs.push_back(static_cast<label>(it.value));
                     // data: N ( origID origProc ( x y z ) time0 age d0 d mass0
                     // mass ... ), read token by token (a label before a "("
                     // is not a list size here).
