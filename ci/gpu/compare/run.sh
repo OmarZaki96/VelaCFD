@@ -354,7 +354,12 @@ if [ -z "$SKIP_VELA" ] && [ -n "${EXTRA_RUNS:-}" ]; then
     # BIN=pkg-<tag> runs a published release's CUDA .deb (checksum checked,
     # installed once) instead of a source build.
     case $bin in /opt/vela/build-pkg-*) [ -x "$bin/velaSimple" ] || installPackage "${bin#/opt/vela/build-pkg-}" "$bin" ;; esac
-    [ -x "$bin/velaSimple" ] || { echo "WARNING: no build at $bin, skipping $e"; continue; }
+    if [ ! -x "$bin/velaSimple" ]; then
+      echo "WARNING: no build at $bin, skipping $e"
+      # A release package that could not be installed fails the run.
+      case $bin in /opt/vela/build-pkg-*) echo "FAIL $e: package not installed" >> "$OUT/package-check" ;; esac
+      continue
+    fi
     if [ ${#psets[@]} -gt 0 ]; then
       src=/opt/vela/cases/$xc; dst=$src-$xv; rm -rf "$dst"; cp -r "$src" "$dst"; f=$dst/system/fvSolution
       for ps in "${psets[@]}"; do
@@ -372,11 +377,14 @@ fi
 # solver output (residuals and iteration counts) must be the same.
 for f in "$OUT"/logs/*.vela.pkg*.log; do
   [ -f "$f" ] || continue
-  b=${f%.vela.pkg*}.vela.log; [ -f "$b" ] || continue
+  b=${f%.vela.pkg*}.vela.log
+  [ -f "$b" ] || { echo "FAIL $(basename "$f"): no source-build run of the same case to compare with" >> "$OUT/package-check"; continue; }
   if diff -q <(grep -E 'Solving for|^Time =' "$b" | sed 's/^[^ ]* //') <(grep -E 'Solving for|^Time =' "$f" | sed 's/^[^ ]* //') > /dev/null; then
     echo "PACKAGE COMPARE $(basename "$f"): IDENTICAL solver output to the source build"
+    echo "OK $(basename "$f")" >> "$OUT/package-check"
   else
     echo "PACKAGE COMPARE $(basename "$f"): DIFFERS from the source build, first lines:"
+    echo "FAIL $(basename "$f"): solver output differs from the source build" >> "$OUT/package-check"
     diff <(grep -E 'Solving for|^Time =' "$b" | sed 's/^[^ ]* //') <(grep -E 'Solving for|^Time =' "$f" | sed 's/^[^ ]* //') | head -6
   fi
 done
