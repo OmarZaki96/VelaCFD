@@ -1215,15 +1215,14 @@ void IncompressibleSolver::createRefinement() {
     const bool distributed = parallel::active();
     const std::string timeMesh = case_.dataDir() + "/" + startTimeName_ + "/polyMesh";
     const bool restart = io::fileExists(timeMesh + "/faces");
-    // Each processor refines its own mesh (v1912's dynamicRefineFvMesh in
-    // parallel) where that is ported: no motion, restart or zones yet; the
-    // other decomposed runs refine the whole mesh on every processor.
+    // Each processor refines its own mesh (dynamicRefineFvMesh in parallel,
+    // as OpenFOAM's hexRef8) where that is ported (not with mesh motion
+    // yet); the other decomposed runs refine the whole mesh on every
+    // processor (VELA_LOCAL_REFINER=0 forces that).
     const bool localEngine = [&] {
-        if (!distributed || restart || motion_ || c.foundation) return false;
+        if (!distributed || motion_) return false;
         const char* v = std::getenv("VELA_LOCAL_REFINER");
-        if (!v || std::string(v) != "1") return false;
-        const io::MeshExtras& ex = case_.meshExtras();
-        return !parallel::any(!ex.cellZones.empty() || !ex.faceZones.empty() || !ex.pointZones.empty());
+        return !(v && std::string(v) == "0");
     }();
     if (restart && moving)
         io::refuse("dynamicMesh", "restarting a dynamicRefineFvMesh run with mesh motion is not supported yet");
@@ -1442,7 +1441,7 @@ void IncompressibleSolver::createRefinement() {
                 r->engine->hex().restore(target, targetLevel);
                 assembleZones(overlay->extras, *r->dist);
             } else {
-                r->engine->hex().restore(overlay->mesh, pointLevel);
+                r->engine->restore(overlay->mesh, pointLevel);
             }
         } catch (const std::runtime_error& e) {
             io::refuse("dynamicMesh",

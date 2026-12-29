@@ -147,6 +147,17 @@ public:
     // cell, face and point numbering and its point positions. Throws
     // std::runtime_error if the meshes do not match.
     void restore(const PolyMesh& target, const std::vector<label>& targetPointLevel);
+    // The same on a processor mesh of a decomposed run: every level of the
+    // replay is refined on all processors together (`any`: whether any
+    // processor has cells left), with the other side's splits of the
+    // processor faces (`before`) and the owner side's face order (`after`),
+    // as RefinementParallel's hooks.
+    struct ReplaySync {
+        std::function<bool(bool)> any;
+        std::function<void(HexRefinement&, const std::vector<char>&, std::vector<Vec3>&)> before;
+        std::function<void(HexRefinement&, HexRefinementMap&)> after;
+    };
+    void restore(const PolyMesh& target, const std::vector<label>& targetPointLevel, const ReplaySync& sync);
     // Takes over the vertex order (start point) of each face of `m`, the
     // current mesh with its faces rotated, so later refinements keep it.
     // Throws std::runtime_error if `m` has other faces.

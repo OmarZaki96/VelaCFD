@@ -117,12 +117,28 @@ public:
 
     // Each processor refines its own mesh (see RefinementParallel).
     void setParallel(RefinementParallel p) { par_ = std::move(p); }
+    // HexRefinement::restore, on all processors together when parallel.
+    void restore(const PolyMesh& target, const std::vector<label>& targetPointLevel) {
+        if (!parallel()) return hex_.restore(target, targetPointLevel);
+        HexRefinement::ReplaySync sync;
+        sync.any = [this](bool v) { return par_.sum(v ? 1 : 0) > 0; };
+        sync.before = par_.beforeRefine;
+        sync.after = par_.afterRefine;
+        hex_.restore(target, targetPointLevel, sync);
+    }
     bool parallel() const { return static_cast<bool>(par_.sum); }
 
 private:
     // consistentRefinement / extendMarkedCells with the processor faces.
     void consistentRefinement(std::vector<char>& refine) const;
     void extendMarked(std::vector<char>& marked) const;
+    // The unrefinement of the selected split points (`unrefine`, by point),
+    // made consistent across the processors when decomposed, logged and
+    // applied; cellOff/cellPts are the current cells' points.
+    bool unrefineSelected(const std::vector<label>& cellOff, const std::vector<label>& cellPts,
+                          const std::vector<label>& split, std::vector<char>& unrefine,
+                          const std::function<void(const HexRefinementMap&)>& changed, std::ostream& log,
+                          bool recordSplitPoints);
     long long globalSum(long long v) const { return par_.sum ? par_.sum(v) : v; }
 
     bool updateFoundation(const std::vector<scalar>& field,

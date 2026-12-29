@@ -2144,6 +2144,11 @@ void HexRefinement::remapPoints(const std::vector<label>& newIndex, std::vector<
 }
 
 void HexRefinement::restore(const PolyMesh& target, const std::vector<label>& targetPointLevel) {
+    restore(target, targetPointLevel, ReplaySync{});
+}
+
+void HexRefinement::restore(const PolyMesh& target, const std::vector<label>& targetPointLevel,
+                            const ReplaySync& sync) {
     usersValid_ = false;  // cells or points renumbered
     const auto fail = [](const std::string& why) {
         throw std::runtime_error("the refined mesh does not match the starting mesh refined by hexRef8: " + why);
@@ -2200,8 +2205,25 @@ void HexRefinement::restore(const PolyMesh& target, const std::vector<label>& ta
             const label p = find(g.cellCentres[c]);
             if (p >= 0 && targetPointLevel[p] == level + 1) cells.push_back(c);
         }
-        if (cells.empty()) break;
-        refine(cells, g.cellCentres, g.faceCentres);
+        if (sync.any ? !sync.any(!cells.empty()) : cells.empty()) break;
+        std::vector<Vec3> fc = g.faceCentres;
+        if (sync.before) {
+            std::vector<char> flags(static_cast<std::size_t>(mesh_.nCells), 0);
+            for (label c : cells) flags[static_cast<std::size_t>(c)] = 1;
+            sync.before(*this, flags, fc);
+        }
+        HexRefinementMap map = refine(cells, g.cellCentres, fc);
+        if (sync.after) sync.after(*this, map);
+    }
+    if (sync.before) {
+        // Points of the processor faces that the other side split: no cell
+        // here has them as corners, but its faces use them.
+        std::vector<label> keep;
+        for (label f = mesh_.nInternalFaces(); f < mesh_.nFaces(); ++f) {
+            const label* v = mesh_.face(f);
+            keep.insert(keep.end(), v, v + mesh_.faceSize(f));
+        }
+        setExternalKeep(std::move(keep));
     }
     compactPoints();
     if (mesh_.nCells != target.nCells || mesh_.points.size() != target.points.size() ||
