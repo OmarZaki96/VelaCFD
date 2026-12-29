@@ -1587,8 +1587,6 @@ InterRegionHeatTransfer::InterRegionHeatTransfer(ChtMultiRegionSolver::Region& r
     const io::Dictionary& c = coeffs();
     const std::string where = "fvOptions " + name + ": ";
     kind_ = type == "variableHeatTransfer" ? variable : type == "tabulatedHeatTransfer" ? tabulated : constant;
-    if (parallel::active() && type != "foundationInterRegionHeatTransfer")
-        io::refuse("parallel", where + type + " is not supported in decomposed runs yet; run the case serially");
     nbrRegionName_ = c.get<std::string>("nbrRegion");
     if (type == "foundationInterRegionHeatTransfer") {
         readFoundation(c, where);
@@ -1768,8 +1766,8 @@ void InterRegionHeatTransfer::initialise() {
     const PolyMesh& me = host_.polyMesh;
     // Decomposed: this processor's cells against the neighbour region's
     // cells of every processor (each cell whole, so the weights are the
-    // serial ones). Collective.
-    global_ = foundation_ && parallel::active();
+    // serial ones; v1912's distributed meshToMesh gives the same). Collective.
+    global_ = parallel::active();
     PolyMesh gathered;
     if (global_) {
         MeshGeometry go;
@@ -1887,7 +1885,7 @@ void InterRegionHeatTransfer::correctHtc() {
             const double kappaEff = double(tp.Cp(p[i], T[i])) * (double(alpha[i]) + alphat[i]);
             htcNbr[i] = Nu * kappaEff / ds_;
         }
-        const std::vector<double> m = mapped(htcNbr);
+        const std::vector<double> m = mapped(global_ ? parallel::allGathervOf(htcNbr) : htcNbr);
         htcHost_.resize(n);
         for (std::size_t i = 0; i < n; ++i) htcHost_[i] = m[i] * AoV_[i];
     } else if (kind_ == tabulated) {
@@ -1898,7 +1896,8 @@ void InterRegionHeatTransfer::correctHtc() {
             return o;
         };
         const std::vector<double> Um = magU(r_.fluid->U().internalToHost());
-        const std::vector<double> Un = mapped(magU(nbr_->fluid->U().internalToHost()));
+        const std::vector<double> UnLocal = magU(nbr_->fluid->U().internalToHost());
+        const std::vector<double> Un = mapped(global_ ? parallel::allGathervOf(UnLocal) : UnLocal);
         htcHost_.resize(n);
         for (std::size_t i = 0; i < n; ++i) htcHost_[i] = tableValue(Um[i], Un[i]) * AoV_[i];
     } else if (static_cast<std::size_t>(htc_.size()) == n) {
@@ -1962,8 +1961,6 @@ public:
         const std::string where = "fvOptions " + name + ": ";
         nbrRegionName_ = c.get<std::string>("nbrRegion");
         foundation_ = type == "foundationInterRegionPorosityForce";
-        if (parallel::active() && !foundation_)
-            io::refuse("parallel", where + type + " is not supported in decomposed runs yet; run the case serially");
         const std::string method = c.getOrDefault<std::string>("interpolationMethod", "direct");
         const char* wanted = foundation_ ? "intersection" : "cellVolumeWeight";
         if (method != wanted)
@@ -2012,10 +2009,14 @@ public:
             addFoundation(rho, eqn);
             return;
         }
-        const std::vector<Vec3> U = eqn.psi().internalToHost();
-        const std::vector<scalar> rhoC = rho.internalToHost();
         if (!host_.mu) throw std::runtime_error(name() + ": no dynamic viscosity for the porosity");
-        const std::vector<scalar> muC = host_.mu->internalToHost();
+        // (decomposed: every processor's cells of this region, in
+        // processor order, as the neighbour's weights see them)
+        const bool global = parallel::active();
+        auto all = [&](auto v) { return global ? parallel::allGathervOf(v) : v; };
+        const std::vector<Vec3> U = all(eqn.psi().internalToHost());
+        const std::vector<scalar> rhoC = all(rho.internalToHost());
+        const std::vector<scalar> muC = all(host_.mu->internalToHost());
         // This region's fields on the neighbour cells.
         const std::size_t nN = offN_.size() - 1;
         std::vector<Vec3> UN(nN, Vec3{0, 0, 0});
@@ -2039,7 +2040,12 @@ public:
             diagN[c] += VN_[c] * iso;
             srcN[c] -= VN_[c] * dot(Cd - iso * I, UN[c]);
         }
-        // Back to this region's cells.
+        // Back to this region's cells (decomposed: from every processor's
+        // neighbour cells).
+        if (global) {
+            diagN = parallel::allGathervOf(diagN);
+            srcN = parallel::allGathervOf(srcN);
+        }
         const std::size_t n = offO_.size() - 1;
         std::vector<scalar> diag(n, 0);
         std::vector<Vec3> src(n, Vec3{0, 0, 0});
@@ -2130,7 +2136,22 @@ private:
             ready_ = true;
             return;
         }
-        const CellVolumeWeights wo = cellVolumeWeights(me, other), wn = cellVolumeWeights(other, me);
+        // Decomposed (as v1912 in parallel): this processor's cells against
+        // the neighbour's cells of every processor, and this processor's
+        // neighbour cells against this region's cells of every processor.
+        // The porous zone is then this processor's neighbour list, so v1912
+        // repeats a cell by its internal faces on this processor (fewer at a
+        // processor boundary than in a serial run).
+        PolyMesh gOther, gMe;
+        if (parallel::active()) {
+            MeshGeometry go;
+            gatherMesh(other, nbr->ctx->mesh().hostGeometry(), gOther, go);
+            MeshGeometry gm;
+            gatherMesh(me, host_.ctx.mesh().hostGeometry(), gMe, gm);
+        }
+        const bool global = parallel::active();
+        const CellVolumeWeights wo = cellVolumeWeights(me, global ? gOther : other),
+                                wn = cellVolumeWeights(other, global ? gMe : me);
         offO_.assign(wo.offsets.begin(), wo.offsets.end());
         cellsO_.assign(wo.cells.begin(), wo.cells.end());
         wO_.assign(wo.weights.begin(), wo.weights.end());

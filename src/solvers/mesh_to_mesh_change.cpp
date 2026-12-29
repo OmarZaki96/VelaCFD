@@ -735,10 +735,49 @@ bool IncompressibleSolver::changeMeshToMesh() {
 
 namespace {
 
+// The new mesh is the current one: same points (bit for bit), faces, cells
+// and patches.
+bool sameMesh(const PolyMesh& a, const PolyMesh& b) {
+    if (a.points.size() != b.points.size() || a.owner != b.owner || a.neighbour != b.neighbour ||
+        a.faceOffsets != b.faceOffsets || a.faceVertices != b.faceVertices || a.patches.size() != b.patches.size())
+        return false;
+    for (std::size_t i = 0; i < a.points.size(); ++i)
+        if (a.points[i].x != b.points[i].x || a.points[i].y != b.points[i].y || a.points[i].z != b.points[i].z)
+            return false;
+    for (std::size_t q = 0; q < a.patches.size(); ++q)
+        if (a.patches[q].name != b.patches[q].name || a.patches[q].start != b.patches[q].start ||
+            a.patches[q].size != b.patches[q].size)
+            return false;
+    return true;
+}
+
 Mapping buildMapping(const PolyMesh& src, const PolyMesh& tgt, const std::string& dir) {
     Mapping m;
     m.src = &src;
     m.tgt = &tgt;
+    // Mapping onto the current mesh itself (OpenFOAM 13 engine cases map to
+    // the mesh of time 0 at the start): OpenFOAM's weights there are a cell's
+    // overlap with itself over its own volume, 1 to the last bit, plus slivers
+    // across the faces far below a bit of the value, so the fields come
+    // through unchanged. Vela's overlap volumes differ from its cell volumes
+    // in the last bits, which moved uniform fields by one bit and flipped TVD
+    // limiters that a uniform field leaves to the sign of round-off.
+    if (sameMesh(src, tgt)) {
+        m.cells.assign(static_cast<std::size_t>(tgt.nCells), {});
+        for (label c = 0; c < tgt.nCells; ++c) m.cells[static_cast<std::size_t>(c)].emplace_back(c, 1.0);
+        m.tgtPatchOfSrc.assign(src.patches.size(), -1);
+        m.srcPatchOfTgt.assign(tgt.patches.size(), -1);
+        m.faces.resize(tgt.patches.size());
+        for (std::size_t q = 0; q < src.patches.size(); ++q) {
+            if (!mappedPatch(src.patches[q])) continue;
+            m.tgtPatchOfSrc[q] = static_cast<label>(q);
+            m.srcPatchOfTgt[q] = static_cast<label>(q);
+            Rows rows(static_cast<std::size_t>(src.patches[q].size));
+            for (label i = 0; i < src.patches[q].size; ++i) rows[static_cast<std::size_t>(i)].emplace_back(i, 1.0);
+            m.faces[q] = std::move(rows);
+        }
+        return m;
+    }
     const MeshGeometry gs = computeGeometry(src), gt = computeGeometry(tgt);
     // OpenFOAM 13 intersects the cells and the patch faces of the poly
     // meshes: the faces keep their own geometry, not the stitched one of the
