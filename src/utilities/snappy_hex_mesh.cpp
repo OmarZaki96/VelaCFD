@@ -5261,6 +5261,16 @@ bool snappyPerRank(const std::vector<std::string>& argv) {
                         return false;
             if (c->found("locationsInMesh") || c->found("locationsOutsideMesh") || c->found("faceZoneControls"))
                 return false;
+            // (gap refinement: its ray shooting and small-gap selection are
+            // not ported per rank)
+            std::function<bool(const io::Dictionary&)> hasGap = [&](const io::Dictionary& d) {
+                for (const io::Entry* e : d.entries()) {
+                    if (e->keyword() == "gapLevel" || e->keyword() == "blockLevel") return true;
+                    if (e->isDict() && hasGap(e->dict())) return true;
+                }
+                return false;
+            };
+            if (hasGap(*c)) return false;
         }
     } catch (const std::exception&) {
         return false;
@@ -9000,6 +9010,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const auto& cl = curCellLevel();
             const label nInt = mesh.nInternalFaces();
             std::vector<label> testFaces;  // getRefineCandidateFaces
+            // (swapBoundaryCellList: across a processor face, the
+            // neighbour's flag)
+            std::vector<label> bRefine(static_cast<std::size_t>(mesh.nFaces() - nInt));
+            for (label f = nInt; f < mesh.nFaces(); ++f)
+                bRefine[static_cast<std::size_t>(f - nInt)] =
+                    refine[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] ? 1 : 0;
+            snappy_par::swapBoundaryFaceList(mesh, bRefine);
             for (label f = 0; f < mesh.nFaces(); ++f) {
                 if (surfaceIndex[static_cast<std::size_t>(f)] == -1) continue;
                 const label own = mesh.owner[static_cast<std::size_t>(f)];
@@ -9007,7 +9024,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     const label nei = mesh.neighbour[static_cast<std::size_t>(f)];
                     if (!refine[static_cast<std::size_t>(own)] || !refine[static_cast<std::size_t>(nei)])
                         testFaces.push_back(f);
-                } else if (!refine[static_cast<std::size_t>(own)]) {
+                } else if (!refine[static_cast<std::size_t>(own)] || !bRefine[static_cast<std::size_t>(f - nInt)]) {
                     testFaces.push_back(f);
                 }
             }
@@ -9074,7 +9091,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     tryCell(bFaceToCompact[b], neiCc[b], neiLevel[b], -1);
                 }
             }
-            std::cout << "Shooting " << r.start.size() << " rays from " << testFaces.size() << " intersected faces\n";
+            std::cout << "Shooting " << gsum(static_cast<label>(r.start.size())) << " rays from "
+                      << gsum(static_cast<label>(testFaces.size())) << " intersected faces\n";
             for (std::size_t i = 0; i < r.start.size(); ++i) {
                 const GapHit a = nearestSurfaceHit(r.start[i], r.end[i]);
                 const GapHit b = nearestSurfaceHit(r.start2[i], r.end2[i]);
