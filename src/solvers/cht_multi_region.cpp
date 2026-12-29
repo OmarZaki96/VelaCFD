@@ -139,6 +139,16 @@ struct ChtMultiRegionSolver::Coupling {
     // OpenFOAM v2412 useImplicit: the wall joins the two regions' cells in
     // one energy system (ChtMultiRegionSolver::solveCoupledEnergy).
     bool implicit = false;
+    // OpenFOAM 13/14 coupledTemperature qs (or Qs over the patch area): a
+    // heat flux source at the wall, added to the radiative fluxes in
+    // refGrad. OpenFOAM 13 adds it first, OpenFOAM 14 after qr + qrNbr.
+    Array<scalar> qs;
+    bool qsFirst = true;
+    // OpenFOAM 14 qrRelaxation: qr + qrNbr relaxed against its value at
+    // the previous update (qrPrevious, 0 unless read).
+    scalar qrRelax = 1;
+    Array<scalar> qrPrevious;
+    bool writeQrPrevious = false;  // OpenFOAM 14 writes it with qr set
     // The wall temperature before the last update: OpenFOAM's energy jump
     // (deltaH) reads the patch value as it was when updateCoeffs started.
     Array<scalar> TpPrev;
@@ -752,7 +762,9 @@ void coupledTemperatureKernel(label n, label start, const FvMeshView me, const F
                               const scalar* kappaNbrB, scalar contactRes, bool layersInSeries, const scalar* TNbrC,
                               const scalar* TNbrB, const label* nbrFace, const scalar* qrMeB, const scalar* qrNbrB,
                               scalar* refValue, scalar* refGrad, scalar* valueFraction, bool baffleLayers = false,
-                              scalar layerR = 0, scalar nbrLayerR = 0, scalar hOwn = 0, scalar hNbr = 0) {
+                              scalar layerR = 0, scalar nbrLayerR = 0, scalar hOwn = 0, scalar hNbr = 0,
+                              const scalar* qsF = nullptr, bool qsFirst = true, scalar qrRelax = 1,
+                              scalar* qrPrev = nullptr) {
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label f = start + k;
@@ -776,8 +788,14 @@ void coupledTemperatureKernel(label n, label start, const FvMeshView me, const F
                 contactRes > 0 ? (layersInSeries ? kn * contactRes / (kn + contactRes) : contactRes) : kn;
             refValue[k] = wallT ? TNbrB[gb] : TNbrC[nbr.owner[g]];
             scalar q = 0;
+            if (qsF && qsFirst) q += qsF[k];
             if (qrMeB) q += qrMeB[b];
             if (qrNbrB) q += qrNbrB[gb];
+            if (qrPrev) {
+                q = qrRelax * q + (1 - qrRelax) * qrPrev[k];
+                qrPrev[k] = q;
+            }
+            if (qsF && !qsFirst) q += qsF[k];
             refGrad[k] = q / kappaMeB[b];
             valueFraction[k] = nbrKDelta / (nbrKDelta + KDelta);
         });
@@ -790,7 +808,8 @@ void coupledTemperatureGatheredKernel(label n, label start, const FvMeshView me,
                                       const scalar* nbrKDeltaF, const scalar* qrMeB, const scalar* nbrQrF,
                                       scalar* refValue, scalar* refGrad, scalar* valueFraction,
                                       bool baffleLayers = false, scalar layerR = 0, scalar nbrLayerR = 0,
-                                      scalar hOwn = 0, scalar hNbr = 0) {
+                                      scalar hOwn = 0, scalar hNbr = 0, const scalar* qsF = nullptr,
+                                      bool qsFirst = true, scalar qrRelax = 1, scalar* qrPrev = nullptr) {
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label f = start + k;
@@ -815,8 +834,14 @@ void coupledTemperatureGatheredKernel(label n, label start, const FvMeshView me,
                 contactRes > 0 ? (layersInSeries ? kn * contactRes / (kn + contactRes) : contactRes) : kn;
             refValue[k] = nbrT[k];
             scalar q = 0;
+            if (qsF && qsFirst) q += qsF[k];
             if (qrMeB) q += qrMeB[b];
             if (nbrQrF) q += nbrQrF[k];
+            if (qrPrev) {
+                q = qrRelax * q + (1 - qrRelax) * qrPrev[k];
+                qrPrev[k] = q;
+            }
+            if (qsF && !qsFirst) q += qsF[k];
             refGrad[k] = q / kappaMeB[b];
             valueFraction[k] = nbrKDelta / (nbrKDelta + KDelta);
         });
@@ -2627,6 +2652,10 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                 bool wantQr = false, wantQrNbr = false, inertia = false;
                 double resistance = 0;
                 scalar hOwn14 = 0;
+                std::vector<scalar> qs13;  // OpenFOAM 13/14 qs or Qs, per face
+                scalar qrRelax14 = 1;      // OpenFOAM 14 qrRelaxation, qrPrevious
+                std::vector<double> qrPrev14;
+                bool relax14 = false;
                 int tpLiquid = -1, tpVapour = -1;
                 const Region* sampled = nullptr;
                 for (const auto& q : regions_)
@@ -2736,6 +2765,30 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                     // `h` (wallLayersHeatTransferCoefficient), and bare
                     // thicknessLayers/kappaLayers are no longer read.
                     const bool of14 = rad && io::foundationDialect() && io::foundationBannerVersion(caseDir_) >= 14;
+                    // OpenFOAM 14 qrRelaxation (with qr or qrNbr; 13 has none).
+                    if (of14 && (wantQr || wantQrNbr) && pd.found("qrRelaxation")) {
+                        relax14 = true;
+                        qrRelax14 = static_cast<scalar>(pd.get<double>("qrRelaxation"));
+                        qrPrev14.assign(static_cast<std::size_t>(p.size), 0);
+                        if (pd.found("qrPrevious"))
+                            qrPrev14 = io::readPatchEntry(pd, "qrPrevious", 1, static_cast<std::size_t>(p.size));
+                    }
+                    if (rad && io::foundationDialect() && (pd.found("qs") || pd.found("Qs"))) {
+                        if (pd.found("qs") && pd.found("Qs"))
+                            throw std::runtime_error(where + "either qs or Qs should be specified, not both");
+                        qs13.assign(static_cast<std::size_t>(p.size), 0);
+                        if (pd.found("qs")) {
+                            const auto v = io::readPatchEntry(pd, "qs", 1, static_cast<std::size_t>(p.size));
+                            for (std::size_t k = 0; k < qs13.size(); ++k) qs13[k] = static_cast<scalar>(v[k]);
+                        } else {
+                            scalar area = 0;
+                            const auto& Sf = r.ctx->mesh().hostGeometry().faceAreas;
+                            for (label k = 0; k < p.size; ++k) area += mag(Sf[static_cast<std::size_t>(p.start + k)]);
+                            area = parallel::sum(area);
+                            const scalar Qs = static_cast<scalar>(pd.get<double>("Qs"));
+                            for (auto& v : qs13) v = Qs / area;
+                        }
+                    }
                     if (of14) {
                         hOwn14 = readFoundationContactH(pd, where);
                         if (pd.found("thicknessLayers") || pd.found("kappaLayers")) {
@@ -2784,6 +2837,15 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                 c.wantQrNbr = wantQrNbr;
                 c.thermalInertia = inertia;
                 c.hOwn = hOwn14;
+                if (relax14) {
+                    c.writeQrPrevious = wantQr;
+                    c.qrRelax = qrRelax14;
+                    c.qrPrevious.assign(std::vector<scalar>(qrPrev14.begin(), qrPrev14.end()));
+                }
+                if (!qs13.empty()) {
+                    c.qs.assign(qs13);
+                    c.qsFirst = io::foundationBannerVersion(caseDir_) < 14;
+                }
                 if (hOwn14 > 0 && inertia) io::refuse("coupledTemperature", where + "h with thermalInertia");
                 if (inertia) c.Told.resize(p.size);
                 // v2412: the wall coupled implicitly (one energy system).
@@ -2797,6 +2859,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                                                               : r.betav ? std::string("betavSolid")
                                                                         : std::string(pf.type()) + " in this region"));
                     if (wantQr || wantQrNbr) io::refuse("coupledTemperature", where + "useImplicit true with qr/qrNbr");
+                    if (!qs13.empty()) io::refuse("coupledTemperature", where + "useImplicit true with qs/Qs");
                     if (r.solid && r.thermo->settings().anisotropic)
                         io::refuse("coupledTemperature", where + "useImplicit true with an anisotropic solid");
                 }
@@ -4257,11 +4320,13 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
             c.nbrT.assign(Tf);
             c.nbrKDelta.assign(Kf);
             if (c.qrNbr) c.nbrQr.assign(Qf);
-            coupledTemperatureGatheredKernel(
-                mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), c.contactRes, c.layersInSeries,
-                c.nbrT.data(), c.nbrKDelta.data(), c.qr ? c.qr->boundary().data() : nullptr,
-                c.qrNbr ? c.nbrQr.data() : nullptr, mp.refValue().data(), mp.refGrad().data(),
-                mp.valueFraction().data(), c.baffleLayers, c.layerR, c.nbrLayerR, c.hOwn, c.hNbr);
+            coupledTemperatureGatheredKernel(mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), c.contactRes,
+                                             c.layersInSeries, c.nbrT.data(), c.nbrKDelta.data(),
+                                             c.qr ? c.qr->boundary().data() : nullptr,
+                                             c.qrNbr ? c.nbrQr.data() : nullptr, mp.refValue().data(),
+                                             mp.refGrad().data(), mp.valueFraction().data(), c.baffleLayers, c.layerR,
+                                             c.nbrLayerR, c.hOwn, c.hNbr, c.qs.size() ? c.qs.data() : nullptr,
+                                             c.qsFirst, c.qrRelax, c.qrPrevious.size() ? c.qrPrevious.data() : nullptr);
             if (c.thermalInertia) {
                 // As below (AMI is refused with thermalInertia at setup).
                 if (c.toldIndex != time_->timeIndex()) {
@@ -4336,11 +4401,13 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
                 c.nbrQr.resize(mp.size());
                 c.nbrQr.assign(Qf);
             }
-            coupledTemperatureGatheredKernel(
-                mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), c.contactRes, c.layersInSeries,
-                c.nbrT.data(), c.nbrKDelta.data(), c.qr ? c.qr->boundary().data() : nullptr,
-                c.qrNbr ? c.nbrQr.data() : nullptr, mp.refValue().data(), mp.refGrad().data(),
-                mp.valueFraction().data(), c.baffleLayers, c.layerR, c.nbrLayerR, c.hOwn, 0);
+            coupledTemperatureGatheredKernel(mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), c.contactRes,
+                                             c.layersInSeries, c.nbrT.data(), c.nbrKDelta.data(),
+                                             c.qr ? c.qr->boundary().data() : nullptr,
+                                             c.qrNbr ? c.nbrQr.data() : nullptr, mp.refValue().data(),
+                                             mp.refGrad().data(), mp.valueFraction().data(), c.baffleLayers, c.layerR,
+                                             c.nbrLayerR, c.hOwn, 0, c.qs.size() ? c.qs.data() : nullptr, c.qsFirst,
+                                             c.qrRelax, c.qrPrevious.size() ? c.qrPrevious.data() : nullptr);
             continue;
         }
         if (mp.size() == 0) continue;
@@ -4351,7 +4418,8 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
                                  Tn.boundary().data(), c.nbrFace.data(), c.qr ? c.qr->boundary().data() : nullptr,
                                  c.qrNbr ? c.qrNbr->boundary().data() : nullptr, mp.refValue().data(),
                                  mp.refGrad().data(), mp.valueFraction().data(), c.baffleLayers, c.layerR, c.nbrLayerR,
-                                 c.hOwn, c.hNbr);
+                                 c.hOwn, c.hNbr, c.qs.size() ? c.qs.data() : nullptr, c.qsFirst, c.qrRelax,
+                                 c.qrPrevious.size() ? c.qrPrevious.data() : nullptr);
         if (c.thermalInertia) {
             // The wall temperature of the previous time step.
             if (c.toldIndex != time_->timeIndex()) {
@@ -5187,6 +5255,24 @@ void ChtMultiRegionSolver::write() {
     case_->setTimePrecision(time_->control().timePrecision);
     for (auto& rp : regions_) {
         Region& r = *rp;
+        // OpenFOAM 14 coupledTemperature with qrRelaxation writes the
+        // relaxed flux (qrPrevious) for a restart.
+        for (const Coupling& c : r.couplings) {
+            if (!c.writeQrPrevious || !r.thermo) continue;
+            const std::vector<scalar> v = c.qrPrevious.toHost();
+            std::ostringstream os;
+            os.precision(std::max(1, case_->control().writePrecision));
+            bool uniform = !v.empty();
+            for (scalar x : v) uniform = uniform && x == v.front();
+            if (uniform) {
+                os << "uniform " << v.front();
+            } else {
+                os << "nonuniform List<scalar> " << v.size() << "(";
+                for (std::size_t k = 0; k < v.size(); ++k) os << (k ? " " : "") << v[k];
+                os << ")";
+            }
+            r.thermo->TdataMutable().patches[static_cast<std::size_t>(c.patch)].dict.setText("qrPrevious", os.str());
+        }
         if (r.cs) r.cs->setTimePrecision(time_->control().timePrecision);
         if (r.fluid) {
             r.fluid->writeFieldsRho();
