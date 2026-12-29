@@ -286,6 +286,28 @@ void BXiProgress13::write() {
     f.endRow();
 }
 
+BXiQdot14::BXiQdot14(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (!host_.context().registry().scalarField("bXiQdot"))
+        throw std::runtime_error(dict.path() +
+                                 ": bXiQdot needs OpenFOAM 14's XiFluid (the unburnt and burnt gas thermophysical models)");
+}
+
+void BXiQdot14::write() {
+    const fv::volScalarField& q = *host_.context().registry().scalarField("bXiQdot");
+    const std::vector<scalar> v = q.internal().toHost();
+    io::FieldData d;
+    d.name = "bXiQdot";
+    d.className = "volScalarField::Internal";
+    d.nComponents = 1;
+    d.dimensions.exponents = {1, -1, -3, 0, 0, 0, 0};
+    d.internalUniform = !v.empty();
+    for (std::size_t c = 1; c < v.size() && d.internalUniform; ++c) d.internalUniform = v[c] == v[0];
+    for (std::size_t c = 0; c < (d.internalUniform ? std::min<std::size_t>(v.size(), 1) : v.size()); ++c)
+        d.internal.push_back(double(v[c]));
+    writeField(d);
+}
+
 Qdot13::Qdot13(Host& host, std::string name, const io::Dictionary& dict) : FunctionObject(host, std::move(name), dict) {
     // phase: the reacting phase's Qdot.<phase> (multiphaseEuler)
     if (dict.found("phase")) field_ = "Qdot." + dict.get<std::string>("phase");

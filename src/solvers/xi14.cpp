@@ -743,6 +743,11 @@ void XiSolver::readFoundation14() {
     if (xiModel14_ == 2) ctx_->registry().add(*Xi_);
     correctXi14();
     St_ = std::make_unique<fv::volScalarField>(calcField14(ctx, "St"));
+    bSource14_ = std::make_unique<fv::volScalarField>(ctx, "bSource", scalar(0), "calculated");
+    bXiQdot14_ = std::make_unique<fv::volScalarField>(ctx, "bXiQdot", scalar(0), "calculated");
+    ctx_->registry().add(*bSource14_);
+    ctx_->registry().setModelSource("bSource", {1, -3, -1, 0, 0, 0, 0});
+    ctx_->registry().add(*bXiQdot14_);
     alphaPhiu14_ = std::make_unique<fv::surfaceScalarField>(ctx, "alphaPhi.u", scalar(0));
     alphaPhib14_ = std::make_unique<fv::surfaceScalarField>(ctx, "alphaPhi.b", scalar(0));
     linalg::copy(alphaPhiu14_->values().span(), phi_->values().cspan());
@@ -1185,7 +1190,26 @@ void XiSolver::burn14(bool finalIter) {
     }
     solveH14(true, finalIter, bStab, bSource);
     solveH14(false, finalIter, cStab, bSource);
+    storeBSource14(&bSource);
     profileMark("b equation");
+}
+
+void XiSolver::storeBSource14(const Array<scalar>* bSource) {
+    // Before ignition OpenFOAM 14 registers a zero bSource.
+    const label nc = ctx_->nCells();
+    scalar* os = bSource14_->internal().data();
+    scalar* oq = bXiQdot14_->internal().data();
+    if (!bSource) {
+        linalg::fill(bSource14_->internal().span(), scalar(0));
+        linalg::fill(bXiQdot14_->internal().span(), scalar(0));
+        return;
+    }
+    const scalar dhf = formationEnthalpy14(bThermo14_->properties()) - formationEnthalpy14(uThermo14_->properties());
+    const scalar* s = bSource->data();
+    parallel_for(nc, VELA_LAMBDA(label c) {
+        os[c] = s[c];
+        oq[c] = s[c] * dhf;
+    });
 }
 
 void XiSolver::thermophysicalPredictor14(bool finalIter) {
@@ -1209,6 +1233,7 @@ void XiSolver::thermophysicalPredictor14(bool finalIter) {
         Array<scalar> zero(ctx_->nCells());
         linalg::fill(zero.span(), scalar(0));
         solveH14(true, finalIter, zero, zero);
+        storeBSource14(nullptr);
         thermo_->correct();
         updateAlphaUb14();
         return;

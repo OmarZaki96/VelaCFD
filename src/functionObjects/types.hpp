@@ -2934,6 +2934,17 @@ private:
     bool headerWritten_ = false;
 };
 
+// OpenFOAM 14 bXiQdot: the b-Xi heat release rate bSource (hf_b - hf_u),
+// a volScalarField::Internal written as bXiQdot at write times. The XiFluid
+// solver keeps the field (of the last corrector).
+class BXiQdot14 : public FunctionObject {
+public:
+    BXiQdot14(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "bXiQdot"; }
+    void execute() override {}
+    void write() override;
+};
+
 // OpenFOAM 13 layerAverage: volume averages of fields over the cell layers
 // extruded from patches (a layer is a cell entered by the face opposite the
 // one its predecessor was entered by), written at write times as a raw set

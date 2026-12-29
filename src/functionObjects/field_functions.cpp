@@ -3119,6 +3119,12 @@ void DerivedField::write() {
 WriteObjects::WriteObjects(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     objects_ = dict.get<std::vector<std::string>>("objects");
+    // OpenFOAM Foundation #includeFunc writeObjects(a, b) sets field/fields
+    // from its arguments beside objects; writeObjects ignores them.
+    if (io::foundationDialect()) {
+        (void)dict.findEntry("field");
+        (void)dict.findEntry("fields");
+    }
     const std::string opt = dict.getOrDefault<std::string>("writeOption", "anyWrite");
     if (opt != "anyWrite" && opt != "autoWrite") {
         io::notices().approximated(dict.sourceName(), "functions/" + name_ + "/writeOption",

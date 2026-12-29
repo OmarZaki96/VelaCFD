@@ -228,6 +228,11 @@ protected:
     std::unique_ptr<fv::surfaceScalarField> alphaPhiu14_, alphaPhib14_;
     Array<scalar> alphau14_, alphab14_;  // cells
     TimeLevels<scalar> b0_14_, hu0_14_, hb0_14_;
+    // The b-equation source (OpenFOAM 14's registered bSource) and the heat
+    // release rate bSource (hf_b - hf_u) that the bXiQdot function object
+    // writes, both of the last corrector.
+    std::unique_ptr<fv::volScalarField> bSource14_, bXiQdot14_;
+    void storeBSource14(const Array<scalar>* bSource);
 };
 
 // XiDyMFoam: XiFoam on a moving mesh.

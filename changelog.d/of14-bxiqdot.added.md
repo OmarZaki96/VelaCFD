@@ -1,0 +1,1 @@
+- OpenFOAM 14 XiFluid cases run with the `bXiQdot` function object (the b-Xi heat release rate) and `writeObjects(bSource)`, written as OpenFOAM 14 writes them. The XiFluid `1D` and `1Dlaminar` tutorials now run with `-strict`.

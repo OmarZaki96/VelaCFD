@@ -45,6 +45,9 @@ TOL=${VELA_OF14_XIFLUID_TOL:-1e-8}
 END=6e-05
 NAMES="U p T.u T.b b rho"
 RASNAMES="alphat.u alphat.b"
+# The flame's function objects: writeObjects(bSource) (written as
+# tmp<bSource>) and bXiQdot, the heat release rate.
+QNAMES="bXiQdot tmp<bSource>"
 KEND=3.2e-05
 KNAMES="U p T.u T.b b rho Xi k epsilon nut alphat.u alphat.b"
 
@@ -122,6 +125,11 @@ startFrom startTime; startTime 0; stopAt endTime; endTime $END; deltaT 1e-05;
 writeControl timeStep; writeInterval 6; purgeWrite 0;
 writeFormat ascii; writePrecision 17; writeCompression off;
 timeFormat general; timePrecision 6; runTimeModifiable false; adjustTimeStep no;
+functions
+{
+    #includeFunc writeObjects(bSource)
+    #includeFunc bXiQdot
+}
 END_OF_DICT
     } > "$c/system/controlDict"
     { header dictionary fvSchemes
@@ -423,7 +431,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     setUp "$WORK/ref"
     (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
         { tail -n 20 "$WORK"/ref/log.*; echo "OpenFOAM failed"; exit 1; }
-    for f in $NAMES; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$DATA/$f.gz"; done
+    for f in $NAMES $QNAMES; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$DATA/$f.gz"; done
     setUp "$WORK/refRas" ras
     (cd "$WORK/refRas" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
         { tail -n 20 "$WORK"/refRas/log.*; echo "OpenFOAM failed (ras)"; exit 1; }
@@ -444,7 +452,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
 fi
 
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
-for f in $NAMES; do [ -s "$DATA/$f.gz" ] || { echo "missing reference $DATA/$f.gz"; exit 1; }; done
+for f in $NAMES $QNAMES; do [ -s "$DATA/$f.gz" ] || { echo "missing reference $DATA/$f.gz"; exit 1; }; done
 for f in $NAMES $RASNAMES; do [ -s "$DATA/ras/$f.gz" ] || { echo "missing reference $DATA/ras/$f.gz"; exit 1; }; done
 for d in kernel kernelRP; do
     for f in $KNAMES; do [ -s "$DATA/$d/$f.gz" ] || { echo "missing reference $DATA/$d/$f.gz"; exit 1; }; done
@@ -457,14 +465,14 @@ runVela() {  # dir
 
 r="$WORK/reference/$END"
 rm -rf "$WORK/reference"; mkdir -p "$r"
-for f in $NAMES; do gunzip -c "$DATA/$f.gz" > "$r/$f"; done
+for f in $NAMES $QNAMES; do gunzip -c "$DATA/$f.gz" > "$r/$f"; done
 
 fail=0
 setUp "$WORK/flame"
 runVela "$WORK/flame"
 grep -q "OpenFOAM 14 XiFluid" "$WORK/flame/log.vela" || { echo "FAIL: not run as OpenFOAM 14 XiFluid"; fail=1; }
 # shellcheck disable=SC2086
-if python3 "$FIELDS" "$WORK/flame/$END" "$r" "$TOL" $NAMES; then echo "PASS flame"; else echo "FAIL flame"; fail=1; fi
+if python3 "$FIELDS" "$WORK/flame/$END" "$r" "$TOL" $NAMES $QNAMES; then echo "PASS flame"; else echo "FAIL flame"; fail=1; fi
 
 rr="$WORK/referenceRas/$END"
 rm -rf "$WORK/referenceRas"; mkdir -p "$rr"
