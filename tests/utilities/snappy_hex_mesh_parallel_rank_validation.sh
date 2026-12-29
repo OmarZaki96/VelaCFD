@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# `mpirun vela snappyHexMesh -parallel` castellating per rank, as OpenFOAM
+# v2412's parallel snappyHexMesh does: each rank refines its own processor
+# mesh (processor faces split from both sides, regions and face-cell waves
+# across the processors), the mesh is rebalanced during refinement when
+# maxLoadUnbalance asks for it (weights 1 + 7 per cell to refine, before
+# the refinement once a rank holds maxLocalCells) and at the end ("Doing
+# final balancing"), with fvMeshDistribute's numbering. Synthetic case: a
+# 2 m box (10 cells a side) around a sphere "ball" refined to level 2,
+# castellatedMesh only. Cases (processors, method, settings):
+#   nb     2, hierarchical (2 1 1), maxLoadUnbalance 10: final balancing only
+#   bal    2, hierarchical (2 1 1), maxLoadUnbalance 0.10: one rebalance
+#   h4     4, hierarchical (2 2 1), defaults (rebalance every iteration)
+#   s3     3, simple (3 1 1), defaults
+#   local  4, hierarchical (1 2 2), maxLocalCells 1500 (balance, then refine)
+#   fsb    4, hierarchical (2 2 1), 12 cells a side: a free-standing baffle
+#          merged (its edge counts and the counts summed over the processors)
+# The log from "Create time" on (timings masked) and every polyMesh file of
+# every processor (from the FoamFile line) must be identical to OpenFOAM
+# v2412's (tests/utilities/data/snappyHexMeshParallelRank2412).
+# Must-fail control: "bal" meshed by the serial approximation
+# (VELA_SNAPPY_PARALLEL_SERIAL=1: the serial mesher, decomposed again) must
+# FAIL.
+# MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
+#
+# Usage: tests/utilities/snappy_hex_mesh_parallel_rank_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "snappy_hex_mesh_parallel_rank_validation.sh: failed at line $LINENO" >&2' ERR
+
+BUILD=$(cd "${1:?usage: snappy_hex_mesh_parallel_rank_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+VELA=$BUILD/vela
+[ -x "$VELA" ] || { echo "missing $VELA"; exit 1; }
+HERE=$(cd "$(dirname "$0")" && pwd)
+REF=$HERE/data/snappyHexMeshParallelRank2412
+export VELA_SOLVER_SELECTION=exact
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+CASES="nb bal h4 s3 local fsb"
+
+header() {  # object
+    printf '%s\n' '/*--------------------------------*- C++ -*----------------------------------*\' \
+        '|  \\    /   O peration     | Version:  v2412                                 |' \
+        '\*---------------------------------------------------------------------------*/'
+    printf 'FoamFile\n{\n    version 2.0;\n    format ascii;\n    class dictionary;\n    object %s;\n}\n' "$1"
+}
+
+make_case() {  # dir, processors, method, n, castellation settings [, cells a side]
+    local d=$1
+    rm -rf "$d" && mkdir -p "$d/system" "$d/constant"
+    { header controlDict; cat << 'E'
+application snappyHexMesh; startFrom startTime; startTime 0; stopAt endTime; endTime 1; deltaT 1;
+writeControl timeStep; writeInterval 1; writeFormat ascii; writePrecision 12; timeFormat general; timePrecision 6;
+E
+    } > "$d/system/controlDict"
+    { header fvSchemes; cat << 'E'
+ddtSchemes { default steadyState; } gradSchemes { default Gauss linear; } divSchemes { default none; }
+laplacianSchemes { default Gauss linear corrected; } interpolationSchemes { default linear; } snGradSchemes { default corrected; }
+E
+    } > "$d/system/fvSchemes"
+    { header fvSolution; } > "$d/system/fvSolution"
+    { header decomposeParDict; echo "numberOfSubdomains $2; method $3; coeffs { n ($4); }"; } > "$d/system/decomposeParDict"
+    local n=${6:-10}
+    { header blockMeshDict; cat << E
+vertices ((-1 -1 -1) (1 -1 -1) (1 1 -1) (-1 1 -1) (-1 -1 1) (1 -1 1) (1 1 1) (-1 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) ($n $n $n) simpleGrading (1 1 1));
+boundary ( walls { type wall; faces ((0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2) (0 3 2 1) (4 5 6 7)); } );
+E
+    } > "$d/system/blockMeshDict"
+    { header snappyHexMeshDict; cat << E
+castellatedMesh true; snap false; addLayers false;
+geometry { ball { type sphere; centre (0.13 0.07 0.05); radius 0.55; } }
+castellatedMeshControls
+{
+    $5
+    nCellsBetweenLevels 2; features ();
+    refinementSurfaces { ball { level (2 2); } }
+    resolveFeatureAngle 30; refinementRegions { }
+    locationInMesh (0.91 0.93 0.97); allowFreeStandingZoneFaces true;
+}
+snapControls { nSmoothPatch 3; tolerance 2.0; nSolveIter 30; nRelaxIter 5; }
+addLayersControls { relativeSizes true; layers { } expansionRatio 1.0; finalLayerThickness 0.3; minThickness 0.1; nGrow 0;
+    featureAngle 60; nRelaxIter 3; nSmoothSurfaceNormals 1; nSmoothNormals 3; nSmoothThickness 10;
+    maxFaceThicknessRatio 0.5; maxThicknessToMedialRatio 0.3; minMedialAxisAngle 90; nBufferCellsNoExtrude 0;
+    nLayerIter 50; }
+meshQualityControls { maxNonOrtho 65; maxBoundarySkewness 20; maxInternalSkewness 4; maxConcave 80; minVol 1e-13;
+    minTetQuality 1e-30; minArea -1; minTwist 0.02; minDeterminant 0.001; minFaceWeight 0.02; minVolRatio 0.01;
+    minTriangleTwist -1; nSmoothScale 4; errorReduction 0.75; }
+mergeTolerance 1e-6;
+E
+    } > "$d/system/snappyHexMeshDict"
+}
+
+LIMITS="maxLocalCells 100000; maxGlobalCells 2000000; minRefinementCells 0;"
+setup() {  # case -> its directory, made
+    local d=$WORK/$1
+    case $1 in
+        nb) make_case "$d" 2 hierarchical "2 1 1" "$LIMITS maxLoadUnbalance 10;" ;;
+        bal | control) make_case "$d" 2 hierarchical "2 1 1" "$LIMITS maxLoadUnbalance 0.10;" ;;
+        h4) make_case "$d" 4 hierarchical "2 2 1" "$LIMITS" ;;
+        s3) make_case "$d" 3 simple "3 1 1" "$LIMITS" ;;
+        fsb) make_case "$d" 4 hierarchical "2 2 1" "$LIMITS" 12 ;;
+        local) make_case "$d" 4 hierarchical "1 2 2" "maxLocalCells 1500; maxGlobalCells 2000000; minRefinementCells 0;" ;;
+    esac
+}
+nprocs() { sed -n 's/^numberOfSubdomains \([0-9]*\);.*/\1/p' "$1/system/decomposeParDict"; }
+
+logpart() {  # log -> from "Create time", timings and the case path masked
+    local dir
+    dir=$(cd "$(dirname "$1")" && pwd)
+    sed -n '/^Create time/,$p' "$1" | sed "s|$dir|CASE|g" |
+        sed -E 's/ in = [0-9.e+-]+ s(\.?)$/ in = T s\1/; s/^(ExecutionTime|ClockTime|TotalTime) = .*/\1 = T/'
+}
+outputs() {  # case dir -> the processor polyMesh files (relative)
+    (cd "$1" && find processor*/constant/polyMesh -type f | sort)
+}
+body() { sed -n '/^FoamFile/,$p' "$1"; }
+run() {  # tools prefix ("" for OpenFOAM), case dir
+    (cd "$2" && ${1}blockMesh > log.blockMesh 2>&1 && ${1}decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np "$(nprocs "$2")" ${1}snappyHexMesh -parallel -overwrite > log.snappyHexMesh 2>&1)
+}
+
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    command -v snappyHexMesh > /dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
+    rm -rf "$REF" && mkdir -p "$REF"
+    for c in $CASES; do
+        setup "$c"
+        d=$WORK/$c R=$REF/$c
+        mkdir -p "$R"
+        run "" "$d" || { echo "OpenFOAM failed"; tail -5 "$d/log.snappyHexMesh"; exit 1; }
+        logpart "$d/log.snappyHexMesh" | gzip -9n > "$R/log.gz"
+        outputs "$d" > "$R/files"
+        while read -r f; do
+            mkdir -p "$R/$(dirname "$f")"
+            body "$d/$f" | gzip -9n > "$R/$f.gz"
+        done < "$R/files"
+    done
+    echo "reference written to $REF"
+    exit 0
+fi
+
+compare() {  # case dir, reference case
+    local r=0 f R=$REF/$2
+    cmp -s <(gunzip -c "$R/log.gz") <(logpart "$1/log.snappyHexMesh") ||
+        { echo "  log differs:"; diff <(gunzip -c "$R/log.gz") <(logpart "$1/log.snappyHexMesh") | head -6; r=1; }
+    cmp -s "$R/files" <(outputs "$1") || { echo "  written files differ"; r=1; }
+    while read -r f; do
+        cmp -s <(gunzip -c "$R/$f.gz") <(body "$1/$f" 2> /dev/null) || { echo "  $f differs"; r=1; }
+    done < "$R/files"
+    return $r
+}
+
+V="$BUILD/vela "
+fail=0
+for c in $CASES; do
+    setup "$c"
+    if run "$V" "$WORK/$c" && compare "$WORK/$c" "$c"; then
+        echo "PASS $c"
+    else
+        echo "FAIL $c"; tail -3 "$WORK/$c/log.snappyHexMesh"; fail=1
+    fi
+done
+setup control
+if VELA_SNAPPY_PARALLEL_SERIAL=1 run "$V" "$WORK/control" && compare "$WORK/control" bal > /dev/null; then
+    echo "FAIL control (the serial approximation) matched"; fail=1
+else
+    echo "control (the serial approximation) FAILED as expected"
+fi
+[ $fail = 0 ] && echo "snappyHexMeshParallelRank2412 validation PASSED" ||
+    { echo "snappyHexMeshParallelRank2412 validation FAILED"; exit 1; }

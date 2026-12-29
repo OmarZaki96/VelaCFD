@@ -38,6 +38,7 @@
 #include <stdexcept>
 
 #include "field_files.hpp"
+#include "snappy_parallel.hpp"
 #include "tri_surface_io.hpp"
 #include "vela/lagrangian/random.hpp"
 #include "vela/utilities/topo_sources.hpp"
@@ -1492,5 +1493,27 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
     }
     return out;
 }
+
+// (declared in snappy_parallel.hpp) The divisions, order and rotated cell
+// centres a geometric method (simple, hierarchical) works on, and simple's
+// weighted split (simpleGeomDecomp::decomposeOneProc with weights).
+namespace snappy_par {
+GeomSetup geomSetup(const io::Dictionary& dict, const std::string& method, const std::vector<Vec3>& centres,
+                    int nProcs) {
+    const io::Dictionary* c = methodCoeffs(dict, method);
+    if (!c) throw std::runtime_error(dict.path() + ": " + method + " needs coeffs { n (nx ny nz); }");
+    GeomSetup g;
+    g.n = readN(*c, nProcs, method);
+    g.order = c->getOrDefault<std::string>("order", "xyz");
+    if (g.order.size() != 3 || !std::is_permutation(g.order.begin(), g.order.end(), std::string("xyz").begin()))
+        throw std::runtime_error(c->path() + "/order: " + g.order + " (a permutation of xyz)");
+    g.points = rotated(centres, c->getOrDefault<double>("delta", 0.001));
+    return g;
+}
+std::vector<label> simpleWeightedSplit(const std::vector<std::array<double, 3>>& pts, const std::vector<double>& w,
+                                       const std::array<label, 3>& n) {
+    return simpleWeighted(pts, w, n);
+}
+}  // namespace snappy_par
 
 }  // namespace vela::utilities

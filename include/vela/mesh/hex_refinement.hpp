@@ -178,6 +178,23 @@ public:
         faceSync_ = std::move(f);
     }
 
+    // Processor patches (snappyHexMesh -parallel): the other side of a
+    // face is on another rank. Before a refine(), the caller names the
+    // boundary faces and the edges (point pairs) of the current mesh that
+    // the other side splits (hexRef8 syncs them across coupled patches);
+    // they are split as well, the faces of unrefined cells emitted in
+    // their parts. Used by the next refine() only.
+    void setExternalPatches(std::vector<char> isExternal) { externalPatch_ = std::move(isExternal); }
+    void setExternalSplits(std::vector<label> faces, std::vector<std::pair<label, label>> edges) {
+        extFaces_ = std::move(faces);
+        extEdges_ = std::move(edges);
+    }
+    // Takes over the face order of `m`, the current mesh with boundary
+    // faces permuted within their patches (oldOfNew: per face of m its
+    // face here) and rotated (processorPolyPatch::order on the neighbour
+    // side), so later refinements number from it.
+    void adoptFaceOrder(const PolyMesh& m, const std::vector<label>& oldOfNew);
+
     // Cells on the two sides of each coupled (cyclic) face pair of the
     // current mesh.
     void forCoupledCells(const std::function<void(label, label)>& f) const;
@@ -294,6 +311,9 @@ private:
     // coupling.
     EdgeSync edgeSync_;
     FaceSync faceSync_;
+    std::vector<char> externalPatch_;
+    std::vector<label> extFaces_;
+    std::vector<std::pair<label, label>> extEdges_;
     std::vector<std::pair<label, label>> couples_;
     std::vector<label> couplePartnerPatch_;          // per patch: its partner (-1)
     std::unordered_map<label, label> pointPartner_;  // coupled points, both ways

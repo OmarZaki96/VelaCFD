@@ -3079,6 +3079,13 @@ script = "tests/utilities/snappy_hex_mesh_parallel_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "snappyHexMeshParallelRank2412"
+title = "snappyHexMesh -parallel castellating on each processor (parallel refinement, load balancing and final balancing with fvMeshDistribute's numbering), hierarchical and simple, against OpenFOAM v2412's processor meshes and log"
+shard = "utilities"
+script = "tests/utilities/snappy_hex_mesh_parallel_rank_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "mergedCaseParallel13"
 title = "createBaffles, splitBaffles and splitMeshRegions -parallel on an OpenFOAM 13 case (the serial utility on the merged mesh, each cell kept on its processor) against the serial route"
 shard = "utilities"

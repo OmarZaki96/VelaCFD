@@ -306,8 +306,10 @@ HexRefinement::HexRefinement(const PolyMesh& mesh, const std::vector<label>& cel
     if (pointLevel.size() != mesh.points.size())
         throw std::runtime_error("pointLevel has " + std::to_string(pointLevel.size()) + " entries for " +
                                  std::to_string(mesh.points.size()) + " points");
+    // (Processor patches are boundaries here: snappyHexMesh -parallel
+    // restarts the engine on each rank's balanced mesh.)
     for (const Patch& p : mesh.patches) {
-        if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "processor")
+        if (p.type == "cyclic" || p.type == "cyclicAMI")
             throw std::runtime_error("patch " + p.name + ": coupled patches are not supported");
     }
     // A face's corners: its points of level <= the finer of its cells
@@ -321,6 +323,15 @@ HexRefinement::HexRefinement(const PolyMesh& mesh, const std::vector<label>& cel
         const label* v = mesh.face(f);
         for (label k = 0; k < mesh.faceSize(f); ++k)
             if (pointLevel[v[k]] <= lev) corners.push_back(v[k]);
+        if (corners.size() != 4 && f >= nInt) {
+            // A boundary face that is a part of its cell's split face: a
+            // processor face whose cell across is one level finer, or a face
+            // left by removing such a cell (its corners are those of the
+            // finer level).
+            corners.clear();
+            for (label k = 0; k < mesh.faceSize(f); ++k)
+                if (pointLevel[v[k]] <= lev + 1) corners.push_back(v[k]);
+        }
         if (corners.size() != 4)
             throw std::runtime_error("face " + std::to_string(f) + " has " + std::to_string(corners.size()) +
                                      " anchor points (cells next to it are protected from refinement)");
@@ -647,6 +658,25 @@ std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
         }
         if (ch != faceChildren_.end() && used(ch->second[0])) continue;  // the finer side emits
         if (bp != boundaryPatch_.end()) {
+            // A processor face split by the other side: its parts.
+            if (ch != faceChildren_.end() && static_cast<std::size_t>(bp->second) < externalPatch_.size() &&
+                externalPatch_[static_cast<std::size_t>(bp->second)]) {
+                // (each part in its own patch: removing cells may have
+                // exposed some of them)
+                faceCorners(c, lf, corners);
+                const label fm = faceMid_.at(key);
+                for (int i = 0; i < 4; ++i) {
+                    const label p = corners[static_cast<std::size_t>(i)],
+                                q = corners[static_cast<std::size_t>((i + 1) % 4)],
+                                r = corners[static_cast<std::size_t>((i + 3) % 4)];
+                    const Key sub = sortedKey(p, edgeMid_.at(edgeKey(p, q)), fm, edgeMid_.at(edgeKey(r, p)));
+                    if (used(sub)) continue;
+                    const auto sp = boundaryPatch_.find(sub);
+                    faces.push_back(
+                        {c, -1, sp == boundaryPatch_.end() ? bp->second : sp->second, c, -2 - (4 * lf + i), false});
+                }
+                continue;
+            }
             // A coupled face whose partner is split: its parts.
             if (ch != faceChildren_.end() && couplePartnerPatch_[static_cast<std::size_t>(bp->second)] >= 0) {
                 Key pk;
@@ -951,6 +981,31 @@ void HexRefinement::adoptFaceStarts(const PolyMesh& m) {
         if (!same) throw std::runtime_error("hex refinement: adoptFaceStarts on a different face");
     }
     mesh_.faceVertices = m.faceVertices;
+}
+
+void HexRefinement::adoptFaceOrder(const PolyMesh& m, const std::vector<label>& oldOfNew) {
+    if (m.nFaces() != mesh_.nFaces() || oldOfNew.size() != static_cast<std::size_t>(m.nFaces()) ||
+        m.nInternalFaces() != mesh_.nInternalFaces())
+        throw std::runtime_error("hex refinement: adoptFaceOrder on a different mesh");
+    std::vector<label> newOfOld(oldOfNew.size(), -1);
+    for (label f = 0; f < m.nFaces(); ++f) {
+        const label o = oldOfNew[static_cast<std::size_t>(f)];
+        const label n = m.faceSize(f);
+        if (o < 0 || o >= mesh_.nFaces() || mesh_.faceSize(o) != n || mesh_.owner[o] != m.owner[f])
+            throw std::runtime_error("hex refinement: adoptFaceOrder on a different face");
+        const label* a = m.face(f);
+        const label* b = mesh_.face(o);
+        const label* it = std::find(b, b + n, a[0]);
+        const label k = static_cast<label>(it - b);
+        bool same = k < n;
+        for (label i = 0; same && i < n; ++i) same = a[i] == b[(i + k) % n];
+        if (!same) throw std::runtime_error("hex refinement: adoptFaceOrder on a different face");
+        newOfOld[static_cast<std::size_t>(o)] = f;
+    }
+    for (auto& entry : meshFace_) entry.second = newOfOld[static_cast<std::size_t>(entry.second)];
+    mesh_.faceVertices = m.faceVertices;
+    mesh_.faceOffsets = m.faceOffsets;
+    mesh_.owner = m.owner;
 }
 
 void HexRefinement::removeCells(const PolyMesh& m, const std::vector<label>& cellMap,
@@ -1332,6 +1387,39 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
         }
         for (const auto& [p, q, level] : extra) wantEdge(p, q, level);
     }
+    // Splits the other side of processor faces wants.
+    std::vector<std::pair<label, Key>> extFaceKeys;  // old face, key
+    if (!extFaces_.empty()) {
+        std::unordered_map<label, Key> keyOfFace;
+        std::unordered_set<label> want(extFaces_.begin(), extFaces_.end());
+        for (const auto& [k, f] : oldFace)
+            if (want.count(f)) keyOfFace.emplace(f, k);
+        for (label f : extFaces_) {
+            const auto it = keyOfFace.find(f);
+            if (it == keyOfFace.end()) throw std::runtime_error("hex refinement: external split of an unknown face");
+            const Key& k = it->second;
+            std::vector<label> cc;
+            const label* v = mesh_.face(f);
+            for (label i = 0; i < mesh_.faceSize(f); ++i)
+                if (std::find(k.begin(), k.end(), v[i]) != k.end()) cc.push_back(v[i]);
+            if (cc.size() != 4) throw std::runtime_error("hex refinement: external split of a face without 4 corners");
+            label anchorLevel = 0;
+            for (label q : cc) anchorLevel = std::max(anchorLevel, pointLevel_[static_cast<std::size_t>(q)]);
+            wantFace(k, anchorLevel + 1);
+            for (int i = 0; i < 4; ++i) {
+                const label a = cc[static_cast<std::size_t>(i)], b = cc[static_cast<std::size_t>((i + 1) % 4)];
+                wantEdge(
+                    a, b,
+                    std::max(pointLevel_[static_cast<std::size_t>(a)], pointLevel_[static_cast<std::size_t>(b)]) + 1);
+            }
+            extFaceKeys.emplace_back(f, k);
+        }
+    }
+    for (const auto& [a, b] : extEdges_)
+        wantEdge(a, b,
+                 std::max(pointLevel_[static_cast<std::size_t>(a)], pointLevel_[static_cast<std::size_t>(b)]) + 1);
+    extFaces_.clear();
+    extEdges_.clear();
     // Positions of the new points (synced across couplings when asked).
     std::unordered_map<std::uint64_t, Vec3> edgePos;
     for (const auto& [e, level] : newEdges) {
@@ -1522,6 +1610,29 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
         const label patch = boundaryPatch_.at(pk);
         for (const Key& ps : psubs) {
             faceParent_[ps] = pk;
+            boundaryPatch_[ps] = patch;
+        }
+    }
+
+    // The parts of the processor faces split by the other side.
+    for (const auto& [f, k] : extFaceKeys) {
+        if (faceChildren_.count(k)) continue;
+        std::vector<label> cc;
+        const label* v = mesh_.face(f);
+        for (label i = 0; i < mesh_.faceSize(f); ++i)
+            if (std::find(k.begin(), k.end(), v[i]) != k.end()) cc.push_back(v[i]);
+        const label fm = faceMid_.at(k);
+        std::array<Key, 4> subs{};
+        for (int i = 0; i < 4; ++i) {
+            const label p = cc[static_cast<std::size_t>(i)], q = cc[static_cast<std::size_t>((i + 1) % 4)],
+                        r = cc[static_cast<std::size_t>((i + 3) % 4)];
+            subs[static_cast<std::size_t>(i)] =
+                sortedKey(p, edgeMid_.at(edgeKey(p, q)), fm, edgeMid_.at(edgeKey(r, p)));
+        }
+        faceChildren_[k] = subs;
+        const label patch = boundaryPatch_.at(k);
+        for (const Key& ps : subs) {
+            faceParent_[ps] = k;
             boundaryPatch_[ps] = patch;
         }
     }
