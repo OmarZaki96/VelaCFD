@@ -26,6 +26,11 @@
 # departs from its serial run after the second refinement; on the tutorial
 # mesh Vela's 2- and 4-processor runs match OpenFOAM 13's serial run to
 # 1e-8 over 5 steps.)
+# The same case in OpenFOAM 14's form (a Version 14 banner, `type
+# rigidBodyMotion` with an `exterior`, no pointDisplacement) is run on 2
+# processors against its own serial run: OpenFOAM 14 maps one weight list
+# per body and the exterior through each change, and each processor takes
+# its part of every list.
 # Must-fail control: the decomposed run with the body 0.1% heavier.
 # Skipped where mpirun is missing.
 #
@@ -63,6 +68,27 @@ setUp() {  # dir
     for f in "$DATA"/case/0/*.gz; do gunzip -c "$f" > "$1/0/$(basename "$f" .gz)"; done
     printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
         'numberOfSubdomains 2;' 'method simple;' 'simpleCoeffs { n (2 1 1); }' > "$1/system/decomposeParDict"
+}
+
+# OpenFOAM 14's form of the case (setUp first).
+toOF14() {  # dir
+    sed -i 's/Version:  13/Version:  14/' "$1/system/controlDict"
+    grep -q "Version:  14" "$1/system/controlDict"
+    rm -f "$1/0/pointDisplacement"
+    python3 - "$1/constant/dynamicMeshDict" <<'PYEOF'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s, n = re.subn(r"type\s+motionSolver;(.*?)motionSolver\s+rigidBodyMotion;\s*rigidBodyMotionCoeffs\s*\{",
+               r"type rigidBodyMotion;\1", s, count=1, flags=re.S)
+assert n == 1
+s, n = re.subn(r"accelerationRelaxation\s+0\.7;",
+               "accelerationRelaxation 0.7;\n    exterior { innerDistance 0.05; outerDistance 0.35; }", s, count=1)
+assert n == 1
+s, n = re.subn(r"\}\s*\}\s*\n(\s*\n)*topoChanger", "}\n\ntopoChanger", s, count=1)
+assert n == 1
+open(p, "w").write(s)
+PYEOF
 }
 
 history() {  # log
@@ -142,6 +168,25 @@ if compareAll "$WORK/parallel"; then
     echo "PASS floatingObject on 2 processors ($(wc -l < "$DATA/changes.txt") mesh changes)"
 else
     echo "FAIL floatingObject on 2 processors"; fail=1
+fi
+
+for c in serial14 parallel14; do
+    setUp "$WORK/$c"
+    toOF14 "$WORK/$c"
+done
+runSerial "$WORK/serial14"
+runParallel "$WORK/parallel14"
+ok=0
+for t in $TIMES; do
+    for p in 0 1; do
+        # shellcheck disable=SC2086
+        python3 "$COMPARE" --part "$WORK/parallel14/processor$p" "$t" "$WORK/serial14" "$t" "$TOL" $FIELDS || ok=1
+    done
+done
+if [ "$ok" = 0 ] && grep -q "^Refined " "$WORK/serial14/log.vela"; then
+    echo "PASS OpenFOAM 14 floatingObject (exterior weights) on 2 processors"
+else
+    echo "FAIL OpenFOAM 14 floatingObject (exterior weights) on 2 processors"; fail=1
 fi
 
 setUp "$WORK/control"

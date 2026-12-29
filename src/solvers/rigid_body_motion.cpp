@@ -227,6 +227,14 @@ public:
                            std::vector<Vec3>& newPoints0, std::vector<double>& newWeights) const override;
     void setWeights(const std::vector<double>& w) override;
     std::vector<double> pointWeights() const override {
+        if (of14_) {
+            // One list per body and the exterior, back to back (topoChange14).
+            std::vector<double> w;
+            for (const std::size_t b : forceBodies_)
+                w.insert(w.end(), bodies_[b].mesh.scale.begin(), bodies_[b].mesh.scale.end());
+            w.insert(w.end(), exterior_.scale.begin(), exterior_.scale.end());
+            return w;
+        }
         return forceBodies_.size() == 1 ? bodies_[forceBodies_[0]].mesh.scale : std::vector<double>{};
     }
     using Q = std::array<double, 4>;
@@ -995,7 +1003,9 @@ void RigidBodyMotion::setWeights(const std::vector<double>& w) {
     if (of14_) {
         // One list per body and the exterior (topoChange14).
         const std::size_t n = exterior_.scale.size(), nb = forceBodies_.size();
-        if (w.size() != (nb + 1) * n) throw std::logic_error("RigidBodyMotion::setWeights: wrong size");
+        if (w.size() != (nb + 1) * n)
+            throw std::logic_error("RigidBodyMotion::setWeights: wrong size " + std::to_string(w.size()) + " for " +
+                                   std::to_string(nb + 1) + " x " + std::to_string(n));
         for (std::size_t j = 0; j <= nb; ++j) {
             std::vector<double>& s = j < nb ? bodies_[forceBodies_[j]].mesh.scale : exterior_.scale;
             s.assign(w.begin() + static_cast<std::ptrdiff_t>(j * n),

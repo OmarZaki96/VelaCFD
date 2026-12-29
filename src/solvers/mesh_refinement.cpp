@@ -1575,11 +1575,23 @@ bool IncompressibleSolver::refineMesh() {
         for (std::size_t k = 0; k < at.size(); ++k) all[static_cast<std::size_t>(at[k])] = v[k];
         return all;
     };
+    // Point weights of the undecomposed mesh: one or more lists per point
+    // (OpenFOAM 14: one per body and the exterior, back to back).
     const auto globalWeights = [&](const std::vector<double>& local) {
         const std::vector<label> at = parallel::allGathervOf(dist->pointAddr);
-        const std::vector<double> v = parallel::allGathervOf(local);
-        std::vector<double> all(nEnginePoints, 0.0);
-        for (std::size_t k = 0; k < at.size(); ++k) all[static_cast<std::size_t>(at[k])] = v[k];
+        const std::size_t nLocal = dist->pointAddr.size();
+        const std::size_t nLists = nLocal == 0 ? 0 : local.size() / nLocal;
+        if (nLists * nLocal != local.size()) throw std::logic_error("refineMesh: point weights of the wrong size");
+        const std::size_t lists = static_cast<std::size_t>(parallel::max(static_cast<scalar>(nLists)));
+        const std::size_t nAll = static_cast<std::size_t>(nEnginePoints);
+        std::vector<double> all(lists * nAll, 0.0);
+        for (std::size_t j = 0; j < lists; ++j) {
+            const std::vector<double> mine(
+                local.begin() + static_cast<std::ptrdiff_t>(std::min(j, nLists) * nLocal),
+                local.begin() + static_cast<std::ptrdiff_t>(std::min(j + 1, nLists) * nLocal));
+            const std::vector<double> v = parallel::allGathervOf(mine);
+            for (std::size_t k = 0; k < at.size(); ++k) all[j * nAll + static_cast<std::size_t>(at[k])] = v[k];
+        }
         return all;
     };
     // A moving mesh is refined at its current points (v2412's
@@ -1767,7 +1779,17 @@ bool IncompressibleSolver::refineMesh() {
         } else {
             part(refinement_->points0);
         }
-        part(refinement_->bodyWeights);
+        {
+            // One or more lists of the refined undecomposed mesh's points.
+            std::vector<double>& w = refinement_->bodyWeights;
+            const std::size_t nAll = refinement_->engine->hex().mesh().points.size(), nMine = dist->pointAddr.size();
+            const std::size_t lists = nAll == 0 ? 0 : w.size() / nAll;
+            std::vector<double> mine(lists * nMine);
+            for (std::size_t j = 0; j < lists; ++j)
+                for (std::size_t k = 0; k < nMine; ++k)
+                    mine[j * nMine + k] = w[j * nAll + static_cast<std::size_t>(dist->pointAddr[k])];
+            w = std::move(mine);
+        }
         part(refinement_->bodyDisplacement);
         // Non-conformal couples: the rebuilt solver stitches the refined
         // whole mesh (the engine's), with this processor's new addressing.
