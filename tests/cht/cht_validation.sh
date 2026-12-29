@@ -1287,7 +1287,8 @@ parCases=("transientSolids 2000 2_1_1 2 $kappaCtl" "steadySolids 30 3_1_1 3 $kap
     "heatSourceSolids 30 1_2_1 2 $kappaCtl" "anisotropicSolids 30 2_1_1 2 $kappaCtl" "fluidRoom 20 2_1_2 4 $muCtl"
     "wallSolidsInertia 2000 2_1_1 2 $kappaCtl"
     "multiRegionHeater 0.02 2_1_1 2 constant/topAir/thermophysicalProperties mu 1.001"
-    "externalCoupledHeaterPimple 0.008 2_2_1 4 constant/topAir/thermophysicalProperties mu 1.001")
+    "externalCoupledHeaterPimple 0.008 2_2_1 4 constant/topAir/thermophysicalProperties mu 1.001"
+    "solarBeamWithTrees 3 2_1_1 2 constant/air/radiationProperties A 1.001")
 # The tutorial's decomposed run (4 processors): the master gathers the
 # processors' patch rows and merged patch geometry into the comms files
 # (compareRegions also compares those with OpenFOAM's).

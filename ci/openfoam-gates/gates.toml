@@ -1902,6 +1902,13 @@ script = "tests/heatTransfer/v2412_windshield_restart_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412GradientSourceRestart"
+title = "OpenFOAM v2412 chtMultiRegionFoam restart with a directionalPressureGradientExplicitSource in a region (saved gradient not re-read) against stored v2412 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_gradient_source_restart_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of14ContactH"
 title = "OpenFOAM 14 contact and wall-layer conductance h on coupledTemperature and externalTemperature walls, ignored bare thicknessLayers, and model coefficients in <model> sub-dictionaries or the RAS dictionary itself, against stored OpenFOAM 14 results"
 shard = "heat-b"
