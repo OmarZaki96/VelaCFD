@@ -629,6 +629,12 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     // Momentum transport model ("Creating turbulence model"), then the
     // turbulent thermal diffusivity alphat of RAS models.
     log_ << "Creating turbulence model\n\n";
+    // v2412 chtMultiRegionFoam (createFluidFields.H) constructs each fluid
+    // region's UEqn matrix before validating its turbulence model: the
+    // fvMatrix constructor updates U's boundary coefficients
+    // (pressureInletOutletVelocity's value fraction from phi), which the
+    // validation's grad(U) sees. (v1912 has no such matrix.)
+    if (!case_.region().empty() && io::v2412Dialect() && !io::foundationDialect() && U_) U_->updateCoeffs();
     createTurbulence(nullptr, validateTurbulence);
     // OpenFOAM 13 eddyDiffusivity / Fourier heat flux in T (see
     // addNonUnityLewisHeatFlux); unityLewis models stay fvm::laplacian(alphaEff, he).
