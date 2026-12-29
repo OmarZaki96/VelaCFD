@@ -11,8 +11,8 @@
 #include <stdexcept>
 
 #include "../functionObjects/point_interpolation.hpp"
-#include "vela/io/notices.hpp"
 #include "vela/core/host_parallel.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
 
 namespace vela::fv {
