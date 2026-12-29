@@ -166,7 +166,7 @@ void Notices::watch(const Dictionary& d, const std::string& file, std::vector<Un
             return;
         }
     }
-    watched_.push_back({file, d, std::move(rules)});
+    watched_.push_back({file, d, std::move(rules), {}});
 }
 
 void Notices::scan(const Dictionary& d, const std::string& prefix, const Watched& w, UnreadLevel floor) {
