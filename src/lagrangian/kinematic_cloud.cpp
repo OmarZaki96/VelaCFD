@@ -9496,8 +9496,7 @@ void KinematicCloud::transferParcels(scalar dt, bool correct) {
         }
         std::vector<label> keepAll(rkeep.size(), 1);
         const std::vector<label> rfate = recycle_.empty() ? std::vector<label>{} : rp.fate.toHost();
-        const bool anyRecycled =
-            std::any_of(rfate.begin(), rfate.end(), [](label f) { return f < 0; });
+        const bool anyRecycled = std::any_of(rfate.begin(), rfate.end(), [](label f) { return f < 0; });
         const HostParcels rh = anyRecycled ? rp.download() : HostParcels{};
         for (std::size_t k = 0; k < rkeep.size(); ++k) {
             keepAll[k] = rkeep[k];
@@ -9680,14 +9679,15 @@ void KinematicCloud::recycleParcelsDecomposed() {
         Vec3 x{};
         label cell = -1;
         if (!patchInjectionPosition(rp.inlet, x, cell, true, fraction01))
-            throw std::logic_error("cloud " + name_ + ": recycleInteraction: a parcel came to a processor without "
-                                   "that part of inlet patch " + rp.in);
+            throw std::logic_error("cloud " + name_ +
+                                   ": recycleInteraction: a parcel came to a processor without "
+                                   "that part of inlet patch " +
+                                   rp.in);
         hn.append(R, R.size() - 1);
         TrackState& st = hn.state.back();
         st.cell = cell;
         st.y = Bary{scalar(1) - 3 * kTrackSmall, kTrackSmall, kTrackSmall, kTrackSmall};
-        st.tetFace =
-            mesh_.cellFaces()[static_cast<std::size_t>(mesh_.cellOffsets()[static_cast<std::size_t>(cell)])];
+        st.tetFace = mesh_.cellFaces()[static_cast<std::size_t>(mesh_.cellOffsets()[static_cast<std::size_t>(cell)])];
         st.tetPt = 1;
         st.face = -1;
         const std::size_t j = hn.size() - 1;
