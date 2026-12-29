@@ -10,6 +10,7 @@
 #include <stdexcept>
 
 #include "../functionObjects/point_interpolation.hpp"
+#include "vela/core/host_parallel.hpp"
 #include "vela/parallel/comm.hpp"
 
 namespace vela::fv {
@@ -438,6 +439,9 @@ struct IsoAdvection::Cutter {
     const std::vector<label>& cellPointOffsets;
     const std::vector<label>& cellPoints;
     std::vector<scalar> ap;  // point values
+    // Worker cutters (cutCells on several threads) read the main cutter's.
+    const std::vector<scalar>* apShared = nullptr;
+    scalar apAt(label p) const { return apShared ? (*apShared)[sz(p)] : ap[sz(p)]; }
 
     label cell = -1;
     scalar isoValue = 0;
@@ -465,8 +469,7 @@ struct IsoAdvection::Cutter {
     int cutMeshFace(label f, scalar iso) {
         const label* v = mesh.face(f);
         return fc.cut(
-            mesh.faceSize(f), [&](label i) { return mesh.points[sz(v[i])]; }, [&](label i) { return ap[sz(v[i])]; },
-            iso);
+            mesh.faceSize(f), [&](label i) { return mesh.points[sz(v[i])]; }, [&](label i) { return apAt(v[i]); }, iso);
     }
 
     void subCellCentreAndVolume() {
@@ -558,7 +561,7 @@ struct IsoAdvection::Cutter {
                     val = dot(mesh.points[sz(v[k])] - base, plicN);
                     if (std::abs(val) < kSmall) val = 0;
                 } else {
-                    val = ap[sz(v[k])] - cutValue;
+                    val = apAt(v[k]) - cutValue;
                     if (std::abs(val) < 10 * kSmall) val = 0;
                 }
                 st2[sz(k)] = val;
@@ -703,7 +706,7 @@ struct IsoAdvection::Cutter {
     int vofCutCell(label c, scalar alpha1, scalar tol, label maxIter) {
         std::vector<scalar> fvert;
         for (label i = cellPointOffsets[sz(c)]; i < cellPointOffsets[sz(c) + 1]; ++i)
-            fvert.push_back(ap[sz(cellPoints[sz(i)])]);
+            fvert.push_back(apAt(cellPoints[sz(i)]));
         const std::vector<label> order = sortedOrder(fvert);
         scalar f1 = fvert[sz(order.front())];
         scalar f2 = fvert[sz(order.back())];
@@ -1095,18 +1098,17 @@ label IsoAdvection::timeIntegratedFlux(const std::vector<scalar>& alpha, const s
             interfaceNormal_[sz(c)] = scalar(-1) * cut.isoArea;
             interfaceCentre_[sz(c)] = cut.isoCentre;
         }
-        cutCellFaceFluxes(c, U, Up, phi, dt, dVf, &checkBounding, bsFaces, nullptr);
+        cutCellFaceFluxes(cut, c, U, Up, phi, dt, dVf, &checkBounding, bsFaces, nullptr);
     }
     boundaryFaceFluxes(bsFaces, phi, dt, dVf, nullptr);
     syncProcPatches(dVf);
     return nSurfaceCells;
 }
 
-void IsoAdvection::cutCellFaceFluxes(label c, const std::vector<Vec3>& U, const std::vector<Vec3>& Up,
+void IsoAdvection::cutCellFaceFluxes(Cutter& cut, label c, const std::vector<Vec3>& U, const std::vector<Vec3>& Up,
                                      const std::vector<scalar>& phi, scalar dt, std::vector<scalar>& dVf,
                                      std::vector<char>* checkBounding, std::vector<BoundaryFace>& bsFaces,
                                      std::vector<label>* cutFaces) const {
-    const Cutter& cut = *cutter_;
     const bool v2412 = controls_.v2412;
     const scalar f0 = cut.isoValue;
     const Vec3 x0 = cut.isoCentre;
@@ -1124,7 +1126,7 @@ void IsoAdvection::cutCellFaceFluxes(label c, const std::vector<Vec3>& U, const 
             const bool downwind = v2412 ? (own ? ph >= 0 : ph < 0) : (own ? ph > 10 * kSmall : ph < -10 * kSmall);
             const label other = own ? mesh_.neighbour[sz(f)] : mesh_.owner[sz(f)];
             if (downwind) {
-                dVf[sz(f)] = cutter_->timeIntegratedFaceFlux(f, x0, n0, Un0, f0, dt, ph, magSf_[sz(f)], v2412);
+                dVf[sz(f)] = cut.timeIntegratedFaceFlux(f, x0, n0, Un0, f0, dt, ph, magSf_[sz(f)], v2412);
                 if (cutFaces) cutFaces->push_back(f);
             }
             if (!v2412 && checkBounding) {
@@ -1144,19 +1146,48 @@ std::vector<label> IsoAdvection::cutCells(const std::vector<label>& cells, const
                                           const std::vector<scalar>& phi, scalar dt, std::vector<scalar>& dVf,
                                           std::vector<label>& cutFaces) {
     // timeIntegratedFlux's loop with the default normals, over the
-    // surface cells only.
-    Cutter& cut = *cutter_;
+    // surface cells only, in chunks on several threads: each cell writes
+    // its own downwind faces (one upwind cell per face) and its own
+    // interface entries; the lists are joined in cell order.
     constexpr label maxIter = 100;
+    const label n = static_cast<label>(cells.size());
+    const label nt = std::max<label>(1, std::min<label>(hostThreads(), n / 256));
+    struct Part {
+        std::vector<BoundaryFace> bsFaces;
+        std::vector<label> done, faces;
+    };
+    std::vector<Part> parts(sz(nt));
+    hostParallelFor(
+        nt,
+        [&](label t) {
+            Cutter own(mesh_, geo_, cellFaceOffsets_, cellFaces_, cellPointOffsets_, cellPoints_);
+            Cutter& cut = t == 0 ? *cutter_ : own;
+            if (t != 0) {
+                own.v2412 = cutter_->v2412;
+                own.plic = cutter_->plic;
+                own.apShared = &cutter_->ap;
+            }
+            Part& part = parts[sz(t)];
+            const label b = static_cast<label>(static_cast<long long>(n) * t / nt);
+            const label e = static_cast<label>(static_cast<long long>(n) * (t + 1) / nt);
+            for (label i = b; i < e; ++i) {
+                const label c = cells[sz(i)];
+                if (cut.vofCutCell(c, alpha[sz(c)], controls_.isoFaceTol, maxIter) != 0) continue;
+                part.done.push_back(c);
+                if (controls_.v2412) {
+                    interfaceNormal_[sz(c)] = scalar(-1) * cut.isoArea;
+                    interfaceCentre_[sz(c)] = cut.isoCentre;
+                }
+                cutCellFaceFluxes(cut, c, U, Up, phi, dt, dVf, nullptr, part.bsFaces, &part.faces);
+            }
+        },
+        1);
     std::vector<BoundaryFace> bsFaces;
     std::vector<label> done;
-    for (label c : cells) {
-        if (cut.vofCutCell(c, alpha[sz(c)], controls_.isoFaceTol, maxIter) != 0) continue;
-        done.push_back(c);
-        if (controls_.v2412) {
-            interfaceNormal_[sz(c)] = scalar(-1) * cut.isoArea;
-            interfaceCentre_[sz(c)] = cut.isoCentre;
-        }
-        cutCellFaceFluxes(c, U, Up, phi, dt, dVf, nullptr, bsFaces, &cutFaces);
+    for (const Part& part : parts) {
+        bsFaces.insert(bsFaces.end(), part.bsFaces.begin(), part.bsFaces.end());
+        done.insert(done.end(), part.done.begin(), part.done.end());
+        cutFaces.insert(cutFaces.end(), part.faces.begin(), part.faces.end());
     }
     boundaryFaceFluxes(bsFaces, phi, dt, dVf, &cutFaces);
     return done;

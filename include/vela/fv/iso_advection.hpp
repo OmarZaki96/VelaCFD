@@ -204,7 +204,7 @@ private:
     };
     // The fluxes through the downwind faces of the cell just cut (boundary
     // faces queued in bsFaces); cutFaces collects the faces written.
-    void cutCellFaceFluxes(label c, const std::vector<Vec3>& U, const std::vector<Vec3>& Up,
+    void cutCellFaceFluxes(Cutter& cut, label c, const std::vector<Vec3>& U, const std::vector<Vec3>& Up,
                            const std::vector<scalar>& phi, scalar dt, std::vector<scalar>& dVf,
                            std::vector<char>* checkBounding, std::vector<BoundaryFace>& bsFaces,
                            std::vector<label>* cutFaces) const;
