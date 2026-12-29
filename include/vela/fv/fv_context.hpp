@@ -554,6 +554,9 @@ private:
     void buildAddressing();
     const FvMesh& mesh_;
     std::unique_ptr<linalg::LduAddressing> ldu_;
+    // Expires with this context: the face-area source set on ldu_ reads the
+    // mesh only while the context lives.
+    std::shared_ptr<const int> alive_ = std::make_shared<const int>(0);
     // Host copies of the internal owners and neighbours (buildAddressing),
     // for FvMesh::topologyVersion hostAddressingVersion_.
     std::vector<label> hostOwner_, hostNeighbour_;

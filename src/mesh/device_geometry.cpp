@@ -303,8 +303,8 @@ void gamgFaceAreaWeights(const Vec3* Sf, label n, scalar* weights, scalar* magni
             const Vec3 s = Sf[f];
             const scalar m = mag(s);
             const scalar r = m > 0 ? 1 / std::sqrt(m) : scalar(0);
-            weights[f] = mag(Vec3{s.x * r, s.y * r * scalar(1.01), s.z * r * scalar(1.02)});
-            magnitudes[f] = m;
+            if (weights) weights[f] = mag(Vec3{s.x * r, s.y * r * scalar(1.01), s.z * r * scalar(1.02)});
+            if (magnitudes) magnitudes[f] = m;
         });
 }
 

@@ -326,6 +326,7 @@ public:
         hFaceMagSf_ = std::move(magSf);
         dFaceAreas_ = Array<scalar>();
         dFaceMagSf_ = Array<scalar>();
+        faceAreaSource_ = nullptr;
     }
     // The same, from device arrays: copied to the host only when a solver
     // asks for them (GAMG agglomeration), not on every mesh move.
@@ -334,8 +335,25 @@ public:
         hFaceMagSf_.clear();
         dFaceAreas_ = std::move(weights);
         dFaceMagSf_ = std::move(magSf);
+        faceAreaSource_ = nullptr;
+    }
+    // The same, computed only when a solver asks for them (source(false):
+    // the directional weights, source(true): the magnitudes), and dropped
+    // again by releaseFaceAreas(): nothing is kept between agglomerations.
+    using FaceAreaSource = std::function<std::vector<scalar>(bool magnitude)>;
+    void setFaceAreaSource(FaceAreaSource source) {
+        hFaceAreas_.clear();
+        hFaceMagSf_.clear();
+        dFaceAreas_ = Array<scalar>();
+        dFaceMagSf_ = Array<scalar>();
+        faceAreaSource_ = std::move(source);
     }
     const std::vector<scalar>& hostFaceAreas(bool magnitude = false) const {
+        if (faceAreaSource_) {
+            std::vector<scalar>& h = magnitude ? hFaceMagSf_ : hFaceAreas_;
+            if (h.empty()) h = faceAreaSource_(magnitude);
+            return h;
+        }
         if (!dFaceAreas_.empty()) {
             hFaceAreas_ = dFaceAreas_.toHost();
             hFaceMagSf_ = dFaceMagSf_.empty() ? std::vector<scalar>{} : dFaceMagSf_.toHost();
@@ -343,6 +361,13 @@ public:
             dFaceMagSf_ = Array<scalar>();
         }
         return magnitude && !hFaceMagSf_.empty() ? hFaceMagSf_ : hFaceAreas_;
+    }
+    // Drops the host copies made by hostFaceAreas() when they can be made
+    // again (a face-area source is set); references to them become invalid.
+    void releaseFaceAreas() const {
+        if (!faceAreaSource_) return;
+        std::vector<scalar>().swap(hFaceAreas_);
+        std::vector<scalar>().swap(hFaceMagSf_);
     }
     // A new identity for the same structure (a mesh moved without changing
     // its faces): caches keyed by the identity (GAMG hierarchies) build
@@ -363,6 +388,7 @@ private:
     mutable std::vector<scalar> hFaceAreas_;
     mutable std::vector<scalar> hFaceMagSf_;
     mutable Array<scalar> dFaceAreas_, dFaceMagSf_;
+    FaceAreaSource faceAreaSource_;
     Array<label> lower_, upper_, rowOffsets_, rowCols_, rowEntries_;
     Array<scalar> rowWeights_, rowDiagShares_;
     label nHalo_ = 0;
