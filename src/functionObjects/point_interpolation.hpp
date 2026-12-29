@@ -88,6 +88,27 @@ public:
     bool foundationNonConformal(const FvMesh& fvMesh);
 
     const MeshGeometry& geometry() const { return geo_; }
+    // The points moved (same topology; g = computeGeometry(mesh) of the
+    // moved points): the geometry, weights and constraints renewed from the
+    // kept sources, as a new interpolation would make them. Not with AMI
+    // sides (amiPoints(): their weights follow the geometry). Collective.
+    void meshMoved(const MeshGeometry& g);
+    // The interpolation weights: per point, sources (cell >= 0, or
+    // -(boundary face)-1) and weights; pointValues() without the coupled
+    // sums and constraints.
+    const std::vector<label>& pointOffsets() const { return pointOffsets_; }
+    const std::vector<label>& pointSources() const { return pointSources_; }
+    const std::vector<scalar>& pointWeights() const { return pointWeights_; }
+    // pointValues()' symmetry/wedge constraints on the listed points only:
+    // each point's transforms in the same order.
+    void constrainPoints(std::vector<Vec3>& v, const std::vector<label>& points) const;
+    // pointValues()' coupled sums (processor copies, cyclic and
+    // processorCyclic sides; collective) on a full-size vector, and the
+    // points they read or write. AMI sides are not listed (amiPoints()).
+    template <class T>
+    void synchronise(std::vector<T>& v) const;
+    std::vector<label> synchronisedPoints() const;
+    bool amiPoints() const { return !amiPairs_.empty(); }
     const std::vector<label>& cellFaceOffsets() const { return cellFaceOffsets_; }
     const std::vector<label>& cellFaces() const { return cellFaces_; }
 
@@ -159,6 +180,11 @@ private:
         std::vector<Vec3> normals;
     };
     std::vector<PointOp> patchOps_;
+    // Per point: its (patch op, index) entries in constrain()'s order,
+    // built on first use by constrainPoints.
+    mutable std::vector<label> pointOpOffsets_;
+    mutable std::vector<std::pair<label, label>> pointOps_;
+    mutable std::vector<label> pointCorner_;  // per point: corner entry or -1
     std::vector<label> cornerPoints_;
     std::vector<int> cornerRank_;
     std::vector<Vec3> cornerDir_;
