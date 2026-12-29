@@ -795,7 +795,7 @@ std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
         const auto r = boundaryRank_.find(keyOf(f));
         if (r != boundaryRank_.end()) f.rank = r->second;
     }
-    std::sort(faces.begin(), faces.end(), [&](const Face& x, const Face& y) {
+    const auto faceLess = [&](const Face& x, const Face& y) {
         const bool xi = x.neighbour >= 0, yi = y.neighbour >= 0;
         if (xi != yi) return xi;
         if (xi) return x.owner != y.owner ? x.owner < y.owner : x.neighbour < y.neighbour;
@@ -805,7 +805,53 @@ std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
         if (x.lf != y.lf) return x.lf < y.lf;
         const Key kx = keyOf(x);
         return kx < keyOf(y);
-    });
+    };
+    {
+        // Internal faces by owner (counting) then neighbour: with no two
+        // faces between the same cells that is the only order faceLess
+        // gives, so the result is the sort's. Otherwise the sort, on the
+        // list as it was. In place (labels only, no second face list).
+        std::vector<label> start(static_cast<std::size_t>(nCells) + 1, 0);
+        std::size_t nInt = 0;
+        for (const Face& f : faces)
+            if (f.neighbour >= 0) {
+                ++start[static_cast<std::size_t>(f.owner) + 1];
+                ++nInt;
+            }
+        for (label c = 0; c < nCells; ++c) start[c + 1] += start[c];
+        bool unique = true;
+        {
+            std::vector<label> nbr(nInt), at(start.begin(), start.end() - 1);
+            for (const Face& f : faces)
+                if (f.neighbour >= 0) nbr[static_cast<std::size_t>(at[f.owner]++)] = f.neighbour;
+            for (label c = 0; c < nCells && unique; ++c) {
+                const auto b = nbr.begin() + start[c], e = nbr.begin() + start[c + 1];
+                std::sort(b, e);
+                if (std::adjacent_find(b, e) != e) unique = false;
+            }
+        }
+        if (unique) {
+            const auto mid = std::partition(faces.begin(), faces.end(), [](const Face& f) { return f.neighbour >= 0; });
+            std::vector<label> dest(nInt);  // the place of face i
+            {
+                std::vector<label> at(start.begin(), start.end() - 1);
+                for (std::size_t i = 0; i < nInt; ++i) dest[i] = at[faces[i].owner]++;
+            }
+            for (std::size_t i = 0; i < nInt; ++i) {
+                while (dest[i] != static_cast<label>(i)) {
+                    const std::size_t d = static_cast<std::size_t>(dest[i]);
+                    std::swap(faces[i], faces[d]);
+                    std::swap(dest[i], dest[d]);
+                }
+            }
+            for (label c = 0; c < nCells; ++c)
+                std::sort(faces.begin() + start[c], faces.begin() + start[c + 1],
+                          [](const Face& x, const Face& y) { return x.neighbour < y.neighbour; });
+            std::sort(mid, faces.end(), faceLess);
+        } else {
+            std::sort(faces.begin(), faces.end(), faceLess);
+        }
+    }
     // The second patch of each cyclic pair follows the first face by face.
     for (const auto& [pa, pb] : couples_) {
         KeyMap<std::size_t> rank;
@@ -987,7 +1033,7 @@ std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
     return keys;
 }
 
-void HexRefinement::rankBoundaryFaces(const KeyMap<label>& oldFace, label nOldInternal, label nOldFaces) {
+void HexRefinement::rankBoundaryFaces(const KeyMap<label>& oldFace, label nOldInternal, label nOldFaces, bool merged) {
     // The boundary faces of the old mesh keep their labels; a split face's
     // part at the face's first corner takes its label, the other three
     // parts (by corner, in the face's point order) are appended, faces in
@@ -1031,6 +1077,8 @@ void HexRefinement::rankBoundaryFaces(const KeyMap<label>& oldFace, label nOldIn
         }
     }
     // Merged faces (unrefinement): their parts were faces of the old mesh.
+    // (After a refinement no split face is a face again.)
+    if (!merged) return;
     for (const auto& [k, subs] : faceChildren_) {
         if (oldFace.count(k)) continue;
         label r = std::numeric_limits<label>::max();
@@ -1605,11 +1653,17 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
             const int lf = x != 1 ? 0 + x / 2 : (y != 1 ? 2 + y / 2 : 4 + z / 2);
             return faceMid_.at(faceKey(a, lf));
         };
+        // The 27 lattice points, each looked up once.
+        std::array<label, 27> lat{};
+        for (int z = 0; z < 3; ++z)
+            for (int y = 0; y < 3; ++y)
+                for (int x = 0; x < 3; ++x) lat[static_cast<std::size_t>(x + 3 * y + 9 * z)] = lattice(x, y, z);
         std::array<std::array<label, 8>, 8> child{};
         for (int o = 0; o < 8; ++o) {
             for (int q = 0; q < 8; ++q) {
-                child[o][q] =
-                    lattice((o & 1) + (q & 1), ((o >> 1) & 1) + ((q >> 1) & 1), ((o >> 2) & 1) + ((q >> 2) & 1));
+                const int x = (o & 1) + (q & 1), y = ((o >> 1) & 1) + ((q >> 1) & 1),
+                          z = ((o >> 2) & 1) + ((q >> 2) & 1);
+                child[o][q] = lat[static_cast<std::size_t>(x + 3 * y + 9 * z)];
             }
         }
         // Sub-faces of the 6 faces.
@@ -1724,7 +1778,7 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
         }
     }
 
-    rankBoundaryFaces(oldFace, nOldInternal, nOldFaces);
+    rankBoundaryFaces(oldFace, nOldInternal, nOldFaces, false);
     {
         // The new faces inside the refined cells start where OpenFOAM's do.
         std::unordered_map<label, label> centreOf;
@@ -1764,18 +1818,33 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
     map.pointMaster.insert(map.pointMaster.end(), pointMaster.begin(), pointMaster.end());
     if (oneShot_) return map;
     // New internal faces: the copied faces of their two cells.
-    std::vector<std::vector<label>> cellFaces(static_cast<std::size_t>(mesh_.nCells));
+    // (each cell's faces in face order, as compressed rows)
+    const label nIntNew = mesh_.nInternalFaces();
+    std::vector<label> cfStart(static_cast<std::size_t>(mesh_.nCells) + 1, 0), cfList;
     for (label f = 0; f < nF; ++f) {
-        cellFaces[mesh_.owner[f]].push_back(f);
-        if (f < mesh_.nInternalFaces()) cellFaces[mesh_.neighbour[f]].push_back(f);
+        ++cfStart[static_cast<std::size_t>(mesh_.owner[f]) + 1];
+        if (f < nIntNew) ++cfStart[static_cast<std::size_t>(mesh_.neighbour[f]) + 1];
+    }
+    for (label c = 0; c < mesh_.nCells; ++c) cfStart[c + 1] += cfStart[c];
+    cfList.resize(static_cast<std::size_t>(cfStart.back()));
+    {
+        std::vector<label> fill(cfStart.begin(), cfStart.end() - 1);
+        for (label f = 0; f < nF; ++f) {
+            cfList[static_cast<std::size_t>(fill[mesh_.owner[f]]++)] = f;
+            if (f < nIntNew) cfList[static_cast<std::size_t>(fill[mesh_.neighbour[f]]++)] = f;
+        }
     }
     for (label f = 0; f < nF; ++f) {
         if (map.faceKind[f] != HexRefinementMap::FaceKind::newInternal) continue;
-        for (label c : {mesh_.owner[f], mesh_.neighbour[f]}) {
-            for (label g : cellFaces[c]) {
-                if (map.faceKind[g] == HexRefinementMap::FaceKind::copy) map.faceSources[f].push_back(g);
-            }
-        }
+        std::vector<label>& src = map.faceSources[f];
+        std::size_t n = 0;
+        for (label c : {mesh_.owner[f], mesh_.neighbour[f]})
+            for (label i = cfStart[c]; i < cfStart[c + 1]; ++i)
+                if (map.faceKind[cfList[i]] == HexRefinementMap::FaceKind::copy) ++n;
+        src.reserve(n);
+        for (label c : {mesh_.owner[f], mesh_.neighbour[f]})
+            for (label i = cfStart[c]; i < cfStart[c + 1]; ++i)
+                if (map.faceKind[cfList[i]] == HexRefinementMap::FaceKind::copy) src.push_back(cfList[i]);
     }
     return map;
 }

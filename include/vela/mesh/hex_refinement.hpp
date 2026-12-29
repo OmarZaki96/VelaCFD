@@ -279,7 +279,9 @@ private:
     // The first corner of each face's point list (OpenFOAM keeps a face's
     // start; a part of a split face starts at its corner of the old face).
     KeyMap<label> firstCorner_;
-    void rankBoundaryFaces(const KeyMap<label>& oldFace, label nOldInternal, label nOldFaces);
+    // merged: faces of an unrefinement (split faces whose parts were faces
+    // of the old mesh become faces again).
+    void rankBoundaryFaces(const KeyMap<label>& oldFace, label nOldInternal, label nOldFaces, bool merged = true);
     KeyMap<label> meshFace_;  // current mesh face of a key
     // The (cell, local face) users of each face key, kept between
     // buildMesh calls: refine() updates only the refined cells' entries

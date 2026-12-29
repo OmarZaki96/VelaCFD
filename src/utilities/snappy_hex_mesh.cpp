@@ -125,10 +125,73 @@ namespace {
 // fvMesh with the case's geometry scheme), unset for basic.
 std::optional<std::pair<scalar, scalar> > g_highAspect;
 
-MeshGeometry fvGeometry(const PolyMesh& mesh) {
-    MeshGeometry g = computeGeometry(mesh);
+// The geometry of the last mesh asked for, kept while the mesh is the same
+// (the mesher asks again for each test of an unchanged mesh), recognised by
+// its sizes and a hash of its points and faces.
+struct GeometryCache {
+    bool valid = false;
+    std::uint64_t hash = 0;
+    std::size_t nPoints = 0, nFaceVertices = 0, nFaces = 0, nInternal = 0;
+    label nCells = 0;
+    std::shared_ptr<const MeshGeometry> g;
+};
+GeometryCache g_geometryCache;
+
+std::uint64_t meshHash(const PolyMesh& m) {
+    std::uint64_t h = 0x9e3779b97f4a7c15ull;
+    const auto add = [&h](const void* data, std::size_t bytes) {
+        const unsigned char* c = static_cast<const unsigned char*>(data);
+        std::size_t i = 0;
+        for (; i + 8 <= bytes; i += 8) {
+            std::uint64_t v;
+            std::memcpy(&v, c + i, 8);
+            h = (h ^ v) * 0xff51afd7ed558ccdull;
+            h ^= h >> 32;
+        }
+        std::uint64_t v = 0;
+        std::memcpy(&v, c + i, bytes - i);
+        h = (h ^ v ^ bytes) * 0xc4ceb9fe1a85ec53ull;
+        h ^= h >> 29;
+    };
+    add(m.points.data(), m.points.size() * sizeof(m.points[0]));
+    add(m.faceOffsets.data(), m.faceOffsets.size() * sizeof(label));
+    add(m.faceVertices.data(), m.faceVertices.size() * sizeof(label));
+    add(m.owner.data(), m.owner.size() * sizeof(label));
+    add(m.neighbour.data(), m.neighbour.size() * sizeof(label));
+    for (const Patch& p : m.patches) {
+        const label se[2] = {p.start, p.size};
+        add(se, sizeof(se));
+        add(p.type.data(), p.type.size());
+    }
+    return h;
+}
+
+// Drops the kept geometry (before the mesh changes, so that it does not
+// stay in memory beside the new mesh).
+void dropGeometryCache() {
+    g_geometryCache.valid = false;
+    g_geometryCache.g.reset();
+}
+
+// Shared, not copied: callers hold the geometry while they use it.
+std::shared_ptr<const MeshGeometry> fvGeometryP(const PolyMesh& mesh) {
+    GeometryCache& c = g_geometryCache;
+    const std::uint64_t h = meshHash(mesh);
+    if (c.valid && c.hash == h && c.nPoints == mesh.points.size() && c.nFaceVertices == mesh.faceVertices.size() &&
+        c.nFaces == mesh.owner.size() && c.nInternal == mesh.neighbour.size() && c.nCells == mesh.nCells)
+        return c.g;
+    c.g.reset();
+    auto g = std::make_shared<MeshGeometry>(computeGeometry(mesh));
     if (g_highAspect)
-        quality::highAspectRatioGeometry(mesh, g, g_highAspect->first, g_highAspect->second, "snappyHexMesh");
+        quality::highAspectRatioGeometry(mesh, *g, g_highAspect->first, g_highAspect->second, "snappyHexMesh");
+    c.valid = true;
+    c.hash = h;
+    c.nPoints = mesh.points.size();
+    c.nFaceVertices = mesh.faceVertices.size();
+    c.nFaces = mesh.owner.size();
+    c.nInternal = mesh.neighbour.size();
+    c.nCells = mesh.nCells;
+    c.g = g;
     return g;
 }
 
@@ -1395,10 +1458,13 @@ std::vector<label> consistentSlowRefinement(const PolyMesh& m, const std::vector
     std::vector<std::vector<label> > pointCells;
     if (maxPointDiff != -1 && (par || !pointsToCheck.empty())) {
         pointCells.resize(static_cast<std::size_t>(m.nPoints()));
+        std::vector<label> pts;  // a cell's points, ascending
         for (label c = 0; c < m.nCells; ++c) {
-            std::set<label> pts;
+            pts.clear();
             for (label f : cells[static_cast<std::size_t>(c)])
-                for (label i = 0; i < m.faceSize(f); ++i) pts.insert(m.face(f)[i]);
+                for (label i = 0; i < m.faceSize(f); ++i) pts.push_back(m.face(f)[i]);
+            std::sort(pts.begin(), pts.end());
+            pts.erase(std::unique(pts.begin(), pts.end()), pts.end());
             for (label p : pts) pointCells[static_cast<std::size_t>(p)].push_back(c);
         }
     }
@@ -3586,7 +3652,8 @@ struct TwoDCorrector {
         dirs = {1, 1, 1};
         Vec3 emptyDir{0, 0, 0};
         bool anyEmpty = false;
-        const MeshGeometry g = fvGeometry(mesh);
+        const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+        const MeshGeometry& g = *gP_;
         for (const Patch& pt : mesh.patches) {
             if (pt.size == 0) continue;
             if (pt.type == "wedge") io::refuse(kTool, "snapping meshes with wedge patches");
@@ -3614,7 +3681,8 @@ struct TwoDCorrector {
         std::cout << "Correcting 2-D mesh motion";
         if (twoDEdges.empty()) {
             // twoDPointCorrector::calcAddressing
-            const MeshGeometry g = fvGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             Vec3 pn{0, 0, 0};
             for (const Patch& pt : mesh.patches)
                 if (pt.type == "empty" && pt.size > 0) {
@@ -7149,7 +7217,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 pc.slave.assign(static_cast<std::size_t>(mesh.nPoints()), 0);
                 return pc;
             }
-            const MeshGeometry g = fvGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             auto fwd = [&](std::size_t pi) {
                 const CycTransform t = cyclicTransform(g, pi);
                 std::array<double, 9> a{};
@@ -7421,7 +7490,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                       << snappy_par::sum(std::count_if(changedFaces.begin(), changedFaces.end(), isMasterFace)) << "\n";
             const bool anyChanged = snappy_par::on() ? snappy_par::any(!changedFaces.empty()) : !changedFaces.empty();
             if (anyChanged && !surfaces.empty()) {
-                const MeshGeometry g = fvGeometry(mesh);
+                const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                const MeshGeometry& g = *gP_;
                 std::vector<label> neiLevel, minLevel, hit, hitLevel;
                 std::vector<Vec3> neiCc, start, end;
                 calcNeighbourData(g, neiLevel, neiCc);
@@ -7462,7 +7532,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // meshRefinement::unmarkInternalRefinement.
         auto unmarkLimitShells = [&](std::vector<char>& flags) {
             if (limitShells.empty()) return;
-            const MeshGeometry g = fvGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             const auto& cl = curCellLevel();
             label n = 0;
             for (label c = 0; c < mesh.nCells; ++c)
@@ -7858,7 +7929,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // cell tree (treeDataCell, mesh bounds extended by 1e-4, levels 8,
         // leaf 10, duplicity 5) with pointInCell tets.
         auto findCell13 = [&](const Vec3& pt) -> label {
-            const MeshGeometry g = fvGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             const auto cells = quality::cellFaces(mesh);
             const auto base = quality::faceBasePoints(mesh, g);
             octree::Box bb{mesh.points.empty() ? Vec3{} : mesh.points[0],
@@ -7902,7 +7974,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             return tree.findInside(pt, [&](label c) { return quality::pointInCellTets(mesh, g, cells, base, c, pt); });
         };
         auto findLocation = [&](const Vec3& loc) {
-            const MeshGeometry g = fvGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             const auto cells = quality::cellFaces(mesh);
             const label c =
                 of13 ? findCell13(loc) : quality::findCell(mesh, g, cells, quality::faceBasePoints(mesh, g), loc);
@@ -7919,7 +7992,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             long long offset = 0;
             for (int r = 0; r < snappy_par::state().rank; ++r) offset += nc[static_cast<std::size_t>(r)];
             for (const Vec3& loc : locations) {
-                const MeshGeometry g = fvGeometry(mesh);
+                const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                const MeshGeometry& g = *gP_;
                 const auto cells = quality::cellFaces(mesh);
                 const label c =
                     of13 ? findCell13(loc) : quality::findCell(mesh, g, cells, quality::faceBasePoints(mesh, g), loc);
@@ -7941,7 +8015,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // meshRefinement::findRegion: the cell, else the cell of the point
         // moved by mergeDistance in every direction.
         auto findCellAt = [&](const Vec3& pt) {
-            const MeshGeometry g = fvGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             const auto cells = quality::cellFaces(mesh);
             const auto base = quality::faceBasePoints(mesh, g);
             auto find = [&](const Vec3& q) {
@@ -7987,7 +8062,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 io::refuse(kTool, "v2412 leak path output in setFormat " + setFormat + " (coordSet vtk writer)");
             if (v2412Leak && dict.found("formatOptions"))
                 io::refuse(kTool, "v2412 leak path output with formatOptions");
-            const MeshGeometry g = fvGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             const auto cells = quality::cellFaces(mesh);
             const auto base = quality::faceBasePoints(mesh, g);
             const label nF = mesh.nFaces(), nInt = mesh.nInternalFaces();
@@ -8439,7 +8515,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::vector<char> keep(static_cast<std::size_t>(nRegions), 0);
             for (const Vec3& loc : locations) keep[static_cast<std::size_t>(regionHolding(region, loc))] = 1;
             if (!outsideLocations.empty()) {
-                const MeshGeometry g = fvGeometry(mesh);
+                const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                const MeshGeometry& g = *gP_;
                 const auto cells = quality::cellFaces(mesh);
                 const auto base = quality::faceBasePoints(mesh, g);
                 for (const Vec3& pt : outsideLocations) {
@@ -8573,7 +8650,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     refineFlag[static_cast<std::size_t>(c)] = 1;
                 }
             label nWarn = 0;
-            const std::vector<int> dist = snappy_par::decomposeCells(fvGeometry(mesh).cellCentres, w, nWarn);
+            const std::vector<int> dist = snappy_par::decomposeCells(fvGeometryP(mesh)->cellCentres, w, nWarn);
             if (nWarn > 0)  // hierarchGeomDecomp::decompose (master only)
                 std::cout << "--> FOAM Warning : \n    From virtual Foam::labelList "
                              "Foam::hierarchGeomDecomp::decompose(const "
@@ -8590,6 +8667,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             cd.face = {&surfaceIndex, &st.faceZone, &flipL};
             if (!userFaceData.empty()) cd.face.push_back(&userFaceData);
             std::vector<char> flipped;
+            dropGeometryCache();
             snappy_par::distribute(mesh, st.extras.patches, dist, cd, flipped);
             st.faceFlip.assign(flipL.size(), 0);
             for (std::size_t f = 0; f < flipL.size(); ++f)
@@ -8611,7 +8689,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             printMeshInfo("After balancing " + msg);
         };
         auto refineNow = [&](const std::vector<label>& cellsToRefine, const std::string& msg) {
-            const MeshGeometry g = fvGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
+            dropGeometryCache();  // the mesh changes
             const label nOldCells = mesh.nCells;
             const std::vector<label> oldPointLevel = hex.pointLevel(), oldCellLevel = hex.cellLevel();
             prepareCycRefine(g);
@@ -9147,7 +9227,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         auto markSmallFeatureRefinement = [&](std::vector<char>& refine) {
             label nRefine = 0;
             if (shellMaxGap <= 0) return nRefine;
-            const MeshGeometry g = fvGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             const auto cellsF = quality::cellFaces(mesh);
             const auto basePts = quality::faceBasePoints(mesh, g);
             const CellTree2412 cellTree(mesh, g, cellsF, basePts);
@@ -9225,7 +9306,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         auto markInternalGapRefinement = [&](bool spreadGapSize, std::vector<char>& refine) {
             label nNew = 0;
             if (shellMaxGap <= 0) return nNew;
-            const MeshGeometry g = fvGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             const auto& cl = curCellLevel();
             const double edge0Len = hex.level0Edge();
             // selectGapCandidates
@@ -9425,7 +9507,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     if (gCells() >= maxGlobalCells) {
                         std::cout << "No cells marked for refinement since reached limit " << maxGlobalCells << ".\n";
                     } else {
-                        const MeshGeometry g = fvGeometry(mesh);
+                        const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                        const MeshGeometry& g = *gP_;
                         const lagrangian::TrackMesh tm(mesh, g);
                         const lagrangian::TrackMeshView view = tm.hostView();
                         struct Tp {
@@ -9661,7 +9744,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         std::cout << "No cells marked for refinement since reached limit " << maxGlobalCells << ".\n";
                     } else {
                         // meshRefinement::markSurfaceRefinement
-                        const MeshGeometry g = fvGeometry(mesh);
+                        const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                        const MeshGeometry& g = *gP_;
                         std::vector<label> neiLevel, minLevel, hit, hitLevel;
                         std::vector<Vec3> neiCc, start, end;
                         calcNeighbourData(g, neiLevel, neiCc);
@@ -9824,7 +9908,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             // cell holding a triangle centre, if below the
                             // triangle's level (the count printed is all cells
                             // marked so far, as v2412).
-                            const MeshGeometry g = fvGeometry(mesh);
+                            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                            const MeshGeometry& g = *gP_;
                             const auto cellsF = quality::cellFaces(mesh);
                             const auto basePts = quality::faceBasePoints(mesh, g);
                             const auto& cl = curCellLevel();
@@ -9988,7 +10073,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::vector<label> testFaces;
             for (label f = 0; f < nF; ++f)
                 if (surfaceIndex[static_cast<std::size_t>(f)] != -1) testFaces.push_back(f);
-            const MeshGeometry g = fvGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             std::vector<label> neiLevel, minLevel;
             std::vector<Vec3> neiCc, start, end;
             calcNeighbourData(g, neiLevel, neiCc);
@@ -10183,7 +10269,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const std::vector<label> region = cellRegions(mesh, nRegions, blocked);
                 label keep = -1;
                 {
-                    const MeshGeometry g = fvGeometry(mesh);
+                    const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                    const MeshGeometry& g = *gP_;
                     const auto cells = quality::cellFaces(mesh);
                     const auto base = quality::faceBasePoints(mesh, g);
                     label c = quality::findCell(mesh, g, cells, base, pt);
@@ -10622,7 +10709,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::vector<label> surfaceToCellZone(surfaces.size(), -1);
             for (label si : namedSurfaces)
                 surfaceToCellZone[static_cast<std::size_t>(si)] = surfaces[static_cast<std::size_t>(si)].cellZoneID;
-            const MeshGeometry g = fvGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             std::vector<label> neiLevel;
             std::vector<Vec3> neiCc;
             calcNeighbourData(g, neiLevel, neiCc);
@@ -10928,7 +11016,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::vector<TopoFace> faces = topoFaces(mesh);
             std::vector<label> exposed;
             label nUnpatched = 0;
-            const MeshGeometry g = fvGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             // Processor faces: removeCells exposes a kept cell's face whose
             // neighbour across is removed.
             std::vector<char> nbrRemoved(static_cast<std::size_t>(mesh.nFaces() - nInt), 0);
@@ -11076,7 +11165,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     const TD& t = faceInfo[static_cast<std::size_t>(f)];
                     if (t.first == -1) {
                         if (!warned) {
-                            const MeshGeometry g = fvGeometry(mesh);
+                            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                            const MeshGeometry& g = *gP_;
                             std::cerr << "--> FOAM Warning : \n";
                             std::cout << "    From void Foam::meshRefinement::nearestFace(const Foam::labelUList&, "
                                          "const Foam::bitSet&, Foam::autoPtr<Foam::mapDistribute>&, "
@@ -11250,7 +11340,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (const RefRegion& rr : surfaces[si].regions) m = std::min(m, rr.blockLevel);
                 if (m < labelMaxV) blockedSurfaces.push_back(static_cast<label>(si));
             }
-            const MeshGeometry g = fvGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             const auto cellsF = quality::cellFaces(mesh);
             const label nInt = mesh.nInternalFaces();
             std::vector<char> refine(static_cast<std::size_t>(mesh.nCells), 0);
@@ -11826,7 +11917,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     getBafflePatches(ownPatch, neiPatch, 1);
                     std::vector<label> cellRegion(static_cast<std::size_t>(mesh.nCells), 0);
                     if (!limitShells.empty()) {
-                        const MeshGeometry g = fvGeometry(mesh);
+                        const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                        const MeshGeometry& g = *gP_;
                         for (label c = 0; c < mesh.nCells; ++c)
                             if (limitShellAt(g.cellCentres[static_cast<std::size_t>(c)], -1) != -1)
                                 cellRegion[static_cast<std::size_t>(c)] = -1;
@@ -11914,7 +12006,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (gCells() >= maxGlobalCells) {
                     std::cout << "No cells marked for refinement since reached limit " << maxGlobalCells << ".\n";
                 } else {
-                    const MeshGeometry g = fvGeometry(mesh);
+                    const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                    const MeshGeometry& g = *gP_;
                     const auto& lv = hex.cellLevel();
                     std::vector<char> marked(static_cast<std::size_t>(mesh.nCells), 0);
                     // markInternalDistanceToFeatureRefinement (only with a
@@ -12019,7 +12112,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     toRefine = consistentSlowRefinement(mesh, cells, hex.cellLevel(), nBufferLayers, candidates, bFaces,
                                                         1, bPoints);
                 } else {
-                    const MeshGeometry g = fvGeometry(mesh);
+                    const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                    const MeshGeometry& g = *gP_;
                     toRefine = consistentSlowRefinement2(mesh, cells, hex.cellLevel(), hex.level0Edge(), nBufferLayers,
                                                          candidates, bFaces, g.cellCentres, g.faceCentres);
                 }
@@ -12074,7 +12168,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     std::cout << "\nRefinement transition refinement iteration " << iter
                               << "\n--------------------------------------------\n\n";
                     const auto cells = quality::cellFaces(mesh);
-                    const MeshGeometry g = fvGeometry(mesh);
+                    const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                    const MeshGeometry& g = *gP_;
                     const auto& cl = hex.cellLevel();
                     const auto& pl = hex.pointLevel();
                     auto faceLevel = [&](label f) -> label {
@@ -12169,7 +12264,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 std::cout << "No cells marked for refinement since reached limit " << maxGlobalCells
                                           << ".\n";
                             } else {
-                                const MeshGeometry g = fvGeometry(mesh);
+                                const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                                const MeshGeometry& g = *gP_;
                                 const auto& cl = curCellLevel();
                                 for (const Shell& sh : shells) {
                                     const label add = sh.dirIncrement[static_cast<std::size_t>(dir)];
@@ -12219,7 +12315,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             (dir == 0 ? refDir.x : dir == 1 ? refDir.y : refDir.z) = 1;
                             cutter::CutResult cut;
                             try {
-                                cut = cutter::cutCells(mesh, fvGeometry(mesh).cellCentres, cellsToRefine, refDir);
+                                cut = cutter::cutCells(mesh, fvGeometryP(mesh)->cellCentres, cellsToRefine, refDir);
                             } catch (const std::runtime_error& e) {
                                 io::refuse(kTool,
                                            std::string("directional refinement with this cut (") + e.what() + ")");
@@ -12439,7 +12535,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             for (std::size_t f = 0; f < faceDist.size(); ++f) {
                 if (faceDist[f] == -1) {
                     if (!warned) {
-                        const MeshGeometry g = fvGeometry(mesh);
+                        const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                        const MeshGeometry& g = *gP_;
                         std::cerr << "--> FOAM Warning : \n";
                         if (of13Mode())  // OpenFOAM 13 nearestPatch: the location lines and its wording
                             std::cout << "    From function Foam::labelList Foam::meshRefinement::nearestPatch(const "
@@ -12633,7 +12730,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::iota(allFaces.begin(), allFaces.end(), 0);
             std::vector<char> wrong;
             std::string log;
-            const MeshGeometry g = fvGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             quality::checkMesh(mesh, g, quality::cellFaces(mesh), c, allFaces, {}, wrong, log);
             std::cout << log.substr(log.find('\n') + 1);  // without "Checking faces in error :"
             label nBaffle = 0;
@@ -12778,7 +12876,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::cout << "freeStandingBaffles : detected " << nFiltered << " free-standing baffles out of "
                       << gsum(static_cast<label>(couples.size())) << "\n\n";
             if (nFiltered == 0) return filtered;
-            const MeshGeometry g = fvGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             const double planarCos = std::cos(planarAngle * 3.14159265358979323846 / 180.0);
             std::vector<std::pair<label, label> > planar;
             for (const auto& c : filtered) {
@@ -13450,7 +13549,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             // motionSmoother::checkMesh of an undo iteration: faces in error.
             auto undoCheck = [&](label iteration, std::vector<char>& wrong) {
                 std::cout << "\nUndo iteration " << iteration << "\n----------------\n";
-                const MeshGeometry g = fvGeometry(mesh);
+                const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                const MeshGeometry& g = *gP_;
                 const auto cells = quality::cellFaces(mesh);
                 std::vector<label> all(static_cast<std::size_t>(mesh.nFaces()));
                 std::iota(all.begin(), all.end(), 0);
@@ -13585,7 +13685,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     inserted = std::move(uniq);
                 }
                 const std::vector<label> boundaryCells = labelHashSetOrder(inserted, mesh.nFaces() - nInt);
-                const MeshGeometry g = fvGeometry(mesh);
+                const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                const MeshGeometry& g = *gP_;
                 const auto cells = quality::cellFaces(mesh);
                 const auto edgeNo = foamEdgeNumbers(mesh);
                 auto unit = [](const Vec3& a) {
@@ -14222,7 +14323,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 tetBaseMesh->faceOffsets == mesh.faceOffsets && tetBaseMesh->faceVertices == mesh.faceVertices &&
                 tetBaseMesh->owner == mesh.owner && tetBaseMesh->neighbour == mesh.neighbour)
                 writeLabelList(outDir / "tetBasePtIs", "labelList", location0, "tetBasePtIs",
-                               functionObjects::tetBasePointsOF13(mesh, fvGeometry(mesh)), wo);
+                               functionObjects::tetBasePointsOF13(mesh, *fvGeometryP(mesh)), wo);
             for (const char* z : {"cellZones", "faceZones", "pointZones"})
                 if (!of13 && !fs::exists(outDir / z)) {
                     const std::string key = std::string(z) == "cellZones"   ? "cellLabels"
@@ -14531,7 +14632,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             };
             PointCoupling cpl;
             if (!cycPairs.empty()) {
-                const MeshGeometry g0 = fvGeometry(mesh);
+                const std::shared_ptr<const MeshGeometry> g0P_ = fvGeometryP(mesh);
+                const MeshGeometry& g0 = *g0P_;
                 cpl = buildPointCoupling(mesh, [&](std::size_t pi) { return fwdTensor(g0, pi); }, kTool);
             } else {
                 cpl.partner.assign(static_cast<std::size_t>(mesh.nPoints()), -1);
@@ -14844,7 +14946,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     modifyMotionPoints(newPts);
                     mesh.points = std::move(newPts);
                 }
-                const MeshGeometry g = fvGeometry(mesh);
+                const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                const MeshGeometry& g = *gP_;
                 const auto cellsF = quality::cellFaces(mesh);
                 std::vector<char> wrong;
                 std::string log;
@@ -14963,7 +15066,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::cout << "Using mesh parameters " << foamDictionaryBlock(motionDict, out.precision) << "\n\n";
                 std::cout << "Checking initial mesh ...\n";
                 {
-                    const MeshGeometry g = fvGeometry(mesh);
+                    const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                    const MeshGeometry& g = *gP_;
                     std::vector<char> wrong;
                     std::string log;
                     const quality::CoupledFaces cf = coupledFaces(g);
@@ -15000,7 +15104,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             for (label k = 0; k < mesh.faceSize(f); ++k)
                                 moving[static_cast<std::size_t>(mesh.face(f)[k])] = 1;
                     for (label q : pp.meshPoints) moving[static_cast<std::size_t>(q)] = 0;
-                    const MeshGeometry gi = fvGeometry(mesh);
+                    const std::shared_ptr<const MeshGeometry> giP_ = fvGeometryP(mesh);
+                    const MeshGeometry& gi = *giP_;
                     std::vector<Vec3> sum(static_cast<std::size_t>(nP), Vec3{0, 0, 0});
                     std::vector<label> cnt(static_cast<std::size_t>(nP), 0);
                     const auto cellsOfMesh = quality::cellFaces(mesh);
@@ -15063,7 +15168,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (std::size_t i = 0; i < nPP; ++i)
                     avgBoundary[i] = of13 ? avgBoundary[i] / static_cast<double>(nBoundary[i]) + lp[i]
                                           : avgBoundary[i] / static_cast<double>(nBoundary[i]);
-                const MeshGeometry g = fvGeometry(mesh);
+                const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                const MeshGeometry& g = *gP_;
                 std::vector<Vec3> globalSum(static_cast<std::size_t>(nP), Vec3{0, 0, 0});
                 std::vector<label> globalNum(static_cast<std::size_t>(nP), 0);
                 for (label f = 0; f < mesh.nInternalFaces(); ++f)
@@ -15924,7 +16030,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (detectNear) {
                     // detectNearSurfaces.
                     std::cout << "Detecting near surfaces ...\n";
-                    const MeshGeometry g = fvGeometry(mesh);
+                    const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                    const MeshGeometry& g = *gP_;
                     label nOverride = 0;
                     // avgCellCentres: per patch point the mean of its faces'
                     // owner cell centres (coupled points summed across).
@@ -16205,7 +16312,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     }
                                 std::vector<char> inPP(static_cast<std::size_t>(mesh.nFaces()), 0);
                                 for (label mf : pp.faces) inPP[static_cast<std::size_t>(mf)] = 1;
-                                const MeshGeometry g = fvGeometry(mesh);
+                                const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                                const MeshGeometry& g = *gP_;
                                 for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
                                     const Patch& pt = mesh.patches[pi];
                                     if (pt.type == "empty" || pt.type == "cyclic" || pt.type == "cyclicSlip" ||
@@ -17360,7 +17468,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     std::sort(cycOrder.begin(), cycOrder.end());
                     auto handleCyclic = [&]() {
                         if (cycOrder.empty()) return;
-                        const MeshGeometry gw = fvGeometry(mesh);
+                        const std::shared_ptr<const MeshGeometry> gwP_ = fvGeometryP(mesh);
+                        const MeshGeometry& gw = *gwP_;
                         for (const label P : cycOrder) {
                             const Patch& pt = mesh.patches[static_cast<std::size_t>(P)];
                             const CycTransform t = cyclicTransform(gw, static_cast<std::size_t>(P));
@@ -17572,7 +17681,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         {
                             std::vector<label> allNow(static_cast<std::size_t>(mesh.nFaces()));
                             std::iota(allNow.begin(), allNow.end(), 0);
-                            const MeshGeometry g = fvGeometry(mesh);
+                            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                            const MeshGeometry& g = *gP_;
                             std::string log;
                             const quality::CoupledFaces cf = coupledFaces(g);
                             const label nErr = quality::checkMesh(mesh, g, quality::cellFaces(mesh), qc, allNow, {},
@@ -17643,7 +17753,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             {
                 const SnapPatch rp = makeSnapPatch(mesh, adaptFaces());
                 const std::vector<double> sd = calcSnapDistance(rp);
-                const MeshGeometry g = fvGeometry(mesh);
+                const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                const MeshGeometry& g = *gP_;
                 std::vector<label> ownPatch(static_cast<std::size_t>(mesh.nFaces()), -1);
                 for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi)
                     for (label i = 0; i < mesh.patches[pi].size; ++i)
@@ -17723,7 +17834,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             if (nZoned > 0) io::refuse(kTool, "-parallel: balancing with zoned faces kept together");
             label nWarn = 0;
             const std::vector<int> dist = snappy_par::decomposeCells(
-                fvGeometry(mesh).cellCentres, std::vector<double>(static_cast<std::size_t>(mesh.nCells), 1.0), nWarn);
+                fvGeometryP(mesh)->cellCentres, std::vector<double>(static_cast<std::size_t>(mesh.nCells), 1.0), nWarn);
             if (nWarn > 0)  // hierarchGeomDecomp::decompose (master only)
                 std::cout << "--> FOAM Warning : \n    From virtual Foam::labelList "
                              "Foam::hierarchGeomDecomp::decompose(const "
@@ -17918,7 +18029,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::cout << "Checking initial mesh ...\n";
             label nInitErrors = 0;
             {
-                const MeshGeometry g = fvGeometry(mesh);
+                const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                const MeshGeometry& g = *gP_;
                 std::vector<label> all(static_cast<std::size_t>(mesh.nFaces()));
                 std::iota(all.begin(), all.end(), 0);
                 std::vector<char> wrong;
@@ -18216,7 +18328,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     handleFeatureAngle(pp, lp.featureAngle, out, patchDisp, patchNLayers, status);
                     edge0Len = double(hexPtr->level0Edge());
                     if (lp.relativeSizes) {
-                        const MeshGeometry g = fvGeometry(mesh);
+                        const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                        const MeshGeometry& g = *gP_;
                         handleWarpedFaces(mesh, pp, lp.maxFaceThicknessRatio, edge0Len, curCellLevel(), g.faceCentres,
                                           out, patchDisp, patchNLayers, status);
                     }
@@ -18585,7 +18698,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         twoDL.modify(mesh, me.edges, newPts);
                         mesh.points = std::move(newPts);
                     }
-                    const MeshGeometry g = fvGeometry(mesh);
+                    const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                    const MeshGeometry& g = *gP_;
                     const auto cellsF = quality::cellFaces(mesh);
                     std::vector<char> wrong;
                     std::string log;
@@ -19243,7 +19357,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     {
                         std::cout << "\nChecking mesh with layer ...\n";
                         const PolyMesh& nm = ex.r.mesh;
-                        const MeshGeometry g = fvGeometry(nm);
+                        const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(nm);
+                        const MeshGeometry& g = *gP_;
                         const auto cellsF = quality::cellFaces(nm);
                         std::vector<label> all(static_cast<std::size_t>(nm.nFaces()));
                         std::iota(all.begin(), all.end(), 0);
@@ -19610,7 +19725,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // Final check.
         std::cout << "Checking final mesh ...\n";
         {
-            const MeshGeometry g = fvGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             const auto cells = quality::cellFaces(mesh);
             std::vector<label> all(static_cast<std::size_t>(mesh.nFaces()));
             std::iota(all.begin(), all.end(), 0);
