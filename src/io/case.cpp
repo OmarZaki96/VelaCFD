@@ -326,6 +326,13 @@ void setFoundationDialect(bool on) {
     setStrtodScalars(on);
 }
 bool foundationDialect() { return foundationFlag(); }
+bool foundationCnV1912() {
+    static const bool on = [] {
+        const char* e = std::getenv("VELA_FOUNDATION_CN_V1912");
+        return e && std::string(e) == "1";
+    }();
+    return on;
+}
 namespace {
 CaseLocal<bool> foundationLegacyFlagValue(false);  // per case (vela ensemble)
 bool& foundationLegacyFlag() { return foundationLegacyFlagValue.get(); }
@@ -726,6 +733,11 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                 } else if (type == "bXiIgnited" || type == "constantbXiIgnition" ||
                            type == "multiCycleConstantbXiIgnition") {
                     r.bXiIgnition.emplace_back(n, p.string());
+                } else if (type == "solidElectricalConduction") {
+                    // OpenFOAM 14: electric potential and Joule heating in a
+                    // solid region (ChtMultiRegionSolver's region option).
+                    r.text += n + "\n{\ntype foundationSolidElectricalConduction;\n" +
+                              foundationCopy(o, {"type", "libs"}) + "}\n";
                 } else if (type == "bXiKernelCorr") {
                     // OpenFOAM 14 XiFluid's ignition-kernel correction.
                     r.bXiKernelCorr.emplace_back(n, p.string());

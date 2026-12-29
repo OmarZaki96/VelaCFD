@@ -1420,7 +1420,9 @@ CnStep IncompressibleSolver::cnStep(const std::string& term, long long start, lo
 template <class T>
 CnStep IncompressibleSolver::cnStep(const std::string& term, const CnDdt0<T>& z, bool evaluates) const {
     CnStep st = cnStep(term, z.start, z.index);
-    if (st.evaluate && io::v2412Dialect()) {
+    // OpenFOAM 13 and 14 also stamp it: their DDt0Field::operator= goes
+    // through internalFieldRef(), whose storeOldTimes() sets the time index.
+    if (st.evaluate && (io::v2412Dialect() || (io::foundationDialect() && !io::foundationCnV1912()))) {
         const long long ti = time_->timeIndex();
         if (z.evaluated == ti) {
             st.evaluate = false;

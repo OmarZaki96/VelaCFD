@@ -10,6 +10,7 @@
 #include <stdexcept>
 
 #include "../functionObjects/point_interpolation.hpp"
+#include "vela/core/host_parallel.hpp"
 #include "vela/parallel/comm.hpp"
 
 namespace vela::fv {
@@ -438,6 +439,9 @@ struct IsoAdvection::Cutter {
     const std::vector<label>& cellPointOffsets;
     const std::vector<label>& cellPoints;
     std::vector<scalar> ap;  // point values
+    // Worker cutters (cutCells on several threads) read the main cutter's.
+    const std::vector<scalar>* apShared = nullptr;
+    scalar apAt(label p) const { return apShared ? (*apShared)[sz(p)] : ap[sz(p)]; }
 
     label cell = -1;
     scalar isoValue = 0;
@@ -465,8 +469,7 @@ struct IsoAdvection::Cutter {
     int cutMeshFace(label f, scalar iso) {
         const label* v = mesh.face(f);
         return fc.cut(
-            mesh.faceSize(f), [&](label i) { return mesh.points[sz(v[i])]; }, [&](label i) { return ap[sz(v[i])]; },
-            iso);
+            mesh.faceSize(f), [&](label i) { return mesh.points[sz(v[i])]; }, [&](label i) { return apAt(v[i]); }, iso);
     }
 
     void subCellCentreAndVolume() {
@@ -558,7 +561,7 @@ struct IsoAdvection::Cutter {
                     val = dot(mesh.points[sz(v[k])] - base, plicN);
                     if (std::abs(val) < kSmall) val = 0;
                 } else {
-                    val = ap[sz(v[k])] - cutValue;
+                    val = apAt(v[k]) - cutValue;
                     if (std::abs(val) < 10 * kSmall) val = 0;
                 }
                 st2[sz(k)] = val;
@@ -703,7 +706,7 @@ struct IsoAdvection::Cutter {
     int vofCutCell(label c, scalar alpha1, scalar tol, label maxIter) {
         std::vector<scalar> fvert;
         for (label i = cellPointOffsets[sz(c)]; i < cellPointOffsets[sz(c) + 1]; ++i)
-            fvert.push_back(ap[sz(cellPoints[sz(i)])]);
+            fvert.push_back(apAt(cellPoints[sz(i)]));
         const std::vector<label> order = sortedOrder(fvert);
         scalar f1 = fvert[sz(order.front())];
         scalar f2 = fvert[sz(order.back())];
@@ -962,7 +965,7 @@ void IsoAdvection::setProcessorPatches(std::vector<parallel::ProcessorPatch> pat
         interp_ = std::make_unique<functionObjects::CellPointInterpolation>(mesh_, procPatches_);
 }
 
-void IsoAdvection::syncProcPatches(std::vector<scalar>& dVf) const {
+void IsoAdvection::syncProcPatches(std::vector<scalar>& dVf, std::vector<label>* received) const {
     if (parallel::nRanks() <= 1) return;
     label n = 0;
     for (const auto& p : procPatches_) n = std::max(n, p.ghostStart + p.size);
@@ -978,18 +981,28 @@ void IsoAdvection::syncProcPatches(std::vector<scalar>& dVf) const {
     for (const auto& p : procPatches_) {
         for (label k = 0; k < p.size; ++k) {
             const Vec3& r = recv[sz(p.ghostStart + k)];
-            if (r.x != 0) dVf[sz(p.start + k)] = -r.y;
+            if (r.x != 0) {
+                dVf[sz(p.start + k)] = -r.y;
+                if (received) received->push_back(p.start + k);
+            }
         }
     }
     std::fill(procMark_.begin(), procMark_.end(), 0);
 }
 
 void IsoAdvection::meshMoved() {
+    dev_.reset();
     geo_ = computeGeometry(mesh_);
     for (label f = 0; f < mesh_.nFaces(); ++f) magSf_[sz(f)] = mag(geo_.faceAreas[sz(f)]);
-    interp_ = parallel::nRanks() > 1 && !procPatches_.empty()
-                  ? std::make_unique<functionObjects::CellPointInterpolation>(mesh_, procPatches_)
-                  : std::make_unique<functionObjects::CellPointInterpolation>(mesh_);
+    // Same topology: the interpolation keeps its sources and renews its
+    // weights (AMI sides are rebuilt).
+    if (interp_ && !interp_->amiPoints()) {
+        interp_->meshMoved(geo_);
+    } else {
+        interp_ = parallel::nRanks() > 1 && !procPatches_.empty()
+                      ? std::make_unique<functionObjects::CellPointInterpolation>(mesh_, procPatches_)
+                      : std::make_unique<functionObjects::CellPointInterpolation>(mesh_);
+    }
     cutter_ = std::make_unique<Cutter>(mesh_, geo_, cellFaceOffsets_, cellFaces_, cellPointOffsets_, cellPoints_);
     cutter_->v2412 = controls_.v2412;
     cutter_->plic = controls_.plicGradAlpha || controls_.plicRDF;
@@ -1049,11 +1062,6 @@ label IsoAdvection::timeIntegratedFlux(const std::vector<scalar>& alpha, const s
     const scalar tol = controls_.surfCellTol;
     constexpr label maxIter = 100;
     label nSurfaceCells = 0;
-    struct BoundaryFace {
-        label f;
-        Vec3 x0, n0;
-        scalar Un0, f0;
-    };
     std::vector<BoundaryFace> bsFaces;
     if (v2412) {
         // reconstructionSchemes' normal_ and centre_: the isoface of each
@@ -1104,63 +1112,198 @@ label IsoAdvection::timeIntegratedFlux(const std::vector<scalar>& alpha, const s
             interfaceNormal_[sz(c)] = scalar(-1) * cut.isoArea;
             interfaceCentre_[sz(c)] = cut.isoCentre;
         }
-        const scalar f0 = cut.isoValue;
-        const Vec3 x0 = cut.isoCentre;
-        Vec3 n0 = cut.isoArea;
-        n0 = n0 / mag(n0);
-        // Isoface speed: the velocity interpolated to its centre, along n0.
-        const auto w = interp_->weights(x0, c);
-        scalar Un0 = dot(functionObjects::CellPointInterpolation::interpolate(w, U, Up), n0);
-        if (!porosity_.empty()) Un0 /= porosity_[sz(c)];  // v2412 porosity
-        for (label i = cellFaceOffsets_[sz(c)]; i < cellFaceOffsets_[sz(c) + 1]; ++i) {
-            const label f = cellFaces_[sz(i)];
-            if (f < nInternal_) {
-                const bool own = mesh_.owner[sz(f)] == c;
-                const scalar ph = phi[sz(f)];
-                const bool downwind =
-                    v2412 ? (own ? ph >= 0 : ph < 0) : (own ? ph > 10 * kSmall : ph < -10 * kSmall);
-                const label other = own ? mesh_.neighbour[sz(f)] : mesh_.owner[sz(f)];
-                if (downwind)
-                    dVf[sz(f)] = cut.timeIntegratedFaceFlux(f, x0, n0, Un0, f0, dt, ph, magSf_[sz(f)], v2412);
-                if (!v2412) {
-                    // Neighbours and their neighbours may need bounding too.
-                    checkBounding[sz(other)] = 1;
-                    for (label k = cellCellOffsets_[sz(other)]; k < cellCellOffsets_[sz(other) + 1]; ++k)
-                        checkBounding[sz(cellCells_[sz(k)])] = 1;
-                }
-            } else {
-                bsFaces.push_back({f, x0, n0, Un0, f0});
+        cutCellFaceFluxes(cut, c, U, Up, phi, dt, dVf, &checkBounding, bsFaces, nullptr);
+    }
+    boundaryFaceFluxes(bsFaces, phi, dt, dVf, nullptr);
+    syncProcPatches(dVf);
+    return nSurfaceCells;
+}
+
+void IsoAdvection::cutCellFaceFluxes(Cutter& cut, label c, const std::vector<Vec3>& U, const std::vector<Vec3>& Up,
+                                     const std::vector<scalar>& phi, scalar dt, std::vector<scalar>& dVf,
+                                     std::vector<char>* checkBounding, std::vector<BoundaryFace>& bsFaces,
+                                     std::vector<label>* cutFaces) const {
+    const bool v2412 = controls_.v2412;
+    const scalar f0 = cut.isoValue;
+    const Vec3 x0 = cut.isoCentre;
+    Vec3 n0 = cut.isoArea;
+    n0 = n0 / mag(n0);
+    // Isoface speed: the velocity interpolated to its centre, along n0.
+    const auto w = interp_->weights(x0, c);
+    scalar Un0 = dot(functionObjects::CellPointInterpolation::interpolate(w, U, Up), n0);
+    if (!porosity_.empty()) Un0 /= porosity_[sz(c)];  // v2412 porosity
+    for (label i = cellFaceOffsets_[sz(c)]; i < cellFaceOffsets_[sz(c) + 1]; ++i) {
+        const label f = cellFaces_[sz(i)];
+        if (f < nInternal_) {
+            const bool own = mesh_.owner[sz(f)] == c;
+            const scalar ph = phi[sz(f)];
+            const bool downwind = v2412 ? (own ? ph >= 0 : ph < 0) : (own ? ph > 10 * kSmall : ph < -10 * kSmall);
+            const label other = own ? mesh_.neighbour[sz(f)] : mesh_.owner[sz(f)];
+            if (downwind) {
+                dVf[sz(f)] = cut.timeIntegratedFaceFlux(f, x0, n0, Un0, f0, dt, ph, magSf_[sz(f)], v2412);
+                if (cutFaces) cutFaces->push_back(f);
             }
+            if (!v2412 && checkBounding) {
+                // Neighbours and their neighbours may need bounding too.
+                (*checkBounding)[sz(other)] = 1;
+                for (label k = cellCellOffsets_[sz(other)]; k < cellCellOffsets_[sz(other) + 1]; ++k)
+                    (*checkBounding)[sz(cellCells_[sz(k)])] = 1;
+            }
+        } else {
+            bsFaces.push_back({f, x0, n0, Un0, f0});
         }
     }
+}
+
+std::vector<label> IsoAdvection::cutCells(const std::vector<label>& cells, const std::vector<scalar>& alpha,
+                                          const std::vector<Vec3>& U, const std::vector<Vec3>& Up,
+                                          const std::vector<scalar>& phi, scalar dt, std::vector<scalar>& dVf,
+                                          std::vector<label>& cutFaces) {
+    // timeIntegratedFlux's loop with the default normals, over the
+    // surface cells only, in chunks on several threads: each cell writes
+    // its own downwind faces (one upwind cell per face) and its own
+    // interface entries; the lists are joined in cell order.
+    constexpr label maxIter = 100;
+    const label n = static_cast<label>(cells.size());
+    const label nt = std::max<label>(1, std::min<label>(hostThreads(), n / 256));
+    struct Part {
+        std::vector<BoundaryFace> bsFaces;
+        std::vector<label> done, faces;
+    };
+    std::vector<Part> parts(sz(nt));
+    hostParallelFor(
+        nt,
+        [&](label t) {
+            Cutter own(mesh_, geo_, cellFaceOffsets_, cellFaces_, cellPointOffsets_, cellPoints_);
+            Cutter& cut = t == 0 ? *cutter_ : own;
+            if (t != 0) {
+                own.v2412 = cutter_->v2412;
+                own.plic = cutter_->plic;
+                own.apShared = &cutter_->ap;
+            }
+            Part& part = parts[sz(t)];
+            const label b = static_cast<label>(static_cast<long long>(n) * t / nt);
+            const label e = static_cast<label>(static_cast<long long>(n) * (t + 1) / nt);
+            for (label i = b; i < e; ++i) {
+                const label c = cells[sz(i)];
+                if (cut.vofCutCell(c, alpha[sz(c)], controls_.isoFaceTol, maxIter) != 0) continue;
+                part.done.push_back(c);
+                if (controls_.v2412) {
+                    interfaceNormal_[sz(c)] = scalar(-1) * cut.isoArea;
+                    interfaceCentre_[sz(c)] = cut.isoCentre;
+                }
+                cutCellFaceFluxes(cut, c, U, Up, phi, dt, dVf, nullptr, part.bsFaces, &part.faces);
+            }
+        },
+        1);
+    std::vector<BoundaryFace> bsFaces;
+    std::vector<label> done;
+    for (const Part& part : parts) {
+        bsFaces.insert(bsFaces.end(), part.bsFaces.begin(), part.bsFaces.end());
+        done.insert(done.end(), part.done.begin(), part.done.end());
+        cutFaces.insert(cutFaces.end(), part.faces.begin(), part.faces.end());
+    }
+    boundaryFaceFluxes(bsFaces, phi, dt, dVf, &cutFaces);
+    return done;
+}
+
+namespace {
+void sortUnique(std::vector<label>& v) {
+    std::sort(v.begin(), v.end());
+    v.erase(std::unique(v.begin(), v.end()), v.end());
+}
+}  // namespace
+
+std::vector<label> IsoAdvection::boundingCellsV1912(const std::vector<label>& surfCells) const {
+    // The cut cells' face neighbours (internal faces) and their
+    // neighbours (timeIntegratedFlux's checkBounding without the surface
+    // cells themselves).
+    std::vector<label> out;
+    for (label c : surfCells) {
+        for (label i = cellFaceOffsets_[sz(c)]; i < cellFaceOffsets_[sz(c) + 1]; ++i) {
+            const label f = cellFaces_[sz(i)];
+            if (f >= nInternal_) continue;
+            const label other = mesh_.owner[sz(f)] == c ? mesh_.neighbour[sz(f)] : mesh_.owner[sz(f)];
+            out.push_back(other);
+            for (label k = cellCellOffsets_[sz(other)]; k < cellCellOffsets_[sz(other) + 1]; ++k)
+                out.push_back(cellCells_[sz(k)]);
+        }
+    }
+    sortUnique(out);
+    return out;
+}
+
+std::vector<label> IsoAdvection::boundingCellsV2412(const std::vector<label>& surfCells) const {
+    std::vector<label> out = faceCellsOf(facesOf(surfCells));
+    out.insert(out.end(), surfCells.begin(), surfCells.end());
+    sortUnique(out);
+    return out;
+}
+
+void IsoAdvection::setCutPointValues(const std::vector<label>& points, const std::vector<scalar>& values) {
+    cutter_->ap.resize(mesh_.points.size(), scalar(0));
+    for (std::size_t i = 0; i < points.size(); ++i) cutter_->ap[sz(points[i])] = values[i];
+}
+
+std::vector<label> IsoAdvection::facesOf(const std::vector<label>& cells) const {
+    std::vector<label> out;
+    for (label c : cells)
+        for (label i = cellFaceOffsets_[sz(c)]; i < cellFaceOffsets_[sz(c) + 1]; ++i) out.push_back(cellFaces_[sz(i)]);
+    sortUnique(out);
+    return out;
+}
+
+std::vector<label> IsoAdvection::faceCellsOf(const std::vector<label>& faces) const {
+    std::vector<label> out;
+    for (label f : faces) {
+        out.push_back(mesh_.owner[sz(f)]);
+        if (f < nInternal_) out.push_back(mesh_.neighbour[sz(f)]);
+    }
+    sortUnique(out);
+    return out;
+}
+
+void IsoAdvection::boundaryFaceFluxes(const std::vector<BoundaryFace>& bsFaces, const std::vector<scalar>& phi,
+                                      scalar dt, std::vector<scalar>& dVf, std::vector<label>* cutFaces) const {
+    const bool v2412 = controls_.v2412;
     for (const BoundaryFace& b : bsFaces) {
         if (emptyFace(b.f)) continue;
         const scalar ph = phi[sz(b.f)];
         if (v2412 ? ph >= 0 : ph > 10 * kSmall) {
             dVf[sz(b.f)] =
-                cut.timeIntegratedFaceFlux(b.f, b.x0, b.n0, b.Un0, b.f0, dt, ph, magSf_[sz(b.f)], v2412);
+                cutter_->timeIntegratedFaceFlux(b.f, b.x0, b.n0, b.Un0, b.f0, dt, ph, magSf_[sz(b.f)], v2412);
+            if (cutFaces) cutFaces->push_back(b.f);
             // v2412: the upwind cyclic face's flux leaves through the
             // neighbour patch's face too (v1912 does not pass it on).
             if (v2412) {
                 const label nb = cyclicNbr_[sz(b.f - nInternal_)];
-                if (nb >= 0) dVf[sz(nb)] = -dVf[sz(b.f)];
+                if (nb >= 0) {
+                    dVf[sz(nb)] = -dVf[sz(b.f)];
+                    if (cutFaces) cutFaces->push_back(nb);
+                }
             }
             markProc(b.f);
         }
     }
-    syncProcPatches(dVf);
-    return nSurfaceCells;
 }
 
 void IsoAdvection::boundFromAbove(const std::vector<scalar>& a, const std::vector<scalar>& phi, scalar dt,
                                   std::vector<scalar>& dVf, const std::vector<char>& checkBounding,
                                   std::vector<label>& correctedFaces) const {
+    std::vector<label> cells;
+    for (label c = 0; c < mesh_.nCells; ++c)
+        if (checkBounding[sz(c)]) cells.push_back(c);
+    boundFromAboveCells(a, phi, dt, dVf, cells, correctedFaces);
+}
+
+void IsoAdvection::boundFromAboveCells(const std::vector<scalar>& a, const std::vector<scalar>& phi, scalar dt,
+                                       std::vector<scalar>& dVf, const std::vector<label>& cells,
+                                       std::vector<label>& correctedFaces) const {
     correctedFaces.clear();
     const scalar aTol = 10 * kSmall;
     std::vector<label> faces;
     std::vector<scalar> dVfmax, phis;
-    for (label c = 0; c < mesh_.nCells; ++c) {
-        if (!checkBounding[sz(c)]) continue;
+    for (label c : cells) {
         const scalar Vi = geo_.cellVolumes[sz(c)];
         scalar alphaOvershoot = (a[sz(c)] - netFlux(dVf, c) / Vi) - scalar(1.0);
         scalar fluidToPassOn = alphaOvershoot * Vi;
@@ -1805,7 +1948,6 @@ void IsoAdvection::limitFluxesV2412(std::vector<scalar>& alpha, const std::vecto
                                     const std::vector<label>& surfCells) const {
     const label nCells = mesh_.nCells, nFaces = mesh_.nFaces();
     const scalar aTol = 100 * kSmall;
-    const scalar rDeltaT = scalar(1.0) / dt;
     const auto extrema = [&](scalar& maxM1, scalar& mn) {
         scalar mx = -std::numeric_limits<scalar>::max();
         mn = std::numeric_limits<scalar>::max();
@@ -1832,18 +1974,34 @@ void IsoAdvection::limitFluxesV2412(std::vector<scalar>& alpha, const std::vecto
             if (f < nInternal_) needBounding[sz(mesh_.neighbour[sz(f)])] = 1;
         }
     }
-    const auto faceValue = [&](const std::vector<scalar>& v, label f) { return emptyFace(f) ? scalar(0) : v[sz(f)]; };
+    std::vector<label> cells;
+    for (label c = 0; c < nCells; ++c)
+        if (needBounding[sz(c)]) cells.push_back(c);
     std::vector<scalar> corr(sz(nFaces));
-    std::vector<label> correctedFaces, faces;
-    std::vector<scalar> dVfmax, phis;
+    std::vector<char> updated(sz(nFaces), 0);
     for (label n = 0; n < controls_.nAlphaBounds; ++n) {
         if (!(maxAlphaMinus1 > aTol || minAlpha < -aTol)) break;
         std::fill(corr.begin(), corr.end(), scalar(0));
-        correctedFaces.clear();
+        boundPassV2412(alpha, alphaOld, Sp, Su, phi, dt, dVf, corr, cells, updated, nullptr, nullptr);
+        extrema(maxAlphaMinus1, minAlpha);
+    }
+}
+
+void IsoAdvection::boundPassV2412(std::vector<scalar>& alpha, const std::vector<scalar>& alphaOld,
+                                  const std::vector<scalar>& Sp, const std::vector<scalar>& Su,
+                                  const std::vector<scalar>& phi, scalar dt, std::vector<scalar>& dVf,
+                                  std::vector<scalar>& corr, const std::vector<label>& cells,
+                                  std::vector<char>& updated, std::vector<label>* changedCells,
+                                  std::vector<label>* changedFaces) const {
+    const scalar aTol = 100 * kSmall;
+    const scalar rDeltaT = scalar(1.0) / dt;
+    const auto faceValue = [&](const std::vector<scalar>& v, label f) { return emptyFace(f) ? scalar(0) : v[sz(f)]; };
+    std::vector<label> correctedFaces, faces;
+    std::vector<scalar> dVfmax, phis;
+    {
         // boundFlux: pass each over- or undershoot on through the
         // downwind faces that can take more.
-        for (label c = 0; c < nCells; ++c) {
-            if (!needBounding[sz(c)]) continue;
+        for (label c : cells) {
             const scalar a = alpha[sz(c)];
             if (!(a < -aTol || a > 1 + aTol)) continue;
             const scalar Vi = poreVolume(c);
@@ -1889,18 +2047,22 @@ void IsoAdvection::limitFluxesV2412(std::vector<scalar>& alpha, const std::vecto
             }
         }
         // The corrections move fluid between the face's cells.
-        std::vector<char> updated(sz(nFaces), 0);
         for (label f : correctedFaces) {
             if (updated[sz(f)]) continue;
             updated[sz(f)] = 1;
             const scalar cv = faceValue(corr, f);
             const label own = mesh_.owner[sz(f)];
             alpha[sz(own)] -= cv / poreVolume(own);
+            if (changedCells) changedCells->push_back(own);
             if (f < nInternal_) {
                 const label nei = mesh_.neighbour[sz(f)];
                 alpha[sz(nei)] += cv / poreVolume(nei);
+                if (changedCells) changedCells->push_back(nei);
             }
-            if (!emptyFace(f)) dVf[sz(f)] = faceValue(dVf, f) + cv;
+            if (!emptyFace(f)) {
+                dVf[sz(f)] = faceValue(dVf, f) + cv;
+                if (changedFaces) changedFaces->push_back(f);
+            }
             // A cyclic face: the neighbour patch's face and its owner cell.
             if (f >= nInternal_) {
                 const label nb = cyclicNbr_[sz(f - nInternal_)];
@@ -1908,10 +2070,12 @@ void IsoAdvection::limitFluxesV2412(std::vector<scalar>& alpha, const std::vecto
                     dVf[sz(nb)] = -dVf[sz(f)];
                     const label nbOwn = mesh_.owner[sz(nb)];
                     alpha[sz(nbOwn)] += cv / poreVolume(nbOwn);
+                    if (changedCells) changedCells->push_back(nbOwn);
+                    if (changedFaces) changedFaces->push_back(nb);
                 }
             }
         }
-        extrema(maxAlphaMinus1, minAlpha);
+        for (label f : correctedFaces) updated[sz(f)] = 0;
     }
 }
 

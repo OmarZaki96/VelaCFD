@@ -1860,6 +1860,13 @@ script = "tests/io/foundation_region_ncc_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of14ElectricalHeating"
+title = "OpenFOAM 14 solidElectricalConduction (T-dependent conductivity, Joule heating) in a steady foamMultiRun case with a kOmegaSST fluid across a nonConformalMappedWall couple (wall distance from the couple's faces) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/cht/of14_electrical_heating_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationRegionNccParallel"
 title = "OpenFOAM 13 foamMultiRun notchedRoller decomposed (4 processors: rotating solid and fluid part, non-conformal couples inside the fluid and between regions stitched again after the move, kEpsilon wall functions) against a stored OpenFOAM 13 run"
 shard = "heat-b"
@@ -1990,6 +1997,13 @@ name = "v2412WindshieldRestart"
 title = "OpenFOAM v2412 windshieldDefrost restart (UEqn built before turbulence validation, contact layers in OpenFOAM's written list form) against stored v2412 results"
 shard = "heat-b"
 script = "tests/heatTransfer/v2412_windshield_restart_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412ChtSettings"
+title = "OpenFOAM v2412 heat-transfer settings from the settings sweep (chtMultiRegionFoam frozenFlow and solid nNonOrthogonalCorrectors, thermalShell over outer correctors with linearUpwind energy) against stored v2412 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_cht_settings_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -2949,7 +2963,7 @@ name = "foundationLagrangianCloud"
 title = "OpenFOAM 13 Lagrangian library (kinematicParticleCloud, patchInjection, SchillerNaumann drag, rebound/escape walls, distribution function objects) against stored OpenFOAM 13 results"
 shard = "solvers-2"
 script = "tests/lagrangian/foundation_lagrangian_cloud_validation.sh"
-estimate = 5
+estimate = 7
 
 [[gate]]
 name = "foundationStackPlumeCloud"
@@ -3188,6 +3202,13 @@ title = "smoothSolver fallback (PBiCGStab DILU, then natural order) for divergin
 shard = "solvers-2"
 script = "tests/solvers/gauss_seidel_fallback_validation.sh"
 estimate = 30
+
+[[gate]]
+name = "pbicgstabMinIter"
+title = "PBiCGStab half-step exit with minIter 1 on OpenFOAM.com cases (simpleFoam pitzDaily, loose tolerance) against OpenFOAM v1912"
+shard = "solvers-2"
+script = "tests/solvers/pbicgstab_min_iter_validation.sh"
+estimate = 2
 
 [[gate]]
 name = "of14CaseSyntax"

@@ -405,4 +405,19 @@ control porousSlosh 's/gamma_p 0.34;/gamma_p 0.3434;/' constant/porosityProperti
 control porousDisc 's/porosityEnabled true;/porosityEnabled false;/' constant/porosityProperties "porosity off" \
     0.008 isoAlpha false
 
+# The isoAdvector step on the device (static serial meshes) gives the host
+# version's results exactly: isoSlosh again with VELA_ISO_HOST=1.
+hostRun=$WORK/isoSlosh_host
+rm -rf "${hostRun:?}"; mkdir -p "$hostRun"
+cp -r "$WORK/isoSlosh/constant" "$WORK/isoSlosh/system" "$WORK/isoSlosh/0" "$hostRun/"
+if (cd "$hostRun" && VELA_ISO_HOST=1 "$BUILD/vela" -strict > log.vela 2>&1); then
+    if diff -r "$WORK/isoSlosh/0.004" "$hostRun/0.004" > /dev/null; then
+        echo "isoSlosh device step = host step: PASS"
+    else
+        echo "isoSlosh device step = host step: FAIL"; diff -rq "$WORK/isoSlosh/0.004" "$hostRun/0.004"; fail=1
+    fi
+else
+    echo "isoSlosh (VELA_ISO_HOST=1): vela failed"; tail -20 "$hostRun/log.vela"; fail=1
+fi
+
 [ $fail = 0 ] && echo "interIsoFoam (v2412) validation: PASS" || { echo "interIsoFoam (v2412) validation: FAIL"; exit 1; }

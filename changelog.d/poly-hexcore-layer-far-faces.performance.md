@@ -1,0 +1,1 @@
+- `vela polyHexcoreMesh`: wall layers copy the faces far from the walls once instead of on every shrink pass. On motorBike with 5.27M cells the layer stage takes 18 s instead of 26 s, and the mesh is unchanged.
