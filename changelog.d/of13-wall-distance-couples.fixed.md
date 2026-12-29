@@ -1,0 +1,1 @@
+- OpenFOAM 13 and 14 cases with non-conformal couples: the meshWave wall distance now crosses the stitched couple faces, as OpenFOAM's wave does. Cells next to a couple were up to 40% too far from the nearest wall, which changed kOmegaSST's blending functions (ballValve).

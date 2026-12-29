@@ -1,1 +1,0 @@
-- `vela createBaffles` reads field files that `#include "<constant>/..."` (annularThermalMixer's 0/T and caseSettings) instead of stopping with "needs the case directory".
