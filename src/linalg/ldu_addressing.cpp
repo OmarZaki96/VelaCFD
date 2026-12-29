@@ -362,26 +362,17 @@ const Coloring& LduAddressing::coloring() const {
             }
         }
         std::vector<label> ellCols(nEll, 0);
-        std::vector<char> filled(nEll, 0);
         for (label p = 0; p < nCells_; ++p) {
             const label c = cells[p];
             for (label e = 0; e < len[p]; ++e) {
                 const label q = start[p] + e * S;
                 ellCols[q] = hRowCols_[hRowOffsets_[c] + e];
-                filled[q] = 1;
             }
         }
         col->nEll = nEll;
         col->ellStart.assign(start);
         col->ellLen.assign(len);
         col->ellCols.assign(ellCols);
-        std::vector<label> position(nCells_);
-        for (label p = 0; p < nCells_; ++p) position[cells[p]] = p;
-        for (label q = 0; q < nEll; ++q) {
-            if (filled[q] && ellCols[q] < nCells_) ellCols[q] = position[ellCols[q]];
-        }
-        col->position.assign(position);
-        col->ellPosCols.assign(ellCols);
         coloring_ = std::move(col);
     }
     ColoringCacheEntry e;
@@ -482,6 +473,32 @@ bool LduAddressing::numberingScattered() const {
         scattered_ = 2 * byNumber > nFaces_ && 5 * byNumber > 7 * byOrder ? 1 : 0;
     }
     return scattered_ == 1;
+}
+
+const Coloring& LduAddressing::positionColoring() const {
+    const mem::MemOwner memOwner_("colourings");
+    const Coloring& col = coloring();
+    static std::mutex m;
+    std::lock_guard<std::mutex> lock(m);
+    if (col.positionBuilt) return col;
+    constexpr label S = Coloring::ellSlice;
+    const std::vector<label> cells = col.cells.toHost();
+    const std::vector<label> start = col.ellStart.toHost();
+    const std::vector<label> len = col.ellLen.toHost();
+    std::vector<label> ellCols = col.ellCols.toHost();
+    std::vector<label> position(nCells_);
+    for (label p = 0; p < nCells_; ++p) position[cells[p]] = p;
+    // The filled elements (not padding): entry e < len[p] of position p.
+    for (label p = 0; p < nCells_; ++p) {
+        for (label e = 0; e < len[p]; ++e) {
+            const label q = start[p] + e * S;
+            if (ellCols[q] < nCells_) ellCols[q] = position[ellCols[q]];
+        }
+    }
+    col.position.assign(position);
+    col.ellPosCols.assign(ellCols);
+    col.positionBuilt = true;
+    return col;
 }
 
 const Coloring& LduAddressing::diluColoring() const {

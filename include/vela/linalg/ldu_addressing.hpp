@@ -138,8 +138,12 @@ struct Coloring {
     Array<label> ellCols;   // [nEll]
     // Cells renumbered by position (colour-ordered vectors): position of
     // each cell, and ellCols as positions (halo columns, >= nCells, kept).
-    Array<label> position;    // [nCells]
-    Array<label> ellPosCols;  // [nEll]
+    // Only LduAddressing::positionColoring() fills these in (built on its
+    // first call: the solvers on colour-ordered vectors need them, most
+    // coloured matrices, such as GAMG levels, never do).
+    mutable bool positionBuilt = false;
+    mutable Array<label> position;    // [nCells]
+    mutable Array<label> ellPosCols;  // [nEll]
     // The same slices split for the multicolour DILU preconditioner: the
     // non-interface entries of position p whose column has an earlier colour
     // (diluLower[p] of them), then those with a later colour (diluUpper[p]),
@@ -290,6 +294,8 @@ public:
     // coloring() with its multicolour DILU slices built (host setup, on the
     // first call for this colouring).
     const Coloring& diluColoring() const;
+    // coloring() with its position arrays (Coloring::position, ellPosCols).
+    const Coloring& positionColoring() const;
     // Lazily computed block incomplete-Cholesky order (host setup, cached
     // for the last block size asked for).
     const BlockSchedule& blockSchedule(label blockSize, bool localOrder = false) const;
