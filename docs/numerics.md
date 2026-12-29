@@ -667,8 +667,11 @@ spread with every tolerance and relTol 10x tighter:
   or 5 sweeps per solve instead of 2, and 1-2% more run time on this
   case.
 
-So on a GPU build, or on a CPU build above 25k cells, a VoF case whose
-forces matter should solve alpha.water to about 1e-10. On a CPU build,
+So wherever the sweeps run in the multicolour order (GPU builds, and CPU
+builds above 25k cells), Vela solves the MULESCorr alpha predictor to
+100x below the case's `tolerance`, and an `approximated` notice says so.
+On DTCHull that gives the drag above for a few more sweeps per solve.
+`VELA_ALPHA_COLOUR_TOL=0` keeps the case's tolerance. On a CPU build,
 `VELA_NATURAL_DIC=1` instead reproduces OpenFOAM's sweeps exactly (on the
 OpenFOAM 13 DTCHullMoving tutorial, U then matched to 4.5e-9). A GPU build
 cannot sweep in that order. The natural order runs the same code as the

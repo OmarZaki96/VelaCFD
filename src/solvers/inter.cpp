@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <optional>
 #include <ostream>
@@ -26,6 +27,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/linalg/preconditioners.hpp"
 #include "vela/linalg/vector_ops.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
@@ -206,6 +208,30 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
     resetProfileMark();
     loopStart_ = lastMark_;
     setupSeconds_ = std::chrono::duration<double>(loopStart_ - start_).count();
+}
+
+// The MULESCorr predictor's linear solver. In the multicolour sweep order
+// (GPU builds, and CPU builds above naturalDICCells() cells) a predictor
+// stopped at the case's tolerance can settle elsewhere than OpenFOAM's
+// natural-order sweeps do: on the OpenFOAM 14 DTCHull tutorial (105k cells,
+// alpha.water tolerance 1e-8, about two sweeps per solve) the drag ended
+// 0.6% from OpenFOAM's, and 100x below the tolerance it was within 0.01%,
+// for 1-2% more run time (docs/numerics.md). So the tolerance is divided
+// by 100 there, with a notice; VELA_ALPHA_COLOUR_TOL=0 keeps the case's.
+linalg::LinearSolver& InterSolver::alphaPredictorSolver(const std::string& name, label nCells) {
+    linalg::LinearSolver& ls = linearSolver(name);
+    if (!alphaTolChecked_.insert(name).second) return ls;
+    const char* e = std::getenv("VELA_ALPHA_COLOUR_TOL");
+    if ((e && std::string(e) == "0") || linalg::naturalDICRequested(nCells)) return ls;
+    const scalar tol = ls.controls().tolerance;
+    if (!(tol > 0)) return ls;
+    ls.setTolerances(tol / 100, ls.controls().relTol);
+    io::notices().approximated(io::solverDict(case_.fvSolution(), name), "tolerance",
+                               "the " + name + " predictor (MULESCorr) is solved to " + num(tol / 100) +
+                                   ", 100x below the case's tolerance, because this run sweeps in multicolour "
+                                   "order, where a loosely solved predictor can settle away from OpenFOAM's "
+                                   "result (docs/numerics.md); VELA_ALPHA_COLOUR_TOL=0 keeps the case's");
+    return ls;
 }
 
 void InterSolver::setupAcmiScaling() {
@@ -1145,7 +1171,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                     }
                 });
         }
-        logSolve(eqn.solve(linearSolver(solveName)));
+        logSolve(eqn.solve(alphaPredictorSolver(solveName, nc)));
         logPhaseFraction();
         auto ud = eqn.flux();
         alphaPhi10_->values() = ud.values().clone();
