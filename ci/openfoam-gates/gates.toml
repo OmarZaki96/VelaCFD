@@ -191,11 +191,11 @@ estimate = 90
 
 [[gate]]
 name = "pyrolysisParallel"
-title = "Decomposed fireFoam pyrolysis regions (reactingOneDim and thermo panels coupled to the gas across processors) against OpenFOAM on 6 processes"
+title = "Decomposed fireFoam pyrolysis regions (reactingOneDim and thermo panels coupled to the gas across processors, the moving PMMA panel, the film-covered panel) against OpenFOAM on 6 and 2 processes"
 shard = "solvers-2"
 script = "tests/combustion/pyrolysis_validation.sh"
-env = { VELA_CASES = "^(oppositeBurningPanelsPar|oppositeBurningPanelsThermoPar)$" }
-estimate = 30
+env = { VELA_CASES = "^(oppositeBurningPanelsPar|oppositeBurningPanelsThermoPar|simplePMMApanelPar|flameSpreadWaterSuppressionPanelPar)$" }
+estimate = 33
 
 [[gate]]
 name = "isat"

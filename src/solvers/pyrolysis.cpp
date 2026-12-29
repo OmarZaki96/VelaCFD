@@ -635,6 +635,7 @@ struct Pyrolysis::Impl {
     std::vector<double> meshPhi;  // swept volume / dt of the last move (FvMesh faces)
 
     // Columns (regionModel1D::initialise), PolyMesh numbering.
+    std::vector<parallel::ProcessorPatch> procPatches;  // decomposed runs
     std::vector<label> coupledPatches;  // PolyMesh patch indices
     std::vector<std::vector<label>> colFaces, colCells;
     std::vector<label> colOpposite;
@@ -1119,7 +1120,17 @@ std::vector<label> Pyrolysis::Impl::moveMeshColumns(const std::vector<double>& d
         }
     }
     pm.points = newPoints;
-    rmesh->movePoints(pm, oldPoints);
+    if (parallel::active()) {
+        // The processor couplings of the moved mesh (each processor moves
+        // its own columns; the shared points move with the columns of
+        // both sides, in each one's column order, as in OpenFOAM).
+        const MeshGeometry g = computeGeometry(pm);
+        Couplings cp = buildCouplings(pm, g, std::vector<char>(pm.patches.size(), 0));
+        parallel::addProcessorCouplings(cp, pm, g, procPatches);
+        rmesh->movePoints(pm, oldPoints, true, &cp);
+    } else {
+        rmesh->movePoints(pm, oldPoints);
+    }
     ctx->meshMoved();
     moved = true;
     refreshGeometry();
@@ -1157,6 +1168,8 @@ void Pyrolysis::Impl::solveContinuity(double deltaT) {
         deltaV[c] = -RRgT[c] * V[c] * deltaT / rhoC[c];
         sum += deltaV[c];
     }
+    // (gSum: the sum over every processor's cells)
+    if (parallel::active()) sum = static_cast<double>(parallel::sum(static_cast<scalar>(sum)));
     out() << "Initial/final volumes = " << fmt(sum, precision) << "\n";
     const std::vector<label> moveMap = moveMeshColumns(deltaV, deltaT);
     for (std::size_t c = 0; c < n; ++c)
@@ -1224,15 +1237,20 @@ void Pyrolysis::Impl::solveSpecies(double deltaT, const std::vector<double>& rho
         if (moved) {
             // YiEqn -= fvc::div(interpolate(Yi rho) meshPhi)
             std::vector<double> div(n, 0.0);
+            // (decomposed: the processor faces' ghost cells hold the
+            // neighbouring processor's values)
+            std::vector<double> yr(n);
+            for (std::size_t c = 0; c < n; ++c) yr[c] = YC[i][c] * rhoC[c];
+            yr = withHalo(yr);
             for (label f = 0; f < nf(); ++f) {
                 const std::size_t fk = static_cast<std::size_t>(f);
                 double v;
                 if (f < ni()) {
                     const std::size_t o = static_cast<std::size_t>(owner[fk]), nn = static_cast<std::size_t>(neighbour[fk]);
-                    const double aO = YC[i][o] * rhoC[o], aN = YC[i][nn] * rhoC[nn];
+                    const double aO = yr[o], aN = yr[nn];
                     v = (weights[fk] * (aO - aN) + aN) * meshPhi[fk];
                     div[o] += v;
-                    div[nn] -= v;
+                    if (nn < n) div[nn] -= v;
                 } else {
                     const std::size_t b = fk - static_cast<std::size_t>(ni());
                     v = (YB[i][b] * rhoB[b]) * meshPhi[fk];
@@ -1343,6 +1361,13 @@ void Pyrolysis::Impl::coupledBoundary(label i) {
             throw std::runtime_error("pyrolysis region " + region + ", patch " + patch(i).name +
                                      ": filmPyrolysisRadiativeCoupledMixed needs the surface film");
         film = filmData(l->gasPatch);
+        if (l->global) {
+            // (collective, as the gas data: toGas indexes every
+            // processor's film faces)
+            film.Ts = gathered(film.Ts, true);
+            film.htcw = gathered(film.htcw, true);
+            film.delta = gathered(film.delta, true);
+        }
     }
     if (withQr && g.qr.empty())
         throw std::runtime_error("pyrolysis region " + region + ", patch " + patch(i).name +
@@ -1527,13 +1552,14 @@ void Pyrolysis::Impl::solveEnergy(double deltaT, const std::vector<double>& rho0
     E.addSource(Array<scalar>(toScalar(rhs)), 1);
     if (qrHSource) {
         std::vector<double> div(n, 0.0);
+        const std::vector<double> qh = withHalo(qrC);
         for (label f = 0; f < nf(); ++f) {
             const std::size_t fk = static_cast<std::size_t>(f);
             if (f < ni()) {
                 const std::size_t o = static_cast<std::size_t>(owner[fk]), nn = static_cast<std::size_t>(neighbour[fk]);
-                const double v = (weights[fk] * (qrC[o] - qrC[nn]) + qrC[nn]) * nMagSf[fk];
+                const double v = (weights[fk] * (qh[o] - qh[nn]) + qh[nn]) * nMagSf[fk];
                 div[o] += v;
-                div[nn] -= v;
+                if (nn < n) div[nn] -= v;
             } else {
                 div[static_cast<std::size_t>(owner[fk])] += qrB[fk - static_cast<std::size_t>(ni())] * nMagSf[fk];
             }
@@ -1631,14 +1657,8 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
         // Decomposed: the processor patches become coupled faces to ghost
         // cells filled from the neighbouring processors (every process
         // takes this path: its set-up has collectives).
-        if (im.moveMesh)
-            io::refuse("pyrolysisZones", where +
-                                             "moveMesh true in a decomposed run (the moving columns are not "
-                                             "supported across processors yet)");
-        if (im.qrHSource)
-            io::refuse("pyrolysisZones", where + "qrHSource true in a decomposed run (not supported yet)");
-        const std::vector<parallel::ProcessorPatch> procPatches =
-            parallel::processorPatches(im.pm, im.rc->meshExtras());
+        im.procPatches = parallel::processorPatches(im.pm, im.rc->meshExtras());
+        const std::vector<parallel::ProcessorPatch>& procPatches = im.procPatches;
         const MeshGeometry g = computeGeometry(im.pm);
         Couplings cp = buildCouplings(im.pm, g, std::vector<char>(im.pm.patches.size(), 0));
         im.haloOffset = parallel::addProcessorCouplings(cp, im.pm, g, procPatches);
@@ -1957,10 +1977,6 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
                                 "and the coupled temperature conditions are supported)");
         }
     }
-    if (parallel::active() && !im.filmRegion.empty())
-        io::refuse("T", "region " + im.region +
-                            ": filmPyrolysisRadiativeCoupledMixed in a decomposed run (the film coupling of a "
-                            "pyrolysis region is not supported across processors yet)");
     im.T = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, im.Tdata));
     im.pdata = im.rc->readField("p", startTime);
     im.p = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, im.pdata));
