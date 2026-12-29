@@ -258,6 +258,128 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
 
 namespace {
 
+// The wall-face lists of meshWave's near-wall correction
+// (cellDistFuncs::correctBoundaryFaceCells and correctBoundaryPointCells),
+// which depend on the topology only.
+struct WallCorrectionPlan {
+    struct Group {
+        // Face i's candidates (indices into the group): itself, then the
+        // faces of each of its points in point order (repeats kept); none
+        // for a face that is more cyclic than wall.
+        std::vector<label> nbrOff, nbrs;
+        // The group's points, first seen in face order: their wall-point
+        // index and their faces (indices into the group).
+        std::vector<label> pointWall, pointOff, pointFaces;
+    };
+    std::vector<Group> groups;
+    // Cells of each wall point (primitiveMesh::pointCells order).
+    std::vector<label> wallPointCellOff, wallPointCells;
+    // What the lists were built for.
+    std::vector<std::vector<label>> groupFaces;
+    std::vector<label> faceOffsets, faceVertices, owner, neighbour;
+    std::vector<char> skipped;
+    bool combined = false;
+    label nPoints = -1, nCells = -1;
+};
+
+template <class MoreCyclic>
+const WallCorrectionPlan& wallCorrectionPlan(const PolyMesh& mesh, const std::vector<std::vector<label>>& groups,
+                                             bool combined, const std::vector<label>& cOff,
+                                             const std::vector<label>& cFaces, const MoreCyclic& moreCyclic,
+                                             bool keep) {
+    static thread_local WallCorrectionPlan kept;
+    static thread_local WallCorrectionPlan fresh;
+    std::vector<char> skipped;
+    for (const auto& faces : groups)
+        for (label f : faces) skipped.push_back(moreCyclic(f) ? 1 : 0);
+    if (keep && kept.nCells == mesh.nCells && kept.nPoints == mesh.nPoints() && kept.combined == combined &&
+        kept.groupFaces == groups && kept.skipped == skipped && kept.owner == mesh.owner &&
+        kept.neighbour == mesh.neighbour && kept.faceOffsets == mesh.faceOffsets &&
+        kept.faceVertices == mesh.faceVertices)
+        return kept;
+    WallCorrectionPlan& pl = keep ? kept : fresh;
+    pl = WallCorrectionPlan{};
+    const label nP = mesh.nPoints(), nC = mesh.nCells;
+    std::vector<std::vector<label>> pointFaces(static_cast<std::size_t>(nP));
+    std::vector<label> wallIndex(static_cast<std::size_t>(nP), -1);
+    std::vector<char> wallPoint(static_cast<std::size_t>(nP), 0);
+    for (const auto& faces : groups)
+        for (label f : faces)
+            for (label k = 0; k < mesh.faceSize(f); ++k) wallPoint[mesh.face(f)[k]] = 1;
+    // The points of a face that is more cyclic than wall are no wall points.
+    for (const auto& faces : groups)
+        for (label f : faces)
+            if (moreCyclic(f))
+                for (label k = 0; k < mesh.faceSize(f); ++k) wallPoint[mesh.face(f)[k]] = 0;
+    label nW = 0;
+    for (label pt = 0; pt < nP; ++pt)
+        if (wallPoint[pt]) wallIndex[pt] = nW++;
+    {
+        std::vector<std::vector<label>> pc(static_cast<std::size_t>(nW));
+        for (label c = 0; c < nC; ++c) {
+            for (label k = cOff[c]; k < cOff[c + 1]; ++k) {
+                const label f = cFaces[k];
+                for (label j = 0; j < mesh.faceSize(f); ++j) {
+                    const label w = wallIndex[mesh.face(f)[j]];
+                    if (w < 0) continue;
+                    auto& v = pc[static_cast<std::size_t>(w)];
+                    if (v.empty() || v.back() != c) v.push_back(c);
+                }
+            }
+        }
+        pl.wallPointCellOff.assign(static_cast<std::size_t>(nW) + 1, 0);
+        for (label w = 0; w < nW; ++w)
+            pl.wallPointCellOff[w + 1] = pl.wallPointCellOff[w] + static_cast<label>(pc[w].size());
+        pl.wallPointCells.reserve(static_cast<std::size_t>(pl.wallPointCellOff[nW]));
+        for (const auto& v : pc) pl.wallPointCells.insert(pl.wallPointCells.end(), v.begin(), v.end());
+    }
+    pl.groups.resize(groups.size());
+    for (std::size_t g = 0; g < groups.size(); ++g) {
+        const auto& faces = groups[g];
+        WallCorrectionPlan::Group& pg = pl.groups[g];
+        const label n = static_cast<label>(faces.size());
+        std::vector<label> points;
+        for (label i = 0; i < n; ++i) {
+            const label f = faces[i];
+            for (label k = 0; k < mesh.faceSize(f); ++k) {
+                auto& pf = pointFaces[mesh.face(f)[k]];
+                if (pf.empty()) points.push_back(mesh.face(f)[k]);
+                if (pf.empty() || pf.back() != i) pf.push_back(i);
+            }
+        }
+        pg.nbrOff.assign(static_cast<std::size_t>(n) + 1, 0);
+        for (label i = 0; i < n; ++i) {
+            const label f = faces[i];
+            if (!moreCyclic(f)) {
+                pg.nbrs.push_back(i);
+                for (label k = 0; k < mesh.faceSize(f); ++k)
+                    for (label j : pointFaces[mesh.face(f)[k]]) pg.nbrs.push_back(j);
+            }
+            pg.nbrOff[i + 1] = static_cast<label>(pg.nbrs.size());
+        }
+        pg.pointOff.assign(1, 0);
+        for (label pt : points) {
+            if (wallIndex[pt] < 0) continue;  // a point of a face more cyclic than wall only
+            pg.pointWall.push_back(wallIndex[pt]);
+            for (label j : pointFaces[pt]) pg.pointFaces.push_back(j);
+            pg.pointOff.push_back(static_cast<label>(pg.pointFaces.size()));
+        }
+        for (label pt : points) pointFaces[pt].clear();
+    }
+    pl.groupFaces = groups;
+    pl.skipped = std::move(skipped);
+    pl.combined = combined;
+    pl.nPoints = nP;
+    pl.nCells = nC;
+    if (keep) {
+        pl.owner = mesh.owner;
+        pl.neighbour = mesh.neighbour;
+        pl.faceOffsets = mesh.faceOffsets;
+        pl.faceVertices = mesh.faceVertices;
+    }
+    return pl;
+}
+
 WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls,
                                const Couplings* couplings, bool withNormals, const std::vector<scalar>* wallData,
                                scalar yPlusCutOff, const std::vector<char>* skipWallFaces, const Vec3* direction) {
@@ -720,34 +842,27 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
             for (label f = p.start; f < p.start + p.size; ++f) groups.back().push_back(f);
         }
     }
+    // The face lists the correction walks depend on the topology only: kept
+    // between calls on meshes without cyclicACMI (see wallCorrectionPlan).
+    const WallCorrectionPlan& plan =
+        wallCorrectionPlan(mesh, groups, combinedWalls, cOff, cFaces, moreCyclic, areaFraction.empty() && nX == 0);
     std::vector<char> found(static_cast<std::size_t>(nC), 0);
-    std::vector<std::vector<label>> pointFaces(static_cast<std::size_t>(mesh.nPoints()));
     std::vector<std::vector<Vec3>> ctrs(groups.size());
     for (std::size_t g = 0; g < groups.size(); ++g) {
         const auto& faces = groups[g];
+        const WallCorrectionPlan::Group& pg = plan.groups[g];
         auto& ctr = ctrs[g];
         const label n = static_cast<label>(faces.size());
         ctr.resize(static_cast<std::size_t>(n));
         for (label i = 0; i < n; ++i) ctr[i] = faceCentre(mesh, faces[i]);
-        for (auto& pf : pointFaces) pf.clear();
         for (label i = 0; i < n; ++i) {
+            if (pg.nbrOff[i] == pg.nbrOff[i + 1]) continue;  // more cyclic than wall
             const label f = faces[i];
-            for (label k = 0; k < mesh.faceSize(f); ++k) {
-                auto& pf = pointFaces[mesh.face(f)[k]];
-                if (pf.empty() || pf.back() != i) pf.push_back(i);
-            }
-        }
-        std::vector<label> nbrs;
-        for (label i = 0; i < n; ++i) {
-            const label f = faces[i];
-            if (moreCyclic(f)) continue;  // still a neighbour of the other faces
-            nbrs.assign(1, i);
-            for (label k = 0; k < mesh.faceSize(f); ++k)
-                for (label j : pointFaces[mesh.face(f)[k]]) nbrs.push_back(j);
             const label c = mesh.owner[f];
             scalar dist = kGreat;
             label nearest = -1;
-            for (label j : nbrs) {
+            for (label e = pg.nbrOff[i]; e < pg.nbrOff[i + 1]; ++e) {
+                const label j = pg.nbrs[e];
                 const scalar dj = faceDistance(mesh, faces[j], ctr[j], C[c]);
                 if (dj < dist) {
                     dist = dj;
@@ -770,47 +885,21 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
         }
     }
     if (!wallPatches.empty()) {
-        // Cells of each wall point, in cell order (primitiveMesh::pointCells).
-        std::vector<char> wallPoint(static_cast<std::size_t>(mesh.nPoints()), 0);
-        for (const auto& faces : groups)
-            for (label f : faces)
-                for (label k = 0; k < mesh.faceSize(f); ++k) wallPoint[mesh.face(f)[k]] = 1;
-        // The points of a face that is more cyclic than wall are no wall
-        // points (cellDistFuncs::correctBoundaryPointCells).
-        for (const auto& faces : groups)
-            for (label f : faces)
-                if (moreCyclic(f))
-                    for (label k = 0; k < mesh.faceSize(f); ++k) wallPoint[mesh.face(f)[k]] = 0;
-        std::vector<std::vector<label>> pointCells(static_cast<std::size_t>(mesh.nPoints()));
-        for (label c = 0; c < nC; ++c) {
-            for (label k = cOff[c]; k < cOff[c + 1]; ++k) {
-                const label f = cFaces[k];
-                for (label j = 0; j < mesh.faceSize(f); ++j) {
-                    auto& pc = pointCells[mesh.face(f)[j]];
-                    if (wallPoint[mesh.face(f)[j]] && (pc.empty() || pc.back() != c)) pc.push_back(c);
-                }
-            }
-        }
+        // Cells with a wall point, in the order of the group's points (first
+        // seen in face order) and of primitiveMesh::pointCells.
         for (std::size_t g = 0; g < groups.size(); ++g) {
             const auto& faces = groups[g];
             const auto& ctr = ctrs[g];
-            for (auto& pf : pointFaces) pf.clear();
-            std::vector<label> meshPoints;
-            for (label i = 0; i < static_cast<label>(faces.size()); ++i) {
-                const label f = faces[i];
-                for (label k = 0; k < mesh.faceSize(f); ++k) {
-                    const label pt = mesh.face(f)[k];
-                    auto& pf = pointFaces[pt];
-                    if (pf.empty()) meshPoints.push_back(pt);
-                    if (pf.empty() || pf.back() != i) pf.push_back(i);
-                }
-            }
-            for (label pt : meshPoints) {
-                for (label c : pointCells[pt]) {
+            const WallCorrectionPlan::Group& pg = plan.groups[g];
+            for (std::size_t q = 0; q + 1 < pg.pointOff.size(); ++q) {
+                const label w = pg.pointWall[q];
+                for (label ce = plan.wallPointCellOff[w]; ce < plan.wallPointCellOff[w + 1]; ++ce) {
+                    const label c = plan.wallPointCells[ce];
                     if (found[c]) continue;
                     scalar dist = kGreat;
                     label nearest = -1;
-                    for (label j : pointFaces[pt]) {
+                    for (label e = pg.pointOff[q]; e < pg.pointOff[q + 1]; ++e) {
+                        const label j = pg.pointFaces[e];
                         const scalar dj = faceDistance(mesh, faces[j], ctr[j], C[c]);
                         if (dj < dist) {
                             dist = dj;
