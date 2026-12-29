@@ -268,7 +268,30 @@ private:
             return a[0].kind == K::integer ? CV::integer(std::llabs(a[0].i)) : CV::scalar(std::fabs(x));
         fail("unknown function " + f);
     }
+    // A primary value with its component accessors: `$<vector>{c}.x()`
+    // (OpenFOAM 14's #calc: vector x/y/z, tensor xx..zz).
     CalcValue primary() {
+        CalcValue v = primaryValue();
+        for (;;) {
+            skip();
+            if (p_ + 1 >= s_.size() || s_[p_] != '.' || !std::isalpha(static_cast<unsigned char>(s_[p_ + 1]))) break;
+            ++p_;
+            std::string id;
+            while (p_ < s_.size() && std::isalpha(static_cast<unsigned char>(s_[p_]))) id += s_[p_++];
+            expect('(');
+            expect(')');
+            static const char* const kNames[] = {"xx", "xy", "xz", "yx", "yy", "yz", "zx", "zy", "zz"};
+            int k = -1;
+            if (v.kind == K::vector && id.size() == 1 && id[0] >= 'x' && id[0] <= 'z') k = id[0] - 'x';
+            if (v.kind == K::tensor)
+                for (int j = 0; j < 9; ++j)
+                    if (id == kNames[j]) k = j;
+            if (k < 0) fail("no component " + id + "() of this value");
+            v = CalcValue::scalar(v.v[static_cast<std::size_t>(k)]);
+        }
+        return v;
+    }
+    CalcValue primaryValue() {
         skip();
         if (p_ >= s_.size()) fail("unexpected end");
         const char c = s_[p_];

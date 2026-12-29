@@ -1,1 +1,0 @@
-- GPU builds: parcels moved in parallel on the device now cross tet faces with OpenFOAM v1912's tracking. Before this fix, `std::isnormal` in device code was false for every value, so no tet hit was ever found. Parcels then slid along the first tet face they met and never reached a wall. v2412 `kinematicSurfaceFilm` cases absorbed no parcels on the GPU because of this.

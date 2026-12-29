@@ -1,0 +1,1 @@
+- OpenFOAM 14's `multiValveEnginePistonMotion` and `multiValveEngineValveMotion` solid-body motions: a solid region (a piston or valve of a conjugate heat transfer engine, such as `multiRegion/CHT/engine2Valve2D`) follows the piston or valve of its fluid region's `multiValveEngine` mover. The solid points match OpenFOAM 14 exactly, with the valves open or closed.

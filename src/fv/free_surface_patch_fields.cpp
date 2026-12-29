@@ -9,6 +9,7 @@
 #include <string>
 #include <utility>
 
+#include "vela/io/case.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
 #include "vela/fv/derived_patch_fields.hpp"

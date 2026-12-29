@@ -220,6 +220,9 @@ void PimpleSolver::step() {
     // readDyMControls.H: correctPhi defaults to on for a moving mesh.
     const bool correctPhi = d.getOrDefault<bool>("correctPhi", meshDynamic());
     const bool moveMeshOuter = d.getOrDefault<bool>("moveMeshOuterCorrectors", false);
+    // OpenFOAM 13 repeats the flux correction after a refinement in every outer corrector.
+    const bool topoOuter =
+        io::foundationDialect() && topoChanged_ && d.getOrDefault<bool>("moveMeshOuterCorrectors", false);
     d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
     const io::Dictionary* outerControl =
         io::foundationDialect() && algorithm_ == "PIMPLE" ? d.findDict("outerCorrectorResidualControl") : nullptr;
@@ -233,7 +236,10 @@ void PimpleSolver::step() {
             // the move falls in the final outer corrector.
             moveMesh(correctPhi, outer == nOuter || converged);
             profileMark("mesh motion");
-        } else if (outer == 1 && topoChanged_ && correctPhi) {
+        } else if (topoChanged_ && correctPhi && (outer == 1 || topoOuter)) {
+            // OpenFOAM 13 (motionCorrector) repeats this in every outer
+            // corrector that moves the mesh (moveMeshOuterCorrectors), from
+            // the Uf of the previous corrector; v1912/v2412 only once.
             // The mesh was refined: phi from the mapped Uf, CorrectPhi.
             correctPhiTopoChange();
             profileMark("mesh motion");

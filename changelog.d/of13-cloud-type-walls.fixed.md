@@ -1,0 +1,1 @@
+- OpenFOAM 13 clouds: the `cloud` type no longer collides parcels (only `collidingCloud` does), and on a moving mesh the wall interaction no longer takes the wall's tangential velocity from U, as OpenFOAM 13 does.

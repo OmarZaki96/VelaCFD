@@ -33,6 +33,9 @@ struct DynamicRefinementControls {
     // refining, and every split point without a candidate cell around it is
     // unrefined (no unrefineLevel).
     bool foundation = false;
+    // OpenFOAM.org refiner `cellZone`: only the zone's cells are candidates
+    // (the buffer layers and the unrefinement still reach every cell).
+    std::string cellZone;
 };
 
 class DynamicRefinement {
@@ -44,6 +47,9 @@ public:
                       DynamicRefinementControls controls);
 
     const DynamicRefinementControls& controls() const { return controls_; }
+    // The cells of controls().cellZone on the current mesh (one flag per
+    // cell), set before each update.
+    void setZoneCells(std::vector<char> cells) { zoneCells_ = std::move(cells); }
     HexRefinement& hex() { return hex_; }
     const HexRefinement& hex() const { return hex_; }
 
@@ -91,6 +97,7 @@ private:
                           const std::function<void(const HexRefinementMap&)>& changed, std::ostream& log);
 
     DynamicRefinementControls controls_;
+    std::vector<char> zoneCells_;
     HexRefinement hex_;
 };
 
