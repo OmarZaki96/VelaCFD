@@ -3364,6 +3364,7 @@ public:
 
 private:
     void add(const std::vector<lagrangian::Cloud13::Values>& particles);
+    void readState(const std::string& file, const std::string& where);
     std::vector<std::string> fields_, weightFields_;
     int nBins_ = 0;
     label patch_ = -1;

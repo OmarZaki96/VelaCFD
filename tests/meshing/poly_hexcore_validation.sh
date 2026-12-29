@@ -836,6 +836,40 @@ curvature_check() {
 }
 curvature_check
 
+# curvatureNeighbours (snappyHexMesh's curvature test between neighbouring
+# cells, on when reading a snappyHexMeshDict): a sphere of radius 0.7 on
+# cubes of 0.25 turns by about 20 degrees per cube, less than
+# resolveFeatureAngle 30 within any one cube, so only the test between
+# neighbouring cubes refines it toward level 2. Off (the control) marks
+# nothing; on marks cubes, gives more cells and stays Mesh OK.
+curvature_neighbours_check() {
+    local dir="$WORK/curvatureNeighbours" res=ok
+    rm -rf "$dir" && mkdir -p "$dir/system" "$dir/constant/triSurface"
+    cp "$WORK/regionShapes/system/controlDict" "$WORK/regionShapes/system/fvSchemes" "$WORK/regionShapes/system/fvSolution" "$dir/system/"
+    for v in off on; do
+        local c=""
+        [ $v = on ] && c=' curvatureNeighbours true;'
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object polyHexcoreMeshDict; }' \
+            'geometry { ball { type sphere; origin (0.013 0.007 -0.004); radius 0.7; } }' \
+            'domain { min (-1 -1 -1); max (1 1 1); cellSize 0.25; }' \
+            'locationInMesh (0.9 0.91 0.92);' \
+            "refinement { surfaces { ball { level (0 2); } } resolveFeatureAngle 30; nCellsBetweenLevels 1;$c }" \
+            'cutCells true;' >"$dir/system/polyHexcoreMeshDict"
+        rm -rf "$dir/constant/polyMesh"
+        (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh.$v 2>&1) || { echo "FAIL curvatureNeighbours: vela failed ($v): $(grep -A1 FATAL "$dir/log.mesh.$v" | tail -1)"; fail=1; return; }
+    done
+    (cd "$dir" && checkMesh >log.checkMesh 2>&1) || true
+    grep -q "^Mesh OK\." "$dir/log.checkMesh" || res="checkMesh failed"
+    grep -qE "^Curvature between neighbouring cubes: [1-9][0-9]* cubes marked" "$dir/log.mesh.on" || res="no cubes marked: $(grep Curvature "$dir/log.mesh.on")"
+    ! grep -q "^Curvature between neighbouring cubes" "$dir/log.mesh.off" || res="control: the test ran while off"
+    local a b
+    a=$(sed -n 's/^Mesh: \([0-9]*\) cells.*/\1/p' "$dir/log.mesh.off")
+    b=$(sed -n 's/^Mesh: \([0-9]*\) cells.*/\1/p' "$dir/log.mesh.on")
+    [ "${b:-0}" -gt "${a:-0}" ] || res="did not refine ($a -> $b cells)"
+    if [ "$res" = ok ]; then echo "ok   curvatureNeighbours ($a -> $b cells)"; else echo "FAIL curvatureNeighbours: $res"; fail=1; fi
+}
+curvature_neighbours_check
+
 # snapOff2D: a snappyHexMeshDict with snap false on a one-cell-thick slab
 # whose front and back are empty (cylinder2D-style). The translation keeps
 # the sides empty and writes the staircase core (cutCells false), as
@@ -946,6 +980,9 @@ if [ -z "$FL" ]; then echo "FAIL fromSnappy: flange tutorial not found (set FOAM
     if [ "$res" = ok ]; then
         grep -q "surfaceMarking centreLines;" "$WORK/fromSnappyDict/system/polyHexcoreMeshDict" ||
             res="the written dictionary lacks surfaceMarking centreLines"
+        # and its curvature test between neighbouring cells.
+        grep -q "curvatureNeighbours true;" "$WORK/fromSnappyDict/system/polyHexcoreMeshDict" ||
+            res="the written dictionary lacks curvatureNeighbours true"
     fi
     if [ "$res" = ok ]; then
         rm -rf "$WORK/fromSnappyCrossed" && cp -r "$WORK/fromSnappyDict" "$WORK/fromSnappyCrossed"

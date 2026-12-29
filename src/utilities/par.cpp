@@ -2069,9 +2069,33 @@ std::string lagrangianFieldText13(const std::string& cls, const std::string& loc
             fixed += ']';
             i = e;
         }
-        // (Function1 writeEntry: the keyword padded, then the dictionary.)
-        for (std::size_t at = 0; (at = fixed.find("uniformValue\n", at)) != std::string::npos; at += 17)
-            fixed.replace(at, 13, "uniformValue    \n");
+        // (Function1 writeEntry: the keyword padded, then the dictionary.
+        // A distribution sub-dictionary is padded the same way only in the
+        // Lagrangian library's own distribution source, which writes itself;
+        // the cloud library's (distributionDiameter, ...) are copied as
+        // dictionaries, the keyword unpadded.)
+        {
+            std::string padded, srcType;
+            for (std::size_t at = 0; at < fixed.size();) {
+                std::size_t nl = fixed.find('\n', at);
+                if (nl == std::string::npos) nl = fixed.size();
+                std::string line = fixed.substr(at, nl - at);
+                const std::size_t k = line.find_first_not_of(' ');
+                if (k != std::string::npos && line.compare(k, 5, "type ") == 0) {
+                    const std::size_t v = line.find_first_not_of(' ', k + 4);
+                    if (v != std::string::npos) srcType = line.substr(v, line.find(';', v) - v);
+                }
+                if (k != std::string::npos && k > 0) {
+                    const std::string key = line.substr(k);
+                    if (key == "uniformValue" || (key == "distribution" && srcType == "distribution"))
+                        line += std::string(16 - key.size(), ' ');
+                }
+                padded += line;
+                if (nl < fixed.size()) padded += '\n';
+                at = nl + 1;
+            }
+            fixed = padded;
+        }
         s += "\nsources\n{\n" + fixed + "}\n";
     }
     return s + io::fileFooter();
@@ -2373,18 +2397,73 @@ bool reconstructLagrangian13(const std::vector<fs::path>& procTimeDirs, const fs
     return true;
 }
 
-// decomposePar of <time>/Lagrangian/<cloud> without particles (initial
-// fields): every processor gets the fields with no elements.
-void decomposeLagrangian13(const fs::path& tdir, const std::string& t, const fs::path& root,
+// decomposePar of <time>/Lagrangian/<cloud>: each particle goes to the
+// processor of its cell, in the file's order; its cell and face become the
+// processor's (the first processor face of that face), and its faceTri is
+// counted the other way round where the processor sees the face from the
+// other side. The fields are split the same way (values as written).
+// Without particles (initial fields) every processor gets the fields with
+// no elements.
+void decomposeLagrangian13(const fs::path& tdir, const std::string& t, const fs::path& root, const PolyMesh& mesh,
                            const std::vector<ProcMesh>& procs, const io::WriteOptions& opts, const char* tool) {
     std::error_code ec;
+    const std::size_t np = procs.size();
     for (const auto& ce : fs::directory_iterator(tdir / "Lagrangian", ec)) {
         if (!ce.is_directory(ec)) continue;
         const std::string cloud = ce.path().filename().string();
         const fs::path dir = ce.path();
         for (const char* f : {"coordinates", "cell", "face", "faceTri"})
-            if (fs::exists(dir / f, ec) || fs::exists(dir / (std::string(f) + ".gz"), ec))
-                io::refuse(tool, "Lagrangian cloud " + cloud + " with particles at time " + t);
+            if (fs::exists(dir / (std::string(f) + ".gz"), ec))
+                io::refuse(tool, "compressed Lagrangian cloud " + cloud + " at time " + t);
+        // Per processor: its particles (indices into the file's lists).
+        std::vector<std::vector<std::size_t>> picked(np);
+        std::vector<std::vector<label>> pCell(np), pFace(np), pTri(np);
+        std::vector<std::vector<std::string>> pCoord(np);
+        const bool hasParticles = fs::exists(dir / "coordinates", ec);
+        if (hasParticles) {
+            auto items = [&](const char* obj) {
+                if (!fs::exists(dir / obj, ec))
+                    io::refuse(tool, "Lagrangian cloud " + cloud + ": " + obj + " missing at time " + t);
+                const std::string txt = io::readFileContents((dir / obj).string());
+                std::size_t pos = foamBodyStart13(txt);
+                return foamListItems13(txt, pos, (dir / obj).string());
+            };
+            const auto c = items("cell"), f = items("face"), ft = items("faceTri"), x = items("coordinates");
+            if (c.size() != x.size() || f.size() != x.size() || ft.size() != x.size())
+                throw std::runtime_error((dir / "coordinates").string() + ": topology files of different sizes");
+            std::vector<std::pair<int, label>> cellTo(static_cast<std::size_t>(mesh.nCells), {-1, -1});
+            for (std::size_t p = 0; p < np; ++p)
+                for (std::size_t lc = 0; lc < procs[p].cellAddr.size(); ++lc)
+                    cellTo[static_cast<std::size_t>(procs[p].cellAddr[lc])] = {static_cast<int>(p),
+                                                                                static_cast<label>(lc)};
+            std::vector<std::map<label, label>> firstFace(np);
+            for (std::size_t k = 0; k < x.size(); ++k) {
+                const label gc = std::stol(c[k]), gf = std::stol(f[k]);
+                if (gc < 0 || gc >= mesh.nCells || gf < 0 || static_cast<std::size_t>(gf) >= mesh.owner.size())
+                    throw std::runtime_error((dir / "cell").string() + ": element out of range");
+                const auto [p, lc] = cellTo[static_cast<std::size_t>(gc)];
+                if (p < 0) throw std::runtime_error((dir / "cell").string() + ": cell on no processor");
+                const ProcMesh& pm = procs[static_cast<std::size_t>(p)];
+                std::map<label, label>& ff = firstFace[static_cast<std::size_t>(p)];
+                if (ff.empty())
+                    for (std::size_t i = 0; i < pm.faces.size(); ++i)
+                        ff.emplace(pm.faces[i].orig, static_cast<label>(i));
+                const auto it = ff.find(gf);
+                if (it == ff.end())
+                    throw std::runtime_error((dir / "face").string() + ": face " + std::to_string(gf) +
+                                             " not on processor" + std::to_string(p));
+                const label lf = it->second;
+                label tri = std::stol(ft[k]);
+                const bool own = mesh.owner[static_cast<std::size_t>(gf)] == gc;
+                const bool procOwn = pm.mesh.owner[static_cast<std::size_t>(lf)] == lc;
+                if (own != procOwn) tri = pm.mesh.faceSize(lf) - 1 - tri;
+                picked[static_cast<std::size_t>(p)].push_back(k);
+                pCell[static_cast<std::size_t>(p)].push_back(lc);
+                pFace[static_cast<std::size_t>(p)].push_back(lf);
+                pTri[static_cast<std::size_t>(p)].push_back(tri);
+                pCoord[static_cast<std::size_t>(p)].push_back(x[k]);
+            }
+        }
         const auto fields = lagrangianFields13(dir);
         std::cout << "Decomposing Lagrangian fields for " << cloud << "\n";
         std::string last;
@@ -2396,19 +2475,56 @@ void decomposeLagrangian13(const fs::path& tdir, const std::string& t, const fs:
             io::ParseOptions po;
             po.keepUnits = true;
             const io::Dictionary d = io::readDictionary((dir / name).string(), po);
-            const std::string internal = "nonuniform List<" + lagrangianListType13(cls) + "> 0()";
-            for (std::size_t p = 0; p < procs.size(); ++p) {
+            // The field's values as written (one per particle).
+            std::vector<std::string> values;
+            std::string uniformValue;
+            if (hasParticles) {
+                const std::string txt = io::readFileContents((dir / name).string());
+                const std::size_t ii = txt.find("internalField", foamBodyStart13(txt));
+                if (ii == std::string::npos) throw std::runtime_error((dir / name).string() + ": no internalField");
+                std::size_t pos = txt.find_first_not_of(" \t\n", ii + 13);
+                if (txt.compare(pos, 7, "uniform") == 0) {
+                    pos = txt.find_first_not_of(" \t\n", pos + 7);
+                    const std::size_t e = txt[pos] == '(' ? txt.find(')', pos) + 1 : txt.find_first_of(" \t\n;", pos);
+                    uniformValue = txt.substr(pos, e - pos);
+                } else if (txt.compare(pos, 10, "nonuniform") == 0) {
+                    pos = txt.find('>', pos) + 1;
+                    values = foamListItems13(txt, pos, (dir / name).string());
+                } else {
+                    throw std::runtime_error((dir / name).string() + ": internalField is neither uniform nor nonuniform");
+                }
+            }
+            for (std::size_t p = 0; p < np; ++p) {
                 const fs::path pdir = root / ("processor" + std::to_string(p)) / t / "Lagrangian" / cloud;
                 fs::create_directories(pdir, ec);
+                std::string internal = "nonuniform List<" + lagrangianListType13(cls) + "> ";
+                const std::vector<std::size_t>& ks = picked[p];
+                if (!uniformValue.empty() && !ks.empty()) {
+                    internal = "uniform " + uniformValue;
+                } else if (ks.empty()) {
+                    internal += "0()";
+                } else {
+                    for (std::size_t k : ks)
+                        if (k >= values.size()) throw std::runtime_error((dir / name).string() + ": too few values");
+                    if (ks.size() < 11) {
+                        internal += std::to_string(ks.size()) + "(";
+                        for (std::size_t j = 0; j < ks.size(); ++j) internal += (j ? " " : "") + values[ks[j]];
+                        internal += ")";
+                    } else {
+                        internal += "\n" + std::to_string(ks.size()) + "\n(";
+                        for (std::size_t k : ks) internal += "\n" + values[k];
+                        internal += "\n)\n";
+                    }
+                }
                 io::writeFileContents((pdir / name).string(),
                                       lagrangianFieldText13(cls, loc, name, d, internal, procs[p].extras.patches, opts),
                                       false);
             }
         }
-        for (std::size_t p = 0; p < procs.size(); ++p) {
+        for (std::size_t p = 0; p < np; ++p) {
             const fs::path pdir = root / ("processor" + std::to_string(p)) / t / "Lagrangian" / cloud;
             fs::create_directories(pdir, ec);
-            writeLagrangianTopology13(pdir, loc, {}, {}, {}, {}, opts);
+            writeLagrangianTopology13(pdir, loc, pCell[p], pFace[p], pTri[p], pCoord[p], opts);
         }
         std::cout << "\n";
     }
@@ -5019,7 +5135,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 std::cout << "\n";
                 if (!a.noFields && io::foundationVersion() < 14 && fs::is_directory(tdir / "Lagrangian", ec)) {
                     if (!a.region.empty()) io::refuse(tool, "Lagrangian fields of a region");
-                    decomposeLagrangian13(tdir, t, root, procs, opts, tool);
+                    decomposeLagrangian13(tdir, t, root, mesh, procs, opts, tool);
                 }
                 if (fs::is_directory(tdir / "uniform", ec) && !a.region.empty())
                     io::refuse(tool, "uniform files of a region");

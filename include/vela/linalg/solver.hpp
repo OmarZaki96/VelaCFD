@@ -36,6 +36,11 @@ struct SolverControls {
     // tolerance and relTol per component.
     bool coupled = false;
     bool noNorm = false;  // v2412 `norm none`: residuals are not normalised
+    // PBiCGStab's half-step exit counts the iteration being tested against
+    // minIter (OpenFOAM Foundation: ++nIterations >= minIter); OpenFOAM.com
+    // tests the count before it (nIterations >= minIter), so with minIter 1
+    // the first iteration always takes the full step.
+    bool halfStepCountsIteration = true;
     // VelaCFD internal: solve with makeSequentialSolver (OpenFOAM's serial
     // PCG in face order) where the caller must follow OpenFOAM's iterates.
     bool sequential = false;

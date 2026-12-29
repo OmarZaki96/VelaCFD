@@ -29,6 +29,10 @@
 #   mrfSimple     mixerVessel2D (simpleFoam, k-epsilon, MRF)
 #   mrfPimple     mixerVessel2D as pimpleFoam (backward, 2 outer correctors)
 #                 with omega a table of time and a non-rotating patch
+#   mrfAmiSimple  mixerVesselAMI2D with its rotor as an MRF zone (simpleFoam,
+#                 laminar): cyclicAMI faces of the zone as rotating walls
+#   mrfAmiExcluded  the same with the AMI patches in nonRotatingPatches
+#   mrfAmiPimple  mrfAmiSimple as pimpleFoam (2 outer correctors)
 #   rhoSources    rhoSimpleFoam: actuation disk, buoyancy, enthalpy source,
 #                 power-law porosity (density-weighted forms)
 #   rhoPimpleSources  rhoPimpleFoam: tabulated acceleration, DarcyForchheimer
@@ -485,6 +489,75 @@ EOF
 sed -i 's/omega *104.72;/omega table ((0 50) (0.01 150));/; s/nonRotatingPatches ();/nonRotatingPatches (stator);/' \
     "$c/constant/MRFProperties"
 cases+=("mrfPimple|0.0025|constant/MRFProperties|s/(0.01 150)/(0.01 150.15)/|U p phi")
+
+# MRF across a cyclicAMI rotating interface (mixerVesselAMI2D, the rotor
+# zone frozen as an MRF zone, laminar). OpenFOAM's cyclicAMIPolyPatch is not
+# `coupled`, so the AMI faces on the zone side are rotating-wall faces (zero
+# relative flux) unless nonRotatingPatches lists them (then excluded faces).
+mrfAmi() {  # dir nonRotatingPatches
+    rm -rf "$1" && cp -r "$TUT/incompressible/pimpleFoam/laminar/mixerVesselAMI2D" "$1" && chmod -R u+w "$1"
+    m4 "$1/system/blockMeshDict.m4" > "$1/system/blockMeshDict"
+    rm -f "$1/constant/dynamicMeshDict"
+    cat > "$1/constant/MRFProperties" <<EOF
+$H
+MRF1 { cellZone rotor; active yes; nonRotatingPatches ($2); origin (0 0 0); axis (0 0 1); omega 6.2832; }
+EOF
+    sed -i '/^ *rotor/,/}/ s/movingWallVelocity/fixedValue/' "$1/0/U"
+    fd -entry application -set simpleFoam "$1/system/controlDict"
+    fd -entry adjustTimeStep -set no "$1/system/controlDict"
+    fd -entry deltaT -set 1 "$1/system/controlDict"
+    fd -entry endTime -set 20 "$1/system/controlDict"
+    fd -entry writeControl -set timeStep "$1/system/controlDict"
+    fd -entry writeInterval -set 20 "$1/system/controlDict"
+    fd -entry writePrecision -set 17 "$1/system/controlDict"
+    fd -entry runTimeModifiable -set false "$1/system/controlDict"
+    cat > "$1/system/fvSchemes" <<EOF
+$H
+ddtSchemes { default steadyState; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) bounded Gauss limitedLinearV 1; div((nuEff*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF
+    cat > "$1/system/fvSolution" <<EOF
+$H
+solvers {
+ p { solver GAMG; smoother GaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; }
+ U { solver smoothSolver; smoother GaussSeidel; nSweeps 2; tolerance 1e-13; relTol 0; maxIter 5000; }
+}
+SIMPLE { nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }
+relaxationFactors { fields { p 0.3; } equations { U 0.5; } }
+EOF
+}
+mrfAmi "$WORK/mrfAmiSimple" ""
+cases+=("mrfAmiSimple|20|constant/MRFProperties|s/omega 6.2832;/omega 6.2895;/|U p phi")
+mrfAmi "$WORK/mrfAmiExcluded" "AMI1 AMI2"
+cases+=("mrfAmiExcluded|20|constant/MRFProperties|s/omega 6.2832;/omega 6.2895;/|U p phi")
+c="$WORK/mrfAmiPimple"
+mrfAmi "$c" ""
+fd -entry application -set pimpleFoam "$c/system/controlDict"
+fd -entry deltaT -set 0.001 "$c/system/controlDict"
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+fd -entry writeInterval -set 10 "$c/system/controlDict"
+cat > "$c/system/fvSchemes" <<EOF
+$H
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) Gauss limitedLinearV 1; div((nuEff*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF
+cat > "$c/system/fvSolution" <<EOF
+$H
+solvers {
+ "(p|pFinal)" { solver GAMG; smoother GaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; }
+ "(U|UFinal)" { solver smoothSolver; smoother GaussSeidel; nSweeps 2; tolerance 1e-13; relTol 0; maxIter 5000; }
+}
+PIMPLE { nOuterCorrectors 2; nCorrectors 1; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }
+EOF
+cases+=("mrfAmiPimple|0.01|constant/MRFProperties|s/omega 6.2832;/omega 6.2895;/|U p phi")
 
 # --- compressible solvers (rhoSimpleFoam, rhoPimpleFoam) ------------------------------
 # The channel as a laminar heRhoThermo case (perfect gas, sensible enthalpy,
