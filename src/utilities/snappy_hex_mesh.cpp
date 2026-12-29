@@ -3004,7 +3004,7 @@ void laplacianPointSmoothing(const PolyMesh& mesh, const std::vector<Vec3>& p0, 
 // some mesh faces: <name>.vtp with local points in order of first use.
 void writeFacesVtp(const fs::path& name, const PolyMesh& mesh, const std::vector<label>& faces) {
     std::vector<label> map(static_cast<std::size_t>(mesh.nPoints()), -1);
-    std::vector<float> pts;
+    std::vector<double> xyz;
     std::vector<std::int32_t> conn, offs;
     for (label f : faces) {
         const label n = mesh.faceSize(f);
@@ -3012,30 +3012,141 @@ void writeFacesVtp(const fs::path& name, const PolyMesh& mesh, const std::vector
         for (label k = 0; k < n; ++k) {
             label& m = map[static_cast<std::size_t>(v[k])];
             if (m < 0) {
-                m = static_cast<label>(pts.size() / 3);
+                m = static_cast<label>(xyz.size() / 3);
                 const Vec3& x = mesh.points[static_cast<std::size_t>(v[k])];
-                pts.push_back(static_cast<float>(x.x));
-                pts.push_back(static_cast<float>(x.y));
-                pts.push_back(static_cast<float>(x.z));
+                xyz.insert(xyz.end(), {x.x, x.y, x.z});
             }
             conn.push_back(static_cast<std::int32_t>(m));
         }
         offs.push_back(static_cast<std::int32_t>(conn.size()));
     }
+    std::size_t nFaces = faces.size();
+    if (snappy_par::on()) {
+        // PatchTools::gatherAndMerge: the processors' faces in rank order;
+        // of the points on each processor's patch boundary (edges of one
+        // face) those within 1e-8 merged into the lowest (mergePoints).
+        std::vector<long long> head{static_cast<long long>(xyz.size() / 3), static_cast<long long>(offs.size())};
+        for (std::int32_t c : conn) head.push_back(c);
+        for (std::int32_t o : offs) head.push_back(o);
+        {
+            std::map<std::pair<std::int32_t, std::int32_t>, int> nEdge;
+            for (std::size_t fi = 0; fi < offs.size(); ++fi) {
+                const std::int32_t b0 = fi ? offs[fi - 1] : 0, n = offs[fi] - b0;
+                for (std::int32_t k = 0; k < n; ++k) {
+                    std::int32_t a = conn[static_cast<std::size_t>(b0 + k)],
+                                 b = conn[static_cast<std::size_t>(b0 + (k + 1) % n)];
+                    if (a > b) std::swap(a, b);
+                    ++nEdge[{a, b}];
+                }
+            }
+            std::vector<char> bnd(xyz.size() / 3, 0);
+            for (const auto& [e, c] : nEdge)
+                if (c == 1) bnd[static_cast<std::size_t>(e.first)] = bnd[static_cast<std::size_t>(e.second)] = 1;
+            for (char b : bnd) head.push_back(b);
+        }
+        std::vector<long long> sizes =
+            parallel::allGathervOf(std::vector<long long>{static_cast<long long>(head.size())});
+        const std::vector<long long> allHead = parallel::allGathervOf(head);
+        const std::vector<double> allXyz = parallel::allGathervOf(xyz);
+        if (snappy_par::state().rank != 0) return;
+        std::vector<std::int32_t> gconn, goffs;
+        std::vector<std::size_t> sel;  // (global point labels on a processor's patch boundary)
+        std::size_t h = 0, pBase = 0;
+        for (long long sz : sizes) {
+            const std::size_t np = static_cast<std::size_t>(allHead[h]), nf = static_cast<std::size_t>(allHead[h + 1]);
+            const std::size_t nc = static_cast<std::size_t>(sz) - 2 - nf - np;
+            for (std::size_t i = 0; i < nc; ++i)
+                gconn.push_back(static_cast<std::int32_t>(pBase + static_cast<std::size_t>(allHead[h + 2 + i])));
+            const std::int32_t base = goffs.empty() ? 0 : goffs.back();
+            for (std::size_t i = 0; i < nf; ++i)
+                goffs.push_back(base + static_cast<std::int32_t>(allHead[h + 2 + nc + i]));
+            for (std::size_t i = 0; i < np; ++i)
+                if (allHead[h + 2 + nc + nf + i]) sel.push_back(pBase + i);
+            h += static_cast<std::size_t>(sz);
+            pBase += np;
+        }
+        // mergePoints over the selection (mergeTol 1e-8)
+        const std::size_t nTot = pBase;
+        auto P = [&](std::size_t i) { return Vec3{allXyz[3 * i], allXyz[3 * i + 1], allXyz[3 * i + 2]}; };
+        std::vector<long long> toUnique(nTot);
+        std::iota(toUnique.begin(), toUnique.end(), 0LL);
+        if (!sel.empty()) {
+            const double tol = 1e-8;
+            Vec3 cmpPt = P(sel[0]);
+            for (std::size_t i = 1; i < sel.size(); ++i) {
+                const Vec3 q = P(sel[i]);
+                cmpPt = Vec3{std::min(cmpPt.x, q.x), std::min(cmpPt.y, q.y), std::min(cmpPt.z, q.z)};
+            }
+            std::vector<double> d2(sel.size());
+            for (std::size_t i = 0; i < sel.size(); ++i) {
+                const Vec3 q = P(sel[i]);
+                d2[i] = (q.x - cmpPt.x) * (q.x - cmpPt.x) + (q.y - cmpPt.y) * (q.y - cmpPt.y) +
+                        (q.z - cmpPt.z) * (q.z - cmpPt.z);
+            }
+            std::vector<std::size_t> order(sel.size());
+            std::iota(order.begin(), order.end(), std::size_t(0));
+            std::stable_sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) { return d2[x] < d2[y]; });
+            std::vector<double> sTol(sel.size());
+            for (std::size_t k = 0; k < order.size(); ++k) {
+                const Vec3 q = P(sel[order[k]]);
+                sTol[k] = 2 * tol * (std::abs(q.x - cmpPt.x) + std::abs(q.y - cmpPt.y) + std::abs(q.z - cmpPt.z));
+            }
+            std::vector<long long> subMap(sel.size(), -1);
+            long long nNew = 0;
+            for (std::size_t k = 0; k < order.size(); ++k) {
+                const std::size_t pi = order[k];
+                const Vec3 cur = P(sel[pi]);
+                bool matched = false;
+                for (std::size_t j = k; j-- > 0 && std::abs(d2[order[j]] - d2[pi]) <= sTol[k];) {
+                    const Vec3 pr = P(sel[order[j]]);
+                    const Vec3 dd = cur - pr;
+                    if (dotV(dd, dd) <= tol * tol) {
+                        subMap[pi] = subMap[order[j]];
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) subMap[pi] = nNew++;
+            }
+            // each merged group to its lowest point
+            std::vector<std::size_t> master(static_cast<std::size_t>(nNew), nTot);
+            for (std::size_t i = 0; i < sel.size(); ++i) {
+                std::size_t& m = master[static_cast<std::size_t>(subMap[i])];
+                m = std::min(m, sel[i]);
+            }
+            for (std::size_t i = 0; i < sel.size(); ++i)
+                toUnique[sel[i]] = static_cast<long long>(master[static_cast<std::size_t>(subMap[i])]);
+        }
+        std::vector<double> mx;
+        std::vector<std::int32_t> newId(nTot, -1);
+        for (std::size_t i = 0; i < nTot; ++i)
+            if (toUnique[i] == static_cast<long long>(i)) {
+                newId[i] = static_cast<std::int32_t>(mx.size() / 3);
+                mx.insert(mx.end(), {allXyz[3 * i], allXyz[3 * i + 1], allXyz[3 * i + 2]});
+            }
+        for (std::int32_t& c : gconn) c = newId[static_cast<std::size_t>(toUnique[static_cast<std::size_t>(c)])];
+        xyz = std::move(mx);
+        conn = std::move(gconn);
+        offs = std::move(goffs);
+        nFaces = offs.size();
+    }
+    std::vector<float> pts(xyz.begin(), xyz.end());
+    const std::size_t nFacesOut = nFaces;
     const fs::path file = name.string() + ".vtp";
     fs::create_directories(file.parent_path());
     std::ofstream os(file, std::ios::binary);
     if (!os) fatal("cannot write " + file.string());
     os << "<?xml version='1.0'?>\n<!-- " << name.filename().string() << " -->\n"
        << "<VTKFile type='PolyData' version='0.1' byte_order='LittleEndian' header_type='UInt64'>\n"
-       << "  <PolyData>\n    <Piece NumberOfPoints='" << pts.size() / 3 << "' NumberOfPolys='" << faces.size()
+       << "  <PolyData>\n    <Piece NumberOfPoints='" << pts.size() / 3 << "' NumberOfPolys='" << nFacesOut
        << "'>\n      <Points>\n        <DataArray type='Float32' Name='Points' NumberOfComponents='3' "
           "format='binary'>\n";
     functionObjects::vtkxml::writeData(os, pts, false, 6);
-    // (OpenFOAM's connectivity byte count is four times too large.)
+    // (v2412's connectivity byte count is four times too large; v2606's
+    // is right.)
     os << "        </DataArray>\n      </Points>\n      <Polys>\n"
        << "        <DataArray type='Int32' Name='connectivity' format='binary'>\n";
-    functionObjects::vtkxml::writeData(os, conn, false, 6, 4);
+    functionObjects::vtkxml::writeData(os, conn, false, 6, io::esiVersion() >= 2606 ? 1 : 4);
     os << "        </DataArray>\n        <DataArray type='Int32' Name='offsets' format='binary'>\n";
     functionObjects::vtkxml::writeData(os, offs, false, 6);
     os << "        </DataArray>\n      </Polys>\n    </Piece>\n  </PolyData>\n</VTKFile>\n";
@@ -3061,45 +3172,56 @@ HoleClosure holeClosure(const PolyMesh& mesh, const std::vector<std::vector<labe
     for (label f : blockedFaces) isSurfaceFace[static_cast<std::size_t>(f)] = 1;
     auto owner = [&](label f) { return mesh.owner[static_cast<std::size_t>(f)]; };
     auto nbr = [&](label f) { return mesh.neighbour[static_cast<std::size_t>(f)]; };
+    // Per rank: the processor faces carry the walks, the counts are global
+    // and the closure faces' edges are matched across the processors.
+    const bool par = snappy_par::on();
+    auto gsum = [&](long long n) { return par ? snappy_par::sum(n) : n; };
+    const label nIter = static_cast<label>(gsum(nC)) + 1;
+    auto procFaces = [&](auto&& fn) {
+        if (!par) return;
+        for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+            if (snappy_par::patchNeighbour(mesh, p) < 0) continue;
+            const Patch& pt = mesh.patches[p];
+            for (label i = 0; i < pt.size; ++i) fn(pt.start + i);
+        }
+    };
     // calculateDistance: FaceCellWave<topoDistanceData> = a breadth-first
     // walk (+1 per face crossed into a cell's other faces).
+    struct TD {
+        label d = -1;
+    };
     auto distance = [&](const std::vector<label>& seeds, const std::vector<char>& blockedCell,
                         const std::vector<char>& blockedFace, std::vector<label>& cellDist,
                         std::vector<label>& faceDist) {
-        std::vector<label> fd(static_cast<std::size_t>(nF), -1), cd(static_cast<std::size_t>(nC), -1);
+        std::vector<TD> fd(static_cast<std::size_t>(nF)), cd(static_cast<std::size_t>(nC));
         for (label c = 0; c < nC; ++c)
-            if (blockedCell[static_cast<std::size_t>(c)]) cd[static_cast<std::size_t>(c)] = 0;
+            if (blockedCell[static_cast<std::size_t>(c)]) cd[static_cast<std::size_t>(c)].d = 0;
         for (label f = 0; f < nF; ++f)
-            if (blockedFace[static_cast<std::size_t>(f)]) fd[static_cast<std::size_t>(f)] = 0;
-        std::vector<label> front;
-        for (label f : seeds) {
-            fd[static_cast<std::size_t>(f)] = 0;
-            front.push_back(f);
-        }
-        while (!front.empty()) {
-            std::vector<label> cells;
-            for (label f : front) {
-                const label d = fd[static_cast<std::size_t>(f)];
-                for (label c : {owner(f), f < nInt ? nbr(f) : label(-1)}) {
-                    if (c < 0 || cd[static_cast<std::size_t>(c)] != -1) continue;
-                    cd[static_cast<std::size_t>(c)] = d;
-                    cells.push_back(c);
-                }
-            }
-            front.clear();
-            for (label c : cells)
-                for (label f : cellsF[static_cast<std::size_t>(c)])
-                    if (fd[static_cast<std::size_t>(f)] == -1) {
-                        fd[static_cast<std::size_t>(f)] = cd[static_cast<std::size_t>(c)] + 1;
-                        front.push_back(f);
-                    }
-        }
+            if (blockedFace[static_cast<std::size_t>(f)]) fd[static_cast<std::size_t>(f)].d = 0;
+        faceCellWaveP(
+            mesh, cellsF, seeds, std::vector<TD>(seeds.size(), TD{0}), fd, cd, nIter,
+            [](label, label, const TD& nb, TD& info) {
+                if (info.d != -1) return false;
+                info = nb;
+                return true;
+            },
+            [](label, label, const TD& nb, TD& info) {
+                if (info.d != -1) return false;
+                info.d = nb.d + 1;
+                return true;
+            },
+            [](const TD& a, const TD& b) { return a.d == b.d; },
+            [](label, const TD& nb, TD& info) {
+                if (info.d != -1) return false;
+                info = nb;
+                return true;
+            });
         for (label c = 0; c < nC; ++c)
-            if (!blockedCell[static_cast<std::size_t>(c)] && cd[static_cast<std::size_t>(c)] != -1)
-                cellDist[static_cast<std::size_t>(c)] = cd[static_cast<std::size_t>(c)];
+            if (!blockedCell[static_cast<std::size_t>(c)] && cd[static_cast<std::size_t>(c)].d != -1)
+                cellDist[static_cast<std::size_t>(c)] = cd[static_cast<std::size_t>(c)].d;
         for (label f = 0; f < nF; ++f)
-            if (!blockedFace[static_cast<std::size_t>(f)] && fd[static_cast<std::size_t>(f)] != -1)
-                faceDist[static_cast<std::size_t>(f)] = fd[static_cast<std::size_t>(f)];
+            if (!blockedFace[static_cast<std::size_t>(f)] && fd[static_cast<std::size_t>(f)].d != -1)
+                faceDist[static_cast<std::size_t>(f)] = fd[static_cast<std::size_t>(f)].d;
     };
     // findClosure
     std::vector<char> isHoleCell(static_cast<std::size_t>(nC), 1);
@@ -3124,6 +3246,7 @@ HoleClosure holeClosure(const PolyMesh& mesh, const std::vector<std::vector<labe
                 faceDist[static_cast<std::size_t>(f)] = 0;
             }
         }
+        snappy_par::syncFaceList(mesh, isSeed, [](char& x, char y) { x = char(x | y); });
         std::vector<label> seeds;
         for (label f = 0; f < nF; ++f)
             if (isSeed[static_cast<std::size_t>(f)]) seeds.push_back(f);
@@ -3142,11 +3265,28 @@ HoleClosure holeClosure(const PolyMesh& mesh, const std::vector<std::vector<labe
             if (m == 0u) fatal("holeToFace: face " + std::to_string(f) + " not any front");
             if (__builtin_popcount(m) == 1) fr.push_back(f);
         }
-        return fr;  // uncoupled boundary faces see their own cell: never a front
+        // (uncoupled boundary faces see their own cell: never a front;
+        // processor faces the neighbour's cell)
+        if (par) {
+            std::vector<char> nbHole(static_cast<std::size_t>(nF - nInt), 0);
+            for (label f = nInt; f < nF; ++f)
+                nbHole[static_cast<std::size_t>(f - nInt)] = isHoleCell[static_cast<std::size_t>(owner(f))];
+            snappy_par::swapBoundaryFaceList(mesh, nbHole);
+            procFaces([&](label f) {
+                if (isSurfaceFace[static_cast<std::size_t>(f)]) return;
+                if (isHoleCell[static_cast<std::size_t>(owner(f))] == nbHole[static_cast<std::size_t>(f - nInt)])
+                    return;
+                const unsigned m = locationFaces[static_cast<std::size_t>(f)];
+                if (m == 0u) fatal("holeToFace: face " + std::to_string(f) + " not any front");
+                if (__builtin_popcount(m) == 1) fr.push_back(f);
+            });
+        }
+        return fr;
     };
     std::vector<label> isFront = frontFaces();
     label surfaceDist = -1;
     for (label d : surfaceCellDist) surfaceDist = std::max(surfaceDist, d);
+    if (par) surfaceDist = static_cast<label>(snappy_par::maxOf(surfaceDist));
     while (surfaceDist >= 0) {
         label nChanged = 0;
         for (label f : isFront) {
@@ -3166,10 +3306,12 @@ HoleClosure holeClosure(const PolyMesh& mesh, const std::vector<std::vector<labe
                     take(nei);
             }
         }
-        if (nChanged == 0)
+        if (gsum(nChanged) == 0) {
             --surfaceDist;
-        else
+        } else {
+            snappy_par::syncFaceList(mesh, locationFaces, [](unsigned& x, unsigned y) { x |= y; });
             isFront = frontFaces();
+        }
     }
     std::vector<char> isClosing(static_cast<std::size_t>(nF), 0);
     for (label f = 0; f < nF; ++f)
@@ -3198,6 +3340,7 @@ HoleClosure holeClosure(const PolyMesh& mesh, const std::vector<std::vector<labe
             if (nSurf + nBlocked == static_cast<label>(cf.size()))
                 for (label f : cf) eroded[static_cast<std::size_t>(f)] = 0;
         }
+        snappy_par::syncFaceList(mesh, eroded, [](char& x, char y) { x = char(x && y); });
         for (label c = 0; c < nC; ++c) {
             if (!isSetCell[static_cast<std::size_t>(c)]) continue;
             const auto& cf = cellsF[static_cast<std::size_t>(c)];
@@ -3207,12 +3350,37 @@ HoleClosure holeClosure(const PolyMesh& mesh, const std::vector<std::vector<labe
             if (nBlocked >= static_cast<label>(cf.size()) - 2)
                 for (label f : cf) eroded[static_cast<std::size_t>(f)] = !eroded[static_cast<std::size_t>(f)];
         }
+        snappy_par::syncFaceList(mesh, eroded, [](char& x, char y) { x = char(x && y); });
         isClosing = std::move(eroded);
     }
     HoleClosure hc;
     for (label f = 0; f < nF; ++f)
         if (isClosing[static_cast<std::size_t>(f)]) hc.faces.push_back(f);
-    if (hc.faces.empty()) return hc;
+    if (gsum(static_cast<long long>(hc.faces.size())) == 0) return hc;
+    // (the blocked faces numbered globally, processor by processor)
+    long long blockedOffset = 0;
+    if (par) {
+        const std::vector<long long> nb =
+            parallel::allGathervOf(std::vector<long long>{static_cast<long long>(blockedFaces.size())});
+        for (int r = 0; r < snappy_par::state().rank; ++r) blockedOffset += nb[static_cast<std::size_t>(r)];
+    }
+    PointCoupling pc;
+    pc.partner.assign(static_cast<std::size_t>(mesh.nPoints()), -1);
+    pc.slave.assign(static_cast<std::size_t>(mesh.nPoints()), 0);
+    addProcessorCoupling(pc, mesh);
+    // the processor faces' edges (local point pairs, lower point first)
+    std::vector<std::pair<label, label> > procEdges;
+    {
+        std::set<std::pair<label, label> > seen;
+        procFaces([&](label f) {
+            const label n = mesh.faceSize(f);
+            for (label k = 0; k < n; ++k) {
+                label a = mesh.face(f)[k], b = mesh.face(f)[(k + 1) % n];
+                if (a > b) std::swap(a, b);
+                if (seen.insert({a, b}).second) procEdges.emplace_back(a, b);
+            }
+        });
+    }
     // calcClosure: per closure face the nearest wall face over the closure
     // patch (PatchEdgeFaceWave<edgeTopoDistanceData>, seeded on the edges
     // shared with wall faces by their first wall face).
@@ -3227,8 +3395,20 @@ HoleClosure holeClosure(const PolyMesh& mesh, const std::vector<std::vector<labe
         for (label k = 0; k < n; ++k) {
             label a = mesh.face(f)[k], b = mesh.face(f)[(k + 1) % n];
             if (a > b) std::swap(a, b);
-            edgeMap.emplace(std::make_pair(a, b), static_cast<label>(i));
+            edgeMap.emplace(std::make_pair(a, b), static_cast<label>(blockedOffset + static_cast<long long>(i)));
         }
+    }
+    if (par) {
+        // syncTools::syncEdgeMap maxEqOp: the processor edges take the
+        // largest of their copies' entries (an entry missing on a copy added)
+        std::vector<label> v(procEdges.size(), -1);
+        for (std::size_t e = 0; e < procEdges.size(); ++e) {
+            const auto it = edgeMap.find(procEdges[e]);
+            if (it != edgeMap.end()) v[e] = it->second;
+        }
+        pc.procSyncEdges(procEdges, v, [](label& x, label y) { x = std::max(x, y); });
+        for (std::size_t e = 0; e < procEdges.size(); ++e)
+            if (v[e] != -1) edgeMap[procEdges[e]] = v[e];
     }
     std::vector<label> edgeData(pp.edges.size(), -1), faceData(hc.faces.size(), -1);
     std::vector<char> edgeValid(pp.edges.size(), 0), faceValid(hc.faces.size(), 0);
@@ -3243,7 +3423,54 @@ HoleClosure holeClosure(const PolyMesh& mesh, const std::vector<std::vector<labe
         edgeValid[e] = 1;
         changedEdges.push_back(static_cast<label>(e));
     }
-    while (!changedEdges.empty()) {
+    // PatchEdgeFaceWave::syncEdges: per edge shared with other
+    // processors the changed copies combined in rank order (the first
+    // valid one), every copy then taking it if it has none (and counted as
+    // changed).
+    std::vector<label> cplEdges;  // (patch edges on processor faces, ascending)
+    std::vector<std::pair<label, label> > cplMesh;
+    if (par) {
+        std::set<std::pair<label, label> > isProc(procEdges.begin(), procEdges.end());
+        for (std::size_t e = 0; e < pp.edges.size(); ++e) {
+            label a = pp.meshPoints[static_cast<std::size_t>(pp.edges[e][0])],
+                  b = pp.meshPoints[static_cast<std::size_t>(pp.edges[e][1])];
+            if (a > b) std::swap(a, b);
+            if (isProc.count({a, b})) {
+                cplEdges.push_back(static_cast<label>(e));
+                cplMesh.emplace_back(a, b);
+            }
+        }
+    }
+    std::vector<char> changedEdge(pp.edges.size(), 0);
+    for (label e : changedEdges) changedEdge[static_cast<std::size_t>(e)] = 1;
+    auto syncEdges = [&]() {
+        if (!par) return;
+        struct ED {
+            label data = -1, valid = 0;
+        };
+        std::vector<ED> v(cplEdges.size());
+        for (std::size_t i = 0; i < cplEdges.size(); ++i) {
+            const std::size_t e = static_cast<std::size_t>(cplEdges[i]);
+            if (changedEdge[e]) v[i] = ED{edgeData[e], 1};
+        }
+        pc.procSyncEdges(cplMesh, v, [](ED& x, const ED& y) {
+            if (!x.valid && y.valid) x = y;
+        });
+        for (std::size_t i = 0; i < cplEdges.size(); ++i) {
+            if (!v[i].valid) continue;
+            const std::size_t e = static_cast<std::size_t>(cplEdges[i]);
+            if (!edgeValid[e]) {
+                edgeValid[e] = 1;
+                edgeData[e] = v[i].data;
+            }
+            if (!changedEdge[e]) {
+                changedEdge[e] = 1;
+                changedEdges.push_back(cplEdges[i]);
+            }
+        }
+    };
+    syncEdges();
+    for (;;) {
         // edgeToFace
         for (label e : changedEdges)
             for (label fi : pp.edgeFaces[static_cast<std::size_t>(e)])
@@ -3252,18 +3479,32 @@ HoleClosure holeClosure(const PolyMesh& mesh, const std::vector<std::vector<labe
                     faceData[static_cast<std::size_t>(fi)] = edgeData[static_cast<std::size_t>(e)];
                     changedFaces.push_back(fi);
                 }
+        for (label e : changedEdges) changedEdge[static_cast<std::size_t>(e)] = 0;
         changedEdges.clear();
+        if (gsum(static_cast<long long>(changedFaces.size())) == 0) break;
         // faceToEdge
         for (label fi : changedFaces)
             for (label e : pp.faceEdges[static_cast<std::size_t>(fi)])
                 if (!edgeValid[static_cast<std::size_t>(e)]) {
                     edgeValid[static_cast<std::size_t>(e)] = 1;
                     edgeData[static_cast<std::size_t>(e)] = faceData[static_cast<std::size_t>(fi)];
-                    changedEdges.push_back(e);
+                    if (!changedEdge[static_cast<std::size_t>(e)]) {
+                        changedEdge[static_cast<std::size_t>(e)] = 1;
+                        changedEdges.push_back(e);
+                    }
                 }
         changedFaces.clear();
+        syncEdges();
+        if (gsum(static_cast<long long>(changedEdges.size())) == 0) break;
     }
     hc.toBlocked = faceData;
+    if (par) {
+        // (closure faces on processor faces: the larger of the two sides)
+        std::vector<label> fld(static_cast<std::size_t>(nF), -1);
+        for (std::size_t i = 0; i < hc.faces.size(); ++i) fld[static_cast<std::size_t>(hc.faces[i])] = hc.toBlocked[i];
+        snappy_par::syncFaceList(mesh, fld, [](label& x, label y) { x = std::max(x, y); });
+        for (std::size_t i = 0; i < hc.faces.size(); ++i) hc.toBlocked[i] = fld[static_cast<std::size_t>(hc.faces[i])];
+    }
     return hc;
 }
 
@@ -6059,8 +6300,9 @@ bool snappyPerRank(const std::vector<std::string>& argv) {
             if (const io::Dictionary* rs = c->findDict("refinementSurfaces"))
                 for (const io::Entry* e : rs->entries())
                     if (e->isDict() && e->dict().found("faceZoneNaming")) return false;
-            if (c->found("locationsInMesh") || c->found("locationsOutsideMesh") || c->found("faceZoneControls"))
-                return false;
+            if (c->found("locationsInMesh") || c->found("faceZoneControls")) return false;
+            // (leak paths and hole closure per rank: v2412's)
+            if (c->found("locationsOutsideMesh") && !io::v2412Dialect()) return false;
             std::function<bool(const io::Dictionary&)> hasGap = [&](const io::Dictionary& d) {
                 for (const io::Entry* e : d.entries()) {
                     if (e->keyword() == "blockLevel") return true;
@@ -8884,6 +9126,24 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const auto base = quality::faceBasePoints(mesh, g);
             const label nF = mesh.nFaces(), nInt = mesh.nInternalFaces();
             auto isBlocked = [&](label f) { return !blocked.empty() && blocked[static_cast<std::size_t>(f)]; };
+            // Per rank (v2412): the distance walk crosses the processors, a
+            // walk reaching a processor face goes on from the neighbour's
+            // cell (shortestPathSet::genSingleLeakPath's front exchange), the
+            // leak points/faces and the walk's origin synced after each hop,
+            // the tracks gathered in processor order.
+            const bool par = snappy_par::on();
+            if (par && !v2412Leak) io::refuse(kTool, "-parallel leak path before v2412");
+            const int myRank = par ? snappy_par::state().rank : 0;
+            PointCoupling lpc;
+            if (par) {
+                lpc.partner.assign(static_cast<std::size_t>(mesh.nPoints()), -1);
+                lpc.slave.assign(static_cast<std::size_t>(mesh.nPoints()), 0);
+                addProcessorCoupling(lpc, mesh);
+            }
+            auto gcount = [&](const std::vector<char>& v) -> long long {
+                const long long n = std::count(v.begin(), v.end(), 1);
+                return par ? snappy_par::sum(n) : n;
+            };
             std::vector<char> isLeakPoint(static_cast<std::size_t>(mesh.nPoints()), 0),
                 isLeakFace(static_cast<std::size_t>(nF), 0), isLeakCell(static_cast<std::size_t>(mesh.nCells), 0);
             auto setFacePoints = [&](std::vector<char>& pts, label f) {
@@ -8905,6 +9165,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::vector<label> pv(isLeakPoint.begin(), isLeakPoint.end());
                 syncCoupledPointMax(mesh, pv);
                 for (std::size_t q = 0; q < pv.size(); ++q) isLeakPoint[q] = static_cast<char>(pv[q] != 0);
+                if (par) lpc.procSync(isLeakPoint, nullptr, [](char& x, char y) { x = char(x | y); }, char(0));
             }
             const label kMax = std::numeric_limits<label>::max();
             std::vector<Vec3> samplePts;
@@ -9006,18 +9267,52 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 }
                 return -1;
             };
+            // v2606: a location's cell found over the processors (the
+            // highest global cell index; else at the point moved by 1e-6 of
+            // the mesh's extent), kept only on its processor.
+            const bool v2606Leak = v2412Leak && io::esiVersion() >= 2606;
+            Vec3 bLo{1e300, 1e300, 1e300}, bHi{-1e300, -1e300, -1e300};
+            for (const Vec3& q : mesh.points) {
+                bLo = Vec3{std::min(bLo.x, q.x), std::min(bLo.y, q.y), std::min(bLo.z, q.z)};
+                bHi = Vec3{std::max(bHi.x, q.x), std::max(bHi.y, q.y), std::max(bHi.z, q.z)};
+            }
+            if (par) {
+                bLo = Vec3{-snappy_par::maxD(-bLo.x), -snappy_par::maxD(-bLo.y), -snappy_par::maxD(-bLo.z)};
+                bHi = Vec3{snappy_par::maxD(bHi.x), snappy_par::maxD(bHi.y), snappy_par::maxD(bHi.z)};
+            }
+            long long cellOffset = 0;
+            if (par) {
+                const std::vector<long long> nc =
+                    parallel::allGathervOf(std::vector<long long>{static_cast<long long>(mesh.nCells)});
+                for (int r = 0; r < myRank; ++r) cellOffset += nc[static_cast<std::size_t>(r)];
+            }
+            auto findLoc = [&](const Vec3& pt) -> label {
+                if (!v2606Leak) return cellOf(pt);
+                auto global = [&](label c) {
+                    const long long gc = c == -1 ? -1 : cellOffset + c;
+                    return par ? snappy_par::maxOf(gc) : gc;
+                };
+                label c = cellOf(pt);
+                long long gc = global(c);
+                if (gc == -1) {
+                    c = cellOf(pt + 1e-6 * (bHi - bLo));
+                    gc = global(c);
+                }
+                return gc != -1 && c != -1 && cellOffset + c == gc ? c : label(-1);
+            };
             label prevSegment = 0;
             double prevDistance = 0;
             for (const Vec3& insidePt : locations) {
-                const label insideCell = cellOf(insidePt);
+                const label insideCell = findLoc(insidePt);
                 for (const Vec3& outsidePt : outsideLocations) {
                     const std::size_t nOld = sampleSeg.size();
-                    const label outsideCell = cellOf(outsidePt);
+                    const label outsideCell = findLoc(outsidePt);
+                    bool gaveUp = false;
                     double trackLength = 0;
                     bool markLeakPath = false;
                     label iter = 0;
                     for (; iter < 50; ++iter) {
-                        const auto nOldLeakFaces = std::count(isLeakFace.begin(), isLeakFace.end(), 1);
+                        const long long nOldLeakFaces = gcount(isLeakFace);
                         // topoDistanceData FaceCellWave from the inside cell's
                         // faces: a cell takes its face's distance, a face its
                         // cell's plus one; blocked and leak faces are walls.
@@ -9038,6 +9333,21 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 if (pathCell(mesh.owner[static_cast<std::size_t>(f)]) &&
                                     pathCell(mesh.neighbour[static_cast<std::size_t>(f)]))
                                     faceDist[static_cast<std::size_t>(f)] = kMax;
+                            if (par) {
+                                std::vector<char> nbPath(static_cast<std::size_t>(nF - nInt), 0);
+                                for (label f = nInt; f < nF; ++f)
+                                    nbPath[static_cast<std::size_t>(f - nInt)] =
+                                        pathCell(mesh.owner[static_cast<std::size_t>(f)]);
+                                snappy_par::swapBoundaryFaceList(mesh, nbPath);
+                                for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                                    if (snappy_par::patchNeighbour(mesh, pi) < 0) continue;
+                                    const Patch& pt = mesh.patches[pi];
+                                    for (label f = pt.start; f < pt.start + pt.size; ++f)
+                                        if (pathCell(mesh.owner[static_cast<std::size_t>(f)]) &&
+                                            nbPath[static_cast<std::size_t>(f - nInt)])
+                                            faceDist[static_cast<std::size_t>(f)] = kMax;
+                                }
+                            }
                         }
                         std::vector<label> changedFaces;
                         if (insideCell != -1)
@@ -9046,6 +9356,44 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     faceDist[static_cast<std::size_t>(f)] = 0;
                                     changedFaces.push_back(f);
                                 }
+                        if (par) {
+                            struct LD {
+                                label d = -1;
+                            };
+                            std::vector<LD> fdw(static_cast<std::size_t>(nF)),
+                                cdw(static_cast<std::size_t>(mesh.nCells));
+                            for (label f = 0; f < nF; ++f)
+                                if (faceDist[static_cast<std::size_t>(f)] == kMax)
+                                    fdw[static_cast<std::size_t>(f)].d = kMax;
+                            for (label c = 0; c < mesh.nCells; ++c)
+                                if (cellDist[static_cast<std::size_t>(c)] == kMax)
+                                    cdw[static_cast<std::size_t>(c)].d = kMax;
+                            const label nIterW = static_cast<label>(snappy_par::sum(mesh.nCells)) + 1;
+                            faceCellWaveP(
+                                mesh, cells, changedFaces, std::vector<LD>(changedFaces.size(), LD{0}), fdw, cdw,
+                                nIterW,
+                                [](label, label, const LD& nb, LD& info) {
+                                    if (info.d != -1) return false;
+                                    info = nb;
+                                    return true;
+                                },
+                                [](label, label, const LD& nb, LD& info) {
+                                    if (info.d != -1) return false;
+                                    info.d = nb.d + 1;
+                                    return true;
+                                },
+                                [](const LD& x, const LD& y) { return x.d == y.d; },
+                                [](label, const LD& nb, LD& info) {
+                                    if (info.d != -1) return false;
+                                    info = nb;
+                                    return true;
+                                });
+                            for (label f = 0; f < nF; ++f)
+                                faceDist[static_cast<std::size_t>(f)] = fdw[static_cast<std::size_t>(f)].d;
+                            for (label c = 0; c < mesh.nCells; ++c)
+                                cellDist[static_cast<std::size_t>(c)] = cdw[static_cast<std::size_t>(c)].d;
+                            changedFaces.clear();
+                        }
                         while (!changedFaces.empty()) {
                             std::vector<label> changedCells;
                             for (label f : changedFaces) {
@@ -9066,20 +9414,37 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     }
                         }
                         bool foundPath = outsideCell != -1 && cellDist[static_cast<std::size_t>(outsideCell)] != -1;
-                        if (outsideCell != -1 && !foundPath && (!v2412Leak || iter == 0)) {
+                        if (v2606Leak) {
+                            const bool foundG = par ? snappy_par::sum(foundPath ? 1 : 0) > 0 : foundPath;
+                            if (iter == 0 && !foundG && myRank == 0) {
+                                std::cerr << "--> FOAM Warning : \n";
+                                std::cout << "    Point " << out.vec(outsidePt) << " not reachable by walk from "
+                                          << out.vec(insidePt)
+                                          << ". Probably mesh has island/regions. Inside cell found: "
+                                          << (insideCell != -1 ? "yes" : "no")
+                                          << ", Outside cell found: " << (outsideCell != -1 ? "yes" : "no")
+                                          << ". Skipped route detection.\n\n";
+                            }
+                        } else if (outsideCell != -1 && !foundPath && (!v2412Leak || iter == 0) && myRank == 0) {
                             std::cerr << "--> FOAM Warning : \n";
                             std::cout << "    Point " << out.vec(outsidePt) << " not reachable by walk from "
                                       << out.vec(insidePt)
                                       << ". Probably mesh has island/regions. Skipped route detection.\n\n";
                         }
+                        if (par) foundPath = snappy_par::sum(foundPath ? 1 : 0) > 0;
+                        auto lastDist = [&]() {
+                            const double d = sampleDist.empty() ? 0.0 : sampleDist.back();
+                            return par ? snappy_par::maxD(d) : d;
+                        };
                         if (!v2412Leak && !foundPath) break;
                         if (v2412Leak && !foundPath) {
-                            trackLength = sampleDist.empty() ? 0.0 : sampleDist.back();
+                            trackLength = lastDist();
                             if (!markLeakPath) break;
-                            if (std::count(isLeakFace.begin(), isLeakFace.end(), 1) > nOldLeakFaces) {
+                            if (gcount(isLeakFace) > nOldLeakFaces) {
                                 markLeakPath = false;
                                 continue;
                             }
+                            gaveUp = true;
                             break;
                         }
                         // Walk back from the outside cell through the faces
@@ -9088,6 +9453,123 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         label frontCell = outsideCell;
                         Vec3 origin = outsidePt;
                         bool findMinDistance = true;
+                        auto addSample = [&](label c) {
+                            samplePts.push_back(g.cellCentres[static_cast<std::size_t>(c)]);
+                            sampleSeg.push_back(iter);
+                            sampleDist.push_back(trackLength +
+                                                 static_cast<double>(cellDist[static_cast<std::size_t>(c)]));
+                            isLeakCell[static_cast<std::size_t>(c)] = 1;
+                        };
+                        if (par && v2606Leak) {
+                            // v2606: a processor without the outside cell
+                            // starts from its reached cell nearest the
+                            // outside point if that is the nearest of all
+                            // (within a tenth of the mesh's extent).
+                            double minD = 1e15;  // GREAT
+                            label minC = -1;
+                            if (frontCell == -1)
+                                for (label c = 0; c < mesh.nCells; ++c)
+                                    if (cellDist[static_cast<std::size_t>(c)] != -1) {
+                                        const double dd = magV(g.cellCentres[static_cast<std::size_t>(c)] - outsidePt);
+                                        if (dd < minD) {
+                                            minD = dd;
+                                            minC = c;
+                                        }
+                                    }
+                            const std::vector<double> all = parallel::allGathervOf(std::vector<double>{minD});
+                            std::size_t best = 0;
+                            for (std::size_t r = 1; r < all.size(); ++r)
+                                if (all[r] < all[best]) best = r;
+                            if (frontCell == -1 && all[best] < 0.1 * magV(bHi - bLo) &&
+                                static_cast<int>(best) == myRank && minC != -1)
+                                frontCell = minC;
+                        }
+                        if (par) {
+                            // shortestPathSet::sync
+                            auto syncFront = [&](label c) {
+                                lpc.procSync(isLeakPoint, nullptr, [](char& x, char y) { x = char(x | y); }, char(0));
+                                snappy_par::syncFaceList(mesh, isLeakFace, [](char& x, char y) { x = char(x | y); });
+                                const std::vector<double> mine{double(c != -1), origin.x, origin.y, origin.z,
+                                                               double(findMinDistance)};
+                                const std::vector<double> all = parallel::allGathervOf(mine);
+                                std::array<double, 5> v{all[0], all[1], all[2], all[3], all[4]};
+                                for (std::size_t r = 1; 5 * r + 5 <= all.size(); ++r)
+                                    if (all[5 * r] != 0)
+                                        std::copy(all.begin() + 5 * r, all.begin() + 5 * r + 5, v.begin());
+                                origin = Vec3{v[1], v[2], v[3]};
+                                findMinDistance = v[4] != 0;
+                            };
+                            for (;;) {
+                                label frontFace = -1;
+                                if (frontCell != -1) {
+                                    frontFace = findMinFace(frontCell, faceDist, findMinDistance, origin);
+                                    std::vector<char> newLeakPoint = isLeakPoint;
+                                    while (frontFace < nInt) {
+                                        if (isBlocked(frontFace)) {
+                                            frontCell = -1;
+                                            break;
+                                        }
+                                        label nbr = mesh.owner[static_cast<std::size_t>(frontFace)];
+                                        if (nbr == frontCell) nbr = mesh.neighbour[static_cast<std::size_t>(frontFace)];
+                                        if (nbr == insideCell) {
+                                            frontCell = -1;
+                                            break;
+                                        }
+                                        frontCell = nbr;
+                                        frontFace = findMinFace(frontCell, faceDist, findMinDistance, origin);
+                                        if (faceDist[static_cast<std::size_t>(frontFace)] <=
+                                            cellDist[static_cast<std::size_t>(frontCell)]) {
+                                            addSample(frontCell);
+                                            if (touchesWall(frontFace)) {
+                                                setFacePoints(newLeakPoint, frontFace);
+                                                origin = g.faceCentres[static_cast<std::size_t>(frontFace)];
+                                                findMinDistance = false;
+                                            }
+                                        }
+                                    }
+                                    isLeakPoint = std::move(newLeakPoint);
+                                }
+                                if (snappy_par::sum(frontCell != -1 ? 1 : 0) == 0) break;
+                                std::vector<char> isFront(static_cast<std::size_t>(nF - nInt), 0);
+                                if (frontFace >= nInt) isFront[static_cast<std::size_t>(frontFace - nInt)] = 1;
+                                snappy_par::swapBoundaryFaceList(mesh, isFront);
+                                const label minCellDistance =
+                                    static_cast<label>(-snappy_par::maxOf(-static_cast<long long>(
+                                        frontCell != -1 ? cellDist[static_cast<std::size_t>(frontCell)] : kMax)));
+                                syncFront(frontCell);
+                                const label oldFrontFace = frontFace;
+                                frontCell = -1;
+                                frontFace = -1;
+                                for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                                    const Patch& pt = mesh.patches[pi];
+                                    for (label f = pt.start; f < pt.start + pt.size; ++f)
+                                        if (oldFrontFace == -1 && isFront[static_cast<std::size_t>(f - nInt)] &&
+                                            !isBlocked(f)) {
+                                            frontFace = f;
+                                            frontCell = mesh.owner[static_cast<std::size_t>(f)];
+                                            break;
+                                        }
+                                    if (frontCell != -1 &&
+                                        cellDist[static_cast<std::size_t>(frontCell)] < minCellDistance) {
+                                        addSample(frontCell);
+                                        if (touchesWall(frontFace)) {
+                                            setFacePoints(isLeakPoint, frontFace);
+                                            origin = g.faceCentres[static_cast<std::size_t>(frontFace)];
+                                            findMinDistance = false;
+                                        }
+                                        break;
+                                    }
+                                    if (insideCell != -1 && frontCell == insideCell) {
+                                        frontCell = -1;
+                                        break;
+                                    }
+                                }
+                                syncFront(frontCell);
+                            }
+                            trackLength = lastDist();
+                            markLeakPath = !(gcount(isLeakFace) > nOldLeakFaces);
+                            continue;
+                        }
                         label frontFace = findMinFace(frontCell, faceDist, findMinDistance, origin);
                         std::vector<char> newLeakPoint = isLeakPoint;
                         while (frontFace < nInt) {
@@ -9122,7 +9604,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 sampleDist.empty() ? 0 : static_cast<double>(static_cast<label>(sampleDist.back()));
                         }
                     }
-                    if (v2412Leak && iter == 50) {
+                    if (v2412Leak && (iter == 50 || (v2606Leak && gaveUp))) {
                         std::cerr << "--> FOAM Warning : \n";
                         std::cout << "    Did not manage to close gap using " << iter
                                   << " leak paths\nThis can cause problems when using the paths to close leaks\n\n";
@@ -9135,8 +9617,25 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         sampleDist[i] += prevDistance;
                         maxDistance = std::max(maxDistance, sampleDist[i]);
                     }
-                    prevSegment = maxSegment;
-                    prevDistance = maxDistance;
+                    prevSegment = par ? static_cast<label>(snappy_par::maxOf(maxSegment)) : maxSegment;
+                    prevDistance = par ? snappy_par::maxD(maxDistance) : maxDistance;
+                }
+            }
+            if (par) {
+                // (meshRefinement::writeLeakPath: per segment the processors'
+                // points in rank order, then sorted by distance)
+                std::vector<double> mine;
+                for (std::size_t i = 0; i < sampleSeg.size(); ++i)
+                    mine.insert(mine.end(),
+                                {double(sampleSeg[i]), sampleDist[i], samplePts[i].x, samplePts[i].y, samplePts[i].z});
+                const std::vector<double> all = parallel::allGathervOf(mine);
+                sampleSeg.clear();
+                sampleDist.clear();
+                samplePts.clear();
+                for (std::size_t i = 0; 5 * i + 5 <= all.size(); ++i) {
+                    sampleSeg.push_back(static_cast<label>(all[5 * i]));
+                    sampleDist.push_back(all[5 * i + 1]);
+                    samplePts.push_back(Vec3{all[5 * i + 2], all[5 * i + 3], all[5 * i + 4]});
                 }
             }
             if (sampleSeg.empty()) io::refuse(kTool, "a leak with no leak path found (v1912 writes no tracks)");
@@ -9160,6 +9659,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const fs::path dir = (fs::absolute(root) / "postProcessing" / inst).lexically_normal();
             fs::create_directories(dir);
             const std::string baseName = "leakPath_leakPath";
+            if (par && myRank != 0)  // (the master writes)
+                return v2412Leak ? (dir / "leakPath" / "leakPath.case").string()
+                                 : (dir / (baseName + ".case")).string();
             if (setFormat == "vtk") {
                 // vtkSetWriter (tracks): float points and values at the
                 // stream's precision 6.
@@ -9230,8 +9732,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 };
                 if (!fs::exists(data / "geometry")) {
                     std::ofstream os(data / "geometry", std::ios::binary);
-                    for (const char* h : {"C Binary", "Ensight Geometry File", "Written by OpenFOAM 2412",
-                                          "node id assign", "element id assign"})
+                    for (const char* h :
+                         {"C Binary", "Ensight Geometry File",
+                          io::esiVersion() >= 2606 ? "Written by OpenFOAM 2606" : "Written by OpenFOAM 2412",
+                          "node id assign", "element id assign"})
                         str80(os, h);
                     for (std::size_t k = 0; k < tracks.size(); ++k) {
                         const auto& t = tracks[k];
@@ -9338,8 +9842,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (const Vec3& pt : outsideLocations) {
                     label c = quality::findCell(mesh, g, cells, base, pt);
                     if (c < 0) c = quality::findCell(mesh, g, cells, base, pt + Vec3{mergeDist, mergeDist, mergeDist});
-                    if (c >= 0 && keep[static_cast<std::size_t>(region[static_cast<std::size_t>(c)])]) {
-                        const label r = region[static_cast<std::size_t>(c)];
+                    label rOut = c >= 0 ? region[static_cast<std::size_t>(c)] : -1;
+                    if (snappy_par::on()) rOut = static_cast<label>(snappy_par::maxOf(rOut));
+                    if (rOut >= 0 && keep[static_cast<std::size_t>(rOut)]) {
+                        const label r = rOut;
                         std::size_t index = 0;  // the first location in that region
                         while (regionHolding(region, locations[index]) != r) ++index;
                         const std::string fName = writeLeakPath(blocked);
@@ -11136,9 +11642,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             // the unnamed regions of the wall faces they were reached from.
             std::vector<label> unnamedClosureFaces;
             if (v2412Zoning && !outsideLocations.empty()) {
-                for (label f = 0; f < nF; ++f)
-                    if (partner[static_cast<std::size_t>(f)] >= 0)
-                        io::refuse(kTool, "locationsOutsideMesh hole closure with coupled patches");
+                for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                    if (snappy_par::patchNeighbour(mesh, pi) >= 0) continue;
+                    const Patch& pt = mesh.patches[pi];
+                    for (label f = pt.start; f < pt.start + pt.size; ++f)
+                        if (partner[static_cast<std::size_t>(f)] >= 0)
+                            io::refuse(kTool, "locationsOutsideMesh hole closure with coupled patches");
+                }
                 std::vector<label> unnamedFaces;
                 for (label f = 0; f < nF; ++f)
                     if (region1[static_cast<std::size_t>(f)] != -1) unnamedFaces.push_back(f);
@@ -11175,7 +11685,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                   " which is completely surrounded by blocked faces");
                     }
                 const HoleClosure hc = holeClosure(mesh, cellsF, zoneCells, unnamedFaces, true);
-                if (!hc.faces.empty()) {
+                const bool parZ = snappy_par::on();
+                if ((parZ ? snappy_par::sum(static_cast<long long>(hc.faces.size()))
+                          : static_cast<long long>(hc.faces.size())) != 0) {
                     std::vector<char> blockedFace(static_cast<std::size_t>(nF), 0);
                     for (label f : unnamedFaces) blockedFace[static_cast<std::size_t>(f)] = 1;
                     const std::string fName = writeLeakPath(blockedFace);
@@ -11198,14 +11710,21 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     std::cout << "--> FOAM Warning : \n    From " << from
                               << "\n    in file meshRefinement/meshRefinementBaffles.C at line 3045\n    " << msg
                               << "\n";
-                    const std::vector<label> r1 = region1, r2 = region2;
+                    // (the blocked faces' regions by global slot: the
+                    // processors' unnamed faces in rank order)
+                    std::vector<long long> rr;
+                    rr.reserve(2 * unnamedFaces.size());
+                    for (label f : unnamedFaces) {
+                        rr.push_back(region1[static_cast<std::size_t>(f)]);
+                        rr.push_back(region2[static_cast<std::size_t>(f)]);
+                    }
+                    if (parZ) rr = parallel::allGathervOf(rr);
                     for (std::size_t i = 0; i < hc.faces.size(); ++i) {
                         const label slot = hc.toBlocked[i];
                         if (slot == -1) continue;
                         const std::size_t f = static_cast<std::size_t>(hc.faces[i]);
-                        const std::size_t sf = static_cast<std::size_t>(unnamedFaces[static_cast<std::size_t>(slot)]);
-                        region1[f] = r1[sf];
-                        region2[f] = r2[sf];
+                        region1[f] = static_cast<label>(rr[2 * static_cast<std::size_t>(slot)]);
+                        region2[f] = static_cast<label>(rr[2 * static_cast<std::size_t>(slot) + 1]);
                     }
                     unnamedClosureFaces = hc.faces;
                 }
@@ -11238,27 +11757,52 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             // v2412: the points on the inner edges of the closure faces go
             // into the "frozenPoints" pointZone (not moved by the snap).
-            if (v2412Zoning && !unnamedClosureFaces.empty()) {
+            const long long nClosureG = snappy_par::on()
+                                            ? snappy_par::sum(static_cast<long long>(unnamedClosureFaces.size()))
+                                            : static_cast<long long>(unnamedClosureFaces.size());
+            if (v2412Zoning && nClosureG != 0) {
                 std::vector<std::vector<label> > fl(unnamedClosureFaces.size());
                 for (std::size_t i = 0; i < unnamedClosureFaces.size(); ++i)
                     fl[i].assign(mesh.face(unnamedClosureFaces[i]),
                                  mesh.face(unnamedClosureFaces[i]) + mesh.faceSize(unnamedClosureFaces[i]));
                 const PrimitivePatch cp(fl);
-                const label fz = findZone(st.extras.pointZones, "frozenPoints");
-                for (std::size_t e = 0; e < cp.edges.size(); ++e) {
-                    if (cp.edgeFaces[e].size() == 1) continue;
-                    for (label k : cp.edges[e]) {
-                        label& z = st.pointZone[static_cast<std::size_t>(cp.meshPoints[static_cast<std::size_t>(k)])];
-                        if (z != -1 && z != fz) io::refuse(kTool, "hole-closure points already in a pointZone");
-                        z = fz;
+                // (edge faces counted over the processors: PatchTools::
+                // countEdgeFaces; the points then or-synced)
+                std::vector<label> nEF(cp.edges.size());
+                for (std::size_t e = 0; e < cp.edges.size(); ++e) nEF[e] = static_cast<label>(cp.edgeFaces[e].size());
+                std::vector<char> frozen(static_cast<std::size_t>(mesh.nPoints()), 0);
+                PointCoupling zpc;
+                if (snappy_par::on()) {
+                    zpc.partner.assign(static_cast<std::size_t>(mesh.nPoints()), -1);
+                    zpc.slave.assign(static_cast<std::size_t>(mesh.nPoints()), 0);
+                    addProcessorCoupling(zpc, mesh);
+                    std::vector<std::pair<label, label> > es(cp.edges.size());
+                    for (std::size_t e = 0; e < cp.edges.size(); ++e) {
+                        label a = cp.meshPoints[static_cast<std::size_t>(cp.edges[e][0])],
+                              b = cp.meshPoints[static_cast<std::size_t>(cp.edges[e][1])];
+                        if (a > b) std::swap(a, b);
+                        es[e] = {a, b};
                     }
+                    zpc.procSyncEdges(es, nEF, [](label& x, label y) { x += y; });
+                }
+                for (std::size_t e = 0; e < cp.edges.size(); ++e) {
+                    if (nEF[e] == 1) continue;
+                    for (label k : cp.edges[e])
+                        frozen[static_cast<std::size_t>(cp.meshPoints[static_cast<std::size_t>(k)])] = 1;
+                }
+                if (snappy_par::on()) zpc.procSync(frozen, nullptr, [](char& x, char y) { x = char(x | y); }, char(0));
+                const label fz = findZone(st.extras.pointZones, "frozenPoints");
+                for (label q = 0; q < mesh.nPoints(); ++q) {
+                    if (!frozen[static_cast<std::size_t>(q)]) continue;
+                    label& z = st.pointZone[static_cast<std::size_t>(q)];
+                    if (z != -1 && z != fz) io::refuse(kTool, "hole-closure points already in a pointZone");
+                    z = fz;
                 }
                 const std::string inst =
                     overwrite ? std::string("constant") : io::timeName(control.startTime + control.deltaT, control);
                 const fs::path name =
                     (fs::absolute(root) / "postProcessing" / inst / "unnamedClosureFaces").lexically_normal();
-                std::cout << "Writing " << unnamedClosureFaces.size() << " unnamedClosureFaces to \"" << name.string()
-                          << "\"\n";
+                std::cout << "Writing " << nClosureG << " unnamedClosureFaces to \"" << name.string() << "\"\n";
                 writeFacesVtp(name, mesh, unnamedClosureFaces);
             }
             // 2. Walk from locationInMesh through the unnamed surfaces.

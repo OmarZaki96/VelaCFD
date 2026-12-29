@@ -82,7 +82,7 @@ if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
 fi
-CASES="nb bal h4 s3 local fsb gap blk zone fsz snap sfeat szb feat fsnap layers ltrunc"
+CASES="nb bal h4 s3 local fsb gap blk zone fsz snap sfeat szb feat fsnap layers ltrunc leak"
 # v2606 cases (v2606 headers; their references from OpenFOAM v2606 with
 # MAKE_REFERENCE=2606): l26 is ltrunc, where v2606 combines the processor
 # copies of the displacement differently (setDisplacement's GREAT and
@@ -178,6 +178,51 @@ s = s.replace('refinementRegions { }', 'refinementRegions { all { mode inside; l
 open(p, 'w').write(s)
 PY
 }
+leak_case() {  # dir: a turned box with a square hole, a location outside it, hole closure
+    mkdir -p "$1/constant/triSurface"
+    python3 - "$1" << 'PY'
+import math, re, sys
+d = sys.argv[1]
+c, s_ = math.cos(math.radians(17)), math.sin(math.radians(17))
+def place(x, y, z):  # turned 17 degrees about z and moved
+    return (x * c - y * s_ + 0.031, x * s_ + y * c + 0.017, z + 0.023)
+n, h = 4, 0.55
+v, f = {}, []
+def vid(p):
+    k = tuple(round(x, 9) for x in p)
+    if k not in v:
+        v[k] = len(v)
+    return v[k]
+for ax in range(3):
+    for side in (-1, 1):
+        for i in range(n):
+            for j in range(n):
+                if ax == 0 and side == 1 and i == 1 and j == 2:
+                    continue  # the hole
+                q = []
+                for a, b in ((i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)):
+                    u, w = -h + 2 * h * a / n, -h + 2 * h * b / n
+                    pt = [0.0, 0.0, 0.0]
+                    pt[ax], pt[(ax + 1) % 3], pt[(ax + 2) % 3] = side * h, u, w
+                    q.append(vid(tuple(pt)))
+                if side < 0:
+                    q.reverse()
+                f.append((q[0], q[1], q[2]))
+                f.append((q[0], q[2], q[3]))
+with open(d + '/constant/triSurface/vessel.obj', 'w') as o:
+    for p in sorted(v, key=v.get):
+        o.write('v %.6f %.6f %.6f\n' % place(*p))
+    for t in f:
+        o.write('f %d %d %d\n' % (t[0] + 1, t[1] + 1, t[2] + 1))
+p = d + '/system/snappyHexMeshDict'
+s = open(p).read()
+s = re.sub(r'geometry \{[^\n]*\}\n', 'geometry { vessel.obj { type triSurfaceMesh; } }\n', s)
+s = s.replace('refinementSurfaces { ball { level (2 2); } }', 'refinementSurfaces { vessel.obj { level (2 2); } }')
+s = s.replace('locationInMesh (0.91 0.93 0.97);', 'locationInMesh (-0.11 0.13 0.07); locationsOutsideMesh ((0.91 -0.93 0.97)); useLeakClosure true;')
+s = s.replace('mergeTolerance 1e-6;', 'mergeTolerance 1e-6;\nsetFormat ensight;')
+open(p, 'w').write(s)
+PY
+}
 zone_case() {  # case dir, extra geometry, extra surface: zoned surfaces
     python3 - "$1/system/snappyHexMeshDict" "$2" "$3" "$4" << 'PY'
 import sys
@@ -208,6 +253,10 @@ setup() {  # case -> its directory, made
             gap_case "$d"
             sed -i -e "s/boxes.obj { level (0 0); }/boxes.obj { level (2 2); blockLevel ${BLK:-0}; }/" \
                 -e 's/refinementRegions { all .*} } }/refinementRegions { }/' "$d/system/snappyHexMeshDict"
+            ;;
+        leak | lkcontrol)
+            make_case "$d" 4 hierarchical "2 2 1" "$LIMITS"
+            leak_case "$d"
             ;;
         zone | zcontrol)
             make_case "$d" 4 hierarchical "2 2 1" "$LIMITS"
@@ -310,10 +359,10 @@ logpart() {  # log -> from "Create time", timings and the case path masked
         sed -E 's/ in = [0-9.e+-]+ s(\.?)$/ in = T s\1/; s/^(ExecutionTime|ClockTime|TotalTime) = .*/\1 = T/' |
         grep -v '^Memory per-node'  # (v2606; Vela leaves it out)
 }
-outputs() {  # case dir -> the processor polyMesh files (relative)
-    (cd "$1" && find processor*/constant/polyMesh -type f | sort)
+outputs() {  # case dir -> the processor polyMesh files and the leak/closure output (relative)
+    (cd "$1" && find processor*/constant/polyMesh -type f | sort && { find postProcessing -type f 2> /dev/null | sort; })
 }
-body() { sed -n '/^FoamFile/,$p' "$1"; }
+body() { case $1 in */postProcessing/*) cat "$1" ;; *) sed -n '/^FoamFile/,$p' "$1" ;; esac; }
 run() {  # tools prefix ("" for OpenFOAM), case dir
     (cd "$2" && ${1}blockMesh > log.blockMesh 2>&1 && ${1}decomposePar > log.decomposePar 2>&1 &&
         $MPIRUN -np "$(nprocs "$2")" ${1}snappyHexMesh -parallel -overwrite > log.snappyHexMesh 2>&1)
@@ -384,6 +433,12 @@ if VELA_SNAPPY_PARALLEL_SERIAL=1 run "$V" "$WORK/bcontrol" && compare "$WORK/bco
     echo "FAIL bcontrol (the serial approximation, gap blocking) matched"; fail=1
 else
     echo "bcontrol (the serial approximation, gap blocking) FAILED as expected"
+fi
+setup lkcontrol
+if VELA_SNAPPY_PARALLEL_SERIAL=1 run "$V" "$WORK/lkcontrol" && compare "$WORK/lkcontrol" leak > /dev/null; then
+    echo "FAIL lkcontrol (the serial approximation, hole closure) matched"; fail=1
+else
+    echo "lkcontrol (the serial approximation, hole closure) FAILED as expected"
 fi
 setup lcontrol
 if VELA_SNAPPY_PARALLEL_SERIAL=1 run "$V" "$WORK/lcontrol" && compare "$WORK/lcontrol" layers > /dev/null; then
