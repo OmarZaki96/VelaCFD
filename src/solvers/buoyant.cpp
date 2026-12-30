@@ -144,6 +144,9 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
                        "reactingMixture)");
         if (thermo_->psiThermo()) io::refuse("thermophysicalProperties", "rhoReactingBuoyantFoam uses heRhoThermo");
         setupSpecies(true, false);
+        // OpenFOAM 13 multicomponentFluid: unityLewisFourier /
+        // unityLewisEddyDiffusivity, kappa/Cp (+ alphat); v1912 with muEff.
+        if (io::foundationCompressibleForms()) alphaEffDiffusion_ = true;
         // pEqn.H: thermo.correctRho(psi*p - psip0) without rho bounds.
         rhoMin_ = std::numeric_limits<scalar>::lowest();
         rhoMax_ = std::numeric_limits<scalar>::max();
@@ -1120,7 +1123,7 @@ void BuoyantPimpleSolver::outerCorrectorBeforePressure(bool final) {
     // YEqn.H: one multivariate scheme for the species and the energy, and
     // the species solver settings "Yi" in every outer corrector).
     if (reacting_)
-        solveSpecies(true, false);
+        solveSpecies(true, io::foundationCompressibleForms() && final);  // OpenFOAM 13: YiFinal
     else if (hasSpecies())
         // OpenFOAM 13 multicomponentFluid: one multivariate scheme
         // (div(phi,Yi_h)) for the species and the energy.
@@ -1183,7 +1186,7 @@ void BuoyantSolver::foundationMomentum(bool final) {
 
 void BuoyantSolver::foundationEnergy(bool final) {
     if (reacting_)
-        solveSpecies(true, false);
+        solveSpecies(true, io::foundationCompressibleForms() && final);  // OpenFOAM 13: YiFinal
     else if (hasSpecies())
         // OpenFOAM 13 multicomponentFluid: one multivariate scheme
         // (div(phi,Yi_h)) for the species and the energy.
