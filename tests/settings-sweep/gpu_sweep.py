@@ -12,6 +12,9 @@ its end-time fields are compared with rows/<id>/cpu/<time>: what the CPU build
 wrote with the GPU's smoother order. The CPU build with that order was checked
 against OpenFOAM v2412 when the data was made (columns cpu_vs_of, of_noise).
 
+GPU_SWEEP_ONLY=<regex> runs only the rows whose id matches; GPU_SWEEP_DETAIL=1
+prints every field above 1e-8 at every stored time, with the worst cell.
+
 Status per row: match (largest difference over the fields at most 1e-8 of the
 field's largest value), close (at most 1e-5, or ten times the CPU run's
 difference from OpenFOAM where that is larger: round-off amplified by a limiter
@@ -79,6 +82,45 @@ def lastTime(case):
     return max(ts)[1] if ts else None
 
 
+def allTimes(case):
+    ts = []
+    for d in os.listdir(case):
+        try:
+            if float(d) > 0 and os.path.isdir(os.path.join(case, d)):
+                ts.append((float(d), d))
+        except ValueError:
+            pass
+    return [d for _, d in sorted(ts)]
+
+
+def detail(run, ref):
+    """Every field at every stored time: one line per time, fields with a difference above 1e-8."""
+    out = []
+    for tr in allTimes(ref):
+        if not os.path.isdir(os.path.join(run, tr)):
+            out.append('%s: not written' % tr)
+            continue
+        ds = []
+        for f in sorted(os.listdir(os.path.join(ref, tr))):
+            pa, pb = os.path.join(run, tr, f), os.path.join(ref, tr, f)
+            if SKIP.match(f) or not os.path.isfile(pb) or not os.path.isfile(pa):
+                continue
+            a, b = internal(pa), internal(pb)
+            if a is None or b is None:
+                continue
+            d = relDiff(a[1], b[1])
+            if d > 1e-8:
+                # where: the cell (or face) with the largest difference
+                aa, bb = a[1], b[1]
+                if len(aa) == len(bb) and aa:
+                    i = max(range(len(aa)), key=lambda k: abs(aa[k] - bb[k]))
+                    ds.append('%s %.2e [%d: %.6g vs %.6g]' % (f, d, i, aa[i], bb[i]))
+                else:
+                    ds.append('%s %.2e' % (f, d))
+        out.append('%s: %s' % (tr, '; '.join(ds) if ds else 'all within 1e-8'))
+    return out
+
+
 def compare(run, ref):
     t, tr = lastTime(run), lastTime(ref)
     if t is None:
@@ -129,6 +171,9 @@ def main():
     cols = lines[0].split('\t')
     rows = [dict(zip(cols, l.split('\t'))) for l in lines[1:] if l.strip()]
     rows = [r for i, r in enumerate(rows) if i % n == k - 1]
+    only = os.environ.get('GPU_SWEEP_ONLY')
+    if only:
+        rows = [r for r in rows if re.search(only, r['id'])]
     env = dict(os.environ, VELA_SOLVER_SELECTION='exact', VELA_NATURAL_DIC='0', VELA_GAMG_DIC='0',
                VELA_GAMG_LOCAL_ORDER='0', OMP_NUM_THREADS='1')
     tmo = float(os.environ.get('GPU_SWEEP_ROW_TIMEOUT', '120'))
@@ -171,6 +216,9 @@ def main():
             st = 'match' if d <= 1e-8 else ('close' if d <= max(1e-5, 10 * cvo) else 'DIFFERS')
         count[st] = count.get(st, 0) + 1
         print('%-62s %-7s %-9.2e %-24s %s' % (r['id'][:62], st, d, f[:24], r.get('cpu_vs_of', '')), flush=True)
+        if os.environ.get('GPU_SWEEP_DETAIL') == '1' and rc == 0:
+            for l in detail(case, os.path.join(data, 'rows', r['id'], 'cpu')):
+                print('    . ' + l, flush=True)
         if st in ('DIFFERS', 'FAILS'):
             bad.append(r['id'])
             tail = out.decode(errors='replace').strip().splitlines()[-15:]

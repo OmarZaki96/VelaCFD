@@ -14,6 +14,8 @@
 # sweep (tutorial-coverage/settings-sweep, gpu_prep.py).
 #
 # GPU_SWEEP_SHARD=i/n runs every n-th row from row i (default all).
+# GPU_SWEEP_DATA=gpuSweepDebug runs the debug rows instead (data/gpuSweepDebug.tar.xz:
+# a few rows stored at every step), best with GPU_SWEEP_DETAIL=1 (gpu_sweep.py).
 #
 # Usage: tests/settings-sweep/gpu_sweep.sh <build-dir> [work-dir]
 
@@ -24,8 +26,10 @@ WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+DATA=${GPU_SWEEP_DATA:-gpuSweep}
+[ -f "$HERE/data/gpuSweep.tar.xz" ] || { echo "missing $HERE/data/gpuSweep.tar.xz"; exit 1; }
 rm -rf "$WORK/data" "$WORK/runs"
 mkdir -p "$WORK/data" "$WORK/runs"
 # Python unpacks it: GPU pod images may have no xz.
-python3 -c 'import sys, tarfile; tarfile.open(sys.argv[1]).extractall(sys.argv[2])' "$HERE/data/gpuSweep.tar.xz" "$WORK/data"
-python3 "$HERE/gpu_sweep.py" "$BUILD/vela" "$WORK/data/gpuSweep" "$WORK/runs" "${GPU_SWEEP_SHARD:-1/1}"
+python3 -c 'import sys, tarfile; tarfile.open(sys.argv[1]).extractall(sys.argv[2])' "$HERE/data/$DATA.tar.xz" "$WORK/data"
+python3 "$HERE/gpu_sweep.py" "$BUILD/vela" "$WORK/data/$DATA" "$WORK/runs" "${GPU_SWEEP_SHARD:-1/1}"
