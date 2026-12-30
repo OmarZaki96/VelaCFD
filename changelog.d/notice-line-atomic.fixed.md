@@ -1,0 +1,1 @@
+- Decomposed runs write each VelaCFD notice line in one piece, so another processor's output can no longer split it in the log.

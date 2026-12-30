@@ -223,10 +223,10 @@ check "$C" 0.003 U p cellTypes
 # setting a hole value. It has POROUS cells, holes that become calculated
 # cells, a moving wall around the hole and acceptors that are donors of
 # other acceptors.
-# rotatingSquare case divScheme nSteps [ddtScheme]
+# rotatingSquare case divScheme nSteps [ddtScheme] [gradScheme]
 RSQ_MESH="$REF/rotatingSquareMesh"
 rotatingSquare() {
-local c=$1 div=$2 n=$3 ddt=${4:-Euler} end
+local c=$1 div=$2 n=$3 ddt=${4:-Euler} grad=${5:-Gauss linear} end
 end=$(python3 -c "print(repr(0.02 * $n))")
 rm -rf "$c"
 mkdir -p "$c/constant/polyMesh" "$c/system" "$c/0"
@@ -251,7 +251,7 @@ EOF
 } > "$c/system/controlDict"
 { rsqHeader dictionary fvSchemes; cat <<EOF
 ddtSchemes { default $ddt; }
-gradSchemes { default Gauss linear; }
+gradSchemes { default $grad; }
 divSchemes
 {
     default none;
@@ -550,6 +550,22 @@ check "$C" 0.06 U p cellTypes
 
 # The walls as a symmetry patch: HbyA is a copy of U assigned rAU*H, so the
 # symmetry condition evaluates and carries no normal flux.
+# linearUpwind: its correction enters as fvc::surfaceIntegrate, whose result
+# interpolates its interpolated cells.
+C="$WORK/rotatingSquareLinearUpwind"
+echo "== rotatingSquareLinearUpwind"
+rotatingSquare "$C" "Gauss linearUpwind grad(U)" 2
+run "$C" overPimpleDyMFoam
+check "$C" 0.04 U p cellTypes
+
+# leastSquares and cellLimited take the overset patch's neighbour value,
+# which is zero (oversetFvPatchField::patchNeighbourField).
+C="$WORK/rotatingSquareLeastSquaresLimitedLinear"
+echo "== rotatingSquareLeastSquaresLimitedLinear"
+rotatingSquare "$C" "Gauss limitedLinear 1" 2 Euler "cellLimited leastSquares 1"
+run "$C" overPimpleDyMFoam
+check "$C" 0.04 U p cellTypes
+
 C="$WORK/rotatingSquareSymmetry"
 echo "== rotatingSquareSymmetry"
 rotatingSquare "$C" "Gauss linear" 3
@@ -571,7 +587,10 @@ rm -rf "$WORK/rotorsBase"
 cp -r "$C" "$WORK/rotorsBase"
 tighten "$C" 0.0002 5
 sed -i 's/^simulationType.*/simulationType laminar;/' "$C/constant/turbulenceProperties"
-run "$C" overInterDyMFoam
+# One thread: v2412's moving-wall velocity of a rotor at rest is round-off
+# (face::centre of the old points), and the solvers' threaded sums of it
+# can tip the result by 1e-5 (with 4 threads; 1 to 3 match to 1e-10).
+OMP_NUM_THREADS=1 run "$C" overInterDyMFoam
 check "$C" 0.001 alpha.water U p_rgh p cellTypes
 
 # The same decomposed (2 processors, the cut through both rotors), against
@@ -925,7 +944,7 @@ m = re.search(r"omega\s+([-0-9.eE+]+)\s*;", s)
 s = s[:m.start(1)] + repr(float(m.group(1)) * 1.001) + s[m.end(1):]
 open(p, "w").write(s)
 EOF
-    run "$C" overInterDyMFoam
+    OMP_NUM_THREADS=1 run "$C" overInterDyMFoam
     mkdir -p "$WORK/ref/twoRotorsInterFast/0.001"
     cp "$WORK/ref/twoRotorsInter/0.001/"* "$WORK/ref/twoRotorsInterFast/0.001/"
     if python3 "$COMPARE" "$C/0.001" "$WORK/ref/twoRotorsInterFast/0.001" "$TOL" alpha.water U p_rgh > /dev/null; then

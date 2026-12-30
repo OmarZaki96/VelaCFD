@@ -184,6 +184,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_option_sources.cpp
   src/fv/fv_option_topo.cpp
   src/fv/fv_option_mass_source.cpp
+  src/fv/fv_option_propeller_disk.cpp
   src/fv/fv_option_volume_blockage.cpp
   src/fv/fv_option_ou_force.cpp
   src/fv/fv_option_wave_damping.cpp
@@ -276,6 +277,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/compressible_inter.cpp
   src/solvers/compressible_vof_cavitation.cpp
   src/solvers/compressible_vof_film_transfer.cpp
+  src/solvers/compressible_vof_mass_source.cpp
   src/solvers/compressible_vof_clouds.cpp
   src/solvers/inter_vof_cavitation.cpp
   src/solvers/inter_phase_transport.cpp
@@ -598,8 +600,21 @@ set_source_files_properties(src/mesh/device_geometry.cpp PROPERTIES COMPILE_OPTI
 set_source_files_properties(src/fv/dfsem_kernels.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
 set_source_files_properties(src/fv/iso_advection_device.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
 set_source_files_properties(src/mesh/overset_overlap_device.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
+# fieldAverage's running means (a mean + b x) round each product as
+# OpenFOAM's field operations do.
+set_source_files_properties(src/functionObjects/field_functions.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
 # The motion solvers' point interpolation matches the host loop it replaced.
 set_source_files_properties(src/solvers/laplacian_motion_device.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
+# Particle tracking decides which side of a face a parcel is on from the
+# sign of small differences (v2412 hits a face only below -detA*SMALL), and
+# collisions and parcel sources follow from where the parcels are: a fused
+# multiply-add rounds those differently from the host and moves parcels to
+# the other cell. The cloud kernels round like the host.
+set_source_files_properties(
+  src/lagrangian/track_mesh.cpp src/lagrangian/kinematic_cloud.cpp src/lagrangian/cloud13.cpp
+  src/lagrangian/reacting_settings.cpp src/lagrangian/point_interpolation.cpp src/lagrangian/pair_collision.cpp
+  src/lagrangian/mppic.cpp src/lagrangian/cloud_files.cpp
+  PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
 
 add_library(vela STATIC ${VELA_HOST_SOURCES} ${VELA_CUDA_SOURCES})
 add_library(Vela::vela ALIAS vela)

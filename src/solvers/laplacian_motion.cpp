@@ -781,8 +781,9 @@ public:
         shareWallDist();
     }
     ~LaplacianMotionImpl() override {
-        models::setMotionWallDistPatches(&ctx_.mesh(), this, nullptr);
-        if (diffFv_) models::setMotionWallDistPatches(diffFv_, this, nullptr);
+        // The meshes it registered under (as keys only: the context may be
+        // gone by now, the solver destroying it first).
+        for (const FvMesh* m : wallDistMeshes_) models::setMotionWallDistPatches(m, this, nullptr);
     }
     void setSolidBody(const fv::MeshMotion& m) {
         solidBody_ = &m;
@@ -830,6 +831,7 @@ private:
     const fv::FvSchemes* waveSchemes_ = nullptr;
 
     const fv::FvContext& ctx_;
+    std::vector<const FvMesh*> wallDistMeshes_;  // where shareWallDist registered this motion
     const FvMesh* diffFv_ = nullptr;
     std::vector<Patch> diffPatches_;
     std::string solverName_;
@@ -1987,7 +1989,10 @@ void LaplacianMotionImpl<T>::shareWallDist() {
     const Diffusivity* d = &diffusivity_;
     while (d && d->type != "inverseDistance") d = d->base.get();
     if (!d) return;
-    models::setMotionWallDistPatches(diffFv_ ? diffFv_ : &ctx_.mesh(), this, &d->patches);
+    const FvMesh* m = diffFv_ ? diffFv_ : &ctx_.mesh();
+    models::setMotionWallDistPatches(m, this, &d->patches);
+    if (std::find(wallDistMeshes_.begin(), wallDistMeshes_.end(), m) == wallDistMeshes_.end())
+        wallDistMeshes_.push_back(m);
 }
 
 template <class T>
@@ -3013,9 +3018,20 @@ std::vector<Vec3> LaplacianMotionImpl<T>::layeredPoints(const PolyMesh& mesh) {
             if (f < mesh.nInternalFaces()) cellFaces[mesh.neighbour[f]].push_back(f);
         }
         for (const LayeredRegion& r : layered_) {
+            // uniformFollow: the mean displacement of the patch's points over
+            // all processors (gAverage of its patchInternalField); a
+            // processor without faces of the patch still moves its region.
             const PointPatch& fp = pointPatches_[static_cast<std::size_t>(r.followPatch)];
-            if (fp.points.empty()) continue;
-            const Vec3 d = pointValues_[static_cast<std::size_t>(fp.points.front())];
+            scalar acc[4] = {0, 0, 0, static_cast<scalar>(fp.points.size())};
+            for (label q : fp.points) {
+                const Vec3& v = pointValues_[static_cast<std::size_t>(q)];
+                acc[0] += v.x;
+                acc[1] += v.y;
+                acc[2] += v.z;
+            }
+            parallel::sum(acc, 4);
+            if (acc[3] == 0) continue;
+            const Vec3 d{acc[0] / acc[3], acc[1] / acc[3], acc[2] / acc[3]};
             for (label c : r.cells) {
                 for (label f : cellFaces[static_cast<std::size_t>(c)]) {
                     const label* v = mesh.face(f);

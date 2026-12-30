@@ -1,0 +1,1 @@
+- OpenFOAM 14's `greyMeanReaction` absorption-emission model (OpenFOAM 13's greyMeanCombustion, renamed) is read, with its coefficients in a `greyMeanReactionCoeffs` or `greyMeanReaction` dictionary. OpenFOAM 14's smallPoolFire2D matches.

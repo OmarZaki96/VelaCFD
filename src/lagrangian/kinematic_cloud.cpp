@@ -3189,8 +3189,6 @@ void KinematicCloud::readProperties() {
             if (type == "particleZoneInfo") {
                 if (!transient_)
                     refuse("cloudFunctions", rel + ": particleZoneInfo on a steady cloud is not supported yet");
-                if (parallel::active())
-                    refuse("cloudFunctions", rel + ": particleZoneInfo in a decomposed run is not supported yet");
                 const std::string writer = fd->get<std::string>("writer");
                 if (writer != "vtk")
                     refuse("cloudFunctions",
@@ -3351,8 +3349,6 @@ void KinematicCloud::readProperties() {
             } else if (sub == "recycleInteraction") {
                 if (!transient_)
                     refuse("recycleInteraction", rel + ": recycleInteraction in a steady cloud is not supported yet");
-                if (parallel::active())
-                    refuse("recycleInteraction", rel + ": recycleInteraction in decomposed runs is not supported yet");
                 if (collision_ || mppicCloud_)
                     refuse("recycleInteraction",
                            rel + ": recycleInteraction with pair collisions or MPPIC is not supported yet");
@@ -3800,7 +3796,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         lastCarrier_.resize(kLastCarrier * n);
         if (n > 0) {
             scalar* l = lastCarrier_.data();
-            parallel_for(n, VELA_LAMBDA(label i) { l[kLastCarrier * i + kLastCarrier - 1] = 0; });
+            parallel_for(n, VELA_HD_LAMBDA(label i) { l[kLastCarrier * i + kLastCarrier - 1] = 0; });
             lcP = l;
         }
     }
@@ -4943,7 +4939,9 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                             if (kind == 3) {
                                 // Not handled: particle::hitFace's default.
                                 if (r.constraint && m.amiReceive && m.amiReceive[s.face - m.nInternalFaces] != -2) {
-                                    if (!hitCyclicAMI(m, s, sv, ok)) keepP = false;
+                                    // hitFace(s): the whole step's displacement (v2412's
+                                    // AMI ray and fraction use it).
+                                    if (!hitCyclicAMI(m, s, sv, ok, sv)) keepP = false;
                                     if (!ok) break;
                                     continue;
                                 }
@@ -5127,9 +5125,20 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
             if (fh[k] == 0) continue;
             if (fh[k] < 0) {
                 // RecycleInteraction::correct: nParticle*mass().
-                RecyclePair& rp = recycle_[static_cast<std::size_t>(-fh[k] - 1)];
-                ++rp.nRemoved;
-                rp.massRemoved.cur += double(nh[k]) * (double(rh[k]) * (kPi / 6 * (double(dh[k]) * dh[k] * dh[k])));
+                const auto a = static_cast<std::size_t>(-fh[k] - 1);
+                const double m = double(nh[k]) * (double(rh[k]) * (kPi / 6 * (double(dh[k]) * dh[k] * dh[k])));
+                if (par) {
+                    PendingFates& pf = pendingFates_;
+                    if (pf.recycleRemovedN.size() != recycle_.size()) {
+                        pf.recycleRemovedN.assign(recycle_.size(), 0);
+                        pf.recycleRemovedMass.assign(recycle_.size(), 0.0);
+                    }
+                    ++pf.recycleRemovedN[a];
+                    pf.recycleRemovedMass[a] += m;
+                } else {
+                    ++recycle_[a].nRemoved;
+                    recycle_[a].massRemoved.cur += m;
+                }
                 continue;
             }
             const auto g = static_cast<std::size_t>((fh[k] - 1) / 2);
@@ -7329,9 +7338,11 @@ void KinematicCloud::setPatchGeometry(Injector& in, const std::string& rel, cons
     }
 }
 
-bool KinematicCloud::patchInjectionPosition(Injector& in, Vec3& p, label& cell, bool sFirst) {
-    // patchInjectionBase::setPositionAndCell
-    const double areaFraction = 0.0 + globalSample01() * (in.patchArea - 0.0);
+bool KinematicCloud::patchInjectionPosition(Injector& in, Vec3& p, label& cell, bool sFirst, double fraction01) {
+    // patchInjectionBase::setPositionAndCell (fraction01 given: its overload
+    // with the area fraction, RecycleInteraction in parallel)
+    const double areaFraction =
+        fraction01 < 0 ? 0.0 + globalSample01() * (in.patchArea - 0.0) : fraction01 * in.patchArea;
     // The processor whose share of the patch area holds areaFraction (none
     // beyond the last).
     if (in.cellOwners.empty()) return false;
@@ -8050,7 +8061,12 @@ void KinematicCloud::inject(double time, double deltaT) {
                 // fraction (sf0).
                 st.stepFraction = !foundation_ && io::v2412Dialect() ? 1 : 0;
                 if (direct) st = st13;
-                pushNewParcel(hn, st, U, static_cast<scalar>(dk), static_cast<scalar>(rhoP), npS, oid, in.injectorId);
+                pushNewParcel(hn, st, U, static_cast<scalar>(dk), static_cast<scalar>(rhoP), npS, oid, newTypeId(in));
+                // OpenFOAM 13/14 SprayCloud::checkParcelProperties: injector =
+                // the injection model's index (v1912 keeps the constructor's 1).
+                if (foundation_ && hn.nSpray)
+                    hn.spray[(hn.size() - 1) * static_cast<std::size_t>(kSprayFields) + spInjector] =
+                        static_cast<scalar>(ii);
                 if (reacting_.kind != CloudKind::kinematic) setParcelThermo(hn, hn.size() - 1);
                 if (in.type == 6) setLookupProperties(in, lookupEntry, hn, hn.size() - 1);
                 if (reacting_.spray) {
@@ -8259,7 +8275,7 @@ void KinematicCloud::injectSteadyFoundationPatch(Injector& in, HostParcels& hn) 
         Vec3 U = in.U0;
         const scalar npS = static_cast<scalar>(in.parcelBasis == 2 ? in.nParticleFixed : 0.0);
         pushNewParcel(hn, st13, U, static_cast<scalar>(dk), static_cast<scalar>(rho0_), npS, (*origCounter_)++,
-                      in.injectorId);
+                      newTypeId(in));
         if (reacting_.kind != CloudKind::kinematic) setParcelThermo(hn, hn.size() - 1);
         hn.state.back().stepFraction = 0;
         ++added;
@@ -8389,7 +8405,7 @@ void KinematicCloud::injectSteady(double time) {
             st.face = -1;
             st.stepFraction = 0;
             pushNewParcel(hn, st, U, static_cast<scalar>(dk), static_cast<scalar>(rhoP), npS, (*origCounter_)++,
-                          in.injectorId);
+                          newTypeId(in));
             if (reacting_.kind != CloudKind::kinematic) setParcelThermo(hn, hn.size() - 1);
             if (reacting_.spray) {
                 // SprayCloud: the liquids' Cp, sigma and mu;
@@ -9353,8 +9369,22 @@ void KinematicCloud::transferParcels(scalar dt, bool correct) {
                 HostParcels stay;
                 stay.nY = h.nY;
                 stay.nSpray = h.nSpray;
+                // RecycleInteraction::correct: the parcels removed at a
+                // recycle patch in this pass, in parcel order.
+                std::vector<label> fate;
+                if (!recycle_.empty()) {
+                    fate = parcels_.fate.toHost();
+                    recycled_.nY = h.nY;
+                    recycled_.nSpray = h.nSpray;
+                }
                 for (std::size_t k = 0; k < h.size(); ++k) {
-                    if (!keep[k]) continue;
+                    if (!keep[k]) {
+                        if (!fate.empty() && fate[k] < 0) {
+                            recycled_.append(h, k);
+                            recycledPair_.push_back(static_cast<int>(-fate[k] - 1));
+                        }
+                        continue;
+                    }
                     if (!sw[k]) {
                         stay.append(h, k);
                         continue;
@@ -9462,19 +9492,37 @@ void KinematicCloud::transferParcels(scalar dt, bool correct) {
                 kept.nY = h.nY;
                 kept.nSpray = h.nSpray;
                 std::vector<label> swKept;
+                const std::vector<label> fate = recycle_.empty() ? std::vector<label>{} : parcels_.fate.toHost();
                 for (std::size_t k = 0; k < keep.size(); ++k)
                     if (keep[k]) {
                         kept.append(h, k);
                         swKept.push_back(sw0[k]);
+                    } else if (k < fate.size() && fate[k] < 0) {
+                        // RecycleInteraction::correct (see the first pass).
+                        recycled_.nY = h.nY;
+                        recycled_.nSpray = h.nSpray;
+                        recycled_.append(h, k);
+                        recycledPair_.push_back(static_cast<int>(-fate[k] - 1));
                     }
                 parcels_.upload(kept);
                 sw0 = std::move(swKept);
             }
         }
         std::vector<label> keepAll(rkeep.size(), 1);
+        const std::vector<label> rfate = recycle_.empty() ? std::vector<label>{} : rp.fate.toHost();
+        const bool anyRecycled = std::any_of(rfate.begin(), rfate.end(), [](label f) { return f < 0; });
+        const HostParcels rh = anyRecycled ? rp.download() : HostParcels{};
         for (std::size_t k = 0; k < rkeep.size(); ++k) {
             keepAll[k] = rkeep[k];
-            if (rkeep[k]) sw0.push_back(rsw[k]);
+            if (rkeep[k]) {
+                sw0.push_back(rsw[k]);
+            } else if (anyRecycled && k < rfate.size() && rfate[k] < 0) {
+                // A received parcel that reached a recycle patch.
+                recycled_.nY = rh.nY;
+                recycled_.nSpray = rh.nSpray;
+                recycled_.append(rh, k);
+                recycledPair_.push_back(static_cast<int>(-rfate[k] - 1));
+            }
         }
         parcels_.appendKept(rp, keepAll);
         parcels_.sw.assign(sw0);
@@ -9537,6 +9585,10 @@ void KinematicCloud::recycleParcels() {
     // (patchInjectionBase::setPositionAndCell, relocated from the cell
     // centre) with nParticle *= recycleFraction and the carrier velocity
     // of their cell; they join the cloud at its end.
+    if (parallel::active()) {
+        recycleParcelsDecomposed();
+        return;
+    }
     if (recycled_.size() == 0) return;
     const std::vector<Vec3> Uc = U_->toHost();
     HostParcels hn;
@@ -9571,6 +9623,96 @@ void KinematicCloud::recycleParcels() {
     }
     recycled_ = HostParcels{};
     recycledPair_.clear();
+    appendNewParcels(hn, pos);
+}
+
+void KinematicCloud::recycleParcelsDecomposed() {
+    // RecycleInteraction::postEvolve (parallel): per recyclePatches entry,
+    // each of this processor's parcels in removal order draws fraction01
+    // (its own random stream) and goes to the processor whose share of the
+    // inlet patch area holds it (whichProc). The receivers take them in
+    // processor order, each placed with that fraction (setPositionAndCell's
+    // overload, their own random stream for the point), nParticle *=
+    // recycleFraction, the carrier velocity; they join the cloud at its end.
+    // Collective.
+    std::vector<unsigned char> out;
+    for (std::size_t a = 0; a < recycle_.size(); ++a) {
+        RecyclePair& rp = recycle_[a];
+        for (std::size_t k = 0; k < recycled_.size(); ++k) {
+            if (recycledPair_[k] != static_cast<int>(a)) continue;
+            const double fraction01 = rnd_.sample01();
+            const double areaFraction = fraction01 * rp.inlet.patchArea;
+            int to = 0;
+            for (std::size_t i = rp.inlet.sumTriProc.size(); i-- > 0;)
+                if (areaFraction >= rp.inlet.sumTriProc[i]) {
+                    to = static_cast<int>(i);
+                    break;
+                }
+            const label al = static_cast<label>(a);
+            const auto* b = reinterpret_cast<const unsigned char*>(&al);
+            out.insert(out.end(), b, b + sizeof(label));
+            b = reinterpret_cast<const unsigned char*>(&to);
+            out.insert(out.end(), b, b + sizeof(int));
+            b = reinterpret_cast<const unsigned char*>(&fraction01);
+            out.insert(out.end(), b, b + sizeof(double));
+            packParcel(recycled_, k, out);
+        }
+    }
+    const int nY = parcels_.nY, nSpray = parcels_.nSpray;
+    recycled_ = HostParcels{};
+    recycledPair_.clear();
+    const std::vector<unsigned char> all = parallel::allGathervOf(out);
+    if (all.empty()) return;
+    const int me = parallel::myRank();
+    const std::vector<Vec3> Uc = U_->toHost();
+    PendingFates& pf = pendingFates_;
+    pf.recycleInjectedN.resize(recycle_.size(), 0);
+    pf.recycleInjectedMass.resize(recycle_.size(), 0.0);
+    HostParcels R;
+    R.nY = nY;
+    R.nSpray = nSpray;
+    HostParcels hn;
+    hn.nY = nY;
+    hn.nSpray = nSpray;
+    std::vector<Vec3> pos;
+    const unsigned char* p = all.data();
+    const unsigned char* end = all.data() + all.size();
+    while (p < end) {
+        label a = 0;
+        int to = 0;
+        double fraction01 = 0;
+        std::memcpy(&a, p, sizeof(label));
+        p += sizeof(label);
+        std::memcpy(&to, p, sizeof(int));
+        p += sizeof(int);
+        std::memcpy(&fraction01, p, sizeof(double));
+        p += sizeof(double);
+        unpackParcel(p, R);
+        if (to != me) continue;
+        RecyclePair& rp = recycle_[static_cast<std::size_t>(a)];
+        Vec3 x{};
+        label cell = -1;
+        if (!patchInjectionPosition(rp.inlet, x, cell, true, fraction01))
+            throw std::logic_error("cloud " + name_ +
+                                   ": recycleInteraction: a parcel came to a processor without "
+                                   "that part of inlet patch " +
+                                   rp.in);
+        hn.append(R, R.size() - 1);
+        TrackState& st = hn.state.back();
+        st.cell = cell;
+        st.y = Bary{scalar(1) - 3 * kTrackSmall, kTrackSmall, kTrackSmall, kTrackSmall};
+        st.tetFace = mesh_.cellFaces()[static_cast<std::size_t>(mesh_.cellOffsets()[static_cast<std::size_t>(cell)])];
+        st.tetPt = 1;
+        st.face = -1;
+        const std::size_t j = hn.size() - 1;
+        hn.nParticle[j] = static_cast<scalar>(double(hn.nParticle[j]) * recycleFraction_);
+        hn.U[j] = Uc[static_cast<std::size_t>(cell)];
+        const double d = hn.d[j];
+        ++pf.recycleInjectedN[static_cast<std::size_t>(a)];
+        pf.recycleInjectedMass[static_cast<std::size_t>(a)] +=
+            double(hn.nParticle[j]) * (double(hn.rho[j]) * (kPi / 6 * (d * d * d)));
+        pos.push_back(x);
+    }
     appendNewParcels(hn, pos);
 }
 
@@ -9648,9 +9790,17 @@ void KinematicCloud::reduceFates() const {
         pf.escapeMass.assign(ng, 0.0);
         pf.stickMass.assign(ng, 0.0);
     }
+    const std::size_t nr = recycle_.size();
+    pf.recycleRemovedN.resize(nr, 0);
+    pf.recycleInjectedN.resize(nr, 0);
+    pf.recycleRemovedMass.resize(nr, 0.0);
+    pf.recycleInjectedMass.resize(nr, 0.0);
     std::vector<double> v{double(pf.escapedParcels), pf.escapedMass};
     for (std::size_t g = 0; g < ng; ++g)
         v.insert(v.end(), {double(pf.escapeN[g]), pf.escapeMass[g], double(pf.stickN[g]), pf.stickMass[g]});
+    for (std::size_t i = 0; i < nr; ++i)
+        v.insert(v.end(), {double(pf.recycleRemovedN[i]), pf.recycleRemovedMass[i], double(pf.recycleInjectedN[i]),
+                           pf.recycleInjectedMass[i]});
     const std::size_t m = v.size();
     const std::vector<double> all = parallel::allGathervOf(v);
     std::vector<double> t(m, 0.0);
@@ -9664,6 +9814,15 @@ void KinematicCloud::reduceFates() const {
         escapeMass_[g].cur += t[3 + 4 * g];
         self.stickN_[g] += static_cast<label>(t[4 + 4 * g]);
         stickMass_[g].cur += t[5 + 4 * g];
+    }
+    // RecycleInteraction::info: listCombineGather of every processor's counts.
+    for (std::size_t i = 0; i < nr; ++i) {
+        const std::size_t o = 2 + 4 * ng + 4 * i;
+        RecyclePair& rp = self.recycle_[i];
+        rp.nRemoved += static_cast<label>(t[o]);
+        rp.massRemoved.cur += t[o + 1];
+        rp.nInjected += static_cast<label>(t[o + 2]);
+        rp.massInjected.cur += t[o + 3];
     }
     pf = PendingFates{};
 }
@@ -9997,16 +10156,24 @@ void writeList(const std::string& path, const std::string& cls, const std::strin
                const std::vector<T>& v, F toStr, bool allowUniform = true) {
     std::ofstream os(path);
     header(os, cls, loc, obj);
-    bool uniform = allowUniform && v.size() > 1;
+    // Cloud::writePositions writes "N\n(\n...\n)\n" per particle; IOFields
+    // go through UList::writeList: "N{v}" for two or more equal values,
+    // "N(a b)" on one line up to one entry or (contiguous types) ten,
+    // else "\nN\n(\n...\n)\n". allowUniform false marks the non-contiguous
+    // lists of lists (collision records).
+    const bool positions = obj == "positions" || obj == "coordinates";
+    bool uniform = !positions && allowUniform && v.size() > 1;
     // List::uniform(): exactly equal values (not equal text).
     for (std::size_t k = 1; uniform && k < v.size(); ++k) uniform = sameValue(v[k], v[0]);
+    const bool oneLine = !positions && (v.size() <= 1 || (allowUniform && v.size() <= 10));
     if (uniform) {
-        // (v2412: one blank line before the end divider.)
-        os << v.size() << "{" << toStr(v[0]) << (io::v2412Dialect() ? "}" : "}\n");
+        os << v.size() << "{" << toStr(v[0]) << "}";
+    } else if (oneLine) {
+        os << v.size() << "(";
+        for (std::size_t k = 0; k < v.size(); ++k) os << (k ? " " : "") << toStr(v[k]);
+        os << ")";
     } else {
-        // (v2412 IOPosition: the count right after the header.)
-        const bool cloudFile = cls.rfind("Cloud<", 0) == 0;
-        os << (cloudFile && io::v2412Dialect() ? "" : "\n") << v.size() << "\n(\n";
+        os << (positions ? "" : "\n") << v.size() << "\n(\n";
         for (const T& x : v) os << toStr(x) << "\n";
         os << ")\n";
     }
@@ -10384,8 +10551,68 @@ void KinematicCloud::writeZoneFns(double time) {
         return t;
     };
     const std::string tn = io::timeName(time, case_.control());
+    using R = ParticleZoneInfoFn::Rec;
     for (ParticleZoneInfoFn& f : zoneFns_) {
         f.hasProps = true;
+        // The list written: serial, this rank's records in the order they
+        // first entered the zone. Decomposed (ParticleZoneInfo::write): the
+        // records binned by (origProc, origID), every rank's bins combined
+        // on the master (particleInfoCombineOp: the earliest time0 keeps
+        // time0, d0 and mass0, the ages add, the record ending latest gives
+        // position, d and mass), in origProc then origID order; only the
+        // master writes. Combined in rank order (OpenFOAM's tree gather is
+        // the same for two ranks).
+        std::vector<R> list = f.data;
+        std::vector<label> maxIDs = f.maxIDs;
+        if (parallel::active()) {
+            const int nr = parallel::nRanks();
+            std::vector<label> mine(static_cast<std::size_t>(nr), 0);
+            for (std::size_t r = 0; r < f.maxIDs.size() && r < mine.size(); ++r) mine[r] = f.maxIDs[r];
+            const std::vector<label> allMax = parallel::allGathervOf(mine);
+            maxIDs.assign(static_cast<std::size_t>(nr), 0);
+            for (std::size_t k = 0; k < allMax.size(); ++k)
+                maxIDs[k % static_cast<std::size_t>(nr)] =
+                    std::max(maxIDs[k % static_cast<std::size_t>(nr)], allMax[k]);
+            std::vector<int> counts;
+            const std::vector<R> all = parallel::allGathervOf(f.data, &counts);
+            list.clear();
+            if (parallel::master()) {
+                std::vector<std::vector<R>> bins(static_cast<std::size_t>(nr));
+                for (int r = 0; r < nr; ++r)
+                    bins[static_cast<std::size_t>(r)].resize(
+                        static_cast<std::size_t>(maxIDs[static_cast<std::size_t>(r)]) + 1);
+                std::size_t at = 0;
+                for (int c : counts)
+                    for (int j = 0; j < c; ++j, ++at) {
+                        const R& p2 = all[at];
+                        if (p2.origProc < 0 || p2.origProc >= nr || p2.origId < 0 ||
+                            p2.origId > maxIDs[static_cast<std::size_t>(p2.origProc)])
+                            continue;
+                        R& p1 = bins[static_cast<std::size_t>(p2.origProc)][static_cast<std::size_t>(p2.origId)];
+                        if (p1.origId == -1) {
+                            p1 = p2;
+                            continue;
+                        }
+                        if (p2.time0 < p1.time0) {
+                            p1.time0 = p2.time0;
+                            p1.d0 = p2.d0;
+                            p1.mass0 = p2.mass0;
+                        }
+                        p1.age += p2.age;
+                        if ((p1.time0 + p1.age) < (p2.time0 + p2.age)) {
+                            p1.position = p2.position;
+                            p1.d = p2.d;
+                            p1.mass = p2.mass;
+                        }
+                    }
+                for (const auto& b : bins)
+                    for (const R& q : b)
+                        if (q.origId != -1) list.push_back(q);
+            }
+        }
+        f.propData = parallel::active() && !parallel::master() ? std::vector<R>{} : list;
+        f.propMaxIDs = parallel::active() && !parallel::master() ? std::vector<label>{} : maxIDs;
+        if (parallel::active() && !parallel::master()) continue;
         const std::string dir = case_.dir() + "/postProcessing/lagrangian/" + name_ + "/" + f.name + "/" + tn;
         std::filesystem::create_directories(dir);
         std::string path = dir + "/particles.dat";
@@ -10398,26 +10625,25 @@ void KinematicCloud::writeZoneFns(double time) {
                << "' -->\n<VTKFile type='PolyData' version='0.1' byte_order='LittleEndian' header_type='UInt64'>\n"
                   "  <PolyData>\n";
             functionObjects::vtkxml::writeTimeValue(vs, "    ", time, A, prec);
-            vs << "    <Piece NumberOfPoints='" << f.data.size() << "'>\n";
+            vs << "    <Piece NumberOfPoints='" << list.size() << "'>\n";
             std::vector<Vec3> pts;
-            for (const auto& q : f.data) pts.push_back(q.position);
+            for (const auto& q : list) pts.push_back(q.position);
             functionObjects::vtkxml::writePoints(vs, pts, A, prec);
             vs << "      <PointData>\n";
             auto ints = [&](const char* nm, auto get) {
                 std::vector<std::int32_t> v;
-                for (const auto& q : f.data) v.push_back(static_cast<std::int32_t>(get(q)));
+                for (const auto& q : list) v.push_back(static_cast<std::int32_t>(get(q)));
                 functionObjects::vtkxml::openArray(vs, "Int32", nm, 1, A);
                 functionObjects::vtkxml::writeData(vs, v, A, prec);
                 vs << "        </DataArray>\n";
             };
             auto floats = [&](const char* nm, auto get) {
                 std::vector<float> v;
-                for (const auto& q : f.data) v.push_back(static_cast<float>(get(q)));
+                for (const auto& q : list) v.push_back(static_cast<float>(get(q)));
                 functionObjects::vtkxml::openArray(vs, "Float32", nm, 1, A);
                 functionObjects::vtkxml::writeData(vs, v, A, prec);
                 vs << "        </DataArray>\n";
             };
-            using R = ParticleZoneInfoFn::Rec;
             ints("origID", [](const R& q) { return q.origId; });
             ints("origProc", [](const R& q) { return q.origProc; });
             floats("time0", [](const R& q) { return q.time0; });
@@ -10432,7 +10658,7 @@ void KinematicCloud::writeZoneFns(double time) {
         os << "# " << pad("time", cw - 2) << ": " << sci(time) << "\n";
         os << "#\n";
         os << "# " << pad("origID", cw - 2) << "\torigProc\t(x y z)\ttime0\tage\td0\td\tmass0\tmass\n";
-        for (const auto& q : f.data)
+        for (const auto& q : list)
             os << q.origId << ' ' << q.origProc << " (" << sci(q.position.x) << ' ' << sci(q.position.y) << ' '
                << sci(q.position.z) << ") " << sci(q.time0) << ' ' << sci(q.age) << ' ' << sci(q.d0) << ' ' << sci(q.d)
                << ' ' << sci(q.mass0) << ' ' << sci(q.mass) << "\n";
@@ -11603,7 +11829,9 @@ KinematicCloud::Objects KinematicCloud::objects() const {
         o.vectors.push_back({"angularMomentum", h.angularMomentum});
         o.vectors.push_back({"torque", h.torque});
     }
-    if (mppic_ || writeUCorrect_ || io::v2412Dialect()) o.vectors.push_back({"UCorrect", h.UCorrect});
+    // v2412 KinematicParcel writes UCorrect for every cloud (zero outside MPPIC).
+    if (mppic_ || writeUCorrect_ || io::v2412Dialect())
+        o.vectors.push_back({"UCorrect", h.UCorrect.size() == np ? h.UCorrect : std::vector<Vec3>(np)});
     if (reacting_.kind != CloudKind::kinematic) {
         o.scalars.push_back({"T", dbl(h.T)});
         o.scalars.push_back({"Cp", dbl(h.Cp)});
@@ -11930,8 +12158,11 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
         writeList(out + "/position0", "vectorField", loc, "position0", p0, vec);
     }
     const HostParcels h = parcels_.download();
-    if (mppic_ || writeUCorrect_ || io::v2412Dialect())
-        writeList(out + "/UCorrect", "vectorField", loc, "UCorrect", h.UCorrect, vec);
+    if (mppic_ || writeUCorrect_ || io::v2412Dialect()) {
+        const std::size_t nw = h.U.size();
+        writeList(out + "/UCorrect", "vectorField", loc, "UCorrect",
+                  h.UCorrect.size() == nw ? h.UCorrect : std::vector<Vec3>(nw), vec);
+    }
     if (colliding_) {
         // CollidingParcel fields and collision records.
         writeList(out + "/f", "vectorField", loc, "f", h.f, vec);
@@ -12292,19 +12523,20 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                     auto vec = [&](const Vec3& v) {
                         return "( " + fmt(v.x, prec) + " " + fmt(v.y, prec) + " " + fmt(v.z, prec) + " )";
                     };
-                    os << "    " << z.name << "\n    {\n        data            " << z.data.size() << " (";
-                    for (const auto& q : z.data)
+                    os << "    " << z.name << "\n    {\n        data            " << z.propData.size() << " (";
+                    for (const auto& q : z.propData)
                         os << " " << q.origId << " " << q.origProc << " " << vec(q.position) << " "
                            << fmt(q.time0, prec) << " " << fmt(q.age, prec) << " " << fmt(q.d0, prec) << " "
                            << fmt(q.d, prec) << " " << fmt(q.mass0, prec) << " " << fmt(q.mass, prec);
-                    os << " );\n        maxIDs          " << z.maxIDs.size();
-                    const bool uniform = z.maxIDs.size() > 1 && std::all_of(z.maxIDs.begin(), z.maxIDs.end(),
-                                                                            [&](label x) { return x == z.maxIDs[0]; });
+                    const std::vector<label>& mx = z.propMaxIDs;
+                    os << " );\n        maxIDs          " << mx.size();
+                    const bool uniform =
+                        mx.size() > 1 && std::all_of(mx.begin(), mx.end(), [&](label x) { return x == mx[0]; });
                     if (uniform) {
-                        os << " { " << z.maxIDs[0] << " }";
+                        os << " { " << mx[0] << " }";
                     } else {
                         os << " (";
-                        for (label x : z.maxIDs) os << " " << x;
+                        for (label x : mx) os << " " << x;
                         os << " )";
                     }
                     os << ";\n    }\n";
@@ -12767,18 +12999,23 @@ void KinematicCloud::readRestartUniform(const std::string& timeDir) {
                 if (const io::Dictionary* d = cfo->findDict(z.name)) {
                     // ParticleZoneInfo: restarts with the stored particles
                     // when maxIDs has one entry per processor.
+                    // Decomposed: only the master reads them (it wrote the
+                    // combined list; the others' are empty).
+                    if (parallel::active() && !parallel::master()) continue;
                     const io::Entry* me = d->findEntry("maxIDs");
                     const io::Entry* de = d->findEntry("data");
                     if (!me || !de) continue;
                     std::size_t i = 0;
                     const NumTree mt = parseNumTree(me->stream(), i, z.name + ": maxIDs");
-                    if (mt.items.size() != 1) {
+                    const std::size_t nProcs = parallel::active() ? static_cast<std::size_t>(parallel::nRanks()) : 1u;
+                    if (mt.items.size() != nProcs) {
                         log_ << "--> FOAM Warning : " << z.name
                              << ": case restarted with a different number of processors. Restarting particle "
                                 "statistics.\n";
                         continue;
                     }
-                    z.maxIDs.assign(1, static_cast<label>(mt.items[0].value));
+                    z.maxIDs.clear();
+                    for (const auto& it : mt.items) z.maxIDs.push_back(static_cast<label>(it.value));
                     // data: N ( origID origProc ( x y z ) time0 age d0 d mass0
                     // mass ... ), read token by token (a label before a "("
                     // is not a list size here).

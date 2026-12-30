@@ -145,6 +145,10 @@ const std::vector<io::UnreadRule> thermoRules = {
     {"stoichiometricAirFuelMassRatio", L::quiet},
     {"*/transport/As", L::quiet},
     {"*/transport/Ts", L::quiet},
+    // An equationOfState dictionary kept for another equation of state
+    // (the chtMultiRegionTwoPhaseEulerFoam tutorials: rho beside
+    // perfectGas), which OpenFOAM does not read either.
+    {"mixture/equationOfState", L::quiet},
 };
 
 std::string word(const io::Dictionary& d, const char* key) { return d.get<std::string>(key); }
@@ -244,10 +248,21 @@ namespace {
 // eConst form and internal energy stay.
 std::optional<io::Dictionary> foundationSolidThermo(const io::Dictionary& d, const std::string& file, bool keepEnergy) {
     const io::Entry* te = d.findEntry("thermoType");
-    if (!te) return std::nullopt;
+    // A solidDisplacement region's solidDisplacementThermo (no thermoType):
+    // uniform rho, Cv and kappa as constSolidThermo's, with the elastic
+    // properties the displacement solver reads.
+    const bool displacement = !te && d.findDict("E") && d.findDict("Cv") && d.findDict("kappa");
+    if (!te && !displacement) return std::nullopt;
+    if (displacement)
+        for (const char* k : {"E", "nu", "alphav", "planeStress", "thermalStress"})
+            if (const io::Entry* e = d.findEntry(k)) {
+                e->markUsed();
+                if (e->isDict())
+                    for (const io::Entry* x : e->dict().entries()) x->markUsed();
+            }
     std::string rho, cv, kappa, hf = "0";
-    if (te->isStream()) {
-        if (d.get<std::string>("thermoType") != "constSolidThermo") return std::nullopt;
+    if (displacement || te->isStream()) {
+        if (!displacement && d.get<std::string>("thermoType") != "constSolidThermo") return std::nullopt;
         const auto uniform = [&](const char* key) {
             const io::Dictionary* pd = d.findDict(key);
             if (!pd)
@@ -831,7 +846,16 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         } else if (transport == "const") {
             p.transport = ThermoProperties::constTransport;
             p.mu0 = static_cast<scalar>(tr.get<double>("mu"));
-            p.rPr = static_cast<scalar>(1.0 / tr.get<double>("Pr"));
+            // OpenFOAM 14: either Pr or a constant kappa (not both).
+            if (io::foundationVersion() >= 14 && tr.findEntry("kappa")) {
+                if (tr.findEntry("Pr"))
+                    throw io::ParseError(s.file + ": " + tr.path() +
+                                         ": either Pr or kappa must be specified, but not both");
+                p.constKappa = true;
+                p.kappa0 = static_cast<scalar>(tr.get<double>("kappa"));
+            } else {
+                p.rPr = static_cast<scalar>(1.0 / tr.get<double>("Pr"));
+            }
         } else if (transport == "WLF") {
             p.transport = ThermoProperties::WLF;
             p.mu0 = static_cast<scalar>(tr.get<double>("mu0"));
@@ -893,6 +917,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         const io::Dictionary& md = s.dict.subDict("mixture");
         for (const io::Entry* e : md.entries()) {
             if (!e->isDict()) continue;
+            e->markUsed();
             s.zoneNames.push_back(e->keyword());
             s.zoneProps.push_back(readSpecie(e->dict()));
             s.zoneKappaTensor.push_back(s.kappaTensor);
@@ -1097,16 +1122,21 @@ FluidThermo::FluidThermo(const fv::FvContext& ctx, const io::Case& c, const std:
 
 std::vector<io::FieldData> FluidThermo::readMassFractions(const io::Case& c, const std::string& startTime,
                                                           const ThermoSettings& s) {
-    // Each specie's file, else Ydefault (OpenFOAM basicSpecieMixture).
+    // Each specie's file, else Ydefault (OpenFOAM basicMultiComponentMixture):
+    // from the start time, else constant, else 0 (a restart time holds only
+    // the species OpenFOAM wrote).
     std::vector<io::FieldData> Y;
+    std::string ydefTime;
+    for (const char* t : {startTime.c_str(), "constant", "0"})
+        if (ydefTime.empty() && c.hasField("Ydefault", t)) ydefTime = t;
     for (const std::string& n : s.species) {
         if (c.hasField(n, startTime)) {
             Y.push_back(c.readField(n, startTime));
         } else {
-            if (!c.hasField("Ydefault", startTime))
+            if (ydefTime.empty())
                 throw std::runtime_error("specie " + n + ": no field file " + startTime + "/" + n +
                                          " and no Ydefault to take it from");
-            io::FieldData d = c.readField("Ydefault", startTime);
+            io::FieldData d = c.readField("Ydefault", ydefTime);
             d.name = n;
             Y.push_back(std::move(d));
         }
@@ -1558,14 +1588,12 @@ struct UbSide {
 void FluidThermo::mixUb() {
     const label nc = ctx_.nCells(), nb = ctx_.nBoundaryFaces();
     const auto side = [&](bool cells) {
-        const auto P = [&](const fv::volScalarField& f) {
-            return cells ? f.internal().data() : f.boundary().data();
-        };
+        const auto P = [&](const fv::volScalarField& f) { return cells ? f.internal().data() : f.boundary().data(); };
         const auto Q = [&](fv::volScalarField& f) { return cells ? f.internal().data() : f.boundary().data(); };
-        return UbSide{P(*ubb_),        P(*ubU_->rhoField()), P(*ubB_->rhoField()), P(ubU_->psi()),
-                    P(ubB_->psi()),  P(ubU_->mu()),        P(ubB_->mu()),        P(ubU_->alpha()),
-                    P(ubB_->alpha()), Q(*rho_),            Q(*psi_),             Q(*mu_),
-                    Q(*alpha_)};
+        return UbSide{
+            P(*ubb_),      P(*ubU_->rhoField()), P(*ubB_->rhoField()), P(ubU_->psi()), P(ubB_->psi()), P(ubU_->mu()),
+            P(ubB_->mu()), P(ubU_->alpha()),     P(ubB_->alpha()),     Q(*rho_),       Q(*psi_),       Q(*mu_),
+            Q(*alpha_)};
     };
     if (!ubU_->rhoField() || !ubB_->rhoField())
         throw std::runtime_error("ubRhoThermo: the unburnt and burnt thermos must store rho");

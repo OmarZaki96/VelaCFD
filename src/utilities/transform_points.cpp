@@ -45,6 +45,7 @@
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/utilities/foam_hash.hpp"
+#include "vela/utilities/per_processor.hpp"
 
 namespace vela::utilities {
 
@@ -191,6 +192,14 @@ io::FieldData rotatedField(const std::string& path, const std::string& name, Fie
         // Types OpenFOAM writes without a value; an empty
         // patch's value is written "nonuniform 0()".
         if (kind == FieldKind::vol && pd.type != "cyclicAMI" && noValuePatchTypes().count(pd.type)) pd.hasValue = false;
+        // A processor patch read without a value takes the cells next to
+        // it, and writes them.
+        if (kind == FieldKind::vol && pd.type == "processor" && mp.size > 0) {
+            rotateTuples(pi, nc, rot);
+            pd.value = pi;
+            pd.hasValue = true;
+            pd.valueUniform = false;
+        }
         if (mp.size == 0) {
             // A patch without faces: every field entry and the
             // value are written as empty lists.
@@ -360,7 +369,7 @@ Transformer13 parseTransformations13(const std::string& spec, const char* tool) 
 // OpenFOAM 13's transformPoints "<transformations>" [-pointZone|-pointSet].
 int runTransformPoints13(const std::vector<std::string>& argv) {
     std::string caseDir = ".", region, spec, pointZone, pointSet, meshName;
-    bool haveSpec = false;
+    bool haveSpec = false, rotateFields = false, parallelRun = false;
     for (std::size_t i = 0; i < argv.size(); ++i) {
         const std::string& s = argv[i];
         const bool more = i + 1 < argv.size();
@@ -374,6 +383,10 @@ int runTransformPoints13(const std::vector<std::string>& argv) {
             pointZone = argv[++i];
         } else if (s == "-pointSet" && more) {
             pointSet = argv[++i];
+        } else if (s == "-rotateFields") {
+            rotateFields = true;
+        } else if (s == "-parallel") {
+            parallelRun = true;
         } else if (!s.empty() && s[0] == '-') {
             io::refuse(kTool, s + " is not supported yet with OpenFOAM 13 cases");
         } else if (!haveSpec) {
@@ -385,12 +398,46 @@ int runTransformPoints13(const std::vector<std::string>& argv) {
     }
     if (!haveSpec) throw std::runtime_error("Wrong number of arguments, expected 1 found 0");
     const Transformer13 tr = parseTransformations13(spec, kTool);
+    if (rotateFields && (!pointZone.empty() || !pointSet.empty()))
+        throw std::runtime_error("Rotation of fields across the entire mesh, and limiting the transformation of "
+                                 "points to a set, cannot be done simultaneously");
+    if (rotateFields && (!region.empty() || !meshName.empty()))
+        io::refuse(kTool, "-rotateFields with -region or -mesh in OpenFOAM 13 cases");
 
-    const io::ControlDict control = io::readControlDict(caseDir);
+    // -parallel: each process transforms its processor's points (and
+    // fields); the first one logs. (No communication: a processor's
+    // points are its own.)
+    struct Quiet {
+        std::streambuf* old = nullptr;
+        ~Quiet() {
+            if (old) std::cout.rdbuf(old);
+        }
+    } quiet;
+    static std::ostream null(nullptr);
+    const std::string topDir = caseDir;
+    int nRuns = 1;
+    if (parallelRun) {
+        int nProcs = 0;
+        while (fs::is_directory(fs::path(topDir) / ("processor" + std::to_string(nProcs)))) ++nProcs;
+        if (nProcs == 0) throw std::runtime_error("-parallel: no processor directories in " + topDir);
+        // (Without an MPI launcher one process does every processor.)
+        nRuns = launcherSize() == 1 ? nProcs : 1;
+        if (launcherSize() != 1 && launcherSize() != nProcs)
+            throw std::runtime_error("-parallel: " + std::to_string(launcherSize()) + " processes for " +
+                                     std::to_string(nProcs) + " processor directories");
+    }
+    for (int run = 0; run < nRuns; ++run) {
+    const int rank = !parallelRun ? 0 : nRuns > 1 ? run : launcherRank();
+    if (parallelRun) {
+        caseDir = (fs::path(topDir) / ("processor" + std::to_string(rank))).string();
+        if (rank != 0 && !quiet.old) quiet.old = std::cout.rdbuf(null.rdbuf());
+        if (rank == 0 && quiet.old) std::cout.rdbuf(quiet.old), quiet.old = nullptr;
+    }
+    const io::ControlDict control = io::readControlDict(topDir);
     const io::WriteOptions wo = control.writeOptions();
     const StartTime s0 = startTimeOf(control, caseDir);
     std::cout << "Create time\n\n";
-    printTimeDefaults(caseDir);
+    printTimeDefaults(topDir);
     printOptimisationSwitches(control, kTool);
     const fs::path root(caseDir);
     // -mesh <name>: constant/meshes/<name>[/<region>]/polyMesh.
@@ -442,7 +489,51 @@ int runTransformPoints13(const std::vector<std::string>& argv) {
         pts[i] = Vec3{static_cast<scalar>(xyz[3 * i]), static_cast<scalar>(xyz[3 * i + 1]),
                       static_cast<scalar>(xyz[3 * i + 2])};
     io::writePoints(pts, pmDir.string(), location, wo);
+    if (rotateFields) {
+        // OpenFOAM 13 then reads the fields of the start time per class
+        // (vol, then surface; scalar to tensor), each class in its
+        // IOobjectList order, "Reading <class> <name>" for each and then
+        // "Transforming <name>" for each, and writes them transformed by
+        // the transformation's tensor.
+        std::cout << "Create mesh for time = " << s0.name << "\n\n";
+        const fs::path tdir = root / s0.name;
+        std::error_code ec;
+        const auto all = fs::is_directory(tdir, ec) ? fieldsIn(tdir, true) : std::map<std::string, std::string>{};
+        io::MeshExtras extras;
+        const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(caseDir, region), &extras, false);
+        std::vector<label> sizes;
+        for (const Patch& p : mesh.patches) sizes.push_back(p.size);
+        io::ParseOptions po;
+        po.caseDir = topDir;
+        const std::vector<std::string> libNames =
+            controlDictLibs(fs::path(topDir), topDir) ? controlDictLibNames(fs::path(topDir), topDir)
+                                                      : std::vector<std::string>{};
+        FoamHashOrder allObjects;
+        for (const auto& [n, c] : all) allObjects.insert(n);
+        const T33 R = tr.T;
+        std::vector<std::pair<fs::path, io::FieldData>> fields;
+        for (const char* gk : {"vol", "surface"})
+            for (const char* t : {"Scalar", "Vector", "SphericalTensor", "SymmTensor", "Tensor"}) {
+                const std::string cls = std::string(gk) + t + "Field";
+                FoamHashOrder table(all.size());
+                for (const std::string& n : allObjects.keys())
+                    if (all.at(n) == cls) table.insert(n);
+                const std::vector<std::string> names = table.keys();
+                if (names.empty()) continue;
+                if (cls.find("SphericalTensor") != std::string::npos)
+                    io::refuse(kTool, (tdir / names[0]).string() + ": " + cls + " fields are not supported yet");
+                for (const std::string& n : names) std::cout << "Reading " << cls << " " << n << "\n";
+                for (const std::string& n : names) {
+                    std::cout << "Transforming " << n << "\n";
+                    fields.emplace_back(tdir / n, rotatedField((tdir / n).string(), n, kindOf(cls), mesh, extras,
+                                                               sizes, R, libNames, wo, po, kTool));
+                }
+            }
+        for (const auto& [path, f] : fields) io::writeField(path.string(), f, s0.name, wo);
+    }
     std::cout << "End\n\n";
+    if (parallelRun) std::cout << "Finalising parallel run\n";
+    }
     return 0;
 }
 
@@ -452,7 +543,7 @@ int runTransformPoints13(const std::vector<std::string>& argv) {
 std::vector<std::pair<fs::path, io::FieldData>> readRotatedFields(const fs::path& root, const std::string& caseDir,
                                                                   const std::string& region, const io::TimeDir& now,
                                                                   const T33& R, const io::WriteOptions& wo,
-                                                                  bool regionInLog) {
+                                                                  bool regionInLog, const std::string& controlDir) {
     std::vector<std::pair<fs::path, io::FieldData>> fields;
     const fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
     const fs::path tdir = root / now.name / regionPath;
@@ -467,10 +558,12 @@ std::vector<std::pair<fs::path, io::FieldData>> readRotatedFields(const fs::path
     const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(caseDir, region), &extras, false);
     std::vector<label> sizes;
     for (const Patch& p : mesh.patches) sizes.push_back(p.size);
+    // (A processor directory's dictionaries are the case's.)
+    const std::string& top = controlDir.empty() ? caseDir : controlDir;
     io::ParseOptions po;
-    po.caseDir = caseDir;
+    po.caseDir = top;
     const std::vector<std::string> libNames =
-        controlDictLibs(root, caseDir) ? controlDictLibNames(root, caseDir) : std::vector<std::string>{};
+        controlDictLibs(fs::path(top), top) ? controlDictLibNames(fs::path(top), top) : std::vector<std::string>{};
     // ReadFields per class in OpenFOAM's order ("Reading <class>: a b"
     // with sorted names), then "Transforming <name>" for each.
     std::vector<std::pair<std::string, std::string>> ordered;
@@ -533,6 +626,7 @@ int runTransformPoints2412(const std::vector<std::string>& argv) {
     std::string caseDir = ".", region, timeArg;
     std::map<std::string, std::string> opt;
     std::set<std::string> flags;
+    bool parallelRun = false;
     const std::set<std::string> valued{"translate", "centre",      "origin",   "rotate",       "rotate-angle",
                                        "rotate-x",  "rotate-y",    "rotate-z", "rollPitchYaw", "yawPitchRoll",
                                        "scale",     "write-scale", "cylToCart"};
@@ -552,6 +646,8 @@ int runTransformPoints2412(const std::vector<std::string>& argv) {
             opt[key] = argv[++i];
         } else if (s == "-rotateFields") {
             flags.insert("rotateFields");
+        } else if (s == "-parallel") {
+            parallelRun = true;
         } else if (name == "recentre" || name == "auto-centre" || name == "auto-origin") {
             flags.insert(name == "auto-origin" ? "auto-centre" : name);
         } else if (s == "-help" || s == "-h" || s == "--help") {
@@ -606,11 +702,43 @@ int runTransformPoints2412(const std::vector<std::string>& argv) {
         cyl.emplace(a);
     }
 
+    // -parallel: each process transforms its processor's points (and
+    // fields), the first one logs; the bounding box of -recentre and
+    // -auto-centre would be the whole mesh's.
+    const std::string topDir = caseDir;
+    int nRuns = 1;
+    if (parallelRun) {
+        if (flags.count("recentre") || flags.count("auto-centre"))
+            io::refuse(kTool, "-parallel with -recentre or -auto-centre (the whole mesh's bounding box)");
+        int nProcs = 0;
+        while (fs::is_directory(fs::path(topDir) / ("processor" + std::to_string(nProcs)))) ++nProcs;
+        if (nProcs == 0) throw std::runtime_error("-parallel: no processor directories in " + topDir);
+        nRuns = launcherSize() == 1 ? nProcs : 1;
+        if (launcherSize() != 1 && launcherSize() != nProcs)
+            throw std::runtime_error("-parallel: " + std::to_string(launcherSize()) + " processes for " +
+                                     std::to_string(nProcs) + " processor directories");
+    }
+    struct Quiet {
+        std::streambuf* old = nullptr;
+        ~Quiet() {
+            if (old) std::cout.rdbuf(old);
+        }
+    } quiet;
+    static std::ostream null(nullptr);
+    for (int run = 0; run < nRuns; ++run) {
+    const int rank = !parallelRun ? 0 : nRuns > 1 ? run : launcherRank();
+    fs::path procPrefix;
+    if (parallelRun) {
+        procPrefix = "processor" + std::to_string(rank);
+        caseDir = (fs::path(topDir) / procPrefix).string();
+        if (rank != 0 && !quiet.old) quiet.old = std::cout.rdbuf(null.rdbuf());
+        if (rank == 0 && quiet.old) std::cout.rdbuf(quiet.old), quiet.old = nullptr;
+    }
     const fs::path root(caseDir);
     const fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
     io::ControlDict control;
     try {
-        control = io::readControlDict(caseDir);
+        control = io::readControlDict(topDir);
     } catch (const std::exception& e) {
         io::refuse(kTool, std::string("cannot read the controlDict as OpenFOAM does: ") + e.what());
     }
@@ -733,7 +861,7 @@ int runTransformPoints2412(const std::vector<std::string>& argv) {
         });
         if (flags.count("rotateFields")) {
             // fvMesh::write() of the time: the rotated fields.
-            const auto fields = readRotatedFields(root, caseDir, region, now, r, wo, true);
+            const auto fields = readRotatedFields(root, caseDir, region, now, r, wo, true, topDir);
             const std::string location = region.empty() ? now.name : (fs::path(now.name) / regionPath).string();
             for (const auto& [path, f] : fields) io::writeField(path.string(), f, location, wo);
         }
@@ -762,7 +890,7 @@ int runTransformPoints2412(const std::vector<std::string>& argv) {
         });
     // The log names the instance read; regIOobject::writeObject moves a
     // time instance other than the current one to the current time.
-    std::cout << "Writing points into directory \"" << (instance / regionPath / "polyMesh").string()
+    std::cout << "Writing points into directory \"" << (procPrefix / instance / regionPath / "polyMesh").string()
               << "\"\n\n\nEnd\n\n";
     const fs::path outInstance = instance == "constant" || constantOnly ? instance : fs::path(now.name);
     const fs::path rel = outInstance / regionPath / "polyMesh";
@@ -771,6 +899,8 @@ int runTransformPoints2412(const std::vector<std::string>& argv) {
         pts[i] = Vec3{static_cast<scalar>(xyz[3 * i]), static_cast<scalar>(xyz[3 * i + 1]),
                       static_cast<scalar>(xyz[3 * i + 2])};
     io::writePoints(pts, (root / rel).string(), rel.string(), wo);
+    if (parallelRun) std::cout << "Finalising parallel run\n";
+    }
     return 0;
 }
 
@@ -985,7 +1115,7 @@ int runTransformPoints(const std::vector<std::string>& argv) {
         std::vector<std::pair<fs::path, io::FieldData>> fields;
         const fs::path tdir = root / now.name / regionPath;
         std::error_code ec;
-        if (rot && rotateFields) fields = readRotatedFields(root, caseDir, region, now, *rot, wo, false);
+        if (rot && rotateFields) fields = readRotatedFields(root, caseDir, region, now, *rot, wo, false, "");
         const std::string location = region.empty() ? now.name : (fs::path(now.name) / regionPath).string();
         for (const auto& [path, f] : fields) io::writeField(path.string(), f, location, wo);
         if (scale) {

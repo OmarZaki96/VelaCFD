@@ -105,6 +105,9 @@ public:
     virtual const std::string& fileStartTimeName() const { return startTimeName(); }
     virtual double startTime() const = 0;
     virtual bool writeTime() const = 0;
+    // A run writes uniform/functionObjects at its write times; standalone
+    // post-processing (OpenFOAM's postProcess) writes no time directory.
+    virtual bool writesState() const { return true; }
     virtual double deltaT() const = 0;
     virtual double deltaT0() const = 0;
     virtual bool transient() const = 0;
@@ -143,6 +146,10 @@ public:
     virtual const thermo::Chemistry* chemistry() const { return nullptr; }
     // The specie diffusivity DEff of a multi-component solver (null without).
     virtual std::unique_ptr<fv::volScalarField> speciesDiffusivity() const { return nullptr; }
+    // The diffusive energy flux through each face, q magSf, of a compressible
+    // solver's thermophysical transport model (OpenFOAM 13/14 heatFlux), or
+    // null.
+    virtual std::unique_ptr<fv::surfaceScalarField> heatFlux() const { return nullptr; }
     // The Lagrangian clouds of particle solvers (cloudInfo, vtkCloud, ...).
     // Includes the clouds of function objects (icoUncoupledKinematicCloud).
     virtual std::vector<const lagrangian::KinematicCloud*> clouds() const { return functionObjectClouds; }

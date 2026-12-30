@@ -22,6 +22,7 @@
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
@@ -346,6 +347,7 @@ public:
     const thermo::FluidThermo* thermo() const override { return s().fluidThermo(); }
     const thermo::Chemistry* chemistry() const override { return s().chemistryModel(); }
     std::unique_ptr<fv::volScalarField> speciesDiffusivity() const override { return s().speciesDiffusivityField(); }
+    std::unique_ptr<fv::surfaceScalarField> heatFlux() const override { return s().heatFluxField(); }
     std::vector<const lagrangian::KinematicCloud*> clouds() const override {
         std::vector<const lagrangian::KinematicCloud*> v = s().lagrangianClouds();
         v.insert(v.end(), functionObjectClouds.begin(), functionObjectClouds.end());
@@ -863,6 +865,29 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     optionsHost_->volumeSources = !compressible_;
     optionsHost_->writePrecision = case_.control().writePrecision;
     if (!compressible_) optionsHost_->deltaT = [this] { return double(time_->deltaT()); };
+    optionsHost_->patchForce = [this](const std::vector<std::string>& patches, const std::string& rhoName,
+                                      scalar rhoInf) {
+        std::string key = rhoName + std::to_string(rhoInf);
+        std::vector<label> ids;
+        const auto& pl = ctx_->patches();
+        for (const std::string& n : patches) {
+            label id = -1;
+            for (label i = 0; i < static_cast<label>(pl.size()); ++i)
+                if (pl[i].name == n) id = i;
+            if (id < 0) throw std::runtime_error("patch forces: no patch " + n);
+            ids.push_back(id);
+            key += "|" + n;
+        }
+        std::unique_ptr<functionObjects::PatchForces>& pf = optionForces_[key];
+        if (!pf) {
+            const fv::volScalarField* rho = rhoName == "rhoInf" ? nullptr : ctx_->registry().scalarField(rhoName);
+            if (!rho && rhoName == "rho") rho = forceDensityField();
+            pf = std::make_unique<functionObjects::PatchForces>(functionObjectHost(), ids, rhoName, rhoInf, rho);
+        }
+        Vec3 F, M;
+        pf->compute(Vec3{}, F, M);
+        return F;
+    };
     // rhoCentralFoam creates no MRF zones (OpenFOAM v1912 never reads
     // MRFProperties there).
     mrf_ = std::make_unique<fv::MRFZoneList>(*optionsHost_, algorithm_ != "central" && !setup_.noOptions);
@@ -983,7 +1008,9 @@ void IncompressibleSolver::logSolve(const std::vector<linalg::SolverPerformance>
         maxInit = std::max(maxInit, p.initialResidual);
     }
     if (!perfs.empty()) {
-        // Field name without component suffix.
+        // Field name without component suffix: Ux.. of a vector, sigmaxx..
+        // of a (symmetric) tensor (the stress of a viscoelastic laminar
+        // model).
         std::string n = perfs.front().fieldName;
         if (perfs.size() > 1) {
             // A vector or tensor solve (Ux Uy, sigmaxx sigmaxy ...): the
@@ -2027,10 +2054,11 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
             skO = Array<Vec3>(nf);
             scalar* r0 = skR.data();
             Vec3* o0 = skO.data();
-            parallel_for(nf, VELA_LAMBDA(label f) {
-                r0[f] = 0;
-                o0[f] = Vec3{};
-            });
+            parallel_for(
+                nf, VELA_LAMBDA(label f) {
+                    r0[f] = 0;
+                    o0[f] = Vec3{};
+                });
             if (fv::fvc::addSkewCorrection(rAU, r0)) {
                 skr = r0;
                 fv::fvc::addSkewCorrection(ctx, U.name() + "_0", uo, uob, o0);
@@ -2130,6 +2158,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             parallel_for(
                 nb,
                 VELA_LAMBDA(label b) { hbb[b] = tensorDotV1912(tb[b], ph[v.m.owner[v.m.nInternalFaces + b]], false); });
+            HbyA.updateGhosts();  // coupled patches: the neighbour cells' trTU & H
         } else {
             parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = r[c] * ph[c]; });
             HbyA.correctBoundaryConditions();
@@ -2430,6 +2459,13 @@ std::vector<io::FieldData> IncompressibleSolver::collectFieldData(bool snapshot)
     for (const fv::volVectorField* f : fvOptions_->outputFields())
         data.push_back(toFieldData(*f, dimensions(0, 1, -2)));
     extraWriteData(data);
+    // Fields the options write themselves (OpenFOAM 14 propellerDisk:force),
+    // unless the solver already wrote them.
+    for (auto& f : fvOptions_->writeData()) {
+        bool have = false;
+        for (const auto& d : data) have = have || d.name == f.name;
+        if (!have) data.push_back(std::move(f));
+    }
     if (snapshot) {
         snapshotExtraData(data);
     } else {

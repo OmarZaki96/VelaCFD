@@ -1,0 +1,1 @@
+- `vela reconstructPar` reconstructs v2412/v2606 Lagrangian clouds at times where the processor meshes have moved (it refused them before; `uncoupledKinematicParcelDyMFoam` `rotor2DAMI` decomposed). The reconstructed points are written at `writePrecision` and the moved mesh's `meshPhi` is written as v2412 does.

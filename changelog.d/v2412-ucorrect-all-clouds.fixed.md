@@ -1,0 +1,1 @@
+- OpenFOAM v2412 and later cases write the `UCorrect` cloud field for every kinematic cloud (zero outside MPPIC), as v2412's KinematicParcel does; before, only MPPIC clouds had it (hopperEmptying's cloud files now match v2412's).

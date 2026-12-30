@@ -261,7 +261,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     // Legacy applications on OpenFOAM 13 cases: OpenFOAM 13's momentum
     // transport library (its stress form), with the application's own
     // energy equation.
-    if (io::foundationLegacy()) foundationStress_ = true;
+    // (OpenFOAM 14's legacy applications the same: library-only.)
+    if (io::foundationLegacy() || io::foundationLibraryOnly()) foundationStress_ = true;
     buoyant_ = buoyant;
     cnMotion_ = crankNicolsonMotion;
     rhoIO_ = rhoIO;
@@ -286,7 +287,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     // OpenFOAM 13: alphaEff = kappa/Cpv + alphat (v1912 scales alphat by Cp/Cv too).
     // (A thermophysical transport library rule: legacy applications on
     // OpenFOAM 13 cases too.)
-    thermo_->setUnscaledAlphat(foundationPressureWork_ || io::foundationLegacy());
+    thermo_->setUnscaledAlphat(foundationPressureWork_ || io::foundationLegacy() || io::foundationLibraryOnly());
     // Refinement is checked against v1912 for single-component flow,
     // laminar or with these RAS models.
     if (refinement_) {
@@ -477,7 +478,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         // a static mesh never read nor written.
         if (meshDynamic() && thermo_->dpdt() && case_.hasField("dpdt", startTimeName_)) {
             const auto r = makeVolField<scalar>(ctx, case_.readField("dpdt", startTimeName_));
-            dpdt_->internal().assign(r.internalToHost());
+            dpdt_->setInternal(r.internalToHost());
             dpdt_->boundary().assign(r.boundaryToHost());
         }
         // createDpdt.H takes fvc::ddt(p), which creates p's old level (the
@@ -840,41 +841,76 @@ void CompressibleSolver::makeUbThermo14() {
     const fv::FvContext& ctx = *ctx_;
     b14Data_ = case_.readField("b", startTimeName_);
     b14_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, b14Data_));
-    const auto settingsOf = [&](const std::string& phase) {
+    // uHomogeneous/bHomogeneous: one gas (reactants, products).
+    // uInhomogeneous: species {fu}, mixture(fu) of fuel and oxidant;
+    // bInhomogeneous: species {ft}, mixture(ft) of fuel, oxidant and
+    // products; both with the stoichiometric air-fuel mass ratio.
+    const auto readUb = [&](const std::string& phase, bool& inhomogeneous) {
         const std::string file = case_.constantDir() + "/physicalProperties." + phase;
         if (!io::fileExists(file))
             io::refuse("physicalProperties", "XiFluid: constant/physicalProperties." + phase + " not found");
         io::Dictionary d = io::readDictionary(file, case_.parseOptions());
-        io::Dictionary& tt = d.subDict("thermoType");
+        const io::Dictionary& tt = d.subDict("thermoType");
         const std::string type = tt.get<std::string>("type"), mix = tt.get<std::string>("mixture");
         const bool u = phase == "u";
-        const std::string wantType = u ? "uRhoThermo" : "bRhoThermo", wantMix = u ? "uHomogeneous" : "bHomogeneous";
-        if (type != wantType || mix != wantMix)
-            io::refuse("physicalProperties", file + ": OpenFOAM 14 XiFluid: only " + wantType + " with the " +
-                                                 wantMix + " mixture is supported yet (not " + type + " " + mix + ")");
+        const std::string wantType = u ? "uRhoThermo" : "bRhoThermo";
+        const std::string homo = u ? "uHomogeneous" : "bHomogeneous", inhomo = u ? "uInhomogeneous" : "bInhomogeneous";
+        if (type != wantType || (mix != homo && mix != inhomo))
+            io::refuse("physicalProperties", file + ": OpenFOAM 14 XiFluid: only " + wantType + " with the " + homo +
+                                                 " or " + inhomo + " mixture is supported yet (not " + type + " " +
+                                                 mix + ")");
         if (tt.get<std::string>("energy") != "sensibleEnthalpy")
             io::refuse("physicalProperties", file + ": OpenFOAM 14 XiFluid needs sensibleEnthalpy");
+        inhomogeneous = mix == inhomo;
+        return d;
+    };
+    // The pure-mixture settings of one gas of the file.
+    const auto pureSettings = [&](io::Dictionary d, const std::string& gasName, const std::string& file) {
+        io::Dictionary& tt = d.subDict("thermoType");
         tt.setText("type", "heRhoThermo");
         tt.setText("mixture", "pureMixture");
-        io::Dictionary gas = d.subDict(u ? "reactants" : "products");
+        io::Dictionary gas = d.subDict(gasName);
         d.set("mixture", std::move(gas));
         return thermo::parseThermoSettings(std::move(d), file, &case_);
     };
+    const auto settingsOf = [&](const std::string& phase, bool shell) {
+        const std::string file = case_.constantDir() + "/physicalProperties." + phase;
+        bool inhomogeneous = false;
+        const io::Dictionary d = readUb(phase, inhomogeneous);
+        const bool u = phase == "u";
+        if (!inhomogeneous) return pureSettings(d, u ? "reactants" : "products", file);
+        const std::vector<std::string> parts =
+            u ? std::vector<std::string>{"fuel", "oxidant"} : std::vector<std::string>{"fuel", "oxidant", "products"};
+        thermo::ThermoSettings s = pureSettings(d, parts.front(), file);
+        if (shell) return s;  // the ub mixture's shell thermo: one gas
+        for (const std::string& n : parts) s.speciesProps.push_back(pureSettings(d, n, file).props);
+        s.premixed = u ? thermo::uInhomogeneous14 : thermo::bInhomogeneous14;
+        s.species = {u ? "fu" : "ft"};
+        s.stoicRatio = static_cast<scalar>(d.get<double>("stoichiometricAirFuelMassRatio"));
+        return s;
+    };
     const auto make = [&](const std::string& phase) {
         const io::FieldData td = case_.readField("T." + phase, startTimeName_);
-        auto t = std::make_unique<thermo::FluidThermo>(ctx, settingsOf(phase), td, *pt_);
+        thermo::ThermoSettings s = settingsOf(phase, false);
+        std::vector<io::FieldData> Y;
+        for (const std::string& n : s.species) Y.push_back(case_.readField(n + "." + phase, startTimeName_));
+        auto t = std::make_unique<thermo::FluidThermo>(ctx, std::move(s), td, *pt_, std::move(Y));
         t->he().setName("h." + phase);
+        for (label i = 0; i < t->nSpecies(); ++i)
+            t->Y(i).setName(t->settings().species[static_cast<std::size_t>(i)] + "." + phase);
         return t;
     };
     uThermo14_ = make("u");
     bThermo14_ = make("b");
     io::FieldData tm = uThermo14_->TwriteData();
     tm.name = "T";
-    thermo_ = std::make_unique<thermo::FluidThermo>(ctx, settingsOf("u"), std::move(tm), *pt_);
+    thermo_ = std::make_unique<thermo::FluidThermo>(ctx, settingsOf("u", true), std::move(tm), *pt_);
     thermo_->setUbMixture(*uThermo14_, *bThermo14_, *b14_);
     ctx_->registry().add(uThermo14_->T());
     ctx_->registry().add(bThermo14_->T());
     ctx_->registry().add(*b14_);
+    for (thermo::FluidThermo* t : {uThermo14_.get(), bThermo14_.get()})
+        for (label i = 0; i < t->nSpecies(); ++i) ctx_->registry().add(t->Y(i));
 }
 
 bool CompressibleSolver::keepsOldTime(const std::string& name) const {
@@ -3539,6 +3575,8 @@ void CompressibleSolver::writeFieldsRho() {
         data.push_back(uThermo14_->TwriteData());
         data.push_back(bThermo14_->TwriteData());
         data.push_back(toFieldData(*b14_, b14Data_));
+        for (const thermo::FluidThermo* t : {uThermo14_.get(), bThermo14_.get()})
+            for (label i = 0; i < t->nSpecies(); ++i) data.push_back(toFieldData(t->Y(i), t->Ydata(i)));
     } else {
         data.push_back(thermo_->TwriteData());
     }
@@ -4168,6 +4206,10 @@ int RhoPimpleSolver::run() {
 
 RhoPorousSimpleSolver::RhoPorousSimpleSolver(const std::string& caseDir, std::ostream& log)
     : RhoSimpleSolver(caseDir, log) {
+    // OpenFOAM 13/14 run this as a legacy application with its own energy
+    // equation, fvc::div(phi, Ekp) for e as in v1912, not the fluid module's
+    // pressure work (OpenFOAM 14 cases come here in the Foundation dialect).
+    foundationPressureWork_ = false;
     // IOporosityModelList: constant/porosityProperties (optional).
     const std::string path = optionsHost_->dir("constant") + "/porosityProperties";
     porosityHost_ = std::make_unique<fv::OptionsHost>(*optionsHost_);
@@ -4329,10 +4371,12 @@ void RhoPorousSimpleSolver::correctPressurePorous(fv::fvVectorMatrix& UEqn, labe
             parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = ub[b0 + k]; });
         }
     }
-    // phiHbyA = flux(rho*HbyA) (v1912); OpenFOAM 13's legacy
-    // rhoPorousSimpleFoam: interpolate(rho)*flux(HbyA).
+    // phiHbyA = flux(rho*HbyA) (v1912); OpenFOAM 13's and 14's legacy
+    // rhoPorousSimpleFoam: interpolate(rho)*flux(HbyA). (An OpenFOAM 14 case
+    // is read in the Foundation dialect, from its first file, rather than as
+    // a legacy one; either way this is the legacy application.)
     fv::surfaceScalarField phiHbyA(ctx, "phiHbyA", scalar(0));
-    if (io::foundationLegacy()) {
+    if (io::foundationLegacy() || io::foundationDialect()) {
         const fv::surfaceScalarField fl = fv::fvc::flux(HbyA);
         const fv::surfaceScalarField rf = fv::fvc::interpolate(*rho_);
         const scalar* a = fl.values().data();
@@ -4743,12 +4787,11 @@ RhoPimpleAdiabaticSolver::RhoPimpleAdiabaticSolver(const std::string& caseDir, s
         if (k != fv::DdtScheme::Kind::Euler && k != fv::DdtScheme::Kind::backward)
             io::refuse("ddtSchemes", "rhoPimpleAdiabaticFoam cases support Euler and backward only (" + term + ")");
     }
-    if (parallel::active())
-        io::refuse("parallel", "rhoPimpleAdiabaticFoam cases are not supported in decomposed runs yet");
     for (label i = 0; i < U_->nPatches(); ++i) {
         const fv::PatchField<Vec3>& pf = U_->patchField(i);
         const std::string t = pf.type();
-        if (pf.coupled() || t == "partialSlip" || t == "fixedNormalSlip" || t == "wedge" || t == "directionMixed")
+        if ((pf.coupled() && t != "processor") || t == "partialSlip" || t == "fixedNormalSlip" || t == "wedge" ||
+            t == "directionMixed")
             io::refuse("boundaryField", "U patch " + polyMesh_->patches[static_cast<std::size_t>(i)].name + ": type " +
                                             t + " is not supported in rhoPimpleAdiabaticFoam cases yet");
     }
@@ -4778,6 +4821,30 @@ RhoPimpleAdiabaticSolver::RhoPimpleAdiabaticSolver(const std::string& caseDir, s
     }
     psiA0_ = psiA_->internal().clone();
     psiA00_ = psiA_->internal().clone();
+    // OpenFOAM sets psi's old and old-old levels from T.oldTime() (and its
+    // old time), which a restart reads from T_0.
+    if (case_.hasField("T_0", startTimeName_)) {
+        const fv::volScalarField T0 = makeOldTimeField<scalar>(ctx, case_.readField("T_0", startTimeName_));
+        Array<scalar> CpC, CpB, CvC, CvB;
+        heatCapacities(CpC, CpB, CvC, CvB);
+        psiFromT(T0.internal(), CpC, CvC, psiA0_);
+        psiA00_ = psiA0_.clone();
+        TOldC_ = T0.internal().clone();
+        TOldB_ = T0.boundary().clone();
+        hasTOld_ = true;
+    }
+}
+
+// psi = 1/((Cp - Cv) T) cell by cell (outside the constructor: nvcc needs
+// an addressable parent function for a device lambda).
+void RhoPimpleAdiabaticSolver::psiFromT(const Array<scalar>& T, const Array<scalar>& Cp, const Array<scalar>& Cv,
+                                        Array<scalar>& psi) {
+    const label nc = ctx_->nCells();
+    const scalar* t0 = T.data();
+    const scalar* cp = Cp.data();
+    const scalar* cv = Cv.data();
+    scalar* o = psi.data();
+    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = scalar(1) / ((cp[c] - cv[c]) * t0[c]); });
 }
 
 void RhoPimpleAdiabaticSolver::initAdiabaticFluxes() {
@@ -4804,6 +4871,14 @@ void RhoPimpleAdiabaticSolver::initAdiabaticFluxes() {
         const scalar* ph = phi_->values().data();
         scalar* o = phiByRho_->values().data();
         parallel_for(nf, VELA_LAMBDA(label f) { o[f] = v.active(f) > 0 ? ph[f] / r[f] : scalar(0); });
+    }
+    // A restart reads phiByRho's old level as OpenFOAM does (the field's
+    // oldTime() comes from phiByRho_0 when the file is there), so the first
+    // restarted ddtCorr(U, phiByRho) uses it.
+    if (case_.hasField("phiByRho_0", startTimeName_)) {
+        pbr0_ = makeSurfaceField(ctx, case_.readField("phiByRho_0", startTimeName_)).values().clone();
+        pbr00_ = pbr0_.clone();
+        hasPbr0_ = hasPbr00_ = true;
     }
 }
 
@@ -4841,6 +4916,21 @@ void RhoPimpleAdiabaticSolver::updatePsi(const Array<scalar>& CpC, const Array<s
 
 void RhoPimpleAdiabaticSolver::addWriteData(std::vector<io::FieldData>& data) const {
     data.push_back(toFieldData(*phiByRho_, dimensions(0, 3, -1)));
+    // phiByRho_0, which OpenFOAM writes once the old level exists (backward
+    // ddt reads it back on a restart).
+    if (hasTOld_ && ddtBackward(p_->name())) {
+        fv::volScalarField old = scalarTemp(*ctx_, "T_0");
+        old.internal() = TOldC_.clone();
+        old.boundary() = TOldB_.clone();
+        io::DimensionSet dT;
+        dT.exponents = {0, 0, 0, 1, 0, 0, 0};
+        data.push_back(toFieldData(old, dT));
+    }
+    if (hasPbr0_ && ddtBackward(U_->name())) {
+        fv::surfaceScalarField old(*ctx_, "phiByRho_0");
+        old.values() = pbr0_.clone();
+        data.push_back(toFieldData(old, dimensions(0, 3, -1)));
+    }
 }
 
 void RhoPimpleAdiabaticSolver::addDdtCorrPhiByRho(const fv::surfaceScalarField& rhorAUf,
@@ -4869,17 +4959,32 @@ void RhoPimpleAdiabaticSolver::addDdtCorrPhiByRho(const fv::surfaceScalarField& 
     }
     const scalar rDt = k.rDt, c0 = k.c0, c00 = k.c00;
     // X = c0 U0 - c00 U00 (backward) or U0 (Euler), cells and boundary.
-    Array<Vec3> Xc(nc), Xb(nb);
+    // Both are held in cell fields so that the ghosts of coupled and
+    // processor faces carry the neighbours' old values.
+    fv::volVectorField U0v(ctx, "U0", Vec3{}, "calculated");
+    fv::volVectorField Xv(ctx, "ddtCorrX", Vec3{}, "calculated");
     {
         const Vec3* u0 = U0_.c0.data();
         const Vec3* u0b = U0_.b0.data();
         const Vec3* u00 = bw ? U0_.c00.data() : u0;
         const Vec3* u00b = bw ? U0_.b00.data() : u0b;
-        Vec3* xc = Xc.data();
-        Vec3* xb = Xb.data();
-        parallel_for(nc, VELA_LAMBDA(label c) { xc[c] = bw ? c0 * u0[c] - c00 * u00[c] : u0[c]; });
-        parallel_for(nb, VELA_LAMBDA(label b) { xb[b] = bw ? c0 * u0b[b] - c00 * u00b[b] : u0b[b]; });
+        Vec3* uc = U0v.internal().data();
+        Vec3* ub = U0v.boundary().data();
+        Vec3* xc = Xv.internal().data();
+        Vec3* xb = Xv.boundary().data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                uc[c] = u0[c];
+                xc[c] = bw ? c0 * u0[c] - c00 * u00[c] : u0[c];
+            });
+        parallel_for(
+            nb, VELA_LAMBDA(label b) {
+                ub[b] = u0b[b];
+                xb[b] = bw ? c0 * u0b[b] - c00 * u00b[b] : u0b[b];
+            });
     }
+    U0v.updateGhosts();
+    Xv.updateGhosts();
     // No coupling on the patches where U fixes the value (OpenFOAM 13: on
     // every non-coupled patch).
     const bool foundation = io::foundationDialect();
@@ -4896,10 +5001,10 @@ void RhoPimpleAdiabaticSolver::addDdtCorrPhiByRho(const fv::surfaceScalarField& 
         }
     }
     const scalar* fm = fixMask.data();
-    const Vec3* u0 = U0_.c0.data();
-    const Vec3* u0b = U0_.b0.data();
-    const Vec3* xc = Xc.data();
-    const Vec3* xb = Xb.data();
+    const Vec3* u0 = U0v.internal().data();
+    const Vec3* u0b = U0v.boundary().data();
+    const Vec3* xc = Xv.internal().data();
+    const Vec3* xb = Xv.boundary().data();
     const scalar* p0 = pbr0_.data();
     const scalar* p00 = bw ? pbr00_.data() : p0;
     const scalar* rr = rhorAUf.values().data();
@@ -5215,6 +5320,9 @@ void RhoPimpleAdiabaticSolver::step() {
     storeOldTimesRho();
     psiA00_ = std::move(psiA0_);
     psiA0_ = psiA_->internal().clone();
+    TOldC_ = thermo_->T().internal().clone();
+    TOldB_ = thermo_->T().boundary().clone();
+    hasTOld_ = true;
     if (hasPbr0_) {
         if (hasPbr00_) pbr00_ = std::move(pbr0_);
         pbr0_ = phiByRho_->values().clone();

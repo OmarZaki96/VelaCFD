@@ -2134,8 +2134,9 @@ void HexRefinement::remapPoints(const std::vector<label>& newIndex, std::vector<
     }
     for (Split& s : splits_) {
         if (s.split) {
-            for (label& p : s.anchors) p = newIndex[p];
-            s.centre = newIndex[s.centre];
+            // (an anchor or centre already removed stays -1)
+            for (label& p : s.anchors) p = p >= 0 ? newIndex[p] : label(-1);
+            s.centre = s.centre >= 0 ? newIndex[s.centre] : label(-1);
         } else {
             // Anchors of unsplit nodes are not used.
             s.centre = -1;

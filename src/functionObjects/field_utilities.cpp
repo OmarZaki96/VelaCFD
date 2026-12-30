@@ -23,6 +23,7 @@
 #include <stdexcept>
 
 #include "types.hpp"
+#include "vela/io/case.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/core/platform.hpp"
 #include "vela/fv/fvc.hpp"
@@ -534,8 +535,7 @@ void RelativeVelocity::execute() {
         const auto frames = fv::activeMrfZones()->frames(host_.time());
         for (const auto& f : frames)
             for (label c : f.cells) apply(c, f.origin, f.Omega);
-        if (frames.empty())
-            host_.log() << "--> FOAM Warning : relativeVelocity " << name_ << ": No MRF zones applied\n";
+        if (frames.empty()) host_.log() << io::foamWarningHead() << "relativeVelocity " << name_ << ": No MRF zones applied\n";
     } else {
         const auto& zones = host_.caseRef().meshExtras().cellZones;
         for (const Spec& sp : specs_) {
@@ -543,12 +543,17 @@ void RelativeVelocity::execute() {
                 for (std::size_t c = 0; c < n; ++c) apply(static_cast<label>(c), sp.origin, sp.omega);
                 continue;
             }
-            const std::vector<std::size_t> ids = matchingZones(zones, sp.zone);
-            for (std::size_t z : ids)
-                for (label c : zones[z].labels) apply(c, sp.origin, sp.omega);
-            if (ids.empty())
-                host_.log() << "--> FOAM Warning : relativeVelocity " << name_
-                            << ": No cellZones matches for name: " << sp.zone << "\n";
+            // wordRe: a regular expression when it has regex characters.
+            const bool isRe = sp.zone.find_first_of(".*+?|()[]{}^$\\") != std::string::npos;
+            std::regex re;
+            if (isRe) re = std::regex(sp.zone);
+            bool any = false;
+            for (const io::Zone& z : zones) {
+                if (!(z.name == sp.zone || (isRe && std::regex_match(z.name, re)))) continue;
+                any = true;
+                for (label c : z.labels) apply(c, sp.origin, sp.omega);
+            }
+            if (!any) host_.log() << io::foamWarningHead() << "relativeVelocity " << name_ << ": No cellZones matches for name: " << sp.zone << "\n";
         }
     }
     result_->setInternal(r);
@@ -1691,7 +1696,7 @@ SystemCall::SystemCall(Host& host, std::string name, const io::Dictionary& dict)
     dict.readIfPresent("writeCalls", writeCalls_);
     dict.readIfPresent("endCalls", endCalls_);
     if (platform::runningAsRoot()) {
-        host.log() << "--> FOAM Warning : \nSystem calls should not be executed by someone with administrator rights "
+        host.log() << io::foamWarningHead() << "\nSystem calls should not be executed by someone with administrator rights "
                       "for security reasons.\n\n\n\n\n";
         executeCalls_.clear();
         writeCalls_.clear();
@@ -1864,7 +1869,7 @@ void StabilityBlendingFactor::update(bool first) {
     if (residuals_) {
         const std::vector<scalar>* res = host_.context().registry().residualField(residualName_);
         if (!res) {
-            log << "--> FOAM Warning : \n    Could not find residual field : " << residualName_
+            log << io::foamWarningHead() << "\n    Could not find residual field : " << residualName_
                 << ". The residual mode won't be \n    considered for the blended field in the stability blending "
                    "factor. \n    Please add the corresponding 'solverInfo' function object with "
                    "'writeResidualFields true'.\n    If the solverInfo function object is already enabled you "

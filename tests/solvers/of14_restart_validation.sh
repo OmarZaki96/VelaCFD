@@ -47,6 +47,11 @@
 # (CrankNicolson:ddt0(k), ...); VelaCFD read those names only for
 # OpenFOAM 14 and restarted OpenFOAM 13 cases cold (p 6e-2 off). Control:
 # no CrankNicolson:* files must FAIL.
+# Also: OpenFOAM 13's plateHole (solidDisplacement) restarted from 3 to 6.
+# OpenFOAM 13 writes tractionDisplacement's pressure back as a Function1
+# dictionary (pressure { type uniform; value 0; }), which VelaCFD refused
+# ("expected a value, found a dictionary"). Control: value 1e5 in the
+# right patch's written pressure must FAIL.
 # Sixth case: OpenFOAM 13's hotRoom (buoyantFluid, kEpsilon, CrankNicolson
 # 0.9, tight solvers) from 0 to 6 in three steps, no restart. OpenFOAM 13
 # and 14 advance each ddt0 once per time step (DDt0Field::operator= goes
@@ -212,6 +217,7 @@ restartCase of14XiRestart 4e-05 1e-9 "U p T.b T.u b" "beginTime 3e-05 (not a res
 restartCase of14XiOuterRestart 4e-05 1e-9 "U p T.b T.u b" "no rho file" 'rm -f 3e-05/rho'
 VER=13 restartCase of13CavityCnRestart 0.03 1e-9 "U p k epsilon" "no CrankNicolson:* files" 'rm -f 0.015/CrankNicolson:*'
 VER=13 restartCase of13HotRoomCn 6 1e-9 "U p_rgh T k epsilon" "v1912's Crank-Nicolson rules" 'true' VELA_FOUNDATION_CN_V1912=1
+VER=13 restartCase of13PlateHoleRestart 6 1e-9 "D sigma" "pressure value 1e5 on the right patch" "sed -i '0,/            value           0;/s//            value           100000;/' 3/D"
 
 # OpenFOAM 13's capillaryRise with CrankNicolson 0.9, from 0 to 3e-05: its
 # nSubCycles polynomial (0 4) gives no sub-cycles, which OpenFOAM 13 checks

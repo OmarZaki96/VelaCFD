@@ -31,6 +31,13 @@ the volumetric B-spline product order of adjoint shape optimisation;
 particle tracking (a new particle is located from its cell's centre
 starting in the tet a trial track goes furthest in, tet faces are hit only
 below `-detA*SMALL`, and a particle that tracks backwards through 10 tets
+stops; on a moving mesh the tet moves with the mesh's own cell centres,
+not each cell's, and the hit cubic is solved as v2412's `cubicEqn` does,
+fused multiply-adds included; a particle that hits a cyclicAMI face is
+moved to where a ray along the whole step's displacement meets the faces
+the AMI weights name, then on by the patch's `fraction` of that
+displacement, untracked, and the AMI's point values enter the cell-point
+interpolation, gate `dpmAmi`); MPPIC damping and packing corrections applied inside each tracking
 stops); `manualInjection` ending at SOI + SMALL (v1912: ROOTVSMALL), which
 spreads the parcels' injection times over 1e-15 s, and the pair-collision
 interaction lists in the order of a hash set first sized for
@@ -76,6 +83,11 @@ wall-distance and wall-function details listed with the adjoint and
 the volumetric B-spline product order of adjoint shape optimisation; and
 `regionSizeDistribution`'s files (v2412's set writers, raw `.xy` or
 gnuplot `.gplt`, one file per field) and its droplet volume pi d^3/6; and
+and the interface curvature corrected once per outer iteration, after the
+phase fraction (and its `interfaceHeatResistance` model, see
+[multiphase.md](multiphase.md#intercondensatingevaporatingfoam-cases));
+`OptimisationSwitches { useCombinedWallPatch 0; }` in the controlDict keeps
+the per-patch near-wall distance; and
 the wall-distance and wall-function details listed with the adjoint and
 interIsoFoam sections below; the meshWave wall distance on patches that
 are not walls is their cell's distance (v2412 ends with
@@ -357,6 +369,23 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   cyclicACMI or periodic AMI, `lowWeightCorrection` and faces that
   overlap nothing are refused. Gate `amiTopology2412` (a 2-D annulus, 5
   steps, 1e-13; the same case without the split fails it).
+- **Crank-Nicolson `ddt0`** (every field, ddtCorr's U and phi,
+  ddt(rho,U), the mesh flux): advanced at the first call of a time step
+  only; v1912 advances it again on every call (every outer corrector).
+- **VoF `alphaEqn.H`** (interFoam, compressibleInterFoam and the others
+  that share it, not MPPICInterFoam): with Crank-Nicolson the high-order
+  alpha flux is `flux(phi, alpha1)`, not v1912's `phiCN` and alpha blend.
+- **rigidBodyMotion `accelerationRelaxation`**: a Function1 of the motion
+  state's (new) time; v1912 reads a number. floatingObject matches v2412
+  to 1e-8 over 10 steps once the body moves. Gate `floatingObjectV2412`.
+- **movingWallVelocity old face centres**: `face::centre` of the old
+  points, whose rounding differs from the mesh face centres, so a wall at
+  rest gets a round-off velocity; at an open `pressureInletOutletVelocity`
+  atmosphere the sign of the resulting first-step flux picks inflow or
+  outflow. v1912 computes the same, but Vela keeps the mesh face centres
+  there: on a closed domain the round-off wall flux passes adjustPhi in
+  OpenFOAM only together with the round-off point motion of its rigid-body
+  transform, which Vela does not reproduce bit for bit.
 
 Gate `ami2412` (stored v2412 results of an annular-sector case with a
 curved non-conformal AMI and corner wall cells) checks the first two; the
@@ -477,6 +506,52 @@ coded entries and evaluated once, on the cells or, as the value of
 `functionalFixedValue`, on the patch faces; one with `update` code is
 refused. `$name` in coded code is expanded from the dictionary, as
 OpenFOAM does. Gates `of14Wave` and `of14CodedField`.
+
+A `fluid` case with PIMPLE `flow off` (OpenFOAM 13/14) solves only the
+energy equation on the fluid at rest, like thermoFoam, with the radiation
+fvModel corrected first. OpenFOAM 13/14 fvDOM grey diffusive walls take
+their incident flux from the rays' `qin` as each ray last set it. A missing
+`system/controlDict` is read from `controlDict.orig` when that file has an
+OpenFOAM Foundation banner. Gate `of14FlowOffRadiation`.
+
+The `phaseScalarTransport` function object (OpenFOAM 13/14) solves a tracer
+within one phase of an incompressibleVoF case, ddt(alpha, s) +
+div(alphaPhi, s) - laplacian(alpha_f D_f, s) = 0, with OpenFOAM's
+`residualAlpha` stabilisation. It carries the tracer with the phase flux
+`alphaPhi.<phase>`; the second phase's flux is `phi - alphaPhi.<phase1>` at
+the alpha solve. `diffusivity` is `none`, `constant` (`D`) or `viscosity`
+(`alphal` times the mixture viscosity plus `alphat` times nut), and the
+product `alpha<Field>` is written beside the tracer. `solveAlphaPhi` and
+compressible VoF are refused, and so are case fvModels acting on the tracer.
+
+A `volumeSource` fvModel with `phase` (OpenFOAM 14 incompressibleVoF) injects
+that phase: S = V_i/V_zone times `volumetricFlowRate` per cell is a source
+of the phase fraction (so the flow is divergent, as with VoFCavitation), of
+the p_rgh equation's continuity, of the turbulence equations (their
+`sources` entries) and, times the phase's `rho` from
+`physicalProperties.<phase>`, of the momentum equation with the `sources`
+entry of U. Gate `of14PhaseScalarTransport`.
+
+OpenFOAM 14 `massSource` fvModels with a `phase` in compressibleVoF cases
+inject that phase: S_i = V_i/V_zone massFlowRate enters the phase's
+continuity error, the alpha equation (alpha2/rho1 S/V), the p_rgh equation
+(S/rho_i) and the energy equation (S times the phase's internal energy at
+the T `sources` value and the cell pressure, with the work of the injected
+velocity under totalInternalEnergy); the mixture momentum, k and epsilon
+equations take the fields' `sources` values. T's condition must be
+explicit (uniformFixedValue). Gate `of14CompressibleVoFMassSource`.
+
+OpenFOAM 14's `propellerDisk` fvModel (the DTCHullProp tutorial) is an
+actuator disk over a cell zone: the thrust and torque follow the
+`propellerCurve` table of Kt and Kq at the advance ratio of the zone's
+mean normal velocity, corrected once for the disk's induced velocity, and
+spread over the cells outside the hub with the radial distribution
+r* sqrt(1 - r*). With `adjustment` the rotation speed n follows, after
+`startTime`, the balance of the `forces` resistance, `sfc` and the thrust
+(limited to `nFraction` of n per step); n is written as `propellerDisk:n`
+and read back on a restart, and the force density as
+`propellerDisk:force`. The curve must be a `table` (linear, clamped); a
+`phase` entry is refused. Gate `of14PropellerDisk`.
 
 The `atmosphericBoundaryLayer` field functions (`internalField` of U, k and
 epsilon), the `atmosphericBoundaryLayerVelocity`, `...TurbulentKineticEnergy`
@@ -1256,8 +1331,21 @@ area, both as OpenFOAM 14. The heat of formation that moves with the b
 source is each gas's ha - hs at standard conditions (janaf keeps it in its
 polynomial).
 
+Stratified gases: `uInhomogeneous` (species `fu`, the field `fu.u`; the
+mixture is the oxidant below fu = 1e-4, else fu fuel + (1 - fu) oxidant) and
+`bInhomogeneous` (species `ft`, `ft.b`; fuel, oxidant and products of the
+fully burnt mixture of ft, OpenFOAM's `stoichiometricAirFuelMassRatio`).
+Each gas's species is solved before its energy, as ddt(b rho fu) +
+div(alphaPhi.u, fu) + the bMin stabilisation - laplacian(alpha.u (kappa/Cp
++ alphat), fu) = Sp(bSource, fu), and the burnt gas's ft.b with the source
+-bSource fu.u (the prompt mass fraction); at ignition ft.b = fu.u. The heat
+of formation and the flame speed's equivalence ratio Phi = stoic fu/max(1 -
+fu, small) are those of each cell's and face's mixture. A
+`constant/reactionProperties.u` or `.b` with a reaction model other than
+`none` is refused.
+
 Supported so far: laminar flow and RAS models (turbulence on or off),
-uHomogeneous/bHomogeneous gases, the `unstrained` laminar flame speed with
+uHomogeneous/bHomogeneous and uInhomogeneous/bInhomogeneous gases, the `unstrained` laminar flame speed with
 the `constant`, `Gulder` and `RaviPetersen` models, `uniformConstant`, `equilibrium` and
 `transport` Xi (constant or Gulder XiEq, KTS generation), `bXiIgnited`,
 `constantbXiIgnition` and `bXiKernelCorr` ignition, Euler time stepping,
@@ -1271,11 +1359,18 @@ near-uniform temperatures amplify round-off, in OpenFOAM 14 too), and
 moriyoshiHomogeneous to 2e-7 over 20 steps with OpenFOAM's sequential DILU
 order (`VELA_NATURAL_DIC=1`), below OpenFOAM 14's own spread after one step
 (1.7e-6 with the pressure perturbed by 1e-12; the hydrogen case 1e-6, equal
-to OpenFOAM 14's own spread over the same 20 steps). Gate `of14XiFluid` (a
+to OpenFOAM 14's own spread over the same 20 steps). The stratified tutorial
+matches to 1e-12 over 10 steps with linear convection of h, fu and ft and
+tight tolerances; with its limitedLinear schemes the first step is 3e-4 off
+in T.u, twice OpenFOAM 14's own spread with the pressure perturbed by 1e-12
+(the limiter on the near-uniform h.u of the first outer iteration amplifies
+round-off), and fu.u is 1.7e-6 off after 10 steps (OpenFOAM's own spread
+6e-7). Gate `of14XiFluid` (a
 laminar flame, a RAS flame with turbulence off, and a turbulent kernel in a
 closed 2-D box with LaunderSharmaKE, transported Gulder/KTS Xi, the Gulder
 or RaviPetersen flame speed, janaf gases, timed ignition and the kernel
-correction).
+correction, and the kernel with stratified uInhomogeneous/bInhomogeneous
+gases).
 
 ### XiFluid (OpenFOAM 13)
 
@@ -2230,7 +2325,11 @@ overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
   interpolation and interpolated in time, once per time index. Writes
   `ws_`, `as_` and `h_<region>` under `<time>/finite-area/`. Refused:
   boundaryData samples, `setAverage`, `offset`, other finite-area options,
-  restarts from `ws_<region>_0`, decomposed runs.
+  restarts from `ws_<region>_0`, decomposed runs. In a v2412 case the plate's
+  Laplacian applies the non-orthogonal correction on every mesh (v2412 has
+  no 0.1 degree cut-off), keeps the skew correction vectors however small,
+  and takes the `lnGradCorr(<field>)` gradient from `gradSchemes`
+  (`Gauss linear` or `leastSquares`).
 
 - **velocityFilmShell** (a gas wall patch carrying a v2412
   `kinematicThinFilm` on its finite-area mesh, as the inclinedPlaneFilm and
