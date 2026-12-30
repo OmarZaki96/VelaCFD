@@ -139,7 +139,7 @@ VELA_HD inline void quadraticRoots(scalar a, scalar b, scalar c, Root* r) {
         r[1] = v2412::linearRoot(-x, c);
     } else if (discr < 0) {
         r[0] = {1, -b / 2 / a};
-        r[1] = {1, signOf(b) * sqrt(fabs(discr)) / a};
+        r[1] = {1, scalar(signOf(b) * sqrt(fabs(discr)) / a)};
     } else {
         r[0] = r[1] = v2412::linearRoot(a, b / 2);
     }
