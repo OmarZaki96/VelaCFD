@@ -137,9 +137,11 @@ void LimitFields::execute() {
 }
 
 void LimitFields::write() {
-    // -postProcess writes the limited fields back (a run writes them with
-    // the solver's fields).
-    if (!host_.postProcessing()) return;
+    // -postProcess writes the limited fields back (a v1912 run writes them
+    // with the solver's fields); v2412 writes them at the function object's
+    // own write times too, over the solver's (unlimited) fields of a write
+    // time.
+    if (!host_.postProcessing() && !(io::v2412Dialect() && !io::foundationDialect())) return;
     for (const std::string& f : fields_) {
         if (const fv::volScalarField* s = scalarField(f))
             writeField(solvers::toFieldData(*s, readStartField(f)));
@@ -327,6 +329,8 @@ Momentum::Momentum(Host& host, std::string name, const io::Dictionary& dict)
         dict.getOrDefault<std::string>("U", "U");
         dict.getOrDefault<std::string>("p", "p");
         dict.getOrDefault<std::string>("rho", "rho");
+        // The momentum field's name (scopedName) follows useNamePrefix.
+        dict.getOrDefault<bool>("useNamePrefix", false);
         if (cylindrical_ && (writeMomentum_ || writeVelocity))
             io::notices().ignored(dict.sourceName(), "functions/" + name_ + "/writeMomentum",
                                   "momentum: the angularMomentum/angularVelocity fields of v2412 are not written");
