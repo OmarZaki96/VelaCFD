@@ -4143,7 +4143,14 @@ cht_detail::ExternalWall ChtMultiRegionSolver::parseExternalWall(Region& r, labe
         const auto& Sf = r.ctx->mesh().hostGeometry().faceAreas;
         for (label k = 0; k < p.size; ++k) area += mag(Sf[static_cast<std::size_t>(p.start + k)]);
         area = parallel::sum(area);
-        w.Qflux = static_cast<scalar>(pd.get<double>("Q")) / area;
+        // v2412: Q is a Function1 of time (written as "constant 5");
+        // v1912 reads a number.
+        if (io::v2412Dialect()) {
+            w.Qfn = fv::Function1<scalar>::New("Q", pd);
+            w.area = area;
+        } else {
+            w.Qflux = static_cast<scalar>(pd.get<double>("Q")) / area;
+        }
     } else if (mode == "flux") {
         w.mode = cht_detail::ExternalWall::flux;
         // q and h: PatchFunction1s in OpenFOAM.com (constant ones here).
@@ -4385,6 +4392,7 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
                 w.relaxation, mp.refValue().data(), mp.refGrad().data(), mp.valueFraction().data());
             continue;
         }
+        if (w.Qfn) w.Qflux = static_cast<scalar>(w.Qfn->value(time_->value())) / w.area;
         externalWallKernel(mp.size(), mp.start(), r.ctx->mesh().view(), static_cast<int>(w.mode), r.kappaB.data(),
                            T.boundary().data(), w.Qflux, w.q.data(), w.h.data(), Ta, w.solidRes, w.emissivity,
                            static_cast<scalar>(stefanBoltzmann()), w.qr ? w.qr->boundary().data() : nullptr,

@@ -1319,7 +1319,13 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
         area_ = parallel::sum(area);
     } else if (mode == "flux") {
         mode_ = 1;
-        toDevice(q_, readPatchValues<scalar>(d, "q", size_), size_);
+        // v2412 writes the PatchFunction1s q and h as "constant 10".
+        if (io::v2412Dialect()) {
+            const std::vector<double> q = io::readPatchFunction1Constant(d, "q", 1, static_cast<std::size_t>(size_));
+            toDevice(q_, std::vector<scalar>(q.begin(), q.end()), size_);
+        } else {
+            toDevice(q_, readPatchValues<scalar>(d, "q", size_), size_);
+        }
     } else if (mode == "coefficient") {
         mode_ = 2;
         if (!io::foundationDialect() && isCodedFunction1Entry(d, "h")) {
@@ -1353,6 +1359,9 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
             } else {
                 io::refuse(t, where + "h of type " + ht);
             }
+        } else if (io::v2412Dialect()) {
+            const std::vector<double> h = io::readPatchFunction1Constant(d, "h", 1, static_cast<std::size_t>(size_));
+            toDevice(h_, std::vector<scalar>(h.begin(), h.end()), size_);
         } else {
             toDevice(h_, readPatchValues<scalar>(d, "h", size_), size_);
         }

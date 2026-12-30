@@ -2203,7 +2203,7 @@ estimate = 1
 
 [[gate]]
 name = "v2412ChtRestart"
-title = "OpenFOAM v2412 chtMultiRegionFoam restart of a closed fluid region (file p level kept, no pRefValue shift) against stored v2412 results"
+title = "OpenFOAM v2412 chtMultiRegionFoam restarts of a closed fluid region (file p level kept; externalWallHeatFluxTemperature written coefficients and Function1s) against stored v2412 results"
 shard = "heat-b"
 script = "tests/heatTransfer/v2412_cht_restart_validation.sh"
 estimate = 1

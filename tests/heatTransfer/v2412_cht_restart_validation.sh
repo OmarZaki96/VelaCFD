@@ -20,6 +20,16 @@
 # did before: U was 2e-2 off).
 # Determinism: a second run writes identical bytes.
 #
+# Stage extwall (data/v2412ChtRestart/extwall.tar.gz, v2412 banner): the
+# same room with externalWallHeatFluxTemperature on the ceiling (mode
+# coefficient, relaxation 0.5) and the side walls (mode power), restarted
+# at t = 14 from what OpenFOAM v2412 wrote there. v2412 starts a restart
+# from the written refValue/refGradient/valueFraction, which its
+# relaxation blends with, and writes Q, h and Ta as Function1s
+# ("constant 10"). Compared with v2412's restart to t = 20 at 1e-7.
+# Must-fail control: the ceiling's written coefficients removed (a fresh
+# start; VelaCFD ignored them before: T 1.3e-3 off).
+#
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored results.
 #
 # Usage: tests/heatTransfer/v2412_cht_restart_validation.sh <build-dir> [work-dir]
@@ -52,6 +62,14 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${DATA:?}/ref"
     mkdir -p "$DATA/ref"
     for f in $FILES; do gzip -9nc "$c/$END/air/$f" > "$DATA/ref/$f.gz"; done
+    c="$WORK/reference-extwall"
+    rm -rf "${c:?}"
+    mkdir -p "$c"
+    tar xzf "$DATA/extwall.tar.gz" -C "$c"
+    (cd "$c" && chtMultiRegionFoam > log.run 2>&1)
+    rm -rf "${DATA:?}/ref-extwall"
+    mkdir -p "$DATA/ref-extwall"
+    for f in $FILES; do gzip -9nc "$c/$END/air/$f" > "$DATA/ref-extwall/$f.gz"; done
     echo "reference written to $DATA/ref"
     exit 0
 fi
@@ -105,6 +123,43 @@ if [ $fail = 0 ]; then
     else
         echo "  must-fail control (start p at the reference level): fails as required"
     fi
+fi
+
+echo "== extwall: externalWallHeatFluxTemperature restart (relaxation, power), against stored OpenFOAM v2412 results"
+rm -rf "${WORK:?}/ref-extwall"
+mkdir -p "$WORK/ref-extwall"
+for f in $FILES; do gunzip -c "$DATA/ref-extwall/$f.gz" > "$WORK/ref-extwall/$f"; done
+freshExt() {
+    rm -rf "${1:?}"
+    mkdir -p "$1"
+    tar xzf "$DATA/extwall.tar.gz" -C "$1"
+}
+compareExt() {
+    python3 "$FIELDS" "$1/$END/air" "$WORK/ref-extwall" 1e-7 T@300 U p p_rgh
+}
+e="$WORK/extwall"
+freshExt "$e"
+run "$e"
+compareExt "$e" || { echo "FAILED"; fail=1; }
+ectl="$WORK/extwall-control"
+freshExt "$ectl"
+python3 - "$ectl/14/air/T" <<'PYEOF'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+b = re.search(r"    ceiling\n    \{.*?\n    \}", s, re.S).group(0)
+c = re.sub(r"        (refValue|refGradient|valueFraction)\s+(uniform [^;]*;|nonuniform List<scalar>\s*\d*\s*\([^)]*\)\s*;)\n",
+           "", b, flags=re.S)
+assert c != b
+open(p, "w").write(s.replace(b, c))
+PYEOF
+run "$ectl" || { echo "extwall control: the run failed"; fail=1; }
+if compareExt "$ectl" > "$ectl/compare.log" 2>&1; then
+    cat "$ectl/compare.log"
+    echo "extwall must-fail control PASSED: the comparison cannot see it"
+    fail=1
+else
+    echo "  extwall must-fail control (written coefficients removed): fails as required"
 fi
 
 if [ $fail = 0 ]; then
