@@ -3530,3 +3530,10 @@ title = "OpenFOAM v2412 hPolynomial enthalpy (no heat of formation in Ha) on the
 shard = "heat-b"
 script = "tests/lagrangian/reacting_parcel2412_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "gpuSettingsSweep"
+title = "Settings sweep (one setting at a time on small v2412 cases) against stored CPU results with the GPU's smoother order, for GPU runs"
+shard = "solvers-2"
+script = "tests/settings-sweep/gpu_sweep.sh"
+estimate = 60
