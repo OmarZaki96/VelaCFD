@@ -450,16 +450,29 @@ void mapField(io::FieldData& f, const MeshChange& ch, const std::vector<scalar>&
 // the new faces inside refined cells and their master faces; an
 // unrefinement the faces that used a removed point next (along an edge) to
 // a removed split point.
+void foundationRemapUf(io::FieldData* U, io::FieldData* Uf, const MeshChange& ch, const MeshGeometry& g);
+
+// Each face velocity named <U>f or <U>f_0 is remade from <U> or <U>_0 (the
+// refiner's Uname: Uf from U, Uf_0 from U_0; Uf_0_0 maps plainly). The
+// snapshot is taken before the step stores its old levels, so its Uf_0
+// becomes the old-old level of the step: OpenFOAM's refiner, which runs
+// before the fields store theirs, remakes it from U_0 too.
 // (A compressible solver's rhoUf: the interpolate of the mapped rhoU.)
 void foundationRemapUf(std::vector<io::FieldData>& data, const MeshChange& ch, const MeshGeometry& g,
                        const char* volName = "U", const char* faceName = "Uf") {
-    io::FieldData* U = nullptr;
-    io::FieldData* Uf = nullptr;
-    for (io::FieldData& f : data) {
-        if (f.name == volName && f.className == "volVectorField") U = &f;
-        if (f.name == faceName && f.className == "surfaceVectorField") Uf = &f;
+    const std::string vn = volName, fn = faceName;
+    for (const auto& [un, ufn] : {std::pair<std::string, std::string>{vn, fn}, {vn + "_0", fn + "_0"}}) {
+        io::FieldData* U = nullptr;
+        io::FieldData* Uf = nullptr;
+        for (io::FieldData& f : data) {
+            if (f.name == un && f.className == "volVectorField") U = &f;
+            if (f.name == ufn && f.className == "surfaceVectorField") Uf = &f;
+        }
+        if (U && Uf) foundationRemapUf(U, Uf, ch, g);
     }
-    if (!U || !Uf) return;
+}
+
+void foundationRemapUf(io::FieldData* U, io::FieldData* Uf, const MeshChange& ch, const MeshGeometry& g) {
     const PolyMesh& om = *ch.oldMesh;
     const PolyMesh& nm = *ch.newMesh;
     const HexRefinementMap& map = *ch.map;

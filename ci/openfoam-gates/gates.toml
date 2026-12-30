@@ -4228,3 +4228,10 @@ title = "Adaptive refinement with a meanVelocityForce fvOption (own v2412 period
 shard = "solvers-1"
 script = "tests/solvers/mean_velocity_force_refine_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "foundationRefineBackward13"
+title = "OpenFOAM 13 refiner with a backward ddt (own periodic incompressibleFluid channel, porosityForce, meanVelocityForce, refinement and unrefinement, restarted) against stored OpenFOAM 13 results"
+shard = "solvers-1"
+script = "tests/io/foundation_refine_backward_validation.sh"
+estimate = 1

@@ -1,0 +1,1 @@
+- OpenFOAM 13 cases with the `refiner` topology changer and a backward ddt: on each step that refined or unrefined the mesh, the old-old face velocity used by the flux correction was mapped plainly instead of being remade from `U_0` as OpenFOAM 13 does (U about 2e-2 off from the first refinement).
