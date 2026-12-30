@@ -114,7 +114,7 @@ private:
     void modes();
     void writeDynamics(const std::string& fileName);
     void filter();
-    void warn(const std::string& text) const { host_.log() << "--> FOAM Warning : \n    " << text << "\n"; }
+    void warn(const std::string& text) const { host_.log() << io::foamWarningHead() << "\n    " << text << "\n"; }
 
     std::string fieldName_;
     std::vector<label> patches_;  // selected patches (FvMesh indices), sorted
@@ -167,7 +167,7 @@ Dmd::Dmd(Host& host, std::string name, const io::Dictionary& dict) : FunctionObj
     }
     std::ostream& log = host_.log();
     if (host_.caseRef().control().adjustTimeStep)
-        log << "--> FOAM Warning : \n    DMD is available only for fixed time-step computations.\n";
+        log << io::foamWarningHead() << "\n    DMD is available only for fixed time-step computations.\n";
     log << "DMD " << name_ << ":\n";
     // STDMD::read. (v2412 evaluates executeInterval*deltaT as the default of
     // interval before reading it, so executeInterval is always required.)

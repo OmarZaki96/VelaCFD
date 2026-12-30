@@ -176,7 +176,7 @@ void LaplacianSolver::writeGradT(std::vector<io::FieldData>& data, bool flux) co
 
 void LaplacianSolver::reloadExtraFields(const std::string& t) {
     const auto f = makeVolField<scalar>(*ctx_, case_.readField(T_->name(), t));
-    T_->internal().assign(f.internalToHost());
+    T_->setInternal(f.internalToHost());
     T_->boundary().assign(f.boundaryToHost());
 }
 

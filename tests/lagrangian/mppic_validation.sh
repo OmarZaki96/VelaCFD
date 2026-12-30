@@ -209,6 +209,15 @@ open(p, "w").write(s)
 PY
 mk of_inj 0.25 0.125 colinj
 mk vela_inj 0.25 0.125 colinj
+# The column with 3 outer correctors and relaxation (the tutorial has none):
+# UcEqn.relax() takes the cloud's implicit drag in its diagonal, p.relax()
+# blends p from the outer corrector's start, and Uc is reconstructed from
+# pEqn.flux() evaluated again with the RELAXED p.
+for c in of_rlx vela_rlx; do
+    mk $c 0.002 0.002 column
+    edit "$WORK/$c/system/fvSolution" "re.sub(r'nOuterCorrectors\s+1;', 'nOuterCorrectors 3;', s)"
+    edit "$WORK/$c/system/fvSolution" "re.sub(r'relaxationFactors\s*\{\s*\}', 'relaxationFactors { fields { p 0.7; } equations { U.air 0.7; } }', s)"
+done
 edit "$WORK/of_up/constant/kinematicCloudProperties" "re.sub(r'rho0(\s+)2526;', r'rho0\g<1>2526.0000025;', s)"
 edit "$WORK/of_down/constant/kinematicCloudProperties" "re.sub(r'rho0(\s+)2526;', r'rho0\g<1>2525.9999975;', s)"
 edit "$WORK/vela_control/constant/transportProperties" "re.sub(r'\nnu(\s+)1.568e-05;', r'\nnu\g<1>1.8816e-05;', s)"
@@ -216,13 +225,13 @@ edit "$WORK/vela_control/constant/transportProperties" "re.sub(r'\nnu(\s+)1.568e
 # OpenFOAM runs in parallel, then VelaCFD's (two at a time, two threads
 # each, so the CPU backend's threads are not oversubscribed).
 pids=()
-for c in of_exact of of_up of_down of_col of_inj; do
+for c in of_exact of of_up of_down of_col of_inj of_rlx; do
     (cd "$WORK/$c" && MPPICFoam > log.of 2>&1) &
     pids+=($!)
 done
 for p in "${pids[@]}"; do wait "$p" || { echo "OpenFOAM failed"; tail "$WORK"/of*/log.of; exit 1; }; done
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-2}
-for c in vela_exact vela_col vela_inj; do
+for c in vela_exact vela_col vela_inj vela_rlx; do
     "$BUILD/vela" -strict -case "$WORK/$c" > "$WORK/$c/log.vela" 2>&1 ||
         { echo "vela failed"; tail -20 "$WORK/$c/log.vela"; exit 1; }
 done
@@ -242,6 +251,11 @@ python3 "$HERE/compare_cloud.py" "$WORK/of_exact/0.0012/lagrangian/kinematicClou
     "$WORK/vela_exact/0.0012/lagrangian/kinematicCloud" 1e-8 || fail=1
 python3 "$SOLVERS/compare_fields.py" "$WORK/vela_exact/0.0012" "$WORK/of_exact/0.0012" 1e-9 \
     U.air p alpha.air phi.air || fail=1
+
+echo "-- column with outer correctors and relaxation: every parcel and the carrier at 0.002 s"
+python3 "$HERE/compare_cloud.py" "$WORK/of_rlx/0.002/lagrangian/kinematicCloud" \
+    "$WORK/vela_rlx/0.002/lagrangian/kinematicCloud" 1e-9 || fail=1
+python3 "$SOLVERS/compare_fields.py" "$WORK/vela_rlx/0.002" "$WORK/of_rlx/0.002" 1e-9 U.air p alpha.air || fail=1
 
 echo "-- restart: OpenFOAM and VelaCFD continue VelaCFD's 0.0006 s output to 0.0012 s"
 for c in of_restart vela_restart; do

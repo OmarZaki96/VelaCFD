@@ -649,7 +649,14 @@ bool readHeader(Lexer& lexer, FileHeader& header) {
     header.format = d.getOrDefault<std::string>("format", "ascii");
     header.className = d.getOrDefault<std::string>("class", "");
     header.object = d.getOrDefault<std::string>("object", "");
-    header.location = d.getOrDefault<std::string>("location", "");
+    // OpenFOAM never reads the location entry, so any tokens are accepted
+    // there (hotBoxes' Allrun.pre rewrites "wallFilm" inside it, leaving
+    // "0/region0_to_"(region0_to.*)"Region_masterRegion").
+    try {
+        header.location = d.getOrDefault<std::string>("location", "");
+    } catch (const ParseError&) {
+        header.location.clear();
+    }
     header.arch = d.getOrDefault<std::string>("arch", "");
     header.note = d.getOrDefault<std::string>("note", "");
 
@@ -759,6 +766,14 @@ void Parser::parseEntries(Lexer& lx, Dictionary& dict, const std::string& fileDi
                 parseKeywordEntry(lx, dict, tok.toString(), false, false, tok.line, fileDir);
                 break;
             case Token::Type::Variable: {
+                if (opts_.keepVariableEntries) {
+                    Token semi;
+                    if (lx.next(semi) && !semi.isPunct(';')) lx.putBack(std::move(semi));
+                    auto entry = std::make_unique<Entry>("$" + tok.text, false, TokenList{});
+                    entry->setLine(tok.line);
+                    dict.add(std::move(entry), mode_);
+                    break;
+                }
                 // "$name;" at keyword position merges a dictionary's entries.
                 // "${...$other...}": the inner variables are expanded first
                 // (OpenFOAM's recursive substitution, e.g. "${/$LESModel}",

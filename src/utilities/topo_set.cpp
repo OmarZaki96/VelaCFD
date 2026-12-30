@@ -136,6 +136,16 @@ void writeSetFile(const fs::path& dir, const std::string& location, const char* 
     std::error_code ec;
     fs::create_directories(dir, ec);
     std::string s = io::fileHeader(cls, location, name, headerOpts);
+    if (io::foundationDialect()) {
+        // OpenFOAM 13/14 write the labelHashSet itself: one key and a space
+        // per line, in table order.
+        s += "\n" + std::to_string(labels.size()) + "\n(\n";
+        for (label k : labels) s += std::to_string(k) + " \n";
+        s += ")";
+        s += io::fileFooter();
+        io::writeFileContents((dir / name).string(), s, o.compress);
+        return;
+    }
     const std::size_t at = s.size();
     io::appendLabelList(s, labels.data(), labels.size(), o);
     // UList::writeList: a long list after a blank line, a short one ended
@@ -250,7 +260,9 @@ static void haloToCell(const PolyMesh& mesh, const io::Dictionary& dict, const s
 
 int runTopoSet(const std::vector<std::string>& argv) {
     std::string caseDir = ".", dictPath, region;
-    bool constantTime = false;
+    bool constantTime = false, latestTime = false;
+    std::string timeArg;
+    std::string dictArg;  // -dict as given (OpenFOAM 13 logs it)
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
@@ -258,6 +270,7 @@ int runTopoSet(const std::vector<std::string>& argv) {
                 caseDir = argv[++i];
             } else if (s == "-dict" && i + 1 < argv.size()) {
                 dictPath = argv[++i];
+                dictArg = dictPath;
             } else if (s == "-region" && i + 1 < argv.size()) {
                 region = argv[++i];
             } else if (s == "-constant") {
@@ -268,7 +281,11 @@ int runTopoSet(const std::vector<std::string>& argv) {
                              "Apply the actions of system/topoSetDict to cell, face and point sets and zones,\n"
                              "as OpenFOAM's topoSet does.\n";
                 return 0;
-            } else if (s == "-time" || s == "-latestTime" || s == "-parallel" || s == "-noSync") {
+            } else if (s == "-time" && i + 1 < argv.size()) {
+                timeArg = argv[++i];
+            } else if (s == "-latestTime") {
+                latestTime = true;
+            } else if (s == "-time" || s == "-parallel" || s == "-noSync") {
                 io::refuse("topoSet", s + " is not supported yet");
             } else {
                 throw std::runtime_error("unknown option " + s + " (vela topoSet -help)");
@@ -296,6 +313,19 @@ int runTopoSet(const std::vector<std::string>& argv) {
             if (!constantTime) timeName = startTimeOf(control, caseDir).name;
         } else if (!io::listTimes(caseDir).empty()) {
             timeName = io::startTimeDir(caseDir, control).name;
+        }
+        // -time <one time> / -latestTime: that time (a range would repeat
+        // the actions per time).
+        if (!timeArg.empty() || latestTime) {
+            const std::vector<io::TimeDir> times = io::listTimes(caseDir);
+            std::vector<io::TimeDir> sel;
+            if (latestTime && !times.empty()) sel.push_back(times.back());
+            if (!timeArg.empty()) {
+                if (timeArg.find_first_of(",:() ") != std::string::npos)
+                    io::refuse("topoSet", "-time with a range or list of times (the actions repeat per time)");
+                sel = selectTimeRanges(times, timeArg);
+            }
+            if (sel.size() == 1) timeName = sel.front().name;
         }
         const io::WriteOptions wo = control.writeOptions();
         // Info numbers print at the controlDict writePrecision.
@@ -337,7 +367,28 @@ int runTopoSet(const std::vector<std::string>& argv) {
                                                    : std::string("topoSetDict"))
                       << "\n\n";
         }
-        std::cout << "Time = " << timeName << "\n    mesh not changed.\n";
+        if (!esiLog) {
+            // OpenFOAM 13/14: the run time is the start time, directory or
+            // not, printed with its unit.
+            if (timeName == "constant") timeName = startTimeOf(control, caseDir).name;
+            // OpenFOAM 13 and 14 warn first that topoSet is deprecated, and log
+            // systemDictIO's path: the -dict text (plus topoSetDict when it
+            // names a directory), else topoSetDict.
+            std::string logged = "topoSetDict";
+            if (!dictArg.empty()) {
+                const fs::path given(dictArg);
+                logged = fs::is_directory(given.is_absolute() ? given : fs::path(caseDir) / given)
+                             ? (given / "topoSetDict").string()
+                             : dictArg;
+            }
+            std::cout << io::foamWarningHead()
+                      << "\ntopoSet has been superseded by createZones and is now deprecated.\n\n";
+            std::cout << "Create time\n\nCreate mesh " << (region.empty() ? std::string() : region + " ")
+                      << "for time = " << timeName << "\n\nReading \"" << logged
+                      << "\"\n\nTime = " << timeName << "s\n    mesh not changed.\n";
+        } else {
+            std::cout << "Time = " << timeName << "\n    mesh not changed.\n";
+        }
         const io::TokenList& toks = dict.lookupStream("actions");
         // The actions: a list of dictionaries.
         std::vector<io::Dictionary> actions;
@@ -368,6 +419,10 @@ int runTopoSet(const std::vector<std::string>& argv) {
             const std::string name = ad.get<std::string>("name");
             const std::string type = ad.get<std::string>("type");
             std::string action = ad.get<std::string>("action");
+            // OpenFOAM 13/14 name it "delete" only: "subtract" fails there.
+            if (action == "subtract" && io::foundationDialect())
+                throw std::runtime_error(where + ": subtract not found in table.  Valid entries: clear invert remove "
+                                                 "list subset new delete add (OpenFOAM 13/14 name it delete)");
             if (action == "delete") action = "subtract";
             const SetType st = setType(type, where);
             const std::size_t n = static_cast<std::size_t>(st.kind == SetKind::cell   ? mesh.nCells
@@ -398,7 +453,8 @@ int runTopoSet(const std::vector<std::string>& argv) {
             std::vector<char> in(n, 0), flip(n, 0);
             // v2412 writes a set in hash order: model the table (created
             // with 16384 buckets by new and clear).
-            const bool hashOrder = !st.zone && !io::foundationDialect() && io::esiVersion() >= 2412;
+            // (OpenFOAM 13/14: topoSet::New(..., 10000), also 16384 buckets.)
+            const bool hashOrder = !st.zone && (io::foundationDialect() || io::esiVersion() >= 2412);
             LabelHashModel hash(16384);
             // The order a source inserts its labels in (ascending unless set).
             std::vector<label> sourceOrder;
@@ -457,6 +513,7 @@ int runTopoSet(const std::vector<std::string>& argv) {
                         source == "setsToFaceZone")
                         zoneSetOrder = walked;
                     if (io::esiVersion() >= 2412) line = esi2412Message(line);
+                    if (io::foundationDialect()) line = foundation13Message(line);
                     std::cout << "    " << line << "\n";
                     for (const auto& w : warnings) std::cout << "--> VelaCFD Warning:\n    " << w << "\n";
                 } else {
@@ -483,6 +540,7 @@ int runTopoSet(const std::vector<std::string>& argv) {
                     }
                     if (action == "subtract") line = removingMessage(source, line);
                     if (io::esiVersion() >= 2412) line = esi2412Message(line);
+                    if (io::foundationDialect()) line = foundation13Message(line);
                     for (std::size_t pos = 0; (pos = line.find('\n', pos)) != std::string::npos; pos += 5)
                         line.replace(pos, 1, "\n    ");
                     std::cout << "    " << line << "\n";
@@ -547,6 +605,14 @@ int runTopoSet(const std::vector<std::string>& argv) {
                 for (label l : sourceOrder)
                     if (in[static_cast<std::size_t>(l)]) hash.insert(l);
                 for (label l : labels) hash.insert(l);
+                // OpenFOAM 13/14 pointSet::sync (after new, add and delete)
+                // moves the points into a new table sized to the set,
+                // inserted in point order.
+                if (io::foundationDialect() && st.kind == SetKind::point &&
+                    (action == "new" || action == "add" || action == "subtract")) {
+                    hash = LabelHashModel(static_cast<label>(labels.size()));
+                    for (label l : labels) hash.insert(l);
+                }
                 writeSetFile(setsDir, setsLocation, st.setClass, name, hash.keys(), wo);
             } else if (!zoneSetOrder.empty()) {
                 std::vector<label> ordered;
@@ -570,7 +636,7 @@ int runTopoSet(const std::vector<std::string>& argv) {
                                pmLocation);
             }
         }
-        std::cout << (esiLog ? "\nEnd\n\n" : "\nEnd\n");
+        std::cout << (esiLog ? "\nEnd\n\n" : "End\n\n");
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela topoSet):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

@@ -91,7 +91,7 @@ InterCondensatingEvaporatingSolver::InterCondensatingEvaporatingSolver(const std
     if (case_.hasField("rho", startTimeName_)) {
         rhoData_ = case_.readField("rho", startTimeName_);
         const auto r = makeVolField<scalar>(ctx, rhoData_);
-        rho_->internal().assign(r.internalToHost());
+        rho_->setInternal(r.internalToHost());
         rho_->boundary().assign(r.boundaryToHost());
         rho0_ = rho_->internal().clone();
     }

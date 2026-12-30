@@ -1,0 +1,1 @@
+- `checkMesh -parallel` (plain and `-noTopology`) reports what OpenFOAM's decomposed checkMesh does: the whole mesh, with points, faces, patch points and openness summed over the processors and the per-version patch section, instead of processor 0's report.

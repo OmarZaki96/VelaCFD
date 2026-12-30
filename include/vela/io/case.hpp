@@ -123,6 +123,11 @@ bool foundation14Case();
 // utility starts: 14 for OpenFOAM 14 cases; 0 otherwise).
 void setFoundationVersion(int version);
 int foundationVersion();
+// The head of an OpenFOAM warning: OpenFOAM 14 writes "Warning:" (no space
+// before the colon), earlier releases and ESI "Warning :".
+inline const char* foamWarningHead() {
+    return foundationVersion() >= 14 ? "--> FOAM Warning: " : "--> FOAM Warning : ";
+}
 // Decomposing or reconstructing utilities keep OpenFOAM 14's atmospheric
 // boundary layer patch conditions as written (with their profile as the
 // value) instead of reading them as the solver's equivalent conditions.

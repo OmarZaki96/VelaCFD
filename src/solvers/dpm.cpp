@@ -718,14 +718,18 @@ std::unique_ptr<fv::fvVectorMatrix> DPMSolver::assembleUcEqn(bool finalOuter) {
         *M += S;
     }
     const double relax = fv::relaxFactor(case_.fvSolution(), "equations", U.name(), finalOuter);
-    if (relax > 0) M->relax(static_cast<scalar>(relax));
-    if (of13_) return M;  // the drag enters the predictor and corrector
-    // == (1/rhoc)*cloudSU (its source moved to cloudVolSUSu): diag -= cloud diag.
+    if (of13_) {
+        if (relax > 0) M->relax(static_cast<scalar>(relax));
+        return M;  // the drag enters the predictor and corrector
+    }
+    // == (1/rhoc)*cloudSU (its source moved to cloudVolSUSu): diag -= cloud
+    // diag, before UcEqn.relax() (OpenFOAM relaxes the whole equation).
     {
         scalar* D = M->ldu().diag().data();
         const scalar* cd = cloudDiag_.data();
         parallel_for(nc, VELA_LAMBDA(label c) { D[c] -= cd[c]; });
     }
+    if (relax > 0) M->relax(static_cast<scalar>(relax));
 
     // rAUc, rAUcf ("Dp") and phicForces = flux(rAUc cloudVolSUSu/rhoc) + rAUcf (g & Sf).
     rAUc_ = std::make_unique<fv::volScalarField>(ctx, "rAUc", scalar(0), "zeroGradient");
@@ -909,11 +913,33 @@ void DPMSolver::correctPressureDPM(fv::fvVectorMatrix& UcEqn, bool finalInner) {
             scalar* out = phi_->values().data();
             parallel_for(nf, VELA_LAMBDA(label f) { out[f] = v.active(f) != 0 ? a[f] - b[f] / af[f] : scalar(0); });
         }
-        // Uc = HbyA + rAUc reconstruct((phicForces - flux/alphacf)/rAUcf)
+        // p.relax(): the field relaxation factor of p (pFinal in the final
+        // outer corrector), from the value at the outer corrector's start.
+        {
+            const double alpha = fv::relaxFactor(case_.fvSolution(), "fields", pName, finalOuter_);
+            if (alpha >= 0 && alpha != 1 && pPrev_.size() == p.internal().size()) {
+                const scalar a = static_cast<scalar>(alpha);
+                const auto blend = [a](Array<scalar>& x, const Array<scalar>& x0) {
+                    scalar* px = x.data();
+                    const scalar* p0 = x0.data();
+                    parallel_for(x.size(), VELA_LAMBDA(label i) { px[i] = p0[i] + a * (px[i] - p0[i]); });
+                };
+                blend(p.internal(), pPrev_);
+                if (pPrevB_.size() == p.boundary().size()) {
+                    blend(p.boundary(), pPrevB_);
+                    p.evaluateCoupled();
+                } else {
+                    p.correctBoundaryConditions();
+                }
+            }
+        }
+        // Uc = HbyA + rAUc reconstruct((phicForces - flux/alphacf)/rAUcf):
+        // OpenFOAM evaluates pEqn.flux() again here, from the RELAXED p.
+        const auto flU = pEqn.flux();
         fv::surfaceScalarField q(ctx, "q", scalar(0));
         {
             const scalar* pf = phicForces.values().data();
-            const scalar* b = fl.values().data();
+            const scalar* b = flU.values().data();
             const scalar* af = alphacf.values().data();
             const scalar* rf = rAUcf.values().data();
             scalar* qo = q.values().data();
@@ -1322,6 +1348,9 @@ void DPMSolver::step() {
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
+        finalOuter_ = final;
+        pPrev_ = p_->internal().clone();
+        pPrevB_ = p_->boundary().clone();
         updateNuEff();
         auto UcEqn = assembleUcEqn(final);
         if (of13_) {

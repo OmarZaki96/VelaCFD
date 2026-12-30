@@ -33,6 +33,7 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/compressible_inter.hpp"
 #include "vela/solvers/inter_iso.hpp"
 #include "vela/solvers/mppic_inter.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
@@ -1239,7 +1240,17 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
         std::optional<fv::surfaceScalarField> a1r;
         if (relFlux) a1r.emplace(fv::fvc::interpolate(mflux2, alpha1, alpharScheme.interp, gradA1));
         std::unique_ptr<fv::volScalarField> alphaCN;
-        if (oc > 0) {
+        // OpenFOAM v1912's VoF alphaEqn (interFoam, overInterDyMFoam,
+        // compressibleInterFoam, MPPICInterFoam) always convects the blend
+        // cnCoeff*alpha1 + (1 - cnCoeff)*alpha1.oldTime(), also under Euler:
+        // a temporary with calculated patches, whose limiter gradient takes
+        // the scheme named after the expression (so the default, not
+        // grad(alpha1)).
+        const bool v1912Blend = !io::v2412Dialect() && !io::foundationDialect() && !foundationCompression_ &&
+                                (typeid(*this) == typeid(InterSolver) || typeid(*this) == typeid(OverInterSolver) ||
+                                 dynamic_cast<const CompressibleInterSolver*>(this) != nullptr ||
+                                 dynamic_cast<const MPPICInterSolver*>(this) != nullptr);
+        if (oc > 0 || v1912Blend) {
             // cnCoeff alpha1 + (1 - cnCoeff) alpha1.oldTime()
             alphaCN = std::make_unique<fv::volScalarField>(calcField(ctx, "alphaCN"));
             const scalar w = cnCoeff;
@@ -1249,8 +1260,14 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
             const scalar* ab = alpha1.boundary().data();
             const scalar* a0 = alphaOld_.data();
             const scalar* a0b = alphaOldB_.data();
-            parallel_for(nc, VELA_LAMBDA(label c) { oi[c] = w * ai[c] + (scalar(1) - w) * a0[c]; });
-            parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = w * ab[b] + (scalar(1) - w) * a0b[b]; });
+            if (oc > 0) {
+                parallel_for(nc, VELA_LAMBDA(label c) { oi[c] = w * ai[c] + (scalar(1) - w) * a0[c]; });
+                parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = w * ab[b] + (scalar(1) - w) * a0b[b]; });
+            } else {
+                // 1*alpha1 + 0*alpha1.oldTime() is alpha1 itself.
+                parallel_for(nc, VELA_LAMBDA(label c) { oi[c] = ai[c]; });
+                parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = ab[b]; });
+            }
             if (ctx.nGhosts() > 0) alphaCN->updateGhosts();
         }
         const fv::volScalarField& alphaI = alphaCN ? *alphaCN : alpha1;
@@ -1307,7 +1324,20 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
             const bool cnBlend = !(io::v2412Dialect() && !io::foundationDialect() &&
                                    dynamic_cast<const MPPICInterSolver*>(this) == nullptr);
             const fv::surfaceScalarField& phiU = cnBlend ? phiCN : phi;
-            const auto a1f = fv::fvc::interpolate(phiU, cnBlend ? alphaI : alpha1, alphaScheme.interp, gradA1);
+            fv::GradScheme gradBlend = gradA1;
+            if (v1912Blend) {
+                // Foam::name(scalar): six significant digits.
+                const auto nm = [](scalar x) {
+                    std::ostringstream os;
+                    os << x;
+                    return os.str();
+                };
+                const std::string a = alpha1.name();
+                gradBlend = schemes_.grad("grad(((" + nm(cnCoeff) + "*" + a + ")+(" + nm(scalar(1) - cnCoeff) + "*" +
+                                          a + "_0)))");
+            }
+            const auto a1f = fv::fvc::interpolate(phiU, cnBlend ? alphaI : alpha1, alphaScheme.interp,
+                                                  v1912Blend ? gradBlend : gradA1);
             scalar* o = alphaPhiUn.values().data();
             const scalar* ph = phiU.values().data();
             const scalar* af = a1f.values().data();
