@@ -11298,6 +11298,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             cellCellRays(g, neiLevel, neiCc, cTest, cs, ce, cMin);
                             std::vector<std::vector<Vec3> > cellN(static_cast<std::size_t>(mesh.nCells));
                             std::vector<std::vector<label> > cellL(static_cast<std::size_t>(mesh.nCells));
+                            std::vector<std::vector<Vec3> > cellP(static_cast<std::size_t>(mesh.nCells));
                             for (std::size_t i = 0; i < cTest.size(); ++i) {
                                 std::vector<Vec3> fn;
                                 std::vector<label> fl;
@@ -11333,9 +11334,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                         if (u.y != v.y) return u.y < v.y;
                                         return u.z < v.z;
                                     });
-                                    std::vector<Vec3> sn(fn.size());
-                                    for (std::size_t k = 0; k < ord.size(); ++k) sn[k] = fn[ord[k]];
+                                    std::vector<Vec3> sn(fn.size()), sp(fp.size());
+                                    for (std::size_t k = 0; k < ord.size(); ++k) {
+                                        sn[k] = fn[ord[k]];
+                                        sp[k] = fp[ord[k]];
+                                    }
                                     fn.swap(sn);
+                                    fp.swap(sp);
                                     for (std::size_t k = 0; k < ord.size(); ++k) fl[k] = fl[ord[k]];
                                 }
                                 const label f = cTest[i];
@@ -11344,12 +11349,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     if (fl[k] > cl[static_cast<std::size_t>(own)]) {
                                         cellN[static_cast<std::size_t>(own)].push_back(fn[k]);
                                         cellL[static_cast<std::size_t>(own)].push_back(fl[k]);
+                                        cellP[static_cast<std::size_t>(own)].push_back(fp[k]);
                                     }
                                     if (f < mesh.nInternalFaces()) {
                                         const label nei = mesh.neighbour[static_cast<std::size_t>(f)];
                                         if (fl[k] > cl[static_cast<std::size_t>(nei)]) {
                                             cellN[static_cast<std::size_t>(nei)].push_back(fn[k]);
                                             cellL[static_cast<std::size_t>(nei)].push_back(fl[k]);
+                                            cellP[static_cast<std::size_t>(nei)].push_back(fp[k]);
                                         }
                                     }
                                 }
@@ -11361,12 +11368,43 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     ++nCurv;
                                 }
                             };
+                            // meshRefinement::highCurvature: with curvature
+                            // levels (v2412 curvatureLevel on any surface) also
+                            // a radius of curvature below the cell size.
+                            const bool hasCurvLevels = curvMaxLevel > 0;
+                            const double level0 = hexPtr->level0Edge();
+                            auto cellSizeAt = [&](label lev) {
+                                return hasCurvLevels ? level0 / std::pow(2.0, static_cast<double>(lev)) : 0.0;
+                            };
+                            auto normalIntersect = [](const Vec3& o, Vec3 n, const Vec3& pnt, const Vec3& dir) {
+                                // plane(o, n).normalIntersect(pnt, dir)
+                                const double mn = std::sqrt(dotV(n, n));
+                                n = Vec3{n.x / mn, n.y / mn, n.z / mn};
+                                double denom = dotV(dir, n);
+                                denom = denom >= 0 ? denom + fk::vSmall() : denom - fk::vSmall();
+                                return dotV(o - pnt, n) / denom;
+                            };
+                            auto highCurv = [&](double lengthScale, const Vec3& p0, const Vec3& n0, const Vec3& p1,
+                                                const Vec3& n1) {
+                                const double cosAngle = dotV(n0, n1);
+                                if (cosAngle < curvature) return true;
+                                if (cosAngle > 1 - 1e-6) return false;
+                                if (lengthScale > fk::small()) {
+                                    const Vec3 axis = crossV(n0, n1);
+                                    const double r1 = normalIntersect(p0, crossV(n0, axis), p1, n1);
+                                    const double r0 = normalIntersect(p1, crossV(n1, axis), p0, n0);
+                                    return 0.5 * (std::abs(r1) + std::abs(r0)) < lengthScale;
+                                }
+                                return false;
+                            };
                             for (label c = 0; c < mesh.nCells; ++c) {
                                 const auto& nn = cellN[static_cast<std::size_t>(c)];
                                 const auto& ll = cellL[static_cast<std::size_t>(c)];
+                                const auto& pp = cellP[static_cast<std::size_t>(c)];
+                                const double cs = cellSizeAt(cl[static_cast<std::size_t>(c)]);
                                 for (std::size_t i = 0; i < nn.size(); ++i)
                                     for (std::size_t j = i + 1; j < nn.size(); ++j)
-                                        if (dotV(nn[i], nn[j]) < curvature &&
+                                        if (highCurv(cs, pp[i], nn[i], pp[j], nn[j]) &&
                                             cl[static_cast<std::size_t>(c)] < std::max(ll[i], ll[j]))
                                             mark(c);
                             }
@@ -11388,9 +11426,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 const auto& on = cellN[static_cast<std::size_t>(own)];
                                 const auto& nn = cellN[static_cast<std::size_t>(nei)];
                                 if (countMatches(on, nn) == on.size() || countMatches(nn, on) == nn.size()) continue;
+                                const auto& op = cellP[static_cast<std::size_t>(own)];
+                                const auto& np = cellP[static_cast<std::size_t>(nei)];
+                                const double cs = cellSizeAt(std::min(cl[static_cast<std::size_t>(own)],
+                                                                      cl[static_cast<std::size_t>(nei)]));
                                 for (std::size_t i = 0; i < on.size(); ++i)
                                     for (std::size_t j = 0; j < nn.size(); ++j)
-                                        if (dotV(on[i], nn[j]) < curvature) {
+                                        if (highCurv(cs, op[i], on[i], np[j], nn[j])) {
                                             if (cl[static_cast<std::size_t>(own)] <
                                                 cellL[static_cast<std::size_t>(own)][i])
                                                 mark(own);
@@ -11408,10 +11450,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     if (snappy_par::patchNeighbour(mesh, pi) < 0) continue;
                                     const Patch& pt = mesh.patches[pi];
                                     for (label f = pt.start; f < pt.start + pt.size; ++f) {
-                                        const auto& on =
-                                            cellN[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+                                        const label o = mesh.owner[static_cast<std::size_t>(f)];
+                                        const auto& on = cellN[static_cast<std::size_t>(o)];
+                                        const auto& op = cellP[static_cast<std::size_t>(o)];
                                         send[pi].push_back(static_cast<double>(on.size()));
-                                        for (const Vec3& v : on) send[pi].insert(send[pi].end(), {v.x, v.y, v.z});
+                                        for (std::size_t k = 0; k < on.size(); ++k)
+                                            send[pi].insert(send[pi].end(), {on[k].x, on[k].y, on[k].z, op[k].x,
+                                                                             op[k].y, op[k].z});
                                     }
                                 }
                                 const auto recv = snappy_par::swapPatchData(mesh, send);
@@ -11421,16 +11466,22 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     std::size_t at = 0;
                                     for (label f = pt.start; f < pt.start + pt.size; ++f) {
                                         const auto n = static_cast<std::size_t>(recv[pi][at++]);
-                                        std::vector<Vec3> nn(n);
-                                        for (std::size_t k = 0; k < n; ++k, at += 3)
+                                        std::vector<Vec3> nn(n), np(n);
+                                        for (std::size_t k = 0; k < n; ++k, at += 6) {
                                             nn[k] = Vec3{recv[pi][at], recv[pi][at + 1], recv[pi][at + 2]};
+                                            np[k] = Vec3{recv[pi][at + 3], recv[pi][at + 4], recv[pi][at + 5]};
+                                        }
                                         const label own = mesh.owner[static_cast<std::size_t>(f)];
                                         const auto& on = cellN[static_cast<std::size_t>(own)];
+                                        const auto& op = cellP[static_cast<std::size_t>(own)];
                                         if (countMatches(on, nn) == on.size() || countMatches(nn, on) == nn.size())
                                             continue;
+                                        const double cs = cellSizeAt(std::min(
+                                            cl[static_cast<std::size_t>(own)],
+                                            neiLevel[static_cast<std::size_t>(f - mesh.nInternalFaces())]));
                                         for (std::size_t i = 0; i < on.size(); ++i)
                                             for (std::size_t j = 0; j < nn.size(); ++j)
-                                                if (dotV(on[i], nn[j]) < curvature &&
+                                                if (highCurv(cs, op[i], on[i], np[j], nn[j]) &&
                                                     cl[static_cast<std::size_t>(own)] <
                                                         cellL[static_cast<std::size_t>(own)][i])
                                                     mark(own);
