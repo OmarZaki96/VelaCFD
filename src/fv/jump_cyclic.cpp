@@ -287,7 +287,17 @@ JumpCyclicPatchField::JumpCyclicPatchField(const FvContext& ctx, label patchi, c
             }
             break;
         case Kind::fanPressureJump:
-            if (d.found("jump")) d.lookupStream("jump");
+            // OpenFOAM 13/14 (fixedJump with jumpRequired): the owner reads
+            // the jump it wrote, which the first step of a restart uses
+            // until the fan curve updates it.
+            if (owner_ && d.found("jump")) {
+                std::vector<scalar> j = readPatchValues<scalar>(d, "jump", nFaces_);
+                if (j.size() == 1) j.assign(static_cast<std::size_t>(nFaces_), j[0]);
+                jump_.assign(j);
+                updateNeighbourJump();
+            } else if (d.found("jump")) {
+                d.lookupStream("jump");
+            }
             if (owner_) {
                 phiName_ = d.getOrDefault<std::string>("phi", "phi");
                 rhoName_ = d.getOrDefault<std::string>("rho", "rho");
@@ -501,6 +511,10 @@ std::string listText(const std::vector<double>& v) {
 }  // namespace
 
 std::vector<std::pair<std::string, std::string>> JumpCyclicPatchField::stateEntries() const {
+    if (owner_ && kind_ == Kind::fanPressureJump) {
+        const std::vector<scalar> j = deviceRange(jump_.data(), nFaces_);
+        return {{"jump", listText(std::vector<double>(j.begin(), j.end()))}};
+    }
     if (!owner_ || relax_ <= 0) return {};
     const std::vector<scalar> j = deviceRange(jump_.data(), nFaces_);
     return {{"jump", listText(std::vector<double>(j.begin(), j.end()))}, {"jump0", listText(jump0_)}};

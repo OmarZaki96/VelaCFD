@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 `fanPressureJump`: the owner reads the jump written at the restart time and Vela writes the current jump, as OpenFOAM does. Before, a restart started from the initial jump (TJunctionFan U 7% off after a restart).
