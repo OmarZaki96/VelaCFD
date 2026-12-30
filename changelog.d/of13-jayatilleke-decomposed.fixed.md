@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 cases with `compressible::alphatJayatillekeWallFunction` no longer stop with an MPI error in decomposed runs when a process has no faces on one of those walls (the laminar viscosity exchange is now done by every process, once per update).
