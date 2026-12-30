@@ -410,9 +410,15 @@ reproduces v1912's decomposed forms, so the k-epsilon and SST cases
 With an epsilonWallFunction, epsilon's processor values stay those of its
 last solve while the wall function changes the wall cells, so the epsilon
 equation's convection limiter and gradients see the old ones (VelaCFD
-keeps those ghost values, VolField::freezeGhosts, until the solve; the
-k-epsilon family of v1912 models, not the OpenFOAM 13 ones);
-`VELA_PROCESSOR_V1912=0` keeps the fresh values. OpenFOAM's pitzDaily
+keeps those ghost values, VolField::freezeGhosts, until the solve). This
+holds for the k-epsilon family in v1912, OpenFOAM 13 and OpenFOAM 14 cases,
+not in v2412, which evaluates its coupled patches after the wall function.
+So a decomposed k-epsilon or SST run with wall functions on walls that
+touch the processor cut follows OpenFOAM's decomposed run, not the serial
+one (the OpenFOAM 14 impeller on 2 processors: 4e-7 in epsilon after one
+step; a sheared step on 2 processors: 1e-2). Set `VELA_PROCESSOR_V1912=0`
+to keep the fresh values, which gives the serial run's results to
+round-off on any decomposition. OpenFOAM's pitzDaily
 k-epsilon on 4 processors ends 1e-3 in k from its serial run, VelaCFD's
 decomposed run 2e-9 from OpenFOAM's. In v1912 F1's value on
 a processor patch takes the processor face's own wall distance (meshWave's
