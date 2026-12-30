@@ -614,7 +614,27 @@ rm -rf "$WORK/reference-of14"; mkdir -p "$r/polyMesh"
 for f in $NAMES14; do gunzip -c "$REF/of14/$f.gz" > "$r/$f"; done
 gunzip -c "$REF/of14/movedPoints.gz" > "$r/polyMesh/points"
 setUp "$WORK/of14" 15 of14
+# Retest-only variants (GPU triage): nofunc drops the function objects,
+# noext the exterior weights (judged against a stored CPU run).
+case "${VELA_FB14_VARIANT:-}" in
+    nofunc) python3 - "$WORK/of14/system/controlDict" <<'PY'
+import re, sys
+p = sys.argv[1]; s = open(p).read(); i = s.index("\nfunctions\n")
+d = 0
+for j in range(s.index("{", i), len(s)):
+    d += {"{": 1, "}": -1}.get(s[j], 0)
+    if d == 0: break
+open(p, "w").write(s[:i] + s[j + 1:])
+PY
+        DATS14="" ;;
+    noext) sed -i '/exterior {/d' "$WORK/of14/constant/dynamicMeshDict"
+        for f in $NAMES14; do gunzip -c "$HERE/data/of13FloatingBody_noextCPU/$f.gz" > "$r/$f"; done
+        gunzip -c "$HERE/data/of13FloatingBody_noextCPU/movedPoints.gz" > "$r/polyMesh/points" ;;
+esac
 runVela "$WORK/of14"
+[ -n "${VELA_FB14_VARIANT:-}" ] && { python3 "$FIELDS" "$WORK/of14/$END" "$r" "$TOL" $NAMES14 &&
+    comparePoints "$WORK/of14/$END/polyMesh/points" "$r/polyMesh/points" &&
+    echo "PASS variant $VELA_FB14_VARIANT" || echo "FAIL variant $VELA_FB14_VARIANT"; exit 0; }
 # shellcheck disable=SC2086
 if python3 "$FIELDS" "$WORK/of14/$END" "$r" "$TOL" $NAMES14 &&
     comparePoints "$WORK/of14/$END/polyMesh/points" "$r/polyMesh/points" &&
