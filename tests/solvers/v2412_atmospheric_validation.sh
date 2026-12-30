@@ -21,6 +21,9 @@
 # (Froude and variableScaling) and kOmegaSST with one (variableScaling).
 # Fields within 1e-9 of their largest reference value, the disk tables
 # within 1e-9 of each row's largest value.
+# The kEpsilon case also runs decomposed (simple 5 1 1: each disk and its
+# monitor points on other processes; reconstructPar), against v2412's
+# decomposed run.
 # Must-fail control: the first disk's Ct 0.58 -> 0.59 must FAIL.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
@@ -194,6 +197,13 @@ $(abl)" "type omegaWallFunction; kappa 0.4; Cmu 0.09; value uniform 0.1;" "type 
     fi
 }
 
+decomposeDict() {
+    { header dictionary decomposeParDict
+      echo "numberOfSubdomains 5; method simple; coeffs { n (5 1 1); }"; } > "$1/system/decomposeParDict"
+    # (decomposePar reads the inlet conditions with their library)
+    echo "libs (atmosphericModels);" >> "$1/system/controlDict"
+}
+
 fieldsOf() { [ "$1" = kEpsilon ] && echo "U p k epsilon nut" || echo "U p k omega nut"; }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
@@ -207,6 +217,15 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         for f in $(fieldsOf $model); do cp "$of/$END/$f" "$REF/$model/$END/"; done
         cp -r "$of/postProcessing" "$REF/$model/"
     done
+    of=$WORK/of_par
+    makeCase "$of" kEpsilon 0.58
+    decomposeDict "$of"
+    (cd "$of" && blockMesh > log.blockMesh 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+        mpirun --oversubscribe -np 5 simpleFoam -parallel > log.run 2>&1 && reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+        { echo "OpenFOAM v2412 failed (see $of)"; exit 1; }
+    mkdir -p "$REF/kEpsilonPar/$END"
+    for f in $(fieldsOf kEpsilon); do cp "$of/$END/$f" "$REF/kEpsilonPar/$END/"; done
+    cp -r "$of/postProcessing" "$REF/kEpsilonPar/"
     echo "references written to $REF"
     exit 0
 fi
@@ -217,14 +236,23 @@ runCase() {
     (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" -case . "$@" > log.run 2>&1) ||
         { echo "vela failed in $c"; tail -20 "$c/log.run"; return 1; }
 }
+runPar() {
+    local c=$1
+    decomposeDict "$c"
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+        "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        ${MPIRUN:-mpirun --oversubscribe} -np 5 "$BUILD/vela" -case . -parallel -strict > log.run 2>&1 &&
+        "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+        { echo "vela failed in $c"; tail -20 "$c/log.run"; return 1; }
+}
 fail=0
-for model in kEpsilon kOmegaSST; do
+for model in kEpsilon kOmegaSST kEpsilonPar; do
     c=$WORK/$model
-    makeCase "$c" $model 0.58
-    if runCase "$c" -strict; then
+    makeCase "$c" ${model%Par} 0.58
+    if if [ "$model" = kEpsilonPar ]; then runPar "$c"; else runCase "$c" -strict; fi; then
         echo "-- $model"
         # shellcheck disable=SC2046
-        python3 "$FIELDS" "$c/$END" "$REF/$model/$END" "$TOL" $(fieldsOf $model) || fail=1
+        python3 "$FIELDS" "$c/$END" "$REF/$model/$END" "$TOL" $(fieldsOf ${model%Par}) || fail=1
         python3 - "$c" "$REF/$model" "$TOL" <<'PY' || fail=1
 import re, sys
 from pathlib import Path

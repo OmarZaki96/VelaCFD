@@ -103,8 +103,10 @@ std::vector<Zone> readZones(const std::string& path, const char* labelsKey) {
         if (z.type.empty()) {
             const std::string k = labelsKey;
             z.type = k == "cellLabels" ? "cellZone" : k == "faceLabels" ? "faceZone" : "pointZone";
-            if (z.type == "faceZone") z.oriented = d.found("flipMap");
         }
+        // (OpenFOAM 13 ignores a `type` entry: a zone given one keeps no
+        // orientation without a flipMap either.)
+        if (z.type == "faceZone") z.oriented = d.found("flipMap");
         zones.push_back(std::move(z));
     }
     return zones;
@@ -1120,6 +1122,12 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
                         s += ")\n;\n";
                         continue;
                     }
+                }
+                // (A line marked \x01 is written unindented: the long
+                // form of a list in a patch entry, e.g. a v2412 scale table.)
+                if (!line.empty() && line[0] == '\x01') {
+                    s += line.substr(1) + "\n";
+                    continue;
                 }
                 s += "        " + line + "\n";
             }

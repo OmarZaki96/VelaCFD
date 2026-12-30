@@ -212,11 +212,17 @@ struct ResumeState {
 
 // Options of the pressure corrector shared by SIMPLE and PIMPLE.
 struct PressureCorrectorOptions {
+    // Called once the corrector has read all it needs from UEqn (A, H, H1),
+    // before the pressure solve; UEqn must not be used after it.
+    std::function<void()> releaseUEqn;
     bool consistent = false;  // SIMPLEC
     bool transient = false;   // pimpleFoam form (ddtCorr, rAtU limiter)
     label nNonOrthCorr = 0;
     bool finalOuter = true;      // last outer (PIMPLE) iteration
     bool finalCorrector = true;  // last PISO corrector of the outer iteration
+    // v2412 transient solverInfo residual fields: first outer iteration and
+    // first PISO corrector (pimpleControl's firstIteration flag).
+    bool firstIterFlag = false;
     // p_rgh corrector: adjustPhi when the pressure has no fixed level
     // (interFoam and buoyantBoussinesqSimpleFoam do, buoyantBoussinesqPimpleFoam
     // does not).
@@ -1337,6 +1343,8 @@ private:
     // each step from the local Courant number (setRDeltaT.C).
     bool lts_ = false;
     long long ltsStartIndex_ = 0;
+    // v2412: the firstIteration flag is kept for solverInfo residual fields.
+    bool residualFlagTracked_ = false;
     std::unique_ptr<fv::volScalarField> rDeltaT_;
 
 public:

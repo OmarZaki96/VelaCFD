@@ -138,3 +138,19 @@ Created cellSet c11
     Loading cellSet c2 to delimit search region.
     Found location (1.93 0.93 0.43) in cell 511 on processor 0 in global region 0 out of 2 regions.
     cellSet c11 now size 0
+Created cellSet c12
+    Applying source searchableSurfaceToCell
+    Adding cells enclosed by surface 'more' (type: searchableCylinder) ...
+    cellSet c12 now size 128
+Created cellSet c13
+    Applying source searchableSurfaceToCell
+    Adding cells enclosed by surface 'more' (type: searchableSphere) ...
+    cellSet c13 now size 84
+Created cellSet c14
+    Applying source searchableSurfaceToCell
+    Adding cells enclosed by surface 'more' (type: searchableBox) ...
+    cellSet c14 now size 128
+Read set cellSet c14 size:128
+    Applying source searchableSurfaceToCell
+    Removing cells enclosed by surface 'holes' (type: searchableSphere) ...
+    cellSet c14 now size 112

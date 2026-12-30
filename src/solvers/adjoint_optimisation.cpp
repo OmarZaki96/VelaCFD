@@ -3350,8 +3350,10 @@ int AdjointOptimisationSolver::run() {
         if (adjointInactive_) {
             // adjointSolver::computeObjectiveSensitivities, then the solver's
             // dictionary (only) at a write time.
-            if (!noSensitivities_) computeSensitivities();
-            else markNoSensitivities(k);
+            if (!noSensitivities_)
+                computeSensitivities();
+            else
+                markNoSensitivities(k);
             if (time_->writeTime()) writeUniformV2412(true);
             continue;
         }
@@ -3383,8 +3385,10 @@ int AdjointOptimisationSolver::run() {
         // v2412 computes each adjoint solver's sensitivities right after
         // its solution (written at that time).
         if (v2412Layout_) {
-            if (!noSensitivities_) computeSensitivities();
-            else markNoSensitivities(k);
+            if (!noSensitivities_)
+                computeSensitivities();
+            else
+                markNoSensitivities(k);
             writeUniformV2412();
         }
     }

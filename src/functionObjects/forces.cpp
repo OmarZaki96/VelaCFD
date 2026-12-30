@@ -313,9 +313,6 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
         }
     }
     writeFields_ = dict.getOrDefault<bool>("writeFields", false);
-    if (writeFields_ && parallel::nRanks() > 1) {
-        io::refuse("functionObjects", "functions/" + name_ + ": writeFields in decomposed runs");
-    }
     createFields();
     for (auto& v : force_) v.assign(static_cast<std::size_t>(nBin_), Vec3{});
     for (auto& v : moment_) v.assign(static_cast<std::size_t>(nBin_), Vec3{});
@@ -514,8 +511,8 @@ void Forces::attachMesh() {
 // surfaces) can sample them. Made again after a topology change.
 void Forces::createFields() {
     if (!writeFields_) return;
-    forceField_ = std::make_unique<fv::volVectorField>(host_.context(), name_ + ":force", Vec3{}, "calculated");
-    momentField_ = std::make_unique<fv::volVectorField>(host_.context(), name_ + ":moment", Vec3{}, "calculated");
+    forceField_ = std::make_unique<fv::volVectorField>(host_.context(), scopedName("force"), Vec3{}, "calculated");
+    momentField_ = std::make_unique<fv::volVectorField>(host_.context(), scopedName("moment"), Vec3{}, "calculated");
     forceDims_ = solvers::dimensions(1, 1, -2);
     momentDims_ = solvers::dimensions(1, 2, -2);
     publish(*forceField_, &forceDims_);
@@ -1240,9 +1237,9 @@ void Forces::write() {
     if (!writeFields_ || fieldForceCells_.empty()) return;
     if (!coeffs_) {
         writeField(
-            vectorFieldData(name_ + ":force", fieldForceCells_, fieldForceFaces_, solvers::dimensions(1, 1, -2)));
+            vectorFieldData(scopedName("force"), fieldForceCells_, fieldForceFaces_, solvers::dimensions(1, 1, -2)));
         writeField(
-            vectorFieldData(name_ + ":moment", fieldMomentCells_, fieldMomentFaces_, solvers::dimensions(1, 2, -2)));
+            vectorFieldData(scopedName("moment"), fieldMomentCells_, fieldMomentFaces_, solvers::dimensions(1, 2, -2)));
         return;
     }
     const scalar pDyn = scalar(0.5) * rhoInf_ * magUInf_ * magUInf_;
@@ -1251,9 +1248,9 @@ void Forces::write() {
         for (Vec3& x : v) x = x / d;
         return v;
     };
-    writeField(vectorFieldData(name_ + ":forceCoeff", scaled(fieldForceCells_, f0), scaled(fieldForceFaces_, f0),
+    writeField(vectorFieldData(scopedName("forceCoeff"), scaled(fieldForceCells_, f0), scaled(fieldForceFaces_, f0),
                                solvers::dimensions(0, 0, 0)));
-    writeField(vectorFieldData(name_ + ":momentCoeff", scaled(fieldMomentCells_, m0), scaled(fieldMomentFaces_, m0),
+    writeField(vectorFieldData(scopedName("momentCoeff"), scaled(fieldMomentCells_, m0), scaled(fieldMomentFaces_, m0),
                                solvers::dimensions(0, 0, 0)));
 }
 

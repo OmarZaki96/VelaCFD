@@ -1699,6 +1699,18 @@ mixerCase "$WORK/mixerVesselAMI2DPolynomial"
 fd -entry omega -set "polynomial ((1 0) (40 1.5))" "$WORK/mixerVesselAMI2DPolynomial/constant/dynamicMeshDict"
 cases+=("mixerVesselAMI2DPolynomial pimpleFoam velaPimple 0.1 U p phi meshPhi")
 tolerance[mixerVesselAMI2DPolynomial]=1e-9
+# correctPhi solves pcorr with pcorr.select(finalNonOrthogonalIter()): with
+# no non-orthogonal correctors that is pcorrFinal. Here pcorr is loose and
+# pcorrFinal tight, so the solve with the pcorr settings is far off.
+mixerCase "$WORK/mixerVesselAMI2DPcorrFinal"
+for k in p pFinal pcorrFinal; do
+    fd -entry "solvers/$k" -set "{ solver GAMG; smoother GaussSeidel; cacheAgglomeration no; tolerance 1e-12; relTol 0; maxIter 5000; }" \
+        "$WORK/mixerVesselAMI2DPcorrFinal/system/fvSolution"
+done
+fd -entry solvers/pcorr -set "{ solver GAMG; smoother GaussSeidel; cacheAgglomeration no; tolerance 1e-3; relTol 0.5; }" \
+    "$WORK/mixerVesselAMI2DPcorrFinal/system/fvSolution"
+cases+=("mixerVesselAMI2DPcorrFinal pimpleFoam velaPimple 0.1 U p phi meshPhi")
+tolerance[mixerVesselAMI2DPcorrFinal]=1e-9
 # simpleRotor (overPimpleDyMFoam): a rotor mesh turning over a background
 # mesh, coupled by overset interpolation (inverseDistance stencil recomputed
 # every step: holes under the rotor blade, interpolated fringes, donors),
@@ -3705,6 +3717,13 @@ movingParallelGate() {  # name base-case nProcs end
     fd -entry endTime -set "$end" "$c/system/controlDict"
     fd -entry writeControl -set timeStep "$c/system/controlDict"
     fd -entry writeInterval -set 1 "$c/system/controlDict"
+    # Solved to 1e-15: at the base case's 1e-12 the pressure is only fixed to
+    # ~2e-10 (two converged GAMG paths, natural or multicolour Gauss-Seidel,
+    # land up to 2e-10 apart; at 1e-15 both are within 1e-12 of OpenFOAM).
+    for k in p pFinal U UFinal '"pcorr.*"' cellMotionUx; do
+        fd -entry "solvers/$k/tolerance" -set 1e-15 "$c/system/fvSolution"
+    done
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
     printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains %s;\nmethod simple;\nsimpleCoeffs { n (%s 1 1); delta 0.001; }\n' \
         "$n" "$n" > "$c/system/decomposeParDict"
     (cd "$c" && decomposePar > log.decomposePar 2>&1) || { echo "$name: decomposePar failed"; fail=1; return; }

@@ -25,6 +25,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::solvers {
@@ -1590,15 +1591,13 @@ void IcoReactingMultiphaseInterSolver::leeRate(std::size_t mi, const Array<scala
 std::vector<scalar> IcoReactingMultiphaseInterSolver::interfaceAreaV2412(label k, scalar iso, std::vector<char>* cut) {
     // cutCellIso of the point values of alpha_k (volPointInterpolation) at
     // iso: |isoface area|/V in the cut cells.
-    if (parallel::nRanks() > 1)
-        io::refuse("phaseProperties",
-                   "the v2412 interface mass transfer models in decomposed runs are not "
-                   "implemented yet");
     const PolyMesh& pm = polyMeshRef();
     if (!isoCut_) {
         fv::IsoAdvection::Controls c;
         c.v2412 = true;
         isoCut_ = std::make_unique<fv::IsoAdvection>(pm, c);
+        // Decomposed: point values add the copies across processors.
+        if (parallel::nRanks() > 1) isoCut_->setProcessorPatches(parallel::processorPatches(pm, case_.meshExtras()));
         isoCutTimeIndex_ = time_->timeIndex();
     } else if (meshMoving() && isoCutTimeIndex_ != time_->timeIndex()) {
         isoCut_->meshMoved();

@@ -158,6 +158,8 @@ private:
     std::unique_ptr<lagrangian::PointInterpolation> pointInterp_;
     std::unique_ptr<lagrangian::KinematicCloud> cloud_;
     std::unique_ptr<fv::volScalarField> rho_, mu_;
+    // OpenFOAM v2606 divides the parcels' momentum source by rhoInf.
+    scalar sourceScale_ = 1;
     Array<scalar> rhoP_, muP_;
     Array<Vec3> UP_;
     bool solvePrimary_ = true;  // PIMPLE solvePrimaryRegion (v2412)

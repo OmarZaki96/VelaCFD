@@ -12,6 +12,7 @@
 
 #include <array>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "vela/core/config.hpp"
@@ -73,6 +74,69 @@ bool constraintPatchType(const std::string& type);
 // calculated. Serial meshes only.
 CellCellStencil inverseDistance(const PolyMesh& mesh, const MeshGeometry& geometry, const std::vector<label>& zoneID,
                                 const std::vector<label>& previousCellTypes, const InverseDistanceSettings& settings);
+
+// Decomposed runs: one processor's part of the mesh and decomposePar's
+// addressing (the processor's cells, faces and points in the undecomposed
+// numbering).
+struct ProcessorAddressing {
+    std::vector<label> cellAddr;   // own cell -> undecomposed cell
+    std::vector<label> faceAddr;   // own face -> undecomposed face
+    std::vector<char> faceFlip;    // own face is the undecomposed face reversed
+    std::vector<label> pointAddr;  // own point -> undecomposed point
+    // The processor patches: patch index, neighbouring rank.
+    std::vector<std::pair<label, int>> procPatches;
+};
+
+// A processor's cells with a one-cell halo across its processor faces, set
+// out so that every own cell sees the same faces, in the same order and
+// orientation, as in the undecomposed mesh: faces between two cells of the
+// part (own-own and own-halo, by undecomposed face), then the own cells'
+// boundary faces (by undecomposed face). Own cells come first (the
+// processor's numbering), then one cell per distinct halo cell, which has
+// only its faces with own cells; its centre is the one its own processor
+// computes. The search runs on this part as it would on the whole mesh.
+struct SearchPart {
+    PolyMesh mesh;
+    MeshGeometry geometry;
+    label nOwn{0};
+    std::vector<label> cellGlobal;  // part cell -> undecomposed cell
+    std::vector<int> cellProc;      // part cell -> its processor
+    std::vector<label> cellLocal;   // part cell -> cell on its processor
+    std::vector<label> zoneID;      // part cell -> zone
+    std::vector<label> faceGlobal;  // part face -> undecomposed face
+    std::vector<label> faceLocal;   // part face -> processor face
+    // Per processor face of the local mesh (patch after patch, as the
+    // ghost slots): the part's halo cell across it.
+    std::vector<label> ghostCell;
+};
+
+// Builds the part from the processor's current mesh. Collective.
+SearchPart buildSearchPart(const PolyMesh& local, const ProcessorAddressing& addr, const std::vector<label>& zoneID);
+
+// The decomposed inverseDistance update: the same stencil as
+// inverseDistance on the undecomposed mesh, computed by each processor for
+// its own cells. Donors are named by processor and cell on it. Collective.
+struct DistributedStencil {
+    std::vector<label> cellTypes;             // own cells
+    std::vector<scalar> interpolationWeight;  // own cells
+    std::vector<label> interpolationCells;    // own cells, increasing
+    std::vector<label> stencilOffsets;        // own cells + 1
+    std::vector<int> stencilProc;             // donor processor
+    std::vector<label> stencilLocal;          // donor cell on its processor
+    std::vector<scalar> stencilWeights;
+    std::vector<label> ghostTypes;  // per processor face: the type of the cell across
+    // The donors on other processors, sorted (processor, cell there), and
+    // per processor the own cells it needs, in its order of these slots.
+    std::vector<std::pair<int, label>> remoteSlots;
+    std::vector<std::vector<label>> sendCells;
+    std::array<label, 3> voxels{1, 1, 1};
+    label nZones{0};
+    std::vector<label> nCellsPerZone;
+};
+DistributedStencil inverseDistanceDistributed(const PolyMesh& local, const ProcessorAddressing& addr,
+                                              const std::vector<label>& zoneID,
+                                              const std::vector<label>& previousCellTypes,
+                                              const InverseDistanceSettings& settings);
 
 // cellVolumeWeight stencil update (donors: the overlapping cells of other
 // zones, weighted by overlap volume). Serial meshes only.

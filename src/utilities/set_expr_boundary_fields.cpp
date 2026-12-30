@@ -20,14 +20,18 @@
 // Refused: -region, rand(), point fields, geometry of empty patches,
 // stored/delayed variables and global scopes, regex-only patch entries,
 // -backup over an existing <target>.backup (OpenFOAM's rename then
-// corrupts the dictionary order), compressed field files, writeFormat binary, polyMesh in time
-// directories and controlDict libs.
+// corrupts the dictionary order), compressed field files, writeFormat binary
+// (v1912), polyMesh in time
+// directories.
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
+#include <map>
+#include <set>
 #include <stdexcept>
 
 #include "field_files.hpp"
+#include "primitive_patch.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
@@ -165,8 +169,7 @@ int runSetExprBoundaryFields(const std::vector<std::string>& argv) {
         io::Case c(caseDir);
         const io::WriteOptions wo = c.control().writeOptions();
         const int precision = wo.precision > 0 ? wo.precision : 6;
-        refuseControlDictLibs(caseDir, kTool, c.parseOptions());
-        if (wo.binary) io::refuse(kTool, "writeFormat binary");
+        // (controlDict libs: the field files are edited as dictionaries.)
         std::cout.precision(precision);
 
         const std::vector<io::TimeDir> all = io::listTimes(caseDir);
@@ -191,18 +194,53 @@ int runSetExprBoundaryFields(const std::vector<std::string>& argv) {
                 io::refuse(kTool, "a mesh in time directory " + t.name + " (moving meshes)");
 
         std::cout << "Create time\n\nCreate mesh for time = " << times.front().name << "\n\n";
-        const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(caseDir));
+        io::MeshExtras extras;
+        const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(caseDir), &extras);
         const MeshGeometry geom = computeGeometry(mesh);
 
         const std::string dictPath = dictArg.empty() ? caseDir + "/system/setExprBoundaryFieldsDict" : dictArg;
         const io::Dictionary top = io::readDictionary(dictPath, c.parseOptions());
 
+        // v2412: readFields preloads fields (reported once), and the patch
+        // expressions find fields in the time's files.
+        const bool v24 = io::v2412Dialect();
+        if (wo.binary && !v24) io::refuse(kTool, "writeFormat binary");
+        std::vector<std::string> readNames;
+        if (top.found("readFields")) {
+            if (!v24) io::refuse(kTool, dictPath + ": readFields (OpenFOAM v2412)");
+            readNames = top.get<std::vector<std::string>>("readFields");
+        }
+        const bool libs = hasControlDictLibs(caseDir, c.parseOptions());
+        std::vector<std::array<double, 3>> meshPts;
+        std::map<std::string, VolFieldValues> fileFields;  // this time's, by name
+        std::set<std::string> reported;
+        std::string fieldsTime;
+        const auto fileField = [&](const std::string& timeName, const std::string& n) -> const VolFieldValues* {
+            if (fieldsTime != timeName) fileFields.clear(), fieldsTime = timeName;
+            if (const auto it = fileFields.find(n); it != fileFields.end()) return &it->second;
+            const std::string path = caseDir + "/" + timeName + "/" + n;
+            if (!fs::is_regular_file(path)) return nullptr;
+            if (meshPts.empty()) meshPts = readMeshPointsDouble(io::polyMeshDir(caseDir));
+            VolFieldValues v;
+            if (!readVolFieldValues(path, mesh, extras.patches, meshPts, libs, wo, c.parseOptions(), kTool, v))
+                return nullptr;
+            return &fileFields.emplace(n, std::move(v)).first->second;
+        };
+
         for (const io::TimeDir& t : times) {
             std::cout << "\nTime = " << t.name << "\n";
+            for (const std::string& n : readNames) {
+                if (reported.count(n)) continue;
+                if (const VolFieldValues* v = fileField(t.name, n)) {
+                    std::cout << "    Reading " << n << " (" << v->cls << ")\n";
+                    reported.insert(n);
+                }
+            }
             for (const io::Entry* de : top.entries()) {
                 if (de->keyword() == "FoamFile") continue;
                 if (!de->isDict()) {
-                    std::cout << "Ignoring non-dictionary entry " << de->keyword() << "\n";
+                    if (!(v24 && de->keyword() == "readFields"))
+                        std::cout << "Ignoring non-dictionary entry " << de->keyword() << "\n";
                     continue;
                 }
                 const io::Dictionary& dict = de->dict();
@@ -260,6 +298,14 @@ int runSetExprBoundaryFields(const std::vector<std::string>& argv) {
                     ctx.precision = precision;
                     ctx.tool = kTool;
                     ctx.patch = patchId;
+                    if (v24)
+                        ctx.field = [&](const std::string& n, int patch, expr::VolValue& out) {
+                            const VolFieldValues* v = patch >= 0 ? fileField(t.name, n) : nullptr;
+                            if (!v) return false;
+                            out.kind = v->nc == 3 ? expr::Kind::vector : expr::Kind::scalar;
+                            out.cells = v->patches[static_cast<std::size_t>(patch)];
+                            return true;
+                        };
                     expr::VolDriver driver(ctx);
                     driver.addVariables(expr::variableStrings(currDict, nullptr, precision, kTool));
                     const expr::VolValue result = driver.parse(expression);
@@ -279,7 +325,7 @@ int runSetExprBoundaryFields(const std::vector<std::string>& argv) {
                 if (!dryRun) {
                     std::cout << "Write \"" << absPath(file) << "\"\n";
                     const std::string out = io::fileHeader(cls, t.name, fieldName, wo) +
-                                            openfoamDictionaryText(fieldDict, precision) + io::fileFooter();
+                                            openfoamDictionaryText(fieldDict, precision, wo.binary) + io::fileFooter();
                     io::writeFileContents(file.string(), out, false);
                 }
             }

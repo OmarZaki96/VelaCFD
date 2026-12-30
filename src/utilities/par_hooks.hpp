@@ -29,6 +29,15 @@ struct ParHooks {
     int minPrecision = 0;
     // Point fields are neither decomposed nor reconstructed.
     bool skipPointFields = true;
+    // Clouds without particles on any processor are not written
+    // (v2412 redistributePar -reconstruct).
+    bool skipEmptyClouds = false;
+    // Header class of the written coordinates/positions (empty: as read;
+    // v2412 redistributePar: Cloud<passivePositionParticle>).
+    std::string cloudPositionClass;
+    // Particles located again in the whole mesh from their positions on
+    // the processor meshes (v2412 redistributePar).
+    bool relocateClouds = false;
     // processorCyclic patches of volume fields hold the cell across the
     // cyclic (decomposePar: this side's own cell).
     bool procCyclicNeighbour = true;
@@ -38,10 +47,15 @@ struct ParHooks {
                        const io::WriteOptions& wo)>
         procPatch;
     // Decompose: called once the processor meshes are written.
-    std::function<void(const PolyMesh& mesh, const io::MeshExtras& extras, const std::vector<label>& cellProc,
-                       const std::vector<ProcMesh>& procs)>
-        meshesWritten;
+    using MeshesWritten = std::function<void(const PolyMesh& mesh, const io::MeshExtras& extras,
+                                             const std::vector<label>& cellProc, const std::vector<ProcMesh>& procs)>;
+    MeshesWritten meshesWritten;
 };
+
+// A plain decomposePar (no hooks) calls this once the processor meshes are
+// written (v2412 redistributePar -decompose: decomposePar's files, then its
+// procAddressing and zone files).
+void setPlainDecomposeMeshesWritten(ParHooks::MeshesWritten f);
 
 // decomposePar: volume patch field types a controlDict library defines,
 // in their written form (refused where it is not decoded).

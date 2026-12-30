@@ -178,7 +178,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
 
 void KOmegaSST::meshMoved() {
     EddyViscosity::meshMoved();
-    if (yCells_.size() == 0) return;
+    if (yCells_.size() == 0 || !wallDistMoveDue(mc_)) return;
     const WallDistance wd = caseWallDistance(mc_, type(), false, nullptr, wall_.of13 ? movedPolyMesh() : nullptr);
     yCells_.assign(wd.cells);
     yBoundary_.assign(wd.boundary);
@@ -396,6 +396,15 @@ void KOmegaSST::correctNut(const fv::volScalarField& S2, const fv::volScalarFiel
 
 void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
     if (wall_.nWallCells == 0) return;
+    // Decomposed runs (v1912, OpenFOAM 13 and 14): omega's processor values
+    // stay those of its last evaluation while the wall function changes the
+    // wall cells, so the omega equation (convection limiter, gradients)
+    // sees the old ones; solve() thaws them. v2412 evaluates the coupled
+    // patches after the wall function (evaluateCoupled<coupledFvPatch>).
+    if (!io::v2412Dialect() && !omegaWallPatches_.empty()) {
+        const Array<label> slots = processorGhostSlots();
+        if (slots.size() > 0) omega_.freezeGhosts(slots);
+    }
     // omega.boundaryFieldRef().updateCoeffs(): patch by patch, the first
     // omegaWallFunction patch setting the wall cells' omega for all of
     // them, so a mapped patch before it samples the cells as they were.
@@ -613,6 +622,7 @@ void KOmegaSST::boundOmega13() {
 }
 
 void KOmegaSST::correct(bool finalIter) {
+    const mem::MemOwner memOwner_("turbulence");
     const fv::FvView v = k_.context().view();
     const label nc = v.m.nCells;
     const fv::FvContext& ctx = k_.context();
@@ -625,8 +635,9 @@ void KOmegaSST::correct(bool finalIter) {
     const auto divU = this->divU();
     fv::volScalarField S2(ctx, "S2", scalar(0), "calculated");
     Array<scalar> GbyNu0(nc), G(nc);
-    const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
+    auto gradUp = std::make_unique<fv::volTensorField>(fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")")));
     {
+        const fv::volTensorField& gradU = *gradUp;
         strainRate(gradU, S2);
         const bool sigma = sigmaS2(gradU, S2);
         const Tensor* gu = gradU.internal().data();
@@ -640,6 +651,7 @@ void KOmegaSST::correct(bool finalIter) {
                 g[c] = ni[c] * g0[c];
             });
     }
+    if (!epsilonBykUsesGradU()) gradUp.reset();
     // Decomposed runs: omega's processor-patch values as v1912 has them
     // here, from the last solve (the wall function below changes the wall
     // cells without updating them).
@@ -729,6 +741,7 @@ void KOmegaSST::correct(bool finalIter) {
             v.nBoundaryFaces,
             VELA_LAMBDA(label b) { cb[b] = v.boundaryActive[b] != 0 ? ao2 * dot(gkb[b], gwb[b]) / wb[b] : scalar(0); });
     }
+    if (!procD) gwKeep.reset();  // kept only for the decomposed omega equation
     fv::volScalarField F1f(ctx, "F1", scalar(0), "calculated");
     fv::volScalarField F23f(ctx, "F23", scalar(0), "calculated");
     F1(CDkOmega, F1f);
@@ -838,7 +851,7 @@ void KOmegaSST::correct(bool finalIter) {
         const scalar kwInf = betaStar_ * omegaInf_ * kInf_;
         Pk(G, su);
         epsF23_ = &F23f;
-        epsilonByk(F1f, gradU, sp);
+        epsilonByk(F1f, gradUp.get(), sp);
         epsF23_ = nullptr;
         parallel_for(
             nc, VELA_LAMBDA(label c) {
@@ -869,7 +882,7 @@ void KOmegaSST::Pk(const Array<scalar>& G, Array<scalar>& out) const {
     parallel_for(out.size(), VELA_LAMBDA(label c) { o[c] = minS(g[c], (c1 * bs) * ki[c] * wi[c]); });
 }
 
-void KOmegaSST::epsilonByk(const fv::volScalarField&, const fv::volTensorField&, Array<scalar>& out) const {
+void KOmegaSST::epsilonByk(const fv::volScalarField&, const fv::volTensorField*, Array<scalar>& out) const {
     const scalar bs = betaStar_;
     const scalar* wi = omega_.internal().data();
     scalar* o = out.data();

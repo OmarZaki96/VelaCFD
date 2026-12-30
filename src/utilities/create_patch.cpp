@@ -1148,22 +1148,18 @@ int runCreatePatch(const std::vector<std::string>& argv) {
                 std::cout.rdbuf(redirect.old);
                 redirect.old = nullptr;
                 PolyMesh amiMesh = out;
-                for (std::size_t p = 0; p < amiMesh.patches.size(); ++p) {
-                    const io::Dictionary& d = outInfos[p].dict;
-                    PatchCoupling& c = amiMesh.patches[p].coupling;
-                    d.readIfPresent("neighbourPatch", c.neighbourPatch);
-                    d.readIfPresent("lowWeightCorrection", c.lowWeightCorrection);
-                    d.readIfPresent("requireMatch", c.AMIRequireMatch);
-                    d.readIfPresent("nonOverlapPatch", c.nonOverlapPatch);
-                    d.readIfPresent("periodicPatch", c.periodicPatch);
-                    d.readIfPresent("transform", c.transform);
-                    if (d.readIfPresent("separationVector", c.separation)) c.hasSeparation = true;
-                    d.readIfPresent("rotationAxis", c.rotationAxis);
-                    d.readIfPresent("rotationCentre", c.rotationCentre);
-                    if (d.readIfPresent("rotationAngle", c.rotationAngle)) c.hasRotationAngle = true;
-                }
+                std::vector<const io::Dictionary*> dicts;
+                for (const auto& info : outInfos) dicts.push_back(&info.dict);
+                readPatchCouplings(amiMesh, dicts);
                 const MeshGeometry amiGeo = computeGeometry(amiMesh);
-                for (int pass = 0; pass < 2; ++pass) logAllAmiCreation(amiMesh, amiGeo, "createPatch");
+                // (A cyclicAMI couple builds its AMI lazily: only when the
+                // start time's fields are mapped is it built and logged; a
+                // cyclicACMI couple builds it with its patch.)
+                bool anyField = false;
+                std::error_code fec;
+                for (const auto& f : fs::directory_iterator(fs::path(caseDir) / start.name / regionPath, fec))
+                    anyField = anyField || f.is_regular_file();
+                for (int pass = 0; pass < 2; ++pass) logAllAmiCreation(amiMesh, amiGeo, "createPatch", !anyField);
                 std::cout << held.str();
             }
             for (io::Zone& z : extras.faceZones)

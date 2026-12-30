@@ -25,10 +25,16 @@
 #     about the ODE tolerance (1e-5 here; again the same against a
 #     perturbed Vela run). The rates and the jacobian are the ones the
 #     EulerImplicit run checks to round-off.
+#   dac, tdac: the seulex run with DAC mechanism reduction, and with DAC and
+#     the ISAT table (whose decisions foundation_isat_validation.sh checks
+#     cell by cell).
 #   edc: EDC v2005 over k-epsilon, EulerImplicit, 3 steps, to 1e-9: kappa from
 #     nu = mu/rho of the thermo, the chemistry over tauStar from the old time.
 #   radiation: the EulerImplicit run with P1 radiation from OpenFOAM 13's
 #     radiation fvModel, 3 steps, to 1e-9 (G compared too).
+#   greymean14: the of14 run with P1 radiation and the gas absorption of
+#     OpenFOAM 14's greyMean, which ignores EhrrCoeff, to 1e-6 (reading
+#     EhrrCoeff moves G by 1e-4).
 #   dachalf: the dac run with only the left half of the box hot at the
 #     start. On 2 processors too (vela decomposePar, method simple (2 1 1);
 #     mpirun, MPIRUN overrides the launcher), against the serial reference,
@@ -53,7 +59,8 @@
 # Must-fail control: the seulex run without the reaction-level Thigh.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference
-# (ONLY=<run> rewrites one run: of14 with OpenFOAM 14 sourced).
+# (ONLY=<run> rewrites one run: of14 and greymean14 with OpenFOAM 14
+# sourced).
 #
 # Usage: tests/io/foundation_chemistry13_validation.sh <build-dir> [work-dir]
 
@@ -70,7 +77,7 @@ FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_CHEMISTRY13_TOL:-1e-9}
 ODE_TOL=${VELA_CHEMISTRY13_ODE_TOL:-1e-4}
 NAMES="U p T H2 O2 H O OH HO2 H2O H2O2"
-namesOf() { if [ "$1" = radiation ]; then echo "$NAMES G"; else echo "$NAMES"; fi; }
+namesOf() { if [[ "$1" = radiation || "$1" = grey* ]]; then echo "$NAMES G"; else echo "$NAMES"; fi; }
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 header() {
@@ -116,7 +123,7 @@ writeFormat ascii; writePrecision 17; writeCompression off;
 timeFormat general; timePrecision 6; runTimeModifiable false; adjustTimeStep no;
 EOF
     } > "$c/system/controlDict"
-    if [ "${6:-}" = of14 ]; then
+    if [[ "${6:-}" = of14* ]]; then
         # The banner OpenFOAM 14 writes: Vela reads the case as OpenFOAM 14's.
         { printf '/*---------------------------------------------------------------------------*\\\n'
           printf '  =========                 |\n'
@@ -230,14 +237,14 @@ EOF
         sed -i 's/^    div(phi,K) Gauss linear;/&\n    div(phi,k) Gauss upwind;\n    div(phi,epsilon) Gauss upwind;/' \
             "$c/system/fvSchemes"
         sed -i 's/"(U|h|Yi)(Final)?"/"(U|h|Yi|k|epsilon)(Final)?"/' "$c/system/fvSolution"
-    elif [ "${6:-}" = of14 ]; then
+    elif [[ "${6:-}" = of14* ]]; then
         { header dictionary reactionProperties; echo 'reactionModel laminar;'; } > "$c/constant/reactionProperties"
         { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
     else
         { header dictionary combustionProperties; echo 'combustionModel laminar;'; } > "$c/constant/combustionProperties"
         { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
     fi
-    if [ "${6:-}" = radiation ]; then
+    if [[ "${6:-}" = radiation || "${6:-}" = of14greymean ]]; then
         # P1 radiation through OpenFOAM 13's radiation fvModel (a case
         # without the fvModel does not radiate, whatever radiationProperties
         # says).
@@ -251,6 +258,19 @@ EOF
           echo 'scatterModel none;'
           echo 'sootModel none;'
         } > "$c/constant/radiationProperties"
+        if [[ "${6:-}" = of14greymean ]]; then
+            local absorber='Tcommon 1000; invTemp true; Tlow 200; Thigh 2500;'
+            { header dictionary radiationProperties
+              echo "radiationModel P1; solverFreq 1; absorptionEmissionModel greyMean;"
+              echo greyMean
+              echo '{'
+              echo '    lookUpTableFileName none; EhrrCoeff 1;'
+              echo "    H2O { $absorber loTcoeffs (0.3 10 0 0 0 0); hiTcoeffs (-0.23093 -1.1239e3 9.4153e6 -2.99885e9 0.51382e12 -1.868e10); }"
+              echo "    H2 { $absorber loTcoeffs (0.2 0 0 0 0 0); hiTcoeffs (0.4 100 0 0 0 0); }"
+              echo '}'
+              echo 'scatterModel none; sootModel none;'
+            } > "$c/constant/radiationProperties"
+        fi
         local g='type MarshakRadiation; T T; emissivityMode lookup; emissivity uniform 1; value uniform 0;'
         scalarField "$c" G 0 "$g" "$g" "$g" '[1 0 -3 0 0 0 0]'
         sed -i 's/^    "p(Final)?".*/&\n    "G(Final)?" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }/' \
@@ -282,7 +302,7 @@ EOF
     } > "$c/0/U"
 }
 
-RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20 dac:ode-dac:2e-05:20 tdac:ode-tdac:2e-05:20 edc:EulerImplicit:3e-06:3:edc radiation:EulerImplicit:3e-06:3:radiation dachalf:ode-dac:2e-05:20:half of14:ode14:3e-06:3:of14 ltsdac:ode-dac:3:3:lts"
+RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20 dac:ode-dac:2e-05:20 tdac:ode-tdac:2e-05:20 edc:EulerImplicit:3e-06:3:edc radiation:EulerImplicit:3e-06:3:radiation dachalf:ode-dac:2e-05:20:half of14:ode14:3e-06:3:of14 greymean14:ode14:3e-06:3:of14greymean ltsdac:ode-dac:3:3:lts"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for run in $RUNS; do
@@ -335,44 +355,8 @@ for run in $RUNS; do
     r=$(reference "$name" "$end")
     setUp "$WORK/$name" "$solver" "$end" "$steps" "" "$mode"
     runVela "$WORK/$name" "$mode"
-    if [ "$name" = tdac ]; then
-        # ISAT's results move with the tree's history, which differs from
-        # OpenFOAM 13's (VelaCFD's own ISAT): the tabulation's error against
-        # the untabulated seulex run must be no larger than OpenFOAM 13's.
-        if python3 - "$WORK/$name/$end" "$r" "$(reference seulex 2e-05)" $NAMES <<'PY'
-import gzip, re, sys
-def field(d, f):
-    s = open(f"{d}/{f}").read()
-    i = s.index("internalField")
-    m = re.match(r"internalField\s+uniform\s+(\S+);", s[i:])
-    if m:
-        return None
-    j = s.index("(", s.index("\n", i))
-    return [float(x) for x in s[j + 1:s.index(")", j)].split()]
-vela, of13, exact = sys.argv[1:4]
-ok = True
-for f in sys.argv[4:]:
-    if f == "U":
-        continue
-    a, b, e = field(vela, f), field(of13, f), field(exact, f)
-    if a is None:
-        continue
-    scale = max(abs(x) for x in e) or 1
-    ev = max(abs(x - y) for x, y in zip(a, e)) / scale
-    eo = max(abs(x - y) for x, y in zip(b, e)) / scale
-    bad = ev > 2 * eo + 1e-9
-    ok &= not bad
-    print(f"  {f}: tabulation error VelaCFD {ev:.3e}, OpenFOAM 13 {eo:.3e}{'  FAILED' if bad else ''}")
-sys.exit(0 if ok else 1)
-PY
-        then
-            echo "PASS $name"
-        else
-            echo "FAIL $name"; fail=1
-        fi
-        continue
-    fi
     tol=$TOL; [ "${solver#ode}" != "$solver" ] && tol=$ODE_TOL
+    [ "$name" = greymean14 ] && tol=1e-6
     # (seulex's order and step choices: OH moves by 1.2e-4 of its peak)
     [ "$name" = ltsdac ] && tol=${VELA_CHEMISTRY13_LTS_TOL:-5e-4}
     # shellcheck disable=SC2086

@@ -61,6 +61,10 @@ public:
     };
     static void applyOverrides(const FaceOverrides& o, const FvArrays& a);
     std::vector<scalar> sweptVolumes() const { return sv_.toHost(); }
+    // Whether the last compute was for exactly these points (bit for bit).
+    bool computedAt(const std::vector<Vec3>& p) const;
+    // The points of the last compute, on the backend.
+    const Array<Vec3>& points() const { return p1_; }
 
 private:
     label nP_ = 0, nF_ = 0, nIF_ = 0, nC_ = 0;

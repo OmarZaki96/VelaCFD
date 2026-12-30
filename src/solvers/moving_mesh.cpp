@@ -1068,7 +1068,13 @@ void IncompressibleSolver::correctPhiAfterMotion() {
             const label refCell = io::foundationDialect() ? pRefCell_ : 0;
             if (refCell >= 0) pcorrEqn.setReference(refCell, 0);
         }
-        logSolve(pcorrEqn.solve(linearSolver("pcorr")), false);
+        // CorrectPhi solves with pcorr.select(finalNonOrthogonalIter()):
+        // pcorrFinal on the last non-orthogonal pass in v1912/v2412/v2606.
+        // OpenFOAM 13 and 14 step that loop with finalIter false, so they
+        // keep pcorr (pcorrFinal only when the case gives no pcorr entry).
+        const bool finalName = nonOrth == nNonOrth &&
+                               (!io::foundationDialect() || !case_.fvSolution().subDict("solvers").findEntry("pcorr"));
+        logSolve(pcorrEqn.solve(linearSolver(finalName ? "pcorrFinal" : "pcorr")), false);
         if (nonOrth == nNonOrth) {
             const auto fl = pcorrEqn.flux();
             const scalar* b = fl.values().data();

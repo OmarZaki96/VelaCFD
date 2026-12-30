@@ -1,0 +1,1 @@
+- `createBaffles`, `splitBaffles` and `splitMeshRegions` accept `-parallel`: the serial utility runs on the merged processor meshes and each mesh it writes is decomposed again with every cell on its processor, so OpenFOAM 13's shellAndTubeHeatExchanger Allmesh runs with only VelaCFD.

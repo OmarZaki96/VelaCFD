@@ -14,4 +14,8 @@ namespace vela::functionObjects {
 
 std::vector<label> tetBasePointsOF13(const PolyMesh& mesh, const MeshGeometry& geometry);
 
+// The lowest quality of face `face`'s tets with base vertex `base` and the
+// cell centre `cellCentre` on its owner (isOwner) or neighbour side.
+double tetFaceQualityOF13(const PolyMesh& mesh, const Vec3& cellCentre, label face, bool isOwner, label base);
+
 }  // namespace vela::functionObjects

@@ -1,0 +1,1 @@
+- `reconstructPar` in v2412 and later cases reconstructs clouds in v2412's order (its hash table of cloud names), not in directory order: the log no longer depends on the file system.

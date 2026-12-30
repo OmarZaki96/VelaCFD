@@ -19,6 +19,10 @@
 #   restart   restarted at 0.1 s from VelaCFD's own output vs the reference
 #   carrier   cloud inactive: kinematicParcelFoam must equal v1912's
 #             pimpleFoam on the same case (run live)
+#   forms     the coupled run's written forms at 0.2 against v2412's
+#             (forms.gz): the file lists, phi's header ("oriented"), the
+#             cloud's kinematicCloud:rhokTrans and UCorrect, and the
+#             uniform and positions list layouts
 # Must-fail control: `coupled no` (one-way) against the reference must FAIL.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
@@ -163,6 +167,31 @@ EOF
     (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1)
 }
 
+# Puts v2412's banner in front of a case file.
+v2412Banner() {
+    { printf '%s\n' '/*--------------------------------*- C++ -*----------------------------------*\' \
+        '| =========                 |                                                 |' \
+        '| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |' \
+        '|  \\    /   O peration     | Version:  v2412                                 |' \
+        '|   \\  /    A nd           | Website:  www.openfoam.com                      |' \
+        '|    \\/     M anipulation  |                                                 |' \
+        '\*---------------------------------------------------------------------------*/'
+      cat "$1"; } > "$1.new" && mv "$1.new" "$1"
+}
+
+# The written forms of a time directory (from FoamFile on): the listings,
+# phi up to its internalField, and whole small files.
+forms() {
+    (cd "$1" && {
+        echo "== listing"; find . -type f | grep -v '/uniform/' | sort
+        echo "== phi"; sed -n '/^FoamFile/,/^internalField/p' phi
+        for f in kinematicCloud:rhokTrans lagrangian/kinematicCloud/UCorrect lagrangian/kinematicCloud/active; do
+            echo "== $f"; sed -n '/^FoamFile/,$p' "$f"
+        done
+        echo "== positions"; sed -n '/^FoamFile/,/^(/p' lagrangian/kinematicCloud/positions
+    })
+}
+
 base="$WORK/base"
 rm -rf "${base:?}"
 makeCase "$base"
@@ -175,6 +204,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF/lagrangian/kinematicCloud"
     cp "$of/0.2/U" "$of/0.2/p" "$of/0.2/phi" "$REF/"
     for f in U positions origId d age; do cp "$of/0.2/lagrangian/kinematicCloud/$f" "$REF/lagrangian/kinematicCloud/"; done
+    forms "$of/0.2" | gzip -9n > "$REF/forms.gz"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "$WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -197,6 +227,17 @@ run=$WORK/coupled
 rm -rf "${run:?}"; cp -r "$base" "$run"
 (cd "$run" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed"; tail -20 "$run/log.vela"; exit 1; }
 compare coupled "$run/0.2" || fail=1
+# (forms: the case marked as a v2412 case, by its controlDict banner, so
+# that VelaCFD writes v2412's forms.)
+fm=$WORK/forms
+rm -rf "${fm:?}"; cp -r "$base" "$fm"
+v2412Banner "$fm/system/controlDict"
+(cd "$fm" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela forms run failed"; tail -20 "$fm/log.vela"; exit 1; }
+if cmp -s <(forms "$fm/0.2") <(zcat "$REF/forms.gz"); then
+    echo "forms: PASS"
+else
+    diff <(forms "$fm/0.2") <(zcat "$REF/forms.gz") | head -20; echo "forms: FAIL"; fail=1
+fi
 
 rst=$WORK/restart
 rm -rf "${rst:?}"; cp -r "$base" "$rst"

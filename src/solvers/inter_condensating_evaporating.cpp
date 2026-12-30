@@ -154,6 +154,11 @@ InterCondensatingEvaporatingSolver::InterCondensatingEvaporatingSolver(const std
             *a = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(nc), scalar(0)));
         correctHeatResistance(false);
     }
+    // v2412 builds this solver on a dynamic mesh and runs initCorrectPhi.H:
+    // on a static mesh (correctPhi off) the read flux is made divergence
+    // free once (CorrectPhi with rAUf = 1). It matters on a restart, whose
+    // phi carries the phase-change divergence. v1912 has no such step.
+    if (v2412_) correctPhiInitial();
 
     reportNotices(false);
     mem::synchronize();
