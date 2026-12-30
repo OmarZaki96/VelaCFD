@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 `waveDisplacement` `startRamp`, `endRamp` and `timeRamp` are refused instead of ignored (Vela moved the points with the unramped wave).

@@ -1218,6 +1218,11 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
             if (pp.type == "waveDisplacement") {
                 pp.amplitude = fromDoubles<T>(pd.dict.get<std::vector<double>>("amplitude"), 0);
                 if (pd.dict.found("waveNumber")) pp.waveNumber = vec("waveNumber");
+                // OpenFOAM 13/14 ramp the wave in time and along the
+                // wave direction.
+                for (const char* k : {"startRamp", "endRamp", "timeRamp"})
+                    if (pd.dict.found(k))
+                        io::refuse("dynamicMesh", where + ": waveDisplacement " + k + " is not supported");
             } else if (pp.type == "oscillatingVelocity") {
                 pp.amplitude = fromDoubles<T>(pd.dict.get<std::vector<double>>("amplitude"), 0);
             } else {
