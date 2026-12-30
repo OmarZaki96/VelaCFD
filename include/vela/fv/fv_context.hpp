@@ -544,6 +544,11 @@ public:
     // correction vectors and the least-squares data. Decomposed runs keep
     // their halos; split AMI patches pass the halo of their new weights.
     void meshMoved(std::shared_ptr<const parallel::AmiHalo> amiHalo = nullptr);
+    // The ghost slots stand for other faces from here on (moving
+    // non-conformal couples stitched again): fields drop the ghost values
+    // they hold by slot.
+    void ghostsRenumbered() { ++ghostNumbering_; }
+    long ghostNumbering() const { return ghostNumbering_; }
     // Counts the mesh moves, for objects that cache geometry (wedge
     // transforms).
     long meshMoves() const { return meshMoves_; }
@@ -580,6 +585,7 @@ private:
     std::uint64_t lduFacesVersion_ = ~std::uint64_t(0);
     std::shared_ptr<const parallel::ProcessorHalo> halo_;
     label haloOffset_ = 0;
+    long ghostNumbering_ = 0;
     mutable std::shared_ptr<const parallel::ProcessorHalo> faceHalo_;
     std::shared_ptr<const parallel::AmiHalo> amiHalo_;
     void setLduHalo();

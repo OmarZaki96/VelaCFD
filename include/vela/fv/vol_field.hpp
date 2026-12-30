@@ -236,7 +236,7 @@ public:
     bool ghostsHeldAtOwn() const { return heldAtOwn_; }
     // The ghosts were held when the old level was stored: oldTime()'s ghost
     // slots, not the neighbours' old cells, are the old processor values.
-    bool oldGhostsHeld() const { return oldGhostsHeld_; }
+    bool oldGhostsHeld() const { return oldGhostsHeld_ && oldNumbering_ == ctx_->ghostNumbering(); }
     // The processor ghosts keep their current values (the neighbours' cells
     // now) until the field's next evaluation, as OpenFOAM's processor patch
     // values do when the cells change without a boundary update.
@@ -270,6 +270,7 @@ private:
     std::vector<label> jumpOwners_;  // owner patches of jump cyclics
     Array<label> frozenSlots_;       // freezeGhosts
     Array<T> frozenValues_;
+    long frozenNumbering_ = 0;  // FvContext::ghostNumbering() of the slots
     bool heldAtOwn_ = false;  // holdGhostsAtOwnUntilEvaluated
     void releaseHeldGhosts();
     void holdProcessorGhosts(bool fill);
@@ -277,6 +278,7 @@ private:
     label nOld_ = 0;
     bool freshOld_ = false;
     bool oldGhostsHeld_ = false;
+    long oldNumbering_ = 0;  // FvContext::ghostNumbering() of the old level
     Array<T> restartOld_, restartOldB_;
     bool hasRestartOld_ = false;
     long long timeIndex_ = 0;

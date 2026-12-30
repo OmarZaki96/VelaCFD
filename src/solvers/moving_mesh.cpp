@@ -786,7 +786,11 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         const Couplings cp = decomposedCouplings_(*movedMesh_, &amiHalo, &haloOffset);
         mesh_->movePoints(*movedMesh_, stepStartPoints_, newStep, &cp);
         stitchMeshPhi = nonConformalStitchLayout(*mesh_);
-        if (!stitchMeshPhi.empty()) remapStitchedFields(stitchBefore, stitchMeshPhi, dt);
+        if (!stitchMeshPhi.empty()) {
+            // The new stitch renumbers the coupled faces and their ghosts.
+            ctx_->ghostsRenumbered();
+            remapStitchedFields(stitchBefore, stitchMeshPhi, dt);
+        }
         ctx_->meshMoved(amiHalo);
     } else {
         mesh_->movePoints(*movedMesh_, stepStartPoints_, newStep);

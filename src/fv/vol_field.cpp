@@ -157,7 +157,12 @@ void VolField<T>::fillGhosts() const {
     } else if constexpr (std::is_same_v<T, Vec3>) {
         for (label i : jumpOwners_) static_cast<const JumpCyclicVectorPatchField&>(*patches_[i]).applyToGhosts(x);
     }
-    if (frozenSlots_.size() > 0) scatterSlots(x, frozenSlots_, frozenValues_);
+    if (frozenSlots_.size() == 0) return;
+    if (frozenNumbering_ != ctx_->ghostNumbering()) {
+        const_cast<VolField*>(this)->thawGhosts();
+        return;
+    }
+    scatterSlots(x, frozenSlots_, frozenValues_);
 }
 
 template <class T>
@@ -168,6 +173,7 @@ void VolField<T>::freezeGhosts(const Array<label>& slots) {
     Array<T> vals(slots.size());
     gatherSlots(internal_.data(), slots, vals);
     frozenSlots_ = slots.clone();
+    frozenNumbering_ = ctx_->ghostNumbering();
     frozenValues_ = std::move(vals);
 }
 
@@ -202,6 +208,7 @@ void VolField<T>::holdProcessorGhosts(bool fill) {
     Array<T> vals(np);
     gatherSlots(internal_.data(), slots, vals);
     frozenSlots_ = std::move(slots);
+    frozenNumbering_ = ctx_->ghostNumbering();
     frozenValues_ = std::move(vals);
     heldAtOwn_ = true;
 }
@@ -226,6 +233,7 @@ void VolField<T>::holdGhostsUntilEvaluated(const Array<label>& coupledFaces, con
             x[s[j]] = q[j];
         });
     frozenSlots_ = std::move(slots);
+    frozenNumbering_ = ctx_->ghostNumbering();
     frozenValues_ = std::move(vals);
     heldAtOwn_ = true;
 }
@@ -252,6 +260,7 @@ void VolField<T>::holdGhostsAtOwnUntilEvaluated(const Array<label>& coupledFaces
             o[j] = x[v.m.owner[f[j]]];
         });
     frozenSlots_ = std::move(slots);
+    frozenNumbering_ = ctx_->ghostNumbering();
     frozenValues_ = std::move(vals);
     heldAtOwn_ = true;
     fillGhosts();
@@ -259,6 +268,7 @@ void VolField<T>::holdGhostsAtOwnUntilEvaluated(const Array<label>& coupledFaces
 
 template <class T>
 void VolField<T>::refreshOldTimeGhosts() {
+    oldGhostsHeld_ = false;
     for (Array<T>* a : {&old_, &oldOld_}) {
         if (a->size() != internal_.size()) continue;
         ctx_->fillGhosts(a->data());
@@ -512,7 +522,8 @@ void VolField<T>::storeOldTime() {
     freshOld_ = nOld_ == 0;
     old_ = internal_.clone();
     oldB_ = boundary_.clone();
-    oldGhostsHeld_ = heldAtOwn_;
+    oldGhostsHeld_ = heldAtOwn_ && frozenNumbering_ == ctx_->ghostNumbering();
+    oldNumbering_ = ctx_->ghostNumbering();
     nOld_ = nOld_ >= 1 ? 2 : 1;
     ++timeIndex_;
 }
