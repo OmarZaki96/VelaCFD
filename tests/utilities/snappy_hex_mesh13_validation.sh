@@ -19,7 +19,8 @@
 # iterations), distance (the sphere region in distance bands),
 # analyticSnap, and ballZoneLayers (wall layers next to a sphere's internal
 # faceZone: OpenFOAM 13's zone baffle pairs in the layer shrinker and its
-# layer thickness reordering after the merge).
+# layer thickness reordering after the merge). restore14 is an OpenFOAM 14
+# case referenced with OpenFOAM 14 (MAKE_REFERENCE=14).
 #
 # After blockMesh and snappyHexMesh the mesh (constant/polyMesh) and 0/
 # files from their FoamFile line on, and the log from "Create time" on with
@@ -66,9 +67,25 @@ STEPS="surface surface.log analytic analytic.log surfaceSnap surfaceSnap.log sur
 rm -rf "$WORK/cases"
 python3 "$HERE/make_snappy13_cases.py" "$WORK/cases"
 
+# OpenFOAM 14 cases (banner Version 14), referenced with OpenFOAM 14:
+# restore14 (snapping restores merged patch faces; OpenFOAM 14 gives the
+# restored points point level -1).
+CASES14="restore14"
+STEPS14="restore14 restore14.log"
+if [ "${MAKE_REFERENCE:-}" = 14 ]; then
+    V=()
+    command -v snappyHexMesh >/dev/null || { echo "OpenFOAM 14 is not sourced"; exit 1; }
+    CASES=$CASES14
+    steps "$WORK/cases" "$WORK/out"
+    mkdir -p "$REF"
+    for s in $STEPS14; do gzip -9n -c "$WORK/out/$s" > "$REF/$s.gz"; done
+    echo "OpenFOAM 14 reference written to $REF"
+    exit 0
+fi
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v snappyHexMesh >/dev/null || { echo "OpenFOAM 13 is not sourced"; exit 1; }
-    rm -rf "${REF:?}"
+    # (the OpenFOAM 14 references stay)
     steps "$WORK/cases" "$WORK/out"
     mkdir -p "$REF"
     for s in $STEPS; do gzip -9n -c "$WORK/out/$s" > "$REF/$s.gz"; done
@@ -89,6 +106,8 @@ compare() {  # out dir -> 0 when every step matches
 }
 
 fail=0
+CASES="$CASES $CASES14"
+STEPS="$STEPS $STEPS14"
 steps "$WORK/cases" "$WORK/out" || { echo "vela failed"; tail -n 5 "$WORK/cases"/*/log.*; exit 1; }
 if compare "$WORK/out"; then echo "PASS cases"; else echo "FAIL cases"; fail=1; fi
 

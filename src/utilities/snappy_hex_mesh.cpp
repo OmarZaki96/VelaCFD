@@ -8906,6 +8906,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         if (of13) {
             // OpenFOAM 13: decompositionMethod::NewDistributor, then
             // refinementParameters::cellSelectionPoints.
+            if (io::foundationVersion() >= 14) std::cout << "\n";  // (OpenFOAM 14: a blank line more)
             std::cout << "Selecting distributor none\n";
             std::cout << "Cell selection insidePoints: " << locations.size();
             if (locations.size() <= 10) {
@@ -15969,7 +15970,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                         if (added[li] == -1) {
                                             added[li] = nP + static_cast<label>(newPts.size());
                                             newPts.push_back(savedPoints[li]);
-                                            newLevels.push_back(savedLevel[li]);
+                                            // (OpenFOAM 14's hexRef8 no longer
+                                            // restores stored point levels: -1)
+                                            newLevels.push_back(
+                                                io::foundationDialect() && io::foundationVersion() >= 14
+                                                    ? -1
+                                                    : savedLevel[li]);
                                         }
                                         p = added[li];
                                     }
@@ -21222,6 +21228,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             lp.sliceThickness(basePatchNLayers[i], baseThickness[i], expansionRatio[i],
                                               basePatchNLayers[i] - nAddedLayers[i] - patchNLayers[i], patchNLayers[i]);
                 // ---- the medial-axis mesh mover (adapt patches = patchIDs).
+                if (io::foundationVersion() >= 14) std::cout << "\n";  // (OpenFOAM 14: a blank line more)
                 std::cout << "Selecting externalDisplacementMeshMover " << lp.meshShrinker << "\n";
                 const std::string moverName = lp.meshShrinker;
                 std::vector<char> isAdapt(mesh.patches.size(), 0);
