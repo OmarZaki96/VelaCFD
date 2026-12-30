@@ -119,8 +119,10 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
                 }
             });
     }
-    // createRadiationModel.H.
-    radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);
+    // createRadiationModel.H (v1912 to v2606's rhoReactingBuoyantFoam has
+    // none: radiation comes with an fvOption, see below).
+    const bool radiationOptionOnly = reacting_ && !io::foundationDialect();
+    if (!radiationOptionOnly) radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);
     if (radiation_) {
         radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
         // qr for wall conditions that read it (thermalShell).
@@ -172,6 +174,7 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
     // OpenFOAM 13 keeps Cp as a thermo field: the walls' kappaEff has the Cp
     // of the last thermo correct, not of the species just solved.
     if (io::foundationDialect() && hasSpecies()) keepThermoCp();
+    if (radiationOptionOnly) setupRadiationOption();
     // The combustion's heat release (EhrrCoeff), as in reactingFoam.
     if (radiation_ && Qdot_) radiation_->setHeatRelease(Qdot_.get());
     // Without buoyancy OpenFOAM 13 ignores g, and needs no g file (gh = 0

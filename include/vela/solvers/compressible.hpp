@@ -322,6 +322,9 @@ public:
     // Qdot alone (read if present, else zero): the heat release field that
     // every chtMultiRegionFoam fluid region has and writes.
     void setupQdot();
+    // The fvOptions/fvModels way to radiation (reactingFoam and the other
+    // reacting applications without a radiation model of their own).
+    void setupRadiationOption();
     bool hasSpecies() const { return inert_ >= 0; }
     // Species equations (YEqn.H); also computes the multivariate convection
     // weights, which the energy equation then uses when heMultivariate

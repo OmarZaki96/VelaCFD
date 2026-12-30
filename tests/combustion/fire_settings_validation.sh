@@ -17,6 +17,10 @@
 # processor boundary. The -flame cases are a small opposed-jet hydrogen flame
 # with meanVelocityForce and nonUnityLewisEddyDiffusivity's Sct.
 #
+# The PaSR and heRhoThermo cases cover the heat release in the radiation
+# (EhrrCoeff), heated floors and `consistent` in the other buoyant solver, and
+# the -plume cases radiation in rhoReactingBuoyantFoam and through an fvOption.
+#
 # Must-fail control: another heat transfer coefficient must change the fields.
 #
 # Usage: tests/combustion/fire_settings_validation.sh <build-dir> [work-dir]
