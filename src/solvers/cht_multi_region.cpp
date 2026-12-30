@@ -1223,6 +1223,57 @@ void zoneProcessorGhostKernel(const FvMeshView m, thermo::FluidThermo::MixtureVi
         });
 }
 
+// v2606 pureZoneMixture in decomposed runs. heSolidThermo also takes a
+// processor face's properties from its own cell's zone, and solidFoam
+// corrects the thermo after every energy solution. Before the first one the
+// face's he is the one the thermo made from the face T (the neighbour
+// cell's, as read) with the own zone: hg = he ghost. After it, the solved
+// he gives the face the neighbour cell's he and the thermo inverts it with
+// the own zone (T_patch = THE(he_patch)): hg = T ghost. Slot g - g0 for
+// each processor ghost g.
+void zoneProcessorGhostEsiKernel(const FvMeshView m, thermo::FluidThermo::MixtureView mv, label g0, label g1,
+                                 bool fromT, const scalar* p, const scalar* he, const scalar* T, scalar* hg) {
+    parallel_for(
+        m.nInternalFaces, VELA_LAMBDA(label f) {
+            const label n = m.neighbour[f];
+            if (n < m.nCells || n - m.nCells < g0 || n - m.nCells >= g1) return;
+            const auto th = mv.cell(m.owner[f]);
+            hg[n - m.nCells - g0] = fromT ? th.HE(p[n], T[n]) : th.THE(he[n], p[n], T[n]);
+        });
+}
+
+// v2606 Cp() on a processor face: the own zone's Cp at the face's p and T,
+// which the face keeps as its neighbour value (Cp() is never evaluated).
+// Written into the processor ghost slots of cp (nCells + ghosts).
+void zoneProcessorCpEsiKernel(const FvMeshView m, thermo::FluidThermo::MixtureView mv, label g0, label g1,
+                              const scalar* p, const scalar* T, scalar* cp) {
+    parallel_for(
+        m.nInternalFaces, VELA_LAMBDA(label f) {
+            const label n = m.neighbour[f];
+            if (n < m.nCells || n - m.nCells < g0 || n - m.nCells >= g1) return;
+            cp[n] = mv.cell(m.owner[f]).Cp(p[n], T[n]);
+        });
+}
+
+// v2606 kappa() = Cp() alpha: on a processor face the neighbour value is
+// the own zone's Cp at the face's p and T times the neighbour cell's alpha.
+void zoneProcessorKappaEsiKernel(const FvMeshView m, thermo::FluidThermo::MixtureView mv, label g0, label g1,
+                                 const scalar* p, const scalar* T, const scalar* alpha, const scalar* kC,
+                                 const scalar* kB, scalar* kf) {
+    parallel_for(
+        m.nFaces, VELA_LAMBDA(label f) {
+            if (f >= m.nInternalFaces) {
+                kf[f] = kB[f - m.nInternalFaces];
+                return;
+            }
+            const label o = m.owner[f], n = m.neighbour[f];
+            scalar kn = kC[n];
+            if (n >= m.nCells && n - m.nCells >= g0 && n - m.nCells < g1) kn = mv.cell(o).Cp(p[n], T[n]) * alpha[n];
+            const scalar w = m.weights[f];
+            kf[f] = w * (kC[o] - kn) + kn;
+        });
+}
+
 // he - e per cell, ghosts included after updateGhosts().
 void zoneHeMinusEKernel(label nc, thermo::FluidThermo::MixtureView mv, const scalar* p, const scalar* he,
                         const scalar* T, scalar* d) {
@@ -5154,14 +5205,52 @@ fv::fvScalarMatrix ChtMultiRegionSolver::zoneHeatDiffusion(Region& r) {
         zoneDiffusionSourceKernel(m, lapA.internal().data(), lapKT.internal().data(), L.source().data());
         return L;
     };
+    // v2606 (solidFoam) in decomposed runs: the processor faces' he and T
+    // as heSolidThermo leaves them (zoneProcessorGhostEsiKernel), pinned
+    // in the ghosts while the equation is assembled.
+    const label npgEsi = !foundation && parallel::active() ? r.ctx->nProcessorGhosts() : 0;
+    const label g0Esi = r.ctx->processorGhostStart();
+    const auto pinEsi = [&]() -> const scalar* {
+        T.updateGhosts();
+        r.p->updateGhosts();
+        h.updateGhosts();
+        const bool fromT = r.zoneHeFromT;
+        Array<scalar> gD(npgEsi);
+        zoneProcessorGhostEsiKernel(m, th.mixtureView(), g0Esi, g0Esi + npgEsi, fromT, r.p->internal().data(),
+                                    h.internal().data(), T.internal().data(), gD.data());
+        const scalar* pinned = fromT ? h.internal().data() : T.internal().data();
+        r.ctx->pinGhosts(pinned, g0Esi, gD.toHost());
+        h.updateGhosts();
+        T.updateGhosts();
+        r.zoneHeFromT = false;
+        return pinned;
+    };
+    const auto unpinEsi = [&](const scalar* pinned) {
+        r.ctx->unpinGhosts(pinned);
+        h.updateGhosts();
+        T.updateGhosts();
+    };
     if (!th.settings().anisotropic) {
         fv::volScalarField kappa(*r.ctx, "thermo:kappa", scalar(0), "calculated");
         zoneKappaKernel(*r.ctx, th.mixtureView(), r.p->internal().data(), T.internal().data(), r.p->boundary().data(),
                         T.boundary().data(), kappa.internal().data(), kappa.boundary().data());
         kappa.updateGhosts();
-        // (v2606 solidFoam zone mixtures keep the plain form.)
         const label npg = foundation && parallel::active() ? r.ctx->nProcessorGhosts() : 0;
         fv::fvScalarMatrix L = [&] {
+            if (npgEsi > 0) {
+                const scalar* pinned = pinEsi();
+                fv::surfaceScalarField kappaF(*r.ctx, "interpolate(kappa)");
+                kappaF.values() = Array<scalar>(r.ctx->nFaces());
+                th.alpha().updateGhosts();
+                zoneProcessorKappaEsiKernel(m, th.mixtureView(), g0Esi, g0Esi + npgEsi, r.p->internal().data(),
+                                            T.internal().data(), th.alpha().internal().data(),
+                                            kappa.internal().data(), kappa.boundary().data(), kappaF.values().data());
+                fv::fvScalarMatrix M = fv::fvm::laplacian(th.alpha(), h, lap, grad);
+                const fv::volScalarField lA = fv::fvc::laplacian(th.alpha(), h, lap, grad);
+                const fv::volScalarField lK = fv::fvc::laplacian(kappaF, T, lapK, gradT);
+                unpinEsi(pinned);
+                return finish(std::move(M), lA, lK);
+            }
             if (npg == 0) {
                 fv::fvScalarMatrix M = fv::fvm::laplacian(th.alpha(), h, lap, grad);
                 const fv::volScalarField lA = fv::fvc::laplacian(th.alpha(), h, lap, grad);
@@ -5213,14 +5302,28 @@ fv::fvScalarMatrix ChtMultiRegionSolver::zoneHeatDiffusion(Region& r) {
         return L;
     }
     const fv::volSymmTensorField a = anisotropicAlpha(r);
-    Array<scalar> cpC, cpB;
-    th.Cp(cpC, cpB);
+    Array<scalar> cpO, cpB;
+    th.Cp(cpO, cpB);
+    // Processor faces are internal faces whose neighbour is a ghost cell:
+    // Cp needs the neighbour processor's values there too.
+    Array<scalar> cpC(r.ctx->nCellsWithGhosts());
+    {
+        const scalar* src = cpO.data();
+        scalar* dst = cpC.data();
+        parallel_for(r.ctx->nCells(), VELA_LAMBDA(label c) { dst[c] = src[c]; });
+    }
+    r.ctx->fillGhosts(cpC.data());
+    const scalar* pinned = npgEsi > 0 ? pinEsi() : nullptr;
+    if (pinned)
+        zoneProcessorCpEsiKernel(m, th.mixtureView(), g0Esi, g0Esi + npgEsi, r.p->internal().data(),
+                                 T.internal().data(), cpC.data());
     Array<SymmTensor> Af(r.ctx->nFaces()), Kf(r.ctx->nFaces());
     zoneHarmonicFaceTensorsKernel(r.ctx->view(), a.internal().data(), a.boundary().data(), cpC.data(), cpB.data(),
                                   Af.data(), Kf.data());
     fv::fvScalarMatrix L = fv::fvm::laplacian(Af, h, lap, grad);
     const fv::volScalarField lA = fv::fvc::laplacian(Af, h, lap, grad);
     const fv::volScalarField lK = fv::fvc::laplacian(Kf, T, lapK, gradT);
+    if (pinned) unpinEsi(pinned);
     L = finish(std::move(L), lA, lK);
     Array<scalar> gn(r.ctx->nBoundaryFaces());
     boundaryNormalGammaKernel(r.ctx->view(), Af.data(), nullptr, gn.data());
