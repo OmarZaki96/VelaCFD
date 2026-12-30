@@ -1067,6 +1067,10 @@ protected:
     // A restart of a moving mesh: the movingWallVelocity values at rest
     // (OpenFOAM's initial correctUphiBCs).
     void restartMovingWalls();
+    // correctUphiBCs before a restart's initial flux correction: the flux
+    // of every patch that fixes U becomes U & Sf, with moving walls taking
+    // the written mesh flux (meshPhi).
+    void restartFixedValueFluxes();
     // Adaptive refinement: the refinement engine (kept across rebuilds), the
     // mesh changed at the start of this time step, the solver was rebuilt
     // in this time step (run() continues it), and the state a rebuild

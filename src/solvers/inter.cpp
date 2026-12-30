@@ -291,6 +291,7 @@ void InterSolver::setupCorrectPhiAndMotion(bool initialCorrectPhi) {
             }
             ctx_->setOverset(nullptr);
         }
+        restartFixedValueFluxes();
         correctPhiInitial();
         if (overset_) ctx_->setOverset(overset_);
     }

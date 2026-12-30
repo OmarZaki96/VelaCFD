@@ -18,6 +18,7 @@
 //  - movingWallVelocity walls move with the mesh;
 //  - the turbulence models' near-wall distances follow the mesh.
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <limits>
 #include <memory>
@@ -403,6 +404,41 @@ const Array<scalar>& IncompressibleSolver::ddtMeshPhi(long long timeIndex) {
     const scalar* m0 = meshPhiCN0_.data();
     parallel_for(nf, VELA_LAMBDA(label f) { r[f] = c * m[f] - oc * m0[f]; });
     return meshPhiCN_;
+}
+
+void IncompressibleSolver::restartFixedValueFluxes() {
+    // OpenFOAM's initial CorrectPhi on a restart of a moving mesh (meshPhi
+    // read, so mesh.changing()) starts with correctUphiBCs: each patch that
+    // fixes U is evaluated (a movingWallVelocity wall, with the old points
+    // the current ones, takes the normal mesh-flux velocity) and its flux
+    // set to U & Sf. Without correctPhi that flux is the one the first
+    // alpha solve sees.
+    if (!meshMoving() || !case_.hasField("meshPhi", startTimeName_)) return;
+    if (std::getenv("VELA_RESTART_WALL_FLUX") != nullptr) return;
+    const fv::surfaceScalarField mp = makeSurfaceField(*ctx_, case_.readField("meshPhi", startTimeName_));
+    const std::vector<scalar> mph = mp.values().toHost();
+    const std::vector<Vec3> Ub = U_->boundary().toHost();
+    std::vector<scalar> ph = phi_->values().toHost();
+    bool any = false;
+    for (label i = 0; i < U_->nPatches(); ++i) {
+        const fv::PatchField<Vec3>& pf = U_->patchField(i);
+        if (pf.isEmpty() || pf.coupled() || !pf.fixesValue() || pf.size() == 0) continue;
+        any = true;
+        const label s0 = pf.start(), n = pf.size(), b0 = pf.boundaryStart();
+        const std::vector<Vec3> Sf = mesh_->faceAreasAt(s0, n);
+        const bool moving = movingWallVelocity(pf);
+        for (label k = 0; k < n; ++k) {
+            const Vec3& S = Sf[static_cast<std::size_t>(k)];
+            const std::size_t f = static_cast<std::size_t>(s0 + k);
+            if (moving) {
+                const scalar magSf = mag(S);
+                ph[f] = mph[f] * magSf / (magSf + kVSmallMotion);
+            } else {
+                ph[f] = dot(Ub[static_cast<std::size_t>(b0 + k)], S);
+            }
+        }
+    }
+    if (any) phi_->values().assign(ph);
 }
 
 void IncompressibleSolver::restartMovingWalls() {
