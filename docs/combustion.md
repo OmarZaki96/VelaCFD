@@ -271,20 +271,26 @@ up again, so every cell gets the answer of a loop over the cells in order.
 Chemistry without a table, with or without reduction, is solved in one batch.
 Wall-clock seconds per time step of the whole solver on a methane
 counterflow flame (GRI-Mech species subset, 36 species, the tutorials'
-tolerance 3e-3, double precision, RTX 4090; early and late in the run):
+tolerance 3e-3, double precision, one RTX 4090 machine), over the first quarter
+of the steps; one by one is `VELA_ISAT_SERIAL=1`, where a host thread looks the
+cells up in turn:
 
-| Mesh | Steps | Direct | DAC reduction | ISAT | DAC and ISAT |
-|---|---:|---:|---:|---:|---:|
-| 64 x 64 | 40 | 0.080, 0.096 | 0.068, 0.099 | 0.039, 0.055 | 0.032, 0.052 |
-| 200 x 200 | 16 | 0.370, 0.376 | 0.147, 0.201 | 0.173, 0.252 | 0.159, 0.238 |
+| Mesh | Steps | Direct | ISAT, one by one | ISAT | DAC and ISAT, one by one | DAC and ISAT |
+|---|---:|---:|---:|---:|---:|---:|
+| 64 x 64 | 40 | | 0.030 | 0.022 | 0.023 | 0.017 |
+| 200 x 200 | 16 | 0.357 | 0.124 | 0.037 | 0.118 | 0.032 |
+| 400 x 400 | 8 | | 0.435 | 0.065 | | |
 
-The table runs on the host, so its speed depends on the CPU beside the GPU:
-here it makes the steps 1.5 to 2.1 times shorter, and on another machine with
-the same GPU 3.3 to 5 times (0.020 and 0.023 seconds at 64 x 64, 0.069 and
-0.093 at 200 x 200). On four CPU cores it is 7 to 9 times (64 x 64, 12 steps).
-Reduction alone takes about as long as direct chemistry at 64 x 64, on the GPU
-and on four CPU cores (0.30 seconds per step early and 0.23 late there,
-medians of four runs), and about half as long at 200 x 200 on the GPU.
+The lookups themselves take 1.2, 2.3 and 4.1 milliseconds per step on the GPU,
+where one host thread needs 7, 80 and 334. Later steps take longer, because the
+table changes more and the last one includes writing the results: 0.032, 0.091
+and 0.52 seconds with ISAT. A step in which many cells need an integration still
+depends on the CPU beside the GPU.
+
+Reduction alone takes about as long as direct chemistry at 64 x 64 (0.068 and
+0.080 seconds on another RTX 4090 machine) and less than half as long at
+200 x 200 (0.147 and 0.370). On four CPU cores the table makes the steps 7 to 9
+times shorter than direct chemistry (64 x 64, 12 steps).
 
 The table trades accuracy for that speed. At 64 x 64 the temperature after 40
 steps is up to 320 K from the run without a table, where a cell ignites at
