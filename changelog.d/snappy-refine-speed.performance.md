@@ -1,0 +1,1 @@
+- `snappyHexMesh` castellation needs about 15–20% less CPU: the mesh geometry is reused while the mesh is unchanged, and the hex refinement engine sorts its faces by owner, skips the unrefinement-only pass after a refinement, and orders the new faces without per-cell allocations. Meshes and logs are unchanged.

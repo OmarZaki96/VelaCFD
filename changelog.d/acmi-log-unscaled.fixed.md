@@ -1,0 +1,2 @@
+- The AMI creation log of a cyclicACMI couple (createPatch, createBaffles, checkMesh) is computed from the unscaled face areas, as OpenFOAM builds it: partly covered faces were reported as covered.
+- `vela createPatch` prints face centres in its duplicate-face warning at writePrecision, as OpenFOAM's stream does.

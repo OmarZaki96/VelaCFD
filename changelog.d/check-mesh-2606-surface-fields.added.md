@@ -1,0 +1,1 @@
+- checkMesh takes `-writeAllSurfaceFields` on OpenFOAM v2606 cases (face_nonOrthoAngle, face_faceWeight, face_skewness, face_cellVolumeRatio, face_minPyrVolume) and writes v2606's faceWeight and minPyrVolume cell fields there (the skewnessCavity tutorial's checkMesh step now runs with only VelaCFD).

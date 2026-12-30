@@ -1,0 +1,1 @@
+- OpenFOAM v2412's `turbulentDigitalFilterInlet` on scalar fields (for example a temperature carried by `scalarTransport`): one time and two plane integral scales, `R` as the variance and the mean added without the flow-rate correction, as v2412 does. The fluctuations match v2412's for the same seed.

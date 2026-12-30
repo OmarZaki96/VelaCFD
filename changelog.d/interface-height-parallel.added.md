@@ -1,0 +1,1 @@
+- interfaceHeight function object in decomposed runs (each processor samples its part of the line, heights reduced as OpenFOAM does): verificationAndValidation/multiphase/StefanProblem no longer stops on it. Gate interfaceHeightV2412 decomposed case.

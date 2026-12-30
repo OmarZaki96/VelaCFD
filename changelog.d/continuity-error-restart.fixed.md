@@ -1,0 +1,1 @@
+- `continuityError`: the cumulative error sums the write times only, and in OpenFOAM v1912 or v2412 cases is kept in functionObjectProperties and carried on by a restart, as OpenFOAM does.

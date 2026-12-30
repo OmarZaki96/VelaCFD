@@ -1,0 +1,3 @@
+- topoSet on OpenFOAM v2412 and later cases writes a cellZoneSet, faceZoneSet or pointZoneSet set file in OpenFOAM's hash-table order (it was sorted), and v2606 cases get v2606's zones file layout.
+- refineMesh on OpenFOAM v2412 and later cases orders the halves of split faces as OpenFOAM does when a cell's loop crosses faces far apart in numbering (one face pair could come out swapped).
+- `localAMIComm` in a v2606 controlDict's OptimisationSwitches is accepted (it only decides which ranks take part in AMI exchanges).

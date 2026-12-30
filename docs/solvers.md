@@ -693,8 +693,14 @@ as OpenFOAM v1912's utility does, and writes `<time>/polyMesh/points`,
 solver's equations take their non-`Final` settings (the move happens
 outside the PIMPLE loop). Motions that need a flow (sixDoF and rigid
 bodies, lists of motion solvers, `interfaceTrackingFvMesh`) and adaptive
-refinement are refused. `-checkAMI` is accepted; the AMI weight files are
-not written. Validation: movingConeMoveDynamicMesh and relativeMotion (the
+refinement are refused. `-overwrite` (v2412 and later) moves the mesh one
+step and writes the moved points to the mesh's own instance
+(`constant/polyMesh`, with empty `cellZones`/`faceZones`/`pointZones`
+files where there are none) and the fields to the time directory, without
+checking the mesh (refused with function objects, in a decomposed run or
+with the mesh in the start time directory; gate
+`moveDynamicMeshOverwrite2606`). As OpenFOAM's utility, it reads no
+`MRFProperties` or `fvOptions`. `-checkAMI` is not supported. Validation: movingConeMoveDynamicMesh and relativeMotion (the
 box2D tutorial with `inverseFaceDistance (wing2)`, 5 steps, ~1e-16; the
 tutorial's own `inverseDistance` puts 1/SMALL on the wing faces and leaves
 OpenFOAM's answer itself solver-dependent at 3e-7) and SnakeRiverCanyon
@@ -945,7 +951,8 @@ applied after each pass:
 Point patches: the mesh patches and the extra `meshPoint` patches of
 `constant/polyMesh/pointMesh/boundary` (as v2412's `surfaceMeshExtract
 -featureAngle` and `-extractZonePoints` write them). Point conditions:
-`slip`, `fixedValue`, `uniformFixedValue`, `zeroGradient`, `calculated`,
+`slip`, `fixedValue`, `uniformFixedValue`, `solidBodyMotionDisplacement`
+(the motion of the patch's initial points), `zeroGradient`, `calculated`,
 and the two that pull a mesh onto its geometry:
 
 - `surfaceSlipDisplacement` with `projectMode nearest` and one

@@ -631,7 +631,7 @@ public:
     void afterStep() override {
         if (host_.writeTime()) writeData();
     }
-    std::vector<io::FieldData> writeData() const override;
+    std::string stateEntry() const override;
 
 protected:
     int rowMode(const std::string& field, std::vector<scalar>& vals) const override;
@@ -1415,6 +1415,10 @@ private:
     std::string topFormat_;  // the function object's surfaceFormat
     Format readFormat(const io::Dictionary& surfDict, const std::string& key) const;
     std::vector<label> tetBasePtIs_;  // polyMesh::tetBasePtIs, found once (kept surfaces)
+    // PolyMesh-numbered geometry for faceTriangleWeights (the FvMesh's
+    // numbers faces differently with coupled patches), of the time triGeoTime_.
+    MeshGeometry triGeo_;
+    double triGeoTime_ = -1e300;
     void faceTriangleWeights(label face, const Vec3& x, label tri[3], double w[3]);
     void writeBoundaryData(const std::string& surface, const std::string& field, const std::vector<double>& rows,
                            std::size_t width, int precision) const;
@@ -1530,6 +1534,7 @@ public:
     void releaseMesh() override { result_.reset(); }
 
 private:
+    void initSolidBody(const io::Dictionary& dict);
     struct Spec {
         Vec3 origin, omega;
         std::string zone;  // empty: every cell
@@ -1539,6 +1544,15 @@ private:
     Vec3 refVelocity_{};
     std::string UName_, resultName_;
     std::vector<Spec> specs_;
+    // rotationMode solidBodyRotation: the solidBody rotatingMotion of
+    // constant/dynamicMeshDict (origin, unnormalised axis, omega(t)) and the
+    // cellZones it moves (moveAllCells: every cell).
+    bool solidBody_ = false;
+    std::unique_ptr<io::Dictionary> meshDict_;
+    std::unique_ptr<fv::Function1<scalar>> sbOmega_;
+    Vec3 sbOrigin_{}, sbAxis_{};
+    bool sbAllCells_ = false;
+    std::vector<std::size_t> sbZones_;
     std::unique_ptr<fv::volVectorField> result_;
     io::DimensionSet dims_;
 };
@@ -1611,10 +1625,12 @@ public:
     bool supportsMeshChange() const override { return true; }
     void execute() override;
     void write() override;
+    std::string stateEntry() const override;
+    std::string resultsEntry() const override;
 
 private:
     double local_ = 0, global_ = 0, cumulative_ = 0;
-    bool headerWritten_ = false;
+    bool headerWritten_ = false, written_ = false;
 };
 
 // pointHistory (interface tracking library): the position of the mesh
@@ -1810,15 +1826,29 @@ private:
         double window = -1;
         int windowType = 0;  // 0 none, 1 approximate, 2 exact
         long long nIterStartUp = 10, iter = -1;
+        bool resetOnRestart = false;
         std::vector<double> totalTime;
         std::vector<std::vector<double>> mean;                       // per field
         std::vector<std::vector<double>> windowTimes;                // per field (exact)
         std::vector<std::vector<std::vector<double>>> windowValues;  // per field (exact)
     };
     bool applyAverage(Condition& c, std::string& detail);
+    // OpenFOAM v2412 (valueAverageBase): the means are this object's
+    // results, shared by its conditions (by field name); state in
+    // functionObjectProperties, continued by a restart.
+    bool applyAverage2412(Condition& c, std::string& detail);
+    void readRestart2412();
+    void resetCondition(Condition& c) const;
+    std::string stateEntry() const override;
+    std::string resultsEntry() const override;
+    bool stateAtConstruction() const override { return v2412_; }
     std::vector<Condition> conditions_;
+    std::vector<std::pair<std::string, std::vector<double>>> means2412_;
     double wall0_ = 0;
-    bool active_ = true, setTrigger_ = false;
+    bool active_ = true, setTrigger_ = false, v2412_ = false, canRestart_ = false, stateSet_ = false;
+    // (The values written: set with the trigger, not when canRestart
+    // reactivates the control.)
+    bool stateActive_ = true, stateCanRestart_ = false;
     long long trigger_ = 0;
 };
 
@@ -2669,21 +2699,22 @@ public:
     std::string type() const override { return "valueAverage"; }
     void execute() override;
     void write() override {}
-    // v1912/v2412: per field its totalTime (and an exact window's ages
-    // and values) in the state dictionary, the means among the results.
+    // v2412: each field's totalTime (and an exact window's stored times
+    // and values), and the means as results; a restart continues them.
     std::string stateEntry() const override;
     std::string resultsEntry() const override;
+    bool stateAtConstruction() const override { return v2412_; }
 
 private:
-    void readRestart(const io::Dictionary& dict);
-    std::vector<bool> fieldSeen_;
+    void readRestart();
     std::string source_;
     std::vector<std::string> fields_;
     std::vector<std::vector<double>> means_;
     // windowType exact: per field the (age, value) pairs inside the window.
     std::vector<std::deque<std::pair<double, std::vector<double>>>> windows_;
-    double window_ = -1, Dt_ = 0;
-    bool exact_ = false, headerWritten_ = false;
+    std::vector<double> totalTime_;  // per field
+    double window_ = -1;
+    bool exact_ = false, headerWritten_ = false, v2412_ = false;
 };
 
 // writeDictionary: lists the monitored dictionaries in the log.
@@ -2765,6 +2796,7 @@ private:
         std::string field, result;
         std::unique_ptr<fv::volScalarField> s;
         std::unique_ptr<fv::volVectorField> v;
+        std::unique_ptr<fv::VolField<SymmTensor>> t;
         io::FieldData original;
     };
     template <class T>

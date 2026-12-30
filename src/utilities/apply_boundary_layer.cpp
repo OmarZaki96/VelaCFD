@@ -11,12 +11,14 @@
 //
 // Refused: -writeTurbulenceFields (it builds the case's turbulence model to
 // blend nut, k, epsilon, omega and nuTilda), -region, other wall-distance
-// methods, coupled patches, and patch types from controlDict libraries.
+// methods, coupled patches other than cyclic, and patch types from
+// controlDict libraries.
 #include "vela/utilities/apply_boundary_layer.hpp"
 
 #include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 
 #include "field_files.hpp"
@@ -24,6 +26,7 @@
 #include "vela/io/field_io.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/models/ras.hpp"
 
@@ -88,17 +91,31 @@ int runApplyBoundaryLayer(const std::vector<std::string>& argv) {
         refuseControlDictLibs(caseDir, kTool, c.parseOptions());
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(caseDir), &extras);
-        for (const Patch& p : mesh.patches)
+        bool anyCyclic = false;
+        for (const Patch& p : mesh.patches) {
+            // The wall distance waves through cyclic patches.
+            if (p.type == "cyclic") {
+                anyCyclic = true;
+                continue;
+            }
             if (isCoupled(p.type)) io::refuse(kTool, "coupled patch " + p.name + " (" + p.type + ")");
+        }
 
         // wallDist: meshWave (the default) with correctWalls.
         bool correctWalls = true;
+        bool exact = false;      // v2412 exactDistance
+        bool selecting = false;  // patchDistMethod::New's log line
         {
             const io::Dictionary schemes = io::readDictionary(caseDir + "/system/fvSchemes", c.parseOptions());
             if (const io::Dictionary* wd = schemes.findDict("wallDist")) {
                 const std::string method = wd->getOrDefault<std::string>("method", "meshWave");
-                if (method != "meshWave") io::refuse(kTool, "wallDist method " + method);
+                exact = method == "exactDistance" && io::v2412Dialect();
+#ifdef VELA_SINGLE_PRECISION
+                if (exact) io::refuse(kTool, "wallDist method exactDistance in single-precision builds");
+#endif
+                if (method != "meshWave" && !exact) io::refuse(kTool, "wallDist method " + method);
                 correctWalls = wd->getOrDefault<bool>("correctWalls", true);
+                selecting = wd->found("method");
             }
         }
 
@@ -112,7 +129,20 @@ int runApplyBoundaryLayer(const std::vector<std::string>& argv) {
 
         std::cout << "Calculating wall distance field\n";
         const MeshGeometry geom = computeGeometry(mesh);
-        const models::WallDistance wd = models::meshWaveWallDistance(mesh, geom, correctWalls);
+        std::unique_ptr<Couplings> cpl;
+        if (anyCyclic && !exact) cpl = std::make_unique<Couplings>(buildCouplings(mesh, geom));
+        models::WallDistance wd;
+        if (exact) {
+            // (exactDistance: the nearest point of the triangulated walls.)
+            std::cout << "Selecting patchDistMethod exactDistance\nTriangulating local patch faces\n\n"
+                         "Redistributing surface\n\n";
+#ifndef VELA_SINGLE_PRECISION
+            wd = models::exactWallDistance(mesh, geom.cellCentres);
+#endif
+        } else {
+            if (selecting) std::cout << "Selecting patchDistMethod meshWave\n";
+            wd = models::meshWaveWallDistance(mesh, geom, correctWalls, cpl.get());
+        }
         const std::size_t nC = static_cast<std::size_t>(mesh.nCells);
         double ybl = yblArg;
         if (haveCbl) {
@@ -136,6 +166,9 @@ int runApplyBoundaryLayer(const std::vector<std::string>& argv) {
         }
         U.internal = std::move(internal);
         U.internalUniform = false;
+        // The field writes only its own entries (other top-level entries of
+        // the file, such as macros, are dropped).
+        U.extra = io::Dictionary();
 
         const io::WriteOptions wo = c.control().writeOptions();
         rewritePatchesAsRead(U, original, 3, mesh, wo, path, kTool, "U");

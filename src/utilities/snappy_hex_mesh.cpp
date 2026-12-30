@@ -42,10 +42,12 @@
 #include <map>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
 #include <tuple>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -56,6 +58,8 @@
 #include "foam_constants.hpp"
 #include "foam_octree.hpp"
 #include "foam_tri_geometry.hpp"
+#include "snappy_parallel.hpp"
+#include "vela/parallel/shared_points.hpp"
 #endif
 #include "../functionObjects/vtk_xml.hpp"
 #include "hex_refinement_faces.hpp"
@@ -114,6 +118,85 @@ void triSurfacePointCloseness(const TriSurfaceData&, double, double, std::vector
 #else
 
 namespace fs = std::filesystem;
+
+namespace {
+
+// fvSchemes geometry highAspectRatio (v2006 and later): the case's face and
+// cell centres as OpenFOAM's fvMesh has them (every snappyHexMesh mesh is an
+// fvMesh with the case's geometry scheme), unset for basic.
+std::optional<std::pair<scalar, scalar> > g_highAspect;
+
+// The geometry of the last mesh asked for, kept while the mesh is the same
+// (the mesher asks again for each test of an unchanged mesh), recognised by
+// its sizes and a hash of its points and faces.
+struct GeometryCache {
+    bool valid = false;
+    std::uint64_t hash = 0;
+    std::size_t nPoints = 0, nFaceVertices = 0, nFaces = 0, nInternal = 0;
+    label nCells = 0;
+    std::shared_ptr<const MeshGeometry> g;
+};
+GeometryCache g_geometryCache;
+
+std::uint64_t meshHash(const PolyMesh& m) {
+    std::uint64_t h = 0x9e3779b97f4a7c15ull;
+    const auto add = [&h](const void* data, std::size_t bytes) {
+        const unsigned char* c = static_cast<const unsigned char*>(data);
+        std::size_t i = 0;
+        for (; i + 8 <= bytes; i += 8) {
+            std::uint64_t v;
+            std::memcpy(&v, c + i, 8);
+            h = (h ^ v) * 0xff51afd7ed558ccdull;
+            h ^= h >> 32;
+        }
+        std::uint64_t v = 0;
+        std::memcpy(&v, c + i, bytes - i);
+        h = (h ^ v ^ bytes) * 0xc4ceb9fe1a85ec53ull;
+        h ^= h >> 29;
+    };
+    add(m.points.data(), m.points.size() * sizeof(m.points[0]));
+    add(m.faceOffsets.data(), m.faceOffsets.size() * sizeof(label));
+    add(m.faceVertices.data(), m.faceVertices.size() * sizeof(label));
+    add(m.owner.data(), m.owner.size() * sizeof(label));
+    add(m.neighbour.data(), m.neighbour.size() * sizeof(label));
+    for (const Patch& p : m.patches) {
+        const label se[2] = {p.start, p.size};
+        add(se, sizeof(se));
+        add(p.type.data(), p.type.size());
+    }
+    return h;
+}
+
+// Drops the kept geometry (before the mesh changes, so that it does not
+// stay in memory beside the new mesh).
+void dropGeometryCache() {
+    g_geometryCache.valid = false;
+    g_geometryCache.g.reset();
+}
+
+// Shared, not copied: callers hold the geometry while they use it.
+std::shared_ptr<const MeshGeometry> fvGeometryP(const PolyMesh& mesh) {
+    GeometryCache& c = g_geometryCache;
+    const std::uint64_t h = meshHash(mesh);
+    if (c.valid && c.hash == h && c.nPoints == mesh.points.size() && c.nFaceVertices == mesh.faceVertices.size() &&
+        c.nFaces == mesh.owner.size() && c.nInternal == mesh.neighbour.size() && c.nCells == mesh.nCells)
+        return c.g;
+    c.g.reset();
+    auto g = std::make_shared<MeshGeometry>(computeGeometry(mesh));
+    if (g_highAspect)
+        quality::highAspectRatioGeometry(mesh, *g, g_highAspect->first, g_highAspect->second, "snappyHexMesh");
+    c.valid = true;
+    c.hash = h;
+    c.nPoints = mesh.points.size();
+    c.nFaceVertices = mesh.faceVertices.size();
+    c.nFaces = mesh.owner.size();
+    c.nInternal = mesh.neighbour.size();
+    c.nCells = mesh.nCells;
+    c.g = g;
+    return g;
+}
+
+}  // namespace
 
 namespace {
 
@@ -298,6 +381,7 @@ void syncCoupledFaceFlags(const PolyMesh& m, std::vector<char>& flag) {
             y = v;
         }
     }
+    snappy_par::syncFaceList(m, flag, [](char& a, char b) { a = static_cast<char>(a || b); });
 }
 
 // syncTools::syncFaceList(maxEqOp) over the cyclic pairs.
@@ -311,6 +395,7 @@ void syncCoupledFaceMax(const PolyMesh& m, std::vector<label>& v) {
             x = y = std::max(x, y);
         }
     }
+    snappy_par::syncFaceList(m, v, [](label& x, label y) { x = std::max(x, y); });
 }
 
 // Per face its coupled partner face (face k of one cyclic half <-> face k
@@ -327,6 +412,33 @@ std::vector<label> coupledFacePartners(const PolyMesh& m) {
         }
     }
     return partner;
+}
+
+// Per face whether it is coupled (syncTools::getInternalOrCoupledFaces
+// without the internal ones): a cyclic face or a processor face.
+std::vector<char> coupledBoundaryFaces(const PolyMesh& m, const std::vector<label>& partner) {
+    std::vector<char> c(static_cast<std::size_t>(m.nFaces()), 0);
+    for (std::size_t f = 0; f < c.size(); ++f) c[f] = partner[f] >= 0;
+    for (std::size_t p = 0; p < m.patches.size(); ++p)
+        if (snappy_par::patchNeighbour(m, p) >= 0)
+            for (label i = 0; i < m.patches[p].size; ++i) c[static_cast<std::size_t>(m.patches[p].start + i)] = 1;
+    return c;
+}
+
+// syncTools::swapBoundaryCellList: per boundary face (f - nInternalFaces)
+// the value of the cell across it (a cyclic partner's owner, the owner of
+// the neighbour processor's face), the owner's own on uncoupled faces.
+std::vector<label> swapBoundaryCells(const PolyMesh& m, const std::vector<label>& partner,
+                                     const std::vector<label>& cv) {
+    const label nInt = m.nInternalFaces();
+    std::vector<label> b(static_cast<std::size_t>(m.nFaces() - nInt));
+    for (label f = nInt; f < m.nFaces(); ++f) {
+        const label q = partner[static_cast<std::size_t>(f)];
+        b[static_cast<std::size_t>(f - nInt)] =
+            cv[static_cast<std::size_t>(m.owner[static_cast<std::size_t>(q >= 0 ? q : f)])];
+    }
+    snappy_par::swapBoundaryFaceList(m, b);
+    return b;
 }
 
 // syncTools::syncPointList(maxEqOp) over the cyclic pairs: coupled points
@@ -397,13 +509,188 @@ struct PointCoupling {
         std::array<double, 9> T;
     };
     std::vector<WavePatch> wave;
-    bool empty() const { return pairs.empty(); }
+    // -parallel: the points of the processor faces, all copies of each
+    // combined in rank order (globalMeshData::syncData: the lowest rank's
+    // copy is the master, the others are added in rank order). procPts:
+    // the local points; procOrder: per local entry the positions of its
+    // copies in the gathered lists; procSlaveEdge: processor-face edges
+    // held by a lower rank too (syncTools::getMasterEdges).
+    bool par = false;
+    std::vector<label> procPts;
+    std::vector<std::vector<std::size_t> > procCopies;
+    // The exchange between the ranks holding copies (instead of gathering
+    // every rank's copies everywhere): per neighbouring rank, the local
+    // entries sent (ascending) and, per value received, the entry and the
+    // copy slot it fills; selfSlot: each entry's own copy slot; slotStart:
+    // each entry's first slot in a flat copy list.
+    std::vector<int> nbrRanks;
+    std::vector<std::vector<std::size_t> > nbrSend;
+    std::vector<std::vector<std::pair<std::size_t, std::size_t> > > nbrRecv;
+    std::vector<std::size_t> selfSlot, slotStart;
+    std::unordered_map<std::uint64_t, char> procSlaveEdge;
+    // processor-face edge (local key) -> its points' global ids (min, max)
+    std::unordered_map<std::uint64_t, std::pair<long long, long long> > procEdgeGids;
+    // meshRefinement::getMasterEdges(mesh, meshEdges) over a subset of the
+    // edges (local point pairs): syncEdgeList among the copies that are in
+    // the subset too; a lower rank having the edge in its subset makes it a
+    // slave. Returns per given edge whether it is a slave.
+    std::vector<char> subsetSlaveEdges(const std::vector<std::pair<label, label> >& es) const {
+        std::vector<char> slaveOut(es.size(), 0);
+        if (!par) return slaveOut;
+        std::vector<long long> send;
+        std::vector<std::size_t> idx;
+        for (std::size_t e = 0; e < es.size(); ++e) {
+            const auto it = procEdgeGids.find(key(es[e].first, es[e].second));
+            if (it == procEdgeGids.end()) continue;
+            idx.push_back(e);
+            send.insert(send.end(), {it->second.first, it->second.second, static_cast<long long>(parallel::myRank())});
+        }
+        const std::vector<long long> all = parallel::allGathervOf(send);
+        std::map<std::pair<long long, long long>, long long> lowest;
+        for (std::size_t i = 0; i + 3 <= all.size(); i += 3) {
+            const auto k = std::make_pair(all[i], all[i + 1]);
+            const auto it = lowest.find(k);
+            if (it == lowest.end() || all[i + 2] < it->second) lowest[k] = all[i + 2];
+        }
+        for (std::size_t j = 0; j < idx.size(); ++j)
+            if (lowest.at({send[3 * j], send[3 * j + 1]}) < parallel::myRank()) slaveOut[idx[j]] = 1;
+        return slaveOut;
+    }
+    // syncEdgeList with listPlusEqOp over the processor copies of mesh
+    // edges (local point pairs): each copy's list, concatenated in rank
+    // order, given to every copy. T is trivially copyable.
+    template <class T>
+    void procSyncEdgeLists(const std::vector<std::pair<label, label> >& es, std::vector<std::vector<T> >& v) const {
+        if (!par) return;
+        std::vector<long long> head;
+        std::vector<T> flat;
+        std::vector<std::size_t> idx;
+        for (std::size_t e = 0; e < es.size(); ++e) {
+            const auto it = procEdgeGids.find(key(es[e].first, es[e].second));
+            if (it == procEdgeGids.end()) continue;
+            idx.push_back(e);
+            head.insert(head.end(), {it->second.first, it->second.second, static_cast<long long>(v[e].size())});
+            flat.insert(flat.end(), v[e].begin(), v[e].end());
+        }
+        const std::vector<long long> allHead = parallel::allGathervOf(head);
+        const std::vector<T> allFlat = parallel::allGathervOf(flat);
+        // (allGathervOf concatenates in rank order)
+        std::map<std::pair<long long, long long>, std::vector<T> > joined;
+        std::size_t at = 0;
+        for (std::size_t i = 0; i + 3 <= allHead.size(); i += 3) {
+            auto& l = joined[{allHead[i], allHead[i + 1]}];
+            const std::size_t n = static_cast<std::size_t>(allHead[i + 2]);
+            l.insert(l.end(), allFlat.begin() + static_cast<std::ptrdiff_t>(at),
+                     allFlat.begin() + static_cast<std::ptrdiff_t>(at + n));
+            at += n;
+        }
+        for (std::size_t j = 0; j < idx.size(); ++j) v[idx[j]] = joined.at({head[3 * j], head[3 * j + 1]});
+    }
+    // syncEdgeList over the processor copies of mesh edges (local point
+    // pairs): the copies combined in rank order (op(master, next copy)),
+    // given to every copy. V is trivially copyable.
+    template <class V, class Op>
+    void procSyncEdges(const std::vector<std::pair<label, label> >& es, std::vector<V>& v, Op op) const {
+        if (!par) return;
+        std::vector<long long> head;
+        std::vector<V> flat;
+        std::vector<std::size_t> idx;
+        for (std::size_t e = 0; e < es.size(); ++e) {
+            const auto it = procEdgeGids.find(key(es[e].first, es[e].second));
+            if (it == procEdgeGids.end()) continue;
+            idx.push_back(e);
+            head.insert(head.end(), {it->second.first, it->second.second});
+            flat.push_back(v[e]);
+        }
+        const std::vector<long long> allHead = parallel::allGathervOf(head);
+        const std::vector<V> allFlat = parallel::allGathervOf(flat);
+        std::map<std::pair<long long, long long>, V> joined;
+        for (std::size_t i = 0; 2 * i + 2 <= allHead.size(); ++i) {
+            const auto k = std::make_pair(allHead[2 * i], allHead[2 * i + 1]);
+            const auto it = joined.find(k);
+            if (it == joined.end())
+                joined.emplace(k, allFlat[i]);
+            else
+                op(it->second, allFlat[i]);
+        }
+        for (std::size_t j = 0; j < idx.size(); ++j) v[idx[j]] = joined.at({head[2 * j], head[2 * j + 1]});
+    }
+    bool empty() const { return pairs.empty() && !par; }
     bool isMasterPoint(label q) const { return !slave[static_cast<std::size_t>(q)]; }
+    template <class V, class Op>
+    void procSync(std::vector<V>& v, const std::vector<label>* pointMap, Op op, const V& nullValue) const {
+        if (!par) return;
+        static_assert(std::is_trivially_copyable_v<V>);
+        std::vector<V> mine(procPts.size(), nullValue);
+        for (std::size_t k = 0; k < procPts.size(); ++k) {
+            const label q = pointMap ? (*pointMap)[static_cast<std::size_t>(procPts[k])] : procPts[k];
+            if (q >= 0) mine[k] = v[static_cast<std::size_t>(q)];
+        }
+        std::vector<V> slots(slotStart.empty() ? 0 : slotStart.back(), nullValue);
+        for (std::size_t k = 0; k < procPts.size(); ++k) slots[slotStart[k] + selfSlot[k]] = mine[k];
+        {
+            std::vector<std::vector<V> > out(nbrRanks.size()), in(nbrRanks.size());
+            parallel::Exchange ex;
+            for (std::size_t r = 0; r < nbrRanks.size(); ++r) {
+                in[r].resize(nbrRecv[r].size());
+                ex.receive(nbrRanks[r], 7731, in[r].data(), in[r].size() * sizeof(V));
+            }
+            for (std::size_t r = 0; r < nbrRanks.size(); ++r) {
+                for (std::size_t k : nbrSend[r]) out[r].push_back(mine[k]);
+                ex.send(nbrRanks[r], 7731, out[r].data(), out[r].size() * sizeof(V));
+            }
+            ex.waitAll();
+            for (std::size_t r = 0; r < nbrRanks.size(); ++r)
+                for (std::size_t i = 0; i < nbrRecv[r].size(); ++i)
+                    slots[slotStart[nbrRecv[r][i].first] + nbrRecv[r][i].second] = in[r][i];
+        }
+        for (std::size_t k = 0; k < procPts.size(); ++k) {
+            const label q = pointMap ? (*pointMap)[static_cast<std::size_t>(procPts[k])] : procPts[k];
+            if (q < 0) continue;
+            const std::size_t n = procCopies[k].size();
+            V e = slots[slotStart[k]];
+            for (std::size_t j = 1; j < n; ++j) op(e, slots[slotStart[k] + j]);
+            v[static_cast<std::size_t>(q)] = e;
+        }
+    }
+    // syncPointList with listPlusEqOp over the processor copies: the
+    // copies' lists concatenated in copy order (master first), given to
+    // every copy. T is trivially copyable.
+    template <class T>
+    void procSyncLists(std::vector<std::vector<T> >& v, const std::vector<label>* pointMap) const {
+        if (!par) return;
+        std::vector<long long> cnt(procPts.size(), 0);
+        std::vector<T> flat;
+        for (std::size_t k = 0; k < procPts.size(); ++k) {
+            const label q = pointMap ? (*pointMap)[static_cast<std::size_t>(procPts[k])] : procPts[k];
+            if (q < 0) continue;
+            const auto& l = v[static_cast<std::size_t>(q)];
+            cnt[k] = static_cast<long long>(l.size());
+            flat.insert(flat.end(), l.begin(), l.end());
+        }
+        const std::vector<long long> allCnt = parallel::allGathervOf(cnt);
+        const std::vector<T> allFlat = parallel::allGathervOf(flat);
+        std::vector<std::size_t> start(allCnt.size() + 1, 0);
+        for (std::size_t i = 0; i < allCnt.size(); ++i) start[i + 1] = start[i] + static_cast<std::size_t>(allCnt[i]);
+        for (std::size_t k = 0; k < procPts.size(); ++k) {
+            const label q = pointMap ? (*pointMap)[static_cast<std::size_t>(procPts[k])] : procPts[k];
+            if (q < 0) continue;
+            std::vector<T> e;
+            for (std::size_t c : procCopies[k])
+                e.insert(e.end(), allFlat.begin() + static_cast<std::ptrdiff_t>(start[c]),
+                         allFlat.begin() + static_cast<std::ptrdiff_t>(start[c + 1]));
+            v[static_cast<std::size_t>(q)] = std::move(e);
+        }
+    }
     static std::uint64_t key(label a, label b) {
         if (a > b) std::swap(a, b);
         return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(a)) << 32) | static_cast<std::uint32_t>(b);
     }
     bool isSlaveEdge(label a, label b) const {
+        if (par) {
+            const auto ip = procSlaveEdge.find(key(a, b));
+            if (ip != procSlaveEdge.end() && ip->second) return true;
+        }
         const auto it = edgeIsSlave.find(key(a, b));
         return it != edgeIsSlave.end() && it->second;
     }
@@ -428,6 +715,7 @@ struct PointCoupling {
             v[static_cast<std::size_t>(p.master)] = e;
             v[static_cast<std::size_t>(p.slave)] = e;
         }
+        procSync(v, nullptr, op, V{});
     }
     // The same for vectors (rotated across the pair).
     template <class Op>
@@ -438,6 +726,7 @@ struct PointCoupling {
             v[static_cast<std::size_t>(p.master)] = e;
             v[static_cast<std::size_t>(p.slave)] = toSlave(p, e);
         }
+        procSync(v, nullptr, op, Vec3{0, 0, 0});
     }
     // syncTools::syncPointList(mesh, meshPoints, values, cop, nullValue):
     // patch-local values (pointMap: mesh point -> local index, -1).
@@ -452,6 +741,7 @@ struct PointCoupling {
             if (a >= 0) v[static_cast<std::size_t>(a)] = e;
             if (b >= 0) v[static_cast<std::size_t>(b)] = e;
         }
+        procSync(v, &pointMap, op, nullValue);
     }
     template <class Op>
     void syncPatchVec(const std::vector<label>& pointMap, std::vector<Vec3>& v, Op op, const Vec3& nullValue) const {
@@ -464,6 +754,7 @@ struct PointCoupling {
             if (a >= 0) v[static_cast<std::size_t>(a)] = e;
             if (b >= 0) v[static_cast<std::size_t>(b)] = toSlave(p, e);
         }
+        procSync(v, &pointMap, op, nullValue);
     }
     // meshRefinement::getMasterPoints: per patch point whether it has the
     // lowest patch-local index of its coupled set.
@@ -474,9 +765,169 @@ struct PointCoupling {
             const label b = pointMap[static_cast<std::size_t>(p.slave)];
             if (a >= 0 && b >= 0) m[static_cast<std::size_t>(std::max(a, b))] = 0;
         }
+        if (par) {
+            // (the lowest global patch index over the copies)
+            const std::vector<long long> ns = parallel::allGather(static_cast<long long>(meshPoints.size()));
+            long long off = 0;
+            for (int r = 0; r < parallel::myRank(); ++r) off += ns[static_cast<std::size_t>(r)];
+            std::vector<long long> g(meshPoints.size());
+            for (std::size_t i = 0; i < g.size(); ++i) g[i] = off + static_cast<long long>(i);
+            const std::vector<long long> mineG = g;
+            procSync(
+                g, &pointMap, [](long long& x, long long y) { x = std::min(x, y); },
+                std::numeric_limits<long long>::max());
+            for (std::size_t i = 0; i < g.size(); ++i)
+                if (g[i] != mineG[i]) m[i] = 0;
+        }
         return m;
     }
 };
+
+// -parallel PointEdgeWave::handleProcPatches: per processor patch its
+// points (processorPolyPatch::meshPoints, first use over the faces) and the
+// neighbour's labels of the same points (neighbPoints). Collective.
+struct ProcPointLinks {
+    std::vector<std::vector<label> > pts, nbrPts;  // per mesh patch (empty if not processor)
+};
+ProcPointLinks procPointLinks(const PolyMesh& m) {
+    ProcPointLinks L;
+    L.pts.resize(m.patches.size());
+    L.nbrPts.resize(m.patches.size());
+    std::vector<std::vector<double> > send(m.patches.size());
+    for (std::size_t p = 0; p < m.patches.size(); ++p) {
+        if (snappy_par::patchNeighbour(m, p) < 0) continue;
+        for (label f = m.patches[p].start; f < m.patches[p].start + m.patches[p].size; ++f)
+            for (label k = 0; k < m.faceSize(f); ++k) send[p].push_back(static_cast<double>(m.face(f)[k]));
+    }
+    const auto recv = snappy_par::swapPatchData(m, send);
+    for (std::size_t p = 0; p < m.patches.size(); ++p) {
+        if (snappy_par::patchNeighbour(m, p) < 0) continue;
+        std::unordered_set<label> seen;
+        std::size_t o = 0;
+        for (label f = m.patches[p].start; f < m.patches[p].start + m.patches[p].size; ++f) {
+            const label n = m.faceSize(f);
+            for (label k = 0; k < n; ++k) {
+                const label q = m.face(f)[k];
+                if (seen.insert(q).second) {
+                    L.pts[p].push_back(q);
+                    L.nbrPts[p].push_back(static_cast<label>(recv[p][o + static_cast<std::size_t>((n - k) % n)]));
+                }
+            }
+            o += static_cast<std::size_t>(n);
+        }
+    }
+    return L;
+}
+
+// -parallel: adds the processor-face points and edges to `pc` (collective).
+void addProcessorCoupling(PointCoupling& pc, const PolyMesh& m) {
+    if (!snappy_par::on()) return;
+    std::vector<parallel::ProcessorPatch> pps;
+    for (std::size_t p = 0; p < m.patches.size(); ++p) {
+        const int nb = snappy_par::patchNeighbour(m, p);
+        if (nb < 0) continue;
+        parallel::ProcessorPatch pp;
+        pp.patchi = static_cast<label>(p);
+        pp.neighbProcNo = nb;
+        pp.start = m.patches[p].start;
+        pp.size = m.patches[p].size;
+        pps.push_back(pp);
+    }
+    const parallel::SharedPoints sp(m, pps);
+    pc.par = true;
+    pc.procPts = sp.points();
+    const std::vector<long long> all = parallel::allGathervOf(sp.gids());
+    std::vector<std::size_t> order(all.size());
+    std::iota(order.begin(), order.end(), std::size_t(0));
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) { return all[x] < all[y]; });
+    std::vector<long long> sorted(order.size());
+    for (std::size_t e = 0; e < order.size(); ++e) sorted[e] = all[order[e]];
+    pc.procCopies.resize(pc.procPts.size());
+    for (std::size_t k = 0; k < pc.procPts.size(); ++k) {
+        const long long id = sp.gids()[k];
+        const auto lo = std::lower_bound(sorted.begin(), sorted.end(), id) - sorted.begin();
+        const auto hi = std::upper_bound(sorted.begin(), sorted.end(), id) - sorted.begin();
+        for (auto e = lo; e < hi; ++e) pc.procCopies[k].push_back(order[static_cast<std::size_t>(e)]);
+    }
+    // syncTools::getMasterPoints: the lowest rank's copy is the master.
+    {
+        const std::vector<long long> ns = parallel::allGather(static_cast<long long>(pc.procPts.size()));
+        std::size_t off = 0;
+        for (int r = 0; r < parallel::myRank(); ++r) off += static_cast<std::size_t>(ns[static_cast<std::size_t>(r)]);
+        // The exchange plan: a gathered position -> (rank, entry).
+        std::vector<std::size_t> offs(ns.size() + 1, 0);
+        for (std::size_t r = 0; r < ns.size(); ++r) offs[r + 1] = offs[r] + static_cast<std::size_t>(ns[r]);
+        const int me = parallel::myRank();
+        std::map<int, std::size_t> rankIdx;
+        std::vector<std::vector<std::array<std::size_t, 3> > > recvTmp;
+        pc.selfSlot.assign(pc.procPts.size(), 0);
+        pc.slotStart.assign(pc.procPts.size() + 1, 0);
+        for (std::size_t k = 0; k < pc.procPts.size(); ++k) {
+            const auto& c = pc.procCopies[k];
+            pc.slotStart[k + 1] = pc.slotStart[k] + c.size();
+            for (std::size_t sl = 0; sl < c.size(); ++sl) {
+                const auto r = static_cast<int>(std::upper_bound(offs.begin(), offs.end(), c[sl]) - offs.begin()) - 1;
+                const std::size_t j = c[sl] - offs[static_cast<std::size_t>(r)];
+                if (r == me) {
+                    pc.selfSlot[k] = sl;
+                    continue;
+                }
+                auto it = rankIdx.find(r);
+                if (it == rankIdx.end()) {
+                    it = rankIdx.emplace(r, pc.nbrRanks.size()).first;
+                    pc.nbrRanks.push_back(r);
+                    pc.nbrSend.emplace_back();
+                    recvTmp.emplace_back();
+                }
+                pc.nbrSend[it->second].push_back(k);
+                recvTmp[it->second].push_back({j, k, sl});
+            }
+        }
+        pc.nbrRecv.resize(recvTmp.size());
+        for (std::size_t r = 0; r < recvTmp.size(); ++r) {
+            std::sort(recvTmp[r].begin(), recvTmp[r].end());
+            for (const auto& t : recvTmp[r]) pc.nbrRecv[r].emplace_back(t[1], t[2]);
+        }
+        if (pc.slave.size() < static_cast<std::size_t>(m.nPoints()))
+            pc.slave.resize(static_cast<std::size_t>(m.nPoints()), 0);
+        for (std::size_t k = 0; k < pc.procPts.size(); ++k)
+            if (pc.procCopies[k][0] != off + k) pc.slave[static_cast<std::size_t>(pc.procPts[k])] = 1;
+    }
+    // Processor-face edges by their points' global ids: slaves where a
+    // lower rank holds the edge too.
+    std::unordered_map<label, long long> gidOf;
+    for (std::size_t k = 0; k < pc.procPts.size(); ++k) gidOf[pc.procPts[k]] = sp.gids()[k];
+    std::vector<std::pair<label, label> > myEdges;
+    std::vector<long long> send;
+    {
+        std::set<std::pair<label, label> > seen;
+        for (const auto& pp : pps)
+            for (label f = pp.start; f < pp.start + pp.size; ++f) {
+                const label n = m.faceSize(f);
+                for (label k = 0; k < n; ++k) {
+                    label a = m.face(f)[k], b = m.face(f)[(k + 1) % n];
+                    if (a > b) std::swap(a, b);
+                    if (!seen.emplace(a, b).second) continue;
+                    myEdges.emplace_back(a, b);
+                    const long long ga = gidOf.at(a), gb = gidOf.at(b);
+                    pc.procEdgeGids[PointCoupling::key(a, b)] = {std::min(ga, gb), std::max(ga, gb)};
+                    send.push_back(std::min(ga, gb));
+                    send.push_back(std::max(ga, gb));
+                    send.push_back(parallel::myRank());
+                }
+            }
+    }
+    const std::vector<long long> allE = parallel::allGathervOf(send);
+    std::map<std::pair<long long, long long>, long long> lowest;
+    for (std::size_t i = 0; i + 3 <= allE.size(); i += 3) {
+        const auto k = std::make_pair(allE[i], allE[i + 1]);
+        const auto it = lowest.find(k);
+        if (it == lowest.end() || allE[i + 2] < it->second) lowest[k] = allE[i + 2];
+    }
+    for (std::size_t e = 0; e < myEdges.size(); ++e)
+        if (lowest.at({send[3 * e], send[3 * e + 1]}) < parallel::myRank())
+            pc.procSlaveEdge[PointCoupling::key(myEdges[e].first, myEdges[e].second)] = 1;
+}
 
 // Builds the coupling of the cyclic pairs; fwd(pair index) gives the
 // forward transform of the pair's first half. Refuses points coupled more
@@ -1074,6 +1525,14 @@ struct RefSurface {
     std::string faceType = "internal";
     bool closed = true;                      // OpenFOAM 13: inside/outside on an open surface is ignored
     label cellZoneID = -1, faceZoneID = -1;  // in st.extras
+    // v2412 surfaceZonesInfo: a faceZone per region (`faceZone` gives every
+    // region the same one, `faceZoneNaming region` the region's patch name).
+    bool regionZoneNames = false;
+    std::vector<std::string> faceZoneNames;
+    std::vector<label> faceZoneIDs;  // per region, in st.extras
+    bool hasFaceZone(label z) const {
+        return z >= 0 && std::find(faceZoneIDs.begin(), faceZoneIDs.end(), z) != faceZoneIDs.end();
+    }
 };
 
 // ------------------------------------------------------------ lists
@@ -1240,6 +1699,24 @@ struct RefData {
     bool operator==(const RefData& o) const { return count == o.count && refCount == o.refCount; }
 };
 
+// A wave datum of variable size crosses processors through
+// `void pack(std::vector<double>&) const` and `static T unpack(const double*)`
+// (pack writes its own length first).
+template <class T, class = void>
+struct WavePacks : std::false_type {};
+template <class T>
+struct WavePacks<T, std::void_t<decltype(std::declval<const T&>().pack(std::declval<std::vector<double>&>())),
+                                decltype(T::unpack(std::declval<const double*>()))> > : std::true_type {};
+
+struct NoLeaveDomain {
+    template <class T>
+    void operator()(label, T&) const {}
+};
+template <class T, class UC, class UF, class EQ, class UFF, class LV = NoLeaveDomain>
+label faceCellWaveP(const PolyMesh& m, const std::vector<std::vector<label> >& cells, const std::vector<label>& seeds,
+                    const std::vector<T>& seedInfo, std::vector<T>& faceInfo, std::vector<T>& cellInfo, label maxIter,
+                    UC updCell, UF updFace, EQ eq, UFF updFaceFace, LV leaveDomain = {});
+
 std::vector<label> consistentSlowRefinement(const PolyMesh& m, const std::vector<std::vector<label> >& cells,
                                             const std::vector<label>& cellLevel, label maxFaceDiff,
                                             const std::vector<label>& cellsToRefine,
@@ -1284,10 +1761,28 @@ std::vector<label> consistentSlowRefinement(const PolyMesh& m, const std::vector
             seedInfo.push_back(n);
         }
     }
-    for (label f = nInt; f < m.nFaces(); ++f) {
-        if (faceInfo[static_cast<std::size_t>(f)].valid()) continue;
-        seedFaces.push_back(f);
-        seedInfo.push_back(cellInfo[static_cast<std::size_t>(own(f))]);
+    const bool par = snappy_par::on();
+    if (par) {
+        // v2412: boundary faces between cells of different counts (the
+        // processor faces' cells across swapped in).
+        std::vector<RefData> nbrCell(static_cast<std::size_t>(m.nFaces() - nInt));
+        for (label f = nInt; f < m.nFaces(); ++f) nbrCell[static_cast<std::size_t>(f - nInt)] = cellInfo[own(f)];
+        snappy_par::swapBoundaryFaceList(m, nbrCell);
+        for (label f = nInt; f < m.nFaces(); ++f) {
+            if (faceInfo[static_cast<std::size_t>(f)].valid()) continue;
+            const RefData& o = cellInfo[static_cast<std::size_t>(own(f))];
+            const RefData& n = nbrCell[static_cast<std::size_t>(f - nInt)];
+            if (o.count == n.count) continue;
+            faceInfo[static_cast<std::size_t>(f)] = o.count > n.count ? o : n;
+            seedFaces.push_back(f);
+            seedInfo.push_back(faceInfo[static_cast<std::size_t>(f)]);
+        }
+    } else {
+        for (label f = nInt; f < m.nFaces(); ++f) {
+            if (faceInfo[static_cast<std::size_t>(f)].valid()) continue;
+            seedFaces.push_back(f);
+            seedInfo.push_back(cellInfo[static_cast<std::size_t>(own(f))]);
+        }
     }
 
     // FaceCellWave
@@ -1343,12 +1838,15 @@ std::vector<label> consistentSlowRefinement(const PolyMesh& m, const std::vector
         }
     };
     std::vector<std::vector<label> > pointCells;
-    if (maxPointDiff != -1 && !pointsToCheck.empty()) {
+    if (maxPointDiff != -1 && (par || !pointsToCheck.empty())) {
         pointCells.resize(static_cast<std::size_t>(m.nPoints()));
+        std::vector<label> pts;  // a cell's points, ascending
         for (label c = 0; c < m.nCells; ++c) {
-            std::set<label> pts;
+            pts.clear();
             for (label f : cells[static_cast<std::size_t>(c)])
-                for (label i = 0; i < m.faceSize(f); ++i) pts.insert(m.face(f)[i]);
+                for (label i = 0; i < m.faceSize(f); ++i) pts.push_back(m.face(f)[i]);
+            std::sort(pts.begin(), pts.end());
+            pts.erase(std::unique(pts.begin(), pts.end()), pts.end());
             for (label p : pts) pointCells[static_cast<std::size_t>(p)].push_back(c);
         }
     }
@@ -1358,15 +1856,56 @@ std::vector<label> consistentSlowRefinement(const PolyMesh& m, const std::vector
             changedFace[static_cast<std::size_t>(seedFaces[i])] = 1;
             changedFaces.push_back(seedFaces[i]);
         }
-        seedFaces.clear();
-        seedInfo.clear();
-        iterate();
-        if (maxPointDiff == -1 || pointsToCheck.empty()) break;
+        if (par) {
+            // (handleProcPatches: refinementData::updateFace from the face
+            // across copies a larger count)
+            std::vector<label> sf;
+            std::vector<RefData> si;
+            sf.swap(changedFaces);
+            for (label f : sf) {
+                changedFace[static_cast<std::size_t>(f)] = 0;
+                si.push_back(faceInfo[static_cast<std::size_t>(f)]);
+            }
+            faceCellWaveP(
+                m, cells, sf, si, faceInfo, cellInfo, std::numeric_limits<label>::max(),
+                [&](label, label, const RefData& nb, RefData& ci) {
+                    if (nb.isRefined() && !ci.isRefined() && nb.refCount > ci.refCount) {
+                        ci.count = ci.refCount;
+                        return true;
+                    }
+                    const label transported =
+                        nb.isRefined() ? std::max<label>(0, nb.count - 2) : std::max<label>(0, nb.count - 1);
+                    if (ci.count < transported) {
+                        ci.count = transported;
+                        return true;
+                    }
+                    return false;
+                },
+                [](label, label, const RefData& nb, RefData& fi) {
+                    if (fi.valid() && fi.count >= nb.count) return false;
+                    fi = nb;
+                    return true;
+                },
+                [](const RefData& a, const RefData& b) { return a == b; },
+                [](label, const RefData& nb, RefData& fi) {
+                    if (fi.valid() && fi.count >= nb.count) return false;
+                    fi = nb;
+                    return true;
+                });
+            seedFaces.clear();
+            seedInfo.clear();
+        } else {
+            seedFaces.clear();
+            seedInfo.clear();
+            iterate();
+        }
+        if (maxPointDiff == -1 || (!par && pointsToCheck.empty())) break;
         std::vector<label> maxPointCount(static_cast<std::size_t>(m.nPoints()), 0);
         for (label p = 0; p < m.nPoints(); ++p)
             for (label c : pointCells[static_cast<std::size_t>(p)])
                 maxPointCount[static_cast<std::size_t>(p)] =
                     std::max(maxPointCount[static_cast<std::size_t>(p)], cellInfo[static_cast<std::size_t>(c)].count);
+        if (par) snappy_par::syncPointMax(m, maxPointCount);
         std::map<label, RefData> changedInfo;
         for (label p : pointsToCheck)
             for (label c : pointCells[static_cast<std::size_t>(p)]) {
@@ -1381,7 +1920,7 @@ std::vector<label> consistentSlowRefinement(const PolyMesh& m, const std::vector
                     }
                 }
             }
-        if (changedInfo.empty()) break;
+        if (par ? !snappy_par::any(!changedInfo.empty()) : changedInfo.empty()) break;
         for (const auto& [f, d] : changedInfo) {
             seedFaces.push_back(f);
             seedInfo.push_back(d);
@@ -1440,14 +1979,20 @@ struct DistData {
     }
 };
 
-// FaceCellWave (no coupled patches): seeds copied in, then faceToCell /
-// cellToFace sweeps in list order until either sweep changes nothing.
-// updCell(cell, face, nbrInfo, info) / updFace(face, cell, nbrInfo, info)
-// return whether to propagate; eq(info, nbrInfo) skips the update.
-template <class T, class UC, class UF, class EQ>
-label faceCellWave(const PolyMesh& m, const std::vector<std::vector<label> >& cells, const std::vector<label>& seeds,
-                   const std::vector<T>& seedInfo, std::vector<T>& faceInfo, std::vector<T>& cellInfo, label maxIter,
-                   UC updCell, UF updFace, EQ eq) {
+// FaceCellWave (no coupled patches except processor ones): seeds copied
+// in, then faceToCell / cellToFace sweeps in list order until either sweep
+// changes nothing. updCell(cell, face, nbrInfo, info) / updFace(face, cell,
+// nbrInfo, info) return whether to propagate; eq(info, nbrInfo) skips the
+// update. In a per-rank run the changed processor faces (patch order) go
+// to the neighbour after the seeding and after every cellToFace sweep
+// (handleProcPatches), merged there by updFaceFace(face, nbrInfo, info)
+// and appended to the changed faces; the sweep counts are global.
+// leaveDomain(face, info) changes what is sent (enterDomain is the
+// receiver's updFaceFace's).
+template <class T, class UC, class UF, class EQ, class UFF, class LV>
+label faceCellWaveP(const PolyMesh& m, const std::vector<std::vector<label> >& cells, const std::vector<label>& seeds,
+                    const std::vector<T>& seedInfo, std::vector<T>& faceInfo, std::vector<T>& cellInfo, label maxIter,
+                    UC updCell, UF updFace, EQ eq, UFF updFaceFace, LV leaveDomain) {
     const label nInt = m.nInternalFaces();
     std::vector<char> changedFace(static_cast<std::size_t>(m.nFaces()), 0),
         changedCell(static_cast<std::size_t>(m.nCells), 0);
@@ -1457,6 +2002,76 @@ label faceCellWave(const PolyMesh& m, const std::vector<std::vector<label> >& ce
         changedFace[static_cast<std::size_t>(seeds[i])] = 1;
         changedFaces.push_back(seeds[i]);
     }
+    const bool par = snappy_par::on();
+    auto handleProcPatches = [&]() {
+        if (!par) return;
+        if constexpr (WavePacks<T>::value) {
+            std::vector<std::vector<double> > send(m.patches.size());
+            for (std::size_t p = 0; p < m.patches.size(); ++p) {
+                if (snappy_par::patchNeighbour(m, p) < 0) continue;
+                const Patch& pt = m.patches[p];
+                for (label i = 0; i < pt.size; ++i) {
+                    const label f = pt.start + i;
+                    if (!changedFace[static_cast<std::size_t>(f)]) continue;
+                    send[p].push_back(static_cast<double>(i));
+                    T out = faceInfo[static_cast<std::size_t>(f)];
+                    leaveDomain(f, out);  // (leaveDomain at the sending face)
+                    out.pack(send[p]);
+                }
+            }
+            const auto recv = snappy_par::swapPatchData(m, send);
+            for (std::size_t p = 0; p < m.patches.size(); ++p) {
+                if (snappy_par::patchNeighbour(m, p) < 0) continue;
+                const Patch& pt = m.patches[p];
+                const std::vector<double>& r = recv[p];
+                for (std::size_t at = 0; at < r.size();) {
+                    const label f = pt.start + static_cast<label>(r[at]);
+                    const T nb = T::unpack(r.data() + at + 1);
+                    at += 2 + static_cast<std::size_t>(r[at + 1]);
+                    T& info = faceInfo[static_cast<std::size_t>(f)];
+                    if (!eq(info, nb) && updFaceFace(f, nb, info) && !changedFace[static_cast<std::size_t>(f)]) {
+                        changedFace[static_cast<std::size_t>(f)] = 1;
+                        changedFaces.push_back(f);
+                    }
+                }
+            }
+        } else if constexpr (!std::is_trivially_copy_constructible_v<T> || !std::is_trivially_destructible_v<T>) {
+            io::refuse("snappyHexMesh", "-parallel: this face-cell walk across processors");
+        } else {
+            constexpr std::size_t nd = (sizeof(T) + sizeof(double) - 1) / sizeof(double);
+            std::vector<std::vector<double> > send(m.patches.size());
+            for (std::size_t p = 0; p < m.patches.size(); ++p) {
+                if (snappy_par::patchNeighbour(m, p) < 0) continue;
+                const Patch& pt = m.patches[p];
+                for (label i = 0; i < pt.size; ++i) {
+                    const label f = pt.start + i;
+                    if (!changedFace[static_cast<std::size_t>(f)]) continue;
+                    send[p].push_back(static_cast<double>(i));
+                    const std::size_t at = send[p].size();
+                    send[p].resize(at + nd, 0.0);
+                    T out = faceInfo[static_cast<std::size_t>(f)];
+                    leaveDomain(f, out);  // (leaveDomain at the sending face)
+                    std::memcpy(send[p].data() + at, &out, sizeof(T));
+                }
+            }
+            const auto recv = snappy_par::swapPatchData(m, send);
+            for (std::size_t p = 0; p < m.patches.size(); ++p) {
+                if (snappy_par::patchNeighbour(m, p) < 0) continue;
+                const Patch& pt = m.patches[p];
+                for (std::size_t at = 0; at + nd < recv[p].size() + 1 && at < recv[p].size(); at += nd + 1) {
+                    const label f = pt.start + static_cast<label>(recv[p][at]);
+                    T nb;
+                    std::memcpy(static_cast<void*>(&nb), recv[p].data() + at + 1, sizeof(T));
+                    T& info = faceInfo[static_cast<std::size_t>(f)];
+                    if (!eq(info, nb) && updFaceFace(f, nb, info) && !changedFace[static_cast<std::size_t>(f)]) {
+                        changedFace[static_cast<std::size_t>(f)] = 1;
+                        changedFaces.push_back(f);
+                    }
+                }
+            }
+        }
+    };
+    handleProcPatches();
     label iter = 0;
     for (; iter < maxIter; ++iter) {
         for (label f : changedFaces) {
@@ -1481,7 +2096,7 @@ label faceCellWave(const PolyMesh& m, const std::vector<std::vector<label> >& ce
         }
         changedFaces.clear();
         const std::size_t nC = changedCells.size();
-        if (nC == 0) break;
+        if (par ? !snappy_par::any(nC != 0) : nC == 0) break;
         for (label c : changedCells) {
             const T& info = cellInfo[static_cast<std::size_t>(c)];
             for (label f : cells[static_cast<std::size_t>(c)]) {
@@ -1495,9 +2110,21 @@ label faceCellWave(const PolyMesh& m, const std::vector<std::vector<label> >& ce
             changedCell[static_cast<std::size_t>(c)] = 0;
         }
         changedCells.clear();
-        if (changedFaces.empty()) break;
+        handleProcPatches();
+        if (par ? !snappy_par::any(!changedFaces.empty()) : changedFaces.empty()) break;
     }
     return iter;
+}
+
+template <class T, class UC, class UF, class EQ>
+label faceCellWave(const PolyMesh& m, const std::vector<std::vector<label> >& cells, const std::vector<label>& seeds,
+                   const std::vector<T>& seedInfo, std::vector<T>& faceInfo, std::vector<T>& cellInfo, label maxIter,
+                   UC updCell, UF updFace, EQ eq) {
+    return faceCellWaveP(m, cells, seeds, seedInfo, faceInfo, cellInfo, maxIter, updCell, updFace, eq,
+                         [](label, const T&, T&) -> bool {
+                             io::refuse("snappyHexMesh", "-parallel: this face-cell walk across processors");
+                             return false;
+                         });
 }
 
 std::vector<label> consistentSlowRefinement2(const PolyMesh& m, const std::vector<std::vector<label> >& cells,
@@ -1520,32 +2147,57 @@ std::vector<label> consistentSlowRefinement2(const PolyMesh& m, const std::vecto
                                                      cellLevel[static_cast<std::size_t>(c)]};
     auto lev = [&](label c) { return cellInfo[static_cast<std::size_t>(c)].originLevel; };
     auto ccOf = [&](label c) { return cc[static_cast<std::size_t>(c)]; };
+    // -parallel: the processor faces are coupled, with the neighbour's
+    // cell centre and level (swapBoundaryFaceList).
+    const bool par = snappy_par::on();
+    std::vector<char> isProc(static_cast<std::size_t>(m.nFaces()), 0);
+    std::vector<Vec3> nbrCc;
+    std::vector<label> nbrLevel;
+    if (par) {
+        const std::size_t nB = static_cast<std::size_t>(m.nFaces() - nInt);
+        nbrCc.assign(nB, Vec3{0, 0, 0});
+        nbrLevel.assign(nB, 0);
+        for (std::size_t p = 0; p < m.patches.size(); ++p) {
+            if (snappy_par::patchNeighbour(m, p) < 0) continue;
+            const Patch& pt = m.patches[p];
+            for (label f = pt.start; f < pt.start + pt.size; ++f) {
+                isProc[static_cast<std::size_t>(f)] = 1;
+                nbrCc[static_cast<std::size_t>(f - nInt)] = ccOf(own(f));
+                nbrLevel[static_cast<std::size_t>(f - nInt)] = lev(own(f));
+            }
+        }
+        snappy_par::swapBoundaryFaceList(m, nbrCc);
+        snappy_par::swapBoundaryFaceList(m, nbrLevel);
+    }
+    auto neiCcOf = [&](label f) { return f < nInt ? ccOf(nei(f)) : nbrCc[static_cast<std::size_t>(f - nInt)]; };
+    auto neiLev = [&](label f) { return f < nInt ? lev(nei(f)) : nbrLevel[static_cast<std::size_t>(f - nInt)]; };
     std::vector<label> seedFaces;
     std::vector<DistData> seedInfo;
     for (label f : facesToCheck) {
         DistData& fi = faceInfo[static_cast<std::size_t>(f)];
         const Vec3& pos = fc[static_cast<std::size_t>(f)];
         const label o = own(f);
-        if (f >= nInt) {
+        if (f >= nInt && !isProc[static_cast<std::size_t>(f)]) {
             fi.update(pos, {level0Size, 2.0 * pos - ccOf(o), lev(o) + 1}, tol);
         } else {
-            const label n = nei(f);
-            const label add = lev(o) == lev(n) ? 1 : 0;
-            fi.update(pos, {level0Size, ccOf(n), lev(n) + add}, tol);
+            const label nl = neiLev(f);
+            const label add = lev(o) == nl ? 1 : 0;
+            fi.update(pos, {level0Size, neiCcOf(f), nl + add}, tol);
             fi.update(pos, {level0Size, ccOf(o), lev(o) + add}, tol);
         }
         seedFaces.push_back(f);
         seedInfo.push_back(fi);
     }
-    for (label f = 0; f < nInt; ++f) {
+    for (label f = 0; f < m.nFaces(); ++f) {
+        if (f >= nInt && !isProc[static_cast<std::size_t>(f)]) continue;
         DistData& fi = faceInfo[static_cast<std::size_t>(f)];
         if (fi.valid()) continue;
-        const label o = own(f), n = nei(f);
+        const label o = own(f), nl = neiLev(f);
         const Vec3& pos = fc[static_cast<std::size_t>(f)];
-        if (lev(o) > lev(n)) {
+        if (lev(o) > nl) {
             fi.update(pos, {level0Size, ccOf(o), lev(o)}, tol);
-        } else if (lev(n) > lev(o)) {
-            fi.update(pos, {level0Size, ccOf(n), lev(n)}, tol);
+        } else if (nl > lev(o)) {
+            fi.update(pos, {level0Size, neiCcOf(f), nl}, tol);
         } else {
             continue;
         }
@@ -1553,6 +2205,23 @@ std::vector<label> consistentSlowRefinement2(const PolyMesh& m, const std::vecto
         seedInfo.push_back(fi);
     }
 
+    if (par) {
+        // FaceCellWave across the processors: refinementDistanceData's
+        // leaveDomain/enterDomain move the origin by the face centres.
+        faceCellWaveP(
+            m, cells, seedFaces, seedInfo, faceInfo, cellInfo, snappy_par::sum(m.nCells) + 1,
+            [&](label c, label, const DistData& nb, DistData& info) { return info.update(ccOf(c), nb, tol); },
+            [&](label f, label, const DistData& nb, DistData& info) {
+                return info.update(fc[static_cast<std::size_t>(f)], nb, tol);
+            },
+            [](const DistData& x, const DistData& y) { return x == y; },
+            [&](label f, const DistData& nb, DistData& info) {
+                DistData in = nb;
+                in.origin = in.origin + fc[static_cast<std::size_t>(f)];
+                return info.update(fc[static_cast<std::size_t>(f)], in, tol);
+            },
+            [&](label f, DistData& info) { info.origin = info.origin - fc[static_cast<std::size_t>(f)]; });
+    }
     // FaceCellWave
     std::vector<char> changedFace(static_cast<std::size_t>(m.nFaces()), 0),
         changedCell(static_cast<std::size_t>(m.nCells), 0);
@@ -1571,7 +2240,7 @@ std::vector<label> consistentSlowRefinement2(const PolyMesh& m, const std::vecto
             changedCells.push_back(c);
         }
     };
-    for (;;) {
+    while (!par) {
         for (label f : changedFaces) {
             const DistData info = faceInfo[static_cast<std::size_t>(f)];
             if (!(cellInfo[static_cast<std::size_t>(own(f))] == info)) updateCell(own(f), info);
@@ -1617,6 +2286,23 @@ std::vector<label> consistentSlowRefinement2(const PolyMesh& m, const std::vecto
                 refine[static_cast<std::size_t>(o)] = 1;
                 ++nChanged;
             }
+        }
+        if (par) {
+            // (the coupled faces: the neighbour's level + refinement)
+            std::vector<label> nl(static_cast<std::size_t>(m.nFaces() - nInt));
+            for (label f = nInt; f < m.nFaces(); ++f)
+                nl[static_cast<std::size_t>(f - nInt)] =
+                    cellLevel[static_cast<std::size_t>(own(f))] + refine[static_cast<std::size_t>(own(f))];
+            snappy_par::swapBoundaryFaceList(m, nl);
+            for (label f = nInt; f < m.nFaces(); ++f) {
+                const label o = own(f);
+                const label ol = cellLevel[static_cast<std::size_t>(o)] + refine[static_cast<std::size_t>(o)];
+                if (nl[static_cast<std::size_t>(f - nInt)] > ol + 1) {
+                    refine[static_cast<std::size_t>(o)] = 1;
+                    ++nChanged;
+                }
+            }
+            nChanged = snappy_par::sum(nChanged);
         }
         if (nChanged == 0) break;
     }
@@ -1670,6 +2356,8 @@ std::vector<label> cellRegions(const PolyMesh& m, label& nRegions, const std::ve
         }
         ++nRegions;
     }
+    // A per-rank run: regionSplit's global numbering across processor faces.
+    if (snappy_par::on()) region = snappy_par::globalRegions(m, region, nRegions, blocked);
     return region;
 }
 
@@ -1857,6 +2545,7 @@ label straightEdgePoints(const PolyMesh& m, double minCos, std::vector<char>* fl
         std::vector<label> keep(canDelete.size());
         for (std::size_t p = 0; p < keep.size(); ++p) keep[p] = canDelete[p] ? 0 : 1;
         syncCoupledPointMax(m, keep);
+        snappy_par::syncPointMax(m, keep);  // (and over the processors)
         for (std::size_t p = 0; p < keep.size(); ++p) canDelete[p] = static_cast<char>(keep[p] == 0);
     }
     const label n = static_cast<label>(std::count(canDelete.begin(), canDelete.end(), 1));
@@ -2315,7 +3004,7 @@ void laplacianPointSmoothing(const PolyMesh& mesh, const std::vector<Vec3>& p0, 
 // some mesh faces: <name>.vtp with local points in order of first use.
 void writeFacesVtp(const fs::path& name, const PolyMesh& mesh, const std::vector<label>& faces) {
     std::vector<label> map(static_cast<std::size_t>(mesh.nPoints()), -1);
-    std::vector<float> pts;
+    std::vector<double> xyz;
     std::vector<std::int32_t> conn, offs;
     for (label f : faces) {
         const label n = mesh.faceSize(f);
@@ -2323,30 +3012,141 @@ void writeFacesVtp(const fs::path& name, const PolyMesh& mesh, const std::vector
         for (label k = 0; k < n; ++k) {
             label& m = map[static_cast<std::size_t>(v[k])];
             if (m < 0) {
-                m = static_cast<label>(pts.size() / 3);
+                m = static_cast<label>(xyz.size() / 3);
                 const Vec3& x = mesh.points[static_cast<std::size_t>(v[k])];
-                pts.push_back(static_cast<float>(x.x));
-                pts.push_back(static_cast<float>(x.y));
-                pts.push_back(static_cast<float>(x.z));
+                xyz.insert(xyz.end(), {x.x, x.y, x.z});
             }
             conn.push_back(static_cast<std::int32_t>(m));
         }
         offs.push_back(static_cast<std::int32_t>(conn.size()));
     }
+    std::size_t nFaces = faces.size();
+    if (snappy_par::on()) {
+        // PatchTools::gatherAndMerge: the processors' faces in rank order;
+        // of the points on each processor's patch boundary (edges of one
+        // face) those within 1e-8 merged into the lowest (mergePoints).
+        std::vector<long long> head{static_cast<long long>(xyz.size() / 3), static_cast<long long>(offs.size())};
+        for (std::int32_t c : conn) head.push_back(c);
+        for (std::int32_t o : offs) head.push_back(o);
+        {
+            std::map<std::pair<std::int32_t, std::int32_t>, int> nEdge;
+            for (std::size_t fi = 0; fi < offs.size(); ++fi) {
+                const std::int32_t b0 = fi ? offs[fi - 1] : 0, n = offs[fi] - b0;
+                for (std::int32_t k = 0; k < n; ++k) {
+                    std::int32_t a = conn[static_cast<std::size_t>(b0 + k)],
+                                 b = conn[static_cast<std::size_t>(b0 + (k + 1) % n)];
+                    if (a > b) std::swap(a, b);
+                    ++nEdge[{a, b}];
+                }
+            }
+            std::vector<char> bnd(xyz.size() / 3, 0);
+            for (const auto& [e, c] : nEdge)
+                if (c == 1) bnd[static_cast<std::size_t>(e.first)] = bnd[static_cast<std::size_t>(e.second)] = 1;
+            for (char b : bnd) head.push_back(b);
+        }
+        std::vector<long long> sizes =
+            parallel::allGathervOf(std::vector<long long>{static_cast<long long>(head.size())});
+        const std::vector<long long> allHead = parallel::allGathervOf(head);
+        const std::vector<double> allXyz = parallel::allGathervOf(xyz);
+        if (snappy_par::state().rank != 0) return;
+        std::vector<std::int32_t> gconn, goffs;
+        std::vector<std::size_t> sel;  // (global point labels on a processor's patch boundary)
+        std::size_t h = 0, pBase = 0;
+        for (long long sz : sizes) {
+            const std::size_t np = static_cast<std::size_t>(allHead[h]), nf = static_cast<std::size_t>(allHead[h + 1]);
+            const std::size_t nc = static_cast<std::size_t>(sz) - 2 - nf - np;
+            for (std::size_t i = 0; i < nc; ++i)
+                gconn.push_back(static_cast<std::int32_t>(pBase + static_cast<std::size_t>(allHead[h + 2 + i])));
+            const std::int32_t base = goffs.empty() ? 0 : goffs.back();
+            for (std::size_t i = 0; i < nf; ++i)
+                goffs.push_back(base + static_cast<std::int32_t>(allHead[h + 2 + nc + i]));
+            for (std::size_t i = 0; i < np; ++i)
+                if (allHead[h + 2 + nc + nf + i]) sel.push_back(pBase + i);
+            h += static_cast<std::size_t>(sz);
+            pBase += np;
+        }
+        // mergePoints over the selection (mergeTol 1e-8)
+        const std::size_t nTot = pBase;
+        auto P = [&](std::size_t i) { return Vec3{allXyz[3 * i], allXyz[3 * i + 1], allXyz[3 * i + 2]}; };
+        std::vector<long long> toUnique(nTot);
+        std::iota(toUnique.begin(), toUnique.end(), 0LL);
+        if (!sel.empty()) {
+            const double tol = 1e-8;
+            Vec3 cmpPt = P(sel[0]);
+            for (std::size_t i = 1; i < sel.size(); ++i) {
+                const Vec3 q = P(sel[i]);
+                cmpPt = Vec3{std::min(cmpPt.x, q.x), std::min(cmpPt.y, q.y), std::min(cmpPt.z, q.z)};
+            }
+            std::vector<double> d2(sel.size());
+            for (std::size_t i = 0; i < sel.size(); ++i) {
+                const Vec3 q = P(sel[i]);
+                d2[i] = (q.x - cmpPt.x) * (q.x - cmpPt.x) + (q.y - cmpPt.y) * (q.y - cmpPt.y) +
+                        (q.z - cmpPt.z) * (q.z - cmpPt.z);
+            }
+            std::vector<std::size_t> order(sel.size());
+            std::iota(order.begin(), order.end(), std::size_t(0));
+            std::stable_sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) { return d2[x] < d2[y]; });
+            std::vector<double> sTol(sel.size());
+            for (std::size_t k = 0; k < order.size(); ++k) {
+                const Vec3 q = P(sel[order[k]]);
+                sTol[k] = 2 * tol * (std::abs(q.x - cmpPt.x) + std::abs(q.y - cmpPt.y) + std::abs(q.z - cmpPt.z));
+            }
+            std::vector<long long> subMap(sel.size(), -1);
+            long long nNew = 0;
+            for (std::size_t k = 0; k < order.size(); ++k) {
+                const std::size_t pi = order[k];
+                const Vec3 cur = P(sel[pi]);
+                bool matched = false;
+                for (std::size_t j = k; j-- > 0 && std::abs(d2[order[j]] - d2[pi]) <= sTol[k];) {
+                    const Vec3 pr = P(sel[order[j]]);
+                    const Vec3 dd = cur - pr;
+                    if (dotV(dd, dd) <= tol * tol) {
+                        subMap[pi] = subMap[order[j]];
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) subMap[pi] = nNew++;
+            }
+            // each merged group to its lowest point
+            std::vector<std::size_t> master(static_cast<std::size_t>(nNew), nTot);
+            for (std::size_t i = 0; i < sel.size(); ++i) {
+                std::size_t& m = master[static_cast<std::size_t>(subMap[i])];
+                m = std::min(m, sel[i]);
+            }
+            for (std::size_t i = 0; i < sel.size(); ++i)
+                toUnique[sel[i]] = static_cast<long long>(master[static_cast<std::size_t>(subMap[i])]);
+        }
+        std::vector<double> mx;
+        std::vector<std::int32_t> newId(nTot, -1);
+        for (std::size_t i = 0; i < nTot; ++i)
+            if (toUnique[i] == static_cast<long long>(i)) {
+                newId[i] = static_cast<std::int32_t>(mx.size() / 3);
+                mx.insert(mx.end(), {allXyz[3 * i], allXyz[3 * i + 1], allXyz[3 * i + 2]});
+            }
+        for (std::int32_t& c : gconn) c = newId[static_cast<std::size_t>(toUnique[static_cast<std::size_t>(c)])];
+        xyz = std::move(mx);
+        conn = std::move(gconn);
+        offs = std::move(goffs);
+        nFaces = offs.size();
+    }
+    std::vector<float> pts(xyz.begin(), xyz.end());
+    const std::size_t nFacesOut = nFaces;
     const fs::path file = name.string() + ".vtp";
     fs::create_directories(file.parent_path());
     std::ofstream os(file, std::ios::binary);
     if (!os) fatal("cannot write " + file.string());
     os << "<?xml version='1.0'?>\n<!-- " << name.filename().string() << " -->\n"
        << "<VTKFile type='PolyData' version='0.1' byte_order='LittleEndian' header_type='UInt64'>\n"
-       << "  <PolyData>\n    <Piece NumberOfPoints='" << pts.size() / 3 << "' NumberOfPolys='" << faces.size()
+       << "  <PolyData>\n    <Piece NumberOfPoints='" << pts.size() / 3 << "' NumberOfPolys='" << nFacesOut
        << "'>\n      <Points>\n        <DataArray type='Float32' Name='Points' NumberOfComponents='3' "
           "format='binary'>\n";
     functionObjects::vtkxml::writeData(os, pts, false, 6);
-    // (OpenFOAM's connectivity byte count is four times too large.)
+    // (v2412's connectivity byte count is four times too large; v2606's
+    // is right.)
     os << "        </DataArray>\n      </Points>\n      <Polys>\n"
        << "        <DataArray type='Int32' Name='connectivity' format='binary'>\n";
-    functionObjects::vtkxml::writeData(os, conn, false, 6, 4);
+    functionObjects::vtkxml::writeData(os, conn, false, 6, io::esiVersion() >= 2606 ? 1 : 4);
     os << "        </DataArray>\n        <DataArray type='Int32' Name='offsets' format='binary'>\n";
     functionObjects::vtkxml::writeData(os, offs, false, 6);
     os << "        </DataArray>\n      </Polys>\n    </Piece>\n  </PolyData>\n</VTKFile>\n";
@@ -2372,45 +3172,56 @@ HoleClosure holeClosure(const PolyMesh& mesh, const std::vector<std::vector<labe
     for (label f : blockedFaces) isSurfaceFace[static_cast<std::size_t>(f)] = 1;
     auto owner = [&](label f) { return mesh.owner[static_cast<std::size_t>(f)]; };
     auto nbr = [&](label f) { return mesh.neighbour[static_cast<std::size_t>(f)]; };
+    // Per rank: the processor faces carry the walks, the counts are global
+    // and the closure faces' edges are matched across the processors.
+    const bool par = snappy_par::on();
+    auto gsum = [&](long long n) { return par ? snappy_par::sum(n) : n; };
+    const label nIter = static_cast<label>(gsum(nC)) + 1;
+    auto procFaces = [&](auto&& fn) {
+        if (!par) return;
+        for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+            if (snappy_par::patchNeighbour(mesh, p) < 0) continue;
+            const Patch& pt = mesh.patches[p];
+            for (label i = 0; i < pt.size; ++i) fn(pt.start + i);
+        }
+    };
     // calculateDistance: FaceCellWave<topoDistanceData> = a breadth-first
     // walk (+1 per face crossed into a cell's other faces).
+    struct TD {
+        label d = -1;
+    };
     auto distance = [&](const std::vector<label>& seeds, const std::vector<char>& blockedCell,
                         const std::vector<char>& blockedFace, std::vector<label>& cellDist,
                         std::vector<label>& faceDist) {
-        std::vector<label> fd(static_cast<std::size_t>(nF), -1), cd(static_cast<std::size_t>(nC), -1);
+        std::vector<TD> fd(static_cast<std::size_t>(nF)), cd(static_cast<std::size_t>(nC));
         for (label c = 0; c < nC; ++c)
-            if (blockedCell[static_cast<std::size_t>(c)]) cd[static_cast<std::size_t>(c)] = 0;
+            if (blockedCell[static_cast<std::size_t>(c)]) cd[static_cast<std::size_t>(c)].d = 0;
         for (label f = 0; f < nF; ++f)
-            if (blockedFace[static_cast<std::size_t>(f)]) fd[static_cast<std::size_t>(f)] = 0;
-        std::vector<label> front;
-        for (label f : seeds) {
-            fd[static_cast<std::size_t>(f)] = 0;
-            front.push_back(f);
-        }
-        while (!front.empty()) {
-            std::vector<label> cells;
-            for (label f : front) {
-                const label d = fd[static_cast<std::size_t>(f)];
-                for (label c : {owner(f), f < nInt ? nbr(f) : label(-1)}) {
-                    if (c < 0 || cd[static_cast<std::size_t>(c)] != -1) continue;
-                    cd[static_cast<std::size_t>(c)] = d;
-                    cells.push_back(c);
-                }
-            }
-            front.clear();
-            for (label c : cells)
-                for (label f : cellsF[static_cast<std::size_t>(c)])
-                    if (fd[static_cast<std::size_t>(f)] == -1) {
-                        fd[static_cast<std::size_t>(f)] = cd[static_cast<std::size_t>(c)] + 1;
-                        front.push_back(f);
-                    }
-        }
+            if (blockedFace[static_cast<std::size_t>(f)]) fd[static_cast<std::size_t>(f)].d = 0;
+        faceCellWaveP(
+            mesh, cellsF, seeds, std::vector<TD>(seeds.size(), TD{0}), fd, cd, nIter,
+            [](label, label, const TD& nb, TD& info) {
+                if (info.d != -1) return false;
+                info = nb;
+                return true;
+            },
+            [](label, label, const TD& nb, TD& info) {
+                if (info.d != -1) return false;
+                info.d = nb.d + 1;
+                return true;
+            },
+            [](const TD& a, const TD& b) { return a.d == b.d; },
+            [](label, const TD& nb, TD& info) {
+                if (info.d != -1) return false;
+                info = nb;
+                return true;
+            });
         for (label c = 0; c < nC; ++c)
-            if (!blockedCell[static_cast<std::size_t>(c)] && cd[static_cast<std::size_t>(c)] != -1)
-                cellDist[static_cast<std::size_t>(c)] = cd[static_cast<std::size_t>(c)];
+            if (!blockedCell[static_cast<std::size_t>(c)] && cd[static_cast<std::size_t>(c)].d != -1)
+                cellDist[static_cast<std::size_t>(c)] = cd[static_cast<std::size_t>(c)].d;
         for (label f = 0; f < nF; ++f)
-            if (!blockedFace[static_cast<std::size_t>(f)] && fd[static_cast<std::size_t>(f)] != -1)
-                faceDist[static_cast<std::size_t>(f)] = fd[static_cast<std::size_t>(f)];
+            if (!blockedFace[static_cast<std::size_t>(f)] && fd[static_cast<std::size_t>(f)].d != -1)
+                faceDist[static_cast<std::size_t>(f)] = fd[static_cast<std::size_t>(f)].d;
     };
     // findClosure
     std::vector<char> isHoleCell(static_cast<std::size_t>(nC), 1);
@@ -2435,6 +3246,7 @@ HoleClosure holeClosure(const PolyMesh& mesh, const std::vector<std::vector<labe
                 faceDist[static_cast<std::size_t>(f)] = 0;
             }
         }
+        snappy_par::syncFaceList(mesh, isSeed, [](char& x, char y) { x = char(x | y); });
         std::vector<label> seeds;
         for (label f = 0; f < nF; ++f)
             if (isSeed[static_cast<std::size_t>(f)]) seeds.push_back(f);
@@ -2453,11 +3265,28 @@ HoleClosure holeClosure(const PolyMesh& mesh, const std::vector<std::vector<labe
             if (m == 0u) fatal("holeToFace: face " + std::to_string(f) + " not any front");
             if (__builtin_popcount(m) == 1) fr.push_back(f);
         }
-        return fr;  // uncoupled boundary faces see their own cell: never a front
+        // (uncoupled boundary faces see their own cell: never a front;
+        // processor faces the neighbour's cell)
+        if (par) {
+            std::vector<char> nbHole(static_cast<std::size_t>(nF - nInt), 0);
+            for (label f = nInt; f < nF; ++f)
+                nbHole[static_cast<std::size_t>(f - nInt)] = isHoleCell[static_cast<std::size_t>(owner(f))];
+            snappy_par::swapBoundaryFaceList(mesh, nbHole);
+            procFaces([&](label f) {
+                if (isSurfaceFace[static_cast<std::size_t>(f)]) return;
+                if (isHoleCell[static_cast<std::size_t>(owner(f))] == nbHole[static_cast<std::size_t>(f - nInt)])
+                    return;
+                const unsigned m = locationFaces[static_cast<std::size_t>(f)];
+                if (m == 0u) fatal("holeToFace: face " + std::to_string(f) + " not any front");
+                if (__builtin_popcount(m) == 1) fr.push_back(f);
+            });
+        }
+        return fr;
     };
     std::vector<label> isFront = frontFaces();
     label surfaceDist = -1;
     for (label d : surfaceCellDist) surfaceDist = std::max(surfaceDist, d);
+    if (par) surfaceDist = static_cast<label>(snappy_par::maxOf(surfaceDist));
     while (surfaceDist >= 0) {
         label nChanged = 0;
         for (label f : isFront) {
@@ -2477,10 +3306,12 @@ HoleClosure holeClosure(const PolyMesh& mesh, const std::vector<std::vector<labe
                     take(nei);
             }
         }
-        if (nChanged == 0)
+        if (gsum(nChanged) == 0) {
             --surfaceDist;
-        else
+        } else {
+            snappy_par::syncFaceList(mesh, locationFaces, [](unsigned& x, unsigned y) { x |= y; });
             isFront = frontFaces();
+        }
     }
     std::vector<char> isClosing(static_cast<std::size_t>(nF), 0);
     for (label f = 0; f < nF; ++f)
@@ -2509,6 +3340,7 @@ HoleClosure holeClosure(const PolyMesh& mesh, const std::vector<std::vector<labe
             if (nSurf + nBlocked == static_cast<label>(cf.size()))
                 for (label f : cf) eroded[static_cast<std::size_t>(f)] = 0;
         }
+        snappy_par::syncFaceList(mesh, eroded, [](char& x, char y) { x = char(x && y); });
         for (label c = 0; c < nC; ++c) {
             if (!isSetCell[static_cast<std::size_t>(c)]) continue;
             const auto& cf = cellsF[static_cast<std::size_t>(c)];
@@ -2518,12 +3350,37 @@ HoleClosure holeClosure(const PolyMesh& mesh, const std::vector<std::vector<labe
             if (nBlocked >= static_cast<label>(cf.size()) - 2)
                 for (label f : cf) eroded[static_cast<std::size_t>(f)] = !eroded[static_cast<std::size_t>(f)];
         }
+        snappy_par::syncFaceList(mesh, eroded, [](char& x, char y) { x = char(x && y); });
         isClosing = std::move(eroded);
     }
     HoleClosure hc;
     for (label f = 0; f < nF; ++f)
         if (isClosing[static_cast<std::size_t>(f)]) hc.faces.push_back(f);
-    if (hc.faces.empty()) return hc;
+    if (gsum(static_cast<long long>(hc.faces.size())) == 0) return hc;
+    // (the blocked faces numbered globally, processor by processor)
+    long long blockedOffset = 0;
+    if (par) {
+        const std::vector<long long> nb =
+            parallel::allGathervOf(std::vector<long long>{static_cast<long long>(blockedFaces.size())});
+        for (int r = 0; r < snappy_par::state().rank; ++r) blockedOffset += nb[static_cast<std::size_t>(r)];
+    }
+    PointCoupling pc;
+    pc.partner.assign(static_cast<std::size_t>(mesh.nPoints()), -1);
+    pc.slave.assign(static_cast<std::size_t>(mesh.nPoints()), 0);
+    addProcessorCoupling(pc, mesh);
+    // the processor faces' edges (local point pairs, lower point first)
+    std::vector<std::pair<label, label> > procEdges;
+    {
+        std::set<std::pair<label, label> > seen;
+        procFaces([&](label f) {
+            const label n = mesh.faceSize(f);
+            for (label k = 0; k < n; ++k) {
+                label a = mesh.face(f)[k], b = mesh.face(f)[(k + 1) % n];
+                if (a > b) std::swap(a, b);
+                if (seen.insert({a, b}).second) procEdges.emplace_back(a, b);
+            }
+        });
+    }
     // calcClosure: per closure face the nearest wall face over the closure
     // patch (PatchEdgeFaceWave<edgeTopoDistanceData>, seeded on the edges
     // shared with wall faces by their first wall face).
@@ -2538,8 +3395,20 @@ HoleClosure holeClosure(const PolyMesh& mesh, const std::vector<std::vector<labe
         for (label k = 0; k < n; ++k) {
             label a = mesh.face(f)[k], b = mesh.face(f)[(k + 1) % n];
             if (a > b) std::swap(a, b);
-            edgeMap.emplace(std::make_pair(a, b), static_cast<label>(i));
+            edgeMap.emplace(std::make_pair(a, b), static_cast<label>(blockedOffset + static_cast<long long>(i)));
         }
+    }
+    if (par) {
+        // syncTools::syncEdgeMap maxEqOp: the processor edges take the
+        // largest of their copies' entries (an entry missing on a copy added)
+        std::vector<label> v(procEdges.size(), -1);
+        for (std::size_t e = 0; e < procEdges.size(); ++e) {
+            const auto it = edgeMap.find(procEdges[e]);
+            if (it != edgeMap.end()) v[e] = it->second;
+        }
+        pc.procSyncEdges(procEdges, v, [](label& x, label y) { x = std::max(x, y); });
+        for (std::size_t e = 0; e < procEdges.size(); ++e)
+            if (v[e] != -1) edgeMap[procEdges[e]] = v[e];
     }
     std::vector<label> edgeData(pp.edges.size(), -1), faceData(hc.faces.size(), -1);
     std::vector<char> edgeValid(pp.edges.size(), 0), faceValid(hc.faces.size(), 0);
@@ -2554,7 +3423,54 @@ HoleClosure holeClosure(const PolyMesh& mesh, const std::vector<std::vector<labe
         edgeValid[e] = 1;
         changedEdges.push_back(static_cast<label>(e));
     }
-    while (!changedEdges.empty()) {
+    // PatchEdgeFaceWave::syncEdges: per edge shared with other
+    // processors the changed copies combined in rank order (the first
+    // valid one), every copy then taking it if it has none (and counted as
+    // changed).
+    std::vector<label> cplEdges;  // (patch edges on processor faces, ascending)
+    std::vector<std::pair<label, label> > cplMesh;
+    if (par) {
+        std::set<std::pair<label, label> > isProc(procEdges.begin(), procEdges.end());
+        for (std::size_t e = 0; e < pp.edges.size(); ++e) {
+            label a = pp.meshPoints[static_cast<std::size_t>(pp.edges[e][0])],
+                  b = pp.meshPoints[static_cast<std::size_t>(pp.edges[e][1])];
+            if (a > b) std::swap(a, b);
+            if (isProc.count({a, b})) {
+                cplEdges.push_back(static_cast<label>(e));
+                cplMesh.emplace_back(a, b);
+            }
+        }
+    }
+    std::vector<char> changedEdge(pp.edges.size(), 0);
+    for (label e : changedEdges) changedEdge[static_cast<std::size_t>(e)] = 1;
+    auto syncEdges = [&]() {
+        if (!par) return;
+        struct ED {
+            label data = -1, valid = 0;
+        };
+        std::vector<ED> v(cplEdges.size());
+        for (std::size_t i = 0; i < cplEdges.size(); ++i) {
+            const std::size_t e = static_cast<std::size_t>(cplEdges[i]);
+            if (changedEdge[e]) v[i] = ED{edgeData[e], 1};
+        }
+        pc.procSyncEdges(cplMesh, v, [](ED& x, const ED& y) {
+            if (!x.valid && y.valid) x = y;
+        });
+        for (std::size_t i = 0; i < cplEdges.size(); ++i) {
+            if (!v[i].valid) continue;
+            const std::size_t e = static_cast<std::size_t>(cplEdges[i]);
+            if (!edgeValid[e]) {
+                edgeValid[e] = 1;
+                edgeData[e] = v[i].data;
+            }
+            if (!changedEdge[e]) {
+                changedEdge[e] = 1;
+                changedEdges.push_back(cplEdges[i]);
+            }
+        }
+    };
+    syncEdges();
+    for (;;) {
         // edgeToFace
         for (label e : changedEdges)
             for (label fi : pp.edgeFaces[static_cast<std::size_t>(e)])
@@ -2563,18 +3479,32 @@ HoleClosure holeClosure(const PolyMesh& mesh, const std::vector<std::vector<labe
                     faceData[static_cast<std::size_t>(fi)] = edgeData[static_cast<std::size_t>(e)];
                     changedFaces.push_back(fi);
                 }
+        for (label e : changedEdges) changedEdge[static_cast<std::size_t>(e)] = 0;
         changedEdges.clear();
+        if (gsum(static_cast<long long>(changedFaces.size())) == 0) break;
         // faceToEdge
         for (label fi : changedFaces)
             for (label e : pp.faceEdges[static_cast<std::size_t>(fi)])
                 if (!edgeValid[static_cast<std::size_t>(e)]) {
                     edgeValid[static_cast<std::size_t>(e)] = 1;
                     edgeData[static_cast<std::size_t>(e)] = faceData[static_cast<std::size_t>(fi)];
-                    changedEdges.push_back(e);
+                    if (!changedEdge[static_cast<std::size_t>(e)]) {
+                        changedEdge[static_cast<std::size_t>(e)] = 1;
+                        changedEdges.push_back(e);
+                    }
                 }
         changedFaces.clear();
+        syncEdges();
+        if (gsum(static_cast<long long>(changedEdges.size())) == 0) break;
     }
     hc.toBlocked = faceData;
+    if (par) {
+        // (closure faces on processor faces: the larger of the two sides)
+        std::vector<label> fld(static_cast<std::size_t>(nF), -1);
+        for (std::size_t i = 0; i < hc.faces.size(); ++i) fld[static_cast<std::size_t>(hc.faces[i])] = hc.toBlocked[i];
+        snappy_par::syncFaceList(mesh, fld, [](label& x, label y) { x = std::max(x, y); });
+        for (std::size_t i = 0; i < hc.faces.size(); ++i) hc.toBlocked[i] = fld[static_cast<std::size_t>(hc.faces[i])];
+    }
     return hc;
 }
 
@@ -2888,7 +3818,12 @@ LineHit nearestOnShape(const Shape& sh, const Vec3& sample, double distSqr) {
         const double dr = magN - sh.radius;
         if (distSqr >= dr * dr) {
             h.hit = true;
-            h.p = magN < fk::rootVSmall() ? sh.a + Vec3{1, 0, 0} * sh.radius : sh.a + n / magN * sh.radius;
+            // (ESI v2006+ (spheroid support): radius*n/magN; v1912 and the
+            // Foundation: n/magN*radius)
+            const bool esiForm = !io::foundationDialect() && io::esiVersion() >= 2006;
+            h.p = magN < fk::rootVSmall() ? sh.a + Vec3{1, 0, 0} * sh.radius
+                  : esiForm               ? sh.a + (sh.radius * n) / magN
+                                          : sh.a + n / magN * sh.radius;
         }
         return h;
     }
@@ -3411,6 +4346,18 @@ struct MeshEdges {
     bool isMasterEdge(std::size_t e) const { return !coupled() || !cpl->isSlaveEdge(edges[e].first, edges[e].second); }
 };
 
+// -parallel layer addition: the processor coupling of the mesh the layers
+// go on (null: serial). syncTools::syncPointList(mesh, pp.meshPoints(), ..)
+// on patch point data.
+const PointCoupling* g_layerPar = nullptr;
+// (-parallel: the global label of local face 0, globalIndex of the faces)
+long long g_layerFaceOffset = 0;
+template <class V, class Op>
+void layerSync(const std::vector<label>& pointMap, std::vector<V>& v, Op op, const V& nullValue) {
+    if (g_layerPar) g_layerPar->procSync(v, &pointMap, op, nullValue);
+}
+label lsum(label n) { return static_cast<label>(snappy_par::sum(n)); }
+
 MeshEdges meshEdgesOf(const PolyMesh& m) {
     MeshEdges me;
     me.index = foamEdgeNumbers(m);
@@ -3438,7 +4385,8 @@ struct TwoDCorrector {
         dirs = {1, 1, 1};
         Vec3 emptyDir{0, 0, 0};
         bool anyEmpty = false;
-        const MeshGeometry g = computeGeometry(mesh);
+        const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+        const MeshGeometry& g = *gP_;
         for (const Patch& pt : mesh.patches) {
             if (pt.size == 0) continue;
             if (pt.type == "wedge") io::refuse(kTool, "snapping meshes with wedge patches");
@@ -3466,7 +4414,8 @@ struct TwoDCorrector {
         std::cout << "Correcting 2-D mesh motion";
         if (twoDEdges.empty()) {
             // twoDPointCorrector::calcAddressing
-            const MeshGeometry g = computeGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             Vec3 pn{0, 0, 0};
             for (const Patch& pt : mesh.patches)
                 if (pt.type == "empty" && pt.size > 0) {
@@ -3697,6 +4646,9 @@ label setNumLayers(const PolyMesh& m, const std::vector<label>& numLayers, const
             }
         }
     }
+    layerSync(
+        pp.pointMap, maxLayers, [](label& x, label y) { x = std::max(x, y); },
+        label(std::numeric_limits<int32_t>::min()));
     for (std::size_t i = 0; i < maxLayers.size(); ++i) {
         if (maxLayers[i] == std::numeric_limits<int32_t>::min()) fatal("setNumLayers: a patch point without layers");
         patchNLayers[i] = maxLayers[i];
@@ -3707,7 +4659,7 @@ label setNumLayers(const PolyMesh& m, const std::vector<label>& numLayers, const
         for (label v : lf) n = std::max(n, patchNLayers[static_cast<std::size_t>(v)]);
         nAdded += n;
     }
-    return nAdded;
+    return lsum(nAdded);
 }
 
 // handleNonStringConnected: faces sharing two or more points that are not
@@ -3814,17 +4766,22 @@ void handleNonManifolds(const LayerPatch& pp, const std::vector<std::vector<labe
             nonManifold.insert(pp.meshPoints[static_cast<std::size_t>(pp.edges[e][0])]);
             nonManifold.insert(pp.meshPoints[static_cast<std::size_t>(pp.edges[e][1])]);
         }
+    // (remote: edges on processor boundaries with more than two faces)
     for (std::size_t e = 0; e < pp.edges.size(); ++e)
-        if (pp.edgeFaces[e].size() == 1 && edgeGlobalFaces[e].size() > 2) {
+        if (edgeGlobalFaces[e].size() > 2) {
             nonManifold.insert(pp.meshPoints[static_cast<std::size_t>(pp.edges[e][0])]);
             nonManifold.insert(pp.meshPoints[static_cast<std::size_t>(pp.edges[e][1])]);
         }
-    const label nNonManif = static_cast<label>(nonManifold.size());
+    const label nNonManif = lsum(static_cast<label>(nonManifold.size()));
     std::cout << "Outside of local patch is multiply connected across edges or points at " << nNonManif << " points.\n";
-    if (nNonManif > 0)
+    if (nNonManif > 0) {
+        // (pointSet::sync: the same points on every processor)
+        std::vector<char> isNM(pp.nPoints(), 0);
+        for (std::size_t i = 0; i < pp.nPoints(); ++i) isNM[i] = nonManifold.count(pp.meshPoints[i]) ? 1 : 0;
+        layerSync(pp.pointMap, isNM, [](char& x, char y) { x = x || y; }, char(0));
         for (std::size_t i = 0; i < pp.nPoints(); ++i)
-            if (nonManifold.count(pp.meshPoints[i]))
-                unmarkExtrusionPt(static_cast<label>(i), patchDisp, patchNLayers, status);
+            if (isNM[i]) unmarkExtrusionPt(static_cast<label>(i), patchDisp, patchNLayers, status);
+    }
     std::cout << "Set displacement to zero for all " << nNonManif << " non-manifold points\n";
     if (of13) return;  // no baffle-face test in OpenFOAM 13
     label nBaffleFaces = 0;
@@ -3843,6 +4800,7 @@ void handleNonManifolds(const LayerPatch& pp, const std::vector<std::vector<labe
         }
         if (isBaffle && unmarkExtrusionFace(pp.localFaces[f], patchDisp, patchNLayers, status)) ++nBaffleFaces;
     }
+    nBaffleFaces = lsum(nBaffleFaces);
     if (nBaffleFaces) std::cout << "Set displacement to zero for all points on " << nBaffleFaces << " baffle faces\n";
 }
 
@@ -3859,11 +4817,25 @@ void handleFeatureAngle(const LayerPatch& pp, double minAngle, const Out& out, s
         if (!(minCos < 1 - fk::small() && minCos > -1 + fk::small())) return;
     }
     label nFeats = 0;
+    std::vector<Vec3> edgeNormal(pp.edges.size());
     for (std::size_t e = 0; e < pp.edges.size(); ++e) {
         const auto& eFaces = pp.edgeFaces[e];
         Vec3 n = pp.faceNormals[static_cast<std::size_t>(eFaces[0])];
         for (std::size_t i = 1; i < eFaces.size(); ++i)
             n = n * dotV(n, pp.faceNormals[static_cast<std::size_t>(eFaces[i])]);
+        edgeNormal[e] = n;
+    }
+    if (g_layerPar) {
+        // syncEdgeList nomalsCombine over the processor copies
+        std::vector<std::pair<label, label> > es(pp.edges.size());
+        for (std::size_t e = 0; e < es.size(); ++e)
+            es[e] = {pp.meshPoints[static_cast<std::size_t>(pp.edges[e][0])],
+                     pp.meshPoints[static_cast<std::size_t>(pp.edges[e][1])]};
+        g_layerPar->procSyncEdges(es, edgeNormal, [](Vec3& x, const Vec3& y) { x = x * dotV(x, y); });
+    }
+    for (std::size_t e = 0; e < pp.edges.size(); ++e) {
+        const auto& eFaces = pp.edgeFaces[e];
+        const Vec3 n = edgeNormal[e];
         const double c = dotV(n, pp.faceNormals[static_cast<std::size_t>(eFaces[0])]);
         if (c < minCos) {
             unmarkExtrusionPt(pp.edges[e][0], patchDisp, patchNLayers, status);
@@ -3871,7 +4843,7 @@ void handleFeatureAngle(const LayerPatch& pp, double minAngle, const Out& out, s
             ++nFeats;
         }
     }
-    std::cout << "Set displacement to zero for points on " << nFeats << " feature edges\n";
+    std::cout << "Set displacement to zero for points on " << lsum(nFeats) << " feature edges\n";
 }
 
 // handleWarpedFaces (relativeSizes only).
@@ -3898,7 +4870,7 @@ void handleWarpedFaces(const PolyMesh& m, const LayerPatch& pp, double faceRatio
             unmarkExtrusionFace(pp.localFaces[i], patchDisp, patchNLayers, status))
             ++nWarped;
     }
-    std::cout << "Set displacement to zero on " << nWarped << " warped faces since layer would be > "
+    std::cout << "Set displacement to zero on " << lsum(nWarped) << " warped faces since layer would be > "
               << out.num(faceRatio) << " of the size of the bounding box.\n";
 }
 
@@ -3923,24 +4895,48 @@ void growNoExtrusion(const LayerPatch& pp, std::vector<Vec3>& patchDisp, std::ve
             }
     }
     status = std::move(grown);
+    layerSync(pp.pointMap, status, [](int& x, int y) { x = std::min(x, y); }, std::numeric_limits<int>::max());
     for (std::size_t i = 0; i < status.size(); ++i)
         if (status[i] == NOEXTRUDE) {
             patchDisp[i] = Vec3{0, 0, 0};
             patchNLayers[i] = 0;
         }
-    std::cout << "Set displacement to zero for an additional " << nGrown << " points.\n";
+    std::cout << "Set displacement to zero for an additional " << lsum(nGrown) << " points.\n";
 }
 
-// syncPatchDisplacement (serial): the minThickness truncation.
-void syncPatchDisplacement(const std::vector<double>& minThickness, std::vector<Vec3>& patchDisp,
+// syncPatchDisplacement: the minThickness truncation (-parallel: the
+// smallest displacement of the copies, then copies whose layer counts
+// differ are not extruded).
+void syncPatchDisplacement(const LayerPatch& pp, const std::vector<double>& minThickness, std::vector<Vec3>& patchDisp,
                            std::vector<label>& patchNLayers, std::vector<int>& status) {
     while (true) {
         label nChanged = 0;
+        layerSync(
+            pp.pointMap, patchDisp,
+            [](Vec3& x, const Vec3& y) {
+                if (dotV(y, y) < dotV(x, x)) x = y;
+            },
+            Vec3{1e150, 1e150, 1e150});
         for (std::size_t i = 0; i < patchDisp.size(); ++i)
             if (magV(patchDisp[i]) < minThickness[i] &&
                 unmarkExtrusionPt(static_cast<label>(i), patchDisp, patchNLayers, status))
                 ++nChanged;
-        if (nChanged == 0) break;
+        if (g_layerPar) {
+            std::vector<label> syncN = patchNLayers;
+            layerSync(
+                pp.pointMap, syncN, [](label& x, label y) { x = std::min(x, y); }, std::numeric_limits<label>::max());
+            for (std::size_t i = 0; i < syncN.size(); ++i)
+                if (syncN[i] != patchNLayers[i] &&
+                    unmarkExtrusionPt(static_cast<label>(i), patchDisp, patchNLayers, status))
+                    ++nChanged;
+            layerSync(
+                pp.pointMap, syncN, [](label& x, label y) { x = std::max(x, y); }, std::numeric_limits<label>::min());
+            for (std::size_t i = 0; i < syncN.size(); ++i)
+                if (syncN[i] != patchNLayers[i] &&
+                    unmarkExtrusionPt(static_cast<label>(i), patchDisp, patchNLayers, status))
+                    ++nChanged;
+        }
+        if (!snappy_par::any(nChanged != 0)) break;
     }
 }
 
@@ -3950,6 +4946,8 @@ std::vector<Vec3> layerPointNormals(const LayerPatch& pp) {
     std::vector<Vec3> n(pp.nPoints(), Vec3{0, 0, 0});
     for (std::size_t f = 0; f < pp.size(); ++f)
         for (label v : pp.localFaces[f]) n[static_cast<std::size_t>(v)] += pp.faceNormals[f];
+    // (-parallel: the copies' sums added, master first)
+    layerSync(pp.pointMap, n, [](Vec3& x, const Vec3& y) { x += y; }, Vec3{0, 0, 0});
     for (Vec3& v : n) {
         const double s = magV(v) + fk::vSmall();
         v = Vec3{v.x / s, v.y / s, v.z / s};
@@ -3999,9 +4997,9 @@ void getPatchDisplacement(const PolyMesh& m, const LayerPatch& pp, const std::ve
             ++nExtrudeRemove;
         }
     }
-    std::cout << "Detected " << nNoVisNormal << " points with point normal pointing through faces.\n"
-              << "Reset displacement at " << nExtrudeRemove << " points to average of surrounding points.\n";
-    syncPatchDisplacement(minThickness, patchDisp, patchNLayers, status);
+    std::cout << "Detected " << lsum(nNoVisNormal) << " points with point normal pointing through faces.\n"
+              << "Reset displacement at " << lsum(nExtrudeRemove) << " points to average of surrounding points.\n";
+    syncPatchDisplacement(pp, minThickness, patchDisp, patchNLayers, status);
     std::cout << "\n";
 }
 
@@ -4023,7 +5021,7 @@ label truncateDisplacement(const LayerPatch& pp, const std::vector<std::vector<l
         return ef.size() == 2 && std::minmax(myG, nbrG) == std::minmax(ef[0], ef[1]);
     };
     while (true) {
-        syncPatchDisplacement(minThickness, patchDisp, patchNLayers, status);
+        syncPatchDisplacement(pp, minThickness, patchDisp, patchNLayers, status);
         label nPinched = 0;
         for (const auto& lf : pp.localFaces) {
             label nTrans = 0;
@@ -4038,6 +5036,7 @@ label truncateDisplacement(const LayerPatch& pp, const std::vector<std::vector<l
                 ++nChanged;
             }
         }
+        nPinched = lsum(nPinched);
         std::cout << "truncateDisplacement : Unextruded " << nPinched
                   << " faces due to non-consecutive vertices being extruded.\n";
         label nButterFly = 0;
@@ -4046,7 +5045,7 @@ label truncateDisplacement(const LayerPatch& pp, const std::vector<std::vector<l
             const auto& globFaces = edgeGlobalFaces[e];
             if (globFaces.size() != 2) continue;
             const label myFace = pp.edgeFaces[e][0];
-            const label myG = pp.faces[static_cast<std::size_t>(myFace)];
+            const label myG = static_cast<label>(g_layerFaceOffset + pp.faces[static_cast<std::size_t>(myFace)]);
             const label nbrG = globFaces[0] != myG ? globFaces[0] : globFaces[1];
             // getVertexString
             const auto& fEdges = pp.faceEdges[static_cast<std::size_t>(myFace)];
@@ -4092,6 +5091,7 @@ label truncateDisplacement(const LayerPatch& pp, const std::vector<std::vector<l
                         }
             }
         }
+        nButterFly = lsum(nButterFly);
         std::cout << "truncateDisplacement : Unextruded " << nButterFly
                   << " faces due to stringed edges with inconsistent extrusion.\n";
         if (nPinched + nButterFly == 0) break;
@@ -4132,6 +5132,7 @@ void setupLayerInfoTruncation(const LayerPatch& pp, const std::vector<label>& pa
     }
     label nLevels = 0;
     for (label n : patchNLayers) nLevels = std::max(nLevels, n);
+    nLevels = static_cast<label>(snappy_par::maxOf(nLevels));  // (gMax)
     for (label ilevel = 1; ilevel < nLevels; ++ilevel) {
         const label nBuffer = ilevel == 1 ? nBufferCellsNoExtrude - 1 : nBufferCellsNoExtrude;
         for (label ib = 0; ib < nBuffer + 1; ++ib) {
@@ -4144,6 +5145,7 @@ void setupLayerInfoTruncation(const LayerPatch& pp, const std::vector<label>& pa
                         found[q] = 1;
                         break;
                     }
+            layerSync(pp.pointMap, found, [](char& x, char y) { x = x || y; }, char(0));
             for (std::size_t q = 0; q < pp.nPoints(); ++q)
                 if (found[q])
                     for (label f : pp.pointFaces[q]) {
@@ -4163,6 +5165,7 @@ void setupLayerInfoTruncation(const LayerPatch& pp, const std::vector<label>& pa
             nPatchPointLayers[q] = 0;
         }
     }
+    layerSync(pp.pointMap, nPatchPointLayers, [](label& x, label y) { x = std::max(x, y); }, label(0));
 }
 
 // PointEdgeWave of PointData<T> (pointEdgePoint plus transported data):
@@ -4245,6 +5248,93 @@ label pointEdgeWave(const PolyMesh& m, const MeshEdges& me, const std::vector<la
             }
         }
     };
+    // -parallel (as snap's wave): PointEdgeWave::handleProcPatches, the
+    // origin sent relative to the point; handleCollocatedPoints, the first
+    // valid copy in rank order.
+    const bool parW = snappy_par::on() && me.cpl && me.cpl->par;
+    const ProcPointLinks links = parW ? procPointLinks(m) : ProcPointLinks{};
+    auto markP = [&](label q) {
+        if (!chP[static_cast<std::size_t>(q)]) {
+            chP[static_cast<std::size_t>(q)] = 1;
+            changedP.push_back(q);
+        }
+    };
+    constexpr std::size_t nD = std::is_same_v<D, Vec3> ? 3 : 1;
+    constexpr std::size_t rec = 5 + nD;
+    auto handleProc = [&]() {
+        std::vector<std::vector<double> > outD(m.patches.size());
+        for (std::size_t p = 0; p < m.patches.size(); ++p)
+            for (std::size_t k = 0; k < links.pts[p].size(); ++k) {
+                const label q = links.pts[p][k];
+                if (!chP[static_cast<std::size_t>(q)]) continue;
+                const PointDataInfo<D>& w = pInfo[static_cast<std::size_t>(q)];
+                const Vec3& c = m.points[static_cast<std::size_t>(q)];
+                outD[p].insert(outD[p].end(),
+                               {static_cast<double>(links.nbrPts[p][k]), w.o.x - c.x, w.o.y - c.y, w.o.z - c.z, w.d2});
+                if constexpr (std::is_same_v<D, Vec3>)
+                    outD[p].insert(outD[p].end(), {w.data.x, w.data.y, w.data.z});
+                else
+                    outD[p].push_back(static_cast<double>(w.data));
+            }
+        const auto in = snappy_par::swapPatchData(m, outD);
+        for (std::size_t p = 0; p < m.patches.size(); ++p)
+            for (std::size_t r = 0; r + rec <= in[p].size(); r += rec) {
+                const auto q = static_cast<label>(in[p][r]);
+                const Vec3& c = m.points[static_cast<std::size_t>(q)];
+                PointDataInfo<D> w;
+                w.o = Vec3{in[p][r + 1] + c.x, in[p][r + 2] + c.y, in[p][r + 3] + c.z};
+                w.d2 = in[p][r + 4];
+                if constexpr (std::is_same_v<D, Vec3>)
+                    w.data = Vec3{in[p][r + 5], in[p][r + 6], in[p][r + 7]};
+                else
+                    w.data = static_cast<D>(in[p][r + 5]);
+                PointDataInfo<D>& pi = pInfo[static_cast<std::size_t>(q)];
+                if (pi.same(w)) continue;
+                const bool wasValid = pi.valid();
+                if (pi.update(c, w)) markP(q);
+                if (!wasValid && pi.valid()) --nUnvisited;
+            }
+    };
+    // (globalMeshData::coupledPatch: the processor faces in face order,
+    // points in first-use order)
+    std::vector<label> coupledOrder;
+    if (parW) {
+        std::vector<char> seen(nP, 0);
+        for (std::size_t p = 0; p < m.patches.size(); ++p) {
+            if (snappy_par::patchNeighbour(m, p) < 0) continue;
+            const Patch& pt = m.patches[p];
+            for (label f = pt.start; f < pt.start + pt.size; ++f)
+                for (label k = 0; k < m.faceSize(f); ++k) {
+                    const label q = m.face(f)[k];
+                    if (!seen[static_cast<std::size_t>(q)]) {
+                        seen[static_cast<std::size_t>(q)] = 1;
+                        coupledOrder.push_back(q);
+                    }
+                }
+        }
+    }
+    auto handleCollocated = [&]() -> long long {
+        std::vector<PointDataInfo<D> > v = pInfo;
+        me.cpl->procSync(
+            v, nullptr,
+            [](PointDataInfo<D>& x, const PointDataInfo<D>& y) {
+                if (!x.valid() && y.valid()) x = y;
+            },
+            PointDataInfo<D>{});
+        for (label q : coupledOrder) {
+            const PointDataInfo<D>& e = v[static_cast<std::size_t>(q)];
+            PointDataInfo<D>& pi = pInfo[static_cast<std::size_t>(q)];
+            if (!e.valid() || pi.same(e)) continue;
+            if (!pi.valid()) --nUnvisited;
+            pi = e;
+            markP(q);
+        }
+        return snappy_par::sum(static_cast<long long>(changedP.size()));
+    };
+    if (parW) {
+        handleCollocated();
+        handleProc();
+    }
     handleCyclic();
     for (label iter = 0; iter < maxIter; ++iter) {
         for (label q : changedP) {
@@ -4262,7 +5352,10 @@ label pointEdgeWave(const PolyMesh& m, const MeshEdges& me, const std::vector<la
             chP[static_cast<std::size_t>(q)] = 0;
         }
         changedP.clear();
-        if (changedE.empty()) break;
+        if (parW ? !snappy_par::any(!changedE.empty()) : changedE.empty()) {
+            if (parW && handleCollocated() != 0) continue;
+            break;
+        }
         for (label e : changedE) {
             const PointDataInfo<D> info = eInfo[static_cast<std::size_t>(e)];
             const auto [a, b] = me.edges[static_cast<std::size_t>(e)];
@@ -4280,7 +5373,11 @@ label pointEdgeWave(const PolyMesh& m, const MeshEdges& me, const std::vector<la
         }
         changedE.clear();
         handleCyclic();
-        if (changedP.empty()) break;
+        if (parW) handleProc();
+        if (parW ? !snappy_par::any(!changedP.empty()) : changedP.empty()) {
+            if (parW && handleCollocated() != 0) continue;
+            break;
+        }
     }
     return nUnvisited;
 }
@@ -4294,7 +5391,34 @@ struct EdgeWeights {
 // does not touch the coupling.
 struct EdgeSum {
     const MeshEdges* me = nullptr;  // mesh-wide with coupling
+    // -parallel patch edges: meshRefinement::getMasterEdges/getMasterPoints
+    // over the patch, sums synchronised over the patch points' copies.
+    const PointCoupling* patchCpl = nullptr;
+    const std::vector<label>* pointMap = nullptr;
+    std::vector<char> isMasterEdge, isMasterPoint;
 };
+// EdgeSum over the whole mesh's edges.
+inline EdgeSum meshEdgeSum(const MeshEdges& me) {
+    EdgeSum es;
+    es.me = &me;
+    return es;
+}
+// EdgeSum of a layer patch under -parallel (empty serially). Collective.
+template <class PP>
+EdgeSum patchEdgeSum(const PP& pp) {
+    EdgeSum es;
+    if (!g_layerPar) return es;
+    es.patchCpl = g_layerPar;
+    es.pointMap = &pp.pointMap;
+    std::vector<std::pair<label, label> > ps(pp.edges.size());
+    for (std::size_t e = 0; e < ps.size(); ++e)
+        ps[e] = {pp.meshPoints[static_cast<std::size_t>(pp.edges[e][0])],
+                 pp.meshPoints[static_cast<std::size_t>(pp.edges[e][1])]};
+    es.isMasterEdge = g_layerPar->subsetSlaveEdges(ps);
+    for (char& c : es.isMasterEdge) c = !c;
+    es.isMasterPoint = g_layerPar->patchMasters(pp.meshPoints, pp.pointMap);
+    return es;
+}
 template <class T>
 std::vector<T> weightedSum(const std::vector<std::array<label, 2> >& edges, const std::vector<double>& w,
                            const std::vector<T>& data, const EdgeSum& es = {}) {
@@ -4302,6 +5426,7 @@ std::vector<T> weightedSum(const std::vector<std::array<label, 2> >& edges, cons
     const bool coupled = es.me && es.me->coupled();
     for (std::size_t e = 0; e < edges.size(); ++e) {
         if (coupled && !es.me->isMasterEdge(e)) continue;
+        if (es.patchCpl && !es.isMasterEdge[e]) continue;
         const std::size_t v0 = static_cast<std::size_t>(edges[e][0]), v1 = static_cast<std::size_t>(edges[e][1]);
         sum[v0] += w[e] * data[v1];
         sum[v1] += w[e] * data[v0];
@@ -4313,6 +5438,7 @@ std::vector<T> weightedSum(const std::vector<std::array<label, 2> >& edges, cons
         else
             es.me->cpl->sync(sum, plus);
     }
+    if (es.patchCpl) es.patchCpl->procSync(sum, es.pointMap, [](T& x, const T& y) { x += y; }, T{});
     return sum;
 }
 EdgeWeights calcEdgeWeights(const PolyMesh& m, const std::vector<label>& meshPoints,
@@ -4350,10 +5476,12 @@ void smoothNormalsOn(const PolyMesh& m, const std::vector<label>& meshPoints,
             label n = 0;
             for (std::size_t i = 0; i < normals.size(); ++i) {
                 if (coupled && !es.me->cpl->isMasterPoint(static_cast<label>(i))) continue;
+                if (es.patchCpl && !es.isMasterPoint[i]) continue;
                 sum += magV(normals[i] - average[i]);
                 ++n;
             }
-            std::cout << "    Iteration " << iter << "   residual " << out.num(sum / double(n)) << "\n";
+            std::cout << "    Iteration " << iter << "   residual " << out.num(snappy_par::sumD(sum) / double(lsum(n)))
+                      << "\n";
         }
         for (std::size_t i = 0; i < average.size(); ++i) {
             if (isFixed && (*isFixed)[i]) continue;
@@ -4396,7 +5524,7 @@ MedialAxis medialAxisUpdate(const PolyMesh& m, const MeshEdges& me, const LayerP
     std::vector<Vec3> pointNormals = layerPointNormals(pp);
     std::vector<std::array<label, 2> > ppEdges = pp.edges;
     std::cout << (of13 ? tn : std::string("fieldSmoother")) << " : Smoothing normals ...\n";
-    smoothNormalsOn(m, pp.meshPoints, ppEdges, nSmoothSurfaceNormals, nullptr, pointNormals, out);
+    smoothNormalsOn(m, pp.meshPoints, ppEdges, nSmoothSurfaceNormals, nullptr, pointNormals, out, patchEdgeSum(pp));
 
     std::vector<PointDataInfo<Vec3> > pointWallDist(nP);
     {
@@ -4531,7 +5659,7 @@ MedialAxis medialAxisUpdate(const PolyMesh& m, const MeshEdges& me, const LayerP
         if (me.coupled()) me.cpl->sync(isFixed, [](char& x, char y) { x = std::max(x, y); });
         std::vector<label> ident(nP);
         std::iota(ident.begin(), ident.end(), 0);
-        smoothNormalsOn(m, ident, asEdgeArray(me), nSmoothNormals, &isFixed, ma.dispVec, out, EdgeSum{&me});
+        smoothNormalsOn(m, ident, asEdgeArray(me), nSmoothNormals, &isFixed, ma.dispVec, out, meshEdgeSum(me));
     }
     for (std::size_t q = 0; q < nP; ++q) {
         if (!pointWallDist[q].valid()) {
@@ -4583,6 +5711,15 @@ void medialAxisDisplacement(const PolyMesh& m, const MeshEdges& me, const LayerP
     };
     std::vector<double> thickness(pp.nPoints());
     for (std::size_t i = 0; i < pp.nPoints(); ++i) thickness[i] = status[i] == NOEXTRUDE ? 0.0 : magV(patchDisp[i]);
+    // (-parallel: meshRefinement::getMasterPoints/getMasterEdges of the
+    // patch count and smooth each coupled point and edge once)
+    const EdgeSum pes = patchEdgeSum(pp);
+    auto isMasterPt = [&](std::size_t i) { return !pes.patchCpl || pes.isMasterPoint[i]; };
+    auto isMasterE = [&](std::size_t e) { return !pes.patchCpl || pes.isMasterEdge[e]; };
+    std::vector<std::pair<label, label> > ppEdgePts(pp.edges.size());
+    for (std::size_t e = 0; e < ppEdgePts.size(); ++e)
+        ppEdgePts[e] = {pp.meshPoints[static_cast<std::size_t>(pp.edges[e][0])],
+                        pp.meshPoints[static_cast<std::size_t>(pp.edges[e][1])]};
     label nExclude = 0;
     for (std::size_t i = 0; i < pp.nPoints(); ++i) {
         if (status[i] == NOEXTRUDE) continue;
@@ -4597,10 +5734,10 @@ void medialAxisDisplacement(const PolyMesh& m, const MeshEdges& me, const LayerP
         if (ratio > maxThicknessToMedialRatio) {
             thickness[i] = 0.5 * (minThickness[i] + thickness[i]);
             patchDisp[i] = thickness[i] * n;
-            ++nExclude;
+            if (isMasterPt(i)) ++nExclude;
         }
     }
-    std::cout << tn << " : Reducing layer thickness at " << nExclude
+    std::cout << tn << " : Reducing layer thickness at " << lsum(nExclude)
               << " nodes where thickness to medial axis distance is large \n";
 
     // findIsolatedRegions
@@ -4624,28 +5761,44 @@ void medialAxisDisplacement(const PolyMesh& m, const MeshEdges& me, const LayerP
                             extrudedFaces[f] = 0;
                             break;
                         }
+                // (the edges' face normals and extrusion, appendEqOp over
+                // the processor copies)
+                std::vector<std::vector<Vec3> > eNormals(pp.edges.size());
+                std::vector<std::vector<char> > eExtrude(pp.edges.size());
+                for (std::size_t e = 0; e < pp.edges.size(); ++e)
+                    for (label f : pp.edgeFaces[e]) {
+                        eNormals[e].push_back(pp.faceNormals[static_cast<std::size_t>(f)]);
+                        eExtrude[e].push_back(extrudedFaces[static_cast<std::size_t>(f)]);
+                    }
+                if (g_layerPar) {
+                    g_layerPar->procSyncEdgeLists(ppEdgePts, eNormals);
+                    g_layerPar->procSyncEdgeLists(ppEdgePts, eExtrude);
+                }
                 for (std::size_t e = 0; e < pp.edges.size(); ++e) {
-                    const auto& eFaces = pp.edgeFaces[e];
-                    if (eFaces.size() != 2) continue;
+                    if (eNormals[e].size() != 2) continue;
                     const label v0 = pp.edges[e][0], v1 = pp.edges[e][1];
                     if (status[static_cast<std::size_t>(v0)] == NOEXTRUDE &&
                         status[static_cast<std::size_t>(v1)] == NOEXTRUDE)
                         continue;
-                    if (extrudedFaces[static_cast<std::size_t>(eFaces[0])] &&
-                        extrudedFaces[static_cast<std::size_t>(eFaces[1])])
-                        continue;
-                    if (dotV(pp.faceNormals[static_cast<std::size_t>(eFaces[0])],
-                             pp.faceNormals[static_cast<std::size_t>(eFaces[1])]) < minCosLayerTermination) {
-                        if (unmark(v0)) ++nPointCounter;
-                        if (unmark(v1)) ++nPointCounter;
+                    if (eExtrude[e][0] && eExtrude[e][1]) continue;
+                    if (dotV(eNormals[e][0], eNormals[e][1]) < minCosLayerTermination) {
+                        if (unmark(v0) && isMasterPt(static_cast<std::size_t>(v0))) ++nPointCounter;
+                        if (unmark(v1) && isMasterPt(static_cast<std::size_t>(v1))) ++nPointCounter;
                     }
                 }
-                // syncPatchDisplacement (mover's own: no layer counts)
+                // syncPatchDisplacement (mover's own: no layer counts;
+                // -parallel: minMagSqr over the copies first)
                 while (true) {
                     label nChanged = 0;
+                    layerSync(
+                        pp.pointMap, patchDisp,
+                        [](Vec3& x, const Vec3& y) {
+                            if (dotV(y, y) < dotV(x, x)) x = y;
+                        },
+                        Vec3{1e150, 1e150, 1e150});
                     for (std::size_t i = 0; i < patchDisp.size(); ++i)
                         if (magV(patchDisp[i]) < minThickness[i] && unmark(static_cast<label>(i))) ++nChanged;
-                    if (nChanged == 0) break;
+                    if (!snappy_par::any(nChanged != 0)) break;
                 }
             }
             std::vector<char> kept(pp.nPoints(), 0);
@@ -4681,19 +5834,23 @@ void medialAxisDisplacement(const PolyMesh& m, const MeshEdges& me, const LayerP
                             break;
                         }
             }
+            layerSync(pp.pointMap, kept, [](char& x, char y) { x = x || y; }, char(0));
             label nChanged = 0;
             for (std::size_t q = 0; q < pp.nPoints(); ++q)
                 if (!kept[q] && unmark(static_cast<label>(q))) {
                     ++nPointCounter;
                     ++nChanged;
                 }
-            if (nChanged == 0) break;
+            if (!snappy_par::any(nChanged != 0)) break;
         }
         std::vector<label> isolated(pp.nPoints(), 0);
-        for (const auto& e : pp.edges) {
+        for (std::size_t ei = 0; ei < pp.edges.size(); ++ei) {
+            if (!isMasterE(ei)) continue;
+            const auto& e = pp.edges[ei];
             if (status[static_cast<std::size_t>(e[1])] != NOEXTRUDE) isolated[static_cast<std::size_t>(e[0])] += 1;
             if (status[static_cast<std::size_t>(e[0])] != NOEXTRUDE) isolated[static_cast<std::size_t>(e[1])] += 1;
         }
+        layerSync(pp.pointMap, isolated, [](label& x, label y) { x += y; }, label(0));
         for (std::size_t f = 0; f < pp.size(); ++f) {
             const auto& lf = pp.localFaces[f];
             bool failed = false;
@@ -4713,17 +5870,17 @@ void medialAxisDisplacement(const PolyMesh& m, const MeshEdges& me, const LayerP
                 for (label v : lf)
                     if (unmark(v)) ++nPointCounter;
         }
-        std::cout << tn << " : Number of isolated points extrusion stopped : " << nPointCounter << "\n";
+        std::cout << tn << " : Number of isolated points extrusion stopped : " << lsum(nPointCounter) << "\n";
     }
     for (std::size_t i = 0; i < pp.nPoints(); ++i)
         if (status[i] == NOEXTRUDE) thickness[i] = 0.0;
 
     // fieldSmoother::minSmoothField
     {
-        const EdgeWeights ew = calcEdgeWeights(m, pp.meshPoints, pp.edges);
+        const EdgeWeights ew = calcEdgeWeights(m, pp.meshPoints, pp.edges, pes);
         std::cout << (of13 ? tn : std::string("fieldSmoother")) << " : Smoothing field ...\n";
         for (label iter = 0; iter < nSmoothPatchThickness; ++iter) {
-            std::vector<double> average = weightedSum(pp.edges, ew.w, thickness);
+            std::vector<double> average = weightedSum(pp.edges, ew.w, thickness, pes);
             for (std::size_t i = 0; i < average.size(); ++i) average[i] *= ew.invSum[i];
             for (std::size_t i = 0; i < thickness.size(); ++i) {
                 average[i] = 0.5 * (thickness[i] + average[i]);
@@ -4732,9 +5889,14 @@ void medialAxisDisplacement(const PolyMesh& m, const MeshEdges& me, const LayerP
             }
             if (iter % 10 == 0) {
                 double sum = 0;
-                for (std::size_t i = 0; i < thickness.size(); ++i) sum += std::abs(thickness[i] - average[i]);
-                std::cout << "    Iteration " << iter << "   residual " << out.num(sum / double(thickness.size()))
-                          << "\n";
+                label n = 0;
+                for (std::size_t i = 0; i < thickness.size(); ++i) {
+                    if (!isMasterPt(i)) continue;
+                    sum += std::abs(thickness[i] - average[i]);
+                    ++n;
+                }
+                std::cout << "    Iteration " << iter << "   residual "
+                          << out.num(snappy_par::sumD(sum) / double(lsum(n))) << "\n";
             }
         }
     }
@@ -4780,6 +5942,7 @@ namespace {
 void collateProcessors2412(const fs::path& root, int nProcs);
 int uncollateProcessors(const fs::path& root, const char* tool);
 void removeUncollated();
+void collateProcessorsParallel(const fs::path& root, int nProcs);
 namespace {
 
 int runSnappyParallelSerial(const std::vector<std::string>& argv) {
@@ -5070,7 +6233,177 @@ int runSnappyParallelSerial(const std::vector<std::string>& argv) {
 
 }  // namespace
 
+// snappyHexMesh -parallel, each rank meshing its own processor mesh as
+// OpenFOAM does (castellation only so far): the decomposition method of the
+// run's rebalancing is hierarchical or simple, mpirun started one process
+// per processor directory, and neither snapping nor layers are asked for.
+// Other runs take the serial mesh decomposed again (runSnappyParallelSerial).
+bool snappyPerRank(const std::vector<std::string>& argv) {
+    if (std::getenv("VELA_SNAPPY_PARALLEL_SERIAL")) return false;
+    std::string caseDir = ".", decompDict, dictPath;
+    for (std::size_t i = 0; i + 1 < argv.size(); ++i) {
+        if (argv[i] == "-case") caseDir = argv[i + 1];
+        if (argv[i] == "-decomposeParDict") decompDict = argv[i + 1];
+        if (argv[i] == "-dict") dictPath = argv[i + 1];
+    }
+    const fs::path root = fs::absolute(caseDir).lexically_normal();
+    if (io::isFoundationCase(root.string())) return false;
+    // (collated: v2412's form only)
+    if (io::fileHandler::hasCollated(root.string()) && io::esiBannerVersion(root.string()) < 2412) return false;
+    label nProcs = 0;
+    while (fs::is_directory(root / ("processor" + std::to_string(nProcs)))) ++nProcs;
+    if (nProcs == 0 && io::fileHandler::hasCollated(root.string()))
+        while (nProcs < 100000 && !fs::is_directory(root / ("processors" + std::to_string(nProcs)))) ++nProcs;
+    if (nProcs < 2 || launcherSize() != nProcs) return false;
+    try {
+        io::ParseOptions popts;
+        popts.caseDir = root.string();
+        const fs::path dd = decompDict.empty()                   ? root / "system" / "decomposeParDict"
+                            : fs::path(decompDict).is_absolute() ? fs::path(decompDict)
+                                                                 : root / decompDict;
+        const io::Dictionary d = io::readDictionary(dd.string(), popts);
+        const std::string method = d.get<std::string>("method");
+        // (scotch per rank: v2412's graph split, gathered on the master)
+        if (method != "hierarchical" && method != "simple" &&
+            !((method == "scotch" || method == "ptscotch") && io::v2412Dialect()))
+            return false;
+        // (decomposition constraints: only refinementHistory, which holds
+        // nothing together without a refinement history)
+        for (const char* k : {"preservePatches", "preserveFaceZones", "preserveBaffles", "singleProcessorFaceSets"})
+            if (d.found(k)) return false;
+        snappy_par::state().refinementHistoryConstraint = false;
+        if (const io::Dictionary* cs = d.findDict("constraints")) {
+            for (const io::Entry* e : cs->entries())
+                if (!e->isDict() || e->dict().getOrDefault<std::string>("type", "") != "refinementHistory")
+                    return false;
+            if (fs::exists(root / "constant/polyMesh/refinementHistory") ||
+                fs::exists(root / "constant/polyMesh/refinementHistory.gz"))
+                return false;
+            snappy_par::state().refinementHistoryConstraint = !cs->entries().empty();
+        } else if (d.found("constraints")) {
+            return false;
+        }
+        snappy_par::state().method = method;
+        snappy_par::state().decomposeDict = dd.string();
+        const fs::path sd = dictPath.empty()                   ? root / "system" / "snappyHexMeshDict"
+                            : fs::path(dictPath).is_absolute() ? fs::path(dictPath)
+                                                               : root / dictPath;
+        const io::Dictionary s = io::readDictionary(sd.string(), popts);
+        if (s.getOrDefault<bool>("addLayers", false)) {
+            // (layers per rank: faceZones are not ported per rank)
+            if (const io::Dictionary* c = s.findDict("castellatedMeshControls"))
+                if (const io::Dictionary* rs = c->findDict("refinementSurfaces"))
+                    for (const io::Entry* e : rs->entries())
+                        if (e->isDict() && e->dict().found("faceZone")) return false;
+        }
+        if (s.getOrDefault<std::string>("type", "castellated") != "castellated") return false;
+        // (the displacementMotionSolver layer shrinker is not run per rank)
+        if (s.getOrDefault<bool>("addLayers", false))
+            if (const io::Dictionary* l = s.findDict("addLayersControls"))
+                if (l->getOrDefault<std::string>("meshShrinker", "displacementMedialAxis") != "displacementMedialAxis")
+                    return false;
+        if (!s.getOrDefault<bool>("castellatedMesh", true)) return false;
+        if (const io::Dictionary* c = s.findDict("castellatedMeshControls")) {
+            // (faceZoneNaming: per-region zones not tried per rank)
+            if (const io::Dictionary* rs = c->findDict("refinementSurfaces"))
+                for (const io::Entry* e : rs->entries())
+                    if (e->isDict() && e->dict().found("faceZoneNaming")) return false;
+            if (c->found("locationsInMesh") || c->found("faceZoneControls")) return false;
+            // (leak paths and hole closure per rank: v2412's)
+            if (c->found("locationsOutsideMesh") && !io::v2412Dialect()) return false;
+            std::function<bool(const io::Dictionary&)> hasGap = [&](const io::Dictionary& d) {
+                for (const io::Entry* e : d.entries()) {
+                    if (e->keyword() == "blockLevel") return true;
+                    if (e->isDict() && hasGap(e->dict())) return true;
+                }
+                return false;
+            };
+            // (blockLevel per rank: v2412's markFakeGapRefinement only)
+            if (hasGap(*c) && !io::v2412Dialect()) return false;
+            // (directional refinement is not split per rank)
+            std::function<bool(const io::Dictionary&)> hasDir = [&](const io::Dictionary& d) {
+                for (const io::Entry* e : d.entries()) {
+                    if (e->keyword() == "levelIncrement") return true;
+                    if (e->isDict() && hasDir(e->dict())) return true;
+                }
+                return false;
+            };
+            if (hasDir(*c)) return false;
+        }
+    } catch (const std::exception&) {
+        return false;
+    }
+    return true;
+}
+
 int runSnappyHexMesh(const std::vector<std::string>& argv) {
+    if (std::find(argv.begin(), argv.end(), "-parallel") != argv.end() && !snappy_par::on() && snappyPerRank(argv)) {
+        int argc0 = 0;
+        char** argv0 = nullptr;
+        if (parallel::init(argc0, argv0, true) && parallel::nRanks() > 1) {
+            snappy_par::State& ps = snappy_par::state();
+            ps.on = true;
+            ps.rank = parallel::myRank();
+            ps.nProcs = parallel::nRanks();
+            snappy_par::silenceSlaves();
+            std::vector<std::string> rest;
+            for (const std::string& a : argv)
+                if (a != "-parallel" && a != "-decomposeParDict") rest.push_back(a);
+            // (-decomposeParDict's value)
+            for (std::size_t i = 0; i + 1 < argv.size(); ++i)
+                if (argv[i] == "-decomposeParDict") rest.erase(std::find(rest.begin(), rest.end(), argv[i + 1]));
+            // Collated processor data (v2412 processors<N>/): each processor
+            // reads and writes its own directory, uncollated here first;
+            // what the run wrote goes back collated as a decomposed run's
+            // writes (OFstreamCollator form), over the files it replaces.
+            fs::path root = ".";
+            for (std::size_t i = 0; i + 1 < argv.size(); ++i)
+                if (argv[i] == "-case") root = argv[i + 1];
+            root = fs::absolute(root).lexically_normal();
+            if (root.filename().empty()) root = root.parent_path();
+            const bool collated = io::fileHandler::hasCollated(root.string());
+            if (collated && ps.rank == 0) {
+                const int n = uncollateProcessors(root, kTool);
+                if (n != ps.nProcs) io::refuse(kTool, "-parallel: collated data for another number of processors");
+            }
+            if (collated) parallel::barrier();
+            const auto t0 = fs::file_time_type::clock::now();
+            const int rc = runSnappyHexMesh(rest);
+            if (rc != 0) snappy_par::abortRun(rc);
+            parallel::barrier();
+            if (collated && ps.rank == 0) {
+                const std::string group = "processors" + std::to_string(ps.nProcs);
+                const fs::path stage = root / ".velaSnappyCollate";
+                fs::remove_all(stage);
+                for (int p = 0; p < ps.nProcs; ++p) {
+                    const fs::path pd = root / ("processor" + std::to_string(p));
+                    for (auto it = fs::recursive_directory_iterator(pd); it != fs::recursive_directory_iterator();
+                         ++it) {
+                        if (!it->is_regular_file() || it->last_write_time() < t0) continue;
+                        const fs::path rel = fs::relative(it->path(), pd);
+                        fs::create_directories(stage / ("processor" + std::to_string(p)) / rel.parent_path());
+                        fs::copy_file(it->path(), stage / ("processor" + std::to_string(p)) / rel);
+                    }
+                }
+                // (files the run removed, such as the *ProcAddressing, go too)
+                {
+                    std::vector<fs::path> gone;
+                    const fs::path gd = root / group;
+                    for (auto it = fs::recursive_directory_iterator(gd); it != fs::recursive_directory_iterator(); ++it)
+                        if (it->is_regular_file() && !fs::exists(root / "processor0" / fs::relative(it->path(), gd)))
+                            gone.push_back(it->path());
+                    for (const fs::path& f : gone) fs::remove(f);
+                }
+                collateProcessorsParallel(stage, ps.nProcs);
+                fs::copy(stage / group, root / group,
+                         fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+                fs::remove_all(stage);
+                removeUncollated();
+            }
+            if (collated) parallel::barrier();
+            return rc;
+        }
+    }
     if (std::find(argv.begin(), argv.end(), "-parallel") != argv.end()) {
         try {
             return runSnappyParallelSerial(argv);
@@ -5117,6 +6450,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
         }
         const fs::path root(caseDir);
+        // -parallel (each rank its processor mesh): the mesh and its output in
+        // processor<rank>, the dictionaries from the case.
+        const fs::path meshRoot =
+            snappy_par::on() ? root / ("processor" + std::to_string(snappy_par::state().rank)) : root;
         // OpenFOAM 13 (a top-level controlDict solver): overwrite by default
         // (-noOverwrite keeps the start time), the "..." log forms,
         // constant/geometry, insidePoint and level for refinement regions.
@@ -5152,6 +6489,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::cout << "Overriding OptimisationSwitches according to controlDict\n";
             for (const io::Entry* e : os->entries()) {
                 if (e->isDict()) io::refuse(kTool, "OptimisationSwitches sub-dictionaries");
+                // (localAMIComm: which ranks take part in AMI exchanges; no effect on results.)
                 static const std::set<std::string> known = {"writeNowSignal",
                                                             "stopAtWriteNowSignal",
                                                             "fileModificationSkew",
@@ -5161,7 +6499,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                                             "nProcsSimpleSum",
                                                             "maxThreadFileBufferSize",
                                                             "maxMasterFileBufferSize",
-                                                            "fileHandler"};
+                                                            "fileHandler",
+                                                            "localAMIComm"};
                 // useCombinedWallPatch: the layer shrinker's inverseDistance
                 // wall distance (v2412; read by io::readOptimisationSwitches).
                 if (e->keyword() == "useCombinedWallPatch" && !of13 && io::esiVersion() >= 2412) continue;
@@ -5180,7 +6519,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         }
         const std::string startName = io::timeName(control.startTime, control);
         std::cout << "Create mesh for time = " << startName << "\n\n";
-        const fs::path meshDir = io::polyMeshDir(caseDir);
+        const fs::path meshDir = io::polyMeshDir(meshRoot.string());
         State st;
         st.mesh = io::readPolyMesh(meshDir.string(), &st.extras, false);
         // ESI snappyHexMesh links the overset library: an overset patch
@@ -5222,7 +6561,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // topology changes.
         std::map<std::string, Vec3> symPlaneN;
         for (const auto& p : st.mesh.patches) {
-            if (p.type != "symmetryPlane" || p.size == 0) continue;
+            // -parallel: a patch with faces on any processor (OpenFOAM's
+            // returnReduceOr(size()), normal from gSum of the face areas).
+            const bool parSym = snappy_par::on() && p.type == "symmetryPlane";
+            if (p.type != "symmetryPlane" || (parSym ? snappy_par::sum(p.size) : p.size) == 0) continue;
             Vec3 sum{0, 0, 0};
             std::vector<Vec3> nf;
             for (label i = 0; i < p.size; ++i) {
@@ -5240,6 +6582,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (label i = 0; i < p.size; ++i)
                     sa =
                         sa + ofFaceAreaNormal(st.mesh.points, st.mesh.face(p.start + i), st.mesh.faceSize(p.start + i));
+                if (parSym) sa = Vec3{snappy_par::sumD(sa.x), snappy_par::sumD(sa.y), snappy_par::sumD(sa.z)};
                 const double m = magV(sa);
                 n = m > fk::rootVSmall() ? sa / m : Vec3{0, 0, 0};
             }
@@ -5253,7 +6596,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // Coupled patches: rotational cyclic (and cyclicSlip) pairs are
         // ported for castellation; snapping and layers refuse them below.
         bool hasCyclic = false;
-        for (const auto& p : st.mesh.patches) {
+        for (std::size_t pi = 0; pi < st.mesh.patches.size(); ++pi) {
+            const Patch& p = st.mesh.patches[pi];
+            if (snappy_par::on() && p.type == "processor") {
+                // -parallel: the processor patches of this rank's mesh.
+                const io::Dictionary& d = st.extras.patches.at(pi).dict;
+                snappy_par::state().neighbour[p.name] = static_cast<int>(d.get<label>("neighbProcNo"));
+                continue;
+            }
             if (p.type == "cyclic" || p.type == "cyclicSlip") {
                 if (p.coupling.transform != "rotational")
                     io::refuse(kTool,
@@ -5272,6 +6622,25 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         popts.caseDir = root.string();
         popts.foundation = of13;
         const io::Dictionary dict = io::readDictionary(dictFile.string(), popts);
+        // fvSchemes geometry other than basic (v2006 and later) changes the
+        // mesh's face and cell centres, which the refinement, snap and layer
+        // checks use (airfoilWithLayers' highAspectRatio adds other layers).
+        if (const fs::path schemes = root / "system" / "fvSchemes";
+            !of13 && io::esiVersion() >= 2006 && fs::exists(schemes)) {
+            const io::Dictionary d = io::readDictionary(schemes.string(), popts);
+            if (const io::Dictionary* g = d.findDict("geometry")) {
+                const std::string type = g->getOrDefault<std::string>("type", "basic");
+                if (type == "highAspectRatio") {
+                    const auto mn = static_cast<scalar>(g->get<double>("minAspect"));
+                    const auto mx = static_cast<scalar>(g->get<double>("maxAspect"));
+                    if (mx < mn || mn < 0)
+                        io::refuse(kTool, "fvSchemes geometry highAspectRatio: illegal aspect ratios");
+                    g_highAspect = std::make_pair(mn, mx);
+                } else if (type != "basic") {
+                    io::refuse(kTool, "fvSchemes geometry type " + type + " (fvGeometryScheme)");
+                }
+            }
+        }
         auto sub = [&](const io::Dictionary& d, const char* k) -> const io::Dictionary& {
             if (!d.isDict(k)) fatal(std::string("Entry '") + k + "' not found in dictionary " + dictFile.string());
             return d.subDict(k);
@@ -5288,6 +6657,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             bbMin = Vec3{std::min(bbMin.x, p.x), std::min(bbMin.y, p.y), std::min(bbMin.z, p.z)};
             bbMax = Vec3{std::max(bbMax.x, p.x), std::max(bbMax.y, p.y), std::max(bbMax.z, p.z)};
         }
+        // (-parallel: over all ranks)
+        bbMin = Vec3{snappy_par::minD(bbMin.x), snappy_par::minD(bbMin.y), snappy_par::minD(bbMin.z)};
+        bbMax = Vec3{snappy_par::maxD(bbMax.x), snappy_par::maxD(bbMax.y), snappy_par::maxD(bbMax.z)};
         const double mergeTol = dict.get<double>("mergeTolerance");
         const Vec3 span = bbMax - bbMin;
         const double mergeDist = mergeTol * std::sqrt(span.x * span.x + span.y * span.y + span.z * span.z);
@@ -5384,15 +6756,27 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             } else if (rawType == "triSurfaceMesh" || rawType == "closedTriSurfaceMesh" ||
                        rawType == "distributedTriSurfaceMesh") {
                 // distributedTriSurfaceMesh: in a serial run every query is
-                // triSurfaceMesh's (v1912 tests Pstream::parRun()).
+                // triSurfaceMesh's (v1912 tests Pstream::parRun()); its
+                // decomposition entries (numberOfSubdomains, method and
+                // coefficients, decomposeUsingBbs) are read only to
+                // distribute the surface in parallel (v2606 gives the same
+                // log and mesh as with triSurfaceMesh).
                 s.type = "triSurface";
                 s.closed = rawType == "closedTriSurfaceMesh";
+                const bool distributed = g.get<std::string>("type") == "distributedTriSurfaceMesh";
+                const auto decompositionKey = [](const std::string& k) {
+                    return k == "distributionType" || k == "mergeDistance" || k == "numberOfSubdomains" ||
+                           k == "method" || k == "n" || k == "delta" || k == "order" || k == "coeffs" ||
+                           k == "decomposeUsingBbs" || (k.size() > 6 && k.compare(k.size() - 6, 6, "Coeffs") == 0);
+                };
                 for (const io::Entry* k : g.entries())
                     if (k->keyword() != "type" && k->keyword() != "name" && k->keyword() != "file" &&
                         k->keyword() != "regions" && k->keyword() != "patchInfo" &&  // patchInfo: not read here
-                        !(g.get<std::string>("type") == "distributedTriSurfaceMesh" &&
-                          (k->keyword() == "distributionType" || k->keyword() == "mergeDistance")))
+                        !(distributed && decompositionKey(k->keyword())))
                         io::refuse(kTool, "triSurfaceMesh entries with " + k->keyword() + " (" + e->keyword() + ")");
+                if (distributed)
+                    for (const io::Entry* k : g.entries())
+                        if (decompositionKey(k->keyword())) k->markUsed();
                 const std::string fileName = g.found("file") ? g.get<std::string>("file") : e->keyword();
                 const fs::path file = root / "constant" / geometryDir / fileName;
                 std::string ext = file.extension().string();
@@ -5587,7 +6971,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (const io::Entry* k : d.entries())
                     if (!kSurfKeys.count(k->keyword()) && !(of13 && k->keyword() == "mode") &&
                         !(esiBuffer && (k->keyword() == "addBufferLayers" || k->keyword() == "insidePoints" ||
-                                        k->keyword() == "curvatureLevel")))
+                                        k->keyword() == "curvatureLevel" || k->keyword() == "faceZoneNaming")))
                         io::refuse(kTool, "refinementSurfaces entries with " + k->keyword());
 
                 RefSurface rs;
@@ -5636,8 +7020,19 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (d.found("blockLevel")) base.blockLevel = d.get<label>("blockLevel");
                 if (esiBuffer) base.addBufferLayers = d.getOrDefault<bool>("addBufferLayers", true);
                 // surfaceZonesInfo(surface, dict)
-                if (d.found("faceZone")) {
-                    rs.faceZone = d.get<std::string>("faceZone");
+                if (esiBuffer && d.found("faceZoneNaming")) {
+                    if (d.found("faceZone")) fatal("Cannot provide both \"faceZone\" and \"faceZoneNaming\"");
+                    const std::string m = d.get<std::string>("faceZoneNaming");
+                    if (m == "region")
+                        rs.regionZoneNames = true;
+                    else if (m == "single")
+                        fatal("Entry 'faceZone' not found in dictionary " + d.path());
+                    else if (m != "none")
+                        fatal(m + " is not in enumeration: 3 ( none single region )");
+                }
+                if (d.found("faceZone") || rs.regionZoneNames) {
+                    // (region naming: the names follow once the regions are read)
+                    rs.faceZone = rs.regionZoneNames ? std::string("\x01") : d.get<std::string>("faceZone");
                     bool hasSide = false;
                     // OpenFOAM 13 reads `mode` first, then `cellZoneInside`.
                     const char* sideKey = of13 && d.found("mode") ? "mode" : "cellZoneInside";
@@ -5708,10 +7103,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const Shape& sh = shapes[g];
                 const label nReg = sh.nRegions();
                 const io::Dictionary* regDict = d.findDict("regions");
+                // v2606 warns about the region keys of a surface that match
+                // none of its regions (refinementSurfaces.C line 523).
+                std::set<std::string> unmatchedRegions;
+                if (regDict)
+                    for (const io::Entry* e : regDict->entries()) unmatchedRegions.insert(e->keyword());
                 for (label r = 0; r < nReg; ++r) {
                     RefRegion rr = base;
                     const bool named = sh.type == "triSurface" || sh.type == "collection";
                     const std::string rname = named ? sh.regionNames[static_cast<std::size_t>(r)] : "region0";
+                    if (regDict)
+                        if (const io::Entry* e = regDict->findEntry(rname)) unmatchedRegions.erase(e->keyword());
                     const std::string user = named ? sh.regionUserNames[static_cast<std::size_t>(r)] : std::string();
                     rr.name = !user.empty() ? user : nReg == 1 ? rs.name : rs.name + "_" + rname;
                     if (regDict && regDict->isDict(rname)) {
@@ -5732,7 +7134,37 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     }
                     rs.regions.push_back(rr);
                 }
-                // refinementSurfaces ignores region keys that match no region.
+                if (!rs.faceZone.empty()) {
+                    for (const RefRegion& rr : rs.regions)
+                        rs.faceZoneNames.push_back(rs.regionZoneNames ? rr.name : rs.faceZone);
+                    if (rs.regionZoneNames) {
+                        if (rs.regions.empty()) io::refuse(kTool, "faceZoneNaming region on a surface without regions");
+                        rs.faceZone = rs.faceZoneNames.front();
+                    }
+                }
+                // refinementSurfaces ignores region keys that match no region
+                // (v2606 warns).
+                if (!unmatchedRegions.empty() && !of13 && io::esiVersion() >= 2606) {
+                    if (!dictPath.empty()) io::refuse(kTool, "refinementSurfaces region entries that match no region");
+                    const int a = dictStartLine(*sd), b = dictEndLine(*sd);
+                    std::cout << io::foamWarningHead() << "\n";
+                    std::cout
+                        << "    From Foam::refinementSurfaces::refinementSurfaces(const Foam::searchableSurfaces&, "
+                           "const Foam::dictionary&, Foam::label, bool)\n    in file "
+                           "refinementSurfaces/refinementSurfaces.C at line 523\n    Reading "
+                           "\"system/snappyHexMeshDict/castellatedMeshControls/refinementSurfaces\""
+                        << (a < 0   ? std::string()
+                            : a < b ? " at line " + std::to_string(a) + " to " + std::to_string(b)
+                                    : " at line " + std::to_string(a))
+                        << "\n    Not all entries in refinementSurfaces.regions dictionary for surface " << rs.name
+                        << " were used. The following entries were not used : " << unmatchedRegions.size() << "(";
+                    bool firstName = true;
+                    for (const std::string& n : unmatchedRegions) {  // (sortedToc)
+                        std::cout << (firstName ? "" : " ") << n;
+                        firstName = false;
+                    }
+                    std::cout << ")\n";
+                }
                 surfaces.push_back(rs);
             }
             if (!unused.empty()) {
@@ -5743,7 +7175,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::cout << io::foamWarningHead() << "\n";
                 std::cout << "    From Foam::refinementSurfaces::refinementSurfaces(const Foam::searchableSurfaces&, "
                              "const Foam::dictionary&, Foam::label, bool)\n    in file "
-                             "refinementSurfaces/refinementSurfaces.C at line 523\n    Reading "
+                             "refinementSurfaces/refinementSurfaces.C at line "
+                          << (!of13 && io::esiVersion() >= 2606 ? "538" : "523")
+                          << "\n    Reading "
                              "\"system/snappyHexMeshDict/castellatedMeshControls/refinementSurfaces\""
                           << (a < 0   ? std::string()
                               : a < b ? " at line " + std::to_string(a) + " to " + std::to_string(b)
@@ -6180,8 +7614,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     ++nUncached;
                 }
             }
-            std::cout << "For geometry " << sh.ioName << " detected " << nUncached << " uncached triangles out of "
-                      << nT << "\n";
+            std::cout << "For geometry " << sh.ioName << " detected " << snappy_par::sum(nUncached)
+                      << " uncached triangles out of " << nT << "\n";
             sh.levelField.resize(nT);
             for (std::size_t t = 0; t < nT; ++t)
                 sh.levelField[t] =
@@ -6569,15 +8003,19 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
 
         // Refinement parameters.
         refineDict.get<label>("maxGlobalCells");
-        refineDict.get<label>("maxLocalCells");  // serial: balanceAndRefine == refineAndBalance
+        const label maxLocalCells = refineDict.get<label>("maxLocalCells");  // (-parallel: balance first)
         const label minRefineCells = refineDict.get<label>("minRefinementCells");
+        // meshRefinement::balance (parallel runs only).
+        const double maxLoadUnbalance = refineDict.getOrDefault<double>("maxLoadUnbalance", 0);
+        const label maxCellUnbalance = refineDict.getOrDefault<label>("maxCellUnbalance", -1);
         const label nBufferLayers = refineDict.get<label>("nCellsBetweenLevels");
         const label maxGlobalCells = refineDict.get<label>("maxGlobalCells");
         refineDict.get<bool>("allowFreeStandingZoneFaces");
         const double planarAngle = refineDict.found("planarAngle") ? refineDict.get<double>("planarAngle")
                                                                    : refineDict.get<double>("resolveFeatureAngle");
-        if (!refineDict.getOrDefault<bool>("useTopologicalSnapDetection", true))
-            io::refuse(kTool, "useTopologicalSnapDetection false");
+        const bool useTopoSnap = refineDict.getOrDefault<bool>("useTopologicalSnapDetection", true);
+        if (!useTopoSnap && (of13 || !io::v2412Dialect()))
+            io::refuse(kTool, "useTopologicalSnapDetection false (OpenFOAM v2412 and later only)");
         const bool handleSnapProblems = refineDict.getOrDefault<bool>("handleSnapProblems", true);
         // OpenFOAM 13 has no interface (transition) refinement.
         const bool interfaceRefine = !of13 && refineDict.getOrDefault<bool>("interfaceRefine", true);
@@ -6622,7 +8060,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         const bool mergePatchFacesOn = dict.getOrDefault<bool>("mergePatchFaces", true);
         if (mergePatchFacesOn && dict.getOrDefault<bool>("mergeAcrossPatches", false))
             io::refuse(kTool, "mergeAcrossPatches");
-        const quality::Controls qc = quality::readControls(motionDict, of13);
+        const quality::Controls qc = [&] {
+            quality::Controls c = quality::readControls(motionDict, of13);
+            if (snappy_par::on()) c.sum = &snappy_par::sum;
+            return c;
+        }();
         if (motionDict.getOrDefault<double>("minVolCollapseRatio", -1) > 0)
             io::refuse(kTool, "minVolCollapseRatio (collapse checks on problem cells)");
         if (nonManifoldPoints(st.mesh, quality::cellFaces(st.mesh)) > 0)
@@ -6693,14 +8135,23 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // (globalMeshData::nTotalFaces/nTotalPoints) count coupled faces and
         // coupled points once.
         auto isSlaveCyclicPatch = [&](std::size_t pi) {
+            // (-parallel: a processor patch's faces are masters on the lower
+            // rank)
+            const int nb = snappy_par::patchNeighbour(mesh, pi);
+            if (nb >= 0) return nb < snappy_par::state().rank;
             const label ni = coupledNeighbour(pi);
             return ni >= 0 && static_cast<label>(pi) > ni;
         };
+        // Global counts (returnReduce sumOp) of a per-rank run.
+        auto gsum = [&](label n) -> label {
+            return snappy_par::on() ? static_cast<label>(snappy_par::sum(static_cast<long long>(n))) : n;
+        };
+        auto gCells = [&]() -> label { return gsum(mesh.nCells); };
         auto nMasterFaces = [&]() {
             label n = mesh.nFaces();
             for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi)
                 if (isSlaveCyclicPatch(pi)) n -= mesh.patches[pi].size;
-            return n;
+            return static_cast<label>(snappy_par::sum(n));
         };
         auto isMasterFace = [&](label f) {
             if (f < mesh.nInternalFaces()) return true;
@@ -6740,7 +8191,18 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     }
                 }
             }
-            return mesh.nPoints() - merged;
+            // -parallel (syncTools::getMasterPoints): a point of a
+            // processor face is counted by the lowest rank holding it.
+            // (globalPoints: the lowest rank of all the processors
+            // connected through processor faces, transitively)
+            if (snappy_par::on()) {
+                const label me = static_cast<label>(snappy_par::state().rank);
+                std::vector<label> lowest(static_cast<std::size_t>(mesh.nPoints()), -me);
+                snappy_par::syncPointMax(mesh, lowest);
+                for (const label l : lowest)
+                    if (-l != me) ++merged;
+            }
+            return static_cast<label>(snappy_par::sum(mesh.nPoints() - merged));
         };
         // cyclicPolyPatch::calcTransforms (rotational) for patch pi as half0
         // and transformPosition: forwardT & (x - rotationCentre) + centre.
@@ -6800,7 +8262,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 pc.slave.assign(static_cast<std::size_t>(mesh.nPoints()), 0);
                 return pc;
             }
-            const MeshGeometry g = computeGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             auto fwd = [&](std::size_t pi) {
                 const CycTransform t = cyclicTransform(g, pi);
                 std::array<double, 9> a{};
@@ -6843,11 +8306,33 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         auto coupledFaces = [&](const MeshGeometry& g) {
             quality::CoupledFaces cf;
             const std::vector<std::pair<label, label> > cycPairs = cyclicPairs(mesh);
-            if (cycPairs.empty()) return cf;
+            if (cycPairs.empty() && !snappy_par::on()) return cf;
             const std::size_t nF = static_cast<std::size_t>(mesh.nFaces());
             cf.coupled.assign(nF, 0);
             cf.neiCc.assign(nF, Vec3{0, 0, 0});
             cf.neiVol.assign(nF, 0.0);
+            if (snappy_par::on()) {
+                // (processor faces checked against the cell across)
+                const label nInt = mesh.nInternalFaces();
+                std::vector<Vec3> bCc(nF - static_cast<std::size_t>(nInt));
+                std::vector<double> bVol(bCc.size());
+                for (label f = nInt; f < mesh.nFaces(); ++f) {
+                    const label o = mesh.owner[static_cast<std::size_t>(f)];
+                    bCc[static_cast<std::size_t>(f - nInt)] = g.cellCentres[static_cast<std::size_t>(o)];
+                    bVol[static_cast<std::size_t>(f - nInt)] = g.cellVolumes[static_cast<std::size_t>(o)];
+                }
+                snappy_par::swapBoundaryFaceList(mesh, bCc);
+                snappy_par::swapBoundaryFaceList(mesh, bVol);
+                for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                    if (snappy_par::patchNeighbour(mesh, pi) < 0) continue;
+                    const Patch& pt = mesh.patches[pi];
+                    for (label f = pt.start; f < pt.start + pt.size; ++f) {
+                        cf.coupled[static_cast<std::size_t>(f)] = 1;
+                        cf.neiCc[static_cast<std::size_t>(f)] = bCc[static_cast<std::size_t>(f - nInt)];
+                        cf.neiVol[static_cast<std::size_t>(f)] = bVol[static_cast<std::size_t>(f - nInt)];
+                    }
+                }
+            }
             for (const auto& [a, b] : cycPairs)
                 for (const label side : {a, b}) {
                     const label other = side == a ? b : a;
@@ -6879,6 +8364,16 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             one(x.x, y.x);
             one(x.y, y.y);
             one(x.z, y.z);
+        };
+        // scaleMesh's syncs: v2412 maxMagEqOp per component, v2606
+        // maxMagSqrEqOp<vector> (the larger vector whole).
+        const bool scaleSqrSync = !of13Mode() && !io::foundationDialect() && io::esiVersion() >= 2606;
+        auto scaleSyncEq = [&](Vec3& x, const Vec3& y) {
+            if (scaleSqrSync) {
+                if (dotV(y, y) > dotV(x, x)) x = y;
+            } else {
+                maxMagEq(x, y);
+            }
         };
         auto minMagSqrEq = [](Vec3& x, const Vec3& y) {
             if (dotV(y, y) < dotV(x, x)) x = y;
@@ -6951,6 +8446,21 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     neiCc[b] = transformPosition(t, g.cellCentres[static_cast<std::size_t>(nOwn)]);
                 }
             }
+            if (snappy_par::on()) {
+                // Processor faces: the neighbour's cell level and centre.
+                for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                    if (snappy_par::patchNeighbour(mesh, pi) < 0) continue;
+                    const Patch& pt = mesh.patches[pi];
+                    for (label i = 0; i < pt.size; ++i) {
+                        const std::size_t b = static_cast<std::size_t>(pt.start + i - nInt);
+                        const label own = mesh.owner[static_cast<std::size_t>(pt.start + i)];
+                        neiLevel[b] = cl[static_cast<std::size_t>(own)];
+                        neiCc[b] = g.cellCentres[static_cast<std::size_t>(own)];
+                    }
+                }
+                snappy_par::swapBoundaryFaceList(mesh, neiLevel);
+                snappy_par::swapBoundaryFaceList(mesh, neiCc);
+            }
         };
         // meshRefinement::calcCellCellRays for the given faces.
         auto cellCellRays = [&](const MeshGeometry& g, const std::vector<label>& neiLevel,
@@ -6961,6 +8471,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             start.resize(faces.size());
             end.resize(faces.size());
             minLevel.resize(faces.size());
+            std::vector<char> slaveFace(static_cast<std::size_t>(mesh.nFaces() - nInt), 0);
+            if (snappy_par::on())
+                for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+                    const label nb = snappy_par::patchNeighbour(mesh, p);
+                    if (nb < 0 || nb > snappy_par::state().rank) continue;
+                    const Patch& pt = mesh.patches[p];
+                    for (label k = 0; k < pt.size; ++k) slaveFace[static_cast<std::size_t>(pt.start + k - nInt)] = 1;
+                }
             for (std::size_t i = 0; i < faces.size(); ++i) {
                 const label f = faces[i];
                 const label own = mesh.owner[static_cast<std::size_t>(f)];
@@ -6971,6 +8489,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     minLevel[i] = std::min(cl[static_cast<std::size_t>(own)], cl[static_cast<std::size_t>(nei)]);
                 } else {
                     end[i] = neiCc[static_cast<std::size_t>(f - nInt)];
+                    // (a processor face on the higher rank: from the
+                    // neighbour's cell centre to its own)
+                    if (slaveFace[static_cast<std::size_t>(f - nInt)]) std::swap(start[i], end[i]);
                     minLevel[i] =
                         std::min(cl[static_cast<std::size_t>(own)], neiLevel[static_cast<std::size_t>(f - nInt)]);
                 }
@@ -7031,7 +8552,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             label n = 0;
             for (std::size_t f = 0; f < surfaceIndex.size(); ++f)
                 if (surfaceIndex[f] != -1 && isMasterFace(static_cast<label>(f))) ++n;
-            return n;
+            return static_cast<label>(snappy_par::sum(n));
         };
         // meshRefinement::updateIntersections.
         // OpenFOAM 13 polyMesh::tetBasePtIs: computed by splitMeshRegions
@@ -7043,9 +8564,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             tetBaseMesh.reset();
             std::cout << "Edge intersection testing:\n    Number of edges             : " << nMasterFaces()
                       << "\n    Number of edges to retest   : "
-                      << std::count_if(changedFaces.begin(), changedFaces.end(), isMasterFace) << "\n";
-            if (!changedFaces.empty() && !surfaces.empty()) {
-                const MeshGeometry g = computeGeometry(mesh);
+                      << snappy_par::sum(std::count_if(changedFaces.begin(), changedFaces.end(), isMasterFace)) << "\n";
+            const bool anyChanged = snappy_par::on() ? snappy_par::any(!changedFaces.empty()) : !changedFaces.empty();
+            if (anyChanged && !surfaces.empty()) {
+                const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                const MeshGeometry& g = *gP_;
                 std::vector<label> neiLevel, minLevel, hit, hitLevel;
                 std::vector<Vec3> neiCc, start, end;
                 calcNeighbourData(g, neiLevel, neiCc);
@@ -7057,6 +8580,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (label f : changedFaces) surfaceIndex[static_cast<std::size_t>(f)] = -1;
             }
             syncCoupledFaceMax(mesh, surfaceIndex);
+            snappy_par::syncFaceList(mesh, surfaceIndex, [](label& a, label b) { a = std::max(a, b); });
             std::cout << "    Number of intersected edges : " << countHits() << "\n";
         };
         auto edgeTest = [&](label nRetest) {
@@ -7064,19 +8588,29 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             updateIntersections({});
         };
         auto printMeshInfo = [&](const std::string& msg) {
-            std::cout << msg << " : cells:" << mesh.nCells << "  faces:" << nMasterFaces()
-                      << "  points:" << nTotalPoints() << "\nCells per refinement level:\n";
+            const label nTotalCells = static_cast<label>(snappy_par::sum(mesh.nCells));
+            const label nF = nMasterFaces(), nP = nTotalPoints();
+            std::cout << msg << " : cells:" << nTotalCells << "  faces:" << nF << "  points:" << nP;
+            if (snappy_par::on()) {
+                // (the largest |1 - nCells/ideal| over the ranks)
+                const double ideal = double(nTotalCells) / snappy_par::state().nProcs;
+                std::cout << "  unbalance:" << out.num(snappy_par::maxD(std::abs(1.0 - mesh.nCells / ideal)));
+            }
+            std::cout << "\nCells per refinement level:\n";
             const auto& lv = curCellLevel();
-            const label maxL = lv.empty() ? 0 : *std::max_element(lv.begin(), lv.end());
+            const label maxL =
+                static_cast<label>(snappy_par::maxOf(lv.empty() ? 0 : *std::max_element(lv.begin(), lv.end())));
             std::vector<label> n(static_cast<std::size_t>(maxL + 1), 0);
             for (label l : lv) ++n[static_cast<std::size_t>(l)];
+            for (label& x : n) x = static_cast<label>(snappy_par::sum(x));
             for (std::size_t l = 0; l < n.size(); ++l) std::cout << "    " << l << '\t' << n[l] << "\n";
         };
 
         // meshRefinement::unmarkInternalRefinement.
         auto unmarkLimitShells = [&](std::vector<char>& flags) {
             if (limitShells.empty()) return;
-            const MeshGeometry g = computeGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             const auto& cl = curCellLevel();
             label n = 0;
             for (label c = 0; c < mesh.nCells; ++c)
@@ -7085,6 +8619,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     flags[static_cast<std::size_t>(c)] = 0;
                     ++n;
                 }
+            n = gsum(n);
             if (n > 0) std::cout << "Unmarked for refinement due to limit shells                : " << n << " cells.\n";
         };
         std::cout << "\nDetermining initial surface intersections\n-----------------------------------------\n\n";
@@ -7210,6 +8745,20 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::cout << "Checked curvature refinement in = " << timer.increment() << " s\n\n";
         }
 
+        // polyBoundaryMesh: processor patches stay last, a new patch goes
+        // before them (fvMeshTools::addPatch).
+        auto insertPatch = [&](Patch np, io::PatchInfo entry) -> label {
+            std::size_t at = mesh.patches.size();
+            for (std::size_t p = 0; p < mesh.patches.size(); ++p)
+                if (mesh.patches[p].type == "processor") {
+                    at = p;
+                    break;
+                }
+            np.start = at < mesh.patches.size() ? mesh.patches[at].start : mesh.nFaces();
+            mesh.patches.insert(mesh.patches.begin() + static_cast<std::ptrdiff_t>(at), np);
+            st.extras.patches.insert(st.extras.patches.begin() + static_cast<std::ptrdiff_t>(at), std::move(entry));
+            return static_cast<label>(at);
+        };
         std::cout << "\nAdding patches for surface regions\n----------------------------------\n\n";
         std::cout << std::left << std::setw(6) << "Patch" << std::setw(20) << "Type" << std::setw(30) << "Region"
                   << "\n"
@@ -7233,14 +8782,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 Patch np;
                 np.name = name;
                 np.type = rr.patchType;
-                np.start = mesh.nFaces();
                 np.size = 0;
-                mesh.patches.push_back(np);
                 io::Dictionary pd = rr.patchInfo;
                 if (!pd.found("type")) pd.setText("type", rr.patchType);
-                st.extras.patches.push_back(patchEntry(name, pd, kTool));
+                const label pi = insertPatch(np, patchEntry(name, pd, kTool));
                 meshedPatches.push_back(name);
-                const label pi = static_cast<label>(mesh.patches.size() - 1);
                 std::cout << std::setw(6) << pi << std::setw(20) << rr.patchType << std::setw(30) << name << "\n";
                 return pi;
             };
@@ -7250,18 +8796,22 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (!rs.faceZone.empty()) rr.slavePatch = addPatch(rr, rr.name + "_slave");
             }
             if (!rs.faceZone.empty() && !rs.regions.empty()) {
-                // meshRefinement::addFaceZone (master/slave patch of the
-                // first region).
-                label z = findZone(st.extras.faceZones, rs.faceZone);
-                if (z < 0) {
-                    io::Zone nz;
-                    nz.name = rs.faceZone;
-                    nz.type = "faceZone";
-                    st.extras.faceZones.push_back(nz);
-                    z = static_cast<label>(st.extras.faceZones.size() - 1);
+                // meshRefinement::addFaceZone per region (the first region
+                // naming a zone gives its master/slave patch).
+                rs.faceZoneIDs.clear();
+                for (const std::string& fzName : rs.faceZoneNames) {
+                    label z = findZone(st.extras.faceZones, fzName);
+                    if (z < 0) {
+                        io::Zone nz;
+                        nz.name = fzName;
+                        nz.type = "faceZone";
+                        st.extras.faceZones.push_back(nz);
+                        z = static_cast<label>(st.extras.faceZones.size() - 1);
+                    }
+                    rs.faceZoneIDs.push_back(z);
+                    surfaceFaceZones.insert(fzName);
                 }
-                rs.faceZoneID = z;
-                surfaceFaceZones.insert(rs.faceZone);
+                rs.faceZoneID = rs.faceZoneIDs.front();
             }
             std::cout << "\n";
         }
@@ -7297,15 +8847,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     Patch np;
                     np.name = pn;
                     np.type = type;
-                    np.start = mesh.nFaces();
                     np.size = 0;
-                    mesh.patches.push_back(np);
                     io::Dictionary pd;
                     pd.setText("type", type);
-                    st.extras.patches.push_back(patchEntry(pn, pd, kTool));
+                    const label newPatch = insertPatch(np, patchEntry(pn, pd, kTool));
                     meshedPatches.push_back(pn);
-                    ids.push_back(static_cast<label>(mesh.patches.size() - 1));
-                    std::cout << std::setw(6) << mesh.patches.size() - 1 << std::setw(20) << type << std::setw(30) << pn
+                    ids.push_back(newPatch);
+                    std::cout << std::setw(6) << newPatch << std::setw(20) << type << std::setw(30) << pn
                               << std::setw(30) << fz << std::setw(10) << faceType << "\n";
                 }
                 const label z = findZone(st.extras.faceZones, fz);
@@ -7322,10 +8870,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         zoneSlavePatch.assign(st.extras.faceZones.size(), -1);
         zoneFaceType.assign(st.extras.faceZones.size(), "internal");
         for (const RefSurface& rs : surfaces)
-            if (rs.faceZoneID >= 0) {
-                zoneFaceType[static_cast<std::size_t>(rs.faceZoneID)] = rs.faceType;
-                zoneMasterPatch[static_cast<std::size_t>(rs.faceZoneID)] = rs.regions[0].patch;
-                zoneSlavePatch[static_cast<std::size_t>(rs.faceZoneID)] = rs.regions[0].slavePatch;
+            for (std::size_t r = 0; r < rs.faceZoneIDs.size(); ++r) {
+                const std::size_t z = static_cast<std::size_t>(rs.faceZoneIDs[r]);
+                if (rs.regionZoneNames || r == 0) {
+                    zoneFaceType[z] = rs.faceType;
+                    zoneMasterPatch[z] = rs.regions[r].patch;
+                    zoneSlavePatch[z] = rs.regions[r].slavePatch;
+                }
             }
         if (of13) {
             // OpenFOAM 13 adds no patches for the mesh's own faceZones: they
@@ -7383,8 +8934,19 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             for (label i = 0; i < pt.size; ++i) fs.push_back(pt.start + i);
                 updateIntersections(fs);
             }
-            std::cout << (io::v2412Dialect() ? "Decomposition method none [1]\n"
-                                             : "Selecting decompositionMethod none [1]\n");
+            if (snappy_par::on()) {
+                // (the run's decomposeParDict method)
+                const std::string method = snappy_par::state().method;
+                const std::string n = std::to_string(snappy_par::state().nProcs);
+                std::cout << (io::v2412Dialect() ? "Decomposition method " + method + " [" + n + "]\n"
+                                                 : "Selecting decompositionMethod " + method + " [" + n + "]\n");
+                if (snappy_par::state().refinementHistoryConstraint)
+                    std::cout << "Selecting decompositionConstraint refinementHistory\n"
+                                 "refinementHistory : setting constraints to refinement history\n";
+            } else {
+                std::cout << (io::v2412Dialect() ? "Decomposition method none [1]\n"
+                                                 : "Selecting decompositionMethod none [1]\n");
+            }
         }
         if (!mergePatchFacesOn) std::cout << "Not merging patch-faces of cell to preserve (split)hex cell shape.\n\n";
         // The engine works on the mesh with the added patches.
@@ -7393,9 +8955,50 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             hexPtr = std::make_unique<HexRefinement>(mesh, true);
             hexPtr->setRefuseProtected(true);
             if (hasLevels) hexPtr->setLevel0Edge(e0);  // the levels stay fixed
+            // (hexRef8::getLevel0EdgeLength reduces over the processors: a
+            // processor without cells takes the others' length)
+            else if (snappy_par::on()) {
+                const double e = hexPtr->level0Edge();
+                hexPtr->setLevel0Edge(static_cast<scalar>(snappy_par::minD(e > 0 ? double(e) : 1e300)));
+            }
         }
         HexRefinement& hex = *hexPtr;
         hex.setStrictProtected(of13);
+        // hexRef8::consistentRefinement (maxSet) with processor faces: the
+        // 2:1 closure is unique, so the local closure and the exchange of
+        // the wanted levels across processor faces alternate until no rank
+        // adds a cell.
+        auto consistentRefine = [&](std::vector<char>& flags) {
+            hexPtr->consistentRefinement(flags);
+            if (!snappy_par::on()) return;
+            const label nInt = mesh.nInternalFaces();
+            for (;;) {
+                const auto& cl = hexPtr->cellLevel();
+                std::vector<label> want(static_cast<std::size_t>(mesh.nFaces() - nInt), 0);
+                for (label f = nInt; f < mesh.nFaces(); ++f) {
+                    const label o = mesh.owner[static_cast<std::size_t>(f)];
+                    want[static_cast<std::size_t>(f - nInt)] =
+                        cl[static_cast<std::size_t>(o)] + (flags[static_cast<std::size_t>(o)] ? 1 : 0);
+                }
+                std::vector<label> own(want);
+                snappy_par::swapBoundaryFaceList(mesh, want);
+                bool changed = false;
+                for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                    if (snappy_par::patchNeighbour(mesh, pi) < 0) continue;
+                    const Patch& pt = mesh.patches[pi];
+                    for (label f = pt.start; f < pt.start + pt.size; ++f) {
+                        const std::size_t b = static_cast<std::size_t>(f - nInt);
+                        const label o = mesh.owner[static_cast<std::size_t>(f)];
+                        if (want[b] > own[b] + 1 && !flags[static_cast<std::size_t>(o)]) {
+                            flags[static_cast<std::size_t>(o)] = 1;
+                            changed = true;
+                        }
+                    }
+                }
+                if (!snappy_par::any(changed)) break;
+                hexPtr->consistentRefinement(flags);
+            }
+        };
 
         // ------------------------------------------------------------ refinement
         // OpenFOAM's stage timers: each "... in = " line of a stage is the
@@ -7406,7 +9009,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // cell tree (treeDataCell, mesh bounds extended by 1e-4, levels 8,
         // leaf 10, duplicity 5) with pointInCell tets.
         auto findCell13 = [&](const Vec3& pt) -> label {
-            const MeshGeometry g = computeGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             const auto cells = quality::cellFaces(mesh);
             const auto base = quality::faceBasePoints(mesh, g);
             octree::Box bb{mesh.points.empty() ? Vec3{} : mesh.points[0],
@@ -7450,7 +9054,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             return tree.findInside(pt, [&](label c) { return quality::pointInCellTets(mesh, g, cells, base, c, pt); });
         };
         auto findLocation = [&](const Vec3& loc) {
-            const MeshGeometry g = computeGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             const auto cells = quality::cellFaces(mesh);
             const label c =
                 of13 ? findCell13(loc) : quality::findCell(mesh, g, cells, quality::faceBasePoints(mesh, g), loc);
@@ -7460,14 +9065,38 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                       " " + out.vec(bbMax));
             return c;
         };
-        if (wantRefine) {
+        if (wantRefine && snappy_par::on()) {
+            // refinementParameters::findCells: the largest global cell
+            // label holding the point.
+            const std::vector<long long> nc = parallel::allGather(static_cast<long long>(mesh.nCells));
+            long long offset = 0;
+            for (int r = 0; r < snappy_par::state().rank; ++r) offset += nc[static_cast<std::size_t>(r)];
+            for (const Vec3& loc : locations) {
+                const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                const MeshGeometry& g = *gP_;
+                const auto cells = quality::cellFaces(mesh);
+                const label c =
+                    of13 ? findCell13(loc) : quality::findCell(mesh, g, cells, quality::faceBasePoints(mesh, g), loc);
+                const long long gc = snappy_par::maxOf(c < 0 ? -1 : offset + c);
+                if (gc < 0)
+                    fatal("Point " + out.vec(loc) +
+                          " is not inside the mesh or on a face or edge.\nBounding box of the mesh:" + out.vec(bbMin) +
+                          " " + out.vec(bbMax));
+                int proc = 0;
+                long long start = 0;
+                while (gc >= start + nc[static_cast<std::size_t>(proc)]) start += nc[static_cast<std::size_t>(proc++)];
+                std::cout << "Found point " << out.vec(loc) << " in cell " << gc - start << " on processor " << proc
+                          << "\n";
+            }
+        } else if (wantRefine) {
             for (const Vec3& loc : locations)
                 std::cout << "Found point " << out.vec(loc) << " in cell " << findLocation(loc) << " on processor 0\n";
         }  // wantRefine
         // meshRefinement::findRegion: the cell, else the cell of the point
         // moved by mergeDistance in every direction.
         auto findCellAt = [&](const Vec3& pt) {
-            const MeshGeometry g = computeGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             const auto cells = quality::cellFaces(mesh);
             const auto base = quality::faceBasePoints(mesh, g);
             auto find = [&](const Vec3& q) {
@@ -7475,10 +9104,23 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             };
             label c = find(pt);
             if (c < 0) c = find(pt + Vec3{mergeDist, mergeDist, mergeDist});
+            if (snappy_par::on()) return c;  // (regionAt reduces)
             if (c < 0)
                 fatal("Point " + out.vec(pt) + " is not inside the mesh.\nBounding box of the mesh:" + out.vec(bbMin) +
                       " " + out.vec(bbMax));
             return c;
+        };
+        // The region (of a per-cell list) holding a point: in a per-rank run
+        // the largest over the ranks (-1 where the point is not), fatal when
+        // no rank holds it.
+        auto regionHolding = [&](const std::vector<label>& region, const Vec3& pt) -> label {
+            const label c = findCellAt(pt);
+            if (!snappy_par::on()) return region[static_cast<std::size_t>(c)];
+            const label r = static_cast<label>(snappy_par::maxOf(c < 0 ? -1 : region[static_cast<std::size_t>(c)]));
+            if (r < 0)
+                fatal("Point " + out.vec(pt) + " is not inside the mesh.\nBounding box of the mesh:" + out.vec(bbMin) +
+                      " " + out.vec(bbMax));
+            return r;
         };
         // meshRefinement::findRegions leak report: shortestPathSet "leakPath"
         // (no leak-path marking, 50 iterations, walls = the "wall" group)
@@ -7500,11 +9142,30 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 io::refuse(kTool, "v2412 leak path output in setFormat " + setFormat + " (coordSet vtk writer)");
             if (v2412Leak && dict.found("formatOptions"))
                 io::refuse(kTool, "v2412 leak path output with formatOptions");
-            const MeshGeometry g = computeGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             const auto cells = quality::cellFaces(mesh);
             const auto base = quality::faceBasePoints(mesh, g);
             const label nF = mesh.nFaces(), nInt = mesh.nInternalFaces();
             auto isBlocked = [&](label f) { return !blocked.empty() && blocked[static_cast<std::size_t>(f)]; };
+            // Per rank (v2412): the distance walk crosses the processors, a
+            // walk reaching a processor face goes on from the neighbour's
+            // cell (shortestPathSet::genSingleLeakPath's front exchange), the
+            // leak points/faces and the walk's origin synced after each hop,
+            // the tracks gathered in processor order.
+            const bool par = snappy_par::on();
+            if (par && !v2412Leak) io::refuse(kTool, "-parallel leak path before v2412");
+            const int myRank = par ? snappy_par::state().rank : 0;
+            PointCoupling lpc;
+            if (par) {
+                lpc.partner.assign(static_cast<std::size_t>(mesh.nPoints()), -1);
+                lpc.slave.assign(static_cast<std::size_t>(mesh.nPoints()), 0);
+                addProcessorCoupling(lpc, mesh);
+            }
+            auto gcount = [&](const std::vector<char>& v) -> long long {
+                const long long n = std::count(v.begin(), v.end(), 1);
+                return par ? snappy_par::sum(n) : n;
+            };
             std::vector<char> isLeakPoint(static_cast<std::size_t>(mesh.nPoints()), 0),
                 isLeakFace(static_cast<std::size_t>(nF), 0), isLeakCell(static_cast<std::size_t>(mesh.nCells), 0);
             auto setFacePoints = [&](std::vector<char>& pts, label f) {
@@ -7526,6 +9187,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::vector<label> pv(isLeakPoint.begin(), isLeakPoint.end());
                 syncCoupledPointMax(mesh, pv);
                 for (std::size_t q = 0; q < pv.size(); ++q) isLeakPoint[q] = static_cast<char>(pv[q] != 0);
+                if (par) lpc.procSync(isLeakPoint, nullptr, [](char& x, char y) { x = char(x | y); }, char(0));
             }
             const label kMax = std::numeric_limits<label>::max();
             std::vector<Vec3> samplePts;
@@ -7627,18 +9289,52 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 }
                 return -1;
             };
+            // v2606: a location's cell found over the processors (the
+            // highest global cell index; else at the point moved by 1e-6 of
+            // the mesh's extent), kept only on its processor.
+            const bool v2606Leak = v2412Leak && io::esiVersion() >= 2606;
+            Vec3 bLo{1e300, 1e300, 1e300}, bHi{-1e300, -1e300, -1e300};
+            for (const Vec3& q : mesh.points) {
+                bLo = Vec3{std::min(bLo.x, q.x), std::min(bLo.y, q.y), std::min(bLo.z, q.z)};
+                bHi = Vec3{std::max(bHi.x, q.x), std::max(bHi.y, q.y), std::max(bHi.z, q.z)};
+            }
+            if (par) {
+                bLo = Vec3{-snappy_par::maxD(-bLo.x), -snappy_par::maxD(-bLo.y), -snappy_par::maxD(-bLo.z)};
+                bHi = Vec3{snappy_par::maxD(bHi.x), snappy_par::maxD(bHi.y), snappy_par::maxD(bHi.z)};
+            }
+            long long cellOffset = 0;
+            if (par) {
+                const std::vector<long long> nc =
+                    parallel::allGathervOf(std::vector<long long>{static_cast<long long>(mesh.nCells)});
+                for (int r = 0; r < myRank; ++r) cellOffset += nc[static_cast<std::size_t>(r)];
+            }
+            auto findLoc = [&](const Vec3& pt) -> label {
+                if (!v2606Leak) return cellOf(pt);
+                auto global = [&](label c) {
+                    const long long gc = c == -1 ? -1 : cellOffset + c;
+                    return par ? snappy_par::maxOf(gc) : gc;
+                };
+                label c = cellOf(pt);
+                long long gc = global(c);
+                if (gc == -1) {
+                    c = cellOf(pt + 1e-6 * (bHi - bLo));
+                    gc = global(c);
+                }
+                return gc != -1 && c != -1 && cellOffset + c == gc ? c : label(-1);
+            };
             label prevSegment = 0;
             double prevDistance = 0;
             for (const Vec3& insidePt : locations) {
-                const label insideCell = cellOf(insidePt);
+                const label insideCell = findLoc(insidePt);
                 for (const Vec3& outsidePt : outsideLocations) {
                     const std::size_t nOld = sampleSeg.size();
-                    const label outsideCell = cellOf(outsidePt);
+                    const label outsideCell = findLoc(outsidePt);
+                    bool gaveUp = false;
                     double trackLength = 0;
                     bool markLeakPath = false;
                     label iter = 0;
                     for (; iter < 50; ++iter) {
-                        const auto nOldLeakFaces = std::count(isLeakFace.begin(), isLeakFace.end(), 1);
+                        const long long nOldLeakFaces = gcount(isLeakFace);
                         // topoDistanceData FaceCellWave from the inside cell's
                         // faces: a cell takes its face's distance, a face its
                         // cell's plus one; blocked and leak faces are walls.
@@ -7659,6 +9355,21 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 if (pathCell(mesh.owner[static_cast<std::size_t>(f)]) &&
                                     pathCell(mesh.neighbour[static_cast<std::size_t>(f)]))
                                     faceDist[static_cast<std::size_t>(f)] = kMax;
+                            if (par) {
+                                std::vector<char> nbPath(static_cast<std::size_t>(nF - nInt), 0);
+                                for (label f = nInt; f < nF; ++f)
+                                    nbPath[static_cast<std::size_t>(f - nInt)] =
+                                        pathCell(mesh.owner[static_cast<std::size_t>(f)]);
+                                snappy_par::swapBoundaryFaceList(mesh, nbPath);
+                                for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                                    if (snappy_par::patchNeighbour(mesh, pi) < 0) continue;
+                                    const Patch& pt = mesh.patches[pi];
+                                    for (label f = pt.start; f < pt.start + pt.size; ++f)
+                                        if (pathCell(mesh.owner[static_cast<std::size_t>(f)]) &&
+                                            nbPath[static_cast<std::size_t>(f - nInt)])
+                                            faceDist[static_cast<std::size_t>(f)] = kMax;
+                                }
+                            }
                         }
                         std::vector<label> changedFaces;
                         if (insideCell != -1)
@@ -7667,6 +9378,44 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     faceDist[static_cast<std::size_t>(f)] = 0;
                                     changedFaces.push_back(f);
                                 }
+                        if (par) {
+                            struct LD {
+                                label d = -1;
+                            };
+                            std::vector<LD> fdw(static_cast<std::size_t>(nF)),
+                                cdw(static_cast<std::size_t>(mesh.nCells));
+                            for (label f = 0; f < nF; ++f)
+                                if (faceDist[static_cast<std::size_t>(f)] == kMax)
+                                    fdw[static_cast<std::size_t>(f)].d = kMax;
+                            for (label c = 0; c < mesh.nCells; ++c)
+                                if (cellDist[static_cast<std::size_t>(c)] == kMax)
+                                    cdw[static_cast<std::size_t>(c)].d = kMax;
+                            const label nIterW = static_cast<label>(snappy_par::sum(mesh.nCells)) + 1;
+                            faceCellWaveP(
+                                mesh, cells, changedFaces, std::vector<LD>(changedFaces.size(), LD{0}), fdw, cdw,
+                                nIterW,
+                                [](label, label, const LD& nb, LD& info) {
+                                    if (info.d != -1) return false;
+                                    info = nb;
+                                    return true;
+                                },
+                                [](label, label, const LD& nb, LD& info) {
+                                    if (info.d != -1) return false;
+                                    info.d = nb.d + 1;
+                                    return true;
+                                },
+                                [](const LD& x, const LD& y) { return x.d == y.d; },
+                                [](label, const LD& nb, LD& info) {
+                                    if (info.d != -1) return false;
+                                    info = nb;
+                                    return true;
+                                });
+                            for (label f = 0; f < nF; ++f)
+                                faceDist[static_cast<std::size_t>(f)] = fdw[static_cast<std::size_t>(f)].d;
+                            for (label c = 0; c < mesh.nCells; ++c)
+                                cellDist[static_cast<std::size_t>(c)] = cdw[static_cast<std::size_t>(c)].d;
+                            changedFaces.clear();
+                        }
                         while (!changedFaces.empty()) {
                             std::vector<label> changedCells;
                             for (label f : changedFaces) {
@@ -7687,20 +9436,37 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     }
                         }
                         bool foundPath = outsideCell != -1 && cellDist[static_cast<std::size_t>(outsideCell)] != -1;
-                        if (outsideCell != -1 && !foundPath && (!v2412Leak || iter == 0)) {
+                        if (v2606Leak) {
+                            const bool foundG = par ? snappy_par::sum(foundPath ? 1 : 0) > 0 : foundPath;
+                            if (iter == 0 && !foundG && myRank == 0) {
+                                std::cout << io::foamWarningHead() << "\n";
+                                std::cout << "    Point " << out.vec(outsidePt) << " not reachable by walk from "
+                                          << out.vec(insidePt)
+                                          << ". Probably mesh has island/regions. Inside cell found: "
+                                          << (insideCell != -1 ? "yes" : "no")
+                                          << ", Outside cell found: " << (outsideCell != -1 ? "yes" : "no")
+                                          << ". Skipped route detection.\n\n";
+                            }
+                        } else if (outsideCell != -1 && !foundPath && (!v2412Leak || iter == 0) && myRank == 0) {
                             std::cout << io::foamWarningHead() << "\n";
                             std::cout << "    Point " << out.vec(outsidePt) << " not reachable by walk from "
                                       << out.vec(insidePt)
                                       << ". Probably mesh has island/regions. Skipped route detection.\n\n";
                         }
+                        if (par) foundPath = snappy_par::sum(foundPath ? 1 : 0) > 0;
+                        auto lastDist = [&]() {
+                            const double d = sampleDist.empty() ? 0.0 : sampleDist.back();
+                            return par ? snappy_par::maxD(d) : d;
+                        };
                         if (!v2412Leak && !foundPath) break;
                         if (v2412Leak && !foundPath) {
-                            trackLength = sampleDist.empty() ? 0.0 : sampleDist.back();
+                            trackLength = lastDist();
                             if (!markLeakPath) break;
-                            if (std::count(isLeakFace.begin(), isLeakFace.end(), 1) > nOldLeakFaces) {
+                            if (gcount(isLeakFace) > nOldLeakFaces) {
                                 markLeakPath = false;
                                 continue;
                             }
+                            gaveUp = true;
                             break;
                         }
                         // Walk back from the outside cell through the faces
@@ -7709,6 +9475,123 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         label frontCell = outsideCell;
                         Vec3 origin = outsidePt;
                         bool findMinDistance = true;
+                        auto addSample = [&](label c) {
+                            samplePts.push_back(g.cellCentres[static_cast<std::size_t>(c)]);
+                            sampleSeg.push_back(iter);
+                            sampleDist.push_back(trackLength +
+                                                 static_cast<double>(cellDist[static_cast<std::size_t>(c)]));
+                            isLeakCell[static_cast<std::size_t>(c)] = 1;
+                        };
+                        if (par && v2606Leak) {
+                            // v2606: a processor without the outside cell
+                            // starts from its reached cell nearest the
+                            // outside point if that is the nearest of all
+                            // (within a tenth of the mesh's extent).
+                            double minD = 1e15;  // GREAT
+                            label minC = -1;
+                            if (frontCell == -1)
+                                for (label c = 0; c < mesh.nCells; ++c)
+                                    if (cellDist[static_cast<std::size_t>(c)] != -1) {
+                                        const double dd = magV(g.cellCentres[static_cast<std::size_t>(c)] - outsidePt);
+                                        if (dd < minD) {
+                                            minD = dd;
+                                            minC = c;
+                                        }
+                                    }
+                            const std::vector<double> all = parallel::allGathervOf(std::vector<double>{minD});
+                            std::size_t best = 0;
+                            for (std::size_t r = 1; r < all.size(); ++r)
+                                if (all[r] < all[best]) best = r;
+                            if (frontCell == -1 && all[best] < 0.1 * magV(bHi - bLo) &&
+                                static_cast<int>(best) == myRank && minC != -1)
+                                frontCell = minC;
+                        }
+                        if (par) {
+                            // shortestPathSet::sync
+                            auto syncFront = [&](label c) {
+                                lpc.procSync(isLeakPoint, nullptr, [](char& x, char y) { x = char(x | y); }, char(0));
+                                snappy_par::syncFaceList(mesh, isLeakFace, [](char& x, char y) { x = char(x | y); });
+                                const std::vector<double> mine{double(c != -1), origin.x, origin.y, origin.z,
+                                                               double(findMinDistance)};
+                                const std::vector<double> all = parallel::allGathervOf(mine);
+                                std::array<double, 5> v{all[0], all[1], all[2], all[3], all[4]};
+                                for (std::size_t r = 1; 5 * r + 5 <= all.size(); ++r)
+                                    if (all[5 * r] != 0)
+                                        std::copy(all.begin() + 5 * r, all.begin() + 5 * r + 5, v.begin());
+                                origin = Vec3{v[1], v[2], v[3]};
+                                findMinDistance = v[4] != 0;
+                            };
+                            for (;;) {
+                                label frontFace = -1;
+                                if (frontCell != -1) {
+                                    frontFace = findMinFace(frontCell, faceDist, findMinDistance, origin);
+                                    std::vector<char> newLeakPoint = isLeakPoint;
+                                    while (frontFace < nInt) {
+                                        if (isBlocked(frontFace)) {
+                                            frontCell = -1;
+                                            break;
+                                        }
+                                        label nbr = mesh.owner[static_cast<std::size_t>(frontFace)];
+                                        if (nbr == frontCell) nbr = mesh.neighbour[static_cast<std::size_t>(frontFace)];
+                                        if (nbr == insideCell) {
+                                            frontCell = -1;
+                                            break;
+                                        }
+                                        frontCell = nbr;
+                                        frontFace = findMinFace(frontCell, faceDist, findMinDistance, origin);
+                                        if (faceDist[static_cast<std::size_t>(frontFace)] <=
+                                            cellDist[static_cast<std::size_t>(frontCell)]) {
+                                            addSample(frontCell);
+                                            if (touchesWall(frontFace)) {
+                                                setFacePoints(newLeakPoint, frontFace);
+                                                origin = g.faceCentres[static_cast<std::size_t>(frontFace)];
+                                                findMinDistance = false;
+                                            }
+                                        }
+                                    }
+                                    isLeakPoint = std::move(newLeakPoint);
+                                }
+                                if (snappy_par::sum(frontCell != -1 ? 1 : 0) == 0) break;
+                                std::vector<char> isFront(static_cast<std::size_t>(nF - nInt), 0);
+                                if (frontFace >= nInt) isFront[static_cast<std::size_t>(frontFace - nInt)] = 1;
+                                snappy_par::swapBoundaryFaceList(mesh, isFront);
+                                const label minCellDistance =
+                                    static_cast<label>(-snappy_par::maxOf(-static_cast<long long>(
+                                        frontCell != -1 ? cellDist[static_cast<std::size_t>(frontCell)] : kMax)));
+                                syncFront(frontCell);
+                                const label oldFrontFace = frontFace;
+                                frontCell = -1;
+                                frontFace = -1;
+                                for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                                    const Patch& pt = mesh.patches[pi];
+                                    for (label f = pt.start; f < pt.start + pt.size; ++f)
+                                        if (oldFrontFace == -1 && isFront[static_cast<std::size_t>(f - nInt)] &&
+                                            !isBlocked(f)) {
+                                            frontFace = f;
+                                            frontCell = mesh.owner[static_cast<std::size_t>(f)];
+                                            break;
+                                        }
+                                    if (frontCell != -1 &&
+                                        cellDist[static_cast<std::size_t>(frontCell)] < minCellDistance) {
+                                        addSample(frontCell);
+                                        if (touchesWall(frontFace)) {
+                                            setFacePoints(isLeakPoint, frontFace);
+                                            origin = g.faceCentres[static_cast<std::size_t>(frontFace)];
+                                            findMinDistance = false;
+                                        }
+                                        break;
+                                    }
+                                    if (insideCell != -1 && frontCell == insideCell) {
+                                        frontCell = -1;
+                                        break;
+                                    }
+                                }
+                                syncFront(frontCell);
+                            }
+                            trackLength = lastDist();
+                            markLeakPath = !(gcount(isLeakFace) > nOldLeakFaces);
+                            continue;
+                        }
                         label frontFace = findMinFace(frontCell, faceDist, findMinDistance, origin);
                         std::vector<char> newLeakPoint = isLeakPoint;
                         while (frontFace < nInt) {
@@ -7743,7 +9626,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 sampleDist.empty() ? 0 : static_cast<double>(static_cast<label>(sampleDist.back()));
                         }
                     }
-                    if (v2412Leak && iter == 50) {
+                    if (v2412Leak && (iter == 50 || (v2606Leak && gaveUp))) {
                         std::cout << io::foamWarningHead() << "\n";
                         std::cout << "    Did not manage to close gap using " << iter
                                   << " leak paths\nThis can cause problems when using the paths to close leaks\n\n";
@@ -7756,8 +9639,25 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         sampleDist[i] += prevDistance;
                         maxDistance = std::max(maxDistance, sampleDist[i]);
                     }
-                    prevSegment = maxSegment;
-                    prevDistance = maxDistance;
+                    prevSegment = par ? static_cast<label>(snappy_par::maxOf(maxSegment)) : maxSegment;
+                    prevDistance = par ? snappy_par::maxD(maxDistance) : maxDistance;
+                }
+            }
+            if (par) {
+                // (meshRefinement::writeLeakPath: per segment the processors'
+                // points in rank order, then sorted by distance)
+                std::vector<double> mine;
+                for (std::size_t i = 0; i < sampleSeg.size(); ++i)
+                    mine.insert(mine.end(),
+                                {double(sampleSeg[i]), sampleDist[i], samplePts[i].x, samplePts[i].y, samplePts[i].z});
+                const std::vector<double> all = parallel::allGathervOf(mine);
+                sampleSeg.clear();
+                sampleDist.clear();
+                samplePts.clear();
+                for (std::size_t i = 0; 5 * i + 5 <= all.size(); ++i) {
+                    sampleSeg.push_back(static_cast<label>(all[5 * i]));
+                    sampleDist.push_back(all[5 * i + 1]);
+                    samplePts.push_back(Vec3{all[5 * i + 2], all[5 * i + 3], all[5 * i + 4]});
                 }
             }
             if (sampleSeg.empty()) io::refuse(kTool, "a leak with no leak path found (v1912 writes no tracks)");
@@ -7781,6 +9681,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const fs::path dir = (fs::absolute(root) / "postProcessing" / inst).lexically_normal();
             fs::create_directories(dir);
             const std::string baseName = "leakPath_leakPath";
+            if (par && myRank != 0)  // (the master writes)
+                return v2412Leak ? (dir / "leakPath" / "leakPath.case").string()
+                                 : (dir / (baseName + ".case")).string();
             if (setFormat == "vtk") {
                 // vtkSetWriter (tracks): float points and values at the
                 // stream's precision 6.
@@ -7851,8 +9754,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 };
                 if (!fs::exists(data / "geometry")) {
                     std::ofstream os(data / "geometry", std::ios::binary);
-                    for (const char* h : {"C Binary", "Ensight Geometry File", "Written by OpenFOAM 2412",
-                                          "node id assign", "element id assign"})
+                    for (const char* h :
+                         {"C Binary", "Ensight Geometry File",
+                          io::esiVersion() >= 2606 ? "Written by OpenFOAM 2606" : "Written by OpenFOAM 2412",
+                          "node id assign", "element id assign"})
                         str80(os, h);
                     for (std::size_t k = 0; k < tracks.size(); ++k) {
                         const auto& t = tracks[k];
@@ -7950,19 +9855,21 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         auto keepRegions = [&](const std::vector<label>& region, label nRegions,
                                const std::vector<char>& blocked = std::vector<char>()) {
             std::vector<char> keep(static_cast<std::size_t>(nRegions), 0);
-            for (const Vec3& loc : locations)
-                keep[static_cast<std::size_t>(region[static_cast<std::size_t>(findCellAt(loc))])] = 1;
+            for (const Vec3& loc : locations) keep[static_cast<std::size_t>(regionHolding(region, loc))] = 1;
             if (!outsideLocations.empty()) {
-                const MeshGeometry g = computeGeometry(mesh);
+                const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                const MeshGeometry& g = *gP_;
                 const auto cells = quality::cellFaces(mesh);
                 const auto base = quality::faceBasePoints(mesh, g);
                 for (const Vec3& pt : outsideLocations) {
                     label c = quality::findCell(mesh, g, cells, base, pt);
                     if (c < 0) c = quality::findCell(mesh, g, cells, base, pt + Vec3{mergeDist, mergeDist, mergeDist});
-                    if (c >= 0 && keep[static_cast<std::size_t>(region[static_cast<std::size_t>(c)])]) {
-                        const label r = region[static_cast<std::size_t>(c)];
+                    label rOut = c >= 0 ? region[static_cast<std::size_t>(c)] : -1;
+                    if (snappy_par::on()) rOut = static_cast<label>(snappy_par::maxOf(rOut));
+                    if (rOut >= 0 && keep[static_cast<std::size_t>(rOut)]) {
+                        const label r = rOut;
                         std::size_t index = 0;  // the first location in that region
-                        while (region[static_cast<std::size_t>(findCellAt(locations[index]))] != r) ++index;
+                        while (regionHolding(region, locations[index]) != r) ++index;
                         const std::string fName = writeLeakPath(blocked);
                         std::string outside = std::to_string(outsideLocations.size()) + "(";
                         for (std::size_t i = 0; i < outsideLocations.size(); ++i)
@@ -8046,15 +9953,127 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 }
             }
         };
-        auto refineCells = [&](const std::vector<label>& cellsToRefine, const std::string& msg) {
-            const MeshGeometry g = computeGeometry(mesh);
+        // meshRefinement::refineAndBalance's balance (no cells left to
+        // refine): skipped below the trigger (v2412) or the allowed
+        // unbalance.
+        // meshRefinement::balance(msg, ...): with the cells about to be
+        // refined (balanceAndRefine) each counts 8; the mesh is then
+        // redistributed with those weights and the refinement engine
+        // restarted from the levels (hexRef8 keeps no history in snappy).
+        auto balanceMesh = [&](const std::string& msg, std::vector<label>* cells) {
+            if (!snappy_par::on()) return;
+            const label nRef = cells ? static_cast<label>(cells->size()) : 0;
+            const double nNewCells = static_cast<double>(mesh.nCells + 7 * nRef);
+            const double ideal = snappy_par::sumD(nNewCells) / snappy_par::state().nProcs;
+            const double unbalance = snappy_par::maxD(std::abs(1.0 - nNewCells / ideal));
+            if (io::v2412Dialect()) {
+                const label maxNewCells = static_cast<label>(snappy_par::maxD(static_cast<double>(7 * nRef)));
+                const label maxDelta = static_cast<label>(std::abs(snappy_par::maxD(nNewCells) - ideal));
+                if (maxNewCells <= maxCellUnbalance && maxDelta <= maxCellUnbalance) {
+                    std::cout << "Skipping balancing since trigger value not reached:\n    Trigger cell count: "
+                              << maxCellUnbalance << "\n    Max new cell count in proc: " << maxNewCells
+                              << "\n    Max difference between new cells and balanced: " << maxDelta
+                              << "\n    Max load unbalance " << out.num(maxLoadUnbalance) << "\n\n";
+                    return;
+                }
+            }
+            if (unbalance <= maxLoadUnbalance) {
+                std::cout << "Skipping balancing since max unbalance " << out.num(unbalance)
+                          << " is less than allowable " << out.num(maxLoadUnbalance) << "\n";
+                return;
+            }
+            std::cout << "Balancing since max unbalance " << out.num(unbalance) << " is larger than allowable "
+                      << out.num(maxLoadUnbalance) << "\n";
+            if (snappy_par::state().refinementHistoryConstraint)
+                std::cout << "refinementHistory : found refinementHistory\n";
+            if (!engineOn) io::refuse(kTool, "-parallel: balancing a mesh read with its refinement levels");
+            if (!st.faceZoneExtra.empty()) io::refuse(kTool, "-parallel: balancing faces in several faceZones");
+            std::vector<double> w(static_cast<std::size_t>(mesh.nCells), 1.0);
+            std::vector<label> refineFlag(static_cast<std::size_t>(mesh.nCells), 0);
+            if (cells)
+                for (label c : *cells) {
+                    w[static_cast<std::size_t>(c)] += 7;
+                    refineFlag[static_cast<std::size_t>(c)] = 1;
+                }
+            label nWarn = 0;
+            const std::vector<int> dist = snappy_par::decomposeCells(fvGeometryP(mesh)->cellCentres, w, nWarn, &mesh);
+            if (nWarn > 0)  // hierarchGeomDecomp::decompose (master only)
+                std::cout << "--> FOAM Warning : \n    From virtual Foam::labelList "
+                             "Foam::hierarchGeomDecomp::decompose(const "
+                             "Foam::pointField&, const Foam::scalarField&) const\n    in file "
+                             "hierarchGeomDecomp/hierarchGeomDecomp.C at line 748\n    \nEncountered "
+                          << nWarn
+                          << " occurrences where the desired decomposition split could not be properly satisfied\n";
+            std::vector<label> cl = hexPtr->cellLevel(), pl = hexPtr->pointLevel();
+            const double e0 = hexPtr->level0Edge();
+            std::vector<label> flipL(st.faceFlip.begin(), st.faceFlip.end());
+            snappy_par::CarriedData cd;
+            cd.cell = {&cl, &st.cellZone, &refineFlag};
+            cd.point = {&pl, &st.pointZone};
+            cd.face = {&surfaceIndex, &st.faceZone, &flipL};
+            if (!userFaceData.empty()) cd.face.push_back(&userFaceData);
+            std::vector<char> flipped;
+            dropGeometryCache();
+            snappy_par::state().mergeLooseCollocated = true;
+            snappy_par::distribute(mesh, st.extras.patches, dist, cd, flipped);
+            snappy_par::state().mergeLooseCollocated = false;
+            st.faceFlip.assign(flipL.size(), 0);
+            for (std::size_t f = 0; f < flipL.size(); ++f)
+                st.faceFlip[f] = static_cast<char>((flipL[f] != 0) != (flipped[f] != 0));
+            try {
+                *hexPtr = HexRefinement(mesh, cl, pl);
+            } catch (const std::runtime_error& e) {
+                io::refuse(kTool, std::string("-parallel: refining the balanced mesh (") + e.what() + ")");
+            }
+            hexPtr->setRefuseProtected(true);
+            hexPtr->setStrictProtected(of13);
+            hexPtr->setLevel0Edge(e0);
+            if (cells) {
+                cells->clear();
+                for (label c = 0; c < mesh.nCells; ++c)
+                    if (refineFlag[static_cast<std::size_t>(c)]) cells->push_back(c);
+            }
+            std::cout << "Balanced mesh in = " << timer.increment() << " s\n";
+            printMeshInfo("After balancing " + msg);
+        };
+        auto refineNow = [&](const std::vector<label>& cellsToRefine, const std::string& msg) {
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
+            dropGeometryCache();  // the mesh changes
             const label nOldCells = mesh.nCells;
             const std::vector<label> oldPointLevel = hex.pointLevel(), oldCellLevel = hex.cellLevel();
             prepareCycRefine(g);
-            const HexRefinementMap map = hex.refine(cellsToRefine, g.cellCentres, g.faceCentres);
+            std::vector<Vec3> refineFc = g.faceCentres;
+            if (snappy_par::on()) {
+                std::vector<char> isProc(mesh.patches.size(), 0), refineFlag(static_cast<std::size_t>(mesh.nCells), 0);
+                for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi)
+                    isProc[pi] = snappy_par::patchNeighbour(mesh, pi) >= 0;
+                for (label c : cellsToRefine) refineFlag[static_cast<std::size_t>(c)] = 1;
+                hex.setExternalPatches(isProc);
+                snappy_par::ProcSplits ps =
+                    snappy_par::procSplits(mesh, oldCellLevel, oldPointLevel, refineFlag, refineFc);
+                hex.setExternalSplits(std::move(ps.faces), std::move(ps.edges));
+            }
+            HexRefinementMap map = hex.refine(cellsToRefine, g.cellCentres, refineFc);
             PolyMesh nm = hex.mesh();
             orderHexRefinementFaces(mesh, oldPointLevel, oldCellLevel, cellsToRefine, nm);
             hex.adoptFaceStarts(nm);
+            if (snappy_par::on()) {
+                // processorPolyPatch::order: the neighbour side follows.
+                const std::vector<label> oldOfNew = snappy_par::orderProcessorFaces(nm);
+                hex.adoptFaceOrder(nm, oldOfNew);
+                const auto fk = map.faceKind;
+                const auto fmp = map.faceMap;
+                for (std::size_t f = 0; f < oldOfNew.size(); ++f) {
+                    map.faceKind[f] = fk[static_cast<std::size_t>(oldOfNew[f])];
+                    map.faceMap[f] = fmp[static_cast<std::size_t>(oldOfNew[f])];
+                }
+                if (!map.faceSources.empty()) {
+                    const auto fs = map.faceSources;
+                    for (std::size_t f = 0; f < oldOfNew.size(); ++f)
+                        map.faceSources[f] = fs[static_cast<std::size_t>(oldOfNew[f])];
+                }
+            }
             // Zones.
             std::vector<label> cz(static_cast<std::size_t>(nm.nCells), -1),
                 fz(static_cast<std::size_t>(nm.nFaces()), -1), pz(static_cast<std::size_t>(nm.nPoints()), -1);
@@ -8100,10 +10119,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (label f = nm.nInternalFaces(); f < nm.nFaces(); ++f)
                     refinedB[static_cast<std::size_t>(f)] = touched(nm.owner[static_cast<std::size_t>(f)]);
                 syncCoupledFaceFlags(nm, refinedB);
+                snappy_par::syncFaceList(nm, refinedB, [](char& a, char b) { a = a || b; });
                 for (label f = nm.nInternalFaces(); f < nm.nFaces(); ++f)
                     if (refinedB[static_cast<std::size_t>(f)]) markCell(nm.owner[static_cast<std::size_t>(f)]);
             }
             syncCoupledFaceFlags(nm, changed);
+            snappy_par::syncFaceList(nm, changed, [](char& a, char b) { a = a || b; });
             std::vector<label> si(static_cast<std::size_t>(nm.nFaces()), -1);
             for (label f = 0; f < nm.nFaces(); ++f) {
                 const label o = map.faceMap[static_cast<std::size_t>(f)];
@@ -8240,9 +10261,21 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::cout << "Refined mesh in = " << timer.increment() << " s\n";
             printMeshInfo("After refinement " + msg);
         };
+        // snappyRefineDriver: balanceAndRefine once a rank holds
+        // maxLocalCells, else refineAndBalance (both the same serially).
+        auto refineCells = [&](const std::vector<label>& cellsToRefine, const std::string& msg) {
+            if (snappy_par::on() && snappy_par::any(mesh.nCells >= maxLocalCells)) {
+                std::vector<label> cells = cellsToRefine;
+                balanceMesh(msg, &cells);
+                refineNow(cells, msg);
+            } else {
+                refineNow(cellsToRefine, msg);
+                balanceMesh(msg, nullptr);
+            }
+        };
         auto refineStop = [&](label n, bool stop, const char* what) {
             std::cout << "Determined cells to refine in = " << timer.increment() << " s\n";
-            std::cout << "Selected for " << what << " : " << n << " cells (out of " << mesh.nCells << ")\n";
+            std::cout << "Selected for " << what << " : " << n << " cells (out of " << gCells() << ")\n";
             if (stop) {
                 std::cout << "Stopping refining since too few cells selected.\n\n";
                 return true;
@@ -8419,6 +10452,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const auto& cl = curCellLevel();
             const label nInt = mesh.nInternalFaces();
             std::vector<label> testFaces;  // getRefineCandidateFaces
+            // (swapBoundaryCellList: across a processor face, the
+            // neighbour's flag)
+            std::vector<label> bRefine(static_cast<std::size_t>(mesh.nFaces() - nInt));
+            for (label f = nInt; f < mesh.nFaces(); ++f)
+                bRefine[static_cast<std::size_t>(f - nInt)] =
+                    refine[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] ? 1 : 0;
+            snappy_par::swapBoundaryFaceList(mesh, bRefine);
             for (label f = 0; f < mesh.nFaces(); ++f) {
                 if (surfaceIndex[static_cast<std::size_t>(f)] == -1) continue;
                 const label own = mesh.owner[static_cast<std::size_t>(f)];
@@ -8426,7 +10466,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     const label nei = mesh.neighbour[static_cast<std::size_t>(f)];
                     if (!refine[static_cast<std::size_t>(own)] || !refine[static_cast<std::size_t>(nei)])
                         testFaces.push_back(f);
-                } else if (!refine[static_cast<std::size_t>(own)]) {
+                } else if (!refine[static_cast<std::size_t>(own)] || !bRefine[static_cast<std::size_t>(f - nInt)]) {
                     testFaces.push_back(f);
                 }
             }
@@ -8493,7 +10533,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     tryCell(bFaceToCompact[b], neiCc[b], neiLevel[b], -1);
                 }
             }
-            std::cout << "Shooting " << r.start.size() << " rays from " << testFaces.size() << " intersected faces\n";
+            std::cout << "Shooting " << gsum(static_cast<label>(r.start.size())) << " rays from "
+                      << gsum(static_cast<label>(testFaces.size())) << " intersected faces\n";
             for (std::size_t i = 0; i < r.start.size(); ++i) {
                 const GapHit a = nearestSurfaceHit(r.start[i], r.end[i]);
                 const GapHit b = nearestSurfaceHit(r.start2[i], r.end2[i]);
@@ -8534,7 +10575,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         auto markSmallFeatureRefinement = [&](std::vector<char>& refine) {
             label nRefine = 0;
             if (shellMaxGap <= 0) return nRefine;
-            const MeshGeometry g = computeGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             const auto cellsF = quality::cellFaces(mesh);
             const auto basePts = quality::faceBasePoints(mesh, g);
             const CellTree2412 cellTree(mesh, g, cellsF, basePts);
@@ -8587,8 +10629,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         }
                     }
                 }
-                std::cout << "Selected " << nTestCells << " cells containing triangle centres out of " << mesh.nCells
-                          << "\n";
+                std::cout << "Selected " << gsum(nTestCells) << " cells containing triangle centres out of "
+                          << gsum(mesh.nCells) << "\n";
                 for (std::size_t i = 0; i < rayStart.size(); ++i) {
                     const GapHit h = nearestSurfaceHit(rayStart[i], rayEnd[i]);
                     if (h.surf == -1) continue;
@@ -8600,7 +10642,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         }
                     }
                 }
-                std::cout << "For surface " << sh.ioName << " found " << nRefine << " cells in small gaps\n";
+                std::cout << "For surface " << sh.ioName << " found " << gsum(nRefine) << " cells in small gaps\n";
             }
             return nRefine;
         };
@@ -8612,14 +10654,16 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         auto markInternalGapRefinement = [&](bool spreadGapSize, std::vector<char>& refine) {
             label nNew = 0;
             if (shellMaxGap <= 0) return nNew;
-            const MeshGeometry g = computeGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             const auto& cl = curCellLevel();
             const double edge0Len = hex.level0Edge();
             // selectGapCandidates
             std::vector<label> cellMap;
             for (label c = 0; c < mesh.nCells; ++c)
                 if (!refine[static_cast<std::size_t>(c)]) cellMap.push_back(c);
-            std::cout << "Selected " << cellMap.size() << " unmarked cells out of " << mesh.nCells << "\n";
+            std::cout << "Selected " << gsum(static_cast<label>(cellMap.size())) << " unmarked cells out of "
+                      << gsum(mesh.nCells) << "\n";
             std::vector<GapInfo> shellInfo;
             std::vector<int> shellMode;
             {
@@ -8639,7 +10683,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     si.push_back(shellInfo[i]);
                     sm.push_back(shellMode[i]);
                 }
-                std::cout << "Selected " << cm.size() << " cells inside gap shells out of " << mesh.nCells << "\n";
+                std::cout << "Selected " << gsum(static_cast<label>(cm.size())) << " cells inside gap shells out of "
+                          << gsum(mesh.nCells) << "\n";
                 cellMap = std::move(cm);
                 shellInfo = std::move(si);
                 shellMode = std::move(sm);
@@ -8683,7 +10728,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     for (label j = 0; j < nRays; ++j) rayCell.push_back(c);
                 }
             }
-            std::cout << "Selected " << nTestCells << " cells for testing out of " << mesh.nCells << "\n";
+            std::cout << "Selected " << gsum(nTestCells) << " cells for testing out of " << gsum(mesh.nCells) << "\n";
             for (std::size_t i = 0; i < r.start.size(); ++i) {
                 const GapHit a = nearestSurfaceHit(r.start[i], r.end[i]);
                 const GapHit b = nearestSurfaceHit(r.start2[i], r.end2[i]);
@@ -8715,15 +10760,24 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         seedInfo.push_back(TD{g.faceCentres[static_cast<std::size_t>(f)], m, 0.0});
                     }
                 }
+                // (syncTools::swapBoundaryCellList: across a processor
+                // face, the neighbour's cell)
+                std::vector<double> bDetected(static_cast<std::size_t>(mesh.nFaces() - nInt));
+                for (label f = nInt; f < mesh.nFaces(); ++f)
+                    bDetected[static_cast<std::size_t>(f - nInt)] =
+                        detected[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+                snappy_par::swapBoundaryFaceList(mesh, bDetected);
                 for (label f = nInt; f < mesh.nFaces(); ++f) {
-                    const double m = detected[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+                    const double m =
+                        std::min(detected[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])],
+                                 bDetected[static_cast<std::size_t>(f - nInt)]);
                     if (m < fk::great()) {
                         seeds.push_back(f);
                         seedInfo.push_back(TD{g.faceCentres[static_cast<std::size_t>(f)], m, 0.0});
                     }
                 }
-                std::cout << "Selected " << seeds.size() << " faces for spreading gap size out of " << mesh.nFaces()
-                          << "\n";
+                std::cout << "Selected " << gsum(static_cast<label>(seeds.size()))
+                          << " faces for spreading gap size out of " << gsum(mesh.nFaces()) << "\n";
                 auto update = [](const Vec3& pt, const TD& w2, TD& info) {
                     const Vec3 dd = pt - w2.origin;
                     const double dist2 = dotV(dd, dd);
@@ -8742,8 +10796,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::vector<TD> faceData(static_cast<std::size_t>(mesh.nFaces())),
                     cellData(static_cast<std::size_t>(mesh.nCells));
                 const auto cellsF = quality::cellFaces(mesh);
-                faceCellWave(
-                    mesh, cellsF, seeds, seedInfo, faceData, cellData, mesh.nCells + 1,
+                // (wallPoint leaveDomain/enterDomain: the origin relative
+                // to the sending face's centre, then to the receiving one's)
+                std::vector<Vec3> nbrFc(static_cast<std::size_t>(mesh.nFaces() - nInt));
+                for (label f = nInt; f < mesh.nFaces(); ++f)
+                    nbrFc[static_cast<std::size_t>(f - nInt)] = g.faceCentres[static_cast<std::size_t>(f)];
+                snappy_par::swapBoundaryFaceList(mesh, nbrFc);
+                faceCellWaveP(
+                    mesh, cellsF, seeds, seedInfo, faceData, cellData, gsum(mesh.nCells) + 1,
                     [&](label c, label f, const TD& nb, TD& info) {
                         if (surfaceIndex[static_cast<std::size_t>(f)] != -1) return false;
                         return update(g.cellCentres[static_cast<std::size_t>(c)], nb, info);
@@ -8754,6 +10814,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     },
                     [](const TD& a, const TD& b) {
                         return a.origin.x == b.origin.x && a.origin.y == b.origin.y && a.origin.z == b.origin.z;
+                    },
+                    [&](label f, const TD& nb, TD& info) {
+                        if (surfaceIndex[static_cast<std::size_t>(f)] != -1) return false;
+                        TD w = nb;
+                        if (w.valid())
+                            w.origin = (w.origin - nbrFc[static_cast<std::size_t>(f - nInt)]) +
+                                       g.faceCentres[static_cast<std::size_t>(f)];
+                        return update(g.faceCentres[static_cast<std::size_t>(f)], w, info);
                     });
                 for (label c : rayCell) {
                     const TD& cd = cellData[static_cast<std::size_t>(c)];
@@ -8784,11 +10852,28 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (label iter = 0; iter < 100; ++iter) {
                     std::cout << "\nFeature refinement iteration " << iter << "\n------------------------------\n\n";
                     std::vector<char> flags(static_cast<std::size_t>(mesh.nCells), 0);
-                    if (mesh.nCells >= maxGlobalCells) {
+                    if (gCells() >= maxGlobalCells) {
                         std::cout << "No cells marked for refinement since reached limit " << maxGlobalCells << ".\n";
                     } else {
-                        const MeshGeometry g = computeGeometry(mesh);
-                        const lagrangian::TrackMesh tm(mesh, g);
+                        const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                        const MeshGeometry& g = *gP_;
+                        // (in parallel the processor faces' tet base
+                        // points are the lower rank's, as polyMesh's)
+                        io::MeshExtras procExtras;
+                        if (snappy_par::on()) {
+                            procExtras.patches.resize(mesh.patches.size());
+                            for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                                procExtras.patches[pi].name = mesh.patches[pi].name;
+                                procExtras.patches[pi].type = mesh.patches[pi].type;
+                                const int nb = snappy_par::patchNeighbour(mesh, pi);
+                                if (nb >= 0)
+                                    procExtras.patches[pi].dict =
+                                        io::parseDictionary("myProcNo " + std::to_string(snappy_par::state().rank) +
+                                                                "; neighbProcNo " + std::to_string(nb) + ";",
+                                                            "processor patch");
+                            }
+                        }
+                        const lagrangian::TrackMesh tm(mesh, g, nullptr, snappy_par::on() ? &procExtras : nullptr);
                         const lagrangian::TrackMeshView view = tm.hostView();
                         struct Tp {
                             lagrangian::TrackState st;
@@ -8829,13 +10914,50 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             p.nBehind = q.nTracksBehind;
                             return keep;
                         };
+                        // Processor patch of each face (-1 for others).
+                        std::vector<label> procPatchOfFace;
+                        std::vector<std::size_t> procPatchList;
+                        if (snappy_par::on()) {
+                            if (!v2412Track) io::refuse(kTool, "-parallel explicit feature refinement before v2412");
+                            procPatchOfFace.assign(static_cast<std::size_t>(mesh.nFaces()), -1);
+                            for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                                if (snappy_par::patchNeighbour(mesh, pi) < 0) continue;
+                                const Patch& pt = mesh.patches[pi];
+                                for (label f = pt.start; f < pt.start + pt.size; ++f)
+                                    procPatchOfFace[static_cast<std::size_t>(f)] =
+                                        static_cast<label>(procPatchList.size());
+                                procPatchList.push_back(pi);
+                            }
+                        }
+                        // trackedParticle::move tracks 2*|bounds| (only the
+                        // end-on-a-processor-face test uses it).
+                        double maxTrackLen = 0;
+                        {
+                            Vec3 lo{fk::great(), fk::great(), fk::great()}, hi = -1.0 * lo;
+                            for (const Vec3& q : mesh.points) {
+                                lo = Vec3{std::min(lo.x, q.x), std::min(lo.y, q.y), std::min(lo.z, q.z)};
+                                hi = Vec3{std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z)};
+                            }
+                            if (snappy_par::on()) {
+                                lo = Vec3{snappy_par::minD(lo.x), snappy_par::minD(lo.y), snappy_par::minD(lo.z)};
+                                hi = Vec3{snappy_par::maxD(hi.x), snappy_par::maxD(hi.y), snappy_par::maxD(hi.z)};
+                            }
+                            maxTrackLen = 2.0 * magV(hi - lo);
+                        }
+                        static_assert(std::is_trivially_copyable_v<Tp>, "particles are sent as bytes");
+                        bool switchProc = false;
                         // v1912 trackedParticle::move: false when it stops on the
-                        // boundary.
+                        // boundary; switchProc when it reaches a processor face.
                         auto move = [&](Tp& p) {
                             if (of13Mode()) return move13(p);
-                            p.st.stepFraction = 0;
+                            switchProc = false;
+                            // (a particle that ended on a processor face
+                            // earlier in this move is removed)
+                            if ((1 - p.st.stepFraction) * maxTrackLen <= 1e-15 &&
+                                lagrangian::onBoundaryFace(view, p.st))
+                                return false;
                             bool keep = true;
-                            while (keep && p.st.stepFraction < 1) {
+                            while (keep && !switchProc && p.st.stepFraction < 1) {
                                 label& ml = maxFeatureLevel[static_cast<std::size_t>(p.st.cell)];
                                 ml = std::max(ml, p.level);
                                 const double f = 1 - p.st.stepFraction;
@@ -8853,16 +10975,103 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 if (!ok) io::refuse(kTool, "feature edges the particle tracking cannot follow");
                                 if (lagrangian::onInternalFace(view, p.st))
                                     lagrangian::changeCell(view, p.st);
-                                else if (lagrangian::onBoundaryFace(view, p.st))
-                                    keep = false;
+                                else if (lagrangian::onBoundaryFace(view, p.st)) {
+                                    if (!procPatchOfFace.empty() &&
+                                        procPatchOfFace[static_cast<std::size_t>(p.st.face)] >= 0)
+                                        switchProc = true;
+                                    else
+                                        keep = false;
+                                }
                             }
                             return keep;
                         };
+                        // Cloud::move: every particle reset, then moved;
+                        // in parallel the ones reaching a processor face go
+                        // to the neighbour (appended there in neighbour
+                        // order) and every particle is moved again until
+                        // none moves on.
+                        std::vector<std::vector<char> > edgeVisited(features.size());
+                        for (std::size_t fi = 0; fi < features.size(); ++fi)
+                            edgeVisited[fi].assign(features[fi].edges.size(), 0);
                         auto moveCloud = [&](std::vector<Tp>& cloud) {
-                            std::vector<Tp> kept;
-                            for (Tp& p : cloud)
-                                if (move(p)) kept.push_back(p);
-                            cloud.swap(kept);
+                            for (Tp& p : cloud) {
+                                p.st.stepFraction = 0;
+                                if (v2412Track) {
+                                    p.behind = 0;
+                                    p.nBehind = 0;
+                                }
+                            }
+                            while (true) {
+                                std::vector<Tp> kept;
+                                std::vector<std::vector<Tp> > out(procPatchList.size());
+                                for (Tp& p : cloud) {
+                                    if (!move(p)) continue;
+                                    if (switchProc) {
+                                        const label k = procPatchOfFace[static_cast<std::size_t>(p.st.face)];
+                                        // prepareForParallelTransfer
+                                        p.st.face -= mesh.patches[procPatchList[static_cast<std::size_t>(k)]].start;
+                                        out[static_cast<std::size_t>(k)].push_back(p);
+                                    } else {
+                                        kept.push_back(p);
+                                    }
+                                }
+                                cloud.swap(kept);
+                                if (!snappy_par::on()) break;
+                                long long nSent = 0;
+                                for (const auto& o : out) nSent += static_cast<long long>(o.size());
+                                if (!parallel::any(nSent > 0)) break;
+                                std::vector<long long> nOut(out.size()), nIn(out.size(), 0);
+                                for (std::size_t i = 0; i < out.size(); ++i)
+                                    nOut[i] = static_cast<long long>(out[i].size());
+                                {
+                                    parallel::Exchange ex;
+                                    for (std::size_t i = 0; i < out.size(); ++i)
+                                        ex.receive(snappy_par::patchNeighbour(mesh, procPatchList[i]), 7451, &nIn[i],
+                                                   sizeof(long long));
+                                    for (std::size_t i = 0; i < out.size(); ++i)
+                                        ex.send(snappy_par::patchNeighbour(mesh, procPatchList[i]), 7451, &nOut[i],
+                                                sizeof(long long));
+                                    ex.waitAll();
+                                }
+                                std::vector<std::vector<Tp> > in(out.size());
+                                {
+                                    parallel::Exchange ex;
+                                    for (std::size_t i = 0; i < out.size(); ++i) {
+                                        in[i].resize(static_cast<std::size_t>(nIn[i]));
+                                        if (nIn[i] > 0)
+                                            ex.receive(snappy_par::patchNeighbour(mesh, procPatchList[i]), 7452,
+                                                       in[i].data(), in[i].size() * sizeof(Tp));
+                                    }
+                                    for (std::size_t i = 0; i < out.size(); ++i)
+                                        if (nOut[i] > 0)
+                                            ex.send(snappy_par::patchNeighbour(mesh, procPatchList[i]), 7452,
+                                                    out[i].data(), out[i].size() * sizeof(Tp));
+                                    ex.waitAll();
+                                }
+                                // correctAfterParallelTransfer: the patch
+                                // face, its cell, the tet point counted from
+                                // the other end of the reversed face,
+                                // reflected; the edge it is on marked.
+                                std::vector<std::size_t> order(out.size());
+                                std::iota(order.begin(), order.end(), std::size_t(0));
+                                std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+                                    return snappy_par::patchNeighbour(mesh, procPatchList[a]) <
+                                           snappy_par::patchNeighbour(mesh, procPatchList[b]);
+                                });
+                                for (std::size_t oi : order)
+                                    for (Tp p : in[oi]) {
+                                        const label face = mesh.patches[procPatchList[oi]].start + p.st.face;
+                                        p.st.face = face;
+                                        p.st.tetFace = face;
+                                        p.st.cell = mesh.owner[static_cast<std::size_t>(face)];
+                                        p.st.tetPt = mesh.faceSize(face) - 1 - p.st.tetPt;
+                                        lagrangian::reflect(p.st);
+                                        if (p.k != -1)
+                                            edgeVisited[static_cast<std::size_t>(p.i)][static_cast<std::size_t>(p.k)] =
+                                                1;
+                                        cloud.push_back(p);
+                                    }
+                            }
                         };
                         std::vector<Tp> startCloud;
                         for (const Vec3& location : locations) {
@@ -8937,11 +11146,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 }
                             }
                         }
-                        std::vector<std::vector<char> > edgeVisited(features.size());
-                        for (std::size_t fi = 0; fi < features.size(); ++fi)
-                            edgeVisited[fi].assign(features[fi].edges.size(), 0);
                         moveCloud(startCloud);
                         std::fill(maxFeatureLevel.begin(), maxFeatureLevel.end(), -1);
+                        for (auto& ev : edgeVisited) std::fill(ev.begin(), ev.end(), char(0));
                         std::vector<Tp> cloud;
                         for (const Tp& sp : startCloud) {
                             const Feature& ft = features[static_cast<std::size_t>(sp.i)];
@@ -8983,7 +11190,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 if (keepP) kept.push_back(p);
                             }
                             cloud.swap(kept);
-                            if (cloud.empty()) break;
+                            if (snappy_par::on() ? !parallel::any(!cloud.empty()) : cloud.empty()) break;
                         }
                         label nFeat = 0;
                         for (label c = 0; c < mesh.nCells; ++c)
@@ -8991,15 +11198,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 flags[static_cast<std::size_t>(c)] = 1;
                                 ++nFeat;
                             }
-                        std::cout << "Marked for refinement due to explicit features             : " << nFeat
+                        std::cout << "Marked for refinement due to explicit features             : " << gsum(nFeat)
                                   << " cells.\n";
                     }
                     unmarkLimitShells(flags);
-                    hex.consistentRefinement(flags);
+                    consistentRefine(flags);
                     std::vector<label> toRefine;
                     for (label c = 0; c < mesh.nCells; ++c)
                         if (flags[static_cast<std::size_t>(c)]) toRefine.push_back(c);
-                    const label n = static_cast<label>(toRefine.size());
+                    const label n = gsum(static_cast<label>(toRefine.size()));
                     if (refineStop(n, n <= 0, "feature refinement")) break;
                     refineCells(toRefine, "feature refinement iteration " + std::to_string(iter));
                 }
@@ -9019,11 +11226,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (label iter = 0; iter < maxIter; ++iter) {
                     std::cout << "\nSurface refinement iteration " << iter << "\n------------------------------\n\n";
                     std::vector<char> flags(static_cast<std::size_t>(mesh.nCells), 0);
-                    if (mesh.nCells >= maxGlobalCells) {
+                    if (gCells() >= maxGlobalCells) {
                         std::cout << "No cells marked for refinement since reached limit " << maxGlobalCells << ".\n";
                     } else {
                         // meshRefinement::markSurfaceRefinement
-                        const MeshGeometry g = computeGeometry(mesh);
+                        const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                        const MeshGeometry& g = *gP_;
                         std::vector<label> neiLevel, minLevel, hit, hitLevel;
                         std::vector<Vec3> neiCc, start, end;
                         calcNeighbourData(g, neiLevel, neiCc);
@@ -9052,23 +11260,32 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 }
                             }
                         }
-                        std::cout << "Marked for refinement due to surface intersection          : " << nSurf
+                        std::cout << "Marked for refinement due to surface intersection          : " << gsum(nSurf)
                                   << " cells.\n";
                         // Intersected cells only inside gaps.
                         if (gapPlanarCos >= -1 && gapPlanarCos <= 1 && shellMaxGap > 0) {
                             const label nGapSurf = markSurfaceGapRefinement(g, neiLevel, neiCc, flags);
-                            std::cout << "Marked for refinement due to surface intersection (at gaps): " << nGapSurf
-                                      << " cells.\n";
+                            std::cout << "Marked for refinement due to surface intersection (at gaps): "
+                                      << gsum(nGapSurf) << " cells.\n";
                         }
                         if (curvatureOn) {
                             // meshRefinement::markSurfaceCurvatureRefinement
+                            // (getRefineCandidateFaces: a boundary face
+                            // also when the cell across a processor face is
+                            // not marked, swapBoundaryCellList)
+                            std::vector<char> nbFlag(static_cast<std::size_t>(mesh.nFaces() - mesh.nInternalFaces()));
+                            for (label f = mesh.nInternalFaces(); f < mesh.nFaces(); ++f)
+                                nbFlag[static_cast<std::size_t>(f - mesh.nInternalFaces())] =
+                                    flags[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] ? 1 : 0;
+                            snappy_par::swapBoundaryFaceList(mesh, nbFlag);
                             std::vector<label> cTest;
                             for (label f = 0; f < mesh.nFaces(); ++f) {
                                 if (surfaceIndex[static_cast<std::size_t>(f)] == -1) continue;
                                 const label own = mesh.owner[static_cast<std::size_t>(f)];
                                 if (!flags[static_cast<std::size_t>(own)] ||
-                                    (f < mesh.nInternalFaces() &&
-                                     !flags[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])]))
+                                    (f < mesh.nInternalFaces()
+                                         ? !flags[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])]
+                                         : !nbFlag[static_cast<std::size_t>(f - mesh.nInternalFaces())]))
                                     cTest.push_back(f);
                             }
                             std::vector<Vec3> cs, ce;
@@ -9152,16 +11369,54 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                                 mark(nei);
                                         }
                             }
-                            std::cout << "Marked for refinement due to curvature/regions             : " << nCurv
+                            if (snappy_par::on()) {
+                                // The processor faces: the neighbour cell's
+                                // normals (swapBoundaryCellList); only the
+                                // owner side is marked here.
+                                std::vector<std::vector<double> > send(mesh.patches.size());
+                                for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                                    if (snappy_par::patchNeighbour(mesh, pi) < 0) continue;
+                                    const Patch& pt = mesh.patches[pi];
+                                    for (label f = pt.start; f < pt.start + pt.size; ++f) {
+                                        const auto& on =
+                                            cellN[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+                                        send[pi].push_back(static_cast<double>(on.size()));
+                                        for (const Vec3& v : on) send[pi].insert(send[pi].end(), {v.x, v.y, v.z});
+                                    }
+                                }
+                                const auto recv = snappy_par::swapPatchData(mesh, send);
+                                for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                                    if (snappy_par::patchNeighbour(mesh, pi) < 0) continue;
+                                    const Patch& pt = mesh.patches[pi];
+                                    std::size_t at = 0;
+                                    for (label f = pt.start; f < pt.start + pt.size; ++f) {
+                                        const auto n = static_cast<std::size_t>(recv[pi][at++]);
+                                        std::vector<Vec3> nn(n);
+                                        for (std::size_t k = 0; k < n; ++k, at += 3)
+                                            nn[k] = Vec3{recv[pi][at], recv[pi][at + 1], recv[pi][at + 2]};
+                                        const label own = mesh.owner[static_cast<std::size_t>(f)];
+                                        const auto& on = cellN[static_cast<std::size_t>(own)];
+                                        if (countMatches(on, nn) == on.size() || countMatches(nn, on) == nn.size())
+                                            continue;
+                                        for (std::size_t i = 0; i < on.size(); ++i)
+                                            for (std::size_t j = 0; j < nn.size(); ++j)
+                                                if (dotV(on[i], nn[j]) < curvature &&
+                                                    cl[static_cast<std::size_t>(own)] <
+                                                        cellL[static_cast<std::size_t>(own)][i])
+                                                    mark(own);
+                                    }
+                                }
+                            }
+                            std::cout << "Marked for refinement due to curvature/regions             : " << gsum(nCurv)
                                       << " cells.\n";
                         }
                     }
                     unmarkLimitShells(flags);
-                    hex.consistentRefinement(flags);
+                    consistentRefine(flags);
                     std::vector<label> toRefine;
                     for (label c = 0; c < mesh.nCells; ++c)
                         if (flags[static_cast<std::size_t>(c)]) toRefine.push_back(c);
-                    const label n = static_cast<label>(toRefine.size());
+                    const label n = gsum(static_cast<label>(toRefine.size()));
                     if (refineStop(n, n == 0 || (iter >= overallMaxLevel && n <= minRefineCells), "refinement")) break;
                     refineCells(toRefine, "surface refinement iteration " + std::to_string(iter));
                 }
@@ -9173,20 +11428,21 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     std::cout << "\nSmall surface feature refinement iteration " << iter
                               << "\n--------------------------------------------\n\n";
                     std::vector<char> flags(static_cast<std::size_t>(mesh.nCells), 0);
-                    if (mesh.nCells >= maxGlobalCells) {
+                    if (gCells() >= maxGlobalCells) {
                         std::cout << "No cells marked for refinement since reached limit " << maxGlobalCells << ".\n";
                     } else {
                         label nGap = 0;
                         if (gapPlanarCos >= -1 && gapPlanarCos <= 1 && shellMaxGap > 0)
                             nGap = markSmallFeatureRefinement(flags);
-                        std::cout << "Marked for refinement due to close opposite surfaces       : " << nGap
+                        std::cout << "Marked for refinement due to close opposite surfaces       : " << gsum(nGap)
                                   << " cells.\n";
                         if (curvMaxLevel > 0) {
                             // meshRefinement::markSurfaceFieldRefinement: the
                             // cell holding a triangle centre, if below the
                             // triangle's level (the count printed is all cells
                             // marked so far, as v2412).
-                            const MeshGeometry g = computeGeometry(mesh);
+                            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                            const MeshGeometry& g = *gP_;
                             const auto cellsF = quality::cellFaces(mesh);
                             const auto basePts = quality::faceBasePoints(mesh, g);
                             const auto& cl = curCellLevel();
@@ -9214,16 +11470,16 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 std::cout << "For surface " << sh.ioName << " found " << nMarked
                                           << " cells containing cached refinement field\n";
                             }
-                            std::cout << "Marked for refinement due to curvature                     : " << nCurv
+                            std::cout << "Marked for refinement due to curvature                     : " << gsum(nCurv)
                                       << " cells.\n";
                         }
                     }
                     unmarkLimitShells(flags);
-                    hex.consistentRefinement(flags);
+                    consistentRefine(flags);
                     std::vector<label> toRefine;
                     for (label c = 0; c < mesh.nCells; ++c)
                         if (flags[static_cast<std::size_t>(c)]) toRefine.push_back(c);
-                    const label n = static_cast<label>(toRefine.size());
+                    const label n = gsum(static_cast<label>(toRefine.size()));
                     if (refineStop(n, n == 0, "refinement")) break;
                     refineCells(toRefine, "small feature refinement iteration " + std::to_string(iter));
                 }
@@ -9251,7 +11507,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // Applies a mesh change: the engine, the zones and surfaceIndex
         // follow; `changed` (old faces) are retested.
         auto applyChange = [&](const TopoResult& r, const std::vector<label>& changed, bool engine) {
-            const PolyMesh old = mesh;
+            const std::vector<label> oldOwner = mesh.owner;
             if (!engine && engineOn) {
                 fixedCellLevel = hex.cellLevel();
                 fixedPointLevel = hex.pointLevel();
@@ -9280,7 +11536,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             for (std::size_t f = 0; f < r.faceMap.size(); ++f) {
                 const std::size_t o = static_cast<std::size_t>(r.faceMap[f]);
                 fz[f] = st.faceZone[o];
-                const bool flipped = r.cellMap[static_cast<std::size_t>(r.mesh.owner[f])] != old.owner[o];
+                const bool flipped = r.cellMap[static_cast<std::size_t>(r.mesh.owner[f])] != oldOwner[o];
                 ff[f] = static_cast<char>(st.faceFlip[o] != flipped);
                 si[f] = surfaceIndex[o];
             }
@@ -9288,7 +11544,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::vector<std::vector<std::pair<label, char> > > fe(r.faceMap.size());
                 for (std::size_t f = 0; f < r.faceMap.size(); ++f) {
                     const std::size_t o = static_cast<std::size_t>(r.faceMap[f]);
-                    const bool flipped = r.cellMap[static_cast<std::size_t>(r.mesh.owner[f])] != old.owner[o];
+                    const bool flipped = r.cellMap[static_cast<std::size_t>(r.mesh.owner[f])] != oldOwner[o];
                     for (const auto& [z, fl] : st.faceZoneExtra[o]) fe[f].emplace_back(z, (fl != 0) != flipped);
                 }
                 st.faceZoneExtra = std::move(fe);
@@ -9299,6 +11555,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             st.pointZone = std::move(pz);
             surfaceIndex = std::move(si);
             mesh = r.mesh;
+            if (snappy_par::on()) {
+                // (processorPolyPatch::order: these changes keep the two
+                // sides' processor faces in the same order; a neighbour face
+                // that lost its first point starts again at the owner's)
+                const std::vector<label> o = snappy_par::orderProcessorFaces(mesh);
+                bool same = true;
+                for (std::size_t f = 0; same && f < o.size(); ++f) same = o[f] == static_cast<label>(f);
+                if (!same) fatal("internal: processor faces out of step after a topology change");
+            }
             updateIntersections(changed);
         };
         // meshRefinement::zonify (private): per face the unnamed surface
@@ -9311,6 +11576,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             (surfaces[si].faceZone.empty() ? unnamedSurfaces : namedSurfaces).push_back(static_cast<label>(si));
         const bool allowFreeStandingZoneFaces =
             namedSurfaces.empty() ? true : refineDict.get<bool>("allowFreeStandingZoneFaces");
+        // Per face the region (within its surface) of the named-surface hit
+        // the last zonify found (meshRefinement's namedSurfaceRegion).
+        std::vector<label> zonifyNamedRegion;
         auto zonify = [&](std::vector<label>& region1, std::vector<label>& region2, std::vector<label>& cellToZone,
                           std::vector<label>* namedOut = nullptr, std::vector<char>* posOut = nullptr,
                           bool allowFreeStanding = true, label backgroundZoneID = -2, label nErodeCellZones = 0,
@@ -9329,6 +11597,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             const label nF = mesh.nFaces(), nInt = mesh.nInternalFaces();
             const std::vector<label> partner = coupledFacePartners(mesh);
+            const std::vector<char> coupledF = coupledBoundaryFaces(mesh, partner);
             region1.assign(static_cast<std::size_t>(nF), -1);
             region2.assign(static_cast<std::size_t>(nF), -1);
             std::vector<label> namedSurfaceIndex, surfaceToCellZone(surfaces.size(), -1);
@@ -9338,7 +11607,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::vector<label> testFaces;
             for (label f = 0; f < nF; ++f)
                 if (surfaceIndex[static_cast<std::size_t>(f)] != -1) testFaces.push_back(f);
-            const MeshGeometry g = computeGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             std::vector<label> neiLevel, minLevel;
             std::vector<Vec3> neiCc, start, end;
             calcNeighbourData(g, neiLevel, neiCc);
@@ -9396,9 +11666,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             // the unnamed regions of the wall faces they were reached from.
             std::vector<label> unnamedClosureFaces;
             if (v2412Zoning && !outsideLocations.empty()) {
-                for (label f = 0; f < nF; ++f)
-                    if (partner[static_cast<std::size_t>(f)] >= 0)
-                        io::refuse(kTool, "locationsOutsideMesh hole closure with coupled patches");
+                for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                    if (snappy_par::patchNeighbour(mesh, pi) >= 0) continue;
+                    const Patch& pt = mesh.patches[pi];
+                    for (label f = pt.start; f < pt.start + pt.size; ++f)
+                        if (partner[static_cast<std::size_t>(f)] >= 0)
+                            io::refuse(kTool, "locationsOutsideMesh hole closure with coupled patches");
+                }
                 std::vector<label> unnamedFaces;
                 for (label f = 0; f < nF; ++f)
                     if (region1[static_cast<std::size_t>(f)] != -1) unnamedFaces.push_back(f);
@@ -9435,7 +11709,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                   " which is completely surrounded by blocked faces");
                     }
                 const HoleClosure hc = holeClosure(mesh, cellsF, zoneCells, unnamedFaces, true);
-                if (!hc.faces.empty()) {
+                const bool parZ = snappy_par::on();
+                if ((parZ ? snappy_par::sum(static_cast<long long>(hc.faces.size()))
+                          : static_cast<long long>(hc.faces.size())) != 0) {
                     std::vector<char> blockedFace(static_cast<std::size_t>(nF), 0);
                     for (label f : unnamedFaces) blockedFace[static_cast<std::size_t>(f)] = 1;
                     const std::string fName = writeLeakPath(blockedFace);
@@ -9458,20 +11734,28 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     std::cout << io::foamWarningHead() << "\n    From " << from
                               << "\n    in file meshRefinement/meshRefinementBaffles.C at line 3045\n    " << msg
                               << "\n";
-                    const std::vector<label> r1 = region1, r2 = region2;
+                    // (the blocked faces' regions by global slot: the
+                    // processors' unnamed faces in rank order)
+                    std::vector<long long> rr;
+                    rr.reserve(2 * unnamedFaces.size());
+                    for (label f : unnamedFaces) {
+                        rr.push_back(region1[static_cast<std::size_t>(f)]);
+                        rr.push_back(region2[static_cast<std::size_t>(f)]);
+                    }
+                    if (parZ) rr = parallel::allGathervOf(rr);
                     for (std::size_t i = 0; i < hc.faces.size(); ++i) {
                         const label slot = hc.toBlocked[i];
                         if (slot == -1) continue;
                         const std::size_t f = static_cast<std::size_t>(hc.faces[i]);
-                        const std::size_t sf = static_cast<std::size_t>(unnamedFaces[static_cast<std::size_t>(slot)]);
-                        region1[f] = r1[sf];
-                        region2[f] = r2[sf];
+                        region1[f] = static_cast<label>(rr[2 * static_cast<std::size_t>(slot)]);
+                        region2[f] = static_cast<label>(rr[2 * static_cast<std::size_t>(slot) + 1]);
                     }
                     unnamedClosureFaces = hc.faces;
                 }
             }
             if (!namedSurfaces.empty()) {
                 namedSurfaceIndex.assign(static_cast<std::size_t>(nF), -1);
+                zonifyNamedRegion.assign(static_cast<std::size_t>(nF), 0);
                 posOrientation.assign(static_cast<std::size_t>(nF), 0);
                 for (std::size_t i = 0; i < testFaces.size(); ++i) {
                     NearHit h1, h2;
@@ -9480,6 +11764,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     const Vec3& area = g.faceAreas[f];
                     auto useHit = [&](const NearHit& h) {
                         namedSurfaceIndex[f] = h.surf;
+                        zonifyNamedRegion[f] = h.region - surfaces[static_cast<std::size_t>(h.surf)].firstRegion;
                         const Vec3 n = hitNormal(
                             shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(h.surf)].geom)], h.hit);
                         posOrientation[f] = dotV(area, n) > 0;
@@ -9496,27 +11781,52 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             // v2412: the points on the inner edges of the closure faces go
             // into the "frozenPoints" pointZone (not moved by the snap).
-            if (v2412Zoning && !unnamedClosureFaces.empty()) {
+            const long long nClosureG = snappy_par::on()
+                                            ? snappy_par::sum(static_cast<long long>(unnamedClosureFaces.size()))
+                                            : static_cast<long long>(unnamedClosureFaces.size());
+            if (v2412Zoning && nClosureG != 0) {
                 std::vector<std::vector<label> > fl(unnamedClosureFaces.size());
                 for (std::size_t i = 0; i < unnamedClosureFaces.size(); ++i)
                     fl[i].assign(mesh.face(unnamedClosureFaces[i]),
                                  mesh.face(unnamedClosureFaces[i]) + mesh.faceSize(unnamedClosureFaces[i]));
                 const PrimitivePatch cp(fl);
-                const label fz = findZone(st.extras.pointZones, "frozenPoints");
-                for (std::size_t e = 0; e < cp.edges.size(); ++e) {
-                    if (cp.edgeFaces[e].size() == 1) continue;
-                    for (label k : cp.edges[e]) {
-                        label& z = st.pointZone[static_cast<std::size_t>(cp.meshPoints[static_cast<std::size_t>(k)])];
-                        if (z != -1 && z != fz) io::refuse(kTool, "hole-closure points already in a pointZone");
-                        z = fz;
+                // (edge faces counted over the processors: PatchTools::
+                // countEdgeFaces; the points then or-synced)
+                std::vector<label> nEF(cp.edges.size());
+                for (std::size_t e = 0; e < cp.edges.size(); ++e) nEF[e] = static_cast<label>(cp.edgeFaces[e].size());
+                std::vector<char> frozen(static_cast<std::size_t>(mesh.nPoints()), 0);
+                PointCoupling zpc;
+                if (snappy_par::on()) {
+                    zpc.partner.assign(static_cast<std::size_t>(mesh.nPoints()), -1);
+                    zpc.slave.assign(static_cast<std::size_t>(mesh.nPoints()), 0);
+                    addProcessorCoupling(zpc, mesh);
+                    std::vector<std::pair<label, label> > es(cp.edges.size());
+                    for (std::size_t e = 0; e < cp.edges.size(); ++e) {
+                        label a = cp.meshPoints[static_cast<std::size_t>(cp.edges[e][0])],
+                              b = cp.meshPoints[static_cast<std::size_t>(cp.edges[e][1])];
+                        if (a > b) std::swap(a, b);
+                        es[e] = {a, b};
                     }
+                    zpc.procSyncEdges(es, nEF, [](label& x, label y) { x += y; });
+                }
+                for (std::size_t e = 0; e < cp.edges.size(); ++e) {
+                    if (nEF[e] == 1) continue;
+                    for (label k : cp.edges[e])
+                        frozen[static_cast<std::size_t>(cp.meshPoints[static_cast<std::size_t>(k)])] = 1;
+                }
+                if (snappy_par::on()) zpc.procSync(frozen, nullptr, [](char& x, char y) { x = char(x | y); }, char(0));
+                const label fz = findZone(st.extras.pointZones, "frozenPoints");
+                for (label q = 0; q < mesh.nPoints(); ++q) {
+                    if (!frozen[static_cast<std::size_t>(q)]) continue;
+                    label& z = st.pointZone[static_cast<std::size_t>(q)];
+                    if (z != -1 && z != fz) io::refuse(kTool, "hole-closure points already in a pointZone");
+                    z = fz;
                 }
                 const std::string inst =
                     overwrite ? std::string("constant") : io::timeName(control.startTime + control.deltaT, control);
                 const fs::path name =
                     (fs::absolute(root) / "postProcessing" / inst / "unnamedClosureFaces").lexically_normal();
-                std::cout << "Writing " << unnamedClosureFaces.size() << " unnamedClosureFaces to \"" << name.string()
-                          << "\"\n";
+                std::cout << "Writing " << nClosureG << " unnamedClosureFaces to \"" << name.string() << "\"\n";
                 writeFacesVtp(name, mesh, unnamedClosureFaces);
             }
             // 2. Walk from locationInMesh through the unnamed surfaces.
@@ -9531,16 +11841,18 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const std::vector<label> region = cellRegions(mesh, nRegions, blocked);
                 label keep = -1;
                 {
-                    const MeshGeometry g = computeGeometry(mesh);
+                    const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                    const MeshGeometry& g = *gP_;
                     const auto cells = quality::cellFaces(mesh);
                     const auto base = quality::faceBasePoints(mesh, g);
                     label c = quality::findCell(mesh, g, cells, base, pt);
                     if (c < 0) c = quality::findCell(mesh, g, cells, base, pt + Vec3{mergeDist, mergeDist, mergeDist});
                     if (c >= 0) keep = region[static_cast<std::size_t>(c)];
+                    if (snappy_par::on()) keep = static_cast<label>(snappy_par::maxOf(keep));
                 }
                 std::cout << "For cellZone " << zoneName << " found point " << out.vec(pt) << " in global region "
                           << keep << " out of " << nRegions << " regions.\n";
-                if (keep < 0) findCellAt(pt);  // not inside: fatal
+                if (keep < 0) regionHolding(region, pt);  // not inside: fatal
                 for (label c = 0; c < mesh.nCells; ++c) {
                     if (region[static_cast<std::size_t>(c)] != keep) continue;
                     label& cz = cellToZone[static_cast<std::size_t>(c)];
@@ -9634,25 +11946,23 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         for (std::size_t si = 0; si < surfaceToCellZone.size(); ++si)
                             if (surfaceToCellZone[si] == minZone) {
                                 namedSurfaceIndex[static_cast<std::size_t>(f)] = static_cast<label>(si);
+                                zonifyNamedRegion[static_cast<std::size_t>(f)] = 0;  // region 0 of the surface
                                 break;
                             }
                     }
                 }
                 // Coupled faces (zones read before any of them changes).
-                std::vector<label> nbrZone(static_cast<std::size_t>(nF), -2);
-                for (label f = nInt; f < nF; ++f)
-                    if (partner[static_cast<std::size_t>(f)] >= 0)
-                        nbrZone[static_cast<std::size_t>(f)] = cellToZone[static_cast<std::size_t>(
-                            mesh.owner[static_cast<std::size_t>(partner[static_cast<std::size_t>(f)])])];
+                const std::vector<label> nbrZone = swapBoundaryCells(mesh, partner, cellToZone);
                 for (label f = nInt; f < nF; ++f) {
-                    if (partner[static_cast<std::size_t>(f)] < 0) continue;
+                    if (!coupledF[static_cast<std::size_t>(f)]) continue;
                     const label oz = cellToZone[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
-                    const label nz = nbrZone[static_cast<std::size_t>(f)];
+                    const label nz = nbrZone[static_cast<std::size_t>(f - nInt)];
                     if (namedSurfaceIndex[static_cast<std::size_t>(f)] == -1 && oz != nz) {
                         const label minZone = oz == -1 ? nz : nz == -1 ? oz : std::min(oz, nz);
                         for (std::size_t si = 0; si < surfaceToCellZone.size(); ++si)
                             if (surfaceToCellZone[si] == minZone) {
                                 namedSurfaceIndex[static_cast<std::size_t>(f)] = static_cast<label>(si);
+                                zonifyNamedRegion[static_cast<std::size_t>(f)] = 0;  // region 0 of the surface
                                 break;
                             }
                     }
@@ -9665,19 +11975,18 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             auto makeConsistentFaceIndex = [&] {
                 std::cout << "Only keeping zone faces inbetween different cellZones.\n\n";
                 auto standalone = [&](label si) { return surfaces[static_cast<std::size_t>(si)].cellZone.empty(); };
+                const std::vector<label> nbrZone = swapBoundaryCells(mesh, partner, cellToZone);
                 for (label f = 0; f < nF; ++f) {
                     label& si = namedSurfaceIndex[static_cast<std::size_t>(f)];
                     if (si == -1 || standalone(si)) continue;
-                    const label q = f < nInt ? -1 : partner[static_cast<std::size_t>(f)];
-                    if (f >= nInt && q < 0) {
+                    if (f >= nInt && !coupledF[static_cast<std::size_t>(f)]) {
                         si = -1;
                         continue;
                     }
-                    const label nc = f < nInt ? mesh.neighbour[static_cast<std::size_t>(f)]
-                                              : mesh.owner[static_cast<std::size_t>(q)];
-                    if (cellToZone[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] ==
-                        cellToZone[static_cast<std::size_t>(nc)])
-                        si = -1;
+                    const label nz =
+                        f < nInt ? cellToZone[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])]
+                                 : nbrZone[static_cast<std::size_t>(f - nInt)];
+                    if (cellToZone[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] == nz) si = -1;
                 }
             };
             // v2412 meshRefinement::growCellZone (nCellZoneErodeIter < 0): a
@@ -9695,7 +12004,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     return;
                 }
                 for (label f = nInt; f < nF; ++f)
-                    if (partner[static_cast<std::size_t>(f)] >= 0)
+                    if (coupledF[static_cast<std::size_t>(f)])
                         io::refuse(kTool, "nCellZoneErodeIter < 0 (v2412 growCellZone) with coupled patches");
                 constexpr label kWall = std::numeric_limits<label>::max();
                 struct WP {
@@ -9844,20 +12153,19 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             ++nChanged;
                         }
                     }
+                    const std::vector<label> nbrZone = swapBoundaryCells(mesh, partner, cellToZone);
                     for (label f = nInt; f < nF; ++f) {
-                        const label q = partner[static_cast<std::size_t>(f)];
-                        if (q < 0 || region1[static_cast<std::size_t>(f)] != -1 ||
+                        if (!coupledF[static_cast<std::size_t>(f)] || region1[static_cast<std::size_t>(f)] != -1 ||
                             namedSurfaceIndex[static_cast<std::size_t>(f)] != -1)
                             continue;
                         const auto own = static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)]);
-                        if (cellToZone[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(q)])] == -2 &&
-                            cellToZone[own] >= -1) {
+                        if (nbrZone[static_cast<std::size_t>(f - nInt)] == -2 && cellToZone[own] >= -1) {
                             eroded[own] = backgroundZoneID;
                             ++nChanged;
                         }
                     }
                     cellToZone.swap(eroded);
-                    if (nChanged == 0) break;
+                    if (snappy_par::sum(nChanged) == 0) break;
                 }
             } else if (esi24Zonify && nErodeCellZones < 0 && !namedSurfaces.empty()) {
                 std::cout << "Growing cellZones by " << -nErodeCellZones << " layers\n\n";
@@ -9877,6 +12185,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         regionToCellZone[static_cast<std::size_t>(r)] == -2)
                         regionToCellZone[static_cast<std::size_t>(r)] = cellToZone[static_cast<std::size_t>(c)];
                 }
+                const std::vector<label> nbrRegion = swapBoundaryCells(mesh, partner, cellRegion);
                 // meshRefinement::calcRegionToZone
                 auto calcRegionToZone = [&](label surfZoneI, label ownRegion, label neiRegion) {
                     if (ownRegion == neiRegion) return false;
@@ -9915,6 +12224,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     return false;
                 };
                 for (;;) {
+                    snappy_par::listMax(regionToCellZone);
                     bool changed = false;
                     for (label f = 0; f < nInt; ++f) {
                         const label si = namedSurfaceIndex[static_cast<std::size_t>(f)];
@@ -9924,17 +12234,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 cellRegion[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])],
                                 cellRegion[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])]);
                     }
-                    // Coupled faces: the partner's owner region.
+                    // Coupled faces: the region across.
                     for (label f = nInt; f < nF; ++f) {
-                        const label q = partner[static_cast<std::size_t>(f)];
                         const label si = namedSurfaceIndex[static_cast<std::size_t>(f)];
-                        if (q >= 0 && region1[static_cast<std::size_t>(f)] == -1 && si != -1)
+                        if (coupledF[static_cast<std::size_t>(f)] && region1[static_cast<std::size_t>(f)] == -1 &&
+                            si != -1)
                             changed |= calcRegionToZone(
                                 surfaceToCellZone[static_cast<std::size_t>(si)],
                                 cellRegion[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])],
-                                cellRegion[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(q)])]);
+                                nbrRegion[static_cast<std::size_t>(f - nInt)]);
                     }
-                    if (!changed) break;
+                    if (!snappy_par::any(changed)) break;
                 }
                 for (label c = 0; c < mesh.nCells; ++c) {
                     const label r = cellRegion[static_cast<std::size_t>(c)];
@@ -9967,7 +12277,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::vector<label> surfaceToCellZone(surfaces.size(), -1);
             for (label si : namedSurfaces)
                 surfaceToCellZone[static_cast<std::size_t>(si)] = surfaces[static_cast<std::size_t>(si)].cellZoneID;
-            const MeshGeometry g = computeGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             std::vector<label> neiLevel;
             std::vector<Vec3> neiCc;
             calcNeighbourData(g, neiLevel, neiCc);
@@ -10114,7 +12425,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         if (rs.insidePoints.size() > 1) io::refuse(kTool, "insidePoints with more than one point");
                         std::cout << "For surface " << rs.name << " finding inside point " << out.vec(rs.insidePoint)
                                   << "\n";
-                        const label keep = region[static_cast<std::size_t>(findCellAt(rs.insidePoint))];
+                        const label keep = regionHolding(region, rs.insidePoint);
                         std::cout << "For surface " << rs.name << " found point " << out.vec(rs.insidePoint)
                                   << " in global region " << keep << " out of " << nRegions << " regions.\n";
                         const label zone = surfaceToCellZone[static_cast<std::size_t>(si)];
@@ -10153,7 +12464,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         regionToCellZone[static_cast<std::size_t>(cellRegion[static_cast<std::size_t>(c)])] =
                             cellToZone[static_cast<std::size_t>(c)];
                 for (const Vec3& loc : locations) {
-                    const label r = cellRegion[static_cast<std::size_t>(findCellAt(loc))];
+                    const label r = regionHolding(cellRegion, loc);
                     std::cout << "Found point " << out.vec(loc) << " in global region " << r << " out of " << nRegions
                               << " regions.\n";
                     if (regionToCellZone[static_cast<std::size_t>(r)] == -2)
@@ -10244,17 +12555,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             ownPatch.assign(static_cast<std::size_t>(mesh.nFaces()), -1);
             neiPatch.assign(static_cast<std::size_t>(mesh.nFaces()), -1);
             const std::vector<label> partner = coupledFacePartners(mesh);
+            const std::vector<label> nbrZone = swapBoundaryCells(mesh, partner, cellToZone);
             for (std::size_t f = 0; f < ownPatch.size(); ++f) {
                 if (r1[f] == -1 && r2[f] == -1) continue;
                 // No baffle where one side is a valid cellZone and the
                 // other a different one (unless a named surface is there).
                 // neiCellZone: the coupled partner's owner, else the owner.
                 const label oz = cellToZone[static_cast<std::size_t>(mesh.owner[f])];
-                const label nz =
-                    static_cast<label>(f) < nInt ? cellToZone[static_cast<std::size_t>(mesh.neighbour[f])]
-                    : partner[f] >= 0
-                        ? cellToZone[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(partner[f])])]
-                        : oz;
+                const label nz = static_cast<label>(f) < nInt ? cellToZone[static_cast<std::size_t>(mesh.neighbour[f])]
+                                                              : nbrZone[f - static_cast<std::size_t>(nInt)];
                 if (oz != nz && ((oz >= 0 && nz != -2) || (nz >= 0 && oz != -2)) && (named.empty() || named[f] == -1))
                     continue;
                 if (r1[f] != -1) ownPatch[f] = globalToPatch[static_cast<std::size_t>(r1[f])];
@@ -10273,10 +12582,28 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::vector<TopoFace> faces = topoFaces(mesh);
             std::vector<label> exposed;
             label nUnpatched = 0;
-            const MeshGeometry g = computeGeometry(mesh);
-            for (label f = 0; f < nInt; ++f) {
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
+            // Processor faces: removeCells exposes a kept cell's face whose
+            // neighbour across is removed.
+            std::vector<char> nbrRemoved(static_cast<std::size_t>(mesh.nFaces() - nInt), 0);
+            if (snappy_par::on()) {
+                for (label f = nInt; f < mesh.nFaces(); ++f)
+                    nbrRemoved[static_cast<std::size_t>(f - nInt)] =
+                        removed[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+                snappy_par::swapBoundaryFaceList(mesh, nbrRemoved);
+                for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi)
+                    if (snappy_par::patchNeighbour(mesh, pi) < 0)
+                        for (label i = 0; i < mesh.patches[pi].size; ++i)
+                            nbrRemoved[static_cast<std::size_t>(mesh.patches[pi].start + i - nInt)] = 0;
+            }
+            for (label f = 0; f < mesh.nFaces(); ++f) {
                 TopoFace& t = faces[static_cast<std::size_t>(f)];
-                const bool ro = removed[static_cast<std::size_t>(t.own)], rn = removed[static_cast<std::size_t>(t.nei)];
+                const bool internal = f < nInt;
+                const bool ro = removed[static_cast<std::size_t>(t.own)],
+                           rn = internal ? removed[static_cast<std::size_t>(t.nei)]
+                                         : nbrRemoved[static_cast<std::size_t>(f - nInt)] != 0;
+                if (!internal && (ro || !rn)) continue;  // (removed below, or kept)
                 if (ro && rn) {
                     t.removed = true;
                 } else if (ro || rn) {
@@ -10317,6 +12644,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     t.patch = patch;
                 }
             }
+            if (snappy_par::on()) {
+                nUnpatched = gsum(nUnpatched);
+                const label nExposed = gsum(static_cast<label>(exposed.size()));
+                if (nUnpatched > 0)
+                    std::cout << "Detected " << nUnpatched << " faces out of " << nExposed
+                              << " for which the default patch " << defaultPatch << " will be used\n";
+                nUnpatched = 0;
+            }
             if (nUnpatched > 0)
                 std::cout << "Detected " << nUnpatched << " faces out of " << exposed.size()
                           << " for which the default patch " << defaultPatch << " will be used\n";
@@ -10331,7 +12666,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             for (std::size_t p = 0; p < pointRemoved.size(); ++p) pointRemoved[p] = nUsing[p] == 0;
             if (std::count(nUsing.begin(), nUsing.end(), 1) > 0)
                 io::refuse(kTool, "removing cells that leaves points on one face");
-            if (std::count(removed.begin(), removed.end(), 1) == 0) {
+            if (!snappy_par::any(std::count(removed.begin(), removed.end(), 1) > 0 || !exposed.empty())) {
                 updateIntersections({});
                 return;
             }
@@ -10358,9 +12693,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         startInfo.push_back({0, static_cast<label>(starts.size())});
                         starts.push_back(f);
                     }
+                // (globalIndex of the start faces in a per-rank run)
+                label startOffset = 0;
+                if (snappy_par::on()) {
+                    const std::vector<long long> ns = parallel::allGather(static_cast<long long>(starts.size()));
+                    for (int r = 0; r < snappy_par::state().rank; ++r)
+                        startOffset += static_cast<label>(ns[static_cast<std::size_t>(r)]);
+                    for (TD& t : startInfo) t.second += startOffset;
+                }
                 std::vector<TD> faceInfo(static_cast<std::size_t>(mesh.nFaces()), TD{-1, -1}),
                     cellInfo(static_cast<std::size_t>(mesh.nCells), TD{-1, -1});
-                faceCellWave(
+                faceCellWaveP(
                     mesh, cells, starts, startInfo, faceInfo, cellInfo, nLayers + 4,
                     [](label, label, const TD& nbr, TD& info) {
                         if (info.first != -1) return false;
@@ -10372,26 +12715,37 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         info = {nbr.first + 1, nbr.second};
                         return true;
                     },
-                    [](const TD& a, const TD& b) { return a == b; });
+                    [](const TD& a, const TD& b) { return a == b; },
+                    [](label, const TD& nbr, TD& info) {
+                        if (info.first != -1) return false;
+                        info = nbr;
+                        return true;
+                    });
                 nearestOwnPatch.assign(static_cast<std::size_t>(mesh.nFaces()), -1);
+                // The patch of every start face, by global slot.
+                std::vector<label> startPatch;
+                for (label f : starts) startPatch.push_back(ownPatch[static_cast<std::size_t>(f)]);
+                if (snappy_par::on()) startPatch = parallel::allGathervOf(startPatch);
                 bool warned = false;
                 for (label f = 0; f < mesh.nFaces(); ++f) {
                     const TD& t = faceInfo[static_cast<std::size_t>(f)];
                     if (t.first == -1) {
                         if (!warned) {
-                            const MeshGeometry g = computeGeometry(mesh);
+                            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                            const MeshGeometry& g = *gP_;
                             std::cout << io::foamWarningHead() << "\n";
                             std::cout << "    From void Foam::meshRefinement::nearestFace(const Foam::labelUList&, "
                                          "const Foam::bitSet&, Foam::autoPtr<Foam::mapDistribute>&, "
                                          "Foam::labelList&, Foam::label) const\n    in file "
-                                         "meshRefinement/meshRefinement.C at line 527\n    Did not visit some "
+                                         "meshRefinement/meshRefinement.C at line "
+                                      << (io::esiVersion() >= 2606 ? 526 : 527)
+                                      << "\n    Did not visit some "
                                          "faces, e.g. face "
                                       << f << " at " << out.vec(g.faceCentres[static_cast<std::size_t>(f)]) << "\n";
                             warned = true;
                         }
                     } else {
-                        nearestOwnPatch[static_cast<std::size_t>(f)] =
-                            ownPatch[static_cast<std::size_t>(starts[static_cast<std::size_t>(t.second)])];
+                        nearestOwnPatch[static_cast<std::size_t>(f)] = startPatch[static_cast<std::size_t>(t.second)];
                     }
                 }
             }
@@ -10445,13 +12799,41 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     // v2412: a boundary face whose cell is KEPT marks its
                     // points (coupled patches as internal faces; refused).
                     for (const Patch& pp : mesh.patches)
-                        if (pp.size > 0 && (pp.type == "cyclic" || pp.type == "cyclicSlip" || pp.type == "cyclicAMI" ||
-                                            pp.type == "processor" || pp.type == "processorCyclic"))
+                        if (pp.size > 0 &&
+                            (pp.type == "cyclic" || pp.type == "cyclicSlip" || pp.type == "cyclicAMI" ||
+                             pp.type == "processorCyclic" || (pp.type == "processor" && !snappy_par::on())))
                             io::refuse(kTool, "buffer layers next to coupled patch " + pp.name + " (v2412)");
-                    for (label f = nInt; f < mesh.nFaces(); ++f)
-                        if (!isFrozenFace[static_cast<std::size_t>(f)] &&
-                            cellRegion[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] != -1)
+                    // Processor faces: as internal faces, with the
+                    // neighbour's cell region.
+                    std::vector<label> neiRegion(static_cast<std::size_t>(mesh.nFaces() - nInt), -1);
+                    std::vector<char> isProcFace(static_cast<std::size_t>(mesh.nFaces() - nInt), 0);
+                    if (snappy_par::on()) {
+                        for (label f = nInt; f < mesh.nFaces(); ++f)
+                            neiRegion[static_cast<std::size_t>(f - nInt)] =
+                                cellRegion[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+                        snappy_par::swapBoundaryFaceList(mesh, neiRegion);
+                        for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi)
+                            if (snappy_par::patchNeighbour(mesh, pi) >= 0)
+                                for (label i = 0; i < mesh.patches[pi].size; ++i)
+                                    isProcFace[static_cast<std::size_t>(mesh.patches[pi].start + i - nInt)] = 1;
+                    }
+                    for (label f = nInt; f < mesh.nFaces(); ++f) {
+                        if (isFrozenFace[static_cast<std::size_t>(f)]) continue;
+                        const label ownR =
+                            cellRegion[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+                        if (isProcFace[static_cast<std::size_t>(f - nInt)]) {
+                            const label neiR = neiRegion[static_cast<std::size_t>(f - nInt)];
+                            if (ownR == -1 && neiR != -1) {
+                                markFace(f, std::max(defaultPatch, ownPatch[static_cast<std::size_t>(f)]));
+                            } else if (ownR != -1 && neiR == -1) {
+                                label np = neiPatch[static_cast<std::size_t>(f)];
+                                if (np == -1) np = std::max(defaultPatch, ownPatch[static_cast<std::size_t>(f)]);
+                                markFace(f, np);
+                            }
+                        } else if (ownR != -1) {
                             markFace(f, std::max(defaultPatch, ownPatch[static_cast<std::size_t>(f)]));
+                        }
+                    }
                 } else {
                     for (label f = nInt; f < mesh.nFaces(); ++f)
                         if (cellRegion[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] == -1)
@@ -10460,6 +12842,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     std::max(defaultPatch, ownPatch[static_cast<std::size_t>(f)]);
                 }
                 syncCoupledPointMax(mesh, pointBaffle);
+                snappy_par::syncPointMax(mesh, pointBaffle);
                 // Points back to faces: the lowest point decides.
                 std::vector<std::vector<label> > pointFaces(static_cast<std::size_t>(mesh.nPoints()));
                 for (label f = 0; f < mesh.nFaces(); ++f)
@@ -10472,6 +12855,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             ownPatch[static_cast<std::size_t>(f)] = pointBaffle[static_cast<std::size_t>(p)];
                 }
                 syncCoupledFaceMax(mesh, ownPatch);
+                snappy_par::syncFaceList(mesh, ownPatch, [](label& x, label y) { x = std::max(x, y); });
                 // Faces to cells and back.
                 std::vector<label> newOwnPatch = ownPatch;
                 const label labelMax = std::numeric_limits<label>::max();
@@ -10491,6 +12875,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 }
                 ownPatch = std::move(newOwnPatch);
                 syncCoupledFaceMax(mesh, ownPatch);
+                snappy_par::syncFaceList(mesh, ownPatch, [](label& x, label y) { x = std::max(x, y); });
             }
             std::vector<char> removed(static_cast<std::size_t>(mesh.nCells), 0);
             label nKeep = 0;
@@ -10505,7 +12890,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (std::size_t k = 0; k < locations.size(); ++k) std::cout << (k ? " " : "") << out.vec(locations[k]);
                 std::cout << ")\nSelected: " << nKeep << " cells.\n";
             } else {
-                std::cout << "Keeping all cells containing inside points\nSelected for keeping : " << nKeep
+                std::cout << "Keeping all cells containing inside points\nSelected for keeping : " << gsum(nKeep)
                           << " cells.\n";
             }
             removeCellsExposed(removed, ownPatch, esi24 && nLayers > 0 ? &nearestOwnPatch : nullptr);
@@ -10521,7 +12906,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (const RefRegion& rr : surfaces[si].regions) m = std::min(m, rr.blockLevel);
                 if (m < labelMaxV) blockedSurfaces.push_back(static_cast<label>(si));
             }
-            const MeshGeometry g = computeGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             const auto cellsF = quality::cellFaces(mesh);
             const label nInt = mesh.nInternalFaces();
             std::vector<char> refine(static_cast<std::size_t>(mesh.nCells), 0);
@@ -10588,6 +12974,24 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         std::vector<Vec3> origin;
                         std::vector<double> distSqr;
                         std::vector<std::array<label, 3> > surface;
+                        void pack(std::vector<double>& out) const {
+                            out.push_back(double(7 * origin.size()));
+                            for (std::size_t i = 0; i < origin.size(); ++i) {
+                                out.insert(out.end(), {origin[i].x, origin[i].y, origin[i].z, distSqr[i]});
+                                for (label k : surface[i]) out.push_back(double(k));
+                            }
+                        }
+                        static WP unpack(const double* d) {
+                            WP w;
+                            const std::size_t n = static_cast<std::size_t>(d[0]) / 7;
+                            for (std::size_t i = 0; i < n; ++i) {
+                                const double* q = d + 1 + 7 * i;
+                                w.origin.push_back(Vec3{q[0], q[1], q[2]});
+                                w.distSqr.push_back(q[3]);
+                                w.surface.push_back({label(q[4]), label(q[5]), label(q[6])});
+                            }
+                            return w;
+                        }
                     };
                     std::vector<label> seeds;
                     std::vector<WP> seedInfo;
@@ -10674,8 +13078,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     };
                     std::vector<WP> faceInfo(static_cast<std::size_t>(mesh.nFaces())),
                         cellInfo(static_cast<std::size_t>(mesh.nCells));
-                    faceCellWave(
-                        mesh, cellsF, seeds, seedInfo, faceInfo, cellInfo, mesh.nCells,
+                    // (per rank: the origins relative to the processor face
+                    // centre while crossing, wallPoints::leave/enterDomain;
+                    // the sweep limit is the global cell count)
+                    faceCellWaveP(
+                        mesh, cellsF, seeds, seedInfo, faceInfo, cellInfo, gsum(mesh.nCells),
                         [&](label c, label, const WP& nb, WP& info) {
                             return upd(g.cellCentres[static_cast<std::size_t>(c)], info, nb);
                         },
@@ -10691,12 +13098,24 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                       a.origin[i].z == b.origin[i].z))
                                     return false;
                             return true;
+                        },
+                        [&](label f, const WP& nb, WP& info) {
+                            WP in = nb;
+                            const Vec3& fc = g.faceCentres[static_cast<std::size_t>(f)];
+                            for (Vec3& o : in.origin) o = o + fc;
+                            if (surfaceIndex[static_cast<std::size_t>(f)] != -1) return false;
+                            return upd(fc, info, in);
+                        },
+                        [&](label f, WP& out) {
+                            const Vec3& fc = g.faceCentres[static_cast<std::size_t>(f)];
+                            for (Vec3& o : out.origin) o = o - fc;
                         });
                     std::vector<char> isProx(static_cast<std::size_t>(mesh.nFaces()), 0);
                     for (label f : testFaces) isProx[static_cast<std::size_t>(f)] = 1;
                     for (label c = 0; c < mesh.nCells; ++c)
                         if (!cellInfo[static_cast<std::size_t>(c)].origin.empty())
                             for (label f : cellsF[static_cast<std::size_t>(c)]) isProx[static_cast<std::size_t>(f)] = 1;
+                    snappy_par::syncFaceList(mesh, isProx, [](char& x, char y) { x = char(x | y); });
                     testFaces.clear();
                     for (label f = 0; f < mesh.nFaces(); ++f)
                         if (isProx[static_cast<std::size_t>(f)]) testFaces.push_back(f);
@@ -10743,7 +13162,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         for (label j = 0; j < nRays; ++j) rayCell.push_back(c);
                     }
                 }
-                std::cout << "Selected " << nTestCells << " cells for testing out of " << mesh.nCells << "\n";
+                std::cout << "Selected " << gsum(nTestCells) << " cells for testing out of " << gsum(mesh.nCells)
+                          << "\n";
                 for (std::size_t i = 0; i < r.start.size(); ++i) {
                     const GapHit a = nearestSurfaceHit(r.start[i], r.end[i]);
                     const GapHit b = nearestSurfaceHit(r.start2[i], r.end2[i]);
@@ -10931,11 +13351,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     }
                 }
             }
-            std::cout << "Marked for blocking due to close opposite surfaces         : " << nRefine << " cells.\n";
+            std::cout << "Marked for blocking due to close opposite surfaces         : " << gsum(nRefine)
+                      << " cells.\n";
             const label growIter = refineDict.getOrDefault<label>("nFilterIter", 2);
             if (growIter) {
                 const auto& cl = curCellLevel();
                 const std::vector<char> oldRefine = refine;
+                std::vector<label> neiLevelG;
+                {
+                    std::vector<Vec3> neiCcG;
+                    calcNeighbourData(g, neiLevelG, neiCcG);
+                }
                 auto markOutsideFaces = [&](bool useLevels, std::vector<char>& isOutside) {
                     isOutside.assign(static_cast<std::size_t>(mesh.nFaces()), 0);
                     for (label f = 0; f < nInt; ++f) {
@@ -10947,7 +13373,27 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             isOutside[static_cast<std::size_t>(f)] = 1;
                     }
                     // Boundary faces: the swapped neighbour value of an
-                    // uncoupled face is the owner's own, so never outside.
+                    // uncoupled face is the owner's own, so never outside;
+                    // processor faces compare with the neighbour's cell.
+                    if (snappy_par::on()) {
+                        std::vector<char> nbRefine(static_cast<std::size_t>(mesh.nFaces() - nInt), 0);
+                        for (label f = nInt; f < mesh.nFaces(); ++f)
+                            nbRefine[static_cast<std::size_t>(f - nInt)] =
+                                refine[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+                        snappy_par::swapBoundaryFaceList(mesh, nbRefine);
+                        for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+                            if (snappy_par::patchNeighbour(mesh, p) < 0) continue;
+                            const Patch& pt = mesh.patches[p];
+                            for (label i = 0; i < pt.size; ++i) {
+                                const label f = pt.start + i;
+                                const std::size_t k = static_cast<std::size_t>(f - nInt);
+                                const label o = mesh.owner[static_cast<std::size_t>(f)];
+                                const bool sameLevel = !useLevels || cl[static_cast<std::size_t>(o)] == neiLevelG[k];
+                                if (sameLevel && refine[static_cast<std::size_t>(o)] != nbRefine[k])
+                                    isOutside[static_cast<std::size_t>(f)] = 1;
+                            }
+                        }
+                    }
                 };
                 auto countFaceDirs = [&](const std::vector<char>& isOutside, label c) {
                     bool have[3] = {false, false, false};
@@ -10983,7 +13429,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             --nRefine;
                         }
                 }
-                std::cout << "Marked for blocking after filtering                        : " << nRefine << " cells.\n";
+                std::cout << "Marked for blocking after filtering                        : " << gsum(nRefine)
+                          << " cells.\n";
             }
             // nearestIntersection(unnamedSurfaces, defaultRegion): per face
             // the region reached first by a topological wave from the
@@ -11041,8 +13488,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 }
                 std::vector<TopoD> faceData(static_cast<std::size_t>(mesh.nFaces())),
                     cellData(static_cast<std::size_t>(mesh.nCells));
-                faceCellWave(
-                    mesh, cellsF, seeds, seedInfo, faceData, cellData, mesh.nCells + 1,
+                faceCellWaveP(
+                    mesh, cellsF, seeds, seedInfo, faceData, cellData, gsum(mesh.nCells) + 1,
                     [](label, label, const TopoD& nb, TopoD& info) {
                         if (info.distance != -1) return false;
                         info = nb;
@@ -11054,7 +13501,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         info = nb;
                         return true;
                     },
-                    [](const TopoD& a, const TopoD& b) { return a.data == b.data && a.distance == b.distance; });
+                    [](const TopoD& a, const TopoD& b) { return a.data == b.data && a.distance == b.distance; },
+                    [](label, const TopoD& nb, TopoD& info) {
+                        if (info.distance != -1) return false;
+                        info = nb;
+                        return true;
+                    });
                 bool warned = false;
                 for (label f = 0; f < mesh.nFaces(); ++f) {
                     if (faceData[static_cast<std::size_t>(f)].distance == -1) {
@@ -11097,7 +13549,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     getBafflePatches(ownPatch, neiPatch, 1);
                     std::vector<label> cellRegion(static_cast<std::size_t>(mesh.nCells), 0);
                     if (!limitShells.empty()) {
-                        const MeshGeometry g = computeGeometry(mesh);
+                        const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                        const MeshGeometry& g = *gP_;
                         for (label c = 0; c < mesh.nCells; ++c)
                             if (limitShellAt(g.cellCentres[static_cast<std::size_t>(c)], -1) != -1)
                                 cellRegion[static_cast<std::size_t>(c)] = -1;
@@ -11154,19 +13607,19 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (label iter = 0; iter < 100; ++iter) {
                     std::cout << "\nBig gap refinement iteration " << iter << "\n------------------------------\n\n";
                     std::vector<char> flags(static_cast<std::size_t>(mesh.nCells), 0);
-                    if (mesh.nCells >= maxGlobalCells) {
+                    if (gCells() >= maxGlobalCells) {
                         std::cout << "No cells marked for refinement since reached limit " << maxGlobalCells << ".\n";
                     } else if (gapPlanarCos >= -1 && gapPlanarCos <= 1 && shellMaxGap > 0) {
                         const label nGap = markInternalGapRefinement(true, flags);
-                        std::cout << "Marked for refinement due to opposite surfaces             : " << nGap
+                        std::cout << "Marked for refinement due to opposite surfaces             : " << gsum(nGap)
                                   << " cells.\n";
                     }
                     unmarkLimitShells(flags);
-                    hex.consistentRefinement(flags);
+                    consistentRefine(flags);
                     std::vector<label> toRefine;
                     for (label c = 0; c < mesh.nCells; ++c)
                         if (flags[static_cast<std::size_t>(c)]) toRefine.push_back(c);
-                    const label n = static_cast<label>(toRefine.size());
+                    const label n = gsum(static_cast<label>(toRefine.size()));
                     if (refineStop(n, n == 0 || (iter >= overallMaxGap && n <= minRefineCells), "refinement")) break;
                     refineCells(toRefine, "big gap refinement iteration " + std::to_string(iter));
                 }
@@ -11182,10 +13635,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             for (label iter = 0; iter < 100; ++iter) {
                 std::cout << "\nShell refinement iteration " << iter << "\n----------------------------\n\n";
                 std::vector<label> candidates;
-                if (mesh.nCells >= maxGlobalCells) {
+                if (gCells() >= maxGlobalCells) {
                     std::cout << "No cells marked for refinement since reached limit " << maxGlobalCells << ".\n";
                 } else {
-                    const MeshGeometry g = computeGeometry(mesh);
+                    const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                    const MeshGeometry& g = *gP_;
                     const auto& lv = hex.cellLevel();
                     std::vector<char> marked(static_cast<std::size_t>(mesh.nCells), 0);
                     // markInternalDistanceToFeatureRefinement (only with a
@@ -11241,7 +13695,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 }
                         }
                     }
-                    std::cout << "Marked for refinement due to distance to explicit features : " << nDist
+                    std::cout << "Marked for refinement due to distance to explicit features : " << gsum(nDist)
                               << " cells.\n";
                     std::vector<label> maxLevel(lv.begin(), lv.end());
                     if (of13) {
@@ -11263,7 +13717,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             marked[static_cast<std::size_t>(c)] = 1;
                             ++nShell;
                         }
-                    std::cout << "Marked for refinement due to refinement shells             : " << nShell
+                    std::cout << "Marked for refinement due to refinement shells             : " << gsum(nShell)
                               << " cells.\n";
                     unmarkLimitShells(marked);
                     for (label c = 0; c < mesh.nCells; ++c)
@@ -11274,11 +13728,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (std::size_t f = 0; f < userFaceData.size(); ++f)
                     if (userFaceData[f] == 0) bFaces.push_back(static_cast<label>(f));
                 {
-                    std::vector<char> on(static_cast<std::size_t>(mesh.nPoints()), 0);
+                    // (meshRefinement::intersectedPoints: syncPointList
+                    // orEqOp over the processors)
+                    std::vector<label> on(static_cast<std::size_t>(mesh.nPoints()), 0);
                     for (label f = 0; f < mesh.nFaces(); ++f)
                         if (surfaceIndex[static_cast<std::size_t>(f)] != -1)
                             for (label k = 0; k < mesh.faceSize(f); ++k)
                                 on[static_cast<std::size_t>(mesh.face(f)[k])] = 1;
+                    snappy_par::syncPointMax(mesh, on);
                     for (std::size_t p = 0; p < on.size(); ++p)
                         if (on[p]) bPoints.push_back(static_cast<label>(p));
                 }
@@ -11287,11 +13744,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     toRefine = consistentSlowRefinement(mesh, cells, hex.cellLevel(), nBufferLayers, candidates, bFaces,
                                                         1, bPoints);
                 } else {
-                    const MeshGeometry g = computeGeometry(mesh);
+                    const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                    const MeshGeometry& g = *gP_;
                     toRefine = consistentSlowRefinement2(mesh, cells, hex.cellLevel(), hex.level0Edge(), nBufferLayers,
                                                          candidates, bFaces, g.cellCentres, g.faceCentres);
                 }
-                const label n = static_cast<label>(toRefine.size());
+                const label n = gsum(static_cast<label>(toRefine.size()));
                 if (refineStop(n, n == 0 || (iter >= overallMaxShellLevel && n <= minRefineCells),
                                "internal refinement"))
                     break;
@@ -11311,17 +13769,23 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                               << "\n--------------------------------------------\n\n";
                     const auto cells = quality::cellFaces(mesh);
                     std::vector<char> flags(static_cast<std::size_t>(mesh.nCells), 0);
+                    // (coupled faces count as internal)
+                    std::vector<char> coupledF(static_cast<std::size_t>(mesh.nFaces()), 0);
+                    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi)
+                        if (snappy_par::patchNeighbour(mesh, pi) >= 0 || coupledNeighbour(pi) >= 0)
+                            for (label k = 0; k < mesh.patches[pi].size; ++k)
+                                coupledF[static_cast<std::size_t>(mesh.patches[pi].start + k)] = 1;
                     for (label c = 0; c < mesh.nCells; ++c) {
                         label nInt = 0;
                         for (label f : cells[static_cast<std::size_t>(c)])
-                            if (f < mesh.nInternalFaces()) ++nInt;
+                            if (f < mesh.nInternalFaces() || coupledF[static_cast<std::size_t>(f)]) ++nInt;
                         if (nInt == nFaces) flags[static_cast<std::size_t>(c)] = 1;
                     }
-                    hex.consistentRefinement(flags);
+                    consistentRefine(flags);
                     std::vector<label> toRefine;
                     for (label c = 0; c < mesh.nCells; ++c)
                         if (flags[static_cast<std::size_t>(c)]) toRefine.push_back(c);
-                    const label n = static_cast<label>(toRefine.size());
+                    const label n = gsum(static_cast<label>(toRefine.size()));
                     if (refineStop(n, n == 0 || (iter >= 1 && n <= minRefineCells), "refinement")) break;
                     refineCells(toRefine, "coarse cell refinement iteration " + std::to_string(iter));
                 }
@@ -11336,7 +13800,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     std::cout << "\nRefinement transition refinement iteration " << iter
                               << "\n--------------------------------------------\n\n";
                     const auto cells = quality::cellFaces(mesh);
-                    const MeshGeometry g = computeGeometry(mesh);
+                    const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                    const MeshGeometry& g = *gP_;
                     const auto& cl = hex.cellLevel();
                     const auto& pl = hex.pointLevel();
                     auto faceLevel = [&](label f) -> label {
@@ -11391,11 +13856,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         }
                         if (found) flags[static_cast<std::size_t>(c)] = 1;
                     }
-                    hex.consistentRefinement(flags);
+                    consistentRefine(flags);
                     std::vector<label> toRefine;
                     for (label c = 0; c < mesh.nCells; ++c)
                         if (flags[static_cast<std::size_t>(c)]) toRefine.push_back(c);
-                    const label n = static_cast<label>(toRefine.size());
+                    const label n = gsum(static_cast<label>(toRefine.size()));
                     if (refineStop(n, n == 0 || (iter >= 1 && n <= minRefineCells), "refinement")) break;
                     refineCells(toRefine, "interface cell refinement iteration " + std::to_string(iter));
                 }
@@ -11427,11 +13892,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     dirCellLevel[static_cast<std::size_t>(c)][static_cast<std::size_t>(dir)];
                             // meshRefinement::directionalRefineCandidates
                             std::vector<char> refine(static_cast<std::size_t>(mesh.nCells), 0);
-                            if (mesh.nCells >= maxGlobalCells) {
+                            if (gCells() >= maxGlobalCells) {
                                 std::cout << "No cells marked for refinement since reached limit " << maxGlobalCells
                                           << ".\n";
                             } else {
-                                const MeshGeometry g = computeGeometry(mesh);
+                                const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                                const MeshGeometry& g = *gP_;
                                 const auto& cl = curCellLevel();
                                 for (const Shell& sh : shells) {
                                     const label add = sh.dirIncrement[static_cast<std::size_t>(dir)];
@@ -11481,7 +13947,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             (dir == 0 ? refDir.x : dir == 1 ? refDir.y : refDir.z) = 1;
                             cutter::CutResult cut;
                             try {
-                                cut = cutter::cutCells(mesh, computeGeometry(mesh).cellCentres, cellsToRefine, refDir);
+                                cut = cutter::cutCells(mesh, fvGeometryP(mesh)->cellCentres, cellsToRefine, refDir);
                             } catch (const std::runtime_error& e) {
                                 io::refuse(kTool,
                                            std::string("directional refinement with this cut (") + e.what() + ")");
@@ -11618,7 +14084,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     t.patch = op;
                 }
             }
-            if (nBaffles == 0) {
+            if (snappy_par::on() ? !snappy_par::any(nBaffles != 0) : nBaffles == 0) {
                 // OpenFOAM 13 still changes the (unchanged) mesh: an edge
                 // test of no faces.
                 if (of13) updateIntersections({});
@@ -11641,6 +14107,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (o >= 0 && r.reverseFaceMap[static_cast<std::size_t>(o)] != static_cast<label>(f))
                     markCell(r.mesh.owner[f]);
             }
+            snappy_par::syncFaceList(r.mesh, mark, [](char& x, char y) { x = x || y; });  // faceSet::sync
             std::vector<label> changed;
             for (std::size_t f = 0; f < mark.size(); ++f)
                 if (mark[f]) changed.push_back(static_cast<label>(f));
@@ -11659,54 +14126,49 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         auto nearestPatch = [&](const std::vector<label>& adapt) {
             if (adapt.empty()) return std::vector<label>(static_cast<std::size_t>(mesh.nFaces()), 0);
             std::vector<label> result(static_cast<std::size_t>(mesh.nFaces()), adapt[0]);
-            std::vector<label> faceDist(static_cast<std::size_t>(mesh.nFaces()), -1), faceData(faceDist.size(), -1);
-            std::vector<label> cellDist(static_cast<std::size_t>(mesh.nCells), -1), cellData(cellDist.size(), -1);
-            std::vector<label> changedFaces;
+            // FaceCellWave<topoDistanceData> from the adapt patches' faces.
+            using TD = std::pair<label, label>;  // (distance, patch)
+            std::vector<label> seeds;
+            std::vector<TD> seedInfo;
             for (label p : adapt) {
                 const Patch& pt = mesh.patches[static_cast<std::size_t>(p)];
                 for (label i = 0; i < pt.size; ++i) {
-                    faceDist[static_cast<std::size_t>(pt.start + i)] = 0;
-                    faceData[static_cast<std::size_t>(pt.start + i)] = p;
-                    changedFaces.push_back(pt.start + i);
+                    seeds.push_back(pt.start + i);
+                    seedInfo.push_back({0, p});
                 }
             }
             const auto cells = quality::cellFaces(mesh);
-            std::vector<char> faceFlag(faceDist.size(), 0), cellFlag(cellDist.size(), 0);
-            while (!changedFaces.empty()) {
-                std::vector<label> changedCells;
-                for (label f : changedFaces) {
-                    auto upd = [&](label c) {
-                        if (cellDist[static_cast<std::size_t>(c)] != -1) return;
-                        cellDist[static_cast<std::size_t>(c)] = faceDist[static_cast<std::size_t>(f)];
-                        cellData[static_cast<std::size_t>(c)] = faceData[static_cast<std::size_t>(f)];
-                        if (!cellFlag[static_cast<std::size_t>(c)]) {
-                            cellFlag[static_cast<std::size_t>(c)] = 1;
-                            changedCells.push_back(c);
-                        }
-                    };
-                    upd(mesh.owner[static_cast<std::size_t>(f)]);
-                    if (f < mesh.nInternalFaces()) upd(mesh.neighbour[static_cast<std::size_t>(f)]);
-                    faceFlag[static_cast<std::size_t>(f)] = 0;
-                }
-                changedFaces.clear();
-                for (label c : changedCells) {
-                    for (label f : cells[static_cast<std::size_t>(c)]) {
-                        if (faceDist[static_cast<std::size_t>(f)] != -1) continue;
-                        faceDist[static_cast<std::size_t>(f)] = cellDist[static_cast<std::size_t>(c)] + 1;
-                        faceData[static_cast<std::size_t>(f)] = cellData[static_cast<std::size_t>(c)];
-                        if (!faceFlag[static_cast<std::size_t>(f)]) {
-                            faceFlag[static_cast<std::size_t>(f)] = 1;
-                            changedFaces.push_back(f);
-                        }
-                    }
-                    cellFlag[static_cast<std::size_t>(c)] = 0;
-                }
+            std::vector<TD> faceInfo(static_cast<std::size_t>(mesh.nFaces()), TD{-1, -1}),
+                cellInfo(static_cast<std::size_t>(mesh.nCells), TD{-1, -1});
+            faceCellWaveP(
+                mesh, cells, seeds, seedInfo, faceInfo, cellInfo, std::numeric_limits<label>::max(),
+                [](label, label, const TD& nb, TD& info) {
+                    if (info.first != -1) return false;
+                    info = nb;
+                    return true;
+                },
+                [](label, label, const TD& nb, TD& info) {
+                    if (info.first != -1) return false;
+                    info = {nb.first + 1, nb.second};
+                    return true;
+                },
+                [](const TD& x, const TD& y) { return x == y; },
+                [](label, const TD& nb, TD& info) {
+                    if (info.first != -1) return false;
+                    info = nb;
+                    return true;
+                });
+            std::vector<label> faceDist(static_cast<std::size_t>(mesh.nFaces())), faceData(faceDist.size());
+            for (std::size_t f = 0; f < faceDist.size(); ++f) {
+                faceDist[f] = faceInfo[f].first;
+                faceData[f] = faceInfo[f].second;
             }
             bool warned = false;
             for (std::size_t f = 0; f < faceDist.size(); ++f) {
                 if (faceDist[f] == -1) {
                     if (!warned) {
-                        const MeshGeometry g = computeGeometry(mesh);
+                        const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                        const MeshGeometry& g = *gP_;
                         std::cout << io::foamWarningHead() << "\n";
                         if (of13Mode())  // OpenFOAM 13 nearestPatch: the location lines and its wording
                             std::cout << "    From function Foam::labelList Foam::meshRefinement::nearestPatch(const "
@@ -11734,6 +14196,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // squash, and of faces with every edge on the meshed boundary.
         auto markFacesOnProblemCells = [&]() {
             const std::vector<label> adapt = adaptPatches();
+            std::vector<char> procFace(static_cast<std::size_t>(mesh.nFaces()), 0);
+            for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi)
+                if (snappy_par::patchNeighbour(mesh, pi) >= 0)
+                    for (label i = 0; i < mesh.patches[pi].size; ++i)
+                        procFace[static_cast<std::size_t>(mesh.patches[pi].start + i)] = 1;
+            auto isProcFace = [&](label f) { return procFace[static_cast<std::size_t>(f)] != 0; };
             const auto& cl = curCellLevel();
             const auto& pl = curPointLevel();
             std::vector<char> isBP(static_cast<std::size_t>(mesh.nPoints()), 0),
@@ -11779,6 +14247,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         }
                     }
                 }
+                if (snappy_par::on()) {
+                    std::vector<label> bp(isBP.begin(), isBP.end());
+                    snappy_par::syncPointMax(mesh, bp);
+                    for (std::size_t p = 0; p < bp.size(); ++p) isBP[p] = static_cast<char>(bp[p] != 0);
+                    snappy_par::syncEdgeOr(
+                        mesh, [&](label x, label y) { return isBE.count(edgeOf(x, y)) > 0; },
+                        [&](label x, label y) { isBE.insert(edgeOf(x, y)); });
+                    snappy_par::syncFaceList(mesh, isBF, [](char& x, char y) { x = x || y; });
+                }
             };
             syncBoundary();
             const std::vector<label> nearest = nearestPatch(adapt);
@@ -11787,7 +14264,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const auto cells = quality::cellFaces(mesh);
             auto blockCell = [&](label c) {
                 for (label f : cells[static_cast<std::size_t>(c)])
-                    if (facePatch[static_cast<std::size_t>(f)] == -1 && f < mesh.nInternalFaces()) {
+                    if (facePatch[static_cast<std::size_t>(f)] == -1 && (f < mesh.nInternalFaces() || isProcFace(f))) {
                         facePatch[static_cast<std::size_t>(f)] = nearest[static_cast<std::size_t>(f)];
                         ++nBaffle;
                         markBoundaryFace(f);
@@ -11833,7 +14310,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             syncBoundary();
             // Internal faces, then coupled faces (counted on the master side).
             for (label f = 0; f < mesh.nFaces(); ++f) {
-                const bool coupled = f >= mesh.nInternalFaces() && partner[static_cast<std::size_t>(f)] >= 0;
+                const bool coupled =
+                    f >= mesh.nInternalFaces() && (partner[static_cast<std::size_t>(f)] >= 0 || isProcFace(f));
                 if (f >= mesh.nInternalFaces() && !coupled) continue;
                 if (facePatch[static_cast<std::size_t>(f)] != -1) continue;
                 const label n = mesh.faceSize(f);
@@ -11845,14 +14323,65 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     if (!coupled || isMasterFace(f)) ++nBaffle;
                 }
             }
+            nBaffle = gsum(nBaffle);
             std::cout << "markFacesOnProblemCells : marked " << nBaffle
                       << " additional internal faces to be converted into baffles.\n";
+            return facePatch;
+        };
+        // meshRefinement::markFacesOnProblemCellsGeometric
+        // (useTopologicalSnapDetection false): a trial snap (doSnap up to the
+        // first nearest-surface displacement, applied whole), then the
+        // internal faces of the cells that fail the minArea/minDeterminant
+        // checks go to their nearest meshed patch; the points are restored.
+        std::function<void()> trialSnap;  // set once doSnap is defined
+        bool snapTrial = false;
+        auto markFacesOnProblemCellsGeometric = [&]() {
+            for (const auto& [a, b] : cyclicPairs(mesh))
+                if (mesh.patches[static_cast<std::size_t>(a)].size > 0)
+                    io::refuse(kTool, "useTopologicalSnapDetection false on meshes with cyclic patches");
+            const std::vector<Vec3> oldPoints = mesh.points;
+            snapTrial = true;
+            trialSnap();
+            snapTrial = false;
+            const std::vector<label> adapt = adaptPatches();
+            const std::vector<label> nearest = nearestPatch(adapt);
+            std::vector<label> facePatch(static_cast<std::size_t>(mesh.nFaces()), -1);
+            quality::Controls c;  // only the squash checks
+            c.maxNonOrtho = 180;
+            c.minVol = -1e300;
+            c.minTetQuality = -1e300;
+            c.maxConcave = 180;
+            c.maxIntSkew = c.maxBounSkew = 0;
+            c.minWeight = -1;
+            c.minVolRatio = -1;
+            c.minTwist = c.minTriangleTwist = -2;
+            c.minFaceFlatness = -1;
+            c.minArea = qc.minArea;
+            c.minDet = qc.minDet;
+            std::vector<label> allFaces(static_cast<std::size_t>(mesh.nFaces()));
+            std::iota(allFaces.begin(), allFaces.end(), 0);
+            std::vector<char> wrong;
+            std::string log;
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
+            quality::checkMesh(mesh, g, quality::cellFaces(mesh), c, allFaces, {}, wrong, log);
+            std::cout << log.substr(log.find('\n') + 1);  // without "Checking faces in error :"
+            label nBaffle = 0;
+            for (label f = 0; f < mesh.nInternalFaces(); ++f)
+                if (wrong[static_cast<std::size_t>(f)]) {
+                    facePatch[static_cast<std::size_t>(f)] = nearest[static_cast<std::size_t>(f)];
+                    ++nBaffle;
+                }
+            mesh.points = oldPoints;
+            std::cout << "markFacesOnProblemCellsGeometric : marked " << nBaffle
+                      << " additional internal and coupled faces to be converted into baffles.\n";
             return facePatch;
         };
         auto problemCells = [&]() {
             std::cout << "\nIntroducing baffles to block off problem cells\n"
                          "----------------------------------------------\n\n";
-            const std::vector<label> facePatch = markFacesOnProblemCells();
+            const std::vector<label> facePatch =
+                useTopoSnap ? markFacesOnProblemCells() : markFacesOnProblemCellsGeometric();
             std::cout << "Analyzed problem cells in = " << timer.increment() << " s\n\n";
             std::cout << "\nIntroducing baffles to delete problem cells.\n\n";
             createBaffles(facePatch, facePatch);
@@ -11873,7 +14402,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     removed[static_cast<std::size_t>(c)] = 1;
                     ++nRemove;
                 }
-            if (nRemove == 0) return;
+            if (gsum(nRemove) == 0) return;  // (-parallel: the global count, collective)
             // Foam::List output: one line up to 10 entries, else one per line.
             const bool longList = locations.size() > 10;
             std::cout << (of13 ? "Keeping all cells in regions containing any point in "
@@ -11881,7 +14410,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                       << locations.size() << (longList ? "\n(\n" : "(");
             for (std::size_t li = 0; li < locations.size(); ++li)
                 std::cout << (longList ? "" : li ? " " : "") << out.vec(locations[li]) << (longList ? "\n" : "");
-            std::cout << ")\nSelected for keeping : " << mesh.nCells - nRemove << " cells.\n";
+            std::cout << ")\nSelected for keeping : " << gsum(mesh.nCells - nRemove) << " cells.\n";
             std::vector<TopoFace> faces = topoFaces(mesh);
             for (TopoFace& t : faces) {
                 if (!removed[static_cast<std::size_t>(t.own)]) continue;
@@ -11953,10 +14482,19 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const label* v = mesh.face(f);
                 for (label k = 0; k < n; ++k) fn({std::min(v[k], v[(k + 1) % n]), std::max(v[k], v[(k + 1) % n])});
             };
+            // (processor faces are coupled: not counted; the counts are
+            // summed over the processors)
+            std::vector<char> procFace(static_cast<std::size_t>(mesh.nFaces()), 0);
+            if (snappy_par::on())
+                for (std::size_t p = 0; p < mesh.patches.size(); ++p)
+                    if (mesh.patches[p].type == "processor")
+                        for (label f = mesh.patches[p].start; f < mesh.patches[p].start + mesh.patches[p].size; ++f)
+                            procFace[static_cast<std::size_t>(f)] = 1;
             for (label f = mesh.nInternalFaces(); f < mesh.nFaces(); ++f)
-                forEdges(f, [&](const auto& e) { ++perEdge[e]; });
+                if (!procFace[static_cast<std::size_t>(f)]) forEdges(f, [&](const auto& e) { ++perEdge[e]; });
             for (const auto& [f0, f1] : couples)
                 for (label f : {f0, f1}) forEdges(f, [&](const auto& e) { perEdge[e] += baffleValue; });
+            snappy_par::syncEdgeSum(mesh, perEdge);
             std::vector<std::pair<label, label> > filtered;
             for (const auto& c : couples) {
                 // v2412 buffer-layer meshes merge baffles on different
@@ -11966,10 +14504,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 forEdges(c.first, [&](const auto& e) { edge = edge || perEdge[e] == 2 * baffleValue + 2; });
                 if (edge) filtered.push_back(c);
             }
-            std::cout << "freeStandingBaffles : detected " << filtered.size() << " free-standing baffles out of "
-                      << couples.size() << "\n\n";
-            if (filtered.empty()) return filtered;
-            const MeshGeometry g = computeGeometry(mesh);
+            const label nFiltered = gsum(static_cast<label>(filtered.size()));
+            std::cout << "freeStandingBaffles : detected " << nFiltered << " free-standing baffles out of "
+                      << gsum(static_cast<label>(couples.size())) << "\n\n";
+            if (nFiltered == 0) return filtered;
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             const double planarCos = std::cos(planarAngle * 3.14159265358979323846 / 180.0);
             std::vector<std::pair<label, label> > planar;
             for (const auto& c : filtered) {
@@ -12034,15 +14574,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     }
                 }
             }
-            std::cout << "freeStandingBaffles : detected " << planar.size() << " planar (within "
-                      << out.num(planarAngle) << " degrees) free-standing baffles out of " << filtered.size() << "\n\n";
+            std::cout << "freeStandingBaffles : detected " << gsum(static_cast<label>(planar.size()))
+                      << " planar (within " << out.num(planarAngle) << " degrees) free-standing baffles out of "
+                      << nFiltered << "\n\n";
             return planar;
         };
         auto mergeFreeStanding = [&]() {
             std::cout << "\nMerge free-standing baffles\n---------------------------\n\n";
             const std::vector<std::pair<label, label> > couples = freeStandingBaffles(duplicateFaces(mesh));
-            std::cout << "Detected free-standing baffles : " << couples.size() << "\n";
-            if (!couples.empty()) {
+            const label nCouples = gsum(static_cast<label>(couples.size()));
+            std::cout << "Detected free-standing baffles : " << nCouples << "\n";
+            if (nCouples > 0) {
                 mergeBaffles(couples);
                 problemCells();
                 if (!of13) {
@@ -12052,7 +14594,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             std::cout << "Merged free-standing baffles in = " << timer.increment() << " s\n\n\n";
         };
-        if (wantRefine) {
+        auto splitAtIntersections = [&]() {
             std::cout << "\nSplitting mesh at surface intersections\n---------------------------------------\n\n";
             baffleAndSplit(handleSnapProblems);
             if (!handleSnapProblems) mergeFreeStanding();
@@ -12079,11 +14621,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             std::cout << "Surface : " << rs.name << "\n    faceZones : " << n;
                             if (n <= 10) {
                                 std::cout << "(";
-                                for (std::size_t r = 0; r < n; ++r) std::cout << (r ? " " : "") << rs.faceZone;
+                                for (std::size_t r = 0; r < n; ++r)
+                                    std::cout << (r ? " " : "")
+                                              << (r < rs.faceZoneNames.size() ? rs.faceZoneNames[r] : rs.faceZone);
                                 std::cout << ")";
                             } else {
                                 std::cout << "\n(\n";
-                                for (std::size_t r = 0; r < n; ++r) std::cout << rs.faceZone << "\n";
+                                for (std::size_t r = 0; r < n; ++r)
+                                    std::cout << (r < rs.faceZoneNames.size() ? rs.faceZoneNames[r] : rs.faceZone)
+                                              << "\n";
                                 std::cout << ")";
                             }
                             std::cout << "\n    cellZone  : " << rs.cellZone << "\n";
@@ -12103,25 +14649,30 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const label nF = mesh.nFaces(), nInt = mesh.nInternalFaces();
                 std::vector<label> faceToZone(static_cast<std::size_t>(nF), -1);
                 for (label f = 0; f < nF && !named.empty(); ++f)
-                    if (named[static_cast<std::size_t>(f)] != -1)
+                    if (named[static_cast<std::size_t>(f)] != -1) {
+                        const RefSurface& rs = surfaces[static_cast<std::size_t>(named[static_cast<std::size_t>(f)])];
+                        const label r =
+                            of13 || zonifyNamedRegion.empty() ? 0 : zonifyNamedRegion[static_cast<std::size_t>(f)];
                         faceToZone[static_cast<std::size_t>(f)] =
-                            surfaces[static_cast<std::size_t>(named[static_cast<std::size_t>(f)])].faceZoneID;
+                            rs.faceZoneIDs.empty() ? rs.faceZoneID : rs.faceZoneIDs[static_cast<std::size_t>(r)];
+                    }
                 auto zoneOf = [&](label f) {
                     return cellToZone[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
                 };
                 const std::vector<label> partner = coupledFacePartners(mesh);
+                const std::vector<char> coupledF = coupledBoundaryFaces(mesh, partner);
+                const std::vector<label> nbrCellZone = swapBoundaryCells(mesh, partner, cellToZone);
                 auto neiZoneOf = [&](label f) {
-                    // neiCellZone: the coupled partner's owner; -1 on
+                    // neiCellZone: the cell across a coupled face; -1 on
                     // uncoupled boundary faces.
                     if (f < nInt)
                         return cellToZone[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])];
-                    const label q = partner[static_cast<std::size_t>(f)];
-                    return q >= 0 ? cellToZone[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(q)])]
-                                  : label(-1);
+                    return coupledF[static_cast<std::size_t>(f)] ? nbrCellZone[static_cast<std::size_t>(f - nInt)]
+                                                                 : label(-1);
                 };
                 // Internal and coupled faces (uncoupled boundary faces see
                 // their own zone in allocateInterRegionFaceZone).
-                auto interFace = [&](label f) { return f < nInt || partner[static_cast<std::size_t>(f)] >= 0; };
+                auto interFace = [&](label f) { return f < nInt || coupledF[static_cast<std::size_t>(f)] != 0; };
                 // allocateInterRegionFaceZone: faces between different zones
                 // that no named surface covers get a faceZone "<a>_to_<b>"
                 // (lower zone first, no zone last), added in sorted name-pair
@@ -12144,6 +14695,19 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             const auto key = zoneKey(zoneOf(f), neiZoneOf(f));
                             idsToWords.emplace(key, std::make_pair(czName(key.first), czName(key.second)));
                         }
+                    if (snappy_par::on()) {
+                        // (Pstream::mapCombineReduce: the pairs of every rank)
+                        std::vector<label> mine;
+                        for (const auto& kv : idsToWords) {
+                            mine.push_back(kv.first.first);
+                            mine.push_back(kv.first.second);
+                        }
+                        const std::vector<label> all = parallel::allGathervOf(mine);
+                        for (std::size_t i = 0; i + 1 < all.size(); i += 2) {
+                            const std::pair<label, label> key{all[i], all[i + 1]};
+                            idsToWords.emplace(key, std::make_pair(czName(key.first), czName(key.second)));
+                        }
+                    }
                     std::map<std::pair<std::string, std::string>, std::pair<label, label> > sortedPairs;
                     for (const auto& [ids, words] : idsToWords) sortedPairs.emplace(words, ids);
                     std::cout << "Setting faceZones according to neighbouring cellZones:\n";
@@ -12170,6 +14734,308 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             faceToZone[static_cast<std::size_t>(f)] = fZoneLookup[zoneKey(zoneOf(f), neiZoneOf(f))];
                     std::cout << "\n";
                 }
+                // -parallel free-standing zone faces (zonify with
+                // calcPatchNumMasterFaces, markPatchZones and
+                // consistentOrientation across processors): the edge counts
+                // of master faces are summed over the ranks holding an edge;
+                // regions (through edges used by at most two master faces)
+                // are numbered by their lowest global patch face; each
+                // region's master faces take one consistent orientation, its
+                // lowest face's set by the region's count, and slave copies of
+                // processor faces take the opposite of their master.
+                auto freeStandingParallel = [&](const std::vector<label>& fsFaces, std::vector<char>& meshFlip) {
+                    const long long nAll = snappy_par::sum(static_cast<long long>(fsFaces.size()));
+                    if (nAll == 0) return;
+                    std::cout << "Detected " << nAll << " free-standing zone faces\n";
+                    const int me = snappy_par::state().rank;
+                    const std::size_t nPF = fsFaces.size();
+                    std::map<std::pair<label, label>, label> edgeIndex;
+                    std::vector<std::vector<label> > faceEdges(nPF), edgeFaces;
+                    std::vector<std::pair<label, label> > edgeVerts;
+                    for (std::size_t i = 0; i < nPF; ++i) {
+                        const label f = fsFaces[i];
+                        const label n = mesh.faceSize(f);
+                        for (label k = 0; k < n; ++k) {
+                            const label a = mesh.face(f)[k], b = mesh.face(f)[(k + 1) % n];
+                            const auto key = std::make_pair(std::min(a, b), std::max(a, b));
+                            auto it = edgeIndex.find(key);
+                            if (it == edgeIndex.end()) {
+                                it = edgeIndex.emplace(key, static_cast<label>(edgeVerts.size())).first;
+                                edgeVerts.push_back(key);
+                                edgeFaces.emplace_back();
+                            }
+                            faceEdges[i].push_back(it->second);
+                            edgeFaces[static_cast<std::size_t>(it->second)].push_back(static_cast<label>(i));
+                        }
+                    }
+                    const std::size_t nPE = edgeVerts.size();
+                    // 1 when face i walks its edge e from the lower to the higher
+                    // point label.
+                    auto backward = [&](std::size_t i, label e) {
+                        const label f = fsFaces[i];
+                        const label n = mesh.faceSize(f);
+                        const auto& ev = edgeVerts[static_cast<std::size_t>(e)];
+                        for (label k = 0; k < n; ++k)
+                            if (mesh.face(f)[k] == ev.first) return mesh.face(f)[(k + 1) % n] == ev.second ? 0 : 1;
+                        return 0;
+                    };
+                    std::vector<char> master(nPF, 1);
+                    for (std::size_t i = 0; i < nPF; ++i) {
+                        const label f = fsFaces[i];
+                        if (f < nInt) continue;
+                        const auto pi = static_cast<std::size_t>(mesh.whichPatch(f));
+                        const int nb = snappy_par::patchNeighbour(mesh, pi);
+                        if (nb >= 0 && nb < me) master[i] = 0;
+                        const std::string& t = mesh.patches[pi].type;
+                        if (t == "cyclic" || t == "cyclicSlip" || t == "cyclicAMI")
+                            io::refuse(kTool, "-parallel: free-standing faceZone faces on cyclic patches");
+                    }
+                    std::set<std::pair<label, label> > procEdge;
+                    for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+                        if (snappy_par::patchNeighbour(mesh, p) < 0) continue;
+                        for (label f = mesh.patches[p].start; f < mesh.patches[p].start + mesh.patches[p].size; ++f) {
+                            const label n = mesh.faceSize(f);
+                            for (label k = 0; k < n; ++k) {
+                                const label a = mesh.face(f)[k], b = mesh.face(f)[(k + 1) % n];
+                                procEdge.emplace(std::min(a, b), std::max(a, b));
+                            }
+                        }
+                    }
+                    std::map<std::pair<label, label>, label> cnt;
+                    for (std::size_t i = 0; i < nPF; ++i)
+                        if (master[i])
+                            for (label e : faceEdges[i]) ++cnt[edgeVerts[static_cast<std::size_t>(e)]];
+                    snappy_par::syncEdgeSum(mesh, cnt);
+                    std::vector<char> protectedEdge(nPE, 0);
+                    label nProtected = 0;
+                    for (std::size_t e = 0; e < nPE; ++e) {
+                        const auto it = cnt.find(edgeVerts[e]);
+                        if (it != cnt.end() && it->second > 2) {
+                            protectedEdge[e] = 1;
+                            ++nProtected;
+                        }
+                    }
+                    nProtected = gsum(nProtected);
+                    // Edges shared with other ranks: their points' positions,
+                    // lower point first, and whether that is the lower label.
+                    std::vector<char> coupledE(nPE, 0), canonSwap(nPE, 0);
+                    std::vector<std::array<double, 6> > ekey(nPE);
+                    for (std::size_t e = 0; e < nPE; ++e) {
+                        if (protectedEdge[e] || !procEdge.count(edgeVerts[e])) continue;
+                        coupledE[e] = 1;
+                        const Vec3& x = mesh.points[static_cast<std::size_t>(edgeVerts[e].first)];
+                        const Vec3& y = mesh.points[static_cast<std::size_t>(edgeVerts[e].second)];
+                        std::array<double, 3> pa{x.x, x.y, x.z}, pb{y.x, y.y, y.z};
+                        if (pb < pa) {
+                            std::swap(pa, pb);
+                            canonSwap[e] = 1;
+                        }
+                        ekey[e] = {pa[0], pa[1], pa[2], pb[0], pb[1], pb[2]};
+                    }
+                    const std::vector<long long> nPFs = parallel::allGather(static_cast<long long>(nPF));
+                    long long faceOff = 0;
+                    for (int r = 0; r < me; ++r) faceOff += nPFs[static_cast<std::size_t>(r)];
+                    // Local regions by a walk from their lowest face through
+                    // unprotected edges (only master faces when `masters`), with
+                    // per face its flip relative to that lowest face.
+                    struct Regions {
+                        std::vector<label> of;
+                        std::vector<char> rel;
+                        std::vector<label> seed;
+                    };
+                    auto walk = [&](bool masters) {
+                        Regions R;
+                        R.of.assign(nPF, -1);
+                        R.rel.assign(nPF, 0);
+                        for (std::size_t s0 = 0; s0 < nPF; ++s0) {
+                            if (R.of[s0] != -1 || (masters && !master[s0])) continue;
+                            const label id = static_cast<label>(R.seed.size());
+                            R.seed.push_back(static_cast<label>(s0));
+                            R.of[s0] = id;
+                            std::vector<label> stack{static_cast<label>(s0)};
+                            while (!stack.empty()) {
+                                const auto i = static_cast<std::size_t>(stack.back());
+                                stack.pop_back();
+                                for (label e : faceEdges[i]) {
+                                    if (protectedEdge[static_cast<std::size_t>(e)]) continue;
+                                    for (label jl : edgeFaces[static_cast<std::size_t>(e)]) {
+                                        const auto j = static_cast<std::size_t>(jl);
+                                        if (j == i || (masters && !master[j])) continue;
+                                        const char want =
+                                            static_cast<char>(R.rel[i] ^ backward(i, e) ^ backward(j, e) ^ 1);
+                                        if (R.of[j] == -1) {
+                                            R.of[j] = id;
+                                            R.rel[j] = want;
+                                            stack.push_back(jl);
+                                        } else if (masters && R.rel[j] != want) {
+                                            io::refuse(kTool,
+                                                       "-parallel: free-standing faceZone faces that cannot be "
+                                                       "oriented consistently");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        return R;
+                    };
+                    // Joins regions across ranks through shared edges (with the
+                    // relative flip of the two sides when `oriented`). Returns
+                    // per local region its global root (a global region id) and
+                    // flip relative to the root, and per root its lowest global
+                    // face.
+                    struct Joined {
+                        std::vector<long long> root;
+                        std::vector<char> parity;
+                        std::map<long long, long long> lowest;
+                    };
+                    auto join = [&](const Regions& R, bool oriented) {
+                        const long long nR = static_cast<long long>(R.seed.size());
+                        const std::vector<long long> nRs = parallel::allGather(nR);
+                        long long regOff = 0, nTot = 0;
+                        for (int r = 0; r < static_cast<int>(nRs.size()); ++r) {
+                            if (r < me) regOff += nRs[static_cast<std::size_t>(r)];
+                            nTot += nRs[static_cast<std::size_t>(r)];
+                        }
+                        std::vector<double> send;
+                        for (std::size_t e = 0; e < nPE; ++e) {
+                            if (!coupledE[e]) continue;
+                            for (label jl : edgeFaces[e]) {
+                                const auto j = static_cast<std::size_t>(jl);
+                                if (R.of[j] == -1) continue;
+                                send.insert(send.end(), ekey[e].begin(), ekey[e].end());
+                                send.push_back(static_cast<double>(regOff + R.of[j]));
+                                send.push_back(
+                                    static_cast<double>(R.rel[j] ^ backward(j, static_cast<label>(e)) ^ canonSwap[e]));
+                            }
+                        }
+                        std::vector<double> lows;
+                        for (long long r = 0; r < nR; ++r) {
+                            lows.push_back(static_cast<double>(regOff + r));
+                            lows.push_back(static_cast<double>(faceOff + R.seed[static_cast<std::size_t>(r)]));
+                        }
+                        const std::vector<double> all = parallel::allGathervOf(send);
+                        const std::vector<double> allLows = parallel::allGathervOf(lows);
+                        std::vector<long long> par(static_cast<std::size_t>(nTot));
+                        std::vector<char> pp(static_cast<std::size_t>(nTot), 0);  // parity to parent
+                        for (long long r = 0; r < nTot; ++r) par[static_cast<std::size_t>(r)] = r;
+                        std::function<long long(long long, char&)> find = [&](long long x, char& px) {
+                            px = 0;
+                            while (par[static_cast<std::size_t>(x)] != x) {
+                                px = static_cast<char>(px ^ pp[static_cast<std::size_t>(x)]);
+                                x = par[static_cast<std::size_t>(x)];
+                            }
+                            return x;
+                        };
+                        std::map<std::array<double, 6>, std::vector<std::pair<long long, char> > > byEdge;
+                        for (std::size_t i = 0; i + 8 <= all.size(); i += 8)
+                            byEdge[{all[i], all[i + 1], all[i + 2], all[i + 3], all[i + 4], all[i + 5]}].emplace_back(
+                                static_cast<long long>(all[i + 6]), static_cast<char>(all[i + 7] != 0));
+                        for (const auto& [k, v] : byEdge)
+                            for (std::size_t a = 1; a < v.size(); ++a) {
+                                char pa, pb;
+                                const long long ra = find(v[0].first, pa), rb = find(v[a].first, pb);
+                                // the sides' statuses differ by t0 ^ ta ^ 1
+                                const char want = oriented ? static_cast<char>(v[0].second ^ v[a].second ^ 1) : 0;
+                                if (ra == rb) {
+                                    if (oriented && static_cast<char>(pa ^ pb) != want)
+                                        io::refuse(kTool,
+                                                   "-parallel: free-standing faceZone faces that cannot be oriented "
+                                                   "consistently");
+                                    continue;
+                                }
+                                const long long lo = std::min(ra, rb), hi = std::max(ra, rb);
+                                par[static_cast<std::size_t>(hi)] = lo;
+                                pp[static_cast<std::size_t>(hi)] = static_cast<char>(pa ^ pb ^ want);
+                            }
+                        Joined J;
+                        for (std::size_t i = 0; i + 2 <= allLows.size(); i += 2) {
+                            char px;
+                            const long long r = find(static_cast<long long>(allLows[i]), px);
+                            const long long lf = static_cast<long long>(allLows[i + 1]);
+                            auto it = J.lowest.find(r);
+                            if (it == J.lowest.end() || lf < it->second) J.lowest[r] = lf;
+                        }
+                        for (long long r = 0; r < nR; ++r) {
+                            char px;
+                            J.root.push_back(find(regOff + r, px));
+                            J.parity.push_back(px);
+                        }
+                        // the root's flip relative to the region holding the
+                        // lowest face (whose own flip there is 0)
+                        std::map<long long, char> lowParity;
+                        for (std::size_t i = 0; i + 2 <= allLows.size(); i += 2) {
+                            char px;
+                            const long long r = find(static_cast<long long>(allLows[i]), px);
+                            if (static_cast<long long>(allLows[i + 1]) == J.lowest[r]) lowParity[r] = px;
+                        }
+                        for (long long r = 0; r < nR; ++r)
+                            J.parity[static_cast<std::size_t>(r)] = static_cast<char>(
+                                J.parity[static_cast<std::size_t>(r)] ^ lowParity[J.root[static_cast<std::size_t>(r)]]);
+                        return J;
+                    };
+                    // markPatchZones
+                    const Regions zr = walk(false);
+                    const Joined zj = join(zr, false);
+                    std::map<long long, label> zoneOfRoot;
+                    {
+                        std::vector<std::pair<long long, long long> > byLow;
+                        for (const auto& [r, lf] : zj.lowest) byLow.emplace_back(lf, r);
+                        std::sort(byLow.begin(), byLow.end());
+                        for (std::size_t z = 0; z < byLow.size(); ++z)
+                            zoneOfRoot[byLow[z].second] = static_cast<label>(z);
+                    }
+                    const label nFsZones = static_cast<label>(zoneOfRoot.size());
+                    std::vector<label> fsZone(nPF);
+                    for (std::size_t i = 0; i < nPF; ++i)
+                        fsZone[i] = zoneOfRoot.at(zj.root[static_cast<std::size_t>(zr.of[i])]);
+                    // consistentOrientation
+                    const Regions orr = walk(true);
+                    const Joined oj = join(orr, true);
+                    auto orient = [&](const std::vector<label>& zoneCount) {
+                        std::cout << "Protected from visiting " << nProtected << " non-manifold edges\n\n";
+                        std::vector<char> flip(nPF, 0);
+                        for (std::size_t i = 0; i < nPF; ++i) {
+                            if (!master[i]) continue;
+                            const auto r = static_cast<std::size_t>(orr.of[i]);
+                            const char seedFlip =
+                                zoneCount[static_cast<std::size_t>(fsZone[i])] < 0 ? char(1) : char(0);
+                            flip[i] = static_cast<char>(seedFlip ^ oj.parity[r] ^ orr.rel[i]);
+                        }
+                        std::vector<label> nb(static_cast<std::size_t>(mesh.nFaces() - nInt), 0);
+                        for (std::size_t i = 0; i < nPF; ++i)
+                            if (fsFaces[i] >= nInt) nb[static_cast<std::size_t>(fsFaces[i] - nInt)] = flip[i] ? 2 : 1;
+                        snappy_par::swapBoundaryFaceList(mesh, nb);
+                        for (std::size_t i = 0; i < nPF; ++i) {
+                            if (master[i]) continue;
+                            const label v = nb[static_cast<std::size_t>(fsFaces[i] - nInt)];
+                            if (v == 0)
+                                throw std::runtime_error("snappyHexMesh -parallel: free-standing face not synced");
+                            flip[i] = v == 1 ? 1 : 0;
+                        }
+                        for (std::size_t i = 0; i < nPF; ++i) meshFlip[static_cast<std::size_t>(fsFaces[i])] = flip[i];
+                    };
+                    std::vector<label> zoneCount(static_cast<std::size_t>(nFsZones), 0);
+                    orient(zoneCount);
+                    for (std::size_t i = 0; i < nPF; ++i) {
+                        if (!master[i]) continue;
+                        const std::size_t f = static_cast<std::size_t>(fsFaces[i]);
+                        const bool pos = !posOrientation.empty() && posOrientation[f];
+                        zoneCount[static_cast<std::size_t>(fsZone[i])] +=
+                            pos == static_cast<bool>(meshFlip[f]) ? -1 : 1;
+                    }
+                    {
+                        const std::vector<label> all = parallel::allGathervOf(zoneCount);
+                        std::fill(zoneCount.begin(), zoneCount.end(), 0);
+                        for (std::size_t i = 0; i < all.size(); ++i)
+                            zoneCount[i % static_cast<std::size_t>(nFsZones)] += all[i];
+                    }
+                    std::cout << "Split " << nAll << " free-standing zone faces into " << nFsZones
+                              << " disconnected regions with size (negative denotes wrong orientation) :\n";
+                    for (label z = 0; z < nFsZones; ++z)
+                        std::cout << "    " << z << "\t" << zoneCount[static_cast<std::size_t>(z)] << "\n";
+                    std::cout << "\n";
+                    orient(zoneCount);
+                };
                 // Free-standing zone faces (same zone on both sides; -1 across
                 // uncoupled boundaries) get a geometric orientation: connected
                 // regions (through edges used by at most two of them), each made
@@ -12181,7 +15047,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     for (label f = 0; f < nF; ++f)
                         if (faceToZone[static_cast<std::size_t>(f)] != -1 && zoneOf(f) == neiZoneOf(f))
                             fsFaces.push_back(f);
-                    if (!fsFaces.empty()) {
+                    if (snappy_par::on()) {
+                        freeStandingParallel(fsFaces, meshFlip);
+                    } else if (!fsFaces.empty()) {
                         std::cout << "Detected " << fsFaces.size() << " free-standing zone faces\n";
                         // PrimitivePatch edges: per face its edges (f[k], f[k+1]);
                         // edgeFaces ascending.
@@ -12320,14 +15188,18 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     std::cout << "CellZones:\n";
                     for (std::size_t z = 0; z < st.extras.cellZones.size(); ++z)
                         std::cout << "    " << st.extras.cellZones[z].name << "\tsize:"
-                                  << std::count(st.cellZone.begin(), st.cellZone.end(), static_cast<label>(z)) << "\n";
+                                  << snappy_par::sum(
+                                         std::count(st.cellZone.begin(), st.cellZone.end(), static_cast<label>(z)))
+                                  << "\n";
                     std::cout << "\n";
                 }
                 if (!st.extras.faceZones.empty()) {
                     std::cout << "FaceZones:\n";
                     for (std::size_t z = 0; z < st.extras.faceZones.size(); ++z)
                         std::cout << "    " << st.extras.faceZones[z].name << "\tsize:"
-                                  << std::count(st.faceZone.begin(), st.faceZone.end(), static_cast<label>(z)) << "\n";
+                                  << snappy_par::sum(
+                                         std::count(st.faceZone.begin(), st.faceZone.end(), static_cast<label>(z)))
+                                  << "\n";
                     std::cout << "\n";
                 }
                 edgeTest(0);
@@ -12335,7 +15207,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (const std::string& fz : newZoneOrder.keys()) names.emplace_back(fz, newZoneSlave[fz]);
                 addFaceZonePatches(names);
             }
-        }  // wantRefine
+        };
 
         // meshRefinement::dupNonManifoldPoints (localPointRegion +
         // duplicatePoints): a boundary point whose cells fall apart into
@@ -12367,6 +15239,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         candidatePoint[static_cast<std::size_t>(mesh.face(f)[k])] = 1;
                 }
             }
+            const bool par = snappy_par::on();
+            label cellOffset = 0;
+            if (par) {
+                // (syncPointList orEqOp; regions are global cell numbers)
+                std::vector<label> cp(candidatePoint.begin(), candidatePoint.end());
+                snappy_par::syncPointMax(mesh, cp);
+                for (std::size_t p = 0; p < cp.size(); ++p) candidatePoint[p] = static_cast<char>(cp[p] != 0);
+                const std::vector<long long> nc = parallel::allGather(static_cast<long long>(mesh.nCells));
+                for (int r = 0; r < snappy_par::state().rank; ++r)
+                    cellOffset += static_cast<label>(nc[static_cast<std::size_t>(r)]);
+            }
             std::vector<label> candFaces, candCellsIns;
             std::vector<char> cellSeen(static_cast<std::size_t>(mesh.nCells), 0);
             for (label f = 0; f < mesh.nFaces(); ++f) {
@@ -12388,7 +15271,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             for (label f : candFaces) {
                 const label own = mesh.owner[static_cast<std::size_t>(f)];
                 const label v = f < nInt ? std::min(own, mesh.neighbour[static_cast<std::size_t>(f)]) : own;
-                minRegion[static_cast<std::size_t>(f)].assign(static_cast<std::size_t>(mesh.faceSize(f)), v);
+                minRegion[static_cast<std::size_t>(f)].assign(static_cast<std::size_t>(mesh.faceSize(f)),
+                                                              v + cellOffset);
             }
             for (;;) {
                 label nChanged = 0;
@@ -12418,7 +15302,40 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         }
                     }
                 }
-                if (nChanged == 0) break;
+                if (par ? !snappy_par::any(nChanged != 0) : nChanged == 0) break;
+                if (par) {
+                    // syncBoundaryFaceList minEqOpFace across the processor
+                    // faces (the face across walked in reverse from point 0).
+                    std::vector<std::vector<double> > send(mesh.patches.size());
+                    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                        if (snappy_par::patchNeighbour(mesh, pi) < 0) continue;
+                        const Patch& pt = mesh.patches[pi];
+                        for (label f = pt.start; f < pt.start + pt.size; ++f) {
+                            const auto& mr = minRegion[static_cast<std::size_t>(f)];
+                            send[pi].push_back(static_cast<double>(mr.size()));
+                            for (label v : mr) send[pi].push_back(static_cast<double>(v));
+                        }
+                    }
+                    const auto recv = snappy_par::swapPatchData(mesh, send);
+                    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                        if (snappy_par::patchNeighbour(mesh, pi) < 0) continue;
+                        const Patch& pt = mesh.patches[pi];
+                        std::size_t at = 0;
+                        for (label f = pt.start; f < pt.start + pt.size; ++f) {
+                            if (at >= recv[pi].size()) fatal("internal: processor faces do not match");
+                            const auto n = static_cast<std::size_t>(recv[pi][at]);
+                            auto& x = minRegion[static_cast<std::size_t>(f)];
+                            if (!x.empty() && n == x.size()) {
+                                std::size_t j = 0;
+                                for (std::size_t i = 0; i < x.size(); ++i) {
+                                    x[i] = std::min(x[i], static_cast<label>(recv[pi][at + 1 + j]));
+                                    j = j == 0 ? n - 1 : j - 1;
+                                }
+                            }
+                            at += 1 + n;
+                        }
+                    }
+                }
                 // Baffles treated as connected: minEqOpFace (y walked in
                 // reverse from its first point), then the second face takes
                 // the first's list as it is (v1912).
@@ -12471,9 +15388,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     if (meshPointMap.count(mesh.face(f)[k])) faceMap.insert(f);
             }
             if (given) {
-                std::cout << "dupNonManifoldPoints : Found : " << pointRegions.size() << " non-manifold points (out of "
-                          << mesh.nPoints() << ")\n";
-                if (pointRegions.empty()) return;
+                std::cout << "dupNonManifoldPoints : Found : " << gsum(static_cast<label>(pointRegions.size()))
+                          << " non-manifold points (out of " << gsum(mesh.nPoints()) << ")\n";
+                if (par ? !snappy_par::any(!pointRegions.empty()) : pointRegions.empty()) return;
             }
             // duplicatePoints::setRefinement
             const label nP = mesh.nPoints();
@@ -12534,19 +15451,34 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             if (reverseFaceMapOut) *reverseFaceMapOut = r.reverseFaceMap;
             applyChange(r, {}, false);
         };
-        if (wantRefine) {
+        auto snapProblemStage = [&]() {
             std::cout << "\nHandling cells with snap problems\n---------------------------------\n\n";
             baffleAndSplit(handleSnapProblems);
             mergeFreeStanding();
             {
-                const label nNonManifold = nonManifoldPoints(mesh, quality::cellFaces(mesh));
-                std::cout << "dupNonManifoldPoints : Found : " << nNonManifold << " non-manifold points (out of "
-                          << mesh.nPoints() << ")\n";
+                label nNonManifold = 0;
+                if (snappy_par::on()) {
+                    // localPointRegion across the processors (the candidate
+                    // points: those of the non-processor boundary faces).
+                    std::vector<char> cand(static_cast<std::size_t>(mesh.nPoints()), 0);
+                    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                        if (snappy_par::patchNeighbour(mesh, pi) >= 0) continue;
+                        const Patch& pt = mesh.patches[pi];
+                        for (label f = pt.start; f < pt.start + pt.size; ++f)
+                            for (label k = 0; k < mesh.faceSize(f); ++k)
+                                cand[static_cast<std::size_t>(mesh.face(f)[k])] = 1;
+                    }
+                    dupNonManifoldPoints(&cand);
+                } else {
+                    nNonManifold = nonManifoldPoints(mesh, quality::cellFaces(mesh));
+                    std::cout << "dupNonManifoldPoints : Found : " << nNonManifold << " non-manifold points (out of "
+                              << mesh.nPoints() << ")\n";
+                }
                 if (nNonManifold > 0)
                     dupNonManifoldPoints();
                 else if (of13)
                     updateIntersections({});  // OpenFOAM 13 changes the unchanged mesh
-                const std::size_t nCouples = duplicateFaces(mesh).size();
+                const label nCouples = gsum(static_cast<label>(duplicateFaces(mesh).size()));
                 std::cout << "Detected unsplittable baffles : " << nCouples << "\n";
                 if (nCouples > 0) {
                     // Merge the baffles left after the point duplication, then
@@ -12556,7 +15488,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     std::cout << "Merged free-standing baffles in = " << timer.increment() << " s.\n";
                 }
             }
-        }  // wantRefine
+        };
 
         // meshRefinement::mergePatchFacesUndo + mergeEdgesUndo (after
         // castellation with cos 45, after snapping with the feature cos).
@@ -12571,12 +15503,44 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             // motionSmoother::checkMesh of an undo iteration: faces in error.
             auto undoCheck = [&](label iteration, std::vector<char>& wrong) {
                 std::cout << "\nUndo iteration " << iteration << "\n----------------\n";
-                const MeshGeometry g = computeGeometry(mesh);
+                const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                const MeshGeometry& g = *gP_;
                 const auto cells = quality::cellFaces(mesh);
                 std::vector<label> all(static_cast<std::size_t>(mesh.nFaces()));
                 std::iota(all.begin(), all.end(), 0);
                 std::string log;
-                const label nErrors = quality::checkMesh(mesh, g, cells, qc, all, {}, wrong, log);
+                label nErrors = 0;
+                if (snappy_par::on()) {
+                    // (processor faces checked against the cell across)
+                    const label nInt = mesh.nInternalFaces();
+                    quality::CoupledFaces cf;
+                    cf.coupled.assign(static_cast<std::size_t>(mesh.nFaces()), 0);
+                    cf.neiCc.assign(static_cast<std::size_t>(mesh.nFaces()), Vec3{});
+                    cf.neiVol.assign(static_cast<std::size_t>(mesh.nFaces()), 0.0);
+                    std::vector<Vec3> bCc(static_cast<std::size_t>(mesh.nFaces() - nInt));
+                    std::vector<double> bVol(bCc.size());
+                    for (label f = nInt; f < mesh.nFaces(); ++f) {
+                        const label o = mesh.owner[static_cast<std::size_t>(f)];
+                        bCc[static_cast<std::size_t>(f - nInt)] = g.cellCentres[static_cast<std::size_t>(o)];
+                        bVol[static_cast<std::size_t>(f - nInt)] = g.cellVolumes[static_cast<std::size_t>(o)];
+                    }
+                    snappy_par::swapBoundaryFaceList(mesh, bCc);
+                    snappy_par::swapBoundaryFaceList(mesh, bVol);
+                    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                        if (snappy_par::patchNeighbour(mesh, pi) < 0) continue;
+                        const Patch& pt = mesh.patches[pi];
+                        for (label f = pt.start; f < pt.start + pt.size; ++f) {
+                            cf.coupled[static_cast<std::size_t>(f)] = 1;
+                            cf.neiCc[static_cast<std::size_t>(f)] = bCc[static_cast<std::size_t>(f - nInt)];
+                            cf.neiVol[static_cast<std::size_t>(f)] = bVol[static_cast<std::size_t>(f - nInt)];
+                        }
+                    }
+                    quality::Controls pc = qc;
+                    pc.sum = &snappy_par::sum;
+                    nErrors = gsum(quality::checkMesh(mesh, g, cells, pc, all, {}, wrong, log, nullptr, true, &cf));
+                } else {
+                    nErrors = quality::checkMesh(mesh, g, cells, qc, all, {}, wrong, log);
+                }
                 std::cout << log;
                 return nErrors;
             };
@@ -12609,6 +15573,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         for (label g : cells[static_cast<std::size_t>(m.neighbour[static_cast<std::size_t>(f)])])
                             sel[static_cast<std::size_t>(g)] = 1;
                 }
+                // (syncFaceList orEqOp)
+                snappy_par::syncFaceList(m, sel, [](char& a, char b) { a = static_cast<char>(a || b); });
                 std::vector<label> out;
                 for (label f = 0; f < m.nFaces(); ++f)
                     if (sel[static_cast<std::size_t>(f)]) out.push_back(f);
@@ -12673,7 +15639,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     inserted = std::move(uniq);
                 }
                 const std::vector<label> boundaryCells = labelHashSetOrder(inserted, mesh.nFaces() - nInt);
-                const MeshGeometry g = computeGeometry(mesh);
+                const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                const MeshGeometry& g = *gP_;
                 const auto cells = quality::cellFaces(mesh);
                 const auto edgeNo = foamEdgeNumbers(mesh);
                 auto unit = [](const Vec3& a) {
@@ -12820,8 +15787,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         if (allSets[setI].size() == 4 && compactI != setI) allSets[compactI++] = allSets[setI];
                     allSets.resize(compactI);
                 }
-                std::cout << "Merging " << allSets.size() << " sets of faces.\n\n";
-                if (allSets.empty()) {
+                std::cout << "Merging " << gsum(static_cast<label>(allSets.size())) << " sets of faces.\n\n";
+                if (gsum(static_cast<label>(allSets.size())) == 0) {
                     if (!mergeSize4) std::cout << "No faces merged ...\n";
                 } else {
                     // combineFaces::setRefinement: the master (first) face
@@ -12853,6 +15820,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     std::vector<Vec3> savedPoints;
                     std::vector<label> savedLevel;
                     std::vector<label> meshToSaved(static_cast<std::size_t>(mesh.nPoints()), -1);
+                    // (syncPointList plusEqOp: a point some processor still
+                    // uses stays)
+                    if (snappy_par::on()) {
+                        std::vector<label> used(nPointFaces.size());
+                        for (std::size_t p = 0; p < used.size(); ++p) used[p] = nPointFaces[p] != 0 ? 1 : 0;
+                        snappy_par::syncPointMax(mesh, used);
+                        for (std::size_t p = 0; p < used.size(); ++p)
+                            if (used[p]) nPointFaces[p] = std::max<label>(nPointFaces[p], 1);
+                    }
                     {
                         const std::vector<label> lv = curPointLevel();
                         for (std::size_t p = 0; p < pointRemoved.size(); ++p)
@@ -12901,8 +15877,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     break;
                                 }
                         }
-                        std::cout << "Masters that need to be restored:" << restoreSets.size() << "\n";
-                        if (restoreSets.empty()) break;
+                        // (nRestore summed: every rank goes on, combineFaces::
+                        // setUnrefinement itself is local)
+                        const label nRestore = gsum(static_cast<label>(restoreSets.size()));
+                        std::cout << "Masters that need to be restored:" << nRestore << "\n";
+                        if (nRestore == 0) break;
                         // combineFaces::setUnrefinement: the saved points come
                         // back (first use first), the master face gets its
                         // old points, the other faces are added after it.
@@ -12960,7 +15939,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                          "- make an angle with a cosine of more than "
                       << out.num(minCos) << ".\n\n";
             std::vector<char> canDelete;
-            const label nRemove = straightEdgePoints(mesh, minCos, &canDelete);
+            const label nRemoveLocal = straightEdgePoints(mesh, minCos, &canDelete);
+            const label nRemove = gsum(nRemoveLocal);
             if (nRemove > 0) {
                 std::cout << "Removing " << nRemove << " straight edge points ...\n\n";
                 // removePoints::setRefinement (undoable): the points go, the
@@ -12987,7 +15967,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     }
                 }
                 pointRestored.assign(savedPoints.size(), 0);
-                std::vector<label> savedFaceLabels = labelHashSetOrder(inserted, 4 * nRemove);
+                std::vector<label> savedFaceLabels = labelHashSetOrder(inserted, 4 * nRemoveLocal);
                 std::vector<std::vector<label> > savedFaces;
                 std::vector<TopoFace> faces = topoFaces(mesh);
                 for (label f : savedFaceLabels) {
@@ -13037,6 +16017,56 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 inSet[static_cast<std::size_t>(-p - 1)] = 1;
                                 ins.push_back(-p - 1);
                             }
+                    }
+                    if (snappy_par::on()) {
+                        // (getUnrefimentSet: the restored vertices of the
+                        // saved processor faces swapped with the neighbour,
+                        // faceEqOp<bool, orEqOp>: vertex j <-> (n-j)%n)
+                        std::vector<label> savedOf(static_cast<std::size_t>(mesh.nFaces()), -1);
+                        for (std::size_t si = 0; si < savedFaceLabels.size(); ++si)
+                            savedOf[static_cast<std::size_t>(savedFaceLabels[si])] = static_cast<label>(si);
+                        std::vector<std::vector<double> > send(mesh.patches.size());
+                        for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                            if (snappy_par::patchNeighbour(mesh, pi) < 0) continue;
+                            const Patch& pt = mesh.patches[pi];
+                            for (label i = 0; i < pt.size; ++i) {
+                                const label si = savedOf[static_cast<std::size_t>(pt.start + i)];
+                                if (si < 0) continue;
+                                const auto& sf = savedFaces[static_cast<std::size_t>(si)];
+                                send[pi].push_back(double(i));
+                                send[pi].push_back(double(sf.size()));
+                                for (label q : sf)
+                                    send[pi].push_back(q < 0 && inSet[static_cast<std::size_t>(-q - 1)] ? 1.0 : 0.0);
+                            }
+                        }
+                        const auto recv = snappy_par::swapPatchData(mesh, send);
+                        std::vector<char> restoreV;
+                        for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                            if (snappy_par::patchNeighbour(mesh, pi) < 0) continue;
+                            const Patch& pt = mesh.patches[pi];
+                            const std::vector<double>& r = recv[pi];
+                            for (std::size_t at = 0; at < r.size();) {
+                                const label i = static_cast<label>(r[at]);
+                                const std::size_t nv = static_cast<std::size_t>(r[at + 1]);
+                                at += 2;
+                                const label si = savedOf[static_cast<std::size_t>(pt.start + i)];
+                                if (si >= 0) {
+                                    const auto& sf = savedFaces[static_cast<std::size_t>(si)];
+                                    if (sf.size() != nv) fatal("-parallel: saved processor faces of different sizes");
+                                    for (std::size_t fp = 0; fp < nv; ++fp) {
+                                        if (r[at + (nv - fp) % nv] == 0.0) continue;
+                                        const label q = sf[fp];
+                                        if (q >= 0)
+                                            fatal("-parallel: the neighbour restores a vertex not removed here");
+                                        if (!inSet[static_cast<std::size_t>(-q - 1)]) {
+                                            inSet[static_cast<std::size_t>(-q - 1)] = 1;
+                                            ins.push_back(-q - 1);
+                                        }
+                                    }
+                                }
+                                at += nv;
+                            }
+                        }
                     }
                     const std::vector<label> localPoints = labelHashSetOrder(ins, static_cast<label>(undoFaces.size()));
                     std::vector<label> added(savedPoints.size(), -1);
@@ -13098,16 +16128,19 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     std::vector<char> wrong;
                     const label nErrors = undoCheck(iteration, wrong);
                     if (nErrors == 0) break;
-                    std::vector<char> isSaved(static_cast<std::size_t>(mesh.nFaces()), 0);
-                    for (label f : savedFaceLabels) isSaved[static_cast<std::size_t>(f)] = 1;
+                    // (collectFaces: syncFaceList orEqOp, the count summed)
+                    std::vector<char> isSel(static_cast<std::size_t>(mesh.nFaces()), 0);
+                    for (label f : savedFaceLabels)
+                        if (wrong[static_cast<std::size_t>(f)]) isSel[static_cast<std::size_t>(f)] = 1;
+                    snappy_par::syncFaceList(mesh, isSel, [](char& a, char b) { a = static_cast<char>(a || b); });
                     std::vector<label> masterErrorFaces;
                     for (label f = 0; f < mesh.nFaces(); ++f)
-                        if (isSaved[static_cast<std::size_t>(f)] && wrong[static_cast<std::size_t>(f)])
-                            masterErrorFaces.push_back(f);
-                    std::cout << "Detected " << masterErrorFaces.size()
+                        if (isSel[static_cast<std::size_t>(f)]) masterErrorFaces.push_back(f);
+                    const label nMasterErrors = snappy_par::sum(static_cast<label>(masterErrorFaces.size()));
+                    std::cout << "Detected " << nMasterErrors
                               << " error faces on boundaries that have been merged. These will be restored to their "
                                  "original faces.\n\n";
-                    if (masterErrorFaces.empty()) {
+                    if (nMasterErrors == 0) {
                         std::cout << "Detected " << nErrors
                                   << " error faces in mesh. Restoring neighbours of faces in error.\n\n";
                         std::vector<label> errorFaces;
@@ -13126,44 +16159,45 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // meshes with faceZones): zone faces with both an open edge and a
         // non-manifold edge (counted over the zone faces) leave their zone,
         // until none does.
-        if (wantRefine && handleSnapProblems && bufferMesh && !st.extras.faceZones.empty()) {
-            std::cout << "\nErode non-manifold zone faces\n-----------------------------\n\n";
-            label nChanged = 0;
-            while (true) {
-                std::vector<label> zoneFaces;
-                for (label f = 0; f < mesh.nFaces(); ++f)
-                    if (st.faceZone[static_cast<std::size_t>(f)] >= 0) zoneFaces.push_back(f);
-                std::map<std::pair<label, label>, label> edgeCount;
-                auto forEdges = [&](label f, const std::function<void(const std::pair<label, label>&)>& fn) {
-                    const label n = mesh.faceSize(f);
-                    const label* v = mesh.face(f);
-                    for (label k = 0; k < n; ++k) fn({std::min(v[k], v[(k + 1) % n]), std::max(v[k], v[(k + 1) % n])});
-                };
-                for (label f : zoneFaces) forEdges(f, [&](const auto& e) { ++edgeCount[e]; });
-                std::vector<label> eroded;
-                for (label f : zoneFaces) {
-                    label nOpen = 0, nNonManif = 0;
-                    forEdges(f, [&](const auto& e) {
-                        const label c = edgeCount[e];
-                        if (c == 1)
-                            ++nOpen;
-                        else if (c > 2)
-                            ++nNonManif;
-                    });
-                    if (nNonManif > 0 && nOpen > 0) eroded.push_back(f);
+        auto erodeZoneFacesStage = [&]() {
+            if (wantRefine && handleSnapProblems && bufferMesh && !st.extras.faceZones.empty()) {
+                std::cout << "\nErode non-manifold zone faces\n-----------------------------\n\n";
+                label nChanged = 0;
+                while (true) {
+                    std::vector<label> zoneFaces;
+                    for (label f = 0; f < mesh.nFaces(); ++f)
+                        if (st.faceZone[static_cast<std::size_t>(f)] >= 0) zoneFaces.push_back(f);
+                    std::map<std::pair<label, label>, label> edgeCount;
+                    auto forEdges = [&](label f, const std::function<void(const std::pair<label, label>&)>& fn) {
+                        const label n = mesh.faceSize(f);
+                        const label* v = mesh.face(f);
+                        for (label k = 0; k < n; ++k)
+                            fn({std::min(v[k], v[(k + 1) % n]), std::max(v[k], v[(k + 1) % n])});
+                    };
+                    for (label f : zoneFaces) forEdges(f, [&](const auto& e) { ++edgeCount[e]; });
+                    std::vector<label> eroded;
+                    for (label f : zoneFaces) {
+                        label nOpen = 0, nNonManif = 0;
+                        forEdges(f, [&](const auto& e) {
+                            const label c = edgeCount[e];
+                            if (c == 1)
+                                ++nOpen;
+                            else if (c > 2)
+                                ++nNonManif;
+                        });
+                        if (nNonManif > 0 && nOpen > 0) eroded.push_back(f);
+                    }
+                    if (eroded.empty()) break;
+                    for (label f : eroded) {
+                        st.faceZone[static_cast<std::size_t>(f)] = -1;
+                        st.faceFlip[static_cast<std::size_t>(f)] = 0;
+                    }
+                    nChanged += static_cast<label>(eroded.size());
                 }
-                if (eroded.empty()) break;
-                for (label f : eroded) {
-                    st.faceZone[static_cast<std::size_t>(f)] = -1;
-                    st.faceFlip[static_cast<std::size_t>(f)] = 0;
-                }
-                nChanged += static_cast<label>(eroded.size());
+                std::cout << "Eroded " << nChanged << " free-standing zone faces in = " << timer.increment() << " s.\n";
             }
-            std::cout << "Eroded " << nChanged << " free-standing zone faces in = " << timer.increment() << " s.\n";
-        }
+        };
         // mergePatchFaces only when preparing for snapping.
-        if (wantRefine && handleSnapProblems)
-            mergeFacesAndEdges(std::cos(45.0 * 3.14159265358979323846 / 180.0), true, nullptr, !mergePatchFacesOn);
 
         // Remove patches without faces (after snapping when snapping).
         auto removeEmptyPatches = [&]() {
@@ -13186,7 +16220,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                                                   "internal"};
             std::string removedLog;
             for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
-                if (mesh.patches[p].size > 0 || (of13 && constraintTypes.count(mesh.patches[p].type))) {
+                // (-parallel: fvMeshTools::removeEmptyPatches, the
+                // non-processor patches by their global size)
+                const label size = snappy_par::on() && snappy_par::patchNeighbour(mesh, p) < 0
+                                       ? gsum(mesh.patches[p].size)
+                                       : mesh.patches[p].size;
+                if (size > 0 || (of13 && constraintTypes.count(mesh.patches[p].type))) {
                     keptPatches.push_back(mesh.patches[p]);
                     keptInfo.push_back(st.extras.patches[p]);
                 } else {
@@ -13198,7 +16237,6 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             mesh.patches = keptPatches;
             st.extras.patches = keptInfo;
         };
-        if (wantRefine && !keepPatches && !wantSnap && !wantLayers) removeEmptyPatches();
 
         // ------------------------------------------------------------ write
         double timeValue = control.startTime;
@@ -13237,6 +16275,16 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     os.precision(control.writePrecision);
                     os << "uniform " << vals[0] << ";\n";
                     r = os.str();
+                } else if (fo.binary && vals.empty()) {
+                    // (binary: an empty list is its size alone)
+                    r = "nonuniform List<scalar> 0;\n";
+                } else if (!fo.binary && vals.size() <= 10) {
+                    // (short lists on the keyword's line, 0() for a patch
+                    // with no faces on this processor)
+                    r = "nonuniform List<scalar> ";
+                    io::appendScalarList(r, vals.data(), vals.size(), 1, fo);
+                    while (!r.empty() && r.back() == '\n') r.pop_back();
+                    r += ";\n";
                 } else {
                     r = "nonuniform List<scalar> \n";
                     io::appendScalarList(r, vals.data(), vals.size(), 1, fo);
@@ -13261,23 +16309,31 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                      (constraint.count(pt.type) ? pt.type : std::string(defaultType)) + ";\n";
                 if (patchValues && !constraint.count(pt.type))
                     t += "        value           " + valueText((*patchValues)[pi]);
+                // (-parallel: the processor patches' values as constructed,
+                // never evaluated)
+                else if (pt.type == "processor" && std::string(cls) == "volScalarField")
+                    t += "        value           uniform 0;\n";
                 t += "    }\n";
             }
             t += "}\n";
             t += io::fileFooter();
-            io::writeFileContents((root / tdir / name).string(), t, fo.compress);
+            io::writeFileContents((meshRoot / tdir / name).string(), t, fo.compress);
         };
         auto writeMesh = [&](const std::string& msg) {
             CpuTimer writeTimer;
             printMeshInfo(msg);
             const std::string tname = overwrite ? "constant" : io::timeName(timeValue, control);
             std::cout << "Writing mesh to time " << tname << "\n";
-            outDir = overwrite ? meshDir : root / tname / "polyMesh";
+            outDir = overwrite ? meshDir : meshRoot / tname / "polyMesh";
             location0 = (fs::path(tname) / "polyMesh").string();
             listsToZones(st);
             st.extras.topoChangeNote = of13;  // OpenFOAM 13 note after its topology changes
             io::WriteOptions wo = control.writeOptions();
             wo.pointsMinPrecision = 0;
+            // processorMeshes::removeFiles (the mesh's faces instance)
+            for (const char* a : {"procAddressing", "pointProcAddressing", "faceProcAddressing", "cellProcAddressing",
+                                  "boundaryProcAddressing"})
+                fs::remove(outDir / a);
             if (!keepSets) fs::remove_all(outDir / "sets");
             fs::create_directories(outDir);
             io::writePolyMesh(mesh, outDir.string(), wo, &st.extras, location0);
@@ -13287,7 +16343,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 tetBaseMesh->faceOffsets == mesh.faceOffsets && tetBaseMesh->faceVertices == mesh.faceVertices &&
                 tetBaseMesh->owner == mesh.owner && tetBaseMesh->neighbour == mesh.neighbour)
                 writeLabelList(outDir / "tetBasePtIs", "labelList", location0, "tetBasePtIs",
-                               functionObjects::tetBasePointsOF13(mesh, computeGeometry(mesh)), wo);
+                               functionObjects::tetBasePointsOF13(mesh, *fvGeometryP(mesh)), wo);
             for (const char* z : {"cellZones", "faceZones", "pointZones"})
                 if (!of13 && !fs::exists(outDir / z)) {
                     const std::string key = std::string(z) == "cellZones"   ? "cellLabels"
@@ -13315,7 +16371,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             // the current time.
             if (writeLevels) {
                 const std::string tdir = io::timeName(overwrite ? control.startTime : timeValue, control);
-                fs::create_directories(root / tdir);
+                fs::create_directories(meshRoot / tdir);
                 auto writeLevelField = [&](const char* cls, const char* name, const std::vector<label>& lv,
                                            const char* defaultType) {
                     writeScalarField(tdir, cls, name, std::vector<double>(lv.begin(), lv.end()), defaultType, nullptr);
@@ -13336,10 +16392,6 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::cout << "Wrote mesh in = " << writeTimer.increment() << " s.\n";
             timer.increment();
         };
-        if (wantRefine) {
-            writeMesh("Refined mesh");
-            std::cout << "Mesh refined in = " << stageTimer.increment() << " s.\n";
-        }  // wantRefine
         // ------------------------------------------------------------ snap
         // snappySnapDriver::doSnap without feature snapping (motionSmoother
         // with fixedValue displacement on the meshed patches and slip on the
@@ -13371,8 +16423,26 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     neiPatch[static_cast<std::size_t>(f)] = flip ? mp : sp;
                     ++nBaffles[static_cast<std::size_t>(z)];
                 }
+                if (snappy_par::on()) {
+                    // (getZoneFaces also takes the coupled faces; their
+                    // baffles and the later merge back onto the processor
+                    // patch are not ported)
+                    bool onProc = false;
+                    for (const Patch& pt : mesh.patches)
+                        if (pt.type == "processor")
+                            for (label f = pt.start; f < pt.start + pt.size; ++f)
+                                onProc = onProc || st.faceZone[static_cast<std::size_t>(f)] >= 0;
+                    if (snappy_par::any(onProc)) io::refuse(kTool, "-parallel: faceZone faces on processor boundaries");
+                }
                 label nTotal = 0;
                 for (label n : nBaffles) nTotal += n;
+                // (-parallel: the counts summed over the processors; the
+                // baffles themselves stay local)
+                const bool haveLocal = nTotal > 0;
+                if (snappy_par::on() && !of13) {
+                    nTotal = snappy_par::sum(nTotal);
+                    for (label& n : nBaffles) n = snappy_par::sum(n);
+                }
                 if (of13) {
                     // OpenFOAM 13 getZoneBafflePatches: the patches of region
                     // 0 of each named surface; always reports the count.
@@ -13394,7 +16464,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         std::cout << std::setw(30) << st.extras.faceZones[z].name << std::setw(10) << zoneFaceType[z]
                                   << std::setw(10) << nBaffles[z] << "\n";
                     std::cout << "\n";
-                    createBaffles(ownPatch, neiPatch);
+                    if (haveLocal || snappy_par::on()) createBaffles(ownPatch, neiPatch);
                 }
                 std::cout << "Created " << nTotal << " baffles in = " << timer.increment() << " s\n\n\n";
             }
@@ -13484,7 +16554,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                                               "nonuniformTransformCyclic"};
             for (const Patch& pt : mesh.patches)
                 if (kConstraint.count(pt.type) && pt.type != "symmetry" && pt.type != "symmetryPlane" &&
-                    pt.type != "empty" && pt.type != "cyclic" && pt.type != "cyclicSlip" && pt.size > 0)
+                    pt.type != "empty" && pt.type != "cyclic" && pt.type != "cyclicSlip" &&
+                    !(pt.type == "processor" && snappy_par::on()) && pt.size > 0)
                     io::refuse(kTool, "snapping meshes with " + pt.type + " patches");
             // faceZones: every one needs its master/slave patches (zoned
             // refinement surfaces, inter-cellZone faceZones; faceType
@@ -13492,7 +16563,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             zoneMasterPatch.resize(st.extras.faceZones.size(), -1);
             zoneSlavePatch.resize(st.extras.faceZones.size(), -1);
             zoneFaceType.resize(st.extras.faceZones.size(), "internal");
-            for (std::size_t z = 0; z < st.extras.faceZones.size(); ++z)
+            for (std::size_t z = 0; z < st.extras.faceZones.size() && !snapTrial; ++z)
                 if (zoneMasterPatch[z] == -1)
                     io::refuse(kTool, "snapping meshes with faceZones that have no patches (" +
                                           st.extras.faceZones[z].name + ")");
@@ -13500,13 +16571,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             for (std::size_t si = 0; si < surfaces.size(); ++si)
                 (surfaces[si].faceZone.empty() ? unzonedSurfaces : zonedSurfaces).push_back(static_cast<label>(si));
 
-            if (engineOn) {
+            if (engineOn && !snapTrial) {
                 fixedCellLevel = hexPtr->cellLevel();
                 fixedPointLevel = hexPtr->pointLevel();
                 engineOn = false;
             }
 
-            if (!resume) {
+            if (!resume && !snapTrial) {
                 std::cout << "\nMorphing phase\n--------------\n\n";
                 // meshRefinement::createZoneBaffles: every faceZone face becomes
                 // a baffle pair (master patch on the side the zone points away
@@ -13535,7 +16606,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             };
             // meshRefinement::dupNonManifoldBoundaryPoints: points only on
             // faceZones of type boundary get duplicated per side.
-            if (!resume) {
+            if (!resume && !snapTrial) {
                 std::vector<unsigned char> status(static_cast<std::size_t>(mesh.nPoints()), 0);
                 for (label f = 0; f < mesh.nFaces(); ++f) {
                     const label z = st.faceZone[static_cast<std::size_t>(f)];
@@ -13545,6 +16616,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         unsigned char& ps = status[static_cast<std::size_t>(mesh.face(f)[k])];
                         ps = std::max(ps, v);
                     }
+                }
+                if (snappy_par::on()) {
+                    // (syncPointList maxEqOp)
+                    std::vector<label> sv(status.begin(), status.end());
+                    snappy_par::syncPointMax(mesh, sv);
+                    for (std::size_t p = 0; p < sv.size(); ++p) status[p] = static_cast<unsigned char>(sv[p]);
                 }
                 std::vector<char> cand(status.size(), 0);
                 label n = 0;
@@ -13576,13 +16653,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             cand[p] = 1;
                             ++n;
                         }
-                    std::cout << "Duplicating " << n << " points on faceZones of type boundary\n";
+                    std::cout << "Duplicating " << gsum(n) << " points on faceZones of type boundary\n";
                 }
-                if (n > 0) dupNonManifoldPoints(&cand);
+                if (snappy_par::on() && !of13 ? gsum(n) > 0 : n > 0) dupNonManifoldPoints(&cand);
                 if (of13) std::cout << "\n";  // after the duplication's log
             }
-            const std::vector<std::pair<label, label> > internalBaffles = zoneBaffles();
-            if (doFeatures && !resume) std::cout << "Snapping to features in " << nFeatIter << " iterations ...\n";
+            // (The trial snap of the geometric snap-problem detection has no
+            // baffles.)
+            const std::vector<std::pair<label, label> > internalBaffles =
+                snapTrial ? std::vector<std::pair<label, label> >{} : zoneBaffles();
+            if (doFeatures && !resume && !snapTrial)
+                std::cout << "Snapping to features in " << nFeatIter << " iterations ...\n";
 
             // Coupled (cyclic) points: globalMeshData's transforms are those
             // of the mesh as it is now (fixed until the next topology
@@ -13596,13 +16677,19 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             };
             PointCoupling cpl;
             if (!cycPairs.empty()) {
-                const MeshGeometry g0 = computeGeometry(mesh);
+                const std::shared_ptr<const MeshGeometry> g0P_ = fvGeometryP(mesh);
+                const MeshGeometry& g0 = *g0P_;
                 cpl = buildPointCoupling(mesh, [&](std::size_t pi) { return fwdTensor(g0, pi); }, kTool);
             } else {
                 cpl.partner.assign(static_cast<std::size_t>(mesh.nPoints()), -1);
                 cpl.slave.assign(static_cast<std::size_t>(mesh.nPoints()), 0);
             }
-            auto isCoupledPatchType = [](const std::string& t) { return t == "cyclic" || t == "cyclicSlip"; };
+            if (snappy_par::on() && !cycPairs.empty())
+                io::refuse(kTool, "-parallel: snapping meshes with cyclic patches");
+            addProcessorCoupling(cpl, mesh);
+            auto isCoupledPatchType = [](const std::string& t) {
+                return t == "cyclic" || t == "cyclicSlip" || t == "processor";
+            };
             const std::vector<char> isCyclicSlip = cyclicSlipFlags();
 
             // meshedPatches(): the surface patches (not constraint types).
@@ -13652,10 +16739,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             // snappySnapDriver::getZoneSurfacePoints: the patch points on the
             // faces of a zoned surface's faceZone, ascending.
             auto zonePoints = [&](label si) {
-                const label z = surfaces[static_cast<std::size_t>(si)].faceZoneID;
+                const RefSurface& zs = surfaces[static_cast<std::size_t>(si)];
                 std::vector<char> on(nPP, 0);
                 for (label f = 0; f < mesh.nFaces(); ++f) {
-                    if (st.faceZone[static_cast<std::size_t>(f)] != z) continue;
+                    if (!zs.hasFaceZone(st.faceZone[static_cast<std::size_t>(f)])) continue;
                     for (label k = 0; k < mesh.faceSize(f); ++k) {
                         const label q = pp.pointMap[static_cast<std::size_t>(mesh.face(f)[k])];
                         if (q != -1) on[static_cast<std::size_t>(q)] = 1;
@@ -13766,6 +16853,60 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         }
                     }
                 }
+                if (snappy_par::on()) {
+                    // pointConstraints::makePatchPatchAddressing: the copies'
+                    // constraints combined (master first) and combined into
+                    // each copy's own (new constrained points appended).
+                    auto apply = [](std::pair<int, Vec3>& c, const Vec3& cd) {
+                        if (c.first == 0) {
+                            c = {1, cd};
+                        } else if (c.first == 1) {
+                            const Vec3 pn = crossV(cd, c.second);
+                            const double m = magV(pn);
+                            if (m > 1e-3) c = {2, pn / m};
+                        } else if (c.first == 2) {
+                            if (std::abs(dotV(cd, c.second)) > 1e-3) c = {3, Vec3{0, 0, 0}};
+                        }
+                    };
+                    auto combine = [&](std::pair<int, Vec3>& x, const std::pair<int, Vec3>& y) {
+                        if (x.first == 0) {
+                            x = y;
+                        } else if (x.first == 1) {
+                            const Vec3 nx = x.second;
+                            x = y;
+                            apply(x, nx);
+                        } else if (x.first == 2) {
+                            if (y.first == 1) {
+                                apply(x, y.second);
+                            } else if (y.first == 2) {
+                                if (std::abs(dotV(x.second, y.second)) <= 1.0 - 1e-3) x = {3, Vec3{0, 0, 0}};
+                            } else if (y.first == 3) {
+                                x = {3, Vec3{0, 0, 0}};
+                            }
+                        }
+                    };
+                    std::vector<std::vector<std::array<double, 4> > > lists(static_cast<std::size_t>(mesh.nPoints()));
+                    for (label q : cpl.procPts) {
+                        const auto it = pc.find(q);
+                        if (it != pc.end())
+                            lists[static_cast<std::size_t>(q)] = {{static_cast<double>(it->second.first),
+                                                                   it->second.second.x, it->second.second.y,
+                                                                   it->second.second.z}};
+                    }
+                    cpl.procSyncLists(lists, nullptr);
+                    for (label q : cpl.procPts) {
+                        std::pair<int, Vec3> c{0, Vec3{0, 0, 0}};
+                        for (const auto& a : lists[static_cast<std::size_t>(q)])
+                            combine(c, {static_cast<int>(a[0]), Vec3{a[1], a[2], a[3]}});
+                        if (c.first == 0) continue;
+                        auto it = pc.find(q);
+                        if (it == pc.end()) {
+                            it = pc.emplace(q, std::make_pair(0, Vec3{0, 0, 0})).first;
+                            order.push_back(q);
+                        }
+                        combine(it->second, c);
+                    }
+                }
                 for (label q : order) {
                     const auto& [first, n] = pc[q];
                     if (first == 0) continue;
@@ -13811,7 +16952,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         continue;
                     // emptyPointPatchField: no values, nothing to evaluate;
                     // cyclicPointPatchField: evaluate does nothing.
-                    if (mesh.patches[pi].type == "empty" || (mesh.patches[pi].type == "cyclic" && !isCyclicSlip[pi]))
+                    // (processorPointPatchField: coupled, nothing to evaluate)
+                    if (mesh.patches[pi].type == "empty" || mesh.patches[pi].type == "processor" ||
+                        (mesh.patches[pi].type == "cyclic" && !isCyclicSlip[pi]))
                         continue;
                     if (isAdapt[pi]) {
                         if (restoreAdapt)
@@ -13833,6 +16976,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 constrainCorners(fld);
             };
             // motionSmootherAlgo::setDisplacement.
+            constexpr double kGreatSnap = 1e15;
+            const bool minMagSync = !of13 && !io::foundationDialect() && io::esiVersion() >= 2606;
             auto charMaxEq = [](char& x, char y) { x = std::max(x, y); };
             auto setDisplacement = [&](std::vector<Vec3>& patchDisp) {
                 // Coupled points coupled to a patch point lose their value
@@ -13844,10 +16989,31 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     for (const auto& pr : cpl.pairs)
                         for (label q : {pr.master, pr.slave})
                             if (isPP[static_cast<std::size_t>(q)]) disp[static_cast<std::size_t>(q)] = Vec3{0, 0, 0};
+                    // (processor copies: v2606 sets GREAT, then the patch
+                    // values, combined with minMagSqrEqOp; v2412 zero,
+                    // combined with maxMagEqOp per component)
+                    for (label q : cpl.procPts)
+                        if (isPP[static_cast<std::size_t>(q)])
+                            disp[static_cast<std::size_t>(q)] =
+                                minMagSync ? Vec3{kGreatSnap, kGreatSnap, kGreatSnap} : Vec3{0, 0, 0};
                 }
                 for (std::size_t i = 0; i < nPP; ++i) disp[static_cast<std::size_t>(pp.meshPoints[i])] = patchDisp[i];
-                cpl.syncVec(disp, maxMagEq);
-                slipPatches(disp, false);
+                if (cpl.par && minMagSync) {
+                    // (v2606 setDisplacementPatchFields: the other patches'
+                    // conditions and the corner constraints first, then the
+                    // copies combined)
+                    slipPatches(disp, false);
+                    cpl.procSync(
+                        disp, nullptr,
+                        [](Vec3& x, const Vec3& y) {
+                            if (dotV(y, y) < dotV(x, x)) x = y;
+                        },
+                        Vec3{kGreatSnap, kGreatSnap, kGreatSnap});
+                } else {
+                    if (cpl.par) cpl.procSync(disp, nullptr, maxMagEq, Vec3{0, 0, 0});
+                    cpl.syncVec(disp, maxMagEq);
+                    slipPatches(disp, false);
+                }
                 for (std::size_t i = 0; i < nPP; ++i) patchDisp[i] = disp[static_cast<std::size_t>(pp.meshPoints[i])];
                 fixedVals = patchDisp;
             };
@@ -13893,28 +17059,30 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             auto modifyMotionPoints = [&](std::vector<Vec3>& newPts) { twoD.modify(mesh, edges, newPts); };
             // motionSmootherAlgo::scaleMesh.
             auto scaleMesh = [&](std::vector<label>& checkFaces, label nAllowable) {
-                cpl.syncVec(disp, maxMagEq);
+                cpl.syncVec(disp, scaleSyncEq);
                 std::cout << "Moving mesh using displacement scaling : min:"
-                          << out.num(*std::min_element(scale.begin(), scale.end()))
-                          << "  max:" << out.num(*std::max_element(scale.begin(), scale.end())) << "\n";
+                          << out.num(snappy_par::minD(*std::min_element(scale.begin(), scale.end())))
+                          << (io::esiVersion() >= 2606 ? " max:" : "  max:")
+                          << out.num(snappy_par::maxD(*std::max_element(scale.begin(), scale.end()))) << "\n";
                 // curPoints: oldPoints + slip-corrected scale*disp.
                 std::vector<Vec3> total(static_cast<std::size_t>(nP));
                 for (std::size_t q = 0; q < total.size(); ++q) total[q] = scale[q] * disp[q];
                 slipPatches(total, false);
-                cpl.syncVec(total, maxMagEq);
+                cpl.syncVec(total, scaleSyncEq);
                 {
                     std::vector<Vec3> newPts(total.size());
                     for (std::size_t q = 0; q < total.size(); ++q) newPts[q] = oldPoints[q] + total[q];
                     modifyMotionPoints(newPts);
                     mesh.points = std::move(newPts);
                 }
-                const MeshGeometry g = computeGeometry(mesh);
+                const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                const MeshGeometry& g = *gP_;
                 const auto cellsF = quality::cellFaces(mesh);
                 std::vector<char> wrong;
                 std::string log;
                 const quality::CoupledFaces cf = coupledFaces(g);
-                const label nWrong = quality::checkMesh(mesh, g, cellsF, qc, checkFaces, internalBaffles, wrong, log,
-                                                        nullptr, true, &cf);
+                const label nWrong = gsum(quality::checkMesh(mesh, g, cellsF, qc, checkFaces, internalBaffles, wrong,
+                                                             log, nullptr, true, &cf));
                 std::cout << log;
                 if (nWrong <= nAllowable) return true;
                 syncFaceFlags(wrong);
@@ -13985,6 +17153,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 scale[static_cast<std::size_t>(q)] = std::min(
                                     oldScale[static_cast<std::size_t>(q)],
                                     0.5 * oldScale[static_cast<std::size_t>(q)] + 0.5 * a[static_cast<std::size_t>(q)]);
+                        // (minSmooth ends with pointConstraints::constrain:
+                        // the coupled points synced, maxMagSqrEqOp)
+                        cpl.procSync(
+                            scale, nullptr,
+                            [](double& x, double y) {
+                                if (y * y > x * x) x = y;
+                            },
+                            0.0);
                     }
                     {
                         const std::vector<double> oldScale = scale;
@@ -13994,6 +17170,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 scale[static_cast<std::size_t>(q)] = std::min(
                                     oldScale[static_cast<std::size_t>(q)],
                                     0.5 * oldScale[static_cast<std::size_t>(q)] + 0.5 * a[static_cast<std::size_t>(q)]);
+                        // (minSmooth ends with pointConstraints::constrain:
+                        // the coupled points synced, maxMagSqrEqOp)
+                        cpl.procSync(
+                            scale, nullptr,
+                            [](double& x, double y) {
+                                if (y * y > x * x) x = y;
+                            },
+                            0.0);
                     }
                 }
                 cpl.sync(scale, [](double& x, double y) { x = std::max(x, y); });
@@ -14027,12 +17211,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::cout << "Using mesh parameters " << foamDictionaryBlock(motionDict, out.precision) << "\n\n";
                 std::cout << "Checking initial mesh ...\n";
                 {
-                    const MeshGeometry g = computeGeometry(mesh);
+                    const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                    const MeshGeometry& g = *gP_;
                     std::vector<char> wrong;
                     std::string log;
                     const quality::CoupledFaces cf = coupledFaces(g);
-                    nInitErrors = quality::checkMesh(mesh, g, quality::cellFaces(mesh), qc, allFaces, {}, wrong, log,
-                                                     nullptr, true, &cf);
+                    nInitErrors = gsum(quality::checkMesh(mesh, g, quality::cellFaces(mesh), qc, allFaces, {}, wrong,
+                                                          log, nullptr, true, &cf));
                     std::cout << log;
                 }
                 std::cout << "Detected " << nInitErrors
@@ -14043,8 +17228,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::cout << (nSmoothInternal > 0 ? "Smoothing patch and internal points ...\n"
                                                   : "Smoothing patch points ...\n");
             }  // !resume
-            if (nSmoothInternal > 0 && (!cpl.empty() || !cycPairs.empty()))
-                io::refuse(kTool, "nSmoothInternal with coupled patches");
+            if (nSmoothInternal > 0 && !cycPairs.empty()) io::refuse(kTool, "nSmoothInternal with coupled patches");
             for (label smoothIter = 0; smoothIter < (resume ? 0 : nSmoothPatch); ++smoothIter) {
                 std::cout << "Smoothing iteration " << smoothIter << "\n";
                 if (nSmoothInternal > smoothIter) {
@@ -14063,8 +17247,33 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 cl[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])])
                             for (label k = 0; k < mesh.faceSize(f); ++k)
                                 moving[static_cast<std::size_t>(mesh.face(f)[k])] = 1;
+                    if (cpl.par) {
+                        // -parallel: processor faces against the neighbour's
+                        // cell level (swapBoundaryCellList); the marks
+                        // maxEq-synced, the patch points unset, then
+                        // minEq-synced.
+                        const label nIF = mesh.nInternalFaces();
+                        std::vector<label> nbl(static_cast<std::size_t>(mesh.nFaces() - nIF));
+                        for (label f = nIF; f < mesh.nFaces(); ++f)
+                            nbl[static_cast<std::size_t>(f - nIF)] =
+                                cl[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+                        snappy_par::swapBoundaryFaceList(mesh, nbl);
+                        for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                            if (snappy_par::patchNeighbour(mesh, pi) < 0) continue;
+                            const Patch& pt = mesh.patches[pi];
+                            for (label f = pt.start; f < pt.start + pt.size; ++f)
+                                if (!isFront[static_cast<std::size_t>(f)] &&
+                                    cl[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] !=
+                                        nbl[static_cast<std::size_t>(f - nIF)])
+                                    for (label k = 0; k < mesh.faceSize(f); ++k)
+                                        moving[static_cast<std::size_t>(mesh.face(f)[k])] = 1;
+                        }
+                        cpl.procSync(moving, nullptr, [](char& x, char y) { x = std::max(x, y); }, char(0));
+                    }
                     for (label q : pp.meshPoints) moving[static_cast<std::size_t>(q)] = 0;
-                    const MeshGeometry gi = computeGeometry(mesh);
+                    if (cpl.par) cpl.procSync(moving, nullptr, [](char& x, char y) { x = std::min(x, y); }, char(1));
+                    const std::shared_ptr<const MeshGeometry> giP_ = fvGeometryP(mesh);
+                    const MeshGeometry& gi = *giP_;
                     std::vector<Vec3> sum(static_cast<std::size_t>(nP), Vec3{0, 0, 0});
                     std::vector<label> cnt(static_cast<std::size_t>(nP), 0);
                     const auto cellsOfMesh = quality::cellFaces(mesh);
@@ -14081,6 +17290,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 ++cnt[static_cast<std::size_t>(q)];
                             }
                     }
+                    if (cpl.par) {
+                        // weightedPosition::syncPoints: plusEq over the copies
+                        cpl.procSync(sum, nullptr, [](Vec3& x, const Vec3& y) { x += y; }, Vec3{0, 0, 0});
+                        cpl.procSync(cnt, nullptr, [](label& x, label y) { x += y; }, label(0));
+                    }
                     label nAdapted = 0;
                     for (label q = 0; q < nP; ++q) {
                         const auto i = static_cast<std::size_t>(q);
@@ -14090,7 +17304,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             ++nAdapted;
                         }
                     }
-                    std::cout << "Smoothing " << nAdapted << " points inbetween refinement regions.\n";
+                    std::cout << "Smoothing " << gsum(nAdapted) << " points inbetween refinement regions.\n";
                 }
                 // smoothPatchDisplacement.
                 const std::vector<Vec3> lp = localPoints();
@@ -14107,7 +17321,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 ++nNonManifold;
                             }
                 }
-                std::cout << "Found " << nNonManifold << " non-manifold point(s).\n";
+                std::cout << "Found " << gsum(nNonManifold) << " non-manifold point(s).\n";
                 std::vector<Vec3> avgBoundary(nPP, Vec3{0, 0, 0});
                 std::vector<label> nBoundary(nPP, 0);
                 // Only the first face of a faceZone baffle pair counts.
@@ -14127,7 +17341,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (std::size_t i = 0; i < nPP; ++i)
                     avgBoundary[i] = of13 ? avgBoundary[i] / static_cast<double>(nBoundary[i]) + lp[i]
                                           : avgBoundary[i] / static_cast<double>(nBoundary[i]);
-                const MeshGeometry g = computeGeometry(mesh);
+                const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                const MeshGeometry& g = *gP_;
                 std::vector<Vec3> globalSum(static_cast<std::size_t>(nP), Vec3{0, 0, 0});
                 std::vector<label> globalNum(static_cast<std::size_t>(nP), 0);
                 for (label f = 0; f < mesh.nInternalFaces(); ++f)
@@ -14146,6 +17361,20 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         for (label k = 0; k < mesh.faceSize(f); ++k) {
                             globalSum[static_cast<std::size_t>(mesh.face(f)[k])] +=
                                 g.faceCentres[static_cast<std::size_t>(f)];
+                            ++globalNum[static_cast<std::size_t>(mesh.face(f)[k])];
+                        }
+                }
+                // (processor faces: once, from the owner side, the lower rank)
+                for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                    const int nb = snappy_par::patchNeighbour(mesh, pi);
+                    if (nb < 0 || nb < snappy_par::state().rank) continue;
+                    const Patch& cp = mesh.patches[pi];
+                    for (label f = cp.start; f < cp.start + cp.size; ++f)
+                        for (label k = 0; k < mesh.faceSize(f); ++k) {
+                            globalSum[static_cast<std::size_t>(mesh.face(f)[k])] +=
+                                of13 ? g.faceCentres[static_cast<std::size_t>(f)] -
+                                           mesh.points[static_cast<std::size_t>(mesh.face(f)[k])]
+                                     : g.faceCentres[static_cast<std::size_t>(f)];
                             ++globalNum[static_cast<std::size_t>(mesh.face(f)[k])];
                         }
                 }
@@ -14191,7 +17420,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             correct();
             if (!resume) std::cout << "Patch points smoothed in = " << timer.increment() << " s\n\n\n";
-            if (bufferMesh && !resume) {
+            if (bufferMesh && !resume && !snapTrial) {
                 // v2412 snappySnapDriver::doSnap, castellatedBufferLayer: one
                 // layer of cells added inside the mesh on the buffer patches
                 // (addPatchCellLayer without extrusion), the points duplicated
@@ -14810,7 +18039,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
 
             for (label iter = snapStartIter; iter < nFeatIter; ++iter) {
-                std::cout << "\nMorph iteration " << iter << "\n-----------------\n";
+                if (!snapTrial) std::cout << "\nMorph iteration " << iter << "\n-----------------\n";
                 // v2412 face splitting: on these iterations the feature
                 // attraction keeps mesh edges free (alignMeshEdges false) and
                 // faces get split across their attracted diagonal.
@@ -14964,7 +18193,18 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         sum += magDisp[i];
                         ++nMaster;
                     }
-                    if (nPP > 0)
+                    if (snappy_par::on()) {
+                        // (meshRefinement::gAverage, gMinMax)
+                        const std::vector<double> t = parallel::treeSum({sum, static_cast<double>(nMaster)});
+                        double lo = fk::great(), hi = -fk::great();
+                        for (double m : magDisp) {
+                            lo = std::min(lo, m);
+                            hi = std::max(hi, m);
+                        }
+                        std::cout << "Wanted displacement : average:" << out.num(t[1] > 0 ? t[0] / t[1] : 0.0)
+                                  << " min:" << out.num(snappy_par::minD(lo))
+                                  << " max:" << out.num(snappy_par::maxD(hi)) << "\n";
+                    } else if (nPP > 0)
                         std::cout << "Wanted displacement : average:" << out.num(sum / static_cast<double>(nMaster))
                                   << " min:" << out.num(*std::min_element(magDisp.begin(), magDisp.end()))
                                   << " max:" << out.num(*std::max_element(magDisp.begin(), magDisp.end())) << "\n";
@@ -14979,10 +18219,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     }
                 }
                 cpl.syncPatchVec(pp.pointMap, patchDisp, minMagSqrEq, Vec3{1e15, 1e15, 1e15});
+                if (snapTrial) {
+                    // The whole nearest-surface displacement, unchecked.
+                    for (std::size_t i = 0; i < nPP; ++i)
+                        mesh.points[static_cast<std::size_t>(pp.meshPoints[i])] += patchDisp[i];
+                    return false;
+                }
                 if (detectNear) {
                     // detectNearSurfaces.
                     std::cout << "Detecting near surfaces ...\n";
-                    const MeshGeometry g = computeGeometry(mesh);
+                    const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                    const MeshGeometry& g = *gP_;
                     label nOverride = 0;
                     // avgCellCentres: per patch point the mean of its faces'
                     // owner cell centres (coupled points summed across).
@@ -15067,8 +18314,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     for (std::size_t i = 0; i < nPP; ++i) gapTest(i, unzonedSurfaces);
                     for (const label si : zonedSurfaces)
                         for (const label i : zonePoints(si)) gapTest(static_cast<std::size_t>(i), {si});
-                    std::cout << "Overriding nearest with intersection of close gaps at " << nOverride << " out of "
-                              << nPP << " points.\n";
+                    std::cout << "Overriding nearest with intersection of close gaps at " << gsum(nOverride)
+                              << " out of " << gsum(static_cast<label>(nPP)) << " points.\n";
                 }
                 // calcNearestSurfaceFeature without any attraction: every point
                 // unconstrained; the displacement is smoothed and relaxed.
@@ -15200,10 +18447,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         };
                         std::vector<char> zoned(nF, 0);
                         for (const label si : zonedSurfaces) {
-                            const label z = surfaces[static_cast<std::size_t>(si)].faceZoneID;
+                            const RefSurface& zs = surfaces[static_cast<std::size_t>(si)];
                             std::size_t k = 0;
                             for (std::size_t f = 0; f < nF; ++f)
-                                if (st.faceZone[static_cast<std::size_t>(pp.faces[f])] == z) {
+                                if (zs.hasFaceZone(st.faceZone[static_cast<std::size_t>(pp.faces[f])])) {
                                     zoned[f] = 1;
                                     nearestFace(f, {si}, nWarnFaceCentreZone, of13 ? k++ : f);
                                 }
@@ -15263,7 +18510,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     }
                                 std::vector<char> inPP(static_cast<std::size_t>(mesh.nFaces()), 0);
                                 for (label mf : pp.faces) inPP[static_cast<std::size_t>(mf)] = 1;
-                                const MeshGeometry g = computeGeometry(mesh);
+                                const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                                const MeshGeometry& g = *gP_;
                                 for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
                                     const Patch& pt = mesh.patches[pi];
                                     if (pt.type == "empty" || pt.type == "cyclic" || pt.type == "cyclicSlip" ||
@@ -15342,6 +18590,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     pfP[ua] = std::move(mP);
                                 }
                             }
+                            // (-parallel: the processor copies' lists
+                            // appended in copy order)
+                            cpl.procSyncLists(pfN, &pp.pointMap);
+                            cpl.procSyncLists(pfD, &pp.pointMap);
+                            cpl.procSyncLists(pfC, &pp.pointMap);
+                            cpl.procSyncLists(pfP, &pp.pointMap);
                             if (esiCentreOffsets)
                                 for (std::size_t i = 0; i < nPP; ++i) {
                                     const Vec3 pt = mesh.points[static_cast<std::size_t>(pp.meshPoints[i])];
@@ -15738,23 +18992,39 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     }
                                     const double baffleCos =
                                         std::cos((of13 ? 91.0 : 110.0) * 3.14159265358979323846 / 180.0);
+                                    // (the face normals of each edge, with
+                                    // the other processors' faces of it)
+                                    std::vector<std::pair<label, label> > eKeys;
+                                    std::vector<std::vector<Vec3> > eNormals;
+                                    for (const auto& [e, fs] : ef) {
+                                        eKeys.push_back({pp.meshPoints[static_cast<std::size_t>(e.first)],
+                                                         pp.meshPoints[static_cast<std::size_t>(e.second)]});
+                                        std::vector<Vec3> l;
+                                        for (label f : fs) l.push_back(fnrm[static_cast<std::size_t>(f)]);
+                                        eNormals.push_back(std::move(l));
+                                    }
+                                    cpl.procSyncEdgeLists(eKeys, eNormals);
                                     std::vector<char> status(nPP, 0);
                                     label nBaffleEdges = 0;
-                                    for (const auto& [e, fs] : ef)
-                                        if (fs.size() == 2 && dotV(fnrm[static_cast<std::size_t>(fs[0])],
-                                                                   fnrm[static_cast<std::size_t>(fs[1])]) < baffleCos) {
+                                    std::size_t ei = 0;
+                                    for (const auto& [e, fs] : ef) {
+                                        const auto& efn = eNormals[ei++];
+                                        if (efn.size() == 2 && dotV(efn[0], efn[1]) < baffleCos) {
                                             ++nBaffleEdges;
                                             status[static_cast<std::size_t>(e.first)] = 1;
                                             status[static_cast<std::size_t>(e.second)] = 1;
                                         }
-                                    std::cout << "Detected " << nBaffleEdges << " baffle edges out of " << ef.size()
-                                              << " edges.\n";
+                                    }
+                                    std::cout << "Detected " << gsum(nBaffleEdges) << " baffle edges out of "
+                                              << gsum(static_cast<label>(ef.size())) << " edges.\n";
                                     label nBafflePoints = 0, nEdgeAttract = 0;
                                     for (std::size_t i = 0; i < nPP; ++i)
                                         if (status[i]) {
                                             ++nBafflePoints;
                                             if (nearFeatureEdge(i, lp[i])) ++nEdgeAttract;
                                         }
+                                    nBafflePoints = gsum(nBafflePoints);
+                                    nEdgeAttract = gsum(nEdgeAttract);
                                     if (!of13)
                                         std::cout
                                             << "Baffle points     : " << nBafflePoints
@@ -15772,9 +19042,22 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                             sel[i] = 1;
                                             ++nFeats;
                                         }
-                                    std::cout << "Initially selected " << nFeats
-                                              << (of13 ? " points out of " : " mesh points out of ") << nPP
-                                              << " for reverse attraction.\n";
+                                    // (treeBoundBox of the master's patch
+                                    // points: none, a warning)
+                                    if (snappy_par::on() && nPP == 0) {
+                                        std::cout << io::foamWarningHead() << "\n";
+                                        std::cout << "    From Foam::treeBoundBox::treeBoundBox(const "
+                                                     "Foam::UList<Foam::Vector<double> >&)\n    in file "
+                                                     "meshes/treeBoundBox/treeBoundBox."
+                                                  << (io::esiVersion() >= 2606 ? "cxx" : "C")
+                                                  << " at line 70\n    No "
+                                                     "bounding box for zero-sized pointField\n";
+                                    }
+                                    std::cout << "Initially selected " << gsum(nFeats)
+                                              << (of13 ? " points out of " : " mesh points out of ")
+                                              << gsum(static_cast<label>(nPP)) << " for reverse attraction.\n";
+                                    auto charOrEq = [](char& x, char y) { x = x || y; };
+                                    cpl.syncPatch(pp.pointMap, sel, charOrEq, char(0));
                                     std::vector<char> grown = sel;
                                     for (std::size_t f = 0; f < pp.faces.size(); ++f) {
                                         const label mf = pp.faces[f];
@@ -15787,12 +19070,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                                 grown[static_cast<std::size_t>(
                                                     pp.pointMap[static_cast<std::size_t>(mesh.face(mf)[k])])] = 1;
                                     }
+                                    cpl.syncPatch(pp.pointMap, grown, charOrEq, char(0));
                                     std::vector<label> attractPoints;
                                     for (std::size_t i = 0; i < nPP; ++i)
                                         if (grown[i]) attractPoints.push_back(static_cast<label>(i));
-                                    std::cout << "Selected " << attractPoints.size()
-                                              << (of13 ? " points out of " : " mesh points out of ") << nPP
-                                              << " for reverse attraction.\n";
+                                    std::cout << "Selected " << gsum(static_cast<label>(attractPoints.size()))
+                                              << (of13 ? " points out of " : " mesh points out of ")
+                                              << gsum(static_cast<label>(nPP)) << " for reverse attraction.\n";
                                     octree::Tree ppTree;
                                     ppTree.build(treeDomain(lp), static_cast<label>(attractPoints.size()),
                                                  [&](label k, const octree::Box& b) {
@@ -15945,6 +19229,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                                 ++nChanged;
                                             }
                                         }
+                                        nChanged = gsum(nChanged);
                                         std::cout << "Stringing feature edges : changed " << nChanged << " points\n";
                                         if (nChanged == 0) break;
                                     }
@@ -16207,6 +19492,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         Vec3 m = v.empty() ? Vec3{0, 0, 0} : v[0];
                         for (const Vec3& x : v)
                             if (dotV(x, x) >= dotV(m, m)) m = x;
+                        if (snappy_par::on()) {
+                            // (gMaxMagSqr: the lower rank's value on a tie)
+                            const std::vector<Vec3> all = parallel::allGathervOf(std::vector<Vec3>{m});
+                            m = all[0];
+                            for (std::size_t r = 1; r < all.size(); ++r)
+                                if (!(dotV(m, m) >= dotV(all[r], all[r]))) m = all[r];
+                        }
                         return m;
                     };
                     const std::vector<char> isMasterPt = cpl.patchMasters(pp.meshPoints, pp.pointMap);
@@ -16218,6 +19510,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 sum += v[i];
                                 ++n;
                             }
+                        if (snappy_par::on()) {
+                            // (meshRefinement::gAverage: reduce sumOp)
+                            const std::vector<double> t =
+                                parallel::treeSum({sum.x, sum.y, sum.z, static_cast<double>(n)});
+                            sum = Vec3{t[0], t[1], t[2]};
+                            n = static_cast<label>(t[3]);
+                        }
                         return n == 0 ? Vec3{1e300, 1e300, 1e300} : sum / static_cast<double>(n);
                     };
                     std::cout << (of13 ? "Attraction:\n     linear   : max:" : "Attraction:\n    linear   : max:")
@@ -16241,6 +19540,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             else if (c.first == 3)
                                 ++nPoint;
                         }
+                        nMaster = gsum(nMaster);
+                        nPlanar = gsum(nPlanar);
+                        nEdge = gsum(nEdge);
+                        nPoint = gsum(nPoint);
                         std::cout << (of13 ? "Feature analysis : total master points:"
                                            : "Feature analysis : total master points :")
                                   << nMaster << (of13 ? " attraction to :\n" : " of which attracted to :\n")
@@ -16267,6 +19570,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 if (it == cpl.edgePartner.end()) continue;
                                 const auto jt = edgeIndex.find(it->second);
                                 if (jt != edgeIndex.end() && jt->second < e) isPatchMasterEdge[e] = 0;
+                            }
+                            // (-parallel: an edge a lower rank has as a
+                            // patch edge too)
+                            if (cpl.par) {
+                                std::vector<std::pair<label, label> > me(ppEdges.size());
+                                for (std::size_t e = 0; e < ppEdges.size(); ++e)
+                                    me[e] = {pp.meshPoints[static_cast<std::size_t>(ppEdges[e].first)],
+                                             pp.meshPoints[static_cast<std::size_t>(ppEdges[e].second)]};
+                                const std::vector<char> sl = cpl.subsetSlaveEdges(me);
+                                for (std::size_t e = 0; e < ppEdges.size(); ++e)
+                                    if (sl[e]) isPatchMasterEdge[e] = 0;
                             }
                         }
                         // Per point its (edge, other end) in ascending edge order.
@@ -16299,6 +19613,20 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 n /= magV(n) + 1e-300;
                                 if (a >= 0) pn[static_cast<std::size_t>(a)] = n;
                                 if (b >= 0) pn[static_cast<std::size_t>(b)] = cpl.toSlave(pr, n);
+                            }
+                            if (cpl.par) {
+                                // (processor copies: each copy's own sum, added
+                                // in copy order, then normalised)
+                                std::vector<Vec3> ps(nPP, Vec3{0, 0, 0});
+                                for (std::size_t i = 0; i < nPP; ++i)
+                                    for (label f : pp.pointFaces[i]) ps[i] += fnU[static_cast<std::size_t>(f)];
+                                cpl.procSync(ps, &pp.pointMap, plusEq, Vec3{0, 0, 0});
+                                for (label q : cpl.procPts) {
+                                    const label i = pp.pointMap[static_cast<std::size_t>(q)];
+                                    if (i < 0) continue;
+                                    const Vec3 n = ps[static_cast<std::size_t>(i)];
+                                    pn[static_cast<std::size_t>(i)] = n / (magV(n) + 1e-300);
+                                }
                             }
                         }
                         auto smooth = [&](std::vector<Vec3>& d) {
@@ -16418,7 +19746,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     std::sort(cycOrder.begin(), cycOrder.end());
                     auto handleCyclic = [&]() {
                         if (cycOrder.empty()) return;
-                        const MeshGeometry gw = computeGeometry(mesh);
+                        const std::shared_ptr<const MeshGeometry> gwP_ = fvGeometryP(mesh);
+                        const MeshGeometry& gw = *gwP_;
                         for (const label P : cycOrder) {
                             const Patch& pt = mesh.patches[static_cast<std::size_t>(P)];
                             const CycTransform t = cyclicTransform(gw, static_cast<std::size_t>(P));
@@ -16454,8 +19783,81 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             }
                         }
                     };
+                    // (-parallel: PointEdgeWave::handleProcPatches, the origin
+                    // sent relative to the point; handleCollocatedPoints, the
+                    // first valid copy in rank order)
+                    const bool parW = snappy_par::on();
+                    const ProcPointLinks links = parW ? procPointLinks(mesh) : ProcPointLinks{};
+                    auto markP = [&](label q) {
+                        if (!chP[static_cast<std::size_t>(q)]) {
+                            chP[static_cast<std::size_t>(q)] = 1;
+                            changedP.push_back(q);
+                        }
+                    };
+                    auto handleProc = [&]() {
+                        std::vector<std::vector<double> > out(mesh.patches.size());
+                        for (std::size_t p = 0; p < mesh.patches.size(); ++p)
+                            for (std::size_t k = 0; k < links.pts[p].size(); ++k) {
+                                const label q = links.pts[p][k];
+                                if (!chP[static_cast<std::size_t>(q)]) continue;
+                                const PE& w = pInfo[static_cast<std::size_t>(q)];
+                                const Vec3& c = mesh.points[static_cast<std::size_t>(q)];
+                                out[p].insert(out[p].end(), {static_cast<double>(links.nbrPts[p][k]), w.o.x - c.x,
+                                                             w.o.y - c.y, w.o.z - c.z, w.d2});
+                            }
+                        const auto in = snappy_par::swapPatchData(mesh, out);
+                        for (std::size_t p = 0; p < mesh.patches.size(); ++p)
+                            for (std::size_t r = 0; r + 5 <= in[p].size(); r += 5) {
+                                const auto q = static_cast<label>(in[p][r]);
+                                const Vec3& c = mesh.points[static_cast<std::size_t>(q)];
+                                PE w;
+                                w.o = Vec3{in[p][r + 1] + c.x, in[p][r + 2] + c.y, in[p][r + 3] + c.z};
+                                w.d2 = in[p][r + 4];
+                                PE& pi = pInfo[static_cast<std::size_t>(q)];
+                                if (pi.same(w)) continue;
+                                if (pi.update(c, w)) markP(q);
+                            }
+                    };
+                    // (globalMeshData::coupledPatch: the processor faces
+                    // in face order, points in first-use order)
+                    std::vector<label> coupledOrder;
+                    if (parW) {
+                        std::vector<char> seen(static_cast<std::size_t>(nP), 0);
+                        for (const Patch& pt : mesh.patches) {
+                            if (pt.type != "processor") continue;
+                            for (label f = pt.start; f < pt.start + pt.size; ++f)
+                                for (label k = 0; k < mesh.faceSize(f); ++k) {
+                                    const label q = mesh.face(f)[k];
+                                    if (!seen[static_cast<std::size_t>(q)]) {
+                                        seen[static_cast<std::size_t>(q)] = 1;
+                                        coupledOrder.push_back(q);
+                                    }
+                                }
+                        }
+                    }
+                    auto handleCollocated = [&]() -> long long {
+                        std::vector<PE> v = pInfo;
+                        cpl.procSync(
+                            v, nullptr,
+                            [](PE& x, const PE& y) {
+                                if (!x.valid() && y.valid()) x = y;
+                            },
+                            PE{});
+                        for (label q : coupledOrder) {
+                            const PE& e = v[static_cast<std::size_t>(q)];
+                            PE& pi = pInfo[static_cast<std::size_t>(q)];
+                            if (!e.valid() || pi.same(e)) continue;
+                            pi = e;
+                            markP(q);
+                        }
+                        return snappy_par::sum(static_cast<long long>(changedP.size()));
+                    };
+                    if (parW) {
+                        handleCollocated();
+                        handleProc();
+                    }
                     handleCyclic();
-                    for (label iter = 0; iter < nP; ++iter) {
+                    for (label iter = 0; iter < nP || parW; ++iter) {
                         for (label q : changedP) {
                             const PE info = pInfo[static_cast<std::size_t>(q)];
                             for (label e : pointEdges[static_cast<std::size_t>(q)]) {
@@ -16472,7 +19874,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             chP[static_cast<std::size_t>(q)] = 0;
                         }
                         changedP.clear();
-                        if (changedE.empty()) break;
+                        if (parW ? !snappy_par::any(!changedE.empty()) : changedE.empty()) {
+                            if (parW && handleCollocated() != 0) continue;
+                            break;
+                        }
                         for (label e : changedE) {
                             const PE info = eInfo[static_cast<std::size_t>(e)];
                             const auto [a, b] = edges[static_cast<std::size_t>(e)];
@@ -16489,7 +19894,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         }
                         changedE.clear();
                         handleCyclic();
-                        if (changedP.empty()) break;
+                        if (parW) handleProc();
+                        if (parW ? !snappy_par::any(!changedP.empty()) : changedP.empty()) {
+                            if (parW && handleCollocated() != 0) continue;
+                            break;
+                        }
                     }
                     std::vector<double> edgeGamma(edges.size());
                     for (std::size_t e = 0; e < edges.size(); ++e)
@@ -16503,6 +19912,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 disp[static_cast<std::size_t>(q)] =
                                     0.5 * oldDisp[static_cast<std::size_t>(q)] + 0.5 * a[static_cast<std::size_t>(q)];
                         slipPatches(disp, true);
+                        // (smooth ends with pointConstraints::constrain: the
+                        // coupled points synced, maxMagSqrEqOp)
+                        cpl.procSync(
+                            disp, nullptr,
+                            [](Vec3& x, const Vec3& y) {
+                                if (dotV(y, y) > dotV(x, x)) x = y;
+                            },
+                            Vec3{0, 0, 0});
                     }
                 }
                 std::cout << "Displacement smoothed in = " << timer.increment() << " s\n\n\n";
@@ -16520,7 +19937,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         std::cout << "    From void Foam::snappySnapDriver::doSnap(const Foam::dictionary&, const "
                                      "Foam::dictionary&, Foam::meshRefinement::FaceMergeType, Foam::scalar, "
                                      "Foam::scalar, const Foam::snapParameters&)\n    in file "
-                                     "snappyHexMeshDriver/snappySnapDriver.C at line 3446\n";
+                                     "snappyHexMeshDriver/snappySnapDriver.C at line "
+                                  << (io::esiVersion() >= 2606 ? 3440 : 3446) << "\n";
                     std::cout << "    Did not successfully snap mesh. Continuing to snap to resolve easy\n"
                                  "    surfaces but the resulting mesh will not satisfy your quality constraints\n\n";
                 }
@@ -16529,7 +19947,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 // (meshRefinement::splitFacesUndo), undo the splits next to
                 // faces that fail the mesh checks, then carry on with a new
                 // mesh mover (the next pass).
-                if (doSplit && !splitFaces.empty()) {
+                // (nTotalSplit: summed over the processors)
+                if (doSplit && gsum(static_cast<label>(splitFaces.size())) > 0) {
                     {
                         // getInternalOrBaffleDuplicateFace: baffles of the
                         // internal or baffle faceZones stay whole.
@@ -16572,7 +19991,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             if (sel[static_cast<std::size_t>(f)]) out.push_back(f);
                         return out;
                     };
-                    std::cout << "\nSplitting " << splitFaces.size() << " faces across diagonals.\n\n";
+                    std::cout << "\nSplitting " << gsum(static_cast<label>(splitFaces.size()))
+                              << " faces across diagonals.\n\n";
                     std::vector<std::vector<label> > originalFaces;
                     std::vector<std::array<label, 2> > facePairs(splitFaces.size(), {-1, -1});
                     {
@@ -16629,11 +20049,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         {
                             std::vector<label> allNow(static_cast<std::size_t>(mesh.nFaces()));
                             std::iota(allNow.begin(), allNow.end(), 0);
-                            const MeshGeometry g = computeGeometry(mesh);
+                            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                            const MeshGeometry& g = *gP_;
                             std::string log;
                             const quality::CoupledFaces cf = coupledFaces(g);
-                            const label nErr = quality::checkMesh(mesh, g, quality::cellFaces(mesh), qc, allNow, {},
-                                                                  wrong, log, nullptr, true, &cf);
+                            const label nErr = gsum(quality::checkMesh(mesh, g, quality::cellFaces(mesh), qc, allNow,
+                                                                       {}, wrong, log, nullptr, true, &cf));
                             std::cout << log;
                             if (nErr == 0) break;
                         }
@@ -16656,9 +20077,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             merged[i] = 1;
                             ++nMerged;
                         }
-                        std::cout << "Detected " << nMerged
+                        const label nMergedAll = gsum(nMerged);
+                        std::cout << "Detected " << nMergedAll
                                   << " split faces that will be restored to their original faces.\n\n";
-                        if (nMerged == 0) break;
+                        if (nMergedAll == 0) break;
                         const TopoResult r =
                             changeMesh(mesh, tf, std::vector<char>(static_cast<std::size_t>(mesh.nCells), 0),
                                        std::vector<char>(mesh.points.size(), 0));
@@ -16691,7 +20113,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const auto couples = zoneBaffles();
                 if (of13 && !couples.empty())
                     std::cout << "Converting " << couples.size() << " baffles back into zoned faces ...\n";
-                if (!couples.empty()) mergeBaffles(couples);
+                // (-parallel: nTotalBaffles summed over the processors)
+                if (snappy_par::on() ? snappy_par::any(!couples.empty()) : !couples.empty()) mergeBaffles(couples);
                 if (of13 && !couples.empty()) std::cout << "Converted baffles in = " << timer.increment() << " s\n\n\n";
             }
 
@@ -16700,7 +20123,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             {
                 const SnapPatch rp = makeSnapPatch(mesh, adaptFaces());
                 const std::vector<double> sd = calcSnapDistance(rp);
-                const MeshGeometry g = computeGeometry(mesh);
+                const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                const MeshGeometry& g = *gP_;
                 std::vector<label> ownPatch(static_cast<std::size_t>(mesh.nFaces()), -1);
                 for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi)
                     for (label i = 0; i < mesh.patches[pi].size; ++i)
@@ -16732,7 +20156,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         ++nChanged;
                     }
                 }
-                std::cout << "Repatched " << nChanged << " faces in = " << timer.increment() << " s\n\n\n";
+                std::cout << "Repatched " << gsum(nChanged) << " faces in = " << timer.increment() << " s\n\n\n";
                 createBaffles(ownPatch, ownPatch);
             }
             {
@@ -16749,6 +20173,175 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (mergePatchFacesOn) mergeFacesAndEdges(featureCos, false, &preserve);
             }
             return false;
+        };
+        // The castellation stages run here, after doSnap is defined, so that
+        // the geometric snap-problem detection can make its trial snap.
+        trialSnap = [&]() { doSnap(false); };
+        if (wantRefine) splitAtIntersections();
+        if (wantRefine) snapProblemStage();
+        erodeZoneFacesStage();
+        if (wantRefine && handleSnapProblems)
+            mergeFacesAndEdges(std::cos(45.0 * 3.14159265358979323846 / 180.0), true, nullptr, !mergePatchFacesOn);
+        // snappyRefineDriver: -parallel ends castellation with a final
+        // balancing (meshRefinement::balance, zoned faces kept together,
+        // unit cell weights).
+        if (wantRefine && snappy_par::on()) {
+            std::cout << "\nDoing final balancing\n---------------------\n\n";
+            if (!st.faceZoneExtra.empty()) io::refuse(kTool, "-parallel: balancing faces in several faceZones");
+            // (meshRefinement::balance keepZoneFaces: owner and neighbour
+            // of zoned internal and processor faces stay together)
+            const label nIntF = mesh.nInternalFaces();
+            std::vector<char> blocked(static_cast<std::size_t>(mesh.nFaces()), 1);
+            label nZoned = 0;
+            for (label f = 0; f < mesh.nFaces(); ++f) {
+                if (st.faceZone[static_cast<std::size_t>(f)] == -1) continue;
+                if (f >= nIntF) {
+                    const auto pi = static_cast<std::size_t>(mesh.whichPatch(f));
+                    if (snappy_par::patchNeighbour(mesh, pi) < 0) {
+                        const std::string& t = mesh.patches[pi].type;
+                        if (t == "cyclic" || t == "cyclicSlip" || t == "cyclicAMI")
+                            io::refuse(kTool, "-parallel: balancing zoned faces on cyclic patches");
+                        continue;
+                    }
+                }
+                blocked[static_cast<std::size_t>(f)] = 0;
+                ++nZoned;
+            }
+            snappy_par::syncFaceList(mesh, blocked, [](char& x, char y) { x = static_cast<char>(x && y); });
+            nZoned = gsum(nZoned);
+            if (snappy_par::state().refinementHistoryConstraint)
+                std::cout << "refinementHistory : found refinementHistory\n";
+            std::cout << "Found " << nZoned << " zoned faces to keep together.\n";
+            std::cout << "Found 0 separated coupled faces to keep together.\n";
+            label nWarn = 0;
+            std::vector<int> dist;
+            const auto& cc = fvGeometryP(mesh)->cellCentres;
+            if (nZoned == 0) {
+                dist = snappy_par::decomposeCells(cc, std::vector<double>(static_cast<std::size_t>(mesh.nCells), 1.0),
+                                                  nWarn, &mesh);
+            } else {
+                // decompositionMethod::decompose with blocked faces: local
+                // regions (regionSplit, numbered by their lowest cell) at
+                // their first cell's centre, weighted by their cell count
+                std::vector<label> region(static_cast<std::size_t>(mesh.nCells), -1);
+                std::vector<std::vector<label> > cellNbrs(static_cast<std::size_t>(mesh.nCells));
+                for (label f = 0; f < nIntF; ++f)
+                    if (!blocked[static_cast<std::size_t>(f)]) {
+                        const label o = mesh.owner[static_cast<std::size_t>(f)];
+                        const label n = mesh.neighbour[static_cast<std::size_t>(f)];
+                        cellNbrs[static_cast<std::size_t>(o)].push_back(n);
+                        cellNbrs[static_cast<std::size_t>(n)].push_back(o);
+                    }
+                label nRegions = 0;
+                std::vector<Vec3> rc;
+                std::vector<double> rw;
+                std::vector<label> stack;
+                for (label c = 0; c < mesh.nCells; ++c) {
+                    if (region[static_cast<std::size_t>(c)] != -1) continue;
+                    region[static_cast<std::size_t>(c)] = nRegions;
+                    rc.push_back(cc[static_cast<std::size_t>(c)]);
+                    double w = 0;
+                    stack.assign(1, c);
+                    while (!stack.empty()) {
+                        const label x = stack.back();
+                        stack.pop_back();
+                        w += 1.0;
+                        for (label y : cellNbrs[static_cast<std::size_t>(x)])
+                            if (region[static_cast<std::size_t>(y)] == -1) {
+                                region[static_cast<std::size_t>(y)] = nRegions;
+                                stack.push_back(y);
+                            }
+                    }
+                    rw.push_back(w);
+                    ++nRegions;
+                }
+                cellNbrs.clear();
+                const std::vector<int> rd = snappy_par::decomposeCells(rc, rw, nWarn, &mesh, &region);
+                // (FaceCellWave<minData> across processor faces: a region
+                // reaching over unblocked processor faces goes to the
+                // lowest destination of its parts)
+                std::vector<long long> regDest(rd.begin(), rd.end());
+                for (;;) {
+                    std::vector<long long> nb(static_cast<std::size_t>(mesh.nFaces() - nIntF), -1);
+                    for (label f = nIntF; f < mesh.nFaces(); ++f)
+                        if (!blocked[static_cast<std::size_t>(f)])
+                            nb[static_cast<std::size_t>(f - nIntF)] = regDest[static_cast<std::size_t>(
+                                region[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])])];
+                    snappy_par::swapBoundaryFaceList(mesh, nb);
+                    bool changed = false;
+                    for (label f = nIntF; f < mesh.nFaces(); ++f) {
+                        if (blocked[static_cast<std::size_t>(f)]) continue;
+                        auto& d = regDest[static_cast<std::size_t>(
+                            region[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])])];
+                        const long long v = nb[static_cast<std::size_t>(f - nIntF)];
+                        if (v >= 0 && v < d) {
+                            d = v;
+                            changed = true;
+                        }
+                    }
+                    if (!snappy_par::any(changed)) break;
+                }
+                dist.resize(static_cast<std::size_t>(mesh.nCells));
+                for (label c = 0; c < mesh.nCells; ++c)
+                    dist[static_cast<std::size_t>(c)] =
+                        static_cast<int>(regDest[static_cast<std::size_t>(region[static_cast<std::size_t>(c)])]);
+            }
+            if (nWarn > 0)  // hierarchGeomDecomp::decompose (master only)
+                std::cout << "--> FOAM Warning : \n    From virtual Foam::labelList "
+                             "Foam::hierarchGeomDecomp::decompose(const "
+                             "Foam::pointField&, const Foam::scalarField&) const\n    in file "
+                             "hierarchGeomDecomp/hierarchGeomDecomp.C at line 748\n    \nEncountered "
+                          << nWarn
+                          << " occurrences where the desired decomposition split could not be properly satisfied\n";
+            if (engineOn) {
+                fixedCellLevel = hexPtr->cellLevel();
+                fixedPointLevel = hexPtr->pointLevel();
+                engineOn = false;
+            }
+            std::vector<label> flipL(st.faceFlip.begin(), st.faceFlip.end());
+            snappy_par::CarriedData cd;
+            cd.cell = {&fixedCellLevel, &st.cellZone};
+            cd.point = {&fixedPointLevel, &st.pointZone};
+            cd.face = {&surfaceIndex, &st.faceZone, &flipL};
+            std::vector<char> flipped;
+            snappy_par::distribute(mesh, st.extras.patches, dist, cd, flipped);
+            st.faceFlip.assign(flipL.size(), 0);
+            for (std::size_t f = 0; f < flipL.size(); ++f)
+                st.faceFlip[f] = static_cast<char>((flipL[f] != 0) != (flipped[f] != 0));
+        }
+        if (wantRefine && !keepPatches && !wantSnap && !wantLayers) removeEmptyPatches();
+        if (wantRefine) {
+            writeMesh("Refined mesh");
+            std::cout << "Mesh refined in = " << stageTimer.increment() << " s.\n";
+        }  // wantRefine
+        // -parallel: the processor faces of mesh `m` checked against the cell
+        // across (motionSmoother::checkMesh on the layer mesh).
+        auto procCoupledFaces = [&](const PolyMesh& m, const MeshGeometry& g) {
+            quality::CoupledFaces cf;
+            const std::size_t nF = static_cast<std::size_t>(m.nFaces());
+            cf.coupled.assign(nF, 0);
+            cf.neiCc.assign(nF, Vec3{0, 0, 0});
+            cf.neiVol.assign(nF, 0.0);
+            const label nInt = m.nInternalFaces();
+            std::vector<Vec3> bCc(nF - static_cast<std::size_t>(nInt));
+            std::vector<double> bVol(bCc.size());
+            for (label f = nInt; f < m.nFaces(); ++f) {
+                const label o = m.owner[static_cast<std::size_t>(f)];
+                bCc[static_cast<std::size_t>(f - nInt)] = g.cellCentres[static_cast<std::size_t>(o)];
+                bVol[static_cast<std::size_t>(f - nInt)] = g.cellVolumes[static_cast<std::size_t>(o)];
+            }
+            snappy_par::swapBoundaryFaceList(m, bCc);
+            snappy_par::swapBoundaryFaceList(m, bVol);
+            for (std::size_t pi = 0; pi < m.patches.size(); ++pi) {
+                if (snappy_par::patchNeighbour(m, pi) < 0) continue;
+                const Patch& pt = m.patches[pi];
+                for (label f = pt.start; f < pt.start + pt.size; ++f) {
+                    cf.coupled[static_cast<std::size_t>(f)] = 1;
+                    cf.neiCc[static_cast<std::size_t>(f)] = bCc[static_cast<std::size_t>(f - nInt)];
+                    cf.neiVol[static_cast<std::size_t>(f)] = bVol[static_cast<std::size_t>(f - nInt)];
+                }
+            }
+            return cf;
         };
         // ---- Layer addition (snappyLayerDriver::doLayers).
         auto doLayers = [&]() {
@@ -16802,6 +20395,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (spi >= 0 && numLayers[static_cast<std::size_t>(spi)] > 0) nZoneFacesWithLayers += nz;
             }
             if (!of13) nFacesWithLayers += nZoneFacesWithLayers;
+            // (-parallel: the counts over all processors, returnReduce)
+            nFacesWithLayers = gsum(nFacesWithLayers);
+            nZoneFacesWithLayers = gsum(nZoneFacesWithLayers);
             if (of13 && nFacesWithLayers > 0 && nZoneFacesWithLayers > 0)
                 io::refuse(kTool, "OpenFOAM 13 layers on faceZone faces");
             if (nFacesWithLayers == 0) {
@@ -16820,6 +20416,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::vector<std::string> diffusionTypes;
             const io::Dictionary* shrinkCoeffs = nullptr;
             bool shrinkSmoothing = false;
+            if (motionShrinker && g_highAspect)
+                io::refuse(kTool, "meshShrinker displacementMotionSolver with fvSchemes geometry highAspectRatio");
             if (motionShrinker) {
                 const std::string solver = layerDict.get<std::string>("solver");
                 if (solver != "displacementLaplacian" && solver != "displacementPointSmoothing")
@@ -16906,7 +20504,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     }
                     if (seen.size() != pf.size()) nonManif = true;
                 }
-                if (nonManif)
+                if (snappy_par::any(nonManif))
                     std::cout << "Outside of mesh is multiply connected across edges or points.\n"
                                  "This is not a fatal error but might cause some unexpected behaviour.\n\n";
                 std::cout << "\n";
@@ -16914,15 +20512,46 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::cout << "Checking initial mesh ...\n";
             label nInitErrors = 0;
             {
-                const MeshGeometry g = computeGeometry(mesh);
+                const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                const MeshGeometry& g = *gP_;
                 std::vector<label> all(static_cast<std::size_t>(mesh.nFaces()));
                 std::iota(all.begin(), all.end(), 0);
                 std::vector<char> wrong;
                 std::string log;
-                nInitErrors = quality::checkMesh(mesh, g, quality::cellFaces(mesh), qc, all, {}, wrong, log);
+                if (snappy_par::on()) {
+                    const quality::CoupledFaces cf = coupledFaces(g);
+                    nInitErrors = gsum(quality::checkMesh(mesh, g, quality::cellFaces(mesh), qc, all, {}, wrong, log,
+                                                          nullptr, true, &cf));
+                } else {
+                    nInitErrors = quality::checkMesh(mesh, g, quality::cellFaces(mesh), qc, all, {}, wrong, log);
+                }
                 std::cout << log;
                 std::cout << "Detected " << nInitErrors
                           << " illegal faces (concave, zero area or negative cell pyramid volume)\n";
+            }
+            if (snappy_par::on()) {
+                // (faceZones on processor faces and the initial balancing,
+                // preBalance from maxLocalCells, are not ported per rank)
+                for (const auto& fz : st.extras.faceZones)
+                    io::refuse(kTool, "-parallel layers on meshes with faceZones (" + fz.name + ")");
+                if (snappy_par::any(mesh.nCells >= maxLocalCells))
+                    io::refuse(kTool,
+                               "-parallel layers on meshes of maxLocalCells or more cells per processor "
+                               "(initial balancing)");
+                // printMeshInfo "Before layer addition", then the cells the
+                // layers would add (weights 1 + layers per layer face cell).
+                const label nTotalCells = gsum(mesh.nCells);
+                const double ideal = double(nTotalCells) / snappy_par::state().nProcs;
+                std::cout << "\nBefore layer addition : cells:" << nTotalCells << "  faces:" << nMasterFaces()
+                          << "  points:" << nTotalPoints()
+                          << "  unbalance:" << out.num(snappy_par::maxD(std::abs(1.0 - mesh.nCells / ideal))) << "\n";
+                double nNew = mesh.nCells;
+                for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi)
+                    if (numLayers[pi] > 0) nNew += double(numLayers[pi]) * mesh.patches[pi].size;
+                const double nNewAll = snappy_par::sumD(nNew);
+                const double idealNew = nNewAll / snappy_par::state().nProcs;
+                std::cout << "Ideal layer addition : cells:" << out.num(nNewAll)
+                          << "  unbalance:" << out.num(snappy_par::maxD(std::abs(1.0 - nNew / idealNew))) << "\n\n";
             }
             // addLayers: every faceZone becomes baffles (createZoneBaffles).
             // (OpenFOAM 13 carries the mesh's own faceZones unbaffled.)
@@ -17041,8 +20670,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 };
                 if (io::v2412Dialect()) {
                     // v2412: the mesh sizes, then the target layers too.
-                    std::cout << "Mesh with layers : cells:" << mesh.nCells << "  faces:" << mesh.nFaces()
-                              << "  points:" << mesh.nPoints() << "\n\n"
+                    if (snappy_par::on()) {
+                        const label nTotalCells = gsum(mesh.nCells);
+                        const double ideal = double(nTotalCells) / snappy_par::state().nProcs;
+                        std::cout << "Mesh with layers : cells:" << nTotalCells << "  faces:" << nMasterFaces()
+                                  << "  points:" << nTotalPoints()
+                                  << "  unbalance:" << out.num(snappy_par::maxD(std::abs(1.0 - mesh.nCells / ideal)));
+                    } else {
+                        std::cout << "Mesh with layers : cells:" << mesh.nCells << "  faces:" << mesh.nFaces()
+                                  << "  points:" << mesh.nPoints();
+                    }
+                    std::cout << "\n\n"
                               << padL("patch", maxLen) << " faces        layers        overall thickness\n"
                               << padL(" ", maxLen) << "          target   mesh     [m]       [%]\n"
                               << padL("-----", maxLen) << " -----    -----    ----     ---       ---\n";
@@ -17066,12 +20704,16 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         if (wanted[f] > fk::vSmall()) sumFraction += saved.faceRealThickness[f] / wanted[f];
                     }
                     double avgLayers = 0, avgReal = 0, avgFraction = 0;
-                    if (pt.size > 0) {
-                        avgLayers = double(sumNLayers) / double(pt.size);
-                        avgReal = sumReal / double(pt.size);
-                        avgFraction = sumFraction / double(pt.size);
+                    const label sumSize = gsum(pt.size);
+                    sumNLayers = gsum(sumNLayers);
+                    sumReal = snappy_par::sumD(sumReal);
+                    sumFraction = snappy_par::sumD(sumFraction);
+                    if (sumSize > 0) {
+                        avgLayers = double(sumNLayers) / double(sumSize);
+                        avgReal = sumReal / double(sumSize);
+                        avgFraction = sumFraction / double(sumSize);
                     }
-                    std::cout << padL(pt.name, maxLen) << " " << padL(std::to_string(pt.size), 8) << " ";
+                    std::cout << padL(pt.name, maxLen) << " " << padL(std::to_string(sumSize), 8) << " ";
                     if (io::v2412Dialect())
                         std::cout << padL(std::to_string(numLayers[static_cast<std::size_t>(pi)]), 8) << " ";
                     std::cout << padL(num3(avgLayers), 8) << " " << padL(num3(avgReal), 8) << "  "
@@ -17092,7 +20734,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 MeshEdges me = meshEdgesOf(mesh);
                 // Rotational cyclic coupling of the mesh layers are added to.
                 PointCoupling layerCpl = makeWaveCoupling();
+                addProcessorCoupling(layerCpl, mesh);
                 me.cpl = &layerCpl;
+                struct ParGuard {
+                    ParGuard(const PointCoupling* c) { g_layerPar = c; }
+                    ~ParGuard() { g_layerPar = nullptr; }
+                } parGuard(snappy_par::on() ? &layerCpl : nullptr);
                 LayerPatch pp = makeLayerPatch(mesh, patchFaces(), me);
                 const std::size_t nPP = pp.nPoints();
                 // Layers on faces that reach a cyclic pair would extrude coupled
@@ -17101,9 +20748,32 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     if (layerCpl.partner[static_cast<std::size_t>(q)] >= 0)
                         io::refuse(kTool, "layers on patches that touch cyclic patches");
                 // globalEdgeFaces (serial): the mesh faces of each patch edge.
+                // (-parallel: global face labels, the processor copies'
+                // lists joined, ListOps::uniqueEqOp)
                 std::vector<std::vector<label> > edgeGlobalFaces(pp.edges.size());
+                long long globalFaceOffset = 0;
+                if (snappy_par::on()) {
+                    const std::vector<long long> nf = parallel::allGather(static_cast<long long>(mesh.nFaces()));
+                    for (int r = 0; r < parallel::myRank(); ++r) globalFaceOffset += nf[static_cast<std::size_t>(r)];
+                }
+                g_layerFaceOffset = globalFaceOffset;
                 for (std::size_t e = 0; e < pp.edges.size(); ++e)
-                    for (label f : pp.edgeFaces[e]) edgeGlobalFaces[e].push_back(pp.faces[static_cast<std::size_t>(f)]);
+                    for (label f : pp.edgeFaces[e])
+                        edgeGlobalFaces[e].push_back(
+                            static_cast<label>(globalFaceOffset + pp.faces[static_cast<std::size_t>(f)]));
+                if (snappy_par::on()) {
+                    std::vector<std::pair<label, label> > es(pp.edges.size());
+                    for (std::size_t e = 0; e < es.size(); ++e)
+                        es[e] = {pp.meshPoints[static_cast<std::size_t>(pp.edges[e][0])],
+                                 pp.meshPoints[static_cast<std::size_t>(pp.edges[e][1])]};
+                    layerCpl.procSyncEdgeLists(es, edgeGlobalFaces);
+                    for (auto& l : edgeGlobalFaces) {
+                        std::vector<label> u;
+                        for (label x : l)
+                            if (std::find(u.begin(), u.end(), x) == u.end()) u.push_back(x);
+                        l = std::move(u);
+                    }
+                }
                 // determineSidePatches (addPatchCellLayer::calcExtrudeInfo).
                 std::vector<label> edgePatchID(pp.edges.size(), -1), inflateFaceID(pp.edges.size(), -1);
                 std::vector<label> edgeZoneID(pp.edges.size(), -1);
@@ -17190,6 +20860,93 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             }
                         }
                     }
+                    if (snappy_par::on()) {
+                        // addPatchCellLayer::calcExtrudeInfo across the
+                        // processors (no faceZones): edges between layer
+                        // faces of two processors extrude into the processor
+                        // patch; the others take the patch and inflation face
+                        // of the first non-coupled boundary face on the edge
+                        // (globalEdgeInfo, the largest over the processors).
+                        const std::vector<long long> nfAll = parallel::allGather(static_cast<long long>(mesh.nFaces()));
+                        std::vector<long long> offs(nfAll.size() + 1, 0);
+                        for (std::size_t r = 0; r < nfAll.size(); ++r) offs[r + 1] = offs[r] + nfAll[r];
+                        const int me0 = parallel::myRank();
+                        auto procOf = [&](long long g) {
+                            return static_cast<int>(std::upper_bound(offs.begin(), offs.end(), g) - offs.begin()) - 1;
+                        };
+                        std::fill(edgePatchID.begin(), edgePatchID.end(), -1);
+                        std::fill(inflateFaceID.begin(), inflateFaceID.end(), -1);
+                        for (std::size_t e = 0; e < pp.edges.size(); ++e) {
+                            const auto& g = edgeGlobalFaces[e];
+                            if (g.size() != 2 || pp.edgeFaces[e].size() != 1) continue;
+                            const int p0 = procOf(g[0]), p1 = procOf(g[1]);
+                            int other = -1;
+                            if (p0 == me0 && p1 != me0) other = p1;
+                            if (p0 != me0 && p1 == me0) other = p0;
+                            if (other == -1) continue;
+                            label procPatch = -1;
+                            for (std::size_t q = 0; q < mesh.patches.size(); ++q)
+                                if (snappy_par::patchNeighbour(mesh, q) == other) procPatch = static_cast<label>(q);
+                            if (procPatch == -1)
+                                io::refuse(kTool, "-parallel layers that need new inter-processor patches");
+                            edgePatchID[e] = procPatch;
+                        }
+                        // the pp edges, then the other processor-face edges
+                        std::vector<std::pair<label, label> > es;
+                        std::set<std::pair<label, label> > seenE;
+                        for (const auto& ed : pp.edges) {
+                            label a = pp.meshPoints[static_cast<std::size_t>(ed[0])];
+                            label b = pp.meshPoints[static_cast<std::size_t>(ed[1])];
+                            es.emplace_back(a, b);
+                            seenE.emplace(std::min(a, b), std::max(a, b));
+                        }
+                        for (std::size_t q = 0; q < mesh.patches.size(); ++q) {
+                            if (snappy_par::patchNeighbour(mesh, q) < 0) continue;
+                            const Patch& pt = mesh.patches[q];
+                            for (label f = pt.start; f < pt.start + pt.size; ++f) {
+                                const label n = mesh.faceSize(f);
+                                for (label k = 0; k < n; ++k) {
+                                    const label a = mesh.face(f)[k], b = mesh.face(f)[(k + 1) % n];
+                                    if (seenE.emplace(std::min(a, b), std::max(a, b)).second) es.emplace_back(a, b);
+                                }
+                            }
+                        }
+                        std::vector<char> isPPf(static_cast<std::size_t>(mesh.nFaces()), 0);
+                        for (label f : pp.faces) isPPf[static_cast<std::size_t>(f)] = 1;
+                        std::vector<std::array<label, 2> > info(es.size(), {label(-1), label(-1)});
+                        for (std::size_t e = 0; e < es.size(); ++e)
+                            for (label f : edgeFacesOf(es[e].first, es[e].second)) {
+                                if (f < mesh.nInternalFaces() || isPPf[static_cast<std::size_t>(f)]) continue;
+                                const label pi = facePatch[static_cast<std::size_t>(f)];
+                                if (snappy_par::patchNeighbour(mesh, static_cast<std::size_t>(pi)) >= 0) continue;
+                                if (info[e][0] == -1 || f < info[e][0] - static_cast<label>(offs[me0]))
+                                    info[e] = {static_cast<label>(offs[me0] + f), pi};
+                            }
+                        layerCpl.procSyncEdges(es, info, [](std::array<label, 2>& x, const std::array<label, 2>& y) {
+                            x[0] = std::max(x[0], y[0]);
+                            x[1] = std::max(x[1], y[1]);
+                        });
+                        auto toLocal = [&](label g) -> label {
+                            return g >= 0 && procOf(g) == me0 ? static_cast<label>(g - offs[me0]) : -1;
+                        };
+                        for (std::size_t e = 0; e < pp.edges.size(); ++e) {
+                            if (edgePatchID[e] != -1) continue;
+                            inflateFaceID[e] = toLocal(info[e][0]);
+                            if (pp.edgeFaces[e].size() != 2) edgePatchID[e] = info[e][1];
+                        }
+                        for (std::size_t e = 0; e < pp.edges.size(); ++e) {
+                            if (pp.edgeFaces[e].size() != 1 || edgeGlobalFaces[e].size() != 2 || edgePatchID[e] == -1 ||
+                                inflateFaceID[e] != -1)
+                                continue;
+                            const label myF = pp.faces[static_cast<std::size_t>(pp.edgeFaces[e][0])];
+                            for (label f : edgeFacesOf(es[e].first, es[e].second))
+                                if (f != myF && f >= mesh.nInternalFaces() &&
+                                    facePatch[static_cast<std::size_t>(f)] == edgePatchID[e]) {
+                                    inflateFaceID[e] = f;
+                                    break;
+                                }
+                        }
+                    }
                     for (std::size_t e = 0; e < pp.edges.size(); ++e)
                         if (pp.edgeFaces[e].size() == 1 && edgePatchID[e] == -1)
                             io::refuse(kTool, "a layer patch edge without a side patch");
@@ -17212,7 +20969,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     handleFeatureAngle(pp, lp.featureAngle, out, patchDisp, patchNLayers, status);
                     edge0Len = double(hexPtr->level0Edge());
                     if (lp.relativeSizes) {
-                        const MeshGeometry g = computeGeometry(mesh);
+                        const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                        const MeshGeometry& g = *gP_;
                         handleWarpedFaces(mesh, pp, lp.maxFaceThicknessRatio, edge0Len, curCellLevel(), g.faceCentres,
                                           out, patchDisp, patchNLayers, status);
                     }
@@ -17242,6 +21000,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 minThickness[i] = std::min(minThickness[i], lp.minThickness[k]);
                             }
                         }
+                        {
+                            auto minEq = [](double& x, double y) { x = std::min(x, y); };
+                            for (auto* v : {&first, &fin, &total, &expR, &minThickness})
+                                layerSync(pp.pointMap, *v, minEq, 1e15);
+                        }
                         if (lp.relativeSizes) {
                             for (double v : lp.minThickness)
                                 if (v < 0 || v > 2)
@@ -17257,6 +21020,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     maxPointLevel[static_cast<std::size_t>(v)] =
                                         std::max(maxPointLevel[static_cast<std::size_t>(v)], ownLevel);
                             }
+                            layerSync(
+                                pp.pointMap, maxPointLevel, [](label& x, label y) { x = std::max(x, y); },
+                                label(std::numeric_limits<int32_t>::min()));
                             for (std::size_t i = 0; i < nPP; ++i) {
                                 const double edgeLen = edge0Len / double(1 << maxPointLevel[i]);
                                 first[i] *= edgeLen;
@@ -17269,6 +21035,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             thickness[i] = lp.layerThickness(patchNLayers[i], first[i], fin[i], total[i], expR[i]);
                             expansionRatio[i] =
                                 lp.layerExpansionRatio(patchNLayers[i], first[i], fin[i], total[i], expR[i]);
+                        }
+                        {
+                            auto minEq = [](double& x, double y) { x = std::min(x, y); };
+                            layerSync(pp.pointMap, thickness, minEq, 1e15);
+                            layerSync(pp.pointMap, expansionRatio, minEq, 1e15);
                         }
                         std::size_t maxLen = 0;
                         for (label pi : patchIDs)
@@ -17291,6 +21062,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             double sumT = 0, sumNW = 0;
                             label n = 0;
                             for (label q : patchMeshPoints[k]) {
+                                // (syncTools::getMasterPoints)
+                                if (g_layerPar && !g_layerPar->isMasterPoint(q)) continue;
                                 const std::size_t i =
                                     static_cast<std::size_t>(pp.pointMap[static_cast<std::size_t>(q)]);
                                 sumT += thickness[i];
@@ -17298,9 +21071,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                                                   expansionRatio[i]);
                                 ++n;
                             }
-                            const double avgT = n > 0 ? sumT / double(n) : 0, avgNW = n > 0 ? sumNW / double(n) : 0;
+                            n = lsum(n);
+                            const double avgT = n > 0 ? snappy_par::sumD(sumT) / double(n) : 0,
+                                         avgNW = n > 0 ? snappy_par::sumD(sumNW) / double(n) : 0;
                             std::cout << padL(mesh.patches[k].name, maxLen) << " "
-                                      << padL(std::to_string(mesh.patches[k].size), 8) << " "
+                                      << padL(std::to_string(lsum(mesh.patches[k].size)), 8) << " "
                                       << padL(std::to_string(numLayers[k]), 6) << " " << padL(num3(avgNW), 8) << "  "
                                       << padL(num3(avgT), 8) << "\n";
                         }
@@ -17346,6 +21121,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     std::cout << "\nOuter iteration : " << layeri << "\n-------------------\n";
                     label nToAdd = 0;
                     for (label n : deltaNLayers) nToAdd += n;
+                    nToAdd = gsum(nToAdd);  // (gSum)
                     if (nToAdd == 0 && layeri > 0) break;
                     std::cout << "\nAdding in total 0 inter-processor patches to handle extrusion of non-manifold "
                                  "processor boundaries.\n";
@@ -17510,9 +21286,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 };
                 // slip (basicSymmetry) on the non-layer patches with the current
                 // point normals, then the corner constraints.
+                // (-parallel: no slip on the processor patches; the patches'
+                // local point normals, PrimitivePatch::pointNormals)
                 auto slipOthers = [&](std::vector<Vec3>& fld) {
                     for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
                         const SnapPatch& wp = wallPatches[pi];
+                        if (snappy_par::on() && snappy_par::patchNeighbour(mesh, pi) >= 0) continue;
                         if (wp.faces.empty() || isAdapt[pi]) continue;
                         const std::vector<Vec3> nrm = patchPointNormals(mesh, wp);
                         for (std::size_t i = 0; i < wp.meshPoints.size(); ++i) {
@@ -17566,27 +21345,29 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const quality::Controls* layerQc = &qc;
                 quality::Controls relaxedQc;
                 auto scaleMesh = [&](std::vector<label>& checkFaces, label nAllowable) {
-                    layerCpl.syncVec(disp, maxMagEq);
+                    layerCpl.syncVec(disp, scaleSyncEq);
                     std::cout << "Moving mesh using displacement scaling : min:"
-                              << out.num(*std::min_element(scale.begin(), scale.end()))
-                              << "  max:" << out.num(*std::max_element(scale.begin(), scale.end())) << "\n";
+                              << out.num(snappy_par::minD(*std::min_element(scale.begin(), scale.end())))
+                              << (io::esiVersion() >= 2606 ? " max:" : "  max:")
+                              << out.num(snappy_par::maxD(*std::max_element(scale.begin(), scale.end()))) << "\n";
                     std::vector<Vec3> total(static_cast<std::size_t>(nP));
                     for (std::size_t q = 0; q < total.size(); ++q) total[q] = scale[q] * disp[q];
                     slipOthers(total);
-                    layerCpl.syncVec(total, maxMagEq);
+                    layerCpl.syncVec(total, scaleSyncEq);
                     {
                         std::vector<Vec3> newPts(total.size());
                         for (std::size_t q = 0; q < total.size(); ++q) newPts[q] = oldPoints[q] + total[q];
                         twoDL.modify(mesh, me.edges, newPts);
                         mesh.points = std::move(newPts);
                     }
-                    const MeshGeometry g = computeGeometry(mesh);
+                    const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+                    const MeshGeometry& g = *gP_;
                     const auto cellsF = quality::cellFaces(mesh);
                     std::vector<char> wrong;
                     std::string log;
                     const quality::CoupledFaces cf = coupledFaces(g);
-                    const label nWrong = quality::checkMesh(mesh, g, cellsF, *layerQc, checkFaces, moverBaffles, wrong,
-                                                            log, nullptr, true, &cf);
+                    const label nWrong = gsum(quality::checkMesh(mesh, g, cellsF, *layerQc, checkFaces, moverBaffles,
+                                                                 wrong, log, nullptr, true, &cf));
                     std::cout << log;
                     if (nWrong <= nAllowable) return true;
                     syncFaceFlags(wrong);
@@ -17655,6 +21436,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                         std::min(oldScale[static_cast<std::size_t>(q)],
                                                  0.5 * oldScale[static_cast<std::size_t>(q)] +
                                                      0.5 * a[static_cast<std::size_t>(q)]);
+                            // (minSmooth ends with pointConstraints::constrain:
+                            // the coupled points synced, maxMagSqrEqOp)
+                            layerCpl.procSync(
+                                scale, nullptr,
+                                [](double& x, double y) {
+                                    if (y * y > x * x) x = y;
+                                },
+                                0.0);
                         }
                         {
                             const std::vector<double> oldScale = scale;
@@ -17665,6 +21454,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                         std::min(oldScale[static_cast<std::size_t>(q)],
                                                  0.5 * oldScale[static_cast<std::size_t>(q)] +
                                                      0.5 * a[static_cast<std::size_t>(q)]);
+                            // (minSmooth ends with pointConstraints::constrain:
+                            // the coupled points synced, maxMagSqrEqOp)
+                            layerCpl.procSync(
+                                scale, nullptr,
+                                [](double& x, double y) {
+                                    if (y * y > x * x) x = y;
+                                },
+                                0.0);
                         }
                     }
                     layerCpl.sync(scale, [](double& x, double y) { x = std::max(x, y); });
@@ -17687,7 +21484,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         }
                         std::cout << "Switched to relaxed meshQuality constraints.\n";
                     }
-                    syncPatchDisplacement(minThickness, patchDisp, patchNLayers, status);
+                    syncPatchDisplacement(pp, minThickness, patchDisp, patchNLayers, status);
                     getPatchDisplacement(mesh, pp, thickness, minThickness, patchDisp, patchNLayers, status);
                     {
                         std::vector<Vec3> oldPatchPos(nPP);
@@ -17696,6 +21493,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         if (!of13)  // OpenFOAM 13 keeps the outward patch displacement
                             for (Vec3& d : patchDisp) d = -1.0 * d;
                         // motionSmootherAlgo::setDisplacement
+                        const bool layerMinMag = !of13 && !io::foundationDialect() && io::esiVersion() >= 2606;
                         if (me.coupled()) {
                             std::vector<char> isPP(static_cast<std::size_t>(nP), 0);
                             for (label q : pp.meshPoints) isPP[static_cast<std::size_t>(q)] = 1;
@@ -17704,11 +21502,28 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 for (label q : {pr.master, pr.slave})
                                     if (isPP[static_cast<std::size_t>(q)])
                                         disp[static_cast<std::size_t>(q)] = Vec3{0, 0, 0};
+                            // (the processor copies too: coupledPatch's points;
+                            // v2606 GREAT, combined with minMagSqrEqOp after
+                            // the other patches' conditions)
+                            for (label q : layerCpl.procPts)
+                                if (isPP[static_cast<std::size_t>(q)])
+                                    disp[static_cast<std::size_t>(q)] =
+                                        layerMinMag ? Vec3{1e15, 1e15, 1e15} : Vec3{0, 0, 0};
                         }
                         for (std::size_t i = 0; i < nPP; ++i)
                             disp[static_cast<std::size_t>(pp.meshPoints[i])] = patchDisp[i];
-                        layerCpl.syncVec(disp, maxMagEq);
-                        slipOthers(disp);
+                        if (layerMinMag && layerCpl.par) {
+                            slipOthers(disp);
+                            layerCpl.procSync(
+                                disp, nullptr,
+                                [](Vec3& x, const Vec3& y) {
+                                    if (dotV(y, y) < dotV(x, x)) x = y;
+                                },
+                                Vec3{1e15, 1e15, 1e15});
+                        } else {
+                            layerCpl.syncVec(disp, maxMagEq);
+                            slipOthers(disp);
+                        }
                         for (std::size_t i = 0; i < nPP; ++i)
                             patchDisp[i] = disp[static_cast<std::size_t>(pp.meshPoints[i])];
                         // medialAxisMeshMover::move
@@ -17805,7 +21620,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     return *sp;
                                 };
                                 services.log = [&](const std::vector<linalg::SolverPerformance>& perf) {
-                                    for (const auto& p : perf) std::cout << p.str(6) << "\n";
+                                    // (Info at controlDict writePrecision)
+                                    for (const auto& p : perf) std::cout << p.str(control.writePrecision) << "\n";
                                 };
                                 const fv::FvSchemes schemes(shrinkCase->fvSchemes());
                                 (void)shrinker->newPoints(mesh, control.startTime, 1.0, schemes, false, services);
@@ -17816,8 +21632,16 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                                    out);
                         }
                         // shrinkMesh
-                        // setDisplacementPatchFields: slip patches evaluated, corners.
+                        // setDisplacementPatchFields: slip patches evaluated, corners
+                        // (v2606: then the coupled points combined, smallest wins).
                         slipOthers(disp);
+                        if (layerMinMag && layerCpl.par)
+                            layerCpl.procSync(
+                                disp, nullptr,
+                                [](Vec3& x, const Vec3& y) {
+                                    if (dotV(y, y) < dotV(x, x)) x = y;
+                                },
+                                Vec3{1e15, 1e15, 1e15});
                         std::cout << moverName << " : Moving mesh ...\n";
                         const double savedReduction = errorReduction;
                         std::vector<label> checkFaces(static_cast<std::size_t>(mesh.nFaces()));
@@ -17947,6 +21771,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 edgeLayers[e] = m;
                             }
                         }
+                        if (snappy_par::on()) {
+                            // (syncEdgeList maxEqOp over the processor edges)
+                            std::vector<std::pair<label, label> > es(pp.edges.size());
+                            for (std::size_t e = 0; e < es.size(); ++e)
+                                es[e] = {pp.meshPoints[static_cast<std::size_t>(pp.edges[e][0])],
+                                         pp.meshPoints[static_cast<std::size_t>(pp.edges[e][1])]};
+                            layerCpl.procSyncEdges(es, edgeLayers, [](label& x, label y) { x = std::max(x, y); });
+                        }
                         auto nbrFaceOf = [&](std::size_t e, label f) -> label {
                             const auto& ef = pp.edgeFaces[e];
                             if (ef.size() == 2) return ef[0] != f ? ef[0] : ef[1];
@@ -17965,7 +21797,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         for (std::size_t pf = 0; pf < pp.size(); ++pf) {
                             const auto& fEdges = pp.faceEdges[pf];
                             const label nfe = static_cast<label>(fEdges.size());
-                            const label gFace = pp.faces[pf];
+                            const label gFace = static_cast<label>(g_layerFaceOffset + pp.faces[pf]);
                             for (label fpi = 0; fpi < nfe; ++fpi) {
                                 // getEdgeString
                                 label startFp = -1, endFp = -1;
@@ -18136,6 +21968,20 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         std::vector<label> savedMaster(faces.size());
                         for (std::size_t i = 0; i < faces.size(); ++i) savedMaster[i] = faces[i].master;
                         ex.r = changeMesh(ext, faces, cellRemoved, pointRemoved);
+                        if (snappy_par::on()) {
+                            // (polyTopoChange: processorPolyPatch::order of the
+                            // processor faces, the new side faces included)
+                            const std::vector<label> oldOfNew = snappy_par::orderProcessorFaces(ex.r.mesh);
+                            std::vector<label> newOfOld(oldOfNew.size());
+                            for (std::size_t n = 0; n < oldOfNew.size(); ++n)
+                                newOfOld[static_cast<std::size_t>(oldOfNew[n])] = static_cast<label>(n);
+                            std::vector<label> fm(oldOfNew.size());
+                            for (std::size_t n = 0; n < oldOfNew.size(); ++n)
+                                fm[n] = ex.r.faceMap[static_cast<std::size_t>(oldOfNew[n])];
+                            ex.r.faceMap = std::move(fm);
+                            for (label& r : ex.r.reverseFaceMap)
+                                if (r >= 0) r = newOfOld[static_cast<std::size_t>(r)];
+                        }
                         // maps to the masters (cells: owner; points: patch point)
                         for (label& c : ex.r.cellMap) c = cellMaster[static_cast<std::size_t>(c)];
                         for (label& p : ex.r.pointMap) p = pointMaster[static_cast<std::size_t>(p)];
@@ -18237,13 +22083,21 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     {
                         std::cout << "\nChecking mesh with layer ...\n";
                         const PolyMesh& nm = ex.r.mesh;
-                        const MeshGeometry g = computeGeometry(nm);
+                        const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(nm);
+                        const MeshGeometry& g = *gP_;
                         const auto cellsF = quality::cellFaces(nm);
                         std::vector<label> all(static_cast<std::size_t>(nm.nFaces()));
                         std::iota(all.begin(), all.end(), 0);
                         std::vector<char> wrong;
                         std::string log;
-                        const label nWrong = quality::checkMesh(nm, g, cellsF, *layerQc, all, iterBaffles, wrong, log);
+                        label nWrong = 0;
+                        if (snappy_par::on()) {
+                            const quality::CoupledFaces cf = procCoupledFaces(nm, g);
+                            nWrong = gsum(quality::checkMesh(nm, g, cellsF, *layerQc, all, iterBaffles, wrong, log,
+                                                             nullptr, true, &cf));
+                        } else {
+                            nWrong = quality::checkMesh(nm, g, cellsF, *layerQc, all, iterBaffles, wrong, log);
+                        }
                         std::cout << log;
                         std::cout << "Detected " << nWrong
                                   << " illegal faces (concave, zero area or negative cell pyramid volume)\n";
@@ -18262,8 +22116,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 ++nTotChanged;
                         }
                     }
-                    const label nTotExtruded = countExtrusion(pp, status);
-                    const label nTotFaces = static_cast<label>(pp.size());
+                    nTotChanged = gsum(nTotChanged);
+                    nAddedCells = gsum(nAddedCells);
+                    const label nTotExtruded = gsum(countExtrusion(pp, status));
+                    const label nTotFaces = gsum(static_cast<label>(pp.size()));
                     std::cout << "Extruding " << nTotExtruded << " out of " << nTotFaces << " faces ("
                               << out.num(100.0 * nTotExtruded / nTotFaces) << "%). Removed extrusion at " << nTotChanged
                               << " faces.\n"
@@ -18285,7 +22141,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (layeri > 0) {
                     label nTotalAdded = 0;
                     for (label n : patchNLayers) nTotalAdded += n;
-                    if (nTotalAdded == 0) break;
+                    if (gsum(nTotalAdded) == 0) break;  // (gSum)
                 }
                 for (std::size_t i = 0; i < nPP; ++i) {
                     nAddedLayers[i] += patchNLayers[i];
@@ -18493,10 +22349,75 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     }
                     std::cout << "Converted baffles in = " << timer.increment() << " s\n\n\n";
                 }
+                // snappyLayerDriver::addLayers: -parallel ends with a final
+                // balancing (unit weights, faceZones not kept together).
+                if (snappy_par::on()) {
+                    std::cout << "\nDoing final balancing\n---------------------\n\n";
+                    label nWarn = 0;
+                    const auto& cc = fvGeometryP(mesh)->cellCentres;
+                    const std::vector<int> dist = snappy_par::decomposeCells(
+                        cc, std::vector<double>(static_cast<std::size_t>(mesh.nCells), 1.0), nWarn, &mesh);
+                    if (nWarn > 0)  // hierarchGeomDecomp::decompose (master only)
+                        std::cout << "--> FOAM Warning : \n    From virtual Foam::labelList "
+                                     "Foam::hierarchGeomDecomp::decompose(const "
+                                     "Foam::pointField&, const Foam::scalarField&) const\n    in file "
+                                     "hierarchGeomDecomp/hierarchGeomDecomp.C at line 748\n    \nEncountered "
+                                  << nWarn
+                                  << " occurrences where the desired decomposition split could not be properly "
+                                     "satisfied\n";
+                    std::vector<label> flipL(st.faceFlip.begin(), st.faceFlip.end());
+                    snappy_par::CarriedData cd;
+                    cd.cell = {&fixedCellLevel, &st.cellZone};
+                    cd.point = {&fixedPointLevel, &st.pointZone};
+                    cd.face = {&surfaceIndex, &st.faceZone, &flipL};
+                    // (mapDistributePolyMesh::distributeCellData/FaceData of
+                    // the layer data; the face thicknesses carried bitwise)
+                    const bool keepLayerData = writeLayerSets || writeLayerFields;
+                    std::vector<label> nl(saved.cellNLayers.begin(), saved.cellNLayers.end());
+                    std::array<std::vector<label>, 4> thickBits;
+                    if (keepLayerData) {
+                        cd.cell.push_back(&nl);
+                        for (int k = 0; k < 2; ++k) {
+                            const std::vector<double>& src = k == 0 ? saved.faceRealThickness : wanted;
+                            std::vector<label>& lo = thickBits[static_cast<std::size_t>(2 * k)];
+                            std::vector<label>& hi = thickBits[static_cast<std::size_t>(2 * k + 1)];
+                            lo.resize(src.size());
+                            hi.resize(src.size());
+                            for (std::size_t f = 0; f < src.size(); ++f) {
+                                std::uint64_t u;
+                                std::memcpy(&u, &src[f], sizeof u);
+                                lo[f] = static_cast<label>(static_cast<std::uint32_t>(u));
+                                hi[f] = static_cast<label>(static_cast<std::uint32_t>(u >> 32));
+                            }
+                            cd.face.push_back(&lo);
+                            cd.face.push_back(&hi);
+                        }
+                    }
+                    std::vector<char> flipped;
+                    snappy_par::distribute(mesh, st.extras.patches, dist, cd, flipped);
+                    if (keepLayerData) {
+                        saved.cellNLayers.assign(nl.begin(), nl.end());
+                        for (int k = 0; k < 2; ++k) {
+                            std::vector<double>& dst = k == 0 ? saved.faceRealThickness : wanted;
+                            const std::vector<label>& lo = thickBits[static_cast<std::size_t>(2 * k)];
+                            const std::vector<label>& hi = thickBits[static_cast<std::size_t>(2 * k + 1)];
+                            dst.resize(lo.size());
+                            for (std::size_t f = 0; f < lo.size(); ++f) {
+                                const std::uint64_t u =
+                                    static_cast<std::uint64_t>(static_cast<std::uint32_t>(lo[f])) |
+                                    (static_cast<std::uint64_t>(static_cast<std::uint32_t>(hi[f])) << 32);
+                                std::memcpy(&dst[f], &u, sizeof u);
+                            }
+                        }
+                    }
+                    st.faceFlip.assign(flipL.size(), 0);
+                    for (std::size_t f = 0; f < flipL.size(); ++f)
+                        st.faceFlip[f] = static_cast<char>((flipL[f] != 0) != (flipped[f] != 0));
+                }
                 // snappyLayerDriver::writeLayerData.
                 if (writeLayerSets) {
                     const std::string tname = overwrite ? "constant" : io::timeName(timeValue, control);
-                    const fs::path setsDir = (overwrite ? meshDir : root / tname / "polyMesh") / "sets";
+                    const fs::path setsDir = (overwrite ? meshDir : meshRoot / tname / "polyMesh") / "sets";
                     const std::string loc = tname + "/polyMesh/sets";
                     fs::create_directories(setsDir);
                     const io::WriteOptions wo = control.writeOptions();
@@ -18529,15 +22450,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         if (saved.cellNLayers[static_cast<std::size_t>(c)] > 0) added.push_back(c);
                     for (label f = 0; f < mesh.nInternalFaces(); ++f)
                         if (saved.faceRealThickness[static_cast<std::size_t>(f)] > 0) layerFaces.push_back(f);
-                    std::cout << "Writing " << added.size() << " added cells to cellSet addedCells\n";
+                    std::cout << "Writing " << snappy_par::sum(static_cast<label>(added.size()))
+                              << " added cells to cellSet addedCells\n";
                     writeSet("cellSet", "addedCells", added);
-                    std::cout << "Writing " << layerFaces.size() << " faces inside added layer to faceSet layerFaces\n";
+                    std::cout << "Writing " << snappy_par::sum(static_cast<label>(layerFaces.size()))
+                              << " faces inside added layer to faceSet layerFaces\n";
                     writeSet("faceSet", "layerFaces", layerFaces);
                 }
                 if (writeLayerFields) {
                     std::cout << "\nWriting fields with layer information:\n";
                     const std::string tdir = io::timeName(overwrite ? control.startTime : timeValue, control);
-                    fs::create_directories(root / tdir);
+                    fs::create_directories(meshRoot / tdir);
                     const std::size_t nPatches = mesh.patches.size();
                     std::vector<char> isLayerPatch(nPatches, 0);
                     for (label pi : patchIDs) isLayerPatch[static_cast<std::size_t>(pi)] = 1;
@@ -18604,14 +22527,27 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // Final check.
         std::cout << "Checking final mesh ...\n";
         {
-            const MeshGeometry g = computeGeometry(mesh);
+            const std::shared_ptr<const MeshGeometry> gP_ = fvGeometryP(mesh);
+            const MeshGeometry& g = *gP_;
             const auto cells = quality::cellFaces(mesh);
             std::vector<label> all(static_cast<std::size_t>(mesh.nFaces()));
             std::iota(all.begin(), all.end(), 0);
             std::vector<char> wrong;
             std::vector<label> order;
             std::string log;
-            const label nErrors = quality::checkMesh(mesh, g, cells, qc, all, {}, wrong, log, &order);
+            label nLocalErrors = 0;
+            if (snappy_par::on()) {
+                // (the processor faces checked against the cell across, the
+                // counts summed over the processors)
+                const quality::CoupledFaces cf = procCoupledFaces(mesh, g);
+                quality::Controls pc = qc;
+                pc.sum = &snappy_par::sum;
+                nLocalErrors = quality::checkMesh(mesh, g, cells, pc, all, {}, wrong, log, &order, true, &cf);
+            } else {
+                nLocalErrors = quality::checkMesh(mesh, g, cells, qc, all, {}, wrong, log, &order);
+            }
+            // (In parallel the count is the global sum.)
+            const label nErrors = snappy_par::on() ? gsum(nLocalErrors) : nLocalErrors;
             std::cout << log;
             if (nErrors > 0) {
                 std::cout << "Finished meshing with " << nErrors
@@ -18633,6 +22569,16 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
         }
         std::cout << "Finished meshing in = " << timer.elapsed() << " s.\nEnd\n\n";
+        if (snappy_par::on()) std::cout << "Finalising parallel run\n";
+        // (per-processor runs: the approximations made, if any)
+        bool approx = false;
+        for (const auto& x : io::notices().list())
+            approx =
+                approx || (!x.quiet && (x.kind == io::NoticeKind::approximated || x.kind == io::NoticeKind::ignored));
+        if (snappy_par::on() && approx) {
+            std::cout << std::flush;
+            io::notices().print(std::cerr, false);
+        }
     } catch (const io::UnsupportedError& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela snappyHexMesh):\n" << e.what() << "\n";
         return 2;

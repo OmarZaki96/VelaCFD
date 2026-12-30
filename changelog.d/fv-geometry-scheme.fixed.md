@@ -1,0 +1,1 @@
+- `vela checkMesh` follows fvSchemes `geometry { type highAspectRatio; }` (OpenFOAM v2006 and later): face and cell centres blended towards their averages by the cell aspect ratio, so its report, sets and fields match OpenFOAM's (airfoilWithLayers). Other geometry types, and any geometry other than `basic` in snappyHexMesh and the solvers, are refused; they were ignored before.

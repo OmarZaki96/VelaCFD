@@ -1,0 +1,2 @@
+- topoSet takes OpenFOAM v2606's `patchDistanceToCell` (cells within a wall distance band from chosen patches) and `cylinderAnnulusToCell`, and `outerRadius` for a cylinder's radius on v2412 and later cases; a v2606 case's cylinder sources use v2606's distance formula.
+- refineMesh takes OpenFOAM v2606's `coordinateSystem user` (per-cell directions from a cartesian or cylindrical system) and refines a mesh stored in a time directory, reading the cellSet from there, as a second refinement does.

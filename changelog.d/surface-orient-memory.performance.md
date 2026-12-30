@@ -1,0 +1,1 @@
+- `vela surfaceOrient` needs about as much memory as OpenFOAM (5.2 GB against 4.9 GB on a 12.6 million triangle surface; it ran out of memory before), so the v2606 distributedTriSurfaceMesh tutorial runs.

@@ -22,6 +22,7 @@
 #include "iso_surface_topo.hpp"
 #include "types.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/functionObjects/local_consistency.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/mapped_mixed_field_patch_field.hpp"
 #include "vela/io/case.hpp"
@@ -1139,18 +1140,13 @@ int ThermoCoupleProbes::rowMode(const std::string& field, std::vector<scalar>& v
     return 1;
 }
 
-std::vector<io::FieldData> ThermoCoupleProbes::writeData() const {
-    // The bead temperatures for a restart, where OpenFOAM keeps them.
-    const std::string dir = host_.caseRef().dataDir() + "/" + host_.timeName() + "/uniform/functionObjects";
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    std::ofstream os(dir + "/functionObjectProperties");
-    os << "FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       dictionary;\n    location    \""
-       << host_.timeName() << "/uniform/functionObjects\";\n    object      functionObjectProperties;\n}\n\n"
-       << name_ << "\n{\n    thermoCoupleProbes\n    {\n        Tc              " << Tc_.size() << " (";
-    for (double v : Tc_) os << " " << host_.num(v);  // writePrecision, as OpenFOAM
-    os << " );\n    }\n}\n";
-    return {};
+// The bead temperatures for a restart, where OpenFOAM keeps them (its
+// state dictionary, set at each write; values at writePrecision).
+std::string ThermoCoupleProbes::stateEntry() const {
+    std::string s =
+        name_ + "\n{\n    thermoCoupleProbes\n    {\n        Tc              " + std::to_string(Tc_.size()) + " (";
+    for (double v : Tc_) s += " " + host_.num(v);
+    return s + " );\n    }\n}\n";
 }
 
 // ============================================================== surfaceFieldValue
@@ -2178,8 +2174,8 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
             host.log() << "    Restarting averaging for fields:\n";
             for (const auto& it : items_) {
                 if (it.restarted)
-                    host.log() << "        " << it.field << ": iters = " << it.count << " time = " << it.totalTime
-                               << "\n";
+                    host.log() << "        " << it.field << ": iters = " << it.count
+                               << " time = " << host.num(it.totalTime) << "\n";
                 else
                     host.log() << "        " << it.field << ": starting averaging at time " << host.startTimeName()
                                << "\n";
@@ -2734,6 +2730,7 @@ void VelocityGradientField::execute() {
         }
         curlOrQ(G.internal().size(), G.internal().data(), nullptr, q_->internal().data());
         curlOrQ(G.boundary().size(), G.boundary().data(), nullptr, q_->boundary().data());
+        correctLocalCoupled(*q_);
     } else {
         if (!curl_) {
             curl_ = std::make_unique<fv::volVectorField>(host_.context(), resultName_, Vec3{}, "calculated");
@@ -2741,6 +2738,7 @@ void VelocityGradientField::execute() {
         }
         curlOrQ(G.internal().size(), G.internal().data(), curl_->internal().data(), nullptr);
         curlOrQ(G.boundary().size(), G.boundary().data(), curl_->boundary().data(), nullptr);
+        correctLocalCoupled(*curl_);
     }
 }
 
@@ -3265,6 +3263,7 @@ void DerivedField::execute() {
         curlOrQ(G.boundary().size(), G.boundary().data(), c.boundary().data(), nullptr);
         halfMagSqr(c.internal().size(), c.internal().data(), out.internal().data());
         halfMagSqr(c.boundary().size(), c.boundary().data(), out.boundary().data());
+        correctLocalCoupled(out);
         return;
     }
     const fv::volScalarField* p = host_.findScalarField(pName_);

@@ -358,8 +358,16 @@ boundary value is sampled, in the probes layout.
 with `prime2Mean`, the variance (a symmTensor for vectors) are updated on
 the GPU each time the function object executes, weighted by the time step
 (`base time`) or equally (`base iteration`), and written at write times.
-Averaging starts with the run: a restarted run does not continue the
-averages of an earlier one (reported as approximated).
+A restarted run continues the averages saved at its start time, as v1912
+and v2412 do unless `restartOnRestart` (or `restartOnOutput`) is on: each
+field's `totalIter` and `totalTime` from
+`<start>/uniform/functionObjects/functionObjectProperties` (each
+processor's own in decomposed runs) and the means and variances written at
+the start time, with the log's `<field>: iters = <n> time = <t>`; a field
+without saved state starts again, as does an exact window. A saved average
+whose mean file is missing, or one on a `subRegion` surface, is refused.
+OpenFOAM Foundation cases start averaging with the run (reported as
+approximated).
 
 In cases with an OpenFOAM v2412 banner, `window <w>` with `windowType`
 `approximate` (the weight becomes dt/w once the averaging time exceeds the
@@ -367,7 +375,7 @@ window) or `exact` (the fields of the steps inside the window are kept and
 averaged exactly, as v2412's fieldAverageItem, on a time or iteration
 base), `windowName` (the means become `<field>Mean_<windowName>`) and
 `useNamePrefix` (`<name>:` before the mean names) follow v2412 (gate
-fieldAverage2412). An exact window refuses `allowRestart yes` (the
+fieldAverage2412, which also continues the case from a restart). An exact window refuses `allowRestart yes` (the
 intermediate window fields are not written) and `prime2Mean`; in other
 cases `window` stops the run with `unsupported [fieldAverageWindow]`.
 
@@ -420,7 +428,11 @@ the v1912 tutorials), written to
 `FACE_DATA` header, then the face centre and the patch value of each face
 of the listed patches, in OpenFOAM's raw layout. With `interpolate true`
 the file has `POINT_DATA`: the patch points, in the order the faces first
-use them, with their cellPoint point values. `triangulate true` on a
+use them, with their interpolated point values: each point is interpolated
+on the first face that uses it, at the point itself, in the triangle of the
+face's fan from its tet base point that holds it (all three weights 1/3 on
+a degenerate triangle), as OpenFOAM's sampledPatch. From v2412 the default
+`interpolationScheme` is `cellPoint` (v1912: `cell`). `triangulate true` on a
 patch surface is reported as ignored (the faces are written whole, as with
 v1912's default `triangulate false`).
 
@@ -760,8 +772,9 @@ dimensions and patch types:
 | `add`, `subtract` | `add(<a>,<b>,...)`, `subtract(...)` | `fields` of one type; `result` renames |
 | `grad` | `grad(<field>)` | vector (of a scalar or of the flux `phi` and other surfaceScalarFields: sum of Sf phi over the cell's faces / V, as OpenFOAM v2412) or tensor (of a vector), `extrapolatedCalculated` patches |
 | `div` | `div(phi)`, `div(<vector field>)` | of the flux, or of a vector field (also one written by an earlier function object, e.g. `lambVector`) with its `div(<field>)` scheme (`Gauss linear`); patch values from the owner cells |
-| `Lambda2` | `Lambda2` | minus the middle eigenvalue of S&S + W&W, S and W the symmetric and skew parts of grad U |
-| `flowType` | `flowType` | (\|D\| - \|W\|)/(\|D\| + \|W\|) of D = symm(grad U), W = skew(grad U): 1 shear/strain, 0 simple shear, -1 rotation |
+| `Lambda2` | `Lambda2` | minus the middle eigenvalue of S&S + W&W, S and W the symmetric and skew parts of grad U (v2412 and later: the middle eigenvalue itself, of symm(S&S + W&W) by v2412's symmTensor eigenvalues) |
+| `flowType` | `flowType` | (\|D\| - \|W\|)/(\|D\| + \|W\| + SMALL) of D = symm(grad U), W = skew(grad U): 1 shear/strain, 0 simple shear, -1 rotation |
+| `relativeVelocity` (v2606) | `U_relative` (`result`) | U - Omega ^ (C - origin) in rotating cells, `backgroundMode` zero, `specified` (`refVelocity`) or `copy` elsewhere, zeroGradient patches. `rotationMode specified` (origin, normalised axis, omega/rpm/n, zones by name, regular expression or key), `MRF` (the MRF zones), or `solidBodyRotation`: the solidBody `rotatingMotion` of `constant/dynamicMeshDict` (Omega = omega(t) times the axis as written, not normalised), in the cells of its `cellZone`, every cell without one; refused with a `cellSet` selection, in `-postProcess` mode and in solvers that do not move the mesh |
 | `lambVector` | `lambVector` | (curl U) ^ U |
 | `PecletNo` | `Pe` (surfaceScalarField) | \|phi\| / (\|Sf\| nuEff_f deltaCoeff), nuEff = nu + nut linearly interpolated, deltaCoeff = 1/\|d\| |
 | `writeCellCentres` | `C`, `Cx`, `Cy`, `Cz` | face centres on patches |
@@ -883,7 +896,10 @@ in OpenFOAM v1912's layout. `writeFields true` is reported as ignored.
 
 `continuityError` writes `continuityError.dat` at each write: local =
 deltaT times the volume average of |div(phi)|, global = the same without
-the magnitude, and their running sum (incompressible solvers). `timeInfo`
+the magnitude, and their running sum over the write times, as OpenFOAM
+sums it (incompressible solvers). In v1912 and v2412 cases the sum is kept
+in the state dictionary and carried on by a restart (gate
+`valueAverageRestart2412`). `timeInfo`
 writes `timeInfo.dat` with the CPU time and whole seconds of wall time
 since the start of the run. With `perTimeStep true` it adds the CPU and wall time
 of the step (cpu/step, clock/step) as v1912.
@@ -956,13 +972,21 @@ each group, and each condition without one, ends the run on its own.
   or exact) and `nIterStartUp` (10): holds once every result is within
   `tolerance` of its time average, after `nIterStartUp` + 1 calls. The
   averages follow v1912 exactly, including its approximate window (whose
-  total time grows twice per step) and its exact-window sum. A restart
-  whose start time holds the object's state is refused (unless
-  `resetOnRestart`).
+  total time grows twice per step) and its exact-window sum. A v1912
+  restart whose start time holds the object's state is refused (unless
+  `resetOnRestart`). In OpenFOAM v2412 cases the averages are v2412's
+  (valueAverageBase: the total time grows once per step, `tolerance`
+  optional; the means are the control's results `<field>Mean`, shared by
+  its conditions; vector results and an exact window's stored entries
+  rounded to `writePrecision`), with v2412's report in the log, and a
+  restart carries on each condition's state and the means (with
+  `resetOnRestart` only `iter` is kept, as in v2412). A satisfied
+  condition without a `groupID` skips the later conditions of the step.
 
 `satisfiedAction setTrigger` with `trigger` sets the function objects'
 trigger index instead of ending the run (it only grows; the control then
-stops), and any function object with `triggerStart` (optional `triggerEnd`)
+stops; in v2412 its conditions reset and it runs again from the next step,
+writing `active 0` and `canRestart 1` to its state), and any function object with `triggerStart` (optional `triggerEnd`)
 and `controlMode` trigger, timeOrTrigger or timeAndTrigger runs according
 to it from the same time step, as v1912. The index is written as
 `triggerIndex` in `uniform/functionObjects/functionObjectProperties` and
@@ -997,7 +1021,9 @@ from its first step. Other condition types are refused.
   midPointAndFace sample set, in `height.dat` (hB above the boundary, hL
   above the location) and `position.dat` (the interface point), laid out
   as v2412 writes them (gate `interfaceHeightV2412`). As OpenFOAM, its own
-  `writePrecision` is not read. Serial runs only.
+  `writePrecision` is not read. In a decomposed run each processor
+  samples its own part of the line (processor faces end its segments) and
+  the heights are reduced as OpenFOAM reduces them.
 - `fieldValueDelta` (`operation` add, subtract, min, max or average;
   `region1`, `region2`: surfaceFieldValue or volFieldValue dictionaries):
   combines the two results of each field. The regions write their own
@@ -1236,6 +1262,11 @@ values from each processor's own faces.
   above), `none` (no window) or `exact` (the time-weighted mean of the
   values of the last `window` seconds, as v2412 keeps them); the log adds
   each mean's `delta` from the current value.
+  On a restart v2412 carries on from the state in
+  `uniform/functionObjects/functionObjectProperties` of the start time
+  (each field's averaging time, the means and, for an exact window, the
+  window's times and values, as v2412 rounds them) unless
+  `resetOnRestart`; that file is written in v2412's layout.
 - `writeDictionary` (`dictionaries`): logs the dictionaries it monitors;
   nothing is written.
 - `Curle` (`patches`, `c0`, `result`, default `Curle`): the far-field

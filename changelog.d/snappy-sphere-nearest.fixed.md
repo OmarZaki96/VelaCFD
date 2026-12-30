@@ -1,0 +1,1 @@
+- `snappyHexMesh` on OpenFOAM v2006 and later cases snaps to `searchableSphere` surfaces with those versions' arithmetic for the nearest point, so snapped points no longer differ from OpenFOAM in the last digit.

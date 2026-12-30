@@ -1,0 +1,1 @@
+- The OpenFOAM run environment's RunFunctions has `remove0DirFields` (used by OpenFOAM v2606 tutorials such as snappyMultiRegionHeaterImplicit).

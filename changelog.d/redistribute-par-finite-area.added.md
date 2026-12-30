@@ -1,0 +1,3 @@
+- `redistributePar -overwrite` redistributes a decomposed case that has a finite-area mesh to another processor count (v2412 and later; the area mesh and fields follow the new processor meshes, an approximation of faMeshDistributor that gives v2412's files with method simple), collated cases included. filmPanel0's whole Allrun-parallel now runs with only Vela and gives v2606's film fields.
+- v2606 `dynamicContactAngle` keeps the contact angle as the field `dynamicContactAngle:theta` (written with the film; without `Utheta` or `Ttheta` each step adds a sample to the last angle).
+- `redistributePar` prints its notices (the scotch split and the area mesh approximations were recorded but never shown).

@@ -1,0 +1,1 @@
+- `vela topoSet`: `searchableSurfaceToCell` with `triSurfaceMesh` or `closedTriSurfaceMesh` (a closed STL/OBJ surface in constant/triSurface), as OpenFOAM v2412/v2606 select the enclosed cells; heatTransfer/solidFoam/multiSolidWithAnisoConduction (v2606) gets the same zones as v2606.

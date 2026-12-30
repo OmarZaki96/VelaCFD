@@ -1,0 +1,1 @@
+- Starting hex refinement on an existing refined mesh (`snappyHexMesh -parallel` after each load balance, `refineMesh`, `dynamicRefineFvMesh` restarts) is faster: the cell corner search keeps flat lists, and the face users found by the rebuild check are kept for the next refinement.

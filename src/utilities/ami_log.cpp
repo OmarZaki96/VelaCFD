@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 
@@ -118,6 +119,10 @@ void logAmiCreation(const PolyMesh& mesh, const MeshGeometry& geo, std::size_t i
 }
 
 void logAllAmiCreation(const PolyMesh& mesh, const MeshGeometry& geo, const std::string& utility, bool acmiOnly) {
+    // A cyclicACMI couple's AMI is built from the face areas before its
+    // coverage scales them (the scaled areas would make every partly
+    // covered face look covered).
+    std::unique_ptr<MeshGeometry> unscaled;
     for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
         const Patch& p = mesh.patches[i];
         if (acmiOnly && p.type != "cyclicACMI") continue;
@@ -129,7 +134,13 @@ void logAllAmiCreation(const PolyMesh& mesh, const MeshGeometry& geo, const std:
         if (it == mesh.patches.end()) throw std::runtime_error("patch " + p.name + ": neighbourPatch not found");
         const std::size_t j = static_cast<std::size_t>(it - mesh.patches.begin());
         if (j < i || p.size == 0) continue;
-        logAmiCreation(mesh, geo, i, j, true, utility);
+        if (p.type == "cyclicACMI" && !unscaled) {
+            PolyMesh m = mesh;
+            for (Patch& q : m.patches)
+                if (q.type == "cyclicACMI") q.type = "patch";
+            unscaled = std::make_unique<MeshGeometry>(computeGeometry(m));
+        }
+        logAmiCreation(mesh, p.type == "cyclicACMI" ? *unscaled : geo, i, j, true, utility);
     }
 }
 

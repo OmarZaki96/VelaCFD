@@ -1,0 +1,1 @@
+- `valueAverage` with OpenFOAM v2412 or later case files: a restart carries on the averaging from the start time's functionObjectProperties as v2412 does (unless `resetOnRestart`), and that file is written in v2412's layout.

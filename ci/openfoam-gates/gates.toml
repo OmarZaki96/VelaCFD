@@ -952,6 +952,48 @@ script = "tests/utilities/create_baffles_thermal_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "applyBoundaryLayer2412"
+title = "applyBoundaryLayer on OpenFOAM v2412 cases (cyclic patches, exactDistance, macros dropped from U) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/apply_boundary_layer2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "checkMesh2606"
+title = "checkMesh -writeAllFields -writeAllSurfaceFields on OpenFOAM v2606 cases (face_ surface fields, v2606 faceWeight and minPyrVolume) against stored v2606 output"
+shard = "utilities"
+script = "tests/utilities/check_mesh2606_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "checkMeshParallel2606"
+title = "checkMesh -parallel on OpenFOAM v2606 cases decomposed collated and uncollated (processor-face weights, volume ratios and face tets, sets on every processor, v2606 set names, a snappyHexMesh faceZone non-manifold across processors) and two faces between two cells, against stored v2606 sets"
+shard = "utilities"
+script = "tests/utilities/check_mesh_parallel2606_validation.sh"
+estimate = 8
+
+[[gate]]
+name = "topoRefine2606"
+title = "topoSet (patchDistanceToCell, cylinderAnnulusToCell, zone sets) and refineMesh (user coordinate system, mesh in a time directory) on an OpenFOAM v2606 case against stored v2606 output"
+shard = "utilities"
+script = "tests/utilities/topo_refine2606_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "moveDynamicMeshOverwrite2606"
+title = "surfaceMeshExtract with a binary pointMesh/boundary, foamDictionary keeping the release, moveDynamicMesh -overwrite with solidBodyMotionDisplacement under displacementPointSmoothing, against stored OpenFOAM v2606 output"
+shard = "utilities"
+script = "tests/solvers/move_dynamic_mesh_overwrite2606_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "createPatchAcmi2606"
+title = "createPatch making cyclicACMI couples on an OpenFOAM v2606 case (new patches before the empty patch, empty added patches kept) and checkMesh on it (ACMI coverage, scaled areas) against stored v2606 output"
+shard = "utilities"
+script = "tests/utilities/create_patch_acmi2606_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "refineMesh2412"
 title = "refineMesh on an OpenFOAM v2412 case (cellMap and refinedCells as v2412 labelIOLists, ASCII and binary) against stored v2412 output"
 shard = "utilities"
@@ -1633,6 +1675,13 @@ script = "tests/functionObjects/field_average_restart_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "valueAverageRestart2412"
+title = "OpenFOAM v2412 stateful function objects across a restart (valueAverage windows and means, continuityError cumulative sum, runTimeControl average conditions with shared means, setTrigger and canRestart; functionObjectProperties layout, writePrecision text rounding, resetOnRestart) against OpenFOAM v2412"
+shard = "heat-a"
+script = "tests/functionObjects/v2412_value_average_restart_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "forces2412"
 title = "OpenFOAM v2412 forces and forceCoeffs (coordinate systems, file layout, write times, coefficient selection) against stored v2412 output"
 shard = "heat-a"
@@ -1648,9 +1697,16 @@ estimate = 1
 
 [[gate]]
 name = "turbulentInflow2412"
-title = "OpenFOAM v2412 planeChannel LES inlets (turbulentDigitalFilterInlet DFM/FSM with mappedFile mean/R, v2412 turbulentDFSEMInlet, v2412 vanDriest) against stored v2412 results"
+title = "OpenFOAM v2412 planeChannel LES inlets (turbulentDigitalFilterInlet DFM/FSM with mappedFile mean/R on U and on a scalar T, v2412 turbulentDFSEMInlet, v2412 vanDriest) against stored v2412 results"
 shard = "heat-a"
 script = "tests/solvers/turbulent_inflow2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "turbulentInflow2412Parallel"
+title = "OpenFOAM v2412 planeChannel LES inlets decomposed on 4 processors (turbulentDigitalFilterInlet on U and T, nearestFaceAMI, turbulentDFSEMInlet; decomposePar written forms) against stored v2412 parallel results"
+shard = "heat-a"
+script = "tests/solvers/turbulent_inflow2412_parallel_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -2664,6 +2720,13 @@ script = "tests/finiteArea/finite_area_validation.sh"
 estimate = 60
 
 [[gate]]
+name = "finiteAreaParallel2606"
+title = "OpenFOAM v2606 decomposed finite-area runs (makeFaMesh -parallel collated, edge-encoded addressing, decomposed surfactantFoam/sphereSurfactantFoam) against stored v2606 output"
+shard = "solvers-2"
+script = "tests/finiteArea/finite_area_parallel2606_validation.sh"
+estimate = 3
+
+[[gate]]
 name = "finiteArea2412"
 title = "OpenFOAM v2412 finite-area layout (<time>/finite-area fields, system/finite-area dictionaries), setFields on area fields and surfaceCourantNumber against stored v2412 output"
 shard = "solvers-2"
@@ -3141,10 +3204,10 @@ estimate = 15
 
 [[gate]]
 name = "filmShell"
-title = "velocityFilmShell (v2412 kinematicThinFilm on a wall patch) vs stored v2412 references"
+title = "velocityFilmShell (v2412 kinematicThinFilm on a wall patch; decomposed, redistributed with the area mesh, v2606 contact-angle field) vs stored v2412/v2606 references"
 shard = "solvers-2"
 script = "tests/finiteArea/film_shell_validation.sh"
-estimate = 60
+estimate = 90
 
 [[gate]]
 name = "of13TutorialGaps"
@@ -3260,9 +3323,16 @@ estimate = 1
 
 [[gate]]
 name = "snappyHexMesh2412"
-title = "snappyHexMesh on v2412 cases (castellation removal and buffer cells, interface refinement, growCellZone, feature snap and layer round-off, castellatedBufferLayer buffer layer, displacementPointSmoothing layer shrinker, blockLevel, insidePoints, leak closure and leak path, face splitting, symmetryPlane normal, layer log, level fields) against stored v2412 output"
+title = "snappyHexMesh on v2412 cases (castellation removal and buffer cells, interface refinement, growCellZone, feature snap and layer round-off, castellatedBufferLayer buffer layer, displacementPointSmoothing layer shrinker, blockLevel, insidePoints, leak closure and leak path, face splitting, symmetryPlane normal, faceZoneNaming, geometric snap-problem detection, layer log, level fields) against stored v2412 output"
 shard = "utilities"
 script = "tests/utilities/snappy_hex_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "snappyHexMesh2606"
+title = "snappyHexMesh on a v2606 case (inverseDistance layer-shrinker diffusivity with zeroGradient distances, unused refinementSurfaces region key warning) against stored v2606 output"
+shard = "utilities"
+script = "tests/utilities/snappy_hex_mesh2606_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -3284,6 +3354,13 @@ name = "snappyHexMeshParallel"
 title = "snappyHexMesh -parallel (the serial mesher on a decomposed case, decomposed again) against the serial route, and per-processor topoSet, checkMesh and patchSummary -parallel"
 shard = "utilities"
 script = "tests/utilities/snappy_hex_mesh_parallel_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "snappyHexMeshParallelRank2412"
+title = "snappyHexMesh -parallel castellating on each processor (parallel refinement, gap refinement and gap blocking, leak paths and hole closure, scotch balancing, faceZones and cellZones, snapping with zone baffles and implicit features, explicit feature-edge refinement and snapping, layer addition, load balancing with empty processors and final balancing with fvMeshDistribute's numbering, patch-face merging), hierarchical and simple, against OpenFOAM v2412's processor meshes and log, and v2606's way of combining the processor copies of the displacement"
+shard = "utilities"
+script = "tests/utilities/snappy_hex_mesh_parallel_rank_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -3393,7 +3470,7 @@ estimate = 5
 
 [[gate]]
 name = "interfaceHeightV2412"
-title = "interfaceHeight function object (damBreak, cellPoint and cell, a line ending on the obstacle and one through it) vs stored v2412 files"
+title = "interfaceHeight function object (damBreak, cellPoint and cell, a line ending on the obstacle and one through it, serial and on 4 processors) vs stored v2412 files"
 shard = "solvers-2"
 script = "tests/functionObjects/interface_height_v2412_validation.sh"
 estimate = 2
@@ -3491,9 +3568,16 @@ estimate = 1
 
 [[gate]]
 name = "v2412TopoCutParallel"
-title = "v2412 topological cuttingPlane and forces writeFields in a decomposed run (each processor's own cells, written in processor order) against stored v2412 -postProcess -parallel output"
+title = "v2412 topological cuttingPlane and forces writeFields in a decomposed run (each processor's own cells, written in processor order; interpolated cuts with the processors' points merged, raw and ascii vtk) against stored v2412 -postProcess -parallel output"
 shard = "solvers-2"
 script = "tests/solvers/v2412_topo_cut_parallel_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412TopoCutParallelConcave"
+title = "v2412 topological cuttingPlanes and isoSurface in a decomposed run across a concave processor face (tet base point found with both cells, reindexed on the other side), point values across the processor boundary, against stored v2412 -postProcess -parallel output"
+shard = "solvers-2"
+script = "tests/solvers/v2412_topo_cut_parallel_concave_validation.sh"
 estimate = 1
 
 [[gate]]

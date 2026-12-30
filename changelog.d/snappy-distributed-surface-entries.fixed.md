@@ -1,0 +1,1 @@
+- `snappyHexMesh` reads the decomposition entries of a `distributedTriSurfaceMesh` geometry (`numberOfSubdomains`, `method`, `n`, `decomposeUsingBbs`, ...) instead of refusing them; a serial run queries the surface as a `triSurfaceMesh`, as OpenFOAM does (v2606's distributedTriSurfaceMesh tutorial runs with only Vela).

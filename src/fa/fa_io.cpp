@@ -8,6 +8,7 @@
 #include <type_traits>
 
 #include "vela/fv/fv_dicts.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/token.hpp"
@@ -161,12 +162,14 @@ AreaField<T> readAreaField(const std::string& dataDir, const std::string& time, 
             pf.value = pif();
         } else if (pd.type == "inletOutlet") {
             pf.kind = BcKind::InletOutlet;
-            pf.phiName = pd.dict.getOrDefault<std::string>("phi", "phi");
+            // (v2606 inletOutletFaPatchField: phi defaults to phis.)
+            const std::string phiDefault = io::esiVersion() >= 2606 ? "phis" : "phi";
+            pf.phiName = pd.dict.getOrDefault<std::string>("phi", phiDefault);
             pf.refValue = entry("inletValue");
             pf.value = pd.dict.found("value") ? entry("value") : pf.refValue;
             pf.refGrad.assign(n, zeroValue<T>());
             pf.valueFraction.assign(n, 0.0);
-            if (pf.phiName != "phi") pf.writeDict.setText("phi", pf.phiName);
+            if (pf.phiName != phiDefault) pf.writeDict.setText("phi", pf.phiName);
             pf.writeDict.set("inletValue", pd.dict.lookupStream("inletValue"));
         } else if (pd.type == "mixed") {
             pf.kind = BcKind::Mixed;
