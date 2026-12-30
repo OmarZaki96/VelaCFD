@@ -2014,7 +2014,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationRegionNccParallel"
-title = "OpenFOAM 13 foamMultiRun notchedRoller decomposed (4 processors: rotating solid and fluid part, non-conformal couples inside the fluid and between regions stitched again after the move, kEpsilon wall functions) against a stored OpenFOAM 13 run"
+title = "OpenFOAM 13 foamMultiRun notchedRoller decomposed (4 processors: rotating solid and fluid part, non-conformal couples inside the fluid and between regions stitched again after the move, kEpsilon wall functions, one step and three steps with a processor gaining its first couple faces) against stored OpenFOAM 13 runs"
 shard = "heat-b"
 script = "tests/io/foundation_region_ncc_parallel_validation.sh"
 estimate = 1
