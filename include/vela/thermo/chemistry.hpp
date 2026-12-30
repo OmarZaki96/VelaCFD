@@ -130,6 +130,7 @@ struct ChemistrySettings {
     double maxIntegrationTime = -1;
     // EDC: version index (v1981, v1996, v2005, v2016) and coefficients.
     int edcVersion = 2;
+    bool outerCorrect = true;  // OpenFOAM 13/14: false, once per time step
     scalar C1 = 0, C2 = 0, Cgamma = 0, Ctau = 0, exp1 = 0, exp2 = 0;
     // diffusionMulticomponent: per reaction the fuel and oxidant species,
     // Ci, YoxStream, YfStream, sigma, oxidantRes and ftCorr (empty: v1912's

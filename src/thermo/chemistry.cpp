@@ -47,9 +47,10 @@ ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion, cons
         io::refuse("combustionModel", cp + ": combustionModel " + model +
                                           " is not supported yet (laminar, PaSR, EDC, diffusionMulticomponent)");
     s.combustionModel = model;
-    static const io::Dictionary empty;
+    // optionalSubDict: without a <model>Coeffs dictionary the coefficients
+    // are read from combustionProperties itself.
     const io::Dictionary* cd = comb.findDict(model + "Coeffs");
-    const io::Dictionary& coeffs = cd ? *cd : empty;
+    const io::Dictionary& coeffs = cd ? *cd : comb;
     if (model == "diffusionMulticomponent") {
         s.dmcFuels = coeffs.get<std::vector<std::string>>("fuels");
         s.dmcOxidants = coeffs.get<std::vector<std::string>>("oxidants");
@@ -81,6 +82,7 @@ ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion, cons
         const std::string v = coeffs.getOrDefault<std::string>("version", "v2005");
         const char* names[] = {"v1981", "v1996", "v2005", "v2016"};
         const scalar e1[] = {3, 2, 2, 2}, e2[] = {3, 3, 2, 2};
+        if (io::foundationDialect()) s.outerCorrect = coeffs.getOrDefault<bool>("outerCorrect", true);
         s.edcVersion = -1;
         for (int k = 0; k < 4; ++k)
             if (v == names[k]) s.edcVersion = k;

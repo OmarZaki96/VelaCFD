@@ -2042,7 +2042,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationChemistry13"
-title = "OpenFOAM 13 chemistryModel (mass-fraction ODE, analytic jacobian, every rate form, reaction Tlow/Thigh; EulerImplicit and seulex) against stored OpenFOAM 13 results, and the OpenFOAM 14 chemistry layout against stored OpenFOAM 14 results"
+title = "OpenFOAM 13 chemistryModel (mass-fraction ODE, analytic jacobian, every rate form, reaction Tlow/Thigh; EulerImplicit and seulex, EDC v2005 and v2016 with outer correctors) against stored OpenFOAM 13 results, and the OpenFOAM 14 chemistry layout against stored OpenFOAM 14 results"
 shard = "heat-b"
 script = "tests/io/foundation_chemistry13_validation.sh"
 estimate = 1

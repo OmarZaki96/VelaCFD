@@ -361,6 +361,9 @@ public:
     // OpenFOAM 13's laminar/PaSR correct (chemistry settings of13).
     void correctReaction13();
     long long chemistryTimeIndex_ = -1;
+    // EDC, OpenFOAM 13/14: T and Y at the start of the time step.
+    Array<scalar> edcT0_;
+    std::vector<Array<scalar>> edcY0_;
     std::vector<label> dmcFuel_, dmcOx_;  // diffusionMulticomponent: per reaction
     // combustion->correct() and Qdot before the species equations (the
     // chemistry, when on; EDC also computes kappa with the chemistry off).
