@@ -610,6 +610,12 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
             a.region = value();
         else if (s == "-allRegions" && (io::foundationDialect() || io::esiVersion() >= 2412))
             a.allRegions = true;
+        else if (s == "-region" || s == "-allRegions")
+            // OpenFOAM v1912 has them too; VelaCFD decomposes only the
+            // default region of v1912 cases.
+            io::refuse(decompose ? "decomposePar" : "reconstructPar",
+                       s + " for OpenFOAM v1912 cases (multi-region cases are decomposed only for OpenFOAM v2412 "
+                           "and OpenFOAM 13/14 cases)");
         else if (s == "-vela-root-uniform")
             a.rootUniform = true;
         else if (s == "-vela-region-pass")
