@@ -3224,6 +3224,13 @@ script = "tests/compressible/v2412_inlet_outlet_validation.sh"
 estimate = 15
 
 [[gate]]
+name = "v2412LimitVelocity"
+title = "limitVelocity fvOption in rhoSimpleFoam (boundary conditions corrected after limiting, v2412 counts) against stored v2412 results"
+shard = "compressible-1"
+script = "tests/compressible/v2412_limit_velocity_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "filmShell"
 title = "velocityFilmShell (v2412 kinematicThinFilm on a wall patch; decomposed, redistributed with the area mesh, v2606 contact-angle field) vs stored v2412/v2606 references"
 shard = "solvers-2"
