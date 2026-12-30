@@ -4386,10 +4386,6 @@ PressurePIDControlInletVelocityPatchField::PressurePIDControlInletVelocityPatchF
     : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, withValue(spec), "pressurePIDControlInletVelocity") {
     const char* type = "pressurePIDControlInletVelocity";
     const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, type);
-    if (parallel::active()) {
-        io::refuse("pressurePIDControlParallel",
-                   "patch " + patchName(ctx, patchi) + ": " + type + " is supported in serial runs only");
-    }
     upstream_ = d.get<std::string>("upstream");
     downstream_ = d.get<std::string>("downstream");
     deltaP_ = d.get<scalar>("deltaP");
@@ -4403,15 +4399,15 @@ PressurePIDControlInletVelocityPatchField::PressurePIDControlInletVelocityPatchF
     error_ = d.getOrDefault<scalar>("error", 0);
     errorIntegral_ = d.getOrDefault<scalar>("errorIntegral", 0);
     timeIndex_ = ctx.registry().timeIndex();
-    // The flow rate of the file's value.
+    // The flow rate of the file's value: -gSum(U & Sf), the whole patch.
+    scalar q = 0;
     if (size_ > 0) {
         const std::vector<Vec3> v = refValue().toHost();
         std::vector<Vec3> Sf(static_cast<std::size_t>(size_));
         mem::copyBackendToHost(Sf.data(), ctx.mesh().view().Sf + start_, sizeof(Vec3) * Sf.size());
-        scalar q = 0;
         for (label i = 0; i < size_; ++i) q += dot(v[i], Sf[i]);
-        Q_ = -q;
     }
+    Q_ = -parallel::sum(q);
 }
 
 void PressurePIDControlInletVelocityPatchField::resolveZones() {
@@ -4510,6 +4506,13 @@ void PressurePIDControlInletVelocityPatchField::zoneAverage(ZoneFaces& z, scalar
             ps += da * v;
         }
     }
+    // OpenFOAM reduces the area and the weighted sums over every process
+    // (faceZoneAverage: reduce(area), reduce(average)).
+    scalar r[5] = {area, xs.x, xs.y, xs.z, ps};
+    parallel::sum(r, 5);
+    area = r[0];
+    xs = Vec3{r[1], r[2], r[3]};
+    ps = r[4];
     if (x) *x = xs / area;
     if (p) *p = ps / area;
 }
@@ -4549,14 +4552,17 @@ void PressurePIDControlInletVelocityPatchField::updateCoeffs(const PatchUpdateAr
             ra += rv[i] * magSf[i];
             a += magSf[i];
         }
-        rho = ra / a;
+        // gSum(rho magSf)/gSum(magSf): the whole patch in decomposed runs.
+        rho = parallel::sum(ra) / parallel::sum(a);
     }
     scalar patchA = 0, q = 0;
     for (std::size_t i = 0; i < n; ++i) {
         patchA += magSf[i];
         q += dot(U[i], Sf[i]);
     }
-    Q_ = -q;
+    // gSum(magSf) and -gSum(U & Sf) over the whole patch.
+    patchA = parallel::sum(patchA);
+    Q_ = -parallel::sum(q);
 
     scalar Aa = 0, Ab = 0;
     Vec3 xa{}, xb{};
