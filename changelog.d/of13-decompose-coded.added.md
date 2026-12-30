@@ -1,0 +1,1 @@
+- `vela decomposePar` and `reconstructPar` write an OpenFOAM 13/14 coded Function1 (`uniformValue coded;` with its `code` and `codeInclude`, as in pitzDailyPulse) in OpenFOAM 13's form, so these cases run on several processors. They were refused before.

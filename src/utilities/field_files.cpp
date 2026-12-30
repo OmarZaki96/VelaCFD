@@ -913,6 +913,28 @@ void writeFunction1(const io::Dictionary& d, const std::string& key, int nc, io:
     const std::string at = where + ": " + key;
     const io::Entry* e = d.findEntry(key, false, false);
     if (!e) io::refuse(tool, at + " missing");
+    // OpenFOAM 13/14's coded Function1 (Function1s::Coded): a dictionary
+    // with the type, the code name, then code, codeInclude, codeOptions and
+    // codeLibs as read (verbatim). Inline ("key coded;") it reads these from
+    // the enclosing dictionary.
+    if (io::foundationDialect() &&
+        ((e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "coded") ||
+         (e->isStream() && e->stream().size() == 1 && e->stream()[0].isWord("coded")))) {
+        const io::Dictionary& C = e->isDict() ? e->dict() : d;
+        io::Dictionary sub;
+        sub.setText("type", "coded");
+        if (C.found("name")) sub.setText("name", C.get<std::string>("name"));
+        for (const char* ck : {"code", "codeInclude", "codeOptions", "codeLibs"}) {
+            const io::Entry* ce = C.findEntry(ck, false, false);
+            if (!ce) continue;
+            if (!ce->isStream() || ce->stream().size() != 1 || ce->stream()[0].type != io::Token::Type::Verbatim ||
+                ce->stream()[0].text.find('$') != std::string::npos)
+                io::refuse(tool, at + ": coded " + ck + " other than one #{ #} block without variables");
+            sub.set(ck, ce->stream());
+        }
+        out.set(key, sub);
+        return;
+    }
     // OpenFOAM 13's Function1s::Table read from a CSV file (TableReaders::
     // Csv): outOfBounds and interpolationScheme when not the defaults, the
     // format and file, then nHeaderLine, columns (refColumn and

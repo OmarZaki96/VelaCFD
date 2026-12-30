@@ -9,7 +9,8 @@
 # Cases from make_foundation_par_cases.py, ASCII (2 processors) and binary
 # (3 processors): blockMesh (a patch in two groups), setFields from
 # alpha.water.orig, decomposePar -cellProc (prghTotalPressure,
-# fixedFluxPressure, empty patch lists, cellProc, linked 0/uniform), a
+# fixedFluxPressure, empty patch lists, cellProc, linked 0/uniform, an inline
+# coded Function1), a
 # reconstructPar with no time beyond 0 (OpenFOAM 13 selects constant/), a
 # copied later time, reconstructPar, reconstructPar -newTimes,
 # reconstructPar -withZero -fields '(U T)' -rm, decomposePar -force
@@ -38,7 +39,11 @@ V=("$BUILD/vela")
 [ "${MAKE_REFERENCE:-}" = 1 ] && V=()
 
 logBody() {  # case dir, log -> the log from "Create time" on, comparable
-    sed -n '/^Create time/,$p' "$1/$2" | grep -v '^Finished decomposition in ' | sed "s|$1|CASE|g"
+    # (OpenFOAM's dynamicCode compilation lines for the coded Function1 left
+    # out: VelaCFD writes the code without compiling it.)
+    sed -n '/^Create time/,$p' "$1/$2" | grep -v '^Finished decomposition in ' |
+        grep -Ev '^(Using dynamicCode |Creating new library |"/|Invoking "wmake |wmake libso |    (ln|wmkdep|Ctoo|ld): )' |
+        sed "s|$1|CASE|g"
 }
 
 # steps <case dir> <out dir>: run the steps, bundle each step's files and log.
@@ -51,6 +56,7 @@ steps() {
     python3 "$HERE/case_bundle.py" "$c" "$o/setFields" 0
     logBody "$c" log.setFields > "$o/setFields.log"
     (cd "$c" && "${V[@]}" decomposePar -cellProc > log.decompose 2>&1)
+    rm -rf "${c:?}/dynamicCode"  # (OpenFOAM's compiled coded Function1)
     python3 "$HERE/case_bundle.py" "$c" "$o/decompose" .
     logBody "$c" log.decompose > "$o/decompose.log"
     (cd "$c" && "${V[@]}" reconstructPar > log.constant 2>&1)
@@ -62,12 +68,15 @@ steps() {
     (cd "$c" && "${V[@]}" reconstructPar -newTimes > log.newTimes 2>&1)
     logBody "$c" log.newTimes > "$o/newTimes.log"
     (cd "$c" && "${V[@]}" reconstructPar -withZero -fields '(U T)' -rm > log.rm 2>&1)
+    rm -rf "${c:?}/dynamicCode"  # (OpenFOAM's compiled coded Function1)
     python3 "$HERE/case_bundle.py" "$c" "$o/rm" .
     logBody "$c" log.rm > "$o/rm.log"
     (cd "$c" && "${V[@]}" decomposePar -force -copyZero > log.copyZero 2>&1)
+    rm -rf "${c:?}/dynamicCode"  # (OpenFOAM's compiled coded Function1)
     python3 "$HERE/case_bundle.py" "$c" "$o/copyZero" .
     logBody "$c" log.copyZero > "$o/copyZero.log"
     (cd "$c" && "${V[@]}" decomposePar -force -noFields > log.noFields 2>&1)
+    rm -rf "${c:?}/dynamicCode"  # (OpenFOAM's compiled coded Function1)
     python3 "$HERE/case_bundle.py" "$c" "$o/noFields" .
     logBody "$c" log.noFields > "$o/noFields.log"
 }
