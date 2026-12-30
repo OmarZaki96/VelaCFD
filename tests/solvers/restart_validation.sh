@@ -278,6 +278,33 @@ if case_on channelKEpsilon; then
     channel "$WORK/channelKEpsilon" 1
     restart_case channelKEpsilon "$WORK/channelKEpsilon" pimpleFoam 0.02 0.05 1e-10 U p k epsilon nut
 fi
+# The scalarTransport function object with a backward ddt: v1912 writes s_0
+# with s and reads it on a restart (Vela wrote none and restarted with a
+# first-order step: 5.6% off in pisoFoam LES pitzDaily). Control: s_0 removed.
+if case_on channelScalarTransport; then
+    c="$WORK/channelScalarTransport"
+    channel "$c" 0
+    echo 'FoamFile { version 2.0; format ascii; class volScalarField; object s; }
+dimensions [0 0 0 0 0 0 0]; internalField uniform 0;
+boundaryField { inlet { type fixedValue; value uniform 1; } outlet { type zeroGradient; }
+  walls { type zeroGradient; } frontAndBack { type empty; } }' > "$c/0/s"
+    echo 'functions { s1 { type scalarTransport; libs ("libsolverFunctionObjects.so"); field s;
+  D 0.01; schemesField s; } }' >> "$c/system/controlDict"
+    fd -entry divSchemes/div\(phi,s\) -set "Gauss linear" "$c/system/fvSchemes"
+    fd -entry solvers/s -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; }" "$c/system/fvSolution"
+    # Ubuntu's v1912 build stops in dictionary::digest() when a function
+    # object is created: a stub digest (as the function-object gate).
+    shim=""
+    if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+        mkdir -p "$WORK/shim"
+        printf '%s\n' '#include <string.h>' \
+            'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+            > "$WORK/shim/digest.c"
+        cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+        shim="$WORK/shim/libdigest.so"
+    fi
+    LD_PRELOAD="$shim" PAT0=s_0 restart_case channelScalarTransport "$c" pimpleFoam 0.02 0.05 1e-10 U p s
+fi
 # Crank-Nicolson: ddt0(<field>) and ddtCorrDdt0(U|phi) carry the scheme's
 # state. Restart at step 3 or later (phi_0 is first written at step 3).
 cn() { fd -entry ddtSchemes/default -set "CrankNicolson 0.9" "$1/system/fvSchemes"; }
