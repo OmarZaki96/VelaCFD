@@ -1,1 +1,0 @@
-- `vela decomposePar` and `reconstructPar` with `-region` or `-allRegions` on an OpenFOAM v1912 case now say that multi-region v1912 cases are not decomposed yet, instead of "unknown option".

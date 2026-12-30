@@ -847,6 +847,13 @@ script = "tests/utilities/decompose_par2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "decomposeParRegions1912"
+title = "decomposePar/reconstructPar -allRegions and -region on an OpenFOAM v1912 two-region case against OpenFOAM v1912"
+shard = "utilities"
+script = "tests/utilities/decompose_par_regions1912_validation.sh"
+estimate = 10
+
+[[gate]]
 name = "reconstructPar2412"
 title = "reconstructPar on OpenFOAM v2412 cases (log sections, region, library patch forms) against stored v2412 output"
 shard = "utilities"

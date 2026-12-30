@@ -1,0 +1,1 @@
+- `vela decomposePar` and `vela reconstructPar` accept `-allRegions` and `-region` on OpenFOAM v1912 cases (each region's `system/<region>/decomposeParDict`), so v1912 multi-region tutorials such as `chtMultiRegionFoam` cases run decomposed with VelaCFD's own decomposition. They decomposed only the default region before and reported "unknown option".

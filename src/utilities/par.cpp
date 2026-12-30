@@ -603,19 +603,13 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
         };
         if (s == "-case")
             a.caseDir = value();
-        else if (s == "-region" && (io::foundationDialect() || io::esiVersion() >= 2412)) {
+        else if (s == "-region") {
             a.region = value();
             a.regionOption = true;
         } else if (s == "-vela-region")
             a.region = value();
-        else if (s == "-allRegions" && (io::foundationDialect() || io::esiVersion() >= 2412))
+        else if (s == "-allRegions")
             a.allRegions = true;
-        else if (s == "-region" || s == "-allRegions")
-            // OpenFOAM v1912 has them too; VelaCFD decomposes only the
-            // default region of v1912 cases.
-            io::refuse(decompose ? "decomposePar" : "reconstructPar",
-                       s + " for OpenFOAM v1912 cases (multi-region cases are decomposed only for OpenFOAM v2412 "
-                           "and OpenFOAM 13/14 cases)");
         else if (s == "-vela-root-uniform")
             a.rootUniform = true;
         else if (s == "-vela-region-pass")
@@ -3329,7 +3323,28 @@ void copyStartTimeToProcessors(const std::string& caseDir) {
     }
 }
 
+// OpenFOAM v1912 -allRegions: one pass per region of regionProperties, each
+// with its own log.
+int allRegions1912(const std::vector<std::string>& argv, const Args& a, bool decompose) {
+    const std::vector<std::string> names =
+        regionPropertiesNames(a.caseDir, decompose ? "decomposePar" : "reconstructPar");
+    for (std::size_t r = 0; r < names.size(); ++r) {
+        std::vector<std::string> args;
+        for (const std::string& x : argv)
+            if (x != "-allRegions") args.push_back(x);
+        args.push_back("-vela-region");
+        args.push_back(names[r]);
+        const int rc = decompose ? runDecomposeParWith(args, nullptr) : runReconstructParWith(args, nullptr);
+        if (rc != 0) return rc;
+    }
+    return 0;
+}
+
 int decomposeAllRegions(const std::vector<std::string>& argv, const Args& a) {
+    if (!io::foundationDialect() && io::esiVersion() < 2412) {
+        if (a.copyZero || a.cellProc) io::refuse("decomposePar", "-allRegions with -copyZero or -cellProc");
+        return allRegions1912(argv, a, true);
+    }
     if (!io::foundationDialect()) {
         if (a.copyZero || a.cellProc) io::refuse("decomposePar", "-allRegions with -copyZero or -cellProc");
         return decomposeAllRegions2412(argv);
@@ -3401,6 +3416,10 @@ int reconstructAllRegions2412(const std::vector<std::string>& argv) {
 
 int reconstructAllRegions(const std::vector<std::string>& argv, const Args& a) {
     if (a.rm || a.noFields) io::refuse("reconstructPar", "-allRegions with -rm or -noFields");
+    if (!io::foundationDialect() && io::esiVersion() < 2412) {
+        if (a.newTimes) io::refuse("reconstructPar", "-allRegions with -newTimes for OpenFOAM v1912 cases");
+        return allRegions1912(argv, a, false);
+    }
     if (!io::foundationDialect() && !a.newTimes) return reconstructAllRegions2412(argv);
     if (!a.newTimes) return runRegionPasses(argv, a, false);
     // A time is new when the case had none before the run: OpenFOAM 13
@@ -3875,7 +3894,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         // (OpenFOAM v2412: a region's dictionary is system/<region>/decomposeParDict.)
         const std::string dictPath =
             !a.dict.empty() ? a.dict
-            : (!a.region.empty() && !io::foundationDialect() && !hooks && io::esiVersion() >= 2412)
+            : (!a.region.empty() && !io::foundationDialect() && !hooks)  // (v1912 too: IOobject::selectIO)
                 ? (root / "system" / rdir / "decomposeParDict").string()
                 : (root / "system/decomposeParDict").string();
         io::Dictionary dict = io::readDictionary(dictPath);
@@ -4017,6 +4036,13 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                         fs::remove_all(e.path(), ec);
                 }
             }
+        } else if (!a.region.empty()) {
+            // OpenFOAM v1912 -region: fileHandler().nProcs(path, regionDir)
+            // counts the processor directories holding the region, and a
+            // region decomposes beside the others.
+            if (fs::is_directory(root / "processor0" / "constant" / rdir, ec) && !a.force)
+                throw std::runtime_error("Case is already decomposed with processor directories for region " +
+                                         a.region + "; use -force to remove them first");
         } else if (fs::exists(root / "processor0", ec) || io::fileHandler::hasCollated(a.caseDir)) {
             if (!a.force) {
                 throw std::runtime_error(
