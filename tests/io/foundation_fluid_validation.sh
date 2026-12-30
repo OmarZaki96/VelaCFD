@@ -25,8 +25,8 @@
 # iterations) and the same case as a Foundation `solver fluid` case (steady
 # controls in PIMPLE, absorptionEmissionModel constant with constantCoeffs,
 # the wall emissivity in G's MarshakRadiation conditions instead of
-# boundaryRadiationProperties, thermophysicalTransport Prt 1): VelaCFD must
-# give the same bits on both.
+# boundaryRadiationProperties, thermophysicalTransport Prt 1), each against
+# its own OpenFOAM to 1e-4 (round-off grows fast in the first iterations).
 #
 set -eo pipefail
 
@@ -300,23 +300,47 @@ EOF
 sed -i 's/type            MarshakRadiation;/type MarshakRadiation; emissivityMode lookup; emissivity uniform 1.0;/' "$rf/0/G"
 grep -q "emissivityMode lookup" "$rf/0/G" || { echo "radiationRoom: G edit failed"; exit 1; }
 echo "== radiationRoom"
+# The two layouts are different algorithms (OpenFOAM 13 solves G before h,
+# relaxes p, not p_rgh, and uses its own Avogadro constant): after 3
+# iterations OpenFOAM 13 and v1912 differ by 100% in U. So each layout is
+# judged against its own OpenFOAM: the v1912 layout against OpenFOAM v1912
+# run here, the Foundation layout against stored OpenFOAM 13 results ($rf
+# run by foamRun with OpenFOAM 13 sourced; fields at 3 gzipped). The early
+# iterations amplify round-off (OpenFOAM v1912 moves U by 1e-5 from a 1e-12
+# change in T; VelaCFD's own 1 vs 4 threads with a multicolour DIC by 1e-3),
+# so VelaCFD runs OpenFOAM's sequential DIC/DILU order (VELA_NATURAL_DIC=1),
+# which GPU builds don't have: there the comparisons are skipped.
+RREF="$HERE/data/foundationFluidRadiationRoom13"
+RFIELDS="U p_rgh T G k epsilon phi"
+RFIELDS13="U p_rgh T G k epsilon"  # phi not stored (U covers it)
+ro="${r}_openfoam"
+rm -rf "$ro" "${rf}_ref"
+cp -r "$r" "$ro"
+(cd "$ro" && buoyantSimpleFoam > log.run 2>&1) || { echo "  OpenFOAM v1912 failed (radiationRoom)"; tail "$ro/log.run"; fail=1; }
+mkdir -p "${rf}_ref"
+for x in $RFIELDS13; do gunzip -c "$RREF/$x.gz" > "${rf}_ref/$x"; done
+# The Foundation layout runs with OpenFOAM 13's own forms (no VELA_V1912_FORMS).
 for d in "$r" "$rf"; do
-    "$BUILD/vela" -strict -case "$d" > "$d/log.vela" 2>&1 || { echo "  vela failed ($d)"; tail "$d/log.vela"; fail=1; }
+    env -u VELA_V1912_FORMS VELA_NATURAL_DIC=1 "$BUILD/vela" -strict -case "$d" > "$d/log.vela" 2>&1 ||
+        { echo "  vela failed ($d)"; tail "$d/log.vela"; fail=1; }
 done
 if [ "$fail" -eq 0 ]; then
     grep -q "solver module fluid: running as buoyantSimpleFoam" "$rf/log.vela" ||
         { echo "  fluid was not mapped to buoyantSimpleFoam"; fail=1; }
-    echo "  VelaCFD, Foundation layout vs v1912 layout:"
-    # The Foundation layout uses OpenFOAM 13's Avogadro constant default (6.02214e23
-    # vs v1912's 6.0221417930e23), which shifts the gas constant and so rho;
-    # a build with the v1912 constant gives 0 diff here; the flow fields
-    # move by up to ~1e-2 relative. OpenFOAM 13 also solves the radiation
-    # after the energy boundary update (v1912 before), which moves T, G and
-    # p_rgh by up to 2e-4 relative; without the radiation fvModel T moves by
-    # 1e-3.
-    python3 "$COMPARE" "$rf/3" "$r/3" 1e-4 p_rgh T || fail=1
-    python3 "$COMPARE" "$rf/3" "$r/3" 5e-4 G || fail=1
-    python3 "$COMPARE" "$rf/3" "$r/3" 3e-2 U p k epsilon phi || fail=1
+    if grep -q "(cuda backend)" "$r/log.vela"; then
+        echo "  skipped on a GPU build: the comparisons need OpenFOAM's sequential DIC/DILU order"
+    else
+        echo "  VelaCFD (v1912 layout) vs OpenFOAM v1912:"
+        # shellcheck disable=SC2086 # field names are words
+        python3 "$COMPARE" "$r/3" "$ro/3" 1e-4 $RFIELDS || fail=1
+        echo "  VelaCFD (Foundation layout) vs OpenFOAM 13:"
+        python3 "$COMPARE" "$rf/3" "${rf}_ref" 1e-4 $RFIELDS13 || fail=1
+        if python3 "$COMPARE" "$rf/3" "$ro/3" 1e-4 $RFIELDS > "$rf/control.txt" 2>&1; then
+            echo "  must-fail control PASSED: the Foundation layout matches OpenFOAM v1912"; fail=1
+        else
+            echo "  must-fail control (Foundation layout against OpenFOAM v1912): detected (as required)"
+        fi
+    fi
 fi
 
 if [ "$fail" -ne 0 ]; then
