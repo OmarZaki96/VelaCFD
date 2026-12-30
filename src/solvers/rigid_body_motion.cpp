@@ -840,6 +840,13 @@ void RigidBodyMotion::updatePoints() {
                 continue;
             }
             if (of13 && s > 1 - small) s = 1;
+            // OpenFOAM 13 turns the body's transformation into a septernion
+            // and moves points by its quaternion, which keeps any
+            // non-orthogonality of the given body transform out of them.
+            if (of13 && s >= 1) {
+                points[i] = toVec(qtransform(qr, vsub(toV(points0[i]), t)));
+                continue;
+            }
             const M Rs = s >= 1 ? Rrel
                          : of13 ? matrixOfOf13(slerpFromIdentityOf13(qr, s))
                                 : matrixOf(slerpFromIdentity(qr, s));
