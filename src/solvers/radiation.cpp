@@ -128,13 +128,19 @@ bool addFoundationWallEmissivity(io::Dictionary& bdict, const io::FieldData& fd)
                                         " (lookup, or constant/boundaryRadiationProperties, is supported)");
         const io::TokenList& t = p.dict.findEntry("emissivity")->stream();
         p.dict.findEntry("emissivity")->markUsed();
-        if (t.size() != 2 || !t[0].isWord("uniform"))
+        // A decomposed run writes `nonuniform List<scalar> 0()` for a patch
+        // without faces on the processor: any value will do there.
+        const std::string text = io::toString(t);
+        const bool none = t.size() > 0 && t[0].isWord("nonuniform") && text.size() > 3 &&
+                          text.find_first_not_of("0() ", text.find('>') + 1) == std::string::npos;
+        if (!none && (t.size() != 2 || !t[0].isWord("uniform")))
             io::refuse("radiation", fd.name + ", patch " + p.name + ": a non-uniform emissivity");
+        const std::string value = none ? "1" : t[1].toString();
         if (bdict.findDict(p.name)) continue;
         io::Dictionary e;
         e.setText("type", "lookup");
-        e.setText("emissivity", t[1].toString());
-        e.setText("absorptivity", t[1].toString());
+        e.setText("emissivity", value);
+        e.setText("absorptivity", value);
         bdict.set(p.name, std::move(e));
         added = true;
     }

@@ -21,6 +21,9 @@
 # (EhrrCoeff), heated floors and `consistent` in the other buoyant solver, and
 # the -plume cases radiation in rhoReactingBuoyantFoam and through an fvOption.
 #
+# P1_restart_2ranks stops halfway and is restarted from files with the empty
+# lists that OpenFOAM writes for patches without faces on a processor.
+#
 # Must-fail control: another heat transfer coefficient must change the fields.
 #
 # Usage: tests/combustion/fire_settings_validation.sh <build-dir> [work-dir]

@@ -72,11 +72,38 @@ def build(data, version, variant, case):
         shutil.copytree(f"{data}/{version}/{variant}", case, dirs_exist_ok=True)
 
 
+def asOpenFOAM(case, time, ranks):
+    """Patches without faces on a processor get their emissivity as OpenFOAM writes it: an empty list."""
+    n = 0
+    for i in range(ranks):
+        root = f"{case}/processor{i}"
+        for t in os.listdir(root):
+            path = f"{root}/{t}/G"
+            if os.path.exists(path) and float(t) == time:
+                s, k = re.subn(r"emissivity\s+uniform [\d.]+;(\s+value\s+nonuniform List<scalar> 0\(\);)",
+                               r"emissivity nonuniform List<scalar> 0();\1", open(path).read())
+                open(path, "w").write(s)
+                n += k
+    assert n, "no empty patch in the restart files"
+
+
 def runRanks(vela, case, ranks):
-    """Decomposes the case (decomposeParDict) and runs it on `ranks` processors."""
+    """Decomposes the case (decomposeParDict) and runs it on `ranks` processors, with a restart if the case has a `restart` time."""
     mpi = ["mpirun", "--allow-run-as-root", "--oversubscribe", "-np", str(ranks)]
+    solve = mpi + [vela, "-case", case, "-parallel"]
+    commands = [[vela, "decomposePar", "-case", case], solve]
+    control = f"{case}/system/controlDict"
+    text = open(control).read()
+    if os.path.exists(f"{case}/restart"):
+        # Stop at this time and go on from the files written there.
+        half = open(f"{case}/restart").read().strip()
+        commands.append(solve)
+        open(control, "w").write(re.sub(r"\bendTime\s+[^;]+;", f"endTime {half};", text))
     with open(f"{case}/log.vela", "w") as log:
-        for cmd in ([vela, "decomposePar", "-case", case], mpi + [vela, "-case", case, "-parallel"]):
+        for i, cmd in enumerate(commands):
+            if i == 2:
+                open(control, "w").write(re.sub(r"\bstartFrom\s+[^;]+;", "startFrom latestTime;", text))
+                asOpenFOAM(case, float(half), ranks)
             rc = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT).returncode
             if rc:
                 break
