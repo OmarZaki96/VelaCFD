@@ -18,8 +18,14 @@
 # straight run (0.16 K), so the restart has its own reference.
 # qr on the walls within 1e-9 of its largest magnitude, G within 1e-9,
 # T and U within 1e-7.
-# Must-fail controls: qrRelaxation 1, qr none, and a restart whose written
-# qrPrevious is removed.
+# Stage 3 (data/v2412ExternalWallQr/thermocouple: the v2412 thermocouple
+# tutorial with a flux wall, q 2000, which never changes T): a restart keeps
+# the written wall values until the condition's first update, as OpenFOAM's
+# mixed condition does; evaluating them from the written coefficients made
+# the walls 2242 K and G 3000x too large. Vela runs 0 -> 0.3 and restarts to
+# 0.6, against v2412 doing the same (refTc/, G and T within 1e-9).
+# Must-fail controls: qrRelaxation 1, qr none, a restart whose written
+# qrPrevious is removed, and a stage-3 restart whose wall values are 310 K.
 # Determinism: a second run writes identical bytes.
 #
 # Usage: tests/heatTransfer/v2412_external_wall_qr_validation.sh <build-dir> [work-dir]
@@ -39,10 +45,10 @@ PATCHES="$HERE/../solvers/compare_patches.py"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 VELA="$BUILD/vela"
 
-for r in ref refr; do
+for r in ref refr refTc; do
     rm -rf "${WORK:?}/$r"
     mkdir -p "$WORK/$r"
-    for f in qr G T U; do gunzip -c "$DATA/$r/$f.gz" > "$WORK/$r/$f"; done
+    for f in qr G T U; do [ -f "$DATA/$r/$f.gz" ] && gunzip -c "$DATA/$r/$f.gz" > "$WORK/$r/$f"; done
 done
 
 fresh() {
@@ -87,6 +93,24 @@ cp -r "$c" "$rs"
 restart "$rs"
 compare "$rs/3" "$WORK/refr" || { echo "FAILED"; fail=1; }
 
+echo "== restart of a case that never changes T (wall values kept until the first update)"
+tc_run() {
+    rm -rf "${1:?}"
+    cp -r "$DATA/thermocouple" "$1"
+    (cd "$1" && "$VELA" blockMesh > log.blockMesh 2>&1 && "$VELA" -strict > log.vela 2>&1) || { tail -20 "$1/log.vela"; return 1; }
+    sed -i 's/^endTime .*/endTime         0.6;/; s/^startFrom .*/startFrom       latestTime;/' "$1/system/controlDict"
+}
+tc_restart() {
+    (cd "$1" && "$VELA" -strict > log.restart 2>&1) || { tail -20 "$1/log.restart"; return 1; }
+}
+tc_compare() {
+    python3 "$FIELDS" "$1/0.6" "$WORK/refTc" 1e-9 G T
+}
+tc="$WORK/thermocouple"
+tc_run "$tc"
+tc_restart "$tc"
+tc_compare "$tc" || { echo "FAILED"; fail=1; }
+
 echo "== determinism"
 d="$WORK/rerun"
 fresh "$d"
@@ -127,6 +151,25 @@ open(p, 'w').write(t)
 PY
 restart "$ctl"
 must_fail "restart without qrPrevious" "$ctl/3" "$WORK/refr"
+tcc="$WORK/thermocouple-control"
+tc_run "$tcc"
+python3 - "$tcc/0.3/T" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+i = s.index("walls")
+j = s.index("value", s.index("valueFraction", i) + 13)
+k = s.index(";", j) if s[j:j + 40].find("nonuniform") < 0 else s.index(")\n;", j) + 2
+t = s[:j] + "value           uniform 310" + s[k:]
+assert t != s
+open(p, "w").write(t)
+PY
+tc_restart "$tcc"
+if tc_compare "$tcc" > "$WORK/control.log" 2>&1; then
+    cat "$WORK/control.log"; echo "must-fail control (wall values 310 K) PASSED: the comparison cannot see it"; fail=1
+else
+    echo "  must-fail control (wall values 310 K): fails as required"
+fi
 
 if [ $fail = 0 ]; then
     echo "== v2412 external wall qr validation: PASS"

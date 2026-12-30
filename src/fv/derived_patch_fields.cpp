@@ -1390,6 +1390,26 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
     }
     for (const char* k : {"kappa", "qrRelaxation", "qrPrevious", "thermalInertia", "emissivity", "relaxation"})
         if (const io::Entry* e = d.findEntry(k)) e->markUsed();
+    // A restart: the face values start as written (OpenFOAM's mixed
+    // condition reads `value` and evaluates only when the field is next
+    // corrected; a case that never solves its energy keeps them), and the
+    // written coefficients take over at the first update.
+    if (d.found("refValue") && !spec.value.empty() && size_ > 0) {
+        const auto n = static_cast<std::size_t>(size_);
+        pendRefValue_.resize(n);
+        pendRefGrad_.resize(n);
+        pendValueFraction_.resize(n);
+        mem::copyBackendToHost(pendRefValue_.data(), refValue().data(), sizeof(scalar) * n);
+        mem::copyBackendToHost(pendRefGrad_.data(), refGrad().data(), sizeof(scalar) * n);
+        mem::copyBackendToHost(pendValueFraction_.data(), valueFraction().data(), sizeof(scalar) * n);
+        std::vector<scalar> v(n, spec.value[0]);
+        if (spec.value.size() == n) v.assign(spec.value.begin(), spec.value.end());
+        mem::copyHostToBackend(refValue().data(), v.data(), sizeof(scalar) * n);
+        std::vector<scalar> z(n, scalar(0)), one(n, scalar(1));
+        mem::copyHostToBackend(refGrad().data(), z.data(), sizeof(scalar) * n);
+        mem::copyHostToBackend(valueFraction().data(), one.data(), sizeof(scalar) * n);
+        pendingCoeffs_ = true;
+    }
 }
 
 void ExternalWallHeatFluxTemperaturePatchField::updateCoeffs(const PatchUpdateArgs& args) {
@@ -1411,6 +1431,13 @@ void ExternalWallHeatFluxTemperaturePatchField::updateCoeffs(const PatchUpdateAr
         throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
                                  ": externalWallHeatFluxTemperature needs a compressible thermophysical model");
     if (size_ == 0) return;
+    if (pendingCoeffs_) {
+        const std::size_t n = pendRefValue_.size();
+        mem::copyHostToBackend(refValue().data(), pendRefValue_.data(), sizeof(scalar) * n);
+        mem::copyHostToBackend(refGrad().data(), pendRefGrad_.data(), sizeof(scalar) * n);
+        mem::copyHostToBackend(valueFraction().data(), pendValueFraction_.data(), sizeof(scalar) * n);
+        pendingCoeffs_ = false;
+    }
     const Array<scalar> ke = fn();
     const scalar time = static_cast<scalar>(reg.time());
     const bool esi2412 = io::v2412Dialect();

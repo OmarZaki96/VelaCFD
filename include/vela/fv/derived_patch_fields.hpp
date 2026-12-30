@@ -572,6 +572,11 @@ private:
     std::string fieldName_;
     scalar area_ = 0, solidRes_ = 0;
     scalar emissivity_ = 0, relaxation_ = 1;
+    // A restart (refValue/refGradient/valueFraction written): OpenFOAM keeps
+    // the written face values until the first update, which then relaxes
+    // against the written coefficients. They wait here until that update.
+    bool pendingCoeffs_ = false;
+    std::vector<scalar> pendRefValue_, pendRefGrad_, pendValueFraction_;
 };
 
 // partialSlip (vectors): value = valueFraction*refValue + (1 -
