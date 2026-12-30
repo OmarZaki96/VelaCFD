@@ -113,7 +113,8 @@ void scaleRows14(const fv::FvContext& ctx, fv::fvScalarMatrix& M, const Array<sc
 }
 
 // Euler fvm::ddt(alpha, rho, f) (alpha null: ddt(rho, f)) added to M:
-// diag += rDeltaT alpha rho V, source += rDeltaT alpha0 rho0 f0 V.
+// diag += rDeltaT alpha rho V, source += rDeltaT alpha0 rho0 f0 V0 (the
+// old volumes: the same array as V on a static mesh).
 void addEulerDdt14(const fv::FvContext& ctx, fv::fvScalarMatrix& M, scalar rDeltaT, const scalar* alpha,
                    const scalar* alpha0, const scalar* rho, const scalar* rho0, const scalar* f0) {
     const FvMeshView m = ctx.mesh().view();
@@ -123,10 +124,10 @@ void addEulerDdt14(const fv::FvContext& ctx, fv::fvScalarMatrix& M, scalar rDelt
         ctx.nCells(), VELA_LAMBDA(label c) {
             if (alpha) {
                 d[c] += ((rDeltaT * alpha[c]) * rho[c]) * m.V[c];
-                src[c] += (((rDeltaT * alpha0[c]) * rho0[c]) * f0[c]) * m.V[c];
+                src[c] += (((rDeltaT * alpha0[c]) * rho0[c]) * f0[c]) * m.V0[c];
             } else {
                 d[c] += (rDeltaT * rho[c]) * m.V[c];
-                src[c] += ((rDeltaT * rho0[c]) * f0[c]) * m.V[c];
+                src[c] += ((rDeltaT * rho0[c]) * f0[c]) * m.V0[c];
             }
         });
 }
@@ -222,6 +223,7 @@ void XiSolver::correctAlphat14() {
         fv::volScalarField& at = u ? *alphatU14_ : *alphatB14_;
         const thermo::FluidThermo& g = u ? *uThermo14_ : *bThermo14_;
         const scalar rPrt = 1 / (u ? PrtU14_ : PrtB14_);
+        const std::vector<scalar>& wallPrt = u ? wallPrtU14_ : wallPrtB14_;
         Array<scalar> vc(ctx_->nCells()), vb(ctx_->nBoundaryFaces());
         for (const bool cells : {true, false}) {
             const label n = cells ? ctx_->nCells() : ctx_->nBoundaryFaces();
@@ -229,6 +231,25 @@ void XiSolver::correctAlphat14() {
             const scalar* nt = cells ? nut->internal().data() : nut->boundary().data();
             scalar* o = cells ? vc.data() : vb.data();
             parallel_for(n, VELA_LAMBDA(label i) { o[i] = (r[i] * nt[i]) * rPrt; });
+        }
+        {
+            // alphatWallFunction patches: rho_w nut_w/Prt of the condition.
+            bool anyWall = false;
+            for (const scalar w : wallPrt) anyWall = anyWall || w > 0;
+            if (anyWall) {
+                std::vector<scalar> h = vb.toHost();
+                const std::vector<scalar> r = g.rhoField()->boundary().toHost(), nt = nut->boundary().toHost();
+                for (label pi = 0; pi < at.nPatches(); ++pi) {
+                    const scalar prt = wallPrt[static_cast<std::size_t>(pi)];
+                    if (prt <= 0) continue;
+                    const fv::PatchField<scalar>& pf = at.patchField(pi);
+                    for (label k = 0; k < pf.size(); ++k) {
+                        const std::size_t i = static_cast<std::size_t>(pf.boundaryStart() + k);
+                        h[i] = (r[i] * nt[i]) / prt;
+                    }
+                }
+                vb.assign(h);
+            }
         }
         // Vela's calculated condition re-evaluates to its stored value, so
         // the conditions first, then the assigned values on calculated patches.
@@ -540,7 +561,9 @@ void XiSolver::readFoundation14() {
     }
     const fv::FvContext& ctx = *ctx_;
     if (ctx.nGhosts() > 0) io::refuse("decomposeParDict", "OpenFOAM 14 XiFluid: decomposed runs are not supported yet");
-    if (meshMoving() || engine_) io::refuse("dynamicMesh", "OpenFOAM 14 XiFluid on a moving mesh is not supported yet");
+    if (engine_) io::refuse("dynamicMesh", "OpenFOAM 14 XiFluid with the engine mesh classes is not supported yet");
+    if (refinement_)
+        io::refuse("dynamicMesh", "OpenFOAM 14 XiFluid on a mesh that changes topology is not supported yet");
     if (nut14()) {
         const std::string mt = case_.constantDir() + "/momentumTransport";
         const io::Dictionary md = io::readDictionary(mt, case_.parseOptions());
@@ -565,12 +588,25 @@ void XiSolver::readFoundation14() {
                 }
             }
             io::FieldData data = case_.readField("alphat." + ph, startTimeName_);
-            for (std::size_t i = 0; i < data.patches.size(); ++i)
-                if (data.patches[i].type.find("alphat") != std::string::npos)
-                    io::refuse("bc", "alphat." + ph + " patch " + ctx.patches()[static_cast<label>(i)].name + ": " +
-                                         data.patches[i].type +
+            // compressible::alphatWallFunction: alphat = rho_gas nut/Prt on
+            // the patch (Prt of the condition, default 0.85), set with the
+            // cells in correctAlphat14 (the field is built with calculated
+            // patches there; the file keeps its own).
+            std::vector<scalar>& wallPrt = u ? wallPrtU14_ : wallPrtB14_;
+            wallPrt.assign(data.patches.size(), scalar(0));
+            io::FieldData built = data;
+            for (std::size_t i = 0; i < data.patches.size(); ++i) {
+                const std::string& t = data.patches[i].type;
+                if (t == "compressible::alphatWallFunction") {
+                    wallPrt[i] = static_cast<scalar>(data.patches[i].dict.getOrDefault<double>("Prt", 0.85));
+                    built.patches[i].type = "calculated";
+                    built.patches[i].dict.setText("type", "calculated");
+                } else if (t.find("alphat") != std::string::npos) {
+                    io::refuse("bc", "alphat." + ph + " patch " + ctx.patches()[static_cast<label>(i)].name + ": " + t +
                                          " is not supported for OpenFOAM 14 XiFluid yet");
-            auto f = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, data));
+                }
+            }
+            auto f = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, built));
             ctx_->registry().add(*f);
             (u ? alphatU14Data_ : alphatB14Data_) = std::move(data);
             (u ? alphatU14_ : alphatB14_) = std::move(f);
@@ -823,6 +859,23 @@ void XiSolver::updateAlphaUb14() {
             au[c] = (r[c] * b[c]) / ru[c];
             ab[c] = (r[c] * (1 - b[c])) / rb[c];
         });
+    // ubRhoThermo::correct() sets the boundary values too: the energy and
+    // species equations see these until the next correct(), not the b of
+    // the step's own b solve.
+    const label nb = ctx_->nBoundaryFaces();
+    alphau14B_ = Array<scalar>(nb);
+    alphab14B_ = Array<scalar>(nb);
+    const scalar* rB = thermo_->rhoField()->boundary().data();
+    const scalar* ruB = uThermo14_->rhoField()->boundary().data();
+    const scalar* rbB = bThermo14_->rhoField()->boundary().data();
+    const scalar* bB = b14_->boundary().data();
+    scalar* auB = alphau14B_.data();
+    scalar* abB = alphab14B_.data();
+    parallel_for(
+        nb, VELA_LAMBDA(label i) {
+            auB[i] = (rB[i] * bB[i]) / ruB[i];
+            abB[i] = (rB[i] * (1 - bB[i])) / rbB[i];
+        });
 }
 
 fv::fvScalarMatrix XiSolver::stabMatrix14(const Array<scalar>& stab, const fv::volScalarField& D, fv::volScalarField& f,
@@ -900,12 +953,10 @@ void XiSolver::solveH14(bool unburnt, bool finalIter, const Array<scalar>& stab,
         const scalar* atc = atF ? atF->internal().data() : nullptr;
         const scalar* atb = atF ? atF->boundary().data() : nullptr;
         parallel_for(nc, VELA_LAMBDA(label c) { o[c] = al[c] * (ah[c] + (atc ? atc[c] : scalar(0))); });
-        // The phase fraction's boundary values: rho b/rho_gas on the faces.
-        const scalar* rtb = thermo_->rhoField()->boundary().data();
-        const scalar* rgb = gas.rhoField()->boundary().data();
-        const scalar* bb = bcB.data();
-        parallel_for(
-            nb, VELA_LAMBDA(label i) { ob[i] = ((rtb[i] * bb[i]) / rgb[i]) * (ahb[i] + (atb ? atb[i] : scalar(0))); });
+        // The phase fraction's boundary values, rho b/rho_gas on the faces as
+        // of the last thermo correct (like the cells).
+        const scalar* alb = (unburnt ? alphau14B_ : alphab14B_).data();
+        parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = alb[i] * (ahb[i] + (atb ? atb[i] : scalar(0))); });
         G.updateGhosts();
     }
     // The gas's species first (uSolve/bSolve), then its energy.
@@ -935,11 +986,21 @@ void XiSolver::solveH14(bool unburnt, bool finalIter, const Array<scalar>& stab,
         const scalar* rt = thermo_->rhoField()->internal().data();
         const scalar* rg = gas.rhoField()->internal().data();
         const scalar* dp = dpdt_ ? dpdt_->internal().data() : nullptr;
+        // isothermalFluid::pressureWork on a moving mesh: + the mesh-motion
+        // work fvc::div(interpolate(rho) meshPhi, p/rho).
+        const bool moving = meshMoving();
+        const fv::volScalarField mw = moving ? meshPressureWork13() : calcField14(ctx, "meshWork");
+        const scalar* pm = moving ? mw.internal().data() : nullptr;
+        const FvMeshView mv = ctx.mesh().view();
         scalar* pa = a.data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
-                const scalar ddtK = rDeltaT * ((bcp[c] * r[c]) * K[c] - (bc0p[c] * r0[c]) * K0[c]);
-                const scalar pw = ((bcp[c] + st[c]) * (rt[c] / rg[c])) * (dp ? -dp[c] : scalar(0));
+                // EulerDdtScheme::fvcDdt(alpha, rho, K): the old level by V0/V.
+                const scalar old = pm ? (((bc0p[c] * r0[c]) * K0[c]) * mv.V0[c]) / mv.V[c] : (bc0p[c] * r0[c]) * K0[c];
+                const scalar ddtK = rDeltaT * ((bcp[c] * r[c]) * K[c] - old);
+                scalar w = dp ? -dp[c] : scalar(0);
+                if (pm) w += pm[c];
+                const scalar pw = ((bcp[c] + st[c]) * (rt[c] / rg[c])) * w;
                 pa[c] = (ddtK + vk[c]) + pw;
             });
         E.addSource(a, -1);
@@ -1375,6 +1436,14 @@ void XiSolver::thermophysicalPredictor14(bool finalIter) {
         parallel_for(ctx_->nCells(), VELA_LAMBDA(label c) { pc[c] = (pc[c] + fuc[c]) - fbc[c]; });
         parallel_for(ctx_->nBoundaryFaces(), VELA_LAMBDA(label i) { pb[i] = (pb[i] + fub[i]) - fbb[i]; });
         assignField14(bt.he(), hc, hb);
+        // The burnt gas fields had no old level before ignition: OpenFOAM's
+        // first oldTime() copies the values just set.
+        hb0_14_.c0 = bt.he().internal().clone();
+        hb0_14_.b0 = bt.he().boundary().clone();
+        if (bt.nSpecies() > 0) {
+            Yb0_14_.c0 = bt.Y(0).internal().clone();
+            Yb0_14_.b0 = bt.Y(0).boundary().clone();
+        }
         bt.correct();
     }
     burn14(finalIter);
@@ -1385,6 +1454,13 @@ void XiSolver::thermophysicalPredictor14(bool finalIter) {
 void XiSolver::step14() {
     clearSolverRecords();
     const io::Dictionary& d = algorithmDict();
+    // isothermalFluid::preSolve: divrhoU on the mesh before the move; the
+    // mesh moves at the first outer iteration (and at every one with
+    // moveMeshOuterCorrectors), then motionCorrector's correctPhi.
+    const bool correctPhi = meshDynamic() && d.getOrDefault<bool>("correctPhi", true);
+    const bool moveMeshOuter = meshMoving() && d.getOrDefault<bool>("moveMeshOuterCorrectors", false);
+    if (correctPhi) storeDivRhoU();
+    if (meshDynamic()) d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
     storeOldTimesRho();
     b0_14_.advance(b14_->internal(), b14_->boundary());
     hu0_14_.advance(uThermo14_->he().internal(), uThermo14_->he().boundary());
@@ -1407,6 +1483,12 @@ void XiSolver::step14() {
         const label outer = loop.outer;
         const bool final = loop.final;
         predictTransport14_ = !predictFirst || outer == 1;
+        if (meshMoving() && (outer == 1 || moveMeshOuter)) {
+            moveMesh(correctPhi, final);
+            if (topoChanged_)
+                io::refuse("dynamicMesh", "OpenFOAM 14 XiFluid on a mesh that changes topology is not supported yet");
+            profileMark("mesh motion");
+        }
         storePrevIterRho();
         if (outer == 1 && !simpleRho) solveContinuity();
         auto UEqn = assembleMomentumRho(final);

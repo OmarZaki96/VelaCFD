@@ -237,8 +237,11 @@ protected:
     io::FieldData alphatU14Data_, alphatB14Data_;
     std::unique_ptr<fv::volScalarField> alphatU14_, alphatB14_;
     scalar PrtU14_ = 1, PrtB14_ = 1;
+    // compressible::alphatWallFunction patches of alphat.u/.b: their Prt (0 elsewhere).
+    std::vector<scalar> wallPrtU14_, wallPrtB14_;
     std::unique_ptr<fv::surfaceScalarField> alphaPhiu14_, alphaPhib14_;
-    Array<scalar> alphau14_, alphab14_;  // cells
+    Array<scalar> alphau14_, alphab14_;    // cells
+    Array<scalar> alphau14B_, alphab14B_;  // boundary faces
     TimeLevels<scalar> b0_14_, hu0_14_, hb0_14_;
     // The b-equation source (OpenFOAM 14's registered bSource) and the heat
     // release rate bSource (hf_b - hf_u) that the bXiQdot function object

@@ -33,6 +33,14 @@
 # janaf mixtures, the cell-by-cell heat of formation and equivalence ratio,
 # and the fu.u and ft.b equations (ft.b = fu.u at ignition); also fu.u and
 # ft.b compared.
+# Case "moving": the kernel case as a 2-D engine on a moving mesh: the
+# bottom is a multiValveEngine piston (crankConnectingRodMotion, 1500 rpm,
+# at mid-stroke it moves about 0.1 mm over the 8 steps of 0.02 CAD), the
+# right wall the sliding liner, isothermal walls (T fixed at 330 K) and the
+# ignition kernel on the piston; compared like the kernel case. It checks
+# the moving-mesh terms (Euler ddt with V0, the old level of fvc::ddt by
+# V0/V, the mesh-flux pressure work) and that the energy equations keep
+# ubRhoThermo's alpha.u/alpha.b of the last thermo correct on the walls.
 # writeObjects: every case writes U every 3 steps (writeObjects, between
 # write times); the flame's U at 3e-05 is compared to OpenFOAM's, cells
 # and patch types (the conditions of the start-time file).
@@ -62,6 +70,7 @@ QNAMES="bXiQdot tmp<bSource>"
 KEND=3.2e-05
 KNAMES="U p T.u T.b b rho Xi k epsilon nut alphat.u alphat.b"
 SNAMES="$KNAMES fu.u ft.b"
+MEND=-89.84
 
 banner() {
     printf '/*---------------------------------------------------------------------------*\\\n'
@@ -499,6 +508,88 @@ END_OF_DICT
     fi
 }
 
+# The kernel case as a 2-D engine: piston (bottom), liner (right) and head
+# (top) walls at 330 K, the mesh moved by multiValveEngine from -90 CAD.
+setUpMoving() {  # dir
+    local c=$1
+    setUpKernel "$c"
+    python3 - "$c" <<'END_OF_PY'
+import re
+import sys
+
+c = sys.argv[1]
+p = c + "/system/blockMeshDict"
+s = open(p).read()
+s = s.replace("""    bottom { type symmetryPlane; faces ((0 1 5 4)); }
+    walls { type wall; faces ((1 2 6 5) (3 7 6 2)); }""",
+              """    piston { type wall; faces ((0 1 5 4)); }
+    liner { type wall; faces ((1 2 6 5)); }
+    head { type wall; faces ((3 7 6 2)); }""")
+open(p, "w").write(s)
+p = c + "/system/controlDict"
+s = open(p).read()
+s = re.sub(r"startTime 0; stopAt endTime; endTime [^;]*; deltaT [^;]*;",
+           "startTime -90; stopAt endTime; endTime -89.84; deltaT 0.02;", s)
+s += "userTime { type engine; omega 1500 [rpm]; }\n"
+open(p, "w").write(s)
+p = c + "/system/fvSchemes"
+s = open(p).read()
+s = s.replace("    div(phi,k) Gauss upwind;",
+              "    div(phi,k) Gauss upwind;\n    div(phi,(p|rho)) Gauss linear;\n    div(meshPhi,p) Gauss linear;")
+open(p, "w").write(s)
+for f in ["k", "epsilon", "nut", "alphat.u", "alphat.b", "b", "Xi", "T.u", "T.b", "p", "U"]:
+    p = c + "/0/" + f
+    s = open(p).read()
+    s = s.replace('"(left|bottom)" { type symmetryPlane; }', "left { type symmetryPlane; }")
+    s = s.replace("    walls { type", '    "(piston|liner|head)" { type')
+    if f in ("T.u", "T.b"):
+        s = s.replace('"(piston|liner|head)" { type zeroGradient;', '"(piston|liner|head)" { type fixedValue;')
+    if f == "U":
+        s = s.replace("type noSlip;", "type movingWallVelocity; value uniform (0 0 0);")
+    open(p, "w").write(s)
+p = c + "/constant/fvModels"
+s = open(p).read()
+s = s.replace("start 0; duration 2e-05;", "start -89.98; duration 0.06;").replace("duration 0.01;", "duration 1;")
+open(p, "w").write(s)
+p = c + "/constant/zonesGenerator"
+s = open(p).read()
+open(p, "w").write(s.replace("moveUpdate false", "moveUpdate true"))
+END_OF_PY
+    { header dictionary dynamicMeshDict
+      cat <<'END_OF_DICT'
+mover
+{
+    type multiValveEngine;
+    libs ("libfvMeshMoversMultiValveEngine.so");
+    slidingPatches (liner);
+    linerPatches (liner);
+    piston
+    {
+        patches (piston);
+        axis (0 1 0);
+        motion { type crankConnectingRodMotion; conRodLength 0.147; stroke 0.08; }
+    }
+}
+END_OF_DICT
+    } > "$c/constant/dynamicMeshDict"
+    mv "$c/0" "$c/-90"
+}
+
+makeMovingReference() {
+    setUpMoving "$WORK/refMoving"
+    (cd "$WORK/refMoving" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+        { tail -n 20 "$WORK"/refMoving/log.*; echo "OpenFOAM failed (moving)"; exit 1; }
+    rm -rf "${DATA:?}/moving"; mkdir -p "$DATA/moving"
+    for f in $KNAMES; do gzip -9 -n -c "$WORK/refMoving/$MEND/$f" > "$DATA/moving/$f.gz"; done
+}
+
+# MAKE_REFERENCE=moving rewrites only the moving-mesh case's reference.
+if [ "${MAKE_REFERENCE:-}" = moving ]; then
+    makeMovingReference
+    echo "reference written to $DATA/moving ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${DATA:?}"; mkdir -p "$DATA"
     setUp "$WORK/ref"
@@ -530,6 +621,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     (cd "$WORK/refStrat" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (strat)"; exit 1; }
     mkdir -p "$DATA/strat"
     for f in $SNAMES; do gzip -9 -n -c "$WORK/refStrat/$KEND/$f" > "$DATA/strat/$f.gz"; done
+    makeMovingReference
     echo "reference written to $DATA ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -540,7 +632,7 @@ for d in ras rasGulder; do
     for f in $NAMES $RASNAMES; do [ -s "$DATA/$d/$f.gz" ] || { echo "missing reference $DATA/$d/$f.gz"; exit 1; }; done
 done
 for f in $SNAMES; do [ -s "$DATA/strat/$f.gz" ] || { echo "missing reference $DATA/strat/$f.gz"; exit 1; }; done
-for d in kernel kernelRP; do
+for d in kernel kernelRP moving; do
     for f in $KNAMES; do [ -s "$DATA/$d/$f.gz" ] || { echo "missing reference $DATA/$d/$f.gz"; exit 1; }; done
 done
 
@@ -607,6 +699,14 @@ for f in $SNAMES; do gunzip -c "$DATA/strat/$f.gz" > "$rs/$f"; done
 setUpKernel "$WORK/strat" strat
 runVela "$WORK/strat"
 if python3 "$FIELDS" "$WORK/strat/$KEND" "$rs" "$TOL" $SNAMES; then echo "PASS strat"; else echo "FAIL strat"; fail=1; fi
+
+echo "== 2-D engine on a moving mesh (multiValveEngine piston, isothermal walls)"
+rm=$WORK/refMovingData; rm -rf "$rm"; mkdir -p "$rm"
+for f in $KNAMES; do gunzip -c "$DATA/moving/$f.gz" > "$rm/$f"; done
+setUpMoving "$WORK/moving"
+runVela "$WORK/moving"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/moving/$MEND" "$rm" "$TOL" $KNAMES; then echo "PASS moving"; else echo "FAIL moving"; fail=1; fi
 
 setUp "$WORK/control" control
 runVela "$WORK/control"
