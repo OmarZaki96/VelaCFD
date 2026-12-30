@@ -3842,7 +3842,7 @@ void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
         for (int i = 0; i < n; ++i) phiq[i] = Y[i][cell];
         phiq[n] = Ti;
         phiq[n + 1] = pi;
-        phiq[n + 2] = dt[cell];
+        phiq[n + 2] = settings_.variableTimeStep ? dt[cell] : 0;  // a fixed time step is no coordinate (EDC)
         if (table_->retrieve(phiq.data(), Rphiq.data())) {
             for (int i = 0; i < n; ++i) {
                 c[i] = rhoi * static_cast<scalar>(Rphiq[i]) / m.sp[i].W;
@@ -3901,7 +3901,7 @@ void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
         }
         Rphiq[n] = Ti;
         Rphiq[n + 1] = pi;
-        Rphiq[n + 2] = dt[cell];
+        Rphiq[n + 2] = settings_.variableTimeStep ? dt[cell] : 0;
         const int grown = table_->add(phiq.data(), Rphiq.data(), Amap.data(), activeDims.data());
         tabulationResults_[cell] = grown ? 1 : 0;
         dtMin[cell] = sub;

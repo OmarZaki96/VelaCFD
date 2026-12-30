@@ -378,9 +378,9 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
                                               " is not supported yet (EDM, infinitelyFastChemistry, diffusion, "
                                               "FSD, zoneCombustion)");
         }
-        active_ = d->getOrDefault<bool>("active", true);
-        const io::Dictionary* c = d->findDict(model + "Coeffs");
-        if (!c) c = d;  // optionalSubDict
+        // OpenFOAM 13 and 14 have no `active` switch.
+        active_ = io::foundationDialect() || d->getOrDefault<bool>("active", true);
+        const io::Dictionary* c = &io::modelTypeDict(*d, model);
         semiImplicit_ = c->get<bool>("semiImplicit");
         if (model_ == Model::EDM) {
             CEDC_ = static_cast<scalar>(c->get<double>("CEDC"));
@@ -827,7 +827,11 @@ void FireSolver::hydrostaticInitialisation() {
     const io::Dictionary& d = algorithmDict();
     // OpenFOAM 13's fluid modules spell it hydrostaticInitialisation.
     const char* key = io::foundationDialect() ? "hydrostaticInitialisation" : "hydrostaticInitialization";
-    if (!d.getOrDefault<bool>(key, false)) return;
+    if (!d.getOrDefault<bool>(key, false)) {
+        // OpenFOAM 13/14: p_rgh = p - rho gh - pRef; v1912 to v2606 keep it.
+        if (io::foundationDialect()) pRghFromP();
+        return;
+    }
     const label nCorr = d.getOrDefault<label>("nHydrostaticCorrectors", 5);
     // ph_rgh from the time directory "0".
     phRghData_ = case_.readField("ph_rgh", "0");
@@ -937,6 +941,12 @@ void FireSolver::correctCombustion() {
                 const auto gF = fv::fvc::grad(Yf, schemes_.grad("grad(" + Yf.name() + ")"));
                 const auto gO = fv::fvc::grad(Yo, schemes_.grad("grad(" + Yo.name() + ")"));
                 const fv::volScalarField* nut = turbulence_->findField("nut");
+                // OpenFOAM 13/14: the thermo's density times nuEff.
+                fv::volScalarField rhoThermo = scalarTemp(*ctx_, "thermo:rho");
+                if (io::foundationDialect()) {
+                    thermo_->rho(rhoThermo);
+                    rho = rhoThermo.internal().data();
+                }
                 diffusionKernel(nc, rho, thermo_->mu().internal().data(), nut ? nut->internal().data() : nullptr,
                                 gF.internal().data(), gO.internal().data(), Yf.internal().data(), Yo.internal().data(),
                                 C_, wFuel_.data());
@@ -945,6 +955,13 @@ void FireSolver::correctCombustion() {
             ifcKernel(nc, rho, YF, YO, r.s, static_cast<scalar>(time_->deltaT()) * C_, wFuel_.data());
         }
     }
+    updateQdot();
+    profileMark("combustion");
+}
+
+void FireSolver::updateQdot() {
+    const label nc = ctx_->nCells();
+    const SingleStepReaction& r = reaction_;
     // Qdot = -qFuel (R(YFuel) & YFuel).
     const auto F = static_cast<std::size_t>(r.fuel);
     qdotKernel(nc, ctx_->mesh().view(), wFuel_.data(), r.stoich[F], semiImplicit_, static_cast<scalar>(r.specieProd[F]),
@@ -956,7 +973,6 @@ void FireSolver::correctCombustion() {
         const scalar* zm = zoneMask_.data();
         parallel_for(nc, VELA_LAMBDA(label c) { q[c] *= zm[c]; });
     }
-    profileMark("combustion");
 }
 
 void FireSolver::correctFSD() {
@@ -1155,6 +1171,13 @@ void FireSolver::addSpecieReactionRate(fv::fvScalarMatrix& eqn, label specie) {
 }
 
 void FireSolver::addEnergySource(fv::fvScalarMatrix& E) {
+    if (io::foundationDialect()) {
+        // OpenFOAM 13/14 evaluate Qdot here, with the new fuel mass fraction;
+        // its matrix R(YFuel) updates the fuel's conditions, so the next fuel
+        // equation keeps the inflow faces of the flux as it is now.
+        if (semiImplicit_) updateQdot();
+        thermo_->Y(reaction_.fuel).updateCoeffs();
+    }
     // == Qdot (+ surfaceFilm.Sh())
     addCellSource(E, Qdot().internal().data());
     if (filmSh_.size()) addFilmSource(E, filmSh_);

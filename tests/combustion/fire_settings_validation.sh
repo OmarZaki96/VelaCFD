@@ -11,10 +11,11 @@
 # externalTemperature, lumpedMassWallTemperature), an adjustable time step,
 # SIMPLErho, relaxation of the density and of the species, the dictionaries
 # OpenFOAM 13 and 14 take turbulence coefficients from, dynamicKEqn, the
-# scheme names of the viscous and species terms, a thermal wall function, and
+# scheme names of the viscous and species terms, a thermal wall function, the
+# single-step models (semi-implicit, diffusion, `active no`), and
 # on two processors a turbulence field that bound() clips next to the
 # processor boundary. The -flame cases are a small opposed-jet hydrogen flame
-# with meanVelocityForce, limitMag and nonUnityLewisEddyDiffusivity's Sct.
+# with meanVelocityForce and nonUnityLewisEddyDiffusivity's Sct.
 #
 # Must-fail control: another heat transfer coefficient must change the fields.
 #
