@@ -441,6 +441,9 @@ void RadiationOption::addSup(fvScalarMatrix& /*eqn*/, label /*fieldi*/) {
 label FvOption::applyToField(const std::string& field) const {
     for (std::size_t i = 0; i < fieldNames_.size(); ++i)
         if (fieldNames_[i] == field) return static_cast<label>(i);
+    if (!host_.solidEnergyName.empty() && field == host_.solidEnergyName)
+        for (std::size_t i = 0; i < fieldNames_.size(); ++i)
+            if (fieldNames_[i] == "e") return static_cast<label>(i);
     return -1;
 }
 

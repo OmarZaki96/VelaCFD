@@ -2237,6 +2237,13 @@ script = "tests/cht/of14_contact_h_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationFvConstraints"
+title = "OpenFOAM 13/14 fvConstraints: fixedTemperatureConstraint under its earlier name on a solid solving e, fvConstraints read from system/ only, and a dictionary-form Function1 table through decomposePar, against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/cht/foundation_fv_constraints_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of14RadiationProperties"
 title = "OpenFOAM 14 radiationProperties with model coefficients in <model> sub-dictionaries (P1, fvDOM) and the Foundation greyDiffusiveRadiation reflected flux, against stored OpenFOAM 14 results"
 shard = "heat-b"

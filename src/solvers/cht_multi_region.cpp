@@ -2649,6 +2649,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                              [this](double x) { return num(x); },
                              scalar(0)};
         host.region = r.name;
+        if (io::foundationDialect()) host.solidEnergyName = r.thermo->he().name();
         host.extraOptions = [this, &r](const std::string& n, const std::string& type, const io::Dictionary& d,
                                        const fv::OptionsHost& h) {
             return makeRegionOption(r, regions_, n, type, d, h);

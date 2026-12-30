@@ -889,6 +889,13 @@ void writeFunction1(const io::Dictionary& d, const std::string& key, int nc, io:
         out.set(key, sub);
         return;
     }
+    if (io::foundationDialect() && e->isDict()) {
+        // OpenFOAM 13/14 write every Function1 in dictionary form (a
+        // restart time written by OpenFOAM, or by VelaCFD in that dialect)
+        // and their decomposePar copies it as read.
+        out.set(key, e->dict());
+        return;
+    }
     const io::Dictionary* coeffs = nullptr;
     std::string type;
     const io::TokenList* ts = nullptr;
