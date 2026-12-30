@@ -339,7 +339,7 @@ void fillBoundaryValues(const fv::VolField<T>& field, io::FieldData& d) {
 }
 
 void mapField(io::FieldData& f, const MeshChange& ch, const std::vector<scalar>& oldVolumes,
-              const MeshGeometry* newGeometry) {
+              const MeshGeometry* newGeometry, bool foundation = false) {
     const int n = f.nComponents;
     const PolyMesh& om = *ch.oldMesh;
     const PolyMesh& nm = *ch.newMesh;
@@ -416,6 +416,12 @@ void mapField(io::FieldData& f, const MeshChange& ch, const std::vector<scalar>&
                 }
                 u /= static_cast<scalar>(src.size());
                 all[fi] = dot(newGeometry->faceAreas[fi], u);
+            } else if (foundation) {
+                // OpenFOAM 13 maps it plainly: the value of its master face,
+                // or of face 0 for an inserted face (no internal master).
+                label g = fi < static_cast<label>(map.newFaceMaster.size()) ? map.newFaceMaster[fi] : -1;
+                if (g < 0 || g >= nOldI) g = 0;
+                for (int k = 0; k < n; ++k) all[fi * n + k] = oldAll[static_cast<std::size_t>(g) * n + k];
             } else {
                 for (int k = 0; k < n; ++k) {
                     double s = 0;
@@ -1171,6 +1177,11 @@ HexRefinementMap localMap(const HexRefinementMap& g, const std::vector<label>& o
             }
             case HexRefinementMap::FaceKind::newInternal:
                 for (label o : g.faceSources[gf]) m.faceSources[f].push_back(get(rnf, o));
+                if (gf < g.newFaceMaster.size() && g.newFaceMaster[gf] >= 0) {
+                    // A master on this processor's boundary is none here.
+                    m.newFaceMaster.resize(nf, -1);
+                    m.newFaceMaster[f] = rf[static_cast<std::size_t>(g.newFaceMaster[gf])];
+                }
                 break;
         }
     }
@@ -2590,7 +2601,7 @@ bool IncompressibleSolver::refineMesh() {
     if (c.foundation) {
         for (std::size_t i = 0; i < maps.size(); ++i) {
             const MeshChange ch{meshes[i].get(), meshes[i + 1].get(), &maps[i]};
-            for (io::FieldData& f : data) mapField(f, ch, oldVolumes[i], &newGeometry[i]);
+            for (io::FieldData& f : data) mapField(f, ch, oldVolumes[i], &newGeometry[i], true);
             foundationRemapUf(data, ch, newGeometry[i]);
             foundationRemapUf(data, ch, newGeometry[i], "rhoU", "rhoUf");
             // OpenFOAM 13's refiner: every Uf.<group> from U.<group> (the

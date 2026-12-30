@@ -70,6 +70,10 @@ struct HexRefinementMap {
     // A refinement: the old internal faces OpenFOAM's hexRef8 names as the
     // master of a new face inside a refined cell (sorted).
     std::vector<label> masterFaces;
+    // A refinement, per new face: for a new face inside a refined cell, the
+    // old face hexRef8 makes it from (its master when that face is
+    // internal, as OpenFOAM 13's faceMap has it), else -1.
+    std::vector<label> newFaceMaster;
 };
 
 class HexRefinement {
@@ -296,6 +300,7 @@ private:
         label cell;
         std::pair<label, label> edge;
         label start, other;  // the face middles: where the face starts, the other one
+        label master;        // the old face of the cell that makes it (OpenFOAM's meshFacei)
     };
     std::vector<label> internalFaceMasters(const std::vector<label>& cells,
                                            std::vector<InternalFaceStart>* starts = nullptr) const;

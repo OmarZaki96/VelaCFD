@@ -1389,7 +1389,7 @@ std::vector<label> HexRefinement::internalFaceMasters(const std::vector<label>& 
                         const auto& mids = midsOf.at(e);
                         const label other = mids[0] == fm ? mids[1] : mids[0];
                         const bool first = after == ownFace;
-                        starts->push_back({c, e, first ? fm : other, first ? other : fm});
+                        starts->push_back({c, e, first ? fm : other, first ? other : fm, f});
                     }
                 }
             };
@@ -1851,6 +1851,7 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
     }
 
     rankBoundaryFaces(oldFace, nOldInternal, nOldFaces, false);
+    KeyMap<label> internalMaster;
     {
         // The new faces inside the refined cells start where OpenFOAM's do.
         std::unordered_map<label, label> centreOf;
@@ -1859,7 +1860,9 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
         for (const InternalFaceStart& s : internalStarts) {
             const label em = s.edge.second >= 0 ? edgeMid_.at(edgeKey(s.edge.first, s.edge.second)) : s.edge.first;
             const label a = mid(s.start);
-            firstCorner_[sortedKey(em, a, centreOf.at(s.cell), mid(s.other))] = a;
+            const Key k = sortedKey(em, a, centreOf.at(s.cell), mid(s.other));
+            firstCorner_[k] = a;
+            internalMaster[k] = s.master;
         }
     }
     const std::vector<Key> keys = buildMesh();
@@ -1882,6 +1885,9 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
             }
         }
         map.faceKind[f] = HexRefinementMap::FaceKind::newInternal;
+        if (map.newFaceMaster.empty()) map.newFaceMaster.assign(static_cast<std::size_t>(nF), -1);
+        if (const auto im = internalMaster.find(keys[f]); im != internalMaster.end())
+            map.newFaceMaster[f] = im->second < nOldInternal ? im->second : label(-1);
     }
     (void)nOldFaces;
     map.pointMap.assign(mesh_.points.size(), -1);

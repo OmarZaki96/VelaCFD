@@ -14,6 +14,12 @@
 # results at 0.03 (first refinement) and 0.06 (after an unrefinement) to
 # 1e-10, and restarted at 0.03 against OpenFOAM 13's own restart (which
 # differs from its straight run by 4e-6).
+# The same case with CrankNicolson 0.9: on OpenFOAM 13 a new face inside a
+# refined cell takes the plain mapped value of its master face (face 0
+# when it has no internal one), which VelaCFD averaged; the old Uf
+# derivative (ddtCorrDdt0(Uf)) went wrong at the second refinement (0.08,
+# U 1e-3 off). Compared at 0.09 and 0.1, and restarted at 0.05 against
+# OpenFOAM 13's own restart.
 # Must-fail control: the stored U at 0.03 with one value changed.
 #
 # Usage: tests/io/foundation_refine_backward_validation.sh <build-dir> [work-dir]
@@ -27,7 +33,7 @@ DATA="$HERE/data/foundationRefineBackward13"
 COMPARE="$HERE/../solvers/compare_fields.py"
 PY=${PYTHON:-python3}
 export OMP_NUM_THREADS=1 VELA_SOLVER_SELECTION=exact
-rm -rf "${WORK:?}/gcase" "${WORK:?}/rcase" "${WORK:?}/ref" "${WORK:?}/rref" "${WORK:?}/bad"
+rm -rf "${WORK:?}/gcase" "${WORK:?}/rcase" "${WORK:?}/ref" "${WORK:?}/rref" "${WORK:?}/bad" "${WORK:?}/cn"
 tar -xzf "$DATA/case.tar.gz" -C "$WORK"
 tar -xzf "$DATA/ref.tar.gz" -C "$WORK"
 (cd "$WORK/gcase" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" createZones > log.createZones 2>&1 &&
@@ -45,6 +51,29 @@ if (cd "$WORK/rcase" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/
     if "$PY" "$COMPARE" "$WORK/rref/0.06" "$WORK/rcase/0.06" 1e-10 U p; then echo "PASS: restarted 0.06"
     else echo "FAIL: restarted 0.06"; fail=1; fi
 else echo "FAIL: restarted run stopped"; tail -n 5 "$WORK"/rcase/log.run*; fail=1; fi
+# CrankNicolson.
+mkdir -p "$WORK/cn"
+tar -xzf "$DATA/cn-ref.tar.gz" -C "$WORK/cn"
+cnCase() {
+    tar -xzf "$DATA/case.tar.gz" -C "$WORK/cn" --transform "s,^gcase,$1,"
+    sed -i 's/default backward;/default CrankNicolson 0.9;/' "$WORK/cn/$1/system/fvSchemes"
+    setEnd "$WORK/cn/$1" "$2"
+}
+cnCase straight 0.1
+if (cd "$WORK/cn/straight" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+    "$BUILD/vela" createZones > log.createZones 2>&1 && "$BUILD/vela" > log.run 2>&1); then
+    for t in 0.09 0.1; do
+        if "$PY" "$COMPARE" "$WORK/cn/ref/$t" "$WORK/cn/straight/$t" 1e-10 U p; then echo "PASS: CrankNicolson $t"
+        else echo "FAIL: CrankNicolson $t"; fail=1; fi
+    done
+else echo "FAIL: CrankNicolson run stopped"; tail -n 5 "$WORK"/cn/straight/log.run; fail=1; fi
+cnCase restart 0.05
+if (cd "$WORK/cn/restart" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+    "$BUILD/vela" createZones > log.createZones 2>&1 && "$BUILD/vela" > log.run1 2>&1 && setEnd . 0.1 &&
+    "$BUILD/vela" > log.run2 2>&1); then
+    if "$PY" "$COMPARE" "$WORK/cn/rref/0.1" "$WORK/cn/restart/0.1" 1e-10 U p; then echo "PASS: CrankNicolson restarted 0.1"
+    else echo "FAIL: CrankNicolson restarted 0.1"; fail=1; fi
+else echo "FAIL: CrankNicolson restarted run stopped"; tail -n 5 "$WORK"/cn/restart/log.run*; fail=1; fi
 mkdir -p "$WORK/bad" && cp "$WORK/ref/0.03/"* "$WORK/bad/"
 "$PY" - "$WORK/bad/U" <<'PYEOF'
 import sys
