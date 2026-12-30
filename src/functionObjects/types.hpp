@@ -426,6 +426,13 @@ public:
     bool foundationExecuteAtStart() const override { return residualsOnly_; }
     void execute() override;
     void write() override;
+
+private:
+    bool rowsAtExecute() const;
+    void writeRow();
+    void initialiseResiduals();
+
+public:
     std::vector<io::FieldData> writeData() const override;
 
 private:
