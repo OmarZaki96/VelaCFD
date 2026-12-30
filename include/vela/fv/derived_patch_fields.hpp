@@ -576,6 +576,8 @@ private:
     // the written face values until the first update, which then relaxes
     // against the written coefficients. They wait here until that update.
     bool pendingCoeffs_ = false;
+    // OpenFOAM 13/14 externalTemperature: Q, q and h combine.
+    bool foundation_ = false;
     std::vector<scalar> pendRefValue_, pendRefGrad_, pendValueFraction_;
 };
 

@@ -9,6 +9,9 @@
 #     it);
 #   of13Coefficient: the alias externalWallHeatFluxTemperature, mode
 #     coefficient with thicknessLayers/kappaLayers (OpenFOAM 13 reads them);
+#   of13Mixed / of14Mixed: h and Ta together with q (13) or Q (14); OpenFOAM
+#     adds Q/area and q to the flux and keeps h, VelaCFD 0.11 took the q or
+#     Q mode alone and dropped h (T 10-20% off in longer runs);
 #   of14Layers: OpenFOAM 14's h {type externalWallLayersHeatTransferCoefficient;
 #     h; thicknessLayers; kappaLayers}, plus bare layers that OpenFOAM 14
 #     ignores.
@@ -37,7 +40,7 @@ DATA="$HERE/data/foundationExternalWall"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_EXTWALL_TOL:-1e-9}
 END=5e-05
-CASES=${VELA_EXTWALL_CASES:-"of13Flux of13Coefficient of14Layers"}
+CASES=${VELA_EXTWALL_CASES:-"of13Flux of13Coefficient of14Layers of13Mixed of14Mixed"}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 release() { case "$1" in of14*) echo 14 ;; *) echo 13 ;; esac; }
@@ -64,6 +67,8 @@ setUp() {  # dir case control(0|1)
         of13Flux) setWalls "$c/0/T" 'type externalTemperature; q uniform 5e4; value uniform 300;' ;;
         of13Coefficient)
             setWalls "$c/0/T" 'type externalWallHeatFluxTemperature; mode coefficient; h uniform 50; Ta constant 400; thicknessLayers (0.01); kappaLayers (2); value uniform 300;' ;;
+        of13Mixed) setWalls "$c/0/T" 'type externalTemperature; h uniform 50; Ta constant 400; q uniform 5e4; value uniform 300;' ;;
+        of14Mixed) setWalls "$c/0/T" 'type externalTemperature; h uniform 50; Ta constant 400; Q 20; value uniform 300;' ;;
         of14Layers)
             setWalls "$c/0/T" 'type externalTemperature; h { type externalWallLayersHeatTransferCoefficient; h 50; thicknessLayers (0.01); kappaLayers (2); } Ta constant 400; thicknessLayers (0.05); kappaLayers (0.1); value uniform 300;' ;;
     esac

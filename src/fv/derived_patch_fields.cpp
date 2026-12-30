@@ -1281,6 +1281,35 @@ void externalWallKernel(const FvMeshView m, label n, label start, label bstart, 
         });
 }
 
+// OpenFOAM 13/14 externalTemperature (no emissivity, relaxation or qr
+// outside multi-region cases): sumq = Q/area + q, hEff = h in series with
+// the layers; valueFraction = hEff/(kd + hEff), refValue = Ta + sumq/(kd +
+// hEff), refGradient = sumq*deltaCoeff/(kd + hEff) (kd = kappa*deltaCoeff;
+// without h: valueFraction 0 and kd alone).
+void foundationExternalWallKernel(const FvMeshView m, label n, label start, label bstart, const scalar* kappaEff,
+                                  const scalar* Tc, bool hasQ, scalar Qflux, const scalar* q, const scalar* h,
+                                  scalar Ta, scalar layerRes, scalar* refValue, scalar* refGrad, scalar* vf) {
+    const scalar tiny = std::numeric_limits<scalar>::epsilon() > scalar(1e-10) ? scalar(1e-6) : scalar(1e-15);
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const scalar kd = kappaEff[bstart + i] * m.deltaCoeffs[f];
+            const scalar sumq = Qflux + (q ? q[i] : scalar(0));
+            scalar hEff = h ? h[i] : scalar(0);
+            if (h && layerRes > 0) hEff = 1 / (1 / hEff + layerRes);
+            const scalar kps = h ? kd + hEff : kd;
+            scalar rv = 0;
+            if (h) {
+                const scalar a = hEff * Ta, c = Tc ? tiny * kd * Tc[m.owner[f]] : scalar(0), dd = tiny * kd;
+                rv = (a > c ? a : c) / (hEff > dd ? hEff : dd);
+            }
+            if (hasQ) rv += sumq / kps;
+            refValue[i] = rv;
+            refGrad[i] = hasQ ? sumq * m.deltaCoeffs[f] / kps : scalar(0);
+            vf[i] = h ? hEff / kps : scalar(0);
+        });
+}
+
 }  // namespace
 
 ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchField(const FvContext& ctx, label patchi,
@@ -1321,9 +1350,12 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
     };
     // OpenFOAM 13/14 (externalTemperature) have no mode: the entries
     // present select it.
+    // Any of Q, q and h may be given together: OpenFOAM 13/14 add Q/area
+    // and q to the heat flux and h to the transfer coefficient.
     std::string mode;
-    if (io::foundationLibraries() && !d.found("mode"))
-        mode = d.found("Q") ? "power" : d.found("q") ? "flux" : "coefficient";
+    foundation_ = io::foundationLibraries() && !d.found("mode");
+    if (foundation_)
+        mode = d.found("h") ? "coefficient" : d.found("Q") ? "power" : d.found("q") ? "flux" : "coefficient";
     else
         mode = d.get<std::string>("mode");
     if (mode == "power") {
@@ -1387,6 +1419,18 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
         if (!io::foundation14Case() && (d.found("thicknessLayers") || d.found("kappaLayers"))) readLayers(d);
     } else {
         throw std::runtime_error(where + t + " mode " + mode + " (power, flux or coefficient expected)");
+    }
+    if (foundation_) {
+        // The fluxes the selected mode does not read itself.
+        if (mode_ != 0 && d.found("Q")) {
+            Q_ = Function1<scalar>::New("Q", d);
+            const auto& Sf = ctx.mesh().hostGeometry().faceAreas;
+            const Patch& p = ctx.patches()[static_cast<std::size_t>(patchi)];
+            scalar area = 0;
+            for (label k = 0; k < p.size; ++k) area += mag(Sf[static_cast<std::size_t>(p.start + k)]);
+            area_ = parallel::sum(area);
+        }
+        if (mode_ != 1 && d.found("q")) toDevice(q_, readPatchValues<scalar>(d, "q", size_), size_);
     }
     for (const char* k : {"kappa", "qrRelaxation", "qrPrevious", "thermalInertia", "emissivity", "relaxation"})
         if (const io::Entry* e = d.findEntry(k)) e->markUsed();
@@ -1457,6 +1501,15 @@ void ExternalWallHeatFluxTemperaturePatchField::updateCoeffs(const PatchUpdateAr
                                                               " (no such field; a radiation model provides qr)");
         qrRelaxKernel(size_, bstart_, qrField->boundary().data(), qrRelaxation_, qrPrevious_.data());
         qr = qrPrevious_.data();
+    }
+    if (foundation_ && qr == nullptr && emissivity_ == 0 && relaxation_ == 1) {
+        const bool hasQ = Q_ || !q_.empty();
+        foundationExternalWallKernel(ctx_.mesh().view(), size_, start_, bstart_, ke.data(),
+                                     static_cast<const scalar*>(args.internal), hasQ,
+                                     Q_ ? Q_->value(time) / area_ : scalar(0), q_.empty() ? nullptr : q_.data(),
+                                     mode_ == 2 ? h_.data() : nullptr, mode_ == 2 ? Ta_->value(time) : scalar(0),
+                                     solidRes_, refValue().data(), refGrad().data(), valueFraction().data());
+        return;
     }
     externalWallKernel(ctx_.mesh().view(), size_, start_, bstart_, esi2412, mode_, ke.data(),
                        static_cast<const scalar*>(args.boundary), mode_ == 0 ? Q_->value(time) / area_ : scalar(0),
