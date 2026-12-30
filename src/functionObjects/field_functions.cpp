@@ -3162,6 +3162,34 @@ void pressureKernel(label n, const scalar* p, const Vec3* U, const scalar* rho, 
         });
 }
 
+// ESI pressure with hydrostaticMode, in OpenFOAM's order: pRef, +- rhoS
+// (g & C - ghRef), + the static or total part, then the coefficient.
+// rho: the density field (null: rhoInf); pScale: rhoInf for a kinematic p.
+struct HydroPressure {
+    scalar pRef, ghRef, rhoInf, pScale, pInf, pDyn;
+    Vec3 g;
+    int sign;
+    bool total;
+    bool coeff;
+};
+void hydroPressureKernel(label n, const HydroPressure h, const Vec3* C, const scalar* p, const Vec3* U,
+                         const scalar* rho, scalar* out) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar rs = rho ? rho[i] : h.rhoInf;
+            scalar r = h.pRef;
+            const scalar gh = rs * (dot(h.g, C[i]) - h.ghRef);
+            r = h.sign > 0 ? r + gh : r - gh;
+            const scalar tp = h.pScale * p[i];
+            r += h.total ? tp + rs * (scalar(0.5) * magSqr(U[i])) : tp;
+            if (h.coeff) {
+                r -= h.pInf;
+                r /= h.pDyn;
+            }
+            out[i] = r;
+        });
+}
+
 void isentropicKernel(label n, thermo::ThermoProperties props, const scalar* p, const Vec3* U, const scalar* rho,
                       const scalar* T, scalar pRef, scalar* out) {
     parallel_for(
@@ -3194,7 +3222,16 @@ DerivedField::DerivedField(Host& host, std::string name, const io::Dictionary& d
         if (dict.found("field")) UName_ = dict.get<std::string>("field");
     } else {
         pName_ = dict.getOrDefault<std::string>("p", "p");
-        const std::string mode = dict.getOrDefault<std::string>("mode", "static");
+        // ESI: without a mode, the 1812 switches calcTotal and calcCoeff.
+        std::string mode = "static";
+        if (const io::Entry* e = dict.findEntry("mode")) {
+            mode = dict.get<std::string>("mode");
+            (void)e;
+        } else if (!io::foundationDialect()) {
+            const bool tot = dict.getOrDefault<bool>("calcTotal", false);
+            const bool cof = dict.getOrDefault<bool>("calcCoeff", false);
+            mode = std::string(tot ? "total" : "static") + (cof ? "Coeff" : "");
+        }
         static const char* modes[] = {"static", "total", "isentropic", "staticCoeff", "totalCoeff"};
         if (std::find(std::begin(modes), std::end(modes), mode) == std::end(modes)) {
             throw std::runtime_error(dict.path() + ": mode " + mode +
@@ -3227,14 +3264,52 @@ DerivedField::DerivedField(Host& host, std::string name, const io::Dictionary& d
             pInf_ = dict.get<double>("pInf");
             UInf_ = dict.get<Vec3>("UInf");
         }
+        // ESI (v1912, v2412): hydrostaticMode add/subtract adds or removes
+        // rho (g & C - ghRef), ghRef = (g & |g_i|/|g|) hRef; g and hRef from
+        // the dictionary or constant/g and constant/hRef. The result name
+        // gets +rgh or -rgh before _coeff.
+        if (!io::foundationDialect()) {
+            const std::string hm = dict.getOrDefault<std::string>("hydrostaticMode", "none");
+            if (hm != "none" && hm != "add" && hm != "subtract")
+                throw std::runtime_error(dict.path() + ": hydrostaticMode " + hm + " (none, add or subtract)");
+            hydro_ = hm == "add" ? 1 : hm == "subtract" ? -1 : 0;
+            if (hydro_ != 0 && isentropic_)
+                io::refuse("pressure", dict.path() + ": mode isentropic with hydrostaticMode " + hm);
+            if (hydro_ != 0) {
+                namespace fs = std::filesystem;
+                io::ParseOptions po;
+                po.caseDir = host.caseRef().dir();
+                auto uniform = [&](const char* key, const char* file) -> const io::Dictionary {
+                    const fs::path f = fs::path(host.caseRef().constantDir()) / file;
+                    if (!fs::exists(f))
+                        throw std::runtime_error(dict.path() + ": hydrostaticMode " + hm + " needs " + key +
+                                                 " in the dictionary or constant/" + file);
+                    return io::readDictionary(f.string(), po);
+                };
+                if (dict.found("g"))
+                    hydroG_ = dict.get<Vec3>("g");
+                else
+                    hydroG_ = uniform("g", "g").get<Vec3>("value");
+                double hRef = 0;
+                if (dict.found("hRef"))
+                    hRef = dict.get<double>("hRef");
+                else
+                    hRef = uniform("hRef", "hRef").get<double>("value");
+                const double mg = std::sqrt(double(dot(hydroG_, hydroG_)));
+                if (mg <= 0) throw std::runtime_error(dict.path() + ": hydrostaticMode with g = 0");
+                // g & (cmptMag(g)/mag(g)), then times hRef (OpenFOAM's order)
+                hydroGhRef_ = (double(hydroG_.x) * (std::abs(double(hydroG_.x)) / mg) +
+                               double(hydroG_.y) * (std::abs(double(hydroG_.y)) / mg) +
+                               double(hydroG_.z) * (std::abs(double(hydroG_.z)) / mg)) *
+                              hRef;
+            }
+        }
         const std::string def = std::string(isentropic_ ? "isentropic("
                                             : total_    ? "total("
                                                         : "static(") +
-                                pName_ + ")" + (coeff_ ? "_coeff" : "");
+                                pName_ + ")" + (hydro_ > 0 ? "+rgh" : hydro_ < 0 ? "-rgh" : "") +
+                                (coeff_ ? "_coeff" : "");
         resultName_ = dict.getOrDefault<std::string>("result", def);
-        io::notices().ignored(dict, "hydroStaticMode", "pressure: no hydrostatic contribution (incompressible)");
-        io::notices().ignored(dict, "calcTotal", "pressure: use mode total");
-        io::notices().ignored(dict, "calcCoeff", "pressure: use mode staticCoeff/totalCoeff");
     }
     // The static modes never read U (v1912 looks it up only for total and
     // isentropic pressure), so any name passes there.
@@ -3271,6 +3346,27 @@ void DerivedField::execute() {
     }
     const fv::volScalarField* p = host_.findScalarField(pName_);
     if (!p) throw std::runtime_error("function object " + name_ + ": pressure field " + pName_ + " not found");
+    if (hydro_ != 0) {
+        const bool comp = host_.compressible();
+        const fv::volScalarField* rhoF = comp && rhoField_ ? host_.findScalarField("rho") : nullptr;
+        if (comp && rhoField_ && !rhoF) throw std::runtime_error("function object " + name_ + ": no field rho");
+        HydroPressure h{static_cast<scalar>(pRef_),
+                        static_cast<scalar>(hydroGhRef_),
+                        static_cast<scalar>(rhoInf_),
+                        comp ? scalar(1) : static_cast<scalar>(rhoInf_),
+                        static_cast<scalar>(pInf_),
+                        static_cast<scalar>(0.5 * rhoInf_ * static_cast<double>(magSqr(UInf_)) + 1e-15),
+                        hydroG_,
+                        hydro_,
+                        total_,
+                        coeff_};
+        const fv::FvView v = host_.context().view();
+        hydroPressureKernel(out.internal().size(), h, v.m.C, p->internal().data(), U.internal().data(),
+                            rhoF ? rhoF->internal().data() : nullptr, out.internal().data());
+        hydroPressureKernel(out.boundary().size(), h, v.m.Cf + v.m.nInternalFaces, p->boundary().data(),
+                            U.boundary().data(), rhoF ? rhoF->boundary().data() : nullptr, out.boundary().data());
+        return;
+    }
     if (isentropic_) {
         // p (1 + (gamma-1)/2 Ma^2)^(gamma/(gamma-1)) + pRef, Ma = |U| / sqrt(gamma p / rho)
         // with the thermodynamic density (OpenFOAM v1912).

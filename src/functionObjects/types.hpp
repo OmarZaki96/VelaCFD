@@ -880,6 +880,11 @@ private:
     std::string resultName_, phiName_, UName_, pName_;
     bool total_ = false, coeff_ = false, isentropic_ = false;
     double rhoInf_ = 1, pRef_ = 0, pInf_ = 0;
+    // ESI pressure hydrostaticMode: +1 add, -1 subtract (g & C - ghRef),
+    // scaled by rho or rhoInf.
+    int hydro_ = 0;
+    Vec3 hydroG_{};
+    double hydroGhRef_ = 0;
     bool rhoField_ = false;  // compressible: the dynamic pressure takes the field rho
     Vec3 UInf_{};
 };

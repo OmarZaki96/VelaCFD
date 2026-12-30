@@ -154,6 +154,19 @@ ScalarTransport::ScalarTransport(Host& host, std::string name, const io::Diction
         dict.readIfPresent("alphaDt", alphaDt_);
     }
     nCorr_ = dict.getOrDefault<label>("nCorr", 0);
+    // OpenFOAM 13/14 solve the scalar with MULES when its solver settings
+    // have nSubCycles (MULESCorr, applyPrevCorr); Vela solves the implicit
+    // equation only.
+    if (io::foundationDialect()) {
+        bool mules = false;
+        try {
+            mules = io::solverDict(host.caseRef().fvSolution(), fieldName_).found("nSubCycles");
+        } catch (const io::ParseError&) {  // no settings: the solve reports it
+        }
+        if (mules)
+            io::refuse("functionObjects", dict.path() + ": scalarTransport solved with MULES (solvers/" + fieldName_ +
+                                              "/nSubCycles) is not supported yet");
+    }
     v2412Write_ = !io::foundationDialect() && io::v2412Dialect();
     if (v2412Write_) dict.readIfPresent("tolerance", tol_);
     if (phiName_ != host.phi().name()) {

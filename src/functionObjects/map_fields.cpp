@@ -52,6 +52,8 @@ MapFields::MapFields(Host& host, std::string name, const io::Dictionary& dict)
     const bool consistent = dict.get<bool>("consistent");
     std::map<std::string, std::string> patchMap;  // region patch -> patch here
     std::set<std::string> cutting;
+    if (!consistent && dict.getOrDefault<bool>("createPatchMap", false))
+        io::refuse("functionObjects", dict.path() + ": mapFields createPatchMap (give patchMap and cuttingPatches)");
     if (!consistent) {
         const auto pm = dict.get<std::vector<std::string>>("patchMap");
         if (pm.size() % 2 != 0) throw std::runtime_error(dict.path() + "/patchMap: an odd number of patch names");
