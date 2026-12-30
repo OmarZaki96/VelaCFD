@@ -778,6 +778,19 @@ bool foundationLegacyCase(const std::string& caseDir, const io::ControlDict& c) 
     return s.substr(open, close - open).find("version") == std::string::npos;
 }
 
+// A foamRun PIMPLE switch turned off that Vela honours, or that changes
+// nothing: fluid's `flow off` (thermoFoam), `thermophysics off` in a module
+// without thermophysics, `models off` with no fvModels.
+bool foamRunSwitchOffSupported(const std::string& caseDir, const std::string& module, const std::string& key) {
+    namespace fs = std::filesystem;
+    if (key == "flow") return module == "fluid";
+    if (key == "thermophysics")
+        return module == "incompressibleFluid" || module == "incompressibleVoF" ||
+               module == "incompressibleMultiphaseVoF" || module == "incompressibleDriftFlux" ||
+               module == "isothermalFluid" || module == "functions";
+    return !fs::exists(caseDir + "/constant/fvModels") && !fs::exists(caseDir + "/system/fvModels");
+}
+
 std::string foundationApplication(const std::string& caseDir, const std::string& module) {
     bool steady = false;
     try {
@@ -790,6 +803,24 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     } catch (const std::exception&) {
     }
     namespace fs = std::filesystem;
+    // foamRun's PIMPLE switches flow, models and thermophysics (OpenFOAM 13
+    // and 14, default on) skip the flow, the fvModels' correct() and the
+    // thermophysics in every iteration. Vela runs the fluid module with
+    // `flow off` (as thermoFoam); any other switch turned off would be
+    // ignored, so it is refused.
+    try {
+        const io::Dictionary sol = io::readDictionary(caseDir + "/system/fvSolution");
+        const char* algorithm = sol.findDict("PIMPLE") ? "PIMPLE" : "SIMPLE";
+        if (const io::Dictionary* pd = sol.findDict(algorithm))
+            for (const char* key : {"flow", "models", "thermophysics"})
+                if (!pd->getOrDefault<bool>(key, true) && !foamRunSwitchOffSupported(caseDir, module, key))
+                    io::refuse("foundationDialect", caseDir + "/system/fvSolution: " + algorithm + "/" + key +
+                                                        " off in the " + module +
+                                                        " module is not supported (Vela would solve it anyway)");
+    } catch (const io::UnsupportedError&) {
+        throw;
+    } catch (const std::exception&) {
+    }
     if (module == "functions") {
         // Only the function objects run, on the fields of subSolver (read
         // and kept, the mesh moving).
