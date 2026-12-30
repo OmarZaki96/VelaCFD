@@ -53,6 +53,7 @@
 #include "field_files.hpp"
 #include "foam_octree.hpp"
 #include "foam_tri_geometry.hpp"
+#include "mesh_edges.hpp"
 #include "non_conformal13.hpp"
 #include "sliding_interface.hpp"
 #include "topo_change.hpp"
@@ -64,6 +65,7 @@
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/utilities/patch_entries.hpp"
+#include "vela/utilities/shape_mesh.hpp"
 
 namespace vela::utilities {
 
@@ -2815,6 +2817,7 @@ void mergePatchPairsFoundation(PolyMesh& mesh, io::MeshExtras& extras,
 int runBlockMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".", dictPath, region, meshName;
     bool noClean = false;
+    std::string writeObj;  // -blockTopology (v1912 name) or v2412's -write-obj
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
@@ -2826,13 +2829,15 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                 region = argv[++i];
             } else if (s == "-mesh" && i + 1 < argv.size()) {
                 meshName = argv[++i];  // OpenFOAM 13: system/meshes/<name> -> constant/meshes/<name>
-            } else if (s == "-noClean" && io::foundationDialect()) {
+            } else if (s == "-noClean" || s == "-no-clean") {
                 noClean = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
                 std::cout << "Usage: vela blockMesh [-case <dir>] [-dict <file>] [-region <name>]\n"
                              "Create constant/polyMesh from system/blockMeshDict, as OpenFOAM's blockMesh does.\n";
                 return 0;
-            } else if (s == "-blockTopology" || s == "-noClean" || s == "-sets" || s == "-time" ||
+            } else if (s == "-blockTopology" || (s == "-write-obj" && !io::foundationDialect())) {
+                writeObj = s;
+            } else if (s == "-sets" || s == "-time" ||
                        s == "-noFunctionObjects") {
                 io::refuse("blockMesh", s + " is not supported yet");
             } else {
@@ -3116,6 +3121,20 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         double scale = 1;
         std::array<double, 3> scale3{1, 1, 1}, prescale3{1, 1, 1};
         bool vecScale = false, vecPrescale = false;
+        // v2412 reports the old option name while reading its arguments,
+        // before any dictionary warning.
+        if (g_esi2412 && writeObj == "-blockTopology")
+            std::cerr << "--> FOAM IOWarning :\n    Found [v1912] '-blockTopology' instead of '-write-obj' "
+                         "option\n\n    This option is "
+                      << (io::esiVersion() / 100 - 19) * 12 + (io::esiVersion() % 100 - 12) << " months old.\n\n";
+        // v2412 reads convertToMeters as scale's old name (version 1012),
+        // which it reports on standard error.
+        if (g_esi2412 && !dict.found("scale") && dict.found("convertToMeters"))
+            std::cerr << "--> FOAM IOWarning :\n    Found [v1012] 'convertToMeters' entry instead of 'scale' in "
+                         "dictionary \""
+                      << fs::relative(dictPath, caseDir).generic_string()
+                      << "\"\n\n    This keyword is "
+                      << (io::esiVersion() / 100 - 10) * 12 + (io::esiVersion() % 100 - 12) << " months old.\n\n";
         if (g_esi2412 && readScaling3(dict.found("scale") ? "scale" : "convertToMeters", scale3)) {
             vecScale = scale3[0] != 1 || scale3[1] != 1 || scale3[2] != 1;
             if (!vecScale) scale3 = {1, 1, 1};
@@ -3419,6 +3438,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         const bool esiLog = g_esi2412 && !of13;
         bool hasAcmi = false;  // (v2412)
         std::string esiMeshTail;
+        if (!writeObj.empty() && !esiLog && !of13) io::refuse("blockMesh", writeObj + " in a v1912 case");
         const bool verbose = !(of13 || esiLog) || dict.getOrDefault<bool>("verbose", true);
         if ((of13 || esiLog) && verbose)
             std::cout << (dict.found("edges") ? "Creating block edges\n" + curveMessages
@@ -3576,6 +3596,38 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         }
         std::vector<std::vector<std::array<label, 4>>> patchFaceLists;
         for (const PatchSpec& p : patches) patchFaceLists.push_back(p.faces);
+        // -blockTopology: the block topology (blockMesh::topology(): the
+        // vertices, one hex cell per block, the dictionary's patches and the
+        // default patch) as OBJ files: its points and primitiveMesh edges,
+        // and its cell centres. v2412 writes the vertices scaled, OpenFOAM
+        // 13 as given.
+        auto writeTopologyObj = [&](double factor) {
+            for (const Block& b : blocks)
+                for (int i = 0; i < 8; ++i)
+                    for (int j = i + 1; j < 8; ++j)
+                        if (b.v[static_cast<std::size_t>(i)] == b.v[static_cast<std::size_t>(j)])
+                            io::refuse("blockMesh", writeObj + " with collapsed blocks");
+            std::vector<Vec3> pts;
+            for (const Vec3& v : verts) pts.push_back(static_cast<scalar>(factor) * v);
+            std::vector<CellShape> cells;
+            for (const Block& b : blocks) cells.push_back({CellModel::hex, std::vector<label>(b.v.begin(), b.v.end())});
+            std::vector<ShapePatch> sp;
+            for (const PatchSpec& p : patches) {
+                ShapePatch q;
+                q.name = p.name;
+                q.type = p.dict.getOrDefault<std::string>("type", "patch");
+                for (const auto& f : p.faces) q.faces.push_back(std::vector<label>(f.begin(), f.end()));
+                sp.push_back(std::move(q));
+            }
+            io::MeshExtras ex;
+            const PolyMesh topo = shapeMesh(pts, cells, sp, defaultName, defaultType, &ex);
+            const MeshGeometry tg = computeGeometry(topo);
+            std::ofstream os((fs::path(caseDir) / "blockTopology.obj").string());
+            for (const Vec3& x : topo.points) os << "v " << x.x << ' ' << x.y << ' ' << x.z << '\n';
+            for (const auto& e : meshEdges(topo).edges) os << "l " << e[0] + 1 << ' ' << e[1] + 1 << '\n';
+            std::ofstream oc((fs::path(caseDir) / "blockCentres.obj").string());
+            for (const Vec3& x : tg.cellCentres) oc << "v " << x.x << ' ' << x.y << ' ' << x.z << '\n';
+        };
         if (esiLog) {
             // OpenFOAM v2412: blockMesh topology and check (blockMeshCheck.C).
             // (cyclicACMI: v2412 builds the AMI of the topology and of the
@@ -3878,6 +3930,28 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                 std::cout << "Creating block offsets\nCreating merge list ("
                           << (geometric ? "geometric" : "topological") << " search).."
                           << std::string(static_cast<std::size_t>(std::max(passes, 0)), '.') << "\n";
+            if (!writeObj.empty()) {
+                if (vecScale || vecPrescale || prescale != 1 || dict.found("transform"))
+                    io::refuse("blockMesh", writeObj + " with a vector scale, prescale or transform");
+                writeTopologyObj(scale);
+                std::cout << "\nWriting block structure in obj format: blockTopology.obj\n"
+                             "Writing block centres in obj format: blockCentres.obj\n\nEnd\n\n";
+                return 0;
+            }
+            // cleanMeshDirectory: the old polyMesh directory goes (unless
+            // -noClean, or it holds blockMeshDict).
+            if (!noClean && fs::exists(outDir)) {
+                const std::string rel =
+                    fs::absolute(outDir).lexically_normal().lexically_relative(fs::absolute(caseDir).lexically_normal())
+                        .string();
+                if (fs::exists(outDir / "blockMeshDict")) {
+                    std::cout << "Not deleting polyMesh directory \"" << rel << "\"\n    because it contains blockMeshDict\n";
+                } else {
+                    std::cout << "Deleting polyMesh directory \"" << rel << "\"\n";
+                    std::error_code ec;
+                    fs::remove_all(outDir, ec);
+                }
+            }
             std::cout << "\nCreating polyMesh from blockMesh\nCreating patches\nCreating cells\nCreating points with "
                          "scale ("
                       << num(prescale * prescale3[0] * scale * scale3[0]) << ' '
@@ -3922,6 +3996,12 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             if (verbose)
                 std::cout << "Creating block offsets\nCreating merge list "
                           << std::string(static_cast<std::size_t>(passes), '.') << "\n";
+            if (!writeObj.empty()) {
+                writeTopologyObj(1.0);
+                std::cout << "\nDumping block structure as Lightwave obj format to \"blockTopology.obj\"\n\n"
+                             "Dumping block centres as Lightwave obj format to \"blockCentres.obj\"\n\nend\n";
+                return 0;
+            }
             std::cout << "\nCreating polyMesh from blockMesh\n";
             if (verbose)
                 std::cout << "Creating patches\nCreating cells\nCreating points with scale " << num(scale) << "\n";
@@ -4380,7 +4460,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             extras.cellZones.push_back(std::move(z));
         }
 
-        if (!of13) {
+        if (!of13 && !noClean) {
             std::error_code ec;
             for (const char* f :
                  {"points", "faces", "owner", "neighbour", "boundary", "cellZones", "faceZones", "pointZones", "sets"})

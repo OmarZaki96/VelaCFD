@@ -1,1 +1,0 @@
-- OpenFOAM 14 cases: radiation with `absorptionEmissionModel greyMeanReaction` (OpenFOAM 13's greyMeanCombustion under its OpenFOAM 14 name; multicomponentFluid/SandiaD_LTS). The `foundationChemistry13` gate gains a greyMeanReaction run against OpenFOAM 14.

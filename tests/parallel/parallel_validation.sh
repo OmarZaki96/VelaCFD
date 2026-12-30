@@ -127,6 +127,31 @@ fd -entry solvers/UFinal -set '{ solver PBiCG; preconditioner DILU; tolerance 1e
 fd -entry endTime -set 0.05 "$cpb/system/controlDict"
 fd -entry writeInterval -set 10 "$cpb/system/controlDict"
 cases+=("cavityPBiCG pimpleFoam 0.05 2_2_1 4 U p phi")
+# Gradient schemes across processor faces on the elbow's skewed
+# triangular mesh (5 icoFoam steps): skewCorrected (coupled-face skew
+# vectors, the skewness test over all processors, the other side's
+# gradient), fourth (the other side's leastSquares gradient), pointLinear
+# and pointCellsLeastSquares (point values and point stencils across
+# processors) and faceMDLimited (processor faces in OpenFOAM's face order).
+# pointLinear and faceMDLimited depend on the decomposition (OpenFOAM's
+# pointLinear corrects no processor faces), so they are compared with the
+# serial run for information only, as OpenFOAM's own runs differ the same way.
+ce="$WORK/elbowBase"
+newCase "$TUT/incompressible/icoFoam/elbow" "$ce"
+(cd "$ce" && fluentMeshToFoam elbow.msh > log.fluentMeshToFoam 2>&1)
+fd -entry endTime -set 0.25 "$ce/system/controlDict"
+fd -entry writeInterval -set 5 "$ce/system/controlDict"
+fd -entry solvers/U -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; }' "$ce/system/fvSolution"
+tight "$ce" p pFinal
+for g in "Skew|Gauss skewCorrected linear" "Fourth|fourth" "FaceMD|faceMDLimited Gauss linear 0.5" "PointLinear|Gauss pointLinear" "PointCells|pointCellsLeastSquares"; do
+    c="$WORK/elbow${g%%|*}"
+    newCase "$ce" "$c"
+    fd -entry gradSchemes/default -set "${g#*|}" "$c/system/fvSchemes"
+    cases+=("elbow${g%%|*} icoFoam 0.25 2_1_1 2 U p phi")
+done
+# Four processors meeting at points (pointCellsLeastSquares collects the
+# cells of every processor that shares a point).
+cases+=("elbowPointCells icoFoam 0.25 2_2_1 4 U p phi")
 
 # Laminar pitzDaily (steady SIMPLEC, GAMG pressure, linearUpwind), cut across
 # the step and the shear layer.
@@ -235,6 +260,48 @@ sed -i "/^    inlet\$/,/^    }\$/{s/nearestCell;/nearestFace;/;s/samplePatch .*;
     "$c5n/constant/polyMesh/boundary"
 grep -q "nearestFace;" "$c5n/constant/polyMesh/boundary" || { echo "pitzDailyMappedFace: boundary edit failed"; exit 1; }
 cases+=("pitzDailyMappedFace pisoFoam 0.0002 10_1_1 10 U p phi nut k")
+# dynamicKEqn with the simple test filter (the v1912 LES pitzDaily
+# tutorial): the filter's face sums cross the processor faces.
+c5d="$WORK/pitzDailyDynamicKEqn"
+newCase "$TUT/incompressible/pisoFoam/LES/pitzDaily" "$c5d"
+fd -entry functions -remove "$c5d/system/controlDict" || true
+tight "$c5d" p pFinal '"(U|k|B|nuTilda|s)"'
+# (2 steps: LES round-off grows fast; OpenFOAM's own 2-processor run is
+# 2e-4 off a perturbed copy of itself after 20; cut in x, as a cut in y
+# through the inlet leaves 2e-5 in its own nut after 2. The filter depends
+# on the decomposition, as in OpenFOAM: VelaCFD's serial run is information.)
+fd -entry endTime -set 2e-05 "$c5d/system/controlDict"
+fd -entry writeInterval -set 2 "$c5d/system/controlDict"
+cases+=("pitzDailyDynamicKEqn pisoFoam 2e-05 2_1_1 2 U p phi nut k")
+# The same with the smooth delta (FaceCellWave across the processor
+# faces: every processor face starts the wave, as in OpenFOAM).
+c5s="$WORK/pitzDailySmoothDelta"
+rm -rf "$c5s" && cp -r "$c5d" "$c5s"
+fd -entry LES/delta -set smooth "$c5s/constant/turbulenceProperties"
+cases+=("pitzDailySmoothDelta pisoFoam 2e-05 2_1_1 2 U p phi nut k")
+# porousSimpleFoam with pressure-implicit porosity (SIMPLE/nUCorrectors 2,
+# laplacian(trTU, p)), the zone axes aligned so that the Debian v1912
+# aliasing defect (tests/solvers) stays out; cut through the porous zone.
+cpi="$WORK/angledDuctPorousImplicit"
+rm -rf "$cpi" && mkdir -p "$cpi"
+cp -r "$TUT/incompressible/porousSimpleFoam/angledDuct/implicit/system" "$cpi/"
+cp -r "$TUT/incompressible/porousSimpleFoam/angledDuct/common/0.orig" "$cpi/0"
+cp -r "$TUT/incompressible/porousSimpleFoam/angledDuct/common/constant" "$cpi/constant"
+chmod -R u+w "$cpi"
+m4 "$TUT/incompressible/porousSimpleFoam/angledDuct/common/blockMeshDict.m4" > "$cpi/system/blockMeshDict"
+fd -entry SIMPLE/nUCorrectors -set 2 "$cpi/system/fvSolution"
+fd -entry porosity1/coordinateSystem/e1 -set "(1 0 0)" "$cpi/constant/porosityProperties"
+fd -entry porosity1/coordinateSystem/e2 -set "(0 1 0)" "$cpi/constant/porosityProperties"
+fd -entry porosity1/f -set "(20 10 5)" "$cpi/constant/porosityProperties"
+fd -entry solvers/p -set "{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }" "$cpi/system/fvSolution"
+for k in U '"(k|epsilon)"'; do
+    fd -entry "solvers/$k" -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; }" "$cpi/system/fvSolution"
+done
+fd -entry endTime -set 10 "$cpi/system/controlDict"
+fd -entry writeInterval -set 10 "$cpi/system/controlDict"
+fd -entry writeFormat -set ascii "$cpi/system/controlDict"
+fd -entry writePrecision -set 12 "$cpi/system/controlDict"
+cases+=("angledDuctPorousImplicit porousSimpleFoam 10 2_2_1 4 U p phi k epsilon nut")
 
 # The pipeCyclic tutorial with its rotational cyclicAMI sides, the cells next
 # to part of side1 refined (non-matching faces), cut so that the two halves of
@@ -652,6 +719,13 @@ if [ -d "$MULTI/laminar/damBreak/damBreak" ]; then
     cases+=("damBreakLTS interFoam 30 2_2_1 4 alpha.water U p_rgh p rDeltaT")
     cases+=("damBreakLTS interFoam 30 1_2_1 2 alpha.water U p_rgh p rDeltaT")
     cases+=("damBreakCyclicLTS interFoam 30 2_1_1 2 alpha.water U p_rgh p rDeltaT")
+    # porousBafflePressure jump cyclic (createBaffles), whole on one
+    # processor: the process without baffle faces still joins the patch
+    # sums (decomposePar keeps the baffle a cyclic, empty there).
+    c="$WORK/damBreakPorousBaffle"
+    interCase RAS/damBreakPorousBaffle "$c" 0.02 0.001 no
+    (cd "$c" && createBaffles -overwrite > log.createBaffles 2>&1) || { echo "$c: createBaffles failed"; exit 1; }
+    cases+=("damBreakPorousBaffle interFoam 0.02 2_1_1 2 alpha.water U p_rgh k epsilon nut")
 fi
 # interIsoFoam: the damBreak tutorial (isoAdvector), cut through the water
 # column and the interface (the isoface fluxes and bounding corrections on
@@ -1013,6 +1087,18 @@ fd -entry ddtSchemes/default -set backward "$c31b/system/fvSchemes"
 fd -entry endTime -set 3e-5 "$c31b/system/controlDict"
 fd -entry writeInterval -set 6 "$c31b/system/controlDict"
 cases+=("movingConeSolidBodyBackward pimpleFoam 3e-05 2_1_1 2 U p phi meshPhi")
+# The tutorial's own Laplacian motion with pointLinear: each processor moves
+# its copy of a processor point itself, so the copies differ by round-off
+# and the point interpolation must still treat them as one point.
+c31c="$WORK/movingConePointLinear"
+newCase "$TUT/incompressible/pimpleFoam/laminar/movingCone" "$c31c"
+tight "$c31c" p pFinal U UFinal '"pcorr.*"' cellMotionUx
+fd -entry functions -remove "$c31c/system/controlDict" || true
+fd -entry endTime -set 1.5e-5 "$c31c/system/controlDict"
+fd -entry writeInterval -set 3 "$c31c/system/controlDict"
+fd -entry writeFormat -set ascii "$c31c/system/controlDict"
+fd -entry gradSchemes/default -set "Gauss pointLinear" "$c31c/system/fvSchemes"
+cases+=("movingConePointLinear pimpleFoam 1.5e-05 2_1_1 2 U p phi")
 
 # Rigid bodies moved by the flow (sixDoFRigidBodyMotion, rigidBodyMotion)
 # on the floatingObject mesh, the body split between the processors: the
@@ -1147,6 +1233,17 @@ cyclicChannelCase "$WORK/movingChannelCyclicVelocityP" \
 cases+=("movingChannelCyclicP pimpleFoam 0.02 3_1_1 3 U p phi meshPhi cellDisplacement pointDisplacement")
 cases+=("movingChannelCyclicP pimpleFoam 0.02 1_2_1 2 U p phi meshPhi cellDisplacement pointDisplacement")
 cases+=("movingChannelCyclicVelocityP pimpleFoam 0.02 3_2_1 6 U p phi meshPhi cellMotionUy pointMotionUy")
+# Cut in x at 0.25 and 0.5 (4 processors) instead, for both solvers: the points where the
+# moving wall meets the fixed one are on the moving patch on one processor
+# and on the fixed one on the other. OpenFOAM evaluates the point conditions
+# on each processor and then syncs the shared points to the copy of largest
+# magnitude (pointConstraints::constrain), so they move, unlike in its
+# serial run (the later, fixed patch wins); compared with OpenFOAM's
+# decomposed run (decompRef).
+rm -rf "$WORK/movingChannelCyclicSplit" && cp -r "$WORK/movingChannelCyclicP" "$WORK/movingChannelCyclicSplit"
+cases+=("movingChannelCyclicSplit pimpleFoam 0.02 4_1_1 4 U p phi meshPhi cellDisplacement pointDisplacement")
+rm -rf "$WORK/movingChannelCyclicVelocitySplit" && cp -r "$WORK/movingChannelCyclicVelocityP" "$WORK/movingChannelCyclicVelocitySplit"
+cases+=("movingChannelCyclicVelocitySplit pimpleFoam 0.02 4_1_1 4 U p phi meshPhi cellMotionUy pointMotionUy")
 
 # OpenFOAM v1912's own decomposed k-epsilon (and SST) runs are not decomposition
 # invariant: pitzDaily k-epsilon differs from its serial run by up to 1e-3
@@ -1213,7 +1310,7 @@ velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 # run: only their loose linear solves depend on the decomposition
 # (cavityPBiCG, relTol 0.1).
 gatherSerialRef=" cavityPBiCG "
-decompRef=" pitzDailyKEpsilon pipeCyclicAMIRefined discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel filmEvap mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS cavityPBiCG mixerAMIMRFSimple "
+decompRef=" movingChannelCyclicSplit movingChannelCyclicVelocitySplit pitzDailyKEpsilon pipeCyclicAMIRefined discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel filmEvap mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS cavityPBiCG mixerAMIMRFSimple pitzDailyDynamicKEqn pitzDailySmoothDelta elbowFaceMD elbowPointLinear movingConePointLinear "
 
 # --- run and compare -------------------------------------------------------------
 fail=0
@@ -1406,6 +1503,61 @@ for entry in "${cases[@]}"; do
         fi
     else
         echo "  must-fail control run failed"; fail=1
+    fi
+    # A restart at t = 0.01 from OpenFOAM's fields, decomposed and serial.
+    # OpenFOAM's restart does not relax its first body solve against the
+    # stored accelerations (the uninterrupted run does), so it departs from
+    # the uninterrupted run; Vela follows it. The control relaxes it.
+    if [ "$name" = sixDoFBody ]; then
+        for mode in decomposed serial; do
+            ro="$WORK/${tag}_restart_${mode}_openfoam"
+            rcs=("$WORK/${tag}_restart_${mode}_vela")
+            [ $mode = decomposed ] && rcs+=("$WORK/${tag}_restart_${mode}_vela_control")
+            for d in "$ro" "${rcs[@]}"; do
+                if [ $mode = decomposed ]; then decomposed "$base" "$d" "$dec" "$n"; else newCase "$base" "$d"; meshIfNeeded "$d"; fi
+            done
+            sed -i 's/endTime 0.025;/endTime 0.01;/; s/writeInterval 5;/writeInterval 1;/' "$ro/system/controlDict"
+            if [ $mode = decomposed ]; then
+                (cd "$ro" && ofMpi "$n" $ofSolver > log.first 2>&1) || { echo "  OpenFOAM (to the restart) failed"; exit 1; }
+            else
+                (cd "$ro" && ofRun $ofSolver > log.first 2>&1) || { echo "  OpenFOAM (to the restart) failed"; exit 1; }
+            fi
+            for d in "${rcs[@]}"; do
+                if [ $mode = decomposed ]; then
+                    for ((r = 0; r < n; ++r)); do cp -r "$ro/processor$r/0.01" "$d/processor$r/"; done
+                else
+                    cp -r "$ro/0.01" "$d/"
+                fi
+                sed -i 's/startFrom startTime;/startFrom latestTime;/' "$d/system/controlDict"
+                grep -q "startFrom latestTime;" "$d/system/controlDict" || { echo "  restart edit failed"; fail=1; }
+            done
+            sed -i 's/endTime 0.01;/endTime 0.025;/; s/startFrom startTime;/startFrom latestTime;/' "$ro/system/controlDict"
+            if [ $mode = decomposed ]; then
+                (cd "$ro" && ofMpi "$n" $ofSolver > log.$ofSolver 2>&1) && reconstruct "$ro" ||
+                    { echo "  OpenFOAM restart failed"; exit 1; }
+                velaParallel "${rcs[0]}" "$n" && reconstruct "${rcs[0]}" || { echo "  vela restart failed"; fail=1; continue; }
+                (VELA_SIXDOF_RESTART_RELAX=1 velaParallel "${rcs[1]}" "$n" && reconstruct "${rcs[1]}") ||
+                    { echo "  vela restart control failed"; fail=1; continue; }
+            else
+                (cd "$ro" && ofRun $ofSolver > log.$ofSolver 2>&1) || { echo "  OpenFOAM restart failed"; exit 1; }
+                velaSerial "${rcs[0]}" || { echo "  vela restart failed"; fail=1; continue; }
+            fi
+            echo "  $mode restart at 0.01 vs OpenFOAM's $mode restart:"
+            python3 "$SOLVERS/compare_fields.py" "${rcs[0]}/$t" "$ro/$t" 1e-6 $fields || fail=1
+            if [ $mode = decomposed ]; then
+                for ((r = 0; r < n; ++r)); do
+                    python3 "$SOLVERS/compare_body_state.py" "${rcs[0]}/processor$r/$t" "$ro/processor$r/$t" 1e-6 || fail=1
+                done
+                if python3 "$SOLVERS/compare_fields.py" "${rcs[1]}/$t" "$ro/$t" 1e-6 $fields > "${rcs[1]}/compare.txt"; then
+                    echo "  must-fail control PASSED: the gate cannot see a relaxed first body solve"
+                    cat "${rcs[1]}/compare.txt"; fail=1
+                else
+                    echo "  must-fail control (relaxed first body solve): detected (as required)"
+                fi
+            else
+                python3 "$SOLVERS/compare_body_state.py" "${rcs[0]}/$t" "$ro/$t" 1e-6 || fail=1
+            fi
+        done
     fi
 done
 

@@ -117,7 +117,16 @@ parcels reaching walls, poly-hexcore meshing from a snappyHexMeshDict, and
 the Windows zip again. The full list is in
 [CHANGELOG.md](../CHANGELOG.md#0110---2026-12-28).
 
-## Where things stand (0.11)
+## 0.12: crashes and lost fixes, parallel snappyHexMesh (released 2026-12-30)
+
+The 0.11.0 known issues, restarts that came out wrong, fixes lost in an
+earlier merge, GPU rounding in clouds, rhoCentralFoam, the TVD limiter and
+fieldAverage, four crashes, `snappyHexMesh -parallel` meshing on each
+processor and refinement per processor. The full list, and the known issues
+that 0.12.1 fixes, are in
+[CHANGELOG.md](../CHANGELOG.md#0120---2026-12-30).
+
+## Where things stand (0.12)
 
 - **OpenFOAM v1912:** `vela` runs all 103 solver applications and 157 of
   the 158 utilities (`surfaceBooleanFeatures` is the one left). 345 of 393

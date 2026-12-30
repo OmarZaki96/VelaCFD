@@ -520,34 +520,57 @@ TopoIsoSurface isoSurfaceTopo(const PolyMesh& mesh, const std::vector<Vec3>& cel
     return s;
 }
 
+std::vector<label> tetBasePointsParallel(const PolyMesh& mesh, const MeshGeometry& geo,
+                                         const std::vector<parallel::ProcessorPatch>& procs) {
+    std::vector<label> base = tetBasePointsOF13(mesh, geo);
+    constexpr double tol = 1e-15 * 1e-15;  // minTetQuality, sqr(small)
+    label n = 0;
+    for (const auto& p : procs) n += p.size;
+    std::vector<label> mine(sz(n), -2);
+    const int me = parallel::myRank();
+    for (const auto& p : procs) {
+        if (me > p.neighbProcNo) continue;
+        for (label k = 0; k < p.size; ++k) {
+            const label f = p.start + k;
+            const Vec3& oC = geo.cellCentres[sz(mesh.owner[sz(f)])];
+            label b = -1;
+            for (label v = 0; v < mesh.faceSize(f) && b < 0; ++v) {
+                const double q = std::min(tetFaceQualityOF13(mesh, oC, f, true, v),
+                                          tetFaceQualityOF13(mesh, geo.faceCentres[sz(f)], f, false, v));
+                if (q > tol) b = v;
+            }
+            mine[sz(p.ghostStart + k)] = b;
+        }
+    }
+    const std::vector<label> other = parallel::exchangeFaceLabels(procs, mine);
+    for (const auto& p : procs) {
+        for (label k = 0; k < p.size; ++k) {
+            const label f = p.start + k;
+            const std::size_t g = sz(p.ghostStart + k);
+            if (me < p.neighbProcNo) {
+                base[sz(f)] = mine[g];
+            } else {
+                const label b = other[g];
+                if (b == -2) throw std::runtime_error("tetBasePointsParallel: processor face exchange failure");
+                base[sz(f)] = b < 1 ? b : mesh.faceSize(f) - b;
+            }
+        }
+    }
+    return base;
+}
+
 TopoIsoSurface topoCuttingPlane(const PolyMesh& mesh, const MeshGeometry& geo, const io::Dictionary& d,
-                                const Vec3& point, const Vec3& normal, bool allowParallel) {
-    if (parallel::nRanks() > 1 && !allowParallel)
+                                const Vec3& point, const Vec3& normal, bool allowParallel,
+                                const std::vector<parallel::ProcessorPatch>* procs) {
+    if (parallel::nRanks() > 1 && (!allowParallel || !procs))
         io::refuse("functionObjects", d.path() + ": v2412 cuttingPlane (topo) in a decomposed run");
     // (isoSurfaceBase: coupled patches are boundary faces like any other;
     // cyclicACMI faces, which the cut ignores, are not ported.)
     for (const Patch& pp : mesh.patches)
         if (pp.type == "cyclicACMI")
             io::refuse("functionObjects", d.path() + ": v2412 cuttingPlane (topo) on a mesh with cyclicACMI patches");
-    const std::vector<label> base = tetBasePointsOF13(mesh, geo);
-    if (parallel::nRanks() > 1) {
-        // v2412 picks a processor face's base point on the owner side with
-        // both cells' centres (the caller's geo holds the neighbour centre as
-        // the face centre); the neighbour side takes the same vertex. Both
-        // sides agree with the owner-only pick when vertex 0 serves for both
-        // cells (vertex 0 is shared by a face and its reversed copy).
-        constexpr double tol = 1e-15 * 1e-15;
-        bool ok = true;
-        for (const Patch& pp : mesh.patches) {
-            if (pp.type != "processor") continue;
-            for (label f = pp.start; f < pp.start + pp.size && ok; ++f)
-                ok = base[sz(f)] == 0 && tetFaceQualityOF13(mesh, geo.faceCentres[sz(f)], f, false, 0) > tol;
-        }
-        if (parallel::any(!ok))
-            io::refuse("functionObjects", d.path() +
-                                              ": v2412 cuttingPlane (topo) in a decomposed run with processor faces "
-                                              "whose tet base point is not their first vertex");
-    }
+    const std::vector<label> base =
+        parallel::nRanks() > 1 ? tetBasePointsParallel(mesh, geo, *procs) : tetBasePointsOF13(mesh, geo);
     const TopoFilter filter = topoFilter(d.found("regularise") ? d.get<std::string>("regularise") : std::string(),
                                          d.found("regularise"), TopoFilter::diagcell);
     if (parallel::nRanks() > 1 && filter == TopoFilter::clean)

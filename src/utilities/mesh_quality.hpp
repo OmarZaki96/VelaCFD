@@ -24,6 +24,9 @@ struct Controls {
     double maxNonOrtho = 0, minVol = 0, minTetQuality = 0, maxConcave = 0, minArea = 0;
     double maxIntSkew = 0, maxBounSkew = 0, minWeight = 0, minVolRatio = 0, minTwist = 0;
     double minTriangleTwist = 0, minFaceFlatness = -1, minDet = 0;
+    // A decomposed run's sum over the processors of the counts printed
+    // (none: this processor's).
+    long long (*sum)(long long) = nullptr;
 };
 Controls readControls(const io::Dictionary& dict, bool of13 = false);
 
@@ -77,5 +80,12 @@ bool pointInCell(const PolyMesh& mesh, const std::vector<std::vector<label>>& ce
 // inside it, else the first cell holding p; -1 if none.
 label findCell(const PolyMesh& mesh, const MeshGeometry& geo, const std::vector<std::vector<label>>& cells,
                const std::vector<label>& basePts, const Vec3& p);
+
+// fvSchemes geometry highAspectRatio (OpenFOAM v2006 and later,
+// highAspectRatioFvGeometryScheme): the face and cell centres of `geo`
+// (basic geometry) blended towards averages by the cells' aspect ratio,
+// 0 at minAspect to 1 at maxAspect. `tool` refuses coupled patches.
+void highAspectRatioGeometry(const PolyMesh& mesh, MeshGeometry& geo, scalar minAspect, scalar maxAspect,
+                             const std::string& tool);
 
 }  // namespace vela::utilities::quality

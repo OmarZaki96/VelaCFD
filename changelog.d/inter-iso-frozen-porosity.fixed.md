@@ -1,1 +1,0 @@
-- interIsoFoam porosity (OpenFOAM v2412) no longer needs `JensenEtAl2014Coeffs` on a frozen flow, where v2412 never reads it (discInConstantPorousFlow).

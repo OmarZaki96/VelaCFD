@@ -17,6 +17,13 @@
 # the last step must agree within 1e-8 of their largest reference value.
 # Must-fail control: the exact time window run as approximate.
 #
+# Restart: the exact case continued from 0.025 s to 0.05 s
+# (restartOnRestart off, the default): the approximate windows and plain
+# averages continue from the totalIter/totalTime of functionObjectProperties
+# and the means saved at 0.025 s, the exact windows (allowRestart no) start
+# again. Must-fail control: the same restart without the saved
+# functionObjectProperties (every average starts again).
+#
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
 #
 # Usage: tests/solvers/field_average2412_validation.sh <build-dir> [work-dir]
@@ -33,6 +40,7 @@ REF="$HERE/data/fieldAverage2412"
 FIELDS="$HERE/compare_fields.py"
 TOL=1e-8
 T=0.025
+T2=0.05
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-2}
 
 banner() {
@@ -133,6 +141,14 @@ for k in range(6):
       wall zeroGradient; echo '}'; } > "$c/0/p"
 }
 
+# restartCase from to: a copy of the finished case continued to T2.
+restartCase() {
+    rm -rf "$2"
+    cp -r "$1" "$2"
+    rm -rf "$2"/log.*
+    sed -i "s/endTime $T;/endTime $T2;/; s/startFrom startTime;/startFrom latestTime;/" "$2/system/controlDict"
+}
+
 if [ -n "${MAKE_REFERENCE:-}" ]; then
     command -v pimpleFoam >/dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
     rm -rf "$REF"
@@ -143,6 +159,10 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
         mkdir -p "$REF/$v"
         for f in $VARS; do gzip -9n -c "$WORK/ref_$v/$T/$f" > "$REF/$v/${f//:/_}.gz"; done
     done
+    restartCase "$WORK/ref_exact" "$WORK/ref_restart"
+    (cd "$WORK/ref_restart" && pimpleFoam > log.pimpleFoam 2>&1) || { tail -30 "$WORK/ref_restart/log.pimpleFoam"; exit 1; }
+    mkdir -p "$REF/restart"
+    for f in $VARS; do gzip -9n -c "$WORK/ref_restart/$T2/$f" > "$REF/restart/${f//:/_}.gz"; done
     echo "reference written to $REF"
     exit 0
 fi
@@ -156,14 +176,15 @@ run() {
     (cd "$WORK/$1" && "$BUILD/vela" -strict -case . > log.vela 2>&1) || { tail -30 "$WORK/$1/log.vela"; exit 1; }
 }
 
-# compare dir variant: the last step within TOL (VARS of the variant).
+# compare dir variant [time]: the last step within TOL (VARS of the
+# variant; the restart reference is of the exact variant's fields).
 compare() {
-    variant "$2"
+    variant "${2/restart/exact}"
     mkdir -p "$WORK/ref/$2"
     local f
     for f in $VARS; do gunzip -c "$REF/$2/${f//:/_}.gz" > "$WORK/ref/$2/$f"; done
     # shellcheck disable=SC2086
-    python3 "$FIELDS" "$WORK/$1/$T" "$WORK/ref/$2" "$TOL" $VARS
+    python3 "$FIELDS" "$WORK/$1/${3:-$T}" "$WORK/ref/$2" "$TOL" $VARS
 }
 
 for v in $VARIANTS; do
@@ -171,6 +192,23 @@ for v in $VARIANTS; do
     echo "== $v, v2412 banner (must PASS)"
     compare "$v" "$v" || { echo "FAIL: les2412 ($v)"; exit 1; }
 done
+# restart from to: Vela continuing a finished case to T2.
+restart() {
+    restartCase "$WORK/$1" "$WORK/$2"
+    (cd "$WORK/$2" && "$BUILD/vela" -strict -case . > log.vela 2>&1) || { tail -30 "$WORK/$2/log.vela"; exit 1; }
+}
+restart exact restart
+echo "== restart of the exact case to $T2 (must PASS)"
+grep -qx "        U: iters = 5 time = 0.025000000000000001" "$WORK/restart/log.vela" || { echo "FAIL: no restart log line"; exit 1; }
+compare restart restart "$T2" || { echo "FAIL: les2412 restart"; exit 1; }
+cp -r "$WORK/exact" "$WORK/exact_noprops"
+rm -rf "$WORK/exact_noprops/$T/uniform/functionObjects"
+restart exact_noprops restart_noprops
+echo "== the restart without the saved averaging state (must FAIL)"
+if compare restart_noprops restart "$T2"; then
+    echo "FAIL: the must-fail control (restart without functionObjectProperties) passed"
+    exit 1
+fi
 run approx approx v2412
 echo "== the exact time window run as approximate (must FAIL)"
 if compare approx exact; then

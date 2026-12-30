@@ -1069,6 +1069,14 @@ BuoyantPimpleSolver::BuoyantPimpleSolver(const std::string& caseDir, std::ostrea
         for (const std::string& name : io::foundationFvOptions(caseDir, region).parcelClouds) setUpParcelCloud(name);
 }
 
+bool BuoyantSolver::foundationFlow() const {
+    if (!io::foundationDialect()) return true;
+    const io::Entry* e = algorithmDict().findEntry("flow");
+    if (!e) return true;
+    e->markUsed();
+    return algorithmDict().get<bool>("flow");
+}
+
 void BuoyantSolver::foundationTransportPredict(bool firstOuter) {
     // pimple.predictTransport(): the first outer iteration only, unless
     // transportPredictionFirst is off.
@@ -1246,7 +1254,9 @@ void BuoyantPimpleSolver::step() {
         // OpenFOAM 13 parcel::solve clears the carrier equations before
         // cloud::solve, which returns at once after the first iteration
         // (outerCorrectors off): the later iterations have no cloud source.
-        if (outer == 2) clearParcelCloudSource();
+        // OpenFOAM 14's cloud fvModel does not call solve after the first
+        // iteration, so the first iteration's source stays for all of them.
+        if (outer == 2 && io::foundationVersion() < 14) clearParcelCloudSource();
         foundationTransportPredict(outer == 1);
         outerCorrector(final, !turbFinalOnly || final);
     }

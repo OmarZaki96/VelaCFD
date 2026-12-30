@@ -67,7 +67,7 @@ PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log, const 
         if (case_.hasField("rDeltaT", t)) {
             std::vector<scalar> c, b;
             readCellFieldValues<scalar>(*ctx_, case_.readField("rDeltaT", t), c, b);
-            rDeltaT_->internal().assign(c);
+            rDeltaT_->setInternal(c);
         }
         rDeltaT_->correctBoundaryConditions();
         ctx_->registry().add(*rDeltaT_);
@@ -128,7 +128,7 @@ void PimpleSolver::setRDeltaT() {
         std::vector<scalar> h = rDeltaT_->internal().toHost();
         h.resize(static_cast<std::size_t>(nc));
         fv::fvc::smooth(*polyMesh_, h, smoothingCoeff);
-        rDeltaT_->internal().assign(h);
+        rDeltaT_->setInternal(h);
         rd = rDeltaT_->internal().data();
     }
     logScale("Smoothed flow time scale min/max");

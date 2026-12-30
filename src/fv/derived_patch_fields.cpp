@@ -763,9 +763,18 @@ PrghPermeableAlphaTotalPressurePatchField::PrghPermeableAlphaTotalPressurePatchF
     : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, permeablePressureSpec(ctx, patchi, spec),
                               "prghPermeableAlphaTotalPressure") {
     const io::Dictionary& d = *spec.dict;
-    // (p is a PatchFunction1 in v2412: decomposePar writes "constant X")
-    const std::vector<double> p0 = io::readPatchFunction1Constant(d, "p", 1, static_cast<std::size_t>(size_));
-    toDevice(p0_, std::vector<scalar>(p0.begin(), p0.end()), size_);
+    // p is a PatchFunction1: a field (uniform/nonuniform, as written in
+    // the case), or a Function1 of time (v2412 writes the processor files'
+    // "uniform 0" as "constant 0").
+    const io::Entry* pe = d.findEntry("p");
+    const bool field = pe && pe->isStream() && !pe->stream().empty() &&
+                       (pe->stream().front().isWord("uniform") || pe->stream().front().isWord("nonuniform"));
+    if (field) {
+        toDevice(p0_, readPatchValues<scalar>(d, "p", size_), size_);
+    } else {
+        p0Fn_ = Function1<scalar>::New("p", d);
+        fillArray(p0_, size_, p0Fn_->value(ctx.registry().time()));
+    }
     phiName_ = word(d, "phi", "phi");
     rhoName_ = word(d, "rho", "rho");
     UName_ = word(d, "U", "U");
@@ -782,6 +791,7 @@ void PrghPermeableAlphaTotalPressurePatchField::updateSnGrad() {
     if (!r.hasGravity())
         throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": " + type() +
                                  " needs a solver with gravity (p_rgh)");
+    if (p0Fn_) fillArray(p0_, size_, p0Fn_->value(r.time()));
     const PatchUpdateArgs none{};
     prghTotalPressureKernel(ctx_.mesh().view(), start_, size_, p0_.data(), patchValues(rhoName_),
                             patchFlux(none, phiName_), patchVectorValues(UName_), r.gravity(),
@@ -2461,7 +2471,6 @@ SemiPermeableBaffleMassFractionPatchField::SemiPermeableBaffleMassFractionPatchF
     // OpenFOAM looks the sample patch up only when c is not zero.
     if (c_ == scalar(0)) return;
     if (samplePatch_.empty()) throw std::runtime_error(where + " with c != 0 needs samplePatch");
-    if (parallel::active()) io::refuse("semiPermeableBaffleMassFraction", where + " is supported in serial runs only");
     buildSampling();
 }
 
@@ -2476,6 +2485,7 @@ void SemiPermeableBaffleMassFractionPatchField::buildSampling() {
         throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": samplePatch " + samplePatch_ + " not found");
     const auto& Cf = ctx_.mesh().hostGeometry().faceCentres;
     const Patch& p = patches[patchi_];
+    bool remote = false;
     std::vector<label> nbr(static_cast<std::size_t>(p.size), -1);
     for (label i = 0; i < p.size; ++i) {
         const Vec3 x = Cf[p.start + i];
@@ -2487,7 +2497,19 @@ void SemiPermeableBaffleMassFractionPatchField::buildSampling() {
                 nbr[static_cast<std::size_t>(i)] = sp->start + j;
             }
         }
+        // Decomposed runs: the sampled face must be on this process. A
+        // coincident face here (the other side of the same baffle) is the
+        // nearest one anywhere, as OpenFOAM's global search would find.
+        if (parallel::active()) {
+            const scalar tol = scalar(1e-6) * mag(ctx_.mesh().hostGeometry().faceAreas[p.start + i]);
+            if (nbr[static_cast<std::size_t>(i)] < 0 || best > tol) remote = true;
+        }
     }
+    if (parallel::active() && parallel::any(remote))
+        io::refuse("semiPermeableBaffleMassFraction",
+                   "patch " + patchName(ctx_, patchi_) +
+                       ": semiPermeableBaffleMassFraction in a decomposed run with baffle sides on different "
+                       "processors (keep each baffle on one processor or run the case serially)");
     nbrFaces_.assign(nbr);
 }
 
@@ -2688,11 +2710,14 @@ SpecieTransferMassFraction13PatchField::SpecieTransferMassFraction13PatchField(c
     c_ = static_cast<scalar>(d.getOrDefault<double>("c", 0.0));
     phiName_ = word(d, "phi", "phi");
     UName_ = word(d, "U", "U");
+    // OpenFOAM 14 tutorials keep a neighbourPatch entry here; OpenFOAM maps
+    // through the mapped patch of the mesh and does not read it.
+    if (io::foundationVersion() >= 14)
+        if (const io::Entry* e = d.findEntry("neighbourPatch")) e->markUsed();
     const std::string property = word(d, "property", "massFraction");
     if (property != "massFraction") io::refuse("semiPermeableBaffleMassFraction", where + " with property " + property);
     phiYp_.resize(size_);
     if (c_ == scalar(0)) return;
-    if (parallel::active()) io::refuse("semiPermeableBaffleMassFraction", where + " is supported in serial runs only");
     const auto& patches = ctx.patches();
     const Patch& p = patches[patchi];
     if (p.type != "mappedWall" && p.type != "mappedPatch") throw std::runtime_error(where + " needs a mapped patch");
@@ -2706,6 +2731,7 @@ SpecieTransferMassFraction13PatchField::SpecieTransferMassFraction13PatchField(c
     // The patches of createBaffles coincide: the nearest neighbour face.
     const auto& Cf = ctx.mesh().hostGeometry().faceCentres;
     std::vector<label> nbr(static_cast<std::size_t>(p.size), -1);
+    bool remote = false;
     for (label i = 0; i < p.size; ++i) {
         const Vec3 x = Cf[p.start + i];
         scalar best = std::numeric_limits<scalar>::max();
@@ -2716,7 +2742,17 @@ SpecieTransferMassFraction13PatchField::SpecieTransferMassFraction13PatchField(c
                 nbr[static_cast<std::size_t>(i)] = sp->start + j;
             }
         }
+        // Decomposed runs: only a coincident face on this process (the
+        // other side of the same baffle), which a global search would find.
+        if (parallel::active() && (nbr[static_cast<std::size_t>(i)] < 0 ||
+                                   best > scalar(1e-6) * mag(ctx.mesh().hostGeometry().faceAreas[p.start + i])))
+            remote = true;
     }
+    if (parallel::active() && parallel::any(remote))
+        io::refuse("semiPermeableBaffleMassFraction",
+                   where +
+                       " in a decomposed run with baffle sides on different processors (keep each baffle on "
+                       "one processor or run the case serially)");
     nbrFaces_.assign(nbr);
 }
 
@@ -3640,6 +3676,86 @@ void UniformFixedValuePatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
     if (uniformValue_->isConstant() && set_) return;
     fillArray(this->refValue(), this->size_, uniformValue_->value(this->ctx_.registry().time()));
     set_ = true;
+}
+
+// -------------------------------------------------- timeVaryingMassSorption
+namespace {
+VELA_HD inline scalar pos0Part(scalar x) { return x > 0 ? x : scalar(0); }
+}  // namespace
+
+TimeVaryingMassSorptionPatchField::TimeVaryingMassSorptionPatchField(const FvContext& ctx, label patchi,
+                                                                     const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, MixedPatchField<scalar>::Kind::fixedValue, spec, "timeVaryingMassSorption") {
+    const std::string t = "timeVaryingMassSorption";
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, t);
+    kabs_ = d.get<scalar>("kabs");
+    max_ = d.get<scalar>("max");
+    kdes_ = d.getOrDefault<scalar>("kdes", scalar(0));
+    if (kabs_ < 0 || max_ < 0 || kdes_ < 0)
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + t + " kabs, max and kdes must be >= 0");
+    if (spec.value.empty()) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + t + " needs a value");
+    value0_ = Array<scalar>(this->size_);
+    if (const auto* sch = ctx.registry().schemes(); sch && !spec.fieldName.empty()) {
+        const DdtScheme::Kind k = sch->ddt(spec.fieldName).kind;
+        if (k != DdtScheme::Kind::Euler && k != DdtScheme::Kind::CrankNicolson)
+            io::refuse("boundaryConditions", "patch " + patchName(ctx, patchi) + ": " + t +
+                                                 " with a ddt scheme other than Euler or CrankNicolson");
+    }
+}
+
+void TimeVaryingMassSorptionPatchField::source(const scalar* internal, scalar* out) const {
+    const label n = this->size_;
+    if (n == 0) return;
+    const FvMeshView m = this->ctx_.mesh().view();
+    const label start = this->start_;
+    const scalar* cp = this->refValue().data();
+    const scalar kabs = kabs_, mx = max_, kdes = kdes_;
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar ci = internal[m.owner[start + i]];
+            const scalar w = pos0Part(1 - cp[i] / mx);
+            out[i] = -kabs * w * pos0Part(ci - cp[i]) + kdes * pos0Part(cp[i] - ci);
+        });
+}
+
+void TimeVaryingMassSorptionPatchField::beginSubStep(scalar dt) {
+    const label n = this->size_;
+    scalar* v0 = value0_.data();
+    const scalar* cp = this->refValue().data();
+    if (n > 0) parallel_for(n, VELA_LAMBDA(label i) { v0[i] = cp[i]; });
+    timeIndex_ = this->ctx_.registry().timeIndex();
+    subDt_ = dt;
+}
+
+void TimeVaryingMassSorptionPatchField::endSubCycle() {
+    subDt_ = -1;
+    timeIndex_ = -1;
+}
+
+void TimeVaryingMassSorptionPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    const label n = this->size_;
+    if (!args.internal || n == 0) return;
+    scalar* cp = this->refValue().data();
+    // The old-time value: the value at the end of the last time step.
+    const long long ti = this->ctx_.registry().timeIndex();
+    scalar* v0 = value0_.data();
+    if (ti != timeIndex_ && subDt_ < 0) {
+        parallel_for(n, VELA_LAMBDA(label i) { v0[i] = cp[i]; });
+        timeIndex_ = ti;
+    }
+    const FvMeshView m = this->ctx_.mesh().view();
+    const label start = this->start_;
+    const scalar* internal = static_cast<const scalar*>(args.internal);
+    const scalar dt = subDt_ > 0 ? subDt_ : static_cast<scalar>(this->ctx_.registry().deltaT());
+    const scalar kabs = kabs_, mx = max_, kdes = kdes_;
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar ci = internal[m.owner[start + i]];
+            const scalar w = pos0Part(1 - cp[i] / mx);
+            scalar d = kabs * w * pos0Part(ci - cp[i]) * dt;
+            d -= kdes * pos0Part(cp[i] - ci) * dt;
+            cp[i] = v0[i] + d;
+        });
 }
 
 // --------------------------------------------------------- scaledFixedValue

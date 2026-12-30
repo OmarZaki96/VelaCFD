@@ -1,0 +1,60 @@
+Checking topology...
+    Boundary definition OK.
+    Cell to face addressing OK.
+    Point usage OK.
+  <<Found 1 neighbouring cells with multiple inbetween faces.
+    Upper triangular ordering OK.
+  <<Writing 2 unordered faces to set upperTriangularFace
+    Face vertices OK.
+    Topological cell zip-up check OK.
+    Face-face connectivity OK.
+  <<Writing 2 cells with two non-boundary faces to set twoInternalFacesCells
+    Number of regions: 1 (OK).
+
+Checking patch topology for multiply connected surfaces...
+                   Patch    Faces   Points  Surface topology  Bounding box
+                   walls       10       14      ok (closed singly connected) (0 0 0) (2 1 1)
+                    ".*"       10       14      ok (closed singly connected) (0 0 0) (2 1 1)
+
+
+Checking faceZone topology for multiply connected surfaces...
+    No faceZones found.
+
+Checking basic cellZone addressing...
+    No cellZones found.
+
+Checking basic pointZone addressing...
+    No pointZones found.
+
+Checking geometry...
+    Overall domain bounding box (0 0 0) (2 1 1)
+    Mesh has 3 geometric (non-empty/wedge) directions (1 1 1)
+    Mesh has 3 solution (non-empty) directions (1 1 1)
+    Boundary openness (0 0 0) OK.
+    Max cell openness = 0 OK.
+    Max aspect ratio = 1 OK.
+    Minimum face area = 0.5. Maximum face area = 1.  Face area magnitudes OK.
+    Min volume = 1. Max volume = 1.  Total volume = 2.  Cell volumes OK.
+    Mesh non-orthogonality Max: 0 average: 0
+    Non-orthogonality check OK.
+    Face pyramids OK.
+    Max skewness = 1 OK.
+    Coupled point location match (average 0) OK.
+    Face tets OK.
+    Min/max edge length = 0.5 1 OK.
+    All angles in faces OK.
+    Face flatness (1 = flat, 0 = butterfly) : min = 1  average = 1
+    All face flatness OK.
+    Cell determinant (wellposedness) : minimum: 0 average: 0
+ ***Cells with small determinant (< 0.001) found, number of cells: 2
+  <<Writing 2 under-determined cells to set cellDeterminant
+ ***Concave cells (using face planes) found, number of cells: 2
+  <<Writing 2 concave cells to set concaveCells
+    Face interpolation weight : minimum: 0.5 average: 0.5
+    Face interpolation weight check OK.
+    Face volume ratio : minimum: 1 average: 1
+    Face volume ratio check OK.
+
+Failed 2 mesh checks.
+
+

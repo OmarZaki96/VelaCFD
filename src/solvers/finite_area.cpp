@@ -14,6 +14,7 @@
 #include "fa_solver_common.hpp"
 #include "vela/fa/fa_io.hpp"
 #include "vela/fa/fa_operators.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
@@ -87,7 +88,7 @@ SurfactantSolver::SurfactantSolver(const std::string& caseDir, std::ostream& log
         // The expression sets the processor patches too (from the area
         // centres' processor values, the neighbours' centres). Us below is
         // set face by face only: its processor values stay zero, also in
-        // phis = interpolate(Us) & Le (as v1912).
+        // phis = interpolate(Us) & Le (as v1912; v2412 evaluates them).
         for (std::size_t p = 0; p < Cs_.bf.size(); ++p) {
             if (!Cs_.coupled(p)) continue;
             for (std::size_t i = 0; i < Cs_.bf[p].value.size(); ++i) {
@@ -109,6 +110,16 @@ SurfactantSolver::SurfactantSolver(const std::string& caseDir, std::ostream& log
         for (std::size_t i = 0; i < Us_.internal.size(); ++i) {
             const fa::P3& n = m.Nf[i];
             Us_.internal[i] = Us_.internal[i] - n * fa::dot(n, Us_.internal[i]);
+        }
+        if (io::v2412Dialect() && m.hasProcessorPatches()) {
+            // v2412+: Us.boundaryFieldRef().evaluateCoupled() before the
+            // projection, which then acts on the processor values with the
+            // neighbours' normals too: the neighbours' projected values.
+            const std::vector<fa::P3> nbr = m.neighbourValues(Us_.internal);
+            for (std::size_t p = 0; p < Us_.bf.size(); ++p) {
+                if (!Us_.coupled(p)) continue;
+                for (std::size_t i = 0; i < Us_.bf[p].value.size(); ++i) Us_.bf[p].value[i] = nbr[Us_.edgeOf(p, i)];
+            }
         }
     } else {
         log_ << "Reading transportProperties\n\n";

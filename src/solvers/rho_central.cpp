@@ -105,6 +105,19 @@ void waveSpeedKernel(const fv::FvView v, label nf, bool kurganov, const scalar* 
         });
 }
 
+// a * b rounded on its own: nvcc contracts a * b + c into a fused
+// multiply-add by default.
+VELA_HD inline scalar mulRn(scalar a, scalar b) {
+#if defined(__CUDA_ARCH__)
+    if constexpr (sizeof(scalar) == sizeof(double))
+        return __dmul_rn(a, b);
+    else
+        return __fmul_rn(a, b);
+#else
+    return a * b;
+#endif
+}
+
 // Mass, momentum and energy fluxes. Moving: the pressure work is made
 // absolute, phiEp += meshPhi*(a_pos p_pos + a_neg p_neg).
 template <bool Moving>
@@ -123,7 +136,12 @@ void fluxKernel(const fv::FvView v, label nf, const RhoCentralSolver::FaceStates
                 phiEp[f] = 0;
                 return;
             }
-            phi[f] = avP[f] * rhoP[f] + avN[f] * rhoN[f];
+            // Each product rounded on its own (no fused multiply-add): with equal
+            // states on both sides (a wall, or a still outlet at the start) the
+            // two terms cancel exactly, as on the CPU and in OpenFOAM. A fused
+            // form leaves a 1e-19 residue whose sign an inletOutlet condition
+            // reads as inflow.
+            phi[f] = mulRn(avP[f], rhoP[f]) + mulRn(avN[f], rhoN[f]);
             phiUp[f] = (avP[f] * rhoUP[f] + avN[f] * rhoUN[f]) + (aP[f] * pP[f] + aN[f] * pN[f]) * v.m.Sf[f];
             phiEp[f] = avP[f] * (rhoP[f] * (eP[f] + scalar(0.5) * magSqr(UP[f])) + pP[f]) +
                        avN[f] * (rhoN[f] * (eN[f] + scalar(0.5) * magSqr(UN[f])) + pN[f]) + aSf[f] * pP[f] -
