@@ -552,6 +552,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     startTimeValue_ = t0.value;
 
     log_ << "Create mesh for time = " << t0.name << "\n\n";
+    bool freshDecomposedNcc = false;  // the whole-mesh stitch read here, at constant/polyMesh's points
     {
         struct StitchScope {
             explicit StitchScope(bool allow) { allowMovingNonConformalStitch(allow); }
@@ -587,6 +588,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
                 carried->carried = false;
                 nccDecomposed_ = carried;
             } else {
+                freshDecomposedNcc = true;
                 const auto [gdir, ldir] = meshToMeshMeshDirs();
                 const std::string region = case_.region().empty() ? "" : "/" + case_.region();
                 nccDecomposed_ = parallel::makeDecomposedNcc(
@@ -618,6 +620,14 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // A moving mesh: the solver and its models see the moved points
     // (movedMesh_), at the start time's positions on a restart.
     if (setup_.movingMesh) createMeshMotion(time_->value());
+    // A decomposed restart of moving couples: the whole-mesh stitch was read
+    // at constant/polyMesh's points, before the start time's (OpenFOAM
+    // stitches the couples at the points it starts from).
+    if (nccDecomposed_ && freshDecomposedNcc && movedMesh_ && time_->value() != 0 && !io::caseOverlay() &&
+        std::getenv("VELA_NCC_RESTART_POINTS") == nullptr) {
+        parallel::updateDecomposedNccPoints(*nccDecomposed_, *movedMesh_);
+        if (nccDecomposed_->mapped) nccDecomposed_->previousPoints = nccDecomposed_->global.points;
+    }
     if (setup_.refiningMesh && (!motion_ || motion_->refiner() || motion_->refining())) createRefinement();
     if (motion_ && motion_->meshToMesh()) createMeshToMesh();
     if (!acmiScales_.empty() && meshDynamic())
