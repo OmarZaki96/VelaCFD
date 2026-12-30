@@ -1,0 +1,1 @@
+- DPMFoam and MPPICFoam on moving meshes no longer re-evaluate the carrier velocity's moving walls right after the motion when `correctPhi` is off. OpenFOAM updates only a field named `U` there, so `U.air` keeps its old wall values until it is next corrected, and the parcels see those.
