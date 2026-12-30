@@ -1,0 +1,1 @@
+- OpenFOAM v2412's cpuCabinet tutorial runs its own Allrun with VelaCFD alone and matches v2412: `topoSet` `searchableSurfaceToCell` (box, sphere and cylinder), `reconstructParMesh -allRegions` and `-region` on v2412 cases, `splitMeshRegions -parallel` with a controlDict that includes files, and decomposed multi-region runs whose undecomposed case has no time directory.

@@ -75,6 +75,7 @@ SpalartAllmaras::SpalartAllmaras(const ModelContext& mc, const io::Dictionary& c
 
 void SpalartAllmaras::meshMoved() {
     EddyViscosity::meshMoved();
+    if (!wallDistMoveDue(mc_)) return;
     WallDistance prev;
     prev.cells = y_.toHost();
     prev.boundary = yBoundary_;

@@ -1,0 +1,1 @@
+- v2412 `setFields` on area fields (with `clipPlaneToFace`/`clipPlaneToCell` sources) and areaWrite output under the area mesh name `region0`: the planeTransport, sphereTransport and liquidFilmFoam cylinder tutorials now run their whole Allrun.

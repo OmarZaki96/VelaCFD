@@ -752,7 +752,10 @@ bool unsupportedNew13(const std::string& t) {
     return k.count(t) > 0;
 }
 
+ExtrudedRegionCells gLastRegionCells;
+
 int runExtrudeToRegionMesh13(const std::vector<std::string>& argv) {
+    gLastRegionCells = {};
     std::string caseDir = ".", region, dictPath;
     bool overwrite = true, deprecatedOverwrite = false;
     for (std::size_t i = 0; i < argv.size(); ++i) {
@@ -1216,6 +1219,13 @@ int runExtrudeToRegionMesh13(const std::vector<std::string>& argv) {
     TopoFaces tf;
     shellMesh(lf, localPts, edges, edgeFaces, edgePatches, pointRegion, regionPoint, regionNormal, nLayers, layerPoint,
               regionBottom, regionTop, zoneID, rm, tf);
+    // Region cell f*nLayers + l comes from extruded face f.
+    gLastRegionCells.region = shell;
+    gLastRegionCells.parents.resize(nF * static_cast<std::size_t>(nLayers));
+    for (std::size_t f = 0; f < nF; ++f)
+        for (label l = 0; l < nLayers; ++l)
+            gLastRegionCells.parents[f * static_cast<std::size_t>(nLayers) + static_cast<std::size_t>(l)] =
+                pm.owner[static_cast<std::size_t>(extrudeMeshFaces[f])];
     std::vector<label> rStart, rSize;
     numberFaces(tf, rm, static_cast<label>(regionPatches.size()), rStart, rSize);
     std::vector<io::PatchInfo> rEntries;
@@ -1336,6 +1346,8 @@ int runExtrudeToRegionMesh13(const std::vector<std::string>& argv) {
     return 0;
 }
 }  // namespace
+
+const ExtrudedRegionCells& extrudeToRegionMeshLastCells() { return gLastRegionCells; }
 
 int runExtrudeToRegionMesh(const std::vector<std::string>& argv) {
     if (io::foundationDialect()) {

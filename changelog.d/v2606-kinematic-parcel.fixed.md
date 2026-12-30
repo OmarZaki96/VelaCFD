@@ -1,0 +1,2 @@
+- OpenFOAM v2606 cases of kinematicParcelFoam now divide the parcels' momentum source by `rhoInf`, as v2606 does. Vela used v2412's form, which leaves the source `rhoInf` times larger, without a notice. In v2606's pitzDailyWithSprinklers the film was 30% off after 200 steps, and the gas U 19% off in a small coupled case.
+- OpenFOAM v2606 `coneNozzleInjection` with `injectionMethod disc` places parcels at the radius fraction `sqrt(rnd)`, and its speed is read as `Umag` (`UMag` still works). Vela drew v2412's `rnd` in v2606 cases too, which affects v2606's aachenBomb.

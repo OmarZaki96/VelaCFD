@@ -183,6 +183,100 @@ run c2
 if compare c2 refNone > /dev/null; then echo "control passed: the gate cannot see the layers"; exit 1; fi
 echo "  must-fail control: detected (as required)"
 
+qsWall() {  # name side entry: added to that side's coupledTemperature
+    local f="$WORK/$1/0/solid/T" k="solid_to_fluid"
+    [ "$2" = fluid ] && { f="$WORK/$1/0/fluid/T"; k="fluid_to_solid"; }
+    sed -i "s/$k { type coupledTemperature;/$k { type coupledTemperature; $3/" "$f"
+}
+radiation() {  # name: P1 radiation in the fluid, qr on both sides of the wall
+    cp "$DATA/radiation/radiationProperties" "$DATA/radiation/fvModels" "$WORK/$1/constant/fluid/"
+    cp "$DATA/radiation/G" "$WORK/$1/0/fluid/G"
+    python3 - "$WORK/$1/system/fluid/fvSolution" << 'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+j = s.index("{", s.index("solvers"))
+open(p, "w").write(s[:j + 1] + '\n    "G.*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; }\n' + s[j + 1:])
+PY
+}
+
+echo "== Qs on the solid's coupled wall (OpenFOAM 14: added after qr)"
+fresh qs14
+noH qs14
+qsWall qs14 solid "Qs 50;"
+run qs14
+compare qs14 refQs
+
+echo "== qs on the fluid's coupled wall under an OpenFOAM 13 banner (added before qr)"
+fresh qs13
+noH qs13
+qsWall qs13 fluid "qs uniform 400;"
+sed -i 's/Version:  14/Version:  13/' "$WORK/qs13/system/controlDict"
+run qs13
+compare qs13 refQs13
+
+echo "== must-fail control: Qs 51"
+fresh c7
+noH c7
+qsWall c7 solid "Qs 51;"
+run c7
+if compare c7 refQs > /dev/null; then echo "control passed: the gate cannot see Qs"; exit 1; fi
+echo "  must-fail control: detected (as required)"
+
+echo "== P1 radiation, qr and qrNbr relaxed (qrRelaxation 0.5)"
+fresh qrr
+noH qrr
+radiation qrr
+qsWall qrr solid "qrNbr qr; qrRelaxation 0.5;"
+qsWall qrr fluid "qr qr; qrRelaxation 0.5;"
+run qrr
+compare qrr refQrRelax
+grep -q "qrPrevious      nonuniform List<scalar>" "$WORK/qrr/0.1/fluid/T" || { echo "qrPrevious not written"; exit 1; }
+
+echo "== must-fail control: qrRelaxation 0.51"
+fresh c8
+noH c8
+radiation c8
+qsWall c8 solid "qrNbr qr; qrRelaxation 0.5;"
+qsWall c8 fluid "qr qr; qrRelaxation 0.51;"
+run c8
+if compare c8 refQrRelax > /dev/null; then echo "control passed: the gate cannot see qrRelaxation"; exit 1; fi
+echo "  must-fail control: detected (as required)"
+
+restart() {  # name: the relaxed radiation case from OpenFOAM 14's 0.05 files
+    fresh "$1"
+    noH "$1"
+    radiation "$1"
+    rm -rf "${WORK:?}/$1/0"
+    tar xzf "$DATA/radiation/start0.05.tgz" -C "$WORK/$1"
+    sed -i 's/^startFrom .*/startFrom latestTime;/' "$WORK/$1/system/controlDict"
+}
+echo "== restart from OpenFOAM 14's written time (qrPrevious and P1's qr read)"
+restart rst
+run rst
+compare rst refQrRestart
+
+echo "== must-fail control: restart without qrPrevious"
+restart c9
+python3 - "$WORK/c9/0.05/fluid/T" << 'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s, n = re.subn(r"\n\s*qrPrevious\s+nonuniform List<scalar>\s*\n\d+\n\(\n[^)]*\)\n;", "", s)
+assert n == 1
+open(p, "w").write(s)
+PY
+run c9
+if compare c9 refQrRestart > /dev/null; then echo "control passed: the gate cannot see qrPrevious"; exit 1; fi
+echo "  must-fail control: detected (as required)"
+
+echo "== must-fail control: restart without P1's qr file"
+restart c10
+rm "$WORK/c10/0.05/fluid/qr"
+run c10
+if compare c10 refQrRestart > /dev/null; then echo "control passed: the gate cannot see qr"; exit 1; fi
+echo "  must-fail control: detected (as required)"
+
 echo "== deterministic"
 fresh h2
 run h2

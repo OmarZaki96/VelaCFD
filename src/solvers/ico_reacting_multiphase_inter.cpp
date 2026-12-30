@@ -24,6 +24,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::solvers {
@@ -1506,15 +1507,13 @@ void IcoReactingMultiphaseInterSolver::kineticInterface(std::size_t mi) {
     // htc = 2|C|/(2 - |C|) L rhov/sqrt(2 pi Tact^3 R/Mv), L = |Hc_from -
     // Hc_to|, rhov = rho_to (C > 0) or rho_from.
     MassTransfer& m = massTransfer_[mi];
-    if (parallel::nRanks() > 1)
-        io::refuse("phaseProperties",
-                   "massTransferModel kineticGasEvaporation in decomposed runs is not "
-                   "implemented yet");
     const PolyMesh& pm = polyMeshRef();
     if (!isoCut_) {
         fv::IsoAdvection::Controls c;
         c.v2412 = true;
         isoCut_ = std::make_unique<fv::IsoAdvection>(pm, c);
+        // Decomposed: point values add the copies across processors.
+        if (parallel::nRanks() > 1) isoCut_->setProcessorPatches(parallel::processorPatches(pm, case_.meshExtras()));
         isoCutTimeIndex_ = time_->timeIndex();
     } else if (meshMoving() && isoCutTimeIndex_ != time_->timeIndex()) {
         isoCut_->meshMoved();

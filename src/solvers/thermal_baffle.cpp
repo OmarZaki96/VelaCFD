@@ -15,8 +15,11 @@
 #include "vela/fv/patch_fields.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
+#include "vela/io/writer.hpp"
 #include "vela/linalg/solver.hpp"
 #include "vela/mesh/fv_mesh.hpp"
+#include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -377,6 +380,8 @@ void baffleSourceKernel(const FvMeshView m, const scalar* Q, scalar* src) {
     parallel_for(m.nCells, VELA_LAMBDA(label c) { src[c] += Q[c] * m.V[c]; });
 }
 
+}  // namespace
+
 // The region mesh made by OpenFOAM's linearNormal extrusion of the master
 // patch (as v1912's extrudePatchMesh, cell for cell and face for face):
 // the patch's points (in order of first use by its faces), then each
@@ -505,6 +510,92 @@ PolyMesh extrudeBaffleMesh(const PolyMesh& fm, const Patch& master, label nLayer
     m.nCells = master.size * nLayers;
     return m;
 }
+
+std::string offsetsText(const std::vector<Vec3>& v, int precision) {
+    auto vec = [&](const Vec3& a) {
+        std::string t = "(";
+        const double c[3] = {static_cast<double>(a.x), static_cast<double>(a.y), static_cast<double>(a.z)};
+        for (int k = 0; k < 3; ++k) {
+            if (k) t += ' ';
+            io::appendScalar(t, c[k], precision);
+        }
+        return t + ")";
+    };
+    bool uniform = !v.empty();
+    for (const Vec3& a : v)
+        if (a.x != v[0].x || a.y != v[0].y || a.z != v[0].z) uniform = false;
+    if (uniform) return "uniform " + vec(v[0]);
+    std::string t = "nonuniform List<vector> ";
+    if (v.size() <= 10) {
+        t += std::to_string(v.size()) + "(";
+        for (std::size_t i = 0; i < v.size(); ++i) t += (i ? " " : "") + vec(v[i]);
+        return t + ")";
+    }
+    t += "\n" + std::to_string(v.size()) + "\n(\n";
+    for (const Vec3& a : v) t += vec(a) + "\n";
+    return t + ")\n";
+}
+
+void writeBaffleRegionMesh(const PolyMesh& fm, label master, const std::string& masterName,
+                           const std::string& coupleGroup, const std::string& caseDir, const std::string& region,
+                           label nLayers, scalar thickness, bool internal, int precision,
+                           std::vector<Vec3>* topOffsets) {
+    const bool v2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
+    PolyMesh rm = extrudeBaffleMesh(fm, fm.patches[static_cast<std::size_t>(master)], nLayers, thickness, internal);
+    const std::string slaveGroup = coupleGroup.substr(0, coupleGroup.find('_')) + "_slave";
+    std::vector<Vec3> offsets;
+    io::MeshExtras ex;
+    for (const Patch& p : rm.patches) {
+        io::PatchInfo info;
+        info.name = p.name;
+        info.type = p.type;
+        info.constructed = true;
+        if (p.type == "mappedWall") {
+            const std::string g = p.name == "bottom" ? coupleGroup : slaveGroup;
+            info.groups = {g, "wall", "mappedPatch"};
+            info.dict.setText("inGroups",
+                              (io::foundationDialect() ? "List<word> 3(" : "3(") + g + " wall mappedPatch)");
+            info.dict.setText("sampleMode", "nearestPatchFace");
+            if (v2412 && p.name == "bottom") {
+                info.dict.setText("sampleRegion", "region0");
+                info.dict.setText("samplePatch", masterName);
+            }
+            info.dict.setText("coupleGroup", g);
+            if (v2412 && p.name == "top") {
+                info.dict.setText("offsetMode", "nonuniform");
+                info.dict.setText("offsets", "@@VELA_BAFFLE_OFFSETS@@");
+            }
+        }
+        ex.patches.push_back(std::move(info));
+    }
+    if (v2412 && internal) {
+        const MeshGeometry g = computePolyGeometry(rm);
+        const Patch& bottom = rm.patches[0];
+        const Patch& top = rm.patches[1];
+        for (label i = 0; i < top.size; ++i)
+            offsets.push_back(g.faceCentres[static_cast<std::size_t>(bottom.start + i)] -
+                              g.faceCentres[static_cast<std::size_t>(top.start + i)]);
+    }
+    const std::string rdir = io::polyMeshDir(caseDir, region);
+    const std::string location = "constant/" + region + "/polyMesh";
+    io::WriteOptions wo;
+    wo.precision = precision > 0 ? precision : 6;  // (points: at least 10 digits)
+    io::writePolyMesh(rm, rdir, wo, &ex, location);
+    io::writeZones({}, rdir + "/cellZones", "regIOobject", "cellLabels", wo, location);
+    io::writeZones({}, rdir + "/faceZones", "regIOobject", "faceLabels", wo, location);
+    io::writeZones({}, rdir + "/pointZones", "regIOobject", "pointLabels", wo, location);
+    if (!offsets.empty()) {
+        const std::string b = rdir + "/boundary";
+        std::string text = io::readFileContents(b);
+        const std::string key = "@@VELA_BAFFLE_OFFSETS@@";
+        const auto at = text.find(key);
+        if (at != std::string::npos) text.replace(at, key.size(), offsetsText(offsets, wo.precision));
+        io::writeFileContents(b, text, false);
+    }
+    if (topOffsets) *topOffsets = offsets;
+}
+
+namespace {
 
 // Face k of patch `a` (of mesh ma) -> global index of the face of patch b
 // (of mesh mb) with the nearest centre.
@@ -649,26 +740,9 @@ ThermalBaffleRegion::ThermalBaffleRegion(const fv::FvContext& ctx, const io::Cas
         if (nLayers < 1 || !(thickness > 0)) throw std::runtime_error(where + "nLayers and thickness must be positive");
         log << "Creating the mesh of region " << im.region << " (" << nLayers << " layers, thickness " << thickness
             << ")\n";
-        PolyMesh rm = extrudeBaffleMesh(fm, mp, nLayers, thickness, im.internal);
-        io::MeshExtras ex;
-        const auto group = [&](label patch) {
-            const io::Dictionary& d = extras[static_cast<std::size_t>(patch)].dict;
-            return d.getOrDefault<std::string>("coupleGroup", "");
-        };
-        for (const Patch& p : rm.patches) {
-            io::PatchInfo info;
-            info.name = p.name;
-            info.type = p.type;
-            if (p.type == "mappedWall") {
-                const std::string g = group(p.name == "bottom" ? im.master : im.slave);
-                info.groups = {g, "wall", "mappedPatch"};
-                info.dict.setText("inGroups", "List<word> 3(" + g + " wall mappedPatch)");
-                info.dict.setText("sampleMode", "nearestPatchFace");
-                info.dict.setText("coupleGroup", g);
-            }
-            ex.patches.push_back(std::move(info));
-        }
-        io::writePolyMesh(rm, rdir, io::WriteOptions{}, &ex);
+        const std::string g =
+            extras[static_cast<std::size_t>(im.master)].dict.getOrDefault<std::string>("coupleGroup", "");
+        writeBaffleRegionMesh(fm, im.master, mp.name, g, c.dir(), im.region, nLayers, thickness, im.internal, 0);
     }
     im.rc = std::make_unique<io::Case>(c.dir(), im.region);
     const PolyMesh& rpm = im.rc->readMesh();

@@ -23,6 +23,7 @@
 // of processor 0, then 1, ..., each in the order its particles stopped:
 // OpenFOAM v1912 orders them the same way.
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -36,6 +37,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
+#include "vtk_xml.hpp"
 
 namespace vela::functionObjects {
 
@@ -90,6 +92,11 @@ StreamLine::StreamLine(Host& host, std::string name, const io::Dictionary& dict)
         throw std::runtime_error(dict.path() + ": nSubCycle or trackLength expected");
     }
     format_ = dict.get<std::string>("setFormat");
+    if (io::esiVersion() >= 2412 && !io::foundationDialect() && lifeTime_ > 2) {
+        io::notices().approximated(file, scope + "/lifeTime",
+                                   "streamLine: tracks follow OpenFOAM v1912's cell-to-cell steps; OpenFOAM v2412's "
+                                   "tracking can stop a track a few cells earlier, so long tracks may differ");
+    }
     if (format_ != "raw" && format_ != "vtk") {
         io::notices().ignored(
             file, scope + "/setFormat",
@@ -235,8 +242,17 @@ void StreamLine::write() {
         column.push_back(width);
         width += s.vector ? 3 : 1;
     }
+    // v2412 streamLineParticle::interpolateFields stores a sample only when
+    // the position differs from the last one (distSqr > SMALL^2).
+    const bool dedupe = io::esiVersion() >= 2412 && !io::foundationDialect();
     auto sample = [&](Particle& p) {
         const CellPointInterpolation::Weights w = cellPoint_->weights(p.x, p.cell);
+        if (dedupe && p.samples.size() >= width) {
+            const double* last = p.samples.data() + p.samples.size() - width;
+            const double dx = static_cast<double>(p.x.x) - last[0], dy = static_cast<double>(p.x.y) - last[1],
+                         dz = static_cast<double>(p.x.z) - last[2];
+            if (dx * dx + dy * dy + dz * dz <= 1e-30) return w;
+        }
         p.samples.insert(p.samples.end(),
                          {static_cast<double>(p.x.x), static_cast<double>(p.x.y), static_cast<double>(p.x.z)});
         for (const TrackField& s : sampled) {
@@ -434,11 +450,69 @@ void StreamLine::write() {
     }
     if (!parallel::master()) return;
     const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / "sets" / name_ / host_.timeName();
+    if (dedupe && format_ == "vtk") {
+        // v2412's coordSetWriter vtk: one XML PolyData file, no log lines.
+        writeTracksVtp(dir, host_.caseRef().control().writePrecision, sampled, width, column, tracks);
+        return;
+    }
     for (const std::string& f :
          writeTracks(dir, format_, axis_, host_.caseRef().control().writePrecision, sampled, width, column, tracks)) {
         if (log_) host_.log() << "    Writing data to \"" << f << "\"\n";
     }
     if (log_) host_.log() << "\n";
+}
+
+void writeTracksVtp(const fs::path& dir, int P, const std::vector<TrackField>& sampled, std::size_t width,
+                    const std::vector<std::size_t>& column, const std::vector<Track>& tracks) {
+    fs::create_directories(dir);
+    std::size_t total = 0;
+    for (const Track& t : tracks) total += t.samples.size() / width;
+    std::ofstream os(dir / "track0.vtp");
+    auto open = [&](const char* type, const std::string& name, std::size_t nc) {
+        os << "        <DataArray type='" << type << "' Name='" << name << "'";
+        if (nc > 1) os << " NumberOfComponents='" << nc << "'";
+        os << " format='binary'>\n";
+    };
+    os << "<?xml version='1.0'?>\n<!-- track0 -->\n<VTKFile type='PolyData' version='0.1' byte_order='LittleEndian' "
+          "header_type='UInt64'>\n  <PolyData>\n    <Piece NumberOfPoints='"
+       << total << "' NumberOfLines='" << tracks.size() << "'>\n      <Points>\n";
+    std::vector<float> xyz;
+    xyz.reserve(3 * total);
+    for (const Track& t : tracks)
+        for (std::size_t i = 0; i < t.samples.size() / width; ++i)
+            for (int c = 0; c < 3; ++c) xyz.push_back(static_cast<float>(t.samples[i * width + c]));
+    open("Float32", "Points", 3);
+    vtkxml::writeData(os, xyz, false, P);
+    os << "        </DataArray>\n      </Points>\n      <Lines>\n";
+    std::vector<std::int32_t> offsets, conn;
+    std::int32_t at = 0;
+    for (const Track& t : tracks) {
+        for (std::size_t i = 0; i < t.samples.size() / width; ++i) conn.push_back(at++);
+        offsets.push_back(at);
+    }
+    open("Int32", "offsets", 1);
+    vtkxml::writeData(os, offsets, false, P);
+    os << "        </DataArray>\n";
+    open("Int32", "connectivity", 1);
+    vtkxml::writeData(os, conn, false, P);
+    os << "        </DataArray>\n      </Lines>\n      <PointData>\n";
+    // Scalars first, then vectors, each in the listed order.
+    for (int pass = 0; pass < 2; ++pass) {
+        for (std::size_t s = 0; s < sampled.size(); ++s) {
+            if (sampled[s].vector != (pass == 1)) continue;
+            const std::size_t nc = sampled[s].vector ? 3 : 1;
+            std::vector<float> v;
+            v.reserve(nc * total);
+            for (const Track& t : tracks)
+                for (std::size_t i = 0; i < t.samples.size() / width; ++i)
+                    for (std::size_t c = 0; c < nc; ++c)
+                        v.push_back(static_cast<float>(t.samples[i * width + column[s] + c]));
+            open("Float32", sampled[s].name, nc);
+            vtkxml::writeData(os, v, false, P);
+            os << "        </DataArray>\n";
+        }
+    }
+    os << "      </PointData>\n    </Piece>\n  </PolyData>\n</VTKFile>\n";
 }
 
 std::vector<std::string> writeTracks(const fs::path& dir, const std::string& format_, const std::string& axis_, int P,

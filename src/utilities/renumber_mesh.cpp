@@ -36,6 +36,7 @@
 #include <stdexcept>
 
 #include "field_files.hpp"
+#include "vela/utilities/foam_hash.hpp"
 #include "par_hooks.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/io/case.hpp"
@@ -110,6 +111,7 @@ bool backupName(const std::string& name) {
 
 int runRenumberMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".", dictPath, region;
+    std::string argMethod;  // v2412 -renumber-method (used without -dict)
     bool overwrite = false, frontWidth = false, latestTime = false, withConstant = false, parallelRun = false;
     // OpenFOAM 13: overwrite by default (-noOverwrite), -noFields.
     const bool of13 = io::foundationDialect();
@@ -148,7 +150,9 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             } else if ((s == "-noFields" && of13) || (s == "-no-fields" && esi2412)) {
                 noFields = true;
             } else if (s == "-renumber-method" && esi2412 && i + 1 < argv.size()) {
-                if (argv[++i] != "CuthillMcKee") io::refuse(kTool, "-renumber-method " + argv[i]);
+                argMethod = argv[++i];
+                if (argMethod != "CuthillMcKee" && argMethod != "random")
+                    io::refuse(kTool, "-renumber-method " + argMethod);
             } else if (s == "-parallel") {
                 parallelRun = true;
             } else if (s == "-processorCase") {
@@ -208,7 +212,7 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
         const fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
         // The method: CuthillMcKee (the default, not reversed) or random. As
         // in OpenFOAM, system/renumberMeshDict is read only with -dict.
-        std::string method = "CuthillMcKee";
+        std::string method = argMethod.empty() || !dictPath.empty() ? "CuthillMcKee" : argMethod;
         std::string manualFile;  // manual: the new-to-old cell list (labelIOList in constant)
         bool writeMaps = false;
         {
@@ -292,7 +296,7 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             }
         }
         if (of13)
-            for (const char* f : {"cellLevel", "pointLevel", "level0Edge", "refinementHistory", "sets"}) {
+            for (const char* f : {"cellLevel", "pointLevel", "level0Edge", "refinementHistory"}) {
                 // (OpenFOAM 13 hexRef8Data: the levels follow their cells
                 // and points, written with the mesh; supported in place.)
                 const bool levels = std::strcmp(f, "cellLevel") == 0 || std::strcmp(f, "pointLevel") == 0 ||
@@ -315,7 +319,8 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
         std::cout << "Create time\n\n";
         if (of13) {
             if (select0Warning)
-                std::cout << "--> FOAM Warning : \n    From function static Foam::instantList "
+                std::cout << (io::foundationVersion() >= 14 ? "--> FOAM Warning: " : "--> FOAM Warning : ")
+                          << "\n    From function static Foam::instantList "
                              "Foam::timeSelector::select0(Foam::Time&, const Foam::argList&)\n    in file "
                              "db/Time/timeSelector.C at line 269\n    No time specified or available, "
                              "selecting 'constant'\n";
@@ -337,8 +342,10 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
         const label nI = mesh.nInternalFaces();
         tReadMesh = lap();
         // (OpenFOAM 13/14 and v2412 forms: CuthillMcKee, no maps, serial or
-        // decomposed.)
-        if ((of13 || esi2412) && (writeMaps || method != "CuthillMcKee"))
+        // decomposed; v2412 also random, and manual on processor cases.)
+        if ((of13 || esi2412) &&
+            (writeMaps ||
+             (method != "CuthillMcKee" && !(esi2412 && (method == "random" || (method == "manual" && processorCase))))))
             io::refuse(kTool, std::string(of13 ? "OpenFOAM 13" : "OpenFOAM v2412") +
                                   " forms with writeMaps or method " + method);
         const label nTotalCells = sumLabels(nCells);
@@ -356,7 +363,8 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             printBand("Before renumbering", bandAll(getBand(nCells, mesh.owner, mesh.neighbour, frontWidth)),
                       nTotalCells, frontWidth, control.writePrecision, true);
             if (!dictPath.empty()) std::cout << "Renumber according to renumberMeshDict\n\n";
-            std::cout << "Using renumber-method: CuthillMcKee" << (dictPath.empty() ? " [default]" : "") << "\n";
+            std::cout << "Using renumber-method: " << method
+                      << (dictPath.empty() && argMethod.empty() ? " [default]" : "") << "\n";
         } else {
             std::cout << "Mesh size: " << nTotalCells << "\n";
             printBand("Before renumbering", bandAll(getBand(nCells, mesh.owner, mesh.neighbour, frontWidth)),
@@ -406,7 +414,15 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             lagrangian::CloudRandom rnd(0);
             order.resize(static_cast<std::size_t>(nCells));
             for (label i = 0; i < nCells; ++i) order[static_cast<std::size_t>(i)] = i;
-            for (int iter = 0; iter < 10; ++iter)
+            // v2412: one Fisher-Yates pass from the end, j =
+            // Random::position<label>(0, i) = min(label(r*(i + 1)), i).
+            if (esi2412)
+                for (label i = nCells - 1; i > 0; --i) {
+                    label j = static_cast<label>(rnd.sample01() * static_cast<double>(i + 1));
+                    j = std::min(j, i);
+                    std::swap(order[static_cast<std::size_t>(i)], order[static_cast<std::size_t>(j)]);
+                }
+            for (int iter = 0; iter < (esi2412 ? 0 : 10); ++iter)
                 for (label i = 0; i < nCells; ++i) {
                     label j = static_cast<label>(rnd.sample01() * static_cast<double>(nCells));
                     j = std::min(j, nCells - 1);
@@ -635,11 +651,19 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             for (const Patch& p : mesh.patches) sizes.push_back(p.size);
             io::ParseOptions po;
             po.caseDir = caseDir;
-            for (const auto& [name, cls] : fieldsIn(tdir, true)) {
-                if (backupName(name)) continue;
+            for (const auto& [fileName, cls] : fieldsIn(tdir, true)) {
+                if (backupName(fileName)) continue;
+                // OpenFOAM 13's readDir takes ".orig" off a name: p.orig is
+                // read (and written back) as p, and is left alone when p
+                // itself is there.
+                std::string name = fileName;
+                if (of13 && name.size() > 5 && name.compare(name.size() - 5, 5, ".orig") == 0) {
+                    name.resize(name.size() - 5);
+                    if (fs::exists(tdir / name, ec)) continue;
+                }
                 const FieldKind kind = kindOf(cls);
                 if (kind == FieldKind::other) continue;
-                const std::string path = (tdir / name).string();
+                const std::string path = (tdir / fileName).string();
                 if (cls.find("SphericalTensor") != std::string::npos)
                     io::refuse(kTool, path + ": " + cls + " fields are not supported yet");
                 io::FieldData f;
@@ -710,7 +734,7 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                                 pd.hasValue = true;
                                 pd.valueUniform = false;
                                 pd.value = pi;
-                                od.setText("value", mp.size > 0 ? entryText(pi, nc, lt, wo) : listText(pi, nc, lt, wo));
+                                setFieldEntry(od, "value", pi, nc, lt, wo, mp.size > 0);
                             } else if (const io::Entry* v = pd.dict.findEntry("value", false, false)) {
                                 od.set("value", v->stream());
                             }
@@ -960,8 +984,14 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             fs::remove(outDir / (std::string(n) + ".gz"), ec);
         }
         io::writePolyMesh(out, outDir.string(), mo, &ox, location);
+        // v2412 writing a new time: the maps go where they were read (their
+        // IOobjects keep the mesh's original instance), renumbered.
+        const fs::path mapDir = esi2412 ? fs::path(pmDir) : outDir;
+        const std::string mapLocation =
+            esi2412 ? fs::path(pmDir).lexically_normal().lexically_relative(fs::path(root).lexically_normal()).generic_string()
+                    : location;
         auto writeLabels = [&](const char* name, const std::vector<label>& v) {
-            std::string text = io::fileHeader("labelList", location, name, mo);
+            std::string text = io::fileHeader("labelList", mapLocation, name, mo);
             std::string list;
             io::appendLabelList(list, v.data(), v.size(), mo);
             if (esi2412) {
@@ -979,7 +1009,7 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             }
             text += list;
             text += io::fileFooter();
-            io::writeFileContents((outDir / name).string(), text, mo.compress);
+            io::writeFileContents((mapDir / name).string(), text, mo.compress);
         };
         // (OpenFOAM 13/14 log the maps' renumbering but leave none behind:
         // the new mesh's polyMesh directory has no decomposition maps.)
@@ -999,12 +1029,102 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
         if (ox.pointZones.empty() && !of13)
             io::writeZones({}, (outDir / "pointZones").string(), "regIOobject", "pointLabels", mo, location);
         const std::string fieldLocation = region.empty() ? outTime : (fs::path(outTime) / regionPath).string();
-        for (const auto& [name, f] : fields)
+        bool lumpedMovement = false;
+        for (const auto& [name, f] : fields) {
             io::writeField((root / outTime / regionPath / name).string(), f, fieldLocation, wo);
+            if (!lumpedMovement && makesLumpedPointMovement(f)) {
+                lumpedMovement = true;
+                printLumpedPointMovement(root, kTool);
+            }
+        }
 
         // Sets, renumbered in the order of their old labels.
         const fs::path setsDir = fs::path(pmDir) / "sets";
-        if (fs::is_directory(setsDir, ec)) {
+        bool setsLogged = false;
+        if (of13 && fs::is_directory(setsDir, ec)) {
+            // OpenFOAM 13/14 (renumberSets, default yes): each set read into
+            // a labelHashSet, relabelled by topoSet::updateLabels (a new
+            // set of twice the size when a label changes) and written in
+            // its iteration order; the sets by class in IOobjectList order.
+            auto hashOrder = [](const std::vector<label>& inserted, std::size_t want) {
+                std::size_t cap = 1;
+                while (cap < want) cap *= 2;
+                std::vector<std::vector<label>> table(cap);
+                std::size_t size = 0;
+                for (label k : inserted) {
+                    auto& b = table[static_cast<std::size_t>(k) & (cap - 1)];
+                    if (std::find(b.begin(), b.end(), k) != b.end()) continue;
+                    b.insert(b.begin(), k);
+                    if (static_cast<double>(++size) / static_cast<double>(cap) > 0.8) {
+                        std::vector<std::vector<label>> nt(2 * cap);
+                        for (const auto& ob : table)
+                            for (label q : ob) {
+                                auto& nb = nt[static_cast<std::size_t>(q) & (2 * cap - 1)];
+                                nb.insert(nb.begin(), q);
+                            }
+                        table.swap(nt);
+                        cap *= 2;
+                    }
+                }
+                std::vector<label> out;
+                for (const auto& b : table) out.insert(out.end(), b.begin(), b.end());
+                return out;
+            };
+            std::vector<std::string> names;
+            for (const auto& e : fs::directory_iterator(setsDir, ec)) {
+                if (!e.is_regular_file()) continue;
+                std::string name = e.path().filename().string();
+                if (name.size() > 3 && name.compare(name.size() - 3, 3, ".gz") == 0) name.resize(name.size() - 3);
+                names.push_back(name);
+            }
+            std::sort(names.begin(), names.end());
+            FoamHashOrder all;
+            for (const std::string& n : names) all.insert(n);
+            std::cout << "\n";
+            setsLogged = true;
+            for (const char* cls : {"cellSet", "faceSet", "pointSet"}) {
+                std::vector<std::string> ofClass;
+                for (const std::string& n : all.keys())
+                    if (fieldClass((setsDir / n).string()) == cls) ofClass.push_back(n);
+                if (ofClass.empty()) continue;
+                FoamHashOrder byClass(names.size());
+                for (const std::string& n : ofClass) byClass.insert(n);
+                std::cout << "Renumbering " << cls << "s:\n";
+                for (const std::string& name : byClass.keys()) {
+                    std::cout << "    " << name << "\n";
+                    const std::vector<label> read = io::readSetLabels((setsDir / name).string());
+                    const std::size_t n0 = read.size();
+                    std::vector<label> cur = hashOrder(read, 2 * n0 > 128 ? 2 * n0 : 128);
+                    const std::vector<label>* map = std::strcmp(cls, "cellSet") == 0   ? &newCell
+                                                    : std::strcmp(cls, "faceSet") == 0 ? &newFace
+                                                                                        : nullptr;
+                    bool changed = false;
+                    for (label k : cur) {
+                        if (k < 0 || (map && static_cast<std::size_t>(k) >= map->size()))
+                            throw std::runtime_error("Illegal content " + std::to_string(k) + " of set:" + name);
+                        if (map && (*map)[static_cast<std::size_t>(k)] != k) changed = true;
+                    }
+                    if (changed) {
+                        std::vector<label> mapped;
+                        for (label k : cur)
+                            if ((*map)[static_cast<std::size_t>(k)] >= 0)
+                                mapped.push_back((*map)[static_cast<std::size_t>(k)]);
+                        cur = hashOrder(mapped, 2 * cur.size());
+                    }
+                    const fs::path d = outDir / "sets";
+                    fs::create_directories(d, ec);
+                    io::WriteOptions so = wo;
+                    so.binary = false;
+                    std::string text = io::fileHeader(cls, location + "/sets", name, so);
+                    // (a HashSet: one key per line, each followed by a space)
+                    text += "\n" + std::to_string(cur.size()) + "\n(\n";
+                    for (label k : cur) text += std::to_string(k) + " \n";
+                    text += ")";
+                    text += io::fileFooter();
+                    io::writeFileContents((d / name).string(), text, wo.compress);
+                }
+            }
+        } else if (fs::is_directory(setsDir, ec)) {
             std::vector<std::pair<std::string, std::string>> sets;
             for (const auto& e : fs::directory_iterator(setsDir, ec)) {
                 if (!e.is_regular_file()) continue;
@@ -1092,7 +1212,7 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             return 0;
         }
         // (OpenFOAM 13 renumbers sets by default: a blank line first.)
-        std::cout << (of13 ? "\nEnd\n\n" : "End\n\n");
+        std::cout << (of13 && !setsLogged ? "\nEnd\n\n" : "End\n\n");
         if (parallelRun) std::cout << "Finalising parallel run\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela renumberMesh):\n" << e.what() << "\n";

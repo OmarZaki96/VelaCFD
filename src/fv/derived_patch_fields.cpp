@@ -3,6 +3,7 @@
 #include "vela/fv/derived_patch_fields.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -762,12 +763,17 @@ PrghPermeableAlphaTotalPressurePatchField::PrghPermeableAlphaTotalPressurePatchF
     : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, permeablePressureSpec(ctx, patchi, spec),
                               "prghPermeableAlphaTotalPressure") {
     const io::Dictionary& d = *spec.dict;
-    toDevice(p0_, readPatchValues<scalar>(d, "p", size_), size_);
+    // (p is a PatchFunction1 in v2412: decomposePar writes "constant X")
+    const std::vector<double> p0 = io::readPatchFunction1Constant(d, "p", 1, static_cast<std::size_t>(size_));
+    toDevice(p0_, std::vector<scalar>(p0.begin(), p0.end()), size_);
     phiName_ = word(d, "phi", "phi");
     rhoName_ = word(d, "rho", "rho");
     UName_ = word(d, "U", "U");
     alphaName_ = word(d, "alpha", "none");
     alphaMin_ = d.getOrDefault<double>("alphaMin", 1.0);
+    // (the file's mixed coefficients, which decomposePar writes, are not read)
+    for (const char* k : {"refValue", "refGradient", "valueFraction", "source"})
+        if (const io::Entry* e = d.findEntry(k)) e->markUsed();
 }
 
 void PrghPermeableAlphaTotalPressurePatchField::updateSnGrad() {
@@ -809,6 +815,9 @@ PermeableAlphaPressureInletOutletVelocityPatchField::PermeableAlphaPressureInlet
     rhoName_ = word(d, "rho", "rho");
     alphaName_ = word(d, "alpha", "none");
     alphaMin_ = d.getOrDefault<double>("alphaMin", 1.0);
+    // (the file's mixed coefficients, which decomposePar writes, are not read)
+    for (const char* k : {"refValue", "refGradient", "valueFraction", "source"})
+        if (const io::Entry* e = d.findEntry(k)) e->markUsed();
 }
 
 void PermeableAlphaPressureInletOutletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {

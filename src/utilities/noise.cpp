@@ -34,6 +34,10 @@
 // v1912 transforms with FFTW, whose sums differ from these in the last
 // bits, so values agree with OpenFOAM to round-off rather than bit for
 // bit. Refused: surfaceNoise, graph formats other than raw.
+//
+// v2412 cases (controlDict banner) get v2412's log and checks, surfaceNoise
+// up to the window check on the EnSight case's times, and -parallel; past
+// those checks v2412's output (.dat graphs, surface FFTs) is refused.
 #include "vela/utilities/noise.hpp"
 
 #include <algorithm>
@@ -49,6 +53,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/utilities/per_processor.hpp"
 
 namespace vela::utilities {
 
@@ -59,6 +64,11 @@ constexpr const char* kTool = "noise";
 constexpr double p0 = 2e-5;
 
 int gPrecision = 6;
+// v2412 (ESI) forms of the log and messages; -parallel run (errors prefixed
+// with the master's "[0] ").
+bool gV2412 = false;
+bool gParallel = false;
+int gRank = 0;
 
 std::string num(double v) {
     char buf[64];
@@ -188,10 +198,24 @@ struct Window {
 // FatalError in `function` (empty: none named), file and line as v1912 prints them.
 void fatal(const std::string& msg, const std::string& function = "", const std::string& file = "", int line = 0) {
     std::cout.flush();
-    std::cerr << "\n\n--> FOAM FATAL ERROR: \n" << msg << "\n\n";
+    std::ostringstream os;
+    os << "\n\n--> FOAM FATAL ERROR: \n" << msg << "\n\n";
     if (!function.empty())
-        std::cerr << "    From function " << function << "\n    in file " << file << " at line " << line << ".\n";
-    std::cerr << "\nFOAM exiting\n\n";
+        os << (gV2412 ? "    From " : "    From function ") << function << "\n    in file " << file << " at line "
+           << line << ".\n";
+    os << "\n";
+    if (gParallel) {
+        // Every line carries the processor number; the exit line does not.
+        std::istringstream is(os.str());
+        // One write, so processors' messages do not mix within a line.
+        const std::string tag = "[" + std::to_string(gRank) + "] ";
+        std::string text;
+        for (std::string l; std::getline(is, l);) text += tag + l + "\n";
+        text += "FOAM parallel run exiting\n" + tag + "\n";
+        std::cerr << text << std::flush;
+    } else {
+        std::cerr << os.str() << "FOAM exiting\n\n";
+    }
     throw std::runtime_error("");
 }
 const char* const kNoiseModelC = "noise/noiseModels/noiseModel/noiseModel.C";
@@ -240,6 +264,176 @@ double readScalarText(const std::string& s, const std::string& file) {
     return v;
 }
 
+// windowModel::validate: the window must fit the data (v1912 and v2412
+// differ only in the source lines).
+void validateWindow(Window& win, long N, long nTotal) {
+    if (nTotal < N)
+        fatal("Block size N = " + std::to_string(N) +
+                  " is larger than total number of data points = " + std::to_string(nTotal),
+              "Foam::label Foam::windowModel::validate(Foam::label)", kWindowModelC, gV2412 ? 90 : 82);
+    const long nAvail = win.nWindowsTotal(nTotal);
+    if (win.nWindow == -1) win.nWindow = nAvail;
+    if (win.nWindow > nAvail)
+        fatal("Number of data points calculated with " + std::to_string(win.nWindow) +
+                  " windows greater than the total number of data points\n    Block size, N = " + std::to_string(N) +
+                  "\n    Total number of data points = " + std::to_string(nTotal) +
+                  "\n    Maximum number of windows = " + std::to_string(nAvail) +
+                  "\n    Requested number of windows = " + std::to_string(win.nWindow),
+              "Foam::label Foam::windowModel::validate(Foam::label)", kWindowModelC, gV2412 ? 105 : 97);
+    std::cout << "Windowing:\n    Total samples              : " << nTotal << "\n    Samples per window         : " << N
+              << "\n    Number of windows          : " << win.nWindow
+              << "\n    Overlap size               : " << win.nOverlap
+              << "\n    Required number of samples : " << win.nWindow * N - (win.nWindow - 1) * win.nOverlap << "\n";
+}
+
+// Time::relativePath: a path inside the case is shown relative to it.
+std::string caseRelative(const fs::path& p, const fs::path& root) {
+    const std::string ps = p.string();
+    std::string rs = root.string();
+    while (rs.size() > 1 && rs.back() == '/') rs.pop_back();
+    if (ps.size() > rs.size() && ps.compare(0, rs.size(), rs) == 0 && ps[rs.size()] == '/')
+        return ps.substr(rs.size() + 1);
+    return ps;
+}
+
+// Input file names: $FOAM_CASE/ and <case>/ expanded, relative ones taken
+// from the case.
+fs::path inputPath(std::string fName, const fs::path& root) {
+    if (fName.rfind("$FOAM_CASE/", 0) == 0) fName = (root / fName.substr(11)).string();
+    if (fName.rfind("<case>/", 0) == 0) fName = (root / fName.substr(7)).string();
+    fs::path fp(fName);
+    if (fp.is_relative()) fp = root / fp;
+    return fp.lexically_normal();
+}
+
+std::vector<std::string> inputFiles(const io::Dictionary& cd) {
+    std::vector<std::string> files;
+    if (const io::Entry* e = cd.findEntry("files")) {
+        for (const io::Token& t : e->stream())
+            if (t.type == io::Token::Type::String || t.type == io::Token::Type::Word) files.push_back(t.text);
+    } else {
+        files.push_back(cd.get<std::string>("file"));
+    }
+    return files;
+}
+
+std::vector<std::string> splitSpace(const std::string& s, std::size_t from) {
+    std::vector<std::string> out;
+    std::istringstream is(from < s.size() ? s.substr(from) : std::string());
+    for (std::string w; is >> w;) out.push_back(w);
+    return out;
+}
+
+double timeValue(const std::string& w, const fs::path& file) {
+    char* end = nullptr;
+    const double v = std::strtod(w.c_str(), &end);
+    if (end == w.c_str() || *end != 0) io::refuse(kTool, "EnSight time value '" + w + "' in " + file.string());
+    return v;
+}
+
+// v2412 surfaceNoise: the EnSight case of each file is read on the master
+// (variable names, time values) and the window checked against the times
+// from startTime on. Processing the surfaces is not ported.
+int surfaceNoise(const io::Dictionary& cd, const fs::path& root, double startTime, Window& win, long N) {
+    const std::vector<std::string> files = inputFiles(cd);
+    const std::string pName = cd.getOrDefault<std::string>("p", "p");
+    const long fftWriteInterval = static_cast<long>(scalarEntry(cd, "fftWriteInterval", 1));
+    std::cout << "surfaceNoise\n    Pressure field name: " << pName << "\n    FFT write interval: " << fftWriteInterval
+              << "\n";
+    std::cout << "    Averaging: " << (switchEntry(cd, "areaAverage", false) ? "area weighted" : "ensemble") << "\n";
+    if (gParallel) {
+        const bool broadcast = switchEntry(cd, "broadcast", false);
+        const std::string comms = cd.getOrDefault<std::string>("commsType", "scheduled");
+        if (comms != "buffered" && comms != "scheduled" && comms != "nonBlocking")
+            throw std::runtime_error("noise: unknown commsType " + comms);
+        std::cout << "    Distribute fields: " << comms << (broadcast ? " (broadcast all)" : "") << "\n";
+    }
+    const std::string reader = cd.get<std::string>("reader");
+    const std::string writer = cd.get<std::string>("writer");
+    if (reader != "ensight") io::refuse(kTool, "surfaceNoise reader " + reader + " (ensight only)");
+    if (writer != "ensight") io::refuse(kTool, "surfaceNoise writer " + writer + " (ensight only)");
+    std::cout << "\n";
+    for (const std::string& f : files) {
+        const fs::path fp = inputPath(f, root);
+        std::cout << "Reading data file: \"" << caseRelative(fp, root) << "\"\n";
+        std::ifstream is(fp);
+        // The master alone reads the case; the others stop with it.
+        if (!is && gRank != 0) throw std::runtime_error("");
+        if (!is)
+            fatal("Cannot read file \"" + fp.string() + "\"",
+                  "void Foam::ensightSurfaceReader::readCase(Foam::ISstream&)",
+                  "readers/ensight/ensightSurfaceReader.C", 236);
+        // ensightSurfaceReader::readCase, for the layout OpenFOAM's writer
+        // produces: one time set, its values listed in the case file.
+        std::vector<std::string> fieldNames;
+        std::vector<double> times;
+        long nTimes = -1;
+        std::string line, section;
+        bool inValues = false;
+        while (std::getline(is, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            const std::size_t colon = line.find(':');
+            if (line.rfind("FORMAT", 0) == 0 || line.rfind("GEOMETRY", 0) == 0 || line.rfind("VARIABLE", 0) == 0 ||
+                line.rfind("TIME", 0) == 0 || line.rfind("FILE", 0) == 0) {
+                section = line.substr(0, line.find_first_of(" \t"));
+                inValues = false;
+                continue;
+            }
+            if (section == "VARIABLE") {
+                const std::size_t key = line.find("element");
+                if (colon == std::string::npos || key == std::string::npos || colon < key) continue;
+                const std::vector<std::string> w = splitSpace(line, colon + 1);
+                if (w.size() < 2) io::refuse(kTool, "EnSight variable line '" + line + "'");
+                if (w.size() > 3) io::refuse(kTool, "EnSight variables with file sets");
+                fieldNames.push_back(w[w.size() - 2]);
+            } else if (section == "TIME") {
+                if (inValues) {
+                    // As many values as steps, over as many lines as it takes.
+                    for (const std::string& w : splitSpace(line, 0))
+                        if (static_cast<long>(times.size()) < nTimes) times.push_back(timeValue(w, fp));
+                    inValues = static_cast<long>(times.size()) < nTimes;
+                } else if (line.rfind("time set", 0) == 0) {
+                    if (!times.empty() || nTimes >= 0) io::refuse(kTool, "EnSight case with several time sets");
+                } else if (line.rfind("number of steps", 0) == 0) {
+                    nTimes = std::stol(line.substr(colon + 1));
+                } else if (line.rfind("time values file", 0) == 0) {
+                    io::refuse(kTool, "EnSight 'time values file'");
+                } else if (line.rfind("time values", 0) == 0) {
+                    for (const std::string& w : splitSpace(line, colon + 1))
+                        if (static_cast<long>(times.size()) < nTimes) times.push_back(timeValue(w, fp));
+                    inValues = static_cast<long>(times.size()) < nTimes;
+                }
+            } else if (section == "FILE" && colon != std::string::npos) {
+                io::refuse(kTool, "EnSight case with file sets");
+            }
+        }
+        if (nTimes < 0 || static_cast<long>(times.size()) < nTimes)
+            io::refuse(kTool, "EnSight case " + fp.string() + " without its time values");
+        times.resize(static_cast<std::size_t>(nTimes));
+        if (std::find(fieldNames.begin(), fieldNames.end(), pName) == fieldNames.end()) {
+            if (gRank != 0) throw std::runtime_error("");
+            std::string list = std::to_string(fieldNames.size()) + "(";
+            for (std::size_t i = 0; i < fieldNames.size(); ++i) list += (i ? " " : "") + fieldNames[i];
+            if (fieldNames.size() > 10) io::refuse(kTool, "surfaceNoise without the pressure field among >10 fields");
+            fatal("Unable to find pressure field name " + pName + " in list of available fields: " + list + ")",
+                  "void Foam::noiseModels::surfaceNoise::initialise(const Foam::fileName&)",
+                  "noise/noiseModels/surfaceNoise/surfaceNoise.C", 68);
+        }
+        // instant::findStart.
+        std::size_t start = 0;
+        for (std::size_t i = 0; i < times.size(); ++i)
+            if (startTime <= times[i]) {
+                start = i;
+                break;
+            }
+        validateWindow(win, N, static_cast<long>(times.size() - start));
+        if (gRank != 0) throw std::runtime_error("");
+        io::refuse(kTool, "v2412 surfaceNoise processing (reading the surfaces and their FFTs is not ported)");
+    }
+    std::cout << "\nEnd\n\n";
+    return 0;
+}
+
 }  // namespace
 
 int runNoise(const std::vector<std::string>& argv) {
@@ -253,8 +447,10 @@ int runNoise(const std::vector<std::string>& argv) {
                 caseDir = argv[++i];
             } else if (s == "-dict" && more) {
                 dictFile = argv[++i];
+            } else if (s == "-parallel") {
+                gParallel = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela noise [-case <dir>] [-dict <file>]\n"
+                std::cout << "Usage: vela noise [-case <dir>] [-dict <file>] [-parallel]\n"
                              "Perform noise analysis of pressure data (pointNoise), as OpenFOAM's noise does.\n";
                 return 0;
             } else {
@@ -262,18 +458,36 @@ int runNoise(const std::vector<std::string>& argv) {
             }
         }
         const fs::path root = fs::absolute(caseDir).lexically_normal();
+        // In a decomposed run only the master logs; pointNoise reads and
+        // writes only there, surfaceNoise reads its surfaces there but every
+        // processor checks the window (and reports the error).
+        std::ostringstream silent;
+        std::streambuf* const coutBuf = std::cout.rdbuf();
+        struct Restore {
+            std::streambuf* buf;
+            ~Restore() { std::cout.rdbuf(buf); }
+        } restore{coutBuf};
+        if (gParallel) gRank = launcherRank();
+        if (gRank != 0) std::cout.rdbuf(silent.rdbuf());
         io::Case c(caseDir);
+        gV2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
+        if (gParallel && !gV2412) io::refuse(kTool, "-parallel outside the OpenFOAM v2412 dialect");
         gPrecision = c.control().writeOptions().precision > 0 ? c.control().writeOptions().precision : 6;
         std::cout << "Create time\n\n";
         fs::path dictPath = dictFile.empty() ? fs::path("system/noiseDict") : fs::path(dictFile);
         if (!dictFile.empty() && fs::is_directory(root / dictPath)) dictPath /= "noiseDict";
         if (dictPath.is_relative()) dictPath = root / dictPath;
-        std::cout << "Reading noiseDict\n\n";
+        // v2412 names the dictionary file as given.
+        std::cout << "Reading " << (gV2412 ? dictPath.filename().string() : std::string("noiseDict")) << "\n\n";
         const io::Dictionary dict = io::readDictionary(dictPath.string(), c.parseOptions());
         const std::string modelType = dict.get<std::string>("noiseModel");
         std::cout << "Selecting noiseModel " << modelType << "\n";
-        if (modelType != "pointNoise") io::refuse(kTool, "noiseModel " + modelType + " (only pointNoise is supported)");
-        const io::Dictionary& cd = dict.subDict("pointNoiseCoeffs");
+        const bool surface = gV2412 && modelType == "surfaceNoise";
+        if (modelType != "pointNoise" && !surface)
+            io::refuse(kTool, "noiseModel " + modelType +
+                                  (gV2412 ? " (pointNoise and surfaceNoise are supported)"
+                                          : " (only pointNoise is supported)"));
+        const io::Dictionary& cd = dict.subDict(modelType + "Coeffs");
 
         const double rhoRef = scalarEntry(cd, "rhoRef", 1);
         const long N = static_cast<long>(scalarEntry(cd, "N", 65536));
@@ -281,6 +495,13 @@ int runNoise(const std::vector<std::string>& argv) {
         double fLower = 25, fUpper = 10000;
         if (cd.findEntry("fl")) fLower = cd.get<double>("fl"), customBounds = true;
         if (cd.findEntry("fu")) fUpper = cd.get<double>("fu"), customBounds = true;
+        double sampleFreq = 0;
+        if (gV2412) {
+            // v2412: minFreq/maxFreq (fl/fu still read), sampleFreq.
+            if (cd.findEntry("minFreq")) fLower = cd.get<double>("minFreq");
+            if (cd.findEntry("maxFreq")) fUpper = cd.get<double>("maxFreq");
+            sampleFreq = scalarEntry(cd, "sampleFreq", 0);
+        }
         const double startTime = scalarEntry(cd, "startTime", 0);
         const std::string graphFormat = cd.getOrDefault<std::string>("graphFormat", "raw");
         const double minPressure = scalarEntry(cd, "minPressure", -0.5e300);
@@ -290,6 +511,17 @@ int runNoise(const std::vector<std::string>& argv) {
         if (fUpper < 0) fatal("fu: upper frequency bound must be greater than zero");
         if (fUpper < fLower) fatal("fu: upper frequency bound must be greater than lower frequency bound (fl)");
         if (graphFormat != "raw") io::refuse(kTool, "graphFormat " + graphFormat + " (only raw is supported)");
+        if (gV2412) {
+            std::cout << "    Frequency bounds:\n        lower: " << num(fLower) << "\n        upper: " << num(fUpper)
+                      << "\n       sample: " << (sampleFreq > 0 ? num(sampleFreq) : std::string("auto")) << "\n";
+            const std::string weighting = cd.getOrDefault<std::string>("SPLweighting", "dB");
+            if (weighting != "dB" && weighting != "dBA" && weighting != "dBB" && weighting != "dBC" &&
+                weighting != "dBD")
+                io::refuse(kTool, "SPLweighting " + weighting);
+            std::cout << "    Weighting: " << weighting << "\n";
+            if (cd.findEntry("dBRef"))
+                std::cout << "    Reference for dB calculation: " << num(cd.get<double>("dBRef")) << "\n";
+        }
 
         std::cout << "    Write options:\n";
         const io::Dictionary* opt = cd.findDict("writeOptions");
@@ -340,15 +572,12 @@ int runNoise(const std::vector<std::string>& argv) {
                 io::refuse(kTool, "windowModel " + windowType + " (Hanning and uniform are supported)");
             }
         }
-        std::cout << "\n\n";
+        std::cout << (gV2412 ? "\n" : "\n\n");
 
-        std::vector<std::string> files;
-        if (const io::Entry* e = cd.findEntry("files")) {
-            for (const io::Token& t : e->stream())
-                if (t.type == io::Token::Type::String || t.type == io::Token::Type::Word) files.push_back(t.text);
-        } else {
-            files.push_back(cd.get<std::string>("file"));
-        }
+        if (surface) return surfaceNoise(cd, root, startTime, win, N);
+        if (gRank != 0) return 0;
+
+        const std::vector<std::string> files = inputFiles(cd);
         const int nHeader = cd.get<int>("nHeaderLine");
         const int refCol = cd.get<int>("refColumn");
         int compCol = -1;
@@ -367,12 +596,8 @@ int runNoise(const std::vector<std::string>& argv) {
         const bool merge = cd.get<bool>("mergeSeparators");
 
         for (std::size_t filei = 0; filei < files.size(); ++filei) {
-            std::string fName = files[filei];
-            if (fName.rfind("$FOAM_CASE/", 0) == 0) fName = (root / fName.substr(11)).string();
-            if (fName.rfind("<case>/", 0) == 0) fName = (root / fName.substr(7)).string();
-            fs::path fp(fName);
-            if (fp.is_relative()) fp = root / fp;
-            const std::string shown = fp.lexically_normal().string();
+            const fs::path fp = inputPath(files[filei], root);
+            const std::string shown = fp.string();
             std::ifstream is(shown);
             if (!is) fatal("Cannot open CSV file for reading.\n\nfile: " + shown);
             std::string line;
@@ -390,7 +615,10 @@ int runNoise(const std::vector<std::string>& argv) {
             for (std::size_t i = 1; i < t0.size(); ++i)
                 if (t0[i] <= t0[i - 1]) fatal("Table for entry pressure is invalid: values not in increasing order");
 
-            std::cout << "Reading data file \"" << shown << "\"\n";
+            if (gV2412)
+                std::cout << "Reading data file: \"" << caseRelative(fp, root) << "\"\n";
+            else
+                std::cout << "Reading data file \"" << shown << "\"\n";
             std::string base = fp.filename().string();
             if (const std::size_t dot = base.rfind('.'); dot != std::string::npos && dot != 0) base.erase(dot);
             std::vector<double> t, p;
@@ -398,6 +626,26 @@ int runNoise(const std::vector<std::string>& argv) {
                 if (t0[i] >= startTime) t.push_back(t0[i]), p.push_back(p0v[i]);
             for (double& v : p) v *= rhoRef;
             std::cout << "    read " << t.size() << " values\n\n";
+            if (gV2412) {
+                // v2412 pointNoise::processData: bounds, FFT, time step,
+                // then the window check.
+                for (double v : p)
+                    if (v < minPressure || v > maxPressure)
+                        io::refuse(kTool, "v2412 pressure data outside minPressure/maxPressure");
+                std::cout << "Creating noise FFT\n";
+                if (sampleFreq <= 0) {
+                    if (t.size() <= 1)
+                        fatal("Unable to create FFT with 0 or 1 values",
+                              "Foam::scalar Foam::noiseModel::checkUniformTimeStep(const Foam::scalarList&) const",
+                              kNoiseModelC, 214);
+                    const double dT0 = (t.back() - t.front()) / static_cast<double>(t.size() - 1);
+                    for (std::size_t i = 1; i < t.size(); ++i)
+                        if (std::abs((t[i] - t[i - 1]) / dT0 - 1) > 1e-8)
+                            io::refuse(kTool, "v2412 pressure data with a non-uniform time step");
+                }
+                validateWindow(win, N, static_cast<long>(t.size()));
+                io::refuse(kTool, "v2412 pointNoise output (its .dat graphs are not ported; v1912 cases are)");
+            }
             std::cout << "Creating noise FFT\n";
             double deltaT = -1;
             if (t.size() > 1) {
@@ -434,25 +682,7 @@ int runNoise(const std::vector<std::string>& argv) {
             }
             // windowModel::validate.
             const long nTotal = static_cast<long>(t.size());
-            if (nTotal < N)
-                fatal("Block size N = " + std::to_string(N) +
-                          " is larger than total number of data points = " + std::to_string(nTotal),
-                      "Foam::label Foam::windowModel::validate(Foam::label)", kWindowModelC, 82);
-            const long nAvail = win.nWindowsTotal(nTotal);
-            if (win.nWindow == -1) win.nWindow = nAvail;
-            if (win.nWindow > nAvail)
-                fatal("Number of data points calculated with " + std::to_string(win.nWindow) +
-                          " windows greater than the total number of data points\n    Block size, N = " +
-                          std::to_string(N) + "\n    Total number of data points = " + std::to_string(nTotal) +
-                          "\n    Maximum number of windows = " + std::to_string(nAvail) +
-                          "\n    Requested number of windows = " + std::to_string(win.nWindow),
-                      "Foam::label Foam::windowModel::validate(Foam::label)", kWindowModelC, 97);
-            std::cout << "Windowing:\n    Total samples              : " << nTotal
-                      << "\n    Samples per window         : " << N
-                      << "\n    Number of windows          : " << win.nWindow
-                      << "\n    Overlap size               : " << win.nOverlap
-                      << "\n    Required number of samples : " << win.nWindow * N - (win.nWindow - 1) * win.nOverlap
-                      << "\n";
+            validateWindow(win, N, nTotal);
             const double deltaf = 1.0 / (deltaT * static_cast<double>(N));
             fs::path outDir = root / "postProcessing" / "noise";
             if (!outputPrefix.empty()) outDir /= outputPrefix;
@@ -562,6 +792,10 @@ int runNoise(const std::vector<std::string>& argv) {
         }
         std::cout << "\nEnd\n\n";
     } catch (const std::exception& e) {
+        // The master reports refusals and other errors and gives the exit
+        // status: another processor stopping first would make the launcher
+        // end the run before the master has written its message.
+        if (gRank != 0) return 0;
         if (e.what()[0] == 0) return 1;
         std::cerr << "--> VelaCFD FATAL ERROR (vela noise):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

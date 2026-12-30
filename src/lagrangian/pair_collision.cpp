@@ -555,7 +555,8 @@ void PairCollision::buildInteractionLists() {
     // The direct interaction list of a cell: the higher cells whose boxes
     // overlap its extended box, in the order v1912 finds them
     // (indexedOctree<treeDataCell> over all cells, findBox: a labelHashSet
-    // sized for nCells/100, listed in hash-table order). The pairs, and so
+    // sized for nCells/100, v2412 max(128, nCells/100), listed in
+    // hash-table order). The pairs, and so
     // the order of the collision records, follow it.
     std::vector<label> dOff(static_cast<sz>(nc) + 1, 0), dl;
     std::vector<std::vector<label>> rd(static_cast<sz>(nc));
@@ -568,10 +569,12 @@ void PairCollision::buildInteractionLists() {
     };
     oct::Tree tree;
     tree.build(root, nc, cellOverlaps, 8, 10, 100.0);
+    // v2412's findBox reserves max(128, nCells/100) entries first.
+    const label dilHint = io::v2412Dialect() ? std::max<label>(128, nc / 100) : nc / 100;
     for (label c = 0; c < nc; ++c) {
         const BBox& b = bb[static_cast<sz>(c)];
         tree.findBox(oct::Box{b.lo - ext, b.hi + ext}, cellOverlaps, found);
-        for (label o : hashToc(found, nc / 100)) {
+        for (label o : hashToc(found, dilHint)) {
             if (o <= c) continue;
             dl.push_back(o);
             rd[static_cast<sz>(o)].push_back(c);

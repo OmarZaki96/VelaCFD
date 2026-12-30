@@ -1,0 +1,7 @@
+- `vela decomposePar` and the utilities that rewrite patch values (createBaffles, mapFields, mapFieldsPar, refineHexMesh, renumberMesh, setAlphaField, setExprFields, transformPoints) no longer stop on binary cases ("expected a number") when a patch value is written back as a list.
+- `vela decomposePar` keeps a `fixedFluxPressure` patch's gradient and, as OpenFOAM's mapping constructor does, writes its value as the cells' values plus the gradient times the face-normal distance, from each processor mesh's own geometry; it used to write a zero gradient.
+- `vela decomposePar` on v2412 cases leaves out a `cellDist` field, as v2412 does.
+- `vela decomposePar`: processorCyclic patches are ordered as OpenFOAM orders them (toward a lower processor the neighbour side's cyclics first).
+- `vela decomposePar` supports v2412's `random` method (with `agglom`), identical to v2412.
+- `vela blockMesh` finds a `cyclicAMI` or `cyclicACMI` patch's neighbour from its `coupleGroup` when no `neighbourPatch` is given, as v2412 does.
+- File names in Function1 entries (`<constant>/`, `<case>/`, `$FOAM_CASE/` and relative names) of decomposed runs refer to the complete case, as in OpenFOAM, not to the processor directory.

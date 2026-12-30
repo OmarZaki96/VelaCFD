@@ -96,6 +96,12 @@ scalar domainIntegrateORS(const fv::FvContext& ctx, const scalar* f) {
     return parallel::sum(parallel_sum<scalar>(ctx.nCells(), VELA_LAMBDA(label c) { return f[c] * m.V[c]; }));
 }
 
+void combineKernelORS(label n, scalar a, const scalar* x, scalar b, const scalar* y, scalar* out) {
+    parallel_for(n, VELA_LAMBDA(label i) { out[i] = a * x[i] + b * y[i]; });
+}
+void scaleKernelORS(label n, scalar a, scalar* x) {
+    parallel_for(n, VELA_LAMBDA(label i) { x[i] *= a; });
+}
 void shiftKernelORS(label n, scalar s, scalar* x) {
     parallel_for(n, VELA_LAMBDA(label i) { x[i] += s; });
 }
@@ -349,16 +355,16 @@ void OverRhoSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
             // rho.relax(): prev + a*(rho - prev), one pass per operation.
             const Array<scalar> rhoNew(rho_->internal().clone());
             relaxField(*rho_, rhoPrevC_, rhoPrevB_, static_cast<scalar>(a));
-            std::vector<scalar> d(static_cast<std::size_t>(nc));
-            mem::synchronize();
+            Array<scalar> dA(nc);
+            scalar* d = dA.data();
             const scalar* rn = rhoNew.data();
             const scalar* rp = rhoPrevC_.data();
-            for (label c = 0; c < nc; ++c) d[c] = rn[c] - rp[c];
-            overset_->interpolate(d.data());
-            for (label c = 0; c < nc; ++c) d[c] *= static_cast<scalar>(a);
-            overset_->interpolate(d.data());
+            combineKernelORS(nc, scalar(1), rn, scalar(-1), rp, d);
+            overset_->interpolate(d);
+            scaleKernelORS(nc, static_cast<scalar>(a), d);
+            overset_->interpolate(d);
             scalar* r = rho_->internal().data();
-            for (label c = 0; c < nc; ++c) r[c] = rp[c] + d[c];
+            combineKernelORS(nc, scalar(1), rp, scalar(1), d, r);
             overset_->interpolate(r);
             rho_->updateGhosts();
         } else {

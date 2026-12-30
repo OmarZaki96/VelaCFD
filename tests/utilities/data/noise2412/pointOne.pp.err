@@ -1,0 +1,9 @@
+
+
+--> FOAM FATAL ERROR:
+Unable to create FFT with 0 or 1 values
+
+    From Foam::scalar Foam::noiseModel::checkUniformTimeStep(const Foam::scalarList&) const
+    in file noise/noiseModels/noiseModel/noiseModel.C at line 214.
+
+

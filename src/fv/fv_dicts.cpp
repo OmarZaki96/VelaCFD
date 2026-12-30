@@ -36,8 +36,8 @@ std::string FvSchemes::entry(const std::string& section, const std::string& term
                     throw std::runtime_error("fvSchemes: gradSchemes/" + term + ": cubic names its own gradient");
                 const std::string g = entry("gradSchemes", gradName);
                 if (g != "Gauss linear")
-                    io::refuse(section, term + " " + e + ": the cubic correction from gradient " + gradName + " (" +
-                                            g + ") is not supported (Gauss linear is)");
+                    io::refuse(section, term + " " + e + ": the cubic correction from gradient " + gradName + " (" + g +
+                                            ") is not supported (Gauss linear is)");
                 e.erase(at + 6, to - (at + 6));
             }
         }
@@ -96,34 +96,39 @@ DdtScheme FvSchemes::ddt(const std::string& term) const {
 linalg::SolverControls solverControls(const io::Dictionary& d) {
     linalg::SolverControls c;
     c.solver = d.get<std::string>("solver");
-    if (c.solver == "parProfiling") {
-        // OpenFOAM v2412: times its baseSolver's parallel communication.
-        c.solver = d.get<std::string>("baseSolver");
-        io::notices().add({io::NoticeKind::approximated, d.sourceName(), d.path() + "/solver",
-                           "parProfiling (communication timing) is not reported; its baseSolver " + c.solver + " runs",
-                           false});
-    }
-    c.dictSolver = c.solver;
     c.noticeFile = d.sourceName();
     c.noticeKey = d.path();
+    // v2412 parProfiling: a wrapper that times the MPI calls of its
+    // baseSolver (reported by the parProfiling function object).
+    if (c.solver == "parProfiling") {
+        if (!d.found("baseSolver")) io::refuse("fvSolution", d.path() + ": solver parProfiling without a baseSolver");
+        c.solver = d.get<std::string>("baseSolver");
+        io::notices().approximated(d, "solver", "parProfiling runs its baseSolver " + c.solver + " without MPI timing");
+    }
+    c.dictSolver = c.solver;
     // OpenFOAM's default preconditioner depends on the solver; "none" is
     // what an absent entry means for the Krylov solvers.
     c.preconditioner = "none";
     if (const io::Entry* e = d.findEntry("preconditioner")) {
         if (e->isDict()) {
             c.preconditioner = e->dict().get<std::string>("preconditioner");
+            e->dict().findEntry("coupled");  // distributedDIC/DILU option
         } else {
             c.preconditioner = d.get<std::string>("preconditioner");
         }
     }
+    // v2412 distributedDIC/DILU: DIC/DILU that also eliminate across
+    // processor (and cyclicAMI) faces, processor colour by colour. VelaCFD
+    // factorises within each processor, as DIC/DILU: same answer at the
+    // tolerances, other iteration counts in decomposed runs.
     if (c.preconditioner == "distributedDIC" || c.preconditioner == "distributedDILU") {
-        // OpenFOAM v2412: DIC/DILU that also couple across processor
-        // boundaries; Vela's multicolour DIC/DILU gives the same answer.
-        io::notices().add(
-            {io::NoticeKind::approximated, d.sourceName(), d.path() + "/preconditioner",
-             c.preconditioner + " runs as " + c.preconditioner.substr(11) + " (same answer, different iteration path)",
-             true});
-        c.preconditioner = c.preconditioner.substr(11);
+        const std::string base = c.preconditioner.substr(11);
+        io::notices().approximated(d, "preconditioner",
+                                   c.preconditioner + " runs as " + base +
+                                       " (factorised within each processor; iteration counts of decomposed runs "
+                                       "differ from OpenFOAM's)");
+        c.distributedPreconditioner = c.preconditioner;
+        c.preconditioner = base;
     }
     std::string type = "segregated";
     d.readIfPresent("type", type);

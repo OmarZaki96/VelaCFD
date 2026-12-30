@@ -1,0 +1,1 @@
+- `vela postProcess` and `-postProcess` runs no longer write an empty `uniform/functionObjects/functionObjectProperties` at each time (OpenFOAM writes it only through runTime.write). Gate `utilities` case postProcess_hartmann.

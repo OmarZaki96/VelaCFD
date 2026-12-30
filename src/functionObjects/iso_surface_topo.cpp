@@ -521,17 +521,37 @@ TopoIsoSurface isoSurfaceTopo(const PolyMesh& mesh, const std::vector<Vec3>& cel
 }
 
 TopoIsoSurface topoCuttingPlane(const PolyMesh& mesh, const MeshGeometry& geo, const io::Dictionary& d,
-                                const Vec3& point, const Vec3& normal) {
-    if (parallel::nRanks() > 1)
+                                const Vec3& point, const Vec3& normal, bool allowParallel) {
+    if (parallel::nRanks() > 1 && !allowParallel)
         io::refuse("functionObjects", d.path() + ": v2412 cuttingPlane (topo) in a decomposed run");
-    for (const Patch& pp : mesh.patches) {
-        if (pp.type == "cyclic" || pp.type == "cyclicAMI" || pp.type == "cyclicACMI" || pp.type == "cyclicSlip")
-            io::refuse("functionObjects",
-                       d.path() + ": v2412 cuttingPlane (topo) on a mesh with " + pp.type + " patches");
-    }
+    // (isoSurfaceBase: coupled patches are boundary faces like any other;
+    // cyclicACMI faces, which the cut ignores, are not ported.)
+    for (const Patch& pp : mesh.patches)
+        if (pp.type == "cyclicACMI")
+            io::refuse("functionObjects", d.path() + ": v2412 cuttingPlane (topo) on a mesh with cyclicACMI patches");
     const std::vector<label> base = tetBasePointsOF13(mesh, geo);
+    if (parallel::nRanks() > 1) {
+        // v2412 picks a processor face's base point on the owner side with
+        // both cells' centres (the caller's geo holds the neighbour centre as
+        // the face centre); the neighbour side takes the same vertex. Both
+        // sides agree with the owner-only pick when vertex 0 serves for both
+        // cells (vertex 0 is shared by a face and its reversed copy).
+        constexpr double tol = 1e-15 * 1e-15;
+        bool ok = true;
+        for (const Patch& pp : mesh.patches) {
+            if (pp.type != "processor") continue;
+            for (label f = pp.start; f < pp.start + pp.size && ok; ++f)
+                ok = base[sz(f)] == 0 && tetFaceQualityOF13(mesh, geo.faceCentres[sz(f)], f, false, 0) > tol;
+        }
+        if (parallel::any(!ok))
+            io::refuse("functionObjects", d.path() +
+                                              ": v2412 cuttingPlane (topo) in a decomposed run with processor faces "
+                                              "whose tet base point is not their first vertex");
+    }
     const TopoFilter filter = topoFilter(d.found("regularise") ? d.get<std::string>("regularise") : std::string(),
                                          d.found("regularise"), TopoFilter::diagcell);
+    if (parallel::nRanks() > 1 && filter == TopoFilter::clean)
+        io::refuse("functionObjects", d.path() + ": v2412 cuttingPlane (topo) regularise clean in a decomposed run");
     const bool snap = d.getOrDefault<bool>("snap", true);
     d.findEntry("mergeTol");  // topo merges nothing
     for (const char* k : {"zone", "zones"}) {

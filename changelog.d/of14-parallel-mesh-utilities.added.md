@@ -1,0 +1,7 @@
+- `vela createNonConformalCouples -parallel` for OpenFOAM 14 cases: the processor meshes keep their own faces and get OpenFOAM 14's couple, error and `nonConformalProcessorCyclic` patches and `polyFaces` (mixerVessel's 8 processor meshes are identical to OpenFOAM 14's).
+- `vela createZones -parallel`: each processor mesh gets its own zones, as OpenFOAM 13/14 make them, for the zone generators that only look at local geometry; other generators are refused.
+- OpenFOAM 13/14 `vela refineMesh -parallel` keeps every refined cell on its parent cell's processor, over all of its zones' refinements (DTCHull's Allrun now runs end to end with only Vela).
+- OpenFOAM 13/14 `vela reconstructPar` rebuilds a missing complete mesh with its hexRef8 `cellLevel`, `pointLevel` and `level0Edge`, as OpenFOAM does.
+- OpenFOAM 13/14 `vela renumberMesh` renumbers the mesh's cell, face and point sets as OpenFOAM does (renumberSets); `vela decomposePar` and `vela topoSet` write OpenFOAM 13/14 sets as labelHashSets in OpenFOAM's table order.
+- OpenFOAM 14 `vela splitMeshRegions` writes OpenFOAM 14's log (region and interface tables, the steps for every region) and sets the interface patches' fields to `extrapolatedCalculated` with the cell values; `-parallel` now works on OpenFOAM 14 cases, which write no cellRegionAddressing.
+- OpenFOAM 14 warnings from function objects and `vela foamPostProcess` start "--> FOAM Warning:" as OpenFOAM 14's do, and OpenFOAM 14's `foamPostProcess` log names the function objects it constructs.

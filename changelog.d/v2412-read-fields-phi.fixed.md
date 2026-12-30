@@ -1,0 +1,1 @@
+- A `readFields` function object naming a field the solver already holds (such as `phi`, in the v2412 rhoSimpleFoam aerofoilNACA0012 tutorial) no longer stops the run; the field stays as it is, as in OpenFOAM.

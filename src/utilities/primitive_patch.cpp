@@ -370,8 +370,11 @@ std::vector<std::vector<label>> readLabelListListFile(const std::string& path) {
 
 namespace {
 template <class T, class Fmt>
-void appendInnerImpl(std::string& out, const std::vector<T>& v, Fmt fmt) {
+void appendInnerImpl(std::string& out, const std::vector<T>& v, Fmt fmt, bool v1912Layout = false) {
     const bool uniform = v.size() > 1 && std::all_of(v.begin(), v.end(), [&](const T& x) { return x == v[0]; });
+    // (OpenFOAM v1912 opens a multi-line list with a newline and ends it with
+    // one, so long inner lists stand between blank lines.)
+    if (v1912Layout && !uniform && v.size() > 10) out += "\n";
     out += std::to_string(v.size());
     if (uniform) {
         out += "{";
@@ -390,17 +393,17 @@ void appendInnerImpl(std::string& out, const std::vector<T>& v, Fmt fmt) {
             fmt(out, x);
             out += "\n";
         }
-        out += ")\n";
+        out += v1912Layout ? ")\n\n" : ")\n";
     }
 }
 }  // namespace
 
-void appendInnerList(std::string& out, const std::vector<label>& v) {
-    appendInnerImpl(out, v, [](std::string& o, label x) { o += std::to_string(x); });
+void appendInnerList(std::string& out, const std::vector<label>& v, bool v1912Layout) {
+    appendInnerImpl(out, v, [](std::string& o, label x) { o += std::to_string(x); }, v1912Layout);
 }
 
-void appendInnerList(std::string& out, const std::vector<double>& v, int precision) {
-    appendInnerImpl(out, v, [precision](std::string& o, double x) { io::appendScalar(o, x, precision); });
+void appendInnerList(std::string& out, const std::vector<double>& v, int precision, bool v1912Layout) {
+    appendInnerImpl(out, v, [precision](std::string& o, double x) { io::appendScalar(o, x, precision); }, v1912Layout);
 }
 
 }  // namespace vela::utilities

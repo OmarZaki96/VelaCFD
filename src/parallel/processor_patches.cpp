@@ -372,7 +372,8 @@ void ProcessorHalo::startBytes(const void* x, std::size_t bytesPerCell, unsigned
         deviceExchange(t);
         return;
     }
-    const bool direct = cudaAware() || std::string(mem::backendName()) == "cpu";
+    // (MPI may touch the buffers until finish(): VELA_DEVICE_CHECK stages them.)
+    const bool direct = cudaAware() || (std::string(mem::backendName()) == "cpu" && !mem::deviceCheckOn);
     const bool zeroCopy = !direct && zeroCopyStaging();
 
     const unsigned char* send = nullptr;
@@ -430,6 +431,7 @@ void ProcessorHalo::finish() const {
         detail::flushDeferredLaunches();
         VELA_CUDA_CHECK(cudaStreamWaitEvent(detail::currentStream(), side().done, 0));
         joinPending_ = false;
+        if (mem::hostVisibleArrays && !detail::capturing()) mem::synchronize();
     }
 #endif
     if (!pending_) return;

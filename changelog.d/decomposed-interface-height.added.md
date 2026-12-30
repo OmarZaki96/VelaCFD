@@ -1,0 +1,1 @@
+- The `interfaceHeight` function object (v2006 and later) runs in decomposed runs. Each processor samples its own part of the line, and the heights are reduced across processors. The `interfaceHeightV2412` gate also runs its case on 4 processors.

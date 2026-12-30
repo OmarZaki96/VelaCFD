@@ -1,0 +1,1 @@
+- The `sets` function object samples symmetric-tensor fields (`turbulenceProperties:R` read by `postProcess` or published by `turbulenceFields`), with OpenFOAM's point constraints of symmetry, symmetryPlane and wedge patches applied to the tensors in cellPoint interpolation. v2412 cases log the sets as v2412 does ("Sampled set:" with each set's writer).

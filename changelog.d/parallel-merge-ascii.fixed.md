@@ -1,0 +1,1 @@
+- `-parallel` utilities that merge the processor meshes (`refineMesh -parallel` when there is no undecomposed mesh, for example) no longer stop on reconstructParMesh's merge tolerance in ASCII cases with a low writePrecision: the merge is written in binary, and the case's own controlDict is restored before the utility runs.

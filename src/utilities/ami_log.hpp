@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "vela/io/dictionary.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 
@@ -24,7 +25,15 @@ void logAmiCreation(const PolyMesh& mesh, const MeshGeometry& geo, std::size_t i
 
 // Every cyclicAMI couple of the mesh (owner side first), as v2412 creates
 // them on the first evaluation of a field's coupled patches. cyclicPeriodicAMI
-// and cyclicACMI couples are refused for `utility`.
-void logAllAmiCreation(const PolyMesh& mesh, const MeshGeometry& geo, const std::string& utility);
+// couples (and cyclicAMI ones with a periodic patch) are refused for
+// `utility`. With `acmiOnly`, only the cyclicACMI couples (v2412 builds
+// their AMI when the polyMesh is constructed, e.g. in blockMesh).
+void logAllAmiCreation(const PolyMesh& mesh, const MeshGeometry& geo, const std::string& utility,
+                       bool acmiOnly = false);
+
+// The coupling entries of every patch (neighbourPatch, lowWeightCorrection,
+// requireMatch, nonOverlapPatch, periodicPatch, transform and its vectors)
+// from its boundary dictionary, `dicts` in the order of mesh.patches.
+void readPatchCouplings(PolyMesh& mesh, const std::vector<const io::Dictionary*>& dicts);
 
 }  // namespace vela::utilities

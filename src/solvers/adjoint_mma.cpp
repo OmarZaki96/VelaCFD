@@ -301,7 +301,8 @@ std::vector<scalar> Mma::gConstr(const Field& vars) const {
         const Field pI = p(cDerivs_[i], rho_[i + 1], x_);
         const Field qI = q(cDerivs_[i], rho_[i + 1], x_);
         scalar s = 0;
-        for (std::size_t k = 0; k < vars.size(); ++k) s += pI[k] / (upper_[k] - vars[k]) + qI[k] / (vars[k] - lower_[k]);
+        for (std::size_t k = 0; k < vars.size(); ++k)
+            s += pI[k] / (upper_[k] - vars[k]) + qI[k] / (vars[k] - lower_[k]);
         res[i] = gsum(s);
     }
     return res;
@@ -350,9 +351,9 @@ void Mma::computeNewtonDirection() {
         DLamdaY[i] = s_[i] / lamda_[i] + DYInv[i];
     }
     for (std::size_t l = 0; l < n; ++l)
-        DxInv[l] = scalar(1.) / (scalar(2) * pL[l] / pow3(upper_[l] - xNew_[l]) +
-                                 scalar(2) * qL[l] / pow3(xNew_[l] - lower_[l]) + ksi_[l] / (xNew_[l] - a_[l]) +
-                                 Eta_[l] / (b_[l] - xNew_[l]));
+        DxInv[l] = scalar(1.) /
+                   (scalar(2) * pL[l] / pow3(upper_[l] - xNew_[l]) + scalar(2) * qL[l] / pow3(xNew_[l] - lower_[l]) +
+                    ksi_[l] / (xNew_[l] - a_[l]) + Eta_[l] / (b_[l] - xNew_[l]));
     std::vector<Field> G(m, Field(n));
     for (std::size_t i = 0; i < m; ++i) {
         const Field tp = p(cDerivs_[i], rho_[i + 1], x_);

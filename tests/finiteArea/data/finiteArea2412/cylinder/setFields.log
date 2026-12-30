@@ -1,0 +1,20 @@
+Detected finite-area mesh
+Reading setFieldsDict
+
+Setting volume field default values
+Skip areaScalarField for finite-volume
+Setting area field default values
+    - set internal values of areaScalarField: h = 0.00013999999999999999
+
+Setting field region values
+
+    Adding faces with centres above plane at (0 0 0) with normal (1 0.20000000000000001 0)
+    Selected 4498 faces
+Skip areaScalarField for finite-volume
+Skip areaVectorField for finite-volume
+    Selected 1111/2000 area faces
+    - set internal values of areaScalarField: h = 0.00014999999999999999
+    - set internal values of areaVectorField: Us = (0.001 0 0)
+
+End
+

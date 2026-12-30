@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/linalg/ldu_addressing.hpp"
 
+#include <cstdint>
 #include <algorithm>
 #include <atomic>
 #include <deque>
@@ -76,6 +77,7 @@ void LduAddressing::upload() {
 }
 
 void LduAddressing::build() {
+    const mem::MemOwner memOwner_("addressing");
     if (hLower_.size() != hUpper_.size()) {
         throw std::invalid_argument("LduAddressing: lower/upper size mismatch");
     }
@@ -251,9 +253,45 @@ namespace {
 // rows alone, so an equal structure takes the same one. Bounded by entries
 // and by cells, so that it holds about one GAMG hierarchy of the largest
 // system.
+// A colouring depends on the row structure (offsets, columns) and, for its
+// DILU split, on which entries are interface entries. The cache keys on two
+// independent 64-bit hashes of exactly that instead of copies of the
+// addressing (which cost as much memory as the addressing itself).
+struct ColoringKey {
+    label nCells = 0, nFaces = 0, nEntries = 0;
+    std::uint64_t h1 = 0, h2 = 0;
+    bool operator==(const ColoringKey& o) const {
+        return nCells == o.nCells && nFaces == o.nFaces && nEntries == o.nEntries && h1 == o.h1 && h2 == o.h2;
+    }
+};
+inline std::uint64_t mixWord(std::uint64_t h, std::uint64_t v, std::uint64_t k) {
+    h ^= (v + k) * 0x9E3779B97F4A7C15ull;
+    h = (h ^ (h >> 31)) * 0xBF58476D1CE4E5B9ull;
+    return h ^ (h >> 29);
+}
+ColoringKey coloringKey(label nCells, label nFaces, const std::vector<label>& offsets, const std::vector<label>& cols,
+                        const std::vector<label>& entries) {
+    ColoringKey key;
+    key.nCells = nCells;
+    key.nFaces = nFaces;
+    key.nEntries = static_cast<label>(cols.size());
+    std::uint64_t h1 = 0x243F6A8885A308D3ull, h2 = 0x13198A2E03707344ull;
+    for (const label v : offsets) {
+        h1 = mixWord(h1, static_cast<std::uint32_t>(v), 0x1ull);
+        h2 = mixWord(h2, static_cast<std::uint32_t>(v), 0xA4093822299F31D0ull);
+    }
+    for (std::size_t q = 0; q < cols.size(); ++q) {
+        const std::uint64_t v = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(cols[q])) << 1) |
+                                (entries[q] >= nFaces ? 1u : 0u);
+        h1 = mixWord(h1, v, 0x2ull);
+        h2 = mixWord(h2, v, 0x082EFA98EC4E6C89ull);
+    }
+    key.h1 = h1;
+    key.h2 = h2;
+    return key;
+}
 struct ColoringCacheEntry {
-    label nCells = 0, nFaces = 0;
-    std::vector<label> offsets, cols, entries;
+    ColoringKey key;
     std::shared_ptr<const Coloring> coloring;
 };
 std::deque<ColoringCacheEntry>& coloringCache() {
@@ -264,11 +302,12 @@ constexpr std::size_t coloringCacheEntries = 24;
 }  // namespace
 
 const Coloring& LduAddressing::coloring() const {
+    const mem::MemOwner memOwner_("colourings");
     if (coloring_) return *coloring_;
     auto& cache = coloringCache();
+    const ColoringKey key = coloringKey(nCells_, nFaces_, hRowOffsets_, hRowCols_, hRowEntries_);
     for (auto it = cache.begin(); it != cache.end(); ++it) {
-        if (it->nCells == nCells_ && it->nFaces == nFaces_ && it->offsets == hRowOffsets_ && it->cols == hRowCols_ &&
-            it->entries == hRowEntries_) {
+        if (it->key == key) {
             coloring_ = it->coloring;
             if (it != cache.begin()) {
                 ColoringCacheEntry e = std::move(*it);
@@ -323,46 +362,33 @@ const Coloring& LduAddressing::coloring() const {
             }
         }
         std::vector<label> ellCols(nEll, 0);
-        std::vector<char> filled(nEll, 0);
         for (label p = 0; p < nCells_; ++p) {
             const label c = cells[p];
             for (label e = 0; e < len[p]; ++e) {
                 const label q = start[p] + e * S;
                 ellCols[q] = hRowCols_[hRowOffsets_[c] + e];
-                filled[q] = 1;
             }
         }
         col->nEll = nEll;
         col->ellStart.assign(start);
         col->ellLen.assign(len);
         col->ellCols.assign(ellCols);
-        std::vector<label> position(nCells_);
-        for (label p = 0; p < nCells_; ++p) position[cells[p]] = p;
-        for (label q = 0; q < nEll; ++q) {
-            if (filled[q] && ellCols[q] < nCells_) ellCols[q] = position[ellCols[q]];
-        }
-        col->position.assign(position);
-        col->ellPosCols.assign(ellCols);
         coloring_ = std::move(col);
     }
     ColoringCacheEntry e;
-    e.nCells = nCells_;
-    e.nFaces = nFaces_;
-    e.offsets = hRowOffsets_;
-    e.cols = hRowCols_;
-    e.entries = hRowEntries_;
+    e.key = key;
     e.coloring = coloring_;
     cache.push_front(std::move(e));
     // At most coloringCacheEntries, and about three times the cells of the
     // largest system (a hierarchy holds about twice its finest level).
     label maxCells = 0;
-    for (const auto& c : cache) maxCells = std::max(maxCells, c.nCells);
+    for (const auto& c : cache) maxCells = std::max(maxCells, c.key.nCells);
     std::size_t total = 0;
     std::size_t keep = 0;
     for (const auto& c : cache) {
-        if (keep >= coloringCacheEntries || total + static_cast<std::size_t>(c.nCells) > 3 * static_cast<std::size_t>(maxCells))
+        if (keep >= coloringCacheEntries || total + static_cast<std::size_t>(c.key.nCells) > 3 * static_cast<std::size_t>(maxCells))
             break;
-        total += static_cast<std::size_t>(c.nCells);
+        total += static_cast<std::size_t>(c.key.nCells);
         ++keep;
     }
     cache.resize(std::max<std::size_t>(keep, 1));
@@ -449,7 +475,34 @@ bool LduAddressing::numberingScattered() const {
     return scattered_ == 1;
 }
 
+const Coloring& LduAddressing::positionColoring() const {
+    const mem::MemOwner memOwner_("colourings");
+    const Coloring& col = coloring();
+    static std::mutex m;
+    std::lock_guard<std::mutex> lock(m);
+    if (col.positionBuilt) return col;
+    constexpr label S = Coloring::ellSlice;
+    const std::vector<label> cells = col.cells.toHost();
+    const std::vector<label> start = col.ellStart.toHost();
+    const std::vector<label> len = col.ellLen.toHost();
+    std::vector<label> ellCols = col.ellCols.toHost();
+    std::vector<label> position(nCells_);
+    for (label p = 0; p < nCells_; ++p) position[cells[p]] = p;
+    // The filled elements (not padding): entry e < len[p] of position p.
+    for (label p = 0; p < nCells_; ++p) {
+        for (label e = 0; e < len[p]; ++e) {
+            const label q = start[p] + e * S;
+            if (ellCols[q] < nCells_) ellCols[q] = position[ellCols[q]];
+        }
+    }
+    col.position.assign(position);
+    col.ellPosCols.assign(ellCols);
+    col.positionBuilt = true;
+    return col;
+}
+
 const Coloring& LduAddressing::diluColoring() const {
+    const mem::MemOwner memOwner_("colourings");
     const Coloring& col = coloring();
     static std::mutex m;
     std::lock_guard<std::mutex> lock(m);

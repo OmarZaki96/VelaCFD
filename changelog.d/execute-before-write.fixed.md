@@ -1,0 +1,1 @@
+- Function objects in OpenFOAM v1912/v2412 cases execute before writing when their write control fires on a step their execute control does not, as OpenFOAM's timeControl does (vortexShed's Curle tables now get a row every step).

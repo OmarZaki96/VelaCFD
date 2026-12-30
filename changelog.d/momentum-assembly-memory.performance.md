@@ -1,0 +1,2 @@
+- The incompressible solvers' momentum assembly holds less memory at its peak. The non-orthogonal correction of the stress Laplacian is no longer kept on the momentum matrix, which matches OpenFOAM for fields that are not fluxRequired. The stress tensor field is freed as soon as its divergence is formed. Results are unchanged.
+- The momentum equation's Laplacian forms its discarded non-orthogonal flux correction in the correction's own array, saving one face vector per face at the momentum assembly (about 4% of the peak on motorBike). Results are unchanged.

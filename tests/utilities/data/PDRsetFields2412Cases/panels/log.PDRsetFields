@@ -1,0 +1,52 @@
+Create time
+
+Reading PDRsetFieldsDict
+
+No outer region
+Reading obstacle files
+    file: obstacles0
+Blowoff pressure (12) too high for blowoff type 2
+Warning: 0 obstacles outside domain, 3 obstacles partly outside domain
+Number of obstacles: 6 (0 cylinders)
+Wrote 4 obstacles (VTK) to "CASE/VTK/Obstacles"
+    block/cylinder intersections
+    block/block intersections
+    triple intersections
+Apply blockage
+    negative blocks: 6
+    positive blocks: 6
+
+Volume blockage: 1
+Total drag:  (9.7320744 10.081968 3.9871672)
+Total count: 21.120923
+Total area blockage: (45.794162 15.118239 21.257143)
+Total surface area: 17.8
+Create polyMesh for time = 0
+
+Mesh
+  nPoints:1536  nCells:1155  nFaces:3812
+PDRblock
+  nPoints:1536  nCells:1155  nFaces:3812
+  min-edge:0.33333333
+Classifying ijk indexing... 
+Calculating fields
+Number of patches: 8
+Writing field files
+
+     6 blocks and 0 cylinders/diagonal blocks
+     0 intersections amongst blocks
+     0 intersections between blocks and cyl/beams
+     0/3 triple intersections
+Volume of obstacles read in: 1, volume of intersections: 0
+
+After corrections:
+
+Volume blockage: 209
+Total drag:  (50.480732 22.153059 10.902234)
+Total count: 1155
+Total area blockage: (45.794162 15.118239 21.257143)
+Total surface area: 129.36867
+
+
+End
+

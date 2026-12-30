@@ -1,0 +1,1 @@
+- `flowRateInletVelocity` with an OpenFOAM 13 `profile` runs in decomposed cases: the wall distance over the patch is computed on the whole patch (with each processor's wall edges, as OpenFOAM syncs them) and normalised by the patch's global maximum; the face centres now use the solver's face numbering.

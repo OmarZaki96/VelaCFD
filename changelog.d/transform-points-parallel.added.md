@@ -1,0 +1,1 @@
+- `transformPoints -parallel` for v2412 and OpenFOAM 13/14 cases: each processor's points (and, with `-rotateFields`, fields) are transformed as OpenFOAM's decomposed run does, processor patches writing the cells next to them (`-recentre` and `-auto-centre` are refused in parallel).

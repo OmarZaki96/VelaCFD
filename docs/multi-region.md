@@ -71,6 +71,11 @@ A fluid region takes one step of the buoyant solver on its own mesh:
   pressure level for `dpdt` is taken at the first pressure corrector, so
   `dpdt` is zero in the first energy equation.
 
+`frozenFlow yes` in a fluid region's `SIMPLE`/`PIMPLE` dictionary (v1912
+and v2412) makes that region solve only its energy equation: its velocity,
+pressure, density and turbulence stay as they are. It is refused with
+`useImplicit` coupled walls.
+
 A solid region:
 
 - steady: `-laplacian(betav*alpha, h) = fvOptions(rho, h)`;
@@ -81,7 +86,9 @@ A solid region:
 - the equation is relaxed with `relaxationFactors/equations/h` (`hFinal`
   on the final outer corrector, unrelaxed when absent), constrained by the
   options, solved, and the options correct `h`;
-- `nNonOrthogonalCorrectors` from the region's `SIMPLE`/`PIMPLE` dictionary;
+- `nNonOrthogonalCorrectors` from the region's `SIMPLE`/`PIMPLE` dictionary
+  (v2412's transient `chtMultiRegionFoam` reads it but solves a solid once,
+  and so does VelaCFD for v2412 cases);
 - then `T` from `h` and the `Min/max T` line.
 
 `alpha = kappa/Cp`; `betav` is the region's `betavSolid` field when the
@@ -415,6 +422,15 @@ time step, when the energy equation is first assembled (not at the
 start), by `-Q dt/(mass Cp)` with `Q` the sum of `kappa snGrad(T)` times
 the face areas over the patch, and the patch is then a fixed value. A
 restart takes the wall temperature from `value`.
+
+Known difference: a steady (`chtMultiRegionSimpleFoam`) case with
+`useImplicit` coupled walls, restarted from a written time, does not take
+the same first iterations as OpenFOAM v2412's restart. On cpuCabinet the
+solids warm 0.29 K instead of 0.51 K in the first restarted iteration. The
+gap fades as the iterations go on (2e-5 relative after five) and the
+converged steady state is the same. Transient `useImplicit` cases
+(2DImplicitCyclic) and steady cases without `useImplicit` restart as
+OpenFOAM does.
 
 ## Validation
 

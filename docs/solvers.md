@@ -902,6 +902,14 @@ OpenFOAM or Vela): they are assembled into one mesh, the refinement is
 replayed onto it, and cells refined before the restart can be unrefined.
 Cell, face and point zones follow the refinement as in serial runs and
 are split between the processors as `decomposePar` splits them.
+Once the topology has changed in a run, the whole mesh, empty zone files
+and the hexRef8 data are written at every write time, on every processor
+(v1912 and v2412), with OpenFOAM's list forms and `refinementHistory` (a
+processor's: the clone of the whole mesh's history, compacted as
+OpenFOAM writes it). The faces and new points of a refined processor
+mesh are numbered differently from OpenFOAM's own processor meshes (the
+cells, their order and positions are the same), so the `meshWave` wall
+distance of a decomposed refined run is not v1912's numbering.
 Gates cavityRefineParallel (3 processors, refinement and unrefinement),
 cavityRefineParallelRestart, cavityRefineParallelFromVela,
 cellZoneRefineParallel, prismRefineZonesParallel and
@@ -1918,10 +1926,21 @@ turbulence models other than `kEpsilon`, `correctPhi`, `massFluxInterpolation`,
 and AMI patches on overset meshes.
 
 Decomposed runs (`-parallel`, after decomposePar) work with every overset
-solver. Each processor reads the undecomposed mesh next to the processor
-directories (`constant/polyMesh`) and decomposePar's `*ProcAddressing`
-files, gathers the moved points and builds the stencil on the whole mesh,
-so the cell types and weights are those of the serial run. Donors on other
+solver. With inverseDistance, trackingInverseDistance and leastSquares,
+each processor searches only its own cells plus one layer of neighbours
+from other processors: hole cutting, donor search, the hole and front walks
+and the stencil weights are computed per processor with exchanges between
+them, and the cell types and weights are those of the serial run. Where an
+acceptor's centre lies on a face shared by two donor candidates, OpenFOAM's
+face-cell walk order picks the donor; every processor replays that walk
+from a small summary of the candidate cells, so the choice is the same.
+Peak memory per processor is close to its share of the serial run (a
+460k-cell cylinder on 4 processors: 0.66 to 0.72 GB each, against 1.1 GB
+with the whole-mesh search). cellVolumeWeight cases, and any case with
+`VELA_OVERSET_WHOLE_MESH=1`, still read the undecomposed mesh next to the
+processor directories (`constant/polyMesh`) and decomposePar's
+`*ProcAddressing` files on every processor, gather the moved points and
+build the stencil on the whole mesh. Donors on other
 processors are exchanged before each interpolation, and they couple the
 matrix rows of their acceptors as one-sided processor interfaces (as
 OpenFOAM's stencil interfaces): a decomposed run matches the serial run to

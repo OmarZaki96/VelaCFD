@@ -1,0 +1,1 @@
+- Decomposed compressibleInterIsoFoam runs (OpenFOAM v2412, depthCharge3D): the isoAdvector stencil reaches across processor patches, as in interIsoFoam; results match v2412's own decomposed run. The phase-fraction log line now prints `Max(alpha) - 1` as v2412's compressibleInterIsoFoam does.

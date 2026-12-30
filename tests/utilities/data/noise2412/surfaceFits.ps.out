@@ -1,0 +1,30 @@
+Create time
+
+Reading noiseDict-surfaceFits
+
+Selecting noiseModel surfaceNoise
+    Frequency bounds:
+        lower: 25
+        upper: 10000
+       sample: auto
+    Weighting: dB
+    Write options:
+        writePrmsf: yes
+        writeSPL: yes
+        writePSD: yes
+        writePSDf: yes
+        writeOctaves: yes
+Selecting windowModel Hanning
+
+surfaceNoise
+    Pressure field name: pCurle
+    FFT write interval: 1
+    Averaging: area weighted
+
+Reading data file: "postProcessing/curleSurface/surface/surface.case"
+Windowing:
+    Total samples              : 11
+    Samples per window         : 4
+    Number of windows          : 4
+    Overlap size               : 2
+    Required number of samples : 10

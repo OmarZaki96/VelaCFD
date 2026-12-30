@@ -1,0 +1,1 @@
+- Utilities that rewrite fields (decomposePar, renumberMesh, transformPoints, ...) evaluate a `rotatingWallVelocity` patch without a `value`, as its constructor does (the wall velocity less its normal component), instead of refusing it (mixerVesselAMI). Gate `decomposePar2412` case ami.

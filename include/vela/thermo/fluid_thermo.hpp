@@ -775,6 +775,8 @@ struct ThermoSettings {
     // zoneProps (a cell in several zones: the last of them in the mesh's
     // zone order), filled from the case's cellZones.
     bool zoneMixture = false;
+    // OpenFOAM 14 zonalMixture rules (zones listed, no overlap, spanning).
+    bool zonalZones = false;
     std::vector<std::string> zoneNames;
     std::vector<ThermoProperties> zoneProps;
     std::vector<SymmTensor> zoneKappaTensor;  // constAnIso
@@ -860,6 +862,9 @@ public:
         return nullptr;
     }
     const io::FieldData& Tdata() const { return Tdata_; }
+    // The T file's patch entries, for solvers that write extra entries
+    // (OpenFOAM 14 coupledTemperature qrPrevious).
+    io::FieldData& TdataMutable() { return Tdata_; }
 
     // Multi-component mixtures (OpenFOAM basicSpecieMixture): mass
     // fractions, one per specie; empty for a pure mixture.

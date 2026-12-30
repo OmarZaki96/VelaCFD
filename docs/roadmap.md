@@ -141,7 +141,7 @@ the Windows zip again. The full list is in
 
 - **Correct answers first.** The model and boundary-condition audits for v2412,
   OpenFOAM 13 and OpenFOAM 14 keep finding settings that ran but gave a
-  different answer. These fixes go out as patch releases (0.11.x) as soon as they
+  different answer. These fixes go out in the next release as soon as they
   land. Each fix either matches OpenFOAM or refuses the setting by name.
 - **Newer-version tutorials.** Close the remaining v2412, OpenFOAM 13 and
   OpenFOAM 14 tutorial gaps that
@@ -158,6 +158,30 @@ the Windows zip again. The full list is in
   together once development settles, and benchmarks against OpenFOAM on
   all cores of a CPU node.
 - **Platforms:** a GPU (CUDA) build and MPI for Windows.
+
+## 1.0
+
+VelaCFD 1.0 means you can rely on it for real work: it gives OpenFOAM's
+answers, or says plainly what it can't do, and later 1.x releases won't
+break your cases. 1.0 ships when all of these hold:
+
+1. **Two releases in a row with no new silent wrong results.** A silent
+   wrong result is a case that ran without a warning and gave a different
+   answer from the OpenFOAM version it was written for. Each release's
+   record is in [silent-results.md](maintainers/silent-results.md).
+2. **The large pieces of work in progress have landed**, mainly adaptive
+   mesh refinement, parallel snappyHexMesh and lower memory use per cell.
+3. **The GPU build is checked as regularly as the CPU build.** Today CI
+   compiles the CUDA code on every change, and the OpenFOAM gates run on
+   real GPUs when started by hand. For 1.0 the gates run on a GPU on a
+   fixed schedule and before every release.
+4. **A full benchmark** of VelaCFD against OpenFOAM and the other GPU
+   solvers, on the same cases and hardware, is published.
+5. **Stable settings and commands.** What 1.x keeps working is listed in
+   [stability.md](stability.md), separately from what is experimental or
+   meant for debugging.
+
+Until then, 0.x releases keep coming as work lands.
 
 ## Release cadence
 

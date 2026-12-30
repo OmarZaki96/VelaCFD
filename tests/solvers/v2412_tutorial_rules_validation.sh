@@ -32,7 +32,8 @@
 # installs, has no v2412, so the fields are compared with what OpenFOAM
 # v2412 computed for the same cases, stored gzipped in
 # tests/solvers/data/v2412TutorialRules (internal fields, 17 digits). The
-# fields must agree within 1e-7 of their largest reference value.
+# fields must agree within 1e-9 of their largest reference value (the
+# largest difference is 4e-11, PDRFoam's).
 # Must-fail control: each case with a v1912 banner (v1912's rules) must
 # differ from the v2412 reference.
 #
@@ -52,7 +53,7 @@ mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/v2412TutorialRules"
 FIELDS="$HERE/compare_fields.py"
-TOL=1e-7
+TOL=1e-9
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-2}
 
 TUT=""

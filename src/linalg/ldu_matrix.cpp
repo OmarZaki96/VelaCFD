@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/linalg/ldu_matrix.hpp"
 
+#include <cstdlib>
 #include <stdexcept>
+#include <string>
 
 #include "vela/core/exec.hpp"
 #include "vela/linalg/vector_ops.hpp"
@@ -56,6 +58,7 @@ LduMatrixView LduMatrix::view() const {
 }
 
 void LduMatrix::cacheRowValues() const {
+    const mem::MemOwner memOwner_("sweep caches");
     if (rowValuesValid_) return;
     if (rowValues_.size() != addr_->nEntries()) rowValues_ = Array<scalar>(addr_->nEntries());
     LduMatrixView A = view();
@@ -67,9 +70,31 @@ void LduMatrix::cacheRowValues() const {
     rowValuesValid_ = true;
 }
 
+namespace {
+// Whether a smoothed matrix also keeps a row-ordered copy of its
+// coefficients next to the colour-ordered one. The row products then read
+// that copy instead of computing offDiag * weight per entry (rowCoeff, the
+// same value either way): about 2.5% of a CPU step on motorBike, but a
+// second copy of every smoothed matrix. GPU builds keep the one copy
+// (VELA_SWEEP_ROW_COPY=1 keeps both, to measure the difference).
+bool keepRowSweepCopy() {
+#if defined(VELA_ENABLE_CUDA)
+    static const bool keep = [] {
+        const char* e = std::getenv("VELA_SWEEP_ROW_COPY");
+        return e && std::string(e) == "1";
+    }();
+    return keep;
+#else
+    return true;
+#endif
+}
+}  // namespace
+
 void LduMatrix::cacheSweepValues() const {
+    const mem::MemOwner memOwner_("sweep caches");
+    const bool keepRow = keepRowSweepCopy();
     if (ellValuesValid_) {
-        cacheRowValues();
+        if (keepRow) cacheRowValues();
         return;
     }
     const Coloring& col = addr_->coloring();
@@ -91,6 +116,22 @@ void LduMatrix::cacheSweepValues() const {
                 label q = es[p];
                 const label len = el[p];
                 for (label e = 0; e < len; ++e, q += Coloring::ellSlice) ev[q] = rv[k0 + e];
+            });
+        ellValuesValid_ = true;
+        return;
+    }
+    if (!keepRow) {
+        // Only the colour-ordered copy (see keepRowSweepCopy).
+        const LduMatrixView A = view();  // rowValues not valid: raw coefficients
+        const label* cells = col.cells.data();
+        const label* es = col.ellStart.data();
+        const label* el = col.ellLen.data();
+        parallel_for(
+            A.addr.nCells, VELA_LAMBDA(label p) {
+                const label k0 = A.addr.rowOffsets[cells[p]];
+                label q = es[p];
+                const label len = el[p];
+                for (label e = 0; e < len; ++e, q += Coloring::ellSlice) ev[q] = A.rowCoeff(k0 + e);
             });
         ellValuesValid_ = true;
         return;

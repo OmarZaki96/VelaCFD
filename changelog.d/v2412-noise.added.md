@@ -1,0 +1,1 @@
+- `vela noise` follows OpenFOAM v2412 in v2412 cases: its log form, `surfaceNoise` reading the EnSight case up to the window check, and `-parallel`, so the vortexShed tutorial's noise steps stop as v2412's do.

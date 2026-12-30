@@ -1,0 +1,1 @@
+- v2412 overset runs with a `leastSquares` gradient or a cell-limited gradient now match v2412: on the overset patch both take zero as the neighbour value (what v2412's overset condition gives), where Vela used the cell value.

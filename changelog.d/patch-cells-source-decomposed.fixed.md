@@ -1,0 +1,1 @@
+- v2412/v2606 `patchCellsSource` (with `speciesSorption` and `enthalpySorption` walls) put its source on the wrong cells in decomposed runs, so the result was silently wrong (the groundAbsorption tutorial was 4e-6 off in CH4 and 2e-4 K off in T on 2 processors). It now uses the boundary face's own cell. Serial runs were not affected. The sorption gate has a 2-processor case.

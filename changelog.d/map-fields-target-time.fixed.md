@@ -1,0 +1,1 @@
+- `vela mapFields` maps onto the target's `startTime` when its time directory does not exist yet (reading the target fields from the latest earlier time, as OpenFOAM does), instead of the closest existing time: the v1912 icoFoam cavity tutorial's cavityGrade step now matches OpenFOAM.
