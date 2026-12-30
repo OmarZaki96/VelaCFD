@@ -964,6 +964,7 @@ std::vector<std::string> availableTypes() {
                                   "rhoSpecieReactionRates",
                                   "runTimeControl",
                                   "scalarTransport",
+                                  "phaseScalarTransport",
                                   "electricPotential",
                                   "graphFunctionObject",
                                   "foamReport",
@@ -998,6 +999,7 @@ std::vector<std::string> availableTypes() {
                                   "turbulenceFields",
                                   "uniform (OpenFOAM 13)",
                                   "valueAverage",
+                                  "binField",
                                   "volFieldValue",
                                   "vorticity",
                                   "vtkCloud",
@@ -1051,6 +1053,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "vtkWrite") return std::make_unique<VtkWrite>(host, name, dict);
     if (type == "setFlow") return std::make_unique<SetFlow>(host, name, dict);
     if (type == "valueAverage") return std::make_unique<ValueAverage>(host, name, dict);
+    if (type == "binField") return std::make_unique<BinField>(host, name, dict);
     if (type == "writeDictionary") return std::make_unique<WriteDictionary>(host, name, dict);
     if (type == "heatTransferCoeff") return std::make_unique<HeatTransferCoeff>(host, name, dict);
     if (type == "multiphaseInterHtcModel") return std::make_unique<HeatTransferCoeff>(host, name, dict, true);
@@ -1073,6 +1076,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "multiply")
         return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::multiply);
     if (type == "bXiProgress") return std::make_unique<BXiProgress13>(host, name, dict);
+    if (type == "heatFlux" && io::foundationDialect()) return std::make_unique<HeatFlux13>(host, name, dict);
     if (type == "specieFlux" || type == "specieAdvectiveFlux" || type == "specieDiffusiveFlux")
         return std::make_unique<SpecieFlux13>(host, name, dict, type);
     if (type == "extractEulerianParticles") return std::make_unique<ExtractEulerianParticles>(host, name, dict);
@@ -1131,6 +1135,8 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
         return std::make_unique<MultiValveEngineState13>(host, name, dict);
     if (type == "forceCoeffs") return std::make_unique<Forces>(host, name, dict, true);
     if (type == "scalarTransport") return std::make_unique<ScalarTransport>(host, name, dict);
+    if (type == "phaseScalarTransport" && io::foundationDialect())
+        return std::make_unique<PhaseScalarTransport>(host, name, dict);
     if (type == "electricPotential") return std::make_unique<ElectricPotential>(host, name, dict);
     if (type == "graphFunctionObject") return std::make_unique<GraphFunctionObject>(host, name, dict);
     if (type == "foamReport") return std::make_unique<FoamReport>(host, name, dict);

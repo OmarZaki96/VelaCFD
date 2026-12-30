@@ -1,0 +1,1 @@
+- `vela decomposePar` on OpenFOAM v2412 cases writes `scale`, `sine`, `cosine`, `square` and ramp Function1 entries (for example in `uniformFixedValue`) in v2412's written form, nested ones included, instead of refusing them. This lets the v2412 potentialFreeSurfaceFoam oscillatingBox tutorial run decomposed.

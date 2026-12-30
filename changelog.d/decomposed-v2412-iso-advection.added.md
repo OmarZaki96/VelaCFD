@@ -1,0 +1,2 @@
+- OpenFOAM v2412 `compressibleInterIsoFoam` and `interIsoFoam` (isoAlpha and gradAlpha reconstruction) now run on decomposed meshes. The gradAlpha point stencil reaches cells on other processors, the flux bounding is synced across processor faces as in v2412, and the lagged mixture viscosity is used in parallel too. The v2412 depthCharge2D/3D, notchedDiscInSolidBodyRotation and sphereInReversedVortexFlow tutorials match OpenFOAM v2412's own 2-processor runs. plicRDF on decomposed meshes is still refused.
+- The `setFlow` function object accepts processor patches.

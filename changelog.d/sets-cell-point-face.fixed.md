@@ -1,0 +1,1 @@
+- `sets` with `interpolationScheme cellPointFace` (OpenFOAM v1912 and v2412) now interpolate as OpenFOAM does on uniform and cloud sets, instead of taking the cell value. This fixes v2412 simpleCar's sampled pressure, which was 6e-4 off and now matches to 2e-14. Other set types still use cellPoint and say so in a notice.

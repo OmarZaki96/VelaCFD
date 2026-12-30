@@ -1,0 +1,1 @@
+- OpenFOAM 14 potentialFoam tutorials (potentialFoam/pitzDaily and cylinder) now match OpenFOAM 14: `#includeFunc streamFunction` and `foamPostProcess -func streamFunction` work without OpenFOAM's configuration files, and coded function objects can look a patch up with `mesh().boundary().findIndex(name)`.

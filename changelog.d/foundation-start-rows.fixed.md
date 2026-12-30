@@ -1,0 +1,4 @@
+- OpenFOAM 13/14 cases: `surfaceFieldValue`, `volFieldValue`, `residuals`, `probes`, `sets`, `heatFlux` and `specieFlux` now also execute and write at the start time, as OpenFOAM 13/14 do (`executeAtStart` defaults to on there), so their `.dat` files get the same first row.
+- Residual logs record tensor solves (such as the Maxwell model's `sigma`) under their own field name instead of `U`.
+- OpenFOAM 13/14's `#ifeq (<a> <b>)` and `#if (<switch>)` with the operands in parentheses were always read as false, so cases such as OpenFOAM 14's `incompressibleFluid/cylinder` silently took the `#else` branch. Both forms are now read.
+- OpenFOAM 14's `semiPermeableBaffleMassFraction` keeps a `neighbourPatch` entry that OpenFOAM 14 does not read; it no longer gives an unread notice.

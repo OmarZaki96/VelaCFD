@@ -353,19 +353,18 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
                 if (abl) {
                     // OpenFOAM 13's atmBoundaryLayerInlet* with the layer's
                     // parameters and OpenFOAM 14's profile (velaOpenFOAM14).
-                    fs::path props =
-                        fs::path(path).parent_path().parent_path() / "constant" / "atmosphericBoundaryLayerProperties";
-                    // (a processor directory reads the case's constant, as
-                    // OpenFOAM does for constant files it does not decompose)
-                    if (!fs::exists(props) &&
-                        fs::path(path).parent_path().parent_path().filename().string().rfind("processor", 0) == 0)
-                        props = fs::path(path).parent_path().parent_path().parent_path() / "constant" /
-                                "atmosphericBoundaryLayerProperties";
+                    // OpenFOAM reads non-mesh constant files from the case's own
+                    // constant, also in a decomposed run (processorN has none).
+                    fs::path caseRoot = fs::path(path).parent_path().parent_path();
+                    if (!fs::exists(caseRoot / "constant" / "atmosphericBoundaryLayerProperties") &&
+                        fs::weakly_canonical(fs::absolute(caseRoot)).filename().string().rfind("processor", 0) == 0)
+                        caseRoot = fs::weakly_canonical(fs::absolute(caseRoot)).parent_path();
+                    const fs::path props = caseRoot / "constant" / "atmosphericBoundaryLayerProperties";
                     if (!fs::exists(props))
                         refuse("fieldFunction",
                                ctx + ": boundaryField/" + k + ": " + pType + " needs " + props.string());
                     ParseOptions po;
-                    po.caseDir = fs::path(path).parent_path().parent_path().string();
+                    po.caseDir = caseRoot.string();
                     const Dictionary ablDict = readDictionary(props.string(), po);
                     for (const char* key :
                          {"flowDir", "zDir", "Uref", "Zref", "kappa", "Cmu", "Ulower", "kLower", "epsilonLower"})
@@ -683,7 +682,26 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
                 s += "        value           " +
                      fieldValueText(p.value, p.valueUniform, f.nComponents, f.className, opts) + ";\n";
             }
-            if (!p.trailing.empty()) writeDictionary(s, p.trailing, 8, opts);
+            if (!p.trailing.empty()) {
+                std::string text;
+                writeDictionary(text, p.trailing, 8, opts);
+                // As above: a sub-dictionary that starts with its type is
+                // written with a padded keyword (OpenFOAM 14's `h`).
+                if (foundationDialect())
+                    for (const Entry* e : p.trailing.entries()) {
+                        if (!e->isDict() || e->dict().entries().empty() ||
+                            e->dict().entries().front()->keyword() != "type")
+                            continue;
+                        const std::string& kw = e->keyword();
+                        const std::string from = "        " + kw + "\n        {\n";
+                        const std::size_t at = text.find(from);
+                        if (at == std::string::npos) continue;
+                        text.replace(
+                            at, from.size(),
+                            "        " + kw + std::string(kw.size() < 15 ? 16 - kw.size() : 1, ' ') + "\n        {\n");
+                    }
+                s += text;
+            }
             s += "    }\n";
         }
     } else {

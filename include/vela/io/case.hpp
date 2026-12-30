@@ -67,6 +67,9 @@ std::vector<TimeDir> listTimes(const std::string& caseDir);
 // Directory to start from according to controlDict startFrom, or the one
 // set by setStartTimeOverride (post-processing of existing times).
 TimeDir startTimeDir(const std::string& caseDir, const ControlDict& control);
+// Solver runs: startFrom startTime with no directory of that time is an
+// error, as in OpenFOAM (utilities keep using the closest time).
+void setRequireStartTime(bool require);
 // Makes startTimeDir return the time directory `name` (empty: no override).
 void setStartTimeOverride(const std::string& name);
 
@@ -94,6 +97,8 @@ void setFoundationLegacy(bool on);
 // (v1912-like) equations (rhoPorousSimpleFoam, ...): the case is read in
 // the Foundation dialect, but the solver forms are not the modules'.
 void setFoundationLibraryOnly(bool on);
+// Whether setFoundationLibraryOnly is on (an OpenFOAM 14 legacy application).
+bool foundationLibraryOnly();
 bool foundationLegacy();
 // OpenFOAM Foundation libraries (boundary conditions, models) apply: a
 // Foundation case run by its solver module or by a legacy application.

@@ -407,6 +407,7 @@ public:
     const fv::surfaceScalarField& phi() const { return *phi_; }
     const fv::FvContext& context() const { return *ctx_; }
     const RunTime& runTime() const { return *time_; }
+    bool hasRunTime() const { return time_ != nullptr; }
     const models::IncompressibleMomentumTransport& turbulence() const { return *turbulence_; }
     const fv::FvOptions& fvOptions() const { return *fvOptions_; }
     const fv::MRFZoneList& mrf() const { return *mrf_; }
@@ -898,6 +899,7 @@ protected:
     // The specie diffusivity DEff of a multi-component mixture (the
     // thermophysical transport's, the same for every specie); null without.
     virtual std::unique_ptr<fv::volScalarField> speciesDiffusivityField() const { return nullptr; }
+    virtual std::unique_ptr<fv::surfaceScalarField> heatFluxField() const { return nullptr; }
     // Lagrangian clouds for function objects (particle solvers).
     virtual std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const { return {}; }
     // -postProcess: reads the solver's other fields of time `t` (after p, U,
@@ -979,6 +981,8 @@ protected:
     std::vector<std::unique_ptr<functionObjects::PatchForces>> bodyForces_;
     // Patch forces of sixDoFRigidBodyDisplacement point conditions, by patch.
     std::map<label, std::unique_ptr<functionObjects::PatchForces>> bcForces_;
+    // Forces on sets of patches for fvOptions (OpenFOAM 14 propellerDisk).
+    std::map<std::string, std::unique_ptr<functionObjects::PatchForces>> optionForces_;
     void moveBodies(bool firstIter);
     // The body motion's new points (it is made on the first call).
     std::vector<Vec3> bodyPoints(const fv::MeshMotion& motion, bool firstIter);
@@ -992,7 +996,7 @@ protected:
     void writeBodyState() const;
     std::unique_ptr<PolyMesh> movedMesh_;  // the mesh at the current points
     MappedWallVelocityFn mappedWallVelocity_;
-    std::vector<Vec3> meshPoints0_;        // the points of constant/polyMesh
+    std::vector<Vec3> meshPoints0_;  // the points of constant/polyMesh
     // Decomposed runs: the couplings of a (moved) mesh, processor and split
     // AMI patches included, and the AMI halo of its split AMI weights.
     std::function<Couplings(const PolyMesh&, std::shared_ptr<const parallel::AmiHalo>*, label*)> decomposedCouplings_;
@@ -1011,8 +1015,8 @@ protected:
     std::shared_ptr<const io::Dictionary> moveUpdateZones_;
     bool moveUpdateZonesRead_ = false;
     void checkMoveUpdateZones();
-    Array<Vec3> UfOldOld_;               // and the level before (backward ddt)
-    int nOldUf_ = 0;                     // old levels of Uf stored (0..2)
+    Array<Vec3> UfOldOld_;  // and the level before (backward ddt)
+    int nOldUf_ = 0;        // old levels of Uf stored (0..2)
     // The compressible solvers keep the face momentum rhoUf in Uf_ (created
     // by the solver once rho exists, written as rhoUf).
     bool momentumUf_ = false;

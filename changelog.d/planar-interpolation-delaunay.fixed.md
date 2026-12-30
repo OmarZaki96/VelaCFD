@@ -1,0 +1,1 @@
+- Planar interpolation (`timeVaryingMappedFixedValue`, turbulent inflow, `externalFileSource`) now builds the same triangulation as OpenFOAM's GEOMPACK routine, with its tolerances for nearly collinear points, and normalises its frame as OpenFOAM does (squared distances in v2412). Samples on regular grids could pick different triangles and give interpolated values about 1e-7 off.

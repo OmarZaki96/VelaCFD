@@ -1,0 +1,1 @@
+- Layer addition now starts when the thickest layer-cell edge passes `maxLayerThickness`, and removal when the thinnest passes `minLayerThickness`, while the mean thickness moves that way, as OpenFOAM decides. It used the mean thickness for both, which gives the same answer only when the layer has one thickness.

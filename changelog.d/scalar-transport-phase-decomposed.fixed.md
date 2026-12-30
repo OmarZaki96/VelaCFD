@@ -1,0 +1,1 @@
+- The scalarTransport function object with a `phase` no longer corrupts memory in decomposed runs: it scaled its source matrix over the field's ghost cells too, which crashed interFoam angledDuct on 2 processors.

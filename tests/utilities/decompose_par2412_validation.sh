@@ -10,7 +10,7 @@
 # refinementHistory without a history, preserveFaceZones, simple, order
 # zyx, -cellDist, -region, a linked uniform/ directory, DebugSwitches,
 # ASCII and binary, a lagrangian cloud, a finite-area mesh on a wall with
-# area fields, an expression uniformValue); the meshes are made by `vela blockMesh` (and `vela
+# area fields, an expression uniformValue, scale, sine, square and ramp Function1s); the meshes are made by `vela blockMesh` (and `vela
 # makeFaMesh`).
 #
 # The log from "Create time" on (the decomposition time masked) and every
@@ -38,7 +38,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/decomposePar2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="cyclic zones region regions collated coded overset flux random ami expr"
+CASES="cyclic zones region regions collated coded overset flux random ami expr func1 timeMesh"
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/control" 2.51
@@ -185,6 +185,58 @@ t = t.replace(old, """    bottom
 """)
 open(sys.argv[1], "w").write(t)
 EOF
+
+# "func1": "cyclic" with U's front a uniformFixedValue scale (a sine scaled
+# by a linear ramp, the oscillatingBox tutorial's floatingObject) and T's
+# bottom a square wave scaled by a quarterSineRamp: each Function1 written
+# as "key type;" and keyCoeffs, nested ones too. U's bottom is a
+# rotatingWallVelocity without a value (the mixerVesselAMI tutorial's shaft):
+# the constructor evaluates it, omega a table read at the start time.
+cp -r "$WORK/cases/cyclic" "$WORK/cases/func1"
+python3 - "$WORK/cases/func1/0" << 'EOF'
+import sys
+for name, old, new in (
+        ("U", "front { type fixedValue; value uniform (1 0 0); }",
+         "front { type uniformFixedValue; uniformValue { type scale; value { type sine; frequency 1; "
+         "amplitude 0.025; scale (0 1 0); level (0 0 0); } scale { type linearRamp; duration 10; } } }"),
+        ("U", "bottom { type noSlip; }",
+         "bottom { type rotatingWallVelocity; origin (0.3 -0.2 0.1); axis (0.2 0.1 1); "
+         "omega table ((0 -5) (1 -7)); }"),
+        ("T", "    bottom { type fixedValue; value uniform 310; }",
+         "    bottom { type uniformFixedValue; uniformValue { type scale; scale { type quarterSineRamp; "
+         "start 0.5; duration 2; } value { type square; t0 0.25; mark 2; period 4; scale 20; level 300; } } }")):
+    p = sys.argv[1] + "/" + name
+    t = open(p).read()
+    assert old in t, (name, old)
+    open(p, "w").write(t.replace(old, new))
+EOF
+
+# "timeMesh": "cyclic" without its cloud and finite-area mesh, the mesh
+# also in 0/polyMesh (its points stretched in x, a cellSet in its sets), as
+# PDRMesh leaves a case: the processors get that mesh, in their 0/polyMesh.
+cp -r "$WORK/cases/cyclic" "$WORK/cases/timeMesh"
+rm -f "$WORK/cases/timeMesh/faMesh"
+cat > "$WORK/cases/timeMesh/post.py" << 'PYEOF'
+import os
+import re
+import shutil
+
+shutil.copytree("constant/polyMesh", "0/polyMesh")
+src = open("0/polyMesh/points").read()
+m = re.search(r"\n(\d+)\n\(\n", src)
+n = int(m.group(1))
+lines = src[m.end():].split("\n")
+pts = []
+for line in lines[:n]:
+    x, y, z = (float(v) for v in line.strip("()").split())
+    pts.append("(%.10g %.10g %.10g)" % (1.5 * x, y, z))
+head = src[:m.start()].replace('"constant/polyMesh"', '"0/polyMesh"')
+open("0/polyMesh/points", "w").write(head + "\n%d\n(\n" % n + "\n".join(pts) + "\n" + "\n".join(lines[n:]))
+os.makedirs("0/polyMesh/sets", exist_ok=True)
+open("0/polyMesh/sets/someCells", "w").write(
+    "FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       cellSet;\n"
+    "    location    \"0/polyMesh/sets\";\n    object      someCells;\n}\n\n5\n(\n0\n3\n7\n12\n20\n)\n")
+PYEOF
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     BLOCK=(blockMesh); DECOMPOSE=(decomposePar); FAMESH=(makeFaMesh)

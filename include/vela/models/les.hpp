@@ -32,12 +32,9 @@ struct IDDESDeltaFields {
 IDDESDeltaFields iddesDelta(const ModelContext& mc, const io::Dictionary& lesDict, const std::string& model);
 
 // smooth: the geometric delta raised so that neighbouring cells differ by at
-// most maxDeltaRatio (OpenFOAM smoothDelta's face-cell wave). Decomposed:
-// the wave crosses the processor patches (`procPatches`); `coupled`: other
-// coupled patches (cyclic, AMI), refused.
-std::vector<scalar> smoothDelta(const PolyMesh& mesh, bool coupled, const std::vector<scalar>& geometric,
-                                scalar maxDeltaRatio, const std::string& model,
-                                const std::vector<parallel::ProcessorPatch>* procPatches = nullptr);
+// most maxDeltaRatio (OpenFOAM smoothDelta's face-cell wave).
+std::vector<scalar> smoothDelta(const PolyMesh& mesh, const Couplings* couplings, const std::vector<scalar>& geometric,
+                                scalar maxDeltaRatio, const std::string& model);
 
 // vanDriest (OpenFOAM vanDriestDelta): min(geometric delta, kappa/Cdelta
 // (1 - exp(-y/(y* Aplus))) y), with y and the nearest wall's y* = nu/u_tau

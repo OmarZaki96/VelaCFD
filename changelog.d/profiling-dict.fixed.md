@@ -1,0 +1,1 @@
+- The ESI `profiling` sub-dictionary of system/controlDict, which only reports timings, no longer counts as an unread setting under `-strict`.

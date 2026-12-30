@@ -248,7 +248,7 @@ void Notices::scanUnread() {
 
 // ---- output -------------------------------------------------------------------------------
 
-std::size_t Notices::print(std::ostream& os, bool all) {
+std::size_t Notices::print(std::ostream& os, bool all, bool countHidden) {
     std::size_t n = 0, hiddenDefaults = 0, hiddenQuiet = 0;
     // Decomposed runs: rank 0 reports (the ranks read the same dictionaries).
     if (parallel::active() && !parallel::master()) {
@@ -274,7 +274,7 @@ std::size_t Notices::print(std::ostream& os, bool all) {
         emit();
         ++n;
     }
-    if (hiddenDefaults + hiddenQuiet > 0) {
+    if (countHidden && hiddenDefaults + hiddenQuiet > 0) {
         line << "--> VelaCFD notice: " << hiddenDefaults << " defaulted keyword(s) and " << hiddenQuiet
              << " unused entr" << (hiddenQuiet == 1 ? "y" : "ies")
              << " for fields or algorithms this run does not use; list them with -notices all\n";
@@ -294,13 +294,18 @@ void Notices::report(std::ostream& log) {
                                              "-strict turns these into errors");
 }
 
-void Notices::printSummary(std::ostream& os) const {
+void Notices::printSummary(std::ostream& os) {
+    // Notices raised later in the run (a solve repeated with another
+    // solver, say) would otherwise only be counted.
+    if (printed_ < notices_.size()) {
+        os << std::flush;
+        print(std::cerr, showAll_, false);
+    }
     std::size_t c[4] = {0, 0, 0, 0};
     for (const auto& x : notices_)
         if (!x.quiet) ++c[static_cast<int>(x.kind)];
     if (c[0] + c[1] + c[3] == 0) return;
-    os << "Notices: " << c[0] << " ignored, " << c[1] << " approximated, " << c[3]
-       << " unread (listed above, after setup and after the first iteration)\n";
+    os << "Notices: " << c[0] << " ignored, " << c[1] << " approximated, " << c[3] << " unread (listed above)\n";
 }
 
 std::size_t Notices::strictCount() const {

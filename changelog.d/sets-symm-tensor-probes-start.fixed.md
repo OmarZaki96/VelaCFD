@@ -1,0 +1,3 @@
+- `sets` function objects sample symmetric-tensor fields made by other function objects (`turbulenceFields` R/devReff), in their own raw file per set as OpenFOAM, with cell, cellPoint (OpenFOAM's symmetry/wedge point constraints on tensors) and cellPointFace interpolation (backwardFacingStep2D).
+- `interpolationScheme cellPointFace` on face, midPoint and midPointAndFace sets uses the face each sample lies on, as OpenFOAM (it fell back to cellPoint).
+- `probes`/`patchProbes` open the file of every field that exists at the start under the start time with its header, as OpenFOAM v1912/v2412, even when no row is written (timeStart after the run, vortexShed); with an empty `probeLocations` nothing more is written.

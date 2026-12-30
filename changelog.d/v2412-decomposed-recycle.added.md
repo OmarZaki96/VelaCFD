@@ -1,0 +1,1 @@
+- `recycleInteraction` runs decomposed: each processor draws its recycled parcels' inlet area fractions from its own random stream and sends them to the processor that owns that part of the inlet patch, as OpenFOAM v2412 does. Parcels that reach a recycle patch while moving between processors are no longer lost. Matches v2412's 2-processor run.

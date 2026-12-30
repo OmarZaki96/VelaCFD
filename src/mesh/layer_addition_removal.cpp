@@ -10,6 +10,7 @@
 #include <stdexcept>
 
 #include "vela/io/notices.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela {
 
@@ -22,7 +23,12 @@ struct Layer {
     std::vector<label> cells;   // per zone face: its layer cell
     std::vector<label> points;  // the zone's points, in v1912's order
     std::vector<label> pairs;   // per zone point: the layer-cell edge's other end
-    scalar minT = 0, maxT = 0, avgT = 0;
+    // The layer thickness as OpenFOAM measures it (thicknessFromVolume
+    // false): over every layer cell, each of its edges with one end on the
+    // zone (an edge shared by two layer cells counts twice).
+    scalar minT = 0, maxT = 0, sumT = 0;
+    long long nT = 0;
+    bool touchesProcessor = false;  // a zone or layer-cell face on a processor patch
 };
 
 struct Adjacency {
@@ -34,6 +40,12 @@ struct Adjacency {
         }
     }
 };
+
+bool onProcessor(const PolyMesh& m, label f) {
+    if (f < m.nInternalFaces()) return false;
+    const label p = m.whichPatch(f);
+    return p >= 0 && m.patches[static_cast<std::size_t>(p)].type == "processor";
+}
 
 std::vector<label> facePoints(const PolyMesh& m, label f) { return {m.face(f), m.face(f) + m.faceSize(f)}; }
 
@@ -85,21 +97,34 @@ Layer findLayer(const PolyMesh& m, const io::Zone& z, const Adjacency& adj) {
             }
         }
     }
-    scalar sum = 0;
-    L.minT = std::numeric_limits<scalar>::max();
-    L.maxT = 0;
     for (std::size_t k = 0; k < L.points.size(); ++k) {
         if (L.pairs[k] < 0) {
             throw std::runtime_error("layerAdditionRemoval: faceZone " + z.name + ": point " +
                                      std::to_string(L.points[k]) + " has no layer edge");
         }
-        const scalar t =
-            mag(m.points[static_cast<std::size_t>(L.pairs[k])] - m.points[static_cast<std::size_t>(L.points[k])]);
-        sum += t;
-        L.minT = std::min(L.minT, t);
-        L.maxT = std::max(L.maxT, t);
     }
-    L.avgT = L.points.empty() ? scalar(0) : sum / static_cast<scalar>(L.points.size());
+    L.minT = std::numeric_limits<scalar>::max();
+    L.maxT = 0;
+    const std::set<label> zonePoints(L.points.begin(), L.points.end());
+    for (std::size_t i = 0; i < L.cells.size(); ++i) {
+        std::set<std::pair<label, label>> edges;
+        for (label g : adj.cellFaces[static_cast<std::size_t>(L.cells[i])]) {
+            if (onProcessor(m, g)) L.touchesProcessor = true;
+            const std::vector<label> v = facePoints(m, g);
+            for (std::size_t k = 0; k < v.size(); ++k) {
+                const label a = v[k], b = v[(k + 1) % v.size()];
+                if ((zonePoints.count(a) != 0) == (zonePoints.count(b) != 0)) continue;
+                if (!edges.insert({std::min(a, b), std::max(a, b)}).second) continue;
+                const scalar t = mag(m.points[static_cast<std::size_t>(b)] - m.points[static_cast<std::size_t>(a)]);
+                L.sumT += t;
+                ++L.nT;
+                L.minT = std::min(L.minT, t);
+                L.maxT = std::max(L.maxT, t);
+            }
+        }
+    }
+    for (label f : L.faces)
+        if (onProcessor(m, f)) L.touchesProcessor = true;
     return L;
 }
 
@@ -472,20 +497,38 @@ std::vector<LayerAdditionRemoval::Change> LayerAdditionRemoval::update(const Pol
         if (!z) throw std::runtime_error("layerAdditionRemoval " + md.name + ": no faceZone " + md.zone);
         const Adjacency adj(m);
         const Layer L = findLayer(m, *z, adj);
+        // layerAdditionRemoval::changeTopology: the thickness over all
+        // processors (min, max, mean).
+        const scalar minT = parallel::min(L.minT), maxT = parallel::max(L.maxT);
+        const long long nT = parallel::sum(L.nT);
+        const scalar avgT = parallel::sum(L.sumT) / static_cast<scalar>(nT);
         const scalar old = md.oldThickness;
-        md.oldThickness = L.avgT;
-        if (old < 0) continue;  // the first check: no change
-        if (L.avgT > md.maxThickness && L.avgT > old) {
-            log << "Layer addition at faceZone " << md.zone << " (" << L.faces.size() << " cells, thickness " << L.avgT
-                << ")\n";
-            changes.push_back(addLayer(m, ex, L, adj));
-            md.oldThickness = 0;
-        } else if (L.avgT < md.minThickness && L.avgT < old) {
-            log << "Layer removal at faceZone " << md.zone << " (" << L.faces.size() << " cells, thickness " << L.avgT
-                << ")\n";
-            changes.push_back(removeLayer(m, ex, L, adj));
-            md.oldThickness = scalar(1e15);
+        bool add = false, remove = false;
+        if (old < 0) {
+            md.oldThickness = avgT;  // the first check: no change
+        } else if (avgT < old) {
+            if (minT < md.minThickness)
+                remove = true;
+            else
+                md.oldThickness = avgT;
+        } else if (maxT > md.maxThickness) {
+            add = true;
+        } else {
+            md.oldThickness = avgT;
         }
+        if (!add && !remove) continue;
+        if (parallel::any(L.touchesProcessor)) {
+            io::refuse("dynamicMesh", "layerAdditionRemoval: faceZone " + md.zone +
+                                          " or its layer cells reach a processor boundary (decompose so that each "
+                                          "layer stays inside one processor)");
+        }
+        const long long nFaces = parallel::sum(static_cast<long long>(L.faces.size()));
+        log << "Layer " << (add ? "addition" : "removal") << " at faceZone " << md.zone << " (" << nFaces
+            << " cells, thickness " << avgT << ")\n";
+        // Every processor changes (its part of the zone may be empty: its
+        // mesh is then rebuilt unchanged).
+        changes.push_back(add ? addLayer(m, ex, L, adj) : removeLayer(m, ex, L, adj));
+        md.oldThickness = add ? scalar(0) : scalar(1e15);
     }
     return changes;
 }

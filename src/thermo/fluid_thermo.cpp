@@ -248,10 +248,21 @@ namespace {
 // eConst form and internal energy stay.
 std::optional<io::Dictionary> foundationSolidThermo(const io::Dictionary& d, const std::string& file, bool keepEnergy) {
     const io::Entry* te = d.findEntry("thermoType");
-    if (!te) return std::nullopt;
+    // A solidDisplacement region's solidDisplacementThermo (no thermoType):
+    // uniform rho, Cv and kappa as constSolidThermo's, with the elastic
+    // properties the displacement solver reads.
+    const bool displacement = !te && d.findDict("E") && d.findDict("Cv") && d.findDict("kappa");
+    if (!te && !displacement) return std::nullopt;
+    if (displacement)
+        for (const char* k : {"E", "nu", "alphav", "planeStress", "thermalStress"})
+            if (const io::Entry* e = d.findEntry(k)) {
+                e->markUsed();
+                if (e->isDict())
+                    for (const io::Entry* x : e->dict().entries()) x->markUsed();
+            }
     std::string rho, cv, kappa, hf = "0";
-    if (te->isStream()) {
-        if (d.get<std::string>("thermoType") != "constSolidThermo") return std::nullopt;
+    if (displacement || te->isStream()) {
+        if (!displacement && d.get<std::string>("thermoType") != "constSolidThermo") return std::nullopt;
         const auto uniform = [&](const char* key) {
             const io::Dictionary* pd = d.findDict(key);
             if (!pd)
@@ -835,7 +846,16 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         } else if (transport == "const") {
             p.transport = ThermoProperties::constTransport;
             p.mu0 = static_cast<scalar>(tr.get<double>("mu"));
-            p.rPr = static_cast<scalar>(1.0 / tr.get<double>("Pr"));
+            // OpenFOAM 14: either Pr or a constant kappa (not both).
+            if (io::foundationVersion() >= 14 && tr.findEntry("kappa")) {
+                if (tr.findEntry("Pr"))
+                    throw io::ParseError(s.file + ": " + tr.path() +
+                                         ": either Pr or kappa must be specified, but not both");
+                p.constKappa = true;
+                p.kappa0 = static_cast<scalar>(tr.get<double>("kappa"));
+            } else {
+                p.rPr = static_cast<scalar>(1.0 / tr.get<double>("Pr"));
+            }
         } else if (transport == "WLF") {
             p.transport = ThermoProperties::WLF;
             p.mu0 = static_cast<scalar>(tr.get<double>("mu0"));
@@ -1568,14 +1588,12 @@ struct UbSide {
 void FluidThermo::mixUb() {
     const label nc = ctx_.nCells(), nb = ctx_.nBoundaryFaces();
     const auto side = [&](bool cells) {
-        const auto P = [&](const fv::volScalarField& f) {
-            return cells ? f.internal().data() : f.boundary().data();
-        };
+        const auto P = [&](const fv::volScalarField& f) { return cells ? f.internal().data() : f.boundary().data(); };
         const auto Q = [&](fv::volScalarField& f) { return cells ? f.internal().data() : f.boundary().data(); };
-        return UbSide{P(*ubb_),        P(*ubU_->rhoField()), P(*ubB_->rhoField()), P(ubU_->psi()),
-                    P(ubB_->psi()),  P(ubU_->mu()),        P(ubB_->mu()),        P(ubU_->alpha()),
-                    P(ubB_->alpha()), Q(*rho_),            Q(*psi_),             Q(*mu_),
-                    Q(*alpha_)};
+        return UbSide{
+            P(*ubb_),      P(*ubU_->rhoField()), P(*ubB_->rhoField()), P(ubU_->psi()), P(ubB_->psi()), P(ubU_->mu()),
+            P(ubB_->mu()), P(ubU_->alpha()),     P(ubB_->alpha()),     Q(*rho_),       Q(*psi_),       Q(*mu_),
+            Q(*alpha_)};
     };
     if (!ubU_->rhoField() || !ubB_->rhoField())
         throw std::runtime_error("ubRhoThermo: the unburnt and burnt thermos must store rho");

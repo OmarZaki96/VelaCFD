@@ -1,0 +1,1 @@
+- v2412/v2606 `activePressureForceBaffleVelocity` with `forceBased no` averaged the pressure difference over the wall patch's current area (the v1912 rule); v2412 uses the cyclic's initial area, so results differed once the baffle had started to open.

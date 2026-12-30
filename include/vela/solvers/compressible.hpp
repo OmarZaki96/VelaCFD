@@ -332,6 +332,8 @@ public:
     // The species diffusivity: alphaEff, or OpenFOAM 13
     // nonUnityLewisEddyDiffusivity's kappa/Cp + (Prt/Sct) alphat (Sct_ > 0).
     fv::volScalarField speciesDiffusivity() const;
+    // sum_i interpolate(hs_i) snGrad(Y_i), every face.
+    Array<scalar> hsGradY() const;
     // OpenFOAM 13 keeps Cp as a thermo field set when the thermo is
     // corrected: from now on, store it at every energy correct (kappaEff of
     // coupled walls and nonUnityLewisEddyDiffusivity use it).
@@ -403,6 +405,13 @@ protected:
         if (!thermo_ || thermo_->nSpecies() == 0) return nullptr;
         return std::make_unique<fv::volScalarField>(speciesDiffusivity());
     }
+
+public:
+    // (Public: nvcc refuses extended __device__ lambdas inside non-public
+    // member functions.)
+    std::unique_ptr<fv::surfaceScalarField> heatFluxField() const override;
+
+protected:
     void reloadExtraFields(const std::string& t) override;
     bool keepsOldTime(const std::string& name) const override;
     // Adaptive refinement: the fields the rebuilt solver takes over.
@@ -538,7 +547,7 @@ protected:
     // Crank-Nicolson flux correction on a moving mesh: OpenFOAM's
     // ddtCorrDdt0(rhoUf) (the face momentum's own time derivative).
     Array<Vec3> cnRhoUf_;
-    Array<scalar> divRhoU_;  // moving mesh with correctPhi
+    Array<scalar> divRhoU_;       // moving mesh with correctPhi
     bool writeDivRhoU_ = true;    // false: divrhoU is not a written field (rhoCentralDyMFoam, sonicDyMFoam)
     // overBuoyantPimpleDyMFoam v2412 solves pcorr without the overset rows
     // (mesh.fvMesh::solve; the overset patches zero gradient).
