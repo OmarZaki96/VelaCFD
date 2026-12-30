@@ -119,7 +119,7 @@ jobs:
           if [[ "${{ inputs.gpu }}" == bench* || "${{ contains(github.event.pull_request.labels.*.name, 'gpu-bench') }}" == true || "$PROFILE" == true ]]; then bench=true; fi
           if [ "$PROVIDER" = runpod ]; then
             if $bench; then want="${{ vars.RUNPOD_GPU_BENCH || 'NVIDIA A100 80GB PCIe' }}|NVIDIA A100-SXM4-80GB"
-            else want="${{ vars.RUNPOD_GPU_DEV || 'NVIDIA GeForce RTX 4090' }}|NVIDIA RTX A5000|NVIDIA RTX A6000|NVIDIA A40"; fi
+            else want="${{ vars.RUNPOD_GPU_DEV || 'NVIDIA GeForce RTX 4090' }}|NVIDIA RTX A5000|NVIDIA RTX A6000|NVIDIA A40|NVIDIA L4|NVIDIA GeForce RTX 3090|NVIDIA RTX A4500|NVIDIA RTX 4000 Ada Generation|NVIDIA L40S"; fi
             python3 ci/gpu/runpod.py available "$want" 3600 && exit 0
           else
             if $bench; then want="${{ vars.PACKET_GPU_BENCH || 'A100 PCIe Dedicated' }}"
@@ -346,7 +346,7 @@ jobs:
             if [[ "${{ inputs.gpu }}" == bench* || "$PROFILE" == true ]]; then
               want="${{ vars.RUNPOD_GPU_BENCH || 'NVIDIA A100 80GB PCIe' }}|NVIDIA A100-SXM4-80GB"
             else
-              want="${{ vars.RUNPOD_GPU_DEV || 'NVIDIA GeForce RTX 4090' }}|NVIDIA RTX A5000|NVIDIA RTX A6000|NVIDIA A40"
+              want="${{ vars.RUNPOD_GPU_DEV || 'NVIDIA GeForce RTX 4090' }}|NVIDIA RTX A5000|NVIDIA RTX A6000|NVIDIA A40|NVIDIA L4|NVIDIA GeForce RTX 3090|NVIDIA RTX A4500|NVIDIA RTX 4000 Ada Generation|NVIDIA L40S"
             fi
             mkdir -p ~/.ssh
             ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/ci_key -C "$NAME"
