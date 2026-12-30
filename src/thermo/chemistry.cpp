@@ -24,6 +24,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/linalg/solver.hpp"
 #include "vela/parallel/comm.hpp"
 
 namespace vela::thermo {
@@ -314,6 +315,8 @@ ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s
                     else
                         s.scaleSpecies.emplace_back(k, v);
                 }
+            } else {
+                throw std::runtime_error(ch + ": tabulation/scaleFactor: sub-dictionary not found");
             }
             s.maxNLeafs = tab.getOrDefault<label>("maxNLeafs", 5000);
             s.chPMaxLifeTime = tab.getOrDefault<label>("chPMaxLifeTime", 100);
@@ -663,6 +666,10 @@ Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<s
                 d.Tsss = static_cast<scalar>(F.get<double>("Tsss"));
                 d.Ts = static_cast<scalar>(F.get<double>("Ts"));
                 d.Tss = static_cast<scalar>(F.get<double>("Tss"));
+                if ((d.Tsss == 0 || d.Ts == 0) && linalg::trapsFloatingPoint())
+                    throw std::runtime_error(where + ": the Troe temperatures Tsss and Ts must not be zero (exp(-T/" +
+                                             (d.Tsss == 0 ? "Tsss" : "Ts") +
+                                             ") divides by zero, where OpenFOAM stops)");
             } else if (fn == 2) {
                 const io::Dictionary& F = flat ? r : r.subDict("F");
                 const char* names[] = {"a", "b", "c", "d", "e"};
@@ -707,6 +714,14 @@ Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<s
         parseSide(eq.substr(e + 1), species, where, d.rhs, d.nr);
         setReactionThermo(d, thermo);
         if (of13) {
+            // OpenFOAM 13/14 stop at an unbalanced reaction (more than 0.1
+            // kg/kmol); v1912 to v2606 run it.
+            double mass = 0;
+            for (int i = 0; i < d.nl; ++i) mass += double(d.lhs[i].stoich) * double(thermo[d.lhs[i].index].W);
+            for (int i = 0; i < d.nr; ++i) mass -= double(d.rhs[i].stoich) * double(thermo[d.rhs[i].index].W);
+            if (std::abs(mass) > 0.1)
+                throw std::runtime_error(where + ": \"" + eq + "\" does not conserve mass: the two sides differ by " +
+                                         std::to_string(std::abs(mass)) + " kg/kmol");
             d.TlowR = static_cast<scalar>(r.getOrDefault<double>("Tlow", TlowFile));
             d.ThighR = static_cast<scalar>(r.getOrDefault<double>("Thigh", ThighFile));
         }
@@ -1087,7 +1102,8 @@ VELA_HD inline ThermoProperties massMixture(const ThermoProperties* sp, int n, S
     return m;
 }
 
-// Temperature from the absolute enthalpy (Newton, tolerance 1e-4 T0).
+// Temperature from the absolute enthalpy (Newton, tolerance 1e-4 T0);
+// negative when it does not converge, where OpenFOAM stops.
 VELA_HD inline scalar THa(const ThermoProperties& m, scalar ha, scalar T0) {
     scalar Test = T0, Tnew = T0;
     const scalar Ttol = T0 * scalar(1e-4);
@@ -1095,9 +1111,9 @@ VELA_HD inline scalar THa(const ThermoProperties& m, scalar ha, scalar T0) {
     do {
         Test = Tnew;
         Tnew = m.limit(Test - (m.janafHa(Test) - ha) / m.janafCp(Test));
-        if (iter++ > 100) return Test;
+        if (iter++ > 100) return -1;
     } while (absS(Tnew - Test) > Ttol);
-    return Tnew;
+    return Tnew - Tnew == 0 ? Tnew : scalar(-1);
 }
 
 // ------------------------------------------------------------ EulerImplicit
@@ -1106,7 +1122,7 @@ VELA_HD inline scalar THa(const ThermoProperties& m, scalar ha, scalar T0) {
 VELA_HD inline label eulerImplicitWork(int n) { return static_cast<label>(n) * n + 2 * n; }
 
 // One EulerImplicit step from c over min(deltaT, the stable step); returns
-// the step taken (-1: singular matrix) and updates subDeltaT (the cell's chemical time step) and T.
+// the step taken (-1: singular matrix or no temperature) and updates subDeltaT (the cell's chemical time step) and T.
 VELA_HD inline scalar eulerImplicitStep(const MechView& m, SV c, scalar& T, scalar deltaT, scalar& subDeltaT,
                                         scalar cTauChem, bool eqRateLimiter, SV work, IV piv) {
     const int n = m.n;
@@ -1163,7 +1179,7 @@ VELA_HD inline scalar eulerImplicitStep(const MechView& m, SV c, scalar& T, scal
     for (int i = 0; i < n; ++i) c[i] = maxS(scalar(0), c[i]);
     for (int i = 0; i < n; ++i) w[i] = m.sp[i].W * c[i];
     T = THa(massMixture(m.sp, n, w), ha, T);
-    return deltaT;
+    return T < 0 ? scalar(-1) : deltaT;
 }
 
 // ------------------------------------------------------------ ODE system
@@ -2714,8 +2730,8 @@ namespace {
 // The error of a cell whose chemistry could not be integrated.
 std::string solverFailure(const ChemistrySettings& s, const std::string& where) {
     if (s.solver == "EulerImplicit")
-        return "chemistry: singular matrix in the EulerImplicit chemistry solver in " + where +
-               " (the temperature or the composition diverged)";
+        return "chemistry: the EulerImplicit chemistry solver failed in " + where +
+               ": singular matrix or no finite temperature (the temperature or the composition diverged)";
     return "chemistry: the ODE solver " + s.odeSolver + " failed in " + where +
            ": its matrix became singular (the temperature or the composition diverged), or it did not reach the end "
            "of the time step within maxSteps " +
@@ -3691,6 +3707,16 @@ void Chemistry::makeTable() {
     is.minBalanceThreshold = s.minBalanceThreshold;
     is.growPoints = s.growPoints;
     is.maxNumNewDim = s.maxNumNewDim;
+    // Zeros OpenFOAM divides by, and stops at.
+    const char* zero = is.tolerance == 0   ? "tolerance"
+                       : s.maxNLeafs < 1   ? "maxNLeafs"
+                       : s.scaleT == 0     ? "scaleFactor/Temperature"
+                       : s.scaleP == 0     ? "scaleFactor/Pressure"
+                       : s.scaleOther == 0 ? "scaleFactor/otherSpecies"
+                                           : nullptr;
+    for (const auto& kv : s.scaleSpecies)
+        if (kv.second == 0) zero = "scaleFactor of a specie";
+    if (zero) throw std::runtime_error(std::string("chemistryProperties: tabulation/") + zero + " must not be zero");
     table_ = std::make_unique<isat::Table>(n + 3, is);
 }
 

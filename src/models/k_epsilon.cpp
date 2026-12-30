@@ -2525,7 +2525,9 @@ KEpsilon::KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model)
 
     patchInternalStart(epsilon_, epsWallPatches_);
     bound(k_, kMin_);
-    bound(epsilon_, epsilonMin_);
+    // OpenFOAM 13/14 have no epsilonMin (whose bound() replaces a value below
+    // it by a local average): boundEpsilon, which validate() does.
+    if (!foundation_) bound(epsilon_, epsilonMin_);
 }
 
 void KEpsilon::validate() { correctNut(); }

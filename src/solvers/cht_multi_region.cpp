@@ -6967,6 +6967,7 @@ void ChtMultiRegionSolver::solveCoupledEnergy(bool finalIter) {
     }
     linalg::SolverPerformance perf = energySolver_->solve(A, x.span(), b.cspan());
     perf.fieldName = name;
+    perf.requireFinite();
     log_ << "\nSolving energy coupled regions \n";
     log_ << perf.str(std::max(1, case_->control().writePrecision)) << "\n";
     for (std::size_t i = 0; i < nB; ++i) {

@@ -34,6 +34,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/linalg/solver.hpp"
 #include "vela/linalg/vector_ops.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
@@ -665,6 +666,9 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
                 if (const io::Entry* nut = pd.dict.findEntry("nut")) nut->markUsed();
             if (pd.type == "compressible::alphatWallFunction") {
                 const scalar prtw = static_cast<scalar>(pd.dict.getOrDefault<double>("Prt", 0.85));
+                if (!(prtw > 0))
+                    throw std::runtime_error("alphat patch " + ctx.patches()[i].name +
+                                             ": compressible::alphatWallFunction needs Prt > 0");
                 const fv::PatchField<scalar>& pf = alphat_->patchField(i);
                 for (label j = 0; j < pf.size(); ++j) wallPrt[static_cast<std::size_t>(pf.boundaryStart() + j)] = prtw;
             } else if (pd.type == "compressible::alphatJayatillekeWallFunction") {
@@ -3211,6 +3215,11 @@ void CompressibleSolver::courantNumberRho(scalar& meanCo, scalar& maxCo) const {
     const scalar dt = static_cast<scalar>(time_->deltaT());
     maxCo = scalar(0.5) * mx * dt;
     meanCo = scalar(0.5) * (sums[0] / sums[1]) * dt;
+    if (meanCo - meanCo != 0 && linalg::trapsFloatingPoint())
+        throw std::runtime_error(
+            "floating point exception: the Courant number is not finite: the density is zero in some cell, or the flux "
+            "is "
+            "NaN or infinite (check the initial p and T). FOAM_SIGFPE=false goes on regardless, as in OpenFOAM");
 }
 
 void CompressibleSolver::correctTurbulence(bool finalIter) {

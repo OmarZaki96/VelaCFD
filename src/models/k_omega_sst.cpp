@@ -174,7 +174,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
 
     patchInternalStart(omega_, omegaWallPatches_);
     bound(k_, kMin_);
-    bound(omega_, omegaMin_);
+    if (!foundation_) bound(omega_, omegaMin_);  // OpenFOAM 13/14: boundOmega, in validate()
 }
 
 void KOmegaSST::meshMoved() {

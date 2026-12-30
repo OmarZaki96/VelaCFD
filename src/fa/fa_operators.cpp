@@ -644,6 +644,7 @@ linalg::SolverPerformance solveOne(const FaMesh& m, const std::vector<double>& d
                                                                       : linalg::makeSolver(controls);
     linalg::SolverPerformance perf = solver->solve(A, xs.span(), bs.cspan());
     perf.fieldName = name;
+    perf.requireFinite();
     const std::vector<scalar> xh = xs.toHost();
     for (std::size_t i = 0; i < x.size(); ++i) x[i] = static_cast<double>(xh[i]);
     return perf;

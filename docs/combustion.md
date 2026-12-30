@@ -161,6 +161,15 @@ thread integrates one cell, its work arrays (two Jacobian-sized matrices
 for 53 species, about 50 kB) in a global scratch buffer, interleaved for
 coalesced access.
 
+OpenFOAM traps floating point exceptions by default, so it stops where a
+result becomes NaN or infinite. Every VelaCFD solver does the same when the
+residual of a linear solve, the Courant number of a compressible solver or a
+temperature is not finite. `FOAM_SIGFPE=false`, which turns the trap of
+OpenFOAM v1912 to v2606 off, turns this off too. Input at which OpenFOAM
+stops is an error as well: mass fractions whose sum is zero, janaf
+temperature ranges out of order, zero Troe temperatures or ISAT settings,
+and, in OpenFOAM 13 and 14 cases, a reaction that does not conserve mass.
+
 Mass fractions are read from `0/<specie>`, or from `0/Ydefault` for
 species without a file. They are written at every write time, with
 `Qdot`. The density is neither read nor written, as in OpenFOAM's

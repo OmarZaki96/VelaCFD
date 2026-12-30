@@ -213,6 +213,13 @@ script = "tests/combustion/fire_settings_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "mistakes"
+title = "Wrong settings and unphysical starts of reacting cases (NaN, zeros, temperature ranges, reactions, table settings): an error where OpenFOAM v2412 and 13 stop, and OpenFOAM 13's bounding of a zero epsilon"
+shard = "heat-a"
+script = "tests/combustion/mistakes_validation.sh"
+estimate = 3
+
+[[gate]]
 name = "chem"
 title = "Single-cell chemistry (chemFoam) validation against OpenFOAM"
 shard = "heat-a"

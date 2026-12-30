@@ -730,6 +730,14 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             p.Tlow = static_cast<scalar>(td.get<double>("Tlow"));
             p.Thigh = static_cast<scalar>(td.get<double>("Thigh"));
             p.Tcommon = static_cast<scalar>(td.get<double>("Tcommon"));
+            const auto range = [&](const char* a, scalar x, const char* op, const char* b, scalar y) {
+                char buf[160];
+                std::snprintf(buf, sizeof buf, ": janaf %s (%g) %s %s (%g)", a, double(x), op, b, double(y));
+                throw std::runtime_error(td.sourceName() + buf);
+            };
+            if (p.Tlow >= p.Thigh) range("Tlow", p.Tlow, ">=", "Thigh", p.Thigh);
+            if (p.Tcommon <= p.Tlow) range("Tcommon", p.Tcommon, "<=", "Tlow", p.Tlow);
+            if (p.Tcommon > p.Thigh) range("Tcommon", p.Tcommon, ">", "Thigh", p.Thigh);
             const auto hiC = td.get<std::vector<double>>("highCpCoeffs");
             const auto loC = td.get<std::vector<double>>("lowCpCoeffs");
             if (hiC.size() != 7 || loC.size() != 7)
@@ -1140,6 +1148,9 @@ std::vector<io::FieldData> FluidThermo::readMassFractions(const io::Case& c, con
             d.name = n;
             Y.push_back(std::move(d));
         }
+        if (!Y.back().dimensions.dimensionless())
+            throw std::runtime_error("specie " + n + ": the mass fraction field in " + startTime +
+                                     " has the dimensions " + Y.back().dimensions.toString() + ", not [0 0 0 0 0 0 0]");
     }
     return Y;
 }
@@ -1168,9 +1179,41 @@ void FluidThermo::normaliseMassFractions() {
         for (std::size_t c = 0; c < nc; ++c) tc[c] += hc.back()[c];
         for (std::size_t f = 0; f < nb; ++f) tb[f] += hb.back()[f];
     }
-    scalar mx = 0;
-    for (scalar t : tc) mx = std::max(mx, std::abs(t));
-    if (parallel::max(mx) < 1e-300) throw std::runtime_error("thermo: the sum of the mass fractions is zero");
+    // OpenFOAM stops when the sum is zero in a cell and, except v1912, on a
+    // boundary face (an inlet that no specie enters).
+    bool none = false;
+    for (scalar t : tc) none = none || std::abs(t) < scalar(1e-150);
+    std::string where = none ? "a cell" : "";
+    if (io::v2412Dialect() || io::foundationDialect())
+        for (label pi = 0; pi < Y_[0]->nPatches() && !none; ++pi) {
+            const auto& pt = ctx_.patches()[static_cast<std::size_t>(pi)];
+            if (pt.type == "empty" || Y_[0]->patchField(pi).coupled()) continue;
+            const std::size_t s = static_cast<std::size_t>(Y_[0]->patchField(pi).boundaryStart());
+            for (std::size_t f = s; f < s + static_cast<std::size_t>(Y_[0]->patchField(pi).size()); ++f)
+                none = none || std::abs(tb[f]) < scalar(1e-150);
+            if (none) where = "patch " + pt.name;
+        }
+    if (parallel::max(none ? scalar(1) : scalar(0)) > 0)
+        throw std::runtime_error("thermo: the sum of the mass fractions is zero" +
+                                 (where.empty() ? std::string(" on another processor") : " in " + where));
+    // OpenFOAM 14 wants sums between 0.999 and 1.001, cells and boundary faces.
+    if (io::foundation14Case()) {
+        scalar lo = 1, hi = 1;
+        for (scalar t : tc) lo = std::min(lo, t), hi = std::max(hi, t);
+        for (label pi = 0; pi < Y_[0]->nPatches(); ++pi) {
+            const auto& pf = Y_[0]->patchField(pi);
+            if (ctx_.patches()[static_cast<std::size_t>(pi)].type == "empty" || pf.coupled()) continue;
+            const std::size_t s = static_cast<std::size_t>(pf.boundaryStart());
+            for (std::size_t f = s; f < s + static_cast<std::size_t>(pf.size()); ++f)
+                lo = std::min(lo, tb[f]), hi = std::max(hi, tb[f]);
+        }
+        lo = parallel::min(lo);
+        hi = parallel::max(hi);
+        if (lo < scalar(0.999) || hi > scalar(1.001))
+            throw std::runtime_error("thermo: the mass fractions of the start fields add up to " +
+                                     std::to_string(lo < scalar(0.999) ? lo : hi) +
+                                     " somewhere, cells and boundary faces; OpenFOAM 14 needs 0.999 to 1.001");
+    }
     for (std::size_t i = 0; i < Y_.size(); ++i) {
         fv::volScalarField& y = *Y_[i];
         for (std::size_t c = 0; c < nc; ++c) hc[i][c] /= tc[c];
@@ -1531,7 +1574,7 @@ void FluidThermo::calculate(bool updateCellT) {
     (void)nb;
     if (failed.toHost()[0])
         throw std::runtime_error(
-            "thermo: temperature iteration did not converge (negative temperature or more than 100 Newton "
+            "thermo: temperature iteration did not converge (negative temperature, NaN, or more than 100 Newton "
             "iterations); the energy field is unphysical");
     T_->updateGhosts();
     if (Tu_) Tu_->updateGhosts();

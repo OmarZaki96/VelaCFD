@@ -1049,6 +1049,7 @@ std::vector<linalg::SolverPerformance> solveImplicitAmi(FvMatrix<scalar>& M, lin
     auto own = linalg::makeSolver(controls);
     linalg::SolverPerformance perf = own->solve(A, x.span(), bD.cspan());
     perf.fieldName = M.psi().name();
+    perf.requireFinite();
     insertComponent(M.psi().internal().data(), x.data(), n, 0);
     M.psi().correctBoundaryConditions();
     return {perf};
@@ -1124,6 +1125,7 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
         perf.fieldName = psi_->name();
         insertComponent(psi_->internal().data(), x.data(), n, 0);
         perfs.push_back(perf);
+        perfs.back().requireFinite();
     } else {
         const bool componentResiduals = io::esiVersion() >= 2412 && !io::foundationDialect();
         if (context().registry().hasResidualFields() && !componentResiduals) {
@@ -1235,6 +1237,7 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
             res[k].fieldName = psi_->name() + names[dirs[k]];
             insertComponent(psi_->internal().data(), xs[k].data(), n, dirs[k]);
             perfs.push_back(res[k]);
+            perfs.back().requireFinite();
         }
     }
     linalg::copy(A_.diag(), diag0.cspan());
@@ -1415,6 +1418,7 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
         perf.fieldName = nc == 1 ? psi_->name() : psi_->name() + names3[d % 3];
         insertComponent(psi_->internal().data(), x.data(), n, d);
         perfs.push_back(perf);
+        perfs.back().requireFinite();
     }
     ov.setSolving(true);
     psi_->correctBoundaryConditions();
