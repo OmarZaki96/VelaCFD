@@ -466,6 +466,9 @@ std::string applyPointSource(const std::string& type, const io::Dictionary& dict
             if (!hit) continue;
             for (label k = 0; k < mesh.faceSize(f); ++k) selected[mesh.face(f)[k]] = 1;
         }
+        // (OpenFOAM 13/14 name the one set read: cellToPoint, faceToPoint)
+        if (io::foundationDialect() && names.size() == 1)
+            return cells ? "Adding from " + names[0] + " ..." : "Adding points from face in faceSet " + names[0] + " ...";
         return cells ? "Adding points in cellSet " + listText(names)
                      : "Adding points from face in faceSet " + listText(names);
     }
@@ -1097,6 +1100,8 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
                 if (o != (internal ? cells[mesh.neighbour[f]] != 0 : neiIn[f - nInt] != 0)) selected[f] = 1;
             }
         }
+        if (io::foundationDialect() && names.size() == 1)
+            return "Adding faces according to cellSet " + names[0] + " ...";
         return "Adding faces according to cellSet " + listText(names);
     }
     if (type == "regionToCell" || type == "regionsToCell") {
@@ -1354,6 +1359,41 @@ std::string esi2412Message(std::string line) {
     return out;
 }
 
+std::string foundation13Message(std::string line) {
+    // OpenFOAM 13 (its topoSetSources library) words some source messages
+    // its own way: single set, zone and patch names, "centre = ... and
+    // radius", point1/point2, "center within rotated box ", "or less".
+    static const std::vector<std::pair<std::regex, std::string>> rules = [] {
+        std::vector<std::pair<std::regex, std::string>> r;
+        auto add = [&](const char* a, const char* b) { r.emplace_back(std::regex(a), b); };
+        add(R"(^((?:Adding|Removing) cells) within sphere, origin = (.*), radius = (\S+)$)",
+            "$1 with centre within sphere, with centre = $2 and radius = $3");
+        add(R"(^((?:Adding|Removing) cells with centre within cylinder), with p1 = (.*), p2 = (.*), radius = (\S+)$)",
+            "$1, with point1 = $2, point2 = $3 and radius = $4");
+        add(R"(^((?:Adding|Removing) cells) with centre within rotated box$)", "$1 with center within rotated box ");
+        add(R"(^((?:Adding|Removing) cells with only \d+) or fewer neighbouring cells \.\.\.$)",
+            "$1 or less neighbouring cells ...");
+        add(R"(^((?:Adding|Removing) all faces of) patches 1\((\S+)\) \.\.\.$)", "$1 patch $2 ...");
+        add(R"(^((?:Adding|Removing) (?:cells|faces) according to (?:cell|face|point)Set) 1\((\S+)\)$)", "$1 $2 ...");
+        add(R"(^((?:Adding|Removing) all (cell|face|point)s of) (?:cell|face|point) zones 1\((\S+)\) \.\.\.$)",
+            "$1 $2Zone $3 ...");
+        return r;
+    }();
+    std::string out;
+    std::size_t at = 0;
+    while (at <= line.size()) {
+        const std::size_t nl = line.find('\n', at);
+        std::string one = line.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
+        for (const auto& [re, fmt] : rules)
+            if (std::regex_search(one, re)) one = std::regex_replace(one, re, fmt);
+        out += one;
+        if (nl == std::string::npos) break;
+        out += '\n';
+        at = nl + 1;
+    }
+    return out;
+}
+
 bool isZoneSource(const std::string& type) {
     return type == "setToCellZone" || type == "setToFaceZone" || type == "setsToFaceZone" ||
            type == "faceZoneToFaceZone" || type == "setToPointZone" || type == "planeToFaceZone" ||
@@ -1373,7 +1413,8 @@ std::string applyZoneSource(const std::string& type, const io::Dictionary& dict,
     const std::string verb = subtract ? "Removing" : "Adding";
     if ((type == "setToCellZone" && kind == SetKind::cell) || (type == "setToPointZone" && kind == SetKind::point) ||
         (type == "setToFaceZone" && kind == SetKind::face)) {
-        const std::string set = dict.get<std::string>(kind == SetKind::face ? "faceSet" : "set");
+        const std::string set = dict.get<std::string>(
+            kind == SetKind::face ? (io::foundationDialect() && !dict.found("faceSet") ? "set" : "faceSet") : "set");
         markLabels(readSet(ctx, set), selected, what);
         return verb + " all " + what + "s from " + what + "Set " + set + " ...";
     }

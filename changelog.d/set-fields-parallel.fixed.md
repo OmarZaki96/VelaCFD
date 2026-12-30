@@ -1,0 +1,1 @@
+- `setFields -parallel` writes the processor patch values as OpenFOAM does (OpenFOAM 13/14 the cells beside them, v2412 the neighbouring processor's cells) and logs the totals over all processors.

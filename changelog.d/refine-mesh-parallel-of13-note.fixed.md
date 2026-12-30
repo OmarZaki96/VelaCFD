@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 `refineMesh -parallel` writes the processor meshes' owner/neighbour note in the compact form of a topology change, and OpenFOAM 14 puts its processor patches in the `processor` group, as OpenFOAM's decomposed refineMesh writes them.

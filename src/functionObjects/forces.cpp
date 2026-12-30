@@ -748,7 +748,7 @@ void Forces::addPorosity() {
         }
     }
     if (!any && !warnedNoPorosity_) {
-        host_.log() << "--> FOAM Warning : Porosity effects requested, but no porosity models found in the database\n";
+        host_.log() << io::foamWarningHead() << "Porosity effects requested, but no porosity models found in the database\n";
         warnedNoPorosity_ = true;
     }
     if (parallel::nRanks() > 1) {
@@ -1020,8 +1020,14 @@ void Forces::writeForcesFoundation(const Vec3& fp, const Vec3& fv, const Vec3& f
     if (porosity_) f.os() << " " << f.fmt(mo);
     f.os() << ")";
     f.endRow();
+    writeBinsFoundation();
+}
+
+// OpenFOAM 13/14 forcesBase::writeBins: forces_bins.dat, each bin
+// ((p v) (p v)), only with more than one bin.
+void Forces::writeBinsFoundation() {
     if (nBin_ <= 1) return;
-    // forcesBase::writeBins: forces_bins.dat, each bin ((p v) (p v)).
+    const std::string parts = porosity_ ? "(pressure viscous porous)" : "(pressure viscous)";
     std::vector<Vec3> c[2][3] = {{force_[0], force_[1], force_[2]}, {moment_[0], moment_[1], moment_[2]}};
     if (binCumulative_) {
         for (auto& fm : c)
@@ -1435,6 +1441,7 @@ void Forces::writeForces13() {
     if (porosity_) f.os() << ") (" << f.fmt(mo).substr(1, f.fmt(mo).size() - 2);
     f.os() << "))\n";
     f.os().flush();
+    if (!rigidBody_) writeBinsFoundation();
 }
 
 void Forces::write() {

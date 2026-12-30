@@ -56,6 +56,8 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <fstream>
+#include <unistd.h>
 #include <filesystem>
 #include <functional>
 #include <iostream>
@@ -87,11 +89,68 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// Decomposed runs (refineMesh -parallel on the merged mesh): each cell's
+// processor, and the case whose processor0 the log names.
+struct ParallelLog {
+    std::vector<label> cellProc;
+    std::string rootCase;
+};
+ParallelLog& parallelLog() {
+    static ParallelLog p;
+    return p;
+}
+
+// The internal serial run on one processor mesh that refineMesh -parallel
+// makes for each processor (VELA_REFINE_PROCESSOR_MESH set): its processor
+// patches are boundary patches like any other (each processor refines its
+// own side of a processor face, as OpenFOAM's decomposed run does).
+bool processorMeshRun() {
+    static const bool on = std::getenv("VELA_REFINE_PROCESSOR_MESH") != nullptr;
+    return on;
+}
+
+// What the processor meshes of `m` (cells on `cellProc`) hold twice or
+// more: an internal face between processors is on both, a point or edge on
+// every processor with a face using it. OpenFOAM's decomposed refineMesh
+// counts those as many times (its sums over processors).
+struct Duplicates {
+    long faces = 0, points = 0, edges = 0;
+};
+Duplicates duplicates(const PolyMesh& m, const std::vector<label>& cellProc) {
+    Duplicates d;
+    if (static_cast<label>(cellProc.size()) != m.nCells) return d;
+    std::vector<std::vector<label>> pointProcs(static_cast<std::size_t>(m.nPoints()));
+    std::map<std::pair<label, label>, std::vector<label>> edgeProcs;
+    const auto add = [](std::vector<label>& v, label p) {
+        if (std::find(v.begin(), v.end(), p) == v.end()) v.push_back(p);
+    };
+    for (label f = 0; f < m.nFaces(); ++f) {
+        const label po = cellProc[static_cast<std::size_t>(m.owner[static_cast<std::size_t>(f)])];
+        const label nb = static_cast<std::size_t>(f) < m.neighbour.size() ? m.neighbour[static_cast<std::size_t>(f)] : -1;
+        const label pn = nb >= 0 ? cellProc[static_cast<std::size_t>(nb)] : po;
+        if (pn != po) ++d.faces;
+        const label* v = m.face(f);
+        const label n = m.faceSize(f);
+        for (label k = 0; k < n; ++k) {
+            auto& pp = pointProcs[static_cast<std::size_t>(v[k])];
+            add(pp, po);
+            add(pp, pn);
+            auto& ep = edgeProcs[{std::min(v[k], v[(k + 1) % n]), std::max(v[k], v[(k + 1) % n])}];
+            add(ep, po);
+            add(ep, pn);
+        }
+    }
+    for (const auto& pp : pointProcs)
+        if (!pp.empty()) d.points += static_cast<long>(pp.size()) - 1;
+    for (const auto& [e, ep] : edgeProcs) d.edges += static_cast<long>(ep.size()) - 1;
+    return d;
+}
+
 // OpenFOAM's refineMesh printEdgeStats: every edge of the mesh sorted into
 // x/y/z aligned (unit vector within 1e-3 of the axis) or other, with the
 // shortest and longest of each (+-GREAT when there are none). Printed at
 // the controlDict writePrecision, as Info is.
-void printEdgeStats(const PolyMesh& m, int precision) {
+void printEdgeStats(const PolyMesh& m, int precision, long extraOther = 0) {
     std::vector<std::pair<label, label>> edges;
     for (label f = 0; f < m.nFaces(); ++f) {
         const label* v = m.face(f);
@@ -124,7 +183,10 @@ void printEdgeStats(const PolyMesh& m, int precision) {
         mx[k] = std::max(mx[k], mag);
     }
     const auto old = std::cout.precision(precision);
-    const long nOther = static_cast<long>(edges.size()) - n[0] - n[1] - n[2];
+    // (v2412 decomposed: an edge on several processors is counted once in
+    // its direction and once more, without a length, in "other" for each
+    // further processor)
+    const long nOther = static_cast<long>(edges.size()) - n[0] - n[1] - n[2] + extraOther;
     std::cout << "Mesh edge statistics:\n";
     const char* names[3] = {"x", "y", "z"};
     for (int a = 0; a < 3; ++a)
@@ -676,7 +738,7 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
                           << std::flush;
                 return;
             }
-            std::cout << "--> FOAM Warning : \n"
+            std::cout << io::foamWarningHead() << "\n"
                          "    From function void Foam::cellCuts::setFromCellCutter(const Foam::cellLooper&, const "
                          "Foam::List<Foam::refineCell>&)\n"
                          "    in file meshCut/cellCuts/cellCuts.C at line 2393\n"
@@ -1354,6 +1416,11 @@ void orderCyclics13(PolyMesh& m, const io::MeshExtras& extras) {
 // OpenFOAM 13's refineMesh: a cellSet, one zone (a generator or a cellZone)
 // or a sequence of zone generators, each refined on the mesh the previous
 // one left, with the zone's own coordinates (or the dictionary's).
+std::string& parentCellsFile() {
+    static std::string f;
+    return f;
+}
+
 int runRefineMesh13(const std::vector<std::string>& argv) {
     gGeometry13 = true;
     std::string caseDir = ".", dictArg, region;
@@ -1416,6 +1483,7 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
             }
             // (cyclicAMI is not coupled in the mesh, polyPatch::coupled()
             // false: its faces are refined as any boundary face's.)
+            if (p.type == "processor" && processorMeshRun()) continue;
             if (p.type == "processor" || p.type == "processorCyclic" || p.type == "cyclicACMI" ||
                 p.type == "cyclicSlip" || p.type == "nonConformalCyclic" || p.type == "nonConformalError" ||
                 p.type == "nonConformalProcessorCyclic")
@@ -1428,8 +1496,12 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
             if (!z.labels.empty()) io::refuse(kTool, "faceZone " + z.name + " (zone mapping not ported)");
         for (const io::Zone& z : extras.pointZones)
             if (!z.labels.empty()) io::refuse(kTool, "pointZone " + z.name + " (zone mapping not ported)");
-        std::cout << "Read mesh:\n    cells:" << mesh.nCells << "\n    faces:" << mesh.nFaces()
-                  << "\n    points:" << mesh.nPoints() << "\n\n";
+        {
+            // (decomposed: OpenFOAM 13/14 print the processors' sums)
+            const Duplicates dup = duplicates(mesh, parallelLog().cellProc);
+            std::cout << "Read mesh:\n    cells:" << mesh.nCells << "\n    faces:" << mesh.nFaces() + dup.faces
+                      << "\n    points:" << mesh.nPoints() + dup.points << "\n\n";
+        }
         printEdgeStats13(mesh, control.writePrecision);
         if (deprecatedOverwrite)
             std::cout << "Deprecated option 'overwrite' specified, this is now the default behaviour\n\n";
@@ -1476,6 +1548,19 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
         std::vector<label> hexCellLevel, hexPointLevel;
         scalar hexLevel0Edge = 0;
         HexRefinementHistory hexHistory;
+        // Each cell's cell in the mesh read, over every refinement.
+        std::vector<label> parentOf;
+        const auto composeParents = [&](const std::vector<label>& cm, label nOld) {
+            if (parentOf.empty()) {
+                parentOf.resize(static_cast<std::size_t>(nOld));
+                for (label c = 0; c < nOld; ++c) parentOf[static_cast<std::size_t>(c)] = c;
+            }
+            std::vector<label> np(cm.size(), -1);
+            for (std::size_t c = 0; c < cm.size(); ++c)
+                if (cm[c] >= 0 && static_cast<std::size_t>(cm[c]) < parentOf.size())
+                    np[c] = parentOf[static_cast<std::size_t>(cm[c])];
+            parentOf = std::move(np);
+        };
         const auto refineCells = [&](std::vector<label> cells, const io::Dictionary& refineDict,
                                      const io::Dictionary& coords, bool countLine = true) {
             const label nCells0 = mesh.nCells;
@@ -1604,6 +1689,7 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
                 }
                 pts.clear();
                 for (const Vec3& q : out.points) pts.push_back({q.x, q.y, q.z});
+                composeParents(cellMap, nCells0);
                 mesh = std::move(out);
                 if (countLine)
                     std::cout << "    total number of cell increased from " << nCells0 << " to " << mesh.nCells
@@ -1651,6 +1737,7 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
                                    &cells, 1);
                     pts = std::move(outPts);
                     keepRetainedCells(ox, cellMap, nCells0);
+                    composeParents(cellMap, nCells0);
                     mesh = std::move(out);
                     extras = std::move(ox);
                     if (countLine)
@@ -1690,6 +1777,7 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
                 for (label c = 0; c < mesh.nCells; ++c) cellMap[static_cast<std::size_t>(c)] = c;
             }
             keepRetainedCells(ox, cellMap, nCells0);
+            composeParents(cellMap, nCells0);
             mesh = std::move(out);
             extras = std::move(ox);
             // (-all calls multiDirRefinement directly: no count line.)
@@ -1852,6 +1940,18 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
             writeHexRefinementData(mesh, hexCellLevel, hexPointLevel, hexLevel0Edge, hexHistory, outDir.string(),
                                    location, wo, control.writePrecision, kTool);
         }
+        if (!parentCellsFile().empty()) {
+            if (parentOf.empty()) {
+                parentOf.resize(static_cast<std::size_t>(mesh.nCells));
+                for (label c = 0; c < mesh.nCells; ++c) parentOf[static_cast<std::size_t>(c)] = c;
+            }
+            io::WriteOptions so = wo;
+            so.binary = false;
+            std::string text = io::fileHeader("labelList", "", "parentCells", so);
+            io::appendLabelList(text, parentOf.data(), parentOf.size(), so);
+            text += io::fileFooter();
+            io::writeFileContents(parentCellsFile(), text, false);
+        }
         std::cout << "\nEnd\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela refineMesh):\n" << e.what() << "\n";
@@ -1861,6 +1961,503 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
 }
 
 }  // namespace
+
+void setRefineMeshParentCellsFile(const std::string& path) { parentCellsFile() = path; }
+
+void setRefineMeshParallelLog(const std::vector<label>& cellProc, const std::string& rootCase) {
+    parallelLog() = {cellProc, rootCase};
+}
+
+namespace {
+// refineMesh -parallel: the processor meshes it read (stashed before the
+// merged run), for the decomposed run's own numbering.
+struct ProcessorStash {
+    fs::path dir;
+    label nProcs = 0;
+    bool ok = false;
+    std::vector<std::string> args;
+};
+ProcessorStash& processorStash() {
+    static ProcessorStash s;
+    return s;
+}
+
+bool numericDirName(const std::string& n) {
+    return !n.empty() && n.find_first_not_of("0123456789.eE+-") == std::string::npos;
+}
+
+// Face centres (point averages) of a patch.
+std::vector<Vec3> patchFaceCentres(const PolyMesh& m, const Patch& p) {
+    std::vector<Vec3> c;
+    for (label f = p.start; f < p.start + p.size; ++f) {
+        Vec3 sum{};
+        const label* fp = m.face(f);
+        for (label k = 0; k < m.faceSize(f); ++k) sum = sum + m.points[static_cast<std::size_t>(fp[k])];
+        c.push_back(sum / static_cast<scalar>(m.faceSize(f)));
+    }
+    return c;
+}
+}  // namespace
+
+void stashRefineMeshProcessorMeshes(const std::string& root, const std::vector<std::string>& args) {
+    ProcessorStash& s = processorStash();
+    clearRefineMeshProcessorStash();
+    s.args.clear();
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        if (args[i] == "-parallel") continue;
+        if (args[i] == "-case" && i + 1 < args.size()) {
+            ++i;
+            continue;
+        }
+        // (one mesh region of the constant directory only)
+        if (args[i] == "-region" || args[i] == "-time" || args[i] == "-latestTime") return;
+        s.args.push_back(args[i]);
+    }
+    std::error_code ec;
+    label n = 0;
+    while (fs::is_directory(fs::path(root) / ("processor" + std::to_string(n)), ec)) ++n;
+    if (n < 2) return;
+    for (label p = 0; p < n; ++p) {
+        const fs::path pd = fs::path(root) / ("processor" + std::to_string(p));
+        if (!fs::is_directory(pd / "constant" / "polyMesh", ec)) return;
+        for (const auto& e : fs::directory_iterator(pd, ec))
+            if (e.is_directory(ec) && numericDirName(e.path().filename().string()) &&
+                fs::exists(e.path() / "polyMesh", ec))
+                return;  // a mesh in a time directory
+    }
+    s.dir = fs::temp_directory_path() / ("vela-refineMesh-processors-" + std::to_string(::getpid()));
+    fs::remove_all(s.dir, ec);
+    for (label p = 0; p < n; ++p) {
+        const fs::path to = s.dir / ("p" + std::to_string(p)) / "polyMesh";
+        fs::create_directories(to.parent_path());
+        fs::copy(fs::path(root) / ("processor" + std::to_string(p)) / "constant" / "polyMesh", to,
+                 fs::copy_options::recursive);
+    }
+    s.nProcs = n;
+    s.ok = true;
+}
+
+void clearRefineMeshProcessorStash() {
+    ProcessorStash& s = processorStash();
+    std::error_code ec;
+    if (!s.dir.empty()) fs::remove_all(s.dir, ec);
+    s.dir.clear();
+    s.ok = false;
+    s.nProcs = 0;
+}
+
+namespace {
+// The lines of an ascii OpenFOAM list file: header (up to the count line),
+// entries, and what follows the closing parenthesis. False if not ascii or
+// not one entry per line.
+struct ListFile {
+    std::vector<std::string> head, items, tail;
+};
+bool readListFile(const fs::path& file, ListFile& out) {
+    std::ifstream is(file);
+    if (!is) return false;
+    std::vector<std::string> ls;
+    for (std::string l; std::getline(is, l);) ls.push_back(l);
+    std::size_t open = ls.size();
+    for (std::size_t i = 0; i < ls.size(); ++i) {
+        if (ls[i].find("format") != std::string::npos && ls[i].find("binary") != std::string::npos) return false;
+        if (ls[i] == "(" && i > 0 && !ls[i - 1].empty() &&
+            ls[i - 1].find_first_not_of("0123456789") == std::string::npos) {
+            open = i;
+            break;
+        }
+    }
+    if (open == ls.size()) return false;
+    const std::size_t n = std::stoul(ls[open - 1]);
+    if (open + 1 + n >= ls.size() || ls[open + 1 + n] != ")") return false;
+    out.head.assign(ls.begin(), ls.begin() + static_cast<std::ptrdiff_t>(open - 1));
+    out.items.assign(ls.begin() + static_cast<std::ptrdiff_t>(open + 1),
+                     ls.begin() + static_cast<std::ptrdiff_t>(open + 1 + n));
+    out.tail.assign(ls.begin() + static_cast<std::ptrdiff_t>(open + 1 + n), ls.end());
+    return true;
+}
+void writeListFile(const fs::path& file, const ListFile& f) {
+    std::string t;
+    for (const std::string& l : f.head) t += l + "\n";
+    t += std::to_string(f.items.size()) + "\n(\n";
+    for (const std::string& l : f.items) t += l + "\n";
+    for (const std::string& l : f.tail) t += l + "\n";
+    io::writeFileContents(file.string(), t, false);
+}
+// owner/neighbour header note counts (v1912/v2412 form).
+void setNoteCounts(ListFile& f, label nPoints, label nCells, label nFaces, label nInternal) {
+    static const std::regex note(R"re(note(\s+)"nPoints:\d+  nCells:\d+  nFaces:\d+  nInternalFaces:\d+";)re");
+    for (std::string& l : f.head)
+        l = std::regex_replace(l, note,
+                               "note$1\"nPoints:" + std::to_string(nPoints) + "  nCells:" + std::to_string(nCells) +
+                                   "  nFaces:" + std::to_string(nFaces) +
+                                   "  nInternalFaces:" + std::to_string(nInternal) + "\";");
+}
+
+// Decomposed refineMesh where only the other processor
+// refines the cells next to a processor patch: OpenFOAM's synchronised
+// cuts split this side's processor faces too, without splitting its cells.
+// Each cut edge gets a new point (appended in edge order: lower point, then
+// higher), every face using a cut edge takes it in, and each split face is
+// replaced by its pieces (the piece holding the face's first point in its
+// place, the others after the patch's faces), in the other side's order.
+// `dir` holds this processor's mesh (m), `odir` the other's (n); pp and qq
+// the two sides of the patch. False when the split is not of that kind.
+bool splitOneSidedProcessorFaces(const fs::path& dir, const PolyMesh& m, const Patch& pp, const fs::path& odir,
+                                 const PolyMesh& n, const Patch& qq) {
+    const auto same = [](const Vec3& a, const Vec3& b) {
+        const Vec3 d = a - b;
+        return static_cast<double>(dot(d, d)) <= 1e-20 * (1 + static_cast<double>(dot(a, a)));
+    };
+    // Each other-side face: its parent face here.
+    const auto onSegment = [&](const Vec3& x, const Vec3& a, const Vec3& b) {
+        const Vec3 ab = b - a, ax = x - a;
+        const double L2 = static_cast<double>(dot(ab, ab));
+        if (L2 <= 0) return false;
+        const double t = static_cast<double>(dot(ax, ab)) / L2;
+        if (t <= 1e-9 || t >= 1 - 1e-9) return false;
+        const Vec3 c = ax - static_cast<scalar>(t) * ab;
+        return static_cast<double>(dot(c, c)) <= 1e-18 * L2;
+    };
+    std::map<std::pair<label, label>, label> cutEdgePoint;  // (lo, hi) -> other side's point
+    std::vector<std::vector<label>> children(static_cast<std::size_t>(pp.size));
+    std::vector<label> parentOf(static_cast<std::size_t>(qq.size), -1);
+    for (label k = 0; k < qq.size; ++k) {
+        const label g = qq.start + k;
+        for (label i = 0; i < pp.size && parentOf[static_cast<std::size_t>(k)] < 0; ++i) {
+            const label f = pp.start + i;
+            const label nv = m.faceSize(f);
+            bool inside = true;
+            std::vector<std::pair<std::pair<label, label>, label>> cuts;
+            for (label j = 0; j < n.faceSize(g) && inside; ++j) {
+                const label q = n.face(g)[j];
+                const Vec3& x = n.points[static_cast<std::size_t>(q)];
+                bool found = false;
+                for (label v = 0; v < nv && !found; ++v)
+                    found = same(x, m.points[static_cast<std::size_t>(m.face(f)[v])]);
+                for (label v = 0; v < nv && !found; ++v) {
+                    const label a = m.face(f)[v], b = m.face(f)[(v + 1) % nv];
+                    if (onSegment(x, m.points[static_cast<std::size_t>(a)], m.points[static_cast<std::size_t>(b)])) {
+                        found = true;
+                        cuts.push_back({{std::min(a, b), std::max(a, b)}, q});
+                    }
+                }
+                inside = found;
+            }
+            if (!inside) continue;
+            parentOf[static_cast<std::size_t>(k)] = i;
+            children[static_cast<std::size_t>(i)].push_back(k);
+            for (const auto& [e, q] : cuts) {
+                const auto it = cutEdgePoint.find(e);
+                if (it == cutEdgePoint.end())
+                    cutEdgePoint[e] = q;
+                else if (!same(n.points[static_cast<std::size_t>(it->second)], n.points[static_cast<std::size_t>(q)]))
+                    return false;  // (two new points on one edge)
+            }
+        }
+        if (parentOf[static_cast<std::size_t>(k)] < 0) return false;
+    }
+    if (cutEdgePoint.empty()) return false;
+    // New points, in edge order.
+    std::map<std::pair<label, label>, label> newPoint;
+    label np = m.nPoints();
+    for (const auto& [e, q] : cutEdgePoint) newPoint[e] = np++;
+    // The other side's point text for the new points.
+    ListFile pts, opts, faces, owner, nbr;
+    if (!readListFile(dir / "points", pts) || !readListFile(odir / "points", opts) ||
+        !readListFile(dir / "faces", faces) || !readListFile(dir / "owner", owner) ||
+        !readListFile(dir / "neighbour", nbr))
+        return false;
+    if (static_cast<label>(pts.items.size()) != m.nPoints() || static_cast<label>(faces.items.size()) != m.nFaces())
+        return false;
+    for (const auto& [e, q] : cutEdgePoint) pts.items.push_back(opts.items[static_cast<std::size_t>(q)]);
+    const auto faceText = [](const std::vector<label>& v) {
+        std::string t = std::to_string(v.size()) + "(";
+        for (std::size_t j = 0; j < v.size(); ++j) t += (j ? " " : "") + std::to_string(v[j]);
+        return t + ")";
+    };
+    // Faces taking the new points (all but the split ones).
+    std::vector<std::vector<label>> fv(static_cast<std::size_t>(m.nFaces()));
+    for (label f = 0; f < m.nFaces(); ++f) {
+        const label nv = m.faceSize(f);
+        auto& out = fv[static_cast<std::size_t>(f)];
+        for (label v = 0; v < nv; ++v) {
+            const label a = m.face(f)[v], b = m.face(f)[(v + 1) % nv];
+            out.push_back(a);
+            const auto it = newPoint.find({std::min(a, b), std::max(a, b)});
+            if (it != newPoint.end()) out.push_back(it->second);
+        }
+    }
+    // The pieces of each split face, as this side sees them (reversed).
+    const auto localOf = [&](label q, label f) {
+        const Vec3& x = n.points[static_cast<std::size_t>(q)];
+        for (label v = 0; v < m.faceSize(f); ++v)
+            if (same(x, m.points[static_cast<std::size_t>(m.face(f)[v])])) return m.face(f)[v];
+        for (const auto& [e, oq] : cutEdgePoint)
+            if (same(x, n.points[static_cast<std::size_t>(oq)])) return newPoint.at(e);
+        return label(-1);
+    };
+    std::vector<std::vector<label>> piece(static_cast<std::size_t>(qq.size));
+    for (label k = 0; k < qq.size; ++k) {
+        const label g = qq.start + k, f = pp.start + parentOf[static_cast<std::size_t>(k)];
+        for (label j = n.faceSize(g) - 1; j >= 0; --j) {
+            const label l = localOf(n.face(g)[j], f);
+            if (l < 0) return false;
+            piece[static_cast<std::size_t>(k)].push_back(l);
+        }
+    }
+    // The patch in the other side's order (processorPolyPatch::order: the
+    // neighbouring side matches the owner's faces; the turn to the owner's
+    // first point follows).
+    std::vector<std::string> outFaces, outOwner;
+    for (label f = 0; f < pp.start; ++f) {
+        outFaces.push_back(faceText(fv[static_cast<std::size_t>(f)]));
+        outOwner.push_back(owner.items[static_cast<std::size_t>(f)]);
+    }
+    for (label k = 0; k < qq.size; ++k) {
+        const label i = parentOf[static_cast<std::size_t>(k)];
+        const label f = pp.start + i;
+        if (children[static_cast<std::size_t>(i)].size() == 1)
+            outFaces.push_back(faceText(fv[static_cast<std::size_t>(f)]));
+        else
+            outFaces.push_back(faceText(piece[static_cast<std::size_t>(k)]));
+        outOwner.push_back(owner.items[static_cast<std::size_t>(f)]);
+    }
+    for (label f = pp.start + pp.size; f < m.nFaces(); ++f) {
+        outFaces.push_back(faceText(fv[static_cast<std::size_t>(f)]));
+        outOwner.push_back(owner.items[static_cast<std::size_t>(f)]);
+    }
+    const label grow = qq.size - pp.size;
+    faces.items = outFaces;
+    owner.items = outOwner;
+    setNoteCounts(owner, np, m.nCells, m.nFaces() + grow, m.nInternalFaces());
+    setNoteCounts(nbr, np, m.nCells, m.nFaces() + grow, m.nInternalFaces());
+    // boundary: this patch's size, the later patches' starts.
+    std::string b = io::readFileContents((dir / "boundary").string());
+    for (const Patch& q : m.patches) {
+        const std::size_t at = b.find("\n    " + q.name + "\n");
+        if (at == std::string::npos) return false;
+        const std::size_t end = b.find('}', at);
+        std::string block = b.substr(at, end - at);
+        // (the number after the keyword's spacing, replaced by hand: a
+        // format "$1" followed by digits would read as a later group)
+        const auto setNumber = [&](const char* key, label value) {
+            std::smatch mm;
+            if (!std::regex_search(block, mm, std::regex(std::string(key) + R"((\s+)\d+;)"))) return;
+            block = mm.prefix().str() + key + mm[1].str() + std::to_string(value) + ";" + mm.suffix().str();
+        };
+        if (q.name == pp.name) setNumber("nFaces", qq.size);
+        if (q.start > pp.start) setNumber("startFace", q.start + grow);
+        b = b.substr(0, at) + block + b.substr(end);
+    }
+    writeListFile(dir / "points", pts);
+    writeListFile(dir / "faces", faces);
+    writeListFile(dir / "owner", owner);
+    writeListFile(dir / "neighbour", nbr);
+    io::writeFileContents((dir / "boundary").string(), b, false);
+    return true;
+}
+}  // namespace
+
+std::vector<std::string> refineMeshExactProcessorMeshes(const std::string& root, const std::string& rel) {
+    ProcessorStash& s = processorStash();
+    if (!s.ok) return {};
+    std::error_code ec;
+    const fs::path self = fs::read_symlink("/proc/self/exe", ec);
+    if (ec) return {};
+    // OpenFOAM's decomposed refineMesh: each processor refines its own mesh
+    // (both sides of a processor face split it alike when both cells or
+    // neither are refined). Each processor mesh refined on its own.
+    std::vector<std::string> out;
+    std::vector<PolyMesh> meshes;
+    for (label p = 0; p < s.nProcs; ++p) {
+        const fs::path pd = fs::path(root) / ("processor" + std::to_string(p));
+        const fs::path run = s.dir / ("run" + std::to_string(p));
+        fs::remove_all(run, ec);
+        fs::create_directories(run / "constant");
+        fs::copy(fs::path(root) / "system", run / "system", fs::copy_options::recursive);
+        fs::copy(s.dir / ("p" + std::to_string(p)) / "polyMesh", run / "constant" / "polyMesh",
+                 fs::copy_options::recursive);
+        for (const char* f : {"cellProcAddressing", "faceProcAddressing", "pointProcAddressing", "boundaryProcAddressing"})
+            fs::remove(run / "constant" / "polyMesh" / f, ec);
+        for (const auto& e : fs::directory_iterator(pd, ec))
+            if (e.is_directory(ec) && numericDirName(e.path().filename().string()))
+                fs::create_directories(run / e.path().filename());
+        std::string cmd = "VELA_REFINE_PROCESSOR_MESH=1 '" + self.string() + "' refineMesh";
+        for (const std::string& a : s.args) cmd += " '" + a + "'";
+        cmd += " -case '" + run.string() + "' > '" + (run / "log.refineMesh").string() + "' 2>&1";
+        if (std::system(cmd.c_str()) != 0) return {};
+        const fs::path mesh = run / rel;
+        if (!fs::is_directory(mesh, ec)) return {};
+        meshes.push_back(io::readPolyMesh(mesh.string()));
+        out.push_back(mesh.string());
+    }
+    // A processor face refined from one side only.
+    for (label p = 0; p < s.nProcs; ++p)
+        for (const Patch& pp : std::vector<Patch>(meshes[static_cast<std::size_t>(p)].patches)) {
+            if (pp.type != "processor") continue;
+            const std::string pre = "procBoundary" + std::to_string(p) + "to";
+            if (pp.name.rfind(pre, 0) != 0) return {};
+            const label r = std::stol(pp.name.substr(pre.size()));
+            if (r < 0 || r >= s.nProcs) return {};
+            const PolyMesh& n = meshes[static_cast<std::size_t>(r)];
+            const std::string other = "procBoundary" + std::to_string(r) + "to" + std::to_string(p);
+            const auto it =
+                std::find_if(n.patches.begin(), n.patches.end(), [&](const Patch& q) { return q.name == other; });
+            if (it == n.patches.end() || it->size == pp.size) continue;
+            // (only the neighbouring side's faces: the owner side's
+            // order after the split is not known)
+            if (it->size < pp.size) continue;  // (the refined side)
+            if (p < r) return {};
+            if (!splitOneSidedProcessorFaces(out[static_cast<std::size_t>(p)], meshes[static_cast<std::size_t>(p)], pp,
+                                             out[static_cast<std::size_t>(r)], n, *it))
+                return {};
+            meshes[static_cast<std::size_t>(p)] = io::readPolyMesh(out[static_cast<std::size_t>(p)]);
+        }
+    // processorPolyPatch::order on each processor patch. v1912/v2412: the
+    // faces keep their order, the neighbouring side (the higher processor)
+    // turns each to start at the owner side's first point. OpenFOAM 13/14
+    // (coupledPolyPatch::initOrder/order): both sides walk their faces from
+    // seed faces. Ascii faces and owner only; else as the merged run.
+    const bool foundation = io::foundationDialect();
+    for (label p = 0; p < s.nProcs; ++p) {
+        const PolyMesh& m = meshes[static_cast<std::size_t>(p)];
+        std::map<label, std::string> faceLines, ownerLines;
+        for (const Patch& pp : m.patches) {
+            if (pp.type != "processor" || pp.size == 0) continue;
+            const std::string pre = "procBoundary" + std::to_string(p) + "to";
+            if (pp.name.rfind(pre, 0) != 0) return {};
+            const std::string rest = pp.name.substr(pre.size());
+            if (rest.empty() || rest.find_first_not_of("0123456789") != std::string::npos) return {};
+            const label r = std::stol(rest);
+            if (r < 0 || r >= s.nProcs) return {};
+            const PolyMesh& n = meshes[static_cast<std::size_t>(r)];
+            const std::string other = "procBoundary" + std::to_string(r) + "to" + std::to_string(p);
+            const auto it = std::find_if(n.patches.begin(), n.patches.end(),
+                                         [&](const Patch& q) { return q.name == other; });
+            if (it == n.patches.end() || it->size != pp.size) return {};
+            const bool owner = p < r;
+            std::vector<label> map(static_cast<std::size_t>(pp.size)), pt(static_cast<std::size_t>(pp.size), 0);
+            for (label k = 0; k < pp.size; ++k) map[static_cast<std::size_t>(k)] = k;
+            if (foundation) {
+                std::vector<Vec3> pts = m.points;
+                FaceVerts mine, theirs;
+                for (label k = 0; k < pp.size; ++k)
+                    mine.emplace_back(m.face(pp.start + k), m.face(pp.start + k) + m.faceSize(pp.start + k));
+                // (the other side's points, one label per position)
+                std::map<std::tuple<double, double, double>, label> at;
+                for (label k = 0; k < it->size; ++k) {
+                    std::vector<label> v;
+                    const label g = it->start + k;
+                    for (label j = 0; j < n.faceSize(g); ++j) {
+                        const Vec3& x = n.points[static_cast<std::size_t>(n.face(g)[j])];
+                        const auto key = std::make_tuple(static_cast<double>(x.x), static_cast<double>(x.y),
+                                                         static_cast<double>(x.z));
+                        auto [pos, isNew] = at.emplace(key, static_cast<label>(pts.size()));
+                        if (isNew) pts.push_back(x);
+                        v.push_back(pos->second);
+                    }
+                    theirs.push_back(v);
+                }
+                std::vector<label> om, op, nm, np;
+                if (owner)
+                    order13(pts, mine, theirs, om, op, nm, np);
+                else
+                    order13(pts, theirs, mine, om, op, nm, np);
+                map = owner ? om : nm;
+                pt = owner ? op : np;
+                if (map.size() != static_cast<std::size_t>(pp.size) ||
+                    std::any_of(map.begin(), map.end(), [&](label x) { return x < 0 || x >= pp.size; }))
+                    return {};
+            } else if (!owner) {
+                for (label k = 0; k < pp.size; ++k) {
+                    const label f = pp.start + k, g = it->start + k;
+                    const Vec3& first = n.points[static_cast<std::size_t>(n.face(g)[0])];
+                    double bestD = -1;
+                    for (label j = 0; j < m.faceSize(f); ++j) {
+                        const Vec3 d = m.points[static_cast<std::size_t>(m.face(f)[j])] - first;
+                        const double dd = static_cast<double>(dot(d, d));
+                        if (bestD < 0 || dd < bestD) pt[static_cast<std::size_t>(k)] = j, bestD = dd;
+                    }
+                }
+            }
+            for (label k = 0; k < pp.size; ++k) {
+                const label f = pp.start + k, to = pp.start + map[static_cast<std::size_t>(k)];
+                const label r0 = pt[static_cast<std::size_t>(k)], nv = m.faceSize(f);
+                if (to == f && r0 == 0) continue;
+                std::string t = std::to_string(nv) + "(";
+                for (label j = 0; j < nv; ++j) t += (j ? " " : "") + std::to_string(m.face(f)[(j + r0) % nv]);
+                faceLines[to] = t + ")";
+                if (to != f) ownerLines[to] = std::to_string(m.owner[static_cast<std::size_t>(f)]);
+            }
+        }
+        // Rewrites entries of an ascii list file, one entry per line.
+        auto rewrite = [](const fs::path& file, const std::map<label, std::string>& lines) {
+            if (lines.empty()) return true;
+            std::ifstream is(file);
+            if (!is) return false;
+            std::vector<std::string> ls;
+            for (std::string l; std::getline(is, l);) ls.push_back(l);
+            is.close();
+            std::size_t open = ls.size();
+            for (std::size_t i = 0; i < ls.size(); ++i) {
+                if (ls[i].find("format") != std::string::npos && ls[i].find("binary") != std::string::npos)
+                    return false;
+                if (ls[i] == "(" && i > 0 && !ls[i - 1].empty() &&
+                    ls[i - 1].find_first_not_of("0123456789") == std::string::npos) {
+                    open = i;
+                    break;
+                }
+            }
+            if (open == ls.size()) return false;
+            for (const auto& [k, t] : lines) {
+                const std::size_t li = open + 1 + static_cast<std::size_t>(k);
+                if (li >= ls.size()) return false;
+                ls[li] = t;
+            }
+            std::string text;
+            for (const std::string& l : ls) text += l + "\n";
+            io::writeFileContents(file.string(), text, false);
+            return true;
+        };
+        const fs::path dir(out[static_cast<std::size_t>(p)]);
+        if (!rewrite(dir / "faces", faceLines) || !rewrite(dir / "owner", ownerLines)) return {};
+    }
+    // Both sides of every processor patch must agree face by face (else a
+    // processor refined a face its neighbour did not: OpenFOAM splits the
+    // other side's faces too, which is not done here).
+    for (label p = 0; p < s.nProcs; ++p) {
+        const PolyMesh& m = meshes[static_cast<std::size_t>(p)];
+        for (const Patch& pp : m.patches) {
+            if (pp.type != "processor") continue;
+            const std::string pre = "procBoundary" + std::to_string(p) + "to";
+            if (pp.name.rfind(pre, 0) != 0) return {};
+            const std::string rest = pp.name.substr(pre.size());
+            if (rest.empty() || rest.find_first_not_of("0123456789") != std::string::npos) return {};
+            const label r = std::stol(rest);
+            if (r < 0 || r >= s.nProcs) return {};
+            const PolyMesh& n = meshes[static_cast<std::size_t>(r)];
+            const std::string other = "procBoundary" + std::to_string(r) + "to" + std::to_string(p);
+            const auto it = std::find_if(n.patches.begin(), n.patches.end(),
+                                         [&](const Patch& q) { return q.name == other; });
+            if (it == n.patches.end() || it->size != pp.size) return {};
+            // (as sets: OpenFOAM 13/14 reorder both sides afterwards)
+            std::vector<Vec3> a = patchFaceCentres(m, pp), b = patchFaceCentres(n, *it);
+            const auto less = [](const Vec3& x, const Vec3& y) {
+                return std::make_tuple(std::round(x.x * 1e9), std::round(x.y * 1e9), std::round(x.z * 1e9)) <
+                       std::make_tuple(std::round(y.x * 1e9), std::round(y.y * 1e9), std::round(y.z * 1e9));
+            };
+            std::sort(a.begin(), a.end(), less);
+            std::sort(b.begin(), b.end(), less);
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                const Vec3 d = a[i] - b[i];
+                if (std::sqrt(static_cast<double>(dot(d, d))) > 1e-9 * (1 + std::sqrt(static_cast<double>(dot(a[i], a[i])))))
+                    return {};
+            }
+        }
+    }
+    return out;
+}
 
 int runRefineMesh(const std::vector<std::string>& argv) {
     if (io::foundationDialect()) return runRefineMesh13(argv);
@@ -1923,11 +2520,12 @@ int runRefineMesh(const std::vector<std::string>& argv) {
                 if (wedgePatch.empty()) wedgePatch = "wedge patch " + p.name;
                 continue;
             }
+            if (p.type == "processor" && processorMeshRun()) continue;
             if (p.type == "processor" || p.type == "processorCyclic" || p.type == "cyclic" || p.type == "cyclicACMI" ||
                 p.type == "cyclicSlip" || p.type == "nonConformalCyclic")
                 io::refuse(kTool, p.type + " patch " + p.name);
         }
-        printEdgeStats(mesh, control.writePrecision);
+        printEdgeStats(mesh, control.writePrecision, duplicates(mesh, parallelLog().cellProc).edges);
 
         // The refinement: cells and directions.
         const D3 X{1, 0, 0}, Y{0, 1, 0}, Z{0, 0, 1};
@@ -2157,7 +2755,14 @@ int runRefineMesh(const std::vector<std::string>& argv) {
             const fs::path mapDir = root / outTime / regionPath / "polyMesh";
             fs::create_directories(mapDir, ec);
             const std::string mapLocation = (fs::path(outTime) / regionPath / "polyMesh").string();
-            std::cout << "Writing map from new to old cell to \"" << absolutePath(mapDir / "cellMap") << "\"\n\n";
+            // (decomposed: the master's own map, which -parallel writes per
+            // processor from this one)
+            const std::string shown =
+                parallelLog().rootCase.empty()
+                    ? absolutePath(mapDir / "cellMap")
+                    : absolutePath(fs::path(parallelLog().rootCase) / "processor0" / outTime / regionPath / "polyMesh" /
+                                   "cellMap");
+            std::cout << "Writing map from new to old cell to \"" << shown << "\"\n\n";
             std::string text = io::fileHeader("labelList", mapLocation, "cellMap", wo,
                                               "From cells in mesh at " + outTime + " to cells in mesh at " + startName);
             // (v2412 writes it as a labelIOList: a blank line before the size)
@@ -2168,7 +2773,13 @@ int runRefineMesh(const std::vector<std::string>& argv) {
             text += io::fileFooter();
             io::writeFileContents((mapDir / "cellMap").string(), text, wo.compress);
         }
-        printEdgeStats(out, control.writePrecision);
+        {
+            std::vector<label> outProc;
+            const auto& inProc = parallelLog().cellProc;
+            if (static_cast<label>(inProc.size()) == mesh.nCells)
+                for (label c : cellMapOut) outProc.push_back(inProc[static_cast<std::size_t>(c)]);
+            printEdgeStats(out, control.writePrecision, duplicates(out, outProc).edges);
+        }
         std::cout << "End\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela refineMesh):\n" << e.what() << "\n";

@@ -1353,6 +1353,8 @@ void TwoPhaseEulerSolver::dragOrCdRe(int disp, int cont, const DragModel& dm, co
     const Phase& pc = phases_[static_cast<std::size_t>(cont)];
     const int type = dm.type;
     fv::volScalarField d = calculated(ctx, "d");
+    // OpenFOAM 14 adds 1.86e-15 Re^5.756 to Lain's middle range.
+    const bool lain14 = of13_ && io::foundationVersion() >= 14;
     fv::volScalarField nuc = calculated(ctx, "nu");
     phaseDiameter(disp, d);
     phaseNu(cont, nuc);
@@ -1460,8 +1462,9 @@ void TwoPhaseEulerSolver::dragOrCdRe(int disp, int cont, const DragModel& dm, co
                 // Lain
                 CdRe = step(Re - scalar(1.5) < 0) * scalar(16.0) +
                        step(Re - scalar(1.5) >= 0) * step(Re - scalar(80) < 0) * scalar(14.9) * powS(Re, scalar(0.22)) +
-                       step(Re - scalar(80) >= 0) * step(Re - scalar(1500) < 0) * scalar(48) *
-                           (scalar(1) - scalar(2.21) / sqrtS(maxS(Re, kSmallValue))) +
+                       step(Re - scalar(80) >= 0) * step(Re - scalar(1500) < 0) *
+                           (scalar(48) * (scalar(1) - scalar(2.21) / sqrtS(maxS(Re, kSmallValue))) +
+                            (lain14 ? scalar(1.86e-15) * powS(Re, scalar(5.756)) : scalar(0))) +
                        step(Re - scalar(1500) >= 0) * scalar(2.61) * Re;
             } else if (type == 8) {
                 // SyamlalOBrien
@@ -1586,6 +1589,9 @@ void TwoPhaseEulerSolver::attouFerschneiderK(const DragModel& dm, int a, int b, 
     const VP Ul = rd(*pl.U);
     const scalar rag = pg.residualAlpha, ral = pl.residualAlpha, ras = ps.residualAlpha;
     const scalar E1 = dm.E1, E2 = dm.E2;
+    // Gas-liquid viscous term: E2 in v1912/v2412 (and in OpenFOAM 13 up to
+    // the 20260212 package), E1 in OpenFOAM 13 from 20260407 and in 14.
+    const scalar Egl = io::foundationDialect() ? E1 : E2;
     const SW o = wr(K);
     cellsAndFaces(
         ctx, VELA_LAMBDA(label k, bool bf) {
@@ -1598,7 +1604,7 @@ void TwoPhaseEulerSolver::attouFerschneiderK(const DragModel& dm, int a, int b, 
             const scalar oms = maxS(scalar(1) - aG, kind == 0 ? ral : ras);
             const scalar R = cbrtS(maxS(aS, ras) / oms);
             const scalar mag = kind == 0 ? magV(Ug(k, bf) - Ul(k, bf)) : magV(Ug(k, bf));
-            o(k, bf) = (kind == 0 ? E2 : E1) * mug(k, bf) * sqrS(oms / d) * sqrS(R) / maxS(aG, rag) +
+            o(k, bf) = (kind == 0 ? Egl : E1) * mug(k, bf) * sqrS(oms / d) * sqrS(R) / maxS(aG, rag) +
                        E2 * rg(k, bf) * mag * (scalar(1) - aG) / d * R;
         });
 }

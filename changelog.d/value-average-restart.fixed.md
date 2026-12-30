@@ -1,0 +1,2 @@
+- `valueAverage` now continues its averages across a restart as OpenFOAM v2412 does (each field's total time, an exact window's stored values and the means are read from and written to `uniform/functionObjects/functionObjectProperties`, also inside `multiFieldValue`). Before, a restarted run started every average again, up to 40% off. v1912 cases keep v1912's behaviour (the averages start again), and v1912 results are stored under `results`.
+- `valueAverage` vector means now pass through text at the write precision every step, as in OpenFOAM (they drifted by about 5e-7).

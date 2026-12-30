@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 `foamToVTK -parallel` writes what OpenFOAM's decomposed run writes: each processor's legacy files in `processor<N>/VTK` (processor patches left out, title `<case>/processor<N>`), point values joined across the processors as in the undecomposed case, and `processor<N>_<file>` links in the case's `VTK` directory (not with `-noLinks`). It was refused.

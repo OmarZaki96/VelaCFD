@@ -1,0 +1,1 @@
+- `rhoPimpleAdiabaticFoam` restarts now continue as OpenFOAM's do: `T_0` sets the old levels of the compressibility and `phiByRho_0` is the old flux in `ddtCorr`, both read at a restart and written at write times. Before, a backward-ddt restart was up to 3e-4 off OpenFOAM's restart.

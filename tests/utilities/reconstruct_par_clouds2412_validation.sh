@@ -263,7 +263,7 @@ compare() {  # case dir, mode -> 0 when identical
         [ -f "$r" ] || continue
         cmp -s <(sed -n '/^FoamFile/,$p' "$d/0.1/$f") <(zcat "$r") || { echo "  $m: 0.1/$f differs"; ok=1; }
     done
-    [ ! -f "$REF/$m/log.gz" ] || cmp -s <(logbody "$d") <(zcat "$REF/$m/log.gz") || { echo "  $m: the log differs"; ok=1; }
+    [ ! -f "$REF/$m/log.gz" ] || cmp -s <(logbody "$d") <(zcat "$REF/$m/log.gz") || { echo "  $m: the log differs"; diff <(zcat "$REF/$m/log.gz") <(logbody "$d") | head -n 20; ok=1; }
     return $ok
 }
 

@@ -1,0 +1,2 @@
+- Decomposed runs: `forces`/`forceCoeffs` `writeFields` is no longer refused (each processor writes its own force and moment fields, as OpenFOAM does).
+- Decomposed v1912/v2412 runs write `uniform/functionObjects/functionObjectProperties` in every processor directory, not only processor0, so a restarted `fieldAverage` carries on from its totals on every processor (the other processors started again, and the run stopped with an MPI error).
