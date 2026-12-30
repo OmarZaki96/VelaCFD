@@ -31,6 +31,16 @@
 # (U differs by about 1e-8 in a few cells next to split faces).
 # Must-fail controls: nBufferLayers 1 -> 0 (a different refined mesh), and
 # the floating cube's outerDistance 0.05 -> 0.06 (other mesh motion).
+# Decomposed restart (where mpirun is present): the static case on a
+# 16x16x2 mesh on 2 processors matches the serial run on each processor,
+# and restarted at 0.02 s it matches the serial restart (OpenFOAM 13's
+# refiner does not refine in a run's first step, so a restart is not the
+# uninterrupted run). The refiner picks faces by their order in the whole
+# mesh, so a restart must rebuild the whole mesh in the run's order: each
+# processor writes its part of it, velaCellAddressing, velaPointAddressing
+# and velaFaceAddressing, beside its mesh. Without those files the restart
+# rebuilds its own order, says so in a notice and departs at the processor
+# boundary (the must-fail control).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference
 # (OpenFOAM 13 runs on VelaCFD's blockMesh and setFields output).
@@ -531,6 +541,81 @@ if compareAll "$WORK/control-floating" "$WORK/reference-floating" "$FLOAT_TOL" >
     echo "must-fail control PASSED: the comparison cannot see the body's mesh motion"; fail=1
 else
     echo "PASS must-fail control (outerDistance 0.05 -> 0.06)"
+fi
+
+if command -v mpirun > /dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    # The static case on a finer mesh (16x16x2), whose refined cells meet
+    # the processor boundary where the face order decides the refinement.
+    fine() {  # dir
+        setUp "$1" 1 static
+        sed -i 's/(8 8 2) simpleGrading/(16 16 2) simpleGrading/' "$1/system/blockMeshDict"
+        grep -q "(16 16 2) simpleGrading" "$1/system/blockMeshDict"
+        prepare "$1"
+    }
+    restartFrom() {  # from-dir dir [processors]: the meshes and fields at 0.02 s
+        rm -rf "$2"; mkdir -p "$2"
+        cp -r "$1/constant" "$1/system" "$2/"
+        if [ -n "${3:-}" ]; then
+            for p in 0 1; do
+                mkdir -p "$2/processor$p"
+                cp -r "$1/processor$p/constant" "$1/processor$p/0.02" "$2/processor$p/"
+            done
+        else
+            cp -r "$1/0.02" "$2/"
+        fi
+        sed -i 's/^startFrom startTime;/startFrom latestTime;/' "$2/system/controlDict"
+        grep -q "startFrom latestTime;" "$2/system/controlDict"
+    }
+    runPar() {  # dir [vela options]
+        local d=$1; shift
+        # shellcheck disable=SC2086
+        (cd "$d" && $MPIRUN -np 2 "$BUILD/vela" -parallel "$@" > log.vela 2>&1) || { tail -n 20 "$d/log.vela"; exit 1; }
+    }
+    compareProcs() {  # dir serial-dir: each processor against the serial run, at 0.04 s
+        local p ok=0
+        for p in 0 1; do
+            # shellcheck disable=SC2086
+            python3 "$COMPARE" --part "$1/processor$p" 0.04 "$2" 0.04 "$TOL" $FIELDS || ok=1
+        done
+        return $ok
+    }
+    fine "$WORK/serial"
+    runVela "$WORK/serial"
+    restartFrom "$WORK/serial" "$WORK/serial-restart"
+    runVela "$WORK/serial-restart"
+    fine "$WORK/par"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+        'numberOfSubdomains 2;' 'method simple;' 'simpleCoeffs { n (2 1 1); }' > "$WORK/par/system/decomposeParDict"
+    (cd "$WORK/par" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1) || { tail -n 20 "$WORK/par/log.decomposePar"; exit 1; }
+    runPar "$WORK/par" -strict
+    [ -f "$WORK/par/processor0/0.02/polyMesh/velaFaceAddressing" ] ||
+        { echo "FAIL decomposed refiner: no velaFaceAddressing written"; fail=1; }
+    if compareProcs "$WORK/par" "$WORK/serial"; then
+        echo "PASS refiner dam break (16x16x2) on 2 processors = serial"
+    else
+        echo "FAIL refiner dam break (16x16x2) on 2 processors"; fail=1
+    fi
+    restartFrom "$WORK/par" "$WORK/par-restart" processors
+    runPar "$WORK/par-restart" -strict
+    if compareProcs "$WORK/par-restart" "$WORK/serial-restart"; then
+        echo "PASS decomposed refiner restart at 0.02 s = the serial restart"
+    else
+        echo "FAIL decomposed refiner restart at 0.02 s"; fail=1
+    fi
+    restartFrom "$WORK/par" "$WORK/par-fallback" processors
+    rm "$WORK"/par-fallback/processor*/0.02/polyMesh/vela*Addressing
+    runPar "$WORK/par-fallback"
+    if ! grep -q "velaFaceAddressing" "$WORK/par-fallback/log.vela"; then
+        echo "FAIL decomposed refiner restart without the addressing: no notice"; fail=1
+    elif compareProcs "$WORK/par-fallback" "$WORK/serial-restart" > "$WORK/par-fallback/compare.log" 2>&1; then
+        cat "$WORK/par-fallback/compare.log"
+        echo "must-fail control PASSED: the comparison cannot see the restart's face order"; fail=1
+    else
+        echo "PASS must-fail control (restart without the run's face order: notice, and it departs)"
+    fi
+else
+    echo "SKIP decomposed refiner restart: no mpirun"
 fi
 
 [ "$fail" = 0 ] && echo "== foundation refiner validation: PASS" ||
