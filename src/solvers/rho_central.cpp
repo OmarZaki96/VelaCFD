@@ -105,25 +105,21 @@ void waveSpeedKernel(const fv::FvView v, label nf, bool kurganov, const scalar* 
         });
 }
 
-// Mass, momentum and energy fluxes. Moving: the pressure work is made
-// absolute, phiEp += meshPhi*(a_pos p_pos + a_neg p_neg).
 // a * b rounded on its own: nvcc contracts a * b + c into a fused
 // multiply-add by default.
-VELA_HD inline double mulRn(double a, double b) {
+VELA_HD inline scalar mulRn(scalar a, scalar b) {
 #if defined(__CUDA_ARCH__)
-    return __dmul_rn(a, b);
-#else
-    return a * b;
-#endif
-}
-VELA_HD inline float mulRn(float a, float b) {
-#if defined(__CUDA_ARCH__)
-    return __fmul_rn(a, b);
+    if constexpr (sizeof(scalar) == sizeof(double))
+        return __dmul_rn(a, b);
+    else
+        return __fmul_rn(a, b);
 #else
     return a * b;
 #endif
 }
 
+// Mass, momentum and energy fluxes. Moving: the pressure work is made
+// absolute, phiEp += meshPhi*(a_pos p_pos + a_neg p_neg).
 template <bool Moving>
 void fluxKernel(const fv::FvView v, label nf, const RhoCentralSolver::FaceStates& s, const scalar* meshPhi, scalar* phi,
                 Vec3* phiUp, scalar* phiEp) {
