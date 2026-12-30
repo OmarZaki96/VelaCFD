@@ -439,6 +439,9 @@ void RadiationOption::addSup(fvScalarMatrix& /*eqn*/, label /*fieldi*/) {
 label FvOption::applyToField(const std::string& field) const {
     for (std::size_t i = 0; i < fieldNames_.size(); ++i)
         if (fieldNames_[i] == field) return static_cast<label>(i);
+    if (!host_.solidEnergyName.empty() && field == host_.solidEnergyName)
+        for (std::size_t i = 0; i < fieldNames_.size(); ++i)
+            if (fieldNames_[i] == "e") return static_cast<label>(i);
     return -1;
 }
 
@@ -517,21 +520,34 @@ void fillMaskKernel(Array<scalar>& mask, Array<T>& value, const CellSelection& s
     parallel_for(sel.size(), VELA_LAMBDA(label i) { m[cells[i]] = 1; });
 }
 
-void limitCellsKernel(Vec3* u, const label* cells, label n, scalar maxSqr) {
+// Both return how many values they limited (this processor's).
+label limitCellsKernel(Vec3* u, const label* cells, label n, scalar maxSqr) {
+    if (n == 0) return 0;
+    Array<scalar> flag(n);
+    scalar* fl = flag.data();
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const label c = cells[i];
             const scalar m2 = magSqr(u[c]);
+            fl[i] = m2 > maxSqr ? scalar(1) : scalar(0);
             if (m2 > maxSqr) u[c] *= std::sqrt(maxSqr / m2);
         });
+    const scalar* cf = flag.data();
+    return static_cast<label>(parallel_sum<scalar>(n, VELA_LAMBDA(label i) { return cf[i]; }));
 }
 
-void limitFacesKernel(Vec3* ub, label b0, label n, scalar maxSqr) {
+label limitFacesKernel(Vec3* ub, label b0, label n, scalar maxSqr) {
+    if (n == 0) return 0;
+    Array<scalar> flag(n);
+    scalar* fl = flag.data();
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const scalar m2 = magSqr(ub[b0 + k]);
+            fl[k] = m2 > maxSqr ? scalar(1) : scalar(0);
             if (m2 > maxSqr) ub[b0 + k] *= std::sqrt(maxSqr / m2);
         });
+    const scalar* cf = flag.data();
+    return static_cast<label>(parallel_sum<scalar>(n, VELA_LAMBDA(label i) { return cf[i]; }));
 }
 
 label dampKernel(fvVectorMatrix& eqn, const CellSelection& sel, scalar UMax, scalar C) {
@@ -890,16 +906,44 @@ public:
         setFieldNames({coeffs().getOrDefault<std::string>("U", "U")});
         max_ = coeffs().get<scalar>("max");
     }
+    // OpenFOAM (v1912 and v2412) limits the selected cells, the boundary
+    // values of the patches that do not fix U (v1912: selectionMode all
+    // only; v2412: every selection), then corrects U's boundary conditions
+    // (v1912 always, v2412 when something was limited).
     void correct(volVectorField& U) override {
         const scalar maxSqr = max_ * max_;
-        limitCellsKernel(U.internal().data(), sel_.dev.data(), sel_.size(), maxSqr);
-        if (sel_.mode == "all") {
+        const bool esi2412 = io::v2412Dialect();
+        scalar nCells =
+            static_cast<scalar>(limitCellsKernel(U.internal().data(), sel_.dev.data(), sel_.size(), maxSqr));
+        scalar nFaces = 0, nTotFaces = 0;
+        if (esi2412 || sel_.mode == "all") {
             for (label i = 0; i < U.nPatches(); ++i) {
                 const PatchField<Vec3>& pf = U.patchField(i);
                 if (pf.fixesValue() || pf.isEmpty() || pf.size() == 0) continue;
-                limitFacesKernel(U.boundary().data(), pf.boundaryStart(), pf.size(), maxSqr);
+                nTotFaces += static_cast<scalar>(pf.size());
+                nFaces +=
+                    static_cast<scalar>(limitFacesKernel(U.boundary().data(), pf.boundaryStart(), pf.size(), maxSqr));
             }
         }
+        if (!esi2412) {
+            U.correctBoundaryConditions();
+            return;
+        }
+        scalar nTotCells = static_cast<scalar>(sel_.size());
+        globalSumInPlace(&nCells);
+        globalSumInPlace(&nFaces);
+        globalSumInPlace(&nTotFaces);
+        globalSumInPlace(&nTotCells);
+        const auto percent = [](scalar num, scalar den) {
+            return den > 0 ? 1e-2 * std::round(1e4 * double(num) / den) : 0.0;
+        };
+        host_.log << type_ << ' ' << name_ << " Limited " << static_cast<long long>(nCells) << " ("
+                  << fmtNum(host_, percent(nCells, nTotCells)) << "%) of cells";
+        if (nTotFaces > 0)
+            host_.log << ", " << static_cast<long long>(nFaces) << " (" << fmtNum(host_, percent(nFaces, nTotFaces))
+                      << "%) of faces";
+        host_.log << ", with max limit " << fmtNum(host_, max_) << "\n";
+        if (nCells > 0 || nFaces > 0) U.correctBoundaryConditions();
     }
 
 private:

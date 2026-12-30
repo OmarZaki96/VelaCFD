@@ -13,6 +13,7 @@
 #include <functional>
 #include <iomanip>
 #include <limits>
+#include <map>
 #include <sstream>
 
 #include "foundation_fv_models.hpp"
@@ -683,6 +684,15 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
             if (!region.empty()) p /= region;
             p /= f;
             if (!fs::exists(p)) continue;
+            // OpenFOAM 13/14 read fvModels from constant/ and fvConstraints
+            // from system/ only (fvOptions is their fallback): a file in the
+            // other directory is never read.
+            if (std::string(f) == "fvModels" ? std::string(top) == "system" : std::string(top) == "constant") {
+                io::notices().ignored(std::string(top) + (region.empty() ? "" : "/" + region) + "/" + f, f,
+                                      std::string("OpenFOAM reads ") + f + " from " +
+                                          (std::string(f) == "fvModels" ? "constant/" : "system/") + " only");
+                continue;
+            }
             r.source += (r.source.empty() ? "" : ", ") + std::string(top) + "/" + f;
             const Dictionary d = readDictionary(p.string(), po);
             for (const Entry* e : d.entries()) {
@@ -703,7 +713,26 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                     }
                 }
                 const Dictionary& o = flat;
-                const std::string type = o.getOrDefault<std::string>("type", "");
+                // OpenFOAM 13/14 still select some models by their earlier
+                // names (addBackwardCompatibleToRunTimeSelectionTable).
+                static const std::map<std::string, std::string> earlierNames = {
+                    {"actuationDiskSource", "actuationDisk"},
+                    {"radialActuationDiskSource", "radialActuationDisk"},
+                    {"explicitPorositySource", "porosityForce"},
+                    {"interRegionExplicitPorositySource", "interRegionPorosityForce"},
+                    {"effectivenessHeatExchangerSource", "effectivenessHeatExchanger"},
+                    {"sixDoFAccelerationSource", "sixDoFAcceleration"},
+                    {"accelerationSource", "acceleration"},
+                    {"solidificationMeltingSource", "solidificationMelting"},
+                    {"solidEquilibriumEnergySource", "solidThermalEquilibrium"},
+                    {"rotorDiskSource", "rotorDisk"},
+                    {"fixedTemperatureConstraint", "fixedTemperature"},
+                    {"fixedValueConstraint", "fixedValue"}};
+                const std::string type = [&] {
+                    const std::string t = o.getOrDefault<std::string>("type", "");
+                    const auto it = earlierNames.find(t);
+                    return it == earlierNames.end() ? t : it->second;
+                }();
                 const std::string& n = e->keyword();
                 if (type == "semiImplicitSource" && o.findDict("sources")) {
                     for (const Entry* fe : o.subDict("sources").entries()) {

@@ -566,10 +566,13 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         rhoMax_ = d.found("rhoMax") ? fv::options_detail::readDimensionedScalar(d, "rhoMax") : scalar(kGreat);
         rhoMin_ = d.found("rhoMin") ? fv::options_detail::readDimensionedScalar(d, "rhoMin") : scalar(0);
     }
-    if (transient_ || !buoyant_) {
+    // OpenFOAM 13/14: a limitPressure fvConstraint (translated to pMin/pMax)
+    // acts in steady buoyant fluid runs too.
+    const bool foundationLimits = io::foundationCompressibleForms();
+    if (transient_ || !buoyant_ || foundationLimits) {
         bool pLimits = false;
         scalar pMax = -kGreat, pMin = kGreat;
-        if (!transient_ && p_->needReference()) {
+        if (!transient_ && p_->needReference() && !foundationLimits) {
             pLimits = true;
             pMax = pRefValue_;
             pMin = pRefValue_;
@@ -585,7 +588,9 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
             const scalar* rb = rho_->boundary().data();
             for (label i = 0; i < pt_->nPatches(); ++i) {
                 const fv::PatchField<scalar>& pf = pt_->patchField(i);
-                if (!pf.fixesValue() || pf.isEmpty() || pf.coupled()) continue;
+                // OpenFOAM 13/14 limitPressure: calculated patches count too.
+                const bool counts = pf.fixesValue() || (foundationLimits && pf.type() == "calculated");
+                if (!counts || pf.isEmpty() || pf.coupled()) continue;
                 pLimits = true;
                 rhoLimits = true;
                 if (pf.size() == 0) continue;
@@ -2047,7 +2052,8 @@ bool CompressibleSolver::limitPressure(bool* clipped) {
             nb, VELA_LAMBDA(label b) { return v.boundaryActive[b] > 0 ? pb[b] : -kGreat; }, -kGreat);
         const scalar pMax = parallel::max(maxS(mc, mb));
         if (pMax > pMax_) {
-            log_ << "pressureControl: p max " << num(pMax) << "\n";
+            log_ << (io::foundationCompressibleForms() ? "limitPressure: max " : "pressureControl: p max ") << num(pMax)
+                 << "\n";
             if (clipped) *clipped = true;
             const scalar lim = pMax_;
             parallel_for(nc, VELA_LAMBDA(label c) { pc[c] = minS(pc[c], lim); });
@@ -2060,7 +2066,8 @@ bool CompressibleSolver::limitPressure(bool* clipped) {
             nb, VELA_LAMBDA(label b) { return v.boundaryActive[b] > 0 ? -pb[b] : -kGreat; }, -kGreat);
         const scalar pMin = parallel::min(minS(mc, mb));
         if (pMin < pMin_) {
-            log_ << "pressureControl: p min " << num(pMin) << "\n";
+            log_ << (io::foundationCompressibleForms() ? "limitPressure: min " : "pressureControl: p min ") << num(pMin)
+                 << "\n";
             if (clipped) *clipped = true;
             const scalar lim = pMin_;
             parallel_for(nc, VELA_LAMBDA(label c) { pc[c] = maxS(pc[c], lim); });

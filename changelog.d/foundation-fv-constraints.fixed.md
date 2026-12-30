@@ -1,0 +1,3 @@
+- OpenFOAM 13/14 solid regions: a temperature constraint (`fixedTemperature`) on a solid whose energy is `sensibleInternalEnergy` was silently not applied. The solid now keeps the constrained temperature, as OpenFOAM does.
+- OpenFOAM 13/14 cases: `fvConstraints` is read from `system/` only and `fvModels` from `constant/` only, as OpenFOAM reads them. A file in the other directory, such as `constant/fvConstraints` in OpenFOAM's own verticalChannelSteady tutorial, was applied before; it is now listed as ignored.
+- OpenFOAM 13/14 `vela decomposePar`: a Function1 in dictionary form (such as `uniformValue { type table; values ...; }`, the form OpenFOAM 13/14 write) is copied as read instead of being refused.

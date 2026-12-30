@@ -2230,8 +2230,29 @@ script = "tests/heatTransfer/v2412_fvdom_external_flux_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412ExternalWallQr"
+title = "OpenFOAM v2412 externalWallHeatFluxTemperature with qr and qrRelaxation in a single-region buoyant case (straight run and restart) against stored v2412 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_external_wall_qr_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13SteadyLimitPressure"
+title = "OpenFOAM 13 limitPressure fvConstraint in a steady buoyant Boussinesq fluid case (p clipped, p_rgh from it) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/heatTransfer/of13_steady_limit_pressure_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13BoussinesqRestart"
+title = "OpenFOAM 13 transient buoyant Boussinesq fluid restart with flow (the file's p kept, no reference shift) against OpenFOAM 13's own restart"
+shard = "heat-b"
+script = "tests/heatTransfer/of13_boussinesq_restart_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412ChtRestart"
-title = "OpenFOAM v2412 chtMultiRegionFoam restart of a closed fluid region (file p level kept, no pRefValue shift) against stored v2412 results"
+title = "OpenFOAM v2412 chtMultiRegionFoam restarts of a closed fluid region (file p level kept; externalWallHeatFluxTemperature written coefficients and Function1s) against stored v2412 results"
 shard = "heat-b"
 script = "tests/heatTransfer/v2412_cht_restart_validation.sh"
 estimate = 1
@@ -2262,6 +2283,13 @@ name = "of14ContactH"
 title = "OpenFOAM 14 contact and wall-layer conductance h on coupledTemperature and externalTemperature walls, ignored bare thicknessLayers, and model coefficients in <model> sub-dictionaries or the RAS dictionary itself, against stored OpenFOAM 14 results"
 shard = "heat-b"
 script = "tests/cht/of14_contact_h_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationFvConstraints"
+title = "OpenFOAM 13/14 fvConstraints: fixedTemperatureConstraint under its earlier name on a solid solving e, fvConstraints read from system/ only, and a dictionary-form Function1 table through decomposePar, against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/cht/foundation_fv_constraints_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -3236,6 +3264,13 @@ title = "OpenFOAM release switch: v2412 inletOutlet without a value starts from 
 shard = "compressible-1"
 script = "tests/compressible/v2412_inlet_outlet_validation.sh"
 estimate = 15
+
+[[gate]]
+name = "v2412LimitVelocity"
+title = "limitVelocity fvOption in rhoSimpleFoam (boundary conditions corrected after limiting, v2412 counts) against stored v2412 results"
+shard = "compressible-1"
+script = "tests/compressible/v2412_limit_velocity_validation.sh"
+estimate = 1
 
 [[gate]]
 name = "filmShell"

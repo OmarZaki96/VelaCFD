@@ -22,13 +22,13 @@ startTime       0;
 
 stopAt          endTime;
 
-endTime         0.1;
+endTime         0.085;
 
 deltaT          5e-04;
 
 writeControl    timeStep;
 
-writeInterval   200;
+writeInterval   170;
 
 purgeWrite      0;
 
