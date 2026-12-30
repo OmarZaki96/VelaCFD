@@ -1,0 +1,1 @@
+- v2412 LES cases now take `Ce` from the `LES` dictionary, as v2412 does, instead of from `<model>Coeffs`, which v2412 does not read. Before this, a Smagorinsky case with `SmagorinskyCoeffs { Ce 1.1; }` was 2% off v2412 in nut, and an `LES { Ce ...; }` entry was ignored with a notice. v1912 and OpenFOAM 13/14 cases keep reading it from `<model>Coeffs`.

@@ -16,6 +16,7 @@
 # 3) fvSchemes geometry: basic runs as before, other methods are refused.
 # 4) fvSchemes/fvSolution `select`: the named sub-dictionary is used.
 # 5) SpalartAllmaras ft2 trip term (v2412).
+# 6) LES Ce from the LES dictionary (v2412).
 set -eo pipefail
 trap 'echo "v2412_pimple_control_validation.sh: failed at line $LINENO" >&2' ERR
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -131,5 +132,28 @@ sa saNoTrip false
 echo "== must-fail control (ft2 false)"
 if python3 "$FIELDS" "$WORK/saNoTrip/case/3" "$WORK/ref/sa/3" 1e-9 U p nuTilda nut; then
     echo "FAIL: the ft2 must-fail control passed"; exit 1
+fi
+# 6) v2412 LES Ce: read from the LES dictionary (a <model>Coeffs Ce is not
+# read). pisoFoam LES pitzDaily, Smagorinsky, LES/Ce 1.1 and
+# SmagorinskyCoeffs/Ce 1.0, 3 steps against stored v2412 results;
+# must-fail control without the LES-level Ce (default 1.048).
+mkdir -p "$WORK/ref/les/3e-05"
+for f in U p nut; do gunzip -c "$DATA/lesCe/$f.gz" > "$WORK/ref/les/3e-05/$f"; done
+lesCe() {  # name keepLesCe
+    rm -rf "${WORK:?}/$1"
+    mkdir -p "$WORK/$1"
+    tar -xzf "$DATA/lesCe/case.tar.gz" -C "$WORK/$1"
+    local c="$WORK/$1/case"
+    [ "$2" = yes ] || sed -i '/^    Ce              1.1;$/d' "$c/constant/turbulenceProperties"
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" -strict > log.vela 2>&1) ||
+        { tail -20 "$c/log.vela"; exit 1; }
+}
+lesCe lesCe yes
+echo "== pisoFoam LES pitzDaily, Smagorinsky with LES/Ce (v2412)"
+python3 "$FIELDS" "$WORK/lesCe/case/3e-05" "$WORK/ref/les/3e-05" 1e-8 U p nut || { echo "FAIL: v2412PimpleControl LES Ce"; exit 1; }
+lesCe lesCeDefault no
+echo "== must-fail control (no LES/Ce)"
+if python3 "$FIELDS" "$WORK/lesCeDefault/case/3e-05" "$WORK/ref/les/3e-05" 1e-8 U p nut; then
+    echo "FAIL: the LES Ce must-fail control passed"; exit 1
 fi
 echo "PASS: v2412PimpleControl (and its must-fail controls failed as they should)"

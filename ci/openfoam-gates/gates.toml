@@ -1985,7 +1985,7 @@ estimate = 1
 
 [[gate]]
 name = "v2412PimpleControl"
-title = "v2412 case settings: pimpleControl finalOnLastPimpleIterOnly outside pimpleFoam (rhoPimpleFoam cavity, 3 outer correctors) and ddtCorr off in pimpleFoam against stored v2412 results; fvSchemes geometry refused unless basic; fvSchemes/fvSolution select; SpalartAllmaras ft2 trip term (simpleFoam pitzDaily)"
+title = "v2412 case settings: pimpleControl finalOnLastPimpleIterOnly outside pimpleFoam (rhoPimpleFoam cavity, 3 outer correctors) and ddtCorr off in pimpleFoam against stored v2412 results; fvSchemes geometry refused unless basic; fvSchemes/fvSolution select; SpalartAllmaras ft2 trip term (simpleFoam pitzDaily); LES Ce from the LES dictionary (pisoFoam LES pitzDaily)"
 shard = "heat-b"
 script = "tests/solvers/v2412_pimple_control_validation.sh"
 estimate = 1
