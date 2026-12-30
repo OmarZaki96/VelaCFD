@@ -299,6 +299,31 @@ else
     echo "FAIL mixer"; fail=1
 fi
 
+# Decomposed (2 processors, the couple cut by the processor boundary): the
+# nonConformalProcessorCyclic patches restitched at each move. Compared with
+# the serial run above (to round-off) and the OpenFOAM 13 reference.
+if command -v mpirun > /dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    c=$WORK/parallel
+    setUp "$c" "$OMEGA" yes
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+        'numberOfSubdomains 2;' 'method simple;' 'simpleCoeffs { n (2 1 1); }' > "$c/system/decomposeParDict"
+    (cd "$c" && env -u FOAM_ETC -u WM_PROJECT_DIR "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        env -u FOAM_ETC -u WM_PROJECT_DIR OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict \
+            > log.vela 2>&1 < /dev/null &&
+        env -u FOAM_ETC -u WM_PROJECT_DIR "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+        { echo "decomposed vela run failed"; tail -20 "$c/log.vela"; exit 1; }
+    grep -q nonConformalProcessorCyclic "$c/processor0/constant/polyMesh/boundary" ||
+        { echo "FAIL decomposed mixer: the couple is not cut by the processor boundary"; fail=1; }
+    if python3 "$FIELDS" "$c/$END" "$WORK/case/$END" "${VELA_OF13_EULER_MOVING_PAR_TOL:-1e-11}" $COMPARED &&
+        python3 "$FIELDS" "$c/$END" "$r" "$TOL" $COMPARED; then
+        echo "PASS mixer on 2 processors (nonConformalProcessorCyclic)"
+    else
+        echo "FAIL mixer on 2 processors"; fail=1
+    fi
+fi
+
 control() {  # name omega correctPhi
     local c=$WORK/control_${1// /_}
     setUp "$c" "$2" "$3"

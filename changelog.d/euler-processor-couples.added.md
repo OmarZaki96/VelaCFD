@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 multiphaseEuler on moving meshes now runs decomposed when a non-conformal couple is cut by a processor boundary (nonConformalProcessorCyclic), instead of refusing. The 2-processor run matches the serial one to round-off, and a restart follows OpenFOAM's own restart.

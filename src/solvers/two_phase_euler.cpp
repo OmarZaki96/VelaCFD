@@ -108,7 +108,7 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
     for (const Patch& pt : ctx_->patches())
         if (ctx_->coupledPatch(ctx_->patchIndex(pt.name)) && pt.type != "cyclic" && pt.type != "processor" &&
             pt.type != "processorCyclic" && pt.type != "cyclicAMI" && pt.type != "cyclicPeriodicAMI" &&
-            !(io::foundationDialect() && pt.type == "nonConformalCyclic"))
+            !(io::foundationDialect() && (pt.type == "nonConformalCyclic" || pt.type == "nonConformalProcessorCyclic")))
             io::refuse("twoPhaseEulerFoamCoupled", "patch " + pt.name + ": " + pt.type +
                                                        " patches in twoPhaseEulerFoam cases are not implemented yet");
     for (const char* term : {"default"}) {
@@ -236,6 +236,16 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
                 io::refuse("diameterModel", ph.name +
                                                 ": the IATE diameter model in a multiphase system runs on "
                                                 "OpenFOAM 13's multiphaseEuler steps only (two phases)");
+    // Non-conformal couples cut by processor boundaries: validated on OpenFOAM
+    // 13's steps (of13EulerMovingMesh gate) only.
+    if (!of13_)
+        for (const Patch& pt : ctx_->patches())
+            if (pt.type == "nonConformalProcessorCyclic")
+                io::refuse("twoPhaseEulerFoamCoupled",
+                           "patch " + pt.name +
+                               ": nonConformalProcessorCyclic patches run on OpenFOAM 13's multiphaseEuler steps "
+                               "only" +
+                               (of13Why.empty() ? std::string() : ", which this case cannot use (" + of13Why + ")"));
     if (meshMoving()) {
         std::string why;
         if (!of13_)

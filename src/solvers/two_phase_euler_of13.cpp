@@ -338,7 +338,7 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
         const auto& pts = ctx_->patches();
         for (std::size_t i = 0; i < cp.patchGhostStart.size(); ++i)
             if (cp.patchGhostStart[i] >= 0 && (cp.patchNeighbProc.empty() || cp.patchNeighbProc[i] < 0) &&
-                !(i < pts.size() && pts[i].type == "nonConformalCyclic"))
+                !(i < pts.size() && (pts[i].type == "nonConformalCyclic" || pts[i].type == "nonConformalProcessorCyclic")))
                 return no("coupled patches");
     }
     // fvModels: phase mass sources (continuity, momentum and energy) and
