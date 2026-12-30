@@ -772,6 +772,55 @@ EOF
     else
         echo "  control: fails as it should"
     fi
+    # The same case with cellVolumeWeight: each processor computes its own
+    # cells' overlaps (with the other zones' cells copied in from any
+    # processor) and replays the overlap walk, whose order sets each cell's
+    # donor order and so the round-off of its weights. The whole-mesh run
+    # checks every update's stencil against the per-processor one
+    # (VELA_OVERSET_PART_CHECK); the control takes the donors in cell order.
+    echo "== twoSquaresCellVolumeWeight (per-processor search = whole-mesh search)"
+    rm -rf "$WORK/searchBaseCvw"
+    cp -r "$WORK/searchBase" "$WORK/searchBaseCvw"
+    python3 - "$WORK/searchBaseCvw/system/fvSchemes" << 'EOF2'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s = re.sub(r"^oversetInterpolation .*$", "oversetInterpolation { method cellVolumeWeight; }", s, flags=re.M)
+open(p, "w").write(s)
+EOF2
+    grep -q "method cellVolumeWeight;" "$WORK/searchBaseCvw/system/fvSchemes" || { echo "  FAIL: no cellVolumeWeight"; exit 1; }
+    cvwRun() {
+        local d=$1
+        shift
+        rm -rf "$d"
+        cp -r "$WORK/searchBaseCvw" "$d"
+        (cd "$d" && env "$@" OMP_NUM_THREADS=1 $MPIRUN -np 3 "$BUILD/vela" -parallel -strict > log.vela 2> log.vela.err < /dev/null) ||
+            { echo "decomposed vela failed in $d"; tail -20 "$d"/log.vela*; exit 1; }
+    }
+    stencilChecks() {  # dir: "checks differing"
+        grep 'overset stencil check' "$1/log.vela.err" | awk '{n++; if ($6 + $8 + $10 + $12 > 0) b++} END {print n + 0, b + 0}'
+    }
+    cvwRun "$WORK/twoSquaresCvw-local" VELA_OVERSET_WHOLE_MESH=0
+    cvwRun "$WORK/twoSquaresCvw-whole" VELA_OVERSET_WHOLE_MESH=1 VELA_OVERSET_PART_CHECK=1
+    read -r nChk nBad <<< "$(stencilChecks "$WORK/twoSquaresCvw-whole")"
+    nInterp=$(grep 'overset stencil check' "$WORK/twoSquaresCvw-whole/log.vela.err" | awk '{gsub("\\(", "", $16); s += $16} END {print s + 0}')
+    echo "  $nChk stencil checks, $nBad differ ($nInterp interpolated cells over all checks)"
+    if sameFields "$WORK/twoSquaresCvw-local" "$WORK/twoSquaresCvw-whole" && [ "$nChk" -gt 0 ] && [ "$nBad" = 0 ] &&
+        [ "$nInterp" -gt 0 ]; then
+        echo "  PASS"
+    else
+        echo "  FAIL"
+        FAILED=1
+    fi
+    echo "== twoSquaresCellVolumeWeight control (donors in cell order, must differ)"
+    cvwRun "$WORK/twoSquaresCvw-sorted" VELA_OVERSET_WHOLE_MESH=1 VELA_OVERSET_PART_CHECK=1 VELA_OVERSET_CVW_SORTED=1
+    read -r nChk nBad <<< "$(stencilChecks "$WORK/twoSquaresCvw-sorted")"
+    if [ "$nBad" -gt 0 ]; then
+        echo "  control: fails as it should ($nBad of $nChk stencil checks differ)"
+    else
+        echo "  control: PASSED BUT SHOULD FAIL"
+        FAILED=1
+    fi
 fi
 
 C="$WORK/twoRotorsCavit"

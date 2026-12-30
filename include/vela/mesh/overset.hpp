@@ -143,4 +143,13 @@ DistributedStencil inverseDistanceDistributed(const PolyMesh& local, const Proce
 CellCellStencil cellVolumeWeight(const PolyMesh& mesh, const MeshGeometry& geometry, const std::vector<label>& zoneID,
                                  const std::vector<label>& previousCellTypes, scalar layerRelax);
 
+// The decomposed cellVolumeWeight update: the same stencil as
+// cellVolumeWeight on the undecomposed mesh, computed by each processor for
+// its own cells (with the overlapping cells of other processors' zones
+// copied in, and the overlap walk replayed from a summary of the
+// overlapping cell pairs). Collective.
+DistributedStencil cellVolumeWeightDistributed(const PolyMesh& local, const ProcessorAddressing& addr,
+                                               const std::vector<label>& zoneID,
+                                               const std::vector<label>& previousCellTypes, scalar layerRelax);
+
 }  // namespace vela::overset

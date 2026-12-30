@@ -1964,11 +1964,18 @@ face-cell walk order picks the donor; every processor replays that walk
 from a small summary of the candidate cells, so the choice is the same.
 Peak memory per processor is close to its share of the serial run (a
 460k-cell cylinder on 4 processors: 0.66 to 0.72 GB each, against 1.1 GB
-with the whole-mesh search). cellVolumeWeight cases, and any case with
-`VELA_OVERSET_WHOLE_MESH=1`, still read the undecomposed mesh next to the
-processor directories (`constant/polyMesh`) and decomposePar's
-`*ProcAddressing` files on every processor, gather the moved points and
-build the stencil on the whole mesh. Donors on other
+with the whole-mesh search). With cellVolumeWeight each processor cuts its
+own cells into the zone meshes, copies in the cells of the other zones
+(from any processor) whose boxes touch its own, and computes its own
+cells' overlap volumes; the order in which OpenFOAM's overlap walk lists a
+cell's donors sets the round-off of its weights, so every processor
+replays that walk from a summary of the overlapping cell pairs. The
+stencils are the whole-mesh search's to the bit (the same 460k-cell
+cylinder: 0.22 to 1.17 GB per processor, against 0.68 to 1.43 GB). With
+`VELA_OVERSET_WHOLE_MESH=1` every processor reads the undecomposed mesh
+next to the processor directories (`constant/polyMesh`) and decomposePar's
+`*ProcAddressing` files, gathers the moved points and builds the stencil
+on the whole mesh. Donors on other
 processors are exchanged before each interpolation, and they couple the
 matrix rows of their acceptors as one-sided processor interfaces (as
 OpenFOAM's stencil interfaces): a decomposed run matches the serial run to
