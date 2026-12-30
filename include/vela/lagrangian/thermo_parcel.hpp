@@ -52,9 +52,21 @@ VELA_HD inline SurfaceValues surfaceValues(double T, double Tc, double rhoc, dou
     return s;
 }
 
+// RanzMarshall's coefficients: OpenFOAM v2412 reads Nu = a + b Re^m Pr^n
+// (defaults 2, 0.6, 1/2, 1/3, with pow); v1912 and OpenFOAM 13/14 use
+// 2 + 0.6 sqrt(Re) cbrt(Pr).
+struct RanzMarshallNu {
+    bool general = false;
+    double a = 2.0, b = 0.6, m = 0.5, n = 1.0 / 3.0;
+    VELA_HD double operator()(double Re, double Pr) const {
+        return general ? a + b * std::pow(Re, m) * std::pow(Pr, n) : 2.0 + 0.6 * std::sqrt(Re) * std::cbrt(Pr);
+    }
+};
+
 // HeatTransferModel::htc with RanzMarshall's Nusselt number.
-VELA_HD inline double htcRanzMarshall(double d, double Re, double Pr, double kappa, double NCpW, bool bird) {
-    const double Nu = 2.0 + 0.6 * std::sqrt(Re) * std::cbrt(Pr);
+VELA_HD inline double htcRanzMarshall(double d, double Re, double Pr, double kappa, double NCpW, bool bird,
+                                      const RanzMarshallNu& rm = RanzMarshallNu{}) {
+    const double Nu = rm(Re, Pr);
     double htc = Nu * kappa / d;
     const double ah = htc < 0 ? -htc : htc, an = NCpW < 0 ? -NCpW : NCpW;
     if (bird && ah > kThermoRootVSmall && an > kThermoRootVSmall) {

@@ -26,6 +26,9 @@
 # Compared at 1 ms: every coal and limestone parcel by origId to 1e-8 and
 # the carrier fields to 1e-8.
 #
+# A second run sets v2412's RanzMarshall coefficients a, b, m, n (Nu = a +
+# b Re^m Pr^n) in the coal cloud, against v2412's run with them.
+#
 # Must-fail control: coal Cp0 4187 -> 4186 (seen only through v2412's first
 # step).
 #
@@ -58,16 +61,18 @@ done
 [ -n "$TUT" ] || { echo "the simplifiedSiwek tutorial was not found (set FOAM_TUTORIALS)"; exit 1; }
 echo "== tutorial: $TUT, work dir: $WORK"
 
-mk() {  # mk <dir> <Cp0>
+RM="a 4.0; b 0.9; m 0.55; n 0.3;"
+
+mk() {  # mk <dir> <Cp0> [RanzMarshall coefficients]
     local d="$1"
     rm -rf "${d:?}"
     cp -r "$TUT" "$d"
     chmod -R u+w "$d"
     rm -rf "${d:?}"/log.* "$d/constant/polyMesh"
     [ -d "$d/0.orig" ] && { rm -rf "${d:?}/0"; cp -r "$d/0.orig" "$d/0"; }
-    python3 - "$d" "$END" "$2" <<'PY'
+    python3 - "$d" "$END" "$2" "${3:-}" <<'PY'
 import re, sys
-d, end, cp0 = sys.argv[1:4]
+d, end, cp0, rm = sys.argv[1:5]
 def sub(p, pat, rep, flags=0, count=0):
     s = open(p).read()
     s2, n = re.subn(pat, rep, s, count=count, flags=flags)
@@ -88,6 +93,8 @@ for c in ("coalCloud1", "limestoneCloud1"):
     sub(p, r"\ncloudFunctions\s*\{.*", "\ncloudFunctions\n{\n}\n", re.S)
     sub(p, r"(RosinRammlerDistribution\s*\{[^}]*?)\bd(\s+[0-9.eE+-]+;)", r"\g<1>lambda\g<2>", re.S)
 sub(d + "/constant/coalCloud1Properties", r"\n(\s*)Cp0(\s+)4187;", r"\n\g<1>Cp0\g<2>%s;" % cp0)
+if rm:
+    sub(d + "/constant/coalCloud1Properties", r"(RanzMarshallCoeffs\s*\{)", r"\g<1> %s" % rm)
 p = d + "/system/fvSolution"
 sub(p, r"solver\s+(GAMG|smoothSolver);", "solver PBiCGStab; preconditioner DILU;")
 s = open(p).read()
@@ -120,7 +127,10 @@ if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
     mk "$WORK/of" 4187
     (cd "$WORK/of" && coalChemistryFoam > log.run 2>&1) || { echo "OpenFOAM failed"; tail "$WORK/of/log.run"; exit 1; }
     extract "$WORK/of" "$WORK/ref/siwek"
-    tar -C "$WORK/ref" -czf "$REF" siwek
+    mk "$WORK/of_rm" 4187 "$RM"
+    (cd "$WORK/of_rm" && coalChemistryFoam > log.run 2>&1) || { echo "OpenFOAM failed"; tail "$WORK/of_rm/log.run"; exit 1; }
+    extract "$WORK/of_rm" "$WORK/ref/siwekRanzMarshall"
+    tar -C "$WORK/ref" -czf "$REF" siwek siwekRanzMarshall
     echo "== reference written: $REF"
     exit 0
 fi
@@ -131,8 +141,8 @@ mkdir -p "$WORK/ref"
 tar -C "$WORK/ref" -xzf "$REF"
 
 fail=0
-run() {  # run <dir> <Cp0>
-    mk "$1" "$2"
+run() {  # run <dir> <Cp0> [RanzMarshall coefficients]
+    mk "$1" "$2" "${3:-}"
     (cd "$1" && "$BUILD/vela" -strict > log.run 2>&1) || { echo "vela failed ($1)"; tail -20 "$1/log.run"; exit 1; }
 }
 v="$WORK/vela"
@@ -143,6 +153,18 @@ for c in coalCloud1 limestoneCloud1; do
 done
 # shellcheck disable=SC2086
 python3 "$SOLVERS/compare_fields.py" "$v/$END" "$WORK/ref/siwek/$END" 1e-8 $FIELDS || fail=1
+
+# v2412 RanzMarshall Nu = a + b Re^m Pr^n with the case's coefficients (v1912
+# and Vela before: 2 + 0.6 sqrt(Re) cbrt(Pr) whatever they were).
+v="$WORK/vela_rm"
+run "$v" 4187 "$RM"
+echo "-- simplifiedSiwek, RanzMarshall $RM"
+for c in coalCloud1 limestoneCloud1; do
+    python3 "$HERE/compare_cloud.py" "$WORK/ref/siwekRanzMarshall/$END/lagrangian/$c" "$v/$END/lagrangian/$c" 1e-8 \
+        "$CFIELDS" || fail=1
+done
+# shellcheck disable=SC2086
+python3 "$SOLVERS/compare_fields.py" "$v/$END" "$WORK/ref/siwekRanzMarshall/$END" 1e-8 $FIELDS || fail=1
 
 ctl="$WORK/vela_control"
 run "$ctl" 4186

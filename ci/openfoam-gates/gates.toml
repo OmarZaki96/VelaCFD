@@ -269,6 +269,13 @@ script = "tests/functionObjects/v2412_function_objects_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "cloudSettingsV2412"
+title = "v2412 cloud settings (standardWallInteraction UrMax, cumulative general size distribution) against stored v2412 output"
+shard = "solvers-2"
+script = "tests/lagrangian/cloud_settings_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412FvOptionZones"
 title = "v2412 fvOption cellZones list (wins over cellZone, union of zones) against stored v2412 output"
 shard = "solvers-2"
