@@ -15,6 +15,7 @@
 #include "vela/io/dictionary.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::fa {
 
@@ -382,15 +383,26 @@ void FilmIbm::correct(const AreaField<P3>& Us, double t) {
             }
         }
 
-        // setStencilAddressing
+        // setStencilAddressing. r comes from the forcing faces of every
+        // processor (gAverage); each processor finds the donors among its
+        // own faces for every processor's forcing points, and a forcing
+        // face takes its donors' centres and velocities in OpenFOAM's
+        // mapDistribute order: its own processor's (by face) first, then
+        // the others' in processor order.
         const std::size_t n = b.forcing.size();
+        const bool par = parallel::active();
+        double sumA = 0;
+        for (label f : b.forcing) sumA += m.S[f];
+        long long nTot = static_cast<long long>(n);
+        if (par) {
+            sumA = parallel::sum(scalar(sumA));
+            nTot = parallel::sum(nTot);
+        }
         std::vector<P3> mirror(n, P3{0, 0, 0});
         std::vector<double> hw(n, 0.0);
-        std::map<label, std::vector<label>> stencil;
-        if (n) {
-            double sumA = 0;
-            for (label f : b.forcing) sumA += m.S[f];
-            const double r = b.rFactor * std::sqrt(sumA / static_cast<double>(n));
+        std::vector<std::vector<P3>> donorCf(n), donorU(n);
+        if (nTot > 0) {
+            const double r = b.rFactor * std::sqrt(sumA / static_cast<double>(nTot));
             const double r2 = r * r;
             std::vector<P3> ext(n);
             for (std::size_t i = 0; i < n; ++i) {
@@ -405,12 +417,11 @@ void FilmIbm::correct(const AreaField<P3>& Us, double t) {
                 const double h1 = mag(ext[i] - m.Cf[f]), h2 = mag(m.Cf[f] - mirror[i]);
                 hw[i] = h1 / (h1 + h2);
             }
-            for (std::size_t i = 0; i < n; ++i) {
-                const P3& c = ext[i];
-                if (!boxOverlapsSphere(mlo, mhi, c, r2)) continue;
+            // This processor's film faces within r of c.
+            auto search = [&](const P3& c, std::vector<label>& donors) {
+                if (!boxOverlapsSphere(mlo, mhi, c, r2)) return;
                 ++stampId;
                 const P3 lo{c[0] - r, c[1] - r, c[2] - r}, hi{c[0] + r, c[1] + r, c[2] + r};
-                std::vector<label>& donors = stencil[b.forcing[i]];
                 for (int x = cellOf(lo, 0); x <= cellOf(hi, 0); ++x)
                     for (int y = cellOf(lo, 1); y <= cellOf(hi, 1); ++y)
                         for (int z = cellOf(lo, 2); z <= cellOf(hi, 2); ++z)
@@ -421,33 +432,98 @@ void FilmIbm::correct(const AreaField<P3>& Us, double t) {
                                 if (!boxOverlapsSphere(flo[d], fhi[d], c, r2)) continue;
                                 if (faceDistSqr(static_cast<std::size_t>(d), c) < r2) donors.push_back(d);
                             }
-            }
-            for (auto& [f, donors] : stencil) {
-                std::sort(donors.begin(), donors.end());
-                donors.erase(std::unique(donors.begin(), donors.end()), donors.end());
+            };
+            auto sortUnique = [](std::vector<label>& v) {
+                std::sort(v.begin(), v.end());
+                v.erase(std::unique(v.begin(), v.end()), v.end());
+            };
+            if (!par) {
+                std::map<label, std::vector<label>> stencil;
+                for (std::size_t i = 0; i < n; ++i) search(ext[i], stencil[b.forcing[i]]);
+                for (auto& [f, donors] : stencil) sortUnique(donors);
+                for (std::size_t i = 0; i < n; ++i)
+                    for (label d : stencil[b.forcing[i]]) {
+                        donorCf[i].push_back(m.Cf[d]);
+                        donorU[i].push_back(Us.internal[static_cast<std::size_t>(d)]);
+                    }
+            } else {
+                struct ForcingPoint {
+                    double c[3];
+                    long long face;
+                };
+                std::vector<ForcingPoint> mine(n);
+                for (std::size_t i = 0; i < n; ++i)
+                    mine[i] = ForcingPoint{{ext[i][0], ext[i][1], ext[i][2]}, static_cast<long long>(b.forcing[i])};
+                std::vector<int> counts;
+                const std::vector<ForcingPoint> all = parallel::allGathervOf(mine, &counts);
+                std::map<std::pair<int, long long>, std::vector<label>> found;
+                std::size_t k = 0;
+                for (int q = 0; q < static_cast<int>(counts.size()); ++q)
+                    for (int j = 0; j < counts[static_cast<std::size_t>(q)]; ++j, ++k) {
+                        const ForcingPoint& fp = all[k];
+                        std::vector<label>& v = found[{q, fp.face}];
+                        search(P3{fp.c[0], fp.c[1], fp.c[2]}, v);
+                    }
+                struct Donor {
+                    int rank;
+                    long long face;
+                    double cf[3], u[3];
+                };
+                std::vector<Donor> out;
+                for (auto& [key, v] : found) {
+                    sortUnique(v);
+                    for (label d : v) {
+                        const P3& c = m.Cf[d];
+                        const P3& u = Us.internal[static_cast<std::size_t>(d)];
+                        out.push_back(Donor{key.first, key.second, {c[0], c[1], c[2]}, {u[0], u[1], u[2]}});
+                    }
+                }
+                std::vector<int> dcounts;
+                const std::vector<Donor> donors = parallel::allGathervOf(out, &dcounts);
+                std::vector<std::size_t> start(dcounts.size() + 1, 0);
+                for (std::size_t q = 0; q < dcounts.size(); ++q) start[q + 1] = start[q] + dcounts[q];
+                const int me = parallel::myRank();
+                std::map<long long, std::pair<std::vector<P3>, std::vector<P3>>> byFace;
+                auto take = [&](int q) {
+                    for (std::size_t j = start[q]; j < start[q + 1]; ++j) {
+                        const Donor& d = donors[j];
+                        if (d.rank != me) continue;
+                        auto& e = byFace[d.face];
+                        e.first.push_back(P3{d.cf[0], d.cf[1], d.cf[2]});
+                        e.second.push_back(P3{d.u[0], d.u[1], d.u[2]});
+                    }
+                };
+                take(me);
+                for (int q = 0; q < static_cast<int>(dcounts.size()); ++q)
+                    if (q != me) take(q);
+                for (std::size_t i = 0; i < n; ++i) {
+                    const auto it = byFace.find(static_cast<long long>(b.forcing[i]));
+                    if (it == byFace.end()) continue;
+                    donorCf[i] = it->second.first;
+                    donorU[i] = it->second.second;
+                }
             }
         }
 
         // setStencilWeights
         std::vector<std::vector<double>> weights(n);
         for (std::size_t i = 0; i < n; ++i) {
-            const auto it = stencil.find(b.forcing[i]);
-            if (it == stencil.end() || it->second.empty()) continue;
-            const std::vector<label>& slots = it->second;
-            const int k = static_cast<int>(slots.size());
+            const std::vector<P3>& cfs = donorCf[i];
+            if (cfs.empty()) continue;
+            const int k = static_cast<int>(cfs.size());
             const P3& mp = mirror[i];
             if (!b.direct) {
                 double sumInv = 0;
-                for (label s : slots) sumInv += 1.0 / mag(m.Cf[s] - mp);
-                weights[i].resize(slots.size());
-                for (int j = 0; j < k; ++j) weights[i][j] = 1.0 / mag(m.Cf[slots[j]] - mp) / sumInv;
+                for (const P3& c : cfs) sumInv += 1.0 / mag(c - mp);
+                weights[i].resize(cfs.size());
+                for (int j = 0; j < k; ++j) weights[i][j] = 1.0 / mag(cfs[j] - mp) / sumInv;
                 continue;
             }
             const int sz = k + 2;
             std::vector<double> A(static_cast<std::size_t>(sz) * sz, 0.0), rhs(static_cast<std::size_t>(sz), 0.0);
             for (int j = 0; j < k; ++j) A[static_cast<std::size_t>(j) * sz + j] = 2.0;
             for (int j = 0; j < k; ++j) {
-                const P3 dx = m.Cf[slots[j]] - mp;
+                const P3 dx = cfs[j] - mp;
                 const double d2 = dot(dx, dx);
                 A[static_cast<std::size_t>(j) * sz + k] = d2;
                 A[static_cast<std::size_t>(j) * sz + k + 1] = 1.0;
@@ -466,9 +542,8 @@ void FilmIbm::correct(const AreaField<P3>& Us, double t) {
             if (weights[i].empty()) continue;
             const label f = b.forcing[i];
             const P3 uForcing = (mirror[i] - previous(mirror[i])) / b.deltaT;
-            const std::vector<label>& slots = stencil[f];
             P3 uExtend{0, 0, 0};
-            for (std::size_t j = 0; j < slots.size(); ++j) uExtend += weights[i][j] * Us.internal[slots[j]];
+            for (std::size_t j = 0; j < weights[i].size(); ++j) uExtend += weights[i][j] * donorU[i][j];
             ustar_.internal[f] = hw[i] * uForcing + (1 - hw[i]) * uExtend;
         }
     }

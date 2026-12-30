@@ -394,6 +394,14 @@ jobs:
           echo "== Summary"; cat results/summary.tsv || true
           # Raw logs in the job log too (artifacts can't be read from everywhere).
           for f in results/logs/*.log; do echo "==== RAW $(basename "$f")"; cat "$f"; done
+          # upload-artifact refuses names with " : < > | * ? (OpenFOAM field
+          # names such as PaSR<psiReactionThermo>:kappa): pack those trees.
+          for d in results/*/; do
+            [ -d "$d" ] || continue
+            if find "$d" -name '*[":<>|*?]*' | grep -q .; then
+              tar -C results -czf "${d%/}.tgz" "$(basename "$d")" && rm -rf "${d:?}"
+            fi
+          done
 
       - name: Check package runs
         if: always() && steps.launch.outputs.id != '' && contains(env.EXTRA_RUNS, 'BIN=pkg-')

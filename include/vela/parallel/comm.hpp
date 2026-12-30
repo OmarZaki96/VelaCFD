@@ -84,6 +84,8 @@ long long sum(long long local);
 scalar max(scalar local);
 scalar min(scalar local);
 bool any(bool local);
+// Element-wise maximum of a byte array over all ranks, in place.
+void maxBytes(unsigned char* values, std::size_t n);
 // Element-wise sum of n values (in place).
 void sum(scalar* values, int n);
 void max(scalar* values, int n);

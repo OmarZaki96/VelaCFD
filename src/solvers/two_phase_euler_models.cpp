@@ -1586,6 +1586,9 @@ void TwoPhaseEulerSolver::attouFerschneiderK(const DragModel& dm, int a, int b, 
     const VP Ul = rd(*pl.U);
     const scalar rag = pg.residualAlpha, ral = pl.residualAlpha, ras = ps.residualAlpha;
     const scalar E1 = dm.E1, E2 = dm.E2;
+    // Gas-liquid viscous term: E2 in v1912/v2412 (and in OpenFOAM 13 up to
+    // the 20260212 package), E1 in OpenFOAM 13 from 20260407 and in 14.
+    const scalar Egl = io::foundationDialect() ? E1 : E2;
     const SW o = wr(K);
     cellsAndFaces(
         ctx, VELA_LAMBDA(label k, bool bf) {
@@ -1598,7 +1601,7 @@ void TwoPhaseEulerSolver::attouFerschneiderK(const DragModel& dm, int a, int b, 
             const scalar oms = maxS(scalar(1) - aG, kind == 0 ? ral : ras);
             const scalar R = cbrtS(maxS(aS, ras) / oms);
             const scalar mag = kind == 0 ? magV(Ug(k, bf) - Ul(k, bf)) : magV(Ug(k, bf));
-            o(k, bf) = (kind == 0 ? E2 : E1) * mug(k, bf) * sqrS(oms / d) * sqrS(R) / maxS(aG, rag) +
+            o(k, bf) = (kind == 0 ? Egl : E1) * mug(k, bf) * sqrS(oms / d) * sqrS(R) / maxS(aG, rag) +
                        E2 * rg(k, bf) * mag * (scalar(1) - aG) / d * R;
         });
 }
