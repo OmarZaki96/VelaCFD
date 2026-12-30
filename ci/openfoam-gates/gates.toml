@@ -1977,6 +1977,13 @@ script = "tests/io/foundation_legacy_apps_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of14LegacyDuct"
+title = "OpenFOAM 14 legacy rhoPorousSimpleFoam (angledDuctImplicit) on OpenFOAM 13's RAS forms: k and nut in the wall corner cells against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/io/of14_legacy_duct_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationRAS"
 title = "OpenFOAM 13 RAS turbulence in Foundation cases (kEpsilon, kOmegaSST, kOmega and v2f nutMaxCoeff bounds, SpalartAllmaras nut from the pre-solve fv1, realizableKE, decomposed kEpsilon and kOmegaSST, wall functions, stress form) against stored OpenFOAM 13 results"
 shard = "heat-b"

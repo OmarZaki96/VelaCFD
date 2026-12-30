@@ -1847,7 +1847,7 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
     // (incompressible Foundation cases, as the OpenFOAM 13 RAS forms).
     const bool of13 =
         (io::foundationDialect() && (mc.services.rho() == nullptr || io::foundationCompressibleForms())) ||
-        io::foundationLegacy();
+        io::foundationLegacy() || io::foundationLibraryOnly();
     label nCorrectors13 = of13 ? 2 : -1;
     scalar minFaceFraction = 0.1;
     const io::Dictionary* adCoeffs = nullptr;
