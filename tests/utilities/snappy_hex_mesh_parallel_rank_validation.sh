@@ -67,6 +67,9 @@
 #          box before the ball (sorted by hit position) gets the box's level
 #          for both hits, as OpenFOAM's in-place reorder of the levels gives:
 #          one cell next to the box is not refined for curvature
+#   fsbx   4, hierarchical (2 2 1), 13 cells a side, snapped: a box
+#          (searchableBox) beside the zoned ball and a refinement box: the
+#          free-standing baffles' planarity test takes the box's face normals
 # The log from "Create time" on (timings masked) and every polyMesh file of
 # every processor (from the FoamFile line) must be identical to OpenFOAM
 # v2412's (tests/utilities/data/snappyHexMeshParallelRank2412).
@@ -95,7 +98,7 @@ if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
 fi
-CASES="nb bal h4 s3 local fsb gap blk zone fsz snap sfeat szb feat fsnap layers ltrunc lpart lout leak sc4 scl hitlv"
+CASES="nb bal h4 s3 local fsb gap blk zone fsz snap sfeat szb feat fsnap layers ltrunc lpart lout leak sc4 scl hitlv fsbx"
 # v2606 cases (v2606 headers; their references from OpenFOAM v2606 with
 # MAKE_REFERENCE=2606): l26 is ltrunc, where v2606 combines the processor
 # copies of the displacement differently (setDisplacement's GREAT and
@@ -316,6 +319,20 @@ setup() {  # case -> its directory, made
                 -e 's/layers { }/layers { ball { nSurfaceLayers 3; } "walls.*" { nSurfaceLayers 2; } }/' \
                 -e 's/maxNonOrtho 65;/maxNonOrtho 20;/' -e 's/finalLayerThickness 0.3;/finalLayerThickness 0.5;/' \
                 "$d/system/snappyHexMeshDict"
+            ;;
+        fsbx)
+            SNAP=true make_case "$d" 4 hierarchical "2 2 1" "$LIMITS" 13
+            python3 - "$d/system/snappyHexMeshDict" << 'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+s = s.replace('radius 0.55; } }', 'radius 0.55; } bx { type searchableBox; min (-0.83 -0.71 -0.67); max (-0.31 0.29 0.42); } '
+              'ireg { type searchableBox; min (0.2 -0.3 -0.4); max (0.7 0.5 0.3); } }')
+s = s.replace('refinementSurfaces { ball { level (2 2); } }', 'refinementSurfaces { ball { level (2 2); faceZone ballZone; '
+              'cellZone ballCells; cellZoneInside inside; } bx { level (1 1); } }')
+s = s.replace('refinementRegions { }', 'refinementRegions { ireg { mode inside; levels ((1e15 2)); } }')
+open(p, 'w').write(s)
+PY
             ;;
         hitlv)
             make_case "$d" 4 hierarchical "2 2 1" "$LIMITS" 8

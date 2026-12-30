@@ -14551,20 +14551,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 start = Vec3{start.x - sv.x, start.y - sv.y, start.z - sv.z};
                 end = Vec3{end.x + sv.x, end.y + sv.y, end.z + sv.z};
                 auto normalAt = [&](std::size_t si, const LineHit& h) {
-                    const Shape& sh = shapes[static_cast<std::size_t>(surfaces[si].geom)];
-                    if (sh.type == "triSurface") {
-                        // triFace::unitNormal
-                        const auto& f = sh.tf[static_cast<std::size_t>(h.index)];
-                        const Vec3& a = sh.tp[static_cast<std::size_t>(f[0])];
-                        const Vec3 c = crossV(sh.tp[static_cast<std::size_t>(f[1])] - a,
-                                              sh.tp[static_cast<std::size_t>(f[2])] - a);
-                        const Vec3 n{0.5 * c.x, 0.5 * c.y, 0.5 * c.z};
-                        const double m = std::sqrt(dotV(n, n));
-                        return m < fk::rootVSmall() ? Vec3{} : Vec3{n.x / m, n.y / m, n.z / m};
-                    }
-                    const Vec3 n = h.p - sh.a;
-                    const double m = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
-                    return m > 0 ? Vec3{n.x / m, n.y / m, n.z / m} : Vec3{};
+                    // searchableSurface::getNormal of the surface hit
+                    return hitNormal(shapes[static_cast<std::size_t>(surfaces[si].geom)], h);
                 };
                 LineHit h1, h2;
                 Vec3 n1{}, n2{};
