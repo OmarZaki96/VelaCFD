@@ -22,6 +22,7 @@
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
@@ -346,6 +347,7 @@ public:
     const thermo::FluidThermo* thermo() const override { return s().fluidThermo(); }
     const thermo::Chemistry* chemistry() const override { return s().chemistryModel(); }
     std::unique_ptr<fv::volScalarField> speciesDiffusivity() const override { return s().speciesDiffusivityField(); }
+    std::unique_ptr<fv::surfaceScalarField> heatFlux() const override { return s().heatFluxField(); }
     std::vector<const lagrangian::KinematicCloud*> clouds() const override {
         std::vector<const lagrangian::KinematicCloud*> v = s().lagrangianClouds();
         v.insert(v.end(), functionObjectClouds.begin(), functionObjectClouds.end());
@@ -659,6 +661,10 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         mesh_ = std::make_unique<FvMesh>(pm, std::move(cp));
     }
     ctx_ = std::make_unique<fv::FvContext>(*mesh_);
+    // The motion's inverseDistance diffusivity makes OpenFOAM's wall
+    // distance before the turbulence model does (v1912/v2412).
+    if (motion_ && !motion_->multi() && !motion_->list() && !motion_->bodyMotion() && !motion_->solidBody())
+        LaplacianMotion::shareWallDist(*ctx_, *polyMesh_, *motion_);
     ctx_->registry().setPolyMesh(polyMesh_);
     ctx_->registry().setStartTime(case_.dataDir(), t0.name);
     // pimpleFoam makes its flux relative with the ddt scheme's mesh flux.
@@ -681,6 +687,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     ctx_->registry().setTime(time_->value());  // seconds (t0.value is in user time)
     ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
     ctx_->registry().setSchemes(&schemes_);
+    ctx_->registry().setFvSolution(&case_.fvSolution());
     // fvSolution cache { grad(U); ... }: gradients reused while their field
     // is unchanged (OpenFOAM solution::cache; "active false" turns it off).
     if (case_.fvSolution().isDict("cache")) {
@@ -858,9 +865,32 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     optionsHost_->volumeSources = !compressible_;
     optionsHost_->writePrecision = case_.control().writePrecision;
     if (!compressible_) optionsHost_->deltaT = [this] { return double(time_->deltaT()); };
+    optionsHost_->patchForce = [this](const std::vector<std::string>& patches, const std::string& rhoName,
+                                      scalar rhoInf) {
+        std::string key = rhoName + std::to_string(rhoInf);
+        std::vector<label> ids;
+        const auto& pl = ctx_->patches();
+        for (const std::string& n : patches) {
+            label id = -1;
+            for (label i = 0; i < static_cast<label>(pl.size()); ++i)
+                if (pl[i].name == n) id = i;
+            if (id < 0) throw std::runtime_error("patch forces: no patch " + n);
+            ids.push_back(id);
+            key += "|" + n;
+        }
+        std::unique_ptr<functionObjects::PatchForces>& pf = optionForces_[key];
+        if (!pf) {
+            const fv::volScalarField* rho = rhoName == "rhoInf" ? nullptr : ctx_->registry().scalarField(rhoName);
+            if (!rho && rhoName == "rho") rho = forceDensityField();
+            pf = std::make_unique<functionObjects::PatchForces>(functionObjectHost(), ids, rhoName, rhoInf, rho);
+        }
+        Vec3 F, M;
+        pf->compute(Vec3{}, F, M);
+        return F;
+    };
     // rhoCentralFoam creates no MRF zones (OpenFOAM v1912 never reads
     // MRFProperties there).
-    mrf_ = std::make_unique<fv::MRFZoneList>(*optionsHost_, algorithm_ != "central");
+    mrf_ = std::make_unique<fv::MRFZoneList>(*optionsHost_, algorithm_ != "central" && !setup_.noOptions);
     // With adaptive refinement, v1912 sets the rotating-wall velocity of an
     // MRF zone differently after a refinement (not reproduced yet; zones
     // away from walls, or with their walls in nonRotatingPatches, match).
@@ -868,7 +898,10 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         io::refuse("dynamicMesh",
                    "dynamicRefineFvMesh with an MRF zone that has rotating walls (boundary faces not in "
                    "nonRotatingPatches) is not supported yet");
-    fvOptions_ = std::make_unique<fv::FvOptions>(*optionsHost_);
+    if (setup_.noOptions)
+        fvOptions_ = std::make_unique<fv::FvOptions>(*optionsHost_, io::Dictionary{}, "");
+    else
+        fvOptions_ = std::make_unique<fv::FvOptions>(*optionsHost_);
 
     // The deviatoric stress divergence is always discretised with Gauss
     // linear (div((nuEff*dev2(T(grad(U))))) in OpenFOAM's tutorials).
@@ -913,7 +946,9 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     profile_ = prof && *prof && std::string(prof) != "0";
 }
 
-IncompressibleSolver::~IncompressibleSolver() = default;
+IncompressibleSolver::~IncompressibleSolver() {
+    if (motion_ && ctx_) LaplacianMotion::unshareWallDist(*ctx_, *motion_);
+}
 
 void IncompressibleSolver::releaseSetupMemory() {
     if (ctx_) ctx_->mesh().releaseHostGeometry();
@@ -973,7 +1008,9 @@ void IncompressibleSolver::logSolve(const std::vector<linalg::SolverPerformance>
         maxInit = std::max(maxInit, p.initialResidual);
     }
     if (!perfs.empty()) {
-        // Field name without component suffix.
+        // Field name without component suffix: Ux.. of a vector, sigmaxx..
+        // of a (symmetric) tensor (the stress of a viscoelastic laminar
+        // model).
         std::string n = perfs.front().fieldName;
         if (perfs.size() > 1) {
             // A vector or tensor solve (Ux Uy, sigmaxx sigmaxy ...): the
@@ -1102,7 +1139,10 @@ void IncompressibleSolver::adoptFunctionObjects(ResumeState& st) {
 }
 
 void IncompressibleSolver::executeFunctionObjects() {
-    if (!functionObjects_ || functionObjects_->empty()) return;
+    if (!functionObjects_) return;
+    // Without functions OpenFOAM v1912/v2412 still write the empty
+    // functionObjectProperties at write times (execute() does only that).
+    if (functionObjects_->empty() && (io::foundationDialect() || !time_ || !time_->writeTime())) return;
     functionObjects_->execute();
     profileMark("function objects");
 }
@@ -1276,6 +1316,9 @@ void IncompressibleSolver::logTimingSummary() {
 }
 
 std::unique_ptr<fv::fvVectorMatrix> IncompressibleSolver::assembleMomentum(bool transient, bool finalIter) {
+    const mem::MemOwner memOwner_("U equation");
+    // Its flux() is never taken (U is not fluxRequired, as in OpenFOAM).
+    const fv::NoFaceFluxCorrection noFfc;
     updateActiveBaffles();
     updateAcmiScales();
     fv::volVectorField& U = *U_;
@@ -2011,10 +2054,11 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
             skO = Array<Vec3>(nf);
             scalar* r0 = skR.data();
             Vec3* o0 = skO.data();
-            parallel_for(nf, VELA_LAMBDA(label f) {
-                r0[f] = 0;
-                o0[f] = Vec3{};
-            });
+            parallel_for(
+                nf, VELA_LAMBDA(label f) {
+                    r0[f] = 0;
+                    o0[f] = Vec3{};
+                });
             if (fv::fvc::addSkewCorrection(rAU, r0)) {
                 skr = r0;
                 fv::fvc::addSkewCorrection(ctx, U.name() + "_0", uo, uob, o0);
@@ -2072,6 +2116,7 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
 }
 
 void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
+    const mem::MemOwner memOwner_("pressure equation");
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const label nc = ctx.nCells(), nf = ctx.nFaces(), nb = ctx.nBoundaryFaces();
@@ -2113,6 +2158,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             parallel_for(
                 nb,
                 VELA_LAMBDA(label b) { hbb[b] = tensorDotV1912(tb[b], ph[v.m.owner[v.m.nInternalFaces + b]], false); });
+            HbyA.updateGhosts();  // coupled patches: the neighbour cells' trTU & H
         } else {
             parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = r[c] * ph[c]; });
             HbyA.correctBoundaryConditions();
@@ -2218,6 +2264,9 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         Vec3* hb = HbyA.internal().data();
         parallel_for(nc, VELA_LAMBDA(label c) { hb[c] -= (ri[c] - ti[c]) * g[c]; });
     }
+    // UEqn is not read past this point: the caller may free it before the
+    // pressure solve (whose solver hierarchy then sets the memory peak).
+    if (o.releaseUEqn) o.releaseUEqn();
 
     // constrainPressure: fixedFluxPressure gradient consistent with phiHbyA
     // (with MRF, the boundary flux of U relative to the rotating frames).
@@ -2279,9 +2328,11 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     // after the loop. Only this SIMPLE pressure loop keeps it.
     fv::FieldRegistry& reg = ctx_->registry();
     if (!o.transient) reg.setFirstIterationTracked(true);
+    const bool trackTransient = o.transient && reg.firstIterationTracked();
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
         const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
         if (!o.transient) reg.setFirstIteration(nonOrth == 0);
+        if (trackTransient) reg.setFirstIteration(o.firstIterFlag && nonOrth == 0);
         fv::fvScalarMatrix pEqn = (o.trTU ? fv::fvm::laplacian(*o.trTU, p, lapS, gradP)
                                           : fv::fvm::laplacian(*rAtU, p, lapS, gradP)) == divPhiHbyA.internal();
         if (volSrc.size()) {
@@ -2305,6 +2356,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         }
     }
     if (!o.transient) reg.setFirstIteration(true);
+    if (trackTransient) reg.setFirstIteration(o.firstIterFlag);
 
     // Continuity errors (continuityErrs.H).
     {
@@ -2407,6 +2459,13 @@ std::vector<io::FieldData> IncompressibleSolver::collectFieldData(bool snapshot)
     for (const fv::volVectorField* f : fvOptions_->outputFields())
         data.push_back(toFieldData(*f, dimensions(0, 1, -2)));
     extraWriteData(data);
+    // Fields the options write themselves (OpenFOAM 14 propellerDisk:force),
+    // unless the solver already wrote them.
+    for (auto& f : fvOptions_->writeData()) {
+        bool have = false;
+        for (const auto& d : data) have = have || d.name == f.name;
+        if (!have) data.push_back(std::move(f));
+    }
     if (snapshot) {
         snapshotExtraData(data);
     } else {

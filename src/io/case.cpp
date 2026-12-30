@@ -42,6 +42,9 @@ const std::vector<UnreadRule> controlDictRules = {
     {"OptimisationSwitches", L::silent},
     {"OptimisationSwitches/**", L::silent},
     {"graphFormat", L::silent},
+    // ESI profiling (timings and memory/cpu reports only).
+    {"profiling", L::silent},
+    {"profiling/**", L::silent},
     {"cacheTemporaryObjects", L::silent},
     // Entries tutorials carry that OpenFOAM (v1912 and v2412) never reads:
     // scalarTransport's old `write` switch and `enabled` in fvOptions
@@ -54,6 +57,8 @@ const std::vector<UnreadRule> controlDictRules = {
     // restartOnOutput; injectorPipe still carries the old names).
     {"functions/*/resetOnStartUp", L::quiet},
     {"functions/*/resetOnOutput", L::quiet},
+    // OpenFOAM 13 VoF reads it only to adjust the time step.
+    {"maxAlphaCo", L::quiet},
 };
 const std::vector<UnreadRule> fvSchemesRules = {
     {"*Schemes", L::quiet},
@@ -77,6 +82,9 @@ const std::vector<UnreadRule> fvSolutionRules = {
     {"PISO", L::quiet},
     // potentialFoam's settings, kept in cases run by other solvers.
     {"potentialFlow", L::quiet},
+    // chtMultiRegionSimpleFoam reads neither in a region's SIMPLE.
+    {"SIMPLE/nCorrectors", L::quiet},
+    {"SIMPLE/residualControl", L::quiet},
     {"SIMPLE/residualControl/*", L::quiet},
     // Read only when the pressure needs a reference level (no fixed-value
     // pressure patch), in OpenFOAM too.
@@ -93,6 +101,14 @@ const std::vector<UnreadRule> fvSolutionRules = {
     // Only the compressible solvers read it; v1912's incompressible ones
     // ignore it (pimpleFoam vortexShed keeps "transonic no").
     {"PIMPLE/transonic", L::quiet},
+    // Region PIMPLE controls that the multi-region solvers do not read
+    // (v2412 and OpenFOAM 13 read nOuterCorrectors from the top-level
+    // fvSolution, solids no nCorrectors), kept by the tutorials; and a
+    // frozen-flow region's flow controls.
+    {"PIMPLE/nOuterCorrectors", L::quiet},
+    {"PIMPLE/nCorrectors", L::quiet},
+    {"PIMPLE/momentumPredictor", L::quiet},
+    {"PIMPLE/nNonOrthogonalCorrectors", L::quiet},
 };
 const std::vector<UnreadRule> transportRules = {
     {"*Coeffs", L::quiet},
@@ -112,6 +128,28 @@ const std::vector<UnreadRule> fieldRules = {
     {"boundaryField/*/value", L::silent},
     {"boundaryField/*/phi", L::silent},
     {"boundaryField/*/rho", L::silent},
+    // State OpenFOAM writes for mixed-type conditions whose coefficients it
+    // recomputes on the first update (coupled and external wall
+    // temperatures), and the v2412 coupled-temperature log settings.
+    {"boundaryField/*/refValue", L::silent},
+    {"boundaryField/*/refGradient", L::silent},
+    {"boundaryField/*/valueFraction", L::silent},
+    {"boundaryField/*/writeToFile", L::silent},
+    {"boundaryField/*/writePrecision", L::silent},
+    {"boundaryField/*/useUserTime", L::silent},
+    {"boundaryField/*/updateHeader", L::silent},
+    {"boundaryField/*/logInterval", L::silent},
+    // Field names OpenFOAM writes for coupled temperatures (v1912/v2412
+    // temperatureCoupledBase), used only by kappaMethods that need them.
+    {"boundaryField/*/alphaAni", L::silent},
+    {"boundaryField/*/alpha", L::silent},
+    // fixedFluxPressure does not read p0 (tutorials keep it).
+    {"boundaryField/*/p0", L::quiet},
+    // prghTotalPressure reads p0, not p (the Euler CHT tutorials keep both).
+    {"boundaryField/*/p", L::quiet},
+    // Phase temperatures of VoF regions: OpenFOAM 13 builds their
+    // conditions but takes the values from T.
+    {"boundaryField/*/inletValue", L::quiet},
 };
 }  // namespace
 
@@ -223,8 +261,18 @@ ControlDict readControlDict(const std::string& caseDir) {
     }
     const Dictionary& d = c.dict;
     d.readIfPresent("application", c.application);
-    d.readIfPresent("startFrom", c.startFrom);
-    d.readIfPresent("startTime", c.startTime);
+    const bool hasStartFrom = d.readIfPresent("startFrom", c.startFrom);
+    // OpenFOAM reads startTime only for "startFrom startTime" (and the
+    // default startFrom is latestTime there). Some OpenFOAM 14 tutorials
+    // (multiRegion/CHT/vacuumFurnace) write "startTime latestTime;" with no
+    // startFrom: run them from the latest time, as OpenFOAM does.
+    if (const Entry* st = d.findEntry("startTime");
+        st && !st->isDict() && st->stream().size() == 1 && st->stream()[0].isWord()) {
+        st->markUsed();
+        if (!hasStartFrom) c.startFrom = "latestTime";
+    } else {
+        d.readIfPresent("startTime", c.startTime);
+    }
     d.readIfPresent("stopAt", c.stopAt);
     d.readIfPresent("endTime", c.endTime);
     d.readIfPresent("deltaT", c.deltaT);
@@ -512,6 +560,7 @@ CaseLocal<bool> libraryOnlyFlagValue(false);  // per case (vela ensemble)
 bool& libraryOnlyFlag() { return libraryOnlyFlagValue.get(); }
 }  // namespace
 void setFoundationLibraryOnly(bool on) { libraryOnlyFlag() = on; }
+bool foundationLibraryOnly() { return libraryOnlyFlag(); }
 int bannerVersion(const std::string& path) {
     std::ifstream in(path);
     std::string line;
@@ -733,6 +782,11 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                 } else if (type == "bXiIgnited" || type == "constantbXiIgnition" ||
                            type == "multiCycleConstantbXiIgnition") {
                     r.bXiIgnition.emplace_back(n, p.string());
+                } else if (type == "solidElectricalConduction") {
+                    // OpenFOAM 14: electric potential and Joule heating in a
+                    // solid region (ChtMultiRegionSolver's region option).
+                    r.text += n + "\n{\ntype foundationSolidElectricalConduction;\n" +
+                              foundationCopy(o, {"type", "libs"}) + "}\n";
                 } else if (type == "bXiKernelCorr") {
                     // OpenFOAM 14 XiFluid's ignition-kernel correction.
                     r.bXiKernelCorr.emplace_back(n, p.string());
@@ -742,12 +796,15 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                         if (o.found(k)) o.lookupStream(k);
                     r.phaseTurbulenceStabilisation.emplace_back(o.get<std::string>("phase"),
                                                                 o.get<double>("alphaInversion"));
-                } else if (type == "parcelCloud") {
+                } else if (type == "parcelCloud" || type == "dynamicParcelCloud") {
+                    // OpenFOAM 14's dynamicParcelCloud is OpenFOAM 13's
+                    // parcelCloud (same equations without mass or number
+                    // sources, which Cloud13 refuses).
                     for (const char* k : {"type", "libs", "executeControl", "writeControl"})
                         if (o.found(k)) o.lookupStream(k);
                     r.parcelClouds.push_back(n);
                 } else if (type == "radiation" &&
-                           fs::exists(fs::path(caseDir) / "constant" / region / "radiationProperties")) {
+                           fileExists((fs::path(caseDir) / "constant" / region / "radiationProperties").string())) {
                     // the applications run the radiation model of radiationProperties
                     r.radiation = true;
                 } else if (!translateFoundationModel(n, type, o, caseDir, region, r, foundationSelection)) {
@@ -791,6 +848,15 @@ std::shared_ptr<const CaseOverlay>& overlaySlot() {
 void setCaseOverlay(std::shared_ptr<const CaseOverlay> overlay) { overlaySlot() = std::move(overlay); }
 const CaseOverlay* caseOverlay() { return overlaySlot().get(); }
 
+namespace {
+bool& requireStartTimeSlot() {
+    static bool require = false;
+    return require;
+}
+}  // namespace
+
+void setRequireStartTime(bool require) { requireStartTimeSlot() = require; }
+
 TimeDir startTimeDir(const std::string& caseDir, const ControlDict& c) {
     if (caseOverlay()) return caseOverlay()->time;
     const auto times = listTimes(caseDir);
@@ -809,10 +875,21 @@ TimeDir startTimeDir(const std::string& caseDir, const ControlDict& c) {
     if (c.startFrom == "firstTime") return times.front();
     if (c.startFrom == "latestTime") return times.back();
     if (c.startFrom != "startTime") throw ParseError(caseDir + ": unknown startFrom '" + c.startFrom + "'");
-    // Closest existing time to startTime, as OpenFOAM does.
+    // OpenFOAM's solvers read the fields of the start time itself and stop
+    // when no directory has its name. VelaCFD starts from the closest
+    // existing time instead, and says so.
     const TimeDir* best = &times.front();
     for (const auto& t : times)
         if (std::abs(t.value - c.startTime) < std::abs(best->value - c.startTime)) best = &t;
+    if (std::abs(best->value - c.startTime) > 1e-12 * std::max(1.0, std::abs(c.startTime))) {
+        if (requireStartTimeSlot())
+            throw ParseError(caseDir + "/system/controlDict: startTime " + timeName(c.startTime, c) +
+                             " has no time directory (the closest is " + best->name +
+                             "); OpenFOAM stops here too, as it cannot find the start time's fields");
+        notices().approximated(
+            "system/controlDict", "startTime",
+            "no time directory for startTime " + timeName(c.startTime, c) + ": using the closest time, " + best->name);
+    }
     return *best;
 }
 
@@ -1219,6 +1296,13 @@ void Case::reloadSystem() {
     const std::string schemes = (sys / "fvSchemes").string();
     const std::string solution = (sys / "fvSolution").string();
     fvSchemes_ = fileExists(schemes) ? readDictionary(schemes, parse_) : Dictionary();
+    // fvSchemes geometry (OpenFOAM v2006 and later: fvGeometryScheme)
+    // changes the face and cell centres; only basic is OpenFOAM's
+    // geometry. (v1912 and the Foundation releases have no such entry.)
+    if (const Dictionary* g = fvSchemes_.findDict("geometry"); g && !foundationDialect() && esiVersion() >= 2006) {
+        const std::string type = g->getOrDefault<std::string>("type", "basic");
+        if (type != "basic") refuse("fvSchemes", "geometry type " + type + " (fvGeometryScheme)");
+    }
     // OpenFOAM v2412's fusedGauss grad, div and laplacian schemes are Gauss
     // with the loops fused (libfusedFiniteVolume): the same discretisation.
     // fusedLeastSquares is leastSquares the same way.
@@ -1513,6 +1597,19 @@ void Case::writeTime(double t, const std::vector<const FieldData*>& fields, long
     writeTime(t, fields, control_.writeOptions(), timeIndex, deltaT, deltaT0);
 }
 
+void Case::writeSubFields(double t, const std::string& sub, const std::vector<const FieldData*>& fields) const {
+    if (userScale_ != 1) t *= userScale_;
+    const std::string tn = timeName(t, control_);
+    fs::path dir = fs::path(dataDir_) / tn;
+    if (!region_.empty()) dir /= region_;
+    dir /= sub;
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    if (ec) throw ParseError("cannot create directory " + dir.string() + ": " + ec.message());
+    const WriteOptions opts = control_.writeOptions();
+    for (const FieldData* f : fields) writeField((dir / f->name).string(), *f, tn + "/" + sub, opts);
+}
+
 void Case::writeTime(double t, const std::vector<const FieldData*>& fields, const WriteOptions& opts,
                      long long timeIndex, double deltaT, double deltaT0) const {
     if (userScale_ != 1) {
@@ -1543,6 +1640,26 @@ void Case::writeTime(double t, const std::vector<const FieldData*>& fields, cons
     ascii.compress = false;
     ascii.precision = 0;
     std::string s = fileHeader("dictionary", tn + "/uniform", "time", ascii);
+    if (!foundationDialect()) {
+        // OpenFOAM v1912/v2412 Time::writeTimeDict: the value as a time
+        // name of maxPrecision (3 - log10(SMALL) = 18) digits, the steps at
+        // the write precision, a blank line after each entry.
+        auto prec = [&](double x) {
+            std::ostringstream os;
+            os.precision(control_.writePrecision);
+            os << x;
+            return os.str();
+        };
+        const double dtv = deltaT > 0 ? deltaT : control_.deltaT;
+        s += "value           " + timeName(t, control_.timeFormat, 18) + ";\n\n";
+        s += "name            \"" + tn + "\";\n\n";
+        s += "index           " + std::to_string(timeIndex) + ";\n\n";
+        s += "deltaT          " + prec(dtv) + ";\n\n";
+        s += "deltaT0         " + prec(deltaT0 > 0 ? deltaT0 : dtv) + ";\n";
+        s += fileFooter();
+        writeFileContents((fs::path(dataDir_) / tn / "uniform" / "time").string(), s, false);
+        return;
+    }
     // OpenFOAM 13/14 Time::writeTimeDict: beginTime first, the value as a
     // time name at maxPrecision (3 + digits10), a blank line after each entry.
     const bool foundation = foundationDialect();

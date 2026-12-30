@@ -17,6 +17,10 @@
 #                        Crank-Nicolson ddt(alpha) (MULESCorr and explicit)
 #   damBreakCNFull       Crank-Nicolson for every ddt term (default)
 #   damBreakCNMomentum   Crank-Nicolson ddt(rho,U) and ddt(U), Euler alpha
+#   damBreakFaceLimited, damBreakFaceLimitedAlpha
+#                        faceLimited gradients (default, and grad(alpha.water)
+#                        alone with Crank-Nicolson alpha): v1912's alpha flux
+#                        limiter takes the default scheme on a blend field
 #   damBreakPorosity     explicitPorositySource (DarcyForchheimer, rotated
 #                        axes) on a cellZone: fvOptions(rho, U)
 #   damBreakSources      vectorSemiImplicitSource on a cellZone and
@@ -279,6 +283,21 @@ damBreak "$c" 0.05 0.001 no 0.05
 fd -entry 'ddtSchemes/ddt(rho,U)' -add 'CrankNicolson 0.7' "$c/system/fvSchemes"
 fd -entry 'ddtSchemes/ddt(U)' -add 'CrankNicolson 0.7' "$c/system/fvSchemes"
 cases+=("damBreakCNMomentum 0.05")
+
+# Limited gradients. v1912's alphaEqn convects the blend
+# cnCoeff*alpha1 + (1 - cnCoeff)*alpha1.oldTime() also under Euler: a
+# temporary with calculated patches (faceLimited bounds use their values),
+# whose limiter gradient is looked up under the expression's name, so it is
+# the default scheme, not grad(alpha.water).
+c="$WORK/damBreakFaceLimited"
+damBreak "$c" 0.02 0.001 no 0.02
+fd -entry 'gradSchemes/default' -set 'faceLimited Gauss linear 1' "$c/system/fvSchemes"
+cases+=("damBreakFaceLimited 0.02")
+c="$WORK/damBreakFaceLimitedAlpha"
+damBreak "$c" 0.02 0.001 no 0.02
+fd -entry 'gradSchemes/grad(alpha.water)' -add 'faceLimited Gauss linear 1' "$c/system/fvSchemes"
+fd -entry 'ddtSchemes/ddt(alpha)' -add 'CrankNicolson 0.9' "$c/system/fvSchemes"
+cases+=("damBreakFaceLimitedAlpha 0.02")
 
 # Closed tank: the atmosphere becomes a wall, so p_rgh has no fixed level.
 c="$WORK/damBreakClosed"

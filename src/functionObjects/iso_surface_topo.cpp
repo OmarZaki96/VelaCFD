@@ -520,18 +520,61 @@ TopoIsoSurface isoSurfaceTopo(const PolyMesh& mesh, const std::vector<Vec3>& cel
     return s;
 }
 
-TopoIsoSurface topoCuttingPlane(const PolyMesh& mesh, const MeshGeometry& geo, const io::Dictionary& d,
-                                const Vec3& point, const Vec3& normal) {
-    if (parallel::nRanks() > 1)
-        io::refuse("functionObjects", d.path() + ": v2412 cuttingPlane (topo) in a decomposed run");
-    for (const Patch& pp : mesh.patches) {
-        if (pp.type == "cyclic" || pp.type == "cyclicAMI" || pp.type == "cyclicACMI" || pp.type == "cyclicSlip")
-            io::refuse("functionObjects",
-                       d.path() + ": v2412 cuttingPlane (topo) on a mesh with " + pp.type + " patches");
+std::vector<label> tetBasePointsParallel(const PolyMesh& mesh, const MeshGeometry& geo,
+                                         const std::vector<parallel::ProcessorPatch>& procs) {
+    std::vector<label> base = tetBasePointsOF13(mesh, geo);
+    constexpr double tol = 1e-15 * 1e-15;  // minTetQuality, sqr(small)
+    label n = 0;
+    for (const auto& p : procs) n += p.size;
+    std::vector<label> mine(sz(n), -2);
+    const int me = parallel::myRank();
+    for (const auto& p : procs) {
+        if (me > p.neighbProcNo) continue;
+        for (label k = 0; k < p.size; ++k) {
+            const label f = p.start + k;
+            const Vec3& oC = geo.cellCentres[sz(mesh.owner[sz(f)])];
+            label b = -1;
+            for (label v = 0; v < mesh.faceSize(f) && b < 0; ++v) {
+                const double q = std::min(tetFaceQualityOF13(mesh, oC, f, true, v),
+                                          tetFaceQualityOF13(mesh, geo.faceCentres[sz(f)], f, false, v));
+                if (q > tol) b = v;
+            }
+            mine[sz(p.ghostStart + k)] = b;
+        }
     }
-    const std::vector<label> base = tetBasePointsOF13(mesh, geo);
+    const std::vector<label> other = parallel::exchangeFaceLabels(procs, mine);
+    for (const auto& p : procs) {
+        for (label k = 0; k < p.size; ++k) {
+            const label f = p.start + k;
+            const std::size_t g = sz(p.ghostStart + k);
+            if (me < p.neighbProcNo) {
+                base[sz(f)] = mine[g];
+            } else {
+                const label b = other[g];
+                if (b == -2) throw std::runtime_error("tetBasePointsParallel: processor face exchange failure");
+                base[sz(f)] = b < 1 ? b : mesh.faceSize(f) - b;
+            }
+        }
+    }
+    return base;
+}
+
+TopoIsoSurface topoCuttingPlane(const PolyMesh& mesh, const MeshGeometry& geo, const io::Dictionary& d,
+                                const Vec3& point, const Vec3& normal, bool allowParallel,
+                                const std::vector<parallel::ProcessorPatch>* procs) {
+    if (parallel::nRanks() > 1 && (!allowParallel || !procs))
+        io::refuse("functionObjects", d.path() + ": v2412 cuttingPlane (topo) in a decomposed run");
+    // (isoSurfaceBase: coupled patches are boundary faces like any other;
+    // cyclicACMI faces, which the cut ignores, are not ported.)
+    for (const Patch& pp : mesh.patches)
+        if (pp.type == "cyclicACMI")
+            io::refuse("functionObjects", d.path() + ": v2412 cuttingPlane (topo) on a mesh with cyclicACMI patches");
+    const std::vector<label> base =
+        parallel::nRanks() > 1 ? tetBasePointsParallel(mesh, geo, *procs) : tetBasePointsOF13(mesh, geo);
     const TopoFilter filter = topoFilter(d.found("regularise") ? d.get<std::string>("regularise") : std::string(),
                                          d.found("regularise"), TopoFilter::diagcell);
+    if (parallel::nRanks() > 1 && filter == TopoFilter::clean)
+        io::refuse("functionObjects", d.path() + ": v2412 cuttingPlane (topo) regularise clean in a decomposed run");
     const bool snap = d.getOrDefault<bool>("snap", true);
     d.findEntry("mergeTol");  // topo merges nothing
     for (const char* k : {"zone", "zones"}) {

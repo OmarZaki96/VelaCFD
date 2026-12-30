@@ -77,6 +77,11 @@ struct OptionsHost {
     bool volumeSources = false;
     // The time step (incompressible solvers; OpenFOAM 13 OUForce).
     std::function<double()> deltaT = {};
+    // The force (pressure + viscous) of the fluid on named patches with the
+    // density field rhoName (OpenFOAM's forces::forceEff; OpenFOAM 14
+    // propellerDisk's adjustment). Empty when the solver offers none.
+    std::function<Vec3(const std::vector<std::string>& patches, const std::string& rhoName, scalar rhoInf)> patchForce =
+        {};
     // controlDict writePrecision (files options write themselves).
     int writePrecision = 6;
     // Two-phase VoF solvers (interFoam): the phase fractions and the phases'
@@ -213,6 +218,9 @@ public:
     virtual void correct(volScalarField& /*psi*/) {}
     virtual void constrain(FvMatrix<SymmTensor>& /*eqn*/, label /*fieldi*/) {}
     virtual void correct(VolField<SymmTensor>& /*psi*/) {}
+    // OpenFOAM 13 fvModel::correct (fvModels().correct() at the start of an
+    // outer corrector, before the equations are assembled).
+    virtual void correctModel() {}
     // Writes option state (uniform/<name>Properties) into a time directory.
     virtual void write(const std::string& /*timeDir*/) const {}
     // A field the option writes with the solution fields (rotorDisk force).
@@ -288,6 +296,13 @@ public:
     virtual const std::string& phaseFraction() const = 0;
     virtual void correctVoF() = 0;
     virtual void phaseSuSp(Array<scalar>& Su, Array<scalar>& Sp) = 0;
+    // The volumetric rate (m3/s per cell) the source adds to the mixture's
+    // continuity (the p_rgh equation); false for none.
+    virtual bool phaseContinuity(Array<scalar>& /*S*/) { return false; }
+    // A mass source of the phase (OpenFOAM 14 massSource with `phase`, in
+    // compressibleVoF): S_i (kg/s per cell, zero outside its zone) and the
+    // temperature and velocity of the mass it adds, per cell. false for none.
+    virtual bool phaseMass(Array<scalar>& /*S*/, Array<scalar>& /*T*/, Array<Vec3>& /*U*/) { return false; }
 };
 
 class FvOptions {
@@ -342,6 +357,7 @@ public:
     void constrain(fvScalarMatrix& eqn);
     void correct(volVectorField& psi);
     void correct(volScalarField& psi);
+    void correctModels();  // every active option's correctModel()
     // The same for a field whose options name it differently from its own
     // name (the Euler-Euler phases' energy, e.<phase>).
     void constrain(fvScalarMatrix& eqn, const std::string& field);
@@ -479,6 +495,9 @@ std::unique_ptr<FvOption> makeWaveDampingOption(const std::string& name, const s
                                                 const io::Dictionary& dict, const OptionsHost& host);
 // OpenFOAM 13 massSource and volumeSource (types foundationMassSource,
 // foundationVolumeSource; null for other types).
+// type foundationPropellerDisk (OpenFOAM 14 propellerDisk fvModel).
+std::unique_ptr<FvOption> makePropellerDiskOption(const std::string& name, const std::string& type,
+                                                  const io::Dictionary& dict, const OptionsHost& host);
 std::unique_ptr<FvOption> makeMassSourceOption(const std::string& name, const std::string& type,
                                                const io::Dictionary& dict, const OptionsHost& host);
 std::unique_ptr<FvOption> makeSourceOption(const std::string& name, const std::string& type, const io::Dictionary& dict,

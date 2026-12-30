@@ -227,8 +227,8 @@ IsothermalFilmSolver::IsothermalFilmSolver(const std::string& caseDir, std::ostr
                         const std::string where = "constant/" + region + "/fvModels: " + e->keyword() + ": ejection";
                         const std::string model = ej->get<std::string>("model");
                         if (model != "dripping")
-                            io::refuse("filmCloudTransfer", where + ": model " + model +
-                                                                " is not supported yet (dripping)");
+                            io::refuse("filmCloudTransfer",
+                                       where + ": model " + model + " is not supported yet (dripping)");
                         // The other models' coefficients are only read when selected.
                         for (const io::Entry* x : ej->entries())
                             if (x->isDict() && x->keyword() != "drippingCoeffs") {
@@ -250,8 +250,8 @@ IsothermalFilmSolver::IsothermalFilmSolver(const std::string& caseDir, std::ostr
                         if (type == "RosinRammler") {
                             if (pd.get<double>("Q") != 0)
                                 io::refuse("filmCloudTransfer", where + ": parcelDistribution Q other than 0");
-                            dripDist_.setRosinRammler(pd.get<double>("min"), pd.get<double>("max"),
-                                                      pd.get<double>("d"), pd.get<double>("n"));
+                            dripDist_.setRosinRammler(pd.get<double>("min"), pd.get<double>("max"), pd.get<double>("d"),
+                                                      pd.get<double>("n"));
                         } else if (type == "fixedValue") {
                             dripDist_.type = lagrangian::Distribution13::fixedValue;
                             dripDist_.value = pd.get<double>("value");
@@ -298,7 +298,8 @@ IsothermalFilmSolver::IsothermalFilmSolver(const std::string& caseDir, std::ostr
         if (pf.type() != "filmContactAngle") continue;
         const io::PatchFieldData& pd = deltaData_.patches[static_cast<std::size_t>(pi)];
         const io::Dictionary* cd = pd.dict.findDict("contactAngle");
-        if (!cd) throw std::runtime_error("delta: patch " + pd.name + ": filmContactAngle needs a contactAngle dictionary");
+        if (!cd)
+            throw std::runtime_error("delta: patch " + pd.name + ": filmContactAngle needs a contactAngle dictionary");
         const std::string type = cd->get<std::string>("type");
         if (type != "gravitational" && type != "constant")
             io::refuse("isothermalFilm", "delta: patch " + pd.name + ": filmContactAngle contactAngle type " + type +
@@ -384,11 +385,12 @@ IsothermalFilmSolver::IsothermalFilmSolver(const std::string& caseDir, std::ostr
             td = io::readDictionary(file, case_.parseOptions());
             io::notices().watch(td, file, {});
             const io::Dictionary* lam = td.findDict("laminar");
-            const std::string model = lam ? lam->getOrDefault<std::string>("model", "unityLewisFourier")
-                                          : std::string("unityLewisFourier");
+            const std::string model =
+                lam ? lam->getOrDefault<std::string>("model", "unityLewisFourier") : std::string("unityLewisFourier");
             if (!lam || model != "unityLewisFourier")
-                io::refuse("film", file + ": film thermophysical transport other than laminar unityLewisFourier is "
-                                          "not supported yet");
+                io::refuse("film", file +
+                                       ": film thermophysical transport other than laminar unityLewisFourier is "
+                                       "not supported yet");
         }
         if (thermo_->settings().dict.findDict("thermoType")) {
             const std::string energy = thermo_->settings().dict.findDict("thermoType")->get<std::string>("energy");
@@ -567,8 +569,7 @@ fv::VolField<GradType<T>> IsothermalFilmSolver::filmGrad(const fv::VolField<T>& 
         const label* own = v.m.owner;
         const label nInt = v.m.nInternalFaces;
         T* s = sn.data();
-        parallel_for(
-            nb, VELA_LAMBDA(label b) { s[b] = cmptMultiply(a[b], ci[own[nInt + b]]) + bc[b]; });
+        parallel_for(nb, VELA_LAMBDA(label b) { s[b] = cmptMultiply(a[b], ci[own[nInt + b]]) + bc[b]; });
     }
     gradBoundaryKernel<T>(v.m, nb, v.boundaryActive, g.internal().data(), sn.data(), g.boundary().data());
     g.updateGhosts();
@@ -949,8 +950,7 @@ void IsothermalFilmSolver::momentumPredictor(bool final) {
         const scalar* a = alpha_->internal().data();
         const scalar* r = rho_->internal().data();
         scalar* D = eqn->ldu().diag().data();
-        parallel_for(
-            nc, VELA_LAMBDA(label c) { D[c] += a[c] * r[c] * er[c] * m.V[c]; });
+        parallel_for(nc, VELA_LAMBDA(label c) { D[c] += a[c] * r[c] * er[c] * m.V[c]; });
     }
     if (cloudTransferred_) {
         // + the cloud's momentum source without its film-normal part.
@@ -1006,6 +1006,17 @@ IsothermalFilmSolver::FaceTerms IsothermalFilmSolver::faceTerms() {
     // mappedFilmPressure patch (last: extrudeToRegionMesh's surface) then
     // writes the fluid's pressure into its face cells, i.e. into every film
     // cell, after the other patches took their (previous) cell values.
+    // Decomposed: correctBoundaryConditions sends each processor's cell
+    // values (initEvaluate) before the mappedFilmPressure patch rewrites
+    // them, so pe()'s processor values are the neighbours' p as it was
+    // before this call (OpenFOAM 13/14 alike).
+    Array<scalar> pStale;
+    if (parallel::active()) {
+        pStale = Array<scalar>(nc);
+        const scalar* p0 = p_->internal().data();
+        scalar* ps = pStale.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { ps[c] = p0[c]; });
+    }
     p_->correctBoundaryConditions();
     if (beforePe_) beforePe_();
     addCloudPressure();
@@ -1027,6 +1038,17 @@ IsothermalFilmSolver::FaceTerms IsothermalFilmSolver::faceTerms() {
             });
         ctx.fillGhosts(q.data());
         ctx.fillGhosts(xs.data());
+        if (pStale.size() > 0) {
+            // (pe + pc) across a processor face: the neighbour's stale p plus
+            // its current pc.
+            Array<scalar> ys(ctx.nCellsWithGhosts());
+            const scalar* ps = pStale.data();
+            scalar* y = ys.data();
+            parallel_for(nc, VELA_LAMBDA(label c) { y[c] = ps[c] + (-l[c]); });
+            ctx.fillGhosts(ys.data());
+            scalar* x = xs.data();
+            parallel_for(ctx.nCellsWithGhosts() - nc, VELA_LAMBDA(label g) { x[nc + g] = y[nc + g]; });
+        }
     }
     rho_->updateGhosts();
     alpha_->updateGhosts();
@@ -1127,8 +1149,7 @@ fv::surfaceScalarField IsothermalFilmSolver::faceForce(bool /*momentum*/) {
 void IsothermalFilmSolver::removeNormal() {
     const Vec3* n = nHat_.data();
     Vec3* u = U_->internal().data();
-    parallel_for(
-        ctx_->nCells(), VELA_LAMBDA(label c) { u[c] = u[c] - n[c] * dotV(n[c], u[c]); });
+    parallel_for(ctx_->nCells(), VELA_LAMBDA(label c) { u[c] = u[c] - n[c] * dotV(n[c], u[c]); });
     U_->touch();
     U_->correctBoundaryConditions();
 }
@@ -1311,8 +1332,8 @@ void IsothermalFilmSolver::correctAlpha(bool final, label nCorr) {
         fv::surfaceScalarField rAUf(ctx, "rAUf");
         rAUf.values() = Array<scalar>(nf);
         {
-            const scalar *rf = t.rhof.data(), *phi = phi_->values().data(), *af = alphaf.data(),
-                         *ar = alpharAUf.data(), *pa = pbByAlphaf.data();
+            const scalar *rf = t.rhof.data(), *phi = phi_->values().data(), *af = alphaf.data(), *ar = alpharAUf.data(),
+                         *pa = pbByAlphaf.data();
             scalar* pd2 = phid.values().data();
             scalar* ra = rAUf.values().data();
             parallel_for(
@@ -1716,8 +1737,7 @@ void IsothermalFilmSolver::addCloudPressure() {
 double IsothermalFilmSolver::maxDeltaT(scalar co) const {
     if (!adjustTimeStep_) return 1e300;
     double lim = maxDeltaT_;
-    if (co > std::numeric_limits<scalar>::epsilon())
-        lim = std::min(lim, double(maxCo_) / co * time_->deltaT());
+    if (co > std::numeric_limits<scalar>::epsilon()) lim = std::min(lim, double(maxCo_) / co * time_->deltaT());
     return lim;
 }
 

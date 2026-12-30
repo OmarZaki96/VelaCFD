@@ -181,6 +181,7 @@ public:
         // OpenFOAM 13 (Foundation): assigning ddt0 updates its time index,
         // so it advances once per time step (at its first use).
         long long evaluated = -1;
+        bool evaluatedOnce = false;  // a call has evaluated ddt0 (v2412 reuse)
         // Read from a restart's ddt0(<name>) file (OpenFOAM's DDt0Field read
         // constructor: full off-centring from the first step, ddt0 advanced
         // at its first use).
@@ -237,6 +238,11 @@ public:
     // now) until the field's next evaluation, as OpenFOAM's processor patch
     // values do when the cells change without a boundary update.
     void holdProcessorGhostsUntilEvaluated();
+    // The processor ghosts keep the values they hold now, without taking the
+    // neighbours' cells first: the patchwise result of a field function
+    // (OpenFOAM computes a result's processor values from its operands'
+    // processor values, and evaluateLocal leaves them).
+    void holdProcessorGhostsAsComputed();
     bool ghostsFrozen() const { return frozenSlots_.size() > 0; }
 
 private:
@@ -256,6 +262,7 @@ private:
     Array<T> frozenValues_;
     bool heldAtOwn_ = false;  // holdGhostsAtOwnUntilEvaluated
     void releaseHeldGhosts();
+    void holdProcessorGhosts(bool fill);
     Array<T> old_, oldOld_, oldB_, oldOldB_;
     label nOld_ = 0;
     bool freshOld_ = false;

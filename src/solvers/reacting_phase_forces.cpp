@@ -17,6 +17,8 @@
 // each field once per pair and replaces the previous one, so the field it
 // updates is not the one in the registry: it writes the initial zero
 // fields. Vela refuses those phases rather than copy that.
+#include <memory>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -133,12 +135,45 @@ void TwoPhaseEulerSolver::phaseForceFieldsN(int p, std::vector<io::FieldData>& o
     std::vector<const MPair*> prs;
     for (const MPair& pr : mpairs_)
         if (pr.a == p || pr.b == p) prs.push_back(&pr);
-    if (prs.size() != 1)
+    // OpenFOAM 13/14 sum each force over every pair the phase is in (a
+    // field for each force that any pair has). v1912 writes zero fields for
+    // a phase in more than one pair: refused there.
+    if (prs.size() != 1 && !io::foundationDialect())
         io::refuse("phaseForces", "phaseForces: phase " + phase + " is in " + std::to_string(prs.size()) +
                                       " phase pairs; OpenFOAM v1912 writes zero force fields for a phase in "
                                       "more than one pair (its constructor replaces each field per pair, and "
                                       "the field it updates is not the registered one it writes)");
-    const MPair& pr = *prs.front();
+    // Accumulated fields, in the order drag, virtual mass, lift, wall
+    // lubrication, turbulent dispersion.
+    std::vector<std::unique_ptr<fv::volVectorField>> sum(5);
+    auto add = [&](int t, const fv::volVectorField& F) {
+        if (!sum[static_cast<std::size_t>(t)]) {
+            sum[static_cast<std::size_t>(t)] = std::make_unique<fv::volVectorField>(calculatedV(ctx, F.name()));
+            const VW z = wr(*sum[static_cast<std::size_t>(t)]);
+            cellsAndFaces(ctx, VELA_LAMBDA(label j, bool b) { z(j, b) = Vec3{}; });
+        }
+        const VW f = wr(*sum[static_cast<std::size_t>(t)]);
+        const VP x = rd(F);
+        cellsAndFaces(ctx, VELA_LAMBDA(label j, bool b) { f(j, b) += x(j, b); });
+    };
+    // OpenFOAM 13/14 evaluate each phase's DUDt for the virtual mass force
+    // when the function writes, from the step's final U (Vela's DDtU is the
+    // one the momentum equations used): evaluated here for the moving
+    // phases, and the solver's own put back afterwards.
+    std::vector<std::pair<int, Array<Vec3>>> keptDDtU;
+    if (io::foundationDialect() && !cn_) {
+        bool vm = false;
+        for (const MPair* prp : prs) vm = vm || prp->vm[0] || prp->vm[1];
+        if (vm)
+            for (int i = 0; i < static_cast<int>(phases_.size()); ++i) {
+                Phase& ph = phases_[static_cast<std::size_t>(i)];
+                if (ph.stationary || ph.DDtU.size() != nc) continue;
+                keptDDtU.emplace_back(i, ph.DDtU.clone());
+                substantiveDerivative(i, false);
+            }
+    }
+    for (const MPair* prp : prs) {
+    const MPair& pr = *prp;
     const int o = pr.a == p ? pr.b : pr.a;
     const bool present[5] = {pr.segregated || pr.drag[0] || pr.drag[1], pr.vm[0] || pr.vm[1],
                              pr.lift[0].present || pr.lift[1].present, pr.wallLub[0].present || pr.wallLub[1].present,
@@ -152,31 +187,56 @@ void TwoPhaseEulerSolver::phaseForceFieldsN(int p, std::vector<io::FieldData>& o
         const VP uo = rd(*phases_[static_cast<std::size_t>(o)].U);
         const VW f = wr(F);
         cellsAndFaces(ctx, VELA_LAMBDA(label j, bool b) { f(j, b) = k(j, b) * (uo(j, b) - up(j, b)); });
-        out.push_back(toFieldData(F, dims));
+        add(0, F);
     }
     if (present[1]) {
         Array<scalar> Vm;
-        pairVirtualMass(pr, Vm);
+        pairVirtualMass(pr, Vm, io::foundationDialect());
         fv::volVectorField F = calculatedV(ctx, "virtualMassForce." + phase);
         const scalar* k = Vm.data();
         const Vec3* dp = pp.DDtU.data();
         const Vec3* dO = phases_[static_cast<std::size_t>(o)].DDtU.data();
         Vec3* f = F.internal().data();
         parallel_for(nc, VELA_LAMBDA(label c) { f[c] = k[c] * (dO[c] - dp[c]); });
-        out.push_back(toFieldData(F, dims));
+        add(1, F);
     }
     for (int t = 2; t <= 3; ++t) {
         if (!present[t]) continue;
         // The force on phase a; phase b receives minus it.
         fv::volVectorField F = calculatedV(ctx, (t == 2 ? "liftForce." : "wallLubricationForce.") + phase);
         pairBlendedForce(t + 1, pr, F);
-        if (pr.b == p) {
+        // OpenFOAM 13/14 report minus the force on the phase.
+        if ((pr.b == p) != io::foundationDialect()) {
             const VW f = wr(F);
             cellsAndFaces(ctx, VELA_LAMBDA(label j, bool b) { f(j, b) = -f(j, b); });
         }
-        out.push_back(toFieldData(F, dims));
+        add(t, F);
     }
-    if (present[4]) {
+    if (present[4] && io::foundationDialect()) {
+        // OpenFOAM 13/14: D grad(alpha_o/max(alpha_p + alpha_o, residualAlpha_o))
+        // with the pair's blended D.
+        fv::volScalarField D = calculated(ctx, "D");
+        pairTurbulentDispersion(pr, D, -1);
+        const Phase& po = phases_[static_cast<std::size_t>(o)];
+        fv::volScalarField r = calculated(ctx, "alphaRatio");
+        {
+            const SP ap = rd(*pp.alpha);
+            const SP ao = rd(*po.alpha);
+            const SW w = wr(r);
+            const scalar ra = po.residualAlpha;
+            cellsAndFaces(ctx, VELA_LAMBDA(label j, bool b) {
+                const scalar s = ap(j, b) + ao(j, b);
+                w(j, b) = ao(j, b) / (s > ra ? s : ra);
+            });
+        }
+        const fv::volVectorField g = fv::fvc::grad(r, schemes_.grad("grad(alphaRatio)"));
+        fv::volVectorField F = calculatedV(ctx, "turbulentDispersionForce." + phase);
+        const SP d = rd(D);
+        const VP x = rd(g);
+        const VW f = wr(F);
+        cellsAndFaces(ctx, VELA_LAMBDA(label j, bool b) { f(j, b) = d(j, b) * x(j, b); });
+        add(4, F);
+    } else if (present[4]) {
         // Blended F = f1 D_(m1 in m2) grad(alpha_m1) - f2 D_(m2 in m1)
         // grad(alpha_m2) of the model's first phase m1 (tdFixed), zero where
         // m1's flux is fixed; + F for the stored pair's first phase.
@@ -203,8 +263,12 @@ void TwoPhaseEulerSolver::phaseForceFieldsN(int p, std::vector<io::FieldData>& o
                 nb, VELA_LAMBDA(label b) {
                     if (fx[b] != 0) fb[b] = Vec3{};
                 });
-        out.push_back(toFieldData(F, dims));
+        add(4, F);
     }
+    }
+    for (auto& [i, d] : keptDDtU) phases_[static_cast<std::size_t>(i)].DDtU = std::move(d);
+    for (const auto& F : sum)
+        if (F) out.push_back(toFieldData(*F, dims));
 }
 
 }  // namespace vela::solvers

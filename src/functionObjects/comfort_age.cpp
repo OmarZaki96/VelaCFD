@@ -282,7 +282,7 @@ void Comfort::execute() {
     }
     const bool v2412 = !io::foundationDialect();
     if (Trad < scalar(283.15) || Trad > scalar(313.15))
-        host_.log() << "--> FOAM Warning : functions/" << name_
+        host_.log() << io::foamWarningHead() << "functions/" << name_
                     << ": The calculated mean wall radiation temperature is out of the\nbounds specified in EN ISO "
                     << (v2412 ? "7730:2005" : "7730:2006")
                     << "\nValid range is 10 degC < T < 40 degC\nThe actual value is: "
@@ -336,7 +336,7 @@ void Comfort::execute() {
         if (!(it++ < maxClothIter_)) break;
     }
     if (it == maxClothIter_)
-        host_.log() << "--> FOAM Warning : functions/" << name_
+        host_.log() << io::foamWarningHead() << "functions/" << name_
                     << ": the surface cloth temperature did not converge within " << it << " iterations\n";
     host_.log() << "Calculating the predicted mean vote (PMV)\n";
     const double MW = double(M) - W;
@@ -374,7 +374,7 @@ void Comfort::execute() {
     }
     const auto make = [&](std::unique_ptr<fv::volScalarField>& f, const char* n, const std::vector<double>& vals) {
         if (!f) f = std::make_unique<fv::volScalarField>(ctx, n, scalar(0), "calculated");
-        f->internal().assign(std::vector<scalar>(vals.begin(), vals.begin() + nc));
+        f->setInternal(std::vector<scalar>(vals.begin(), vals.begin() + nc));
         f->boundary().assign(std::vector<scalar>(vals.begin() + nc, vals.end()));
         publish(*f);
     };

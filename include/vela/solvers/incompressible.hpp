@@ -212,11 +212,17 @@ struct ResumeState {
 
 // Options of the pressure corrector shared by SIMPLE and PIMPLE.
 struct PressureCorrectorOptions {
+    // Called once the corrector has read all it needs from UEqn (A, H, H1),
+    // before the pressure solve; UEqn must not be used after it.
+    std::function<void()> releaseUEqn;
     bool consistent = false;  // SIMPLEC
     bool transient = false;   // pimpleFoam form (ddtCorr, rAtU limiter)
     label nNonOrthCorr = 0;
     bool finalOuter = true;      // last outer (PIMPLE) iteration
     bool finalCorrector = true;  // last PISO corrector of the outer iteration
+    // v2412 transient solverInfo residual fields: first outer iteration and
+    // first PISO corrector (pimpleControl's firstIteration flag).
+    bool firstIterFlag = false;
     // p_rgh corrector: adjustPhi when the pressure has no fixed level
     // (interFoam and buoyantBoussinesqSimpleFoam do, buoyantBoussinesqPimpleFoam
     // does not).
@@ -401,6 +407,7 @@ public:
     const fv::surfaceScalarField& phi() const { return *phi_; }
     const fv::FvContext& context() const { return *ctx_; }
     const RunTime& runTime() const { return *time_; }
+    bool hasRunTime() const { return time_ != nullptr; }
     const models::IncompressibleMomentumTransport& turbulence() const { return *turbulence_; }
     const fv::FvOptions& fvOptions() const { return *fvOptions_; }
     const fv::MRFZoneList& mrf() const { return *mrf_; }
@@ -614,6 +621,10 @@ public:
     // OpenFOAM CorrectPhi: phi made divergence free by a pcorr Laplacian
     // (the compressible solvers: by a pcorr equation with psi ddt(pcorr)).
     virtual void correctPhiAfterMotion();
+    // Whether CorrectPhi runs after the motion (its correctUphiBCs evaluates
+    // the patches that fix U); moveMesh(true, ...) also serves solvers that
+    // only want the absolute flux Sf & Uf (DPMFoam with correctPhi off).
+    virtual bool correctPhiRuns() const { return true; }
     // fvc::makeRelative of the solver's flux phi after a move: phi -=
     // meshPhi, or for a mass flux phi -= interpolate(rho)*meshPhi.
     virtual void makeFluxRelative(fv::surfaceScalarField& phi, scalar sign = 1) { makeRelative(phi, sign); }
@@ -779,6 +790,9 @@ protected:
         // transport model are read; U is read only if `readU`.
         bool passive = false;
         bool readU = true;
+        // No MRF zones or finite-volume options are read (moveDynamicMesh
+        // creates neither).
+        bool noOptions = false;
         // No pressure field (boundaryFoam): p() is an unwritten zero
         // placeholder, the rest (transport, turbulence) is read as usual.
         bool readP = true;
@@ -885,6 +899,7 @@ protected:
     // The specie diffusivity DEff of a multi-component mixture (the
     // thermophysical transport's, the same for every specie); null without.
     virtual std::unique_ptr<fv::volScalarField> speciesDiffusivityField() const { return nullptr; }
+    virtual std::unique_ptr<fv::surfaceScalarField> heatFluxField() const { return nullptr; }
     // Lagrangian clouds for function objects (particle solvers).
     virtual std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const { return {}; }
     // -postProcess: reads the solver's other fields of time `t` (after p, U,
@@ -966,6 +981,8 @@ protected:
     std::vector<std::unique_ptr<functionObjects::PatchForces>> bodyForces_;
     // Patch forces of sixDoFRigidBodyDisplacement point conditions, by patch.
     std::map<label, std::unique_ptr<functionObjects::PatchForces>> bcForces_;
+    // Forces on sets of patches for fvOptions (OpenFOAM 14 propellerDisk).
+    std::map<std::string, std::unique_ptr<functionObjects::PatchForces>> optionForces_;
     void moveBodies(bool firstIter);
     // The body motion's new points (it is made on the first call).
     std::vector<Vec3> bodyPoints(const fv::MeshMotion& motion, bool firstIter);
@@ -979,7 +996,7 @@ protected:
     void writeBodyState() const;
     std::unique_ptr<PolyMesh> movedMesh_;  // the mesh at the current points
     MappedWallVelocityFn mappedWallVelocity_;
-    std::vector<Vec3> meshPoints0_;        // the points of constant/polyMesh
+    std::vector<Vec3> meshPoints0_;  // the points of constant/polyMesh
     // Decomposed runs: the couplings of a (moved) mesh, processor and split
     // AMI patches included, and the AMI halo of its split AMI weights.
     std::function<Couplings(const PolyMesh&, std::shared_ptr<const parallel::AmiHalo>*, label*)> decomposedCouplings_;
@@ -998,8 +1015,8 @@ protected:
     std::shared_ptr<const io::Dictionary> moveUpdateZones_;
     bool moveUpdateZonesRead_ = false;
     void checkMoveUpdateZones();
-    Array<Vec3> UfOldOld_;               // and the level before (backward ddt)
-    int nOldUf_ = 0;                     // old levels of Uf stored (0..2)
+    Array<Vec3> UfOldOld_;  // and the level before (backward ddt)
+    int nOldUf_ = 0;        // old levels of Uf stored (0..2)
     // The compressible solvers keep the face momentum rhoUf in Uf_ (created
     // by the solver once rho exists, written as rhoUf).
     bool momentumUf_ = false;
@@ -1333,6 +1350,8 @@ private:
     // each step from the local Courant number (setRDeltaT.C).
     bool lts_ = false;
     long long ltsStartIndex_ = 0;
+    // v2412: the firstIteration flag is kept for solverInfo residual fields.
+    bool residualFlagTracked_ = false;
     std::unique_ptr<fv::volScalarField> rDeltaT_;
 
 public:

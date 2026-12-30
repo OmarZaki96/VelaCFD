@@ -487,6 +487,52 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
     FaceStore faces;
     label nCells = 0;
     std::vector<std::vector<std::size_t>> cellPoints;
+    // Faces far from the walls: neither cell has a wall point or a face
+    // neighbour that has one. The passes never change, join or check them,
+    // so they are copied once and put back in their place at the end.
+    std::vector<char> isFar(nFaces, 0);
+    FaceStore far;
+    std::vector<std::size_t> farSrc;  // input face of each far face (increasing)
+    {
+        std::vector<char> nearWall(static_cast<std::size_t>(nCells0), 0);
+        for (std::size_t f = 0; f < nFaces; ++f) {
+            bool w = false;
+            for (label q : F.v(f))
+                if (isWallPoint[static_cast<std::size_t>(q)]) {
+                    w = true;
+                    break;
+                }
+            if (!w) continue;
+            nearWall[static_cast<std::size_t>(F.own(f))] = 1;
+            if (F.nei(f) >= 0) nearWall[static_cast<std::size_t>(F.nei(f))] = 1;
+        }
+        std::vector<char> ring = nearWall;
+        for (std::size_t f = 0; f < nFaces; ++f) {
+            const label a = F.own(f), b = F.nei(f);
+            if (b < 0) continue;
+            if (nearWall[static_cast<std::size_t>(a)]) ring[static_cast<std::size_t>(b)] = 1;
+            if (nearWall[static_cast<std::size_t>(b)]) ring[static_cast<std::size_t>(a)] = 1;
+        }
+        std::size_t nv = 0;
+        for (std::size_t f = 0; f < nFaces; ++f) {
+            if (ring[static_cast<std::size_t>(F.own(f))] || (F.nei(f) >= 0 && ring[static_cast<std::size_t>(F.nei(f))]))
+                continue;
+            isFar[f] = 1;
+            farSrc.push_back(f);
+            nv += F.v(f).size();
+        }
+        far.vs.reserve(nv);
+        far.off.reserve(farSrc.size() + 1);
+        far.o.reserve(farSrc.size());
+        far.n.reserve(farSrc.size());
+        far.pa.reserve(farSrc.size());
+        for (std::size_t f : farSrc) {
+            far.push(F.v(f), F.own(f), F.nei(f), F.patch(f));
+            const std::size_t i = far.size() - 1;
+            if (far.n[i] >= 0 && far.o[i] > far.n[i]) far.flip(i);
+        }
+    }
+    std::vector<std::size_t> nearSrc;  // input face of each leading "other" face of faces
     auto build = [&]() {
         pts = P;
         faces.clear();
@@ -510,7 +556,8 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
         std::vector<std::size_t> other;
         other.reserve(nFaces);
         for (std::size_t f = 0; f < nFaces; ++f)
-            if (!isWallFace[f]) other.push_back(f);
+            if (!isWallFace[f] && !isFar[f]) other.push_back(f);
+        nearSrc = other;
         {
             std::size_t nv = 0;
             for (std::size_t f : other) nv += F.v(f).size();
@@ -747,6 +794,11 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
                 faces.pa.swap(pa2);
                 faces.off.swap(offW);
                 faces.vs.swap(vs2);
+                std::vector<std::size_t> src2;
+                src2.reserve(nearSrc.size());
+                for (std::size_t i = 0; i < nearSrc.size(); ++i)
+                    if (!drop[i]) src2.push_back(nearSrc[i]);
+                nearSrc.swap(src2);
             }
         }
         // The faces of the changed cells and of their neighbours.
@@ -845,6 +897,28 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
 
     std::vector<label>().swap(F.pat);
 
+    // The far faces go back in input order among the other faces, before
+    // the wall and layer faces: seq lists the final order (top bit: far).
+    constexpr std::size_t farBit = std::size_t{1} << (8 * sizeof(std::size_t) - 1);
+    std::vector<std::size_t> seq;
+    seq.reserve(faces.size() + far.size());
+    {
+        std::size_t a = 0, b = 0;
+        const std::size_t nb = nearSrc.size();
+        while (a < far.size() || b < nb) {
+            if (b >= nb || (a < far.size() && farSrc[a] < nearSrc[b]))
+                seq.push_back(farBit | a++);
+            else
+                seq.push_back(b++);
+        }
+        for (; b < faces.size(); ++b) seq.push_back(b);
+    }
+    auto store = [&](std::size_t k) -> const FaceStore& { return (k & farBit) ? far : faces; };
+    auto idx = [&](std::size_t k) { return k & ~farBit; };
+    auto fo = [&](std::size_t k) { return store(k).o[idx(k)]; };
+    auto fn = [&](std::size_t k) { return store(k).n[idx(k)]; };
+    auto fp = [&](std::size_t k) { return store(k).pa[idx(k)]; };
+
     // Statistics.
     double sumRel = 0;
     std::size_t moved = 0;
@@ -864,32 +938,40 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
     // Assemble: internal faces upper-triangular, then boundary by patch.
     for (std::size_t i = 0; i < faces.size(); ++i)
         if (faces.n[i] >= 0 && faces.o[i] > faces.n[i]) faces.flip(i);
-    std::vector<std::size_t> order(faces.size());
-    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::vector<std::size_t> order(seq);
+    std::vector<std::size_t>().swap(seq);
     std::stable_sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) {
-        const bool pi = faces.n[x] >= 0, qi = faces.n[y] >= 0;
+        const label nx = fn(x), ny = fn(y);
+        const bool pi = nx >= 0, qi = ny >= 0;
         if (pi != qi) return pi;
-        if (pi) return std::tie(faces.o[x], faces.n[x]) < std::tie(faces.o[y], faces.n[y]);
-        return faces.pa[x] < faces.pa[y];
+        if (pi) {
+            const label ox = fo(x), oy = fo(y);
+            return ox != oy ? ox < oy : nx < ny;
+        }
+        return fp(x) < fp(y);
     });
     PolyMesh m;
     m.nCells = nCells;
     std::vector<label> pointNew(pts.size(), -1);
     {
         // Sized up front: growing by doubling would briefly hold two copies.
-        const std::size_t nv = faces.vs.size();
+        const std::size_t nv = faces.vs.size() + far.vs.size();
         std::size_t ni = 0;
         for (std::size_t i = 0; i < faces.size(); ++i)
             if (faces.n[i] >= 0) ++ni;
+        for (std::size_t i = 0; i < far.size(); ++i)
+            if (far.n[i] >= 0) ++ni;
         m.points.reserve(pts.size());
         m.faceVertices.reserve(nv);
-        m.faceOffsets.reserve(faces.size() + 1);
-        m.owner.reserve(faces.size());
+        m.faceOffsets.reserve(order.size() + 1);
+        m.owner.reserve(order.size());
         m.neighbour.reserve(ni);
     }
     m.faceOffsets.push_back(0);
-    for (std::size_t i : order) {
-        for (label p : faces.v(i)) {
+    for (std::size_t k : order) {
+        const FaceStore& fs = store(k);
+        const std::size_t i = idx(k);
+        for (label p : fs.v(i)) {
             label& np = pointNew[static_cast<std::size_t>(p)];
             if (np < 0) {
                 np = static_cast<label>(m.points.size());
@@ -900,8 +982,8 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
             m.faceVertices.push_back(np);
         }
         m.faceOffsets.push_back(static_cast<label>(m.faceVertices.size()));
-        m.owner.push_back(faces.o[i]);
-        if (faces.n[i] >= 0) m.neighbour.push_back(faces.n[i]);
+        m.owner.push_back(fs.o[i]);
+        if (fs.n[i] >= 0) m.neighbour.push_back(fs.n[i]);
     }
     label start = static_cast<label>(m.neighbour.size());
     for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
@@ -910,6 +992,8 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
         pp.size = 0;
         for (std::size_t i = 0; i < faces.size(); ++i)
             if (faces.n[i] < 0 && faces.pa[i] == static_cast<label>(p)) ++pp.size;
+        for (std::size_t i = 0; i < far.size(); ++i)
+            if (far.n[i] < 0 && far.pa[i] == static_cast<label>(p)) ++pp.size;
         start += pp.size;
         m.patches.push_back(pp);
     }

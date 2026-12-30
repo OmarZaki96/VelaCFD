@@ -693,8 +693,14 @@ as OpenFOAM v1912's utility does, and writes `<time>/polyMesh/points`,
 solver's equations take their non-`Final` settings (the move happens
 outside the PIMPLE loop). Motions that need a flow (sixDoF and rigid
 bodies, lists of motion solvers, `interfaceTrackingFvMesh`) and adaptive
-refinement are refused. `-checkAMI` is accepted; the AMI weight files are
-not written. Validation: movingConeMoveDynamicMesh and relativeMotion (the
+refinement are refused. `-overwrite` (v2412 and later) moves the mesh one
+step and writes the moved points to the mesh's own instance
+(`constant/polyMesh`, with empty `cellZones`/`faceZones`/`pointZones`
+files where there are none) and the fields to the time directory, without
+checking the mesh (refused with function objects, in a decomposed run or
+with the mesh in the start time directory; gate
+`moveDynamicMeshOverwrite2606`). As OpenFOAM's utility, it reads no
+`MRFProperties` or `fvOptions`. `-checkAMI` is not supported. Validation: movingConeMoveDynamicMesh and relativeMotion (the
 box2D tutorial with `inverseFaceDistance (wing2)`, 5 steps, ~1e-16; the
 tutorial's own `inverseDistance` puts 1/SMALL on the wing faces and leaves
 OpenFOAM's answer itself solver-dependent at 3e-7) and SnakeRiverCanyon
@@ -902,6 +908,26 @@ OpenFOAM or Vela): they are assembled into one mesh, the refinement is
 replayed onto it, and cells refined before the restart can be unrefined.
 Cell, face and point zones follow the refinement as in serial runs and
 are split between the processors as `decomposePar` splits them.
+Each processor refines its own part of the mesh (as OpenFOAM's hexRef8
+does), so host memory per processor follows its part: a 262k-cell cavity
+refined to 2M cells on 4 processors needs about 2 GB per processor.
+OpenFOAM 13/14 `refiner` cases (also with a mover or non-conformal
+couples) instead refine the whole mesh on every processor, so that a
+decomposed run matches the serial one: OpenFOAM's refinement can take a
+processor face, an internal face of the whole mesh, as the master of a
+refined cell's new faces, which only the whole mesh knows. That needs
+about 2.8 kB of host memory per cell of the whole mesh on every
+processor; Vela warns once when that comes near the node's memory shared
+by its processors. `VELA_LOCAL_REFINER=0` selects the whole-mesh path
+for every case.
+Once the topology has changed in a run, the whole mesh, empty zone files
+and the hexRef8 data are written at every write time, on every processor
+(v1912 and v2412), with OpenFOAM's list forms and `refinementHistory` (a
+processor's: the clone of the whole mesh's history, compacted as
+OpenFOAM writes it). The faces and new points of a refined processor
+mesh are numbered differently from OpenFOAM's own processor meshes (the
+cells, their order and positions are the same), so the `meshWave` wall
+distance of a decomposed refined run is not v1912's numbering.
 Gates cavityRefineParallel (3 processors, refinement and unrefinement),
 cavityRefineParallelRestart, cavityRefineParallelFromVela,
 cellZoneRefineParallel, prismRefineZonesParallel and
@@ -937,7 +963,8 @@ applied after each pass:
 Point patches: the mesh patches and the extra `meshPoint` patches of
 `constant/polyMesh/pointMesh/boundary` (as v2412's `surfaceMeshExtract
 -featureAngle` and `-extractZonePoints` write them). Point conditions:
-`slip`, `fixedValue`, `uniformFixedValue`, `zeroGradient`, `calculated`,
+`slip`, `fixedValue`, `uniformFixedValue`, `solidBodyMotionDisplacement`
+(the motion of the patch's initial points), `zeroGradient`, `calculated`,
 and the two that pull a mesh onto its geometry:
 
 - `surfaceSlipDisplacement` with `projectMode nearest` and one
@@ -1918,10 +1945,21 @@ turbulence models other than `kEpsilon`, `correctPhi`, `massFluxInterpolation`,
 and AMI patches on overset meshes.
 
 Decomposed runs (`-parallel`, after decomposePar) work with every overset
-solver. Each processor reads the undecomposed mesh next to the processor
-directories (`constant/polyMesh`) and decomposePar's `*ProcAddressing`
-files, gathers the moved points and builds the stencil on the whole mesh,
-so the cell types and weights are those of the serial run. Donors on other
+solver. With inverseDistance, trackingInverseDistance and leastSquares,
+each processor searches only its own cells plus one layer of neighbours
+from other processors: hole cutting, donor search, the hole and front walks
+and the stencil weights are computed per processor with exchanges between
+them, and the cell types and weights are those of the serial run. Where an
+acceptor's centre lies on a face shared by two donor candidates, OpenFOAM's
+face-cell walk order picks the donor; every processor replays that walk
+from a small summary of the candidate cells, so the choice is the same.
+Peak memory per processor is close to its share of the serial run (a
+460k-cell cylinder on 4 processors: 0.66 to 0.72 GB each, against 1.1 GB
+with the whole-mesh search). cellVolumeWeight cases, and any case with
+`VELA_OVERSET_WHOLE_MESH=1`, still read the undecomposed mesh next to the
+processor directories (`constant/polyMesh`) and decomposePar's
+`*ProcAddressing` files on every processor, gather the moved points and
+build the stencil on the whole mesh. Donors on other
 processors are exchanged before each interpolation, and they couple the
 matrix rows of their acceptors as one-sided processor interfaces (as
 OpenFOAM's stencil interfaces): a decomposed run matches the serial run to

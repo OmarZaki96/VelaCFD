@@ -38,6 +38,14 @@
 # (both shown by their *Bounded variants, where the bounds act everywhere).
 # SpalartAllmaras: nut = nuTilda fv1(chi) with the fv1 of the nuTilda
 # before the solve (v1912 and v2412 take the new nuTilda's).
+# Decomposed kEpsilon (kEpsilon3DPar): the step made 3-D (4 cells deep,
+# front and back walls) on 2 processes (simple 2 1 1, so wall cells line
+# the processor patch), against OpenFOAM 13's decomposePar, foamRun
+# -parallel and reconstructPar. OpenFOAM 13 keeps epsilon's processor
+# values from before epsilonWallFunction sets the wall cells, so the
+# epsilon equation's limiter and gradients see the old wall-cell values
+# across the processor patch. Must-fail control: VELA_PROCESSOR_V1912=0
+# (the new values across), 1e-2 off.
 # Must-fail controls: kEpsilon C1 1.44 -> 1.4401, kOmegaSST beta1 0.075 ->
 # 0.0751, kOmega beta 0.072 -> 0.0721, v2f Ceps2 1.9 -> 1.9001,
 # SpalartAllmaras Cb1 0.1355 -> 0.1356, realizableKE A0 4 -> 4.0001.
@@ -49,8 +57,8 @@
 # equations' explicit parts see the old ones), and y's processor values are
 # the neighbour cells' distances (y.correctBoundaryConditions()), which F1
 # takes on the processor faces. Without them nut there is 1e-6 off. Their
-# controls run without those processor values (VELA_PROCESSOR_V1912=0,
-# VELA_SST_PROCESSOR_V1912=0).
+# controls run without those processor values (VELA_PROCESSOR_V1912=0;
+# kOmegaSST also VELA_SST_PROCESSOR_V1912=0).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -209,10 +217,13 @@ snGradSchemes { default corrected; }
 wallDist { method meshWave; }
 EOF
     } > "$c/system/fvSchemes"
-    # (upwind turbulence convection in the parallel variants: limitedLinear
-    # there differs from OpenFOAM 13 by 1e-5 in k at a wall cell beside a
-    # processor face of the sheared mesh, not yet understood)
-    if parallelVariant "$2"; then
+    # (kOmegaSSTParallel: upwind turbulence convection. With limitedLinear
+    # the uniform start makes the limiter decide on ties beside the cut:
+    # OpenFOAM 13 moves omega by 2e-3 itself under a 1e-13 m nudge.
+    # kEpsilonParallel keeps limitedLinear: the gradient's face sums in
+    # OpenFOAM's order, processor faces after the wall faces, decide those
+    # ties as OpenFOAM does)
+    if [ "$2" = kOmegaSSTParallel ]; then
         sed -i 's/^\(    div(phi,\(k\|epsilon\|omega\))\) bounded Gauss limitedLinear 1;/\1 bounded Gauss upwind;/' \
             "$c/system/fvSchemes"
     fi
@@ -289,7 +300,7 @@ MPIRUN=${MPIRUN:-mpirun --oversubscribe}
 controlEnv() {  # variant
     case "$1" in
         kEpsilonParallel) echo "VELA_PROCESSOR_V1912=0" ;;
-        kOmegaSSTParallel) echo "VELA_SST_PROCESSOR_V1912=0" ;;
+        kOmegaSSTParallel) echo "VELA_PROCESSOR_V1912=0 VELA_SST_PROCESSOR_V1912=0" ;;
     esac
 }
 coeffs() {  # variant control
@@ -322,8 +333,39 @@ coeffs() {  # variant control
     esac
 }
 
+# The kEpsilon case made 3-D with front and back walls, decomposed in two
+# along x.
+threeD() {  # dir
+    sed -i 's/(8 8 1)/(8 8 4)/; s/(40 6 1)/(40 6 4)/; s/(40 8 1)/(40 8 4)/; s/0.001)/0.004)/g;
+        s/frontAndBack { type empty;/frontAndBack { type wall;/' "$1/system/blockMeshDict"
+    for f in "$1"/0/*; do
+        sed -i 's/"(upperWall|lowerWall)"/"(upperWall|lowerWall|frontAndBack)"/; /frontAndBack { type empty; }/d' "$f"
+    done
+    { header dictionary decomposeParDict
+      printf 'numberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); }\n'
+    } > "$1/system/decomposeParDict"
+}
+# Models also run decomposed, and their stored references.
+PAR_MODELS="kEpsilon kOmegaSST"
+ref3D() { echo "$REF/$1""3DPar"; }
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     mkdir -p "$REF"
+    for m in $PAR_MODELS; do
+        case " $MODELS " in *" $m "*) ;; *) continue ;; esac
+        d3=$(ref3D "$m"); mkdir -p "$d3"
+        setUp "$WORK/ref-3DPar-$m" "$m" "$(coeffs "$m" 0)"
+        threeD "$WORK/ref-3DPar-$m"
+        (cd "$WORK/ref-3DPar-$m" && blockMesh > log.blockMesh 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+            $MPIRUN -np 2 foamRun -parallel > log.foamRun 2>&1 &&
+            reconstructPar -latestTime > log.reconstructPar 2>&1) || { echo "OpenFOAM failed (3DPar $m)"; exit 1; }
+        for f in $(names "$m"); do gzip -9n -c "$WORK/ref-3DPar-$m/$END/$f" > "$d3/$f.gz"; done
+        gzip -9n -c "$WORK/ref-3DPar-$m/constant/polyMesh/points" > "$d3/points.gz"
+    done
     for m in $MODELS; do
         d=$(refDir "$m"); mkdir -p "$d"
         setUp "$WORK/ref-$m" "$m" "$(coeffs "$m" 0)"
@@ -391,4 +433,42 @@ for m in $MODELS; do
     fi
 done
 
+runPar3D() {  # dir model
+    setUp "$1" "$2" "$(coeffs "$2" 0)"
+    threeD "$1"
+    (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+        gunzip -c "$(ref3D "$2")/points.gz" > constant/polyMesh/points &&
+        "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 &&
+        "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+        { tail -20 "$1"/log.*; exit 1; }
+}
+parControl() {  # model name what env...
+    local m=$1 n=$2 what=$3; shift 3
+    ( export "$@"; runPar3D "$WORK/control-3DPar-$m-$n" "$m" )
+    # shellcheck disable=SC2046
+    if python3 "$FIELDS" "$WORK/control-3DPar-$m-$n/$END" "$r" "$TOL" $(names "$m") > "$WORK/control-3DPar-$m-$n/compare.log" 2>&1; then
+        cat "$WORK/control-3DPar-$m-$n/compare.log"
+        echo "must-fail control PASSED: the comparison cannot see $what"; fail=1
+    else
+        echo "PASS must-fail control ($m: $what)"
+    fi
+}
+for m in $PAR_MODELS; do
+    case " $MODELS " in *" $m "*) ;; *) continue ;; esac
+    r="$WORK/reference-3DPar-$m/$END"
+    rm -rf "$WORK/reference-3DPar-$m"; mkdir -p "$r"
+    for f in $(names "$m"); do gunzip -c "$(ref3D "$m")/$f.gz" > "$r/$f"; done
+    runPar3D "$WORK/case-3DPar-$m" "$m"
+    # shellcheck disable=SC2046
+    if python3 "$FIELDS" "$WORK/case-3DPar-$m/$END" "$r" "$TOL" $(names "$m"); then
+        echo "PASS $m 3-D step on 2 processes"
+    else
+        echo "FAIL $m 3-D step on 2 processes"; fail=1
+    fi
+    parControl "$m" wall "the wall function's new values across the processor patch" VELA_PROCESSOR_V1912=0
+    if [ "$m" = kOmegaSST ]; then
+        parControl "$m" y "v1912's face wall distance in F1 on the processor patch" VELA_SST_PROCESSOR_V1912=1
+    fi
+done
 [ "$fail" = 0 ] && echo "== foundation RAS validation: PASS" || { echo "== foundation RAS validation: FAIL"; exit 1; }

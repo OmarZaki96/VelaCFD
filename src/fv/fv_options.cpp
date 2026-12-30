@@ -1213,6 +1213,7 @@ void FvOptions::build(const io::Dictionary& options, const std::string& where) {
             o = makeEnergyOption(n, type, d, host_);
             if (!o) o = makeSourceOption(n, type, d, host_);
             if (!o) o = makeMassSourceOption(n, type, d, host_);
+            if (!o) o = makePropellerDiskOption(n, type, d, host_);
             if (!o) o = makeVolumeBlockageOption(n, type, d, host_);
             if (!o) o = makeOUForceOption(n, type, d, host_);
             if (!o) o = makeWaveDampingOption(n, type, d, host_);
@@ -1342,6 +1343,10 @@ void FvOptions::constrain(fvScalarMatrix& eqn) {
 }
 void FvOptions::correct(volVectorField& psi) {
     forField(options_, psi.name(), [&](FvOption& o, label) { o.correct(psi); });
+}
+void FvOptions::correctModels() {
+    for (auto& o : options_)
+        if (o->isActive()) o->correctModel();
 }
 void FvOptions::correct(volScalarField& psi) {
     forField(options_, psi.name(), [&](FvOption& o, label) { o.correct(psi); });

@@ -572,7 +572,9 @@ public:
     // boundary faces where phase a's flux is fixed).
     void pairDrag(const MPair& pr, fv::volScalarField& K) const;
     // Blended virtual mass and heat transfer coefficients (cells).
-    void pairVirtualMass(const MPair& pr, Array<scalar>& Vm) const;
+    // residual: max(alpha_d, residualAlpha_d) for alpha_d (OpenFOAM 13/14
+    // virtualMassModel::K, as the phaseForces function reports it).
+    void pairVirtualMass(const MPair& pr, Array<scalar>& Vm, bool residual = false) const;
     void pairHeatTransfer(const MPair& pr, Array<scalar>& Kh) const;
     // The momentum transfer of each phase from all pairs: drag sum K, the
     // virtual mass sum Vm and sum Vm DDtU_other (cells).

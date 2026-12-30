@@ -50,6 +50,7 @@ struct Options {
     bool help = false;
     bool version = false;
     bool postProcess = false;
+    bool fieldsOption = false;  // -field/-fields given
     std::string time;  // -time: comma-separated times and ranges (a:b, :b, a:)
     bool latestTime = false, noZero = false;
     std::vector<std::string> funcs;  // -func / -funcs: function objects to run instead of controlDict's
@@ -62,7 +63,8 @@ struct Options {
 };
 
 // Splits a -funcs list "(mag(U) flowRatePatch(name=outlet))" at top-level
-// whitespace.
+// whitespace; a quoted entry ("grad(U)") is one entry, without its quotes
+// (OpenFOAM reads the list as tokens, strings quoted).
 inline std::vector<std::string> splitFuncs(const std::string& text) {
     std::string s = text;
     while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
@@ -71,7 +73,16 @@ inline std::vector<std::string> splitFuncs(const std::string& text) {
     std::vector<std::string> out;
     std::string item;
     int depth = 0;
+    bool quoted = false;
     for (char ch : s) {
+        if (ch == '"') {
+            quoted = !quoted;
+            continue;
+        }
+        if (quoted) {
+            item += ch;
+            continue;
+        }
         if (ch == '(') ++depth;
         if (ch == ')') --depth;
         if (depth == 0 && std::isspace(static_cast<unsigned char>(ch))) {
@@ -131,9 +142,15 @@ inline bool parseOptions(int argc, char** argv, const char* name, bool allowSolv
             o.dict = argv[++i];
         } else if (isOpt(a, "funcs") && hasValue) {
             for (const auto& f : splitFuncs(argv[++i])) o.funcs.push_back(f);
-        } else if (allowSolver &&
-                   (isOpt(a, "writep") || isOpt(a, "writephi") || isOpt(a, "writePhi") || isOpt(a, "initialiseUBCs") ||
-                    isOpt(a, "withFunctionObjects") || isOpt(a, "functionObjects") || isOpt(a, "checkAMI"))) {
+        } else if ((isOpt(a, "field") || isOpt(a, "fields")) && hasValue) {
+            // (OpenFOAM's solvers take them with -postProcess and use them
+            // only in the standalone postProcess: the solver reads its own
+            // fields.)
+            o.fieldsOption = true;
+            ++i;
+        } else if (allowSolver && (isOpt(a, "writep") || isOpt(a, "writephi") || isOpt(a, "writePhi") ||
+                                   isOpt(a, "initialiseUBCs") || isOpt(a, "withFunctionObjects") ||
+                                   isOpt(a, "functionObjects") || isOpt(a, "checkAMI") || isOpt(a, "overwrite"))) {
             o.appFlags.push_back(a[1] == '-' ? a + 2 : a + 1);
         } else if (allowSolver && isOpt(a, "pName") && hasValue) {
             o.pName = argv[++i];
@@ -147,6 +164,10 @@ inline bool parseOptions(int argc, char** argv, const char* name, bool allowSolv
             std::cerr << name << ": unknown option " << a << " (see -help)\n";
             return false;
         }
+    }
+    if (o.fieldsOption && !o.postProcess) {
+        std::cerr << name << ": -field and -fields go with -postProcess\n";
+        return false;
     }
     if ((!o.funcs.empty() || !o.dict.empty()) && !o.postProcess) {
         std::cerr << name << ": -func, -funcs and -dict go with -postProcess\n";
@@ -176,6 +197,7 @@ inline const char* commonUsage() {
            "                   e.g. -func 'mag(U)' or -func 'flowRatePatch(name=outlet)'\n"
            "  -funcs <list>    with -postProcess: several, e.g. -funcs '(vorticity mag(U))'\n"
            "  -dict <file>     with -postProcess: run the `functions` of this file (e.g. system/preProcess)\n"
+           "  -fields <list>   with -postProcess: accepted, as OpenFOAM's solvers (they read their own fields)\n"
            "  -cloud <name>    Lagrangian solvers: the cloud (default kinematicCloud)\n"
            "  -help            this text\n"
            "  -version         print the version\n";

@@ -105,6 +105,9 @@ public:
     virtual const std::string& fileStartTimeName() const { return startTimeName(); }
     virtual double startTime() const = 0;
     virtual bool writeTime() const = 0;
+    // A run writes uniform/functionObjects at its write times; standalone
+    // post-processing (OpenFOAM's postProcess) writes no time directory.
+    virtual bool writesState() const { return true; }
     virtual double deltaT() const = 0;
     virtual double deltaT0() const = 0;
     virtual bool transient() const = 0;
@@ -143,6 +146,10 @@ public:
     virtual const thermo::Chemistry* chemistry() const { return nullptr; }
     // The specie diffusivity DEff of a multi-component solver (null without).
     virtual std::unique_ptr<fv::volScalarField> speciesDiffusivity() const { return nullptr; }
+    // The diffusive energy flux through each face, q magSf, of a compressible
+    // solver's thermophysical transport model (OpenFOAM 13/14 heatFlux), or
+    // null.
+    virtual std::unique_ptr<fv::surfaceScalarField> heatFlux() const { return nullptr; }
     // The Lagrangian clouds of particle solvers (cloudInfo, vtkCloud, ...).
     // Includes the clouds of function objects (icoUncoupledKinematicCloud).
     virtual std::vector<const lagrangian::KinematicCloud*> clouds() const { return functionObjectClouds; }
@@ -240,6 +247,7 @@ public:
     // FunctionObject::publish, emptied with the function-object list.
     std::map<std::string, const fv::volScalarField*> functionObjectScalars;
     std::map<std::string, const fv::volVectorField*> functionObjectVectors;
+    std::map<std::string, const fv::VolField<Tensor>*> functionObjectTensors;
     // Symmetric-tensor fields kept on the host (turbulenceFields R,
     // devReff): internal and boundary values, 6 components (xx xy xz yy yz zz).
     struct HostSymmTensorField {
@@ -247,6 +255,10 @@ public:
         const std::vector<double>* boundary = nullptr;
     };
     std::map<std::string, HostSymmTensorField> functionObjectSymmTensors;
+    // The v2412 geometricVoF reconstructionScheme of a VoF solver (the
+    // `interface` sampled surface): per interface cell (ascending) the
+    // points of its interface face; empty without one.
+    std::function<void(std::vector<label>& cells, std::vector<std::vector<Vec3>>& faces)> reconstructedInterface;
     // Symmetric-tensor fields kept on the device as their diagonal (xx yy zz)
     // and off-diagonal (xy xz yz) vectors (fieldAverage's <field>Prime2Mean).
     struct DeviceSymmTensorField {
@@ -496,6 +508,10 @@ public:
     // setResult): "    <name>\n    {\n        scalar ..." entries, which
     // the list gathers under the one hashed "results" key; empty if none.
     virtual std::string resultsEntry() const { return {}; }
+    // True when the object's state dictionary exists from its construction
+    // (v2412 valueAverage::readState): it then comes before the results,
+    // which appear at the first execution, and the state written later.
+    virtual bool stateAtConstruction() const { return false; }
     // Adaptive refinement rebuilds the solver on each new mesh and carries
     // the function objects over (their files, counters and averages):
     // releaseMesh() drops what was built on the old mesh, while the old
@@ -535,6 +551,7 @@ protected:
     // objects that run after it. A solver field of the same name wins.
     void publish(const fv::volScalarField& f, const io::DimensionSet* dims = nullptr) const;
     void publish(const fv::volVectorField& f, const io::DimensionSet* dims = nullptr) const;
+    void publish(const fv::VolField<Tensor>& f, const io::DimensionSet* dims = nullptr) const;
     // Dimensions of a field by name: published ones, the start-time field
     // file's, then those of the usual solver fields (dimensionless if none).
     io::DimensionSet dimensionsOf(const std::string& name) const;

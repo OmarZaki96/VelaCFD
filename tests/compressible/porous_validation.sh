@@ -148,10 +148,10 @@ for entry in "${cases[@]}"; do
     grep -q "^VelaCFD .* vela (rhoPorousSimpleFoam)" "$v/log.vela" || { echo "$name: vela did not run rhoPorousSimpleFoam"; fail=1; }
     grep -q "Using pressure $mode porosity" "$v/log.vela" || { echo "$name: vela did not use $mode porosity"; fail=1; }
     echo "== $name (vela as rhoPorousSimpleFoam, $t iterations)"
-    python3 "$COMPARE" "$v/$t" "$c/$t" 1e-6 $FIELDS || fail=1
+    python3 "$COMPARE" "$v/$t" "$c/$t" 1e-9 $FIELDS || fail=1
     python3 "$HERE/perturb_mu.py" "${v}_control" 1.001
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
-    if python3 "$COMPARE" "${v}_control/$t" "$c/$t" 1e-6 $FIELDS > "${v}_control/compare.txt"; then
+    if python3 "$COMPARE" "${v}_control/$t" "$c/$t" 1e-9 $FIELDS > "${v}_control/compare.txt"; then
         echo "  must-fail control: PASSED the comparison, so the gate cannot see the change"
         cat "${v}_control/compare.txt"; fail=1
     else

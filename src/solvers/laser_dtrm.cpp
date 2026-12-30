@@ -658,7 +658,7 @@ void LaserDTRM::calculate(bool /*finalIter*/) {
     rays_.swap(kept);
     std::vector<scalar> q(n);
     for (std::size_t c = 0; c < n; ++c) q[c] = static_cast<scalar>(Q[c] / double(geometry_.cellVolumes[c]));
-    Q_->internal().assign(q);
+    Q_->setInternal(q);
     initialise(ctx_.registry().time());
 }
 

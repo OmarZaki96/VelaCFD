@@ -67,6 +67,9 @@ std::vector<TimeDir> listTimes(const std::string& caseDir);
 // Directory to start from according to controlDict startFrom, or the one
 // set by setStartTimeOverride (post-processing of existing times).
 TimeDir startTimeDir(const std::string& caseDir, const ControlDict& control);
+// Solver runs: startFrom startTime with no directory of that time is an
+// error, as in OpenFOAM (utilities keep using the closest time).
+void setRequireStartTime(bool require);
 // Makes startTimeDir return the time directory `name` (empty: no override).
 void setStartTimeOverride(const std::string& name);
 
@@ -94,6 +97,8 @@ void setFoundationLegacy(bool on);
 // (v1912-like) equations (rhoPorousSimpleFoam, ...): the case is read in
 // the Foundation dialect, but the solver forms are not the modules'.
 void setFoundationLibraryOnly(bool on);
+// Whether setFoundationLibraryOnly is on (an OpenFOAM 14 legacy application).
+bool foundationLibraryOnly();
 bool foundationLegacy();
 // OpenFOAM Foundation libraries (boundary conditions, models) apply: a
 // Foundation case run by its solver module or by a legacy application.
@@ -123,6 +128,11 @@ bool foundation14Case();
 // utility starts: 14 for OpenFOAM 14 cases; 0 otherwise).
 void setFoundationVersion(int version);
 int foundationVersion();
+// The head of an OpenFOAM warning: OpenFOAM 14 writes "Warning:" (no space
+// before the colon), earlier releases and ESI "Warning :".
+inline const char* foamWarningHead() {
+    return foundationVersion() >= 14 ? "--> FOAM Warning: " : "--> FOAM Warning : ";
+}
 // Decomposing or reconstructing utilities keep OpenFOAM 14's atmospheric
 // boundary layer patch conditions as written (with their profile as the
 // value) instead of reading them as the solver's equivalent conditions.
@@ -372,6 +382,10 @@ public:
                    double deltaT0 = 0) const;
     void writeTime(double t, const std::vector<const FieldData*>& fields, const WriteOptions& opts,
                    long long timeIndex = 0, double deltaT = 0, double deltaT0 = 0) const;
+
+    // Write fields into <case>/<timeName>/<sub>/ (location "<timeName>/<sub>"),
+    // e.g. v2412's finite-area/ subdirectory; no uniform/time.
+    void writeSubFields(double t, const std::string& sub, const std::vector<const FieldData*>& fields) const;
 
     // Delete old time directories beyond controlDict purgeWrite.
     void purgeOldTimes() const;

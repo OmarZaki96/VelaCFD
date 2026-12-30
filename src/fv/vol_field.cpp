@@ -12,6 +12,7 @@
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/overset.hpp"
+#include "vela/io/case.hpp"
 #include "vela/parallel/comm.hpp"
 
 namespace vela::fv {
@@ -61,6 +62,15 @@ VolField<T>::VolField(const FvContext& ctx, std::string name, const std::vector<
     for (label i = 0; i < np && i < static_cast<label>(patches.size()); ++i) {
         const PatchField<T>& pf = *patches_[i];
         const std::vector<T>& v = patches[i].value;
+        if (v.empty() && pf.initialValueFromFile() && pf.size() > 0 && io::foundationDialect() &&
+            (pf.type() == "inletOutlet" || pf.type() == "outletInlet")) {
+            // OpenFOAM 13/14 inletOutlet/outletInlet with no "value" entry:
+            // the value is the inletValue (as evaluated above) and the
+            // constructor's coefficients (valueFraction 0, refGradient 0)
+            // hold until the first update, as with a value from the file.
+            pf.valueLoadedFromFile();
+            continue;
+        }
         if (!pf.initialValueFromFile() || v.empty() || pf.size() == 0) continue;
         if (v.size() != 1 && static_cast<label>(v.size()) != pf.size()) continue;
         Array<T> tmp;
@@ -130,6 +140,16 @@ void gatherSlots(const T* x, const Array<label>& slots, Array<T>& v) {
 
 template <class T>
 void VolField<T>::fillGhosts() const {
+    // An internal array set with internal().assign() of the owned cells
+    // only has no ghost slots: make them (filling past its end would write
+    // over other memory).
+    if (ctx_->nGhosts() > 0 && internal_.size() < ctx_->nCellsWithGhosts()) {
+        Array<T> withGhosts(ctx_->nCellsWithGhosts());
+        if (internal_.size() > 0)
+            mem::copyBackendToBackend(withGhosts.data(), internal_.data(),
+                                      sizeof(T) * static_cast<std::size_t>(internal_.size()));
+        const_cast<VolField*>(this)->internal_ = std::move(withGhosts);
+    }
     T* x = const_cast<T*>(internal_.data());
     ctx_->fillGhosts(x);
     if constexpr (std::is_same_v<T, scalar>) {
@@ -159,6 +179,16 @@ void VolField<T>::releaseHeldGhosts() {
 
 template <class T>
 void VolField<T>::holdProcessorGhostsUntilEvaluated() {
+    holdProcessorGhosts(true);
+}
+
+template <class T>
+void VolField<T>::holdProcessorGhostsAsComputed() {
+    holdProcessorGhosts(false);
+}
+
+template <class T>
+void VolField<T>::holdProcessorGhosts(bool fill) {
     const label np = ctx_->nProcessorGhosts();
     if (np == 0) return;
     const label first = ctx_->nCells() + ctx_->processorGhostStart();
@@ -168,7 +198,7 @@ void VolField<T>::holdProcessorGhostsUntilEvaluated() {
     slots.assign(h);
     // The ghosts as they stand, ghosts already held included (a second
     // hold before the next evaluation keeps the first one's values).
-    fillGhosts();
+    if (fill) fillGhosts();
     Array<T> vals(np);
     gatherSlots(internal_.data(), slots, vals);
     frozenSlots_ = std::move(slots);

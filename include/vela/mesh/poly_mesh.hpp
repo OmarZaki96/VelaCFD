@@ -30,6 +30,9 @@ struct PatchCoupling {
     bool hasRotationAngle{false};
     // cyclicAMI options
     scalar lowWeightCorrection{-1};  // < 0: off (OpenFOAM default)
+    // v2412 cyclicAMI `fraction`: the part of the displacement a particle
+    // crossing the couple is advanced (untracked) on the receiving side.
+    scalar fraction{0};
     std::string nonOverlapPatch;     // cyclicACMI: the blockage patch
     // cyclicACMI (OpenFOAM v2412): the boundary-file entry of a `scale`
     // PatchFunction1 of time (the patch dictionary), which multiplies the
@@ -83,6 +86,11 @@ struct PatchCoupling {
     bool amiPartnerGlobal{false};
     // Read from a mesh written with createAMIFaces (reconstructPar only).
     bool amiSplitRead{false};
+    // A cyclicAMI half gathered from a decomposed run: the number of faces
+    // of each process (process order). v2412 builds such an AMI as its
+    // distributed form (each process's source faces walked against the
+    // target faces near them). Empty: not gathered.
+    std::vector<label> gatheredProcFaces;
     // The number of original faces, and srcSize/tgtSize as v2412 writes
     // them (the owner side's source and target sizes, 0 on the neighbour).
     label amiOriginalSize{0};

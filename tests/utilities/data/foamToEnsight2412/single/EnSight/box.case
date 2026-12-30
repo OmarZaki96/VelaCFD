@@ -1,0 +1,18 @@
+FORMAT
+type: ensight gold
+
+GEOMETRY
+model:          data/constant/geometry
+
+VARIABLE
+scalar per element: 1  T               data/********/T
+vector per element: 1  U               data/********/U
+
+TIME
+time set:               1
+number of steps:        2
+filename numbers:
+ 3            6           
+time values:
+ 5.00000e-01  1.00000e+00 
+# end

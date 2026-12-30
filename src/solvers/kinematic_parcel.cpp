@@ -26,8 +26,11 @@ namespace {
 
 // lhs == parcels.SU(U): semi-implicit UTrans/Vdt - Sp(UCoeff/Vdt, U) +
 // UCoeff/Vdt*U, or explicit (source -UTrans/dt), as ReactingParcelSolver.
+// k scales the whole source: 1/rhoInf in OpenFOAM v2606
+// (invRhoInf*parcels.SU(U)), 1 in v2412 and older (parcels.SU(U, true),
+// which changes only the dimensions).
 void cloudMomentumKernel(const FvMeshView m, label nc, scalar dt, const Vec3* ut, const scalar* uc, const Vec3* U,
-                         bool semi, scalar* D, Vec3* S) {
+                         bool semi, scalar k, scalar* D, Vec3* S) {
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             const scalar V = m.V[c];
@@ -37,11 +40,11 @@ void cloudMomentumKernel(const FvMeshView m, label nc, scalar dt, const Vec3* ut
                 const scalar sp = uc[c] / Vdt;
                 rs = Vec3{} - V * (ut[c] / Vdt);
                 rs = rs - V * (sp * U[c]);
-                D[c] -= -(V * sp);
+                D[c] -= -(V * sp) * k;
             } else {
                 rs = Vec3{} - ut[c] / dt;
             }
-            S[c] = S[c] - rs;
+            S[c] = S[c] - rs * k;
         });
 }
 
@@ -80,6 +83,7 @@ KinematicParcelSolver::KinematicParcelSolver(const std::string& caseDir, std::os
     const scalar nu = fv::options_detail::readDimensionedScalar(tp, "nu");
     const scalar rhoInf = fv::options_detail::readDimensionedScalar(tp, "rhoInf");
     rho_ = std::make_unique<fv::volScalarField>(ctx, "rho", rhoInf, "calculated");
+    if (io::esiVersion() >= 2606) sourceScale_ = scalar(1) / rhoInf;
     // muc = rhoInf*nu (the laminar viscosity, fixed at construction).
     mu_ = std::make_unique<fv::volScalarField>(ctx, "muc", rhoInf * nu, "calculated");
 
@@ -111,10 +115,6 @@ KinematicParcelSolver::KinematicParcelSolver(const std::string& caseDir, std::os
         if (filmPatch_ < 0)
             io::refuse("surfaceFilmModel",
                        "constant/" + cloudName() + "Properties: kinematicSurfaceFilm without a velocityFilmShell film");
-        if (parallel::active())
-            io::refuse("surfaceFilmModel", "constant/" + cloudName() +
-                                               "Properties: kinematicSurfaceFilm on a velocityFilmShell film in "
-                                               "decomposed runs");
     }
     if (cloud_->needsPointValues("rho") || cloud_->needsPointValues("U") || cloud_->needsPointValues("mu")) {
         pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_, &case_.meshExtras());
@@ -232,7 +232,7 @@ fv::fvVectorMatrix KinematicParcelSolver::momentumStress(fv::volVectorField& U) 
     if (!cloud_->coupled()) return M;
     cloudMomentumKernel(ctx_->mesh().view(), ctx_->nCells(), static_cast<scalar>(time_->deltaT()),
                         cloud_->UTrans().data(), cloud_->UCoeff().data(), U.internal().data(), cloud_->semiImplicitU(),
-                        M.ldu().diag().data(), M.source().data());
+                        sourceScale_, M.ldu().diag().data(), M.source().data());
     return M;
 }
 

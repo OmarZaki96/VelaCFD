@@ -97,9 +97,13 @@ public:
 
     // Print notices not printed yet. `all` includes defaulted and quiet
     // notices; otherwise they are only counted. Returns the number printed.
-    std::size_t print(std::ostream& os, bool all);
+    // countHidden false: no line counting the hidden ones.
+    std::size_t print(std::ostream& os, bool all, bool countHidden = true);
     // One-line summary of everything recorded (for the end of the log).
-    void printSummary(std::ostream& os) const;
+    // Prints notices raised after the last report that a report would show
+    // (to stderr, as report does; late defaulted keywords are not counted
+    // again), then the counts.
+    void printSummary(std::ostream& os);
 
     // Number of notices that `-strict` turns into an error (ignored and
     // loud unread).
@@ -127,6 +131,9 @@ private:
         std::string file;
         Dictionary dict;
         std::vector<UnreadRule> rules;
+        // Earlier copies of the same file (a region's own Case, a rebuilt
+        // solver): what any copy read counts as read.
+        std::vector<Dictionary> earlier;
     };
     void scan(const Dictionary& d, const std::string& prefix, const Watched& w, UnreadLevel floor);
     std::string relative(const std::string& file) const;

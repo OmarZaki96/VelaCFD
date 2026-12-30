@@ -305,6 +305,7 @@ public:
 
 private:
     Array<scalar> p0_;
+    std::unique_ptr<Function1<scalar>> p0Fn_;  // p given as a Function1
     std::string phiName_, rhoName_, UName_, alphaName_;
     double alphaMin_ = 1;
 };
@@ -1243,6 +1244,12 @@ public:
     // OpenFOAM 13 constructs it with valueFraction 1: before the first
     // update an assignment leaves the profile (refValue).
     void assign(const T* values, T* boundary) const override;
+    // v2412 writes initABL false once the condition is constructed (the
+    // value then comes from the file on a restart).
+    std::vector<std::pair<std::string, std::string>> stateEntries() const override {
+        if (!v2412_) return {};
+        return {{"initABL", "0"}};
+    }
 
 private:
     std::vector<T> profile() const;
@@ -1280,6 +1287,36 @@ private:
     // OpenFOAM v2412: an expression uniformValue is a patch expression.
     std::unique_ptr<PatchExpression<T>> patchExpr_;
     bool set_ = false;
+};
+
+// timeVaryingMassSorption (OpenFOAM v2412, scalar): a fixed value that
+// adsorbs from and desorbs to the adjacent cells, an explicit Euler step of
+// the old-time value per update:
+//   value = value0 + (kabs w max(cI - cp, 0) - kdes max(cp - cI, 0)) dt,
+//   w = max(1 - cp/max, 0),
+// cp the current value, cI the adjacent cell values. source() is the rate's
+// negative (the cells' gain), which the v2412 interfaceOxideRate model adds
+// to its mass transfer. Euler or CrankNicolson ddt only (backward refused).
+class TimeVaryingMassSorptionPatchField : public MixedPatchField<scalar> {
+public:
+    TimeVaryingMassSorptionPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    // -kabs w max(cI - cp, 0) + kdes max(cp - cI, 0) of the current value
+    // and the given internal (cell) values.
+    void source(const scalar* internal, scalar* out) const;
+    // A sub-cycle of the time step (OpenFOAM subCycle): each sub-step's
+    // old-time value is the value at its start and its time step is dt.
+    // endSubCycle: the next update takes the current value as old again
+    // (the field's time index is the last sub-step's).
+    void beginSubStep(scalar dt);
+    void endSubCycle();
+
+private:
+    scalar kabs_ = 0, max_ = 1, kdes_ = 0;
+    Array<scalar> value0_;
+    long long timeIndex_ = -1;
+    scalar subDt_ = -1;
 };
 
 // fixedMean: fixed value equal to the adjacent cell values, scaled (or, when
