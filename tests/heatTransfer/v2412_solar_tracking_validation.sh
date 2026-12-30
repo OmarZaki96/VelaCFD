@@ -23,6 +23,13 @@
 # and band 1 absorptivity 0.71 instead of 0.7.
 # Determinism: a second run writes identical bytes.
 #
+# Shading faceZone (data/v2412SolarTracking/refZone): v2412 lets a faceZone
+# with an entry of its own in boundaryRadiationProperties shade the direct
+# beam (faceShading with faceZoneIds). The stage adds an opaque internal
+# plate (faceZone shade, half of the plane z = 2.1667 m) and compares with
+# v2412 the same way; VelaCFD ignored the entry before (the floor took the
+# sun under the plate). Must-fail control: the plate transparent.
+#
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored results.
 #
 # Usage: tests/heatTransfer/v2412_solar_tracking_validation.sh <build-dir> [work-dir]
@@ -49,7 +56,38 @@ fresh() {
     cp -r "$DATA/case" "$1"
 }
 
+# The shading plate: topoSet's faceZone and its boundaryRadiationProperties
+# entry. $2: the plate's type.
+shadeCase() {  # dir [type]
+    cat > "$1/system/topoSetDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name shadeFaces; type faceSet; action new; source boxToFace; box (-1.9 -0.2 2.10) (0.2 2.5 2.23); }
+    { name shade; type faceZoneSet; action new; source setToFaceZone; faceSet shadeFaces; }
+);
+EOF2
+    cat >> "$1/constant/boundaryRadiationProperties" <<EOF2
+shade
+{
+    type    ${2:-opaqueDiffusive};
+    wallAbsorptionEmissionModel { type multiBandAbsorption; absorptivity (0.3 0.7); emissivity (0.3 0.7); }
+}
+EOF2
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    z="$WORK/referenceZone"
+    fresh "$z"
+    shadeCase "$z"
+    (cd "$z" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 && buoyantPimpleFoam > log.run 2>&1)
+    rm -rf "${DATA:?}/refZone"
+    for t in $TIMES; do
+        mkdir -p "$DATA/refZone/$t"
+        for f in $QFIELDS; do gzip -9c "$z/$t/$f" > "$DATA/refZone/$t/$f.gz"; done
+    done
+    for f in T U p_rgh; do gzip -9c "$z/$END/$f" > "$DATA/refZone/$END/$f.gz"; done
+    if [ "${ZONE_ONLY:-}" = 1 ]; then echo "reference written to $DATA/refZone"; exit 0; fi
     c="$WORK/reference"
     fresh "$c"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && buoyantPimpleFoam > log.run 2>&1)
@@ -63,25 +101,27 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     exit 0
 fi
 
-rm -rf "${WORK:?}/ref"
-for t in $TIMES; do
-    mkdir -p "$WORK/ref/$t"
-    for f in $QFIELDS; do gunzip -c "$DATA/ref/$t/$f.gz" > "$WORK/ref/$t/$f"; done
+for r in ref refZone; do
+    rm -rf "${WORK:?}/$r"
+    for t in $TIMES; do
+        mkdir -p "$WORK/$r/$t"
+        for f in $QFIELDS; do gunzip -c "$DATA/$r/$t/$f.gz" > "$WORK/$r/$t/$f"; done
+    done
+    for f in T U p_rgh; do gunzip -c "$DATA/$r/$END/$f.gz" > "$WORK/$r/$END/$f"; done
 done
-for f in T U p_rgh; do gunzip -c "$DATA/ref/$END/$f.gz" > "$WORK/ref/$END/$f"; done
 
 run() {
     (cd "$1" && "$VELA" blockMesh > log.blockMesh 2>&1 && "$VELA" -strict > log.vela 2>&1) ||
         { tail -20 "$1/log.vela" 2>/dev/null; return 1; }
 }
 
-compare() {
-    local ok=0 t
+compare() {  # dir [reference]
+    local ok=0 t r=${2:-ref}
     for t in $TIMES; do
         echo "  t = $t"
-        python3 "$PATCHES" "$1/$t" "$WORK/ref/$t" 1e-9 $QFIELDS || ok=1
+        python3 "$PATCHES" "$1/$t" "$WORK/$r/$t" 1e-9 $QFIELDS || ok=1
     done
-    python3 "$FIELDS" "$1/$END" "$WORK/ref/$END" 1e-7 T@300 U || ok=1
+    python3 "$FIELDS" "$1/$END" "$WORK/$r/$END" 1e-7 T@300 U || ok=1
     return $ok
 }
 
@@ -91,6 +131,26 @@ c="$WORK/run"
 fresh "$c"
 run "$c"
 compare "$c" || { echo "FAILED"; fail=1; }
+
+echo "== v2412 solarLoad with a shading faceZone, against stored OpenFOAM v2412 results"
+runZone() {  # dir [type]
+    fresh "$1"
+    shadeCase "$1" "${2:-}"
+    (cd "$1" && "$VELA" blockMesh > log.blockMesh 2>&1 && "$VELA" topoSet > log.topoSet 2>&1 &&
+        "$VELA" -strict > log.vela 2>&1) || { tail -20 "$1/log.vela" 2>/dev/null; return 1; }
+}
+zc="$WORK/zone"
+if runZone "$zc"; then compare "$zc" refZone || { echo "FAILED"; fail=1; }; else echo "FAILED (run)"; fail=1; fi
+zt="$WORK/zoneTransparent"
+if runZone "$zt" transparent; then
+    if compare "$zt" refZone > "$zt/compare.log" 2>&1; then
+        cat "$zt/compare.log"; echo "must-fail control (transparent plate) PASSED: the comparison cannot see it"; fail=1
+    else
+        echo "  must-fail control (transparent plate): fails as required"
+    fi
+else
+    echo "must-fail control (transparent plate): the run failed"; fail=1
+fi
 
 echo "== determinism"
 d="$WORK/rerun"

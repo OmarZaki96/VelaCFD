@@ -2534,6 +2534,60 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
             for (const auto& tr : tris) add(pt(tr[0]), pt(tr[1]), pt(tr[2]));
         }
     }
+    // v2412 and later: a faceZone with an entry of its own (no patch of
+    // that name) in boundaryRadiationProperties takes part in the shading
+    // (faceShading with boundaryRadiationProperties::faceZoneIds): its
+    // opaque faces (transmissivity 0) block the direct beam. Its faces
+    // receive no flux (only patch faces do).
+    if (io::esiVersion() >= 2412) {
+        std::vector<char> opaquePatchFace(nB, 0);
+        for (std::size_t b = 0; b < nB; ++b)
+            opaquePatchFace[b] =
+                surfaceOfFace_[b] >= 0 && surfaces_[static_cast<std::size_t>(surfaceOfFace_[b])].opaque;
+        for (const io::Zone& z : c.meshExtras().faceZones) {
+            const io::Entry* e = bdict.findEntry(z.name, false, false, false);
+            if (!e || !e->isDict()) continue;
+            bool patchName = false;
+            for (const auto& pi : c.meshExtras().patches) patchName = patchName || pi.name == z.name;
+            if (patchName) continue;
+            const io::Dictionary& zd = e->dict();
+            const std::string type = zd.get<std::string>("type");
+            if (type != "opaqueDiffusive" && type != "opaqueReflective" && type != "transparent")
+                io::refuse("radiation", brp + ", faceZone " + z.name + ": type " + type +
+                                            " with solarLoad (transparent, opaqueDiffusive and opaqueReflective are "
+                                            "supported)");
+            for (const io::Entry* x : zd.entries()) {
+                x->markUsed();
+                if (x->isDict())
+                    for (const io::Entry* y : x->dict().entries()) y->markUsed();
+            }
+            if (type == "transparent") continue;
+            if (reflect_)
+                io::refuse("radiation", brp + ", faceZone " + z.name + ": shading faceZones with reflected rays");
+            for (const label pf : z.labels) {
+                if (pf >= pmInt) {
+                    const std::size_t b = static_cast<std::size_t>(pf - pmInt);
+                    if (b < nB && opaquePatchFace[b]) continue;  // already a shading face
+                    io::refuse("radiation", brp + ", faceZone " + z.name +
+                                                ": a shading faceZone face on a transparent or non-radiating patch");
+                }
+                const label nv = pm.faceSize(pf);
+                const label* v = pm.face(pf);
+                const auto pt = [&](label j) { return pm.points[static_cast<std::size_t>(v[j % nv])]; };
+                std::vector<Pt3> fp(static_cast<std::size_t>(nv));
+                std::vector<int> fi(static_cast<std::size_t>(nv));
+                for (label j = 0; j < nv; ++j) {
+                    const Vec3 q = pt(j);
+                    fp[static_cast<std::size_t>(j)] = {static_cast<double>(q.x), static_cast<double>(q.y),
+                                                       static_cast<double>(q.z)};
+                    fi[static_cast<std::size_t>(j)] = static_cast<int>(j);
+                }
+                std::vector<std::array<int, 3>> tris;
+                splitPolygon(fp, fi, tris);
+                for (const auto& tr : tris) triRecs.push_back({pt(tr[0]), pt(tr[1]), pt(tr[2]), label(-1), 0});
+            }
+        }
+    }
     (void)pmInt;
     if (par) {
         triRecs = parallel::allGathervOf(triRecs);
