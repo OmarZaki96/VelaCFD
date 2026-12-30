@@ -747,7 +747,8 @@ std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
         if (bp != boundaryPatch_.end()) {
             // A processor face split by the other side: its parts.
             if (ch != faceChildren_.end() && static_cast<std::size_t>(bp->second) < externalPatch_.size() &&
-                externalPatch_[static_cast<std::size_t>(bp->second)]) {
+                externalPatch_[static_cast<std::size_t>(bp->second)] &&
+                (unrefineUsed_.empty() || unrefineUsed_[static_cast<std::size_t>(faceMid_.at(key))])) {
                 // (each part in its own patch: removing cells may have
                 // exposed some of them)
                 faceCorners(c, lf, corners);
@@ -1971,10 +1972,12 @@ HexRefinementMap HexRefinement::unrefine(const std::vector<label>& points) {
         for (const auto& [k, m] : edgeMid_)
             if (used[m]) kept[k] = m;
         edgeMid_ = std::move(kept);
+        if (!externalPatch_.empty()) unrefineUsed_ = std::move(used);
     }
 
     rankBoundaryFaces(oldFace, nOldInternal, nOldFaces);
     const std::vector<Key> keys = buildMesh();
+    unrefineUsed_.clear();
     const label nF = mesh_.nFaces();
     map.faceKind.assign(static_cast<std::size_t>(nF), HexRefinementMap::FaceKind::copy);
     map.faceMap.assign(static_cast<std::size_t>(nF), -1);
@@ -1991,6 +1994,7 @@ HexRefinementMap HexRefinement::unrefine(const std::vector<label>& points) {
         for (const Key& k : ch->second) map.faceSources[f].push_back(oldFace.at(k));
     }
     const std::vector<label> newIndex = compactPoints();
+    extKeep_.clear();
     map.pointMap.assign(mesh_.points.size(), -1);
     for (std::size_t p = 0; p < newIndex.size(); ++p) {
         if (newIndex[p] >= 0) map.pointMap[newIndex[p]] = static_cast<label>(p);
@@ -2012,6 +2016,8 @@ void HexRefinement::markUsedPoints(std::vector<char>& used) const {
     for (const auto& [p, q] : pointPartner_) {
         if (used[p]) used[q] = 1;
     }
+    // Points of processor faces the other side keeps split.
+    for (label p : extKeep_) used[static_cast<std::size_t>(p)] = 1;
 }
 
 std::vector<label> HexRefinement::compactPoints() {
@@ -2139,6 +2145,11 @@ void HexRefinement::remapPoints(const std::vector<label>& newIndex, std::vector<
 }
 
 void HexRefinement::restore(const PolyMesh& target, const std::vector<label>& targetPointLevel) {
+    restore(target, targetPointLevel, ReplaySync{});
+}
+
+void HexRefinement::restore(const PolyMesh& target, const std::vector<label>& targetPointLevel,
+                            const ReplaySync& sync) {
     usersValid_ = false;  // cells or points renumbered
     const auto fail = [](const std::string& why) {
         throw std::runtime_error("the refined mesh does not match the starting mesh refined by hexRef8: " + why);
@@ -2195,8 +2206,25 @@ void HexRefinement::restore(const PolyMesh& target, const std::vector<label>& ta
             const label p = find(g.cellCentres[c]);
             if (p >= 0 && targetPointLevel[p] == level + 1) cells.push_back(c);
         }
-        if (cells.empty()) break;
-        refine(cells, g.cellCentres, g.faceCentres);
+        if (sync.any ? !sync.any(!cells.empty()) : cells.empty()) break;
+        std::vector<Vec3> fc = g.faceCentres;
+        if (sync.before) {
+            std::vector<char> flags(static_cast<std::size_t>(mesh_.nCells), 0);
+            for (label c : cells) flags[static_cast<std::size_t>(c)] = 1;
+            sync.before(*this, flags, fc);
+        }
+        HexRefinementMap map = refine(cells, g.cellCentres, fc);
+        if (sync.after) sync.after(*this, map);
+    }
+    if (sync.before) {
+        // Points of the processor faces that the other side split: no cell
+        // here has them as corners, but its faces use them.
+        std::vector<label> keep;
+        for (label f = mesh_.nInternalFaces(); f < mesh_.nFaces(); ++f) {
+            const label* v = mesh_.face(f);
+            keep.insert(keep.end(), v, v + mesh_.faceSize(f));
+        }
+        setExternalKeep(std::move(keep));
     }
     compactPoints();
     if (mesh_.nCells != target.nCells || mesh_.points.size() != target.points.size() ||
