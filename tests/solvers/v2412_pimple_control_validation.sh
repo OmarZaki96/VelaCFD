@@ -15,6 +15,7 @@
 # v2412 results; must-fail control with ddtCorr on (7e-3 off).
 # 3) fvSchemes geometry: basic runs as before, other methods are refused.
 # 4) fvSchemes/fvSolution `select`: the named sub-dictionary is used.
+# 5) SpalartAllmaras ft2 trip term (v2412).
 set -eo pipefail
 trap 'echo "v2412_pimple_control_validation.sh: failed at line $LINENO" >&2' ERR
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -109,4 +110,26 @@ PY
     { tail -20 "$WORK/select/case/log.vela"; exit 1; }
 echo "== fvSchemes and fvSolution select"
 python3 "$FIELDS" "$WORK/select/case/0.015" "$WORK/ref/ddt/0.015" 1e-9 U p || { echo "FAIL: v2412PimpleControl select"; exit 1; }
+# 5) v2412 SpalartAllmaras trip term (ft2 true, Ct3, Ct4): simpleFoam
+# pitzDaily, 3 iterations, against stored v2412 results; must-fail control
+# with ft2 false (2.5e-2 off in nuTilda).
+mkdir -p "$WORK/ref/sa/3"
+for f in U p nuTilda nut; do gunzip -c "$DATA/saTrip/$f.gz" > "$WORK/ref/sa/3/$f"; done
+sa() {  # name ft2
+    rm -rf "${WORK:?}/$1"
+    mkdir -p "$WORK/$1"
+    tar -xzf "$DATA/saTrip/case.tar.gz" -C "$WORK/$1"
+    local c="$WORK/$1/case"
+    sed -i "s/ft2 true;/ft2 $2;/" "$c/constant/turbulenceProperties"
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" -strict > log.vela 2>&1) ||
+        { tail -20 "$c/log.vela"; exit 1; }
+}
+sa saTrip true
+echo "== simpleFoam pitzDaily, SpalartAllmaras ft2 true (v2412)"
+python3 "$FIELDS" "$WORK/saTrip/case/3" "$WORK/ref/sa/3" 1e-9 U p nuTilda nut || { echo "FAIL: v2412PimpleControl SpalartAllmaras ft2"; exit 1; }
+sa saNoTrip false
+echo "== must-fail control (ft2 false)"
+if python3 "$FIELDS" "$WORK/saNoTrip/case/3" "$WORK/ref/sa/3" 1e-9 U p nuTilda nut; then
+    echo "FAIL: the ft2 must-fail control passed"; exit 1
+fi
 echo "PASS: v2412PimpleControl (and its must-fail controls failed as they should)"
