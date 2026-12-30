@@ -326,6 +326,13 @@ void SolidDisplacementSolver::readDisplacement() {
     Ddata_ = case_.readField("D", startTimeName_);
     D_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(ctx, Ddata_));
     ctx_->registry().add(*D_);
+    // A restart's D_0 is D's old level for the first step's d2dt2 (its
+    // old-old level then); without it both start as D.
+    if (!equilibrium_ && case_.hasField("D_0", startTimeName_)) {
+        const fv::volVectorField d0 = makeOldTimeField<Vec3>(ctx, case_.readField("D_0", startTimeName_));
+        D0_.assign(d0.internalToHost());
+        D0b_.assign(d0.boundaryToHost());
+    }
     for (label i = 0; i < D_->nPatches(); ++i) {
         const fv::PatchField<Vec3>& pf = D_->patchField(i);
         if (pf.type() != "tractionDisplacement") continue;
@@ -442,6 +449,9 @@ const fv::volScalarField* SolidDisplacementSolver::findExtraScalarField(const st
 
 void SolidDisplacementSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     data.push_back(toFieldData(*D_, Ddata_));
+    // d2dt2 Euler: D_0 (the previous step's D) is written once D has an
+    // old-old level, as OpenFOAM does, so that a restart keeps the velocity.
+    if (!steady_ && writeD0_ && D0_.size() != 0) data.push_back(toOldTimeFieldData(*D_, Ddata_, D0_, D0b_));
     if (T_ && !region_) data.push_back(toFieldData(*T_, Tdata_));
     // calculateStress.H: sigma and sigmaEq.
     const fv::FvContext& ctx = *ctx_;
@@ -586,8 +596,11 @@ void SolidDisplacementSolver::iterate() {
             D00_.assign(D_->internalToHost());
         } else {
             D00_.assign(D0_.toHost());
+            writeD0_ = true;
         }
         D0_.assign(D_->internalToHost());
+        D0b_.assign(D_->boundaryToHost());
+        if (++stepsRun_ >= 2) writeD0_ = true;
     }
     if (T_) T_->storeOldTime();
     if (foundation_) {

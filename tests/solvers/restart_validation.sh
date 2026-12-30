@@ -36,7 +36,9 @@
 # steady simpleFoam restart with relaxed p and fixedFluxPressure walls (the
 # written wall values are read back). sbrStressRestart: a moveDynamicMesh
 # restart with displacementSBRStress (the written cellMotion values feed the
-# first step's gradient). restartPrecision checks
+# first step's gradient). solidTransientRestart: solidDisplacementFoam with
+# d2dt2 Euler restarted (D_0 is written and read back as the old-old level).
+# restartPrecision checks
 # the names of the time directories written after a restart.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/solvers/restart_validation.sh <build-dir> [work-dir]
@@ -1011,6 +1013,46 @@ PY
         fail=1
     else
         echo "  must-fail control (top cellMotion values zeroed): detected (as required)"
+    fi
+fi
+
+# solidDisplacementFoam with d2dt2 Euler (plateHole, steel, deltaT 2e-6):
+# D_0 is written once D has an old-old level and, read at a restart, is the
+# first step's old-old level (the 0.11 build started both levels from D: 42%
+# off). Control: D_0 removed from the restart time.
+if case_on solidTransientRestart; then
+    c="$WORK/solidTransientRestart"
+    rm -rf "${c:?}"
+    cp -r "$TUT/stressAnalysis/solidDisplacementFoam/plateHole" "$c"
+    sed -i 's/steadyState/Euler/' "$c/system/fvSchemes"
+    sed -i 's/^endTime .*/endTime 1.6e-05;/; s/^deltaT .*/deltaT 2e-06;/; s/^writeInterval .*/writeInterval 4;/; s/^writePrecision .*/writePrecision 17;/' "$c/system/controlDict"
+    python3 - "$c/system/fvSolution" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s, k = re.subn(r'"\(D\|T\)"\s*\{[^}]*\}', '"(D|T)" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; }', s)
+assert k == 1, "no (D|T) solver entry"
+open(p, "w").write(s)
+PY
+    echo "== solidTransientRestart (solidDisplacementFoam d2dt2 Euler, restart at 8e-06, compare at 1.6e-05)"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && solidDisplacementFoam > log.run 2>&1) ||
+        { echo "  solidDisplacementFoam failed"; tail "$c/log.run"; fail=1; }
+    [ -f "$c/8e-06/D_0" ] || { echo "  OpenFOAM wrote no D_0 at 8e-06"; fail=1; }
+    o="${c}_ofRestart" v="${c}_velaRestart" n="${c}_velaNoD0"
+    restart_copy "$c" "$o" 8e-06
+    (cd "$o" && solidDisplacementFoam > log.run 2>&1) || { echo "  solidDisplacementFoam restart failed"; fail=1; }
+    restart_copy "$c" "$v" 8e-06
+    vela_restart "$v" "$v/log.vela" || { echo "  vela restart failed"; tail "$v/log.vela"; fail=1; }
+    echo "  vela restart vs OpenFOAM restart:"
+    python3 "$COMPARE" "$o/1.6e-05" "$v/1.6e-05" 1e-9 D D_0 sigma || fail=1
+    restart_copy "$c" "$n" 8e-06
+    rm -f "$n/8e-06/D_0"
+    vela_restart "$n" "$n/log.vela" || { echo "  control run failed"; fail=1; }
+    if python3 "$COMPARE" "$o/1.6e-05" "$n/1.6e-05" 1e-9 D sigma > "$n/compare.txt"; then
+        echo "  must-fail control (no D_0): PASSED the comparison, so the gate cannot see it"
+        fail=1
+    else
+        echo "  must-fail control (no D_0): detected (as required)"
     fi
 fi
 
