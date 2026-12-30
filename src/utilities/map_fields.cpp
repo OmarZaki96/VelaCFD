@@ -87,9 +87,9 @@ struct MeshData {
     std::vector<label> sizes;
 };
 
-MeshData readMesh(const std::string& caseDir) {
+MeshData readMesh(const std::string& caseDir, const std::string& region = "") {
     MeshData m;
-    m.mesh = io::readPolyMesh(io::polyMeshDir(caseDir), &m.extras);
+    m.mesh = io::readPolyMesh(io::polyMeshDir(caseDir, region), &m.extras);
     m.geo = computeGeometry(m.mesh);
     for (const auto& p : m.mesh.patches) m.sizes.push_back(p.size);
     return m;
@@ -865,7 +865,11 @@ int mapSubMesh2412(const std::string& caseDir, const std::string& source, const 
 
 struct Args {
     std::string caseDir = ".", source, sourceTime, method = "interpolate";
+    // -sourceRegion / -targetRegion ("" = the default region).
+    std::string sourceRegion, targetRegion;
     bool consistent = false;
+    // -subtract (v2412): target -= mapped source.
+    bool subtract = false;
     bool methodGiven = false;
 };
 
@@ -889,6 +893,12 @@ int runMapFields(const std::vector<std::string>& argv) {
                 a.methodGiven = true;
             } else if (s == "-sourceTime")
                 a.sourceTime = value();
+            else if (s == "-sourceRegion")
+                a.sourceRegion = value();
+            else if (s == "-targetRegion")
+                a.targetRegion = value();
+            else if (s == "-subtract" && !io::foundationDialect() && io::esiVersion() >= 2412)
+                a.subtract = true;
             else if (s == "-help" || s == "-h" || s == "--help") {
                 std::cout << "Usage: vela mapFields <source case> -consistent [-case <dir>]\n"
                              "                       [-sourceTime <time|latestTime>]\n"
@@ -896,8 +906,8 @@ int runMapFields(const std::vector<std::string>& argv) {
                              "Map the volume fields of the source case's time onto the target case's start\n"
                              "time (same geometry and patch names, any mesh).\n";
                 return 0;
-            } else if (s == "-subtract" || s == "-parallelSource" || s == "-parallelTarget" || s == "-sourceRegion" ||
-                       s == "-targetRegion" || s == "-sourceDecomposeParDict" || s == "-targetDecomposeParDict") {
+            } else if (s == "-subtract" || s == "-parallelSource" || s == "-parallelTarget" ||
+                       s == "-sourceDecomposeParDict" || s == "-targetDecomposeParDict") {
                 io::refuse("mapFields", s + " is not supported yet");
             } else if (!s.empty() && s[0] == '-') {
                 throw std::runtime_error("unknown option " + s + " (vela mapFields -help)");
@@ -912,9 +922,13 @@ int runMapFields(const std::vector<std::string>& argv) {
             throw std::runtime_error("Unknown mapMethod " + a.method +
                                      ". Valid options are: mapNearest, interpolate and cellPointInterpolate");
         // A relative source case is relative to the working directory, not
-        // to -case, in v1912, v2412 and OpenFOAM 13 alike (casePath.path()
-        // made absolute from the working directory).
+        // the target case, in every version (fileName::toAbsolute):
+        // "mapFields cavity -case cavityClipped" from their parent.
         fs::path src = fs::absolute(fs::path(a.source)).lexically_normal();
+        const bool regions = !a.sourceRegion.empty() || !a.targetRegion.empty();
+        if (regions && !a.consistent)
+            io::refuse("mapFields", "-sourceRegion/-targetRegion without -consistent");
+        if (a.subtract && !a.consistent) io::refuse("mapFields", "-subtract without -consistent");
         if (!a.consistent && !io::foundationDialect() && io::esiVersion() >= 2412)
             return mapSubMesh2412(a.caseDir, a.source, a.sourceTime, a.method, a.methodGiven);
         // v1912 without -consistent (meshToMesh0 with system/mapFieldsDict):
@@ -956,13 +970,17 @@ int runMapFields(const std::vector<std::string>& argv) {
         const std::string tTime = tgtControl.startFrom == "startTime" ? io::timeName(tgtControl.startTime, tgtControl)
                                                                       : io::startTimeDir(a.caseDir, tgtControl).name;
         const double tValue = std::stod(tTime);
+        // <time>/<region>/<name> with a region.
+        const auto inRegion = [](const std::string& region, const std::string& name) {
+            return region.empty() ? fs::path(name) : fs::path(region) / name;
+        };
         auto targetField = [&](const std::string& name) -> fs::path {
-            const fs::path here = fs::path(a.caseDir) / tTime / name;
+            const fs::path here = fs::path(a.caseDir) / tTime / inRegion(a.targetRegion, name);
             if (io::fileExists(here.string()) || io::fileExists(here.string() + ".gz")) return here;
             const auto times = io::listTimes(a.caseDir);
             for (auto t = times.rbegin(); t != times.rend(); ++t) {
                 if (t->value > tValue + 1e-12 * std::max(1.0, std::abs(tValue))) continue;
-                const fs::path f = fs::path(a.caseDir) / t->name / name;
+                const fs::path f = fs::path(a.caseDir) / t->name / inRegion(a.targetRegion, name);
                 if (io::fileExists(f.string()) || io::fileExists(f.string() + ".gz")) return f;
             }
             return {};
@@ -972,23 +990,40 @@ int runMapFields(const std::vector<std::string>& argv) {
             // overrides, the mapping method when given.
             fs::path tgt = fs::absolute(fs::path(a.caseDir)).lexically_normal();
             if (tgt.filename().empty()) tgt = tgt.parent_path();
-            fs::path s0 = src;
+            // (fileName::toAbsolute: the working directory prepended, cleaned.)
+            fs::path s0 = fs::absolute(src).lexically_normal();
             if (s0.filename().empty()) s0 = s0.parent_path();
-            std::cout << "Source: " << quotedPath(s0.parent_path()) << " \"" << s0.filename().string() << "\"\n";
-            std::cout << "Target: " << quotedPath(tgt.parent_path()) << " \"" << tgt.filename().string() << "\"\n";
+            // v2412 names the regions on the same line, v1912 on their own.
+            const bool v24 = io::esiVersion() >= 2412;
+            std::cout << "Source: " << quotedPath(s0.parent_path()) << " \"" << s0.filename().string() << "\""
+                      << (a.sourceRegion.empty() || !v24 ? "" : " (region " + a.sourceRegion + ")") << "\n";
+            if (!a.sourceRegion.empty() && !v24) std::cout << "Source region: " << a.sourceRegion << "\n";
+            std::cout << "Target: " << quotedPath(tgt.parent_path()) << " \"" << tgt.filename().string() << "\""
+                      << (a.targetRegion.empty() || !v24 ? "" : " (region " + a.targetRegion + ")") << "\n";
+            if (!a.targetRegion.empty() && !v24) std::cout << "Target region: " << a.targetRegion << "\n";
+            if (a.subtract) std::cout << "Subtracting mapped source field from target\n";
             if (a.methodGiven) std::cout << "Mapping method: " << a.method << "\n";
             std::cout << "\nCreate databases as time\n";
             printOptimisationSwitches(srcControl, "mapFields");
             printOptimisationSwitches(tgtControl, "mapFields");
             std::cout << "\nSource time: " << sTime << "\nTarget time: " << tTime << "\nCreate meshes\n\n";
         } else {
-            std::cout << "Source: " << src.string() << "\nTarget: " << a.caseDir << "\n\nSource time: " << sTime
-                      << "\nTarget time: " << tTime << "\nCreate meshes\n\n";
+            // OpenFOAM 13: quoted roots and cases, times with their unit.
+            fs::path tgt = fs::absolute(fs::path(a.caseDir)).lexically_normal();
+            if (tgt.filename().empty()) tgt = tgt.parent_path();
+            fs::path s0 = fs::absolute(src).lexically_normal();
+            if (s0.filename().empty()) s0 = s0.parent_path();
+            std::cout << "Source: " << quotedPath(s0.parent_path()) << " \"" << s0.filename().string() << "\"\n";
+            if (!a.sourceRegion.empty()) std::cout << "Source region: " << a.sourceRegion << "\n";
+            std::cout << "Target: " << quotedPath(tgt.parent_path()) << " \"" << tgt.filename().string() << "\"\n";
+            if (!a.targetRegion.empty()) std::cout << "Target region: " << a.targetRegion << "\n";
+            std::cout << "\nCreate databases as time\n\nSource time: " << sTime << "s\nTarget time: " << tTime
+                      << "s\nCreate meshes\n\n";
         }
-        const MeshData S = readMesh(src.string());
-        const MeshData T = readMesh(a.caseDir);
+        const MeshData S = readMesh(src.string(), a.sourceRegion);
+        const MeshData T = readMesh(a.caseDir, a.targetRegion);
         std::cout << "Source mesh size: " << S.mesh.nCells << "\tTarget mesh size: " << T.mesh.nCells << "\n\n";
-        if (esiLog) std::cout << "\n";
+        std::cout << "\n";
         std::cout << (subMesh ? "Mapping fields for time " : "Consistently creating and mapping fields for time ")
                   << sTime << "\n\n";
         // meshToMesh0: a cutting patch the target lacks is warned about.
@@ -1102,13 +1137,14 @@ int runMapFields(const std::vector<std::string>& argv) {
         }
 
         const io::WriteOptions opts = tgtControl.writeOptions();
-        const fs::path sdir = src / sTime, tdir = fs::path(a.caseDir) / tTime;
+        const fs::path sdir = src / sTime / a.sourceRegion, tdir = fs::path(a.caseDir) / tTime / a.targetRegion;
+        const std::string tLocation = a.targetRegion.empty() ? tTime : tTime + "/" + a.targetRegion;
         std::error_code ec;
         fs::create_directories(tdir, ec);
         const label sInt = S.mesh.nInternalFaces();
         const auto srcFields = volFieldsIn(sdir);
         std::vector<std::pair<std::string, std::string>> fieldOrder;
-        if (esiLog) {
+        {
             // MapVolFields per type (scalar, vector, sphericalTensor,
             // symmTensor, tensor), each in IOobjectList order.
             const std::vector<std::string> objects = foamHeadedFiles(sdir);
@@ -1116,8 +1152,6 @@ int runMapFields(const std::vector<std::string>& argv) {
                                     "volTensorField"})
                 for (const std::string& n : foamClassFieldOrder(objects, srcFields, cls))
                     fieldOrder.emplace_back(n, cls);
-        } else {
-            for (const auto& nc : srcFields) fieldOrder.push_back(nc);
         }
         for (const auto& [name, cls] : fieldOrder) {
             if (subMesh && targetField(name).empty()) continue;
@@ -1127,6 +1161,8 @@ int runMapFields(const std::vector<std::string>& argv) {
             const auto sb = boundaryValues(S, sf, sc);
             const fs::path targetFile = targetField(name);
             const bool haveTarget = !targetFile.empty();
+            if (a.subtract && !haveTarget)
+                io::refuse("mapFields", "-subtract with no target field " + name);
             io::FieldData tf;
             if (haveTarget) {
                 tf = io::readField(targetFile.string(), &T.extras.patches, &T.sizes, T.mesh.nCells);
@@ -1159,6 +1195,14 @@ int runMapFields(const std::vector<std::string>& argv) {
                 }
             }
             std::vector<double> cells = tf.internalValues(static_cast<std::size_t>(T.mesh.nCells));
+            // -subtract: the target's values before mapping.
+            const std::vector<double> before = a.subtract ? cells : std::vector<double>{};
+            std::vector<std::vector<double>> patchBefore;
+            if (a.subtract)
+                for (std::size_t q = 0; q < T.mesh.patches.size(); ++q)
+                    patchBefore.push_back(tf.patches[q].hasValue
+                                              ? tf.patchValues(q, static_cast<std::size_t>(T.mesh.patches[q].size))
+                                              : std::vector<double>{});
             std::vector<double> pointVals;
             if (cellPoint && (a.method == "cellPointInterpolate" || anyCutting)) {
                 // Component by component.
@@ -1214,7 +1258,8 @@ int runMapFields(const std::vector<std::string>& argv) {
                             w.w[2] * pointVals[static_cast<std::size_t>(w.p[1]) * nc + k] +
                             w.w[3] * pointVals[static_cast<std::size_t>(w.p[2]) * nc + k];
                     }
-                    cells[static_cast<std::size_t>(c) * nc + k] = v;
+                    const std::size_t at = static_cast<std::size_t>(c) * nc + k;
+                    cells[at] = a.subtract ? before[at] - v : v;
                 }
             }
             tf.internal = std::move(cells);
@@ -1247,10 +1292,12 @@ int runMapFields(const std::vector<std::string>& argv) {
                 pd.value.clear();
                 for (label sfc : faceOf[q])
                     for (int k = 0; k < nc; ++k) pd.value.push_back(sb[static_cast<std::size_t>(sfc - sInt) * nc + k]);
+                if (a.subtract)
+                    for (std::size_t i = 0; i < pd.value.size(); ++i) pd.value[i] = patchBefore[q][i] - pd.value[i];
                 pd.valueUniform = false;
             }
             std::cout << "    interpolating " << name << "\n";
-            io::writeField((tdir / name).string(), tf, tTime, opts);
+            io::writeField((tdir / name).string(), tf, tLocation, opts);
         }
         std::cout << (esiLog ? "\nEnd\n\n" : "\nEnd\n");
     } catch (const std::exception& e) {

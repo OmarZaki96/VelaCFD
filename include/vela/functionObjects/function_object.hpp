@@ -105,6 +105,9 @@ public:
     virtual const std::string& fileStartTimeName() const { return startTimeName(); }
     virtual double startTime() const = 0;
     virtual bool writeTime() const = 0;
+    // A run writes uniform/functionObjects at its write times; standalone
+    // post-processing (OpenFOAM's postProcess) writes no time directory.
+    virtual bool writesState() const { return true; }
     virtual double deltaT() const = 0;
     virtual double deltaT0() const = 0;
     virtual bool transient() const = 0;

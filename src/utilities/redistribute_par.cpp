@@ -336,6 +336,11 @@ const std::map<std::string, LibForm>& libraryFormsFoundation() {
         {"nutUWallFunction", nut},
         {"nutLowReWallFunction", nut},
         {"nutkAtmRoughWallFunction", {T, sc("Cmu", "0.09"), sc("kappa", "0.41"), sc("E", "9.8"), {"z0"}, V}},
+        // OpenFOAM 14's atmospheric boundary layer conditions.
+        {"nutAtmosphericBoundaryLayerWallFunction", nut},
+        {"atmosphericBoundaryLayerVelocity", {T, {"phi", "phi", false, false, true}, V}},
+        {"atmosphericBoundaryLayerTurbulentKineticEnergy", {T, {"phi", "phi", false, false, true}, V}},
+        {"atmosphericBoundaryLayerTurbulentEpsilon", {T, {"phi", "phi", false, false, true}, V}},
         {"epsilonWallFunction", {T, V}},
         {"kqRWallFunction", {T, V}},
         {"compressible::alphatWallFunction", {T, sc("Prt", "0.85"), V}},

@@ -1,0 +1,1 @@
+- v2412 `foamToVTK -parallel` (XML and `-legacy`) writes one file per time holding every processor's piece in turn, as OpenFOAM's decomposed run does, with the point values at the processors' shared points joined as in the undecomposed case. It was refused.

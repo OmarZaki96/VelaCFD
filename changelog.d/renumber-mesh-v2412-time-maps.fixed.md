@@ -1,0 +1,1 @@
+- v2412 `renumberMesh -parallel` writing a new time renumbers the processors' decomposition maps where they were read (`constant/polyMesh`), as v2412 does, instead of writing copies into the new time's `polyMesh`.

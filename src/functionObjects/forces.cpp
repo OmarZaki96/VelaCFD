@@ -327,8 +327,13 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
         // Axes: roll = drag, yaw = lift, pitch = side = lift x drag.
         dragDir_ = normalised(dict.get<Vec3>("dragDir"), name_ + "/dragDir");
         liftDir_ = normalised(dict.get<Vec3>("liftDir"), name_ + "/liftDir");
-        // OpenFOAM v1912 reads pitchAxis but uses liftDir x dragDir.
-        dict.findEntry("pitchAxis");
+        // OpenFOAM v1912 reads pitchAxis but uses liftDir x dragDir;
+        // OpenFOAM 13/14 use the entry (required).
+        if (io::foundationDialect()) {
+            pitchAxis13_ = normalised(dict.get<Vec3>("pitchAxis"), name_ + "/pitchAxis");
+        } else {
+            dict.findEntry("pitchAxis");
+        }
         sideDir_ = cross(liftDir_, dragDir_);
         if (v2412_) {
             // The coordinate system's axes: e1 drag, e2 side, e3 lift.
@@ -733,7 +738,7 @@ void Forces::addPorosity() {
         }
     }
     if (!any && !warnedNoPorosity_) {
-        host_.log() << "--> FOAM Warning : Porosity effects requested, but no porosity models found in the database\n";
+        host_.log() << io::foamWarningHead() << "Porosity effects requested, but no porosity models found in the database\n";
         warnedNoPorosity_ = true;
     }
     if (parallel::nRanks() > 1) {
@@ -919,6 +924,10 @@ void Forces::writeForces() {
     put("normalMoment", mp);
     put("tangentialMoment", mv);
     put("porousMoment", mo);
+    if (io::foundationDialect()) {
+        writeForcesFoundation(fp, fv, fo, mp, mv, mo);
+        return;
+    }
     if (log_) {
         log << "forces " << name_ << " write:\n"
             << "    Sum of forces\n"
@@ -954,6 +963,92 @@ void Forces::writeForces() {
         f.endRow();
     }
     writeBins();
+}
+
+// OpenFOAM 13/14 forcesBase::writeForces: one file named by the type
+// (forces.dat), "forces(pressure viscous)" and "moments(...)" columns,
+// porous parts only with porosity, and its log.
+void Forces::writeForcesFoundation(const Vec3& fp, const Vec3& fv, const Vec3& fo, const Vec3& mp, const Vec3& mv,
+                                   const Vec3& mo) {
+    if (log_) {
+        host_.log() << "forces " << name_ << " write:\n"
+                    << "    sum of forces:\n"
+                    << "        pressure : " << vec(host_, fp) << "\n"
+                    << "        viscous  : " << vec(host_, fv) << "\n"
+                    << "        porous   : " << vec(host_, fo) << "\n"
+                    << "    sum of moments:\n"
+                    << "        pressure : " << vec(host_, mp) << "\n"
+                    << "        viscous  : " << vec(host_, mv) << "\n"
+                    << "        porous   : " << vec(host_, mo) << "\n";
+    }
+    DatFile& f = file("forces");
+    const std::string parts = porosity_ ? "(pressure viscous porous)" : "(pressure viscous)";
+    if (!headerWritten_[0]) {
+        f.header("Forces");
+        f.headerValue("CofR", f.fmt(CofR_));
+        std::string t = "Time";
+        t.resize(static_cast<std::size_t>(std::max(f.width() - 2, 4)), ' ');
+        f.os() << "# " << t << "forces" << parts << "\tmoments" << parts << "\n";
+        headerWritten_[0] = true;
+    }
+    f.time(host_.timeName());
+    f.os() << "\t(" << f.fmt(fp) << " " << f.fmt(fv);
+    if (porosity_) f.os() << " " << f.fmt(fo);
+    f.os() << ") (" << f.fmt(mp) << " " << f.fmt(mv);
+    if (porosity_) f.os() << " " << f.fmt(mo);
+    f.os() << ")";
+    f.endRow();
+    writeBinsFoundation();
+}
+
+// OpenFOAM 13/14 forcesBase::writeBins: forces_bins.dat, each bin
+// ((p v) (p v)), only with more than one bin.
+void Forces::writeBinsFoundation() {
+    if (nBin_ <= 1) return;
+    const std::string parts = porosity_ ? "(pressure viscous porous)" : "(pressure viscous)";
+    std::vector<Vec3> c[2][3] = {{force_[0], force_[1], force_[2]}, {moment_[0], moment_[1], moment_[2]}};
+    if (binCumulative_) {
+        for (auto& fm : c)
+            for (auto& x : fm)
+                for (std::size_t i = 1; i < x.size(); ++i) x[i] += x[i - 1];
+    }
+    DatFile& b = file("forces_bins");
+    if (!binHeaders_[0]) {
+        b.header("Force bins");
+        b.headerValue("bins", std::to_string(nBin_));
+        b.headerValue("start", b.fmt(binMin_));
+        b.headerValue("delta", b.fmt(binDx_));
+        b.headerValue("direction", b.fmt(binDir_));
+        const char* axes[3] = {"x co-ords  :", "y co-ords  :", "z co-ords  :"};
+        for (int k = 0; k < 3; ++k) {
+            std::string a = axes[k];
+            a.resize(static_cast<std::size_t>(std::max(b.width() - 2, static_cast<int>(a.size()))), ' ');
+            b.os() << "# " << a;
+            for (label i = 0; i < nBin_; ++i) {
+                const Vec3 p = (binMin_ + static_cast<scalar>(i + 1) * binDx_) * binDir_;
+                b.os() << "\t" << b.fmt(k == 0 ? p.x : k == 1 ? p.y : p.z);
+            }
+            b.os() << "\n";
+        }
+        std::string t = "Time";
+        t.resize(static_cast<std::size_t>(std::max(b.width() - 2, 4)), ' ');
+        b.os() << "# " << t;
+        for (label j = 0; j < nBin_; ++j) {
+            const std::string jn = "(" + std::to_string(j) + ")";
+            b.os() << "\tforces" << jn << parts << "\tmoments" << jn << parts;
+        }
+        b.os() << "\n";
+        binHeaders_[0] = true;
+    }
+    b.time(host_.timeName());
+    for (std::size_t i = 0; i < static_cast<std::size_t>(nBin_); ++i) {
+        for (int k = 0; k < 2; ++k) {
+            b.os() << (k == 0 ? "\t(" : ") (") << b.fmt(c[k][0][i]) << " " << b.fmt(c[k][1][i]);
+            if (porosity_) b.os() << " " << b.fmt(c[k][2][i]);
+        }
+        b.os() << ")";
+    }
+    b.endRow();
 }
 
 // The bin table header of v1912 (forces' and forceCoeffs' bin files).
@@ -1017,7 +1112,102 @@ void Forces::writeBins() {
     }
 }
 
+// OpenFOAM 13/14 forceCoeffs::write: Cm (about pitchAxis), Cd, Cl and the
+// front and rear lift in forceCoeffs.dat, no SMALL in the scales, and the
+// bins in forceCoeffs_bins.dat.
+void Forces::writeCoefficientsFoundation() {
+    const scalar pDyn = scalar(0.5) * rhoInf_ * magUInf_ * magUInf_;
+    const auto n = static_cast<std::size_t>(nBin_);
+    std::vector<scalar> cl(n), cd(n), cm(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const Vec3 F = force_[0][i] + force_[1][i] + force_[2][i];
+        const Vec3 M = moment_[0][i] + moment_[1][i] + moment_[2][i];
+        cl[i] = dot(F, liftDir_) / (Aref_ * pDyn);
+        cd[i] = dot(F, dragDir_) / (Aref_ * pDyn);
+        cm[i] = dot(M, pitchAxis13_) / ((Aref_ * lRef_) * pDyn);
+    }
+    scalar Cl = 0, Cd = 0, Cm = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        Cl += cl[i];
+        Cd += cd[i];
+        Cm += cm[i];
+    }
+    const scalar Clf = Cl / scalar(2) + Cm, Clr = Cl / scalar(2) - Cm;
+    namedResults_["Cm"] = {static_cast<double>(Cm)};
+    namedResults_["Cd"] = {static_cast<double>(Cd)};
+    namedResults_["Cl"] = {static_cast<double>(Cl)};
+    namedResults_["Cl(f)"] = {static_cast<double>(Clf)};
+    namedResults_["Cl(r)"] = {static_cast<double>(Clr)};
+    DatFile& f = file("forceCoeffs");
+    if (!headerWritten_[0]) {
+        f.header("Force coefficients");
+        f.headerValue("liftDir", f.fmt(liftDir_));
+        f.headerValue("dragDir", f.fmt(dragDir_));
+        f.headerValue("pitchAxis", f.fmt(pitchAxis13_));
+        f.headerValue("magUInf", f.fmt(magUInf_));
+        f.headerValue("lRef", f.fmt(lRef_));
+        f.headerValue("Aref", f.fmt(Aref_));
+        f.headerValue("CofR", f.fmt(CofR_));
+        f.columns({"Cm", "Cd", "Cl", "Cl(f)", "Cl(r)"});
+        headerWritten_[0] = true;
+    }
+    f.time(host_.timeName());
+    f << Cm << Cd << Cl << Clf << Clr;
+    f.endRow();
+    if (log_) {
+        host_.log() << "forceCoeffs " << name_ << " write:\n"
+                    << "    Cm    = " << host_.num(Cm) << "\n"
+                    << "    Cd    = " << host_.num(Cd) << "\n"
+                    << "    Cl    = " << host_.num(Cl) << "\n"
+                    << "    Cl(f) = " << host_.num(Clf) << "\n"
+                    << "    Cl(r) = " << host_.num(Clr) << "\n";
+    }
+    if (nBin_ <= 1) return;
+    if (binCumulative_) {
+        for (std::size_t i = 1; i < n; ++i) {
+            cl[i] += cl[i - 1];
+            cd[i] += cd[i - 1];
+            cm[i] += cm[i - 1];
+        }
+    }
+    DatFile& b = file("forceCoeffs_bins");
+    if (!binHeaders_[0]) {
+        b.header("Force coefficient bins");
+        b.headerValue("bins", std::to_string(nBin_));
+        b.headerValue("start", b.fmt(binMin_));
+        b.headerValue("delta", b.fmt(binDx_));
+        b.headerValue("direction", b.fmt(binDir_));
+        const char* axes[3] = {"x co-ords  :", "y co-ords  :", "z co-ords  :"};
+        for (int k = 0; k < 3; ++k) {
+            std::string a = axes[k];
+            a.resize(static_cast<std::size_t>(std::max(b.width() - 2, static_cast<int>(a.size()))), ' ');
+            b.os() << "# " << a;
+            for (label i = 0; i < nBin_; ++i) {
+                const Vec3 p = (binMin_ + static_cast<scalar>(i + 1) * binDx_) * binDir_;
+                b.os() << "\t" << b.fmt(k == 0 ? p.x : k == 1 ? p.y : p.z);
+            }
+            b.os() << "\n";
+        }
+        std::vector<std::string> cols;
+        for (label j = 0; j < nBin_; ++j) {
+            const std::string jn = "(" + std::to_string(j) + ")";
+            cols.push_back("Cm" + jn);
+            cols.push_back("Cd" + jn);
+            cols.push_back("Cl" + jn);
+        }
+        b.columns(cols);
+        binHeaders_[0] = true;
+    }
+    b.time(host_.timeName());
+    for (std::size_t i = 0; i < n; ++i) b << cm[i] << cd[i] << cl[i];
+    b.endRow();
+}
+
 void Forces::writeCoefficients() {
+    if (io::foundationDialect()) {
+        writeCoefficientsFoundation();
+        return;
+    }
     const scalar pDyn = scalar(0.5) * rhoInf_ * magUInf_ * magUInf_;
     // As v1912 in double precision (SMALL = 1e-15 avoids a division by zero
     // in 2-D cases; a single-precision build keeps that value, a no-op there).
@@ -1222,6 +1412,7 @@ void Forces::writeForces13() {
     if (porosity_) f.os() << ") (" << f.fmt(mo).substr(1, f.fmt(mo).size() - 2);
     f.os() << "))\n";
     f.os().flush();
+    if (!rigidBody_) writeBinsFoundation();
 }
 
 void Forces::write() {

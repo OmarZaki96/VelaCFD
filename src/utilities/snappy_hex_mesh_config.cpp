@@ -476,7 +476,7 @@ std::string joinComma(const std::vector<std::string>& w) {
 }
 
 std::string warning(const std::string& function, const std::string& file, int line, const std::string& msg) {
-    return "--> FOAM Warning : \n    From function " + function + "\n    in file " + file + " at line " +
+    return std::string(io::foamWarningHead()) + "\n    From function " + function + "\n    in file " + file + " at line " +
            std::to_string(line) + "\n    " + msg + "\n";
 }
 

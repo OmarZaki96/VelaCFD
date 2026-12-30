@@ -12,4 +12,9 @@ namespace vela::utilities {
 // Arguments after "splitMeshRegions". Returns the process exit code.
 int runSplitMeshRegions(const std::vector<std::string>& args);
 
+// For -parallel (merged-case driver): also write each region's cell map to
+// <region polyMesh>/.velaCellRegionAddressing in forms (OpenFOAM 14) that
+// write no cellRegionAddressing.
+void setSplitMeshRegionsPrivateAddressing(bool on);
+
 }  // namespace vela::utilities

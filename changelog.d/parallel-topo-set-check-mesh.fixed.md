@@ -1,0 +1,1 @@
+- `topoSet -parallel` refuses `cellToPoint`, `faceToPoint` and `nbrToCell` (OpenFOAM synchronises them across processors; run per processor they differed silently), and `checkMesh -parallel` no longer crashes on the other processors of OpenFOAM 13/14 cases.

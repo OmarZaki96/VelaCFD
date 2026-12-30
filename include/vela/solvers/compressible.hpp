@@ -732,6 +732,7 @@ public:
     // Start-up phi = (interpolate(rho)*interpolate(U)) & Sf and phiByRho =
     // phi/interpolate(rho), each unless read (the constructor's).
     void initAdiabaticFluxes();
+    void psiFromT(const Array<scalar>& T, const Array<scalar>& Cp, const Array<scalar>& Cv, Array<scalar>& psi);
     // fvc::ddtCorr(U, phiByRho), added to phiHbyA multiplied by rhorAUf*rhof.
     void addDdtCorrPhiByRho(const fv::surfaceScalarField& rhorAUf, const fv::surfaceScalarField& rhof,
                             fv::surfaceScalarField& phiHbyA);
@@ -748,6 +749,10 @@ private:
     scalar T0_ = 0, p0Eos_ = 0;
     std::unique_ptr<fv::volScalarField> psiA_;
     Array<scalar> psiA0_, psiA00_;  // old levels (both set at the start)
+    // T at the start of the step (OpenFOAM's T.oldTime(), written as T_0;
+    // a restart reads it for psi's old levels)
+    Array<scalar> TOldC_, TOldB_;
+    bool hasTOld_ = false;
     std::unique_ptr<fv::surfaceScalarField> phiByRho_;
     Array<scalar> pbr0_, pbr00_;  // old levels of phiByRho
     bool hasPbr0_ = false, hasPbr00_ = false;

@@ -1,0 +1,3 @@
+- `vela checkMesh -region <name>` checks a region's mesh in v1912, v2412, OpenFOAM 13 and OpenFOAM 14 cases, with each version's log, sets and `-writeFields` output.
+- `vela checkMesh -writeSets vtk` writes each face and cell set it makes as a surface under `postProcessing/<instance>/<set>/`, byte-identical to v2412.
+- `vela checkMesh -writeSurfaces`, `-nonOrthThreshold` and `-skewThreshold` in OpenFOAM 13/14 cases: the face and cell sets are written as OpenFOAM 13/14's legacy vtk surfaces under `postProcessing/checkMesh/<instance>/`, byte-identical.

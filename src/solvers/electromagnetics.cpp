@@ -120,7 +120,7 @@ void ElectrostaticSolver::extraWriteData(std::vector<io::FieldData>& data) const
 void ElectrostaticSolver::reloadExtraFields(const std::string& t) {
     for (fv::volScalarField* f : {phi_.get(), rho_.get()}) {
         const auto g = makeVolField<scalar>(*ctx_, case_.readField(f->name(), t));
-        f->internal().assign(g.internalToHost());
+        f->setInternal(g.internalToHost());
         f->boundary().assign(g.boundaryToHost());
     }
 }

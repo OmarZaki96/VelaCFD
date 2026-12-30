@@ -989,6 +989,48 @@ std::string& meshNameSlot() {
 }
 }  // namespace
 
+// OpenFOAM 13/14 utilities (decomposePar, ...) link no turbulence library:
+// omegaWallFunction and epsilonWallFunction are generic patch fields,
+// written as read, unless a library is loaded, by the case's controlDict
+// `libs` or by a patch `libs` entry in a field file of the same directory
+// (a library such as libmultiphaseEulerFvModels brings in the momentum
+// transport models). Cached per field directory.
+bool foundationLibraryLoaded(const std::string& where) {
+    namespace fs = std::filesystem;
+    static std::map<std::string, bool> cache;
+    const fs::path dir = fs::path(where.substr(0, where.find(": patch "))).parent_path();
+    const auto it = cache.find(dir.string());
+    if (it != cache.end()) return it->second;
+    static const std::regex libs(R"((^|[\s;{])libs\s*[(0-9])");
+    auto mentions = [&](const fs::path& f) {
+        std::ifstream is(f);
+        std::string line;
+        while (std::getline(is, line))
+            if (std::regex_search(line, libs)) return true;
+        return false;
+    };
+    bool loaded = false;
+    std::error_code ec;
+    for (const fs::path& c : {dir.parent_path() / "system" / "controlDict",
+                              dir.parent_path().parent_path() / "system" / "controlDict"})
+        if (!loaded && fs::is_regular_file(c, ec)) loaded = mentions(c);
+    // (A processor directory's fields: also the undecomposed case's.)
+    std::vector<fs::path> dirs{dir};
+    if (dir.parent_path().filename().string().rfind("processor", 0) == 0)
+        dirs.push_back(dir.parent_path().parent_path() / dir.filename());
+    for (const fs::path& d : dirs) {
+        if (loaded || !fs::is_directory(d, ec)) continue;
+        for (const auto& e : fs::directory_iterator(d, ec)) {
+            if (!e.is_regular_file(ec) || e.file_size(ec) > (64u << 20)) continue;
+            if (mentions(e.path())) {
+                loaded = true;
+                break;
+            }
+        }
+    }
+    return cache[dir.string()] = loaded;
+}
+
 void setWrittenFormMeshName(const std::string& name) { meshNameSlot() = name; }
 const std::string& writtenFormMeshName() { return meshNameSlot(); }
 
@@ -1518,7 +1560,8 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         return;
     }
     if (io::foundationDialect() && nc == 1 &&
-        (t == "omegaWallFunction" || t == "epsilonWallFunction" || t == "epsilonmWallFunction")) {
+        (t == "omegaWallFunction" || t == "epsilonWallFunction" || t == "epsilonmWallFunction") &&
+        foundationLibraryLoaded(where)) {
         // OpenFOAM 13/14 wallCellWallFunction: the dictionary constructor
         // sets the value to the patch-internal field (zero gradient on
         // start-up); omegaWallFunction::write puts beta1 and blended (as

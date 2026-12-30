@@ -353,8 +353,14 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
                 if (abl) {
                     // OpenFOAM 13's atmBoundaryLayerInlet* with the layer's
                     // parameters and OpenFOAM 14's profile (velaOpenFOAM14).
-                    const fs::path props =
+                    fs::path props =
                         fs::path(path).parent_path().parent_path() / "constant" / "atmosphericBoundaryLayerProperties";
+                    // (a processor directory reads the case's constant, as
+                    // OpenFOAM does for constant files it does not decompose)
+                    if (!fs::exists(props) &&
+                        fs::path(path).parent_path().parent_path().filename().string().rfind("processor", 0) == 0)
+                        props = fs::path(path).parent_path().parent_path().parent_path() / "constant" /
+                                "atmosphericBoundaryLayerProperties";
                     if (!fs::exists(props))
                         refuse("fieldFunction",
                                ctx + ": boundaryField/" + k + ": " + pType + " needs " + props.string());

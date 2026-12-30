@@ -30,6 +30,14 @@
 #include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::functionObjects {
+// OpenFOAM 13/14's protected division of the coefficient of variation: a/b
+// unless that overflows, else +-max/10 (the sign of zero counts as +).
+inline double foundationProtectedDivide(double a, double b) {
+    const double vGreat = std::numeric_limits<double>::max() / 10;
+    if (std::abs(a) / vGreat < std::abs(b)) return a / b;
+    return (a >= 0 ? 1.0 : -1.0) * (b >= 0 ? 1.0 : -1.0) * vGreat;
+}
+
 
 namespace {
 
@@ -1381,7 +1389,8 @@ void VolFieldValue::write() {
                 double s2 = 0;
                 for (label i : cells_) s2 += V[static_cast<std::size_t>(i)] * (at(i) - r) * (at(i) - r);
                 s2 = parallel::sum(static_cast<scalar>(s2));
-                r = std::sqrt(s2 / den) / (r + 1e-150);  // OpenFOAM: / (mean + ROOTVSMALL)
+                r = io::foundationDialect() ? foundationProtectedDivide(std::sqrt(s2 / den), r)
+                                            : std::sqrt(s2 / den) / (r + 1e-150);  // OpenFOAM: / (mean + ROOTVSMALL)
             }
             o.v[c] = r * scaleFactor_;
         }

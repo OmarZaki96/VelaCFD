@@ -174,7 +174,7 @@ CodedFunctionObject::CodedFunctionObject(Host& host, std::string name, const io:
         io::notices().ignored(dict, "code", "OpenFOAM v1912's coded function object does not run `code`");
     if (src.codeData.empty() && src.codeRead.empty() && src.codeExecute.empty() && src.codeWrite.empty() &&
         src.codeEnd.empty()) {
-        host.log() << "--> FOAM Warning : function object " << name_
+        host.log() << io::foamWarningHead() << "function object " << name_
                    << ": No critical \"code\" prefixed keywords found.\n";
     }
     libName_ = src.name;

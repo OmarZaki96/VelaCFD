@@ -1050,6 +1050,13 @@ script = "tests/utilities/foundation14_mesh_steps_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundation14ParallelMesh"
+title = "OpenFOAM 14 createNonConformalCouples -parallel and createZones -parallel on decomposed meshes against stored OpenFOAM 14 output"
+shard = "utilities"
+script = "tests/utilities/foundation14_parallel_mesh_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationParticleTracks"
 title = "OpenFOAM 13 particleTracks and steadyParticleTracks (system dictionaries, barycentric positions, raw tracks.xy) against stored OpenFOAM 13 output"
 shard = "utilities"
@@ -3522,6 +3529,62 @@ name = "foundationRefusals"
 title = "Forms OpenFOAM 13 refuses are refused (bounded 01 scheme on a vector, nutUBlendedWallFunction, wall-distance model without wallDist); control case runs"
 shard = "solvers-1"
 script = "tests/io/foundation_refusals_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundation14Abl"
+title = "OpenFOAM 14 atmospheric boundary layer conditions (atmosphericBoundaryLayerVelocity/TurbulentKineticEnergy/TurbulentEpsilon patches as inletOutlet towards the log-law profile, nutAtmosphericBoundaryLayerWallFunction) on turbineSiting's blockMesh mesh, serial and on 2 processors, against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/io/foundation14_abl_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14ForcesFiles"
+title = "OpenFOAM 13/14 forces and forceCoeffs files (forces.dat, forces_bins.dat, forceCoeffs.dat with pitchAxis, bins, start-time row) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/functionObjects/of14_forces_files_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foSettings"
+title = "Function-object settings from the settings sweep (OpenFOAM 13 yPlus start row, cuttingPlane, volFieldValue CoV, startTime/endTime window and first-write directory; v2412 forces/forceCoeffs writeFields names) on pitzDaily against stored OpenFOAM 13 and v2412 results"
+shard = "heat-b"
+script = "tests/functionObjects/fo_settings_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "utilitySettings"
+title = "Utility settings from the settings sweep (OpenFOAM 13 topoSet/setFields wording and warnings, multiLevel decomposition, v2412 decomposePar -fields, blockMesh -blockTopology/-write-obj, mapFields logs) on cavity and damBreak against stored v2412 and OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/utilities/utility_settings_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationFoamToVtk"
+title = "OpenFOAM 13 foamToVTK legacy VTK files (internal, patches, allPatches, face zones; ascii and binary; polyhedra modes; -fields/-noPointValues/-nearCellValue/-excludePatches/-noInternal/-useTimeName/-time/-region) on cavity, a polyDualMesh, a short run and a cyclic channel against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/utilities/foundation_foam_to_vtk_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "valueAverageRestart"
+title = "valueAverage across a restart (v2412 totalTime, exact-window and hashed-result state; v1912 averages that start again; multiFieldValue sub-objects; vector means through text) against OpenFOAM v1912/v2412 restarted runs"
+shard = "solvers-2"
+script = "tests/functionObjects/value_average_restart_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "rhoPimpleAdiabaticRestart"
+title = "rhoPimpleAdiabaticFoam across a restart (T_0 for psi's old levels, phiByRho_0 for ddtCorr) against OpenFOAM v2412's restarted rutlandVortex2D"
+shard = "solvers-2"
+script = "tests/solvers/rho_pimple_adiabatic_restart_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "condensatingVesselRestart"
+title = "v2412 interCondensatingEvaporatingFoam across a restart (initCorrectPhi projects the read flux at the start) against OpenFOAM v2412's restarted condensatingVessel"
+shard = "solvers-2"
+script = "tests/solvers/condensating_vessel_restart_validation.sh"
 estimate = 1
 
 [[gate]]

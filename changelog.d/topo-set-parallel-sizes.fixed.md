@@ -1,0 +1,1 @@
+- `topoSet -parallel` reports set sizes and face counts summed over the processors, as OpenFOAM's decomposed topoSet does, instead of processor 0's.

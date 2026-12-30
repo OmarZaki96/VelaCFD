@@ -18,6 +18,8 @@
 //  - the zone lists are written in OpenFOAM 13's form, those that are not
 //    empty.
 #include "vela/utilities/create_zones.hpp"
+#include "vela/utilities/set_waves.hpp"
+#include "vela/utilities/per_processor.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1530,7 +1532,12 @@ std::vector<double> atmosphericBoundaryLayerValues(const std::string& caseDir, c
     if (nComp != (isU ? 3 : 1)) io::refuse("fieldFunction", path + ": " + type + " on a field of the wrong type");
     io::ParseOptions popts;
     popts.caseDir = caseDir;
-    const fs::path file = fs::path(caseDir) / "constant" / region / "atmosphericBoundaryLayerProperties";
+    fs::path file = fs::path(caseDir) / "constant" / region / "atmosphericBoundaryLayerProperties";
+    // (a processor directory reads the case's constant, which decomposePar
+    // does not copy)
+    if (!fs::exists(file) && fs::path(caseDir).lexically_normal().filename().string().rfind("processor", 0) == 0)
+        file = fs::path(caseDir).lexically_normal().parent_path() / "constant" / region /
+               "atmosphericBoundaryLayerProperties";
     if (!fs::exists(file)) io::refuse("fieldFunction", path + ": " + type + " needs " + file.string());
     const io::Dictionary d = io::readDictionary(file.string(), popts);
     const std::string where = file.string();
@@ -1611,14 +1618,22 @@ void registerZonalInternalField() {
             return;
         }
         if (type == "atmosphericBoundaryLayerVelocity" || type == "atmosphericBoundaryLayerTurbulentKineticEnergy" ||
-            type == "atmosphericBoundaryLayerTurbulentEpsilon") {
+            type == "atmosphericBoundaryLayerTurbulentEpsilon" || type == "atmosphericBoundaryLayerWallCoeffs") {
             // OpenFOAM 14's atmospheric boundary layer field functions: the
             // log-law profiles of constant/atmosphericBoundaryLayerProperties
             // at the cell centres (Richards and Hoxey's neutral layer).
-            const bool vel = type == "atmosphericBoundaryLayerVelocity";
+            // (atmosphericBoundaryLayerWallCoeffs is Vela's own: z0, Cmu and
+            // kappa on a patch's faces, for nutAtmosphericBoundaryLayerWallFunction.)
+            const bool coeffs = type == "atmosphericBoundaryLayerWallCoeffs";
+            const bool vel = type == "atmosphericBoundaryLayerVelocity" || coeffs;
+            if (coeffs && patch.empty()) throw std::runtime_error(path + ": " + type + " is for patch faces only");
             if (nComp != (vel ? 3 : 1))
                 throw std::runtime_error(path + ": " + type + " needs a " + (vel ? "vector" : "scalar") + " field");
-            const fs::path propsFile = caseDir / "constant" / region / "atmosphericBoundaryLayerProperties";
+            fs::path propsFile = caseDir / "constant" / region / "atmosphericBoundaryLayerProperties";
+            // A processor case reads the case's own constant directory, as
+            // OpenFOAM does for every file but the mesh.
+            if (!fs::exists(propsFile) && caseDir.filename().string().rfind("processor", 0) == 0)
+                propsFile = caseDir.parent_path() / "constant" / region / "atmosphericBoundaryLayerProperties";
             const io::Dictionary props = io::readDictionary(propsFile.string());
             auto vec = [&](const char* k) {
                 const std::vector<double> v = props.get<std::vector<double>>(k);
@@ -1659,7 +1674,12 @@ void registerZonalInternalField() {
             } else {
                 const auto it = std::find_if(mesh.patches.begin(), mesh.patches.end(),
                                              [&](const Patch& p) { return p.name == patch; });
-                if (it == mesh.patches.end()) throw std::runtime_error(path + ": no patch " + patch + " in the mesh");
+                // (a boundaryField entry for a patch the mesh lacks: OpenFOAM
+                // ignores it, so no values)
+                if (it == mesh.patches.end()) {
+                    values.clear();
+                    return;
+                }
                 for (label f = it->start; f < it->start + it->size; ++f) {
                     Vec3 fc, fa;
                     faceCentreAndArea(mesh, f, fc, fa);
@@ -1672,7 +1692,11 @@ void registerZonalInternalField() {
                 for (int k = 0; k < 3; ++k) c[k] = double(FieldTraits<Vec3>::cmpt(x, k));
                 const double z = zd[0] * c[0] + zd[1] * c[1] + zd[2] * c[2];
                 const double zmg = z - zGround;
-                if (vel) {
+                if (coeffs) {
+                    values.push_back(z0);
+                    values.push_back(Cmu);
+                    values.push_back(kappa);
+                } else if (vel) {
                     const double Un = Ustar / kappa * std::log(std::max(zmg + z0, z0) / z0) + (offset ? Ulower : 0.0);
                     for (int k = 0; k < 3; ++k) values.push_back(n[k] * Un);
                 } else if (type == "atmosphericBoundaryLayerTurbulentKineticEnergy") {
@@ -2100,7 +2124,7 @@ std::vector<std::string> changedMoveUpdateZones(const PolyMesh& mesh, const io::
 
 int runCreateZones(const std::vector<std::string>& argv) {
     std::string caseDir = ".", dictPath, region;
-    bool clear = false;
+    bool clear = false, parallelRun = false;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
@@ -2117,7 +2141,9 @@ int runCreateZones(const std::vector<std::string>& argv) {
                              "Generate cell, face and point zones from system/createZonesDict, as OpenFOAM 13's\n"
                              "createZones does.\n";
                 return 0;
-            } else if (s == "-mesh" || s == "-fvMesh" || s == "-zonesGenerator" || s == "-parallel") {
+            } else if (s == "-parallel") {
+                parallelRun = true;
+            } else if (s == "-mesh" || s == "-fvMesh" || s == "-zonesGenerator") {
                 io::refuse(kTool, s + " is not supported yet");
             } else {
                 throw std::runtime_error("unknown option " + s + " (vela createZones -help)");
@@ -2138,6 +2164,35 @@ int runCreateZones(const std::vector<std::string>& argv) {
                 dictPath = (shown.is_absolute() ? shown : fs::path(caseDir) / shown).string();
             else
                 dictPath = (fs::path(caseDir) / "system" / region / shown).string();
+        }
+        // -parallel: each processor's zones from its own cells, faces and
+        // points, as OpenFOAM's createZones -parallel makes them. That is
+        // the decomposition of the serial zones for the generators that
+        // look at one element at a time; those that walk or count across
+        // the mesh (orient, flip, plane regions, face from cells,
+        // containsPoints, surface orientation, ...) are refused.
+        if (parallelRun) {
+            static const std::set<std::string> local = {
+                "box",       "sphere", "cylinder",     "annulus",       "hemisphere",     "truncatedCone",
+                "patch",     "patchCells", "nearPatchCells", "normal",  "point",          "cell",
+                "union",     "intersection", "difference", "invert",    "remove",         "clear",
+                "write",     "set",    "insideSurface", "points",       "cellZone",       "faceZone", "pointZone",
+                "triSurface", "triSurfaceMesh"};
+            std::function<void(const io::Dictionary&)> scan = [&](const io::Dictionary& d) {
+                for (const io::Entry* e : d.entries()) {
+                    if (!e->isDict()) continue;
+                    const io::Dictionary& g = e->dict();
+                    if (const io::Entry* t = g.findEntry("type"); t && !t->isDict()) {
+                        const std::string type = g.get<std::string>("type");
+                        if (!local.count(type))
+                            io::refuse(kTool, "-parallel with zone generator " + e->keyword() + " of type " + type);
+                    }
+                    scan(g);
+                }
+            };
+            scan(io::readDictionary(dictPath));
+            std::vector<std::string> args = argv;
+            return runPerProcessor(kTool, args, runCreateZones);
         }
         // OpenFOAM 13 runs without a system/controlDict (tutorials that keep
         // a controlDict.orig): default write options then.
