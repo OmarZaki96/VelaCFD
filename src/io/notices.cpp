@@ -8,6 +8,7 @@
 #include <iostream>
 #include <ostream>
 #include <set>
+#include <sstream>
 
 #include "vela/io/case.hpp"
 #include "vela/io/file_handler.hpp"
@@ -140,6 +141,11 @@ void carryUsed(const Dictionary& from, const Dictionary& to) {
     for (const Entry* e : from.entries()) {
         if (!e->used()) continue;
         const Entry* t = to.findEntry(e->keyword(), false, false, false);
+        // Quoted (pattern) keywords such as "volIntegrate(...)" are kept as
+        // patterns: find them by their text.
+        if (!t)
+            for (const Entry* c : to.entries())
+                if (c->keyword() == e->keyword()) t = c;
         if (!t) continue;
         // A "$name;"-only entry stays so in the re-read copy.
         if (e->referencedOnly())
@@ -155,12 +161,13 @@ void Notices::watch(const Dictionary& d, const std::string& file, std::vector<Un
     for (auto& w : watched_) {
         if (w.file == file) {
             carryUsed(w.dict, d);
+            w.earlier.push_back(w.dict);
             w.dict = d;
             w.rules = std::move(rules);
             return;
         }
     }
-    watched_.push_back({file, d, std::move(rules)});
+    watched_.push_back({file, d, std::move(rules), {}});
 }
 
 void Notices::scan(const Dictionary& d, const std::string& prefix, const Watched& w, UnreadLevel floor) {
@@ -219,6 +226,7 @@ std::string parentOf(const std::string& path) {
 
 void Notices::scanUnread() {
     for (const auto& w : watched_) {
+        for (const Dictionary& e : w.earlier) carryUsed(e, w.dict);
         // The dictionary's own path is the prefix of its entries' paths
         // ("boundaryField" for field files), so rules see full paths.
         scan(w.dict, w.dict.path(), w, UnreadLevel::loud);
@@ -247,6 +255,13 @@ std::size_t Notices::print(std::ostream& os, bool all) {
         printed_ = notices_.size();
         return 0;
     }
+    // Each line goes out in one write: std::cerr is unbuffered, and under
+    // mpirun a line written in pieces can be split by another rank's output.
+    std::ostringstream line;
+    const auto emit = [&] {
+        os << line.str() << std::flush;
+        line.str("");
+    };
     for (; printed_ < notices_.size(); ++printed_) {
         const Notice& x = notices_[printed_];
         const bool hidden = !all && (x.kind == NoticeKind::defaulted || x.quiet);
@@ -254,16 +269,17 @@ std::size_t Notices::print(std::ostream& os, bool all) {
             (x.kind == NoticeKind::defaulted ? hiddenDefaults : hiddenQuiet)++;
             continue;
         }
-        os << "--> VelaCFD notice [" << noticeKindName(x.kind) << "] " << x.file << (x.file.empty() ? "" : ": ")
-           << x.key << ": " << x.message << "\n";
+        line << "--> VelaCFD notice [" << noticeKindName(x.kind) << "] " << x.file << (x.file.empty() ? "" : ": ")
+             << x.key << ": " << x.message << "\n";
+        emit();
         ++n;
     }
     if (hiddenDefaults + hiddenQuiet > 0) {
-        os << "--> VelaCFD notice: " << hiddenDefaults << " defaulted keyword(s) and " << hiddenQuiet << " unused entr"
-           << (hiddenQuiet == 1 ? "y" : "ies")
-           << " for fields or algorithms this run does not use; list them with -notices all\n";
+        line << "--> VelaCFD notice: " << hiddenDefaults << " defaulted keyword(s) and " << hiddenQuiet
+             << " unused entr" << (hiddenQuiet == 1 ? "y" : "ies")
+             << " for fields or algorithms this run does not use; list them with -notices all\n";
+        emit();
     }
-    if (n + hiddenDefaults + hiddenQuiet > 0) os << std::flush;
     return n;
 }
 

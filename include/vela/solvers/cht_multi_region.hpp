@@ -141,6 +141,7 @@ private:
     bool transient_;
     bool twoPhaseEuler_ = false;
     bool solidFoam_ = false;
+    bool unreadScanned_ = false;  // unread entries reported (after the first step)
     void moveRegions(bool finalIter);
     bool movingRegions_ = false;      // OpenFOAM 13: some region has a mover
     std::unique_ptr<io::Case> case_;  // the case root: controlDict, fvSolution
@@ -172,6 +173,7 @@ private:
     bool vofRegions_ = false;  // OpenFOAM 13 compressibleVoF regions
     std::vector<std::string> solveOrder_;
     int runFoamMultiRun();
+    void scanUnreadNotices();
     // OpenFOAM 13 steady foamMultiRun: all regions' residualControl met.
     bool solidSimpleConverged() const;
     bool foamMultiRunConverged(const std::vector<Region*>& order);

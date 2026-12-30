@@ -1,0 +1,1 @@
+- OpenFOAM 14 cases: the `atmosphericBoundaryLayerVelocity`, `atmosphericBoundaryLayerTurbulentKineticEnergy` and `atmosphericBoundaryLayerTurbulentEpsilon` patch conditions (inletOutlet towards the layer's log-law profile) and `nutAtmosphericBoundaryLayerWallFunction`, so turbineSiting runs; they match OpenFOAM 14 to round-off, serial and decomposed.

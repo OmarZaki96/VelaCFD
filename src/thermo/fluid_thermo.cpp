@@ -145,6 +145,10 @@ const std::vector<io::UnreadRule> thermoRules = {
     {"stoichiometricAirFuelMassRatio", L::quiet},
     {"*/transport/As", L::quiet},
     {"*/transport/Ts", L::quiet},
+    // An equationOfState dictionary kept for another equation of state
+    // (the chtMultiRegionTwoPhaseEulerFoam tutorials: rho beside
+    // perfectGas), which OpenFOAM does not read either.
+    {"mixture/equationOfState", L::quiet},
 };
 
 std::string word(const io::Dictionary& d, const char* key) { return d.get<std::string>(key); }
@@ -893,6 +897,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         const io::Dictionary& md = s.dict.subDict("mixture");
         for (const io::Entry* e : md.entries()) {
             if (!e->isDict()) continue;
+            e->markUsed();
             s.zoneNames.push_back(e->keyword());
             s.zoneProps.push_back(readSpecie(e->dict()));
             s.zoneKappaTensor.push_back(s.kappaTensor);
@@ -1097,16 +1102,21 @@ FluidThermo::FluidThermo(const fv::FvContext& ctx, const io::Case& c, const std:
 
 std::vector<io::FieldData> FluidThermo::readMassFractions(const io::Case& c, const std::string& startTime,
                                                           const ThermoSettings& s) {
-    // Each specie's file, else Ydefault (OpenFOAM basicSpecieMixture).
+    // Each specie's file, else Ydefault (OpenFOAM basicMultiComponentMixture):
+    // from the start time, else constant, else 0 (a restart time holds only
+    // the species OpenFOAM wrote).
     std::vector<io::FieldData> Y;
+    std::string ydefTime;
+    for (const char* t : {startTime.c_str(), "constant", "0"})
+        if (ydefTime.empty() && c.hasField("Ydefault", t)) ydefTime = t;
     for (const std::string& n : s.species) {
         if (c.hasField(n, startTime)) {
             Y.push_back(c.readField(n, startTime));
         } else {
-            if (!c.hasField("Ydefault", startTime))
+            if (ydefTime.empty())
                 throw std::runtime_error("specie " + n + ": no field file " + startTime + "/" + n +
                                          " and no Ydefault to take it from");
-            io::FieldData d = c.readField("Ydefault", startTime);
+            io::FieldData d = c.readField("Ydefault", ydefTime);
             d.name = n;
             Y.push_back(std::move(d));
         }

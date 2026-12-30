@@ -2411,8 +2411,15 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
         for (label pk = 0; pk < static_cast<label>(ctx.patches().size()) && of13Debug(); ++pk) {
             const label st = ctx.patches()[pk].start, sz = ctx.patches()[pk].size;
             of13Dbg(log_, "rhoB" + std::to_string(pk), rho_->boundary().data() + (st - ctx.nInternalFaces()), sz);
-            std::vector<scalar> t(static_cast<std::size_t>(sz));
-            for (label q = 0; q < sz; ++q) t[static_cast<std::size_t>(q)] = ghf_->values().data()[st + q] * snGradRho.values().data()[st + q] * ctx.mesh().view().magSf[st + q];
+            // (A kernel: the fields are device memory on GPU builds.)
+            Array<scalar> t(sz);
+            {
+                scalar* o = t.data();
+                const scalar* gh = ghf_->values().data();
+                const scalar* sg = snGradRho.values().data();
+                const scalar* ms = ctx.mesh().view().magSf;
+                if (sz > 0) parallel_for(sz, VELA_LAMBDA(label q) { o[q] = gh[st + q] * sg[st + q] * ms[st + q]; });
+            }
             of13Dbg(log_, "ghSB" + std::to_string(pk), t.data(), sz);
             for (int i = 0; i < n; ++i)
                 of13Dbg(log_, "rhoiB" + std::to_string(i) + std::to_string(pk),

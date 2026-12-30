@@ -3784,7 +3784,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         const bool load = (of13 || esi24) && a.fieldsOnly;
         if (load && a.copyZero) io::refuse(tool, "-fields with -copyZero");
         if (!load && !esi24)
-            std::cout << (of13 ? "Calculating distribution of cells\n\n"
+            // (OpenFOAM 14 prints one more blank line before the decomposer)
+            std::cout << (of13 ? (io::foundationVersion() >= 14 ? "Calculating distribution of cells\n\n\n"
+                                                                : "Calculating distribution of cells\n\n")
                                : "Create mesh\n\nCalculating distribution of cells\n");
         if (esi24) std::cout << "Create mesh\n";
         const std::clock_t cpu0 = std::clock();
@@ -4005,10 +4007,35 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             if (esi24)
                 std::cout << "Decomposition method " << dict.get<std::string>("method") << " [" << methodDomains
                           << "] (region " << (a.region.empty() ? "region0" : a.region) << ")\n";
+            // multiLevel: each level's method is selected (logged) when the
+            // decomposer is built.
+            std::vector<MultiLevelLevel> levels;
+            if (dict.get<std::string>(dict.found("decomposer") ? "decomposer" : "method") == "multiLevel") {
+                if (!esi24 && !of13) io::refuse(tool, "method multiLevel in a v1912 case");
+                levels = multiLevelLevels(dict);
+                if (esi24) {
+                    for (const auto& lv : levels)
+                        std::cout << "Decomposition method " << lv.method << " [" << lv.nDomains << "]\n";
+                    std::cout << "\nDecompose multiLevel [" << methodDomains << "] in " << levels.size()
+                              << " levels:\n";
+                    for (std::size_t i = 0; i < levels.size(); ++i)
+                        std::cout << "    level " << i << " : " << levels[i].method << " [" << levels[i].nDomains
+                                  << "]\n";
+                }
+            }
             const std::vector<label> cellProc =
                 decomposeCells(dict, a.caseDir, mesh, geo, methodDomains, method, hooks != nullptr, &extras, a.region);
             if (of13) {
                 std::cout << "Selecting decomposer " << method << "\n";
+                if (!levels.empty()) {
+                    for (const auto& lv : levels)
+                        std::cout << (io::foundationVersion() >= 14 ? "    " : "") << "Selecting decomposer " << lv.method
+                                  << "\n";  // (OpenFOAM 14 indents the levels)
+                    std::cout << "decompositionMethod multiLevel :\n";
+                    for (std::size_t i = 0; i < levels.size(); ++i)
+                        std::cout << "    level " << i << " decomposing with " << levels[i].method << " into "
+                                  << levels[i].nDomains << " subdomains.\n";
+                }
                 if (const io::Dictionary* cd = dict.findDict("constraints")) {
                     // (refinementHistory constraints only, none read: see above)
                     for (const io::Entry* e : cd->entries()) {
@@ -4399,6 +4426,46 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                             out = hashSetOrder(out, static_cast<label>(labels.size()) / nProcs);
                             std::string text = io::fileHeader(cls, loc + "/sets", name, opts);
                             writeKeysAscii(text, out);
+                            text += io::fileFooter();
+                            io::writeFileContents((d / name).string(), text, opts.compress);
+                            continue;
+                        }
+                        if (of13) {
+                            // OpenFOAM 13/14 (domainDecomposition::decomposeSet):
+                            // a set sized for the set's share, filled in local
+                            // order, written as a HashSet (one key and a space
+                            // per line) in table order, always in ASCII.
+                            std::size_t cap = 0;
+                            const label want = static_cast<label>(labels.size()) / nProcs;
+                            if (want > 0) {
+                                cap = 1;
+                                while (cap < static_cast<std::size_t>(want)) cap <<= 1;
+                            }
+                            std::vector<std::vector<label>> table(cap);
+                            std::size_t size = 0;
+                            auto rehash = [&](std::size_t nc) {
+                                std::vector<std::vector<label>> nt(nc);
+                                for (const auto& ch : table)
+                                    for (label k : ch) {
+                                        auto& b = nt[static_cast<std::size_t>(k) & (nc - 1)];
+                                        b.insert(b.begin(), k);
+                                    }
+                                table.swap(nt);
+                                cap = nc;
+                            };
+                            for (label k : out) {
+                                if (cap == 0) rehash(2);
+                                auto& b = table[static_cast<std::size_t>(k) & (cap - 1)];
+                                b.insert(b.begin(), k);
+                                if (static_cast<double>(++size) / static_cast<double>(cap) > 0.8) rehash(2 * cap);
+                            }
+                            io::WriteOptions so = opts;
+                            so.binary = false;
+                            std::string text = io::fileHeader(cls, loc + "/sets", name, so);
+                            text += "\n" + std::to_string(out.size()) + "\n(\n";
+                            for (const auto& ch : table)
+                                for (label k : ch) text += std::to_string(k) + " \n";
+                            text += ")";
                             text += io::fileFooter();
                             io::writeFileContents((d / name).string(), text, opts.compress);
                             continue;
@@ -5490,9 +5557,8 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                         if (pi.type.rfind("nonConformal", 0) == 0 && !io::foundationDialect())
                             io::refuse(tool,
                                        "reconstructing a mesh with non-conformal couples (patch " + pi.name + ")");
-                    for (const char* f : {"cellLevel", "pointLevel", "level0Edge", "refinementHistory"})
-                        if (io::fileExists(d + "/" + f))
-                            io::refuse(tool, std::string("reconstructing a mesh with refinement data (") + f + ")");
+                    if (io::fileExists(d + "/refinementHistory"))
+                        io::refuse(tool, "reconstructing a mesh with refinement data (refinementHistory)");
                     if (!a.noSets && fs::is_directory(d + "/sets", ec))
                         io::refuse(tool, "reconstructing a mesh with sets (use -noSets)");
                 }
@@ -5514,6 +5580,38 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 for (int p = 0; p < nProcs; ++p)
                     for (label c : R.cellAddr[static_cast<std::size_t>(p)]) cellProc[static_cast<std::size_t>(c)] = p;
                 writeLabelList(fs::path(meshDir) / "cellProc", "labelList", "cellProc", loc, cellProc, wo);
+                // hexRef8 data (OpenFOAM's hexRef8Data reconstruction):
+                // cellLevel and pointLevel through the addressing, level0Edge
+                // as processor 0 has it.
+                {
+                    const std::string d0 = procMeshDir(0);
+                    for (const auto& [name, isCell] : {std::pair<const char*, bool>{"cellLevel", true},
+                                                       std::pair<const char*, bool>{"pointLevel", false}}) {
+                        if (!io::fileExists(d0 + "/" + name)) continue;
+                        std::vector<label> all(static_cast<std::size_t>(isCell ? R.mesh.nCells : R.mesh.nPoints()),
+                                               0);
+                        for (int p = 0; p < nProcs; ++p) {
+                            const std::vector<label> v = io::readSetLabels(procMeshDir(p) + "/" + name);
+                            const std::vector<label>& addr =
+                                isCell ? R.cellAddr[static_cast<std::size_t>(p)] : R.pointAddr[static_cast<std::size_t>(p)];
+                            if (v.size() != addr.size())
+                                io::refuse(tool, std::string(name) + " of processor " + std::to_string(p) +
+                                                     " not sized to its mesh (a stale hexRef8 file)");
+                            for (std::size_t i = 0; i < v.size(); ++i) all[static_cast<std::size_t>(addr[i])] = v[i];
+                        }
+                        writeLabelList(fs::path(meshDir) / name, "labelList", name, loc, all, wo);
+                    }
+                    if (io::fileExists(d0 + "/level0Edge")) {
+                        const io::Dictionary l0 = io::readDictionary(d0 + "/level0Edge");
+                        std::string t = io::fileHeader(io::level0EdgeClass(), loc, "level0Edge", wo);
+                        t += "dimensions      " + io::renderTokens(l0.lookupStream("dimensions"), io::WriteOptions{}) +
+                             ";\nvalue           ";
+                        io::appendScalar(t, l0.get<double>("value"), wo.precision > 0 ? wo.precision : 6);
+                        t += ";\n\n";
+                        t += io::fileFooter();
+                        io::writeFileContents((fs::path(meshDir) / "level0Edge").string(), t, false);
+                    }
+                }
                 for (int p = 0; p < nProcs; ++p) {
                     const std::size_t up = static_cast<std::size_t>(p);
                     const fs::path d = procMeshDir(p);
@@ -5666,7 +5764,9 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             // (timeSelector::select0), so its "No times selected" never
             // fires.
             if (times.empty()) {
-                std::cout << "--> FOAM Warning : \n    From function static Foam::instantList "
+                // (OpenFOAM 14: no space before the colon)
+                std::cout << (io::foundationVersion() >= 14 ? "--> FOAM Warning: " : "--> FOAM Warning : ")
+                          << "\n    From function static Foam::instantList "
                              "Foam::timeSelector::select0(Foam::Time&, const Foam::argList&)\n    in file "
                              "db/Time/timeSelector.C at line 269\n    No time specified or available, "
                              "selecting 'constant'\n";

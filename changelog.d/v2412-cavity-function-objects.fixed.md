@@ -1,0 +1,3 @@
+- v2412 cases: `Lambda2` now writes v2412's sign (the middle eigenvalue of the symmetric part, positive), where Vela wrote the negative v1912 value.
+- v2412 cases: `limitFields` writes the limited fields at its own write times, and `solverInfo` writes a table row at every execution, as v2412 does.
+- `multiply` with a `<field>_0` operand and `div` of a volume field now write the right dimensions.

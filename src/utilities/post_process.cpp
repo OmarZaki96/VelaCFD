@@ -446,6 +446,7 @@ public:
     const std::string& fileStartTimeName() const override { return fileStartName_; }
     double startTime() const override { return startValue_; }
     bool writeTime() const override { return true; }
+    bool writesState() const override { return false; }
     double deltaT() const override { return deltaT_; }
     double deltaT0() const override { return deltaT_; }
     bool transient() const override { return transient_; }
@@ -531,7 +532,7 @@ void patchGroupClashWarnings(const io::Case& c) {
     for (const io::PatchInfo& p : patches) groups.insert(p.groups.begin(), p.groups.end());
     for (std::size_t i = 0; i < patches.size(); ++i) {
         if (!groups.count(patches[i].name)) continue;
-        std::cout << "--> FOAM Warning : \n"
+        std::cout << io::foamWarningHead() << "\n"
                      "    From function const Foam::HashTable<Foam::List<int>, Foam::word>& "
                      "Foam::polyBoundaryMesh::groupPatchIndices() const\n"
                      "    in file meshes/polyMesh/polyBoundaryMesh/polyBoundaryMesh.C at line 506\n"
@@ -1119,6 +1120,16 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
         for (const auto& [name, cls] : selected(times.front())) host.load(name, cls);
         // OpenFOAM 13 foamPostProcess executes the functions at each time only
         // (no functionObjectList::start).
+        // OpenFOAM 14 names the functions it constructs.
+        if (foundation && io::foundationVersion() >= 14 && !functions.entries().empty()) {
+            const bool own = haveFunc || io::fileExists(systemDir + "functions");
+            std::cout << "\nConstructing functionObjects from " << (own ? "system/functions" : "system/controlDict")
+                      << "\n";
+            for (const io::Entry* e : functions.entries())
+                if (e->isDict() && e->dict().found("type"))
+                    std::cout << "    Selecting " << e->dict().get<std::string>("type") << " with name " << e->keyword()
+                              << "\n";
+        }
         functionObjects::FunctionObjectList list(host, controlDict, false);
         // A function object that skips or approximates part of its job would
         // not give OpenFOAM's output: refused here (solvers only note it).
@@ -1188,8 +1199,8 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
             std::cout << "\nExecuting functionObjects\n";
             if (!missingNow.empty()) {
                 const std::string who = "    functionObjects::" + singleType + " " + singleName;
-                std::cout << "--> FOAM Warning : " << who << " cannot find required object " << missingNow.front()
-                          << "\n--> FOAM Warning : " << who << " failed to execute.\n";
+                std::cout << io::foamWarningHead() << who << " cannot find required object " << missingNow.front()
+                          << "\n" << io::foamWarningHead() << who << " failed to execute.\n";
                 if (i + 1 == times.size()) list.end();
                 std::cout << "\n";
                 continue;
