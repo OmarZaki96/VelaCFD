@@ -92,7 +92,45 @@ env:
   STALL_SECONDS: 900
 
 jobs:
+  capacity:
+    # Waits (free runner, up to an hour) until the provider lists a GPU of the
+    # wanted kind, so the hour-long build isn't spent when none is free. Rents
+    # nothing; the pod is still launched after the build.
+    if: >
+      github.event_name != 'pull_request' || (
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        (contains(github.event.pull_request.labels.*.name, 'gpu-test') ||
+         contains(github.event.pull_request.labels.*.name, 'gpu-bench') ||
+         contains(github.event.pull_request.labels.*.name, 'gpu-profile')) &&
+        (github.event.action != 'labeled' || github.event.label.name == 'gpu-test' ||
+         github.event.label.name == 'gpu-bench' || github.event.label.name == 'gpu-profile'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    env:
+      PACKET_API_KEY: ${{ secrets.PACKET_API_KEY }}
+      RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+      PROVIDER: ${{ inputs.provider || 'packet' }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: "ci/gpu" }
+      - name: Wait for a free GPU
+        run: |
+          bench=false
+          if [[ "${{ inputs.gpu }}" == bench* || "${{ contains(github.event.pull_request.labels.*.name, 'gpu-bench') }}" == true || "$PROFILE" == true ]]; then bench=true; fi
+          if [ "$PROVIDER" = runpod ]; then
+            if $bench; then want="${{ vars.RUNPOD_GPU_BENCH || 'NVIDIA A100 80GB PCIe' }}|NVIDIA A100-SXM4-80GB"
+            else want="${{ vars.RUNPOD_GPU_DEV || 'NVIDIA GeForce RTX 4090' }}|NVIDIA RTX A5000|NVIDIA RTX A6000|NVIDIA A40"; fi
+            python3 ci/gpu/runpod.py available "$want" 3600 && exit 0
+          else
+            if $bench; then want="${{ vars.PACKET_GPU_BENCH || 'A100 PCIe Dedicated' }}"
+            else want="${{ vars.PACKET_GPU_DEV || '4090 Dedicated' }}"; fi
+            for i in $(seq 30); do python3 ci/gpu/packet.py pick "$want" 2>/dev/null && exit 0; sleep 120; done
+          fi
+          echo "::error::No $PROVIDER GPU matching '$want' freed up within an hour; nothing was built or rented."
+          exit 1
+
   build:
+    needs: capacity
     # PRs: only same-repo PRs (fork PRs get no secrets) carrying gpu-test or gpu-bench,
     # and on a "labeled" event only when the label just added is one of those, so adding
     # other labels doesn't start (or cancel) a paid run.
@@ -179,7 +217,7 @@ jobs:
         with:
           name: vela-build
           path: vela-build.tgz
-          retention-days: 1
+          retention-days: 3
           compression-level: 0
 
   gpu:
@@ -313,8 +351,9 @@ jobs:
             mkdir -p ~/.ssh
             ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/ci_key -C "$NAME"
             if ! out=$($RP launch-any "$NAME" ~/.ssh/ci_key.pub "$want"); then
-              echo "::warning::No RunPod capacity for '$want' right now; nothing was rented and the GPU steps are skipped."
-              exit 0
+              # Fails so "Re-run failed jobs" retries with this run's build (kept 3 days).
+              echo "::error::No RunPod capacity for '$want' right now; nothing was rented. Re-run the failed jobs to retry with the same build."
+              exit 1
             fi
             read -r id cost pname <<< "$out"
             echo "id=$id" >> "$GITHUB_OUTPUT"
@@ -337,12 +376,13 @@ jobs:
           kid=$($PK sshkey-add "$NAME" ~/.ssh/ci_key.pub)
           echo "sshkey=$kid" >> "$GITHUB_OUTPUT"
           if ! out=$($PK launch-any "$NAME" "$kid" "$want"); then
-            echo "::warning::No GPU capacity for '$want' right now; nothing was rented and the GPU steps are skipped."
-            exit 0
+            echo "::error::No GPU capacity for '$want' right now; nothing was rented. Re-run the failed jobs to retry with the same build."
+            exit 1
           fi
           read -r id cents pname <<< "$out"
           echo "id=$id" >> "$GITHUB_OUTPUT"
           echo "Launched pod $id: $pname at $cents cents/hr"
+          echo "COST_PER_HR=$(python3 -c "print($cents / 100)")" >> "$GITHUB_ENV"; echo "LAUNCH_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
           $PK wait "$id" 600
           read -r user ip port < <($PK conn "$id")
           opts="-i $HOME/.ssh/ci_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 -o LogLevel=ERROR"
