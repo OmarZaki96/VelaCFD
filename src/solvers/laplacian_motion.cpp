@@ -780,8 +780,9 @@ public:
         shareWallDist();
     }
     ~LaplacianMotionImpl() override {
-        models::setMotionWallDistPatches(&ctx_.mesh(), this, nullptr);
-        if (diffFv_) models::setMotionWallDistPatches(diffFv_, this, nullptr);
+        // The meshes it registered under (as keys only: the context may be
+        // gone by now, the solver destroying it first).
+        for (const FvMesh* m : wallDistMeshes_) models::setMotionWallDistPatches(m, this, nullptr);
     }
     void setSolidBody(const fv::MeshMotion& m) {
         solidBody_ = &m;
@@ -826,6 +827,7 @@ private:
     const fv::FvSchemes* waveSchemes_ = nullptr;
 
     const fv::FvContext& ctx_;
+    std::vector<const FvMesh*> wallDistMeshes_;  // where shareWallDist registered this motion
     const FvMesh* diffFv_ = nullptr;
     std::vector<Patch> diffPatches_;
     std::string solverName_;
@@ -1983,7 +1985,10 @@ void LaplacianMotionImpl<T>::shareWallDist() {
     const Diffusivity* d = &diffusivity_;
     while (d && d->type != "inverseDistance") d = d->base.get();
     if (!d) return;
-    models::setMotionWallDistPatches(diffFv_ ? diffFv_ : &ctx_.mesh(), this, &d->patches);
+    const FvMesh* m = diffFv_ ? diffFv_ : &ctx_.mesh();
+    models::setMotionWallDistPatches(m, this, &d->patches);
+    if (std::find(wallDistMeshes_.begin(), wallDistMeshes_.end(), m) == wallDistMeshes_.end())
+        wallDistMeshes_.push_back(m);
 }
 
 template <class T>
