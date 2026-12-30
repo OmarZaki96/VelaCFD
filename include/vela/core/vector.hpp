@@ -38,6 +38,31 @@ VELA_HD inline Vec3 cross(const Vec3& a, const Vec3& b) {
     return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
 }
 VELA_HD inline scalar magSqr(const Vec3& a) { return dot(a, a); }
+
+// a * b rounded on its own, never fused into a multiply-add (nvcc contracts
+// a * b + c by default; host builds do not). Use it where a sum of products
+// cancels and its round-off then decides a branch, so that the device takes
+// the host's (and OpenFOAM's) branch.
+VELA_HD inline scalar mulRounded(scalar a, scalar b) {
+#if defined(__CUDA_ARCH__)
+    if constexpr (sizeof(scalar) == sizeof(double))
+        return __dmul_rn(a, b);
+    else
+        return __fmul_rn(a, b);
+#else
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    return a * b;
+#endif
+}
+// dot(a, b) with each product rounded on its own, summed as dot() does.
+VELA_HD inline scalar dotRounded(const Vec3& a, const Vec3& b) {
+#if defined(__clang__) && !defined(__CUDA_ARCH__)
+#pragma clang fp contract(off)
+#endif
+    return mulRounded(a.x, b.x) + mulRounded(a.y, b.y) + mulRounded(a.z, b.z);
+}
 VELA_HD inline scalar mag(const Vec3& a) { return std::sqrt(magSqr(a)); }
 
 }  // namespace vela
