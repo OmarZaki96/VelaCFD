@@ -1575,8 +1575,10 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         // Volume fields: their boundary values on boundary faces of the
         // zone (not flipped: boundary faces point outwards); OpenFOAM v1912
         // stops on internal faces.
+        // v2412 takes the mean of the two cells' values there instead.
         bool internalFace = false;
         for (label f : zoneFaces_) internalFace = internalFace || f < ctx.nInternalFaces();
+        if (io::v2412Dialect()) internalFace = false;
         for (const auto& f : fields_) {
             if (!namedSurfaceField(host, f) && !host.findSurfaceField(f) && internalFace) {
                 throw std::runtime_error(dict.path() + ": faceZone values of " + f +
@@ -1669,17 +1671,39 @@ std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int
         const fv::surfaceScalarField* sfield = namedSurfaceField(host_, field);
         nComponents = sfield ? 1 : 0;
         if (nComponents == 0) {
-            std::vector<label> bf;
-            for (label f : zoneFaces_) bf.push_back(f - nInt);
+            // Internal faces (v2412 only, see the constructor): the mean
+            // of the owner and neighbour cell values, 0.5*(own + nei).
+            const PolyMesh& pm = host_.polyMesh();
+            auto cells = [&](label f) {
+                return std::make_pair(static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(f)]),
+                                      static_cast<std::size_t>(pm.neighbour[static_cast<std::size_t>(f)]));
+            };
             if (const fv::volScalarField* s = scalarField(field)) {
                 nComponents = 1;
                 const std::vector<scalar> b = s->boundary().toHost();
-                for (label f : bf) out.push_back(static_cast<double>(b[static_cast<std::size_t>(f)]));
+                std::vector<scalar> c;
+                for (label f : zoneFaces_) {
+                    if (f >= nInt) {
+                        out.push_back(static_cast<double>(b[static_cast<std::size_t>(f - nInt)]));
+                        continue;
+                    }
+                    if (c.empty()) c = s->internalToHost();
+                    const auto [o, n] = cells(f);
+                    out.push_back(static_cast<double>(scalar(0.5) * (c[o] + c[n])));
+                }
             } else if (const fv::volVectorField* v = vectorField(field)) {
                 nComponents = 3;
                 const std::vector<Vec3> b = v->boundary().toHost();
-                for (label f : bf) {
-                    const Vec3& x = b[static_cast<std::size_t>(f)];
+                std::vector<Vec3> c;
+                for (label f : zoneFaces_) {
+                    Vec3 x;
+                    if (f >= nInt) {
+                        x = b[static_cast<std::size_t>(f - nInt)];
+                    } else {
+                        if (c.empty()) c = v->internalToHost();
+                        const auto [o, n] = cells(f);
+                        x = (c[o] + c[n]) * scalar(0.5);
+                    }
                     out.insert(out.end(), {x.x, x.y, x.z});
                 }
             }
