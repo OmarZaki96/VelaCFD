@@ -30,6 +30,9 @@
 # janaf mixtures, the cell-by-cell heat of formation and equivalence ratio,
 # and the fu.u and ft.b equations (ft.b = fu.u at ignition); also fu.u and
 # ft.b compared.
+# writeObjects: every case writes U every 3 steps (writeObjects, between
+# write times); the flame's U at 3e-05 is compared to OpenFOAM's, cells
+# and patch types (the conditions of the start-time file).
 # Must-fail control: the laminar run with the flame speed 0.40 m/s for 0.45.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 14 sourced rewrites the stored reference.
@@ -128,6 +131,7 @@ startFrom startTime; startTime 0; stopAt endTime; endTime $END; deltaT 1e-05;
 writeControl timeStep; writeInterval 6; purgeWrite 0;
 writeFormat ascii; writePrecision 17; writeCompression off;
 timeFormat general; timePrecision 6; runTimeModifiable false; adjustTimeStep no;
+functions { wo { type writeObjects; libs ("libutilityFunctionObjects.so"); objects (U); writeControl timeStep; writeInterval 3; } }
 END_OF_DICT
     } > "$c/system/controlDict"
     { header dictionary fvSchemes
@@ -487,6 +491,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
         { tail -n 20 "$WORK"/ref/log.*; echo "OpenFOAM failed"; exit 1; }
     for f in $NAMES; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$DATA/$f.gz"; done
+    mkdir -p "$DATA/writeObjects"; gzip -9 -n -c "$WORK/ref/3e-05/U" > "$DATA/writeObjects/U.gz"
     setUp "$WORK/refRas" ras
     (cd "$WORK/refRas" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
         { tail -n 20 "$WORK"/refRas/log.*; echo "OpenFOAM failed (ras)"; exit 1; }
@@ -511,7 +516,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
 fi
 
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
-for f in $NAMES; do [ -s "$DATA/$f.gz" ] || { echo "missing reference $DATA/$f.gz"; exit 1; }; done
+for f in $NAMES writeObjects/U; do [ -s "$DATA/$f.gz" ] || { echo "missing reference $DATA/$f.gz"; exit 1; }; done
 for f in $NAMES $RASNAMES; do [ -s "$DATA/ras/$f.gz" ] || { echo "missing reference $DATA/ras/$f.gz"; exit 1; }; done
 for f in $SNAMES; do [ -s "$DATA/strat/$f.gz" ] || { echo "missing reference $DATA/strat/$f.gz"; exit 1; }; done
 for d in kernel kernelRP; do
@@ -533,6 +538,15 @@ runVela "$WORK/flame"
 grep -q "OpenFOAM 14 XiFluid" "$WORK/flame/log.vela" || { echo "FAIL: not run as OpenFOAM 14 XiFluid"; fail=1; }
 # shellcheck disable=SC2086
 if python3 "$FIELDS" "$WORK/flame/$END" "$r" "$TOL" $NAMES; then echo "PASS flame"; else echo "FAIL flame"; fail=1; fi
+rw="$WORK/referenceWriteObjects"; rm -rf "$rw"; mkdir -p "$rw"
+gunzip -c "$DATA/writeObjects/U.gz" > "$rw/U"
+patchTypes() { sed -n '/^boundaryField/,$p' "$1" | grep -oE '^ *type +[A-Za-z]+;' | tr -s ' '; }
+if [ -f "$WORK/flame/3e-05/U" ] && python3 "$FIELDS" "$WORK/flame/3e-05" "$rw" "$TOL" U &&
+    [ "$(patchTypes "$WORK/flame/3e-05/U")" = "$(patchTypes "$rw/U")" ]; then
+    echo "PASS writeObjects (U between write times, with its patch types)"
+else
+    echo "FAIL writeObjects (U at 3e-05)"; fail=1
+fi
 
 rr="$WORK/referenceRas/$END"
 rm -rf "$WORK/referenceRas"; mkdir -p "$rr"
