@@ -232,8 +232,18 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
         s.kind = Interp::cubic;
     else if (t[i] == "interfaceCompression")
         s.kind = Interp::interfaceCompression;
-    else
-        bad("interpolation", entry);
+    else {
+        static const std::vector<std::string> known = {
+            "CoBlended",     "DEShybrid",      "LUST",      "MUSCL",         "Minmod",        "QUICK",
+            "SFCD",          "SuperBee",       "UMIST",     "cellCoBlended", "cubic",         "interfaceCompression",
+            "limitedLinear", "limitedLinearV", "linear",    "linearUpwind",  "linearUpwindV", "localBlended",
+            "midPoint",      "upwind",         "vanAlbada", "vanLeer",       "vanLeerV",      "limitedLinear01",
+            "vanLeer01",     "MUSCL01",        "Minmod01"};
+        const std::string near = io::closestNames(t[i], known);
+        throw std::runtime_error("unknown interpolation scheme '" + t[i] + "' in '" + entry + "'" +
+                                 (near.empty() ? std::string() : " (did you mean " + near + "?)") +
+                                 "; docs/numerics.md (Schemes) lists the supported schemes");
+    }
 
     if (s.bounded01 && (s.vectorLimiter || (s.kind != Interp::limitedLinear && s.kind != Interp::vanLeer &&
                                             s.kind != Interp::MUSCL && s.kind != Interp::Minmod)))
@@ -397,7 +407,11 @@ DdtScheme parseDdtScheme(const std::string& entry) {
         if (t.size() > 1) d.psi = toScalar(t[1], entry);
         if (d.psi < 0 || d.psi > 1) bad("ddt (CrankNicolson coefficient must be in [0, 1])", entry);
     } else {
-        bad("ddt", entry);
+        const std::string near =
+            io::closestNames(t[0], {"steadyState", "Euler", "backward", "localEuler", "CrankNicolson"});
+        throw std::runtime_error("unknown ddt scheme '" + t[0] + "'" +
+                                 (near.empty() ? std::string() : " (did you mean " + near + "?)") +
+                                 "; the ddt schemes are steadyState, Euler, backward, CrankNicolson and localEuler");
     }
     return d;
 }

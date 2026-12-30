@@ -246,6 +246,54 @@ std::string listText(const std::vector<double>& v, int nComponents) {
 
 void setInternalFieldFunction(InternalFieldFunction f) { internalFieldFunction() = std::move(f); }
 
+namespace {
+
+bool gCheckDimensions = false;
+
+struct KnownDims {
+    const char* name;
+    const char* what;
+    std::array<double, 7> dims[2];
+    int n;
+};
+
+// Fields whose dimensions are the same in every OpenFOAM solver (checked
+// against every tutorial of v1912, v2412, v2606, OpenFOAM 13 and 14).
+const KnownDims kKnownDims[] = {
+    {"U", "a velocity", {{0, 1, -1, 0, 0, 0, 0}}, 1},
+    {"p", "a pressure", {{0, 2, -2, 0, 0, 0, 0}, {1, -1, -2, 0, 0, 0, 0}}, 2},
+    {"p_rgh", "a pressure", {{0, 2, -2, 0, 0, 0, 0}, {1, -1, -2, 0, 0, 0, 0}}, 2},
+    {"k", "a turbulent kinetic energy", {{0, 2, -2, 0, 0, 0, 0}}, 1},
+    {"epsilon", "a dissipation rate", {{0, 2, -3, 0, 0, 0, 0}}, 1},
+    {"omega", "a specific dissipation rate", {{0, 0, -1, 0, 0, 0, 0}}, 1},
+    {"nut", "a kinematic viscosity", {{0, 2, -1, 0, 0, 0, 0}}, 1},
+    {"nuTilda", "a kinematic viscosity", {{0, 2, -1, 0, 0, 0, 0}}, 1},
+};
+
+std::string dimsText(const std::array<double, 7>& e) {
+    DimensionSet d;
+    d.exponents = e;
+    return d.toString();
+}
+
+}  // namespace
+
+void setSolverDimensionChecks(bool on) { gCheckDimensions = on; }
+
+void checkWellKnownDimensions(const FieldData& f, const std::string& where) {
+    if (!gCheckDimensions || f.className.rfind("vol", 0) != 0) return;
+    for (const KnownDims& k : kKnownDims) {
+        if (f.name != k.name) continue;
+        for (int i = 0; i < k.n; ++i)
+            if (f.dimensions.exponents == k.dims[i]) return;
+        std::string expected = dimsText(k.dims[0]);
+        if (k.n == 2) expected += " (kinematic, divided by density) or " + dimsText(k.dims[1]) + " (Pa)";
+        throw ParseError(where + ": dimensions " + f.dimensions.toString() + " are not those of " + f.name + ", " +
+                         k.what + ": write " + expected +
+                         " [kg m s K mol A cd] (OpenFOAM stops on this too, when it combines the fields)");
+    }
+}
+
 FieldData readField(const std::string& path, const std::vector<PatchInfo>* patches,
                     const std::vector<label>* patchSizes, long long nValues, const ParseOptions& opts) {
     FileHeader h;
@@ -266,7 +314,21 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
     if (f.nComponents == 0) throw ParseError(path + ": unsupported field class '" + h.className + "'");
 
     const std::string ctx = d.sourceName();
-    if (d.found("dimensions")) f.dimensions = d.get<DimensionSet>("dimensions");
+    if (gCheckDimensions && !internalOnly && h.className.rfind("vol", 0) == 0) {
+        // U written as a scalar field, or p as a vector one: say so before
+        // the values fail to read.
+        const bool vectorName = f.name == "U";
+        const bool scalarName = f.name == "p" || f.name == "p_rgh" || f.name == "k" || f.name == "epsilon" ||
+                                f.name == "omega" || f.name == "nut" || f.name == "nuTilda";
+        if ((vectorName && f.nComponents != 3) || (scalarName && f.nComponents != 1))
+            throw ParseError(ctx + ": class " + h.className + ", but " + f.name + " is a " +
+                             (vectorName ? "vector" : "scalar") + " field: write class " +
+                             (vectorName ? "volVectorField" : "volScalarField") + " in the FoamFile header");
+    }
+    if (d.found("dimensions")) {
+        f.dimensions = d.get<DimensionSet>("dimensions");
+        if (!internalOnly) checkWellKnownDimensions(f, ctx);
+    }
     if (internalOnly) {
         // A DimensionedField (e.g. the mesh's V0): its values, no boundary.
         TokenStream ts(d.lookupStream("value"), ctx + ": value");

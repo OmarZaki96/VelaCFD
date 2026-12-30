@@ -29,6 +29,7 @@
 #include "vela/core/memory.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/io/case.hpp"
+#include "vela/io/field_io.hpp"
 #include "vela/io/file_handler.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
@@ -222,13 +223,17 @@ inline bool startParallel(int& argc, char**& argv, const char* name, const Optio
     if (!started) {
         std::cerr << "--> VelaCFD FATAL ERROR (" << name
                   << "):\nunsupported [parallel]: this VelaCFD was built without MPI (VELA_ENABLE_MPI); rebuild with "
-                     "an MPI library installed, or run the reconstructed case without -parallel"
+                     "an MPI library installed (the Windows package has no MPI: use the Linux package under WSL 2), "
+                     "or run the reconstructed case without -parallel"
                   << (o.world.empty() ? "" : " (and without -world)") << "\n";
         return false;
     }
     if (parallel::active() || parallel::multiWorld()) {
         mem::selectDevice(parallel::localRank());
         mem::shareHostThreads(parallel::localSize());
+        if (parallel::localRank() == 0)
+            if (const std::string w = mem::hostThreadsWarning(parallel::localSize()); !w.empty())
+                std::cerr << "--> VelaCFD warning: " << w << "\n";
     }
     if (parallel::active()) exchangeLine() = parallel::initDeviceComm();
     if (parallel::active() && !parallel::master()) {
@@ -391,6 +396,7 @@ int solverMain(int argc, char** argv, const char* name, const char* description)
         return 0;
     }
     if (!startParallel(argc, argv, name, o)) return 2;
+    io::setSolverDimensionChecks(true);
     printBanner(std::cout, name, o.caseDir);
     return runSolver<Solver>(o, name);
 }

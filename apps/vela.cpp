@@ -558,10 +558,10 @@ void printList(const char* title, const std::vector<std::string>& items) {
 void printHelp() {
     std::cout
         << "Usage: vela [options]\n\n"
-           "Runs an OpenFOAM case on the GPU with the VelaCFD solver that matches `application` in\n"
-           "system/controlDict. Settings VelaCFD does not apply exactly are reported as notices\n"
-           "(ignored, approximated, defaulted, unread); anything that would change the answer stops\n"
-           "the run with an \"unsupported [...]\" error.\n\nOptions:\n"
+           "Runs an OpenFOAM case (on the GPU, or on the CPU in a CPU build) with the VelaCFD solver\n"
+           "that matches `application` in system/controlDict. Settings VelaCFD does not apply\n"
+           "exactly are reported as notices (ignored, approximated, defaulted, unread); anything\n"
+           "that would change the answer stops the run with an \"unsupported [...]\" error.\n\nOptions:\n"
         << apps::commonUsage() << "  -solver <name>   run as this OpenFOAM application instead of controlDict's\n\n"
         << "Utilities (vela <utility> -help for their options):\n"
         << "  ensemble         run many cases at once in one process (one GPU), each with its own log\n"
@@ -1789,6 +1789,7 @@ int main(int argc, char** argv) {
         if (!apps::parseOptions(pargc, pargv, "vela", true, po)) return 1;
         if (!apps::startParallel(pargc, pargv, "vela", po)) return 2;
         io::setNonConformalAsAMI(true);
+        io::setSolverDimensionChecks(true);
         return runCase(po, std::cout);
     }
     if (argc > 1 && std::string(argv[1]) == "refinementLevel")
@@ -2214,5 +2215,6 @@ int main(int argc, char** argv) {
     }
     if (!apps::startParallel(argc, argv, "vela", o)) return 2;
     io::setNonConformalAsAMI(true);
+    io::setSolverDimensionChecks(true);
     return runCase(o, std::cout);
 }

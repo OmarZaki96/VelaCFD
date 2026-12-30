@@ -590,12 +590,14 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
         };
         if (s == "-case")
             a.caseDir = value();
-        else if (s == "-region" && (io::foundationDialect() || io::esiVersion() >= 2412)) {
+        // (v1912 has both region options too, with v2412's rules: a region's
+        // own system/<region>/decomposeParDict, regions of regionProperties.)
+        else if (s == "-region") {
             a.region = value();
             a.regionOption = true;
         } else if (s == "-vela-region")
             a.region = value();
-        else if (s == "-allRegions" && (io::foundationDialect() || io::esiVersion() >= 2412))
+        else if (s == "-allRegions")
             a.allRegions = true;
         else if (s == "-vela-root-uniform")
             a.rootUniform = true;
@@ -3127,7 +3129,94 @@ void copyStartTimeToProcessors(const std::string& caseDir) {
     }
 }
 
+// OpenFOAM v1912 decomposePar reads the mesh's patches: a mapped patch adds
+// its "mappedPatch" group (mappedWall "wall" first), and the groups are
+// written back as a sized word list ("(coupleGroup)" -> "1(coupleGroup)").
+void v1912ReadGroups(io::MeshExtras& extras) {
+    for (io::PatchInfo& pi : extras.patches) {
+        const io::Entry* g = pi.dict.findEntry("inGroups");
+        const bool mapped = pi.type == "mappedWall" || pi.type == "mappedPatch";
+        if (!g && !mapped) continue;
+        std::vector<std::string> groups;
+        if (g) {
+            if (!g->isStream()) continue;
+            for (const io::Token& t : g->stream()) {
+                if (t.isWord() && t.text.find('(') != std::string::npos) {
+                    const auto open = t.text.find('('), close = t.text.rfind(')');
+                    if (close == std::string::npos || close < open) return;
+                    std::istringstream is(t.text.substr(open + 1, close - open - 1));
+                    for (std::string w; is >> w;) groups.push_back(w);
+                } else if (t.isWord()) {
+                    groups.push_back(t.text);
+                } else if (!t.isLabel() && !t.isPunct('(') && !t.isPunct(')')) {
+                    groups.clear();
+                    g = nullptr;
+                    break;
+                }
+            }
+            if (!g) continue;
+        }
+        std::vector<std::string> add;
+        if (pi.type == "wall" || pi.type == "mappedWall") add.push_back("wall");
+        if (mapped) add.push_back("mappedPatch");
+        for (const std::string& x : add)
+            if (std::find(groups.begin(), groups.end(), x) == groups.end()) groups.push_back(x);
+        if (groups.empty()) continue;
+        std::string text = std::to_string(groups.size()) + "(";
+        for (std::size_t i = 0; i < groups.size(); ++i) text += (i ? " " : "") + groups[i];
+        pi.dict.setText("inGroups", text + ")");
+    }
+}
+
+// OpenFOAM v1912 decomposePar/reconstructPar -allRegions: the regions of
+// regionProperties one after the other, each pass's log after a
+// "Decomposing mesh <region>" line (reconstructPar: "Reconstructing").
+int allRegions1912(const std::vector<std::string>& argv, bool decompose) {
+    std::string caseDir = ".";
+    for (std::size_t i = 0; i + 1 < argv.size(); ++i)
+        if (argv[i] == "-case") caseDir = argv[i + 1];
+    const char* tool = decompose ? "decomposePar" : "reconstructPar";
+    const std::vector<std::string> names = regionPropertiesNames(caseDir, tool);
+    std::cout << "Create time\n\n" << (decompose ? "Decomposing" : "Reconstructing")
+              << " all regions in regionProperties\n    " << names.size() << "(";
+    for (std::size_t r = 0; r < names.size(); ++r) std::cout << (r ? " " : "") << names[r];
+    std::cout << ")\n\n";
+    for (const std::string& name : names) {
+        std::vector<std::string> args;
+        for (const std::string& x : argv)
+            if (x != "-allRegions") args.push_back(x);
+        args.push_back("-vela-region");
+        args.push_back(name);
+        if (!decompose && name == names.front()) args.push_back("-vela-root-uniform");
+        std::ostringstream buf;
+        std::streambuf* old = std::cout.rdbuf(buf.rdbuf());
+        int rc = 0;
+        try {
+            rc = decompose ? runDecomposeParWith(args, nullptr) : runReconstructParWith(args, nullptr);
+        } catch (...) {
+            std::cout.rdbuf(old);
+            throw;
+        }
+        std::cout.rdbuf(old);
+        std::string out = buf.str();
+        if (rc != 0) {
+            std::cout << out;
+            return rc;
+        }
+        const std::string tail = "End\n";
+        const std::size_t e = out.rfind(tail);
+        if (e != std::string::npos) out.erase(e);
+        std::cout << "\n\n" << (decompose ? "Decomposing mesh " : "Reconstructing mesh ") << name << "\n\n" << out;
+    }
+    std::cout << "End\n\n";
+    return 0;
+}
+
 int decomposeAllRegions(const std::vector<std::string>& argv, const Args& a) {
+    if (!io::foundationDialect() && io::esiVersion() < 2412) {
+        if (a.copyZero || a.cellProc) io::refuse("decomposePar", "-allRegions with -copyZero or -cellProc");
+        return allRegions1912(argv, true);
+    }
     if (!io::foundationDialect()) {
         if (a.copyZero || a.cellProc) io::refuse("decomposePar", "-allRegions with -copyZero or -cellProc");
         return decomposeAllRegions2412(argv);
@@ -3197,6 +3286,7 @@ int reconstructAllRegions2412(const std::vector<std::string>& argv) {
 
 int reconstructAllRegions(const std::vector<std::string>& argv, const Args& a) {
     if (a.rm || a.noFields) io::refuse("reconstructPar", "-allRegions with -rm or -noFields");
+    if (!io::foundationDialect() && io::esiVersion() < 2412) return allRegions1912(argv, false);
     if (!io::foundationDialect() && !a.newTimes) return reconstructAllRegions2412(argv);
     if (!a.newTimes) return runRegionPasses(argv, a, false);
     // A time is new when the case had none before the run: OpenFOAM 13
@@ -3595,7 +3685,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         // (OpenFOAM v2412: a region's dictionary is system/<region>/decomposeParDict.)
         const std::string dictPath =
             !a.dict.empty() ? a.dict
-            : (!a.region.empty() && !io::foundationDialect() && !hooks && io::esiVersion() >= 2412)
+            : (!a.region.empty() && !io::foundationDialect() && !hooks)
                 ? (root / "system" / rdir / "decomposeParDict").string()
                 : (root / "system/decomposeParDict").string();
         io::Dictionary dict = io::readDictionary(dictPath);
@@ -3606,9 +3696,12 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         // there first) and the number of domains the method splits into
         // (1 to numberOfSubdomains; the mesh still gets every processor).
         int methodDomains = nProcs;
-        if (!a.region.empty() && !io::foundationDialect() && !hooks && io::esiVersion() >= 2412)
+        bool regionEntry = false;
+        // (v1912 too.)
+        if (!a.region.empty() && !io::foundationDialect() && !hooks)
             if (const io::Dictionary* rs = dict.findDict("regions"))
                 if (const io::Dictionary* rp = rs->findDict(a.region)) {
+                    regionEntry = true;
                     const io::Dictionary r(*rp);
                     std::string m = dict.getOrDefault<std::string>("method", "");
                     r.readIfPresent("method", m);
@@ -3737,7 +3830,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                         fs::remove_all(e.path(), ec);
                 }
             }
-        } else if (fs::exists(root / "processor0", ec) || io::fileHandler::hasCollated(a.caseDir)) {
+        } else if ((fs::exists(root / "processor0", ec) || io::fileHandler::hasCollated(a.caseDir)) &&
+                   a.region.empty()) {
+            // (v1912 as v2412: a region decomposes over existing processor
+            // directories.)
             if (!a.force) {
                 throw std::runtime_error(
                     "Case is already decomposed with processor directories; use -force to "
@@ -3827,6 +3923,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         }
         const PolyMesh mesh = [&] {
             PolyMesh m = io::readPolyMesh(io::polyMeshDir(a.caseDir, a.region), &extras);
+            if (!io::foundationDialect() && io::esiVersion() < 2412 && !hooks) v1912ReadGroups(extras);
             if (!pointsInstance.empty()) {
                 std::vector<Vec3> moved =
                     io::readPoints((root / pointsInstance / rdir / "polyMesh" / "points").string());
@@ -4052,7 +4149,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                         }
                 }
             } else if (!esi24) {
-                std::cout << "Selecting decompositionMethod " << method << " [" << nProcs << "]\n\n";
+                // (v1912: the region's domains, and the region named.)
+                std::cout << "Selecting decompositionMethod " << method << " [" << methodDomains << "]"
+                          << (regionEntry ? " (region " + a.region + ")" : std::string())
+                          << "\n\n";
             }
             if (method == "scotch" && !(!io::foundationDialect() && io::esiVersion() >= 2412)) {
                 std::cout << "Note: approximated [method scotch]: the split is balanced and valid but not the cells "
@@ -4769,9 +4869,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     if (!io::foundationDialect()) {
                         evaluateFixedFluxPressure(f, original, mesh, procs, opts, procGeometry);
                     }
-                    // genericPatchField (v2412) writes its other entries as
-                    // primitiveEntry does: every token separated by a space.
-                    if (esi24)
+                    // genericPatchField (v2412, v1912) writes its other entries
+                    // as primitiveEntry does: every token separated by a space.
+                    if (!io::foundationDialect() && !hooks)
                         for (io::PatchFieldData& pd : f.patches)
                             if (libraryPatchType(cls, pd.type, libNames) == LibraryPatchType::generic)
                                 spaceGenericEntries(pd, opts);
@@ -7238,13 +7338,13 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             }
             if (!esi24r) {
                 // DimensionedFields (vol<Type>Field::Internal): the cell values.
-                for (const auto& [name, cls] : internalFieldsIn(p0 / t)) {
+                for (const auto& [name, cls] : internalFieldsIn(p0 / t / rdir)) {
                     if (!a.fields.empty() && std::find(a.fields.begin(), a.fields.end(), name) == a.fields.end())
                         continue;
                     io::FieldData out;
                     for (int p = 0; p < nProcs; ++p) {
                         const Proc& pr = procAtTime(p, t);
-                        const std::string path = (procDir(p) / t / name).string();
+                        const std::string path = (procDir(p) / t / rdir / name).string();
                         if (pr.mesh.nCells == 0 && !io::fileExists(path)) continue;
                         if (!io::fileExists(path)) throw std::runtime_error("missing " + path);
                         const io::FieldData f = io::readField(path, nullptr, nullptr, pr.mesh.nCells);
@@ -7262,6 +7362,10 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     io::writeField((tdir / name).string(), out, t, opts);
                 }
                 reconstructClouds();
+                // (v1912 -region, and the first region of -allRegions, also
+                // copy the time's own uniform directory.)
+                if (!rdir.empty() && (a.regionOption || a.rootUniform) && fs::is_directory(p0 / t / "uniform", ec))
+                    copyDir(p0 / t / "uniform", root / t / "uniform");
             }
             if (esi24r) {
                 if (!lastClass.empty()) std::cout << "\n";

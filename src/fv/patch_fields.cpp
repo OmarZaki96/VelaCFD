@@ -939,7 +939,29 @@ public:
 }  // namespace
 
 template <class T>
-std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& specIn) {
+std::unique_ptr<PatchField<T>> makePatchFieldImpl(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& specIn);
+
+// Errors in a patch entry name the field file and the patch, as OpenFOAM's
+// "0/U/boundaryField/outlet" does.
+template <class T>
+std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec) {
+    try {
+        return makePatchFieldImpl(ctx, patchi, spec);
+    } catch (const io::UnsupportedError&) {
+        throw;
+    } catch (const std::runtime_error& e) {
+        const std::string what = e.what();
+        const std::string file = spec.dict ? spec.dict->sourceName() : std::string();
+        if (file.empty() || what.find(file) != std::string::npos) throw;
+        const std::string& pn = ctx.patches().at(patchi).name;
+        std::string msg = what;
+        if (msg.rfind("patch " + pn + ": ", 0) == 0) msg = msg.substr(pn.size() + 8);
+        throw std::runtime_error(file + ": boundaryField/" + pn + ": " + msg);
+    }
+}
+
+template <class T>
+std::unique_ptr<PatchField<T>> makePatchFieldImpl(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& specIn) {
     using M = MixedPatchField<T>;
     using K = typename M::Kind;
     PatchFieldSpec<T> spec = specIn;
@@ -1821,10 +1843,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "variableHeightFlowRateInletVelocity" || t == "outletPhaseMeanVelocity")
             wrongRank<T>(t, p, "vector");
     }
-    std::string list;
-    for (const auto& n : supportedPatchFieldTypes()) list += "\n    " + n;
-    throw std::runtime_error("Unsupported boundary condition type '" + t + "' on patch " + p.name +
-                             ". Supported types:" + list);
+    std::vector<std::string> names;
+    for (const auto& n : supportedPatchFieldTypes()) names.push_back(n);
+    const std::string near = io::closestNames(t, names);
+    throw std::runtime_error("unsupported boundary condition type '" + t + "' on patch " + p.name +
+                             (near.empty() ? std::string() : " (did you mean " + near + "?)") +
+                             "; docs/numerics.md (Boundary conditions) lists the supported types");
 }
 
 #define VELA_INSTANTIATE_PATCH(T)                                                                   \

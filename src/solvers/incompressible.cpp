@@ -180,7 +180,8 @@ void RunTime::increment() {
             writeTimeIndex_ = wIndex;
         }
     } else {
-        throw std::runtime_error("controlDict: writeControl " + wc + " is not supported");
+        throw std::runtime_error("system/controlDict: writeControl " + wc +
+                                 " is not supported (timeStep, runTime and adjustableRunTime are)");
     }
     // OpenFOAM Time::operator++: controlDict stopAt other than endTime ends
     // the run at this step (writeNow also writes it; nextWrite at the next
@@ -1253,7 +1254,7 @@ void IncompressibleSolver::logTimingSummary() {
     mem::synchronize();
     const double loop = std::chrono::duration<double>(std::chrono::steady_clock::now() - loopStart_).count();
     const double iter = loop - writeSeconds_;
-    log_ << "Timing (wall clock): setup " << fmt("%.3g", setupSeconds_) << " s (reading the case, device upload), "
+    log_ << "Timing (wall clock): setup " << fmt("%.3g", setupSeconds_) << " s (reading the case, and the upload to the GPU in a GPU build), "
          << nIterations_ << (algorithm_ == "SIMPLE" ? " iterations " : " time steps ") << fmt("%.4g", iter) << " s ("
          << fmt("%.4g", nIterations_ > 0 ? iter / static_cast<double>(nIterations_) : 0.0) << " s each), writing "
          << fmt("%.3g", writeSeconds_) << " s\n";

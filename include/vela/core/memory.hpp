@@ -42,6 +42,10 @@ std::size_t deviceMemoryBytes();
 // Oversubscribed OpenMP threads make the processes' halo exchanges wait on
 // each other's spinning threads.
 void shareHostThreads(int processesOnNode);
+// A warning when the processes on this node and their OpenMP threads add up
+// to more than its cores (more processes than cores, or OMP_NUM_THREADS set
+// too high); empty otherwise. Results do not change, only the speed.
+std::string hostThreadsWarning(int processesOnNode);
 
 // Memory report (VELA_MEM_REPORT=1): backend allocations are counted by
 // owner, the innermost MemOwner scope of the allocating thread ("other"

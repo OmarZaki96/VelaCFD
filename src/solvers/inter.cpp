@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <iostream>
 #include <optional>
 #include <ostream>
 #include <sstream>
@@ -2342,6 +2343,19 @@ int InterSolver::run() {
             alphaCourantNumber(am, ac);
             log_ << "Interface Courant Number mean: " << num(am) << " max: " << num(ac) << "\n";
             logAlphaCourantExtras();
+            // OpenFOAM runs on at any interface Courant number; say once when
+            // a fixed time step makes it far larger than the explicit
+            // interface advection is meant for (results do not change).
+            static bool warned = false;
+            if (!warned && ac > 5 && !case_.control().dict.getOrDefault<bool>("adjustTimeStep", false) &&
+                parallel::master()) {
+                warned = true;
+                std::cerr << "--> VelaCFD warning: the interface Courant number is " << num(ac)
+                          << " with a fixed time step (system/controlDict: adjustTimeStep no); the interface "
+                             "advection is explicit and meant for about 1 or less, so the interface may smear or "
+                             "the volume fraction go unbounded. Use adjustTimeStep yes with maxAlphaCo 1, or a "
+                             "smaller deltaT\n";
+            }
         }
         setDeltaT(false, co, ac);
         time_->increment();

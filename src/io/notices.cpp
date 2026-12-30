@@ -3,6 +3,7 @@
 #include "vela/io/notices.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <functional>
 #include <iostream>
@@ -211,11 +212,32 @@ std::size_t editDistance(const std::string& a, const std::string& b) {
     }
     return row[b.size()];
 }
+std::string lowerCase(std::string x) {
+    for (char& ch : x) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return x;
+}
 std::string parentOf(const std::string& path) {
     const std::size_t s = path.rfind('/');
     return s == std::string::npos ? std::string() : path.substr(0, s);
 }
 }  // namespace
+
+std::string closestNames(const std::string& name, const std::vector<std::string>& candidates, std::size_t max) {
+    const std::string ln = lowerCase(name);
+    std::vector<std::pair<std::size_t, std::string>> near;
+    for (const auto& c : candidates) {
+        const std::string lc = lowerCase(c);
+        if (lc == ln) continue;
+        if (ln.size() >= 3 && lc.find(ln) != std::string::npos)
+            near.emplace_back(0, c);
+        else if (const std::size_t d = editDistance(ln, lc); d <= std::max<std::size_t>(2, name.size() / 3))
+            near.emplace_back(d, c);
+    }
+    std::stable_sort(near.begin(), near.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+    std::string out;
+    for (std::size_t k = 0; k < near.size() && k < max; ++k) out += (k ? ", " : "") + near[k].second;
+    return out;
+}
 
 void Notices::scanUnread() {
     for (const auto& w : watched_) {
@@ -255,7 +277,7 @@ std::size_t Notices::print(std::ostream& os, bool all) {
             continue;
         }
         os << "--> VelaCFD notice [" << noticeKindName(x.kind) << "] " << x.file << (x.file.empty() ? "" : ": ")
-           << x.key << ": " << x.message << "\n";
+           << x.key << (x.key.empty() ? "" : ": ") << x.message << "\n";
         ++n;
     }
     if (hiddenDefaults + hiddenQuiet > 0) {
@@ -544,10 +566,10 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         if (!hasMesh)
             refuse("decomposedCase",
                    "the case exists only in decomposed form (processor* directories); run it with "
-                   "mpirun -np <n> vela -parallel, or reconstructPar -constant first to run on one GPU");
+                   "mpirun -np <n> vela -parallel, or reconstructPar -constant first to run it as one process");
         notices().ignored((c / "processor0").string(), "processor*",
-                          "decomposed data is not read without -parallel; the case runs on the reconstructed mesh on "
-                          "one GPU");
+                          "decomposed data is not read without -parallel; the case runs on the reconstructed mesh as "
+                          "one process");
     }
 
     // Function objects are read (and unknown types reported) by

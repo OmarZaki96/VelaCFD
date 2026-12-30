@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -656,11 +657,12 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
         }
         if (!fo) {
             markAllUsed(d);
-            std::string avail;
-            for (const auto& t : availableTypes()) avail += (avail.empty() ? "" : ", ") + t;
-            io::notices().ignored(
-                file, "functions/" + name,
-                "function object type " + type + " is not implemented and is not run (implemented: " + avail + ")");
+            // The implemented types closest to the name, not all ~180.
+            const std::string avail = io::closestNames(type, availableTypes());
+            io::notices().ignored(file, "functions/" + name,
+                                  "function object type " + type + " is not implemented and is not run (" +
+                                      (avail.empty() ? std::string() : "closest: " + avail + "; ") +
+                                      "docs/function-objects.md lists the implemented types)");
             continue;
         }
         auto item = std::make_unique<Item>();

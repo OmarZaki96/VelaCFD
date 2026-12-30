@@ -134,7 +134,11 @@ std::unique_ptr<Preconditioner> makePreconditioner(const SolverControls& c, cons
         return std::make_unique<SequentialDILUPreconditioner>(p == "sequentialDIC");
     if (p == "GAMG") return std::make_unique<GAMGPreconditioner>(c);
     (void)A;
-    throw std::invalid_argument("Unknown preconditioner: " + p);
+    const std::string near = io::closestNames(p, {"none", "diagonal", "DIC", "DILU", "FDIC", "GAMG"});
+    throw std::invalid_argument((c.noticeFile.empty() ? std::string() : c.noticeFile + ": " + c.noticeKey + ": ") +
+                                "unknown preconditioner '" + p + "'" +
+                                (near.empty() ? std::string() : " (did you mean " + near + "?)") +
+                                "; the preconditioners are none, diagonal, DIC, DILU, FDIC and GAMG");
 }
 
 namespace {
@@ -149,7 +153,11 @@ std::unique_ptr<LinearSolver> makeOneSolver(const SolverControls& c) {
         if (c.krylovAcceleration) return std::make_unique<GAMGKrylovSolver>(c);
         return std::make_unique<GAMGSolver>(c);
     }
-    throw std::invalid_argument("Unknown linear solver: " + s);
+    const std::string near = io::closestNames(s, {"PCG", "PBiCGStab", "PBiCG", "smoothSolver", "GAMG", "PPCG", "PPCR"});
+    throw std::invalid_argument((c.noticeFile.empty() ? std::string() : c.noticeFile + ": " + c.noticeKey + ": ") +
+                                "unknown linear solver '" + s + "'" +
+                                (near.empty() ? std::string() : " (did you mean " + near + "?)") +
+                                "; the solvers are PCG, PBiCGStab, PBiCG, smoothSolver and GAMG");
 }
 }  // namespace
 

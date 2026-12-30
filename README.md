@@ -60,8 +60,8 @@ vela -help                # supported applications, models, boundary conditions,
 ```
 
 `vela` picks the solver from `application` in `system/controlDict`
-(`velaSimple`, `velaPimple` and the other `vela*` executables remain as
-direct entry points). Anything in the case that
+(a source build also has `velaSimple`, `velaPimple` and the other `vela*`
+executables as direct entry points; the packages install only `vela`). Anything in the case that
 VelaCFD does not apply exactly as OpenFOAM would is reported at start-up as
 *ignored*, *approximated* or *unread* (often a misspelt keyword), and
 anything that would change the answer stops the run with a named

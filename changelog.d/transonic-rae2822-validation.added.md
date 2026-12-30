@@ -1,0 +1,1 @@
+- Transonic aerofoil validation (RAE 2822 case 9 against AGARD AR-138 measurements, three meshes, rhoSimpleFoam transonic and rhoPimpleFoam local time stepping against OpenFOAM), with the settings that work, in docs/transonic-validation.md, and a gate on VelaCFD's own C-grid generator (tests/solvers/rae2822_mesh.py).

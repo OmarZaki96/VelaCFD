@@ -85,6 +85,12 @@ using InternalFieldFunction = std::function<void(const std::string& path, const 
                                                  const std::string& patch, std::vector<double>& values)>;
 void setInternalFieldFunction(InternalFieldFunction f);
 
+// Solvers (not utilities, which OpenFOAM lets copy any field) stop on a
+// field whose dimensions are not those that every OpenFOAM solver gives it:
+// U, p, p_rgh, k, epsilon, omega, nut, nuTilda.
+void setSolverDimensionChecks(bool on);
+void checkWellKnownDimensions(const FieldData& f, const std::string& where);
+
 // Read a field file. If `patches` is given, boundary entries are resolved
 // for every mesh patch in the same order (exact name, then patch groups /
 // constraint type, then regex keys) and checked against `patchSizes`

@@ -3600,3 +3600,17 @@ title = "OpenFOAM 13/14 Spalart-Allmaras nut update (fv1 of the nuTilda before i
 shard = "heat-b"
 script = "tests/solvers/of14_spalart_allmaras_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "transonicRae2822"
+title = "Transonic aerofoil RAE 2822 case 9 (rhoSimpleFoam transonic, rhoPimpleFoam local time stepping, k-omega SST, freestream far field) on VelaCFD's own C-grid against OpenFOAM"
+shard = "compressible-2"
+script = "tests/solvers/transonic_rae2822_validation.sh"
+estimate = 90
+
+[[gate]]
+name = "userCaseMistakes"
+title = "Mistakes in a user's own case stop with a message naming the file and what to change (wrong U and nu dimensions, negative nu, misspelt scheme, turbulence model and linear solver with the closest names, patch without value, 4 processor directories on 2 processes); a leftover momentumTransport is not read in a v2412-style case"
+shard = "solvers-1"
+script = "tests/io/user_case_mistakes_validation.sh"
+estimate = 1
