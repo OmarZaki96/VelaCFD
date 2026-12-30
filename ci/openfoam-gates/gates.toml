@@ -2469,7 +2469,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationTutorialForms"
-title = "OpenFOAM 13 tutorial forms (mover dynamicMeshDict, contactAngle, Courant-number alpha sub-cycles, MRFnoSlip, zonesGenerator) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 tutorial forms (mover dynamicMeshDict, contactAngle, Courant-number alpha sub-cycles, MRFnoSlip, zonesGenerator) against stored OpenFOAM 13 results, and an MRF restart on 2 processors"
 shard = "heat-b"
 script = "tests/io/foundation_tutorial_forms_validation.sh"
 estimate = 1
