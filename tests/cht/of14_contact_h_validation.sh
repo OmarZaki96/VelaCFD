@@ -16,7 +16,12 @@
 #            sub-dictionary (14 reads <model>, then <model>Coeffs, then RAS)
 #   refM1:   kOmegaSST { betaStar 0.12; } (OpenFOAM 14 <model> sub-dictionary)
 #   refM3:   betaStar 0.12 in the RAS dictionary itself (optionalSubDict)
-# Must-fail controls: betaStar 0.121; the <model> sub-dictionary under a 13 banner; h uniform 801; bare layers under an OpenFOAM 13 banner
+#   refBwdRestart:  backward fluid restarted from OpenFOAM 14's 0.05 files
+#            (U_0, phi_0, ... are the first step's old-old levels)
+#   refSteady:      every region steady (PIMPLE in SIMPLE mode)
+#   refSteadyFluid: steady fluid, Euler solid (the solid keeps its ddt)
+# Must-fail controls: restart without the _0 files; solid steady against
+# refSteadyFluid; betaStar 0.121; the <model> sub-dictionary under a 13 banner; h uniform 801; bare layers under an OpenFOAM 13 banner
 # (coupled and external); external kappaLayers 0.051.
 set -eo pipefail
 
@@ -275,6 +280,51 @@ restart c10
 rm "$WORK/c10/0.05/fluid/qr"
 run c10
 if compare c10 refQrRestart > /dev/null; then echo "control passed: the gate cannot see qr"; exit 1; fi
+echo "  must-fail control: detected (as required)"
+
+ddt() {  # name region scheme
+    sed -i "s/ddtSchemes { default [A-Za-z]*; }/ddtSchemes { default $3; }/" "$WORK/$1/system/$2/fvSchemes"
+}
+steady() {  # name: steady fluid with relaxed equations (PIMPLE in SIMPLE mode)
+    ddt "$1" fluid steadyState
+    sed -i 's/relaxationFactors { equations { ".\*" 1; } }/relaxationFactors { equations { ".*" 0.7; } fields { p_rgh 0.3; } }/' \
+        "$WORK/$1/system/fluid/fvSolution"
+    printf '\nrelaxationFactors { equations { ".*" 0.9; } }\n' >> "$WORK/$1/system/solid/fvSolution"
+}
+bwdRestart() {  # name: backward fluid from OpenFOAM 14's 0.05 files of a backward run (U_0, phi_0, ...)
+    fresh "$1"
+    ddt "$1" fluid backward
+    rm -rf "${WORK:?}/$1/0"
+    tar xzf "$DATA/backward/start0.05.tgz" -C "$WORK/$1"
+    sed -i 's/^startFrom .*/startFrom latestTime;/' "$WORK/$1/system/controlDict"
+}
+echo "== restart with a backward fluid (the restart's U_0, phi_0, ... are the old levels)"
+bwdRestart bwd
+run bwd
+compare bwd refBwdRestart
+
+echo "== must-fail control: the restart without its _0 files"
+bwdRestart c11
+rm "$WORK/c11/0.05/fluid/"*_0
+run c11
+if compare c11 refBwdRestart > /dev/null; then echo "control passed: the gate cannot see U_0"; exit 1; fi
+echo "  must-fail control: detected (as required)"
+
+echo "== steady regions with intersection-mapped walls (VelaCFD stopped at start-up)"
+fresh st
+steady st
+ddt st solid steadyState
+run st
+compare st refSteady
+
+echo "== steady fluid, transient (Euler) solid: each module takes its own ddtSchemes"
+fresh stE
+steady stE
+run stE
+compare stE refSteadyFluid
+
+echo "== must-fail control: the solid steady too"
+if compare st refSteadyFluid > /dev/null; then echo "control passed: the gate cannot see the solid's ddt"; exit 1; fi
 echo "  must-fail control: detected (as required)"
 
 echo "== deterministic"

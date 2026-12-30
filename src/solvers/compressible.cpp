@@ -832,7 +832,18 @@ DdtCoeffs CompressibleSolver::ddtCoeffs(const std::string& term, const void* vf,
         k.c00 = dt * dt / (dt0 * (dt + dt0));
         k.c0 = k.c + k.c00;
     }
-    if (ti < 2 && (fieldSeen || std::find(bwSeen13_.begin(), bwSeen13_.end(), vf) != bwSeen13_.end())) {
+    // A field read with its <field>_0 has both levels on the run's first
+    // step, also where the start has no time index (a decomposed case's
+    // processor directories have no uniform/time): Time's deltaT0.
+    const bool readOld = ti < 2 && ti == time_->startTimeIndex() + 1 &&
+                         std::find(restartRead13_.begin(), restartRead13_.end(), vf) != restartRead13_.end();
+    if (readOld) {
+        const scalar dt = static_cast<scalar>(time_->deltaT());
+        const scalar dt0 = static_cast<scalar>(time_->deltaT0());
+        k.c = 1 + dt / (dt + dt0);
+        k.c00 = dt * dt / (dt0 * (dt + dt0));
+        k.c0 = k.c + k.c00;
+    } else if (ti < 2 && (fieldSeen || std::find(bwSeen13_.begin(), bwSeen13_.end(), vf) != bwSeen13_.end())) {
         // The field has its old-old level (a copy of the old one): backward
         // with Time's deltaT0, the step's deltaT on the first step.
         const scalar dt = static_cast<scalar>(time_->deltaT());
@@ -1097,7 +1108,9 @@ void CompressibleSolver::readExtraRestartOldTimes() {
     const bool hasU0 = seedLevels(*ctx_, case_, t, U0_, *U_);
     // (OpenFOAM 13/14: K makes its old level lazily, as K itself when the
     // energy equation first asks for it.)
-    if (hasU0 && K_ && !io::foundationCompressibleForms()) {
+    // (chtMultiRegionFoam's fluid regions have no createK.H: K is created
+    // from U alone, its old level made at its first use.)
+    if (hasU0 && K_ && !io::foundationCompressibleForms() && setup_.region.empty()) {
         // createK.H: K's old levels are 0.5*magSqr of U's (both U_0 here).
         K0_.seed(halfMagSqr(U0_.c0), halfMagSqr(U0_.b0));
     }
@@ -1105,8 +1118,16 @@ void CompressibleSolver::readExtraRestartOldTimes() {
     // rho_0 is read only with rho itself (READ_IF_PRESENT): a solver whose
     // rho is NO_READ (v1912 buoyant, reactingParcelFoam, coalChemistryFoam)
     // copies the thermo's density, old level included, and never reads it.
-    const bool hasRho0 = rhoFromFile_ && seedLevels(*ctx_, case_, t, rho0_, *rho_);
+    const bool hasRho0 = rhoFromFile_ && readsRestartOldTime(rho_->name()) && seedLevels(*ctx_, case_, t, rho0_, *rho_);
     const bool hasPt0 = buoyant_ && pt_ ? seedLevels(*ctx_, case_, t, pt0_, *pt_) : hasP0;
+    restartRead13_.clear();
+    if (hasU0) restartRead13_.push_back(U_.get());
+    if (hasP0) restartRead13_.push_back(p_.get());
+    if (hasRho0) restartRead13_.push_back(rho_.get());
+    if (hasPt0 && pt_) restartRead13_.push_back(pt_);
+    // (and the registered fields read with theirs: k_0, omega_0, ...)
+    for (const auto& [name, f] : ctx_->registry().scalarFields())
+        if (f && f->hasRestartOldTime()) restartRead13_.push_back(f);
     if (time_->timeIndex() >= 1) {
         restartLazy13_ = {&thermo_->he(), K_.get()};
         // XiFluid's unburnt energy is not written either (heheuPsiThermo).

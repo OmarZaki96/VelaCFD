@@ -20,6 +20,13 @@
 # did before: U was 2e-2 off).
 # Determinism: a second run writes identical bytes.
 #
+# Stage bwd: ddt backward, restarted at t = 14 from v2412's own backward run
+# (data/v2412ChtRestart/backward14.tar.gz, with U_0, phi_0, rho_0, ...) to
+# t = 20. v2412 takes U_0 as U's old-old level, and creates rho (NO_READ)
+# and K (0.5|U|^2, no createK.H) without old levels: rho_0 is not read, K's
+# old level is made at its first use. Must-fail control: the start without
+# the _0 files (what VelaCFD did before: T 2e-2 off).
+#
 # Stage extwall (data/v2412ChtRestart/extwall.tar.gz, v2412 banner): the
 # same room with externalWallHeatFluxTemperature on the ceiling (mode
 # coefficient, relaxation 0.5) and the side walls (mode power), restarted
@@ -160,6 +167,32 @@ if compareExt "$ectl" > "$ectl/compare.log" 2>&1; then
     fail=1
 else
     echo "  extwall must-fail control (written coefficients removed): fails as required"
+fi
+
+echo "== backward restart from v2412's t = 14 (U_0 read, rho_0 not)"
+bwd() {
+    fresh "$1"
+    sed -i 's/default *Euler;/default backward;/' "$1/system/air/fvSchemes"
+    rm -rf "${1:?}/10"
+    tar xzf "$DATA/backward14.tar.gz" -C "$1"
+}
+rm -rf "${WORK:?}/refBwd"
+mkdir -p "$WORK/refBwd"
+for f in $FILES; do gunzip -c "$DATA/ref/bwd/$f.gz" > "$WORK/refBwd/$f"; done
+b="$WORK/bwd"
+bwd "$b"
+run "$b"
+python3 "$FIELDS" "$b/$END/air" "$WORK/refBwd" 1e-7 T@300 U p p_rgh || { echo "FAILED"; fail=1; }
+b0="$WORK/bwdControl"
+bwd "$b0"
+rm "$b0/14/air/"*_0
+run "$b0"
+if python3 "$FIELDS" "$b0/$END/air" "$WORK/refBwd" 1e-7 T@300 U p p_rgh > "$b0/compare.log" 2>&1; then
+    cat "$b0/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see U_0"
+    fail=1
+else
+    echo "  must-fail control (no _0 files): fails as required"
 fi
 
 if [ $fail = 0 ]; then

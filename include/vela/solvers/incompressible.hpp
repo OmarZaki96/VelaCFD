@@ -531,6 +531,9 @@ public:
     void readRestartOldTimes();
     // For solvers that keep old levels outside the registered fields.
     virtual void readExtraRestartOldTimes() {}
+    // Whether a restart's <name>_0 is the old level of the registered field
+    // `name` (a field OpenFOAM creates without reading has none).
+    virtual bool readsRestartOldTime(const std::string& /*name*/) const { return true; }
     // True if a ddt term of `field` uses the backward or the Crank-Nicolson
     // scheme (OpenFOAM then keeps two old levels and writes <field>_0).
     bool ddtBackward(const std::string& field) const;

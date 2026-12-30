@@ -154,6 +154,9 @@ public:
     // never have one), which make their old level lazily in the first
     // step, as on time step 1.
     std::vector<const void*> restartLazy13_;
+    // OpenFOAM 13/14: the fields a restart read with their <field>_0 (two old
+    // levels on its first step, whatever the time index).
+    std::vector<const void*> restartRead13_;
     // rho = thermo.rho() (cells and boundary faces).
     void rhoFromThermo();
     // K = 0.5 |U|^2 (cells and boundary faces).
@@ -437,6 +440,11 @@ public:  // nvcc does not allow device lambdas in non-public members
     // normal part from the face mass flux (for writing).
     Array<Vec3> mrfRhoUf(const scalar* rc, const scalar* rb, const Vec3* uc, const Vec3* ub, const scalar* flux) const;
     void readExtraRestartOldTimes() override;
+    // The density is read with its rho_0 only where OpenFOAM reads rho
+    // (chtMultiRegionFoam and buoyantPimpleFoam create it NO_READ and write it).
+    bool readsRestartOldTime(const std::string& name) const override {
+        return rhoFromFile_ || !rho_ || name != rho_->name();
+    }
 
 protected:
     void appendOldTimeData(std::vector<io::FieldData>& data) const override;

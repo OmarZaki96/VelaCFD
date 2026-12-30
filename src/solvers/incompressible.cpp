@@ -1484,7 +1484,7 @@ void IncompressibleSolver::readRestartOldTimes() {
     const fv::FieldRegistry& reg = ctx_->registry();
     const auto seed = [&](auto& fields) {
         for (const auto& [name, f] : fields) {
-            if (!f || f->name() != name || !case_.hasField(name + "_0", t)) continue;
+            if (!f || f->name() != name || !case_.hasField(name + "_0", t) || !readsRestartOldTime(name)) continue;
             using F = std::remove_const_t<std::remove_pointer_t<std::decay_t<decltype(f)>>>;
             seedOldTime(const_cast<F&>(*f), case_.readField(name + "_0", t));
         }

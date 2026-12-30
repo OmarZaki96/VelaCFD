@@ -3261,7 +3261,13 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
     const bool seen = s.kind == DdtScheme::Kind::backward && io::foundationDialect() && psi.backwardDdtSeen();
     const bool lazy = io::foundationDialect() && psi.nOldTimes() < 2 && !seen;
     if (s.kind == DdtScheme::Kind::backward) psi.markBackwardDdt();
-    if (s.kind == DdtScheme::Kind::backward && ((ti >= 2 && !lazy) || (ti == 0 && psi.nOldTimes() >= 2) || seen)) {
+    // (OpenFOAM 13/14 decide by the field's old levels alone: GREAT while
+    // it has fewer than two, whatever the time index. A restart's
+    // <field>_0 gives the second on its first step, also where the start
+    // has no time index, as a decomposed case's processor directories.)
+    const bool twoLevels =
+        io::foundationDialect() ? psi.nOldTimes() >= 2 || seen : ti >= 2 || (ti == 0 && psi.nOldTimes() >= 2) || seen;
+    if (s.kind == DdtScheme::Kind::backward && twoLevels) {
         if (dt0 <= 0) dt0 = dt;
         const scalar c = 1 + dt / (dt + dt0);
         const scalar c00 = dt * dt / (dt0 * (dt + dt0));

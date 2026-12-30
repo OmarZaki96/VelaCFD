@@ -386,6 +386,9 @@ struct ChtMultiRegionSolver::Region {
     std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>> performance;
     bool finalIter = false;  // final outer corrector of a transient step (the *Final solvers)
     bool steadyDdt = false;  // solid with ddt steadyState in a transient run: no ddt term
+    // OpenFOAM 13/14 foamMultiRun: a solid with a time derivative in a case
+    // whose fluids are steady (each module takes its own ddtSchemes).
+    bool transientSolid = false;
     // solidFoam: energy solutions per outer corrector (PIMPLE nCorrectors;
     // 0: the nNonOrthogonalCorrectors loop). betavSolid: optional (1).
     label nCorr = 0;
@@ -2749,9 +2752,13 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             r.betavData = r.cs->readField("betavSolid", t0.name);
             r.betav = std::make_unique<fv::volScalarField>(makeVolField<scalar>(*r.ctx, r.betavData));
         }
-        if (transient_ || solidFoam_) {
+        if (transient_ || solidFoam_ || (r.solid && io::foundationDialect())) {
             for (const char* term : {"ddt(rho,h)", "ddt(betav*rho,h)"}) {
                 const auto kind = r.schemes->ddt(term).kind;
+                if (!transient_ && !solidFoam_) {
+                    if (kind == fv::DdtScheme::Kind::steadyState) continue;
+                    r.transientSolid = true;
+                }
                 // A solid may be steady in a transient run (reverseBurner):
                 // its ddt term vanishes. (solidFoam with SIMPLE keeps an
                 // Euler ddt term.)
@@ -3305,6 +3312,14 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     setUpImplicitEnergy();
     setUpFilmSurfaces();
     createFunctionObjects();
+    // A restart's old levels (<field>_0, phi_0) of every fluid region, as
+    // OpenFOAM reads them with its fields: backward's old-old level on the
+    // first step. (Regions running function objects have read them.)
+    for (auto& rp : regions_) {
+        if (rp->euler) continue;
+        if (BuoyantSolver* f = rp->pimple ? static_cast<BuoyantSolver*>(rp->pimple.get()) : rp->simple.get())
+            f->readRestartOldTimes();
+    }
     log_ << "\nStarting time loop\n\n";
 }
 
@@ -5476,7 +5491,7 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
             return fv::fvm::laplacian(a, h, lap, grad);
         }();
         E.negate();
-        if ((transient_ || solidFoam_) && !r.steadyDdt) {
+        if ((transient_ || solidFoam_ || r.transientSolid) && !r.steadyDdt) {
             // ddt(betav*rho, h): the old level of the product is its current
             // value.
             const scalar* rho = r.rho->internal().data();
@@ -5939,6 +5954,10 @@ int ChtMultiRegionSolver::run() {
             for (auto& rp : regions_) {
                 if (rp->solid) rp->thermo->storeOldTimes();
             }
+        } else {
+            for (auto& rp : regions_) {
+                if (rp->transientSolid) rp->thermo->storeOldTimes();
+            }
         }
         for (auto& rp : regions_)
             if (rp->euler) rp->euler->beginStep();
@@ -6165,7 +6184,7 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
         mem::orderFreeBlocks();
         refreshFilmLinkCaches(nullptr);
         for (Region* r : order) {
-            if (r->solid && transient_) r->thermo->storeOldTimes();
+            if (r->solid && (transient_ || r->transientSolid)) r->thermo->storeOldTimes();
             if (r->film13) r->film13->beginStep();
             if (r->pimple) r->pimple->beginStep();
             if (r->vof) r->vof->beginStepStage();
@@ -6445,6 +6464,7 @@ void ChtMultiRegionSolver::energyCouplingLoops(const io::Dictionary& d, bool fin
 void ChtMultiRegionSolver::intersectCoupling(Region& r, Coupling& c) {
     const auto polyOf = [](const Region& g) -> const PolyMesh& {
         if (g.pimple) return g.pimple->currentPolyMesh();
+        if (g.simple) return g.simple->currentPolyMesh();
         if (g.moved) return *g.moved;
         return g.cs->polyMesh();
     };
