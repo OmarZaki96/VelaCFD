@@ -565,6 +565,8 @@ private:
     scalar qrRelaxation_ = 1;
     Array<scalar> qrPrevious_;
     std::unique_ptr<Function1<scalar>> Q_, Ta_;
+    // OpenFOAM 13/14: q (and OpenFOAM 13's h) as Function1s of time.
+    std::unique_ptr<Function1<scalar>> qF1_, hF1_;
     Array<scalar> q_, h_;
     // OpenFOAM v2412: h is a PatchFunction1; a coded one is evaluated at
     // every update (it may look up the temperature itself).

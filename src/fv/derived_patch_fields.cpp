@@ -1372,6 +1372,11 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
         if (io::v2412Dialect()) {
             const std::vector<double> q = io::readPatchFunction1Constant(d, "q", 1, static_cast<std::size_t>(size_));
             toDevice(q_, std::vector<scalar>(q.begin(), q.end()), size_);
+        } else if (foundation_) {
+            // OpenFOAM 13/14: q is a Function1 of time (written as a
+            // dictionary {type uniform; value ...;}).
+            qF1_ = Function1<scalar>::New("q", d);
+            q_ = Array<scalar>(size_);
         } else {
             toDevice(q_, readPatchValues<scalar>(d, "q", size_), size_);
         }
@@ -1411,6 +1416,10 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
         } else if (io::v2412Dialect()) {
             const std::vector<double> h = io::readPatchFunction1Constant(d, "h", 1, static_cast<std::size_t>(size_));
             toDevice(h_, std::vector<scalar>(h.begin(), h.end()), size_);
+        } else if (foundation_ && !io::foundation14Case()) {
+            // OpenFOAM 13: h is a Function1 of time too.
+            hF1_ = Function1<scalar>::New("h", d);
+            h_ = Array<scalar>(size_);
         } else {
             toDevice(h_, readPatchValues<scalar>(d, "h", size_), size_);
         }
@@ -1430,7 +1439,10 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
             for (label k = 0; k < p.size; ++k) area += mag(Sf[static_cast<std::size_t>(p.start + k)]);
             area_ = parallel::sum(area);
         }
-        if (mode_ != 1 && d.found("q")) toDevice(q_, readPatchValues<scalar>(d, "q", size_), size_);
+        if (mode_ != 1 && d.found("q")) {
+            qF1_ = Function1<scalar>::New("q", d);
+            q_ = Array<scalar>(size_);
+        }
     }
     for (const char* k : {"kappa", "qrRelaxation", "qrPrevious", "thermalInertia", "emissivity", "relaxation"})
         if (const io::Entry* e = d.findEntry(k)) e->markUsed();
@@ -1501,6 +1513,11 @@ void ExternalWallHeatFluxTemperaturePatchField::updateCoeffs(const PatchUpdateAr
                                                               " (no such field; a radiation model provides qr)");
         qrRelaxKernel(size_, bstart_, qrField->boundary().data(), qrRelaxation_, qrPrevious_.data());
         qr = qrPrevious_.data();
+    }
+    if (qF1_ || hF1_) {
+        // OpenFOAM 13/14 Function1s of time: one value on every face.
+        if (qF1_) fillArray(q_, size_, qF1_->value(time));
+        if (hF1_) fillArray(h_, size_, hF1_->value(time));
     }
     if (foundation_ && qr == nullptr && emissivity_ == 0 && relaxation_ == 1) {
         const bool hasQ = Q_ || !q_.empty();

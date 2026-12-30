@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 single-region `externalTemperature` walls read `q` (and OpenFOAM 13's `h`) as Function1s of time, the form OpenFOAM writes them in (`{type uniform; value ...;}`). A restart or a decomposed case of such a wall stopped with "expected a value, found a dictionary".
