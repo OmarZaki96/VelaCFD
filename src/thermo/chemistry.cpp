@@ -992,15 +992,19 @@ VELA_HD inline void omegaAll(const MechView& m, SV c, scalar T, SV dcdt, int nz)
 }
 
 // LU decomposition with implicit (row-scaled) partial pivoting, in place
-// (Crout's method), and the substitutions.
-VELA_HD inline void luDecompose(SV a, int m, IV piv, SV vv, scalar smallPivot = kSmall) {
+// (Crout's method), and the substitutions. False for a singular matrix: a
+// row without one element other than zero or NaN, what a diverged
+// integration leaves (OpenFOAM stops with "Singular matrix" or a floating
+// point exception).
+VELA_HD inline bool luDecompose(SV a, int m, IV piv, SV vv, scalar smallPivot = kSmall) {
     for (int i = 0; i < m; ++i) {
         scalar big = 0;
         for (int j = 0; j < m; ++j) {
             const scalar t = absS(a[i * m + j]);
             if (t > big) big = t;
         }
-        vv[i] = big == 0 ? scalar(0) : scalar(1) / big;
+        if (big == 0) return false;
+        vv[i] = scalar(1) / big;
     }
     for (int j = 0; j < m; ++j) {
         for (int i = 0; i < j; ++i) {
@@ -1035,6 +1039,7 @@ VELA_HD inline void luDecompose(SV a, int m, IV piv, SV vv, scalar smallPivot = 
             for (int i = j + 1; i < m; ++i) a[i * m + j] *= r;
         }
     }
+    return true;
 }
 
 VELA_HD inline void luBacksubstitute(SV a, int m, IV piv, SV b) {
@@ -1101,7 +1106,7 @@ VELA_HD inline scalar THa(const ThermoProperties& m, scalar ha, scalar T0) {
 VELA_HD inline label eulerImplicitWork(int n) { return static_cast<label>(n) * n + 2 * n; }
 
 // One EulerImplicit step from c over min(deltaT, the stable step); returns
-// the step taken and updates subDeltaT (the cell's chemical time step) and T.
+// the step taken (-1: singular matrix) and updates subDeltaT (the cell's chemical time step) and T.
 VELA_HD inline scalar eulerImplicitStep(const MechView& m, SV c, scalar& T, scalar deltaT, scalar& subDeltaT,
                                         scalar cTauChem, bool eqRateLimiter, SV work, IV piv) {
     const int n = m.n;
@@ -1153,7 +1158,7 @@ VELA_HD inline scalar eulerImplicitStep(const MechView& m, SV c, scalar& T, scal
         RR[i * n + i] += 1 / deltaT;
         c[i] = c[i] / deltaT;
     }
-    luDecompose(RR, n, piv, vv);
+    if (!luDecompose(RR, n, piv, vv)) return -1;
     luBacksubstitute(RR, n, piv, c);
     for (int i = 0; i < n; ++i) c[i] = maxS(scalar(0), c[i]);
     for (int i = 0; i < n; ++i) w[i] = m.sp[i].W * c[i];
@@ -1179,7 +1184,7 @@ struct ChemOde {
     VELA_HD void each(int n, G&& g) const {
         SerialLanes{}.each(n, g);
     }
-    VELA_HD void lu(SV a, int m, IV piv, SV vv) const { luDecompose(a, m, piv, vv); }
+    VELA_HD bool lu(SV a, int m, IV piv, SV vv) const { return luDecompose(a, m, piv, vv); }
     VELA_HD void backsub(SV a, int m, IV piv, SV b) const { luBacksubstitute(a, m, piv, b); }
 
     VELA_HD void derivatives(SV y, SV dcdt) const {
@@ -1299,7 +1304,7 @@ VELA_HD inline label teamOdeWork(int n, int nR, int nTerms) { return static_cast
 // in increasing k, the pivot from the same column values, the same row
 // swaps), so the factors are identical.
 template <class L>
-VELA_HD void luDecomposeLanes(const L& lanes, SV a, int m, IV piv, SV vv) {
+VELA_HD bool luDecomposeLanes(const L& lanes, SV a, int m, IV piv, SV vv) {
     lanes.each(m, [&](int i) {
         scalar big = 0;
         for (int j = 0; j < m; ++j) {
@@ -1308,6 +1313,8 @@ VELA_HD void luDecomposeLanes(const L& lanes, SV a, int m, IV piv, SV vv) {
         }
         vv[i] = big == 0 ? scalar(0) : scalar(1) / big;
     });
+    for (int i = 0; i < m; ++i)
+        if (vv[i] == 0) return false;
     for (int j = 0; j < m; ++j) {
         int iMax = 0;
         scalar big = 0;
@@ -1340,6 +1347,7 @@ VELA_HD void luDecomposeLanes(const L& lanes, SV a, int m, IV piv, SV vv) {
             });
         }
     }
+    return true;
 }
 
 // luBacksubstitute by lanes: the permutation, then the forward substitution
@@ -1393,7 +1401,7 @@ struct TeamOde {
     VELA_HD void each(int n, G&& g) const {
         lanes.each(n, g);
     }
-    VELA_HD void lu(SV a, int mm, IV piv, SV vv) const { luDecomposeLanes(lanes, a, mm, piv, vv); }
+    VELA_HD bool lu(SV a, int mm, IV piv, SV vv) const { return luDecomposeLanes(lanes, a, mm, piv, vv); }
     VELA_HD void backsub(SV a, int mm, IV piv, SV b) const {
         if (exactBack)
             lanes.one([&] { luBacksubstitute(a, mm, piv, b); });
@@ -1558,7 +1566,8 @@ struct Rosenbrock34 {
     SV k1, k2, k3, k4, err, dydx, dfdx, dydx0, yTemp, vv, dfdy, a;
     IV piv;
 
-    // One step from y0 over dx into y; returns the normalised error.
+    // One step from y0 over dx into y; returns the normalised error, or
+    // -1 for a singular matrix.
     VELA_HD scalar step(SV y0, SV dydx0v, scalar dx, SV y) const {
         constexpr scalar a21 = 2, a31 = scalar(48.0 / 25.0), a32 = scalar(6.0 / 25.0), c21 = -8,
                          c31 = scalar(372.0 / 25.0), c32 = scalar(12.0 / 5.0), c41 = scalar(-112.0 / 125.0),
@@ -1573,7 +1582,7 @@ struct Rosenbrock34 {
             for (int j = 0; j < N; ++j) a[i * N + j] = -dfdy[i * N + j];
             a[i * N + i] += 1 / (gamma * dx);
         });
-        ode.lu(a, N, piv, vv);
+        if (!ode.lu(a, N, piv, vv)) return -1;
         ode.each(N, [&](int i) { k1[i] = dydx0v[i] + dx * d1 * dfdx[i]; });
         ode.backsub(a, N, piv, k1);
         ode.each(N, [&](int i) { y[i] = y0[i] + a21 * k1[i]; });
@@ -1603,6 +1612,7 @@ struct Rosenbrock34 {
         ode.derivatives(y, dydx0);
         do {
             e = step(y, dydx0, dx, yTemp);
+            if (e < 0) return false;
             if (e > 1) {
                 const scalar scale = maxS(P.safeScale * std::pow(e, -P.alphaDec), P.minScale);
                 dx *= scale;
@@ -1662,6 +1672,8 @@ struct Seulex {
     }
     VELA_HD scalar& tab(int k, int i) const { return table[k * ode.nEqns() + i]; }
 
+    bool singular = false;  // the matrix was singular: give up
+
     VELA_HD bool seul(SV yStart, scalar dxTot, int k, SV y) {
         const int N = ode.nEqns();
         const int nSteps = nSeq[k];
@@ -1670,7 +1682,10 @@ struct Seulex {
             for (int j = 0; j < N; ++j) a[i * N + j] = -dfdy[i * N + j];
             a[i * N + i] += 1 / dx;
         });
-        ode.lu(a, N, piv, vv);
+        if (!ode.lu(a, N, piv, vv)) {
+            singular = true;
+            return false;
+        }
         ode.derivatives(yStart, dy);
         ode.backsub(a, N, piv, dy);
         ode.each(N, [&](int i) { yTemp[i] = yStart[i]; });
@@ -1741,6 +1756,7 @@ struct Seulex {
             scalar errOld = 0;
             for (k = 0; k <= kTarg + 1; ++k) {
                 if (!seul(y0, dx, k, ySeq)) {
+                    if (singular) return false;
                     st.reject = true;
                     dxNew = absS(dx) * f5;
                     break;
@@ -1859,6 +1875,7 @@ template <class Solver>
 VELA_HD bool odeIntegrate(Solver& solver, int maxSteps, scalar xStart, scalar xEnd, SV y, scalar& dxTry) {
     StepState st{dxTry > 0, dxTry, 0, true, false, false, false};
     scalar x = xStart;
+    const int iT = solver.ode.nEqns() - 2;  // y ends with T, p
     for (int nStep = 0; nStep < maxSteps; ++nStep) {
         const scalar dxTry0 = st.dxTry;
         st.reject = false;
@@ -1867,6 +1884,8 @@ VELA_HD bool odeIntegrate(Solver& solver, int maxSteps, scalar xStart, scalar xE
             st.dxTry = xEnd - x;
         }
         if (!solver.solve(x, y, st)) return false;
+        const scalar T = y[iT];
+        if (!(T - T == 0)) return false;  // diverged: not a finite temperature
         if ((x - xEnd) * (xEnd - xStart) >= 0) {
             if (nStep > 0 && st.last) st.dxTry = dxTry0;
             dxTry = st.dxTry;
@@ -1984,6 +2003,10 @@ VELA_HD inline void solveCellChemT(const CellChem& A, const TeamMech* tm, const 
         scalar timeLeft = deltaT;
         while (timeLeft > kSmall) {
             const scalar dt = eulerImplicitStep(m, c, Ti, timeLeft, sub, cTau, limiter, ew, piv);
+            if (dt < 0) {
+                lanes.one([&] { failed[0] = 1; });
+                break;
+            }
             evals += N;
             timeLeft -= dt;
         }
@@ -2525,7 +2548,7 @@ struct ChemOde13 {
     VELA_HD void each(int n, G&& g) const {
         SerialLanes{}.each(n, g);
     }
-    VELA_HD void lu(SV a, int mm, IV piv, SV vv) const { luDecompose(a, mm, piv, vv, k13Small); }
+    VELA_HD bool lu(SV a, int mm, IV piv, SV vv) const { return luDecompose(a, mm, piv, vv, k13Small); }
     VELA_HD void backsub(SV a, int mm, IV piv, SV b) const { luBacksubstitute(a, mm, piv, b); }
     VELA_HD void derivatives(SV y, SV dydx) const { derivatives13(m, y, c, Y, dydx, rd); }
     VELA_HD void jacobian(SV y, SV dfdx, SV dfdy) const {
@@ -2593,7 +2616,7 @@ VELA_HD inline scalar eulerImplicitStep13(const MechView& m, SV Y, scalar p, sca
         }
         src[i] = s;
     }
-    luDecompose(E, n, piv, vv, k13Small);
+    if (!luDecompose(E, n, piv, vv, k13Small)) return -1;
     luBacksubstitute(E, n, piv, src);
     for (int i = 0; i < n; ++i) Y[i] = maxS(scalar(0), src[i]);
     T += deltaT * R[n];
@@ -2669,6 +2692,10 @@ VELA_HD inline void solveCellChem13(const CellChem13& A, label cell, scalar* w0,
         scalar timeLeft = deltaT;
         while (timeLeft > k13Small) {
             const scalar dt = eulerImplicitStep13(m, Y, p, T, timeLeft, sub, A.cTau, A.exact, work, piv);
+            if (dt < 0) {
+                A.failed[0] = 1;
+                break;
+            }
             timeLeft -= dt;
         }
     }
@@ -2683,6 +2710,17 @@ VELA_HD inline void solveCellChem13(const CellChem13& A, label cell, scalar* w0,
 // ============================================================== Chemistry
 
 namespace {
+
+// The error of a cell whose chemistry could not be integrated.
+std::string solverFailure(const ChemistrySettings& s, const std::string& where) {
+    if (s.solver == "EulerImplicit")
+        return "chemistry: singular matrix in the EulerImplicit chemistry solver in " + where +
+               " (the temperature or the composition diverged)";
+    return "chemistry: the ODE solver " + s.odeSolver + " failed in " + where +
+           ": its matrix became singular (the temperature or the composition diverged), or it did not reach the end "
+           "of the time step within maxSteps " +
+           std::to_string(s.maxSteps) + " steps";
+}
 
 // Scalars and ints of one cell's work arrays.
 void workSizes(const ChemistrySettings& s, int n, label& nScalar, label& nInt) {
@@ -2927,10 +2965,8 @@ void Chemistry::solveFoundation(scalar deltaTUniform, const scalar* deltaTCells,
     const ChemistrySettings& s = settings_;
     const bool ode13 = s.solver == "ode";
     const OdeParams P{0, s.absTol, s.relTol, s.maxSteps, s.safeScale, s.alphaInc, s.alphaDec, s.minScale, s.maxScale};
-    if (ode13) {
-        int* failed = failed_.data();
-        parallel_for(1, VELA_LAMBDA(label) { failed[0] = 0; });
-    }
+    int* failed = failed_.data();
+    parallel_for(1, VELA_LAMBDA(label) { failed[0] = 0; });
     const CellChem13 A{m,
                        mv.Yc,
                        thermo_.T().internal().data(),
@@ -2966,11 +3002,7 @@ void Chemistry::solveFoundation(scalar deltaTUniform, const scalar* deltaTCells,
 #endif
             });
     }
-    if (ode13 && failed_.toHost()[0])
-        throw std::runtime_error(
-            "chemistry: the ODE solver seulex did not reach the end of the time step within "
-            "maxSteps " +
-            std::to_string(s.maxSteps) + " steps in some cell");
+    if (failed_.toHost()[0]) throw std::runtime_error(solverFailure(s, "some cell"));
 }
 
 void Chemistry::setSurfaceArea(std::size_t slot, const scalar* Av) { surfaceAreaHost_.at(slot) = Av; }
@@ -3138,11 +3170,7 @@ void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
     }
     if (!hostCells.empty()) finishHostChemistry(hostCells);  // overlapped with the kernels
     costHost_ = cost_.toHost();
-    if (!euler && failed_.toHost()[0])
-        throw std::runtime_error("chemistry: the ODE solver " + s.odeSolver +
-                                 " did not reach the end of the time "
-                                 "step within maxSteps " +
-                                 std::to_string(s.maxSteps) + " steps in some cell");
+    if (failed_.toHost()[0]) throw std::runtime_error(solverFailure(s, "some cell"));
 }
 
 // ------------------------------------------------------------------ TDAC
@@ -3199,7 +3227,7 @@ struct TdacOde {
     VELA_HD void each(int n, G&& g) const {
         SerialLanes{}.each(n, g);
     }
-    VELA_HD void lu(SV a, int m, IV piv, SV vv) const { luDecompose(a, m, piv, vv); }
+    VELA_HD bool lu(SV a, int m, IV piv, SV vv) const { return luDecompose(a, m, piv, vv); }
     VELA_HD void backsub(SV a, int m, IV piv, SV b) const { luBacksubstitute(a, m, piv, b); }
     VELA_HD int index(int si) const { return reduced ? c2s[si] : si; }
     VELA_HD void fill(SV y) const {
@@ -3539,6 +3567,7 @@ VELA_HD inline bool tdacIntegrate13(const MechView& m, bool reduced, int ns, con
         } else {
             SV ew = vec(eulerImplicit13Work(n));
             dti = eulerImplicitStep13(m, y, p, T, dti, sub, cTau, exact, ew, piv, rd);
+            if (dti < 0) return false;
             for (int i = 0; i < ns; ++i) Y[reduced ? W.s2c[i] : i] = y[i];
         }
         timeLeft -= dti;
@@ -3703,10 +3732,7 @@ void Chemistry::solveReduced(scalar deltaTUniform, const scalar* deltaTCells, co
                       failed_.data(),
                       ever.data()};
     solveTdacCells(A, work_, iwork_);
-    if (failed_.toHost()[0])
-        throw std::runtime_error("chemistry: the ODE solver " + (s.of13 ? std::string("seulex") : s.odeSolver) +
-                                 " did not reach the end of the time step within maxSteps " +
-                                 std::to_string(s.maxSteps) + " steps in some cell");
+    if (failed_.toHost()[0]) throw std::runtime_error(solverFailure(s, "some cell"));
     if (s.reduction) {
         const std::vector<int> e = ever.toHost();
         for (std::size_t i = 0; i < e.size(); ++i)
@@ -3938,10 +3964,7 @@ void Chemistry::solveTdac13(scalar deltaTUniform, const std::vector<scalar>& del
             scalar sub = dtChem[cell];
             if (!tdacIntegrate13(m, s.reduction, ns, mp, ode, s.exactJacobian, s.cTauChem, P, Y, T, p, dt, sub, work,
                                  piv))
-                throw std::runtime_error(
-                    "chemistry: the ODE solver seulex did not reach the end of the time "
-                    "step within maxSteps " +
-                    std::to_string(s.maxSteps) + " steps in cell " + std::to_string(cell));
+                throw std::runtime_error(solverFailure(settings_, "cell " + std::to_string(cell)));
             // ISAT::computeA: A = (I - deltaT J)^-1 of the (reduced)
             // system at the end state, with zero T and p rows but for
             // their diagonals.
