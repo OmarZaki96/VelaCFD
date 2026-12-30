@@ -2371,10 +2371,10 @@ estimate = 1
 
 [[gate]]
 name = "v2412SolidMovingCone"
-title = "OpenFOAM v2412 solidFoam movingCone (solid energy on a velocityComponentLaplacian moving mesh with meshFluxCorrection) against stored v2412 results"
+title = "OpenFOAM v2412 solidFoam movingCone (solid energy on a velocityComponentLaplacian moving mesh with meshFluxCorrection), straight and restarted, against stored v2412 results"
 shard = "heat-b"
 script = "tests/heatTransfer/v2412_solid_moving_cone_validation.sh"
-estimate = 1
+estimate = 2
 
 [[gate]]
 name = "v2606MultiSolidAniso"
