@@ -12,6 +12,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/io/case.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::solvers {
 
@@ -140,17 +141,20 @@ fv::VolField<T> makeVolField(const fv::FvContext& ctx, const io::FieldData& data
     // function dictionary that coupled patches ignore) starts with its own
     // cells' values and keeps them until the field's first evaluation.
     const char* hold = std::getenv("VELA_PROCESSOR_HOLD");  // "0": gate control
-    if (ctx.nGhosts() > 0 && (io::foundationDialect() || io::v2412Dialect()) && !(hold && std::string(hold) == "0")) {
+    // Holding is collective (two ghost exchanges): every process takes part
+    // when any holds, also one with no such faces (or no ghosts at all).
+    if ((io::foundationDialect() || io::v2412Dialect()) && !(hold && std::string(hold) == "0")) {
         const Couplings& cp = ctx.mesh().couplings();
         std::vector<label> faces;
-        for (std::size_t i = 0; i < patches.size(); ++i) {
+        for (std::size_t i = 0; ctx.nGhosts() > 0 && i < patches.size(); ++i) {
             const io::PatchFieldData& pd = data.patches[i];
             if (i >= cp.patchNeighbProc.size() || cp.patchNeighbProc[i] < 0 || pd.hasValue) continue;
             if (patches[i].type != "processor" && patches[i].type != "processorCyclic") continue;
             for (label k = 0; k < patches[i].size; ++k)
                 faces.push_back(ctx.mesh().coupledFace(static_cast<label>(i), k));
         }
-        if (!faces.empty()) field.holdGhostsAtOwnUntilEvaluated(Array<label>(faces));
+        if (parallel::max(faces.empty() ? scalar(0) : scalar(1)) > 0)
+            field.holdGhostsAtOwnUntilEvaluated(Array<label>(faces));
     }
     return field;
 }
@@ -578,7 +582,10 @@ void markAllUsed(const io::Dictionary& d) {
 
 template <class T>
 void holdReadProcessorValues(fv::VolField<T>& f, const io::FieldData& data) {
-    if (!dist::active() || io::v2412Dialect() || f.ghostsHeldAtOwn()) return;
+    // Collective (a ghost exchange): decided alike on every process, also
+    // one without coupled faces that have values.
+    if (!dist::active() || io::v2412Dialect() || parallel::max(f.ghostsHeldAtOwn() ? scalar(1) : scalar(0)) > 0)
+        return;
     if (const char* e = std::getenv("VELA_PROCESSOR_V1912"); e && std::string(e) == "0") return;
     const FvMesh& fm = f.context().mesh();
     const Couplings& cp = fm.couplings();
@@ -593,7 +600,7 @@ void holdReadProcessorValues(fv::VolField<T>& f, const io::FieldData& data) {
             values.push_back(v[static_cast<std::size_t>(i)]);
         }
     }
-    if (!faces.empty()) f.holdGhostsUntilEvaluated(Array<label>(faces), values);
+    if (parallel::max(faces.empty() ? scalar(0) : scalar(1)) > 0) f.holdGhostsUntilEvaluated(Array<label>(faces), values);
 }
 
 template <class T>

@@ -235,7 +235,10 @@ void VolField<T>::holdGhostsAtOwnUntilEvaluated(const Array<label>& coupledFaces
     thawGhosts();
     fillGhosts();
     const label n = coupledFaces.size();
-    if (n == 0) return;
+    if (n == 0) {
+        fillGhosts();  // collective: as many exchanges as the holding processes
+        return;
+    }
     Array<label> slots(n);
     Array<T> vals(n);
     const FvView v = ctx_->view();
