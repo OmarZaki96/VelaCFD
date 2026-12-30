@@ -314,7 +314,7 @@ template <class T>
 bool MixedPatchField<T>::fixesValue() const {
     if (kind_ == Kind::mixed && typeName_ == "externalWallHeatFluxTemperature" && !io::foundationLibraries())
         return false;
-    if (freeCalculated_) return false;
+    if (freeCalculated_ || notFixing_) return false;
     return kind_ == Kind::fixedValue || kind_ == Kind::calculated || kind_ == Kind::mixed ||
            kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet;
 }
