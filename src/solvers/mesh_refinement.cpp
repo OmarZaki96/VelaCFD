@@ -1224,6 +1224,10 @@ void IncompressibleSolver::createRefinement() {
     c.dumpLevel = d.getOrDefault<bool>("dumpLevel", false);
     c.foundation = io::foundationDialect();
     if (c.foundation) d.readIfPresent("cellZone", c.cellZone);
+    // OpenFOAM 13/14 refiner: refinementRegions add per-zone field criteria
+    // (each with its own field, levels and maxRefinement).
+    if (c.foundation && d.findEntry("refinementRegions"))
+        io::refuse("dynamicMesh", "refiner refinementRegions (per-zone refinement criteria) is not supported yet");
     if (const io::Entry* e = d.findEntry("correctFluxes")) {
         // ((phi none) (nHatf none) ...)
         const io::TokenList& t = e->stream();
