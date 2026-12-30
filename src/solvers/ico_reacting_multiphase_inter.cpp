@@ -2321,6 +2321,9 @@ void IcoReactingMultiphaseInterSolver::step() {
     const label nCorr = d->getOrDefault<label>("nCorrectors", 1);
     const bool momentumPredictor = d->getOrDefault<bool>("momentumPredictor", true);
     const bool turbFinalOnly = d->getOrDefault<bool>("turbOnFinalIterOnly", true);
+    // v2412 (solutionControl frozenFlow): only the species and T equations
+    // are solved; v1912's icoReactingMultiphaseInterFoam never asks.
+    const bool frozenFlow = io::v2412Dialect() && d->getOrDefault<bool>("frozenFlow", false);
     PressureCorrectorOptions o;
     o.transient = true;
     o.nNonOrthCorr = d->getOrDefault<label>("nNonOrthogonalCorrectors", 0);
@@ -2359,6 +2362,7 @@ void IcoReactingMultiphaseInterSolver::step() {
         if (v2412) {
             solveSpecies();
             solveTemperature(final);
+            if (frozenFlow) continue;
         } else {
             solveContinuity();
         }

@@ -2050,6 +2050,18 @@ const scalar* IncompressibleSolver::ddtCorrGhostMask() {
     return ddtCorrGhostMask_.empty() ? nullptr : ddtCorrGhostMask_.data();
 }
 
+namespace {
+// v2412 pimpleControl's PIMPLE/ddtCorr (default on): v2412's pimpleFoam and
+// kinematicParcelFoam add the ddtCorr flux only when it is on (v1912 always).
+bool pimpleDdtCorr(const io::Case& c) {
+    if (!io::v2412Dialect() || io::foundationDialect()) return true;
+    const std::string& app = c.control().application;
+    if (app != "pimpleFoam" && app != "kinematicParcelFoam") return true;
+    const io::Dictionary* d = c.fvSolution().findDict("PIMPLE");
+    return !d || d->getOrDefault<bool>("ddtCorr", true);
+}
+}  // namespace
+
 void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv::volScalarField& rAU, bool transient) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
@@ -2314,7 +2326,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
 
     // phiHbyA = flux(HbyA) (+ interpolate(rAU)*ddtCorr(U, phi) when transient).
     fv::surfaceScalarField phiHbyA = fv::fvc::flux(HbyA);
-    addDdtCorr(phiHbyA, rAU, o.transient);
+    if (pimpleDdtCorr(case_)) addDdtCorr(phiHbyA, rAU, o.transient);
     if (!mrf_->empty()) mrf_->makeRelative(phiHbyA);
 
     // adjustPhi: make the boundary flux balance when p has no fixed level

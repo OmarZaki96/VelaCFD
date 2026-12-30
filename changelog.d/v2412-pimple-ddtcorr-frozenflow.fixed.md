@@ -1,0 +1,1 @@
+- v2412 cases: `PIMPLE/ddtCorr false` now drops the ddtCorr flux in pimpleFoam and kinematicParcelFoam, as v2412 does (before, Vela kept it and only listed the keyword as unread; pressure was 7e-3 to 0.1 off). `frozenFlow` now holds in icoReactingMultiphaseInterFoam (only species and temperature are solved), as in v2412.

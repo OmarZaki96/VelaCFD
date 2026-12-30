@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+#
+# Validation gate of v2412's pimpleControl switches. 1) PIMPLE/
+# finalOnLastPimpleIterOnly in a solver other than pimpleFoam. v2412's pimpleControl applies it to every PIMPLE
+# solver: the pressure takes its Final solver settings in the last outer
+# iteration only. Case: v2412's rhoPimpleFoam RAS cavity, 3 outer correctors,
+# loose non-Final pressure solves (relTol 0.5), two steps, compared with
+# stored v2412 results. Must-fail control: the same case with the option off
+# (Final settings at the end of every outer iteration) differs by 3e-3.
+# 2) PIMPLE/ddtCorr off in pimpleFoam (v2412 drops the ddtCorr flux; v1912
+# has no such switch): a 20x20 laminar cavity, three steps, against stored
+# v2412 results; must-fail control with ddtCorr on (7e-3 off).
+set -eo pipefail
+trap 'echo "v2412_pimple_control_validation.sh: failed at line $LINENO" >&2' ERR
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: v2412_pimple_control_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+DATA="$HERE/data/v2412PimpleControl"
+FIELDS="$HERE/compare_fields.py"
+TOL=${VELA_FINAL_LAST_TOL:-1e-6}
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+export VELA_SOLVER_SELECTION=exact
+mkdir -p "$WORK/ref/0.02"
+for f in U p T; do gunzip -c "$DATA/$f.gz" > "$WORK/ref/0.02/$f"; done
+run() {  # name [finalOnLastPimpleIterOnly value]
+    rm -rf "${WORK:?}/$1"
+    mkdir -p "$WORK/$1"
+    tar -xzf "$DATA/case.tar.gz" -C "$WORK/$1"
+    local c="$WORK/$1/case"
+    [ -n "${2:-}" ] && sed -i "s/finalOnLastPimpleIterOnly true;/finalOnLastPimpleIterOnly $2;/" "$c/system/fvSolution"
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+        "$BUILD/vela" -strict -solver rhoPimpleFoam > log.vela 2>&1) || { tail -20 "$c/log.vela"; exit 1; }
+}
+run cavity
+echo "== rhoPimpleFoam cavity, finalOnLastPimpleIterOnly true (v2412)"
+python3 "$FIELDS" "$WORK/cavity/case/0.02" "$WORK/ref/0.02" "$TOL" U p T || { echo "FAIL: v2412PimpleControl finalOnLastPimpleIterOnly"; exit 1; }
+run control false
+echo "== must-fail control (finalOnLastPimpleIterOnly false)"
+if python3 "$FIELDS" "$WORK/control/case/0.02" "$WORK/ref/0.02" "$TOL" U p T; then
+    echo "FAIL: the must-fail control passed"; exit 1
+fi
+
+# 2) ddtCorr off in pimpleFoam.
+mkdir -p "$WORK/ref/ddt/0.015"
+for f in U p; do gunzip -c "$DATA/ddtCorr/$f.gz" > "$WORK/ref/ddt/0.015/$f"; done
+ddt() {  # name ddtCorr
+    rm -rf "${WORK:?}/$1"
+    mkdir -p "$WORK/$1"
+    tar -xzf "$DATA/ddtCorr/case.tar.gz" -C "$WORK/$1"
+    local c="$WORK/$1/case"
+    sed -i "s/ddtCorr false;/ddtCorr $2;/" "$c/system/fvSolution"
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" -strict > log.vela 2>&1) ||
+        { tail -20 "$c/log.vela"; exit 1; }
+}
+ddt ddtOff false
+echo "== pimpleFoam cavity, PIMPLE/ddtCorr false (v2412)"
+python3 "$FIELDS" "$WORK/ddtOff/case/0.015" "$WORK/ref/ddt/0.015" 1e-9 U p || { echo "FAIL: v2412PimpleControl ddtCorr"; exit 1; }
+ddt ddtOn true
+echo "== must-fail control (ddtCorr true)"
+if python3 "$FIELDS" "$WORK/ddtOn/case/0.015" "$WORK/ref/ddt/0.015" 1e-9 U p; then
+    echo "FAIL: the ddtCorr must-fail control passed"; exit 1
+fi
+echo "PASS: v2412PimpleControl (and its must-fail controls failed as they should)"

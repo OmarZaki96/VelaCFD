@@ -1984,10 +1984,10 @@ script = "tests/io/of14_legacy_duct_validation.sh"
 estimate = 1
 
 [[gate]]
-name = "v2412FinalOnLastOuter"
-title = "v2412 PIMPLE/finalOnLastPimpleIterOnly outside pimpleFoam (rhoPimpleFoam cavity, 3 outer correctors) against stored v2412 results"
+name = "v2412PimpleControl"
+title = "v2412 pimpleControl switches: finalOnLastPimpleIterOnly outside pimpleFoam (rhoPimpleFoam cavity, 3 outer correctors) and ddtCorr off in pimpleFoam, against stored v2412 results"
 shard = "heat-b"
-script = "tests/solvers/v2412_final_on_last_outer_validation.sh"
+script = "tests/solvers/v2412_pimple_control_validation.sh"
 estimate = 1
 
 [[gate]]
