@@ -189,6 +189,11 @@ PY
           while read -r f; do echo "---- $f"; head -n "$GATE_LOGS" "$f"; done
       fi
     fi
+    # VELA_PROFILE=1 entries (retest only): the profile block of every VelaCFD log.
+    case $genv in *VELA_PROFILE=1*)
+      find "/tmp/gates/$g" -name 'log.vela' -not -path '*control*' | sort | head -4 |
+        while read -r f; do echo "---- profile $f"; sed -n '/Profile (VELA_PROFILE/,$p' "$f" | head -60; done ;;
+    esac
     case $grc in 0) st=PASS ;; 124) st="TIMEOUT" ;; *) st="FAIL (rc $grc)" ;; esac
     gsum+="$ge  $st  $((t1 - t0)) s"$'\n'
     echo "GATE RESULT $ge  $st  $((t1 - t0)) s"
