@@ -1,0 +1,1 @@
+- Moving non-conformal couples: the couple intersection computes each source face's search box once per move and reuses its scratch buffers (about 6% less host work in mesh motion on an 83k-cell rotating mixer; results bitwise unchanged).

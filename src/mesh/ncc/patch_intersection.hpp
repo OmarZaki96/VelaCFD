@@ -94,6 +94,8 @@ private:
     std::vector<D3> ictSrcPoints_, ictSrcPointNormals_, ictTgtPoints_;
     std::vector<TriLocation> ictPointLocations_;
     std::vector<Part> srcFaceEdgePart_, tgtFaceEdgePart_;
+    std::vector<Box> srcFaceBoxes_;  // srcFaceBox of every source face, per update
+    std::vector<int> frontCurrent_, frontNext_, frontVisited_;  // intersectPatchQueue scratch
 };
 
 }  // namespace vela::ncc
