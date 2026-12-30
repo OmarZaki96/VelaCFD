@@ -872,6 +872,12 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                 } else if (type == "bXiKernelCorr") {
                     // OpenFOAM 14 XiFluid's ignition-kernel correction.
                     r.bXiKernelCorr.emplace_back(n, p.string());
+                } else if (type == "viscousHeating" && o.found("phase")) {
+                    // OpenFOAM 14: the viscous heating of one phase's energy
+                    // (XiFluid's unburnt or burnt gas).
+                    for (const char* k : {"type", "libs"})
+                        if (o.found(k)) o.lookupStream(k);
+                    r.phaseViscousHeating.emplace_back(n, o.get<std::string>("phase"));
                 } else if (type == "phaseTurbulenceStabilisation") {
                     // OpenFOAM 13 multiphaseEuler: only its solver applies them.
                     for (const char* k : {"type", "libs"})

@@ -46,6 +46,7 @@ TimeControl::TimeControl(const io::Dictionary& dict, const std::string& prefix) 
         kind_ = Kind::writeTime;
     } else if (control == "runTime" || control == "adjustableRunTime" || control == "adjustable") {
         kind_ = Kind::runTime;
+        adjustable_ = control != "runTime";
     } else if (control == "clockTime") {
         kind_ = Kind::clockTime;
     } else if (control == "cpuTime") {
@@ -814,6 +815,21 @@ void FunctionObjectList::writeState() const {
         io::fileHeader("dictionary", tn + "/uniform/functionObjects", "functionObjectProperties", opts) + body +
             io::fileFooter(),
         false);
+}
+
+double TimeControl::timeToNextAction(const Host& host) const {
+    if (kind_ != Kind::runTime || !adjustable_ || interval_ <= 0) return 1e300;
+    return double(lastIndex_ + 1) * interval_ - (host.time() - host.startTime());
+}
+
+double FunctionObjectList::timeToNextAction() const {
+    double r = 1e300;
+    const double t = host_.time();
+    for (const auto& it : items_) {
+        if (t > it->timeEnd) continue;
+        r = std::min(r, std::min(it->executeControl.timeToNextAction(host_), it->writeControl.timeToNextAction(host_)));
+    }
+    return r;
 }
 
 double FunctionObjectList::maxDeltaT(double t, double co, double dt) const {

@@ -66,6 +66,11 @@ public:
     void addWriteData(std::vector<io::FieldData>& data) const override;
     // A mesh swap (meshToMesh) also maps Xi, Su and Tu.
     void snapshotExtraData(std::vector<io::FieldData>& data) const override;
+    void saveSolverState(std::vector<double>& state) const override;
+    // OpenFOAM 14 meshToMesh: every registered field is mapped as it is
+    // (the gases' thermo fields and the stale phase fractions included).
+    void snapshotData14(std::vector<io::FieldData>& data) const;
+    void restoreSolverState(const std::vector<double>& state) override;
 
     // OpenFOAM 13 XiFluid (a Foundation case): combustionProperties
     // laminarFlameSpeed/flameWrinkling, the bXiIgnition fvModels and the
@@ -145,12 +150,15 @@ public:
     // HuSolve (unburnt) / HbSolve: stab is bStab or cStab, bSource the b
     // equation's source.
     void solveH14(bool unburnt, bool finalIter, const Array<scalar>& stab, const Array<scalar>& bSource);
-    // The gas's species (uInhomogeneous fu.u, bInhomogeneous ft.b): ubSolve
-    // with the combustion source Sp(bSource, fu) (u) or Su(-bSource Yp)
-    // (b, Yp the prompt mass fractions ft = fu).
-    void solveY14(bool unburnt, bool finalIter, const Array<scalar>& stab, const Array<scalar>& bSource,
+    // Species k of the gas (uInhomogeneous fu.u, uInhomogeneousEGR fu.u and
+    // egr.u, bInhomogeneous ft.b): ubSolve with the combustion source
+    // Sp(bSource, Y) (u) or Su(-bSource Yp) (b, Yp the prompt mass fraction).
+    void solveY14(bool unburnt, label k, bool finalIter, const Array<scalar>& stab, const Array<scalar>& bSource,
                   const Array<scalar>& bcC, const Array<scalar>& bcB, const Array<scalar>& bc0,
                   const fv::volScalarField& D, const fv::volScalarField& G);
+    // ubMixtureMap::prompt: the burnt gas's ft from the unburnt cells (fu,
+    // or fu + egr/(stoic + 1) with EGR).
+    Array<scalar> promptFt14() const;
     // The heat of formation of a gas's mixture on cells and boundary faces.
     void hf14(const thermo::FluidThermo& gas, Array<scalar>& cells, Array<scalar>& boundary) const;
     // fvmStab: stab (Euler ddt(rho, f) + upwind div(phi, f) -
@@ -160,6 +168,9 @@ public:
     // ubRhoThermo's alphau = rho b/rho_u and alphab = rho c/rho_b, set
     // when the thermo is corrected.
     void updateAlphaUb14();
+    // OpenFOAM 14 viscousHeating of the unburnt or burnt gas: fvc::div of
+    // dotInterpolate(magSf devTau_gas, U) on the cells.
+    fv::volScalarField viscousHeating14(bool unburnt) const;
 
 protected:
     // Xi and Su besides the compressible fields (XiReactionRate).
@@ -201,6 +212,9 @@ protected:
     std::vector<Ignition13> ign13_;
     // OpenFOAM 14 XiFluid.
     bool foundation14_ = false, ignited14_ = false, restartChecked14_ = false;
+    // The burnt gas fields have old levels (from the first ignition on;
+    // a mesh swap clears them).
+    bool burntOld14_ = false;
     scalar bMin14_ = scalar(1e-3), mgbCoeff14_ = scalar(1e-3);
     // OpenFOAM 14 Xi model: 0 uniformConstant, 1 equilibrium, 2 transport;
     // XiEq 0 constant, 1 Gulder; profile uniform (0), linear (1), cubic (2).
@@ -219,6 +233,11 @@ protected:
         bool always = false;
         std::vector<label> cells;
         double start = 0, duration = 0;
+        // Repeated ignition (bXiTimedIgnition): the time since the last
+        // start is fmod(t - start, period); past combustionDuration the
+        // solver resets to unburnt gas once per cycle.
+        double period = 1e300, combustionDuration = 1e300;
+        bool resetDone = true;
         scalar strength = 0;
     };
     struct KernelCorr14 {
@@ -233,6 +252,10 @@ protected:
     bool igniting14(const Ign14& g, double duration) const;
     bool ignited14() const;
     bool ignited14At(double t) const;
+    // bXiTimedIgnition::ignited()'s reset check at the step's first
+    // fvModels lookup, and XiFluid::reset() (multi-cycle runs with EGR).
+    void checkReset14();
+    void reset14();
     // RAS: each gas's unityLewisEddyDiffusivity alphat = rho_gas nut/Prt.
     io::FieldData alphatU14Data_, alphatB14Data_;
     std::unique_ptr<fv::volScalarField> alphatU14_, alphatB14_;
@@ -242,12 +265,14 @@ protected:
     std::unique_ptr<fv::surfaceScalarField> alphaPhiu14_, alphaPhib14_;
     Array<scalar> alphau14_, alphab14_;    // cells
     Array<scalar> alphau14B_, alphab14B_;  // boundary faces
+    bool viscousHeatingU14_ = false, viscousHeatingB14_ = false;
     TimeLevels<scalar> b0_14_, hu0_14_, hb0_14_;
     // The b-equation source (OpenFOAM 14's registered bSource) and the heat
     // release rate bSource (hf_b - hf_u) that the bXiQdot function object
     // writes, both of the last corrector.
     std::unique_ptr<fv::volScalarField> bSource14_, bXiQdot14_;
     TimeLevels<scalar> Yu0_14_, Yb0_14_;  // fu.u, ft.b (inhomogeneous gases)
+    TimeLevels<scalar> Yegr0_14_;         // egr.u (uInhomogeneousEGR)
 };
 
 // XiDyMFoam: XiFoam on a moving mesh.

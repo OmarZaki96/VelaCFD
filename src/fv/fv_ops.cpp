@@ -3366,6 +3366,9 @@ VELA_FV_INSTANTIATE(scalar)
 VELA_FV_INSTANTIATE(Vec3)
 VELA_FV_INSTANTIATE(SymmTensor)
 #undef VELA_FV_INSTANTIATE
+// Linear interpolation of a full tensor field (viscousHeating's
+// dev2(T(grad(U)))).
+template SurfaceField<Tensor> fvc::interpolate<Tensor>(const VolField<Tensor>&);
 
 #define VELA_FV_SKEW(T)                                                                                    \
     template bool fvc::addSkewCorrection<T>(const VolField<T>&, T*);                                       \

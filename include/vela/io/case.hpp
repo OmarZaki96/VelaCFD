@@ -250,6 +250,9 @@ struct FoundationOptions {
     std::vector<std::pair<std::string, std::string>> bXiIgnition;
     // OpenFOAM 14 bXiKernelCorr: entry name, file.
     std::vector<std::pair<std::string, std::string>> bXiKernelCorr;
+    // OpenFOAM 14 viscousHeating with a `phase` (XiFluid's unburnt or burnt
+    // gas): entry name, phase.
+    std::vector<std::pair<std::string, std::string>> phaseViscousHeating;
     // fvModels `radiation` (with constant/radiationProperties): OpenFOAM 13
     // corrects the radiation model while it assembles the energy equation.
     bool radiation = false;

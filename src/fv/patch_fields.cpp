@@ -791,6 +791,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "turbulentInlet (scalars, vectors)",
             "matchedFlowRateOutletVelocity",
             "inletOutletTotalTemperature",
+            "meanInletOutlet (scalars; OpenFOAM Foundation)",
             "uniformDensityHydrostaticPressure",
             "syringePressure",
             "scaledFixedValue",
@@ -1684,6 +1685,7 @@ std::unique_ptr<PatchField<T>> makePatchFieldImpl(const FvContext& ctx, label pa
         if (t == "totalTemperature") return std::make_unique<TotalTemperaturePatchField>(ctx, patchi, spec);
         if (t == "inletOutletTotalTemperature")
             return std::make_unique<InletOutletTotalTemperaturePatchField>(ctx, patchi, spec);
+        if (t == "meanInletOutlet") return std::make_unique<MeanInletOutletPatchField>(ctx, patchi, spec);
         if (t == "fixedPressureCompressibleDensity")
             return std::make_unique<FixedPressureCompressibleDensityPatchField>(ctx, patchi, spec);
         if (t == "uniformDensityHydrostaticPressure")

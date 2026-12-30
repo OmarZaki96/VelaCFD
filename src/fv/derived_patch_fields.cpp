@@ -1156,6 +1156,47 @@ void OutletMappedUniformInletHeatAdditionPatchField::updateCoeffs(const PatchUpd
     fillArray(refValue(), size_, static_cast<scalar>(value));
 }
 
+// ------------------------------------------------------- meanInletOutlet
+namespace {
+PatchFieldSpec<scalar> meanInletOutletSpec(PatchFieldSpec<scalar> s) {
+    // With a value entry the face starts at that value (refValue = value);
+    // without one it starts from the cells (startFromCells below).
+    s.inletValue = s.value.empty() ? std::vector<scalar>(1, scalar(0)) : s.value;
+    return s;
+}
+
+scalar meanInletOutletSum(const FvMeshView m, label n, label start, const scalar* cells) {
+    return parallel_sum<scalar>(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            return m.magSf[f] * (cells ? cells[m.owner[f]] : scalar(1));
+        });
+}
+}  // namespace
+
+MeanInletOutletPatchField::MeanInletOutletPatchField(const FvContext& ctx, label patchi,
+                                                     const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::inletOutlet, meanInletOutletSpec(spec), "meanInletOutlet") {
+    // OpenFOAM evaluates it without a value entry, at read time, before the
+    // flux it looks up exists, and stops.
+    if (spec.value.empty())
+        io::refuse("meanInletOutlet", "patch " + patchName(ctx, patchi) +
+                                          ": no value entry (OpenFOAM needs one: it evaluates the condition "
+                                          "before the flux exists)");
+}
+
+void MeanInletOutletPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (!args.internal) throw std::logic_error("meanInletOutlet: updateCoeffs without the cell values");
+    // As OpenFOAM: gSum(magSf psi_P)/gSum(magSf) on the current geometry,
+    // clamped to [0, 1].
+    const FvMeshView m = ctx_.mesh().view();
+    const scalar* cells = static_cast<const scalar*>(args.internal);
+    const scalar sum = parallel::sum(size_ > 0 ? meanInletOutletSum(m, size_, start_, cells) : scalar(0));
+    const scalar area = parallel::sum(size_ > 0 ? meanInletOutletSum(m, size_, start_, nullptr) : scalar(0));
+    if (size_ > 0) fillArray(refValue(), size_, std::min(std::max(sum / area, scalar(0)), scalar(1)));
+    MixedPatchField<scalar>::updateCoeffs(args);
+}
+
 // ------------------------------------------------------- wallHeatTransfer
 namespace {
 PatchFieldSpec<scalar> wallHeatTransferSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s) {

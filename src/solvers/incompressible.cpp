@@ -150,6 +150,7 @@ void RunTime::adjustDeltaTForWrite() {
     if (wi <= 0) return;
     double toNext = std::max(0.0, double(writeTimeIndex_ + 1) * wi - (t_ - begin_));
     if (nextAction_ && io::foundationDialect()) toNext = std::min(toNext, nextAction_(t_));
+    if (foNextAction_ && io::foundationDialect()) toNext = std::min(toNext, foNextAction_());
     const double nSteps = toNext / dt_;
     if (nSteps < 2147483647.0 && io::foundationDialect()) {
         // OpenFOAM 13: allow up to 1% longer steps before splitting, and
@@ -1230,6 +1231,10 @@ void IncompressibleSolver::startFunctionObjects(const io::Dictionary& controlDic
     readRestartOldTimes();
     if (!foHost_) foHost_ = std::make_unique<FunctionObjectHost>(*this);
     functionObjects_ = std::make_unique<functionObjects::FunctionObjectList>(*foHost_, controlDict);
+    if (time_) {
+        functionObjects::FunctionObjectList* fl = functionObjects_.get();
+        time_->setFunctionObjectsNextAction([fl] { return fl->timeToNextAction(); });
+    }
     functionObjectsStarted();
     if (refinement_) {
         std::string list;
