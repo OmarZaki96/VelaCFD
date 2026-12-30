@@ -29,13 +29,16 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <map>
 #include <set>
 #include <sstream>
 #include <tuple>
+#include <unordered_map>
 
 #include "cell_point_face.hpp"
 #include "point_interpolation.hpp"
@@ -297,6 +300,12 @@ struct SampleMesh {
     lg::TrackMeshView v;
     std::vector<Vec3> bbMin, bbMax;
     std::vector<int> patchKind;  // per boundary face: 0 basic, 1 stop, 2 processor (sent on)
+    // A decomposed run's processor part (streamlines): the cells this
+    // processor tracks in (null: all); a particle reaching another cell goes
+    // on to that cell's processor. symmetryNormal: per patch, the whole
+    // symmetryPlane patch's normal (empty: from the faces here).
+    const std::vector<char>* own = nullptr;
+    std::vector<Vec3> symmetryNormal;
 
     // procMode: 0 refuses processor patches; 1 ends a track at them (a
     // decomposed run's local part of a line, the caller combining the
@@ -364,6 +373,7 @@ struct SampleMesh {
         const auto& co = tm->cellOffsets();
         const auto& cf = tm->cellFaces();
         for (label c = 0; c < mesh.nCells; ++c) {
+            if (own && !(*own)[static_cast<std::size_t>(c)]) continue;
             const Vec3& lo = bbMin[static_cast<std::size_t>(c)];
             const Vec3& hi = bbMax[static_cast<std::size_t>(c)];
             const scalar e = scalar(1e-9) * std::max({hi.x - lo.x, hi.y - lo.y, hi.z - lo.z, scalar(1e-300)});
@@ -489,6 +499,7 @@ void hitFace(const SetTrack& td, SetParticle& sp) {
     if (sp.p.s.face < 0) return;
     if (sp.p.s.face < m.nInternalFaces) {
         lg::changeCell(m, sp.p.s);
+        if (td.sm.own && !(*td.sm.own)[static_cast<std::size_t>(sp.p.s.cell)]) sp.send = true;
         return;
     }
     const int kind = td.sm.patchKind[static_cast<std::size_t>(sp.p.s.face - m.nInternalFaces)];
@@ -514,6 +525,9 @@ void move(const SetTrack& td, SetParticle& sp) {
             if (td.storeCells) storeCell(td, sp);
             if (td.storeFaces) store(td, sp);
             hitFace(td, sp);
+            // A processor part: on into another processor's cell (its move
+            // starts with this trackToFace).
+            if (sp.send) return;
             f = trackToFace(m, sp.p, static_cast<scalar>(sp.setF) * s, 0);
             sp.distance += (1 - f) * sp.setF * magS;
             sp.setF *= f;
@@ -1035,6 +1049,7 @@ struct PointInterp13 {
 // (face::area: half the sum of (p[i+1] - p[i]) ^ (average - p[i])).
 Vec3 symmetryPlaneNormal(const SampleMesh& sm, const Patch& pp) {
     const PolyMesh& m = sm.mesh;
+    if (!sm.symmetryNormal.empty()) return sm.symmetryNormal[static_cast<std::size_t>(&pp - m.patches.data())];
     Vec3 n{};
     for (label k = 0; k < pp.size; ++k) {
         const label f = pp.start + k;
@@ -2271,6 +2286,7 @@ bool streamHitFace(const StreamTrack& td, StreamParticle& sp) {
         const label f = sp.p.s.face;
         lg::changeCell(m, sp.p.s);
         const PolyMesh& pm = td.sm.mesh;
+        if (td.sm.own) return !(*td.sm.own)[static_cast<std::size_t>(sp.p.s.cell)];
         return td.cellProc && (*td.cellProc)[static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(f)])] !=
                                   (*td.cellProc)[static_cast<std::size_t>(pm.neighbour[static_cast<std::size_t>(f)])];
     }
@@ -2288,10 +2304,11 @@ bool streamHitFace(const StreamTrack& td, StreamParticle& sp) {
     return false;
 }
 
-// streamlinesParticle::move. In a decomposed run a particle sent to another
-// processor moves on there from the start of the loop (subIter 0 again).
-void streamMove(const StreamTrack& td, StreamParticle& sp) {
-    sp.keep = true;
+// The loop of streamlinesParticle::move. In a decomposed run a particle
+// sent to another processor moves on there from the start of the loop
+// (subIter 0 again). True: on a processor part (td.sm.own), the particle
+// went into another processor's cell, which moves it on.
+bool streamMoveLoop(const StreamTrack& td, StreamParticle& sp) {
     const label nSub = std::max<label>(1, td.nSubCycle);
     while (sp.keep && sp.lifeTime > 0) {
         double dt = td.maxDt;
@@ -2325,9 +2342,15 @@ void streamMove(const StreamTrack& td, StreamParticle& sp) {
             const double f = trackToFace(td.sm.v, sp.p, disp, 0, td.log);
             const bool sent = streamHitFace(td, sp);
             sp.age += (td.forward ? +1 : -1) * dt / magU * (1 - f);
+            if (sent && td.sm.own) return true;
             if (!sp.keep || sent || sp.lifeTime == 0) break;
         }
     }
+    return false;
+}
+
+// The end of streamlinesParticle::move: the last sample and the track part.
+void streamMoveEnd(const StreamTrack& td, StreamParticle& sp) {
     if (sp.lifeTime == 0) {
         sp.keep = false;
     } else {
@@ -2336,6 +2359,459 @@ void streamMove(const StreamTrack& td, StreamParticle& sp) {
         streamInterpolate(td, sp);
     }
     streamEndTrack(td, sp);
+}
+
+// streamlinesParticle::move.
+void streamMove(const StreamTrack& td, StreamParticle& sp) {
+    sp.keep = true;
+    streamMoveLoop(td, sp);
+    streamMoveEnd(td, sp);
+}
+
+// ------------------------------------------- decomposed: per processor part
+
+// Sends send[r] to rank r and returns what each rank sent here. Collective.
+template <class T>
+std::vector<std::vector<T>> exchangeAll(const std::vector<std::vector<T>>& send, int tag) {
+    const int nr = parallel::nRanks(), me = parallel::myRank();
+    std::vector<long long> counts(static_cast<std::size_t>(nr));
+    for (int r = 0; r < nr; ++r)
+        counts[static_cast<std::size_t>(r)] = static_cast<long long>(send[static_cast<std::size_t>(r)].size());
+    const std::vector<long long> all = parallel::allGathervOf(counts);
+    std::vector<std::vector<T>> recv(static_cast<std::size_t>(nr));
+    parallel::Exchange ex;
+    for (int r = 0; r < nr; ++r) {
+        const auto ur = static_cast<std::size_t>(r);
+        if (r == me) {
+            recv[ur] = send[ur];
+            continue;
+        }
+        const auto n = static_cast<std::size_t>(all[ur * static_cast<std::size_t>(nr) + static_cast<std::size_t>(me)]);
+        recv[ur].resize(n);
+        if (n > 0) ex.receive(r, tag, recv[ur].data(), n * sizeof(T));
+    }
+    for (int r = 0; r < nr; ++r)
+        if (r != me && !send[static_cast<std::size_t>(r)].empty())
+            ex.send(r, tag, send[static_cast<std::size_t>(r)].data(), send[static_cast<std::size_t>(r)].size() * sizeof(T));
+    ex.waitAll();
+    return recv;
+}
+
+constexpr int kPartTag = 7641;
+
+long long bitsOf(double x) {
+    long long b;
+    std::memcpy(&b, &x, sizeof b);
+    return b;
+}
+double fromBits(long long b) {
+    double x;
+    std::memcpy(&x, &b, sizeof x);
+    return x;
+}
+
+// A decomposed run's part of the mesh for one processor's streamlines: its
+// own cells and every cell sharing a point with them, with all their faces
+// and points, numbered as the undecomposed mesh numbers them (cells, faces
+// and points in undecomposed order; each face in its undecomposed
+// orientation, between its undecomposed owner and neighbour). A face
+// between a part cell and a cell outside the part has one extra cell, the
+// last, on the other side. The own cells, their faces and the points
+// around them then have the undecomposed mesh's geometry, tet
+// decomposition and cellPoint interpolation, bit for bit.
+struct StreamPart {
+    PolyMesh mesh;
+    label nCells = 0;                     // without the extra cell
+    std::vector<char> own;                // per mesh cell (the extra one: 0)
+    std::vector<label> cellGlobal;        // per part cell
+    std::vector<int> cellRank;            // per part cell: its processor
+    std::vector<label> faceGlobal;        // per part face
+    std::unordered_map<label, label> cellOf, faceOf;  // undecomposed -> part
+    std::vector<label> localCell;         // per part cell: the own cell here, or -1
+    std::vector<label> localBoundary;     // per part boundary face: the own boundary face here, or -1
+    // Field values of the other processors' cells and boundary faces: per
+    // processor, what is sent there (cells / boundary faces here) and what
+    // is filled from there (part cells / part boundary faces), in order.
+    std::vector<std::vector<label>> sendCells, recvCells, sendBoundary, recvBoundary;
+};
+
+// The undecomposed patch of each processor patch: -1.
+struct PartAddressing {
+    std::vector<label> cell, face, point;
+    std::vector<char> flip;
+};
+
+StreamPart buildStreamPart(const PolyMesh& L, const PartAddressing& a) {
+    const int nr = parallel::nRanks(), me = parallel::myRank();
+    const label ni = L.nInternalFaces(), nf = L.nFaces();
+    std::vector<label> patchOf(static_cast<std::size_t>(nf - ni), -1);  // per boundary face: part patch, -1 processor
+    std::vector<label> partPatch(L.patches.size(), -1);
+    {
+        label k = 0;
+        for (std::size_t pi = 0; pi < L.patches.size(); ++pi) {
+            const Patch& pp = L.patches[pi];
+            if (pp.type == "processor") continue;
+            partPatch[pi] = k++;
+            for (label j = 0; j < pp.size; ++j) patchOf[static_cast<std::size_t>(pp.start + j - ni)] = partPatch[pi];
+        }
+    }
+    // Local cells' faces: owned, then as neighbour (face order).
+    std::vector<label> cStart(static_cast<std::size_t>(L.nCells) + 1, 0);
+    for (label f = 0; f < nf; ++f) ++cStart[static_cast<std::size_t>(L.owner[static_cast<std::size_t>(f)]) + 1];
+    for (label f = 0; f < ni; ++f) ++cStart[static_cast<std::size_t>(L.neighbour[static_cast<std::size_t>(f)]) + 1];
+    for (label c = 0; c < L.nCells; ++c) cStart[static_cast<std::size_t>(c) + 1] += cStart[static_cast<std::size_t>(c)];
+    std::vector<label> cFaces(static_cast<std::size_t>(cStart.back()));
+    {
+        std::vector<label> fill(cStart.begin(), cStart.end() - 1);
+        for (label f = 0; f < nf; ++f)
+            cFaces[static_cast<std::size_t>(fill[static_cast<std::size_t>(L.owner[static_cast<std::size_t>(f)])]++)] = f;
+        for (label f = 0; f < ni; ++f)
+            cFaces[static_cast<std::size_t>(fill[static_cast<std::size_t>(L.neighbour[static_cast<std::size_t>(f)])]++)] =
+                f;
+    }
+    // The points on processor faces, and the processors holding each.
+    std::vector<label> bpIndex(L.points.size(), -1);
+    std::vector<label> bpts;
+    for (label f = ni; f < nf; ++f) {
+        if (patchOf[static_cast<std::size_t>(f - ni)] >= 0) continue;
+        for (label i = 0; i < L.faceSize(f); ++i) {
+            const label p = L.face(f)[i];
+            if (bpIndex[static_cast<std::size_t>(p)] < 0) {
+                bpIndex[static_cast<std::size_t>(p)] = static_cast<label>(bpts.size());
+                bpts.push_back(p);
+            }
+        }
+    }
+    std::vector<std::vector<int>> ranksOf(bpts.size());
+    {
+        std::vector<std::vector<label>> ask(static_cast<std::size_t>(nr));
+        for (label p : bpts) {
+            const label g = a.point[static_cast<std::size_t>(p)];
+            ask[static_cast<std::size_t>(g % nr)].push_back(g);
+        }
+        const std::vector<std::vector<label>> asked = exchangeAll(ask, kPartTag);
+        std::unordered_map<label, std::vector<int>> holders;
+        for (int r = 0; r < nr; ++r)
+            for (label g : asked[static_cast<std::size_t>(r)]) holders[g].push_back(r);
+        std::vector<std::vector<label>> reply(static_cast<std::size_t>(nr));
+        for (int r = 0; r < nr; ++r)
+            for (label g : asked[static_cast<std::size_t>(r)]) {
+                const std::vector<int>& h = holders[g];
+                reply[static_cast<std::size_t>(r)].push_back(static_cast<label>(h.size()));
+                for (int q : h) reply[static_cast<std::size_t>(r)].push_back(q);
+            }
+        const std::vector<std::vector<label>> got = exchangeAll(reply, kPartTag + 1);
+        std::vector<std::size_t> at(static_cast<std::size_t>(nr), 0);
+        for (std::size_t k = 0; k < bpts.size(); ++k) {
+            const label g = a.point[static_cast<std::size_t>(bpts[k])];
+            const auto d = static_cast<std::size_t>(g % nr);
+            std::size_t& i = at[d];
+            const label n = got[d][i++];
+            for (label j = 0; j < n; ++j) ranksOf[k].push_back(static_cast<int>(got[d][i++]));
+        }
+    }
+    // The own cells each other processor needs: those with a point it holds.
+    std::vector<std::vector<label>> sendTo(static_cast<std::size_t>(nr));
+    {
+        for (label c = 0; c < L.nCells; ++c) {
+            std::vector<int> qs;
+            for (label k = cStart[static_cast<std::size_t>(c)]; k < cStart[static_cast<std::size_t>(c) + 1]; ++k) {
+                const label f = cFaces[static_cast<std::size_t>(k)];
+                for (label i = 0; i < L.faceSize(f); ++i) {
+                    const label b = bpIndex[static_cast<std::size_t>(L.face(f)[i])];
+                    if (b < 0) continue;
+                    for (int q : ranksOf[static_cast<std::size_t>(b)])
+                        if (q != me) qs.push_back(q);
+                }
+            }
+            std::sort(qs.begin(), qs.end());
+            qs.erase(std::unique(qs.begin(), qs.end()), qs.end());
+            for (int q : qs) sendTo[static_cast<std::size_t>(q)].push_back(c);
+        }
+    }
+    // Cell records: cell, processor, its cell there, faces (face, 0 owner /
+    // 1 neighbour, part patch or -1, boundary face there or -1, points in
+    // undecomposed orientation), points (point, x, y, z bits).
+    auto pack = [&](const std::vector<label>& cells, std::vector<long long>& out, std::vector<label>* bfaces) {
+        for (label c : cells) {
+            out.push_back(a.cell[static_cast<std::size_t>(c)]);
+            out.push_back(me);
+            out.push_back(c);
+            out.push_back(cStart[static_cast<std::size_t>(c) + 1] - cStart[static_cast<std::size_t>(c)]);
+            std::vector<label> pts;
+            for (label k = cStart[static_cast<std::size_t>(c)]; k < cStart[static_cast<std::size_t>(c) + 1]; ++k) {
+                const label f = cFaces[static_cast<std::size_t>(k)];
+                const bool isOwner = L.owner[static_cast<std::size_t>(f)] == c;
+                const bool flip = a.flip[static_cast<std::size_t>(f)] != 0;
+                const label patch = f < ni ? -1 : patchOf[static_cast<std::size_t>(f - ni)];
+                out.push_back(a.face[static_cast<std::size_t>(f)]);
+                out.push_back((isOwner != flip) ? 0 : 1);
+                out.push_back(patch);
+                out.push_back(patch >= 0 ? f - ni : -1);
+                if (patch >= 0 && bfaces) bfaces->push_back(f - ni);
+                const label n = L.faceSize(f);
+                const label* fv = L.face(f);
+                out.push_back(n);
+                out.push_back(a.point[static_cast<std::size_t>(fv[0])]);
+                for (label i = 1; i < n; ++i) out.push_back(a.point[static_cast<std::size_t>(flip ? fv[n - i] : fv[i])]);
+                for (label i = 0; i < n; ++i) pts.push_back(fv[i]);
+            }
+            std::sort(pts.begin(), pts.end());
+            pts.erase(std::unique(pts.begin(), pts.end()), pts.end());
+            out.push_back(static_cast<long long>(pts.size()));
+            for (label p : pts) {
+                const Vec3& x = L.points[static_cast<std::size_t>(p)];
+                out.push_back(a.point[static_cast<std::size_t>(p)]);
+                out.push_back(bitsOf(x.x));
+                out.push_back(bitsOf(x.y));
+                out.push_back(bitsOf(x.z));
+            }
+        }
+    };
+    StreamPart s;
+    s.sendBoundary.resize(static_cast<std::size_t>(nr));
+    std::vector<std::vector<long long>> records(static_cast<std::size_t>(nr));
+    for (int q = 0; q < nr; ++q)
+        if (q != me)
+            pack(sendTo[static_cast<std::size_t>(q)], records[static_cast<std::size_t>(q)],
+                 &s.sendBoundary[static_cast<std::size_t>(q)]);
+    s.sendCells = sendTo;
+    std::vector<std::vector<long long>> got = exchangeAll(records, kPartTag + 2);
+    records.clear();
+    // Parse (the own cells one at a time, not to hold a second copy of them).
+    struct CellRec {
+        label global, local;
+        int rank;
+    };
+    struct FaceRec {
+        label owner = -1, neighbour = -1, patch = -1;
+        std::size_t ptsAt = 0;  // into facePts
+        label nPts = 0;
+        int bRank = -1;
+        label bLocal = -1;
+    };
+    std::vector<CellRec> cells;
+    std::unordered_map<label, FaceRec> faces;
+    std::vector<label> facePts;
+    std::unordered_map<label, Vec3> points;
+    // Per processor (records order): the cells and boundary faces received.
+    std::vector<std::vector<label>> recvCellsG(static_cast<std::size_t>(nr)), recvBoundaryG(static_cast<std::size_t>(nr));
+    auto parse = [&](const std::vector<long long>& r, int q) {
+        std::size_t i = 0;
+        while (i < r.size()) {
+            CellRec cr{static_cast<label>(r[i]), static_cast<label>(r[i + 2]), static_cast<int>(r[i + 1])};
+            const label nFaces = static_cast<label>(r[i + 3]);
+            i += 4;
+            cells.push_back(cr);
+            if (q != me) recvCellsG[static_cast<std::size_t>(q)].push_back(cr.global);
+            for (label k = 0; k < nFaces; ++k) {
+                const label fg = static_cast<label>(r[i]);
+                const int side = static_cast<int>(r[i + 1]);
+                const label patch = static_cast<label>(r[i + 2]);
+                const label bl = static_cast<label>(r[i + 3]);
+                const label n = static_cast<label>(r[i + 4]);
+                i += 5;
+                FaceRec& fr = faces[fg];
+                if (fr.nPts == 0) {
+                    fr.ptsAt = facePts.size();
+                    fr.nPts = n;
+                    fr.patch = patch;
+                    for (label j = 0; j < n; ++j) facePts.push_back(static_cast<label>(r[i + static_cast<std::size_t>(j)]));
+                }
+                i += static_cast<std::size_t>(n);
+                (side == 0 ? fr.owner : fr.neighbour) = cr.global;
+                if (patch >= 0) {
+                    fr.bRank = q;
+                    fr.bLocal = bl;
+                    if (q != me) recvBoundaryG[static_cast<std::size_t>(q)].push_back(fg);
+                }
+            }
+            const label np = static_cast<label>(r[i++]);
+            for (label k = 0; k < np; ++k, i += 4)
+                points.emplace(static_cast<label>(r[i]),
+                               Vec3(static_cast<scalar>(fromBits(r[i + 1])), static_cast<scalar>(fromBits(r[i + 2])),
+                                    static_cast<scalar>(fromBits(r[i + 3]))));
+        }
+    };
+    for (int q = 0; q < nr; ++q) {
+        if (q == me) {
+            std::vector<long long> one;
+            for (label c = 0; c < L.nCells; ++c) {
+                one.clear();
+                pack(std::vector<label>{c}, one, nullptr);
+                parse(one, me);
+            }
+        } else {
+            parse(got[static_cast<std::size_t>(q)], q);
+        }
+        std::vector<long long>().swap(got[static_cast<std::size_t>(q)]);
+    }
+    std::sort(cells.begin(), cells.end(), [](const CellRec& x, const CellRec& y) { return x.global < y.global; });
+    cells.erase(std::unique(cells.begin(), cells.end(),
+                            [](const CellRec& x, const CellRec& y) { return x.global == y.global; }),
+                cells.end());
+    s.nCells = static_cast<label>(cells.size());
+    for (const CellRec& c : cells) {
+        s.cellOf.emplace(c.global, static_cast<label>(s.cellGlobal.size()));
+        s.cellGlobal.push_back(c.global);
+        s.cellRank.push_back(c.rank);
+        s.own.push_back(c.rank == me ? 1 : 0);
+        s.localCell.push_back(c.rank == me ? c.local : -1);
+    }
+    std::vector<label> inner, outer;
+    for (const auto& [g, fr] : faces) (fr.patch < 0 ? inner : outer).push_back(g);
+    std::sort(inner.begin(), inner.end());
+    std::sort(outer.begin(), outer.end());
+    std::vector<label> ptsG;
+    ptsG.reserve(points.size());
+    for (const auto& [g, x] : points) ptsG.push_back(g);
+    std::sort(ptsG.begin(), ptsG.end());
+    std::unordered_map<label, label> pointOf;
+    PolyMesh& m = s.mesh;
+    for (label g : ptsG) {
+        pointOf.emplace(g, static_cast<label>(m.points.size()));
+        m.points.push_back(points[g]);
+    }
+    points.clear();
+    const label extra = s.nCells;
+    bool usesExtra = false;
+    m.faceOffsets.push_back(0);
+    auto addFace = [&](label g, const FaceRec& fr) {
+        for (label j = 0; j < fr.nPts; ++j) m.faceVertices.push_back(pointOf.at(facePts[fr.ptsAt + static_cast<std::size_t>(j)]));
+        m.faceOffsets.push_back(static_cast<label>(m.faceVertices.size()));
+        s.faceOf.emplace(g, static_cast<label>(s.faceGlobal.size()));
+        s.faceGlobal.push_back(g);
+    };
+    auto cellOrExtra = [&](label g) {
+        if (g < 0) {
+            usesExtra = true;
+            return extra;
+        }
+        return s.cellOf.at(g);
+    };
+    for (label g : inner) {
+        const FaceRec& fr = faces[g];
+        addFace(g, fr);
+        m.owner.push_back(cellOrExtra(fr.owner));
+        m.neighbour.push_back(cellOrExtra(fr.neighbour));
+    }
+    // Boundary faces, patch by patch (undecomposed face order keeps them so).
+    std::vector<label> perPatch;
+    for (std::size_t pi = 0; pi < L.patches.size(); ++pi) {
+        if (partPatch[pi] < 0) continue;
+        m.patches.push_back(L.patches[pi]);
+        perPatch.push_back(0);
+    }
+    label lastPatch = 0;
+    for (label g : outer) {
+        const label pi = faces[g].patch;
+        if (pi < lastPatch) throw std::logic_error("streamlines: undecomposed boundary faces out of patch order");
+        lastPatch = pi;
+        ++perPatch[static_cast<std::size_t>(pi)];
+    }
+    {
+        label start = static_cast<label>(m.owner.size());
+        for (std::size_t k = 0; k < m.patches.size(); ++k) {
+            m.patches[k].start = start;
+            m.patches[k].size = perPatch[k];
+            start += perPatch[k];
+        }
+    }
+    for (label g : outer) {
+        const FaceRec& fr = faces[g];
+        addFace(g, fr);
+        m.owner.push_back(s.cellOf.at(fr.owner));
+        s.localBoundary.push_back(fr.bRank == me ? fr.bLocal : -1);
+    }
+    m.nCells = s.nCells + (usesExtra ? 1 : 0);
+    if (usesExtra) s.own.push_back(0);
+    // Receive order -> part labels.
+    s.recvCells.resize(static_cast<std::size_t>(nr));
+    s.recvBoundary.resize(static_cast<std::size_t>(nr));
+    for (int q = 0; q < nr; ++q) {
+        for (label g : recvCellsG[static_cast<std::size_t>(q)]) s.recvCells[static_cast<std::size_t>(q)].push_back(s.cellOf.at(g));
+        for (label g : recvBoundaryG[static_cast<std::size_t>(q)])
+            s.recvBoundary[static_cast<std::size_t>(q)].push_back(s.faceOf.at(g) - m.nInternalFaces());
+    }
+    return s;
+}
+
+// The values of the other processors' part cells and boundary faces.
+// cells/bnd: this processor's values (local cells / local boundary faces);
+// returns them on the part.
+void partValues(const StreamPart& s, const std::vector<scalar>& cells, const std::vector<scalar>& bnd,
+                std::vector<scalar>& pc, std::vector<scalar>& pb) {
+    const int nr = parallel::nRanks();
+    const PolyMesh& m = s.mesh;
+    pc.assign(static_cast<std::size_t>(m.nCells), scalar(0));
+    pb.assign(static_cast<std::size_t>(m.nFaces() - m.nInternalFaces()), scalar(0));
+    for (label c = 0; c < s.nCells; ++c)
+        if (s.localCell[static_cast<std::size_t>(c)] >= 0)
+            pc[static_cast<std::size_t>(c)] = cells[static_cast<std::size_t>(s.localCell[static_cast<std::size_t>(c)])];
+    for (std::size_t b = 0; b < s.localBoundary.size(); ++b)
+        if (s.localBoundary[b] >= 0) pb[b] = bnd[static_cast<std::size_t>(s.localBoundary[b])];
+    std::vector<std::vector<scalar>> send(static_cast<std::size_t>(nr));
+    for (int q = 0; q < nr; ++q) {
+        for (label c : s.sendCells[static_cast<std::size_t>(q)]) send[static_cast<std::size_t>(q)].push_back(cells[static_cast<std::size_t>(c)]);
+        for (label b : s.sendBoundary[static_cast<std::size_t>(q)]) send[static_cast<std::size_t>(q)].push_back(bnd[static_cast<std::size_t>(b)]);
+    }
+    const std::vector<std::vector<scalar>> got = exchangeAll(send, kPartTag + 3);
+    for (int q = 0; q < nr; ++q) {
+        const auto& g = got[static_cast<std::size_t>(q)];
+        if (q == parallel::myRank()) continue;
+        std::size_t i = 0;
+        for (label c : s.recvCells[static_cast<std::size_t>(q)]) pc[static_cast<std::size_t>(c)] = g[i++];
+        for (label b : s.recvBoundary[static_cast<std::size_t>(q)]) pb[static_cast<std::size_t>(b)] = g[i++];
+    }
+}
+
+// symmetryPlanePolyPatch::n() of each undecomposed patch, as
+// symmetryPlaneNormal sums it over the undecomposed faces (local: this
+// processor's mesh, whose boundary faces are undecomposed faces).
+std::vector<Vec3> undecomposedSymmetryNormals(const PolyMesh& L, const PartAddressing& a, const StreamPart& s) {
+    std::vector<Vec3> out(s.mesh.patches.size());
+    std::size_t k = 0;
+    for (const Patch& pp : L.patches) {
+        if (pp.type == "processor") continue;
+        const std::size_t pk = k++;
+        if (pp.type != "symmetryPlane") continue;
+        std::vector<double> mine;  // face, unit area vector
+        for (label j = 0; j < pp.size; ++j) {
+            const label f = pp.start + j;
+            const label nv = L.faceSize(f);
+            const label* fv = L.face(f);
+            auto P = [&](label i) { return L.points[static_cast<std::size_t>(fv[i])]; };
+            Vec3 ar;
+            if (nv == 3) {
+                ar = scalar(1.0 / 2.0) * lg::crossOF(P(1) - P(0), P(2) - P(0));
+            } else {
+                Vec3 avg{};
+                for (label i = 0; i < nv; ++i) avg += P(i);
+                avg /= static_cast<scalar>(nv);
+                Vec3 sum{};
+                for (label i = 0; i < nv; ++i) sum += lg::crossOF(P(i == nv - 1 ? 0 : i + 1) - P(i), avg - P(i));
+                ar = scalar(1.0 / 2.0) * sum;
+            }
+            const double mg = std::sqrt(lg::dotOF(ar, ar));
+            if (mg > 0)
+                ar /= static_cast<scalar>(mg);
+            else
+                ar = Vec3{};
+            mine.push_back(static_cast<double>(a.face[static_cast<std::size_t>(f)]));
+            mine.push_back(ar.x), mine.push_back(ar.y), mine.push_back(ar.z);
+        }
+        const std::vector<double> all = parallel::allGathervOf(mine);
+        std::vector<std::size_t> order(all.size() / 4);
+        for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+        std::sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) { return all[4 * x] < all[4 * y]; });
+        Vec3 n{};
+        for (std::size_t i : order)
+            n += Vec3(static_cast<scalar>(all[4 * i + 1]), static_cast<scalar>(all[4 * i + 2]),
+                      static_cast<scalar>(all[4 * i + 3]));
+        if (!order.empty()) n /= static_cast<scalar>(order.size());
+        out[pk] = n;
+    }
+    return out;
 }
 
 // vtkWriteOps::write (ascii): a line break after the 11th value and every
@@ -2365,6 +2841,9 @@ struct StreamlinesOF13::Decomposed {
     std::vector<int> cellProc;               // master only: per undecomposed cell
     std::vector<label> localBoundary;        // this processor's boundary faces off processor patches
     std::vector<label> allBoundary;          // master only: every processor's undecomposed boundary faces
+    // Tracked per processor (no undecomposed mesh): decomposePar's addressing.
+    bool perRank = false;
+    PartAddressing addr;
 };
 
 StreamlinesOF13::StreamlinesOF13(Host& host, std::string name, const io::Dictionary& dict)
@@ -2421,15 +2900,48 @@ StreamlinesOF13::StreamlinesOF13(Host& host, std::string name, const io::Diction
         bool cyclicProc = false;
         for (const Patch& pp : lm.patches) cyclicProc = cyclicProc || pp.type == "processorCyclic";
         if (parallel::any(cyclicProc)) srefuse("streamlines across processorCyclic patches");
-        const std::string gdir = host.caseRef().dir() + "/constant/polyMesh";
         const std::string ldir = host.caseRef().dataDir() + "/constant/polyMesh";
-        bool have = io::fileExists(gdir + "/faces");
+        bool have = true;
         for (const char* f : {"cellProcAddressing", "faceProcAddressing", "pointProcAddressing"})
             have = have && io::fileExists(ldir + "/" + f);
         if (parallel::any(!have))
-            srefuse(
-                "streamlines in a decomposed run need the undecomposed constant/polyMesh and decomposePar's "
-                "cell, face and point addressing");
+            srefuse("streamlines in a decomposed run need decomposePar's cell, face and point addressing");
+        auto d = std::make_shared<Decomposed>();
+        // Each processor tracks on its own part, unless a coupled patch other
+        // than a processor one (cyclic, AMI, non-conformal) needs the
+        // undecomposed mesh, or VELA_STREAMLINES_WHOLE_MESH=1 asks for it.
+        {
+            bool coupled = false;
+            for (const Patch& pp : lm.patches)
+                coupled = coupled || (pp.type != "processor" && (pp.type.rfind("cyclic", 0) == 0 ||
+                                                                  pp.type.rfind("nonConformal", 0) == 0));
+            const char* env = std::getenv("VELA_STREAMLINES_WHOLE_MESH");
+            d->perRank = !parallel::any(coupled) && !(env && std::string(env) == "1");
+        }
+        if (d->perRank) {
+            d->addr.cell = io::readSetLabels(ldir + "/cellProcAddressing");
+            d->addr.point = io::readSetLabels(ldir + "/pointProcAddressing");
+            for (label v : io::readSetLabels(ldir + "/faceProcAddressing")) {
+                d->addr.face.push_back((v < 0 ? -v : v) - 1);
+                d->addr.flip.push_back(v < 0 ? 1 : 0);
+            }
+            const bool ok = static_cast<label>(d->addr.cell.size()) == lm.nCells &&
+                            d->addr.point.size() == lm.points.size() &&
+                            static_cast<label>(d->addr.face.size()) == lm.nFaces();
+            if (parallel::any(!ok))
+                srefuse(
+                    "streamlines in a decomposed run: the processor addressing does not match the processor "
+                    "mesh");
+            decomposed_ = std::move(d);
+        }
+    }
+    if (parallel::nRanks() > 1 && !decomposed_) {
+        const PolyMesh& lm = host.polyMesh();
+        const std::string ldir = host.caseRef().dataDir() + "/constant/polyMesh";
+        const std::string gdir = host.caseRef().dir() + "/constant/polyMesh";
+        if (parallel::any(!io::fileExists(gdir + "/faces")))
+            srefuse("streamlines tracked on the undecomposed mesh (a decomposed run with cyclic or non-conformal "
+                    "patches) need the undecomposed constant/polyMesh");
         auto d = std::make_shared<Decomposed>();
         const bool master = parallel::master();
         if (master) d->global = io::readPolyMesh(gdir);
@@ -2552,6 +3064,443 @@ void boundaryRandomSeeds(const SampleMesh& sm, const std::vector<label>& seedPat
 
 void StreamlinesOF13::write() {
     host_.log() << "streamlines " << name_ << " write:\n";
+    // The tracks file, from every track part's samples (the master's).
+    auto writeTracks = [&](const std::vector<std::string>& names, const std::vector<StreamField>& fields,
+                           std::vector<StreamSample>& samples) {
+    host_.log() << "    Sampled " << samples.size() << " locations\n";
+
+    // Order by track, then track part (stable), then join each track's
+    // backward part ending at the seed to its forward part starting there.
+    std::stable_sort(samples.begin(), samples.end(), [](const StreamSample& a, const StreamSample& b) {
+        return a.track < b.track || (a.track == b.track && a.part < b.part);
+    });
+    std::vector<StreamSample> joined;
+    std::vector<label> lineOf;
+    label tracki = 0;
+    for (std::size_t j = 0; j < samples.size(); ++j) {
+        const bool last = j + 1 == samples.size();
+        const bool join = !last && samples[j].part == -1 && samples[j + 1].part == 0;
+        const bool newPart = last || samples[j].track != samples[j + 1].track || samples[j].part != samples[j + 1].part;
+        if (!join) {
+            joined.push_back(samples[j]);
+            lineOf.push_back(tracki);
+        }
+        if (!join && newPart) ++tracki;
+    }
+    host_.log() << "\n";
+    if (joined.empty()) return;
+
+    const fs::path dir = fs::path(host_.postProcessingDir()) / host_.regionName() / name_ / host_.timeName();
+    fs::create_directories(dir);
+    std::ofstream os(dir / "tracks.vtk", std::ios::binary);
+    os << "# vtk DataFile Version 2.0\ntracks\nASCII\nDATASET POLYDATA\n";
+    const std::size_t n = joined.size();
+    os << "POINTS " << n << " float\n";
+    {
+        std::vector<float> c;
+        for (const StreamSample& s : joined)
+            c.push_back(static_cast<float>(s.x.x)), c.push_back(static_cast<float>(s.x.y)),
+                c.push_back(static_cast<float>(s.x.z));
+        vtkValues(os, c);
+    }
+    // coordSet::vertices (single-point segments) and lines.
+    std::vector<label> verts;
+    std::vector<std::vector<label>> lines;
+    std::vector<label> line;
+    for (std::size_t i = 0; i < n; ++i) {
+        const label s = lineOf[i];
+        if ((i == 0 || s != lineOf[i - 1]) && (i + 1 == n || s != lineOf[i + 1]))
+            verts.push_back(static_cast<label>(i));
+        line.push_back(static_cast<label>(i));
+        if (i + 1 == n || s != lineOf[i + 1]) {
+            if (line.size() > 1) lines.push_back(line);
+            line.clear();
+        }
+    }
+    if (!verts.empty()) {
+        os << "VERTICES " << verts.size() << ' ' << 2 * verts.size() << '\n';
+        std::vector<label> d;
+        for (label v : verts) d.push_back(1), d.push_back(v);
+        vtkValues(os, d);
+    }
+    if (!lines.empty()) {
+        std::size_t nodes = 0;
+        for (const auto& l : lines) nodes += l.size();
+        os << "LINES " << lines.size() << ' ' << lines.size() + nodes << '\n';
+        std::vector<label> d;
+        for (const auto& l : lines) {
+            d.push_back(static_cast<label>(l.size()));
+            d.insert(d.end(), l.begin(), l.end());
+        }
+        vtkValues(os, d);
+    }
+    // Point data: age and the fields, scalars first, then vectors.
+    const std::size_t nSets = names.size() + (writeAge_ ? 1 : 0);
+    os << "POINT_DATA " << n << "\nFIELD attributes " << nSets << '\n';
+    if (writeAge_) {
+        os << "age 1 " << n << " float\n";
+        std::vector<float> d;
+        for (const StreamSample& s : joined) d.push_back(static_cast<float>(s.age));
+        vtkValues(os, d);
+    }
+    for (int pass : {1, 3}) {
+        int c0 = 0;
+        for (const StreamField& f : fields) {
+            if (f.nCmpt == pass) {
+                os << f.name << ' ' << f.nCmpt << ' ' << n << " float\n";
+                std::vector<float> d;
+                for (const StreamSample& s : joined)
+                    for (int c = 0; c < f.nCmpt; ++c)
+                        d.push_back(static_cast<float>(s.values[static_cast<std::size_t>(c0 + c)]));
+                vtkValues(os, d);
+            }
+            c0 += f.nCmpt;
+        }
+    }
+    };
+    // A decomposed run tracked per processor: each tracks on its part
+    // (its cells and the cells around their points, in undecomposed order)
+    // and hands a particle on to the processor of the cell it enters; the
+    // master writes.
+    if (decomposed_ && decomposed_->perRank) {
+        const Decomposed& d = *decomposed_;
+        const int nr = parallel::nRanks(), me = parallel::myRank();
+        const PolyMesh& lm = host_.polyMesh();
+        const StreamPart part = buildStreamPart(lm, d.addr);
+        SampleMesh sm(part.mesh);
+        sm.own = &part.own;
+        sm.symmetryNormal = undecomposedSymmetryNormals(lm, d.addr, part);
+        const MeshGeometry geo = computeGeometry(lm);
+        const auto& reg = host_.context().registry();
+        std::unique_ptr<PointInterp13> cp;
+        if (interp_ == "cellPoint") cp = std::make_unique<PointInterp13>(sm);
+        auto getField = [&](const std::string& n, StreamField& f) {
+            std::vector<std::vector<scalar>> c, pb;
+            const int nCmpt = streamArrays(scalarField(n), vectorField(n), lm, geo, c, pb);
+            if (nCmpt == 0) return false;
+            std::vector<std::vector<scalar>> gc(static_cast<std::size_t>(nCmpt)), gb(static_cast<std::size_t>(nCmpt));
+            for (std::size_t k = 0; k < static_cast<std::size_t>(nCmpt); ++k) partValues(part, c[k], pb[k], gc[k], gb[k]);
+            streamFinish(sm, cp.get(), n, nCmpt, std::move(gc), gb, f);
+            return true;
+        };
+        std::vector<StreamField> fields;
+        std::vector<std::string> names;
+        int Ucol = -1, col = 0;
+        for (const std::string& n : fields_) {
+            StreamField f;
+            if (!getField(n, f)) {
+                if (reg.symmTensorField(n) || reg.tensorField(n))
+                    io::refuse("streamlines", "tensor field " + n + " along streamlines");
+                host_.log() << "--> FOAM Warning :     functionObjects::streamlines " << name_
+                            << " cannot find required object " << n << "\n";
+                continue;
+            }
+            if (n == U_ && f.nCmpt == 3 && Ucol < 0) Ucol = col;
+            col += f.nCmpt;
+            names.push_back(n);
+            fields.push_back(std::move(f));
+        }
+        StreamField Uf;
+        if (Ucol < 0) {
+            if (!getField(U_, Uf) || Uf.nCmpt != 3)
+                throw std::runtime_error("streamlines " + name_ + ": cannot find the velocity field " + U_);
+        }
+        // polyMesh::bounds().mag() over every processor's points.
+        Vec3 lo = lm.points.front(), hi = lo;
+        for (const Vec3& x : lm.points) {
+            lo = Vec3(std::min(lo.x, x.x), std::min(lo.y, x.y), std::min(lo.z, x.z));
+            hi = Vec3(std::max(hi.x, x.x), std::max(hi.y, x.y), std::max(hi.z, x.z));
+        }
+        lo = Vec3(parallel::min(lo.x), parallel::min(lo.y), parallel::min(lo.z));
+        hi = Vec3(parallel::max(hi.x), parallel::max(hi.y), parallel::max(hi.z));
+        const double maxDt = std::sqrt(lg::dotOF(hi - lo, hi - lo));
+        constexpr int kTag = kPartTag + 10;
+
+        // The lineUniform seeds: points::calcSamples tracked from point to
+        // point across the processors. Each stored sample: run (first point),
+        // sequence, x, undecomposed cell, processor.
+        std::vector<Vec3> pts;
+        for (label i = 0; i < nPoints_; ++i) {
+            const double t = static_cast<double>(i) / static_cast<double>(nPoints_ - 1);
+            pts.push_back(static_cast<scalar>(1 - t) * start_ + static_cast<scalar>(t) * end_);
+        }
+        std::vector<double> mySeeds;
+        {
+            std::size_t pointi = 0;
+            while (pointi < pts.size()) {
+                const label c = sm.findCell(pts[pointi]);
+                const label g = c >= 0 ? part.cellGlobal[static_cast<std::size_t>(c)] : std::numeric_limits<label>::max();
+                label gmin = g;
+                for (label x : parallel::allGathervOf(std::vector<label>{g})) gmin = std::min(gmin, x);
+                if (gmin == std::numeric_limits<label>::max()) {
+                    ++pointi;
+                    continue;
+                }
+                struct Moving {
+                    SetParticle sp;
+                    long long seq;
+                };
+                Samples out;
+                SetTrack td{sm, pts, true, false, false, out};
+                Moving mv{};
+                bool have = g == gmin;
+                long long stored = 0;
+                auto record = [&](std::size_t from) {
+                    for (std::size_t i = from; i < out.x.size(); ++i) {
+                        mySeeds.push_back(static_cast<double>(pointi));
+                        mySeeds.push_back(static_cast<double>(mv.seq++));
+                        mySeeds.push_back(out.x[i].x), mySeeds.push_back(out.x[i].y), mySeeds.push_back(out.x[i].z);
+                        mySeeds.push_back(static_cast<double>(part.cellGlobal[static_cast<std::size_t>(out.cell[i])]));
+                        mySeeds.push_back(static_cast<double>(me));
+                        ++stored;
+                    }
+                    out = Samples{};
+                };
+                if (have) {
+                    mv.sp.p = makeParticle(sm.v, *sm.tm, pts[pointi], c);
+                    mv.sp.seti = pointi;
+                    mv.sp.setF = 1;
+                    store(td, mv.sp);
+                    record(0);
+                }
+                for (;;) {
+                    std::vector<std::vector<unsigned char>> send(static_cast<std::size_t>(nr));
+                    if (have) {
+                        move(td, mv.sp);
+                        record(0);
+                        if (mv.sp.send) {
+                            lg::TrackState& st = mv.sp.p.s;
+                            const int dest = part.cellRank[static_cast<std::size_t>(st.cell)];
+                            st.cell = part.cellGlobal[static_cast<std::size_t>(st.cell)];
+                            st.tetFace = part.faceGlobal[static_cast<std::size_t>(st.tetFace)];
+                            st.face = part.faceGlobal[static_cast<std::size_t>(st.face)];
+                            auto& b = send[static_cast<std::size_t>(dest)];
+                            b.resize(sizeof(Moving));
+                            std::memcpy(b.data(), &mv, sizeof(Moving));
+                            have = false;
+                        }
+                    }
+                    bool sending = false;
+                    for (const auto& b : send) sending = sending || !b.empty();
+                    if (!parallel::any(sending)) break;
+                    const auto got = exchangeAll(send, kTag);
+                    for (int q = 0; q < nr; ++q) {
+                        if (got[static_cast<std::size_t>(q)].empty()) continue;
+                        std::memcpy(&mv, got[static_cast<std::size_t>(q)].data(), sizeof(Moving));
+                        lg::TrackState& st = mv.sp.p.s;
+                        st.cell = part.cellOf.at(st.cell);
+                        st.tetFace = part.faceOf.at(st.tetFace);
+                        st.face = part.faceOf.at(st.face);
+                        have = true;
+                    }
+                }
+                std::vector<double> sum{static_cast<double>(stored)};
+                double total = 0;
+                for (double x : parallel::allGathervOf(sum)) total += x;
+                pointi += static_cast<std::size_t>(total);
+            }
+        }
+        struct Seed {
+            double run, seq;
+            Vec3 x;
+            label cell;
+            int rank;
+        };
+        std::vector<Seed> seeds;
+        {
+            const std::vector<double> all = parallel::allGathervOf(mySeeds);
+            for (std::size_t i = 0; i + 7 <= all.size(); i += 7)
+                seeds.push_back({all[i], all[i + 1],
+                                 Vec3(static_cast<scalar>(all[i + 2]), static_cast<scalar>(all[i + 3]),
+                                      static_cast<scalar>(all[i + 4])),
+                                 static_cast<label>(all[i + 5]), static_cast<int>(all[i + 6])});
+            std::sort(seeds.begin(), seeds.end(), [](const Seed& x, const Seed& y) {
+                return x.run < y.run || (x.run == y.run && x.seq < y.seq);
+            });
+            // The tracks are numbered over the processors' seeds in rank order.
+            std::stable_sort(seeds.begin(), seeds.end(), [](const Seed& x, const Seed& y) { return x.rank < y.rank; });
+        }
+        host_.log() << "    Seeded " << seeds.size() << " particles\n";
+        std::vector<StreamParticle> initial;
+        for (std::size_t i = 0; i < seeds.size(); ++i) {
+            if (seeds[i].rank != me) continue;
+            StreamParticle sp;
+            sp.p = makeParticle(sm.v, *sm.tm, seeds[i].x, part.cellOf.at(seeds[i].cell));
+            sp.lifeTime = lifeTime_;
+            sp.track = static_cast<label>(i);
+            initial.push_back(std::move(sp));
+        }
+        std::vector<StreamSample> samples;
+        const int ncol = col;
+        std::vector<double> myLogs;  // pass, track, length, then the characters
+        std::string logText;
+        const int precision = host_.caseRef().control().writePrecision;
+        for (int pass = 0; pass < (both_ ? 2 : 1); ++pass) {
+            StreamTrack td{sm,
+                           fields,
+                           Ucol >= 0 ? fields[0] : Uf,
+                           Ucol,
+                           interp_ == "cellPoint",
+                           pass == 0 ? forward_ : !forward_,
+                           nSubCycle_,
+                           trackLength_,
+                           maxDt,
+                           samples,
+                           nullptr,
+                           nullptr};
+            struct Moving {
+                StreamParticle sp;
+                std::string log;
+            };
+            std::vector<Moving> active;
+            for (const StreamParticle& sp : initial) {
+                active.push_back({sp, {}});
+                active.back().sp.keep = true;
+            }
+            for (;;) {
+                std::vector<std::vector<unsigned char>> send(static_cast<std::size_t>(nr));
+                for (Moving& mv : active) {
+                    std::ostringstream os;
+                    os.precision(precision);
+                    StreamTrack tdp = td;
+                    tdp.log = &os;
+                    const bool sent = streamMoveLoop(tdp, mv.sp);
+                    if (!sent) streamMoveEnd(tdp, mv.sp);
+                    mv.log += os.str();
+                    if (!sent) {
+                        if (!mv.log.empty()) {
+                            myLogs.push_back(pass);
+                            myLogs.push_back(static_cast<double>(mv.sp.track));
+                            myLogs.push_back(static_cast<double>(logText.size()));
+                            myLogs.push_back(static_cast<double>(mv.log.size()));
+                            logText += mv.log;
+                        }
+                        continue;
+                    }
+                    StreamParticle& sp = mv.sp;
+                    lg::TrackState& st = sp.p.s;
+                    const int dest = part.cellRank[static_cast<std::size_t>(st.cell)];
+                    st.cell = part.cellGlobal[static_cast<std::size_t>(st.cell)];
+                    st.tetFace = part.faceGlobal[static_cast<std::size_t>(st.tetFace)];
+                    st.face = part.faceGlobal[static_cast<std::size_t>(st.face)];
+                    std::vector<unsigned char>& b = send[static_cast<std::size_t>(dest)];
+                    auto put = [&](const void* x, std::size_t n) {
+                        const auto* c = static_cast<const unsigned char*>(x);
+                        b.insert(b.end(), c, c + n);
+                    };
+                    const long long ns = static_cast<long long>(sp.pos.size()), nl = static_cast<long long>(mv.log.size());
+                    put(&sp.p, sizeof sp.p);
+                    put(&sp.lifeTime, sizeof sp.lifeTime);
+                    put(&sp.track, sizeof sp.track);
+                    put(&sp.part, sizeof sp.part);
+                    put(&sp.age, sizeof sp.age);
+                    put(&ns, sizeof ns);
+                    put(&nl, sizeof nl);
+                    for (long long i = 0; i < ns; ++i) {
+                        put(&sp.pos[static_cast<std::size_t>(i)], sizeof(Vec3));
+                        put(&sp.ages[static_cast<std::size_t>(i)], sizeof(double));
+                        const long long nv = static_cast<long long>(sp.values[static_cast<std::size_t>(i)].size());
+                        put(&nv, sizeof nv);
+                        put(sp.values[static_cast<std::size_t>(i)].data(), static_cast<std::size_t>(nv) * sizeof(double));
+                    }
+                    put(mv.log.data(), mv.log.size());
+                }
+                bool sending = false;
+                for (const auto& b : send) sending = sending || !b.empty();
+                if (!parallel::any(sending)) break;
+                const auto got = exchangeAll(send, kTag + 1);
+                active.clear();
+                for (int q = 0; q < nr; ++q) {
+                    const std::vector<unsigned char>& b = got[static_cast<std::size_t>(q)];
+                    std::size_t at = 0;
+                    auto take = [&](void* x, std::size_t n) {
+                        std::memcpy(x, b.data() + at, n);
+                        at += n;
+                    };
+                    while (at < b.size()) {
+                        Moving mv;
+                        StreamParticle& sp = mv.sp;
+                        long long ns = 0, nl = 0;
+                        take(&sp.p, sizeof sp.p);
+                        take(&sp.lifeTime, sizeof sp.lifeTime);
+                        take(&sp.track, sizeof sp.track);
+                        take(&sp.part, sizeof sp.part);
+                        take(&sp.age, sizeof sp.age);
+                        take(&ns, sizeof ns);
+                        take(&nl, sizeof nl);
+                        sp.pos.resize(static_cast<std::size_t>(ns));
+                        sp.ages.resize(static_cast<std::size_t>(ns));
+                        sp.values.resize(static_cast<std::size_t>(ns));
+                        for (long long i = 0; i < ns; ++i) {
+                            take(&sp.pos[static_cast<std::size_t>(i)], sizeof(Vec3));
+                            take(&sp.ages[static_cast<std::size_t>(i)], sizeof(double));
+                            long long nv = 0;
+                            take(&nv, sizeof nv);
+                            sp.values[static_cast<std::size_t>(i)].resize(static_cast<std::size_t>(nv));
+                            take(sp.values[static_cast<std::size_t>(i)].data(), static_cast<std::size_t>(nv) * sizeof(double));
+                        }
+                        mv.log.assign(reinterpret_cast<const char*>(b.data() + at), static_cast<std::size_t>(nl));
+                        at += static_cast<std::size_t>(nl);
+                        lg::TrackState& st = sp.p.s;
+                        st.cell = part.cellOf.at(st.cell);
+                        st.tetFace = part.faceOf.at(st.tetFace);
+                        st.face = part.faceOf.at(st.face);
+                        sp.keep = true;
+                        active.push_back(std::move(mv));
+                    }
+                }
+            }
+        }
+        // The master gathers the track parts and the tracking warnings (in
+        // the order a serial tracking writes them: pass, then track).
+        {
+            std::vector<double> flat;
+            for (const StreamSample& s : samples) {
+                flat.push_back(s.x.x), flat.push_back(s.x.y), flat.push_back(s.x.z);
+                flat.push_back(static_cast<double>(s.track)), flat.push_back(static_cast<double>(s.part));
+                flat.push_back(s.age);
+                for (int k = 0; k < ncol; ++k) flat.push_back(s.values[static_cast<std::size_t>(k)]);
+            }
+            const std::vector<double> all = parallel::gathervOf(flat);
+            std::vector<int> logCounts, textCounts;
+            const std::vector<double> logs = parallel::gathervOf(myLogs, &logCounts);
+            const std::vector<char> text =
+                parallel::gathervOf(std::vector<char>(logText.begin(), logText.end()), &textCounts);
+            if (!parallel::master()) return;
+            samples.clear();
+            const std::size_t w = 6 + static_cast<std::size_t>(ncol);
+            for (std::size_t i = 0; i + w <= all.size(); i += w) {
+                StreamSample s{Vec3(static_cast<scalar>(all[i]), static_cast<scalar>(all[i + 1]),
+                                    static_cast<scalar>(all[i + 2])),
+                               static_cast<label>(all[i + 3]), static_cast<label>(all[i + 4]), all[i + 5],
+                               std::vector<double>(all.begin() + static_cast<std::ptrdiff_t>(i + 6),
+                                                   all.begin() + static_cast<std::ptrdiff_t>(i + w))};
+                samples.push_back(std::move(s));
+            }
+            struct Entry {
+                int pass;
+                label track;
+                std::size_t at, n;
+            };
+            std::vector<Entry> entries;
+            {
+                std::size_t i = 0, base = 0;
+                for (std::size_t r = 0; r < logCounts.size(); ++r) {
+                    for (int k = 0; k < logCounts[r]; k += 4, i += 4)
+                        entries.push_back({static_cast<int>(logs[i]), static_cast<label>(logs[i + 1]),
+                                           base + static_cast<std::size_t>(logs[i + 2]),
+                                           static_cast<std::size_t>(logs[i + 3])});
+                    base += static_cast<std::size_t>(textCounts[r]);
+                }
+            }
+            std::stable_sort(entries.begin(), entries.end(), [](const Entry& x, const Entry& y) {
+                return x.pass < y.pass || (x.pass == y.pass && x.track < y.track);
+            });
+            for (const Entry& e : entries) host_.log().write(text.data() + e.at, static_cast<std::streamsize>(e.n));
+        }
+        writeTracks(names, fields, samples);
+        return;
+    }
     // A decomposed run: the fields gathered onto the undecomposed mesh (its
     // points too, for moving meshes); the master tracks and writes.
     std::unique_ptr<SampleMesh> global;
@@ -2690,96 +3639,7 @@ void StreamlinesOF13::write() {
         for (StreamParticle& sp : ps) streamMove(td, sp);
     }
     host_.log().precision(oldPrecision);
-    host_.log() << "    Sampled " << samples.size() << " locations\n";
-
-    // Order by track, then track part (stable), then join each track's
-    // backward part ending at the seed to its forward part starting there.
-    std::stable_sort(samples.begin(), samples.end(), [](const StreamSample& a, const StreamSample& b) {
-        return a.track < b.track || (a.track == b.track && a.part < b.part);
-    });
-    std::vector<StreamSample> joined;
-    std::vector<label> lineOf;
-    label tracki = 0;
-    for (std::size_t j = 0; j < samples.size(); ++j) {
-        const bool last = j + 1 == samples.size();
-        const bool join = !last && samples[j].part == -1 && samples[j + 1].part == 0;
-        const bool newPart = last || samples[j].track != samples[j + 1].track || samples[j].part != samples[j + 1].part;
-        if (!join) {
-            joined.push_back(samples[j]);
-            lineOf.push_back(tracki);
-        }
-        if (!join && newPart) ++tracki;
-    }
-    host_.log() << "\n";
-    if (joined.empty()) return;
-
-    const fs::path dir = fs::path(host_.postProcessingDir()) / host_.regionName() / name_ / host_.timeName();
-    fs::create_directories(dir);
-    std::ofstream os(dir / "tracks.vtk", std::ios::binary);
-    os << "# vtk DataFile Version 2.0\ntracks\nASCII\nDATASET POLYDATA\n";
-    const std::size_t n = joined.size();
-    os << "POINTS " << n << " float\n";
-    {
-        std::vector<float> c;
-        for (const StreamSample& s : joined)
-            c.push_back(static_cast<float>(s.x.x)), c.push_back(static_cast<float>(s.x.y)),
-                c.push_back(static_cast<float>(s.x.z));
-        vtkValues(os, c);
-    }
-    // coordSet::vertices (single-point segments) and lines.
-    std::vector<label> verts;
-    std::vector<std::vector<label>> lines;
-    std::vector<label> line;
-    for (std::size_t i = 0; i < n; ++i) {
-        const label s = lineOf[i];
-        if ((i == 0 || s != lineOf[i - 1]) && (i + 1 == n || s != lineOf[i + 1]))
-            verts.push_back(static_cast<label>(i));
-        line.push_back(static_cast<label>(i));
-        if (i + 1 == n || s != lineOf[i + 1]) {
-            if (line.size() > 1) lines.push_back(line);
-            line.clear();
-        }
-    }
-    if (!verts.empty()) {
-        os << "VERTICES " << verts.size() << ' ' << 2 * verts.size() << '\n';
-        std::vector<label> d;
-        for (label v : verts) d.push_back(1), d.push_back(v);
-        vtkValues(os, d);
-    }
-    if (!lines.empty()) {
-        std::size_t nodes = 0;
-        for (const auto& l : lines) nodes += l.size();
-        os << "LINES " << lines.size() << ' ' << lines.size() + nodes << '\n';
-        std::vector<label> d;
-        for (const auto& l : lines) {
-            d.push_back(static_cast<label>(l.size()));
-            d.insert(d.end(), l.begin(), l.end());
-        }
-        vtkValues(os, d);
-    }
-    // Point data: age and the fields, scalars first, then vectors.
-    const std::size_t nSets = names.size() + (writeAge_ ? 1 : 0);
-    os << "POINT_DATA " << n << "\nFIELD attributes " << nSets << '\n';
-    if (writeAge_) {
-        os << "age 1 " << n << " float\n";
-        std::vector<float> d;
-        for (const StreamSample& s : joined) d.push_back(static_cast<float>(s.age));
-        vtkValues(os, d);
-    }
-    for (int pass : {1, 3}) {
-        int c0 = 0;
-        for (const StreamField& f : fields) {
-            if (f.nCmpt == pass) {
-                os << f.name << ' ' << f.nCmpt << ' ' << n << " float\n";
-                std::vector<float> d;
-                for (const StreamSample& s : joined)
-                    for (int c = 0; c < f.nCmpt; ++c)
-                        d.push_back(static_cast<float>(s.values[static_cast<std::size_t>(c0 + c)]));
-                vtkValues(os, d);
-            }
-            c0 += f.nCmpt;
-        }
-    }
+    writeTracks(names, fields, samples);
 }
 
 }  // namespace vela::functionObjects
