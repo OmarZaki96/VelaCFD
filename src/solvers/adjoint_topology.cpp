@@ -419,8 +419,8 @@ void AdjointOptimisationSolver::readLevelSet(const io::Dictionary& dv) {
                     break;
                 }
             const scalar width = std::pow(avgV, scalar(1) / scalar(md.nGeometricD));
-            const scalar mult = id.findEntry("meanRadiusMult") ? id.get<scalar>("meanRadiusMult")
-                                                               : id.getOrDefault<scalar>("scale", 2);
+            const scalar mult =
+                id.findEntry("meanRadiusMult") ? id.get<scalar>("meanRadiusMult") : id.getOrDefault<scalar>("scale", 2);
             t.dNB = mult * width;
         }
     } else if (fn == "smoothHeaviside") {
@@ -436,8 +436,8 @@ void AdjointOptimisationSolver::readLevelSet(const io::Dictionary& dv) {
     const std::string start = case_.dataDir() + "/" + startTimeName_;
     for (const char* f : {"aTilda", "aTilda.gz", "signedDistances", "signedDistances.gz", "alpha", "alpha.gz"})
         if (std::filesystem::exists(start + "/" + f))
-            io::refuse("levelSet restart", std::string("a level-set topology optimisation starting from ") +
-                                               startTimeName_ + "/" + f);
+            io::refuse("levelSet restart",
+                       std::string("a level-set topology optimisation starting from ") + startTimeName_ + "/" + f);
     t.aTilda = std::make_unique<fv::volScalarField>(ctx, "aTilda", scalar(0), "zeroGradient");
     t.signedDistances = std::make_unique<fv::volScalarField>(ctx, "signedDistances", scalar(0), "zeroGradient");
     t.beta = std::make_unique<fv::volScalarField>(ctx, "beta", scalar(0), "calculated");
@@ -688,7 +688,8 @@ void AdjointOptimisationSolver::topOSensitivities() {
         // -dH/d(distance), filtered, times the cell volumes.
         mem::synchronize();
         const scalar* sd = t.signedDistances->internal().data();
-        for (label c = 0; c < nc; ++c) sens[c] *= -heavisideDerivative(t.sigmoidal, t.dNB, t.heavisideB.get(), sd[c], time_->value());
+        for (label c = 0; c < nc; ++c)
+            sens[c] *= -heavisideDerivative(t.sigmoidal, t.dNB, t.heavisideB.get(), sd[c], time_->value());
         topORegularise(sens, sens, false);
         for (label c = 0; c < nc; ++c) sens[c] *= m.V[c];
     } else if (t.project && !t.interp.isLinear()) {
@@ -719,9 +720,9 @@ void AdjointOptimisationSolver::readTopOLoop(const io::Dictionary& opt) {
     updateMethod_ = um.get<std::string>("method");
     log_ << "updateMethod type : " << updateMethod_ << "\n";
     if (t.levelSet ? updateMethod_ != "MMA" : updateMethod_ != "nullSpace" && updateMethod_ != "ISQP")
-        io::refuse("updateMethod " + updateMethod_,
-                   std::string(t.levelSet ? "level-set" : "porosity") + " topology optimisation with updateMethod " +
-                       updateMethod_ + (t.levelSet ? " (only MMA)" : " (nullSpace or ISQP)"));
+        io::refuse("updateMethod " + updateMethod_, std::string(t.levelSet ? "level-set" : "porosity") +
+                                                        " topology optimisation with updateMethod " + updateMethod_ +
+                                                        (t.levelSet ? " (only MMA)" : " (nullSpace or ISQP)"));
     if (um.findEntry("eta")) {
         eta_ = um.get<scalar>("eta");
         etaSet_ = true;

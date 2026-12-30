@@ -330,7 +330,8 @@ exchanges go through MPI. The log's `Exchanges:` line says which is used.
   decomposed too, also with processors that hold none of the film. In v2412
   cases the area film's velocity solve couples processor edges as v2412
   does (the neighbour's values subtracted, as in a serial run); v1912's
-  form differs and is kept for v1912 cases. In OpenFOAM 13/14 film regions (film, isothermalFilm) the film pressure's processor values are the neighbours' cell values from before the mappedFilmPressure patch maps the fluid's pressure in (OpenFOAM sends them first), as in OpenFOAM's own decomposed runs; this makes a decomposed run differ from the serial one next to processor faces, as OpenFOAM's does (splashPanel: film velocity 3e-6 m/s at the cut from the first step). Films coupled to a VOF liquid (compressibleInterFilmFoam)
+  form differs and is kept for v1912 cases. In OpenFOAM 13/14 film regions (film, isothermalFilm) the film pressure's processor values are the neighbours' cell values from before the mappedFilmPressure patch maps the fluid's pressure in (OpenFOAM sends them first), as in OpenFOAM's own decomposed runs; this makes a decomposed run differ from the serial one next to processor faces, as OpenFOAM's does (splashPanel: film velocity 3e-6 m/s at the cut from the first step). v2606's immersed moving bodies
+  on a film (kinematicThinFilmIBM) run decomposed as v2606 does. Films coupled to a VOF liquid (compressibleInterFilmFoam)
   are still refused in decomposed runs.
 - OpenFOAM 14 `zonalMixture` solids: OpenFOAM 14 takes a processor face's
   material from its own side (the face owner's zone), so where two zones

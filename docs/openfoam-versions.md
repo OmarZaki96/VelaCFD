@@ -31,7 +31,13 @@ the volumetric B-spline product order of adjoint shape optimisation;
 particle tracking (a new particle is located from its cell's centre
 starting in the tet a trial track goes furthest in, tet faces are hit only
 below `-detA*SMALL`, and a particle that tracks backwards through 10 tets
-stops); MPPIC damping and packing corrections applied inside each tracking
+stops); `manualInjection` ending at SOI + SMALL (v1912: ROOTVSMALL), which
+spreads the parcels' injection times over 1e-15 s, and the pair-collision
+interaction lists in the order of a hash set first sized for
+max(128, nCells/100) cells (the hopper's collision records then match
+v2412's serial run; v2412's own decomposed run differs from it, and the
+few remaining record-order swaps follow OpenFOAM's comparison of parcel
+addresses in memory); MPPIC damping and packing corrections applied inside each tracking
 step from fields built before the injection, the normal size distribution
 (`mu`, `sigma`) sampled through the normal CDF, and the patch-injection
 point's random draws in v2412's order; DSMC's random points in a tet
@@ -58,8 +64,11 @@ and stopping its correctors below `tolerance` (default 1);
 the current points, then moves the mesh, the motion's initial points
 (`points0`, written with the mesh) mapped through each refinement, a new
 point's from its master point's plus its offset scaled by the
-bounding-box spans (serial runs started at time 0; v1912 ignores the
-dictionary); multiphaseEulerFoam's phase-pair hash (`h(greater name,
+bounding-box spans (runs started at time 0, serial or decomposed: each
+processor refines the cells the whole mesh selects, the bounding boxes
+are those of the whole mesh; v1912 ignores the dictionary); with alpha
+sub-cycles (`nAlphaSubCycles` above 1) v2412's interFoam also writes
+`alpha.<phase>_0`, the step's starting alpha; multiphaseEulerFoam's phase-pair hash (`h(greater name,
 seed h(lesser name))`, v1912 `h(a) + h(b)`), which sets the order its
 drag models and their coefficients are visited in, and so which
 coefficient goes with which phase pair in the pressure equation; and the
@@ -150,9 +159,9 @@ cases (the atmFlatTerrain kL setups) only match where T varies.
 | Entries OpenFOAM itself never reads that v2412 tutorials carry: probes `name`, scalarTransport `write`, `enabled` in a function object's fvOptions (fv options read `active`), `fixedLocations` in `sets`, alpha controls left in `PIMPLE` | listed with `-notices all` only, so `-strict` accepts them. |
 | `step` and `expression` Function1 types (`expression #{ (arg() < 60) ? 273 : 308 #}`) | read; expressions take arithmetic, the usual functions, comparisons, `&&`, `\|\|`, `!` and `?:`, with `arg()` and `time()` both the argument. `variables` and `functions` in an expression are refused. |
 | `compressible::thermalBaffle` with `internal false` | a one-sided baffle: the solid region is extruded from an outside wall and its `top` is an ordinary patch with its own condition (roomWithThickCeiling matches v2412 to 1e-7). |
-| `cuttingPlane` surfaces (and surfaceFieldValue `sampledSurface` cuttingPlanes) with `isoMethod topo`, v2412's default | cut as v2412: marching tetrahedra over the face-triangle/cell-centre decomposition (tet cells as they are), cut points snapped to an edge end within 1% of the edge (`snap`, default true), and with `regularise` (default diagcell) each cell's triangles merged into the polygons of their outer loops (diagcell also drops the points on face diagonals; `cell`, `partial` and `full` keep them; `clean` also erodes open edges; `none` keeps the triangles); `offsets`, `bounds` (cells whose centre is outside are not cut). Point values (`interpolate`) are cellPoint in the cell of the point's first face. Decomposed runs, coupled patches, `zones` and `average` are refused; `isoMethod cell` is cut with the point algorithm (approximated). |
-| `cuttingPlane` and `isoSurface` surfaces (and surfaceFieldValue `sampledSurface` cuttingPlanes, and `isoSurfaceTopo`) with `isoMethod topo`, v2412's default | cut as v2412: marching tetrahedra over the face-triangle/cell-centre decomposition (tet cells as they are), cut points snapped to an edge end within 1% of the edge (`snap`, default true), and with `regularise` (default diagcell) each cell's triangles merged into the polygons of their outer loops (diagcell also drops the points on face diagonals; `cell`, `partial` and `full` keep them; `clean` also erodes open edges; `none` keeps the triangles); `offsets` (cuttingPlane) or `isoValues` (isoSurface, cut from the field and its volPointInterpolation point values), `bounds` (cells whose centre is outside are not cut). Point values (`interpolate`) are cellPoint in the cell of the point's first face. Decomposed runs, coupled patches, `zones`, `average` and isoSurface `triangulate true` are refused; `isoMethod cell` is cut with the point algorithm (approximated). |
-| `cuttingPlane`, `isoSurface` and `distanceSurface` surfaces (and surfaceFieldValue `sampledSurface` cuttingPlanes, and `isoSurfaceTopo`) with `isoMethod topo`, v2412's default | cut as v2412: marching tetrahedra over the face-triangle/cell-centre decomposition (tet cells as they are), cut points snapped to an edge end within 1% of the edge (`snap`, default true), and with `regularise` (default diagcell) each cell's triangles merged into the polygons of their outer loops (diagcell also drops the points on face diagonals; `cell`, `partial` and `full` keep them; `clean` also erodes open edges; `none` keeps the triangles); `offsets` (cuttingPlane) or `isoValues` (isoSurface, cut from the field and its volPointInterpolation point values), distanceSurface's `distance` (default 0) and `signed` (default true; at distance 0 the cells whose bounding box grown by a tenth of its diagonal misses their nearest surface point are not cut; `topology` other than none is refused), `bounds` (cells whose centre is outside are not cut). Point values (`interpolate`) are cellPoint in the cell of the point's first face. Decomposed runs, coupled patches, `zones`, `average` and isoSurface `triangulate true` are refused; `isoMethod cell` is cut with the point algorithm (approximated). |
+| `cuttingPlane` surfaces (and surfaceFieldValue `sampledSurface` cuttingPlanes) with `isoMethod topo`, v2412's default | cut as v2412: marching tetrahedra over the face-triangle/cell-centre decomposition (tet cells as they are), cut points snapped to an edge end within 1% of the edge (`snap`, default true), and with `regularise` (default diagcell) each cell's triangles merged into the polygons of their outer loops (diagcell also drops the points on face diagonals; `cell`, `partial` and `full` keep them; `clean` also erodes open edges; `none` keeps the triangles); `offsets`, `bounds` (cells whose centre is outside are not cut). Point values (`interpolate`) are cellPoint in the cell of the point's first face. In decomposed runs cuttingPlanes are cut on each processor as v2412 does (cell values; refused with `interpolate true`, `regularise clean` or a processor face whose tet base point is not its first vertex); decomposed isoSurfaces, coupled patches, `zones` and `average` are refused; `isoMethod cell` is cut with the point algorithm (approximated). |
+| `cuttingPlane` and `isoSurface` surfaces (and surfaceFieldValue `sampledSurface` cuttingPlanes, and `isoSurfaceTopo`) with `isoMethod topo`, v2412's default | cut as v2412: marching tetrahedra over the face-triangle/cell-centre decomposition (tet cells as they are), cut points snapped to an edge end within 1% of the edge (`snap`, default true), and with `regularise` (default diagcell) each cell's triangles merged into the polygons of their outer loops (diagcell also drops the points on face diagonals; `cell`, `partial` and `full` keep them; `clean` also erodes open edges; `none` keeps the triangles); `offsets` (cuttingPlane) or `isoValues` (isoSurface, cut from the field and its volPointInterpolation point values), `bounds` (cells whose centre is outside are not cut). Point values (`interpolate`) are cellPoint in the cell of the point's first face. In decomposed runs cuttingPlanes are cut on each processor as v2412 does (cell values; refused with `interpolate true`, `regularise clean` or a processor face whose tet base point is not its first vertex); decomposed isoSurfaces, coupled patches, `zones`, `average` and isoSurface `triangulate true` are refused; `isoMethod cell` is cut with the point algorithm (approximated). |
+| `cuttingPlane`, `isoSurface` and `distanceSurface` surfaces (and surfaceFieldValue `sampledSurface` cuttingPlanes, and `isoSurfaceTopo`) with `isoMethod topo`, v2412's default | cut as v2412: marching tetrahedra over the face-triangle/cell-centre decomposition (tet cells as they are), cut points snapped to an edge end within 1% of the edge (`snap`, default true), and with `regularise` (default diagcell) each cell's triangles merged into the polygons of their outer loops (diagcell also drops the points on face diagonals; `cell`, `partial` and `full` keep them; `clean` also erodes open edges; `none` keeps the triangles); `offsets` (cuttingPlane) or `isoValues` (isoSurface, cut from the field and its volPointInterpolation point values), distanceSurface's `distance` (default 0) and `signed` (default true; at distance 0 the cells whose bounding box grown by a tenth of its diagonal misses their nearest surface point are not cut; `topology` other than none is refused), `bounds` (cells whose centre is outside are not cut). Point values (`interpolate`) are cellPoint in the cell of the point's first face. In decomposed runs cuttingPlanes are cut on each processor as v2412 does (cell values; refused with `interpolate true`, `regularise clean` or a processor face whose tet base point is not its first vertex); decomposed isoSurfaces, coupled patches, `zones`, `average` and isoSurface `triangulate true` are refused; `isoMethod cell` is cut with the point algorithm (approximated). |
 | Coordinate systems with `rotation axisAngle;` (and `axis`, `angle`, `degrees`) in the system itself; fluxSummary `mode cellZoneAndDirection`; a surface's own `surfaceFormat` and `formatOptions`, the writers' `scale` and `transform` (with `rotationCentre`), the cuttingPlane `transform` (or `coordinateSystem`) | as v2412: the axisAngle rotation is the quaternion's (identity for a zero angle or axis); fluxSummary takes the faces between the cellZone and the rest whose normal is within `tolerance` of the direction (or its opposite, flipped) and splits them into connected regions `<zone>:faceZone<i>` (decomposed runs and coupled patches are refused); formatOptions are merged as v2412 (every `default`, then every format entry, the surface's last), points are rotated about `rotationCentre`, moved by `origin` and scaled, vector fields rotated; the ensight writer is binary by default and writes v2412's `fieldsDict` state file. A surface format other than vtk or ensight under a vtk or ensight function object is written in the function object's format (ignored notice). |
 | SpalartAllmarasDES/DDES/IDDES and the `vanDriest` delta | run as v2412: the `ft2` term is a switch, off by default (v1912 always has it), and `lowReCorrection false` leaves psi at 0, as v2412; vanDriest takes the y* of every cell's nearest wall face and treats y+ above 500 as undamped (v1912 stops its wave there). `useSigma true` and DDES `shielding` other than standard are refused. |
 | `SpalartAllmaras` with `nutkWallFunction`, `nutkRoughWallFunction` or `nutkAtmRoughWallFunction` walls | runs as v2412: the wall functions take v2412's k estimate, cbrt(fv1) nuTilda sqrt(2/0.09) \|symm(grad(U))\| (v1912 and OpenFOAM 13 have k = 0 there). |
@@ -342,6 +351,13 @@ follows v2412 there: when a v2606 case's `thermophysicalProperties` uses an
 anisotropic transport (`...AnIso`) or `pureZoneMixture`, the log says
 `solid heat diffusion follows v2412, not v2606` and an approximated notice
 is recorded.
+
+v2606's kinematicParcelFoam adds the parcels' momentum source to the gas as
+`invRhoInf*parcels.SU(U)`. v2412 adds `parcels.SU(U, true)`, which leaves the
+source `rhoInf` times larger. v2606's `coneNozzleInjection` with
+`injectionMethod disc` puts each parcel at the radius fraction `sqrt(rnd)`
+between the inner and outer diameters (v2412: `rnd`), and reads the speed as
+`Umag` (`UMag` still works). VelaCFD follows the case's banner for all three.
 
 v2606 renamed the thermal shell's fields (`compressible::thermalShell`):
 the shell fields carry no region suffix unless `suffixing` asks for one
@@ -653,7 +669,7 @@ the reduction first keeps them), and a `tabulation` dictionary with method
 13's mapping gradient (I - deltaT J)^-1 with zero T and p rows (maxNLeafs
 required). The table takes the same decision as OpenFOAM's in every cell
 (add, grow or retrieve), so the fields agree to round-off as without a
-table: see [combustion.md](combustion.md#the-table-of-openfoam-13-and-14-cases);
+table: see [combustion.md](combustion.md#the-isat-table);
 gate `foundationIsat`. `MRURetrieve true` is refused, and the statistics
 files of `log` are not written (a notice says so).
 EulerImplicit's step follows the fastest-consumed specie, often one near
@@ -739,7 +755,8 @@ Foundation files that are read:
   notice (v1912's SIMPLE corrects once per iteration; the converged
   solution is the same).
 - `radiationProperties` with the short model names (`absorptionEmissionModel
-  constant` and `constantCoeffs`, also greyMean, wideBand, multiBand, binary,
+  constant` and `constantCoeffs`, also greyMean (without v1912's `EhrrCoeff` term),
+  greyMeanCombustion, wideBand, multiBand, binary,
   cloud; `scatterModel constant`/`cloud`), and the wall emissivity in the
   radiation field's condition (`MarshakRadiation` or
   `greyDiffusiveRadiation` with `emissivityMode lookup; emissivity uniform
@@ -2287,8 +2304,15 @@ overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
   first 500 steps, and gate `filmIbmV2606` (two bodies, sine and constant
   rotation, both stencil weightings, rain absorbed by the film) to 5e-11.
   `makeFaMesh` matches `polyMeshPatches` against patch groups too, as
-  OpenFOAM does (the tutorial lists the group `wall`). Refused: decomposed
-  runs, surfaces with line elements and paths not under the case.
+  OpenFOAM does (the tutorial lists the group `wall`). Decomposed runs
+  follow v2606: the stencil radius comes from the forcing faces of every
+  processor, donors are searched on every processor and ordered as v2606's
+  mapDistribute orders them (the forcing face's own processor first), and
+  faces are typed from internal edges only, so a decomposed run differs
+  from the serial one next to processor edges as v2606's does (windshield
+  on 2 processors matches v2606's 2-processor run to 1e-11; gate
+  `filmIbmV2606` has a 2-processor stage). Refused: surfaces with line
+  elements and paths not under the case.
 
 ## Where newer releases compute something else
 

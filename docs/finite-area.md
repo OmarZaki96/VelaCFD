@@ -242,6 +242,38 @@ the area mesh as a surface:
 As in v1912 the function objects run after each time step's output, so a
 field such as `Cs_0` holds the previous step's values.
 
+## OpenFOAM v2412 cases
+
+A case with a v2412 banner may use v2412's layout:
+
+- area fields in `<time>/finite-area/` (read from there when the file is
+  not in `<time>/`; written there when the start time has a `finite-area/`
+  directory, volume fields such as `Cvf`, `H` and `U` stay in `<time>/`);
+- `faSchemes` and `faSolution` in `system/finite-area/`, the area mesh in
+  `constant/finite-area/faMesh`;
+- `setFields` sets area fields (`areaScalarFieldValue`,
+  `areaVectorFieldValue`, ...) in `defaultFieldValues` and, for a face
+  source (such as `clipPlaneToFace`), on the area faces of the selected
+  mesh faces, with v2412's log ("Detected finite-area mesh", "Selected
+  n/N area faces", "Skip ... for finite-volume");
+- the `surfaceCourantNumber` function object (v2412's regionFaModels):
+  0.5 deltaT sum(|phis|)/S per area face, logged each step ("Surface
+  Courant number: mean: ... max: ..."), written to
+  `postProcessing/<name>/<startTime>/surfaceCourantNumber.dat` and, at
+  write times, as the zeroGradient area field `result` (default
+  `surfaceCo`). executeControl other than every time step and writeControl
+  other than writeTime are refused, as are decomposed runs;
+- areaWrite writes under the area mesh's v2412 name `region0`
+  (`postProcessing/<name>/region0/region0.case`). v2412's own ensight
+  defaults (binary, its fieldsDict layout, no `centres` and
+  `faceAreaNormals`) are not matched yet.
+
+`tests/finiteArea/finite_area2412_validation.sh` (CI gate `finiteArea2412`)
+compares these with stored v2412 output: planeTransport's `Cs` (7e-16),
+the cylinder's setFields log and fields (identical), and 3 cylinder steps
+with surfaceCourantNumber (log, .dat and field within 1e-6, where
+liquidFilmFoam itself agrees to about 2e-8).
+
 ## Validation
 
 `tests/finiteArea/finite_area_validation.sh` (CI gate `finiteArea`) runs

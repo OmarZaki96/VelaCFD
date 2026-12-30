@@ -23,7 +23,11 @@ vela                          # same as: vela -case .
 a CPU build). To run a case as a different application, pass
 `-solver <name>`, as you would call another OpenFOAM executable.
 
-A typical tutorial `Allrun` becomes:
+Tutorial scripts (`Allrun`, `Allclean`) can run unchanged with VelaCFD's
+OpenFOAM run environment: `source <prefix>/share/velacfd/openfoam-env/etc/bashrc`
+puts commands with OpenFOAM's names and VelaCFD's own `RunFunctions` on
+the path (see [Running OpenFOAM tutorial scripts unchanged](openfoam-env.md)).
+Without it, a typical tutorial `Allrun` becomes:
 
 | OpenFOAM | VelaCFD |
 |---|---|

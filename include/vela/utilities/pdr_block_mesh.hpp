@@ -19,6 +19,10 @@ namespace vela::utilities {
 // PDRblock::read does for PDRsetFields. `precision` formats error messages.
 std::array<std::vector<double>, 3> readPDRblockGrid(const io::Dictionary& dict, int precision);
 
+// v2412 PDRblock::read's report of the outer region ("No outer region" or
+// its type, onGround, sizes and nCells).
+std::string pdrOuterReport(const io::Dictionary& dict, int precision);
+
 // Arguments after "PDRblockMesh". Returns the process exit code.
 int runPDRblockMesh(const std::vector<std::string>& args);
 

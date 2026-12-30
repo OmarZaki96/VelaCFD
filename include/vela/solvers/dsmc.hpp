@@ -7,7 +7,9 @@
 //   DsmcInitialiseSolver  dsmcInitialise: fills the mesh with parcels from
 //                         system/dsmcInitialiseDict and writes them.
 
+#include <ctime>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -36,6 +38,10 @@ protected:
     std::unique_ptr<lagrangian::DsmcCloud> cloud_;
     std::vector<std::unique_ptr<fv::volScalarField>> scalarFields_;
     std::vector<std::unique_ptr<fv::volVectorField>> vectorFields_;
+    std::ostream* realLog_ = nullptr;  // (the run's log; dsmcInitialise's set-up goes nowhere)
+    std::ostringstream initLog_;
+    std::clock_t cpu0_ = std::clock();
+    std::time_t wall0_ = std::time(nullptr);
 };
 
 class DsmcInitialiseSolver : public DsmcSolver {

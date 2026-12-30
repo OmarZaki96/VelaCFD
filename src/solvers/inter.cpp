@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <optional>
 #include <ostream>
@@ -26,6 +27,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/linalg/preconditioners.hpp"
 #include "vela/linalg/vector_ops.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
@@ -206,6 +208,30 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
     resetProfileMark();
     loopStart_ = lastMark_;
     setupSeconds_ = std::chrono::duration<double>(loopStart_ - start_).count();
+}
+
+// The MULESCorr predictor's linear solver. In the multicolour sweep order
+// (GPU builds, and CPU builds above naturalDICCells() cells) a predictor
+// stopped at the case's tolerance can settle elsewhere than OpenFOAM's
+// natural-order sweeps do: on the OpenFOAM 14 DTCHull tutorial (105k cells,
+// alpha.water tolerance 1e-8, about two sweeps per solve) the drag ended
+// 0.6% from OpenFOAM's, and 100x below the tolerance it was within 0.01%,
+// for 1-2% more run time (docs/numerics.md). So the tolerance is divided
+// by 100 there, with a notice; VELA_ALPHA_COLOUR_TOL=0 keeps the case's.
+linalg::LinearSolver& InterSolver::alphaPredictorSolver(const std::string& name, label nCells) {
+    linalg::LinearSolver& ls = linearSolver(name);
+    if (!alphaTolChecked_.insert(name).second) return ls;
+    const char* e = std::getenv("VELA_ALPHA_COLOUR_TOL");
+    if ((e && std::string(e) == "0") || linalg::naturalDICRequested(nCells)) return ls;
+    const scalar tol = ls.controls().tolerance;
+    if (!(tol > 0)) return ls;
+    ls.setTolerances(tol / 100, ls.controls().relTol);
+    io::notices().approximated(io::solverDict(case_.fvSolution(), name), "tolerance",
+                               "the " + name + " predictor (MULESCorr) is solved to " + num(tol / 100) +
+                                   ", 100x below the case's tolerance, because this run sweeps in multicolour "
+                                   "order, where a loosely solved predictor can settle away from OpenFOAM's "
+                                   "result (docs/numerics.md); VELA_ALPHA_COLOUR_TOL=0 keeps the case's");
+    return ls;
 }
 
 void InterSolver::setupAcmiScaling() {
@@ -882,7 +908,7 @@ scalar InterSolver::phaseVolume() const {
     return parallel::sum(parallel_sum<scalar>(v.m.nCells, VELA_LAMBDA(label c) { return a[c] * v.m.V[c]; }));
 }
 
-void InterSolver::logPhaseFraction() {
+void InterSolver::logPhaseFraction(bool maxMinusOne) {
     const fv::FvView v = ctx_->view();
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
     const scalar* a = alpha1_->internal().data();
@@ -924,7 +950,8 @@ void InterSolver::logPhaseFraction() {
     mx = parallel::max(mx);
     mn = -parallel::max(-mn);
     log_ << "Phase-1 volume fraction = " << num(s[0] / s[1]) << "  Min(" << alpha1_->name() << ") = " << num(mn)
-         << "  Max(" << alpha1_->name() << ") = " << num(mx) << "\n";
+         << "  Max(" << alpha1_->name() << (maxMinusOne ? ") - 1 = " : ") = ") << num(maxMinusOne ? mx - 1 : mx)
+         << "\n";
 }
 
 // ============================================================== alpha
@@ -1152,7 +1179,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                     }
                 });
         }
-        logSolve(eqn.solve(linearSolver(solveName)));
+        logSolve(eqn.solve(alphaPredictorSolver(solveName, nc)));
         logPhaseFraction();
         auto ud = eqn.flux();
         alphaPhi10_->values() = ud.values().clone();
@@ -2088,6 +2115,17 @@ void InterSolver::setRDeltaT() {
     }
 }
 
+void InterSolver::appendOldTimeData(std::vector<io::FieldData>& data) const {
+    IncompressibleSolver::appendOldTimeData(data);
+    if (!writeAlpha0_) return;
+    for (std::size_t i = 0; i < data.size(); ++i)
+        if (data[i].name == alpha1_->name()) {
+            data.push_back(
+                toOldTimeFieldData(*alpha1_, data[i], nAlphaSubCycles_ > 1 ? alphaStepOld_ : alphaOld_, alphaOldB_));
+            break;
+        }
+}
+
 void InterSolver::step() {
     clearSolverRecords();
     storeOldTimes();
@@ -2097,6 +2135,7 @@ void InterSolver::step() {
     alphaOld_ = alpha1_->internal().clone();
     if (nAlphaSubCycles_ > 1) alphaStepOld_ = alpha1_->internal().clone();
     alphaOldB_ = alpha1_->boundary().clone();
+    if (nAlphaSubCycles_ > 1 && !io::foundationDialect() && io::esiVersion() >= 2412) writeAlpha0_ = true;
     {
         // Crank-Nicolson ddt(alpha) off-centres from the second step (or
         // from the first one on a restart with the alpha flux).
