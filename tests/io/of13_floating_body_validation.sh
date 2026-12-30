@@ -615,8 +615,15 @@ for f in $NAMES14; do gunzip -c "$REF/of14/$f.gz" > "$r/$f"; done
 gunzip -c "$REF/of14/movedPoints.gz" > "$r/polyMesh/points"
 setUp "$WORK/of14" 15 of14
 runVela "$WORK/of14"
+# GPU builds compare this case's flow fields at 2e-5 (the body state, points
+# and rigid-body files stay at TOL): scaling the mesh points by 1+1e-12 moves
+# OpenFOAM 14's own U, Uf and phi by up to 9e-6 (relative) and p_rgh by
+# 5.6e-3 Pa, and an RTX 4090 run (2026-12-30) was 9.5e-6 off with the body
+# state equal to 1e-11. CPU builds keep TOL.
+tol14=$TOL
+grep -q "(cuda backend)" "$WORK/of14/log.vela" && tol14=2e-5
 # shellcheck disable=SC2086
-if python3 "$FIELDS" "$WORK/of14/$END" "$r" "$TOL" $NAMES14 &&
+if python3 "$FIELDS" "$WORK/of14/$END" "$r" "$tol14" $NAMES14 &&
     comparePoints "$WORK/of14/$END/polyMesh/points" "$r/polyMesh/points" &&
     compareState "$WORK/of14/$END/uniform/rigidBodyMotionState" "$REF/of14/rigidBodyMotionState" &&
     compareDats "$WORK/of14"; then
