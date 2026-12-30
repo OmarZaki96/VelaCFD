@@ -196,6 +196,7 @@ void naturalSweepComponents(const LduMatrix& A, const Components& C, bool forwar
         });
     return;
 #endif
+    const mem::KernelAccess access(false);  // the CPU backend's kernel (x0 is host memory)
     bool act[maxComponents] = {};
     for (int d = 0; d < C.n; ++d) act[d] = C.active[d] != 0;
     if (C.n == 1 && M.rowValues && A.addressing().nHalo() == 0 && !x0) {
@@ -246,6 +247,7 @@ void naturalSweep(const LduMatrix& A, const Components& C, bool symmetric) {
         thread_local std::vector<scalar> buf;
         const label n = A.nCells();
         buf.resize(static_cast<std::size_t>(C.n) * n);
+        const mem::KernelAccess access(false);
         for (int d = 0; d < C.n; ++d) {
             std::copy(C.x[d], C.x[d] + n, buf.data() + std::size_t(d) * n);
             x0[d] = buf.data() + std::size_t(d) * n;
@@ -1014,7 +1016,7 @@ void PCG::solveOnDevice(const LduMatrix& A, Span<scalar> x, Span<const scalar> b
     const LduMatrixView M = A.view();
     std::vector<const void*> key = precon_->graphKey();
     key.insert(key.end(), {px, b.data(), pr, pw, pp, st, &A.addressing(), M.diag, M.upper, M.lower, M.rowValues});
-    (void)A.addressing().coloring();  // lazily built: not while the loop is recorded
+    (void)A.addressing().positionColoring();  // lazily built: not while the loop is recorded
     // Small systems: the whole loop as one kernel (same results).
     FusedPcg F;
     bool fused =
@@ -1031,7 +1033,7 @@ void PCG::solveOnDevice(const LduMatrix& A, Span<scalar> x, Span<const scalar> b
     }
     if (fused) {
         A.cacheSweepValues();
-        const Coloring& col = A.addressing().coloring();
+        const Coloring& col = A.addressing().positionColoring();
         F.n = n;
         F.nColors = col.nColors;
         F.offsets = col.offsets.data();
@@ -1609,7 +1611,7 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
     const detail::Convergence cv(controls_);
     const LduMatrixView M = A.view();
     const label n = A.nCells();
-    const Coloring& col = A.addressing().coloring();
+    const Coloring& col = A.addressing().positionColoring();
     const scalar* ev = A.sweepValues();
 #if defined(VELA_ENABLE_CUDA)
     const bool natural = forceNatural;

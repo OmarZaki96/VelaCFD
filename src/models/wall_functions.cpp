@@ -224,6 +224,48 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
 
 }  // namespace
 
+namespace {
+struct MotionWallDist {
+    const void* owner;
+    std::vector<std::string> patches;
+};
+std::unordered_map<const FvMesh*, MotionWallDist>& motionWallDists() {
+    static thread_local std::unordered_map<const FvMesh*, MotionWallDist> m;
+    return m;
+}
+}  // namespace
+
+void setMotionWallDistPatches(const FvMesh* mesh, const void* owner, const std::vector<std::string>* patches) {
+    auto& m = motionWallDists();
+    const auto it = m.find(mesh);
+    if (!patches) {
+        if (it != m.end() && it->second.owner == owner) m.erase(it);
+        return;
+    }
+    // The first user makes the object (a second motion solver on the same
+    // mesh finds it).
+    if (it == m.end()) m.emplace(mesh, MotionWallDist{owner, *patches});
+}
+
+const std::vector<std::string>* motionWallDistPatches(const FvMesh* mesh) {
+    if (io::foundationDialect() || io::foundationLegacy()) return nullptr;
+    const auto& m = motionWallDists();
+    const auto it = m.find(mesh);
+    return it == m.end() ? nullptr : &it->second.patches;
+}
+
+bool wallDistUpdateDue(const io::Dictionary* dict, long long timeIndex) {
+    if (io::foundationDialect() || io::foundationLegacy()) return true;
+    const long long n = dict ? dict->getOrDefault<label>("updateInterval", 1) : 1;
+    if (io::v2412Dialect() ? n <= 0 : n == 0) return false;
+    return timeIndex % n == 0;
+}
+
+bool wallDistMoveDue(const ModelContext& mc) {
+    const char* d = motionWallDistPatches(&mc.U.context().mesh()) ? "patchDist" : "wallDist";
+    return wallDistUpdateDue(mc.schemes.dict().findDict(d), mc.services.timeIndex());
+}
+
 WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls,
                                   const Couplings* couplings, bool withNormals, const std::vector<scalar>* wallData,
                                   scalar yPlusCutOff, const std::vector<char>* skipWallFaces, const Vec3* direction,

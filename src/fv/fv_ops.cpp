@@ -1399,7 +1399,13 @@ FvMatrix<T> laplacianImplicit(const Array<scalar>& gms, VolField<T>& psi, const 
 
     auto corr = snGradCorrection(psi, s.snGrad, gs);
     if (corr || extraFlux) {
-        Array<T>& ffc = M.faceFluxCorrection();
+        // Kept with the matrix (for flux()) unless NoFaceFluxCorrection;
+        // then the correction's own array takes it (each face reads only
+        // its own value), or a local one with an extra flux.
+        Array<T> local;
+        const bool inPlace = NoFaceFluxCorrection::active() && corr && !extraFlux;
+        if (NoFaceFluxCorrection::active() && !inPlace) local = Array<T>(ctx.nFaces());
+        Array<T>& ffc = inPlace ? *corr : NoFaceFluxCorrection::active() ? local : M.faceFluxCorrection();
         T* pf = ffc.data();
         const T* pc = corr ? corr->data() : nullptr;
         const T* pe = extraFlux ? extraFlux->data() : nullptr;
@@ -1660,7 +1666,8 @@ functionObjects::CellPointInterpolation makePointInterpolation(const FvContext& 
 
 class PointLinearData : public RegistryObject {
 public:
-    explicit PointLinearData(const FvContext& ctx) : interp(makePointInterpolation(ctx)) {
+    explicit PointLinearData(const FvContext& ctx)
+        : interp(makePointInterpolation(ctx)), version(ctx.mesh().geometryVersion()) {
         const label nf = ctx.nFaces();
         Array<scalar> w(nf);
         linalg::copy(w.span(), Span<const scalar>(ctx.view().m.weights, nf));
@@ -1696,6 +1703,7 @@ public:
         }
     }
     functionObjects::CellPointInterpolation interp;
+    std::uint64_t version;  // mesh geometry it was built for (moving meshes rebuild)
     std::vector<scalar> weights;
     std::vector<label> fvFace;
     std::unordered_map<label, Vec3> procNbrC;
@@ -1720,7 +1728,7 @@ Array<T> pointLinearCorrection(const VolField<T>& vf) {
                                       " on a mesh with coupled patches other than cyclic and processor ones");
     FieldRegistry& reg = ctx.registry();
     auto data = std::dynamic_pointer_cast<PointLinearData>(reg.object("fv:pointLinear"));
-    if (!data) {
+    if (!data || data->version != ctx.mesh().geometryVersion()) {
         data = std::make_shared<PointLinearData>(ctx);
         reg.storeObject("fv:pointLinear", data);
     }

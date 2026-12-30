@@ -495,7 +495,7 @@ void LRR::setup(const ModelContext& mc, const io::Dictionary& /*coeffs*/) {
 
 void LRR::meshMoved() {
     EddyViscosity::meshMoved();
-    if (!wallReflection_) return;
+    if (!wallReflection_ || !wallDistMoveDue(mc_)) return;
     const WallDistance wd = caseWallDistance(mc_, type(), true);
     yWall_.assign(wd.cells);
     nWall_.assign(wd.normals);

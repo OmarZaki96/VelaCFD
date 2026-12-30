@@ -15,10 +15,7 @@
 # cell. The files are compared with what OpenFOAM v2412 wrote for the same
 # case, stored in tests/functionObjects/data/interfaceHeightV2412: the same
 # layout and numbers within 1e-10.
-# Decomposed: the same case on 4 processors (the tutorial's simple 2x2
-# decomposition; the lines cross processor boundaries), against v2412's
-# decomposed run (data in interfaceHeightV2412/par): each processor samples
-# its part of a line, the heights are reduced.
+# The case is also run decomposed on 4 processors, against the same files.
 # Must-fail control: liquid false in the first object must differ.
 #
 # MAKE_REFERENCE=1 (with INTERFOAM set to a command that runs OpenFOAM
@@ -55,7 +52,7 @@ makeCase() {
     rm -rf "${c:?}"
     mkdir -p "$c"
     cp -r "$TUT/0" "$TUT/constant" "$TUT/system" "$c/"
-    rm -f "$c/0/alpha.water.orig"
+    rm -f "$c/0/alpha.water.orig" "$c/system/sampling"
     cp "$TUT/0/alpha.water.orig" "$c/0/alpha.water"
     python3 - "$c" "$liquid" <<'PY'
 import re, sys
@@ -155,13 +152,21 @@ else
     echo "vela failed"; tail -20 "$WORK/case/log.vela"; fail=1
 fi
 
-echo "== decomposed (4 processors): Vela against the stored OpenFOAM v2412 files"
+echo "== interfaceHeight decomposed on 4 processors (the lines cross processor boundaries)"
 makeCase "$WORK/par" true
+cat > "$WORK/par/system/decomposeParDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains 4;
+method simple;
+coeffs { n (2 2 1); }
+DICT
+MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+[ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
 if (cd "$WORK/par" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
-    $MPIRUN -np 4 "$BUILD/vela" -strict -parallel > log.vela 2>&1); then
-    compare "$WORK/par" "$REF/par" || { echo "  FAILED"; fail=1; }
+    $MPIRUN -np 4 "$BUILD/vela" -parallel -strict > log.vela 2>&1); then
+    compare "$WORK/par" || { echo "  FAILED"; fail=1; }
 else
-    echo "vela failed (decomposed)"; tail -20 "$WORK/par/log.vela"; fail=1
+    echo "decomposed vela failed"; tail -20 "$WORK/par/log.vela"; fail=1
 fi
 
 echo "== must-fail control: liquid false in ih1"
