@@ -94,6 +94,22 @@ jobs:
     timeout-minutes: 330
     steps:
       - uses: actions/checkout@v4
+      # BIN=pkg-<tag> runs (a release's CUDA .deb): stop before anything is
+      # built or rented if this branch's run.sh cannot install packages or
+      # the release has no CUDA .deb with a checksum.
+      - name: Check release packages
+        if: contains(env.EXTRA_RUNS, 'BIN=pkg-')
+        run: |
+          grep -q '^installPackage()' ci/gpu/compare/run.sh \
+            || { echo "::error::ci/gpu/compare/run.sh on this branch has no package step (BIN=pkg-<tag>); dispatch from main."; exit 1; }
+          command -v curl > /dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates > /dev/null; }
+          for tag in $(grep -o 'BIN=pkg-[^ ;]*' <<< "$EXTRA_RUNS" | sed 's/^BIN=pkg-//' | sort -u); do
+            v=${tag#v}; url=https://github.com/$GITHUB_REPOSITORY/releases/download/$tag
+            sums=$(curl -fsSL "$url/SHA256SUMS-cuda") || { echo "::error::release $tag has no SHA256SUMS-cuda"; exit 1; }
+            grep -q " velacfd-$v-linux-x86_64-cuda.deb\$" <<< "$sums" || { echo "::error::SHA256SUMS-cuda of $tag lists no velacfd-$v-linux-x86_64-cuda.deb"; exit 1; }
+            curl -fsSIL -o /dev/null "$url/velacfd-$v-linux-x86_64-cuda.deb" || { echo "::error::release $tag has no velacfd-$v-linux-x86_64-cuda.deb"; exit 1; }
+            echo "release $tag: CUDA .deb and checksum found"
+          done
       # Diagnostic (codes "cudaprobe <obj> <obj> -- <commit>..."): how long the
       # device compiler takes on the given objects at each commit (10 min cap),
       # then stop before any GPU is rented.
@@ -386,6 +402,14 @@ jobs:
               tar -C results -czf "${d%/}.tgz" "$(basename "$d")" && rm -rf "${d:?}"
             fi
           done
+
+      - name: Check package runs
+        if: always() && steps.launch.outputs.id != '' && contains(env.EXTRA_RUNS, 'BIN=pkg-')
+        run: |
+          # Every BIN=pkg-<tag> run must have installed and matched the source build.
+          [ -s results/package-check ] || { echo "::error::no package run results"; exit 1; }
+          cat results/package-check
+          ! grep -q '^FAIL' results/package-check || { echo "::error::a package check failed (see above)"; exit 1; }
 
       - uses: actions/upload-artifact@v4
         if: always() && steps.launch.outputs.id != ''

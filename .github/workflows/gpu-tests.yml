@@ -40,9 +40,18 @@ on:
         required: false
         default: ""
       gates:
-        description: "OpenFOAM gates to run with the GPU build against their stored references (names from ci/openfoam-gates/gates.toml, space-separated)"
+        description: "OpenFOAM gates to run with the GPU build against their stored references (names from ci/openfoam-gates/gates.toml, space-separated, or all)"
         required: false
         default: ""
+      gate_minutes:
+        description: "With gates: stop starting gates after this many minutes (0: no limit); the GPU step's time limits become this plus 20 minutes, which caps the pod's cost"
+        type: number
+        required: false
+        default: 0
+      max_cost:
+        description: "With gates: dollars the pod may cost; the gate deadline and the run's time limit are cut to fit the pod's hourly price at launch"
+        required: false
+        default: "1"
       gate_logs:
         description: "With gates: print the first N lines of each solver log of a failing gate"
         required: false
@@ -100,15 +109,35 @@ jobs:
     timeout-minutes: 100
     outputs:
       ntests: ${{ steps.count.outputs.ntests }}
+      job_minutes: ${{ steps.limits.outputs.job }}
+      step_minutes: ${{ steps.limits.outputs.step }}
+      remote_seconds: ${{ steps.limits.outputs.remote }}
+      deadline_seconds: ${{ steps.limits.outputs.deadline }}
     steps:
       - uses: actions/checkout@v4
+      - name: GPU time limits
+        id: limits
+        env:
+          GATE_MINUTES: ${{ inputs.gate_minutes || 0 }}
+        run: |
+          # gate_minutes > 0: gates stop starting after that many minutes, and
+          # the GPU step and job limits follow it (one gate's 14-minute timeout
+          # and the pod setup on top), which caps the pod's cost.
+          m=${GATE_MINUTES%.*}
+          if [ "${m:-0}" -gt 0 ]; then
+            echo "job=$((m + 32))" >> "$GITHUB_OUTPUT"; echo "step=$((m + 20))" >> "$GITHUB_OUTPUT"
+            echo "remote=$(((m + 18) * 60))" >> "$GITHUB_OUTPUT"; echo "deadline=$((m * 60))" >> "$GITHUB_OUTPUT"
+          else
+            echo "job=70" >> "$GITHUB_OUTPUT"; echo "step=58" >> "$GITHUB_OUTPUT"
+            echo "remote=3300" >> "$GITHUB_OUTPUT"; echo "deadline=" >> "$GITHUB_OUTPUT"
+          fi
       - name: Install CMake
         env:
           GATES: ${{ inputs.gates }}
         run: |
           apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev
           # gates: decomposed gate cases run with mpirun on the pod's GPU.
-          if [ -n "$GATES" ]; then apt-get install -y -qq --no-install-recommends libopenmpi-dev openmpi-bin; fi
+          if [ -n "$GATES" ]; then apt-get install -y -qq --no-install-recommends libopenmpi-dev openmpi-bin libscotch-dev; fi
       - name: Configure and build
         run: |
           # Fixed path so the build tree works unchanged on the GPU pod.
@@ -140,7 +169,11 @@ jobs:
         if: steps.count.outputs.ntests != '0'
         run: |
           dirs="src build"; [ -s /opt/vela/cases/cases.txt ] && dirs="$dirs cases"
-          tar -C /opt/vela -czf vela-build.tgz $dirs
+          # Objects and static libraries stay behind (5-6 GB): the pod needs only
+          # the executables, the test files and the sources (gate scripts, the
+          # coded-code header). Copying the whole tree took 28-40 min of pod time.
+          tar -C /opt/vela --exclude='*.o' --exclude='*.a' --exclude='*.o.d' -czf vela-build.tgz $dirs
+          ls -l vela-build.tgz
       - uses: actions/upload-artifact@v4
         if: steps.count.outputs.ntests != '0'
         with:
@@ -153,7 +186,7 @@ jobs:
     needs: build
     if: needs.build.outputs.ntests != '0'
     runs-on: ubuntu-latest
-    timeout-minutes: 70
+    timeout-minutes: ${{ fromJSON(needs.build.outputs.job_minutes || '70') }}
     env:
       PACKET_API_KEY: ${{ secrets.PACKET_API_KEY }}
       RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
@@ -163,9 +196,107 @@ jobs:
       RP: ci/gpu/runpod.py
     steps:
       - uses: actions/checkout@v4
-        with: { sparse-checkout: ci/gpu }
+        with: { sparse-checkout: "ci/gpu\nci/openfoam-gates" }
       - uses: actions/download-artifact@v4
         with: { name: vela-build }
+
+      # Gate runs: the pod installs OpenFOAM v1912 (tutorials, utilities and
+      # bashrc, as the CPU gate shards have) and replays OpenFOAM's solver
+      # results from the CPU shards' result cache (ci/openfoam-gates/of_cache.py),
+      # so a gate needs no OpenFOAM solver run on the pod unless its case
+      # changed since main last ran it.
+      - name: Gate shards
+        id: shards
+        if: inputs.gates != ''
+        env:
+          GATES: ${{ inputs.gates }}
+        run: |
+          list=$(python3 - <<'PY'
+          import os, re
+          s = open("ci/openfoam-gates/gates.toml").read()
+          shard = {}
+          for b in s.split("[[gate]]")[1:]:
+              n, sh = re.search(r'name = "([^"]+)"', b), re.search(r'shard = "([^"]+)"', b)
+              if n and sh: shard[n.group(1)] = sh.group(1)
+          gates = os.environ["GATES"].split()
+          want = set(shard.values()) if gates == ["all"] else {shard[g.split("@")[0]] for g in gates if g.split("@")[0] in shard}
+          print(" ".join(sorted(want)))
+          PY
+          )
+          echo "Gate shards: $list"
+          echo "list= $list " >> "$GITHUB_OUTPUT"
+      - name: Restore OpenFOAM results (utilities)
+        if: contains(steps.shards.outputs.list, ' utilities ')
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/of-cache  # the path the CPU shards save (part of the cache version)
+          key: of-results-utilities-gpu-${{ github.run_id }}
+          restore-keys: of-results-utilities-
+      - name: Restore OpenFOAM results (solvers-1)
+        if: contains(steps.shards.outputs.list, ' solvers-1 ')
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/of-cache  # the path the CPU shards save (part of the cache version)
+          key: of-results-solvers-1-gpu-${{ github.run_id }}
+          restore-keys: of-results-solvers-1-
+      - name: Restore OpenFOAM results (solvers-2)
+        if: contains(steps.shards.outputs.list, ' solvers-2 ')
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/of-cache  # the path the CPU shards save (part of the cache version)
+          key: of-results-solvers-2-gpu-${{ github.run_id }}
+          restore-keys: of-results-solvers-2-
+      - name: Restore OpenFOAM results (compressible-1)
+        if: contains(steps.shards.outputs.list, ' compressible-1 ')
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/of-cache  # the path the CPU shards save (part of the cache version)
+          key: of-results-compressible-1-gpu-${{ github.run_id }}
+          restore-keys: of-results-compressible-1-
+      - name: Restore OpenFOAM results (compressible-2)
+        if: contains(steps.shards.outputs.list, ' compressible-2 ')
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/of-cache  # the path the CPU shards save (part of the cache version)
+          key: of-results-compressible-2-gpu-${{ github.run_id }}
+          restore-keys: of-results-compressible-2-
+      - name: Restore OpenFOAM results (heat-a)
+        if: contains(steps.shards.outputs.list, ' heat-a ')
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/of-cache  # the path the CPU shards save (part of the cache version)
+          key: of-results-heat-a-gpu-${{ github.run_id }}
+          restore-keys: of-results-heat-a-
+      - name: Restore OpenFOAM results (heat-b)
+        if: contains(steps.shards.outputs.list, ' heat-b ')
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/of-cache  # the path the CPU shards save (part of the cache version)
+          key: of-results-heat-b-gpu-${{ github.run_id }}
+          restore-keys: of-results-heat-b-
+      - name: Restore OpenFOAM results (multiphase-a)
+        if: contains(steps.shards.outputs.list, ' multiphase-a ')
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/of-cache  # the path the CPU shards save (part of the cache version)
+          key: of-results-multiphase-a-gpu-${{ github.run_id }}
+          restore-keys: of-results-multiphase-a-
+      - name: Restore OpenFOAM results (multiphase-b)
+        if: contains(steps.shards.outputs.list, ' multiphase-b ')
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/of-cache  # the path the CPU shards save (part of the cache version)
+          key: of-results-multiphase-b-gpu-${{ github.run_id }}
+          restore-keys: of-results-multiphase-b-
+      - name: Pack OpenFOAM results
+        if: inputs.gates != ''
+        run: |
+          # Every shard's results were restored into the same directory
+          # (entries are keyed files, so the shards merge).
+          mkdir -p "$RUNNER_TEMP/of-cache"
+          rm -f "$RUNNER_TEMP/of-cache/stats.log"
+          echo "OpenFOAM results: $(find "$RUNNER_TEMP/of-cache" -name '*.tar.gz' | wc -l)"
+          tar -C "$RUNNER_TEMP" -czf of-cache.tgz of-cache
 
       - name: Launch pod
         id: launch
@@ -188,6 +319,7 @@ jobs:
             read -r id cost pname <<< "$out"
             echo "id=$id" >> "$GITHUB_OUTPUT"
             echo "Launched RunPod pod $id: $pname at \$$cost/hr"
+            echo "COST_PER_HR=$cost" >> "$GITHUB_ENV"; echo "LAUNCH_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
             read -r user ip port < <($RP wait "$id" 900)
             [ -n "${port:-}" ] || { echo "::error::no SSH endpoint for pod $id"; exit 1; }
             echo "::add-mask::$ip"; [ ${#port} -lt 4 ] || echo "::add-mask::$port"
@@ -234,14 +366,31 @@ jobs:
 
       - name: Run tests on GPU
         if: steps.launch.outputs.id != ''
-        timeout-minutes: 58
+        timeout-minutes: ${{ fromJSON(needs.build.outputs.step_minutes || '58') }}
         env:
           GATES: ${{ inputs.gates }}
+          GATES_DEADLINE: ${{ needs.build.outputs.deadline_seconds }}
+          REMOTE_TIMEOUT: ${{ needs.build.outputs.remote_seconds || '3300' }}
           PKG_MPI: ${{ inputs.package_mpi }}
+          MAX_COST: ${{ inputs.max_cost || '1' }}
         run: |
           $SCP vela-build.tgz ci/gpu/remote-test.sh "$DEST:/tmp/"
+          [ ! -f of-cache.tgz ] || $SCP of-cache.tgz "$DEST:/tmp/"
+          # Gate runs: fit the pod's whole life to max_cost at the launch
+          # price. Leave 15 minutes after the deadline (one gate's timeout and
+          # the summary) and 3 for fetching and terminating.
+          if [ -n "$GATES" ] && [ -n "${COST_PER_HR:-}" ]; then
+            budget=$(python3 -c "print(int(float('$MAX_COST') / float('$COST_PER_HR') * 3600))")
+            left=$((budget - ($(date +%s) - LAUNCH_EPOCH) - 180))  # after the copies
+            echo "Pod at \$$COST_PER_HR/h, max_cost \$$MAX_COST: $((left / 60)) min left for the run"
+            [ "$left" -gt 1200 ] || { echo "::error::max_cost \$$MAX_COST leaves under 20 minutes at \$$COST_PER_HR/h; not running"; exit 1; }
+            [ "$REMOTE_TIMEOUT" -le "$left" ] || REMOTE_TIMEOUT=$left
+            d=$((left - 900 - 300))
+            if [ -z "$GATES_DEADLINE" ] || [ "$GATES_DEADLINE" -gt "$d" ]; then GATES_DEADLINE=$d; fi
+            echo "Gate deadline $((GATES_DEADLINE / 60)) min, run limit $((REMOTE_TIMEOUT / 60)) min"
+          fi
           ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH \
-            "PROFILE='$PROFILE' CTEST_ARGS='${{ inputs.ctest_args }}' GATES='$GATES' GATE_LOGS='${{ inputs.gate_logs || 0 }}' PKG_MPI='$PKG_MPI' timeout 3300 bash /tmp/remote-test.sh"
+            "PROFILE='$PROFILE' CTEST_ARGS='${{ inputs.ctest_args }}' GATES='$GATES' GATE_LOGS='${{ inputs.gate_logs || 0 }}' PKG_MPI='$PKG_MPI' GATES_DEADLINE='$GATES_DEADLINE' timeout $REMOTE_TIMEOUT bash /tmp/remote-test.sh"
 
       - name: Fetch profiles
         if: always() && steps.launch.outputs.id != '' && env.PROFILE == 'true'
