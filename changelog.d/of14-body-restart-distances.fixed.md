@@ -1,0 +1,1 @@
+- OpenFOAM 14 sixDoFRigidBodyMotion and rigidBodyMotion restarts now measure the body's point distances on the mesh of the start time, as OpenFOAM 14 does, instead of on the initial points. A restarted OpenFOAM 14 floating body was up to 2e-3 off in velocity after its first step; it now matches OpenFOAM 14's serial restart to 1e-11, serial and decomposed.
