@@ -707,7 +707,7 @@ RefinementParallel processorRefinement(const DynamicRefinement& engine, const Po
     };
     par.beforeRefine = [serial](HexRefinement& hex, const std::vector<char>& refine, std::vector<Vec3>& faceCentres) {
         const PolyMesh& m = hex.mesh();
-        if (serial) {
+        if (serial && !serial->cell.empty()) {
             std::vector<label> across(static_cast<std::size_t>(m.nFaces() - m.nInternalFaces()));
             for (std::size_t i = 0; i < across.size(); ++i)
                 across[i] = serial->cell[static_cast<std::size_t>(m.owner[m.nInternalFaces() + static_cast<label>(i)])];
@@ -727,7 +727,9 @@ RefinementParallel processorRefinement(const DynamicRefinement& engine, const Po
         hex.setExternalSplits(std::move(ps.faces), std::move(ps.edges));
     };
     par.afterRefine = [serial](HexRefinement& hex, HexRefinementMap& map) {
-        if (serial) {
+        // (A restart's replay runs with no labels: the written mesh's
+        // numbering is taken over afterwards.)
+        if (serial && !serial->cell.empty()) {
             // The serial labels of the new cells. A refinement appends the
             // children after the old cells, 7 per refined cell in the
             // order of the refined cells; an unrefinement removes cells and
@@ -781,7 +783,7 @@ RefinementParallel processorRefinement(const DynamicRefinement& engine, const Po
         // processorPolyPatch::order: the neighbour side follows the owner's.
         PolyMesh nm = hex.mesh();
         std::vector<label> oldOfNew = sp::orderProcessorFaces(nm);
-        if (serial) {
+        if (serial && !serial->cell.empty()) {
             // The serial run's split meshes list a processor patch's faces in
             // the serial mesh's face order: by the lower, then the higher
             // serial label of their two cells (both sides alike).
@@ -1634,7 +1636,13 @@ void IncompressibleSolver::createRefinement() {
         // processor keeps its cells' serial labels (processorRefinement).
         // With non-conformal couples or on a restart they still refine the
         // whole mesh on every processor.
-        if (io::foundationDialect() && restart) return false;
+        // A restart refines per processor when the run did (it wrote its
+        // cells' serial labels, velaCellAddressing, without the whole
+        // mesh's face and point order).
+        if (io::foundationDialect() && restart &&
+            parallel::any(!io::fileExists(timeMesh + "/velaCellAddressing") ||
+                          io::fileExists(timeMesh + "/velaFaceAddressing")))
+            return false;
         if ((motion_ && !motion_->refining()) || nccDecomposed_) return false;
         const char* v = std::getenv("VELA_LOCAL_REFINER");
         return !(v && std::string(v) == "0");
@@ -1795,12 +1803,15 @@ void IncompressibleSolver::createRefinement() {
             const char* so = std::getenv("VELA_REFINER_SERIAL_ORDER");
             if (io::foundationDialect() && !(so && std::string(so) == "0")) {
                 r->serial = std::make_shared<SerialLabels>();
-                r->serial->cell = io::readSetLabels(case_.dataDir() + "/constant/polyMesh/cellProcAddressing");
-                if (static_cast<label>(r->serial->cell.size()) != startMesh->nCells)
-                    io::refuse("dynamicMesh",
-                               "refiner in a decomposed run: cellProcAddressing does not match the "
-                               "processor mesh");
-                r->serial->nCells = parallel::sum(static_cast<long long>(r->serial->cell.size()));
+                // (A restart takes the run's labels after the replay below.)
+                if (!restart) {
+                    r->serial->cell = io::readSetLabels(case_.dataDir() + "/constant/polyMesh/cellProcAddressing");
+                    if (static_cast<label>(r->serial->cell.size()) != startMesh->nCells)
+                        io::refuse("dynamicMesh",
+                                   "refiner in a decomposed run: cellProcAddressing does not match the "
+                                   "processor mesh");
+                    r->serial->nCells = parallel::sum(static_cast<long long>(r->serial->cell.size()));
+                }
             }
             r->engine->setParallel(processorRefinement(*r->engine, *startMesh, case_.meshExtras(), r->serial));
             r->local = true;
@@ -1887,6 +1898,13 @@ void IncompressibleSolver::createRefinement() {
                 assembleZones(overlay->extras, *r->dist);
             } else {
                 r->engine->restore(overlay->mesh, pointLevel);
+                if (r->serial) {
+                    // The run's serial cell labels, written beside its mesh.
+                    r->serial->cell = io::readSetLabels(timeMesh + "/velaCellAddressing");
+                    if (parallel::any(static_cast<label>(r->serial->cell.size()) != overlay->mesh.nCells))
+                        throw std::runtime_error("velaCellAddressing does not match the processor mesh");
+                    r->serial->nCells = parallel::sum(static_cast<long long>(r->serial->cell.size()));
+                }
             }
         } catch (const std::runtime_error& e) {
             io::refuse("dynamicMesh",
@@ -2609,6 +2627,12 @@ void IncompressibleSolver::writeRefinedMesh() const {
         writeLabelList(tdir + "/polyMesh/cellLevel", tname + "/polyMesh", "cellLevel", cellLevel, opts);
         writeLabelList(tdir + "/polyMesh/pointLevel", tname + "/polyMesh", "pointLevel",
                        local(hex.pointLevel(), dist ? &dist->pointAddr : nullptr), opts);
+        if (!dist && refinement_->serial) {
+            // Per processor (processorRefinement): its cells' serial labels,
+            // so that a restart keeps refining in the serial order.
+            writeLabelList(tdir + "/polyMesh/velaCellAddressing", tname + "/polyMesh", "velaCellAddressing",
+                           refinement_->serial->cell, opts);
+        }
         if (dist && io::foundationDialect()) {
             // This processor's part of the whole mesh, so that a restart
             // rebuilds the whole mesh in this order (assembleFromAddressing).

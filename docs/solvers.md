@@ -919,8 +919,12 @@ whole-mesh labels of its own cells (updated from the cells all
 processors refine or remove) and refines in that order, so it still
 holds only its own part, and the result is byte for byte the same as
 refining the whole mesh, also with a mover (solid body, sixDoF or
-rigid-body motion). With non-conformal couples, and on a restart, those
-cases still refine the whole mesh on every processor,
+rigid-body motion). Each processor writes its cells' whole-mesh labels
+(`velaCellAddressing`) beside its mesh, so that a restart refines per
+processor in the same order; a restart from processor meshes without
+them (written by OpenFOAM, or by a run with `VELA_LOCAL_REFINER=0`)
+refines the whole mesh. With non-conformal couples those cases still
+refine the whole mesh on every processor,
 which needs about 2.8 kB of host memory per cell of the whole mesh on
 every processor; Vela warns once when that comes near the node's memory
 shared by its processors. `VELA_LOCAL_REFINER=0` selects the whole-mesh
