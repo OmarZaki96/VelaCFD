@@ -233,6 +233,10 @@ public:
     virtual void correctModel() {}
     // Writes option state (uniform/<name>Properties) into a time directory.
     virtual void write(const std::string& /*timeDir*/) const {}
+    // The state a solver rebuilt on a refined mesh keeps (OpenFOAM's options
+    // live on through a mesh change): meanVelocityForce's pressure gradient.
+    virtual std::vector<double> carriedState() const { return {}; }
+    virtual void adoptState(const std::vector<double>& /*state*/) {}
     // A field the option writes with the solution fields (rotorDisk force).
     virtual const volVectorField* outputField() const { return nullptr; }
     // Fields the option writes with the solution fields at write times

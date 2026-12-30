@@ -218,6 +218,8 @@ struct ResumeState {
         bool evaluatedOnce = false, restarted = false;
     };
     std::map<std::string, CnCounters> cnFields;
+    // fvOption state (meanVelocityForce gradient), by option name.
+    std::map<std::string, std::vector<double>> optionStates;
     bool cnCorrCarried = false;
     long long cnCorrIndex = -1, cnCorrSteps = 0, cnCorrFirstAdvance = -1, cnCorrEvaluated = -1;
     bool cnCorrRestarted = false;
@@ -824,6 +826,8 @@ public:
     // Crank-Nicolson counters carried across a solver rebuild.
     void carryCrankNicolson(ResumeState& st) const;
     void adoptCrankNicolson(const ResumeState& st);
+    void carryOptionStates(ResumeState& st) const;
+    void adoptOptionStates(const ResumeState& st);
     virtual void restoreOldTimeLevels(const std::vector<std::string>& /*names*/) {}
     // The fields written at write times.
     std::vector<io::FieldData> collectFieldData(bool snapshot) const;

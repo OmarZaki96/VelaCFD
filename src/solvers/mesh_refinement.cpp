@@ -2625,6 +2625,7 @@ bool IncompressibleSolver::refineMesh() {
     carryFunctionObjects(*st, map);
     oldTimeLevelNames(st->oldTimeLevels);
     carryCrankNicolson(*st);
+    carryOptionStates(*st);
     resumeOut_ = std::move(st);
     return true;
 }
@@ -2788,6 +2789,22 @@ void IncompressibleSolver::carryCrankNicolson(ResumeState& st) const {
     st.cnCorrRestarted = cnCorrRestarted_;
 }
 
+void IncompressibleSolver::carryOptionStates(ResumeState& st) const {
+    if (!fvOptions_) return;
+    for (const auto& o : fvOptions_->options()) {
+        std::vector<double> x = o->carriedState();
+        if (!x.empty()) st.optionStates[o->name()] = std::move(x);
+    }
+}
+
+void IncompressibleSolver::adoptOptionStates(const ResumeState& st) {
+    if (!fvOptions_) return;
+    for (const auto& o : fvOptions_->options()) {
+        const auto it = st.optionStates.find(o->name());
+        if (it != st.optionStates.end()) o->adoptState(it->second);
+    }
+}
+
 void IncompressibleSolver::adoptCrankNicolson(const ResumeState& st) {
     const fv::FieldRegistry& reg = ctx_->registry();
     const auto put = [&](auto& cn, const ResumeState::CnCounters& c) {
@@ -2856,6 +2873,7 @@ void IncompressibleSolver::resume(std::unique_ptr<ResumeState> st) {
     // restart does; then keep the replaced solver's counters.
     readRestartOldTimes();
     adoptCrankNicolson(*st);
+    adoptOptionStates(*st);
     // (A compressible solver made rhoUf from the mapped rhoU.)
     if (st->meshToMesh && !compressible_ && Uf_.size() == ctx_->view().m.nFaces) {
         // OpenFOAM 13's meshToMesh: Uf is the interpolate of the mapped U
@@ -3231,6 +3249,7 @@ bool IncompressibleSolver::changeLayerTopology() {
     carryFunctionObjects(*st, map);
     oldTimeLevelNames(st->oldTimeLevels);
     carryCrankNicolson(*st);
+    carryOptionStates(*st);
     resumeOut_ = std::move(st);
     return true;
 }
@@ -3680,6 +3699,7 @@ bool IncompressibleSolver::changeAmiTopology() {
     carryFunctionObjects(*st, mapOne);
     oldTimeLevelNames(st->oldTimeLevels);
     carryCrankNicolson(*st);
+    carryOptionStates(*st);
     resumeOut_ = std::move(st);
     return true;
 }

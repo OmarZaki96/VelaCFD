@@ -1058,6 +1058,12 @@ public:
     }
 
     void addSup(fvVectorMatrix& eqn, label) override { addExplicitKernel(eqn, sel_, flowDir_ * (gradP0_ + dGradP_)); }
+    std::vector<double> carriedState() const override { return {double(gradP0_), double(dGradP_)}; }
+    void adoptState(const std::vector<double>& s) override {
+        if (s.size() != 2) return;
+        gradP0_ = static_cast<scalar>(s[0]);
+        dGradP_ = static_cast<scalar>(s[1]);
+    }
     void constrain(fvVectorMatrix& eqn, label) override {
         rAU_ = eqn.A();
         reciprocalKernel(rAU_);

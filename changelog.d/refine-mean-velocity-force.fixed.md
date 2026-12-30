@@ -1,0 +1,1 @@
+- Adaptive refinement with a `meanVelocityForce` fvOption: each mesh change restarted the driving pressure gradient from the start files, so a periodic channel lost its forcing at every refinement (U about 5e-3, p about 3e-2 off). The gradient is now kept through the mesh change, as OpenFOAM does.
