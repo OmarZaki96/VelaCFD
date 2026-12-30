@@ -2925,12 +2925,17 @@ void ExprField::perform() {
     const fv::FvContext& ctx = host_.context();
     const PolyMesh& pm = host_.polyMesh();
     const MeshGeometry& g = ctx.mesh().hostGeometry();
+    // FvMesh numbering (hostGeometry, boundary data): the PolyMesh patch
+    // starts do not count the coupled faces moved after the internal faces.
+    std::vector<label> starts;
+    for (const Patch& p : ctx.patches()) starts.push_back(p.start);
     if (faceCentres_.empty()) {
-        for (const Patch& p : pm.patches) {
+        for (std::size_t pi = 0; pi < pm.patches.size(); ++pi) {
+            const Patch& p = pm.patches[pi];
             std::vector<double> c;
             if (p.type != "empty")
                 for (label i = 0; i < p.size; ++i) {
-                    const Vec3 x = g.faceCentres[static_cast<std::size_t>(p.start + i)];
+                    const Vec3 x = g.faceCentres[static_cast<std::size_t>(starts[pi] + i)];
                     c.insert(c.end(), {static_cast<double>(x.x), static_cast<double>(x.y), static_cast<double>(x.z)});
                 }
             faceCentres_.push_back(std::move(c));
@@ -2952,9 +2957,10 @@ void ExprField::perform() {
             }
         };
         flat(f->internal().data(), ctx.nCells(), out.cells);
-        for (const Patch& p : pm.patches) {
+        for (std::size_t pi = 0; pi < pm.patches.size(); ++pi) {
+            const Patch& p = pm.patches[pi];
             std::vector<double> pv;
-            if (p.type != "empty") flat(f->boundary().data() + (p.start - nIn), p.size, pv);
+            if (p.type != "empty") flat(f->boundary().data() + (starts[pi] - nIn), p.size, pv);
             out.patches.push_back(std::move(pv));
         }
         out.known.assign(out.patches.size(), 1);
@@ -2964,6 +2970,7 @@ void ExprField::perform() {
     ec.geom = &g;
     ec.time = host_.time();
     ec.faceCentres = &faceCentres_;
+    ec.geomPatchStarts = &starts;
     ec.tool = "exprField";
     ec.field = [&](const std::string& n, int patch, ex::VolValue& out) {
         if (patch >= 0) return false;

@@ -3113,10 +3113,10 @@ estimate = 30
 
 [[gate]]
 name = "exprBC"
-title = "Expression boundary conditions (exprFixedValue, exprMixed) against OpenFOAM"
+title = "Expression boundary conditions (exprFixedValue, exprMixed) against OpenFOAM, also decomposed on 2 processes (global reductions, pos() with processor patches)"
 shard = "solvers-2"
 script = "tests/solvers/expr_bc_validation.sh"
-estimate = 3
+estimate = 12
 
 [[gate]]
 name = "movingSampling"

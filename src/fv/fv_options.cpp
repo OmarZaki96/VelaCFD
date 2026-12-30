@@ -849,12 +849,15 @@ private:
     std::vector<scalar> evaluate(const Expr& e, double t) {
         const PolyMesh& pm = host_.polyMesh;
         const MeshGeometry& g = host_.ctx.mesh().hostGeometry();
+        std::vector<label> starts;  // FvMesh numbering, as hostGeometry (pm's skip the coupled faces)
+        for (const Patch& p : host_.ctx.patches()) starts.push_back(p.start);
         if (faceCentres_.empty())
-            for (const Patch& p : pm.patches) {
+            for (std::size_t pi = 0; pi < pm.patches.size(); ++pi) {
+                const Patch& p = pm.patches[pi];
                 std::vector<double> c;
                 if (p.type != "empty")
                     for (label i = 0; i < p.size; ++i) {
-                        const Vec3& x = g.faceCentres[static_cast<std::size_t>(p.start + i)];
+                        const Vec3& x = g.faceCentres[static_cast<std::size_t>(starts[pi] + i)];
                         c.insert(c.end(), {x.x, x.y, x.z});
                     }
                 faceCentres_.push_back(std::move(c));
@@ -864,6 +867,7 @@ private:
         ec.geom = &g;
         ec.time = t;
         ec.faceCentres = &faceCentres_;
+        ec.geomPatchStarts = &starts;
         ec.tool = "fvOptions";
         for (const auto& [n, f] : e.functions) {
             const Function1<scalar>* fp = f.get();
