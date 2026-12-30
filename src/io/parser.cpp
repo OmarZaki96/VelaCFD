@@ -649,7 +649,14 @@ bool readHeader(Lexer& lexer, FileHeader& header) {
     header.format = d.getOrDefault<std::string>("format", "ascii");
     header.className = d.getOrDefault<std::string>("class", "");
     header.object = d.getOrDefault<std::string>("object", "");
-    header.location = d.getOrDefault<std::string>("location", "");
+    // OpenFOAM never reads the location entry, so any tokens are accepted
+    // there (hotBoxes' Allrun.pre rewrites "wallFilm" inside it, leaving
+    // "0/region0_to_"(region0_to.*)"Region_masterRegion").
+    try {
+        header.location = d.getOrDefault<std::string>("location", "");
+    } catch (const ParseError&) {
+        header.location.clear();
+    }
     header.arch = d.getOrDefault<std::string>("arch", "");
     header.note = d.getOrDefault<std::string>("note", "");
 
@@ -3043,6 +3050,18 @@ void foundationRadiationNames(Dictionary& d, bool of14 = false) {
             d.set(full + "Coeffs", Dictionary(*c));
         d.setText(key, full);
     };
+    // Foundation greyMean has no reaction heat term (greyMeanCombustion and
+    // greyMeanReaction do); v1912's model reads EhrrCoeff.
+    if (const Entry* e = d.findEntry("absorptionEmissionModel");
+        e && e->isStream() && e->stream().size() == 1 && e->stream()[0].text == "greyMean") {
+        if (const Dictionary* c = d.findDict("greyMeanCoeffs")) {
+            Dictionary copy(*c);
+            copy.setText("EhrrCoeff", "0");
+            d.set("greyMeanCoeffs", std::move(copy));
+        } else {
+            d.setText("EhrrCoeff", "0");
+        }
+    }
     rename("absorptionEmissionModel", "AbsorptionEmission",
            {"constant", "greyMean", "greyMeanSolid", "wideBand", "multiBand", "binary", "cloud"});
     rename("scatterModel", "Scatter", {"constant", "cloud"});

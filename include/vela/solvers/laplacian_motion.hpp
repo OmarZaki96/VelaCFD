@@ -100,6 +100,13 @@ public:
                                                        const std::string& timeName, const io::Dictionary& coeffs,
                                                        const std::vector<std::string>& pointPatchTypes);
     virtual ~LaplacianMotion() = default;
+    // OpenFOAM v1912/v2412 build the motion solver, and so its diffusivity,
+    // with the mesh: an inverseDistance diffusivity makes the mesh's one
+    // wallDist object before any turbulence model (models::
+    // setMotionWallDistPatches). Registers its patches for ctx's mesh as
+    // soon as the motion is read, owned by `motion` (unshareWallDist clears).
+    static void shareWallDist(const fv::FvContext& ctx, const PolyMesh& mesh, const fv::MeshMotion& motion);
+    static void unshareWallDist(const fv::FvContext& ctx, const fv::MeshMotion& motion);
 
     // The point displacement after newPoints (vector displacement solvers;
     // null otherwise).

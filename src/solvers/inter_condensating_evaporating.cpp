@@ -122,10 +122,10 @@ InterCondensatingEvaporatingSolver::InterCondensatingEvaporatingSolver(const std
     initRhoCp();
     rhoCp0_ = rhoCp_->internal().clone();
 
-    // v2412 (not v1912) includes initCorrectPhi.H: on a static mesh,
-    // CorrectPhi(U, phi, p_rgh, 1, divU = 0) at the start. It changes nothing
-    // from a still start, but on a restart it projects the read flux, whose
-    // divergence is the phase-change source, onto a divergence-free one.
+    // v2412 builds this solver on a dynamic mesh and runs initCorrectPhi.H:
+    // on a static mesh (correctPhi off) the read flux is made divergence
+    // free once (CorrectPhi with rAUf = 1). It matters on a restart, whose
+    // phi carries the phase-change divergence. v1912 has no such step.
     if (v2412_) correctPhiInitial();
 
     reportNotices(false);

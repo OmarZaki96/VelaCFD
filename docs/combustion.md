@@ -203,30 +203,20 @@ stays active from then on. `TabulationResults` is written at every write
 time (0 added, 1 grown, 2 retrieved). `automaticSIS on` is refused for
 now, and the `log` files under `TDAC/` are not written (a notice says so).
 
-`tabulation { method ISAT; active on; }` uses VelaCFD's own in situ
-adaptive tabulation, written from the published method (S.B. Pope,
-Combust. Theory Modelling 1, 1997; F. Contino et al., Combust. Theory
-Modelling 15, 2011), not ported from OpenFOAM. The composition is the mass
-fractions, T, p and, with `adjustTimeStep` or local time stepping, the time
-step, each divided by its `scaleFactor` (`otherSpecies`, `Temperature`,
-`Pressure`, `deltaT`, or a specie by name) and the `tolerance`. Each record
-holds the mapping over one step, its gradient A = (I - dt J)^-1 at the end
-state and an ellipsoid of accuracy (from the singular values of the scaled
-A, at most twice the tolerance wide); a query descends a binary tree of
-cutting planes, then tries up to ten neighbouring records; a miss is
-integrated and either grows the record (Pope's minimal centred ellipsoid,
-at most `maxGrowth` times and `maxNumNewDim` newly active species) or adds
-one. `chPMaxLifeTime`, `checkEntireTreeInterval`, `maxDepthFactor`,
-`minBalanceThreshold` and `maxNLeafs` age, rebalance and cap the tree;
-`MRURetrieve on` is refused. The tables differ from v1912's, so results
-agree with v1912 to about the tolerance, not to round-off: the gate
-`tests/combustion/isat_validation.sh` requires VelaCFD's error against
-untabulated chemistry to stay within 3x v1912's own.
+`tabulation { method ISAT; active on; }` (OpenFOAM 13 and 14: a
+`tabulation` dictionary with method `ISAT`) keeps an in situ adaptive table
+of the chemistry, described next. `MRURetrieve on` is refused.
 
-### The table of OpenFOAM 13 and 14 cases
+### The ISAT table
 
-OpenFOAM 13 and 14 cases use the same class with the 1997 paper's own
-constructions, which is what OpenFOAM's table turns out to do:
+The table is VelaCFD's own, written from the published method (S.B. Pope,
+Combust. Theory Modelling 1, 1997, 41-63), not ported from OpenFOAM. The
+composition is the mass fractions, T, p and the time step, each divided by
+its `scaleFactor` (`otherSpecies`, `Temperature`, `Pressure`, `deltaT`, or a
+specie by name) and the `tolerance`. Each record holds the mapping over one
+step, its gradient A = (I - dt J)^-1 at the end state and an ellipsoid of
+accuracy. A query descends a binary tree of cutting planes to one record; a
+miss is integrated and either grows that record or adds one.
 
 - The first ellipsoid of accuracy of a record comes from the singular values
   of A, none taken smaller than 1/2 (Pope, eqs. 26-37). It grows to the
@@ -235,8 +225,9 @@ constructions, which is what OpenFOAM's table turns out to do:
   record's ellipsoid is a sphere. There is no secondary search.
 
 The paper leaves the record keeping open. The rules below were measured by
-running OpenFOAM 13 and 14 on small cases and reading the `TabulationResults`
-they write (what the table did in each cell).
+running OpenFOAM on small cases and reading the `TabulationResults` they
+write (what the table did in each cell). v1912, v2412, 13 and 14 all follow
+them.
 
 - A query is retrieved within 1 + `tolerance` of the ellipsoid's radius, and
   negative mass fractions of the linear approximation are set to zero.
@@ -248,21 +239,52 @@ they write (what the table did in each cell).
   dropped by both but different. When a record takes up new species, its
   ellipsoid loses the tilt towards deltaT that earlier growths gave it.
 - `chPMaxLifeTime` counts time steps from a record's creation.
-- A full table (`maxNLeafs`) first drops the expired and worn-out records; if
-  there are none it starts again empty.
+- A full table (`maxNLeafs`) first drops the expired and worn-out records and
+  balances the tree if it is too deep; if there are none to drop it starts
+  again empty.
 - The tree is cleaned and checked for balance every step, whatever
   `checkEntireTreeInterval` says. It is rebuilt when deeper than
   `maxDepthFactor` log2(records) and larger than `minBalanceThreshold`, by
   inserting the records sorted along the variable of largest variance.
 
-The gate `tests/io/foundation_isat_validation.sh` compares every decision
-with stored OpenFOAM 13 and OpenFOAM 14 results. On OpenFOAM 13's four
-tutorials with a table (counterFlowFlame2D_GRI_TDAC,
-counterFlowFlame2DLTS_GRI_TDAC, DLR_A_LTS and SandiaD_LTS) every cell takes
-the same decision over the 12 to 25 steps compared, with upwind convection
-and a tighter ODE tolerance than the tutorials'. With the tutorials' own
-schemes the results differ by as much as OpenFOAM's do when its start
-temperature is changed by 1e-12.
+The table starts empty after a restart, and each processor keeps its own, as
+in OpenFOAM.
+
+Two gates compare every decision with OpenFOAM's:
+`tests/combustion/isat_validation.sh` for v1912 (counterFlowFlame2D_GRI_TDAC,
+the same with a small table, DLR_A_LTS on two processors and restarted) and
+v2412 (DLR_A_LTS), and `tests/io/foundation_isat_validation.sh` for OpenFOAM
+13 and 14. The tutorials with a table (counterFlowFlame2D_GRI_TDAC,
+counterFlowFlame2DLTS_GRI_TDAC, DLR_A_LTS and SandiaD_LTS) were also compared
+over 8 to 60 steps (2 for counterFlowFlame2DLTS_GRI_TDAC of v1912 and v2412,
+where OpenFOAM then stops with a floating point exception), with upwind convection and a tighter ODE tolerance than the
+tutorials'. The cells take the same decisions, except where OpenFOAM's own
+decisions change too when its species are listed in another order (OpenFOAM
+14's counterFlowFlame2D_GRI_TDAC, and v1912's on two processors). With the
+tutorials' own schemes the results differ by as much as OpenFOAM's do when its
+start temperature is changed by 1e-12.
+
+Speed: the table is searched and filled cell by cell on one host thread, while
+the chemistry without a table, with or without reduction, is solved in one
+batch on the GPU (or on all CPU threads). The table is still faster there.
+Wall-clock seconds per time step of the whole solver on a methane
+counterflow flame (GRI-Mech species subset, 36 species, the tutorials'
+tolerance 3e-3, double precision, RTX 4090; early and late in the run):
+
+| Mesh | Steps | No table | ISAT | DAC reduction and ISAT |
+|---|---:|---:|---:|---:|
+| 64 x 64 | 40 | 0.068, 0.082 | 0.020, 0.023 | 0.016, 0.023 |
+| 200 x 200 | 16 | 0.344, 0.305 | 0.069, 0.093 | 0.066, 0.086 |
+
+So the table makes these steps 3.3 to 5 times shorter on this GPU, and 7 to 9
+times on four CPU cores (64 x 64, 12 steps). Reduction alone
+takes as long as no reduction there (about 0.30 seconds per step early and 0.23
+late, medians of four runs): for this mechanism it saves no time without a table.
+
+The table trades accuracy for that speed. At 64 x 64 the temperature after 40
+steps is up to 320 K from the run without a table, where a cell ignites at
+another step; OpenFOAM 13's own table is off by the same amount. Lower
+`tolerance` where ignition timing matters.
 
 ## Not yet supported
 

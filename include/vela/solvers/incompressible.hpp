@@ -212,6 +212,9 @@ struct ResumeState {
 
 // Options of the pressure corrector shared by SIMPLE and PIMPLE.
 struct PressureCorrectorOptions {
+    // Called once the corrector has read all it needs from UEqn (A, H, H1),
+    // before the pressure solve; UEqn must not be used after it.
+    std::function<void()> releaseUEqn;
     bool consistent = false;  // SIMPLEC
     bool transient = false;   // pimpleFoam form (ddtCorr, rAtU limiter)
     label nNonOrthCorr = 0;

@@ -1,0 +1,1 @@
+- Matrix colourings build their position arrays only for the solvers that work on colour-ordered vectors, so GAMG levels and other coloured matrices no longer hold them (about 5% of solver memory on motorBike). Results are unchanged.

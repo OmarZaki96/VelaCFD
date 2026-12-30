@@ -1,0 +1,1 @@
+- `VELA_MEM_REPORT=1` prints at exit the peak of the solver's backend (GPU) allocations, split by owner: mesh geometry, matrix addressing, colourings, sweep caches, GAMG hierarchy, equations, solve work arrays and turbulence. On the GPU it also gives the device memory in use at that moment.
