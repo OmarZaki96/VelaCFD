@@ -966,7 +966,9 @@ bool CellPointInterpolation::foundationNonConformal(const FvMesh& fvm) {
     // Per poly boundary face: its stitched parts (ghosts), and its patch.
     std::vector<std::vector<label>> parts(sz(mesh.nFaces() - nInt));
     for (label g = 0; g < cp.nGhosts; ++g) {
-        if (!cp.ghostOwnGeometry[sz(g)] || (!cp.ghostPlaceholder.empty() && cp.ghostPlaceholder[sz(g)])) continue;
+        if (sz(g) >= cp.ghostOwnGeometry.size() || !cp.ghostOwnGeometry[sz(g)] ||
+            (!cp.ghostPlaceholder.empty() && cp.ghostPlaceholder[sz(g)]))
+            continue;
         parts[sz(cp.ghostFace[sz(g)] - nInt)].push_back(g);
     }
     std::vector<label> facePatch(sz(mesh.nFaces() - nInt), -1);
