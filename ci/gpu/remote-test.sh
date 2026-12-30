@@ -118,6 +118,9 @@ fi
 # OpenFOAM install is needed on the pod. Each gate gets GATE_TIMEOUT seconds
 # (840: below the workflow's 900 s stall guard).
 if [ -n "${GATES:-}" ]; then
+  # Pods run as root; Open MPI refuses that unless told (the CPU runners are
+  # not root, so the gate scripts don't all pass --allow-run-as-root).
+  if [ "$(id -u)" = 0 ]; then export OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1; fi
   command -v python3 >/dev/null || { $SUDO apt-get update -qq; $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 >/dev/null; }
   # OpenFOAM v1912 as the CPU gate shards have it (the tutorials, the
   # utilities, bashrc): many gates copy a tutorial or prepare their case with
