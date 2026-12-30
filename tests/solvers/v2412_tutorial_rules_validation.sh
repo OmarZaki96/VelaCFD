@@ -34,9 +34,10 @@
 #     coarsened 4x (blockMesh only). throttle3D compares U, p and rho: its
 #     k sits at round-off at the quiet inlet (OpenFOAM's own spread there
 #     is 1.8e-6, Vela 9e-7).
-#   - kivaTest (XiEngineFoam, crank-angle time) and twoPhasePachuka
-#     (MPPICInterFoam, made small): the same check, which these two also
-#     fail with v1912's rules. kivaTest is compared within 1e-5: OpenFOAM v2412's own spread
+#   - kivaTest (XiEngineFoam, crank-angle time), angledDuctImplicit
+#     (porousSimpleFoam, pressure-implicit porosity, coarsened 2x) and
+#     twoPhasePachuka (MPPICInterFoam, made small): the same check, which
+#     these three also fail with v1912's rules. kivaTest is compared within 1e-5: OpenFOAM v2412's own spread
 #     (mesh scaled by 1 + 1e-12) is 1.8e-6 in T there, Vela 1.6e-6, while
 #     v1912's rules are 7e-2 off in k.
 # Each case is the v1912 tutorial (copied at run time from $FOAM_TUTORIALS,
@@ -101,8 +102,21 @@ cases=(
     "throttle3D|multiphase/cavitatingFoam/LES/throttle3D|cavitatingFoam|rm -rf 0; cp -r 0.orig 0; coarse 4; blockMesh|U p rho|2"
     "rectangularDuct|lagrangian/reactingHeterogenousParcelFoam/rectangularDuct|reactingHeterogenousParcelFoam|coarse 4; blockMesh|U T k omega|2"
     "kivaTest|combustion/XiEngineFoam/kivaTest|XiEngineFoam|kivaToFoam -file otape17|T k|2|1e-5"
+    "angledDuctImplicit|incompressible/porousSimpleFoam/angledDuct/implicit|porousSimpleFoam|angled_duct|U p epsilon|2"
     "twoPhasePachuka|multiphase/MPPICInterFoam/twoPhasePachuka|MPPICInterFoam|small_pachuka|U alpha.water p_rgh|2"
 )
+
+# angledDuct: the shared 0/, constant/ and blockMeshDict.m4 of its Allrun,
+# coarsened 2x.
+angled_duct() {
+    rm -rf 0 constant
+    cp -r "$TUT/incompressible/porousSimpleFoam/angledDuct/common/0.orig" 0
+    cp -r "$TUT/incompressible/porousSimpleFoam/angledDuct/common/constant" constant
+    rm -f system/blockMeshDict.m4 system/blockMeshDict
+    m4 "$TUT/incompressible/porousSimpleFoam/angledDuct/common/blockMeshDict.m4" > system/blockMeshDict
+    coarse 2
+    blockMesh
+}
 
 # twoPhasePachuka made small (fewer cells along the column and the
 # perimeter), meshed as in its Allrun.
@@ -119,7 +133,7 @@ small_pachuka() {
 # Every blockMesh block's cell count c >= 2n becomes c/n (the same rule for
 # every block, so matching block faces keep matching).
 coarse() {
-    perl -0pi -e 's/(hex\s*\([^)]*\)\s*)\(\s*(\d+)\s+(\d+)\s+(\d+)\s*\)/$1 . "(" . join(" ", map { $_ >= 2*'"$1"' ? int($_\/'"$1"') : $_ } ($2,$3,$4)) . ")"/ge' system/blockMeshDict
+    perl -0pi -e 's/(hex\s*\([^)]*\)\s*(?:\w+\s*)?)\(\s*(\d+)\s+(\d+)\s+(\d+)\s*\)/$1 . "(" . join(" ", map { $_ >= 2*'"$1"' ? int($_\/'"$1"') : $_ } ($2,$3,$4)) . ")"/ge' system/blockMeshDict
 }
 
 # verticalChannel made small: every block's cell count over 5, potentialFoam
