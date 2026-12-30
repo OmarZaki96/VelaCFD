@@ -59,6 +59,12 @@
 # fan curve updates it. VelaCFD wrote the initial jump (0) and ignored the
 # file's (U 7e-2 off after a restart). Control: jump 0 in 0.005/p must
 # FAIL.
+# Case of13ScalarTransportRestart: OpenFOAM 13's cavity with a backward ddt
+# and a scalarTransport function object (s), restarted from 0.01 to 0.02.
+# OpenFOAM 13/14's backward ddt is Euler while a field has fewer than two
+# old levels, so s, which has no s_0 file, takes one Euler step after the
+# restart; VelaCFD went straight to backward with s_00 = s_0 (s 1e-1 off;
+# pitzDailyLES 4e-2). Control: ddt(s) Euler in both steps must FAIL.
 # Sixth case: OpenFOAM 13's hotRoom (buoyantFluid, kEpsilon, CrankNicolson
 # 0.9, tight solvers) from 0 to 6 in three steps, no restart. OpenFOAM 13
 # and 14 advance each ddt0 once per time step (DDt0Field::operator= goes
@@ -224,6 +230,7 @@ restartCase of14XiRestart 4e-05 1e-9 "U p T.b T.u b" "beginTime 3e-05 (not a res
 restartCase of14XiOuterRestart 4e-05 1e-9 "U p T.b T.u b" "no rho file" 'rm -f 3e-05/rho'
 VER=13 restartCase of13CavityCnRestart 0.03 1e-9 "U p k epsilon" "no CrankNicolson:* files" 'rm -f 0.015/CrankNicolson:*'
 VER=13 restartCase of13FanJumpRestart 0.01 1e-8 "U p k epsilon" "fan jump 0 in the restart file" 'sed -i "s/jump            uniform 100;/jump            uniform 0;/" 0.005/p'
+VER=13 restartCase of13ScalarTransportRestart 0.02 1e-9 "U p s" "ddt(s) Euler in both steps" 'sed -i "s/default         backward;/default         backward;\\n    ddt(s)          Euler;/" system/fvSchemes'
 VER=13 restartCase of13HotRoomCn 6 1e-9 "U p_rgh T k epsilon" "v1912's Crank-Nicolson rules" 'true' VELA_FOUNDATION_CN_V1912=1
 VER=13 restartCase of13PlateHoleRestart 6 1e-9 "D sigma" "pressure value 1e5 on the right patch" "sed -i '0,/            value           0;/s//            value           100000;/' 3/D"
 
