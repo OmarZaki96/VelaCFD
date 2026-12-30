@@ -269,6 +269,13 @@ script = "tests/functionObjects/v2412_function_objects_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412FvOptionZones"
+title = "v2412 fvOption cellZones list (wins over cellZone, union of zones) against stored v2412 output"
+shard = "solvers-2"
+script = "tests/solvers/v2412_fv_option_zones_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "pressureFieldAverageV2412"
 title = "v2412 pressure hydrostaticMode/calcTotal and fieldAverage periodicRestart/restartOnOutput against stored v2412 output"
 shard = "solvers-2"

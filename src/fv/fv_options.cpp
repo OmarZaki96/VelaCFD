@@ -219,6 +219,32 @@ void CellSelection::read(const io::Dictionary& dict, const OptionsHost& host) {
         host.log << "    - selecting all cells\n";
         cells.resize(nc);
         std::iota(cells.begin(), cells.end(), 0);
+    } else if (mode == "cellZone" && !io::foundationDialect() && io::esiVersion() >= 2412 &&
+               dict.found("cellZones") && !dict.get<std::vector<std::string>>("cellZones").empty()) {
+        // OpenFOAM v2412: a cellZones list wins over cellZone; several zones
+        // give the sorted union of their cells, one zone its own order.
+        if (const io::Entry* e = dict.findEntry("cellZone")) e->markUsed();
+        const auto names = dict.get<std::vector<std::string>>("cellZones");
+        std::vector<const io::Zone*> zs;
+        for (const std::string& zn : names) {
+            if (zn.find_first_of("\"*.()|[]^$") != std::string::npos)
+                io::refuse("fvOptions", dict.path() + "/cellZones: zone name pattern " + zn);
+            const io::Zone* z = nullptr;
+            for (const auto& cz : host.extras.cellZones)
+                if (cz.name == zn) z = &cz;
+            if (!z) throw std::runtime_error(dict.path() + ": cannot find cellZone " + zn);
+            if (std::find(zs.begin(), zs.end(), z) == zs.end()) zs.push_back(z);
+        }
+        host.log << "    - selecting cells using cellZones (";
+        for (std::size_t i = 0; i < names.size(); ++i) host.log << (i ? " " : "") << names[i];
+        host.log << ")\n";
+        if (zs.size() == 1) {
+            cells = zs[0]->labels;
+        } else {
+            for (const io::Zone* z : zs) cells.insert(cells.end(), z->labels.begin(), z->labels.end());
+            std::sort(cells.begin(), cells.end());
+            cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+        }
     } else if (mode == "cellZone") {
         const std::string zn = dict.get<std::string>("cellZone");
         host.log << "    - selecting cells using cellZone " << zn << "\n";
