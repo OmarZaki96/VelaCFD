@@ -148,6 +148,10 @@ struct PhaseChangeSettings {
     // gas free path, mass accommodation and the Hoff activity's ic.
     int solId = -1;
     double gamma = 0, alpham = 1, ic = 0;
+    // liquidEvaporation in OpenFOAM 13/14: the surface concentration is
+    // X_i pSat (Raoult; v1912/v2412: pSat), and `condensation yes` lets the
+    // flux go negative.
+    bool raoult = false, condensation = false;
 };
 
 // LiquidEvapFuchsKnudsen::calculate (OpenFOAM v2412): evaporation and
@@ -214,10 +218,10 @@ VELA_HD inline void phaseChangeCalculate(const PhaseChangeSettings& pc, const th
             const double Sc = nu / (Dab + kThermoRootVSmall);
             const double Shw = 2.0 + 0.6 * std::sqrt(Re) * std::cbrt(Sc);
             const double kc = Shw * Dab / (d + kThermoRootVSmall);
-            const double Cs = pSat / (pc.RR * Ts);
+            const double Cs = (pc.raoult ? X[lid] * pSat : pSat) / (pc.RR * Ts);
             const double Cinf = Xc[gid] * p / (pc.RR * Ts);
             double Ni = kc * (Cs - Cinf);
-            if (Ni < 0) Ni = 0;
+            if (Ni < 0 && !pc.condensation) Ni = 0;
             dMass[lid] += Ni * pi * (d * d) * l.W * dt;
         }
         return;

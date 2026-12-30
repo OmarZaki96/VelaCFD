@@ -209,6 +209,9 @@ setUp() {  # dir T0 [kind: drops|patch]
     if [ "$kind" = steady ]; then kind=patch; steady=1; fi
     if [ "$kind" = steadyState ]; then kind=patch; steady=2; fi
     if [ "$kind" = two ]; then kind=drops; two=1; fi
+    local condense=0 local=0
+    if [ "$kind" = condense ]; then kind=drops; condense=1; fi
+    if [ "$kind" = local ]; then kind=spray; local=1; fi
     local lookup=0
     if [ "$kind" = lookup ]; then kind=patch; lookup=1; fi
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
@@ -396,7 +399,30 @@ EOF
     [ "$steady" = 2 ] && steadyStateCase "$c"
     [ "$two" = 1 ] && twoCase "$c"
     [ "$lookup" = 1 ] && lookupCase "$c"
+    [ "$condense" = 1 ] && condenseCase "$c"
+    [ "$local" = 1 ] && localCase "$c"
     return 0
+}
+
+localCase() {  # dir (after setUp spray): localInteraction naming the symmetry planes
+    # (OpenFOAM 13/14: a constraint patch keeps its own reflection unless
+    # the entry gives its patchType; front gives it, back does not).
+    sed -i 's/patchInteractionModel standardWallInteraction;/patchInteractionModel localInteraction;/; s/standardWallInteractionCoeffs { type rebound; }/localInteractionCoeffs { patches ( walls { type rebound; e 0.7; mu 0.2; } back { type rebound; e 0.5; } front { type stick; patchType symmetryPlane; } ); }/' \
+        "$1/constant/cloudProperties"
+    # Aim the disc at back and the point injector at front.
+    sed -i 's/position (0.0512 0.0731 0.0043); direction (0.1 -1 0.05);/position (0.0512 0.0731 0.0004); direction (0.1 -0.5 -1);/; s/position (0.0271 0.0623 0.0041); direction (0 -1 0);/position (0.0271 0.0623 0.0096); direction (0 -0.3 1);/' \
+        "$1/constant/cloudProperties"
+}
+
+condenseCase() {  # dir: humid gas over cool drops with `condensation yes`
+    # (OpenFOAM 13/14 lets the liquidEvaporation flux go negative; without
+    # the switch it is clamped at 0 as in v1912/v2412).
+    local c=$1
+    sed -i 's/activeLiquids (H2O); }/activeLiquids (H2O); condensation yes; }/; s/T0 [0-9.]*;/T0 290;/' \
+        "$c/constant/cloudProperties"
+    sed -i 's/^internalField uniform 0.01;/internalField uniform 0.2;/' "$c/0/H2O"
+    sed -i 's/^internalField uniform 0.99;/internalField uniform 0.8;/' "$c/0/air"
+    sed -i 's/^internalField uniform 473;/internalField uniform 330;/' "$c/0/T"
 }
 
 lookupCase() {  # dir (after setUp patch): lookup-table injection and the patch/face cloud functions
@@ -555,7 +581,7 @@ decompDict() {  # dir processors n
     } > "$1/system/decomposeParDict"
 }
 # VELA_FCLOUD_CASES picks cases (MAKE_REFERENCE then rewrites only those).
-CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi steady steadyState two lookup}
+CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi steady steadyState two lookup condense local}
 CLOUD_FIELDS="U,d,T,Cp,nParticle,age"
 cloudFields() {  # reference-cloud vela-cloud: CLOUD_FIELDS at CLOUD_TOL, Cp at CP_TOL
     python3 "$CLOUD" "$1" "$2" "$CLOUD_TOL" "${CLOUD_FIELDS/,Cp/}" && python3 "$CLOUD" "$1" "$2" "$CP_TOL" Cp

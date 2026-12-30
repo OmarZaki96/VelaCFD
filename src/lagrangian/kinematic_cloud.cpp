@@ -3444,6 +3444,16 @@ void KinematicCloud::readProperties() {
                 any = true;
                 PatchRule& r = rulesHost_[i];
                 if (r.handled) continue;
+                if (io::foundationDialect() && r.constraint) {
+                    // OpenFOAM 13/14 LocalInteraction: a constraint patch
+                    // keeps its own behaviour unless the entry names its
+                    // type in patchType (any other type is an error).
+                    const std::string pt = d.getOrDefault<std::string>("patchType", "");
+                    if (pt.empty()) continue;
+                    if (pt != pm.patches[i].type)
+                        refuse("patchType", rel + ": localInteraction patchType " + pt + " for patch " +
+                                                pm.patches[i].name + " does not match its type " + pm.patches[i].type);
+                }
                 r.handled = 1;
                 r.kind = kind;
                 r.e = ev;

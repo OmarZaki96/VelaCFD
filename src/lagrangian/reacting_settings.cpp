@@ -442,6 +442,10 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
         PhaseChangeSettings& p = s.phaseChange;
         p.model = pcm == "liquidEvaporation" ? 1 : 2;
         const io::Dictionary& c = sm.subDict(pcm + "Coeffs");
+        if (p.model == 1 && io::foundationDialect()) {
+            p.raoult = true;
+            p.condensation = c.getOrDefault<bool>("condensation", false);
+        }
         const std::string et = c.get<std::string>("enthalpyTransfer");
         if (et == "latentHeat")
             p.enthalpyTransfer = 0;
