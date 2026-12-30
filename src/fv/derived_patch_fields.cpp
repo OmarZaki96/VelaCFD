@@ -11,6 +11,7 @@
 #include <limits>
 #include <map>
 #include <set>
+#include <unordered_set>
 #include <sstream>
 #include <stdexcept>
 #include <type_traits>
@@ -1996,8 +1997,20 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
             ps.insert(ps.end(), {x.x, x.y, x.z});
         }
     }
-    // Wall faces: [wall patch, n, global points...] (the processor's
-    // patches start with the undecomposed mesh's, in its order).
+    const std::vector<long long> apl = parallel::allGathervOf(pl);
+    const std::vector<scalar> aps = parallel::allGathervOf(ps);
+    // The patch's points (undecomposed numbering).
+    std::unordered_set<long long> patchPoints;
+    for (std::size_t i = 0; i < apl.size();) {
+        ++i;
+        const auto n = static_cast<std::size_t>(apl[i++]);
+        for (std::size_t k = 0; k < n; ++k) patchPoints.insert(apl[i++]);
+    }
+    // Wall faces with a point of the patch: [wall patch, n, global
+    // points...] (the processor's patches start with the undecomposed
+    // mesh's, in its order). Only edges of the patch are looked up among
+    // the walls' boundary edges, and every wall face with such an edge has
+    // a patch point, so the other wall faces are not needed.
     std::vector<long long> wl;
     for (std::size_t wi = 0; wi < pm->patches.size(); ++wi) {
         const Patch& w = pm->patches[wi];
@@ -2005,13 +2018,14 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
         if (!isWallPatchType(w.type)) continue;
         for (label f = w.start; f < w.start + w.size; ++f) {
             const std::vector<label> v = facePoints(f);
+            bool touches = false;
+            for (label id : v) touches = touches || patchPoints.count(pointAddr[static_cast<std::size_t>(id)]) > 0;
+            if (!touches) continue;
             wl.push_back(static_cast<long long>(wi));
             wl.push_back(static_cast<long long>(v.size()));
             for (label id : v) wl.push_back(pointAddr[static_cast<std::size_t>(id)]);
         }
     }
-    const std::vector<long long> apl = parallel::allGathervOf(pl);
-    const std::vector<scalar> aps = parallel::allGathervOf(ps);
     const std::vector<long long> awl = parallel::allGathervOf(wl);
     struct GFace {
         long long id;
