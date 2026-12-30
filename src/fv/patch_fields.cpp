@@ -169,6 +169,10 @@ MixedPatchField<T>::MixedPatchField(const FvContext& ctx, label patchi, Kind kin
         return v.size() <= 1;
     };
     const auto first = [&](const std::vector<T>& v) { return v.empty() ? z : v[0]; };
+    fileValueAndGradient_ = kind == Kind::fixedGradient &&
+                            (spec.type == "fixedFluxPressure" || spec.type == "fixedFluxExtrapolatedPressure") &&
+                            !spec.value.empty() && spec.dict && spec.dict->found("value") &&
+                            spec.dict->found("gradient");
     switch (kind) {
         case Kind::fixedValue:
         case Kind::calculated:

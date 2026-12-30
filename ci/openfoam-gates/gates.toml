@@ -105,7 +105,7 @@ estimate = 1450
 
 [[gate]]
 name = "restart"
-title = "Restarts with backward and Crank-Nicolson ddt (_0 and ddt0 files) against OpenFOAM"
+title = "Restarts with backward and Crank-Nicolson ddt (_0 and ddt0 files), a steady restart with relaxed p on fixed-flux walls and a displacementSBRStress mesh-motion restart, against OpenFOAM"
 shard = "solvers-2"
 script = "tests/solvers/restart_validation.sh"
 estimate = 200
