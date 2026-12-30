@@ -50,6 +50,11 @@ release. Their fixes are in testing for the next release:
     (`ReynoldsNumber`, `WeberNumber`, `NusseltNumber`, `HeatTransferCoeff`,
     `particleDose`) stop at the first cloud step with a "device-only kernel"
     error (0.8.0 to 0.11.0).
+  - adjointOptimisationFoam, the `advectionDiffusion` and `Poisson`
+    wall-distance methods, v2412 overRhoSimpleFoam and TDAC with local time
+    stepping can crash on the GPU, because host code reads GPU memory
+    ([PR 723](https://github.com/OmarZaki96/VelaCFD/pull/723)). Use the
+    CPU package for these until the fix is released.
 
 ## Linux package (Ubuntu 24.04)
 
