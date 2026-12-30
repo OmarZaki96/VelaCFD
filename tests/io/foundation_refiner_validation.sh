@@ -267,6 +267,44 @@ prepare() {  # dir: VelaCFD's mesh and initial alpha
         { tail -n 20 "$1"/log.*; exit 1; }
 }
 
+coupled() {  # dir: two blocks joined by a non-conformal couple, decomposed (1 2 1)
+    setUp "$1" 1 static
+    { header dictionary blockMeshDict
+      cat <<'EOF2'
+convertToMeters 1;
+vertices
+(
+(0 0 0) (0.08 0 0) (0.08 0.16 0) (0 0.16 0) (0 0 0.04) (0.08 0 0.04) (0.08 0.16 0.04) (0 0.16 0.04)
+(0.08 0 0) (0.16 0 0) (0.16 0.16 0) (0.08 0.16 0) (0.08 0 0.04) (0.16 0 0.04) (0.16 0.16 0.04) (0.08 0.16 0.04)
+);
+blocks ( hex (0 1 2 3 4 5 6 7) (8 16 2) simpleGrading (1 1 1) hex (8 9 10 11 12 13 14 15) (8 12 2) simpleGrading (1 1 1) );
+boundary
+(
+atmosphere { type patch; faces ((3 7 6 2) (11 15 14 10)); }
+walls
+{
+    type wall;
+    faces ((0 4 7 3) (1 5 4 0) (0 3 2 1) (4 5 6 7) (10 14 13 9) (9 13 12 8) (8 11 10 9) (12 13 14 15));
+}
+nonCouple1 { type wall; faces ((1 2 6 5)); }
+nonCouple2 { type wall; faces ((8 12 15 11)); }
+);
+EOF2
+    } > "$1/system/blockMeshDict"
+    local f
+    for f in U p_rgh alpha.water; do
+        sed -i 's/^    walls {/    #includeEtc "caseDicts\/setConstraintTypes"\n    "(walls|nonCouple.*)" {/' "$1/0/$f"
+    done
+    (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { tail -n 20 "$1/log.blockMesh"; exit 1; }
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object createNonConformalCouplesDict; }' \
+        'fields yes;' 'nonConformalCouples { nonConformalCyclic { patches (nonCouple1 nonCouple2); transform none; } }' \
+        > "$1/system/createNonConformalCouplesDict"
+    (cd "$1" && "$BUILD/vela" createNonConformalCouples -overwrite > log.createNonConformalCouples 2>&1 &&
+        "$BUILD/vela" setFields > log.setFields 2>&1) || { tail -n 20 "$1"/log.*; exit 1; }
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+        'numberOfSubdomains 2;' 'method simple;' 'simpleCoeffs { n (1 2 1); }' > "$1/system/decomposeParDict"
+    (cd "$1" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1) || { tail -n 20 "$1/log.decomposePar"; exit 1; }
+}
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
     for k in $CASES; do
@@ -287,6 +325,18 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         done
         grep -E "^(Refined|Unrefined) " "$WORK/ref-$k/log.foamRun" > "$REF/$k/changes.txt"
     done
+    coupled "$WORK/ref-coupled"
+    (cd "$WORK/ref-coupled" && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (coupled)"; exit 1; }
+    for t in $TIMES; do
+        mkdir -p "$REF/coupled/$t/polyMesh"
+        for f in $FIELDS; do gzip -9 -n -c "$WORK/ref-coupled/$t/$f" > "$REF/coupled/$t/$f.gz"; done
+        for f in $MESH; do
+            src="$WORK/ref-coupled/$t/polyMesh/$f"
+            [ -f "$src" ] || src="$WORK/ref-coupled/constant/polyMesh/$f"
+            gzip -9 -n -c "$src" > "$REF/coupled/$t/polyMesh/$f.gz"
+        done
+    done
+    grep -E "^(Refined|Unrefined) " "$WORK/ref-coupled/log.foamRun" > "$REF/coupled/changes.txt"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -331,6 +381,37 @@ for k in $CASES; do
         echo "FAIL refiner dam break, $k"; fail=1
     fi
 done
+
+# Serial with the couple: after a change OpenFOAM 13's stitcher re-interpolates
+# the face velocity Uf of the stitched faces from U. Must-fail control: the
+# stitched faces keep their mapped Uf (VELA_REFINER_STITCHED_UF=mapped).
+r="$WORK/reference-coupled"
+rm -rf "$r"; mkdir -p "$r/constant"
+for t in $TIMES; do
+    mkdir -p "$r/$t/polyMesh"
+    for f in $FIELDS; do gunzip -c "$REF/coupled/$t/$f.gz" > "$r/$t/$f"; done
+    for f in $MESH; do gunzip -c "$REF/coupled/$t/polyMesh/$f.gz" > "$r/$t/polyMesh/$f"; done
+done
+coupled "$WORK/serial-coupled"
+rm -rf "${WORK:?}"/serial-coupled/processor*  # a serial run
+runVela "$WORK/serial-coupled"
+grep -E "^(Refined|Unrefined) " "$WORK/serial-coupled/log.vela" > "$WORK/serial-coupled/changes.txt" || true
+if ! cmp -s "$REF/coupled/changes.txt" "$WORK/serial-coupled/changes.txt"; then
+    echo "  coupled: refinement history differs from OpenFOAM 13's"; fail=1
+fi
+if compareAll "$WORK/serial-coupled" "$r"; then
+    echo "PASS refiner with a non-conformal couple, serial = OpenFOAM 13 ($(wc -l < "$REF/coupled/changes.txt") mesh changes)"
+else
+    echo "FAIL refiner with a non-conformal couple, serial"; fail=1
+fi
+coupled "$WORK/serial-coupled-control"
+rm -rf "${WORK:?}"/serial-coupled-control/processor*  # a serial run
+VELA_REFINER_STITCHED_UF=mapped runVela "$WORK/serial-coupled-control"
+if compareAll "$WORK/serial-coupled-control" "$r" > "$WORK/serial-coupled-control/compare.log" 2>&1; then
+    echo "must-fail control PASSED: the comparison cannot see the stitched faces' Uf"; fail=1
+else
+    echo "PASS must-fail control (stitched faces keep their mapped Uf: differs)"
+fi
 
 setUp "$WORK/control" 0 static
 prepare "$WORK/control"
