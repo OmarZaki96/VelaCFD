@@ -20395,6 +20395,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (spi >= 0 && numLayers[static_cast<std::size_t>(spi)] > 0) nZoneFacesWithLayers += nz;
             }
             if (!of13) nFacesWithLayers += nZoneFacesWithLayers;
+            // (-parallel: the counts over all processors, returnReduce)
+            nFacesWithLayers = gsum(nFacesWithLayers);
+            nZoneFacesWithLayers = gsum(nZoneFacesWithLayers);
             if (of13 && nFacesWithLayers > 0 && nZoneFacesWithLayers > 0)
                 io::refuse(kTool, "OpenFOAM 13 layers on faceZone faces");
             if (nFacesWithLayers == 0) {

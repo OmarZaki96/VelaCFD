@@ -56,6 +56,10 @@
 #          maxNonOrtho 20: extrusion removed at faces in error over several
 #          layer iterations (stopping at processor boundaries), errorReduction
 #          0, the final check across the processor faces
+#   lpart  6, hierarchical (6 1 1): "snap" with a smaller ball near +x and 3
+#          layers on it only, so a processor holds no layer faces (it still
+#          takes part in the layer addition: the counts are over all
+#          processors)
 # The log from "Create time" on (timings masked) and every polyMesh file of
 # every processor (from the FoamFile line) must be identical to OpenFOAM
 # v2412's (tests/utilities/data/snappyHexMeshParallelRank2412).
@@ -84,7 +88,7 @@ if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
 fi
-CASES="nb bal h4 s3 local fsb gap blk zone fsz snap sfeat szb feat fsnap layers ltrunc leak sc4 scl"
+CASES="nb bal h4 s3 local fsb gap blk zone fsz snap sfeat szb feat fsnap layers ltrunc lpart leak sc4 scl"
 # v2606 cases (v2606 headers; their references from OpenFOAM v2606 with
 # MAKE_REFERENCE=2606): l26 is ltrunc, where v2606 combines the processor
 # copies of the displacement differently (setDisplacement's GREAT and
@@ -285,6 +289,13 @@ setup() {  # case -> its directory, made
             feature_case "$d" 2
             ;;
         snap | scontrol) SNAP=true make_case "$d" 4 hierarchical "2 2 1" "$LIMITS" ;;
+        lpart)
+            SNAP=true make_case "$d" 6 hierarchical "6 1 1" "$LIMITS"
+            sed -i -e 's/addLayers false;/addLayers true;/' \
+                -e 's/layers { }/layers { ball { nSurfaceLayers 3; } }/' \
+                -e 's/centre (0.13 0.07 0.05); radius 0.55;/centre (0.62 0.07 0.05); radius 0.3;/' \
+                "$d/system/snappyHexMeshDict"
+            ;;
         layers | lcontrol)
             SNAP=true make_case "$d" 4 hierarchical "2 2 1" "$LIMITS"
             sed -i -e 's/addLayers false;/addLayers true;/' \
