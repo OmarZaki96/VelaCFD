@@ -137,19 +137,23 @@ fv::volScalarField CompressibleSolver::muEff() const {
 }
 
 fv::volScalarField CompressibleSolver::speciesDiffusivity() const {
-    if (!(Sct_ > 0) || !alphat_) return alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
-    // nonUnityLewisEddyDiffusivity::DEff: kappa/Cp + (Prt/Sct) alphat.
+    // v1912/v2412 fireFoam: turbulence->alphaEff().
+    if (!io::foundationDialect() && !(Sct_ > 0 && alphat_))
+        return alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
+    // OpenFOAM 13 DEff = kappa/Cp + alphat (unityLewis models), kappa/Cp +
+    // (Prt/Sct) alphat (nonUnityLewis): over Cp whatever the energy solved
+    // for, unlike the heat flux' kappa/Cpv.
     const fv::FvContext& ctx = *ctx_;
     fv::volScalarField d(ctx, "DEff", scalar(0), "calculated");
-    const scalar r = Prt_ / Sct_;
+    const scalar r = Sct_ > 0 ? Prt_ / Sct_ : scalar(1);
     const scalar* ac = thermo_->alpha().internal().data();
     const scalar* ab = thermo_->alpha().boundary().data();
-    const scalar* tc = alphat_->internal().data();
-    const scalar* tb = alphat_->boundary().data();
+    const scalar* tc = alphat_ ? alphat_->internal().data() : nullptr;
+    const scalar* tb = alphat_ ? alphat_->boundary().data() : nullptr;
     scalar* oc = d.internal().data();
     scalar* ob = d.boundary().data();
-    parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { oc[c] = ac[c] + r * tc[c]; });
-    parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = ab[b] + r * tb[b]; });
+    parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { oc[c] = tc ? ac[c] + r * tc[c] : ac[c]; });
+    parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = tb ? ab[b] + r * tb[b] : ab[b]; });
     d.updateGhosts();
     return d;
 }

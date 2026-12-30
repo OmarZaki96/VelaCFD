@@ -31,7 +31,7 @@ namespace vela::fv {
 
 namespace {
 
-constexpr scalar smallNum = 1e-15;  // OpenFOAM SMALL (double)
+constexpr scalar smallNum = 1e-15;    // OpenFOAM SMALL (double)
 constexpr scalar vSmallNum = 1e-300;  // OpenFOAM VSMALL (double)
 
 // Operator result: every caller writes all internal values and then all
@@ -1612,6 +1612,24 @@ SurfaceField<T> interpolate(const surfaceScalarField& phi, const VolField<T>& vf
             }
         });
     return out;
+}
+
+volScalarField div(const surfaceScalarField& phi, const volScalarField& vf, const Array<scalar>& weights) {
+    vf.updateGhosts();
+    const FvView v = vf.context().view();
+    surfaceScalarField flux(vf.context(), "phi*" + vf.name(), scalar(0));
+    scalar* o = flux.values().data();
+    const scalar* pw = weights.data();
+    const scalar* ph = phi.values().data();
+    const scalar* vi = vf.internal().data();
+    const scalar* vb = vf.boundary().data();
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            o[f] =
+                ph[f] * (f < v.m.nInternalFaces ? pw[f] * vi[v.m.owner[f]] + (scalar(1) - pw[f]) * vi[v.m.neighbour[f]]
+                                                : vb[f - v.m.nInternalFaces]);
+        });
+    return div(flux);
 }
 
 // OpenFOAM skewCorrectionVectors: Cpf - ((Sf & Cpf)/(Sf & d)) d per
@@ -3312,8 +3330,8 @@ VELA_FV_INSTANTIATE(Vec3)
 VELA_FV_INSTANTIATE(SymmTensor)
 #undef VELA_FV_INSTANTIATE
 
-#define VELA_FV_SKEW(T)                                                                                     \
-    template bool fvc::addSkewCorrection<T>(const VolField<T>&, T*);                                        \
+#define VELA_FV_SKEW(T)                                                                                    \
+    template bool fvc::addSkewCorrection<T>(const VolField<T>&, T*);                                       \
     template bool fvc::addSkewCorrection<T>(const FvContext&, const std::string&, const T*, const T*, T*); \
     template SurfaceField<T> fvc::interpolateDefault<T>(const VolField<T>&);
 VELA_FV_SKEW(scalar)

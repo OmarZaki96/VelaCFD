@@ -253,8 +253,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     // is thermo.correct()).
     if (io::foundationDialect() && region.empty()) {
         try {
-            isothermal_ = io::readDictionary(caseDir + "/system/controlDict")
-                              .getOrDefault<std::string>("solver", "") == "isothermalFluid";
+            isothermal_ = io::readDictionary(caseDir + "/system/controlDict").getOrDefault<std::string>("solver", "") ==
+                          "isothermalFluid";
         } catch (const std::exception&) {
         }
     }
@@ -1728,8 +1728,16 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
         if (isE && foundationPressureWork_) {
             // OpenFOAM 13 fluid: + fvc::div(phi, p/rho) with the
             // div(phi,(p|rho)) scheme (v1912: div(phi/rho_f, p)).
-            const fv::volScalarField divp = explicitConvection(*phi_, pOverRho(), "div(phi,(p|rho))");
-            E.addSource(divp.internal(), -1);
+            // With species: mvConvection->fvcDiv(phi, p/rho), the scheme
+            // (and limiters) the species and the energy share.
+            const fv::volScalarField pByRho = pOverRho();
+            if (heConvectionWeights_) {
+                const fv::volScalarField divp = fv::fvc::div(*phi_, pByRho, *heConvectionWeights_);
+                E.addSource(divp.internal(), -1);
+            } else {
+                const fv::volScalarField divp = explicitConvection(*phi_, pByRho, "div(phi,(p|rho))");
+                E.addSource(divp.internal(), -1);
+            }
         } else if (isE) {
             // + fvc::div(phi/interpolate(rho), p, "div(phiv,p)")
             const fv::surfaceScalarField rhof = fv::fvc::interpolate(*rho_);

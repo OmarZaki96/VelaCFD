@@ -1018,6 +1018,10 @@ public:
     // Foundation thermo stores Cp_ and Cv_ there); empty outside the
     // Foundation dialect, where Cpv follows the current mass fractions.
     const Array<scalar>& storedCpv() const { return storedCpv_; }
+    // OpenFOAM 13: Cp/Cpv as correct() last left Cp_ and Cv_ (internal
+    // energy only).
+    Array<scalar> storedCpByCpvCells_, storedCpByCpvBoundary_;
+    void storeCpByCpv();
     // Multi-component Foundation mixtures (and any Foundation thermo with
     // setStoreCpKappa(true)): Cp and kappa (= Cp alpha) of the last
     // correct(), cells and boundary faces (empty otherwise).

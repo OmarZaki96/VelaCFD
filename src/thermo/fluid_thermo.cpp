@@ -1535,12 +1535,28 @@ void FluidThermo::calculate(bool updateCellT) {
             "iterations); the energy field is unphysical");
     T_->updateGhosts();
     if (Tu_) Tu_->updateGhosts();
+    if (io::foundationDialect() && he_->name() == "e" && (cellT || storedCpByCpvCells_.empty())) storeCpByCpv();
     if (cellT && io::foundationDialect()) {
         if (static_cast<label>(storedCpv_.size()) != nc) storedCpv_ = Array<scalar>(nc);
         scalar* o = storedCpv_.data();
         forThermoCells(mv, nc, VELA_LAMBDA(label c, const ThermoProperties& tp) { o[c] = tp.Cpv(pc[c], Tc[c]); });
         if (multiComponent() || storeCpKappa_) storeCpKappa();
     }
+}
+
+void FluidThermo::storeCpByCpv() {
+    const MixtureView mv = mixtureView();
+    const label nc = ctx_.nCells(), nb = ctx_.nBoundaryFaces();
+    if (storedCpByCpvCells_.size() != nc) storedCpByCpvCells_ = Array<scalar>(nc);
+    if (storedCpByCpvBoundary_.size() != nb) storedCpByCpvBoundary_ = Array<scalar>(nb);
+    const scalar* pc = p_.internal().data();
+    const scalar* pb = p_.boundary().data();
+    const scalar* Tc = T_->internal().data();
+    const scalar* Tb = T_->boundary().data();
+    scalar* oc = storedCpByCpvCells_.data();
+    scalar* ob = storedCpByCpvBoundary_.data();
+    forThermoCells(mv, nc, VELA_LAMBDA(label c, const ThermoProperties& tp) { oc[c] = tp.CpByCpv(pc[c], Tc[c]); });
+    forThermoFaces(mv, 0, nb, VELA_LAMBDA(label b, const ThermoProperties& tp) { ob[b] = tp.CpByCpv(pb[b], Tb[b]); });
 }
 
 void FluidThermo::setStoreCpKappa(bool on) {
@@ -2057,6 +2073,14 @@ fv::volScalarField FluidThermo::alphahe() const {
     const scalar* ab = alpha_->boundary().data();
     scalar* oc = a.internal().data();
     scalar* ob = a.boundary().data();
+    if (!storedCpByCpvCells_.empty()) {
+        const scalar* rc = storedCpByCpvCells_.data();
+        const scalar* rb = storedCpByCpvBoundary_.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * ac[c]; });
+        parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = rb[b] * ab[b]; });
+        a.updateGhosts();
+        return a;
+    }
     forThermoCells(
         mv, nc, VELA_LAMBDA(label c, const ThermoProperties& tp) { oc[c] = tp.CpByCpv(pc[c], Tc[c]) * ac[c]; });
     forThermoFaces(
@@ -2079,7 +2103,12 @@ fv::volScalarField FluidThermo::alphaEff(const fv::volScalarField& alphat) const
     const scalar* tb = alphat.boundary().data();
     scalar* oc = a.internal().data();
     scalar* ob = a.boundary().data();
-    if (unscaledAlphat_) {
+    if (unscaledAlphat_ && !storedCpByCpvCells_.empty()) {
+        const scalar* rc = storedCpByCpvCells_.data();
+        const scalar* rb = storedCpByCpvBoundary_.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * ac[c] + tc[c]; });
+        parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = rb[b] * ab[b] + tb[b]; });
+    } else if (unscaledAlphat_) {
         forThermoCells(
             mv, nc,
             VELA_LAMBDA(label c, const ThermoProperties& tp) { oc[c] = tp.CpByCpv(pc[c], Tc[c]) * ac[c] + tc[c]; });
