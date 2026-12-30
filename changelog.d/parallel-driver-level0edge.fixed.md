@@ -1,0 +1,1 @@
+- `-parallel` runs of serial mesh tools (snappyHexMesh, createBaffles, splitBaffles, splitMeshRegions, refineMesh): level0Edge is kept through the merge and the re-decomposition, taken from the processors when the undecomposed mesh has none and written to every processor again, as OpenFOAM 13's decomposed runs keep it.

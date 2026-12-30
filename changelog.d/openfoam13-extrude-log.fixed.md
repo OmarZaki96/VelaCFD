@@ -1,0 +1,1 @@
+- OpenFOAM 13 and 14 `extrudeMesh` from more than one patch logs the patch list in OpenFOAM's long form.

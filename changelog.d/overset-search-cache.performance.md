@@ -1,0 +1,1 @@
+- Overset (inverseDistance) stencil updates keep the zone subsets and cell-face lists between steps while the topology is unchanged, work out each cell's point box once, and mark holes on several host threads. Results are unchanged.

@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 cases: `uniform/rigidBodyMotionState` is now written with OpenFOAM's blank lines (one after the header, two before the end line). Vela wrote two extra blank lines at each end.

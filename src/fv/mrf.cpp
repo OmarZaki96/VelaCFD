@@ -30,6 +30,9 @@ struct MRFZoneList::Zone {
     Array<label> internalFaces;  // global face indices
     Array<label> includedFaces;  // global boundary face indices (rotating walls)
     Array<label> excludedFaces;  // global boundary face indices (non-rotating)
+    // cyclicAMI faces on the zone side that OpenFOAM treats as rotating-wall
+    // faces (their polyPatch is not `coupled`): coupled-face indices.
+    Array<label> amiIncludedFaces;
     // Rotating-wall faces grouped by patch: patch index and patch-local faces.
     std::vector<std::pair<label, Array<label>>> includedByPatch;
     Vec3 Omega(double t) const { return omega->value(t) * axis; }
@@ -249,20 +252,36 @@ MRFZoneList::MRFZoneList(const OptionsHost& host, bool read) : host_(host) {
                 }
             }
         }
-        std::vector<label> internal, included, excluded;
+        std::vector<label> internal, included, excluded, amiIncluded;
         for (label f = 0; f < pm.nInternalFaces(); ++f)
             if (inZone[pm.owner[f]] || inZone[pm.neighbour[f]]) internal.push_back(f);
         for (label pi = 0; pi < static_cast<label>(pm.patches.size()); ++pi) {
             const Patch& p = pm.patches[pi];
             if (p.type == "empty") continue;
             if (fm.coupledPatch(pi)) {
-                if (p.type != "cyclic" && p.type != "processor" && p.type != "processorCyclic")
+                // cyclicAMI / cyclicACMI / cyclicPeriodicAMI: OpenFOAM's
+                // cyclicAMIPolyPatch is not `coupled` (v1912 and v2412), so
+                // setMRFFaces takes the faces whose own cell is in the zone
+                // as rotating-wall faces (zero relative flux), or, when the
+                // patch is in nonRotatingPatches, as excluded faces
+                // (relative flux); the other side keeps its absolute flux.
+                const bool ami = p.type == "cyclicAMI" || p.type == "cyclicACMI" || p.type == "cyclicPeriodicAMI";
+                if (ami && io::foundationDialect())
+                    io::refuse("MRF", "coupled patch " + p.name + " (" + p.type +
+                                          ") in an OpenFOAM 13 case with MRF zones is not supported yet");
+                if (!ami && p.type != "cyclic" && p.type != "processor" && p.type != "processorCyclic")
                     io::refuse("MRF", "coupled patch " + p.name + " (" + p.type +
                                           ") in a case with MRF zones is not supported yet");
+                const bool amiExcluded = ami && matchesAny(nonRot, p.name);
                 const label g0 = fm.couplings().patchGhostStart[static_cast<std::size_t>(pi)];
                 // Treated as internal faces (relative flux; zeroFilter,
                 // makeAbsolute alike): they are internal in this numbering.
                 for (label k = 0; k < p.size; ++k) {
+                    if (ami) {
+                        if (!inZone[pm.owner[p.start + k]]) continue;
+                        (amiExcluded ? internal : amiIncluded).push_back(fm.coupledFace(pi, k));
+                        continue;
+                    }
                     const scalar o = otherSide[static_cast<std::size_t>(pm.nCells + g0 + k)];
                     if (inZone[pm.owner[p.start + k]] || o > scalar(0.5)) internal.push_back(fm.coupledFace(pi, k));
                 }
@@ -292,9 +311,15 @@ MRFZoneList::MRFZoneList(const OptionsHost& host, bool read) : host_(host) {
         z->internalFaces.assign(internal);
         z->includedFaces.assign(included);
         z->excludedFaces.assign(excluded);
+        z->amiIncludedFaces.assign(amiIncluded);
         host_.log << "    cellZone " << zn << " (" << cz->labels.size() << " cells), " << internal.size()
                   << " internal faces, " << included.size() << " rotating and " << excluded.size()
-                  << " non-rotating boundary faces\n";
+                  << " non-rotating boundary faces";
+        if (!amiIncluded.empty())
+            host_.log << ", " << amiIncluded.size()
+                      << " cyclicAMI faces taken as rotating walls (OpenFOAM: list the AMI patches in "
+                         "nonRotatingPatches to keep their flux)";
+        host_.log << "\n";
         zones_.push_back(std::move(z));
     }
     host_.log << "\n";
@@ -366,6 +391,7 @@ void MRFZoneList::makeRelative(surfaceScalarField& phi) const {
         const Vec3 Om = z->Omega(t);
         relativeKernel(m, p, 0, z->internalFaces, Om, z->origin, false);
         relativeKernel(m, p, 0, z->includedFaces, Om, z->origin, !subtractOnWalls_);
+        relativeKernel(m, p, 0, z->amiIncludedFaces, Om, z->origin, !subtractOnWalls_);
         relativeKernel(m, p, 0, z->excludedFaces, Om, z->origin, false);
     }
 }
@@ -385,6 +411,7 @@ void MRFZoneList::makeRelative(const surfaceScalarField& rhof, surfaceScalarFiel
         const Vec3 Om = z->Omega(t);
         relativeKernel(m, p, 0, z->internalFaces, Om, z->origin, false, r);
         relativeKernel(m, p, 0, z->includedFaces, Om, z->origin, !subtractOnWalls_, r);
+        relativeKernel(m, p, 0, z->amiIncludedFaces, Om, z->origin, !subtractOnWalls_, r);
         relativeKernel(m, p, 0, z->excludedFaces, Om, z->origin, false, r);
     }
 }
@@ -406,6 +433,7 @@ void MRFZoneList::zeroFilter(surfaceScalarField& phi) const {
     for (const auto& z : zones_) {
         relativeKernel(m, p, 0, z->internalFaces, Vec3{}, Vec3{}, true);
         relativeKernel(m, p, 0, z->includedFaces, Vec3{}, Vec3{}, true);
+        relativeKernel(m, p, 0, z->amiIncludedFaces, Vec3{}, Vec3{}, true);
         relativeKernel(m, p, 0, z->excludedFaces, Vec3{}, Vec3{}, true);
     }
 }
@@ -418,6 +446,7 @@ void MRFZoneList::makeRelative(Array<scalar>& phi) const {
         const Vec3 Om = z->Omega(t);
         relativeKernel(m, p, 0, z->internalFaces, Om, z->origin, false);
         relativeKernel(m, p, 0, z->includedFaces, Om, z->origin, !subtractOnWalls_);
+        relativeKernel(m, p, 0, z->amiIncludedFaces, Om, z->origin, !subtractOnWalls_);
         relativeKernel(m, p, 0, z->excludedFaces, Om, z->origin, false);
     }
 }
@@ -430,6 +459,7 @@ void MRFZoneList::makeAbsolute(Array<scalar>& phi) const {
         const Vec3 Om = z->Omega(t);
         relativeKernel(m, p, 0, z->internalFaces, Om, z->origin, false, nullptr, true);
         relativeKernel(m, p, 0, z->includedFaces, Om, z->origin, false, nullptr, true);
+        relativeKernel(m, p, 0, z->amiIncludedFaces, Om, z->origin, false, nullptr, true);
         relativeKernel(m, p, 0, z->excludedFaces, Om, z->origin, false, nullptr, true);
     }
 }

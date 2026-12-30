@@ -1357,13 +1357,24 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         t == "compressible::alphatJayatillekeWallFunction" || t == "alphatJayatillekeWallFunction" ||
         t == "compressible::alphatPhaseChangeJayatillekeWallFunction" ||
         t == "compressible::alphatWallBoilingWallFunction" || t == "nutkFilmWallFunction" ||
-        t == "alphatFilmWallFunction" || (multiphaseExternalTemperature && isWallBoilingAlphatType(t))) {
+        t == "alphatFilmWallFunction" || t == "nutAtmosphericBoundaryLayerWallFunction" ||
+        (multiphaseExternalTemperature && isWallBoilingAlphatType(t))) {
         return std::make_unique<M>(ctx, patchi, K::calculated, spec);
     }
     if (t == "inletOutlet") {
         auto f = std::make_unique<M>(ctx, patchi, K::inletOutlet, spec);
         if (spec.value.empty() && io::v2412Dialect()) f->startFromCells();
         return f;
+    }
+    if (t == "atmosphericBoundaryLayerVelocity" || t == "atmosphericBoundaryLayerTurbulentKineticEnergy" ||
+        t == "atmosphericBoundaryLayerTurbulentEpsilon") {
+        // OpenFOAM 14: inletOutlet towards the layer's log-law profile on the
+        // patch faces (computed when the field is read, as inletValue).
+        if (spec.inletValue.empty() && p.size > 0)
+            throw std::runtime_error("patch " + p.name + ": " + t +
+                                     " needs constant/atmosphericBoundaryLayerProperties (OpenFOAM 14 case)");
+        if (spec.inletValue.empty()) spec.inletValue = {T{}};
+        return std::make_unique<M>(ctx, patchi, K::inletOutlet, spec, t);
     }
     if (t == "zeroInletOutlet") {
         // OpenFOAM 13: inletOutlet towards zero (flux `phi`).

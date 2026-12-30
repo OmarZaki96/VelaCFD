@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 restarts with a backward ddt read and write `<specie>_0` for the solved species (multicomponent, and XiFluid's `b`), and XiFluid's unburnt energy takes OpenFOAM 13's Euler first step on a restart. Before, restarted flames ended up up to 1e-1 off OpenFOAM's own restart.

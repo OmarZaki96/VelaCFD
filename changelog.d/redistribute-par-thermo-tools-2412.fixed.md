@@ -1,0 +1,1 @@
+- `vela redistributePar` on OpenFOAM v2412 cases no longer refuses libthermoTools patch conditions such as `compressible::turbulentTemperatureRadCoupledMixed`: it writes them generically, as v2412's redistributePar does (the last step of the snappyMultiRegionHeater tutorials).

@@ -91,7 +91,7 @@ InterCondensatingEvaporatingSolver::InterCondensatingEvaporatingSolver(const std
     if (case_.hasField("rho", startTimeName_)) {
         rhoData_ = case_.readField("rho", startTimeName_);
         const auto r = makeVolField<scalar>(ctx, rhoData_);
-        rho_->internal().assign(r.internalToHost());
+        rho_->setInternal(r.internalToHost());
         rho_->boundary().assign(r.boundaryToHost());
         rho0_ = rho_->internal().clone();
     }
@@ -121,6 +121,12 @@ InterCondensatingEvaporatingSolver::InterCondensatingEvaporatingSolver(const std
     kappaEff_ = std::make_unique<fv::volScalarField>(ctx, "kappaEff", scalar(0), "calculated");
     initRhoCp();
     rhoCp0_ = rhoCp_->internal().clone();
+
+    // v2412 builds this solver on a dynamic mesh and runs initCorrectPhi.H:
+    // on a static mesh (correctPhi off) the read flux is made divergence
+    // free once (CorrectPhi with rAUf = 1). It matters on a restart, whose
+    // phi carries the phase-change divergence. v1912 has no such step.
+    if (v2412_) correctPhiInitial();
 
     reportNotices(false);
     mem::synchronize();

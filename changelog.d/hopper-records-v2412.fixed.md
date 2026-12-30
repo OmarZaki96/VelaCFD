@@ -1,0 +1,1 @@
+- v2412 cases: `manualInjection` ends at SOI + SMALL and the pair-collision interaction lists follow v2412's hash-set sizing, so the hopper tutorial's parcels and collision records match v2412's serial run.

@@ -1,0 +1,1 @@
+- Decomposed v2412 interIsoFoam runs could hang: the isoAdvector bounding passes stopped on each processor by its own alpha extrema, not the global ones (v2412's gMax/gMin), so processors could disagree on the number of passes and wait on each other forever. Gate interIsoV2412 has a decomposed isoSlosh case.

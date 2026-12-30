@@ -23,6 +23,7 @@
 #include <stdexcept>
 
 #include "types.hpp"
+#include "vela/io/case.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/core/platform.hpp"
 #include "vela/fv/fvc.hpp"
@@ -446,8 +447,7 @@ void RelativeVelocity::execute() {
         const auto frames = fv::activeMrfZones()->frames(host_.time());
         for (const auto& f : frames)
             for (label c : f.cells) apply(c, f.origin, f.Omega);
-        if (frames.empty())
-            host_.log() << "--> FOAM Warning : relativeVelocity " << name_ << ": No MRF zones applied\n";
+        if (frames.empty()) host_.log() << io::foamWarningHead() << "relativeVelocity " << name_ << ": No MRF zones applied\n";
     } else {
         const auto& zones = host_.caseRef().meshExtras().cellZones;
         for (const Spec& sp : specs_) {
@@ -465,9 +465,7 @@ void RelativeVelocity::execute() {
                 any = true;
                 for (label c : z.labels) apply(c, sp.origin, sp.omega);
             }
-            if (!any)
-                host_.log() << "--> FOAM Warning : relativeVelocity " << name_
-                            << ": No cellZones matches for name: " << sp.zone << "\n";
+            if (!any) host_.log() << io::foamWarningHead() << "relativeVelocity " << name_ << ": No cellZones matches for name: " << sp.zone << "\n";
         }
     }
     result_->setInternal(r);
@@ -523,6 +521,7 @@ void SurfaceInterpolate::write() {
         if (!r.s && !r.v) continue;  // not found when executed
         if (log_) host_.log() << "        " << r.result << "\n";
         io::FieldData d = r.s ? solvers::toFieldData(*r.s, r.dims) : surfaceVectorData(*r.v, r.dims);
+        d.extra.remove("oriented");  // an interpolated field is not a flux
         d.name = r.result;
         writeField(d);
     }
@@ -563,7 +562,6 @@ FilmFlux::FilmFlux(Host& host, std::string name, const io::Dictionary& dict)
         io::refuse("functionObjects",
                    dict.path() + ": filmFlux film " + film + " (the surfaceFilmProperties film only)");
     resultName_ = dict.getOrDefault<std::string>("result", name_ + ":filmFlux");
-    if (parallel::active()) io::refuse("functionObjects", dict.path() + ": filmFlux in a decomposed run");
 }
 
 void FilmFlux::execute() {
@@ -577,7 +575,9 @@ void FilmFlux::execute() {
         result_ = std::make_unique<fv::surfaceScalarField>(ctx, resultName_, scalar(0));
         const_cast<fv::FieldRegistry&>(ctx.registry()).add(*result_);
     }
-    // height = max(ROOTVSMALL, V/magSf), zeroGradient on every patch.
+    // height = max(ROOTVSMALL, V/magSf), zeroGradient on every patch but
+    // the processor ones (constraint patches keep their type), which take
+    // the neighbour cells in correctBoundaryConditions.
     {
         const FvMeshView m = ctx.mesh().view();
         const scalar* a = magSf->internal().data();
@@ -590,6 +590,7 @@ void FilmFlux::execute() {
     }
     ownerCopy(ctx.mesh().view(), nInt, height_->boundary().size(), height_->internal().data(),
               height_->boundary().data());
+    if (parallel::active()) height_->evaluateCoupled();
     const fv::surfaceScalarField hf = fv::fvc::interpolate(*height_);
     const scalar* p = phi->values().data();
     const scalar* hv = hf.values().data();
@@ -1310,7 +1311,7 @@ SystemCall::SystemCall(Host& host, std::string name, const io::Dictionary& dict)
     dict.readIfPresent("writeCalls", writeCalls_);
     dict.readIfPresent("endCalls", endCalls_);
     if (platform::runningAsRoot()) {
-        host.log() << "--> FOAM Warning : \nSystem calls should not be executed by someone with administrator rights "
+        host.log() << io::foamWarningHead() << "\nSystem calls should not be executed by someone with administrator rights "
                       "for security reasons.\n\n\n\n\n";
         executeCalls_.clear();
         writeCalls_.clear();
@@ -1483,7 +1484,7 @@ void StabilityBlendingFactor::update(bool first) {
     if (residuals_) {
         const std::vector<scalar>* res = host_.context().registry().residualField(residualName_);
         if (!res) {
-            log << "--> FOAM Warning : \n    Could not find residual field : " << residualName_
+            log << io::foamWarningHead() << "\n    Could not find residual field : " << residualName_
                 << ". The residual mode won't be \n    considered for the blended field in the stability blending "
                    "factor. \n    Please add the corresponding 'solverInfo' function object with "
                    "'writeResidualFields true'.\n    If the solverInfo function object is already enabled you "
@@ -1536,7 +1537,8 @@ void StabilityBlendingFactor::update(bool first) {
     zero_ = parallel::sum(zero);
     blended_ = parallel::sum(blended);
     if (log_) {
-        log << "\n" << name_ << " execute :\n    scheme 1 cells :  " << one_ << "\n    scheme 2 cells :  " << zero_
+        log << "\n"
+            << name_ << " execute :\n    scheme 1 cells :  " << one_ << "\n    scheme 2 cells :  " << zero_
             << "\n    blended cells  :  " << blended_ << "\n\n";
     }
     fv::volScalarField ind(host_.context(), "blendedIndicator" + field_, scalar(0), "zeroGradient");

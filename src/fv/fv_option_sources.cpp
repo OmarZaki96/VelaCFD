@@ -446,9 +446,9 @@ public:
             std::vector<label> found;
             for (const Vec3& p : pts) {
                 const label ci = options_detail::findCell(host, p);
-                if (ci >= 0) {
-                    found.push_back(ci);
-                } else {
+                if (ci >= 0) found.push_back(ci);
+                // (warned when no process holds the point)
+                if (!(parallel::active() ? parallel::any(ci >= 0) : ci >= 0)) {
                     host.log << "--> " << name << ": no owner cell found for point (" << p.x << " " << p.y << " " << p.z
                              << ")\n";
                 }
@@ -468,7 +468,7 @@ public:
             mem::copyBackendToHost(V_.data(), host.ctx.mesh().view().V, sizeof(scalar) * static_cast<std::size_t>(nc));
         bool toFile = true;
         c.readIfPresent("writeToFile", toFile);
-        if (toFile) {
+        if (toFile && parallel::master()) {
             const std::string dir = host.caseDir + "/postProcessing/" + name + "/" + host.startTime;
             std::filesystem::create_directories(dir);
             file_.open(dir + "/actuationDiskSource.dat");
@@ -490,17 +490,21 @@ public:
     // returns T and the unit disk normal.
     std::pair<scalar, Vec3> thrust(const OptionsHost& host, const CellSelection& sel, const std::vector<Vec3>& U,
                                    const std::vector<scalar>* rho, const std::string& name) {
-        Vec3 Uref{};
-        scalar rhoRef = 0;
+        // (sums over all processes of a decomposed run)
+        struct {
+            Vec3 U{};
+            scalar rho = 0, n = 0;
+        } ref;
         for (label c : monitor_) {
-            Uref = Uref + U[static_cast<std::size_t>(c)];
-            rhoRef += rho ? (*rho)[static_cast<std::size_t>(c)] : scalar(1);
+            ref.U = ref.U + U[static_cast<std::size_t>(c)];
+            ref.rho += rho ? (*rho)[static_cast<std::size_t>(c)] : scalar(1);
         }
-        if (monitor_.empty())
+        ref.n = static_cast<scalar>(monitor_.size());
+        globalSumInPlace(&ref);
+        if (ref.n < scalar(0.5))
             throw std::runtime_error(name + ": no cell is available for incoming velocity monitoring");
-        const scalar nm = static_cast<scalar>(monitor_.size());
-        Uref = Uref / nm;
-        rhoRef /= nm;
+        const Vec3 Uref = ref.U / ref.n;
+        const scalar rhoRef = ref.rho / ref.n;
         const double t = host.time();
         const scalar magUref = mag(Uref);
         const scalar Ct = static_cast<scalar>(Ct_->value(magUref)), Cp = static_cast<scalar>(Cp_->value(magUref));
@@ -516,13 +520,18 @@ public:
             T = 2 * rhoRef * area_ * (un * un) * a * (1 - a);
             row = {Cp, Ct, a, T};
         } else {
-            Vec3 Ud{};
-            scalar Vt = 0;
+            struct {
+                Vec3 U{};
+                scalar V = 0;
+            } disk;
             for (label c : sel.cells) {
                 const scalar v = V_[static_cast<std::size_t>(c)];
-                Ud = Ud + U[static_cast<std::size_t>(c)] * v;
-                Vt += v;
+                disk.U = disk.U + U[static_cast<std::size_t>(c)] * v;
+                disk.V += v;
             }
+            globalSumInPlace(&disk);
+            Vec3 Ud = disk.U;
+            const scalar Vt = disk.V;
             if (Vt < scalar(1e-15)) throw std::runtime_error(name + ": no cell in the actuator disk");
             Ud = Ud / Vt;
             const scalar magUd = mag(Ud);
@@ -598,8 +607,6 @@ public:
         if (io::v2412Dialect()) {
             // v2412 sets the fields to U whatever `fields` says.
             setFieldNames({"U"});
-            if (parallel::active())
-                io::refuse("parallel", name_ + ": actuationDiskSource is not supported in decomposed runs yet");
             v2412_ = std::make_unique<ActuationDiskV2412>();
             v2412_->read(coeffs(), host_, sel_, name_);
             return;

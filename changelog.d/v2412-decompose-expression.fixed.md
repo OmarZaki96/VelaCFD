@@ -1,0 +1,1 @@
+- `vela decomposePar` on OpenFOAM v2412 cases now accepts a `uniformFixedValue` whose `uniformValue` is an `expression` (with `variables` and `functions`, as in the squareBendLiq tutorial). It writes the dictionary token by token and maps the `value`, as v2412 does. It used to refuse the case.

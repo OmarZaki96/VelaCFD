@@ -19,8 +19,10 @@
 // all shells and solves, as v2412). Host-side, double precision, operation
 // for operation as v2412. v2606 cases use v2606's names: no region suffix
 // unless `suffixing` asks for one, the Ts/h/qs entries, faOptions under
-// finite-area/ first. Refused: other faOptions and selection modes, several
-// area meshes, decomposed runs.
+// finite-area/ first, and named area meshes (`area`, v2606's multi-area layout:
+// mesh, faSchemes/faSolution, faOptions.<area> and fields under
+// finite-area/<area>). Refused: other faOptions and selection modes, named
+// areas before v2606, decomposed runs.
 #pragma once
 
 #include <memory>
@@ -47,8 +49,13 @@ public:
         long long timeIndex = 0;
     };
 
-    // Reads <dataDir>/system/faOptions (an empty list when it is missing).
-    static std::shared_ptr<ThermalShellOptions> readOptions(const std::string& dataDir);
+    // Reads the case's faOptions (an empty list when it is missing); for a
+    // named area (v2606) faOptions.<area> under constant/finite-area, then
+    // system/finite-area.
+    static std::shared_ptr<ThermalShellOptions> readOptions(const std::string& dataDir, const std::string& area = "");
+
+    // The area mesh a thermalShell entry names ("" for the default one).
+    static std::string areaName(const io::Dictionary& dict);
 
     // `dict`: the thermalShell boundary entry; `where`: for messages.
     ThermalShell(const std::string& dataDir, const std::string& startTime, const io::Dictionary& dict,
@@ -64,7 +71,7 @@ public:
     void evolve(const Inputs& in);
     // Shell temperature per area face.
     const std::vector<double>& T() const;
-    // Writes Ts_<region> and h_<region> into <timeDir>/finite-area.
+    // Writes Ts_<region> and h_<region> into <timeDir>/finite-area (/<area>).
     void write(const std::string& timeDir, const std::string& timeName, int precision) const;
 
     struct Impl;

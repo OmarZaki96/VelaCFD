@@ -585,5 +585,109 @@ EOC
     fi
 fi
 
+# Decomposed runs (only when VELA_CASES names them: gate pyrolysisParallel):
+# oppositeBurningPanelsPar and oppositeBurningPanelsThermoPar are the two
+# gas-coupled cases above decomposed as the tutorial's Allrun does (the gas
+# simple (1 3 2), the panels structured over their coupled patches,
+# hierarchical (2 3 1), so that a panel processor's columns sit next to gas
+# faces of other processors), run on 6 processes by both codes. Every
+# processor's fields are compared at 1e-9 of the field's largest value over
+# all processors, and the log's pyrolysis lines (global sums, min/max; the
+# thermo model prints none). Must-fail control: the conductivity change as
+# above, decomposed.
+MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+parCase() {  # serial-case dst
+    rm -rf "$2"
+    cp -r "$1" "$2"
+    rm -rf "$2"/processor* "$2"/0.[0-9]* "$2"/log.*
+    (cd "$2" && decomposePar -force > log.decomposePar 2>&1 &&
+        decomposePar -region panelRegion -force > log.decomposePar.panelRegion 2>&1) ||
+        { echo "$2: decomposePar failed"; tail "$2"/log.decomposePar*; exit 1; }
+}
+parFields() {  # vela-case of-case time sub tol fields...: every processor's fields, against the global scale
+    python3 - "$COMPARE" "$@" <<'PY'
+import importlib.util, math, sys
+spec = importlib.util.spec_from_file_location("cf", sys.argv[1])
+cf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cf)
+v, o, t, sub, tol = sys.argv[2:7]
+tol = float(tol)
+ok = True
+for f in sys.argv[7:]:
+    name, _, off = f.partition("@")
+    offset = float(off) if off else 0.0
+    A, B = [], []
+    for p in range(6):
+        d = f"processor{p}/{t}/{sub}".rstrip("/")
+        a, b = cf.read_internal(f"{v}/{d}/{name}"), cf.read_internal(f"{o}/{d}/{name}")
+        if len(a) == 1 and len(b) > 1:
+            a = a * len(b)
+        if len(b) == 1 and len(a) > 1:
+            b = b * len(a)
+        if len(a) != len(b):
+            print(f"  {name}: processor{p} size {len(a)} vs {len(b)}  FAILED")
+            ok = False
+        A += a
+        B += b
+    ref = max((abs(x - offset) for u in B for x in u), default=0.0) or 1.0
+    err = max((abs(x - y) for u, w in zip(A, B) for x, y in zip(u, w)), default=0.0)
+    good = math.isfinite(err) and err <= tol * ref
+    ok = ok and good
+    label = f"{name} - {off}" if off else name
+    print(f"  {label}: max |diff| = {err:.3e} (max |ref| = {ref:.3e}, rel {err / ref:.2e})" + ("" if good else "  FAILED"))
+sys.exit(0 if ok else 1)
+PY
+}
+compareParallel() {  # vela-case of-case panel-fields [nolog] (exit status: 0 = all agree)
+    local rc=0 t
+    for t in 0.1 0.2; do
+        echo "  t = $t (all processors)"
+        # shellcheck disable=SC2086
+        parFields "$1" "$2" "$t" "" 1e-9 $GAS || rc=1
+        # shellcheck disable=SC2086
+        parFields "$1" "$2" "$t" panelRegion 1e-9 $3 || rc=1
+    done
+    # (thermo has no pyrolysis lines in the log)
+    [ "${4:-}" = nolog ] || python3 "$COMPARE_LOG" "$1/log.vela" "$2/log.fireFoam" 1e-9 || rc=1
+    return $rc
+}
+for name in oppositeBurningPanelsPar oppositeBurningPanelsThermoPar; do
+    if [ -z "${VELA_CASES:-}" ] || ! [[ $name =~ $VELA_CASES ]]; then continue; fi
+    serial="$WORK/${name%Par}"
+    c="$WORK/$name"
+    v="$WORK/${name}_vela"
+    parCase "$serial" "$c"
+    rm -rf "$v" "${v}_control"
+    cp -r "$c" "$v"
+    cp -r "$c" "${v}_control"
+    if [ "$name" = oppositeBurningPanelsPar ]; then
+        fields=$PANEL
+        log=
+        perturbKappa "${v}_control" 1.001
+    else
+        fields=T@298.15
+        log=nolog
+        perturbSolidKappa "${v}_control" 1.001
+    fi
+    (cd "$c" && $MPIRUN -np 6 fireFoam -parallel > log.fireFoam 2>&1) ||
+        { echo "$name: fireFoam -parallel failed"; tail "$c/log.fireFoam"; exit 1; }
+    echo "== $name"
+    if $MPIRUN -np 6 "$BUILD/vela" -strict -parallel -case "$v" > "$v/log.vela" 2>&1; then
+        # shellcheck disable=SC2086
+        compareParallel "$v" "$c" "$fields" $log || fail=1
+        if ! $MPIRUN -np 6 "$BUILD/vela" -strict -parallel -case "${v}_control" > "${v}_control/log.vela" 2>&1; then
+            echo "$name: control run failed"; fail=1
+        # shellcheck disable=SC2086
+        elif compareParallel "${v}_control" "$c" "$fields" $log > "${v}_control/compare.txt"; then
+            echo "  must-fail control: PASSED the comparison, so the gate cannot see the change"
+            cat "${v}_control/compare.txt"; fail=1
+        else
+            echo "  must-fail control: detected (as required)"
+        fi
+    else
+        echo "$name: vela -parallel failed"; tail "$v/log.vela"; fail=1
+    fi
+done
+
 if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
 echo "== all pyrolysis validation gates passed"

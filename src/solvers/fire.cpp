@@ -696,8 +696,10 @@ void FireSolver::updateGasCoupling() {
     std::vector<scalar> qb, Tb;
     for (const GasCoupling& g : gasCouplings_) {
         const Patch& p = ctx_->patches()[static_cast<std::size_t>(g.patch)];
-        if (p.size == 0) continue;
+        // (collective in a decomposed run: the region's faces of every
+        // processor are sampled)
         const Pyrolysis::GasPatchData nbr = pyrolysis_->regionSide(g.patch);
+        if (p.size == 0) continue;
         const std::vector<double> kappa = gasKappaEff(g.patch);
         if (g.qr && !radiation_)
             throw std::runtime_error("patch " + p.name + ": the coupled temperature condition's qr needs radiation");

@@ -1,0 +1,1 @@
+- Decomposed runs sum cell gradients (Gauss), surface sums and the Courant sums in OpenFOAM's face order, with processor faces after the cell's wall faces. Wall cells beside a processor face differed by round-off that a limitedLinear limiter could amplify on ties (k 1e-5 off OpenFOAM 13 in a decomposed kEpsilon case; now 5e-14).

@@ -159,6 +159,16 @@ void VolField<T>::releaseHeldGhosts() {
 
 template <class T>
 void VolField<T>::holdProcessorGhostsUntilEvaluated() {
+    holdProcessorGhosts(true);
+}
+
+template <class T>
+void VolField<T>::holdProcessorGhostsAsComputed() {
+    holdProcessorGhosts(false);
+}
+
+template <class T>
+void VolField<T>::holdProcessorGhosts(bool fill) {
     const label np = ctx_->nProcessorGhosts();
     if (np == 0) return;
     const label first = ctx_->nCells() + ctx_->processorGhostStart();
@@ -168,7 +178,7 @@ void VolField<T>::holdProcessorGhostsUntilEvaluated() {
     slots.assign(h);
     // The ghosts as they stand, ghosts already held included (a second
     // hold before the next evaluation keeps the first one's values).
-    fillGhosts();
+    if (fill) fillGhosts();
     Array<T> vals(np);
     gatherSlots(internal_.data(), slots, vals);
     frozenSlots_ = std::move(slots);

@@ -103,8 +103,10 @@ std::vector<Zone> readZones(const std::string& path, const char* labelsKey) {
         if (z.type.empty()) {
             const std::string k = labelsKey;
             z.type = k == "cellLabels" ? "cellZone" : k == "faceLabels" ? "faceZone" : "pointZone";
-            if (z.type == "faceZone") z.oriented = d.found("flipMap");
         }
+        // (OpenFOAM 13 ignores a `type` entry: a zone given one keeps no
+        // orientation without a flipMap either.)
+        if (z.type == "faceZone") z.oriented = d.found("flipMap");
         zones.push_back(std::move(z));
     }
     return zones;
@@ -836,11 +838,13 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
         // (v2412 mappedPatch adds its own group, mappedWall "wall" then
         // "mappedPatch", when read.)
         std::vector<std::string> add;
-        // (OpenFOAM 14's processor patches are in no group when a utility
-        // makes them, as decomposePar does; read back from a boundary file
+        // (OpenFOAM 14's constraint patches are in no group when a utility
+        // makes them, as decomposePar does processor patches and
+        // extrudeMesh its empty/wedge sides; read back from a boundary file
         // they get their type's group like any constraint patch.)
-        const bool proc14 = foundationVersion() >= 14 && (type == "processor" || type == "processorCyclic") &&
-                            (info->constructed || !info->dict.found("nFaces"));
+        const bool proc14 = foundationVersion() >= 14 && type != "wall" &&
+                            (info->constructed ||
+                             ((type == "processor" || type == "processorCyclic") && !info->dict.found("nFaces")));
         if (ownGroup.count(type) && !proc14) add.push_back(type);
         const bool esi24 = !foundationDialect() && esiVersion() >= 2412;
         const bool readGroups = esi24 && !(info && info->constructed);
@@ -1119,6 +1123,12 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
                         s += ")\n;\n";
                         continue;
                     }
+                }
+                // (A line marked \x01 is written unindented: the long
+                // form of a list in a patch entry, e.g. a v2412 scale table.)
+                if (!line.empty() && line[0] == '\x01') {
+                    s += line.substr(1) + "\n";
+                    continue;
                 }
                 s += "        " + line + "\n";
             }

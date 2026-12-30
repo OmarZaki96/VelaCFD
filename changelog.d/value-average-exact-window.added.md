@@ -1,0 +1,1 @@
+- The `valueAverage` function object supports OpenFOAM v2412's `windowType exact` (a moving window of stored values), and its log gives each mean's `delta` as v2412 does.

@@ -54,6 +54,8 @@ const std::vector<UnreadRule> controlDictRules = {
     // restartOnOutput; injectorPipe still carries the old names).
     {"functions/*/resetOnStartUp", L::quiet},
     {"functions/*/resetOnOutput", L::quiet},
+    // OpenFOAM 13 VoF reads it only to adjust the time step.
+    {"maxAlphaCo", L::quiet},
 };
 const std::vector<UnreadRule> fvSchemesRules = {
     {"*Schemes", L::quiet},
@@ -77,6 +79,9 @@ const std::vector<UnreadRule> fvSolutionRules = {
     {"PISO", L::quiet},
     // potentialFoam's settings, kept in cases run by other solvers.
     {"potentialFlow", L::quiet},
+    // chtMultiRegionSimpleFoam reads neither in a region's SIMPLE.
+    {"SIMPLE/nCorrectors", L::quiet},
+    {"SIMPLE/residualControl", L::quiet},
     {"SIMPLE/residualControl/*", L::quiet},
     // Read only when the pressure needs a reference level (no fixed-value
     // pressure patch), in OpenFOAM too.
@@ -93,6 +98,14 @@ const std::vector<UnreadRule> fvSolutionRules = {
     // Only the compressible solvers read it; v1912's incompressible ones
     // ignore it (pimpleFoam vortexShed keeps "transonic no").
     {"PIMPLE/transonic", L::quiet},
+    // Region PIMPLE controls that the multi-region solvers do not read
+    // (v2412 and OpenFOAM 13 read nOuterCorrectors from the top-level
+    // fvSolution, solids no nCorrectors), kept by the tutorials; and a
+    // frozen-flow region's flow controls.
+    {"PIMPLE/nOuterCorrectors", L::quiet},
+    {"PIMPLE/nCorrectors", L::quiet},
+    {"PIMPLE/momentumPredictor", L::quiet},
+    {"PIMPLE/nNonOrthogonalCorrectors", L::quiet},
 };
 const std::vector<UnreadRule> transportRules = {
     {"*Coeffs", L::quiet},
@@ -112,6 +125,28 @@ const std::vector<UnreadRule> fieldRules = {
     {"boundaryField/*/value", L::silent},
     {"boundaryField/*/phi", L::silent},
     {"boundaryField/*/rho", L::silent},
+    // State OpenFOAM writes for mixed-type conditions whose coefficients it
+    // recomputes on the first update (coupled and external wall
+    // temperatures), and the v2412 coupled-temperature log settings.
+    {"boundaryField/*/refValue", L::silent},
+    {"boundaryField/*/refGradient", L::silent},
+    {"boundaryField/*/valueFraction", L::silent},
+    {"boundaryField/*/writeToFile", L::silent},
+    {"boundaryField/*/writePrecision", L::silent},
+    {"boundaryField/*/useUserTime", L::silent},
+    {"boundaryField/*/updateHeader", L::silent},
+    {"boundaryField/*/logInterval", L::silent},
+    // Field names OpenFOAM writes for coupled temperatures (v1912/v2412
+    // temperatureCoupledBase), used only by kappaMethods that need them.
+    {"boundaryField/*/alphaAni", L::silent},
+    {"boundaryField/*/alpha", L::silent},
+    // fixedFluxPressure does not read p0 (tutorials keep it).
+    {"boundaryField/*/p0", L::quiet},
+    // prghTotalPressure reads p0, not p (the Euler CHT tutorials keep both).
+    {"boundaryField/*/p", L::quiet},
+    // Phase temperatures of VoF regions: OpenFOAM 13 builds their
+    // conditions but takes the values from T.
+    {"boundaryField/*/inletValue", L::quiet},
 };
 }  // namespace
 
@@ -326,6 +361,13 @@ void setFoundationDialect(bool on) {
     setStrtodScalars(on);
 }
 bool foundationDialect() { return foundationFlag(); }
+bool foundationCnV1912() {
+    static const bool on = [] {
+        const char* e = std::getenv("VELA_FOUNDATION_CN_V1912");
+        return e && std::string(e) == "1";
+    }();
+    return on;
+}
 namespace {
 CaseLocal<bool> foundationLegacyFlagValue(false);  // per case (vela ensemble)
 bool& foundationLegacyFlag() { return foundationLegacyFlagValue.get(); }
@@ -726,6 +768,11 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                 } else if (type == "bXiIgnited" || type == "constantbXiIgnition" ||
                            type == "multiCycleConstantbXiIgnition") {
                     r.bXiIgnition.emplace_back(n, p.string());
+                } else if (type == "solidElectricalConduction") {
+                    // OpenFOAM 14: electric potential and Joule heating in a
+                    // solid region (ChtMultiRegionSolver's region option).
+                    r.text += n + "\n{\ntype foundationSolidElectricalConduction;\n" +
+                              foundationCopy(o, {"type", "libs"}) + "}\n";
                 } else if (type == "bXiKernelCorr") {
                     // OpenFOAM 14 XiFluid's ignition-kernel correction.
                     r.bXiKernelCorr.emplace_back(n, p.string());
@@ -1506,6 +1553,19 @@ void Case::writeTime(double t, const std::vector<const FieldData*>& fields, long
     writeTime(t, fields, control_.writeOptions(), timeIndex, deltaT, deltaT0);
 }
 
+void Case::writeSubFields(double t, const std::string& sub, const std::vector<const FieldData*>& fields) const {
+    if (userScale_ != 1) t *= userScale_;
+    const std::string tn = timeName(t, control_);
+    fs::path dir = fs::path(dataDir_) / tn;
+    if (!region_.empty()) dir /= region_;
+    dir /= sub;
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    if (ec) throw ParseError("cannot create directory " + dir.string() + ": " + ec.message());
+    const WriteOptions opts = control_.writeOptions();
+    for (const FieldData* f : fields) writeField((dir / f->name).string(), *f, tn + "/" + sub, opts);
+}
+
 void Case::writeTime(double t, const std::vector<const FieldData*>& fields, const WriteOptions& opts,
                      long long timeIndex, double deltaT, double deltaT0) const {
     if (userScale_ != 1) {
@@ -1536,6 +1596,26 @@ void Case::writeTime(double t, const std::vector<const FieldData*>& fields, cons
     ascii.compress = false;
     ascii.precision = 0;
     std::string s = fileHeader("dictionary", tn + "/uniform", "time", ascii);
+    if (!foundationDialect()) {
+        // OpenFOAM v1912/v2412 Time::writeTimeDict: the value as a time
+        // name of maxPrecision (3 - log10(SMALL) = 18) digits, the steps at
+        // the write precision, a blank line after each entry.
+        auto prec = [&](double x) {
+            std::ostringstream os;
+            os.precision(control_.writePrecision);
+            os << x;
+            return os.str();
+        };
+        const double dtv = deltaT > 0 ? deltaT : control_.deltaT;
+        s += "value           " + timeName(t, control_.timeFormat, 18) + ";\n\n";
+        s += "name            \"" + tn + "\";\n\n";
+        s += "index           " + std::to_string(timeIndex) + ";\n\n";
+        s += "deltaT          " + prec(dtv) + ";\n\n";
+        s += "deltaT0         " + prec(deltaT0 > 0 ? deltaT0 : dtv) + ";\n";
+        s += fileFooter();
+        writeFileContents((fs::path(dataDir_) / tn / "uniform" / "time").string(), s, false);
+        return;
+    }
     // OpenFOAM 13/14 Time::writeTimeDict: beginTime first, the value as a
     // time name at maxPrecision (3 + digits10), a blank line after each entry.
     const bool foundation = foundationDialect();

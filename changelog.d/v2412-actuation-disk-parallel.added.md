@@ -1,0 +1,1 @@
+- The v2412 `actuationDiskSource` runs decomposed: the reference velocity, density and cell count (and the variableScaling disk sums) are summed over processors, the monitor-point warning is printed only when no processor holds the point, and only the master writes the file, as v2412 does. Gate v2412Atmospheric case kEpsilonPar.

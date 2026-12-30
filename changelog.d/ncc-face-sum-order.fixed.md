@@ -1,0 +1,2 @@
+- OpenFOAM 13/14 cases with non-conformal couples: a cell's Gauss gradient now sums its couple faces in OpenFOAM's fvMesh patch order (after the original patch's remaining faces). On uniform fields the old order changed the sign of the round-off, which flipped TVD and multivariate limiters; engine2Valve2D now matches OpenFOAM 13 to 4e-10 at 5 CAD, down from 4e-3.
+- meshToMesh topology changes onto a mesh identical to the current one map the fields unchanged, as OpenFOAM does.

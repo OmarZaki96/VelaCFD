@@ -356,7 +356,9 @@ public:
             const auto* bs = dynamic_cast<const BoundarySourcePatch*>(&psi->patchField(pi));
             if (!bs) continue;
             const std::vector<scalar> v = bs->patchSource().toHost();
-            const label start = psi->patchField(pi).start();
+            // Poly face numbering (the field's start() counts fv faces, which
+            // come after the coupled ghosts in decomposed runs).
+            const label start = host_.polyMesh.patches[static_cast<std::size_t>(pi)].start;
             for (std::size_t i = 0; i < v.size(); ++i) {
                 const auto c = static_cast<std::size_t>(owner[static_cast<std::size_t>(start) + i]);
                 su[c] = v[i];

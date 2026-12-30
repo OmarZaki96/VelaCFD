@@ -840,6 +840,13 @@ void RigidBodyMotion::updatePoints() {
                 continue;
             }
             if (of13 && s > 1 - small) s = 1;
+            // OpenFOAM 13 turns the body's transformation into a septernion
+            // and moves points by its quaternion, which keeps any
+            // non-orthogonality of the given body transform out of them.
+            if (of13 && s >= 1) {
+                points[i] = toVec(qtransform(qr, vsub(toV(points0[i]), t)));
+                continue;
+            }
             const M Rs = s >= 1 ? Rrel
                          : of13 ? matrixOfOf13(slerpFromIdentityOf13(qr, s))
                                 : matrixOf(slerpFromIdentity(qr, s));
@@ -1088,8 +1095,10 @@ void RigidBodyMotion::writeState(const std::string& timeDir, const std::string& 
         std::string tv, dtv;
         io::appendScalar(tv, time_, p);
         io::appendScalar(dtv, dt_, p);
-        s += "\nq               " + flist(q_) + ";\n\nqDot            " + flist(qd_) + ";\n\nqDdot           " +
-             flist(qdd_) + ";\n\nt               " + tv + ";\n\ndeltaT          " + dtv + ";\n\n\n" + io::fileFooter();
+        // (One blank line after the header, two before the end line.)
+        s += "q               " + flist(q_) + ";\n\nqDot            " + flist(qd_) + ";\n\nqDdot           " +
+             flist(qdd_) + ";\n\nt               " + tv + ";\n\ndeltaT          " + dtv + ";\n\n\n" +
+             "// ************************************************************************* //\n";
     } else {
         s += "\nq               " + list(q_) + ";\n\nqDot            " + list(qd_) + ";\n\nqDdot           " +
              list(qdd_) + ";\n\nt               " + tn + ";\n\n" + io::fileFooter();

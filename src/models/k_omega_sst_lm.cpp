@@ -150,7 +150,7 @@ void KOmegaSSTLM::Pk(const Array<scalar>& G, Array<scalar>& out) const {
     parallel_for(out.size(), VELA_LAMBDA(label c) { o[c] *= g[c]; });
 }
 
-void KOmegaSSTLM::epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const {
+void KOmegaSSTLM::epsilonByk(const fv::volScalarField& F1, const fv::volTensorField* gradU, Array<scalar>& out) const {
     KOmegaSST::epsilonByk(F1, gradU, out);
     const scalar* g = gammaIntEff_.data();
     scalar* o = out.data();

@@ -18,10 +18,11 @@
 # zero on every non-coupled patch, the outlet included): the inlet face
 # values and the cell velocities and pressures.
 # Must-fail control: turbulentBL with exponent 0.15.
-# Decomposed: the case without profiles (refused in decomposed runs) on 4
-# processors split along x (simple 4 1 1), so 3 of them hold no inlet face
-# but still join meanVelocity's global area sum (a rank that skipped it hung
-# the run), compared after reconstructPar with the same case run serially.
+# Decomposed: the case without profiles on 4 processors split along x
+# (simple 4 1 1), so 3 of them hold no inlet face but still join
+# meanVelocity's global area sum (a rank that skipped it hung the run), and
+# the case with profiles split 1 2 2 (each inlet on several processors),
+# each compared after reconstructPar with the same case run serially.
 # Must-fail control: meanVelocity 0.1001. Skipped when mpirun is missing.
 # Decomposed profiles: the profiled case on 4 processors split across the
 # inlets (simple 1 2 2), so each inlet's faces and the wall edges that seed
@@ -252,6 +253,25 @@ else
         echo "PASS decomposed meanVelocity (4 processors, 3 without inlet faces) = serial"
     else
         echo "FAIL decomposed meanVelocity"; fail=1
+    fi
+    # The profiles with the inlets split over 4 processors (1 2 2): each
+    # rank gathers the whole patch and the wall edges, as OpenFOAM's
+    # patchPatchDist syncs them. Compared with the serial run.
+    setUp "$WORK/prof4" 0.14285714285714285
+    # (decomposePar maps the inlet values: they need one)
+    sed -i -e 's/ profile { type turbulentBL; exponent 0.14285714285714285; }/& value uniform (0 0 0);/' \
+        -e 's/meanVelocity 0.1; profile laminarBL;/& value uniform (0 0 0);/' "$WORK/prof4/0/U"
+    [ "$(grep -c 'value uniform (0 0 0)' "$WORK/prof4/0/U")" -ge 2 ] || { echo "prof4: edit failed"; exit 1; }
+    # (A given value is what OpenFOAM starts from, so the serial run to
+    # compare with gets it too.)
+    mkdir -p "$WORK/prof1"
+    cp -r "$WORK/prof4/0" "$WORK/prof4/system" "$WORK/prof4/constant" "$WORK/prof1/"
+    rm -rf "$WORK/prof1/constant/polyMesh"
+    runVela "$WORK/prof1"
+    if runParallel "$WORK/prof4" "1 2 2" && python3 "$FIELDS" "$WORK/prof4/$END" "$WORK/prof1/$END" "$TOL" U p; then
+        echo "PASS decomposed profiles (inlets split over 4 processors) = serial"
+    else
+        echo "FAIL decomposed profiles"; fail=1
     fi
     flatInlets "$WORK/par4control" 0.1001
     if runParallel "$WORK/par4control" &&

@@ -54,8 +54,11 @@ vela -help
 ```
 
 `apt` installs what `vela` links to (OpenMP, zlib, Open MPI, Scotch). The
-two packages replace each other; both install `/usr/bin/vela` and the
-documentation in `/usr/share/doc/velacfd`.
+two packages replace each other; both install `/usr/bin/vela`, the
+documentation in `/usr/share/doc/velacfd` and the OpenFOAM run environment
+in `/usr/share/velacfd/openfoam-env` (`source
+/usr/share/velacfd/openfoam-env/etc/bashrc` runs OpenFOAM tutorial
+scripts unchanged, see [openfoam-env.md](openfoam-env.md)).
 
 The same files are also published as `.tar.gz` archives (`bin/vela` and
 `share/doc/velacfd`) for other distributions: unpack anywhere and put

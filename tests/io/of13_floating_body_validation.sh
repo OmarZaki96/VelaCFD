@@ -11,7 +11,7 @@
 # OpenFOAM's septernion slerp (pow through acos) is ill-conditioned: the
 # moved points follow it operation for operation. Between outer correctors
 # the body's viscous force reads the mixture viscosity of the last alpha
-# solve. Fields and the rigidBodyMotionState are compared.
+# solve. Fields and the rigidBodyMotionState (values and layout) are compared.
 # A second case adds the waveForcing fvModel (Stokes5 waves, four forcing
 # regions, lambdaCoeff and lambdaBoundaryCoeff from the wave speed) and
 # Crank-Nicolson time stepping: the forcing scale follows the moving cell
@@ -475,6 +475,13 @@ for k in a:
     bad = d > tol * max(r, 1e-300)
     ok &= not bad
     print("  body %s: max |diff| = %.3e (max |ref| = %.3e)%s" % (k, d, r, "  FAILED" if bad else ""))
+# The layout below the header (entries, blank lines), numbers left out.
+def layout(f):
+    s = open(f).read()
+    s = s[s.index("// * *"):]
+    return re.sub(r"[-+]?[0-9][0-9.eE+-]*", "#", s)
+if layout(sys.argv[1]) != layout(sys.argv[2]):
+    print("  body state file: layout differs from OpenFOAM's  FAILED"); ok = False
 sys.exit(0 if ok else 1)
 EOF
 }

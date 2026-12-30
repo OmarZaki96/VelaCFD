@@ -1,0 +1,1 @@
+- VoF runs that sweep in the multicolour order (GPU builds, and CPU builds above 25,000 cells) now solve the MULESCorr alpha predictor to 100x below the case's tolerance, with a notice. On OpenFOAM 14 DTCHull the drag then settles within 0.01% of OpenFOAM's instead of 0.6% away, for 1-2% more run time. `VELA_ALPHA_COLOUR_TOL=0` keeps the case's tolerance.

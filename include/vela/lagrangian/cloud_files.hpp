@@ -64,5 +64,7 @@ void markEntryTreeUsed(const io::Entry& e);
 // when absent), and writing that file.
 label readParticleCount(const std::string& caseDir, const std::string& timeDir, const std::string& cloud);
 void writeCloudProperties(const std::string& timeDir, const std::string& cloud, label particleCount);
+// Decomposed runs: the particleCount of every processor, processor0 first.
+void writeCloudProperties(const std::string& timeDir, const std::string& cloud, const std::vector<label>& counts);
 
 }  // namespace vela::lagrangian

@@ -105,7 +105,14 @@ fv::VolField<T> makeVolField(const fv::FvContext& ctx, const io::FieldData& data
         s.dict = std::make_shared<io::Dictionary>(pd.dict);
         if (pd.hasValue && n > 0) s.value = toValues<T>(data.patchValues(i, n));
         s.gradient = patchEntry<T>(pd.dict, "gradient", n);
-        s.inletValue = patchEntry<T>(pd.dict, "inletValue", n);
+        // (entries computed on read, not written back: OpenFOAM 14's
+        // atmospheric boundary layer conditions)
+        if (const io::Dictionary* cd = data.computed.findDict(patches[i].name)) {
+            auto merged = std::make_shared<io::Dictionary>(pd.dict);
+            for (const io::Entry* e : cd->entries()) merged->set(e->keyword(), e->stream());
+            s.dict = merged;
+        }
+        s.inletValue = patchEntry<T>(*s.dict, "inletValue", n);
         if (s.inletValue.empty()) s.inletValue = patchEntry<T>(pd.dict, "outletValue", n);
         // OpenFOAM v2412's mixed conditions write a `source` entry that no
         // condition reads back (thermalBaffle1D after createBaffles).
@@ -449,7 +456,13 @@ io::FieldData surfaceFieldData(const fv::FvContext& ctx, const std::string& name
 }
 
 io::FieldData toFieldData(const fv::surfaceScalarField& phi, const io::DimensionSet& dims) {
-    return surfaceFieldData<scalar>(phi.context(), phi.name(), phi.toHost(), dims);
+    io::FieldData out = surfaceFieldData<scalar>(phi.context(), phi.name(), phi.toHost(), dims);
+    // OpenFOAM v1912/v2412 mark face fluxes (the fields made from the face
+    // area vectors: phi, meshPhi, alphaPhi, phiHbyA, ...) "oriented" and
+    // write the mark after the dimensions; OpenFOAM 13 has no such mark.
+    // (Interpolated, unoriented face fields take it off.)
+    if (!io::foundationDialect()) out.extra.setText("oriented", "oriented");
+    return out;
 }
 
 io::FieldData toFieldData(const fv::FvContext& ctx, const std::string& name, const Array<Vec3>& faceValues,
@@ -500,15 +513,21 @@ void seedOldTime(fv::VolField<T>& field, const io::FieldData& data0) {
 
 template <class T>
 io::FieldData toOldTimeFieldData(const fv::VolField<T>& field, const io::FieldData& written) {
+    return toOldTimeFieldData(field, written, field.oldTime(), field.oldTimeBoundary());
+}
+
+template <class T>
+io::FieldData toOldTimeFieldData(const fv::VolField<T>& field, const io::FieldData& written,
+                                 const Array<T>& oldInternal, const Array<T>& oldBoundary) {
     const fv::FvContext& ctx = field.context();
     io::FieldData out = written;
     out.name = field.name() + "_0";
     out.internalUniform = false;
     out.internal.clear();
-    std::vector<T> x = field.oldTime().toHost();
+    std::vector<T> x = oldInternal.toHost();
     x.resize(static_cast<std::size_t>(ctx.nCells()));
     for (const T& v : x) appendDoubles(out.internal, v);
-    std::vector<T> b = field.oldTimeBoundary().toHost();
+    std::vector<T> b = oldBoundary.toHost();
     const auto& patches = ctx.patches();
     bool processor = false;
     for (const Patch& p : patches) processor = processor || p.type == "processor" || p.type == "processorCyclic";
@@ -616,6 +635,8 @@ template void seedOldTime<scalar>(fv::VolField<scalar>&, const io::FieldData&);
 template void seedOldTime<Vec3>(fv::VolField<Vec3>&, const io::FieldData&);
 template io::FieldData toOldTimeFieldData<scalar>(const fv::VolField<scalar>&, const io::FieldData&);
 template io::FieldData toOldTimeFieldData<Vec3>(const fv::VolField<Vec3>&, const io::FieldData&);
+template io::FieldData toOldTimeFieldData<scalar>(const fv::VolField<scalar>&, const io::FieldData&,
+                                                  const Array<scalar>&, const Array<scalar>&);
 template fv::VolField<Vec3> makeVolField<Vec3>(const fv::FvContext&, const io::FieldData&);
 template io::FieldData toFieldData<scalar>(const fv::VolField<scalar>&, const io::FieldData&);
 template io::FieldData toFieldData<Vec3>(const fv::VolField<Vec3>&, const io::FieldData&);

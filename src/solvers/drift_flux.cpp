@@ -353,7 +353,33 @@ void DriftFluxSolver::initDriftFields() {
         foundationPhir_ = phir_.get();
     else
         driftPhir_ = phir_.get();
-    if (case_.hasField("Udm", startTimeName_))
+    if (of13_ && case_.hasField("Udm", startTimeName_)) {
+        // OpenFOAM 13 reads a stored Udm (READ_IF_PRESENT) and its first
+        // alpha solve uses it: Udm is corrected only after the alpha
+        // equation. A start without one uses zero.
+        const io::FieldData ud = case_.readField("Udm", startTimeName_);
+        const label nc = ctx.nCells();
+        const std::vector<double> iv = ud.internalValues(static_cast<std::size_t>(nc));
+        std::vector<Vec3> in(static_cast<std::size_t>(nc));
+        for (std::size_t c = 0; c < in.size(); ++c)
+            in[c] = Vec3{static_cast<scalar>(iv[3 * c]), static_cast<scalar>(iv[3 * c + 1]),
+                         static_cast<scalar>(iv[3 * c + 2])};
+        Udm_->internal().assign(in);
+        std::vector<Vec3> b = Udm_->boundaryToHost();
+        const auto& patches = ctx.patches();
+        for (label i = 0; i < Udm_->nPatches() && static_cast<std::size_t>(i) < ud.patches.size(); ++i) {
+            const fv::PatchField<Vec3>& pf = Udm_->patchField(i);
+            if (pf.isEmpty() || pf.coupled() || !ud.patches[static_cast<std::size_t>(i)].hasValue) continue;
+            const std::size_t n = static_cast<std::size_t>(patches[static_cast<std::size_t>(i)].size);
+            const std::vector<double> vals = ud.patchValues(static_cast<std::size_t>(i), n);
+            const std::size_t b0 = static_cast<std::size_t>(pf.boundaryStart());
+            for (std::size_t k = 0; k < n && 3 * k + 2 < vals.size(); ++k)
+                b[b0 + k] = Vec3{static_cast<scalar>(vals[3 * k]), static_cast<scalar>(vals[3 * k + 1]),
+                                 static_cast<scalar>(vals[3 * k + 2])};
+        }
+        Udm_->boundary().assign(b);
+        if (ctx.nGhosts() > 0) Udm_->updateGhosts();
+    } else if (case_.hasField("Udm", startTimeName_))
         io::notices().approximated(case_.dataDir() + "/" + startTimeName_ + "/Udm", "Udm",
                                    "the stored relative velocity is not read; it is formed from the model "
                                    "at the first time step, as it is before it is used");

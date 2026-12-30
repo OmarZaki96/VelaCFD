@@ -180,7 +180,9 @@ private:
     mutable ContactData contact_;
     // Static boundary masks of faceTerms (alpha zeroGradient 1, symmetry 2)
     // and correctAlpha (U fixed 1, symmetry 2), built on first use.
-    Array<scalar> alphaSnGradMask_, fixedUMask_;
+    Array<scalar> alphaSnGradMask_, fixedUMask_, nonAssignableU_;
+    // OpenFOAM 14 (controlDict banner): the release's film forms.
+    bool foundation14_ = false;
     scalar maxCo_ = 0;
     double maxDeltaT_ = 1e300;
     bool adjustTimeStep_ = false;

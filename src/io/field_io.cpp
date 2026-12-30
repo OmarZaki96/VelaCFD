@@ -353,8 +353,14 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
                 if (abl) {
                     // OpenFOAM 13's atmBoundaryLayerInlet* with the layer's
                     // parameters and OpenFOAM 14's profile (velaOpenFOAM14).
-                    const fs::path props =
+                    fs::path props =
                         fs::path(path).parent_path().parent_path() / "constant" / "atmosphericBoundaryLayerProperties";
+                    // (a processor directory reads the case's constant, as
+                    // OpenFOAM does for constant files it does not decompose)
+                    if (!fs::exists(props) &&
+                        fs::path(path).parent_path().parent_path().filename().string().rfind("processor", 0) == 0)
+                        props = fs::path(path).parent_path().parent_path().parent_path() / "constant" /
+                                "atmosphericBoundaryLayerProperties";
                     if (!fs::exists(props))
                         refuse("fieldFunction",
                                ctx + ": boundaryField/" + k + ": " + pType + " needs " + props.string());
@@ -611,10 +617,12 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
     if (f.className.size() > internalSuffix.size() &&
         f.className.compare(f.className.size() - internalSuffix.size(), internalSuffix.size(), internalSuffix) == 0) {
         // A DimensionedField (e.g. the mesh's V0): values only, no boundary.
-        // (OpenFOAM 13: one blank line after the dimensions, as elsewhere.)
-        s += (foundationDialect() ? "value           " : "\nvalue           ") +
+        // (OpenFOAM 13 and v2412: one blank line after the dimensions, as
+        // elsewhere; v1912 two.)
+        const bool oneBlank = foundationDialect() || esiVersion() >= 2412;
+        s += (oneBlank ? "value           " : "\nvalue           ") +
              fieldValueText(f.internal, f.internalUniform, f.nComponents, f.className, opts) +
-             (foundationDialect() ? ";\n" : ";\n\n");
+             (oneBlank ? ";\n" : ";\n\n");
         s += fileFooter();
         writeFileContents(path, s, opts.compress);
         return;

@@ -1,0 +1,1 @@
+- `vela decomposePar` with `libs (atmosphericModels)` on v2412 cases writes `atmNutkWallFunction` in v2412's form instead of refusing it, and the v2412 `atmBoundaryLayerInlet*` conditions write `initABL 0` after the first write, as v2412 does.

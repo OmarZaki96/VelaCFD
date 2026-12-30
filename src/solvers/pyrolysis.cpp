@@ -14,18 +14,20 @@
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
+#include "vela/fv/function1.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fv_matrix.hpp"
-#include "vela/fv/function1.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/linalg/solver.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/mesh/fv_mesh.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/radiation.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
@@ -530,6 +532,10 @@ struct Pyrolysis::Impl {
     std::unique_ptr<FvMesh> rmesh;
     std::unique_ptr<fv::FvContext> ctx;
     std::vector<label> fvFace;  // PolyMesh face -> FvMesh face (-1: empty patch)
+    // Decomposed runs: the processor faces are coupled faces whose
+    // neighbours are ghost cells (nCells + haloOffset + slot).
+    std::shared_ptr<const parallel::ProcessorHalo> halo;
+    label haloOffset = 0;
     bool moved = false;
 
     // Controls.
@@ -593,6 +599,9 @@ struct Pyrolysis::Impl {
         label gasPatch = -1;  // gas FvMesh patch
         std::vector<label> toGas;    // per region patch face: the gas patch face it samples
         std::vector<label> fromGas;  // per gas patch face: the region patch face it samples
+        // Decomposed runs: toGas and fromGas index the other side's patch
+        // faces of all processors, in processor order (collective sampling).
+        bool global = false;
     };
     std::vector<Link> links;
     std::vector<char> qrNbr;  // per patch: the coupled condition adds the gas qr
@@ -638,6 +647,26 @@ struct Pyrolysis::Impl {
     label nb() const { return ctx->nBoundaryFaces(); }
     label nf() const { return ctx->nFaces(); }
     label ni() const { return ctx->nInternalFaces(); }
+    // Internal faces of the region's own mesh (decomposed: without the
+    // processor faces, which follow them as coupled faces).
+    label nPolyInternal() const { return rmesh->nPolyInternalFaces(); }
+    // Cell values with the ghost cells of the processor faces filled from
+    // the neighbouring processors (the values themselves without them).
+    std::vector<double> withHalo(const std::vector<double>& cells) const {
+        if (!halo) return cells;
+        const std::size_t n = static_cast<std::size_t>(nc());
+        Array<double> a(nc() + rmesh->nGhosts());
+        std::vector<double> x(static_cast<std::size_t>(nc() + rmesh->nGhosts()), 0.0);
+        std::copy(cells.begin(), cells.begin() + static_cast<std::ptrdiff_t>(n), x.begin());
+        a.assign(x);
+        halo->update(a.data(), haloOffset);
+        return a.toHost();
+    }
+    // A gas or region patch's values, of every processor in a global link.
+    template <class V>
+    static V gathered(const V& local, bool global) {
+        return global ? parallel::allGathervOf(local) : local;
+    }
     const Patch& patch(label i) const { return ctx->patches()[static_cast<std::size_t>(i)]; }
     label faceCell(label b) const { return owner[static_cast<std::size_t>(ni() + b)]; }
 
@@ -691,6 +720,19 @@ struct Pyrolysis::Impl {
 };
 
 namespace {
+
+// gSum: reduce(sumOp) over OpenFOAM's tree communication (process p takes
+// the sums of p + 2^j, 2^j below p's lowest set bit, in order), n values.
+std::vector<double> treeSum(const std::vector<double>& mine) {
+    if (!parallel::active()) return mine;
+    const std::size_t n = mine.size();
+    std::vector<double> all = parallel::allGathervOf(mine);
+    const std::size_t np = n ? all.size() / n : 0;
+    for (std::size_t step = 1; step < np; step *= 2)
+        for (std::size_t q = 0; q + step < np; q += 2 * step)
+            for (std::size_t j = 0; j < n; ++j) all[q * n + j] = all[q * n + j] + all[(q + step) * n + j];
+    return std::vector<double>(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(n));
+}
 
 template <class Vec>
 std::vector<scalar> toScalar(const Vec& v) {
@@ -1286,7 +1328,13 @@ void Pyrolysis::Impl::coupledBoundary(label i) {
     if (!l || !gasData)
         throw std::runtime_error("pyrolysis region " + region + ", patch " + patch(i).name +
                                  ": the coupled temperature condition needs the gas solved (solvePrimaryRegion true)");
-    const Pyrolysis::GasPatchData g = gasData(l->gasPatch);
+    Pyrolysis::GasPatchData g = gasData(l->gasPatch);
+    if (l->global) {
+        // (collective: every processor builds its patches' conditions)
+        g.Tc = gathered(g.Tc, true);
+        g.KDelta = gathered(g.KDelta, true);
+        g.qr = gathered(g.qr, true);
+    }
     const bool withQr = qrNbr[static_cast<std::size_t>(i)] != 0;
     const FilmBC& fb = filmBC[static_cast<std::size_t>(i)];
     Pyrolysis::FilmPatchData film;
@@ -1448,8 +1496,8 @@ void Pyrolysis::Impl::solveEnergy(double deltaT, const std::vector<double>& rho0
         g.values().assign(v);
         return g;
     };
-    const fv::surfaceScalarField alphaf = faceGamma(alphaC, alphaB, harmonicAlpha);
-    const fv::surfaceScalarField kappaf = faceGamma(kC, kB, harmonicKappa);
+    const fv::surfaceScalarField alphaf = faceGamma(withHalo(alphaC), alphaB, harmonicAlpha);
+    const fv::surfaceScalarField kappaf = faceGamma(withHalo(kC), kB, harmonicKappa);
     // The explicit terms are evaluated before the implicit ones build the
     // matrix (GCC evaluates the operands of OpenFOAM's expression right to
     // left): they see the wall gradients of the previous step, and only
@@ -1527,8 +1575,6 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
     if (model != "reactingOneDim" && model != "thermo")
         io::refuse("pyrolysisZones",
                    where + "pyrolysisModel " + model + " is not supported yet (reactingOneDim and thermo are)");
-    if (parallel::active())
-        io::refuse("pyrolysisZones", where + "pyrolysis regions are not supported in decomposed runs yet");
 
     std::unique_ptr<Pyrolysis> py(new Pyrolysis());
     Impl& im = *py->impl_;
@@ -1578,8 +1624,32 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
             im.pm.points = std::move(p);
         }
     }
-    im.rmesh = std::make_unique<FvMesh>(im.pm);
-    im.ctx = std::make_unique<fv::FvContext>(*im.rmesh);
+    if (!parallel::active()) {
+        im.rmesh = std::make_unique<FvMesh>(im.pm);
+        im.ctx = std::make_unique<fv::FvContext>(*im.rmesh);
+    } else {
+        // Decomposed: the processor patches become coupled faces to ghost
+        // cells filled from the neighbouring processors (every process
+        // takes this path: its set-up has collectives).
+        if (im.moveMesh)
+            io::refuse("pyrolysisZones", where +
+                                             "moveMesh true in a decomposed run (the moving columns are not "
+                                             "supported across processors yet)");
+        if (im.qrHSource)
+            io::refuse("pyrolysisZones", where + "qrHSource true in a decomposed run (not supported yet)");
+        const std::vector<parallel::ProcessorPatch> procPatches =
+            parallel::processorPatches(im.pm, im.rc->meshExtras());
+        const MeshGeometry g = computeGeometry(im.pm);
+        Couplings cp = buildCouplings(im.pm, g, std::vector<char>(im.pm.patches.size(), 0));
+        im.haloOffset = parallel::addProcessorCouplings(cp, im.pm, g, procPatches);
+        im.rmesh = std::make_unique<FvMesh>(im.pm, std::move(cp));
+        im.ctx = std::make_unique<fv::FvContext>(*im.rmesh);
+        if (!procPatches.empty()) {
+            im.halo = std::make_shared<const parallel::ProcessorHalo>(
+                procPatches, parallel::processorFaceCells(im.pm, procPatches), im.pm.nCells);
+            im.ctx->setProcessorHalo(im.halo, im.haloOffset);
+        }
+    }
     im.fvFace.assign(static_cast<std::size_t>(im.pm.nFaces()), -1);
     {
         const std::vector<label>& pf = im.rmesh->polyFaces();
@@ -1791,7 +1861,7 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
     for (label i = 0; i < np; ++i) {
         const io::PatchFieldData& pd = im.Tdata.patches[static_cast<std::size_t>(i)];
         const std::size_t ik = static_cast<std::size_t>(i);
-        if (pd.type == "empty") continue;
+        if (pd.type == "empty" || ctx.coupledPatch(i)) continue;
         if (pd.type == "fixedValue") {
             im.TKind[ik] = Impl::tFixed;
         } else if (pd.type == "zeroGradient") {
@@ -1887,6 +1957,10 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
                                 "and the coupled temperature conditions are supported)");
         }
     }
+    if (parallel::active() && !im.filmRegion.empty())
+        io::refuse("T", "region " + im.region +
+                            ": filmPyrolysisRadiativeCoupledMixed in a decomposed run (the film coupling of a "
+                            "pyrolysis region is not supported across processors yet)");
     im.T = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, im.Tdata));
     im.pdata = im.rc->readField("p", startTime);
     im.p = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, im.pdata));
@@ -1899,7 +1973,7 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
         im.qrKind.assign(static_cast<std::size_t>(np), 0);
         for (label i = 0; i < np; ++i) {
             const io::PatchFieldData& pd = im.qrData.patches[static_cast<std::size_t>(i)];
-            if (pd.type == "empty" || pd.type == "zeroGradient") continue;
+            if (pd.type == "empty" || pd.type == "zeroGradient" || ctx.coupledPatch(i)) continue;
             if (pd.type == "fixedValue" || pd.type == "calculated") {
                 im.qrKind[static_cast<std::size_t>(i)] = 1;
                 continue;
@@ -1948,6 +2022,8 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
             const std::size_t ik = static_cast<std::size_t>(i);
             if (im.T->patchField(i).isEmpty()) {
                 specs[ik].type = "empty";
+            } else if (ctx.coupledPatch(i)) {
+                specs[ik].type = im.pm.patches[ik].type;  // processor
             } else if (im.TKind[ik] == Impl::tFixed) {
                 specs[ik].type = "fixedValue";
                 specs[ik].value = {scalar(0)};
@@ -2020,7 +2096,7 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
                 (im.hB[bk] - im.hC[static_cast<std::size_t>(im.faceCell(b))]) *
                 im.deltaCoeffs[static_cast<std::size_t>(pp.start + k)]);
         }
-        if (im.TKind[static_cast<std::size_t>(i)] != Impl::tFixed)
+        if (im.TKind[static_cast<std::size_t>(i)] != Impl::tFixed && !ctx.coupledPatch(i))
             dynamic_cast<fv::MixedPatchField<scalar>&>(im.h->patchField(i)).refGrad().assign(g);
     }
     im.rhoTC.assign(n, 0.0);
@@ -2053,22 +2129,28 @@ double Pyrolysis::maxDiff() const { return impl_->maxDi; }
 
 double Pyrolysis::solidRegionDiffNo(double deltaT) const {
     const Impl& im = *impl_;
-    if (im.ni() == 0 || im.thermoModel) return -1e300;
+    if (im.thermoModel) return -1e300;
+    // max over the region's own internal faces (not the processor faces),
+    // then over the processors (returnReduce maxOp).
     double di = -1e300;
-    for (label f = 0; f < im.ni(); ++f) {
-        const std::size_t fk = static_cast<std::size_t>(f);
-        const std::size_t o = static_cast<std::size_t>(im.owner[fk]), n = static_cast<std::size_t>(im.neighbour[fk]);
-        const double w = im.weights[fk];
-        const double CpO = im.massMix(im.cellY(static_cast<label>(o))).Cp;
-        const double CpN = im.massMix(im.cellY(static_cast<label>(n))).Cp;
-        const double kO = CpO * im.alphaC[o], kN = CpN * im.alphaC[n];
-        const double kf = w * (kO - kN) + kN;
-        const double rcO = CpO * im.rhoC[o], rcN = CpN * im.rhoC[n];
-        const double rcf = w * (rcO - rcN) + rcN;
-        const double dc = im.deltaCoeffs[fk];
-        di = std::max(di, dc * dc * kf / rcf);
+    if (im.nPolyInternal() > 0) {
+        for (label f = 0; f < im.nPolyInternal(); ++f) {
+            const std::size_t fk = static_cast<std::size_t>(f);
+            const std::size_t o = static_cast<std::size_t>(im.owner[fk]),
+                              n = static_cast<std::size_t>(im.neighbour[fk]);
+            const double w = im.weights[fk];
+            const double CpO = im.massMix(im.cellY(static_cast<label>(o))).Cp;
+            const double CpN = im.massMix(im.cellY(static_cast<label>(n))).Cp;
+            const double kO = CpO * im.alphaC[o], kN = CpN * im.alphaC[n];
+            const double kf = w * (kO - kN) + kN;
+            const double rcO = CpO * im.rhoC[o], rcN = CpN * im.rhoC[n];
+            const double rcf = w * (rcO - rcN) + rcN;
+            const double dc = im.deltaCoeffs[fk];
+            di = std::max(di, dc * dc * kf / rcf);
+        }
+        di *= deltaT;
     }
-    return di * deltaT;
+    return parallel::active() ? static_cast<double>(parallel::max(static_cast<scalar>(di))) : di;
 }
 
 void Pyrolysis::setTime(double time) { impl_->timeValue = time; }
@@ -2114,13 +2196,30 @@ void Pyrolysis::evolve(double deltaT) {
             g += im.V[ck] * rg;
             s += im.V[ck] * rs;
         }
-        im.totalHeatRR = q;
-        im.addedGasMass += g * deltaT;
-        im.lostSolidMass += s * deltaT;
+        // fvc::domainIntegrate: gSum(V f)
+        const std::vector<double> sums = treeSum({q, g, s});
+        im.totalHeatRR = sums[0];
+        im.addedGasMass += sums[1] * deltaT;
+        im.lostSolidMass += sums[2] * deltaT;
     }
     im.calculateThermo();
-    const auto mm = std::minmax_element(im.TC.begin(), im.TC.end());
-    log << "pyrolysis min/max(T) = " << fmt(*mm.first, im.precision) << ", " << fmt(*mm.second, im.precision) << "\n";
+    // gMin/gMax (a processor without cells contributes nothing)
+    double Tmin = 1e300, Tmax = -1e300;
+    for (double t : im.TC) {
+        Tmin = std::min(Tmin, t);
+        Tmax = std::max(Tmax, t);
+    }
+    if (parallel::active()) {
+        double mm[2] = {-Tmin, Tmax};
+        std::vector<double> all = parallel::allGathervOf(std::vector<double>(mm, mm + 2));
+        for (std::size_t r = 0; r < all.size() / 2; ++r) {
+            mm[0] = std::max(mm[0], all[2 * r]);
+            mm[1] = std::max(mm[1], all[2 * r + 1]);
+        }
+        Tmin = -mm[0];
+        Tmax = mm[1];
+    }
+    log << "pyrolysis min/max(T) = " << fmt(Tmin, im.precision) << ", " << fmt(Tmax, im.precision) << "\n";
     if (im.infoOutput) {
         log << "\nPyrolysis in region: " << im.region << "\n"
             << "    Total gas mass produced  [kg] = " << fmt(im.addedGasMass, im.precision) << "\n"
@@ -2181,8 +2280,11 @@ void Pyrolysis::coupleGas(const fv::FvContext& gas, GasDataFn data) {
         std::vector<Vec3> ca(static_cast<std::size_t>(a.size)), cb(static_cast<std::size_t>(b.size));
         for (label k = 0; k < a.size; ++k) ca[static_cast<std::size_t>(k)] = im.Cf[static_cast<std::size_t>(a.start + k)];
         for (label k = 0; k < b.size; ++k) cb[static_cast<std::size_t>(k)] = Cg[static_cast<std::size_t>(b.start + k)];
-        l.toGas = nearest(shifted(mp, ca, "region side"), cb);
-        l.fromGas = nearest(shifted(b.mapping, cb, "gas side"), ca);
+        // Decomposed: the nearest face among every processor's faces of
+        // the other patch (mappedPatchBase's parallel search).
+        l.global = parallel::active();
+        l.toGas = nearest(shifted(mp, ca, "region side"), Impl::gathered(cb, l.global));
+        l.fromGas = nearest(shifted(b.mapping, cb, "gas side"), Impl::gathered(ca, l.global));
         im.links.push_back(std::move(l));
     }
 }
@@ -2205,15 +2307,24 @@ Pyrolysis::GasPatchData Pyrolysis::regionSide(label gasPatch) const {
     const Impl::Link& l = im.linkOfGas(gasPatch);
     const Patch& pp = im.patch(l.patch);
     const label b0 = pp.start - im.ni();
+    // The region patch's face-cell T and kappa*deltaCoeffs (of every
+    // processor in a decomposed run: collective).
+    std::vector<double> Tc(static_cast<std::size_t>(pp.size)), KDelta(static_cast<std::size_t>(pp.size));
+    for (label k = 0; k < pp.size; ++k) {
+        const label b = b0 + k;
+        const double kappa = im.massMix(im.faceY(b)).Cp * im.alphaB[static_cast<std::size_t>(b)];
+        Tc[static_cast<std::size_t>(k)] = im.TC[static_cast<std::size_t>(im.faceCell(b))];
+        KDelta[static_cast<std::size_t>(k)] = kappa * im.deltaCoeffs[static_cast<std::size_t>(pp.start + k)];
+    }
+    Tc = Impl::gathered(Tc, l.global);
+    KDelta = Impl::gathered(KDelta, l.global);
     GasPatchData out;
     out.Tc.resize(l.fromGas.size());
     out.KDelta.resize(l.fromGas.size());
     for (std::size_t j = 0; j < l.fromGas.size(); ++j) {
-        const label k = l.fromGas[j];
-        const label b = b0 + k;
-        const double kappa = im.massMix(im.faceY(b)).Cp * im.alphaB[static_cast<std::size_t>(b)];
-        out.Tc[j] = im.TC[static_cast<std::size_t>(im.faceCell(b))];
-        out.KDelta[j] = kappa * im.deltaCoeffs[static_cast<std::size_t>(pp.start + k)];
+        const std::size_t k = static_cast<std::size_t>(l.fromGas[j]);
+        out.Tc[j] = Tc[k];
+        out.KDelta[j] = KDelta[k];
     }
     return out;
 }
@@ -2225,9 +2336,13 @@ const std::string& Pyrolysis::regionName() const { return impl_->region; }
 std::vector<double> Pyrolysis::boundaryTemperature(label gasPatch) const {
     const Impl& im = *impl_;
     const Impl::Link& l = im.linkOfGas(gasPatch);
-    const label b0 = im.patch(l.patch).start - im.ni();
+    const Patch& pp = im.patch(l.patch);
+    const label b0 = pp.start - im.ni();
+    std::vector<double> Tb(static_cast<std::size_t>(pp.size));
+    for (label k = 0; k < pp.size; ++k) Tb[static_cast<std::size_t>(k)] = im.TB[static_cast<std::size_t>(b0 + k)];
+    Tb = Impl::gathered(Tb, l.global);
     std::vector<double> out(l.fromGas.size());
-    for (std::size_t j = 0; j < l.fromGas.size(); ++j) out[j] = im.TB[static_cast<std::size_t>(b0 + l.fromGas[j])];
+    for (std::size_t j = 0; j < l.fromGas.size(); ++j) out[j] = Tb[static_cast<std::size_t>(l.fromGas[j])];
     return out;
 }
 
@@ -2245,9 +2360,12 @@ std::vector<double> Pyrolysis::sampledEmissivity(label gasPatch) const {
     const Impl::Link& l = im.linkOfGas(gasPatch);
     const Patch& pp = im.patch(l.patch);
     const std::vector<double> e = im.emission(false);
+    std::vector<double> ef(static_cast<std::size_t>(pp.size));
+    for (label k = 0; k < pp.size; ++k)
+        ef[static_cast<std::size_t>(k)] = e[static_cast<std::size_t>(im.faceCell(pp.start - im.ni() + k))];
+    ef = Impl::gathered(ef, l.global);
     std::vector<double> out(l.fromGas.size());
-    for (std::size_t j = 0; j < out.size(); ++j)
-        out[j] = e[static_cast<std::size_t>(im.faceCell(pp.start - im.ni() + l.fromGas[j]))];
+    for (std::size_t j = 0; j < out.size(); ++j) out[j] = ef[static_cast<std::size_t>(l.fromGas[j])];
     return out;
 }
 

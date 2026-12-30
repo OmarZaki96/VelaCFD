@@ -348,7 +348,15 @@ void TwoPhaseEulerSolver::readPhaseProperties() {
     if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
     static thread_local io::Dictionary pp;  // kept alive for the unread-keyword scan
     pp = io::readFoundationPhaseProperties(case_.constantDir(), case_.parseOptions());
-    io::notices().watch(pp, file, {});
+    // Entries the v1912/v2412 tutorials keep for models they do not select
+    // (OpenFOAM does not read them either): a population balance commented
+    // out, the velocityGroup coefficients of an isothermal diameter model,
+    // purePhaseModel Schmidt numbers, blending for absent mass transfer.
+    io::notices().watch(pp, file,
+                        {{"populationBalanceCoeffs", io::UnreadLevel::quiet},
+                         {"*/velocityGroupCoeffs", io::UnreadLevel::quiet},
+                         {"*/Sc", io::UnreadLevel::quiet},
+                         {"blending/*", io::UnreadLevel::quiet}});
     // OpenFOAM 13 referencePhase: read (and marked used) by the OpenFOAM 13 path.
     referencePhaseEntry_ = pp.findEntry("referencePhase");
     // reactingTwoPhaseEulerFoam's phaseProperties name the phase system.

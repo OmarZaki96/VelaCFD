@@ -1,0 +1,2 @@
+- `vela viewFactorsGen` (OpenFOAM v2412 and v2606 forms): a ray passing exactly through a wall's edge is now blocked or not as in OpenFOAM, whose answer depends on how its search tree groups the wall triangles. Vela builds the same tree. Before, such rays could count as visible where OpenFOAM blocks them (seen on 2 of about 40,000 rays in a decomposed room with a pillar).
+- `vela viewFactorsGen` without `-region` wrote `location "constant/";` in the headers of its files instead of `"constant"`.

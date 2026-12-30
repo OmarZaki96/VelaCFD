@@ -23,6 +23,7 @@
 
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <typeinfo>
 #include <vector>
@@ -110,7 +111,8 @@ public:
     void setRDeltaT();
     bool localTimeStepping() const { return lts_; }
     const Array<scalar>& rDeltaT() const { return rDeltaT_; }
-    void logPhaseFraction();
+    // maxMinusOne: "Max(alpha) - 1 = " (v2412 compressibleInterIsoFoam).
+    void logPhaseFraction(bool maxMinusOne = false);
     // Fields of the start-up (createFields.H, createAlphaFluxes.H).
     void initFields();
 
@@ -215,6 +217,7 @@ public:
     // advanced once per step). Public: it holds device lambdas.
     Array<scalar> waveContinuity();
     void addPRghSources(fv::fvScalarMatrix& pEqn, bool firstNonOrth) override;
+    void appendOldTimeData(std::vector<io::FieldData>& data) const override;
     Array<scalar> vofCavPDiag_, vofCavPSrc_, vofCavContErr_;
 
 protected:
@@ -385,6 +388,9 @@ protected:
 
     // Alpha controls (fvSolution/solvers/alpha.<phase1>).
     label nAlphaCorr_ = 1, nAlphaSubCycles_ = 1;
+    // OpenFOAM v2412 writes <alpha>_0 (the step's starting alpha) once a step
+    // has sub-cycled alpha (the sub-cycle keeps the old-old level).
+    bool writeAlpha0_ = false;
     // OpenFOAM Foundation: sub-cycles as a function of the interface Courant
     // number of the step's start (ceil of the value, at least 1).
     std::unique_ptr<fv::Function1<scalar>> nAlphaSubCyclesFn_;
@@ -395,6 +401,11 @@ protected:
     long long stepAlphaCoIndex_ = -1;
     void updateAlphaSubCycles();
     bool MULESCorr_ = false, alphaApplyPrevCorr_ = false;
+    // MULESCorr predictor solves whose tolerance was tightened for the
+    // multicolour sweep order (see alphaPredictorSolver).
+    std::set<std::string> alphaTolChecked_;
+    // The linear solver of the MULESCorr predictor `name` (nCells cells).
+    linalg::LinearSolver& alphaPredictorSolver(const std::string& name, label nCells);
     scalar cAlpha_ = 0, icAlpha_ = 0, scAlpha_ = 0;
     fv::mules::Controls mulesControls_;
     // OpenFOAM Foundation (13) VoF: div(phi,alpha) is "Gauss

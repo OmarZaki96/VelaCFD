@@ -1,0 +1,1 @@
+- PBiCGStab on OpenFOAM.com cases (v1912, v2412) with `minIter 1` or more no longer stops at the half step of its first iteration. OpenFOAM.com takes the full step there; only OpenFOAM Foundation counts the iteration first. Stiff equations such as mixtureKEpsilon with dense-suspension drag drifted from OpenFOAM by up to 1e-4 in a few steps.

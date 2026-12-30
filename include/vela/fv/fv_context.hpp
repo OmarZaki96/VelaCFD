@@ -233,6 +233,14 @@ public:
     // scheme (advective, waveTransmissive). Null until a solver sets it.
     void setSchemes(const FvSchemes* s) { schemes_ = s; }
     const FvSchemes* schemes() const { return schemes_; }
+    // The case's fvSolution, for the v2412 relaxed snGrad scheme (its factor
+    // is relaxationFactors/fields/snGrad(<field>)). Null until a solver sets
+    // it; the relaxed scheme is refused without it.
+    void setFvSolution(const io::Dictionary* d) { fvSolution_ = d; }
+    const io::Dictionary* fvSolution() const { return fvSolution_; }
+    // The relaxed snGrad scheme's previous unrelaxed correction per field
+    // (OpenFOAM's registered surface field <field>_0), as Array<T>.
+    std::map<std::string, std::shared_ptr<void>>& snGradRelaxOld() { return snGradRelaxOld_; }
     // Cell values of the turbulence model's LES deltas by OpenFOAM field
     // name ("delta", "hmax"), which the DEShybrid scheme looks up. Set by
     // the model; null for a name the model does not have.
@@ -434,6 +442,8 @@ private:
     double ghRef_ = 0;
     bool hasGravity_ = false;
     const FvSchemes* schemes_ = nullptr;
+    const io::Dictionary* fvSolution_ = nullptr;
+    std::map<std::string, std::shared_ptr<void>> snGradRelaxOld_;
     LesDeltaFn lesDelta_;
     bool firstIterationTracked_ = false;
     bool firstIteration_ = true;

@@ -18,7 +18,9 @@ namespace vela::fv {
 
 namespace {
 
-// fixedValue: value required; refValue = value, refGradient 0,
+// fixedValue (v2412 thermalShell derives from fixedValue, so the energy
+// is a fixedEnergy whose face values follow each update): value required;
+// refValue = value, refGradient 0,
 // valueFraction 1.
 PatchFieldSpec<scalar> shellSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s) {
     const Patch& p = ctx.patches()[static_cast<std::size_t>(patchi)];
@@ -43,6 +45,9 @@ struct ThermalShellPatchField::State : RegistryObject {
     std::shared_ptr<const io::Dictionary> dict;
     std::string where;
     long long curTimeIndex = -1;
+    // The inputs of the last evolve (v2412 evolves the shell at every
+    // update of the patch, so again in each outer corrector).
+    std::vector<double> lastT, lastKappaDelta, lastQr;
     // Per area face: owner cell, boundary-face index, and the index in
     // this patch (-1 for faces of other patches).
     std::vector<label> cell, bface, local;
@@ -53,7 +58,7 @@ struct ThermalShellPatchField::State : RegistryObject {
 };
 
 ThermalShellPatchField::ThermalShellPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec)
-    : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, shellSpec(ctx, patchi, spec), "compressible::thermalShell"),
+    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, shellSpec(ctx, patchi, spec), "compressible::thermalShell"),
       s_(std::make_shared<State>()) {
     s_->dict = spec.dict;
     s_->where = "patch " + ctx.patches()[static_cast<std::size_t>(patchi)].name + " (compressible::thermalShell)";
@@ -78,11 +83,14 @@ void ThermalShellPatchField::construct() {
     if (reg.dataDir().empty())
         io::refuse("thermalShell", s_->where + ": this solver does not provide the case to the shell");
     if (!reg.boundaryKappaEff()) io::refuse("thermalShell", s_->where + ": needs a compressible thermophysical model");
-    std::shared_ptr<SharedOptions> opts = std::dynamic_pointer_cast<SharedOptions>(reg.object("faOptions"));
+    // One faOptions list per area mesh (v2606: faOptions.<area>).
+    const std::string area = fa::ThermalShell::areaName(*s_->dict);
+    const std::string optsKey = area.empty() ? std::string("faOptions") : "faOptions." + area;
+    std::shared_ptr<SharedOptions> opts = std::dynamic_pointer_cast<SharedOptions>(reg.object(optsKey));
     if (!opts) {
         opts = std::make_shared<SharedOptions>();
-        opts->options = fa::ThermalShell::readOptions(reg.dataDir());
-        reg.storeObject("faOptions", opts);
+        opts->options = fa::ThermalShell::readOptions(reg.dataDir(), area);
+        reg.storeObject(optsKey, opts);
     }
     s_->shell =
         std::make_unique<fa::ThermalShell>(reg.dataDir(), reg.startTimeName(), *s_->dict, s_->where, opts->options);
@@ -119,14 +127,14 @@ void ThermalShellPatchField::construct() {
         s_->bface[i] = f - nInt;
         s_->local[i] = (f >= start_ && f < start_ + size_) ? f - start_ : -1;
     }
-    // v2412 registers only the first shell's fields, so only that one is
-    // written.
-    if (!reg.object("thermalShell:written")) reg.storeObject("thermalShell:written", s_);
+    // v2412 registers only the first shell's fields (of each area mesh), so
+    // only that one is written.
+    const std::string writtenKey = "thermalShell:written" + (area.empty() ? std::string() : ":" + area);
+    if (!reg.object(writtenKey)) reg.storeObject(writtenKey, s_);
 }
 
 void ThermalShellPatchField::updateCoeffs(const PatchUpdateArgs& args) {
     const FieldRegistry& reg = ctx_.registry();
-    if (s_->curTimeIndex == reg.timeIndex()) return;
     if (!args.internal) return;
     // No evolve before the first time step (v2412 constructs the shell
     // without evolving it).
@@ -161,6 +169,16 @@ void ThermalShellPatchField::updateCoeffs(const PatchUpdateArgs& args) {
         in.qr.resize(na);
         for (std::size_t i = 0; i < na; ++i) in.qr[i] = q[static_cast<std::size_t>(s_->bface[i])];
     }
+    // thermalShellFvPatchScalarField::updateCoeffs evolves the shell each
+    // time the patch is updated: again whenever the fluid next to it, its
+    // kappa or qr changed since the last evolve (an update with the same
+    // inputs gives the same shell temperature).
+    if (s_->curTimeIndex == reg.timeIndex() && in.Tprimary == s_->lastT && in.kappaDelta == s_->lastKappaDelta &&
+        in.qr == s_->lastQr)
+        return;
+    s_->lastT = in.Tprimary;
+    s_->lastKappaDelta = in.kappaDelta;
+    s_->lastQr = in.qr;
     s_->shell->evolve(in);
     // Patch values = shell temperature of this patch's faces.
     const std::size_t n = static_cast<std::size_t>(size_);

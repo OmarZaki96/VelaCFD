@@ -111,7 +111,8 @@ public:
     void correct(bool finalIter) override;
     // The wall distance (kOmegaSST) and the LES deltas follow the mesh.
     void meshMoved() override;
-    void epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const override;
+    void epsilonByk(const fv::volScalarField& F1, const fv::volTensorField* gradU, Array<scalar>& out) const override;
+    bool epsilonBykUsesGradU() const override { return true; }
     bool sigmaS2(const fv::volTensorField& gradU, fv::volScalarField& S2) const override;
     bool lesRegion(scalar* out) const override;
     bool lesRegionBoundary(scalar* boundary) const override;

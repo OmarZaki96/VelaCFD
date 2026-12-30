@@ -825,6 +825,13 @@ c="$WORK/cavityStretchedNoCorrectPhi"
 newCase "$WORK/cavityStretched" "$c"
 fd -entry PIMPLE/correctPhi -add no "$c/system/fvSolution"
 cases+=("cavityStretchedNoCorrectPhi rhoPimpleFoam 0.1 U p T rho phi meshPhi rhoUf cellDisplacement")
+# correctPhi's last non-orthogonal pass solves with pcorrFinal (CorrectPhi:
+# pcorr.select(finalNonOrthogonalIter())): a loose pcorr next to the tight
+# "pcorr.*" (which pcorrFinal matches) must not change the result.
+c="$WORK/cavityStretchedPcorrFinal"
+newCase "$WORK/cavityStretched" "$c"
+fd -entry solvers/pcorr -add '{ solver PCG; preconditioner DIC; tolerance 1e-3; relTol 0.5; }' "$c/system/fvSolution"
+cases+=("cavityStretchedPcorrFinal rhoPimpleFoam 0.1 U p T rho phi meshPhi rhoUf cellDisplacement")
 # Crank-Nicolson (ocCoeff 0.9) on the deforming mesh: every ddt term, the
 # mesh flux (fvc::meshPhi, advanced at each use), the movingWallVelocity
 # walls and the face-momentum flux correction; in enthalpy and in internal
