@@ -394,12 +394,6 @@ void TrackMesh::movePoints(const std::vector<Vec3>& oldPoints) {
         ccOldHost_ = prevCentres_;
         ccNewHost_ = geometry_.cellCentres;
         prevCentres_ = geometry_.cellCentres;
-    } else if (io::v2412Dialect()) {
-        // v2412 movingTetGeometry: the mesh's cell centres (oldCellCentres
-        // and cellCentres, primitiveMesh's construction) at the old and
-        // the new points. v1912: cell::centre of each cell.
-        ccOldHost_ = computeGeometry(mesh_, oldPointsHost_.data()).cellCentres;
-        ccNewHost_ = computeGeometry(mesh_, mesh_.points.data()).cellCentres;
     } else {
         for (label c = 0; c < nc; ++c) {
             ccOldHost_[static_cast<std::size_t>(c)] = cellCentreOF(c, oldPointsHost_);
