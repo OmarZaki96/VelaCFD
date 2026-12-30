@@ -1,0 +1,1 @@
+- `vela ... -parallel` handed MPI_Init an argument list without the closing null pointer, so MPI read past its end when recording the command line (a crash under AddressSanitizer, undefined behaviour otherwise). Present since 0.4.0.
