@@ -17,6 +17,9 @@
 # alphat.b, Prt 0.9 for the unburnt gas) and the equilibrium Xi model
 # (constant XiEq 3, linear profile), compared to the same tolerance (U, p,
 # T.u, T.b, b, rho, alphat.u, alphat.b).
+# Case "rasGulder": the ras flame with the equilibrium Xi model's Gulder XiEq
+# (from k, epsilon and the unburnt gas's mu and rho) and a cubic profile,
+# compared to the same tolerance (Xi is not written by OpenFOAM there).
 # Case "kernel": a closed 2-D box (24 x 12 mm, written in mm) with a
 # turbulent kernel: LaunderSharmaKE, transported Xi (Gulder XiEq, KTS, linear
 # profile, strain reduction), the Gulder flame speed, janaf gases (heat of
@@ -107,10 +110,11 @@ END_OF_DICT
     } > "$1/constant/physicalProperties.$2"
 }
 
-setUp() {  # dir [control|ras]
-    local c=$1 su=0.45 ras=0
+setUp() {  # dir [control|ras|rasGulder]
+    local c=$1 su=0.45 ras=0 gulder=0
     [ "${2:-}" = control ] && su=0.40
     [ "${2:-}" = ras ] && ras=1
+    [ "${2:-}" = rasGulder ] && ras=1 && gulder=1
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     { header dictionary blockMeshDict
       cat <<'END_OF_DICT'
@@ -172,7 +176,9 @@ laminarFlameSpeed
     unstrainedLaminarFlameSpeed { model constant; Su $su [m/s]; }
 }
 END_OF_DICT
-      if [ $ras = 1 ]; then
+      if [ $gulder = 1 ]; then
+          echo 'flameWrinkling { model equilibrium; eq { model Gulder; XiEqCoeff 0.62; } profile { model cubic; } }'
+      elif [ $ras = 1 ]; then
           echo 'flameWrinkling { model equilibrium; eq { model constant; XiEq 3; } profile { model linear; } }'
       else
           echo 'flameWrinkling { model uniformConstant; Xi 1.2; }'
@@ -497,6 +503,11 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         { tail -n 20 "$WORK"/refRas/log.*; echo "OpenFOAM failed (ras)"; exit 1; }
     mkdir -p "$DATA/ras"
     for f in $NAMES $RASNAMES; do gzip -9 -n -c "$WORK/refRas/$END/$f" > "$DATA/ras/$f.gz"; done
+    setUp "$WORK/refRasGulder" rasGulder
+    (cd "$WORK/refRasGulder" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+        { tail -n 20 "$WORK"/refRasGulder/log.*; echo "OpenFOAM failed (rasGulder)"; exit 1; }
+    mkdir -p "$DATA/rasGulder"
+    for f in $NAMES $RASNAMES; do gzip -9 -n -c "$WORK/refRasGulder/$END/$f" > "$DATA/rasGulder/$f.gz"; done
     setUpKernel "$WORK/refKernel"
     (cd "$WORK/refKernel" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
         { tail -n 20 "$WORK"/refKernel/log.*; echo "OpenFOAM failed (kernel)"; exit 1; }
@@ -517,7 +528,9 @@ fi
 
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 for f in $NAMES writeObjects/U; do [ -s "$DATA/$f.gz" ] || { echo "missing reference $DATA/$f.gz"; exit 1; }; done
-for f in $NAMES $RASNAMES; do [ -s "$DATA/ras/$f.gz" ] || { echo "missing reference $DATA/ras/$f.gz"; exit 1; }; done
+for d in ras rasGulder; do
+    for f in $NAMES $RASNAMES; do [ -s "$DATA/$d/$f.gz" ] || { echo "missing reference $DATA/$d/$f.gz"; exit 1; }; done
+done
 for f in $SNAMES; do [ -s "$DATA/strat/$f.gz" ] || { echo "missing reference $DATA/strat/$f.gz"; exit 1; }; done
 for d in kernel kernelRP; do
     for f in $KNAMES; do [ -s "$DATA/$d/$f.gz" ] || { echo "missing reference $DATA/$d/$f.gz"; exit 1; }; done
@@ -555,6 +568,14 @@ setUp "$WORK/ras" ras
 runVela "$WORK/ras"
 # shellcheck disable=SC2086
 if python3 "$FIELDS" "$WORK/ras/$END" "$rr" "$TOL" $NAMES $RASNAMES; then echo "PASS ras"; else echo "FAIL ras"; fail=1; fi
+
+rr="$WORK/referenceRasGulder/$END"
+rm -rf "$WORK/referenceRasGulder"; mkdir -p "$rr"
+for f in $NAMES $RASNAMES; do gunzip -c "$DATA/rasGulder/$f.gz" > "$rr/$f"; done
+setUp "$WORK/rasGulder" rasGulder
+runVela "$WORK/rasGulder"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/rasGulder/$END" "$rr" "$TOL" $NAMES $RASNAMES; then echo "PASS rasGulder"; else echo "FAIL rasGulder"; fail=1; fi
 
 rk="$WORK/referenceKernel/$KEND"
 rm -rf "$WORK/referenceKernel"; mkdir -p "$rk"
