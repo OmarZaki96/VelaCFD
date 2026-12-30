@@ -234,6 +234,9 @@ public:
     // (correctBoundaryConditions, evaluateCoupled, evaluateBoundaries).
     void holdGhostsAtOwnUntilEvaluated(const Array<label>& coupledFaces);
     bool ghostsHeldAtOwn() const { return heldAtOwn_; }
+    // The ghosts were held when the old level was stored: oldTime()'s ghost
+    // slots, not the neighbours' old cells, are the old processor values.
+    bool oldGhostsHeld() const { return oldGhostsHeld_; }
     // The processor ghosts keep their current values (the neighbours' cells
     // now) until the field's next evaluation, as OpenFOAM's processor patch
     // values do when the cells change without a boundary update.
@@ -273,6 +276,7 @@ private:
     Array<T> old_, oldOld_, oldB_, oldOldB_;
     label nOld_ = 0;
     bool freshOld_ = false;
+    bool oldGhostsHeld_ = false;
     Array<T> restartOld_, restartOldB_;
     bool hasRestartOld_ = false;
     long long timeIndex_ = 0;

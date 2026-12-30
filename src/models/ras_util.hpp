@@ -16,11 +16,6 @@ VELA_HD inline scalar maxS(scalar a, scalar b) { return a > b ? a : b; }
 VELA_HD inline scalar minS(scalar a, scalar b) { return a < b ? a : b; }
 
 // Reads <startTime>/<name> and makes the device field from it.
-// Decomposed restarts: the processor patches start with the values written,
-// which differ from the cells across where bound() clipped the field after its
-// last evaluation (not in v2412, which evaluates them there).
-void holdReadProcessorValues(fv::volScalarField& f, const io::FieldData& data);
-
 inline fv::volScalarField readModelField(const ModelContext& mc, const std::string& name, io::FieldData& data) {
     const std::string base = mc.fieldName(name);
     const std::string own = base + mc.solverSuffix;
@@ -31,7 +26,7 @@ inline fv::volScalarField readModelField(const ModelContext& mc, const std::stri
     data.name = own;
     const fv::FvContext& ctx = mc.U.context();
     fv::volScalarField f = solvers::makeVolField<scalar>(ctx, data);
-    holdReadProcessorValues(f, data);
+    solvers::holdReadProcessorValues(f, data);
     return f;
 }
 

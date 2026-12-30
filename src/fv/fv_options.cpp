@@ -23,6 +23,7 @@
 #include "vela/fv/mesh_motion.hpp"
 #include "vela/fv/overset.hpp"
 #include "vela/io/case.hpp"
+#include "vela/io/file_handler.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
@@ -36,14 +37,6 @@ namespace fs = std::filesystem;
 namespace vela::fv {
 
 namespace {
-// The directory holding this rank's mesh and fields: <case>/processorN in
-// decomposed runs.
-std::string processorCaseDir(const std::string& caseDir) {
-    return parallel::active() ? caseDir + "/processor" + std::to_string(parallel::myRank()) : caseDir;
-}
-}  // namespace
-
-namespace {
 
 std::string fmtNum(const OptionsHost& h, double x) { return h.num ? h.num(x) : std::to_string(x); }
 
@@ -52,6 +45,10 @@ std::string fmtNum(const OptionsHost& h, double x) { return h.num ? h.num(x) : s
 // ============================================================== helpers
 
 namespace options_detail {
+
+std::string processorCaseDir(const std::string& caseDir) {
+    return parallel::active() ? io::fileHandler::processorDir(caseDir, parallel::myRank()) : caseDir;
+}
 
 label findCell(const OptionsHost& host, const Vec3& pt) {
     // polyMesh::findCell (CELL_TETS: the octree's findInside), as the
@@ -224,7 +221,8 @@ void CellSelection::read(const io::Dictionary& dict, const OptionsHost& host) {
         const std::string sn = dict.get<std::string>("cellSet");
         host.log << "    - selecting cells using cellSet " << sn << "\n";
         const fs::path p =
-            fs::path(io::meshInstanceDir(processorCaseDir(host.caseDir), host.region, host.startTime)) / "sets" / sn;
+            fs::path(io::meshInstanceDir(options_detail::processorCaseDir(host.caseDir), host.region, host.startTime)) /
+            "sets" / sn;
         if (!fs::exists(p) && !fs::exists(p.string() + ".gz"))
             throw std::runtime_error(dict.path() + ": cellSet file " + p.string() + " not found");
         cells = io::readSetLabels(p.string());
@@ -316,7 +314,7 @@ void CellSelection::selectGeometric(const OptionsHost& host) {
     tc.extras = &host.extras;
     tc.geometry = &g.geometry;
     // (decomposed runs: the processor's mesh and fields)
-    const std::string pdir = processorCaseDir(host.caseDir);
+    const std::string pdir = options_detail::processorCaseDir(host.caseDir);
     tc.polyMeshDir = io::meshInstanceDir(pdir, host.region, host.startTime);
     tc.timeDir = host.region.empty() ? pdir + "/" + host.startTime : pdir + "/" + host.startTime + "/" + host.region;
     const double t = host.time ? host.time() : 0.0;
@@ -964,7 +962,8 @@ public:
         // OpenFOAM reads <time>/uniform/<name>Properties from the time path,
         // without the region: a region case writes it under <time>/<region>/uniform
         // and so starts a restart from the initial gradient (all releases).
-        const fs::path props = fs::path(host.caseDir) / host.startTime / "uniform" / (name_ + "Properties");
+        const fs::path props = fs::path(options_detail::processorCaseDir(host.caseDir)) / host.startTime / "uniform" /
+                               (name_ + "Properties");
         if (fs::exists(props)) {
             io::ParseOptions po;
             po.caseDir = host.caseDir;

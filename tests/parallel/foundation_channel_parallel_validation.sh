@@ -9,6 +9,10 @@
 # updating the processor values the turbulence model then reads, and the
 # products of `multiply` have ghost cells.
 #
+# The same with a restart at t = 0.4 against OpenFOAM 13 restarted there: the
+# pressure gradient is read from processorN/0.4/uniform, and the processor
+# values of U and U_0 (backward) from their files.
+#
 # Must-fail control: another Ubar must change U.
 #
 # Usage: tests/parallel/foundation_channel_parallel_validation.sh <build-dir> [work-dir]
@@ -20,16 +24,26 @@ mkdir -p "$WORK"
 WORK=$(mktemp -d "$(cd "$WORK" && pwd)/channel_XXXXXX")
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}
 
-run() { # run <case> [sed expression for fvConstraints]
+solve() { # solve <case>
+    timeout 300 mpirun --allow-run-as-root --oversubscribe -np 2 "$BUILD/vela" -case "$1" -parallel \
+        >> "$1/log.vela" 2>&1 || { echo "FAILED: the run stopped"; tail -5 "$1/log.vela"; exit 1; }
+}
+run() { # run <case> [sed expression for fvConstraints] [restart time]
     mkdir -p "$1"
     tar -xJf "$HERE/data/foundationChannel.tar.xz" -C "$1" --strip-components=1
     if [ -n "$2" ]; then sed -i "$2" "$1/system/fvConstraints"; fi
     "$BUILD/vela" decomposePar -case "$1" > "$1/log.decomposePar"
-    timeout 300 mpirun --allow-run-as-root --oversubscribe -np 2 "$BUILD/vela" -case "$1" -parallel \
-        > "$1/log.vela" 2>&1 || { echo "FAILED: the run stopped"; tail -5 "$1/log.vela"; exit 1; }
+    if [ -n "$3" ]; then
+        sed -i "s/^endTime .*/endTime $3;/; s/^startFrom .*/startFrom latestTime;/" "$1/system/controlDict"
+        solve "$1"
+        sed -i 's/^endTime .*/endTime 0.6;/' "$1/system/controlDict"
+        mv "$1/reference_restart" "$1/reference"
+    fi
+    solve "$1"
 }
 
 run "$WORK/case"
+run "$WORK/restart" "" 0.4
 run "$WORK/control" 's/0\.1335/0.1345/'
 grep -q "0.1345" "$WORK/control/system/fvConstraints"
 
@@ -59,9 +73,10 @@ def worst(case):
 
 
 bad = False
-for name, d in worst(sys.argv[1] + "/case").items():
-    print(f"  {name}: {d:.1e} (tolerance {TOLERANCE:.0e})")
-    bad |= not d <= TOLERANCE
+for case in ("case", "restart"):
+    for name, d in worst(f"{sys.argv[1]}/{case}").items():
+        print(f"  {case} {name}: {d:.1e} (tolerance {TOLERANCE:.0e})")
+        bad |= not d <= TOLERANCE
 d = worst(sys.argv[1] + "/control")["U"]
 print(f"  control, another Ubar must change U: {d:.1e}")
 bad |= not d > 1e-3

@@ -574,6 +574,26 @@ void markAllUsed(const io::Dictionary& d) {
 }  // namespace
 
 template <class T>
+void holdReadProcessorValues(fv::VolField<T>& f, const io::FieldData& data) {
+    if (!dist::active() || io::v2412Dialect() || f.ghostsHeldAtOwn()) return;
+    if (const char* e = std::getenv("VELA_PROCESSOR_V1912"); e && std::string(e) == "0") return;
+    const FvMesh& fm = f.context().mesh();
+    const Couplings& cp = fm.couplings();
+    std::vector<label> faces;
+    std::vector<T> values;
+    for (std::size_t p = 0; p < cp.patchNeighbProc.size() && p < data.patches.size(); ++p) {
+        if (cp.patchNeighbProc[p] < 0 || !data.patches[p].hasValue) continue;
+        const label n = f.context().patches()[p].size;
+        const std::vector<T> v = toValues<T>(data.patchValues(p, static_cast<std::size_t>(n)));
+        for (label i = 0; i < n; ++i) {
+            faces.push_back(fm.coupledFace(static_cast<label>(p), i));
+            values.push_back(v[static_cast<std::size_t>(i)]);
+        }
+    }
+    if (!faces.empty()) f.holdGhostsUntilEvaluated(Array<label>(faces), values);
+}
+
+template <class T>
 fv::VolField<T> makeOldTimeField(const fv::FvContext& ctx, const io::FieldData& data0) {
     fv::VolField<T> f0 = makeVolField<T>(ctx, data0);
     markAllUsed(data0.boundaryField);
@@ -592,6 +612,7 @@ fv::VolField<T> makeOldTimeField(const fv::FvContext& ctx, const io::FieldData& 
     }
     f0.boundary().assign(b);
     f0.updateGhosts();
+    holdReadProcessorValues(f0, data0);
     return f0;
 }
 
@@ -625,11 +646,17 @@ io::FieldData toOldTimeFieldData(const fv::VolField<T>& field, const io::FieldDa
     for (const Patch& p : patches) processor = processor || p.type == "processor" || p.type == "processorCyclic";
     if (processor) {
         // Processor faces carry the neighbour's old value (writtenBoundary).
-        x.resize(static_cast<std::size_t>(ctx.nCellsWithGhosts()));
-        Array<T> a;
-        a.assign(x);
-        ctx.fillGhosts(a.data());
-        x = a.toHost();
+        // Held ones are those of the old level itself.
+        const bool held = field.oldGhostsHeld() && oldInternal.size() >= ctx.nCellsWithGhosts();
+        if (held) {
+            x = oldInternal.toHost();
+        } else {
+            x.resize(static_cast<std::size_t>(ctx.nCellsWithGhosts()));
+            Array<T> a;
+            a.assign(x);
+            ctx.fillGhosts(a.data());
+            x = a.toHost();
+        }
         const auto& ghostStart = ctx.mesh().couplings().patchGhostStart;
         const label nInt0 = ctx.nInternalFaces();
         for (std::size_t i = 0; i < patches.size(); ++i) {
@@ -723,6 +750,8 @@ template void readCellFieldValues<SymmTensor>(const fv::FvContext&, const io::Fi
 template fv::VolField<scalar> makeVolField<scalar>(const fv::FvContext&, const io::FieldData&);
 template fv::VolField<scalar> makeOldTimeField<scalar>(const fv::FvContext&, const io::FieldData&);
 template fv::VolField<Vec3> makeOldTimeField<Vec3>(const fv::FvContext&, const io::FieldData&);
+template void holdReadProcessorValues<scalar>(fv::VolField<scalar>&, const io::FieldData&);
+template void holdReadProcessorValues<Vec3>(fv::VolField<Vec3>&, const io::FieldData&);
 template void seedOldTime<scalar>(fv::VolField<scalar>&, const io::FieldData&);
 template void seedOldTime<Vec3>(fv::VolField<Vec3>&, const io::FieldData&);
 template io::FieldData toOldTimeFieldData<scalar>(const fv::VolField<scalar>&, const io::FieldData&);

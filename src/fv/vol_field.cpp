@@ -509,6 +509,7 @@ void VolField<T>::storeOldTime() {
     freshOld_ = nOld_ == 0;
     old_ = internal_.clone();
     oldB_ = boundary_.clone();
+    oldGhostsHeld_ = heldAtOwn_;
     nOld_ = nOld_ >= 1 ? 2 : 1;
     ++timeIndex_;
 }

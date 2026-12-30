@@ -713,6 +713,9 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         log_ << "Reading field " << UName << "\n\n";
         Udata_ = case_.readField(UName, t0.name);
         U_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(*ctx_, Udata_));
+        // OpenFOAM 13/14's meanVelocityForce changes the cells after U's last
+        // evaluation; the values written are the ones the next step starts from.
+        if (io::foundationDialect()) holdReadProcessorValues(*U_, Udata_);
         readActiveBaffles();
     } else {
         U_ = std::make_unique<fv::volVectorField>(*ctx_, "U", Vec3{}, "calculated");

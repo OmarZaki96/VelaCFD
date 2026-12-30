@@ -413,6 +413,9 @@ bool bindVoFSolidificationMelting(FvOption& o, const VoFMeltingBinding& b);
 
 // Kernels and helpers shared by the option implementations.
 namespace options_detail {
+// The directory holding this rank's mesh, fields and <time>/uniform state:
+// the processor directory in decomposed runs.
+std::string processorCaseDir(const std::string& caseDir);
 // Cell containing `pt` (cells sorted by centre distance, first whose face
 // planes enclose the point), or -1 when outside the mesh.
 label findCell(const OptionsHost& host, const Vec3& pt);

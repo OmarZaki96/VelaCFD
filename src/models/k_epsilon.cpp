@@ -453,25 +453,6 @@ void EddyViscosity::patchInternalStart(fv::volScalarField& psi, const std::vecto
     }
 }
 
-void detail::holdReadProcessorValues(fv::volScalarField& f, const io::FieldData& data) {
-    if (!parallel::active() || io::v2412Dialect() || f.ghostsHeldAtOwn()) return;
-    if (const char* e = std::getenv("VELA_PROCESSOR_V1912"); e && std::string(e) == "0") return;
-    const FvMesh& fm = f.context().mesh();
-    const Couplings& cp = fm.couplings();
-    std::vector<label> faces;
-    std::vector<scalar> values;
-    for (std::size_t p = 0; p < cp.patchNeighbProc.size() && p < data.patches.size(); ++p) {
-        if (cp.patchNeighbProc[p] < 0 || !data.patches[p].hasValue) continue;
-        const label n = f.context().patches()[p].size;
-        const std::vector<double> v = data.patchValues(p, static_cast<std::size_t>(n));
-        for (label i = 0; i < n; ++i) {
-            faces.push_back(fm.coupledFace(static_cast<label>(p), i));
-            values.push_back(static_cast<scalar>(v[static_cast<std::size_t>(i)]));
-        }
-    }
-    if (!faces.empty()) f.holdGhostsUntilEvaluated(Array<label>(faces), values);
-}
-
 Array<label> EddyViscosity::processorGhostSlots(Array<label>* owners) const {
     if (!parallel::active()) return Array<label>();
     if (const char* e = std::getenv("VELA_PROCESSOR_V1912"); e && std::string(e) == "0") return Array<label>();

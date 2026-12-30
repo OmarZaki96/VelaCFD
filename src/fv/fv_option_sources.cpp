@@ -1462,7 +1462,8 @@ public:
         // OpenFOAM reads <time>/uniform/<name>Properties from the time path,
         // without the region: a region case writes it under <time>/<region>/uniform
         // and so starts a restart from the initial gradient (all releases).
-        const fs::path pf = fs::path(host.caseDir) / host.startTime / "uniform" / (name_ + "Properties");
+        const fs::path pf = fs::path(options_detail::processorCaseDir(host.caseDir)) / host.startTime / "uniform" /
+                            (name_ + "Properties");
         if (fs::exists(pf)) {
             host.log << "    Reading pressure gradient from file\n";
             io::ParseOptions po;
