@@ -606,7 +606,8 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
         if (pd.type == "fixedFluxPressure" || pd.type == "fixedGradient" ||
             pd.type == "fixedFluxExtrapolatedPressure" || pd.type == "constantAlphaContactAngle" ||
             pd.type == "timeVaryingAlphaContactAngle" || pd.type == "dynamicAlphaContactAngle" ||
-            pd.type == "freeSurfaceVelocity" || (pd.type == "contactAngle" && io::foundationDialect())) {
+            pd.type == "freeSurfaceVelocity" || (pd.type == "contactAngle" && io::foundationDialect()) ||
+            pd.type == "fixedIncidentRadiation") {
             if (const auto* m = dynamic_cast<const fv::MixedPatchField<T>*>(&pf)) {
                 const auto g = m->refGrad().toHost();
                 std::vector<double> gd;
@@ -634,6 +635,19 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
                     text += ")";
                 }
                 pd.dict.setText("gradient", text);
+                // fixedIncidentRadiation (a pyrolysis region's T): written as
+                // OpenFOAM writes it, the gradient right after the type; a
+                // restart reads it back (without it the wall temperature
+                // restarts at the cell's: pyrolysis T 1e-4 off).
+                if (pd.type == "fixedIncidentRadiation") {
+                    std::vector<std::pair<std::string, io::TokenList>> rest;
+                    for (const io::Entry* e : pd.dict.entries())
+                        if (e->isStream() && e->keyword() != "type" && e->keyword() != "gradient" &&
+                            e->keyword() != "value")
+                            rest.emplace_back(e->keyword(), e->stream());
+                    for (const auto& [k, t] : rest) pd.dict.remove(k);
+                    for (auto& [k, t] : rest) pd.dict.set(k, std::move(t));
+                }
             }
         }
     }
