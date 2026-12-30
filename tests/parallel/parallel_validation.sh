@@ -1418,6 +1418,61 @@ for entry in "${cases[@]}"; do
     else
         echo "  must-fail control run failed"; fail=1
     fi
+    # A restart at t = 0.01 from OpenFOAM's fields, decomposed and serial.
+    # OpenFOAM's restart does not relax its first body solve against the
+    # stored accelerations (the uninterrupted run does), so it departs from
+    # the uninterrupted run; Vela follows it. The control relaxes it.
+    if [ "$name" = sixDoFBody ]; then
+        for mode in decomposed serial; do
+            ro="$WORK/${tag}_restart_${mode}_openfoam"
+            rcs=("$WORK/${tag}_restart_${mode}_vela")
+            [ $mode = decomposed ] && rcs+=("$WORK/${tag}_restart_${mode}_vela_control")
+            for d in "$ro" "${rcs[@]}"; do
+                if [ $mode = decomposed ]; then decomposed "$base" "$d" "$dec" "$n"; else newCase "$base" "$d"; meshIfNeeded "$d"; fi
+            done
+            sed -i 's/endTime 0.025;/endTime 0.01;/; s/writeInterval 5;/writeInterval 1;/' "$ro/system/controlDict"
+            if [ $mode = decomposed ]; then
+                (cd "$ro" && ofMpi "$n" $ofSolver > log.first 2>&1) || { echo "  OpenFOAM (to the restart) failed"; exit 1; }
+            else
+                (cd "$ro" && ofRun $ofSolver > log.first 2>&1) || { echo "  OpenFOAM (to the restart) failed"; exit 1; }
+            fi
+            for d in "${rcs[@]}"; do
+                if [ $mode = decomposed ]; then
+                    for ((r = 0; r < n; ++r)); do cp -r "$ro/processor$r/0.01" "$d/processor$r/"; done
+                else
+                    cp -r "$ro/0.01" "$d/"
+                fi
+                sed -i 's/startFrom startTime;/startFrom latestTime;/' "$d/system/controlDict"
+                grep -q "startFrom latestTime;" "$d/system/controlDict" || { echo "  restart edit failed"; fail=1; }
+            done
+            sed -i 's/endTime 0.01;/endTime 0.025;/; s/startFrom startTime;/startFrom latestTime;/' "$ro/system/controlDict"
+            if [ $mode = decomposed ]; then
+                (cd "$ro" && ofMpi "$n" $ofSolver > log.$ofSolver 2>&1) && reconstruct "$ro" ||
+                    { echo "  OpenFOAM restart failed"; exit 1; }
+                velaParallel "${rcs[0]}" "$n" && reconstruct "${rcs[0]}" || { echo "  vela restart failed"; fail=1; continue; }
+                (VELA_SIXDOF_RESTART_RELAX=1 velaParallel "${rcs[1]}" "$n" && reconstruct "${rcs[1]}") ||
+                    { echo "  vela restart control failed"; fail=1; continue; }
+            else
+                (cd "$ro" && ofRun $ofSolver > log.$ofSolver 2>&1) || { echo "  OpenFOAM restart failed"; exit 1; }
+                velaSerial "${rcs[0]}" || { echo "  vela restart failed"; fail=1; continue; }
+            fi
+            echo "  $mode restart at 0.01 vs OpenFOAM's $mode restart:"
+            python3 "$SOLVERS/compare_fields.py" "${rcs[0]}/$t" "$ro/$t" 1e-6 $fields || fail=1
+            if [ $mode = decomposed ]; then
+                for ((r = 0; r < n; ++r)); do
+                    python3 "$SOLVERS/compare_body_state.py" "${rcs[0]}/processor$r/$t" "$ro/processor$r/$t" 1e-6 || fail=1
+                done
+                if python3 "$SOLVERS/compare_fields.py" "${rcs[1]}/$t" "$ro/$t" 1e-6 $fields > "${rcs[1]}/compare.txt"; then
+                    echo "  must-fail control PASSED: the gate cannot see a relaxed first body solve"
+                    cat "${rcs[1]}/compare.txt"; fail=1
+                else
+                    echo "  must-fail control (relaxed first body solve): detected (as required)"
+                fi
+            else
+                python3 "$SOLVERS/compare_body_state.py" "${rcs[0]}/$t" "$ro/$t" 1e-6 || fail=1
+            fi
+        done
+    fi
 done
 
 if [ -n "${VELA_CASES:-}" ]; then

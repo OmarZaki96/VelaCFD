@@ -3,6 +3,7 @@
 //
 // The mesh points that follow a rigid body, and the body-motion factory.
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <map>
 #include <stdexcept>
@@ -127,12 +128,18 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
     // nearest body point; up to ~1% of outerDistance apart on snapped meshes).
     // OpenFOAM 13's pointDist stops the wave beyond outerDistance.
     // Decomposed runs: the same wave across the processor patches.
+    // OpenFOAM 14 measures them on the mesh of the start time (on a restart
+    // the moved mesh, serial and decomposed; OpenFOAM 13 and v1912 on the
+    // initial points). VELA_BODY_DISTANCE_INITIAL=1: the initial points (a
+    // gate's control).
+    const std::vector<Vec3>* at =
+        io::foundationBannerVersion(c.dir()) >= 14 && !std::getenv("VELA_BODY_DISTANCE_INITIAL") ? &mesh.points : &points0;
     std::vector<scalar> wave;
     if (parallel::nRanks() == 1) {
-        wave = pointEdgeWaveDistance(mesh, patches, &points0, io::foundationDialect() ? outerDistance : 0.0);
+        wave = pointEdgeWaveDistance(mesh, patches, at, io::foundationDialect() ? outerDistance : 0.0);
     } else {
         const std::vector<parallel::ProcessorPatch> procs = parallel::processorPatches(mesh, c.meshExtras());
-        wave = pointEdgeWaveDistance(mesh, patches, &points0, io::foundationDialect() ? outerDistance : 0.0, &procs);
+        wave = pointEdgeWaveDistance(mesh, patches, at, io::foundationDialect() ? outerDistance : 0.0, &procs);
     }
     for (std::size_t i = 0; i < points0.size(); ++i) {
         if (!reached[i]) continue;
