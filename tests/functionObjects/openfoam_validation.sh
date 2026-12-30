@@ -2052,8 +2052,11 @@ rm -rf "$v" "${v}_control" && cp -r "$c" "$v" && cp -r "$c" "${v}_control"
 (cd "$c" && of pimpleFoam > log.pimpleFoam 2>&1) || { echo "$1: pimpleFoam failed"; tail "$c/log.pimpleFoam"; exit 1; }
 echo "== $1 (adaptive refinement, vela -strict as pimpleFoam)"
 python3 "$HERE/../solvers/perturb_nu.py" "${v}_control" 1.001
+# Refinement takes the mesh past 10k cells, where GPU builds' solverSelection
+# auto runs GAMG as GAMG-preconditioned PCG and solverInfo names it GAMGPCG
+# (RTX 4090, 2026-12-30; residuals still 3e-10). Keep OpenFOAM's GAMG here.
 for x in "$v" "${v}_control"; do
-    "$BUILD/vela" -strict -case "$x" > "$x/log.vela" 2>&1 || { echo "  vela failed in $x"; tail "$x/log.vela"; fail=1; }
+    VELA_AUTO_KRYLOV_MIN_CELLS=0 "$BUILD/vela" -strict -case "$x" > "$x/log.vela" 2>&1 || { echo "  vela failed in $x"; tail "$x/log.vela"; fail=1; }
 done
 refinedOk() {  # vela-case
     local t
