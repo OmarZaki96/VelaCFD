@@ -180,7 +180,7 @@ PY
     t1=$(date +%s)
     if [ $grc = 0 ]; then tail -n 12 "/tmp/gates/$g.log"; else
       # The failing lines of the whole log first: the tail can miss them.
-      echo "-- failing lines:"; grep -nE '^== |FAIL|DIFFER|differs|failed|rror' "/tmp/gates/$g.log" | grep -v 'must-fail\|must FAIL\|detected' | head -120 || true
+      echo "-- failing lines:"; grep -nE -B2 'FAIL|DIFFER|differs|failed|rror' "/tmp/gates/$g.log" | grep -v 'must-fail\|must FAIL\|detected' | head -150 || true
       tail -n 400 "/tmp/gates/$g.log"
       # GATE_LOGS=<n>: also the first n lines of each solver log of a failing
       # gate (log.run / log.vela*), to compare with a CPU run.
