@@ -11301,6 +11301,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             for (std::size_t i = 0; i < cTest.size(); ++i) {
                                 std::vector<Vec3> fn;
                                 std::vector<label> fl;
+                                std::vector<Vec3> fp;
                                 for (std::size_t si = 0; si < surfaces.size(); ++si) {
                                     const RefSurface& rs = surfaces[si];
                                     const Shape& sh = shapes[static_cast<std::size_t>(rs.geom)];
@@ -11310,8 +11311,32 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                         if (cMin[i] >= 0 && cMin[i] < maxL) {
                                             fn.push_back(hitNormal(sh, h));
                                             fl.push_back(maxL);
+                                            fp.push_back(h.p);
                                         }
                                     }
+                                }
+                                if (fn.size() > 1) {
+                                    // OpenFOAM sorts each ray's hits (v2412 and
+                                    // later by hit location, v1912 and Foundation
+                                    // by normal) and permutes the levels with
+                                    // "pLevel = UIndirectList(pLevel, visitOrder)",
+                                    // an in-place copy that reads entries it has
+                                    // already overwritten. Do the same.
+                                    const bool byLoc = !io::foundationDialect() && io::esiVersion() >= 2412;
+                                    const std::vector<Vec3>& key = byLoc ? fp : fn;
+                                    std::vector<std::size_t> ord(fn.size());
+                                    for (std::size_t k = 0; k < ord.size(); ++k) ord[k] = k;
+                                    std::stable_sort(ord.begin(), ord.end(), [&](std::size_t x, std::size_t y) {
+                                        const Vec3& u = key[x];
+                                        const Vec3& v = key[y];
+                                        if (u.x != v.x) return u.x < v.x;
+                                        if (u.y != v.y) return u.y < v.y;
+                                        return u.z < v.z;
+                                    });
+                                    std::vector<Vec3> sn(fn.size());
+                                    for (std::size_t k = 0; k < ord.size(); ++k) sn[k] = fn[ord[k]];
+                                    fn.swap(sn);
+                                    for (std::size_t k = 0; k < ord.size(); ++k) fl[k] = fl[ord[k]];
                                 }
                                 const label f = cTest[i];
                                 const label own = mesh.owner[static_cast<std::size_t>(f)];

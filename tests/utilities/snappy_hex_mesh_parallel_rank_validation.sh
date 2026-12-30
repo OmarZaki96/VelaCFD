@@ -62,6 +62,11 @@
 #          processors)
 #   lout   "lpart" in two outer layer iterations (nOuterIter 2): the layers
 #          to add and the layers added counted over all processors
+#   hitlv  4, hierarchical (2 2 1), 8 cells a side: the ball at levels 1-3
+#          and a box at 1-2 with its edges at level 2. A ray that hits the
+#          box before the ball (sorted by hit position) gets the box's level
+#          for both hits, as OpenFOAM's in-place reorder of the levels gives:
+#          one cell next to the box is not refined for curvature
 # The log from "Create time" on (timings masked) and every polyMesh file of
 # every processor (from the FoamFile line) must be identical to OpenFOAM
 # v2412's (tests/utilities/data/snappyHexMeshParallelRank2412).
@@ -90,7 +95,7 @@ if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
 fi
-CASES="nb bal h4 s3 local fsb gap blk zone fsz snap sfeat szb feat fsnap layers ltrunc lpart lout leak sc4 scl"
+CASES="nb bal h4 s3 local fsb gap blk zone fsz snap sfeat szb feat fsnap layers ltrunc lpart lout leak sc4 scl hitlv"
 # v2606 cases (v2606 headers; their references from OpenFOAM v2606 with
 # MAKE_REFERENCE=2606): l26 is ltrunc, where v2606 combines the processor
 # copies of the displacement differently (setDisplacement's GREAT and
@@ -312,6 +317,10 @@ setup() {  # case -> its directory, made
                 -e 's/maxNonOrtho 65;/maxNonOrtho 20;/' -e 's/finalLayerThickness 0.3;/finalLayerThickness 0.5;/' \
                 "$d/system/snappyHexMeshDict"
             ;;
+        hitlv)
+            make_case "$d" 4 hierarchical "2 2 1" "$LIMITS" 8
+            hitlv_case "$d"
+            ;;
         sfeat)
             SNAP=true make_case "$d" 3 simple "3 1 1" "$LIMITS"
             box_case "$d" ""
@@ -370,6 +379,43 @@ s = s.replace('geometry { ball', 'geometry { box.stl { type triSurfaceMesh; name
 s = s.replace('refinementSurfaces { ball { level (2 2); } }', 'refinementSurfaces { bx { level (2 2); } }')
 s = s.replace('features ();', 'features ( { file "box.eMesh"; level %s; } );' % level)
 s = s.replace('nRelaxIter 5; }', 'nRelaxIter 5; nFeatureSnapIter 10; implicitFeatureSnap false; explicitFeatureSnap true; multiRegionFeatureSnap true; }')
+open(p, 'w').write(s)
+PY
+}
+hitlv_case() {  # case dir: the ball at levels 1-3 and a box (fb.stl) at 1-2 with its edges at level 2
+    mkdir -p "$1/constant/triSurface"
+    python3 - "$1" << 'PY'
+import sys
+d = sys.argv[1]
+x0, x1, y0, y1, z0, z1 = 0.11, 0.73, -0.69, -0.13, -0.41, 0.37
+P = {'a': (x0, y0, z0), 'b': (x0, y1, z0), 'c': (x1, y1, z0), 'd': (x1, y0, z0),
+     'e': (x0, y0, z1), 'f': (x1, y0, z1), 'g': (x1, y1, z1), 'h': (x0, y1, z1)}
+tris = ['abc', 'acd', 'efg', 'egh', 'adf', 'afe', 'bhg', 'bgc', 'aeh', 'ahb', 'dcg', 'dgf']
+with open(d + '/constant/triSurface/fb.stl', 'w') as o:
+    o.write('solid fb\n')
+    for t in tris:
+        A, B, C = (P[v] for v in t)
+        u = [B[i] - A[i] for i in range(3)]
+        v = [C[i] - A[i] for i in range(3)]
+        n = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+        o.write(' facet normal %g %g %g\n  outer loop\n' % n)
+        for q in (A, B, C):
+            o.write('   vertex %.6f %.6f %.6f\n' % q)
+        o.write('  endloop\n endfacet\n')
+    o.write('endsolid fb\n')
+pts = [P[v] for v in 'abcdefgh']
+edges = [(1, 2), (0, 1), (3, 0), (2, 3), (4, 5), (5, 6), (6, 7), (7, 4), (3, 5), (4, 0), (1, 7), (6, 2)]
+with open(d + '/constant/triSurface/fb.eMesh', 'w') as o:
+    o.write('FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       featureEdgeMesh;\n'
+            '    location    "constant/triSurface";\n    object      fb.eMesh;\n}\n\n')
+    o.write('%d(%s)\n\n' % (len(pts), ' '.join('(%g %g %g)' % q for q in pts)))
+    o.write('%d\n(\n%s)\n' % (len(edges), ''.join('(%d %d)\n' % e for e in edges)))
+p = d + '/system/snappyHexMeshDict'
+s = open(p).read()
+s = s.replace('geometry { ball { type sphere; centre (0.13 0.07 0.05); radius 0.55; } }',
+              'geometry { ball { type sphere; centre (0.13 0.07 0.05); radius 0.55; } fb.stl { type triSurfaceMesh; name fb; } }')
+s = s.replace('refinementSurfaces { ball { level (2 2); } }', 'refinementSurfaces { ball { level (1 3); } fb { level (1 2); } }')
+s = s.replace('features ();', 'features ( { file "fb.eMesh"; level 2; } );')
 open(p, 'w').write(s)
 PY
 }
