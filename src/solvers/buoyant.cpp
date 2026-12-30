@@ -166,6 +166,11 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
         else
             setupQdot();  // zero, written as v1912 does
     }
+    // OpenFOAM 13 keeps Cp as a thermo field: the walls' kappaEff has the Cp
+    // of the last thermo correct, not of the species just solved.
+    if (io::foundationDialect() && hasSpecies()) keepThermoCp();
+    // The combustion's heat release (EhrrCoeff), as in reactingFoam.
+    if (radiation_ && Qdot_) radiation_->setHeatRelease(Qdot_.get());
     // Without buoyancy OpenFOAM 13 ignores g, and needs no g file (gh = 0
     // here: rho (U.g) and the buoyancy terms vanish).
     if (nonBuoyant_)

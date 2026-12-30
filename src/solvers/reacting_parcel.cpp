@@ -139,8 +139,10 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
     }
     // createRadiationModel.H.
     radiation_ = Radiation::New(ctx, case_, schemes_, startTimeName_, *thermo_, log_);
-    if (radiation_)
+    if (radiation_) {
         radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
+        radiation_->setHeatRelease(&Qdot());
+    }
     if (radiation_ && foundation_) {
         // OpenFOAM 13: the radiation fvModel corrects in the energy
         // equation's source (after the species).
