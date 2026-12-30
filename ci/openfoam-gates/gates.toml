@@ -4132,3 +4132,10 @@ title = "Adaptive refinement with backward ddt and kEpsilon (v2412 pimpleFoam bo
 shard = "solvers-1"
 script = "tests/solvers/kepsilon_backward_refine_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "amiIsolatedProcessor"
+title = "Decomposed laplacianFoam (v2412 implicitAMI-nonblocking, 4 processors) with a processor joined to the others only through cyclicAMI, against stored v2412 output"
+shard = "utilities"
+script = "tests/solvers/ami_isolated_processor_validation.sh"
+estimate = 1

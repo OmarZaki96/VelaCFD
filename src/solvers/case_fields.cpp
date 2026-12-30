@@ -169,7 +169,10 @@ std::vector<T> writtenBoundary(const fv::VolField<T>& field) {
     const auto& patches = ctx.patches();
     bool processor = false;
     for (const Patch& p : patches) processor = processor || p.type == "processor" || p.type == "processorCyclic";
-    if (!processor) return b;
+    // fillGhosts is collective (cyclicAMI halos reach other processes too):
+    // every process takes part when any has processor patches, also one that
+    // is joined to the others only through a cyclicAMI.
+    if (parallel::max(processor ? scalar(1) : scalar(0)) == 0) return b;
     std::vector<T> x = field.internalToHost();
     x.resize(static_cast<std::size_t>(ctx.nCellsWithGhosts()));
     Array<T> a;
