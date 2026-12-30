@@ -56,7 +56,15 @@
 #     seulex's step choices, as in the seulex run): every process solves the
 #     species active on any process (OpenFOAM's syncSpeciesActive) and the
 #     time scale is smoothed across the processor patch.
-# Must-fail control: the seulex run without the reaction-level Thigh.
+#   seulex14: the seulex run as an OpenFOAM 14 case (banner Version 14), whose
+#     chemistryProperties has no chemistryType or `chemistry` switch and an
+#     `ode` dictionary, against stored OpenFOAM 14 results. OpenFOAM 14 keeps
+#     OpenFOAM 13's chemistryModel but changed seulex's Jacobian-reuse test
+#     and error memory (max(1, dy1), max(4 err, 1)) and dropped the rootSmall
+#     floor on Kc in the reverse rates.
+# Must-fail controls: the seulex run without the reaction-level Thigh, and
+# the seulex14 run with OpenFOAM 13's banner and forms against the OpenFOAM
+# 14 results.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference
 # (ONLY=<run> rewrites one run: of14 and greymean14 with OpenFOAM 14
@@ -114,7 +122,14 @@ boundary
 );
 EOF
     } > "$c/system/blockMeshDict"
-    { header dictionary controlDict
+    { if [ "${solver%14}" != "$solver" ]; then
+          printf '/*--------------------------------*- C++ -*----------------------------------*\\\n'
+          printf '  =========                 |\n  \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox\n'
+          printf '   \\\\    /   O peration     | Website:  https://openfoam.org\n'
+          printf '    \\\\  /    A nd           | Version:  %s\n' "${BANNER:-14}"
+          printf '     \\\\/     M anipulation  |\n\\*---------------------------------------------------------------------------*/\n'
+      fi
+      header dictionary controlDict
       cat <<EOF
 solver multicomponentFluid;
 startFrom startTime; startTime 0; stopAt endTime; endTime $end; deltaT 1e-06;
@@ -190,8 +205,13 @@ EOF
     fi
     { header dictionary chemistryProperties
       if [ "$solver" = ode14 ]; then
-          # OpenFOAM 14: no chemistryType, the ODE solver in `ode`.
-          printf 'initialChemicalTimeStep 1e-08;\node { solver seulex; absTol 1e-16; relTol 1e-10; }\n'
+          # OpenFOAM 14: no chemistryType, the ODE solver in `ode` (the of14
+          # run at tight tolerances, seulex14 at the seulex run's).
+          if [ "${6:-}" = of14 ]; then
+              printf 'initialChemicalTimeStep 1e-08;\node { solver seulex; absTol 1e-16; relTol 1e-10; }\n'
+          else
+              printf 'initialChemicalTimeStep 1e-08;\node { solver seulex; absTol 1e-12; relTol 1e-6; }\n'
+          fi
       elif [ "${solver#ode}" != "$solver" ]; then
           printf 'chemistryType { solver ode; }\nchemistry on;\ninitialChemicalTimeStep 1e-08;\n'
           printf 'odeCoeffs { solver seulex; absTol 1e-12; relTol 1e-6; }\n'
@@ -241,7 +261,11 @@ EOF
         { header dictionary reactionProperties; echo 'reactionModel laminar;'; } > "$c/constant/reactionProperties"
         { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
     else
-        { header dictionary combustionProperties; echo 'combustionModel laminar;'; } > "$c/constant/combustionProperties"
+        if [ "$solver" = ode14 ]; then
+            { header dictionary reactionProperties; echo 'reactionModel laminar;'; } > "$c/constant/reactionProperties"
+        else
+            { header dictionary combustionProperties; echo 'combustionModel laminar;'; } > "$c/constant/combustionProperties"
+        fi
         { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
     fi
     if [[ "${6:-}" = radiation || "${6:-}" = of14greymean ]]; then
@@ -302,10 +326,13 @@ EOF
     } > "$c/0/U"
 }
 
-RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20 dac:ode-dac:2e-05:20 tdac:ode-tdac:2e-05:20 edc:EulerImplicit:3e-06:3:edc radiation:EulerImplicit:3e-06:3:radiation dachalf:ode-dac:2e-05:20:half of14:ode14:3e-06:3:of14 greymean14:ode14:3e-06:3:of14greymean ltsdac:ode-dac:3:3:lts"
+RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20 dac:ode-dac:2e-05:20 tdac:ode-tdac:2e-05:20 edc:EulerImplicit:3e-06:3:edc radiation:EulerImplicit:3e-06:3:radiation dachalf:ode-dac:2e-05:20:half of14:ode14:3e-06:3:of14 greymean14:ode14:3e-06:3:of14greymean ltsdac:ode-dac:3:3:lts seulex14:ode14:2e-05:20"
 
+# MAKE_REFERENCE=1 with OpenFOAM 13 sourced writes the runs other than
+# seulex14; with OpenFOAM 14 sourced and REF_RUNS=seulex14:ode14:2e-05:20,
+# that run.
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    for run in $RUNS; do
+    for run in ${REF_RUNS:-${RUNS% seulex14:*}}; do
         IFS=: read -r name solver end steps mode <<< "$run"
         # MAKE_ONLY=<name>: rewrite that run's reference only.
         [ -n "${MAKE_ONLY:-}" ] && [ "$MAKE_ONLY" != "$name" ] && continue
@@ -398,6 +425,25 @@ if python3 "$FIELDS" "$WORK/control/2e-05" "$r" "$ODE_TOL" $NAMES > "$WORK/contr
     echo "must-fail control PASSED: the comparison cannot see the reaction temperature limits"; fail=1
 else
     echo "PASS must-fail control (no reaction-level Thigh)"
+fi
+
+# OpenFOAM 14 forms: the same case read as OpenFOAM 13 (banner 13, with
+# chemistryType and odeCoeffs) must not match OpenFOAM 14's results.
+r=$(reference seulex14 2e-05)
+BANNER=13 setUp "$WORK/control14" ode14 2e-05 20
+sed -i 's/^initialChemicalTimeStep.*/chemistryType { solver ode; }\nchemistry on;\ninitialChemicalTimeStep 1e-08;/; s/^ode {/odeCoeffs {/' \
+    "$WORK/control14/constant/chemistryProperties"
+sed 's/reactionProperties/combustionProperties/; s/^reactionModel/combustionModel/' "$WORK/control14/constant/reactionProperties" \
+    > "$WORK/control14/constant/combustionProperties"
+rm -f "$WORK/control14/constant/reactionProperties"
+grep -q "Version:  13" "$WORK/control14/system/controlDict" || { echo "control14 edit failed"; exit 1; }
+runVela "$WORK/control14"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/control14/2e-05" "$r" "$ODE_TOL" $NAMES > "$WORK/control14/compare.log" 2>&1; then
+    cat "$WORK/control14/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see OpenFOAM 14's seulex and Kc forms"; fail=1
+else
+    echo "PASS must-fail control (seulex14 run with OpenFOAM 13's forms)"
 fi
 
 [ "$fail" = 0 ] && echo "== foundation chemistry (OpenFOAM 13 chemistryModel) validation: PASS" ||

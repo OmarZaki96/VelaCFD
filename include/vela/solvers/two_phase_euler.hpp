@@ -221,6 +221,9 @@ public:
         Array<Vec3> DDtU;
         // Old-time levels (cells, and boundary faces where needed).
         Array<scalar> alpha0, alpha0B, rho0, rho0B, K0, phi0;
+        // OpenFOAM 13: the old level's patch values are taken at the first
+        // phase-fraction solution (OpenFOAM creates the old level there).
+        bool alpha0Lazy = false;
         // OpenFOAM 13 with MRF zones: Sf . Uf (MovingPhaseModel::correctUf), and at the step start.
         Array<scalar> of13PhiUf, of13PhiUf0;
         // OpenFOAM 13 on a moving mesh: the face velocity Uf.<phase> (its
@@ -635,15 +638,22 @@ public:
     // (Df snGrad(alpha_k/max(alpha_a + alpha_b, residualAlpha_k)) magSf) of
     // every pair to the phases' explicit force fluxes Fg (faces).
     void of13ForceFluxes(std::vector<Array<scalar>>& Fg);
+    // faceMomentum: the blended lift (3) or wall lubrication (4) face force
+    // flux of a pair (on its first phase).
+    void of13FaceForce(int model, const MPair& pr, Array<scalar>& Ff);
     // The blended turbulent dispersion D of a pair (OpenFOAM 13 models;
     // zero on the boundary faces where either phase's flux is fixed).
     void of13TurbulentDispersion(const MPair& pr, fv::volScalarField& D);
+    void of13PairForce(int model, const MPair& pr, fv::volVectorField& F, std::vector<Vec3>* procF = nullptr,
+                       bool* pinF = nullptr);
+    // OpenFOAM 13/14 phaseForces: each force summed over the phase's pairs.
+    void of13PhaseForceFields(int p, std::vector<io::FieldData>& out);
     void of13TurbulenceStabilisation(int i, fv::fvScalarMatrix& eqn) const;
     void stepOf13(bool finalIter, const io::Dictionary* pimple);
     const io::Dictionary* of13Pimple() const;
     // The region's Courant numbers (OpenFOAM 13 correctCoNum; printed).
     void of13RegionCourant(scalar& mean, scalar& co) const { courant(mean, co); }
-    void of13SolveAlphas();
+    void of13SolveAlphas(bool finalIter);
     // OpenFOAM 13 multiphaseEuler on a moving mesh (two_phase_euler_of13_motion.cpp):
     // moveMesh and motionCorrector of the first outer corrector (divU0, the
     // move, the phases' moving walls, phaseSystem::correctPhi), the face
@@ -850,7 +860,8 @@ public:
     std::vector<Of13PhaseChange> of13Pc_;
     // The DUDt matrices' A and H of a phase (fvm::ddt(U) + fvm::div(phi, U)
     // - fvm::Sp(div(phi), U)), cells and boundary faces.
-    void of13DUDt(int i, fv::volScalarField& A, fv::volVectorField& H) const;
+    // ddt false: UgradU only (faceMomentum virtual mass).
+    void of13DUDt(int i, fv::volScalarField& A, fv::volVectorField& H, bool ddt = true) const;
     // IATE: the kappai equation and the diameter (fluid.correct()).
     void correctIATE(int i, bool finalIter);
     void correctIATEReacting(int i, bool finalIter);
@@ -1231,6 +1242,7 @@ public:
     // interfacialGrowthSizeGroup (q = 2) of size group i: the source and
     // internal coefficients of f_i's equation (kappa: of kappa_i's, with
     // ParkRogakSurfaceAreaVolumeRatio values), from the current f.
+public:  // holds extended __device__ lambdas (nvcc needs public access)
     void popBal13GrowthCoeffs(const PopBal13::PcSource& q, std::size_t i, const Array<scalar>& S, bool kappa,
                               Array<scalar>& sc, Array<scalar>& ic) const;
     bool popBal13PcRate(const PopBal13::PcSource& q, int p, Array<scalar>& S) const;
@@ -1551,6 +1563,8 @@ private:
     // with the per-patch flags they were built from.
     std::vector<char> of13AlphaFixedSig_, of13UFixedSig_;
     std::vector<Array<scalar>> of13FixedB_, of13UFixed_;
+    // OpenFOAM 14: per phase, 1 on boundary faces where its flux is fixed at 0.
+    std::vector<Array<scalar>> of14ZeroFluxB_;
     Array<scalar> of13AllFixedB_;
     bool of13MulesCorr_ = false, of13Clip_ = true, of13DragCorrection_ = false, of13VmDdtCorrection_ = false;
     // OpenFOAM 13: the first step's old U boundary values are the evaluated ones.

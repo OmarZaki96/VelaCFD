@@ -16,6 +16,9 @@
 #   cellPoint  the same lines with interpolationScheme cellPoint, whose
 #              point values on processor patches sum the weights and
 #              values of every processor holding the point.
+# Both also hold a lineUniform set of 25 points along the other diagonal:
+# its middle point is the corner shared by all four processors, which
+# starts its track on the lowest-numbered processor holding it.
 # Each track is carried across processor patches, the samples stay on the
 # processor that made them and the master writes them sorted by segment and
 # distance. The .xy files must hold the same header, rows and blank lines,
@@ -38,7 +41,12 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/of13SetsDecomposed"
 TOL=${VELA_OF13_SETS_PAR_TOL:-1e-9}
 END=0.02
-FILES="cell/0/diagonal.xy cell/0/across.xy cell/$END/diagonal.xy cell/$END/across.xy cellPoint/0/diagonal.xy cellPoint/0/across.xy cellPoint/$END/diagonal.xy cellPoint/$END/across.xy"
+FILES=""
+for fo in cell cellPoint; do
+    for t in 0 $END; do
+        for s in diagonal across points; do FILES="$FILES $fo/$t/$s.xy"; done
+    done
+done
 
 header() {  # class object
     echo "FoamFile { format ascii; class $1; object $2; }"
@@ -78,6 +86,7 @@ functions
         {
             diagonal { type lineCell; axis distance; start (0.0011 0.0007 0.005); end (0.0987 0.0721 0.005); }
             across { type lineFace; axis x; start (0.0003 0.0634 0.005); end (0.0996 0.0634 0.005); }
+            points { type lineUniform; axis distance; start (0.098 0.002 0.005); end (0.002 0.098 0.005); nPoints 25; }
         }
     }
     cellPoint

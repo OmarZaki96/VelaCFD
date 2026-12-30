@@ -172,6 +172,9 @@ struct ChemistrySettings {
     bool of13 = false;
     scalar minKc = scalar(1e-6);  // the least equilibrium constant of a reversible reaction (v2412: VSMALL)
     bool exactJacobian = false;
+    // OpenFOAM 14's chemistry (no chemistryType; the ode solver dictionary
+    // `ode`): OpenFOAM 13's model with OpenFOAM 14's seulex and Kc forms.
+    bool of14 = false;
 };
 
 // Reads constant/chemistryProperties and combustionProperties; refuses

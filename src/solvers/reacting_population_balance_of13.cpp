@@ -2066,7 +2066,7 @@ void TwoPhaseEulerSolver::popBal13PhaseChangeSources() {
                         const io::Entry* ke = ks ? ks->findEntry(pc.name) : nullptr;
                         if (!ke || !ke->isDict())
                             throw std::runtime_error(kw + ": no source condition for fvModel " + pc.name);
-                        const std::string kt = ke->dict().get<std::string>("type");
+                        const std::string kt = of13SourceType(ke->dict().get<std::string>("type"));
                         if (kt != "ParkRogakSurfaceAreaVolumeRatio" && kt != "interfacialGrowthSurfaceAreaVolumeRatio")
                             io::refuse("populationBalance", kw + ": type " + kt +
                                                                 " with interfacialGrowthSizeGroup is not implemented "
@@ -2121,7 +2121,7 @@ void TwoPhaseEulerSolver::popBal13PhaseChangeSources() {
                     const io::Entry* ke = ks ? ks->findEntry(pc.name) : nullptr;
                     if (!ke || !ke->isDict())
                         throw std::runtime_error(kw + ": no source condition for fvModel " + pc.name);
-                    const std::string kt = ke->dict().get<std::string>("type");
+                    const std::string kt = of13SourceType(ke->dict().get<std::string>("type"));
                     if (kt != "uniformFixedValueSurfaceAreaVolumeRatio")
                         io::refuse(
                             "populationBalance",

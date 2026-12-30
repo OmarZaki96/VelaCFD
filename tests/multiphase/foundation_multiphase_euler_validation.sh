@@ -162,7 +162,8 @@ COMPARE_BED="alpha.particles alpha.air U.particles U.air p_rgh T.particles@300 T
 END_BED=0.0006
 PSD_FILES="f0.air f1.air f2.air f3.air f4.air f5.air"
 STORE_PB="alpha.air U.air U.water p_rgh d.air f1.air f2.air f3.air f4.air f5.air k.water epsilon.water"
-STORE_PB2="alpha.air1 alpha.air2 U.air1 U.air2 U.water p_rgh d.air1 d.air2 f1.air1 f2.air1 f3.air2 f4.air2 k.air1 k.air2 k.water epsilon.water"
+STORE_UF="Uf.air Uf.water Uf.oil Uf.mercury"
+STORE_PB2="alpha.air1 alpha.air2 U.air1 U.air2 U.water p_rgh d.air1 d.air2 f1.air1 f2.air1 f3.air2 f4.air2 k.air1 k.air2 k.water epsilon.water dragForce.water liftForce.water virtualMassForce.water"
 END_PB2=0.015
 STORE_IATE="alpha.air U.air U.water p_rgh kappai.air d.air k.water epsilon.water k.air"
 COMPARE_IATE="alpha.air U.air U.water p_rgh kappai.air d.air k.water epsilon.water k.air"
@@ -637,6 +638,22 @@ writeCaseMRFslip() {  # dir: mrf with the rotor walls slipping in the rotating f
     grep -q "MRFslip" "$c/0/U.water" || { echo "case edit failed (mrfslip)"; exit 1; }
 }
 
+writeCaseMulesCorr() {  # dir: fourPhase with the semi-implicit MULESCorr alpha algorithm
+    local c=$1
+    writeCase4 "$c"
+    python3 - "$c/system/fvSolution" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+a = '"alpha.*" { nCorrectors 1; nSubCycles 3; }'
+assert a in s, p
+s = s.replace(a, '"alpha.*" { nCorrectors 3; nSubCycles 3; MULESCorr yes; MULESCorrRelax 0.5;'
+              ' MULES { nIter 1; globalBounds yes; } solver smoothSolver; smoother symGaussSeidel;'
+              ' tolerance 1e-15; relTol 0; minIter 6; }')
+open(p, "w").write(s)
+PYEOF
+}
+
 writeCaseSST() {  # dir
     local c=$1
     writeCase "$c"
@@ -1072,6 +1089,52 @@ print("nonuniform List<scalar> 120 (" + " ".join(v) + ")")')
     } > "$c/0/p_rgh"
 }
 
+STORE_BED14="$STORE_BED alphaRhoPhi.particles alphaRhoPhi.air alpha.map UMean.air UPrime2Mean.air pMean pPrime2Mean"
+writeCaseBed14() {  # dir [banner version]: the bed as an OpenFOAM 14 case, with a phaseMap function object
+    writeCaseBed "$1"; banner14 "$1" "${2:-14}"
+    { header dictionary functions
+      echo 'phaseMap { type phaseMap; libs ("libmultiphaseEulerFunctionObjects.so"); writeControl writeTime; }'
+      # OpenFOAM 13/14 name the averages of U.air UMean.air, UPrime2Mean.air (p: pMean, pPrime2Mean).
+      echo 'average { type fieldAverage; libs ("libfieldFunctionObjects.so"); mean yes; prime2Mean yes; fields (U.air p); writeControl writeTime; }'
+    } > "$1/system/functions"
+}
+
+writeCasePB14() {  # dir: pb in OpenFOAM 14's population balance layout (uniform
+    # sphericalDiameters, one coalescence and one breakup model by name)
+    local c=$1
+    writeCasePB "$c"; banner14 "$c"
+    python3 - "$c" <<'PYEOF'
+import sys
+p = sys.argv[1] + "/constant/phaseProperties"
+s = open(p).read()
+i = s.index("    diameterModel velocityGroup;"); j = s.index("    residualAlpha", i)
+s = s[:i] + ("    diameterModel\n    {\n        type populationBalance;\n        populationBalance bubbles;\n"
+             "        nGroups 6;\n    }\n") + s[j:]
+assert "populationBalances (bubbles);\n" in s
+s = s.replace("populationBalances (bubbles);\n", "")
+i = s.index("populationBalanceCoeffs\n{"); j = s.index("\n}\n", s.index("breakupModels", i)) + 3
+s = s[:i] + ("bubbles\n{\n    continuousPhase water;\n"
+             "    sphericalDiameters { type uniform; min 1e-3; max 3.5e-3; }\n"
+             "    shapeModel spherical;\n    coalescenceModel AdachiStuartFokkink;\n"
+             "    breakupModel\n    {\n        type Kusters;\n        daughterSizeDistributionModel Laakkonen;\n"
+             "        C4 2;\n        B 1e-8;\n        dP 2.5e-7;\n        Df 2.4;\n    }\n}\n") + s[j:]
+open(p, "w").write(s)
+PYEOF
+}
+
+banner14() {  # dir: an OpenFOAM 14 banner on the controlDict (Vela then takes 14's forms)
+    local d=$1/system/controlDict t
+    t=$(cat "$d")
+    { printf '%s\n' '/*--------------------------------*- C++ -*----------------------------------*\' \
+        '  =========                 |' \
+        '  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox' \
+        '   \\    /   O peration     | Website:  https://openfoam.org' \
+        "    \\\\  /    A nd           | Version:  ${2:-14}" \
+        '     \\/     M anipulation  |' \
+        '\*---------------------------------------------------------------------------*/'
+      printf '%s\n' "$t"; } > "$d"
+}
+
 writeCaseKT() {  # dir
     local c=$1
     writeCaseBed "$c"
@@ -1351,6 +1414,10 @@ for f in sorted(os.listdir(c + "/0")):
 PYEOF
     sed -i "s/endTime $END_TIME;/endTime $END_PB2;/; s/writeInterval 4;/writeInterval 3;/" "$c/system/controlDict"
     grep -q "endTime $END_PB2;" "$c/system/controlDict" || { echo "case edit failed (pbTwo)"; exit 1; }
+    # The water is in two pairs: OpenFOAM 13's phaseForces sums each force over them.
+    { header dictionary functions
+      echo 'phaseForces { type phaseForces; libs ("libmultiphaseEulerFunctionObjects.so"); phase water; writeControl writeTime; }'
+    } > "$c/system/functions"
 }
 
 writeCaseFace() {  # dir
@@ -1360,6 +1427,19 @@ writeCaseFace() {  # dir
     grep -q "faceMomentum yes;" "$c/system/fvSolution" || { echo "case edit failed (face)"; exit 1; }
 }
 
+if [ "${MAKE_REFERENCE14:-}" = 1 ]; then
+    # OpenFOAM 14 sourced: the bed with an OpenFOAM 14 banner.
+    c=$WORK/caseBed14
+    rm -rf "${c:?}"; writeCaseBed14 "$c"; mkdir -p "$REF/bed14"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (bed14)"; exit 1; }
+    for f in $STORE_BED14; do gzip -9 -n -c "$c/$END_BED/$f" > "$REF/bed14/$f.gz"; done
+    c=$WORK/casePB14
+    rm -rf "${c:?}"; writeCasePB14 "$c"; mkdir -p "$REF/pb14"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (pb14)"; exit 1; }
+    for f in $STORE_PB; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/pb14/$f.gz"; done
+    echo "OpenFOAM 14 reference written to $REF/bed14 ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
     c=$WORK/case
@@ -1370,10 +1450,14 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCase4 "$c"; addPhaseMap "$c"; mkdir -p "$REF/fourPhase"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (fourPhase)"; exit 1; }
     for f in $STORE4 alpha.map; do gzip -9 -n -c "$c/$END4/$f" > "$REF/fourPhase/$f.gz"; done
+    c=$WORK/caseMulesCorr
+    rm -rf "${c:?}"; writeCaseMulesCorr "$c"; mkdir -p "$REF/mulesCorr"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (mulesCorr)"; exit 1; }
+    for f in $STORE4; do gzip -9 -n -c "$c/$END4/$f" > "$REF/mulesCorr/$f.gz"; done
     c=$WORK/caseMRF
     rm -rf "${c:?}"; writeCaseMRF "$c"; mkdir -p "$REF/mrf"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (mrf)"; exit 1; }
-    for f in $STORE4; do gzip -9 -n -c "$c/$END4/$f" > "$REF/mrf/$f.gz"; done
+    for f in $STORE4 $STORE_UF; do gzip -9 -n -c "$c/$END4/$f" > "$REF/mrf/$f.gz"; done
     c=$WORK/caseMRFslip
     rm -rf "${c:?}"; writeCaseMRFslip "$c"; mkdir -p "$REF/mrfslip"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (mrfslip)"; exit 1; }
@@ -1536,10 +1620,35 @@ else
     echo "PASS must-fail control (air-water sigma +1%)"
 fi
 
+# mulesCorr: fourPhase with MULESCorr (implicit upwind predictor, limited
+# corrections relaxed by MULESCorrRelax).
+refMc=$WORK/refMulesCorr
+rm -rf "${refMc:?}"; mkdir -p "$refMc"
+for f in $STORE4; do gunzip -c "$REF/mulesCorr/$f.gz" > "$refMc/$f"; done
+cMc=$WORK/caseMulesCorr
+rm -rf "${cMc:?}"; writeCaseMulesCorr "$cMc"
+(cd "$cMc" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (mulesCorr)"; exit 1; }
+(cd "$cMc" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (mulesCorr)"; tail -20 "$cMc/log.vela"; exit 1; }
+compareMc() {  # dir
+    python3 "$FIELDS" "$1/$END4" "$refMc" "$TOL" $STORE4
+}
+if compareMc "$cMc"; then echo "PASS mulesCorr"; else echo "FAIL mulesCorr"; fail=1; fi
+ctlMc=$WORK/controlMulesCorr
+rm -rf "${ctlMc:?}"; cp -r "$cMc" "$ctlMc"; rm -rf "${ctlMc:?}/$END4"
+sed -i 's/MULESCorrRelax 0.5;/MULESCorrRelax 0.6;/' "$ctlMc/system/fvSolution"
+grep -q "MULESCorrRelax 0.6" "$ctlMc/system/fvSolution" || { echo "control edit failed (mulesCorr)"; exit 1; }
+(cd "$ctlMc" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the mulesCorr control"; exit 1; }
+if compareMc "$ctlMc" > "$ctlMc/compare.log" 2>&1; then
+    cat "$ctlMc/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the relaxation"; fail=1
+else
+    echo "PASS must-fail control (MULESCorrRelax 0.6)"
+fi
+
 # mrf.
 refM=$WORK/refMRF
 rm -rf "${refM:?}"; mkdir -p "$refM"
-for f in $STORE4; do gunzip -c "$REF/mrf/$f.gz" > "$refM/$f"; done
+for f in $STORE4 $STORE_UF; do gunzip -c "$REF/mrf/$f.gz" > "$refM/$f"; done
 cM=$WORK/caseMRF
 rm -rf "${cM:?}"; writeCaseMRF "$cM"
 (cd "$cM" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (mrf)"; exit 1; }
@@ -1547,8 +1656,8 @@ rm -rf "${cM:?}"; writeCaseMRF "$cM"
 if grep -q "\[approximated\]" "$cM/log.vela"; then
     echo "FAIL: mrf ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$cM/log.vela" | head -3; exit 1
 fi
-compareM() {  # dir
-    python3 "$FIELDS" "$1/$END4" "$refM" "$TOL" $STORE4
+compareM() {  # dir (with MRF zones OpenFOAM 13 also writes each phase's Uf)
+    python3 "$FIELDS" "$1/$END4" "$refM" "$TOL" $STORE4 $STORE_UF
 }
 if compareM "$cM"; then echo "PASS mrf"; else echo "FAIL mrf"; fail=1; fi
 ctlM=$WORK/controlMRF
@@ -1913,6 +2022,82 @@ else
     echo "PASS must-fail control (bed g0 1010)"
 fi
 
+# bedPar: the bed decomposed in two (simple 1 2 1, across the stationary
+# particles), run with mpirun -parallel, reconstructed, against the same
+# OpenFOAM 13 reference. The processor faces read the void fraction of the
+# neighbour's cells (phi/upwind(alphaVoid)). Skipped without mpirun or an
+# MPI build.
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+if ! command -v mpirun > /dev/null; then
+    echo "== bedPar: SKIPPED (mpirun not found)"
+elif "$BUILD/vela" -parallel -case "$WORK/none" 2>&1 | grep -q "unsupported \[parallel\]"; then
+    echo "== bedPar: SKIPPED (VelaCFD built without MPI)"
+else
+    cBP=$WORK/caseBedPar
+    rm -rf "${cBP:?}"; cp -r "$cB" "$cBP"; rm -rf "${cBP:?}/$END_BED"
+    cat > "$cBP/system/decomposeParDict" <<'EOF'
+FoamFile { format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains 2;
+method simple;
+simpleCoeffs { n (1 2 1); }
+EOF
+    (cd "$cBP" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1) || { echo "vela decomposePar failed (bedPar)"; exit 1; }
+    (cd "$cBP" && OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null) ||
+        { echo "vela -parallel failed (bedPar)"; tail -20 "$cBP/log.vela"; exit 1; }
+    (cd "$cBP" && "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) || { echo "vela reconstructPar failed (bedPar)"; exit 1; }
+    if compareB "$cBP"; then echo "PASS bedPar"; else echo "FAIL bedPar"; fail=1; fi
+fi
+
+# bed14: the bed as an OpenFOAM 14 case. OpenFOAM 14 holds the particles'
+# phase flux at zero on their still (fixedValue 0) inlet and outlet and on
+# the walls, and MULES::limitSum counts those faces as fixed. The fractions
+# are compared to 1e-12: OpenFOAM 13's forms differ from 14 by about 2e-11.
+# Must-fail control: the same case with an OpenFOAM 13 banner.
+refB14=$WORK/refBed14
+rm -rf "${refB14:?}"; mkdir -p "$refB14"
+for f in $STORE_BED14; do gunzip -c "$REF/bed14/$f.gz" > "$refB14/$f"; done
+cB14=$WORK/caseBed14
+rm -rf "${cB14:?}"; writeCaseBed14 "$cB14"
+(cd "$cB14" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (bed14)"; exit 1; }
+(cd "$cB14" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (bed14)"; tail -20 "$cB14/log.vela"; exit 1; }
+if grep "\[approximated\]" "$cB14/log.vela" | grep -vq "OpenFOAM 14 case is run with OpenFOAM 13"; then
+    echo "FAIL: bed14 ran approximated"; grep "approximated" "$cB14/log.vela" | head -3; exit 1
+fi
+compareB14() {  # dir
+    python3 "$FIELDS" "$1/$END_BED" "$refB14" "$TOL" $COMPARE_BED &&
+        python3 "$FIELDS" "$1/$END_BED" "$refB14" 1e-12 alpha.particles alpha.air
+}
+if compareB14 "$cB14" && python3 "$FIELDS" "$cB14/$END_BED" "$refB14" "$TOL" alphaRhoPhi.particles alphaRhoPhi.air alpha.map UMean.air UPrime2Mean.air pMean pPrime2Mean; then
+    echo "PASS bed14"
+else
+    echo "FAIL bed14"; fail=1
+fi
+# The written alphaRhoPhi and alpha.map files: OpenFOAM 14's boundary types
+# (zeroFixedValue where the particles' flux is held at zero) and layout.
+layout14() {  # file
+    sed -n '/^boundaryField/,$p' "$1" | sed -E 's/[-+]?[0-9]+(\.[0-9]*)?([eE][-+]?[0-9]+)?/N/g'
+}
+for f in alphaRhoPhi.particles alphaRhoPhi.air alpha.map; do
+    if diff <(layout14 "$cB14/$END_BED/$f") <(layout14 "$refB14/$f") > /dev/null; then
+        echo "PASS bed14 $f boundary layout"
+    else
+        echo "FAIL bed14 $f boundary layout"; diff <(layout14 "$cB14/$END_BED/$f") <(layout14 "$refB14/$f") | head -10; fail=1
+    fi
+done
+ctlB14=$WORK/controlBed14
+rm -rf "${ctlB14:?}"; writeCaseBed14 "$ctlB14" 13
+(cd "$ctlB14" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" -strict > log.vela 2>&1) ||
+    { echo "vela failed for the bed14 control"; exit 1; }
+if compareB14 "$ctlB14" > "$ctlB14/compare.log" 2>&1; then
+    cat "$ctlB14/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see OpenFOAM 14's fixed phase fluxes"; fail=1
+else
+    echo "PASS must-fail control (bed14 run with OpenFOAM 13 forms)"
+fi
+
 # kt.
 refT=$WORK/refKT
 rm -rf "${refT:?}"; mkdir -p "$refT"
@@ -2100,6 +2285,31 @@ if comparePSD "$ctlPSD" "." > /dev/null 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the distribution"; fail=1
 else
     echo "PASS must-fail control (psd probability 0.4 -> 0.41)"
+fi
+
+# pb14: the pb case in OpenFOAM 14's population balance layout, which Vela
+# reads into OpenFOAM 13's (the numerics did not change).
+refPB14=$WORK/refPB14
+rm -rf "${refPB14:?}"; mkdir -p "$refPB14"
+for f in $STORE_PB; do gunzip -c "$REF/pb14/$f.gz" > "$refPB14/$f"; done
+cPB14=$WORK/casePB14
+rm -rf "${cPB14:?}"; writeCasePB14 "$cPB14"
+(cd "$cPB14" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (pb14)"; exit 1; }
+(cd "$cPB14" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (pb14)"; tail -20 "$cPB14/log.vela"; exit 1; }
+if grep "\\[approximated\\]" "$cPB14/log.vela" | grep -qv "OpenFOAM 14 case is run with OpenFOAM 13"; then
+    echo "FAIL: pb14 ran approximated"; grep "approximated" "$cPB14/log.vela" | head -3; exit 1
+fi
+if python3 "$FIELDS" "$cPB14/$END_TIME" "$refPB14" "$TOL" $STORE_PB; then echo "PASS pb14"; else echo "FAIL pb14"; fail=1; fi
+ctlPB14=$WORK/controlPB14
+rm -rf "${ctlPB14:?}"; cp -r "$cPB14" "$ctlPB14"; rm -rf "${ctlPB14:?}/$END_TIME"
+sed -i 's/max 3.5e-3;/max 3.6e-3;/' "$ctlPB14/constant/phaseProperties"
+grep -q "max 3.6e-3;" "$ctlPB14/constant/phaseProperties" || { echo "control edit failed (pb14)"; exit 1; }
+(cd "$ctlPB14" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the pb14 control"; exit 1; }
+if python3 "$FIELDS" "$ctlPB14/$END_TIME" "$refPB14" "$TOL" $STORE_PB > "$ctlPB14/compare.log" 2>&1; then
+    cat "$ctlPB14/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the size groups"; fail=1
+else
+    echo "PASS must-fail control (pb14 largest diameter 3.5e-3 -> 3.6e-3)"
 fi
 
 # pbLehr: LehrMilliesMewes coalescence and binary breakup.

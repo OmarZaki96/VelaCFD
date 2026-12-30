@@ -534,32 +534,53 @@ void move(const SetTrack& td, SetParticle& sp) {
 }
 
 // points::calcSamples (ordered): track from point to point.
-void pointSamples(const SampleMesh& sm, const std::vector<Vec3>& pts, Samples& out) {
+void cloudMove(const SetTrack& td, const std::vector<parallel::ProcessorPatch>& pp, SetParticle& sp, bool& have);
+
+// points::calcSamples: each point not yet sampled starts a track on the
+// lowest-numbered processor whose mesh holds it; the track runs through the
+// following points (across processor patches in decomposed runs) and the
+// global sample count says where the next track starts. With pp the call is
+// collective over the processors; without it, it samples this mesh alone
+// (streamlines seeds on the reconstructed mesh, one processor only).
+void pointSamples(const SampleMesh& sm, const std::vector<Vec3>& pts, Samples& out,
+                  const std::vector<parallel::ProcessorPatch>* pp = nullptr) {
+    const bool par = pp && parallel::nRanks() > 1;
+    const int me = par ? parallel::myRank() : 0, nProcs = par ? parallel::nRanks() : 1;
     label segi = 0;
     std::size_t pointi = 0, pointi0 = static_cast<std::size_t>(-1);
     double distance = 0;
+    long long samplei = 0;
     while (pointi < pts.size()) {
         if (pointi0 != static_cast<std::size_t>(-1)) {
             for (std::size_t j = pointi0; j < pointi; ++j) distance += mag(pts[j + 1] - pts[j]);
         }
         pointi0 = pointi;
         const label cell = sm.findCell(pts[pointi]);
-        if (cell == -1) {
+        int owner = cell != -1 ? me : nProcs;
+        if (par) owner = static_cast<int>(parallel::min(static_cast<scalar>(owner)));
+        if (owner == nProcs) {
             ++pointi;
             continue;
         }
         SetTrack td{sm, pts, true, false, false, out};
         SetParticle sp;
-        sp.p = makeParticle(sm.v, *sm.tm, pts[pointi], cell);
-        sp.seti = pointi;
-        sp.setF = 1;
-        sp.distance = distance;
-        const std::size_t n0 = out.x.size();
-        store(td, sp);
-        move(td, sp);
+        bool have = owner == me;
+        if (have) {
+            sp.p = makeParticle(sm.v, *sm.tm, pts[pointi], cell);
+            sp.seti = pointi;
+            sp.setF = 1;
+            sp.distance = distance;
+            store(td, sp);
+        }
+        if (par)
+            cloudMove(td, *pp, sp, have);
+        else
+            move(td, sp);
         out.seg.resize(out.x.size(), segi);
         ++segi;
-        pointi += out.x.size() - n0;
+        const long long samplei0 = samplei;
+        samplei = par ? parallel::sum(static_cast<long long>(out.x.size())) : static_cast<long long>(out.x.size());
+        pointi += static_cast<std::size_t>(samplei - samplei0);
     }
 }
 
@@ -1015,32 +1036,34 @@ struct PointInterp13 {
 
 // symmetryPlanePolyPatch::n(): the average of the unit face normals
 // (face::area: half the sum of (p[i+1] - p[i]) ^ (average - p[i])).
+// A face's unit normal as OpenFOAM's face::area gives it (zero if degenerate).
+Vec3 unitFaceNormal13(const PolyMesh& m, label f) {
+    const label nv = m.faceSize(f);
+    const label* fv = m.face(f);
+    auto P = [&](label i) { return m.points[static_cast<std::size_t>(fv[i])]; };
+    Vec3 a;
+    if (nv == 3) {
+        a = scalar(1.0 / 2.0) * lg::crossOF(P(1) - P(0), P(2) - P(0));
+    } else {
+        Vec3 avg{};
+        for (label i = 0; i < nv; ++i) avg += P(i);
+        avg /= static_cast<scalar>(nv);
+        Vec3 sum{};
+        for (label i = 0; i < nv; ++i) sum += lg::crossOF(P(i == nv - 1 ? 0 : i + 1) - P(i), avg - P(i));
+        a = scalar(1.0 / 2.0) * sum;
+    }
+    const double mg = std::sqrt(lg::dotOF(a, a));
+    if (mg > 0)
+        a /= static_cast<scalar>(mg);
+    else
+        a = Vec3{};
+    return a;
+}
+
 Vec3 symmetryPlaneNormal(const SampleMesh& sm, const Patch& pp) {
     const PolyMesh& m = sm.mesh;
     Vec3 n{};
-    for (label k = 0; k < pp.size; ++k) {
-        const label f = pp.start + k;
-        const label nv = m.faceSize(f);
-        const label* fv = m.face(f);
-        auto P = [&](label i) { return m.points[static_cast<std::size_t>(fv[i])]; };
-        Vec3 a;
-        if (nv == 3) {
-            a = scalar(1.0 / 2.0) * lg::crossOF(P(1) - P(0), P(2) - P(0));
-        } else {
-            Vec3 avg{};
-            for (label i = 0; i < nv; ++i) avg += P(i);
-            avg /= static_cast<scalar>(nv);
-            Vec3 sum{};
-            for (label i = 0; i < nv; ++i) sum += lg::crossOF(P(i == nv - 1 ? 0 : i + 1) - P(i), avg - P(i));
-            a = scalar(1.0 / 2.0) * sum;
-        }
-        const double mg = std::sqrt(lg::dotOF(a, a));
-        if (mg > 0)
-            a /= static_cast<scalar>(mg);
-        else
-            a = Vec3{};
-        n += a;
-    }
+    for (label k = 0; k < pp.size; ++k) n += unitFaceNormal13(m, pp.start + k);
     n /= static_cast<scalar>(pp.size);
     return n;
 }
@@ -1106,11 +1129,13 @@ void constrainVectorPoints(const SampleMesh& sm, std::vector<std::vector<scalar>
         // A translational cyclic has no point constraint in OpenFOAM 13.
         const bool translational = pp.type == "cyclic" && pp.coupling.transform != "rotational";
         if (pp.type == "processor") continue;  // no point constraint (values summed with the neighbour's)
-        if (pp.type == "symmetry" || pp.type == "wedge" || (pp.type.rfind("cyclic", 0) == 0 && !translational) ||
+        if (pp.type == "symmetry" || (pp.type.rfind("cyclic", 0) == 0 && !translational) ||
             pp.type == "processorCyclic" || (pp.type == "symmetryPlane" && decomposedMesh))
             refuse("cellPoint sets of vector fields next to " + pp.type + " patches" +
                    (pp.type == "symmetryPlane" ? " in decomposed runs" : ""));
-        if (pp.type != "symmetryPlane") continue;
+        const bool wedge = pp.type == "wedge";
+        if (pp.type != "symmetryPlane" && !wedge) continue;
+        // symmetryPlane n() and wedge n(): the mean of the unit face normals.
         const Vec3 n = symmetryPlaneNormal(sm, pp);
         // Patch points in first-use order, and the edges used once.
         std::vector<label> pts;
@@ -1124,6 +1149,31 @@ void constrainVectorPoints(const SampleMesh& sm, std::vector<std::vector<scalar>
                 if (seen.insert(a).second) pts.push_back(a);
                 ++edges[{std::min(a, b), std::max(a, b)}];
             }
+        }
+        // wedgePointPatchField::evaluate: (I - nHat nHat) & v on every
+        // patch point, nHat the point normal of the patch's first point
+        // (its faces' unit normals summed, divided by the magnitude + vSmall).
+        Vec3 nHat{};
+        if (wedge) {
+            const label p0 = pts.front();
+            Vec3 sum{};
+            for (label k = 0; k < pp.size; ++k) {
+                const label f = pp.start + k;
+                const label nv = m.faceSize(f);
+                bool uses = false;
+                for (label i = 0; i < nv && !uses; ++i) uses = m.face(f)[i] == p0;
+                if (uses) sum += unitFaceNormal13(m, f);
+            }
+            nHat = sum / static_cast<scalar>(std::sqrt(lg::dotOF(sum, sum)) + 1e-300);
+        }
+        const double W[9] = {1 - double(nHat.x) * nHat.x, 0 - double(nHat.x) * nHat.y, 0 - double(nHat.x) * nHat.z,
+                             0 - double(nHat.y) * nHat.x, 1 - double(nHat.y) * nHat.y, 0 - double(nHat.y) * nHat.z,
+                             0 - double(nHat.z) * nHat.x, 0 - double(nHat.z) * nHat.y, 1 - double(nHat.z) * nHat.z};
+        if (wedge) {
+            // Wedge points take no corner constraint (pointConstraints
+            // leaves wedge and empty patches out).
+            for (label p : pts) transform(W, p);
+            continue;
         }
         for (label p : pts) {
             double x = c[0][static_cast<std::size_t>(p)], y = c[1][static_cast<std::size_t>(p)],
@@ -1635,7 +1685,6 @@ SetsOF13::SetsOF13(Host& host, std::string name, const io::Dictionary& dict)
         s.start = d.get<Vec3>("start");
         s.end = d.get<Vec3>("end");
         if (s.type == "lineUniform") s.nPoints = d.get<label>("nPoints");
-        if (s.type == "lineUniform" && parallel::nRanks() > 1) refuse("lineUniform sets in decomposed runs");
         if (s.type == "lineCellFace" && d.getOrDefault<bool>("storeBothProcFaces", false))
             refuse("storeBothProcFaces (decomposed runs only)");
         sets_.push_back(std::move(s));
@@ -1816,7 +1865,7 @@ void SetsOF13::write() {
                 const double t = static_cast<double>(i) / static_cast<double>(s.nPoints - 1);
                 pts.push_back(static_cast<scalar>(1 - t) * s.start + static_cast<scalar>(t) * s.end);
             }
-            pointSamples(sm, pts, smp);
+            pointSamples(sm, pts, smp, &procPatches);
             for (std::size_t i = 0; i < smp.x.size(); ++i) smp.dist[i] = mag(smp.x[i] - s.start);
         } else {
             lineSamples(sm, s.start, s.end, s.type != "lineCell", s.type != "lineFace", smp, procPatches);

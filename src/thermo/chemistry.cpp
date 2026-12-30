@@ -248,6 +248,7 @@ ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s
                                             ") is not supported yet");
         }
         s.of13 = io::foundationCompressibleForms();
+        s.of14 = true;  // OpenFOAM 14's seulex and Kc forms
         s.solver = "ode";
         return readChemistryProperties13(d, ch, s, true);
     }
@@ -806,6 +807,9 @@ struct MechView {
     // The least equilibrium constant a reversible reaction divides by: 1e-6
     // in v1912, VSMALL in v2412.
     scalar minKc = scalar(1e-6);
+    // OpenFOAM 14: reverse rates divide by Kc without OpenFOAM 13's rootSmall
+    // floor.
+    bool of14 = false;
 };
 
 VELA_HD inline scalar arrhenius(const ArrheniusCoeffs& k, scalar T) {
@@ -1521,6 +1525,9 @@ struct OdeParams {
     scalar absTol, relTol;
     int maxSteps;
     scalar safeScale, alphaInc, alphaDec, minScale, maxScale;
+    // OpenFOAM 14's seulex: the Jacobian-reuse denominator max(1, dy1) and
+    // errOld max(4 err, 1) (OpenFOAM 13: min(1, dy1 + small), min(4 err, 1)).
+    bool of14 = false;
 };
 
 struct StepState {
@@ -1676,7 +1683,7 @@ struct Seulex {
                 ode.derivatives(yTemp, dydx);
                 ode.each(N, [&](int i) { dy[i] = dydx[i] - dy[i] / dx; });
                 ode.backsub(a, N, piv, dy);
-                const scalar denom = minS(1, dy1 + Ode::kSmallC);
+                const scalar denom = P.of14 ? maxS(1, dy1) : minS(1, dy1 + Ode::kSmallC);
                 scalar dy2 = 0;
                 for (int i = 0; i < N; ++i) {
                     if (absS(dy[i]) > scale[i] * denom) {
@@ -1754,7 +1761,7 @@ struct Seulex {
                         dxNew = absS(dx) * f5;
                         break;
                     }
-                    errOld = minS(4 * err, 1);
+                    errOld = P.of14 ? maxS(4 * err, 1) : minS(4 * err, 1);
                     const scalar expo = scalar(1) / (k + 1);
                     const scalar facmin = std::pow(f3, expo);
                     scalar fac;
@@ -2228,7 +2235,8 @@ VELA_HD inline scalar krNonEq13(const MechView& m, const ReactionData& R, scalar
 VELA_HD inline scalar kr13(const MechView& m, const ReactionData& R, scalar kf, scalar T, SV c) {
     if (!R.reversible) return 0;
     if (R.nonEquilibrium) return krNonEq13(m, R, T, c, nullptr);
-    return kf / maxS(reactionKc13(m, R, T), k13RootSmall);
+    const scalar Kc = reactionKc13(m, R, T);
+    return kf / (m.of14 ? Kc : maxS(Kc, k13RootSmall));
 }
 
 // d(ln Kc)/dT of the reaction thermo (species::thermo::dKcdTbyKc).
@@ -2255,6 +2263,7 @@ VELA_HD inline scalar dkrdT13(const MechView& m, const ReactionData& R, scalar T
         krNonEq13(m, R, T, c, &d);
         return d;
     }
+    if (m.of14) return dkfdT / reactionKc13(m, R, T) - kr * dKcdTbyKc13(m, R, T);
     const scalar Kc = maxS(reactionKc13(m, R, T), k13RootSmall);
     return dkfdT / Kc - (Kc > k13RootSmall ? kr * dKcdTbyKc13(m, R, T) : scalar(0));
 }
@@ -2273,7 +2282,7 @@ VELA_HD inline scalar dwdc13(const MechView& m, const ReactionData& R, int j, sc
         if (R.nonEquilibrium)
             dkrdc = m.eff[R.effRev + j] * arrhenius13(R.kRev, T);
         else
-            dkrdc = dkfdc / maxS(reactionKc13(m, R, T), k13RootSmall);
+            dkrdc = dkfdc / (m.of14 ? reactionKc13(m, R, T) : maxS(reactionKc13(m, R, T), k13RootSmall));
     }
     return dkfdc * Cf - dkrdc * Cr;
 }
@@ -2919,7 +2928,9 @@ void Chemistry::solveFoundation(scalar deltaTUniform, const scalar* deltaTCells,
     if (dtMin_.size() != nc) dtMin_ = Array<scalar>(nc);
     const ChemistrySettings& s = settings_;
     const bool ode13 = s.solver == "ode";
-    const OdeParams P{0, s.absTol, s.relTol, s.maxSteps, s.safeScale, s.alphaInc, s.alphaDec, s.minScale, s.maxScale};
+    m.of14 = s.of14;
+    const OdeParams P{0,          s.absTol,   s.relTol,   s.maxSteps, s.safeScale,
+                      s.alphaInc, s.alphaDec, s.minScale, s.maxScale, s.of14};
     if (ode13) {
         int* failed = failed_.data();
         parallel_for(1, VELA_LAMBDA(label) { failed[0] = 0; });
@@ -3861,15 +3872,16 @@ void Chemistry::solveTdac13(scalar deltaTUniform, const std::vector<scalar>& del
     ++timeSteps_;
     const int n = nSpecie_, N = n + 2;
     const label nc = nCells_;
-    const MechView m{hostReactions_.data(),
-                     static_cast<int>(hostReactions_.size()),
-                     hostEfficiencies_.data(),
-                     hostSpecies_.data(),
-                     n,
-                     static_cast<scalar>(universalGasConstant()),
-                     nullptr,
-                     0,
-                     settings_.minKc};
+    MechView m{hostReactions_.data(),
+               static_cast<int>(hostReactions_.size()),
+               hostEfficiencies_.data(),
+               hostSpecies_.data(),
+               n,
+               static_cast<scalar>(universalGasConstant()),
+               nullptr,
+               0,
+               settings_.minKc};
+    m.of14 = settings_.of14;
     std::vector<std::vector<scalar>> Yv(static_cast<std::size_t>(n));
     for (int i = 0; i < n; ++i) Yv[i] = thermo_.Y(i).internal().toHost();
     const std::vector<scalar> T0 = thermo_.T().internal().toHost();
@@ -3878,7 +3890,8 @@ void Chemistry::solveTdac13(scalar deltaTUniform, const std::vector<scalar>& del
     std::vector<scalar> RR(static_cast<std::size_t>(n) * nc, 0);
     const ChemistrySettings& s = settings_;
     const bool ode = s.solver == "ode";
-    const OdeParams P{0, s.absTol, s.relTol, s.maxSteps, s.safeScale, s.alphaInc, s.alphaDec, s.minScale, s.maxScale};
+    const OdeParams P{0,          s.absTol,   s.relTol,   s.maxSteps, s.safeScale,
+                      s.alphaInc, s.alphaDec, s.minScale, s.maxScale, s.of14};
     // Work for the complete system.
     std::vector<scalar> w(
         static_cast<std::size_t>(4 * n + N + jacobian13Work(n) + 2 * N + N * N + dacWork(n) + tdacOdeWork13(n)), 0);
