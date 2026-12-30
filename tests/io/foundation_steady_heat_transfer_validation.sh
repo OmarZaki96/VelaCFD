@@ -605,7 +605,7 @@ runRoom() {  # dir
         "$BUILD/vela" -strict > log.vela 2>&1) || { tail -n 20 "$1"/log.*; exit 1; }
 }
 
-runBoard() {  # dir [sed-on-T]
+prepareBoard() {  # dir [sed-on-T]
     local r f
     for r in fluid baffle3D; do
         mkdir -p "$1/constant/$r/polyMesh"
@@ -616,6 +616,10 @@ runBoard() {  # dir [sed-on-T]
     if [ -n "${2:-}" ]; then
         sed -i "$2" "$1/0/fluid/T"
     fi
+}
+
+runBoard() {  # dir [sed-on-T]
+    prepareBoard "$@"
     (cd "$1" && "$BUILD/vela" -strict > log.vela 2>&1) || { tail -n 20 "$1/log.vela"; exit 1; }
 }
 
@@ -640,14 +644,15 @@ compareRoom() {  # dir
     python3 "$FIELDS" "$1/$END" "$WORK/reference/room" "$TOL" $ROOM_NAMES
 }
 
-compareBoard() {  # dir
+compareBoard() {  # dir [reference suffix]
+    local sfx=${2:-}
     # shellcheck disable=SC2086
-    python3 "$FIELDS" "$1/$END/fluid" "$WORK/reference/fluid" "$TOL" $FLUID_NAMES &&
-        python3 "$FIELDS" "$1/$END/baffle3D" "$WORK/reference/baffle3D" "$TOL" $SOLID_NAMES
+    python3 "$FIELDS" "$1/$END/fluid" "$WORK/reference/fluid$sfx" "$TOL" $FLUID_NAMES &&
+        python3 "$FIELDS" "$1/$END/baffle3D" "$WORK/reference/baffle3D$sfx" "$TOL" $SOLID_NAMES
 }
 
 rm -rf "$WORK/reference"
-for d in room fluid baffle3D air porous airPar porousPar; do
+for d in room fluid baffle3D air porous airPar porousPar fluidOuter2 baffle3DOuter2; do
     mkdir -p "$WORK/reference/$d"
     for f in "$REF/$d"/*.gz; do b=$(basename "$f" .gz); gunzip -c "$f" > "$WORK/reference/$d/$b"; done
 done
@@ -665,6 +670,19 @@ setUpExchanger "$WORK/exchanger"
 runExchanger "$WORK/exchanger"
 if compareExchanger "$WORK/exchanger"; then echo "PASS steady heat exchanger"; else echo "FAIL steady heat exchanger"; fail=1; fi
 
+# OpenFOAM 13's pimpleMultiRegionControl runs nOuterCorrectors outer
+# iterations in steady (SIMPLE-mode) cases too (Vela ran one before).
+setUpBoard "$WORK/outer2"
+sed -i 's/nOuterCorrectors 1;/nOuterCorrectors 2;/' "$WORK/outer2/system/fvSolution"
+grep -q "nOuterCorrectors 2;" "$WORK/outer2/system/fvSolution" || { echo "outer2 edit failed"; exit 1; }
+runBoard "$WORK/outer2"
+if compareBoard "$WORK/outer2" Outer2; then echo "PASS steady board, nOuterCorrectors 2"; else echo "FAIL steady board, nOuterCorrectors 2"; fail=1; fi
+if compareBoard "$WORK/outer2" > "$WORK/outer2/compare1.log" 2>&1; then
+    echo "must-fail control PASSED: one and two outer iterations look the same"; fail=1
+else
+    echo "PASS must-fail control (two outer iterations differ from one)"
+fi
+
 # Determinism: a second board run writes the same files.
 setUpBoard "$WORK/again"
 runBoard "$WORK/again"
@@ -674,6 +692,19 @@ for f in "$WORK"/board/$END/fluid/* "$WORK"/board/$END/baffle3D/*; do
     cmp -s "$f" "$WORK/again/${f#"$WORK"/board/}" || { echo "  differs between runs: ${f#"$WORK"/board/}"; same=0; }
 done
 if [ "$same" = 1 ]; then echo "PASS determinism (two runs identical)"; else echo "FAIL determinism"; fail=1; fi
+
+# Multi-region runs report keywords nothing read: a misspelt one in a
+# region's fvSolution stops a -strict run (before, it went unnoticed).
+setUpBoard "$WORK/typo"
+echo 'PIMPEL { nNonOrthogonalCorrectors 1; }' >> "$WORK/typo/system/fluid/fvSolution"
+prepareBoard "$WORK/typo"
+if (cd "$WORK/typo" && "$BUILD/vela" -strict > log.vela 2>&1); then
+    echo "must-fail control PASSED: a misspelt region keyword went unreported"; fail=1
+elif grep -q "unread.*system/fluid/fvSolution: PIMPEL" "$WORK/typo/log.vela"; then
+    echo "PASS must-fail control (a misspelt region keyword stops a -strict run)"
+else
+    tail -n 5 "$WORK/typo/log.vela"; echo "FAIL misspelt region keyword: not the expected notice"; fail=1
+fi
 
 setUpRoom "$WORK/control" 3.03e-03
 runRoom "$WORK/control"

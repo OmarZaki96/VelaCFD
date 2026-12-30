@@ -127,6 +127,9 @@ private:
         std::string file;
         Dictionary dict;
         std::vector<UnreadRule> rules;
+        // Earlier copies of the same file (a region's own Case, a rebuilt
+        // solver): what any copy read counts as read.
+        std::vector<Dictionary> earlier;
     };
     void scan(const Dictionary& d, const std::string& prefix, const Watched& w, UnreadLevel floor);
     std::string relative(const std::string& file) const;

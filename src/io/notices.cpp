@@ -140,6 +140,11 @@ void carryUsed(const Dictionary& from, const Dictionary& to) {
     for (const Entry* e : from.entries()) {
         if (!e->used()) continue;
         const Entry* t = to.findEntry(e->keyword(), false, false, false);
+        // Quoted (pattern) keywords such as "volIntegrate(...)" are kept as
+        // patterns: find them by their text.
+        if (!t)
+            for (const Entry* c : to.entries())
+                if (c->keyword() == e->keyword()) t = c;
         if (!t) continue;
         // A "$name;"-only entry stays so in the re-read copy.
         if (e->referencedOnly())
@@ -155,12 +160,13 @@ void Notices::watch(const Dictionary& d, const std::string& file, std::vector<Un
     for (auto& w : watched_) {
         if (w.file == file) {
             carryUsed(w.dict, d);
+            w.earlier.push_back(w.dict);
             w.dict = d;
             w.rules = std::move(rules);
             return;
         }
     }
-    watched_.push_back({file, d, std::move(rules)});
+    watched_.push_back({file, d, std::move(rules), {}});
 }
 
 void Notices::scan(const Dictionary& d, const std::string& prefix, const Watched& w, UnreadLevel floor) {
@@ -219,6 +225,7 @@ std::string parentOf(const std::string& path) {
 
 void Notices::scanUnread() {
     for (const auto& w : watched_) {
+        for (const Dictionary& e : w.earlier) carryUsed(e, w.dict);
         // The dictionary's own path is the prefix of its entries' paths
         // ("boundaryField" for field files), so rules see full paths.
         scan(w.dict, w.dict.path(), w, UnreadLevel::loud);
