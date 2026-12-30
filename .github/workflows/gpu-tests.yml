@@ -163,10 +163,10 @@ jobs:
           # and the pod setup on top), which caps the pod's cost.
           m=${GATE_MINUTES%.*}
           if [ "${m:-0}" -gt 0 ]; then
-            echo "job=$((m + 32))" >> "$GITHUB_OUTPUT"; echo "step=$((m + 20))" >> "$GITHUB_OUTPUT"
+            echo "job=$((m + 72))" >> "$GITHUB_OUTPUT"; echo "step=$((m + 20))" >> "$GITHUB_OUTPUT"
             echo "remote=$(((m + 18) * 60))" >> "$GITHUB_OUTPUT"; echo "deadline=$((m * 60))" >> "$GITHUB_OUTPUT"
           else
-            echo "job=70" >> "$GITHUB_OUTPUT"; echo "step=58" >> "$GITHUB_OUTPUT"
+            echo "job=110" >> "$GITHUB_OUTPUT"; echo "step=58" >> "$GITHUB_OUTPUT"
             echo "remote=3300" >> "$GITHUB_OUTPUT"; echo "deadline=" >> "$GITHUB_OUTPUT"
           fi
       - name: Install CMake
@@ -224,7 +224,7 @@ jobs:
     needs: build
     if: needs.build.outputs.ntests != '0'
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ fromJSON(needs.build.outputs.job_minutes || '70') }}
+    timeout-minutes: ${{ fromJSON(needs.build.outputs.job_minutes || '110') }}
     env:
       PACKET_API_KEY: ${{ secrets.PACKET_API_KEY }}
       RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
@@ -350,7 +350,9 @@ jobs:
             fi
             mkdir -p ~/.ssh
             ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/ci_key -C "$NAME"
-            if ! out=$($RP launch-any "$NAME" ~/.ssh/ci_key.pub "$want"); then
+            # Capacity comes and goes: try for up to 40 minutes (free runner time).
+            for i in $(seq 20); do out=$($RP launch-any "$NAME" ~/.ssh/ci_key.pub "$want") && break; out=""; sleep 120; done
+            if [ -z "$out" ]; then
               # Fails so "Re-run failed jobs" retries with this run's build (kept 3 days).
               echo "::error::No RunPod capacity for '$want' right now; nothing was rented. Re-run the failed jobs to retry with the same build."
               exit 1
@@ -375,7 +377,8 @@ jobs:
           ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/ci_key -C "$NAME"
           kid=$($PK sshkey-add "$NAME" ~/.ssh/ci_key.pub)
           echo "sshkey=$kid" >> "$GITHUB_OUTPUT"
-          if ! out=$($PK launch-any "$NAME" "$kid" "$want"); then
+          for i in $(seq 20); do out=$($PK launch-any "$NAME" "$kid" "$want") && break; out=""; sleep 120; done
+          if [ -z "$out" ]; then
             echo "::error::No GPU capacity for '$want' right now; nothing was rented. Re-run the failed jobs to retry with the same build."
             exit 1
           fi
