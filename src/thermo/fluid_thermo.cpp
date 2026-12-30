@@ -1130,21 +1130,24 @@ FluidThermo::FluidThermo(const fv::FvContext& ctx, const io::Case& c, const std:
 
 std::vector<io::FieldData> FluidThermo::readMassFractions(const io::Case& c, const std::string& startTime,
                                                           const ThermoSettings& s) {
-    // Each specie's file, else Ydefault (OpenFOAM basicMultiComponentMixture):
-    // from the start time, else constant, else 0 (a restart time holds only
-    // the species OpenFOAM wrote).
+    // Each specie's file, else Ydefault (OpenFOAM basicSpecieMixture). ESI
+    // looks for Ydefault in the start time, then constant/, then 0/, so a
+    // restart finds it although TDAC leaves inactive species and Ydefault
+    // unwritten; OpenFOAM 13/14 look in the start time only (and write
+    // Ydefault when it was used).
     std::vector<io::FieldData> Y;
-    std::string ydefTime;
-    for (const char* t : {startTime.c_str(), "constant", "0"})
-        if (ydefTime.empty() && c.hasField("Ydefault", t)) ydefTime = t;
+    std::string ydir;
+    for (const std::string& d : io::foundationDialect() ? std::vector<std::string>{startTime}
+                                                        : std::vector<std::string>{startTime, "constant", "0"})
+        if (ydir.empty() && c.hasField("Ydefault", d)) ydir = d;
     for (const std::string& n : s.species) {
         if (c.hasField(n, startTime)) {
             Y.push_back(c.readField(n, startTime));
         } else {
-            if (ydefTime.empty())
+            if (ydir.empty())
                 throw std::runtime_error("specie " + n + ": no field file " + startTime + "/" + n +
                                          " and no Ydefault to take it from");
-            io::FieldData d = c.readField("Ydefault", ydefTime);
+            io::FieldData d = c.readField("Ydefault", ydir);
             d.name = n;
             Y.push_back(std::move(d));
         }

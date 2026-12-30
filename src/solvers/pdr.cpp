@@ -8,6 +8,8 @@
 // models and the instabilityG, basicSubGridG and KTS XiG models, and the
 // SCOPE laminar flame speed.
 #include "vela/solvers/pdr.hpp"
+
+#include "vela/io/mesh_io.hpp"
 #include "vela/solvers/pimple_residual_control.hpp"
 
 #include <cmath>
@@ -179,9 +181,12 @@ T* sideW(fv::VolField<T>& f, bool cells) {
 template <class T>
 std::unique_ptr<fv::VolField<T>> PDRSolver::readObstacleField(const std::string& name) {
     // OpenFOAM reads them from the mesh's faces instance: constant/ when the
-    // mesh is there, else the start time.
+    // mesh is there, else the time directory PDRMesh -overwrite wrote the
+    // mesh to (0 in the tutorial; still 0 on a restart from a later time,
+    // which has no obstacle fields).
     log_ << "Reading field " << name << "\n\n";
-    const std::string dir = case_.hasField(name, "constant") ? "constant" : time_->timeName();
+    const std::string dir =
+        io::meshInstanceName(case_.dir(), io::meshInstanceDir(case_.dir(), "", time_->timeName()));
     const io::FieldData d = case_.readField(name, dir);
     return std::make_unique<fv::VolField<T>>(makeVolField<T>(*ctx_, d));
 }

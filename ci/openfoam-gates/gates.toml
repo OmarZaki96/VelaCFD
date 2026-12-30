@@ -1808,6 +1808,13 @@ script = "tests/heatTransfer/v2412_room_thick_ceiling_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412BaffleRestart"
+title = "OpenFOAM v2412 circuitBoardCooling restarted from VelaCFD's own output (3D thermal baffle heat source Q written and read back) against stored v2412 restart results"
+shard = "heat-a"
+script = "tests/heatTransfer/v2412_baffle_restart_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412HotRoomThermalShell"
 title = "OpenFOAM v2412 hotRoomWithThermalShell (finite-area thermal shell, faOptions heat flux sources), serial and on 2 processors, against stored v2412 results"
 shard = "heat-a"
