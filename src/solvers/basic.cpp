@@ -504,6 +504,7 @@ NonNewtonianIcoSolver::NonNewtonianIcoSolver(const std::string& caseDir, std::os
 
 NonNewtonianIcoSolver::NonNewtonianIcoSolver(const std::string& caseDir, std::ostream& log, const Setup& setup)
     : PimpleSolver(caseDir, log, setup) {
+    viscosityAtStepStart_ = true;
     // OpenFOAM's nonNewtonianIcoFoam reads no turbulence model.
     if (turbulenceProps_->simulationType != "laminar")
         io::refuse(turbulenceProps_->file, "nonNewtonianIcoFoam is laminar: simulationType " +

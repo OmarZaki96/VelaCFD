@@ -1,0 +1,1 @@
+- `nonNewtonianIcoFoam` writes the viscosity the time step used, as OpenFOAM does (it corrects `nu` before the momentum equation). Before, the written `nu` came from the end of the step: 73% off in the offsetCylinder tutorial; the flow itself was right.
