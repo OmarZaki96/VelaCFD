@@ -61,7 +61,7 @@ struct OptionsHost {
     const thermo::FluidThermo* thermo = nullptr;
     // OpenFOAM 13/14 solid regions solve e where VelaCFD solves h (Cp = Cv):
     // the name of VelaCFD's equation, which then also takes options on e.
-    std::string solidEnergyName;
+    std::string solidEnergyName = {};
     // Compressible solvers: the discretisation schemes and the turbulent
     // viscosity nut (null when laminar), for viscousDissipation.
     const FvSchemes* schemes = nullptr;
