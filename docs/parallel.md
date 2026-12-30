@@ -303,6 +303,21 @@ exchanges go through MPI. The log's `Exchanges:` line says which is used.
   case serially, or with `correctMeshPhi no`, where the decomposed run
   matches Vela's serial run to round-off), and couples together with split
   `cyclicAMI` pairs.
+- A decomposed OpenFOAM 13/14 refiner run keeps the whole refined mesh on
+  every process, since that refiner picks faces by their order in the
+  whole mesh. At each write every process puts its part of that order
+  beside its mesh (`velaCellAddressing`, `velaPointAddressing`,
+  `velaFaceAddressing` in `processorN/<time>/polyMesh`), so that a restart
+  rebuilds the same whole mesh and continues as a serial restart does.
+  Without those files (an older run, or a new `decomposePar`), the restart
+  rebuilds its own order and says so in a notice: it may then refine
+  differently next to the processor boundaries.
+- Overset in v2412 cases: v2412's own hole cutting depends on the
+  decomposition (inverseDistance on the v2412 floatingBody tutorial cuts
+  10852 holes on 2 processors against 8696 serially, so its decomposed run
+  departs from its serial run from the first step). Vela cuts the same
+  holes as a serial run on any decomposition and so matches v2412's
+  serial run, not its decomposed one.
 - Wall distance (meshWave, for k-omega SST, Spalart-Allmaras, LES/DES)
   crosses processor patches like OpenFOAM's FaceCellWave, iterating until
   no process has changes left.
