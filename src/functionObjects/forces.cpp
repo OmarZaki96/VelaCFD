@@ -522,6 +522,16 @@ void Forces::createFields() {
     momentDims_ = solvers::dimensions(1, 2, -2);
     publish(*forceField_, &forceDims_);
     publish(*momentField_, &momentDims_);
+    if (coeffs_) {
+        // forceCoeffs also registers the coefficient fields (v2412 binField
+        // bins forceCoeff).
+        forceCoeffField_ =
+            std::make_unique<fv::volVectorField>(host_.context(), scopedName("forceCoeff"), Vec3{}, "calculated");
+        momentCoeffField_ =
+            std::make_unique<fv::volVectorField>(host_.context(), scopedName("momentCoeff"), Vec3{}, "calculated");
+        publish(*forceCoeffField_, &coeffDims_);
+        publish(*momentCoeffField_, &coeffDims_);
+    }
 }
 
 void Forces::calculate() {
@@ -758,6 +768,18 @@ void Forces::execute() {
         forceField_->boundary().assign(fieldForceFaces_);
         momentField_->setInternal(fieldMomentCells_);
         momentField_->boundary().assign(fieldMomentFaces_);
+        if (forceCoeffField_) {
+            const scalar pDyn = scalar(0.5) * rhoInf_ * magUInf_ * magUInf_;
+            const scalar f0 = Aref_ * pDyn, m0 = Aref_ * lRef_ * pDyn;
+            auto scaled = [](std::vector<Vec3> v, scalar d) {
+                for (Vec3& x : v) x = x / d;
+                return v;
+            };
+            forceCoeffField_->setInternal(scaled(fieldForceCells_, f0));
+            forceCoeffField_->boundary().assign(scaled(fieldForceFaces_, f0));
+            momentCoeffField_->setInternal(scaled(fieldMomentCells_, m0));
+            momentCoeffField_->boundary().assign(scaled(fieldMomentFaces_, m0));
+        }
     }
     if (v2412_) {
         logForces2412();
@@ -1361,7 +1383,8 @@ io::FieldData Forces::vectorFieldData(const std::string& name, const std::vector
 }
 
 // writeFields: forces writes <name>:force and <name>:moment, forceCoeffs
-// (whose write replaces forces') <name>:forceCoeff and <name>:momentCoeff,
+// (whose write replaces forces') <name>:forceCoeff and <name>:momentCoeff
+// (v2412: no "<name>:" unless useNamePrefix),
 // the force and moment over Aref pDyn and Aref lRef pDyn.
 Vec3 Forces::currentCofR() const {
     if (!rigidBody_) return CofR_;
@@ -1380,6 +1403,12 @@ void Forces::writeForces13() {
     std::ostream& log = host_.log();
     const Vec3 fp = sumOf(force_[0]), fv = sumOf(force_[1]), fo = sumOf(force_[2]);
     const Vec3 mp = sumOf(moment_[0]), mv = sumOf(moment_[1]), mo = sumOf(moment_[2]);
+    // Plain forces: forcesBase::writeForces and its bins file (the CofR
+    // column is rigidBodyForces' own).
+    if (!rigidBody_) {
+        writeForcesFoundation(fp, fv, fo, mp, mv, mo);
+        return;
+    }
     if (log_) {
         log << type() << " " << name_ << " write:\n"
             << "    sum of forces:\n"

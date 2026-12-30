@@ -184,6 +184,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_option_sources.cpp
   src/fv/fv_option_topo.cpp
   src/fv/fv_option_mass_source.cpp
+  src/fv/fv_option_propeller_disk.cpp
   src/fv/fv_option_volume_blockage.cpp
   src/fv/fv_option_ou_force.cpp
   src/fv/fv_option_wave_damping.cpp
@@ -276,6 +277,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/compressible_inter.cpp
   src/solvers/compressible_vof_cavitation.cpp
   src/solvers/compressible_vof_film_transfer.cpp
+  src/solvers/compressible_vof_mass_source.cpp
   src/solvers/compressible_vof_clouds.cpp
   src/solvers/inter_vof_cavitation.cpp
   src/solvers/inter_phase_transport.cpp

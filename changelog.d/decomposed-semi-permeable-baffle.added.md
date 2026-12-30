@@ -1,0 +1,1 @@
+- `semiPermeableBaffleMassFraction` runs in decomposed cases when both sides of each baffle face are on the same processor (decomposePar's usual split); a baffle cut between processors is still refused. The v2412 membrane tutorial on 2 processors matches OpenFOAM's own 2-processor run.

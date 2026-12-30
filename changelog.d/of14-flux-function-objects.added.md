@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 `heatFlux` function object for multicomponent fluids (unity and non-unity Lewis number energy diffusion), and the `heatFlux`, `specieFlux` and `patchFlux` includeFunc configurations. OpenFOAM 14's `specieFlux` is written per face (kg/s), as OpenFOAM 14 does; OpenFOAM 13 cases keep the per-area form.

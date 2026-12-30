@@ -1,0 +1,1 @@
+- `vela decomposePar` (and the other field-writing utilities) now evaluate a `rotatingWallVelocity` patch that has no `value` entry, as OpenFOAM's constructor does, instead of refusing it (the v2412 `mixerVesselAMI` tutorial's shaft).

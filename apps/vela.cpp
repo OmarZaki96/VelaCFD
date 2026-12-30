@@ -764,8 +764,12 @@ void printHelp() {
 // and its FoamFile header has no version entry, which v1912 requires.
 bool foundationLegacyCase(const std::string& caseDir, const io::ControlDict& c) {
     if (!c.application.empty() || c.dict.findEntry("solver")) return false;
-    std::ifstream in(caseDir + "/system/controlDict");
-    const std::string s((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string s;
+    try {
+        s = io::readFileContents(caseDir + "/system/controlDict");
+    } catch (const std::exception&) {
+        return false;
+    }
     const std::size_t h = s.find("FoamFile");
     if (h == std::string::npos) return false;
     const std::size_t open = s.find('{', h), close = s.find('}', h);
@@ -821,6 +825,15 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     }
     if (module == "fluid" || module == "isothermalFluid") {
         io::setFoundationIsothermal(module == "isothermalFluid");
+        // PIMPLE `flow off` (OpenFOAM 13/14): only the thermophysics is
+        // solved on the frozen flow, as thermoFoam.
+        try {
+            const io::Dictionary sol = io::readDictionary(caseDir + "/system/fvSolution");
+            const io::Dictionary* pd = sol.findDict("PIMPLE");
+            if (!pd) pd = sol.findDict("SIMPLE");
+            if (pd && module == "fluid" && !pd->getOrDefault<bool>("flow", true)) return "thermoFoam";
+        } catch (const std::exception&) {
+        }
         // OpenFOAM 13's steady buoyant fluid runs its pressure correctors.
         if (hasG && steady) io::setFoundationSteadyCorrectors(true);
         if (hasG) return steady ? "buoyantSimpleFoam" : "buoyantPimpleFoam";
@@ -930,11 +943,11 @@ std::string applicationOf(const std::string& caseDir) {
         for (const io::Entry* e : rs->entries()) {
             const std::string m = e->isStream() ? rs->get<std::string>(e->keyword()) : "";
             if (m != "fluid" && m != "solid" && m != "film" && m != "multicomponentFluid" && m != "compressibleVoF" &&
-                m != "multiphaseEuler")
+                m != "multiphaseEuler" && m != "solidDisplacement")
                 io::refuse("foundationDialect", caseDir + "/system/controlDict: regionSolvers: region " + e->keyword() +
                                                     " uses module " + m +
                                                     " (fluid, multicomponentFluid, compressibleVoF, multiphaseEuler, "
-                                                    "solid and film regions are supported)");
+                                                    "solid, solidDisplacement and film regions are supported)");
             anyEuler = anyEuler || m == "multiphaseEuler";
             anyOther = anyOther || (m != "solid" && m != "multiphaseEuler");
         }
@@ -952,6 +965,29 @@ std::string applicationOf(const std::string& caseDir) {
             return "chtMultiRegionTwoPhaseEulerFoam";
         }
         bool steady = false;
+        // No fluid region: steady when every region's ddt is steadyState
+        // (the solids' PIMPLE loop runs in SIMPLE mode).
+        bool anyFluidModule = false;
+        for (const io::Entry* e : rs->entries())
+            if (const std::string m = rs->get<std::string>(e->keyword());
+                m == "fluid" || m == "multicomponentFluid" || m == "compressibleVoF" || m == "film")
+                anyFluidModule = true;
+        if (!anyFluidModule) {
+            bool allSteady = !rs->entries().empty();
+            for (const io::Entry* e : rs->entries()) {
+                bool st = false;
+                try {
+                    const io::Dictionary sch = io::readDictionary(caseDir + "/system/" + e->keyword() + "/fvSchemes");
+                    if (const io::Dictionary* d = sch.findDict("ddtSchemes"); d && d->findEntry("default")) {
+                        const io::TokenList& t = d->lookupStream("default");
+                        st = !t.empty() && t[0].isWord("steadyState");
+                    }
+                } catch (const std::exception&) {
+                }
+                allSteady = allSteady && st;
+            }
+            steady = allSteady;
+        }
         for (const io::Entry* e : rs->entries()) {
             if (const std::string m = rs->get<std::string>(e->keyword()); m != "fluid" && m != "multicomponentFluid")
                 continue;
@@ -2214,5 +2250,6 @@ int main(int argc, char** argv) {
     }
     if (!apps::startParallel(argc, argv, "vela", o)) return 2;
     io::setNonConformalAsAMI(true);
+    io::setRequireStartTime(true);
     return runCase(o, std::cout);
 }

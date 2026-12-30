@@ -1,0 +1,1 @@
+- Decomposed and cyclic runs with the `simple` LES test filter (dynamicKEqn, dynamicLagrangian) and with pressure-implicit porosity (porousSimpleFoam `SIMPLE/nUCorrectors`): the filter's face sums and `laplacian(trTU, p)` now read the neighbour cells across processor and cyclic faces, as OpenFOAM does. Both used to be refused on meshes with coupled patches.

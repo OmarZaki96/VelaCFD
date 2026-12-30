@@ -1,0 +1,1 @@
+- OpenFOAM 14 cases with the restructured Lagrangian library's `dynamicParcelCloud` fvModel (for example stackPlume) now run and match OpenFOAM 14: the cloud's momentum source stays in every PIMPLE iteration, as OpenFOAM 14 keeps it.

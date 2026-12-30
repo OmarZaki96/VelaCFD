@@ -15,8 +15,8 @@
 #include <set>
 
 #include "../fv/coded/coded_library.hpp"
+#include "cell_point_face.hpp"
 #include "point_interpolation.hpp"
-#include "vela/functionObjects/cell_point_face.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_options.hpp"
@@ -55,7 +55,8 @@ public:
     std::string type() const override { return coeffs_ ? "forceCoeffs" : rigidBody_ ? "rigidBodyForces" : "forces"; }
     void execute() override;
     bool supportsMeshChange() const override { return true; }
-    // OpenFOAM 13/14 forces write a row at the start time (forceCoeffs too).
+    // OpenFOAM 13/14 forces, forceCoeffs and rigidBodyForces write a row at
+    // the start time (functionObject executeAtStart defaults to yes).
     bool foundationExecuteAtStart() const override { return true; }
     void releaseMesh() override;
     void attachMesh() override;
@@ -137,6 +138,8 @@ protected:
     std::vector<Vec3> fieldForceCells_, fieldForceFaces_, fieldMomentCells_, fieldMomentFaces_;
     std::unique_ptr<fv::volVectorField> forceField_, momentField_;
     io::DimensionSet forceDims_, momentDims_;
+    std::unique_ptr<fv::volVectorField> forceCoeffField_, momentCoeffField_;  // forceCoeffs only
+    io::DimensionSet coeffDims_;
 };
 
 // propellerInfo (OpenFOAM v2412): the forces of the propeller patches as
@@ -217,6 +220,28 @@ private:
     // OpenFOAM 13 (Foundation cases): the case's fvModels also act on s.
     fv::FvOptions* foundationOptions() const;
     std::unique_ptr<fv::FvOptions> fvOptions_;
+};
+
+// phaseScalarTransport (OpenFOAM 13/14): a phase-intensive passive scalar
+// s.<phase> carried by the phase flux alphaPhi.<phase> of a two-phase VoF
+// solver, ddt(alpha, s) + div(alphaPhi, s) - laplacian(alpha_f D_f, s) = 0
+// with residualAlpha stabilisation; also writes alpha*s as alpha<S>.
+class PhaseScalarTransport : public FunctionObject {
+public:
+    PhaseScalarTransport(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "phaseScalarTransport"; }
+    void execute() override;
+    void write() override {}
+    std::vector<io::FieldData> writeData() const override { return {}; }
+
+private:
+    std::string fieldName_, phaseName_, alphaName_, alphaPhiName_, schemesField_, solverField_;
+    io::FieldData data_;
+    std::unique_ptr<fv::volScalarField> s_;
+    int diffusivity_ = 2;  // 0 none, 1 constant, 2 viscosity
+    scalar D_ = 0, alphal_ = 1, alphat_ = 1, residualAlpha_ = 0;
+    bool writeAlphaField_ = true;
+    Array<scalar> alpha0_;  // alpha at the start of the step
 };
 
 // electricPotential (OpenFOAM v2412): the electric potential V (default
@@ -573,15 +598,17 @@ protected:
     // OpenFOAM fixedLocations (default true): on a moving mesh the probe
     // cells are found again after each motion; false keeps the start cells.
     bool fixedLocations_ = true;
-    long long locatedAt_ = -1;  // time index of the last search on a moving mesh
-    std::vector<label> cells_;  // -1 where this processor does not hold the point
-    std::vector<label> faces_;  // patchProbes: boundary face index (FvMesh), -1 if not here
-    std::vector<bool> found_;   // on any processor
+    long long locatedAt_ = -1;        // time index of the last search on a moving mesh
+    std::vector<label> cells_;        // -1 where this processor does not hold the point
+    std::vector<label> faces_;        // patchProbes: boundary face index (FvMesh), -1 if not here
+    std::vector<bool> found_;         // on any processor
     bool includeOutOfBounds_ = true;  // v2412: columns of probes found nowhere
     Array<label> deviceCells_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     std::vector<CellPointInterpolation::Weights> weights_;
     std::map<std::string, bool> headerWritten_;
+    void openStartFiles();
+    void writeEsiHeader(const std::string& f, std::ostream& os);
     std::set<std::string> laterFields_;  // made by other function objects
 };
 
@@ -1103,7 +1130,7 @@ public:
 
     // The sets are sampled again on each refined mesh, as OpenFOAM does
     // (cellPoint values at hanging points are not those of v1912 yet).
-    bool supportsMeshChange() const override { return !cellPointScheme_ || cellPointFaceScheme_; }
+    bool supportsMeshChange() const override { return disabled_ || !cellPointScheme_ || cellPointFace_; }
     void releaseMesh() override;
     void attachMesh() override;
 
@@ -1112,7 +1139,6 @@ private:
     std::shared_ptr<io::Dictionary> setsDict_;
     std::string file_, scope_;
     bool cellPointScheme_ = false, built_ = false;
-    bool cellPointFaceScheme_ = false;  // v2412 interpolationScheme cellPointFace
     struct Set {
         std::string name, type, axis;
         Vec3 start{};
@@ -1123,13 +1149,13 @@ private:
         std::vector<label> cells;
         std::vector<int> priority;
         std::vector<CellPointInterpolation::Weights> weights;  // cellPoint
-        std::vector<CellPointFaceWeights> cpfWeights;          // v2412 cellPointFace
+        std::vector<CellPointFaceWeights> faceWeights;         // cellPointFace (uniform and cloud sets)
         Array<label> deviceCells;
     };
     std::vector<std::string> fields_;
     std::vector<Set> sets_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
-    std::unique_ptr<CellPointFaceLocator> cellPointFace_;  // v2412 cellPointFace
+    bool cellPointFace_ = false;  // interpolationScheme cellPointFace
     bool disabled_ = false;
     bool vtk_ = false;  // setFormat vtk (else raw)
     bool csv_ = false;  // setFormat csv (v1912/v2412)
@@ -1310,8 +1336,8 @@ private:
         bool invariant = false, fixed = false, kept = false;
         long long builtGen = 0;        // build the geometry comes from (ensight)
         std::vector<label> pointFace;  // patch: per surface point, the first face using it
-        Array<label> faces;    // boundary-face indices, or cells (onCells)
-        bool onCells = false;  // plane: one face per cut cell
+        Array<label> faces;            // boundary-face indices, or cells (onCells)
+        bool onCells = false;          // plane: one face per cut cell
         std::vector<Vec3> centres;
         bool interpolate = false;              // point values (POINT_DATA)
         std::vector<label> points;             // mesh points, in order of first use by the faces
@@ -2183,6 +2209,12 @@ private:
     std::unique_ptr<fv::volScalarField> scalarResult_;
     std::unique_ptr<fv::volVectorField> vectorResult_;
     io::DimensionSet dims_;
+    // OpenFOAM v2412 refValue (a Function1); V1912: the v1912 rule.
+    enum class RefKind { V1912, Sample, FunctionObject, Constant };
+    RefKind refKind_ = RefKind::V1912;
+    std::string refObject_, refResult_;
+    bool refDefault_ = false;
+    std::vector<double> refDefaultValue_, refConstant_;
 };
 
 // hydrostaticPressure (initialisationFunctionObjects): reads ph_rgh and, at
@@ -2607,6 +2639,30 @@ private:
 // (fieldMinMax, surfaceFieldValue, volFieldValue), as OpenFOAM v1912:
 // mean = (1 - b) mean + b value with b = dt/Dt (Dt the summed time steps),
 // or dt/window once Dt - dt reaches the window.
+// binField (OpenFOAM v2412), binModel singleDirectionUniformBin: sums of a
+// volume field over uniform bins along a direction, from the cells of the
+// cellZones (internal) and the faces of the patches (patch, or its normal and
+// tangential parts with decomposePatchValues; for non-vector fields that
+// drops the patch values, as v2412 does), optionally cumulative. One
+// postProcessing/<name>/<t0>/<field>Bin.dat per field, a row per execute.
+class BinField : public FunctionObject {
+public:
+    BinField(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "binField"; }
+    void execute() override;
+    void write() override {}
+
+private:
+    void initialise();
+    std::vector<std::string> fields_;
+    std::vector<label> patches_;
+    std::vector<std::vector<label>> zoneCells_;
+    bool decompose_ = false, cumulative_ = false, headerWritten_ = false;
+    int nBin_ = 1;
+    double min_ = 1e300, max_ = 1e300, width_ = 0;
+    Vec3 dir_{};
+};
+
 class ValueAverage : public FunctionObject {
 public:
     ValueAverage(Host& host, std::string name, const io::Dictionary& dict);
@@ -2970,6 +3026,25 @@ public:
 
 private:
     std::string type_, field_, schemesField_, resultName_;
+    std::unique_ptr<fv::surfaceScalarField> result_;
+    bool registered_ = false;
+};
+
+// OpenFOAM 13/14 heatFlux: the diffusive energy flux q magSf of the
+// thermophysical transport model on every face, stored as the face field
+// heatFlux (for patchFlux / surfaceFieldValue after it) and written at write
+// times.
+class HeatFlux13 : public FunctionObject {
+public:
+    HeatFlux13(Host& host, std::string name, const io::Dictionary& dict);
+    ~HeatFlux13() override;
+    std::string type() const override { return "heatFlux"; }
+    void execute() override;
+    void write() override;
+    bool foundationExecuteAtStart() const override { return true; }
+
+private:
+    std::string resultName_;
     std::unique_ptr<fv::surfaceScalarField> result_;
     bool registered_ = false;
 };

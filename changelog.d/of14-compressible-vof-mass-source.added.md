@@ -1,0 +1,1 @@
+- OpenFOAM 14 `massSource` fvModels with a `phase` in compressibleVoF cases: injection of one phase into its continuity, the alpha, p_rgh and energy equations, and the mixture momentum and turbulence equations with the fields' `sources` values (the OF14 compressibleVoF damBreakInjection tutorial).

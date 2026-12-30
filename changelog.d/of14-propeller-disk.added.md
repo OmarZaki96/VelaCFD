@@ -1,0 +1,1 @@
+- OpenFOAM 14 `propellerDisk` fvModel: an actuator disk whose thrust and torque follow a Kt/Kq table at the corrected advance ratio, with the rotation-speed `adjustment` from patch forces (written and restarted from `propellerDisk:n`), for the OF14 DTCHullProp tutorial. fvOption fields such as `propellerDisk:force` are now written by the incompressible solvers.

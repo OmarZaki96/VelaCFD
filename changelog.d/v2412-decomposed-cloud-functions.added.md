@@ -1,0 +1,2 @@
+- Decomposed runs now support the v2412 cloud function objects that were refused on more than one processor: `particleZoneInfo` (records of a parcel from every processor are combined on the master, as v2412 does, including on restart), `cloudInfo` with a `selection`, `dataCloud` and `vtkCloud` with a selection. Output matches OpenFOAM v2412 on 2 processors.
+- Decomposed runs with `cellPointFace` sets fall back to `cellPoint` with a notice instead of refusing, and sets that are switched off are no longer built.

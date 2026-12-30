@@ -486,7 +486,7 @@ void FaMesh::calcGeometry() {
         deltaCoeffs[e] = 1.0 / dot(eN, delta);
     }
 
-    // Non-orthogonal correction vectors (dropped when the largest
+    // Non-orthogonal correction vectors (v1912 drops them when the largest
     // non-orthogonality is below 0.1 degree).
     {
         std::vector<P3> cv(ne, P3{0, 0, 0});
@@ -528,7 +528,9 @@ void FaMesh::calcGeometry() {
             }
         }
         nonOrth = reduceMax(nonOrth);
-        if ((ni > 0 || parallel::active()) && !(nonOrth < 0.1)) corrVecs = std::move(cv);
+        // v2412 (edgeInterpolation::orthogonal) never calls a mesh
+        // orthogonal: the correction is applied however small it is.
+        if ((ni > 0 || parallel::active()) && (io::v2412Dialect() || !(nonOrth < 0.1))) corrVecs = std::move(cv);
     }
 
     transforms.assign(ne, {identity(), identity(), identity()});

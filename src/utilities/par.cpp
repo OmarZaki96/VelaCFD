@@ -11,6 +11,7 @@
 // <time>/uniform/ is copied.
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -1088,9 +1089,12 @@ void acmiCreationLog2412(const PolyMesh& mesh) {
                                      [&](const Patch& q) { return q.name == src.coupling.neighbourPatch; });
         if (it == mesh.patches.end()) continue;
         if (static_cast<std::size_t>(it - mesh.patches.begin()) < i) continue;  // the owner side builds it
+        // The weight-sum and coverage lines are left out (the decomposition
+        // itself does not depend on them).
         if (src.size > 0)
-            io::refuse("decomposePar",
-                       "cyclicACMI patch " + src.name + ": OpenFOAM v2412's AMI coverage log is not matched yet");
+            io::notices().approximated("constant/polyMesh/boundary", src.name,
+                                       "decomposePar's AMI weight-sum and coverage log lines for cyclicACMI patch " +
+                                           src.name + " are not written (the decomposition is the same)");
         std::cout << "AMI: Creating AMI for source:" << src.name << " and target:" << it->name << "\n";
     }
 }
@@ -1115,7 +1119,7 @@ int dictStartLine(const io::Dictionary& d, const std::set<std::string>& skip = {
 // PatchFunction1, "CodedFunction1" for the flow rates' Function1).
 // proc -1: decomposePar's single Time.
 // (Without a compiled library in <case>/dynamicCode, v2412 compiles it
-// there, reporting wmake's output: refused.)
+// there, reporting wmake's output: a notice, the log leaves that out.)
 void codedPatchLog2412(const io::FieldData& f, const std::string& path, int proc,
                        std::map<int, std::set<std::string>>& seen, const fs::path& root, const char* tool) {
     const std::string file = fs::absolute(path).lexically_normal().string();
@@ -1142,7 +1146,10 @@ void codedPatchLog2412(const io::FieldData& f, const std::string& path, int proc
             code.remove("type");
             code.remove("value");
             if (!seen[proc].insert(name + "\n" + code.toString()).second) continue;
-            if (!compiled(name)) io::refuse(tool, where + ": coded library " + name + " not compiled in dynamicCode/");
+            if (!compiled(name))
+                io::notices().approximated(where, "coded library " + name,
+                                           "not compiled in dynamicCode/: OpenFOAM compiles it here and logs "
+                                           "wmake's output, left out of this log (the written files are the same)");
             std::cout << "Using dynamicCode for patch " << pd.name << " on field " << f.name << " at line "
                       << dictStartLine(pd.dict, {"type", "value"}) << " in \"" << where << "\"\n";
             continue;
@@ -1162,11 +1169,42 @@ void codedPatchLog2412(const io::FieldData& f, const std::string& path, int proc
             std::string name;
             e->dict().readIfPresent("name", name);
             if (!seen[proc].insert(std::string(what) + name + "\n" + e->dict().toString()).second) continue;
-            if (!compiled(name)) io::refuse(tool, where + ": coded library " + name + " not compiled in dynamicCode/");
+            if (!compiled(name))
+                io::notices().approximated(where, "coded library " + name,
+                                           "not compiled in dynamicCode/: OpenFOAM compiles it here and logs "
+                                           "wmake's output, left out of this log (the written files are the same)");
             std::cout << "Using dynamicCode for " << what << " " << name << " at line " << dictStartLine(e->dict())
                       << " in \"" << where << "/" << e->keyword() << "\"\n";
         }
     }
+}
+
+// An entry of a list of lists re-read and re-written as OpenFOAM does:
+// labels as they are; a scalar component without a decimal point or an
+// exponent is read as a label ("-0" becomes 0), any other is written back
+// at the write precision.
+std::string rewriteListEntry(const std::string& x, bool labels, int precision) {
+    if (labels) return x;
+    static const std::regex number(R"([-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?)");
+    std::string out;
+    std::size_t last = 0;
+    for (auto it = std::sregex_iterator(x.begin(), x.end(), number); it != std::sregex_iterator(); ++it) {
+        const std::smatch& m = *it;
+        const auto pos = static_cast<std::size_t>(m.position(0));
+        // The list size before "(" is a label too.
+        const std::size_t end = pos + static_cast<std::size_t>(m.length(0));
+        out += x.substr(last, pos - last);
+        const std::string tok = m.str(0);
+        if (end < x.size() && x[end] == '(') {
+            out += tok;
+        } else if (tok.find_first_of(".eE") == std::string::npos) {
+            out += std::to_string(std::stoll(tok));
+        } else {
+            io::appendScalar(out, std::strtod(tok.c_str(), nullptr), precision);
+        }
+        last = end;
+    }
+    return out + x.substr(last);
 }
 
 // A CompactIOField (collision records, class <type>FieldField) as
@@ -1522,6 +1560,7 @@ void decomposeCloud2412(const fs::path& cloudDir, const std::string& cloud, cons
             fieldClasses.count(cls.substr(0, cls.size() - 5))) {
             if (!asciiHeader(e.path())) io::refuse(tool, "binary cloud files (" + e.path().string() + ")");
             std::vector<std::string> items = compactFieldItems(e.path(), tool);
+            for (std::string& x : items) x = rewriteListEntry(x, cls == "labelFieldField", opts.precision);
             if (items.size() != n) throw std::runtime_error(e.path().string() + ": not one list per particle");
             compactFields.push_back({name, cls, std::move(items)});
             continue;
@@ -1870,7 +1909,8 @@ bool reconstructCloud2412(const std::string& cloud, const PolyMesh& mesh, const 
                 if (!fs::exists(f, ec)) continue;
                 if (classOf(f) != c) io::refuse(tool, f.string() + ": cloud field class differs between processors");
                 if (!asciiHeader(f)) io::refuse(tool, "binary cloud files (" + f.string() + ")");
-                for (std::string& x : fieldFieldItems(f)) items.push_back(std::move(x));
+                for (const std::string& x : fieldFieldItems(f))
+                    items.push_back(rewriteListEntry(x, c == "labelFieldField", opts.precision));
             }
             const std::string body = compactFieldText(items);
             io::writeFileContents((outDir / name).string(),
@@ -1897,7 +1937,9 @@ bool reconstructCloud2412(const std::string& cloud, const PolyMesh& mesh, const 
                 const auto ft = lagrangian::cloudListTokens(f.string());
                 if (ft.empty()) throw std::runtime_error(f.string() + ": no list");
                 const auto m = static_cast<std::size_t>(std::stoll(ft.at(0)));
-                const std::vector<double> v = lagrangian::readCloudNumbers(f.string(), m, fc.second);
+                std::vector<double> v = lagrangian::readCloudNumbers(f.string(), m, fc.second);
+                for (double& x : v)
+                    if (x == 0) x = 0;  // "-0" is read as the label 0
                 for (std::size_t k = 0; k < m; ++k) {
                     if (c == "labelField") {
                         items.push_back(std::to_string(static_cast<long long>(v[k])));
@@ -3560,13 +3602,17 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
     // OpenFOAM 13 non-conformal couples keep their patches as written
     // (no cyclicAMI stand-in), moving or decomposed.
     struct CoupleScope {
+        // A time-varying cyclicACMI scale only changes face areas while
+        // the solver runs; the decomposition does not depend on it.
         CoupleScope() {
             allowMovingNonConformalStitch(true);
             allowDecomposedNonConformalStitch(true);
+            allowAcmiScale(true);
         }
         ~CoupleScope() {
             allowMovingNonConformalStitch(false);
             allowDecomposedNonConformalStitch(false);
+            allowAcmiScale(false);
         }
     } coupleScope;
     Args a;
@@ -3803,6 +3849,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         // (v2412: the cells are split on those points; the processors get
         // the constant points in constant and these at their time.)
         std::string pointsInstance;
+        // v2412: a complete mesh at that time (PDRMesh writes its baffled
+        // mesh to 0/polyMesh): the processors' meshes go to their time too.
+        std::string facesInstance;
         std::vector<Vec3> constantPoints;
         if (!load && !hooks) {
             const StartTime st = startTimeOf(control, a.caseDir);
@@ -3821,12 +3870,17 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 if (!esi24)
                     io::refuse(tool, "a mesh with points at time " + pointsInstance +
                                          " (moved points are decomposed only for OpenFOAM v2412 cases)");
-                if (fs::exists(root / pointsInstance / rdir / "polyMesh" / "faces", ec))
-                    io::refuse(tool, "a mesh with a changed topology at time " + pointsInstance);
+                if (fs::exists(root / pointsInstance / rdir / "polyMesh" / "faces", ec)) {
+                    facesInstance = pointsInstance;
+                    pointsInstance.clear();
+                }
             }
         }
+        setDecomposeMeshInstance2412(facesInstance.empty() ? std::string("constant") : facesInstance);
         const PolyMesh mesh = [&] {
-            PolyMesh m = io::readPolyMesh(io::polyMeshDir(a.caseDir, a.region), &extras);
+            PolyMesh m = io::readPolyMesh(facesInstance.empty() ? io::polyMeshDir(a.caseDir, a.region)
+                                                                : (root / facesInstance / rdir / "polyMesh").string(),
+                                          &extras);
             if (!pointsInstance.empty()) {
                 std::vector<Vec3> moved =
                     io::readPoints((root / pointsInstance / rdir / "polyMesh" / "points").string());
@@ -4046,9 +4100,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     for (const char* stage : {"add", "apply"})
                         for (const io::Entry* e : cd->entries()) {
                             (void)e;
-                            std::cout << "refinementHistory " << stage
-                                      << " : reading refinementHistory from time \"constant\"\nrefinementHistory "
-                                      << stage << " : adding refinementHistory \n";
+                            std::cout << "refinementHistory " << stage << " : reading refinementHistory from time \""
+                                      << (facesInstance.empty() ? std::string("constant") : facesInstance)
+                                      << "\"\nrefinementHistory " << stage << " : adding refinementHistory \n";
                         }
                 }
             } else if (!esi24) {
@@ -4202,12 +4256,13 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                               << "\" for use in manual decomposition.\n";
             }
 
-            const std::string loc = "constant" + rsuf + "/polyMesh";
+            const std::string meshInst = facesInstance.empty() ? std::string("constant") : facesInstance;
+            const std::string loc = meshInst + rsuf + "/polyMesh";
             std::size_t totalProcFaces = 0, maxCells = 0, totalProcPatches = 0, maxProcPatches = 0, maxProcFaces = 0;
             for (int p = 0; p < nProcs; ++p) {
                 const ProcMesh& pm = procs[p];
                 const fs::path dir = root / ("processor" + std::to_string(p));
-                const fs::path pmDir = dir / "constant" / rdir / "polyMesh";
+                const fs::path pmDir = dir / meshInst / rdir / "polyMesh";
                 if (pointsInstance.empty()) {
                     io::writePolyMesh(pm.mesh, pmDir.string(), opts, &pm.extras, loc);
                 } else {
@@ -4389,7 +4444,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             if (!hooks && gPlainMeshesWritten) gPlainMeshesWritten(mesh, extras, cellProc, procs);
 
             // Sets.
-            const fs::path setsDir = fs::path(io::polyMeshDir(a.caseDir, a.region)) / "sets";
+            const fs::path setsDir = (facesInstance.empty() ? fs::path(io::polyMeshDir(a.caseDir, a.region))
+                                                            : root / facesInstance / rdir / "polyMesh") /
+                                     "sets";
             if (!a.noSets && fs::is_directory(setsDir, ec)) {
                 for (const auto& e : fs::directory_iterator(setsDir, ec)) {
                     if (!e.is_regular_file()) continue;
@@ -4416,8 +4473,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                             if (it != back.end()) out.push_back(it->second);
                         }
                         std::sort(out.begin(), out.end());
-                        const fs::path d =
-                            root / ("processor" + std::to_string(p)) / "constant" / rdir / "polyMesh/sets";
+                        const fs::path d = root / ("processor" + std::to_string(p)) /
+                                           (facesInstance.empty() ? std::string("constant") : facesInstance) / rdir /
+                                           "polyMesh/sets";
                         fs::create_directories(d, ec);
                         if (esi24) {
                             // v2412: the processor set is a HashSet sized for
@@ -5451,13 +5509,17 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
     // OpenFOAM 13 non-conformal couples keep their patches as written
     // (no cyclicAMI stand-in), moving or decomposed.
     struct CoupleScope {
+        // A time-varying cyclicACMI scale only changes face areas while
+        // the solver runs; the decomposition does not depend on it.
         CoupleScope() {
             allowMovingNonConformalStitch(true);
             allowDecomposedNonConformalStitch(true);
+            allowAcmiScale(true);
         }
         ~CoupleScope() {
             allowMovingNonConformalStitch(false);
             allowDecomposedNonConformalStitch(false);
+            allowAcmiScale(false);
         }
     } coupleScope;
     Args a;
@@ -5671,6 +5733,15 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
         const bool esi24r = !io::foundationDialect() && io::esiVersion() >= 2412 && !hooks;
         // Coded patch field libraries each processor's Time has loaded.
         std::map<int, std::set<std::string>> codedSeen;
+        // v2412: processor meshes only at a time (decomposePar of a mesh in
+        // 0/polyMesh, PDRMesh's baffles): the earliest of them.
+        if (esi24r && !io::fileExists(procMeshDir(0) + "/faces") && !io::fileExists(procMeshDir(0) + "/faces.gz")) {
+            for (const auto& ti : io::listTimes(procDir(0).string()))
+                if (io::fileExists((procDir(0) / ti.name / rdir / "polyMesh/faces").string())) {
+                    meshInst = ti.name;
+                    break;
+                }
+        }
         if (!of13) readMeshes();
         if (of13) {
             if (a.noFields) std::cout << "Skipping reconstructing fields\n\n";
@@ -6398,6 +6469,9 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                               << "\nThese should be equal or your addressing might be incorrect. Please check your "
                                  "time directories for any mesh directories.\n";
             }
+            // The complete mesh's points at this time when it moved (for the
+            // clouds' positions).
+            std::vector<Vec3> movedPoints;
             if ((of13 || esi24r) && t != "constant") {
                 // A moving mesh: the processors' points at this time
                 // (domainDecomposition::reconstructPoints, writeComplete).
@@ -6444,7 +6518,39 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                         for (std::size_t i = 0; i < pp.size(); ++i) pts[procs[p].pointAddr[i]] = pp[i];
                     }
                     io::WriteOptions po = opts;
+                    // (v2412 writes them at writePrecision, not the 10 digits
+                    // of the mesh utilities.)
+                    if (esi24r) po.pointsMinPrecision = 0;
                     io::writePoints(pts, (tdir / "polyMesh").string(), t + rsuf + "/polyMesh", po);
+                    movedPoints = std::move(pts);
+                    // v2412: moving the complete mesh (fvMesh::movePoints in
+                    // readUpdate) creates its meshPhi, written uniform 0 at
+                    // this time unless the processors have one (reconstructed
+                    // over it).
+                    if (esi24r && !io::fileExists((pt / "meshPhi").string()) &&
+                        !io::fileExists((pt / "meshPhi.gz").string())) {
+                        static const std::set<std::string> constraint = {
+                            "cyclic",   "cyclicAMI",     "cyclicACMI", "cyclicSlip", "nonuniformTransformCyclic",
+                            "symmetry", "symmetryPlane", "wedge"};
+                        std::string body =
+                            "dimensions      [0 3 -1 0 0 0 0];\n\ninternalField   uniform 0;\n\n"
+                            "boundaryField\n{\n";
+                        for (const Patch& pp : mesh.patches) {
+                            body += "    " + pp.name + "\n    {\n";
+                            if (pp.type == "empty") {
+                                body += "        type            empty;\n";
+                            } else {
+                                const std::string ty = constraint.count(pp.type) ? pp.type : "calculated";
+                                body += "        type            " + ty + ";\n        value           uniform 0;\n";
+                            }
+                            body += "    }\n";
+                        }
+                        body += "}\n";
+                        io::writeFileContents(
+                            (tdir / "meshPhi").string(),
+                            io::fileHeader("surfaceScalarField", t + rsuf, "meshPhi", opts) + body + io::fileFooter(),
+                            false);
+                    }
                 }
             }
             if (ncMesh) {
@@ -6528,7 +6634,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                                 if (!a.noLagrangian &&
                                     std::find(esiClouds.begin(), esiClouds.end(), cn) == esiClouds.end())
                                     esiClouds.push_back(cn);
-                                if (fs::exists(pm / "points", ec))
+                                if (fs::exists(pm / "points", ec) && movedPoints.empty())
                                     io::refuse(tool, "lagrangian clouds on a moved mesh at time " + t);
                             }
                 }
@@ -6916,9 +7022,8 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     // (codedFixedValue::write: type, value, name, then the
                     // code entries in codedBase::writeCodeDict's order.)
                     if (esi24r && (pds[q].type == "codedFixedValue" || pds[q].type == "codedMixed")) {
-                        if (pds[q].type == "codedMixed" || kind == FieldKind::point)
-                            io::refuse(tool, (tdir / name).string() + ": patch " + pds[q].name + ": " + pds[q].type +
-                                                 (kind == FieldKind::point ? " point field" : ""));
+                        if (pds[q].type == "codedMixed")
+                            io::refuse(tool, (tdir / name).string() + ": patch " + pds[q].name + ": " + pds[q].type);
                         const io::Dictionary d = pds[q].dict;
                         io::Dictionary rest;
                         const auto copy = [&](const std::string& from, const std::string& to) {
@@ -7282,8 +7387,24 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                         ca.push_back(&procs[up].cellAddr);
                         fa.push_back(&procs[up].faceAddr);
                     }
+                    // On a moved mesh the positions are those in the moved
+                    // complete mesh. (v2412 then also builds the AMIs of the
+                    // moved mesh, whose log lines are not written.)
+                    std::optional<PolyMesh> moved;
+                    if (!movedPoints.empty()) {
+                        moved.emplace(mesh);
+                        moved->points = movedPoints;
+                        for (const Patch& pp : mesh.patches)
+                            if (pp.type == "cyclicAMI" || pp.type == "cyclicACMI") {
+                                io::notices().approximated(
+                                    "constant/polyMesh/boundary", pp.name,
+                                    "reconstructPar's AMI log lines for the moved mesh of the cloud reconstruction "
+                                    "are not written (the cloud is the same)");
+                                break;
+                            }
+                    }
                     cloudDone |=
-                        reconstructCloud2412(c, mesh, dirs, pms, ca, fa, tdir / "lagrangian" / c,
+                        reconstructCloud2412(c, moved ? *moved : mesh, dirs, pms, ca, fa, tdir / "lagrangian" / c,
                                              (fs::path(t) / rdir / "lagrangian" / c).generic_string(), opts, tool);
                 }
                 if (!a.noLagrangian && !cloudDone) std::cout << "No lagrangian fields\n\n";

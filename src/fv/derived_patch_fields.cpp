@@ -763,9 +763,18 @@ PrghPermeableAlphaTotalPressurePatchField::PrghPermeableAlphaTotalPressurePatchF
     : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, permeablePressureSpec(ctx, patchi, spec),
                               "prghPermeableAlphaTotalPressure") {
     const io::Dictionary& d = *spec.dict;
-    // (p is a PatchFunction1 in v2412: decomposePar writes "constant X")
-    const std::vector<double> p0 = io::readPatchFunction1Constant(d, "p", 1, static_cast<std::size_t>(size_));
-    toDevice(p0_, std::vector<scalar>(p0.begin(), p0.end()), size_);
+    // p is a PatchFunction1: a field (uniform/nonuniform, as written in
+    // the case), or a Function1 of time (v2412 writes the processor files'
+    // "uniform 0" as "constant 0").
+    const io::Entry* pe = d.findEntry("p");
+    const bool field = pe && pe->isStream() && !pe->stream().empty() &&
+                       (pe->stream().front().isWord("uniform") || pe->stream().front().isWord("nonuniform"));
+    if (field) {
+        toDevice(p0_, readPatchValues<scalar>(d, "p", size_), size_);
+    } else {
+        p0Fn_ = Function1<scalar>::New("p", d);
+        fillArray(p0_, size_, p0Fn_->value(ctx.registry().time()));
+    }
     phiName_ = word(d, "phi", "phi");
     rhoName_ = word(d, "rho", "rho");
     UName_ = word(d, "U", "U");
@@ -782,6 +791,7 @@ void PrghPermeableAlphaTotalPressurePatchField::updateSnGrad() {
     if (!r.hasGravity())
         throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": " + type() +
                                  " needs a solver with gravity (p_rgh)");
+    if (p0Fn_) fillArray(p0_, size_, p0Fn_->value(r.time()));
     const PatchUpdateArgs none{};
     prghTotalPressureKernel(ctx_.mesh().view(), start_, size_, p0_.data(), patchValues(rhoName_),
                             patchFlux(none, phiName_), patchVectorValues(UName_), r.gravity(),
@@ -2461,7 +2471,6 @@ SemiPermeableBaffleMassFractionPatchField::SemiPermeableBaffleMassFractionPatchF
     // OpenFOAM looks the sample patch up only when c is not zero.
     if (c_ == scalar(0)) return;
     if (samplePatch_.empty()) throw std::runtime_error(where + " with c != 0 needs samplePatch");
-    if (parallel::active()) io::refuse("semiPermeableBaffleMassFraction", where + " is supported in serial runs only");
     buildSampling();
 }
 
@@ -2476,6 +2485,7 @@ void SemiPermeableBaffleMassFractionPatchField::buildSampling() {
         throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": samplePatch " + samplePatch_ + " not found");
     const auto& Cf = ctx_.mesh().hostGeometry().faceCentres;
     const Patch& p = patches[patchi_];
+    bool remote = false;
     std::vector<label> nbr(static_cast<std::size_t>(p.size), -1);
     for (label i = 0; i < p.size; ++i) {
         const Vec3 x = Cf[p.start + i];
@@ -2487,7 +2497,19 @@ void SemiPermeableBaffleMassFractionPatchField::buildSampling() {
                 nbr[static_cast<std::size_t>(i)] = sp->start + j;
             }
         }
+        // Decomposed runs: the sampled face must be on this process. A
+        // coincident face here (the other side of the same baffle) is the
+        // nearest one anywhere, as OpenFOAM's global search would find.
+        if (parallel::active()) {
+            const scalar tol = scalar(1e-6) * mag(ctx_.mesh().hostGeometry().faceAreas[p.start + i]);
+            if (nbr[static_cast<std::size_t>(i)] < 0 || best > tol) remote = true;
+        }
     }
+    if (parallel::active() && parallel::any(remote))
+        io::refuse("semiPermeableBaffleMassFraction",
+                   "patch " + patchName(ctx_, patchi_) +
+                       ": semiPermeableBaffleMassFraction in a decomposed run with baffle sides on different "
+                       "processors (keep each baffle on one processor or run the case serially)");
     nbrFaces_.assign(nbr);
 }
 
@@ -2688,11 +2710,14 @@ SpecieTransferMassFraction13PatchField::SpecieTransferMassFraction13PatchField(c
     c_ = static_cast<scalar>(d.getOrDefault<double>("c", 0.0));
     phiName_ = word(d, "phi", "phi");
     UName_ = word(d, "U", "U");
+    // OpenFOAM 14 tutorials keep a neighbourPatch entry here; OpenFOAM maps
+    // through the mapped patch of the mesh and does not read it.
+    if (io::foundationVersion() >= 14)
+        if (const io::Entry* e = d.findEntry("neighbourPatch")) e->markUsed();
     const std::string property = word(d, "property", "massFraction");
     if (property != "massFraction") io::refuse("semiPermeableBaffleMassFraction", where + " with property " + property);
     phiYp_.resize(size_);
     if (c_ == scalar(0)) return;
-    if (parallel::active()) io::refuse("semiPermeableBaffleMassFraction", where + " is supported in serial runs only");
     const auto& patches = ctx.patches();
     const Patch& p = patches[patchi];
     if (p.type != "mappedWall" && p.type != "mappedPatch") throw std::runtime_error(where + " needs a mapped patch");
@@ -2706,6 +2731,7 @@ SpecieTransferMassFraction13PatchField::SpecieTransferMassFraction13PatchField(c
     // The patches of createBaffles coincide: the nearest neighbour face.
     const auto& Cf = ctx.mesh().hostGeometry().faceCentres;
     std::vector<label> nbr(static_cast<std::size_t>(p.size), -1);
+    bool remote = false;
     for (label i = 0; i < p.size; ++i) {
         const Vec3 x = Cf[p.start + i];
         scalar best = std::numeric_limits<scalar>::max();
@@ -2716,7 +2742,17 @@ SpecieTransferMassFraction13PatchField::SpecieTransferMassFraction13PatchField(c
                 nbr[static_cast<std::size_t>(i)] = sp->start + j;
             }
         }
+        // Decomposed runs: only a coincident face on this process (the
+        // other side of the same baffle), which a global search would find.
+        if (parallel::active() && (nbr[static_cast<std::size_t>(i)] < 0 ||
+                                   best > scalar(1e-6) * mag(ctx.mesh().hostGeometry().faceAreas[p.start + i])))
+            remote = true;
     }
+    if (parallel::active() && parallel::any(remote))
+        io::refuse("semiPermeableBaffleMassFraction",
+                   where +
+                       " in a decomposed run with baffle sides on different processors (keep each baffle on "
+                       "one processor or run the case serially)");
     nbrFaces_.assign(nbr);
 }
 
