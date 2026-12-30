@@ -166,6 +166,9 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
         else
             setupQdot();  // zero, written as v1912 does
     }
+    // OpenFOAM 13/14 read `transonic` with buoyancy too (v1912 to v2606 do not).
+    if (io::foundationDialect() && !nonBuoyant_ && algorithmDict().getOrDefault<bool>("transonic", false))
+        io::refuse(algorithm, "transonic with buoyancy (p_rgh) is not supported yet");
     // OpenFOAM 13 keeps Cp as a thermo field: the walls' kappaEff has the Cp
     // of the last thermo correct, not of the species just solved.
     if (io::foundationDialect() && hasSpecies()) keepThermoCp();
@@ -712,14 +715,60 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
         addPhig();
     }
 
+    // OpenFOAM 13/14 `consistent`: rAtU = 1/(1/rAU - H1) takes the place of
+    // rAU for the pressure, with the matching changes of phiHbyA and HbyA
+    // (+ (rhorAtUf - rhorAUf) gradpf, + (rAtU - rAU) reconstruct(gradpf - ghGradRhof)).
+    std::unique_ptr<fv::volScalarField> rAtU;
+    std::unique_ptr<fv::surfaceScalarField> rhorAtUf;
+    if (o.consistent) {
+        rAtU = std::make_unique<fv::volScalarField>(ctx, "rAtU", scalar(0), "zeroGradient");
+        {
+            const Array<scalar> H1 = UEqn.H1();
+            const scalar* h1 = H1.data();
+            const scalar* r = rAU.internal().data();
+            scalar* rt = rAtU->internal().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { rt[c] = scalar(1) / (scalar(1) / r[c] - h1[c]); });
+            rAtU->correctBoundaryConditions();
+        }
+        fv::volScalarField rhorAtU = scalarTemp(ctx, "(rho*rAtU)");
+        product(rhorAtU, *rho_, *rAtU);
+        rhorAtUf = std::make_unique<fv::surfaceScalarField>(fv::fvc::interpolate(rhorAtU));
+        const auto sg = fv::fvc::snGrad(pRgh, schemes_.snGrad("snGrad(" + pName + ")"), gradP);
+        fv::surfaceScalarField dq(ctx, "(gradpf-ghGradRhof)", scalar(0));
+        {
+            const scalar* s = sg.values().data();
+            const scalar* rt = rhorAtUf->values().data();
+            const scalar* ra = rhorAUf.values().data();
+            const scalar* pg = phig.values().data();
+            scalar* ph = phiHbyA.values().data();
+            scalar* o1 = dq.values().data();
+            parallel_for(
+                nf, VELA_LAMBDA(label f) {
+                    if (!(v.active(f) > 0)) return;
+                    const scalar gf = s[f] * mv.magSf[f];
+                    ph[f] += (rt[f] - ra[f]) * gf;
+                    o1[f] = gf - pg[f] / ra[f];
+                });
+        }
+        const auto rq = fv::fvc::reconstruct(dq);
+        const scalar* r = rAU.internal().data();
+        const scalar* rt = rAtU->internal().data();
+        const Vec3* q = rq.internal().data();
+        Vec3* hb = HbyA.internal().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { hb[c] += (rt[c] - r[c]) * q[c]; });
+    }
+    const fv::volScalarField& rAAtU = o.consistent ? *rAtU : rAU;
+    const fv::surfaceScalarField& rhorAAtUf = o.consistent ? *rhorAtUf : rhorAUf;
+
     // Update the pressure BCs to ensure flux consistency.
-    constrainPressureRho(pRgh, phiHbyA, rhorAUf.values().data() + ni);
+    constrainPressureRho(pRgh, phiHbyA, rhorAAtUf.values().data() + ni);
     // OpenFOAM 13 correctBuoyantPressure: fvc::makeRelative(phiHbyA, rho, U)
     // after the fixedFluxPressure gradients (set from the absolute flux).
     if (io::foundationDialect() && meshMoving() && !ctx.overset()) makeFluxRelative(phiHbyA);
 
     const fv::volScalarField divPhiHbyA = fv::fvc::div(phiHbyA);
-    const fv::LaplacianScheme lapS = schemes_.laplacian("laplacian(rhorAUf," + pName + ")");
+    const fv::LaplacianScheme lapS =
+        schemes_.laplacian((o.consistent ? "laplacian(rhoRAtUf," : "laplacian(rhorAUf,") + pName + ")");
     // Transient part: fvc::ddt(rho) + psi*correction(fvm::ddt(p_rgh)).
     Array<scalar> ddtRho, corrDiag, corrSource;
     if (tr) pressureDdtTerms(ddtRho, corrDiag, corrSource);
@@ -751,10 +800,10 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
                     S[c] = s;
                 });
             if (o.rhoOptions) fvOptions_->addSupNamed(*pEqn, rho_->name());
-            *pEqn -= fv::fvm::laplacian(rhorAUf, pRgh, lapS, gradP);
+            *pEqn -= fv::fvm::laplacian(rhorAAtUf, pRgh, lapS, gradP);
         } else {
             // laplacian(rhorAUf, p_rgh) == div(phiHbyA)
-            pEqn = std::make_unique<fv::fvScalarMatrix>(fv::fvm::laplacian(rhorAUf, pRgh, lapS, gradP) ==
+            pEqn = std::make_unique<fv::fvScalarMatrix>(fv::fvm::laplacian(rhorAAtUf, pRgh, lapS, gradP) ==
                                                         divPhiHbyA.internal());
         }
         // reactingParcelFoam and rhoReactingBuoyantFoam set no reference level.
@@ -801,10 +850,17 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
             const scalar* pg = phig.values().data();
             const scalar* b = fl.values().data();
             const scalar* ra = rhorAUf.values().data();
-            parallel_for(
-                nf, VELA_LAMBDA(label f) {
-                    qo[f] = v.active(f) > 0 ? (sgn > 0 ? pg[f] + b[f] : pg[f] - b[f]) / ra[f] : scalar(0);
-                });
+            const scalar* rt = rhorAAtUf.values().data();
+            if (o.consistent)
+                parallel_for(
+                    nf, VELA_LAMBDA(label f) {
+                        qo[f] = v.active(f) > 0 ? pg[f] / ra[f] + (sgn > 0 ? b[f] : -b[f]) / rt[f] : scalar(0);
+                    });
+            else
+                parallel_for(
+                    nf, VELA_LAMBDA(label f) {
+                        qo[f] = v.active(f) > 0 ? (sgn > 0 ? pg[f] + b[f] : pg[f] - b[f]) / ra[f] : scalar(0);
+                    });
         }
         auto rec = fv::fvc::reconstruct(q);
         if (netForce_) {
@@ -823,7 +879,7 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
         {
             Vec3* ui = U.internal().data();
             const Vec3* hb = HbyA.internal().data();
-            const scalar* r = rAU.internal().data();
+            const scalar* r = rAAtU.internal().data();
             const Vec3* rc = rec.internal().data();
             parallel_for(nc, VELA_LAMBDA(label c) { ui[c] = hb[c] + r[c] * rc[c]; });
         }
@@ -1145,6 +1201,7 @@ void BuoyantPimpleSolver::outerCorrectorPressure(bool final, bool turbulence) {
     o.transient = true;
     // OpenFOAM 13 multicomponentFluid runs isothermalFluid::correctBuoyantPressure.
     o.reactingBuoyant = reacting_ && !io::foundationCompressibleForms();
+    if (io::foundationCompressibleForms()) o.consistent = d.getOrDefault<bool>("consistent", false);
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     o.Smass = regionCloudRhoSource();  // fvModels.source(psi, p_rgh, rho)
     o.finalOuter = final;
@@ -1210,7 +1267,7 @@ void BuoyantSolver::foundationPressure(bool final, bool turbulence) {
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     o.Smass = regionCloudRhoSource();  // fvModels.source(psi, p_rgh, rho)
     o.finalOuter = final;
-    if (nonBuoyant_) o.consistent = d.getOrDefault<bool>("consistent", false);
+    if (nonBuoyant_ || io::foundationCompressibleForms()) o.consistent = d.getOrDefault<bool>("consistent", false);
     // Steady: OpenFOAM 13's SIMPLE mode runs the nCorrectors correctors
     // too (v1912's SIMPLE applications one).
     const label n = transient_ || io::foundationSteadyCorrectors() ? nCorr : 1;
