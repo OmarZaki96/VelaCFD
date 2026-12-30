@@ -107,7 +107,20 @@ DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log, bool movingM
       }()) {
     const fv::FvContext& ctx = *ctx_;
     phase_ = setup_.phase;
-    if (ctx.nGhosts() > 0 && !parallel::active())
+    // Coupled patches: only cyclicAMI, serial, in the v2412 forms (v2412's
+    // hitCyclicAMIPatch is ported; v1912's AMI crossing loses parcels
+    // outside the mesh on a turning rotor, so it is not matched).
+    for (const Patch& pt : polyMesh_->patches) {
+        if (pt.type.rfind("cyclic", 0) != 0 || pt.size == 0) continue;
+        if (parallel::active())
+            io::refuse("coupledPatches",
+                       "decomposed DPMFoam cases with " + pt.type + " patches (" + pt.name + ") are not supported yet");
+        const std::string& tr = pt.coupling.transform;
+        if (pt.type != "cyclicAMI" || tr == "rotational" || tr == "translational" || !io::v2412Dialect())
+            io::refuse("coupledPatches", "DPMFoam cases with " + pt.type + " patches (" + pt.name +
+                                             ") are supported only as untransformed cyclicAMI in OpenFOAM v2412 cases");
+    }
+    if (ctx.nGhosts() > 0 && !parallel::active() && !io::v2412Dialect())
         io::refuse("coupledPatches", "DPMFoam cases with coupled (cyclic, AMI) patches are not supported yet");
     readGravity();
 
@@ -168,6 +181,7 @@ DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log, bool movingM
 
     polyGeometry_ = computeGeometry(*polyMesh_);
     trackMesh_ = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, polyGeometry_, nullptr, &case_.meshExtras());
+    setAmiCrossing(*polyMesh_, *mesh_, *trackMesh_);
     if (foundation) {
         // OpenFOAM Foundation: the cloud is "cloud" (constant/cloudProperties,
         // cloudPositions); its type selects MPPIC.
@@ -258,6 +272,7 @@ void DPMSolver::moveMeshAndCloudGeometry() {
     }
     polyGeometry_ = computeGeometry(*polyMesh_);
     trackMesh_->movePoints(oldPoints);
+    setAmiCrossing(*polyMesh_, *mesh_, *trackMesh_);
     V_.assign(mesh_->hostGeometry().cellVolumes);
     if (pointInterp_) {
         // volPointInterpolation's weights follow the mesh; its
@@ -825,6 +840,9 @@ void DPMSolver::correctPressureDPM(fv::fvVectorMatrix& UcEqn, bool finalInner) {
         const scalar* rf = rAUcf.values().data();
         scalar* ph = phiHbyA.values().data();
         const scalar small = scalar(io::openfoamSmall());
+        // cyclicAMI faces get no correction either (ddtCouplingCoeff).
+        const scalar* gmask = ddtCorrGhostMask();
+        const label nPolyIn = mesh_->nPolyInternalFaces();
         parallel_for(
             nf, VELA_LAMBDA(label f) {
                 if (v.active(f) == 0) {
@@ -841,7 +859,10 @@ void DPMSolver::correctPressureDPM(fv::fvVectorMatrix& UcEqn, bool finalInner) {
                 }
                 const scalar phiCorr = po[f] - dot(Sf, u0f);
                 scalar coeff = scalar(1) - minS(absS(phiCorr) / (absS(po[f]) + small), scalar(1));
-                if (f >= v.m.nInternalFaces) coeff *= fm[f - v.m.nInternalFaces];
+                if (f >= v.m.nInternalFaces)
+                    coeff *= fm[f - v.m.nInternalFaces];
+                else if (gmask && f >= nPolyIn)
+                    coeff *= gmask[f - nPolyIn];
                 ph[f] += (af[f] * rf[f]) * (coeff * (rDt * phiCorr));
             });
     }

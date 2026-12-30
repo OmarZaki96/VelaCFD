@@ -571,7 +571,10 @@ rm -rf "$WORK/rotorsBase"
 cp -r "$C" "$WORK/rotorsBase"
 tighten "$C" 0.0002 5
 sed -i 's/^simulationType.*/simulationType laminar;/' "$C/constant/turbulenceProperties"
-run "$C" overInterDyMFoam
+# One thread: v2412's moving-wall velocity of a rotor at rest is round-off
+# (face::centre of the old points), and the solvers' threaded sums of it
+# can tip the result by 1e-5 (with 4 threads; 1 to 3 match to 1e-10).
+OMP_NUM_THREADS=1 run "$C" overInterDyMFoam
 check "$C" 0.001 alpha.water U p_rgh p cellTypes
 
 # The same decomposed (2 processors, the cut through both rotors), against
@@ -925,7 +928,7 @@ m = re.search(r"omega\s+([-0-9.eE+]+)\s*;", s)
 s = s[:m.start(1)] + repr(float(m.group(1)) * 1.001) + s[m.end(1):]
 open(p, "w").write(s)
 EOF
-    run "$C" overInterDyMFoam
+    OMP_NUM_THREADS=1 run "$C" overInterDyMFoam
     mkdir -p "$WORK/ref/twoRotorsInterFast/0.001"
     cp "$WORK/ref/twoRotorsInter/0.001/"* "$WORK/ref/twoRotorsInterFast/0.001/"
     if python3 "$COMPARE" "$C/0.001" "$WORK/ref/twoRotorsInterFast/0.001" "$TOL" alpha.water U p_rgh > /dev/null; then
