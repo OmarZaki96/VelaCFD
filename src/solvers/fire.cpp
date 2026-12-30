@@ -269,7 +269,7 @@ namespace {
 // The pyrolysis region's coupled temperature condition sits on the gas's T
 // too: allowed while a fire solver exists.
 const std::string& allowRegionCoupling(const std::string& caseDir) {
-    fv::setRegionCouplingActive(true);
+    fv::setRegionCouplingActive(true, false);
     fv::setFilmPyrolysisCouplingActive(true);
     return caseDir;
 }
@@ -301,7 +301,10 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
                        "reactingCloud1Properties: active Lagrangian clouds in fireFoam are not supported yet");
     }
     // createPyrolysisModel.H
+    // (The panel sets its own external walls.)
+    fv::setRegionCouplingActive(true);
     pyrolysis_ = Pyrolysis::New(case_, startTimeName_, log_);
+    fv::setRegionCouplingActive(true, false);
     if (const io::Dictionary* d = readConstantDict(case_, "additionalControls", keep)) {
         solvePrimary_ = d->getOrDefault<bool>("solvePrimaryRegion", true);
         solvePyrolysis_ = d->getOrDefault<bool>("solvePyrolysisRegion", true);

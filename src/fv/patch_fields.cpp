@@ -1,7 +1,6 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fv/patch_fields.hpp"
-#include "vela/io/parser.hpp"
 
 #include <cstdio>
 #include <stdexcept>
@@ -24,6 +23,7 @@
 #include "vela/io/dictionary.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 
 namespace vela::fv {
 
@@ -656,12 +656,16 @@ void CoupledPatchField<T>::gradientBoundaryCoeffs(const T*, const T*, T* out) co
 // ---------------------------------------------------------- factory
 namespace {
 thread_local bool regionCoupling = false;
+thread_local bool regionSolverWalls = false;  // see setRegionCouplingActive
 thread_local bool filmPyrolysisCoupling = false;
 thread_local bool singleRegionExternalTemperature = false;
 thread_local bool multiphaseExternalTemperature = false;
 }  // namespace
 void setMultiphaseExternalTemperatureActive(bool active) { multiphaseExternalTemperature = active; }
-void setRegionCouplingActive(bool active) { regionCoupling = active; }
+void setRegionCouplingActive(bool active, bool solverWalls) {
+    regionCoupling = active;
+    regionSolverWalls = active && solverWalls;
+}
 void setSingleRegionExternalTemperatureActive(bool active) { singleRegionExternalTemperature = active; }
 void setFilmPyrolysisCouplingActive(bool active) { filmPyrolysisCoupling = active; }
 
@@ -1510,12 +1514,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         // the buoyant solver (which handles it itself): the same condition
         // as externalWallHeatFluxTemperature, its alias there.
         const bool singleRegionFoundation =
-            !regionCoupling && t == foundationExternalTemperatureType() && !singleRegionExternalTemperature;
+            !regionSolverWalls && t == foundationExternalTemperatureType() && !singleRegionExternalTemperature;
         if (singleRegionFoundation && !io::foundationLibraries())
             io::refuse(t, "patch " + p.name +
                               ": supported in multi-region cases (chtMultiRegionSimpleFoam, "
                               "chtMultiRegionFoam) only");
-        if (!regionCoupling && (t == externalWallTemperatureType() || singleRegionFoundation)) {
+        if (!regionSolverWalls && (t == externalWallTemperatureType() || singleRegionFoundation)) {
             if constexpr (std::is_same_v<T, scalar>) {
                 if (spec.refValue.empty()) {
                     spec.refValue = spec.value.empty() ? std::vector<T>(1, T(0)) : spec.value;
@@ -1557,7 +1561,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             for (const char* k : {"Cp", "mass", "kappaMethod", "kappa", "refValue", "refGradient", "valueFraction"})
                 if (const io::Entry* e = spec.dict->findEntry(k)) e->markUsed();
         // Multi-region solvers update the condition themselves.
-        if (regionCoupling) return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
+        if (regionSolverWalls) return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
         if constexpr (std::is_same_v<T, scalar>) {
             return std::make_unique<LumpedMassWallTemperaturePatchField>(ctx, patchi, spec);
         } else {

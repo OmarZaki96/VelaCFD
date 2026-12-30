@@ -206,6 +206,13 @@ env = { VELA_DEVICE_CHECK = "1" }
 estimate = 90
 
 [[gate]]
+name = "fireSettings"
+title = "Heated floors of a small fire against stored OpenFOAM v1912, v2412 and 13 fields"
+shard = "heat-a"
+script = "tests/combustion/fire_settings_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "chem"
 title = "Single-cell chemistry (chemFoam) validation against OpenFOAM"
 shard = "heat-a"

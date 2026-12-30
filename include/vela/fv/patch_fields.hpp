@@ -448,7 +448,11 @@ bool isConstraintPatchType(const std::string& patchType);
 // case (compressible::turbulentTemperatureCoupledBaffleMixed) is a mixed
 // condition whose coefficients the multi-region solver sets; other solvers
 // refuse it. The multi-region solver turns this on before reading fields.
-void setRegionCouplingActive(bool active);
+// solverWalls: the solver also sets the coefficients of the external wall
+// conditions (externalWallHeatFluxTemperature, externalTemperature,
+// lumpedMassWallTemperature); false for the fire solver, whose gas is a
+// single region with a pyrolysis region beside it.
+void setRegionCouplingActive(bool active, bool solverWalls = true);
 // OpenFOAM 13's externalTemperature on a single-region fluid case: the
 // buoyant solver turns this on while it reads its fields and then sets the
 // coefficients itself (FoundationExternalTemperatures).

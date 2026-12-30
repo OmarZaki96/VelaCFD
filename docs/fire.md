@@ -91,6 +91,13 @@ emission source is `EhrrCoeff Qdot`. A `lookUpTableFileName` other than
 `none` is refused. As in fireFoam, radiation is corrected before the
 energy equation (`solverFreq` applies).
 
+## Heated walls
+
+The gas side takes `externalWallHeatFluxTemperature` (without `qr`),
+`externalTemperature` and `lumpedMassWallTemperature`, with or without a
+pyrolysis region. Such a wall is updated before every energy equation; the
+walls coupled to a region follow the region instead.
+
 ## Algorithm
 
 Each time step, as fireFoam.C:
