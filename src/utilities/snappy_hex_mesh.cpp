@@ -21121,6 +21121,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     std::cout << "\nOuter iteration : " << layeri << "\n-------------------\n";
                     label nToAdd = 0;
                     for (label n : deltaNLayers) nToAdd += n;
+                    nToAdd = gsum(nToAdd);  // (gSum)
                     if (nToAdd == 0 && layeri > 0) break;
                     std::cout << "\nAdding in total 0 inter-processor patches to handle extrusion of non-manifold "
                                  "processor boundaries.\n";
@@ -22140,7 +22141,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (layeri > 0) {
                     label nTotalAdded = 0;
                     for (label n : patchNLayers) nTotalAdded += n;
-                    if (nTotalAdded == 0) break;
+                    if (gsum(nTotalAdded) == 0) break;  // (gSum)
                 }
                 for (std::size_t i = 0; i < nPP; ++i) {
                     nAddedLayers[i] += patchNLayers[i];
