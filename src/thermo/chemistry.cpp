@@ -240,7 +240,10 @@ ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s
     // OpenFOAM 14: chemistry defaults to on, and there is no chemistryType
     // (a chemistryModel `type`, standard, and the ODE solver's settings in
     // `ode`): OpenFOAM 13's chemistryModel with the ode solver.
-    if (io::foundationDialect() && !d.found("chemistryType")) {
+    if (io::foundationDialect() && (io::foundation14Case() || !d.found("chemistryType"))) {
+        // (OpenFOAM 14 does not read a chemistryType left from OpenFOAM 13,
+        // so its EulerImplicit is not used.)
+        if (d.found("chemistryType")) markAllUsed(d.subDict("chemistryType"));
         s.on = d.getOrDefault<bool>("chemistry", true);
         if (!s.on) return s;
         if (!d.found("ode")) {
