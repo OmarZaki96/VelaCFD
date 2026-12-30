@@ -667,7 +667,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
 
     const auto readSpecie = [&](const io::Dictionary& mix) {
         ThermoProperties p;
-        p.foundationEosH = io::foundationCompressibleForms();
+        p.foundationEosH = io::foundationLibraryForms();
         // `elements` (atom counts) serve element balances only; the solvers
         // do not read them.
         if (const io::Entry* el = mix.findEntry("elements"); el && el->isDict()) {
@@ -1027,7 +1027,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                                ": coefficientWilkeMulticomponentMixture needs const, sutherland or polynomial "
                                "transport");
     }
-    if (io::foundationCompressibleForms()) {
+    if (io::foundationLibraryForms()) {
         s.props.foundationEosH = true;
         for (auto& sp : s.speciesProps) sp.foundationEosH = true;
     }

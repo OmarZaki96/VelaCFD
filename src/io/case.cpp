@@ -600,6 +600,11 @@ bool foundationCompressibleForms() {
     return foundationFlag() && !v1912 && !libraryOnlyFlag();
 }
 
+bool foundationLibraryForms() {
+    static const bool v1912 = std::getenv("VELA_V1912_FORMS") != nullptr;
+    return (foundationFlag() || foundationLegacyFlag()) && !v1912;
+}
+
 namespace {
 // cellZone all | cellZone <name> | cellSet <name> | points (...) -> selectionMode.
 std::string foundationSelection(const Dictionary& d) {

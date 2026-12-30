@@ -191,9 +191,15 @@ int bannerVersion(const std::string& path);
 // environment sets VELA_V1912_FORMS (validation gates that check a
 // Foundation layout against the same case in v1912 layout).
 bool foundationCompressibleForms();
+// OpenFOAM 13/14's library forms (thermophysical models, momentum transport,
+// SMALL): as foundationCompressibleForms(), and also for OpenFOAM 14's legacy
+// applications (foundationLibraryOnly()) and OpenFOAM 13's on OpenFOAM 13
+// cases (foundationLegacy()), which keep their own equations but are built
+// on OpenFOAM 13/14's libraries.
+bool foundationLibraryForms();
 // OpenFOAM's SMALL for the case's forms: 1e-15 in v1912, DBL_EPSILON in
 // OpenFOAM 13 (e.g. the ddtCorr coupling coefficient |phiCorr|/(|phi| + SMALL)).
-inline double openfoamSmall() { return foundationCompressibleForms() ? 2.2204460492503131e-16 : 1e-15; }
+inline double openfoamSmall() { return foundationLibraryForms() ? 2.2204460492503131e-16 : 1e-15; }
 // A Foundation case's fvModels and fvConstraints (constant/ or system/ of
 // `region`) in the OpenFOAM.com fvOptions form, for the types with an
 // equivalent: semiImplicitSource (one option per field), meanVelocityForce
