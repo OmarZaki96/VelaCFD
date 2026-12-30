@@ -3215,7 +3215,8 @@ std::unique_ptr<Radiation> Radiation::New(const fv::FvContext& ctx, const io::Ca
     static thread_local std::vector<std::unique_ptr<io::Dictionary>> keep;  // the notices watch the dictionary
     keep.push_back(std::make_unique<io::Dictionary>(io::readDictionary(file, c.parseOptions())));
     if (io::foundationDialect()) {
-        // OpenFOAM 13 names: greyMeanCombustion is v1912's
+        // OpenFOAM 13 names: greyMeanCombustion (OpenFOAM 14:
+        // greyMeanReaction) is v1912's
         // greyMeanAbsorptionEmission (with EhrrCoeff Qdot), and the
         // mixtureFraction soot model v1912's mixtureFractionSoot.
         io::Dictionary& fd = *keep.back();
@@ -3227,6 +3228,9 @@ std::unique_ptr<Radiation> Radiation::New(const fv::FvContext& ctx, const io::Ca
         };
         rename("absorptionEmissionModel", "greyMeanCombustion", "greyMeanAbsorptionEmission",
                "greyMeanCombustionCoeffs", "greyMeanAbsorptionEmissionCoeffs");
+        // OpenFOAM 14 names it greyMeanReaction.
+        rename("absorptionEmissionModel", "greyMeanReaction", "greyMeanAbsorptionEmission",
+               "greyMeanReactionCoeffs", "greyMeanAbsorptionEmissionCoeffs");
         rename("sootModel", "mixtureFraction", "mixtureFractionSoot<gasHThermoPhysics>", "mixtureFractionCoeffs",
                "mixtureFractionSootCoeffs");
     }

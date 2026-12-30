@@ -35,6 +35,9 @@
 #   greymean14: the of14 run with P1 radiation and the gas absorption of
 #     OpenFOAM 14's greyMean, which ignores EhrrCoeff, to 1e-6 (reading
 #     EhrrCoeff moves G by 1e-4).
+#   greymeanreaction14: that run with OpenFOAM 14's greyMeanReaction
+#     (OpenFOAM 13's greyMeanCombustion: greyMean plus EhrrCoeff times the
+#     reaction's heat release in the emission), EhrrCoeff 1, to 1e-6.
 #   dachalf: the dac run with only the left half of the box hot at the
 #     start. On 2 processors too (vela decomposePar, method simple (2 1 1);
 #     mpirun, MPIRUN overrides the launcher), against the serial reference,
@@ -59,7 +62,7 @@
 # Must-fail control: the seulex run without the reaction-level Thigh.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference
-# (ONLY=<run> rewrites one run: of14 and greymean14 with OpenFOAM 14
+# (ONLY=<run> rewrites one run: of14, greymean14 and greymeanreaction14 with OpenFOAM 14
 # sourced).
 #
 # Usage: tests/io/foundation_chemistry13_validation.sh <build-dir> [work-dir]
@@ -244,7 +247,7 @@ EOF
         { header dictionary combustionProperties; echo 'combustionModel laminar;'; } > "$c/constant/combustionProperties"
         { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
     fi
-    if [[ "${6:-}" = radiation || "${6:-}" = of14greymean ]]; then
+    if [[ "${6:-}" = radiation || "${6:-}" = of14greymean* ]]; then
         # P1 radiation through OpenFOAM 13's radiation fvModel (a case
         # without the fvModel does not radiate, whatever radiationProperties
         # says).
@@ -258,13 +261,15 @@ EOF
           echo 'scatterModel none;'
           echo 'sootModel none;'
         } > "$c/constant/radiationProperties"
-        if [[ "${6:-}" = of14greymean ]]; then
+        if [[ "${6:-}" = of14greymean* ]]; then
             local absorber='Tcommon 1000; invTemp true; Tlow 200; Thigh 2500;'
+            local model=greyMean ehrr=1
+            [ "${6:-}" = of14greymeanreaction ] && model=greyMeanReaction ehrr=1
             { header dictionary radiationProperties
-              echo "radiationModel P1; solverFreq 1; absorptionEmissionModel greyMean;"
-              echo greyMean
+              echo "radiationModel P1; solverFreq 1; absorptionEmissionModel $model;"
+              echo $model
               echo '{'
-              echo '    lookUpTableFileName none; EhrrCoeff 1;'
+              echo "    lookUpTableFileName none; EhrrCoeff $ehrr;"
               echo "    H2O { $absorber loTcoeffs (0.3 10 0 0 0 0); hiTcoeffs (-0.23093 -1.1239e3 9.4153e6 -2.99885e9 0.51382e12 -1.868e10); }"
               echo "    H2 { $absorber loTcoeffs (0.2 0 0 0 0 0); hiTcoeffs (0.4 100 0 0 0 0); }"
               echo '}'
@@ -302,7 +307,7 @@ EOF
     } > "$c/0/U"
 }
 
-RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20 dac:ode-dac:2e-05:20 tdac:ode-tdac:2e-05:20 edc:EulerImplicit:3e-06:3:edc radiation:EulerImplicit:3e-06:3:radiation dachalf:ode-dac:2e-05:20:half of14:ode14:3e-06:3:of14 greymean14:ode14:3e-06:3:of14greymean ltsdac:ode-dac:3:3:lts"
+RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20 dac:ode-dac:2e-05:20 tdac:ode-tdac:2e-05:20 edc:EulerImplicit:3e-06:3:edc radiation:EulerImplicit:3e-06:3:radiation dachalf:ode-dac:2e-05:20:half of14:ode14:3e-06:3:of14 greymean14:ode14:3e-06:3:of14greymean greymeanreaction14:ode14:3e-06:3:of14greymeanreaction ltsdac:ode-dac:3:3:lts"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for run in $RUNS; do
@@ -356,7 +361,7 @@ for run in $RUNS; do
     setUp "$WORK/$name" "$solver" "$end" "$steps" "" "$mode"
     runVela "$WORK/$name" "$mode"
     tol=$TOL; [ "${solver#ode}" != "$solver" ] && tol=$ODE_TOL
-    [ "$name" = greymean14 ] && tol=1e-6
+    [ "${name#greymean}" != "$name" ] && tol=1e-6
     # (seulex's order and step choices: OH moves by 1.2e-4 of its peak)
     [ "$name" = ltsdac ] && tol=${VELA_CHEMISTRY13_LTS_TOL:-5e-4}
     # shellcheck disable=SC2086
