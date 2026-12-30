@@ -1549,6 +1549,13 @@ script = "tests/parallel/parallel_validation.sh"
 estimate = 1320
 
 [[gate]]
+name = "sstNoWallProcessor"
+title = "kOmegaSST on 2 processors of which one has no wall faces (hydrogen flame) against stored OpenFOAM 13 results"
+shard = "heat-a"
+script = "tests/parallel/sst_no_wall_processor_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412MDLimitedParallel"
 title = "cellMDLimited gradients on a 2-processor mesh (TJunction k-epsilon, one step) against stored OpenFOAM v2412 results"
 shard = "heat-a"
