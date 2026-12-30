@@ -20,8 +20,23 @@ struct Tensor {
     VELA_HD constexpr Tensor(scalar a, scalar b, scalar c, scalar d, scalar e, scalar f, scalar g, scalar h, scalar i)
         : xx(a), xy(b), xz(c), yx(d), yy(e), yz(f), zx(g), zy(h), zz(i) {}
 
-    VELA_HD scalar& operator[](int k) { return (&xx)[k]; }
-    VELA_HD scalar operator[](int k) const { return (&xx)[k]; }
+    // Component k in row-major order. A switch, not (&xx)[k]: indexing past
+    // a member is undefined, and clang -O2 then dropped stores made through
+    // it (symmetryPlane on symmTensor fields came out wrong).
+    VELA_HD scalar& operator[](int k) {
+        switch (k) {
+        case 0: return xx;
+        case 1: return xy;
+        case 2: return xz;
+        case 3: return yx;
+        case 4: return yy;
+        case 5: return yz;
+        case 6: return zx;
+        case 7: return zy;
+        default: return zz;
+        }
+    }
+    VELA_HD scalar operator[](int k) const { return const_cast<Tensor&>(*this)[k]; }
 
     VELA_HD Tensor& operator+=(const Tensor& o) {
         for (int k = 0; k < 9; ++k) (*this)[k] += o[k];
@@ -36,7 +51,7 @@ struct Tensor {
         return *this;
     }
     VELA_HD Tensor& operator/=(scalar s) {
-        for (int k = 0; k < 9; ++k) (&xx)[k] /= s;
+        for (int k = 0; k < 9; ++k) (*this)[k] /= s;
         return *this;
     }
 };
@@ -113,23 +128,33 @@ struct SymmTensor {
     VELA_HD constexpr SymmTensor(scalar a, scalar b, scalar c, scalar d, scalar e, scalar f)
         : xx(a), xy(b), xz(c), yy(d), yz(e), zz(f) {}
 
-    VELA_HD scalar& operator[](int k) { return (&xx)[k]; }
-    VELA_HD scalar operator[](int k) const { return (&xx)[k]; }
+    // Component k in the order xx xy xz yy yz zz (a switch: see Tensor).
+    VELA_HD scalar& operator[](int k) {
+        switch (k) {
+        case 0: return xx;
+        case 1: return xy;
+        case 2: return xz;
+        case 3: return yy;
+        case 4: return yz;
+        default: return zz;
+        }
+    }
+    VELA_HD scalar operator[](int k) const { return const_cast<SymmTensor&>(*this)[k]; }
 
     VELA_HD SymmTensor& operator+=(const SymmTensor& o) {
-        for (int k = 0; k < 6; ++k) (&xx)[k] += o[k];
+        for (int k = 0; k < 6; ++k) (*this)[k] += o[k];
         return *this;
     }
     VELA_HD SymmTensor& operator-=(const SymmTensor& o) {
-        for (int k = 0; k < 6; ++k) (&xx)[k] -= o[k];
+        for (int k = 0; k < 6; ++k) (*this)[k] -= o[k];
         return *this;
     }
     VELA_HD SymmTensor& operator*=(scalar s) {
-        for (int k = 0; k < 6; ++k) (&xx)[k] *= s;
+        for (int k = 0; k < 6; ++k) (*this)[k] *= s;
         return *this;
     }
     VELA_HD SymmTensor& operator/=(scalar s) {
-        for (int k = 0; k < 6; ++k) (&xx)[k] /= s;
+        for (int k = 0; k < 6; ++k) (*this)[k] /= s;
         return *this;
     }
 };

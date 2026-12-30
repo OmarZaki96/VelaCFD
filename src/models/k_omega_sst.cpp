@@ -276,7 +276,8 @@ void KOmegaSST::validate() {
 void KOmegaSST::storeOldTimes() {
     k_.storeOldTime();
     // As KEpsilon::storeOldTimes: the first old level after the wall function.
-    if (foundation_ && type() == "kOmegaSST" && omega_.nOldTimes() == 0 && !omega_.hasRestartOldTime())
+    if (foundation_ && type() == "kOmegaSST" && omega_.nOldTimes() == 0 && !omega_.hasRestartOldTime() &&
+        (!rebuiltOnChangedMesh_ || std::getenv("VELA_REBUILT_WALL_OLD_TIME") != nullptr))
         lazyOld_ = true;
     else
         omega_.storeOldTime();

@@ -2244,6 +2244,9 @@ int main(int argc, char** argv) {
     if (argc > 1 && (std::string(argv[1]) == "dsmcInitialise" || std::string(argv[1]) == "mdInitialise"))
         args.insert(args.begin() + 1, solverFlag.data());
     argc = static_cast<int>(args.size());
+    // argv[argc] is a null pointer, as MPI_Init expects (it walks argv to
+    // the null when it records the command line).
+    args.push_back(nullptr);
     argv = args.data();
     apps::Options o;
     if (!apps::parseOptions(argc, argv, "vela", true, o)) return 1;
