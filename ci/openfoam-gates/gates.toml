@@ -1619,6 +1619,13 @@ script = "tests/parallel/foundation_channel_parallel_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "slipNoWallProcessor"
+title = "maxwellSlipU wall that only one of 2 processors has (shockFluid, local time stepping) against stored OpenFOAM 13 results"
+shard = "heat-a"
+script = "tests/parallel/slip_no_wall_processor_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412MDLimitedParallel"
 title = "cellMDLimited gradients on a 2-processor mesh (TJunction k-epsilon, one step) against stored OpenFOAM v2412 results"
 shard = "heat-a"

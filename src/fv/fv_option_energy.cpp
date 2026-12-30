@@ -944,10 +944,11 @@ public:
         // Zone face sums (in the zone's face order, as v1912).
         const label nf = static_cast<label>(signs_.size());
         double sumPhi = 0, sumMagPhi = 0, CpfMean = 0, primaryInletTfMean = 0;
+        // (Filled on every processor, also one without faces of the zone.)
+        volScalarField Cp(host_.ctx, "Cp", scalar(0), "calculated");
+        cpFieldKernel(Cp, th);
+        Cp.updateGhosts();
         if (nf > 0) {
-            volScalarField Cp(host_.ctx, "Cp", scalar(0), "calculated");
-            cpFieldKernel(Cp, th);
-            Cp.updateGhosts();
             const surfaceScalarField Cpf = fvc::interpolate(Cp);
             const surfaceScalarField Tf = fvc::interpolate(*T);
             gatherFacesKernel(faceBuf_, phi->values().data(), Cpf.values().data(), Tf.values().data(), faces_.data(),

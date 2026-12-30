@@ -5410,7 +5410,9 @@ MaxwellSlipUPatchField::MaxwellSlipUPatchField(const FvContext& ctx, label patch
 }
 
 void MaxwellSlipUPatchField::updateCoeffs(const PatchUpdateArgs&) {
-    if (size_ == 0) return;
+    // (The gradient of T fills processor values: every processor takes it, also
+    // one without faces on this patch.)
+    if (size_ == 0 && !thermalCreep_) return;
     const FieldRegistry& reg = ctx_.registry();
     // Before the first time step (fields still being built) the file's
     // coefficients hold, as in OpenFOAM, which does not evaluate the patch.
@@ -5427,6 +5429,7 @@ void MaxwellSlipUPatchField::updateCoeffs(const PatchUpdateArgs&) {
         gradT = std::make_unique<VolField<Vec3>>(fvc::grad(*T, reg.schemes()->grad("grad(" + TName_ + ")")));
         Tb = T->boundary().data() + bstart_;
     }
+    if (size_ == 0) return;
     const Tensor* tau = nullptr;
     const scalar* tauMu = nullptr;
     if (curvature_) {
