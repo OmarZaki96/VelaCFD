@@ -156,7 +156,8 @@ void lambda2(label n, const Tensor* G, bool v2412, scalar* out) {
                 scalar ms[3][3], l[3];
                 for (int a = 0; a < 3; ++a)
                     for (int b = 0; b < 3; ++b) ms[a][b] = scalar(0.5) * (m[a][b] + m[b][a]);
-                foamEigen::v2412::symmEigenValues(ms, l);
+                // (eigenValues(symmTensor): the diagonal below ROOTSMALL 3e-8)
+                foamEigen::eigenValuesSymm2412(ms, l);
                 out[i] = l[1];
             } else {
                 out[i] = -tensorMiddleEigenvalue(m);
