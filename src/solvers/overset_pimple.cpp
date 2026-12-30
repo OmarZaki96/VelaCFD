@@ -16,6 +16,8 @@
 //    pressure equation solved with the overset rows (vela/fv/overset.hpp),
 //    U = cellMask (HbyA - rAU grad p) (v2412: reconstruct(pEqn.flux()/rAUf)) followed by its interpolation, and
 //    phi masked after each corrector.
+#include <iostream>
+#include <sstream>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -617,6 +619,35 @@ void OversetPimpleSolver::solveMomentumOverset(fv::fvVectorMatrix& UEqn, bool fi
     fvOptions_->correct(*U_);
 }
 
+
+namespace {
+// DEBUG (rotatingSquare GPU bisect): VELA_DEBUG_OVERSET=1 prints the
+// corrector's intermediate fields (sum of magnitudes and a few entries).
+int dbgCall = 0;
+template <class A>
+void dbgDump(const char* name, const A& a) {
+    static const bool on = std::getenv("VELA_DEBUG_OVERSET") != nullptr;
+    if (!on) return;
+    const auto h = a.toHost();
+    double sum = 0;
+    auto mg = [](const auto& x) -> double {
+        if constexpr (std::is_same_v<std::decay_t<decltype(x)>, Vec3>)
+            return std::abs(x.x) + std::abs(x.y) + std::abs(x.z);
+        else
+            return std::abs(x);
+    };
+    for (const auto& x : h) sum += mg(x);
+    std::ostringstream o;
+    o.precision(17);
+    o << "DBGOV " << dbgCall++ << ' ' << name << " n=" << h.size() << " sum=" << sum;
+    const std::vector<std::size_t> idx = h.size() == 881 ? std::vector<std::size_t>{717, 740, 748, 756, 732, 739}
+                                                         : std::vector<std::size_t>{17, 1392, 1418};
+    for (std::size_t k : idx)
+        if (k < h.size()) o << " [" << k << "]=" << mg(h[k]);
+    std::cout << o.str() << std::endl;
+}
+}  // namespace
+
 void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool finalInner, label nNonOrthCorr,
                                                  bool ddtCorr) {
     const fv::FvContext& ctx = *ctx_;
@@ -640,8 +671,10 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
         // A(U): its correctBoundaryConditions interpolates; rAU's boundary
         // values are those of 1/A on the non-overset patches.
         Array<scalar> A = UEqn.A();
+        dbgDump("A0", A);
         overset_->interpolate(A.data());
         reciprocalKernel(nc, A.data(), rAU.internal().data());
+        dbgDump("A1", A);
         // v2412: the 1.0/A result is interpolated once (its coupled overset
         // patches evaluated); there is no mesh.interpolate(rAU).
         if (pinProcessor) {
@@ -650,6 +683,7 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
         }
         if (io::v2412Dialect()) overset_->interpolate(rAU.internal().data());
         rAU.evaluateBoundaries();
+        dbgDump("rAU", rAU.internal());
         // v1912 mesh.interpolate(rAU): interpolate, then correctBoundaryConditions
         // (which interpolates again, rAU having overset patches).
         if (!io::v2412Dialect()) {
@@ -663,6 +697,8 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
     {
         // H(U): its correctBoundaryConditions interpolates.
         Array<Vec3> H = UEqn.H();
+        dbgDump("H0", H);
+        dbgDump("U", U.internal());
         overset_->interpolate(H.data());
         if (time_->writeTime()) {
             lastH_ = std::make_unique<fv::volVectorField>(ctx, "H", Vec3{}, "zeroGradient");
@@ -692,9 +728,11 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
             copyBoundaryKernel(pf.size(), pf.boundaryStart(), ub, hbb);
         }
         detail::assignHbyAThroughU(U, HbyA);
+        dbgDump("HbyA", HbyA.internal());
     }
 
     fv::surfaceScalarField phiHbyA = fv::fvc::flux(HbyA);
+    dbgDump("phiHbyA0", phiHbyA.values());
     if (pinProcessor) ctx.unpinGhosts(HbyA.internal().data());
     if (time_->writeTime()) {
         lastRAU_ = std::make_unique<fv::volScalarField>(ctx, "rAU", scalar(0), "zeroGradient");
@@ -749,6 +787,8 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
     const GhostPinGuard rAUfPin{ctx, pinProcessor ? rAUf.internal().data() : nullptr};
     const fv::LaplacianScheme lapS = schemes_.laplacian("laplacian(rAUf,p)");
     const fv::volScalarField divPhiHbyA = fv::fvc::div(phiHbyA);
+    dbgDump("phiHbyA1", phiHbyA.values());
+    dbgDump("divPhiHbyA", divPhiHbyA.internal());
     for (label nonOrth = 0; nonOrth <= nNonOrthCorr; ++nonOrth) {
         const bool finalNonOrth = nonOrth == nNonOrthCorr;
         fv::fvScalarMatrix pEqn = fv::fvm::laplacian(rAUf, p, lapS, gradS) == divPhiHbyA.internal();
@@ -758,6 +798,8 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
             const auto fl = pEqn.flux();
             phiMinusKernel(nf, phiHbyA.values().data(), fl.values().data(), phi_->values().data());
             if (io::v2412Dialect()) pFlux = fl.values().clone();
+            dbgDump("p", p.internal());
+            dbgDump("phi", phi_->values());
         }
     }
 
