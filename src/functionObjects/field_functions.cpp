@@ -100,6 +100,22 @@ MinMaxIndex scanMagnitude(label nCells, label nBoundary, const Vec3* in, const V
         });
 }
 
+// Boundary values with the faces of processor patches replaced by the
+// neighbour cell (ghost) values: OpenFOAM's processor patch fields hold the
+// neighbour processor's cell values, and fieldMinMax scans them.
+template <class T>
+const T* withProcessorValues(const Array<label>& bf, const Array<label>& ghost, const T* internal,
+                             const T* boundary, label nBoundary, Array<T>& tmp) {
+    if (bf.size() == 0) return boundary;
+    tmp = Array<T>(nBoundary);
+    T* t = tmp.data();
+    parallel_for(nBoundary, VELA_LAMBDA(label i) { t[i] = boundary[i]; });
+    const label* b = bf.data();
+    const label* g = ghost.data();
+    parallel_for(bf.size(), VELA_LAMBDA(label k) { t[b[k]] = internal[g[k]]; });
+    return tmp.data();
+}
+
 template <class T>
 void gather(label n, const label* idx, const T* src, T* out) {
     parallel_for(n, VELA_LAMBDA(label k) { out[k] = idx[k] >= 0 ? src[idx[k]] : T{}; });
@@ -194,6 +210,8 @@ bool skippedPatch(const std::string& type) {
     return type == "empty" || type == "processor" || type == "processorCyclic";
 }
 
+bool processorPatch(const std::string& type) { return type == "processor" || type == "processorCyclic"; }
+
 }  // namespace
 
 // ============================================================== fieldMinMax
@@ -214,32 +232,70 @@ FieldMinMax::FieldMinMax(Host& host, std::string name, const io::Dictionary& dic
 
 void FieldMinMax::setSkipFaces() {
     const fv::FvContext& ctx = host_.context();
+    const FvMesh& fm = ctx.mesh();
     std::vector<int> skip(static_cast<std::size_t>(ctx.nBoundaryFaces()), 0);
-    for (const auto& p : ctx.patches()) {
+    std::vector<label> bf, ghost;
+    const auto& patches = ctx.patches();
+    for (std::size_t pi = 0; pi < patches.size(); ++pi) {
+        const auto& p = patches[pi];
+        const label b0 = p.start - ctx.nInternalFaces();
+        // OpenFOAM (v1912, v2412) scans processor patches too, whose values
+        // are the neighbour cells' (processorFvPatchField::evaluate): a
+        // smaller value there wins over this processor's own, at the face
+        // centre and the face's cell.
+        if (processorPatch(p.type) && fm.coupledPatch(static_cast<label>(pi))) {
+            const label g0 = fm.couplings().patchGhostStart[pi];
+            for (label f = 0; f < p.size; ++f) {
+                bf.push_back(b0 + f);
+                ghost.push_back(ctx.nCells() + g0 + f);
+            }
+            continue;
+        }
         if (!skippedPatch(p.type)) continue;
-        for (label f = 0; f < p.size; ++f) skip[static_cast<std::size_t>(p.start - ctx.nInternalFaces() + f)] = 1;
+        for (label f = 0; f < p.size; ++f) skip[static_cast<std::size_t>(b0 + f)] = 1;
     }
     skipFace_.assign(skip);
+    procFace_.assign(bf);
+    procGhost_.assign(ghost);
+    // Ghost cell of each boundary face of a processor patch (-1 elsewhere).
+    ghostOfBoundary_.assign(static_cast<std::size_t>(ctx.nBoundaryFaces()), -1);
+    for (std::size_t k = 0; k < bf.size(); ++k)
+        ghostOfBoundary_[static_cast<std::size_t>(bf[k])] = ghost[k] - ctx.nCells();
 }
 
 void FieldMinMax::write() {
     const fv::FvContext& ctx = host_.context();
     const label nC = ctx.nCells(), nB = ctx.nBoundaryFaces(), nInt = ctx.nInternalFaces();
     const MeshGeometry& geo = ctx.mesh().hostGeometry();
+    // Locations of boundary results: the face centres, but on processor
+    // patches the neighbour cell centres (OpenFOAM takes them from
+    // mesh.C()'s processor patch values).
+    std::vector<Vec3> ghostCentres;
+    if (procFace_.size() > 0) {
+        ghostCentres.resize(static_cast<std::size_t>(ctx.mesh().nGhosts()));
+        mem::copyBackendToHost(ghostCentres.data(), ctx.mesh().view().C + nC, sizeof(Vec3) * ghostCentres.size());
+    }
+    auto boundaryLocation = [&](label b) -> Vec3 {
+        const label g = ghostOfBoundary_[static_cast<std::size_t>(b)];
+        return g >= 0 ? ghostCentres[static_cast<std::size_t>(g)] : geo.faceCentres[static_cast<std::size_t>(nInt + b)];
+    };
     // Location of a scan result (index + 1; 0 when this processor has no
     // values).
     auto where = [&](label i1) -> Vec3 {
         if (i1 == 0) return Vec3{};
         const label i = i1 - 1;
         return i < nC ? geo.cellCentres[static_cast<std::size_t>(i)]
-                      : geo.faceCentres[static_cast<std::size_t>(nInt + i - nC)];
+                      : boundaryLocation(i - nC);
     };
-    // Cell of a scan result (the owner cell for a boundary face).
+    // Cell of a scan result (the owner cell for a boundary face; boundary
+    // face b is PolyMesh face nPolyInternal + b).
     const PolyMesh& pm = host_.polyMesh();
+    const label nPolyInt = ctx.mesh().nPolyInternalFaces();
+    auto ownerOf = [&](label b) { return static_cast<double>(pm.owner[static_cast<std::size_t>(nPolyInt + b)]); };
     auto cellOf = [&](label i1) -> double {
         if (i1 == 0) return 0;
         const label i = i1 - 1;
-        return static_cast<double>(i < nC ? i : pm.owner[static_cast<std::size_t>(nInt + i - nC)]);
+        return i < nC ? static_cast<double>(i) : ownerOf(i - nC);
     };
     struct Result {
         std::string name;
@@ -247,6 +303,7 @@ void FieldMinMax::write() {
         bool vector;
         Vec3 mn, mx, lmn, lmx;
         long long cmn = 0, cmx = 0;
+        int pmn = 0, pmx = 0;  // processors of the minimum and maximum
     };
     std::vector<Result> results;
     for (const auto& f : fields_) {
@@ -262,9 +319,17 @@ void FieldMinMax::write() {
         r.field = f;
         r.vector = v && component_;
         if (!r.vector) {
+            Array<scalar> ts;
+            Array<Vec3> tv;
             const MinMaxIndex m =
-                s ? scanScalar(nC, nB, s->internal().data(), s->boundary().data(), skipFace_.data())
-                  : scanMagnitude(nC, nB, v->internal().data(), v->boundary().data(), skipFace_.data());
+                s ? scanScalar(nC, nB, s->internal().data(),
+                               withProcessorValues(procFace_, procGhost_, s->internal().data(), s->boundary().data(),
+                                                   nB, ts),
+                               skipFace_.data())
+                  : scanMagnitude(nC, nB, v->internal().data(),
+                                  withProcessorValues(procFace_, procGhost_, v->internal().data(),
+                                                      v->boundary().data(), nB, tv),
+                                  skipFace_.data());
             if (v) r.name = "mag(" + f + ")";
             // Global value; the location from the lowest processor holding it.
             const scalar mn = m.imn ? m.mn : kBig, mx = m.imx ? m.mx : -kBig;
@@ -278,11 +343,13 @@ void FieldMinMax::write() {
                 if (!haveMin && static_cast<scalar>(row[0]) == gmn) {
                     r.lmn = Vec3(row[1], row[2], row[3]);
                     r.cmn = static_cast<long long>(row[8]);
+                    r.pmn = p;
                     haveMin = true;
                 }
                 if (!haveMax && static_cast<scalar>(row[4]) == gmx) {
                     r.lmx = Vec3(row[5], row[6], row[7]);
                     r.cmx = static_cast<long long>(row[9]);
+                    r.pmx = p;
                     haveMax = true;
                 }
             }
@@ -293,7 +360,11 @@ void FieldMinMax::write() {
             // (OpenFOAM's VectorSpace comparison), so the result depends on
             // the scan order: cells, then each patch, then the candidates of
             // the patches in order, then processors in order.
-            const std::vector<Vec3> in = v->internalToHost(), bnd = v->boundaryToHost();
+            const std::vector<Vec3> in = v->internalToHost();
+            Array<Vec3> tb;
+            const Vec3* bd = withProcessorValues(procFace_, procGhost_, v->internal().data(), v->boundary().data(), nB, tb);
+            std::vector<Vec3> bnd(static_cast<std::size_t>(nB));
+            if (nB > 0) mem::copyBackendToHost(bnd.data(), bd, sizeof(Vec3) * static_cast<std::size_t>(nB));
             auto less = [](const Vec3& a, const Vec3& b) { return a.x < b.x && a.y < b.y && a.z < b.z; };
             auto greater = [](const Vec3& a, const Vec3& b) { return a.x > b.x && a.y > b.y && a.z > b.z; };
             struct Pick {
@@ -315,12 +386,12 @@ void FieldMinMax::write() {
                 in.data(), nC, [&](label i) { return geo.cellCentres[static_cast<std::size_t>(i)]; },
                 [](label i) { return static_cast<double>(i); });
             for (const auto& p : ctx.patches()) {
-                if (skippedPatch(p.type)) continue;
+                if (skippedPatch(p.type) && !processorPatch(p.type)) continue;
                 const label b0 = p.start - nInt;
                 segment(
                     bnd.data() + b0, p.size,
-                    [&](label i) { return geo.faceCentres[static_cast<std::size_t>(p.start + i)]; },
-                    [&](label i) { return static_cast<double>(pm.owner[static_cast<std::size_t>(p.start + i)]); });
+                    [&](label i) { return boundaryLocation(b0 + i); },
+                    [&](label i) { return ownerOf(b0 + i); });
             }
             // Row: has-values flag, then min, min location, max, max
             // location, min cell, max cell.
@@ -351,11 +422,13 @@ void FieldMinMax::write() {
                     r.mn = mn;
                     r.lmn = lmn;
                     r.cmn = static_cast<long long>(q[13]);
+                    r.pmn = p;
                 }
                 if (first || greater(mx, r.mx)) {
                     r.mx = mx;
                     r.lmx = lmx;
                     r.cmx = static_cast<long long>(q[14]);
+                    r.pmx = p;
                 }
                 first = false;
             }
@@ -372,9 +445,13 @@ void FieldMinMax::write() {
     }
     std::ostream& log = host_.log();
     DatFile& file = this->file("fieldMinMax");
+    const bool par = parallel::nRanks() > 1;
     if (!headerWritten_) {
         file.header("Field minima and maxima");
-        if (location_) {
+        if (location_ && par) {
+            // OpenFOAM adds the processor of each in decomposed runs.
+            file.columns({"field", "min", "location(min)", "processor", "max", "location(max)", "processor"});
+        } else if (location_) {
             file.columns({"field", "min", "location(min)", "max", "location(max)"});
         } else {
             std::vector<std::string> cols;
@@ -397,13 +474,19 @@ void FieldMinMax::write() {
             file.time(host_.timeName());
             file.word(padRight(r.name, file.width()));
             file.word(value(r, r.mn)) << r.lmn;
+            if (par) file.word(std::to_string(r.pmn));
             file.word(value(r, r.mx)) << r.lmx;
+            if (par) file.word(std::to_string(r.pmx));
             file.endRow();
             if (log_) {
+                const std::string onMin = par ? " on processor " + std::to_string(r.pmn) : "";
+                const std::string onMax = par ? " on processor " + std::to_string(r.pmx) : "";
                 log << "    min(" << r.name << ") = " << logValue(r, r.mn) << " in cell " << r.cmn << " at location ("
-                    << host_.num(r.lmn.x) << " " << host_.num(r.lmn.y) << " " << host_.num(r.lmn.z) << ")\n";
+                    << host_.num(r.lmn.x) << " " << host_.num(r.lmn.y) << " " << host_.num(r.lmn.z) << ")" << onMin
+                    << "\n";
                 log << "    max(" << r.name << ") = " << logValue(r, r.mx) << " in cell " << r.cmx << " at location ("
-                    << host_.num(r.lmx.x) << " " << host_.num(r.lmx.y) << " " << host_.num(r.lmx.z) << ")\n";
+                    << host_.num(r.lmx.x) << " " << host_.num(r.lmx.y) << " " << host_.num(r.lmx.z) << ")" << onMax
+                    << "\n";
             }
         } else {
             file.word(value(r, r.mn));

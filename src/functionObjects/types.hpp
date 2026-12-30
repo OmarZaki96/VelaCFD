@@ -536,7 +536,8 @@ ZoneFaces zoneFvFaces(const Host& host, const io::Zone& zone, const std::string&
                       const std::string& what);
 
 // fieldMinMax: minimum and maximum of each field over the cells and the
-// boundary faces (not empty or processor patches), with their locations
+// boundary faces (not empty patches; processor patches with the neighbour
+// cells' values, as OpenFOAM), with their locations
 // (cell or face centres). `mode magnitude` (default) reports mag() of
 // vectors; `mode component` reports the vector itself, chosen as OpenFOAM
 // v1912 does (the first value whose every component is below, or above,
@@ -547,7 +548,12 @@ public:
     std::string type() const override { return "fieldMinMax"; }
     bool foundationExecuteAtStart() const override { return true; }
     bool supportsMeshChange() const override { return true; }
-    void releaseMesh() override { skipFace_ = Array<int>(); }
+    void releaseMesh() override {
+        skipFace_ = Array<int>();
+        procFace_ = Array<label>();
+        procGhost_ = Array<label>();
+        ghostOfBoundary_.clear();
+    }
     void attachMesh() override { setSkipFaces(); }
     void execute() override {}
     void write() override;
@@ -556,7 +562,10 @@ private:
     void setSkipFaces();
     std::vector<std::string> fields_;
     bool component_ = false, location_ = true;
-    Array<int> skipFace_;  // per boundary face: 1 on empty and processor patches
+    Array<int> skipFace_;  // per boundary face: 1 on empty patches
+    // Boundary faces of processor patches and their neighbour (ghost) cells.
+    Array<label> procFace_, procGhost_;
+    std::vector<label> ghostOfBoundary_;  // per boundary face: ghost index on processor patches, else -1
     bool headerWritten_ = false;
 };
 

@@ -777,6 +777,13 @@ script = "tests/utilities/of14_refine_mesh_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "fieldMinMaxParallel"
+title = "fieldMinMax in decomposed runs (processor columns, processor patches scanned with neighbour values, log cells and processors) against OpenFOAM v1912 icoFoam -parallel on a hand-made 4-processor split"
+shard = "utilities"
+script = "tests/functionObjects/field_min_max_parallel_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of13SetsDecomposed"
 title = "OpenFOAM 13 sets function object in decomposed runs (lineCell and lineFace tracks across processor patches, cell and cellPoint interpolation with shared processor points, start-time write) against stored OpenFOAM 13 4-processor output"
 shard = "utilities"
