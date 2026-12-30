@@ -1254,19 +1254,27 @@ void LumpedMassWallTemperaturePatchField::updateCoeffs(const PatchUpdateArgs& ar
 // ---------------------------------------- externalWallHeatFluxTemperature
 namespace {
 
+std::string coefficientText(const std::vector<scalar>& v);
+
+// qr = r*qr + (1 - r)*qrPrevious on each face (OpenFOAM v1912's form;
+// v2412's lerp(qrPrevious, qr, r) is the same sum), then qrPrevious = qr.
+void qrRelaxKernel(label n, label bstart, const scalar* qrB, scalar r, scalar* qrPrev) {
+    parallel_for(n, VELA_LAMBDA(label i) { qrPrev[i] = r * qrB[bstart + i] + (1 - r) * qrPrev[i]; });
+}
+
 // Each face's mixed coefficients (fv::externalWallFace: v1912 or v2412
 // form), from the current wall temperatures Tb.
 void externalWallKernel(const FvMeshView m, label n, label start, label bstart, bool esi2412, int mode,
                         const scalar* kappaEff, const scalar* Tb, scalar Qflux, const scalar* q, const scalar* h,
-                        scalar Ta, scalar solidRes, scalar emissivity, scalar sigma, scalar relaxation, scalar hSmall,
-                        scalar* refValue, scalar* refGrad, scalar* vf) {
+                        scalar Ta, scalar solidRes, scalar emissivity, scalar sigma, const scalar* qr,
+                        scalar relaxation, scalar hSmall, scalar* refValue, scalar* refGrad, scalar* vf) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const scalar kap = kappaEff[bstart + i];
             const ExternalWallFace c =
                 externalWallFace(esi2412, mode, Tb[bstart + i], kap, kap * m.deltaCoeffs[start + i], Qflux,
-                                 q ? q[i] : scalar(0), h ? h[i] : scalar(0), Ta, solidRes, emissivity, sigma, scalar(0),
-                                 relaxation, refValue[i], vf[i], hSmall);
+                                 q ? q[i] : scalar(0), h ? h[i] : scalar(0), Ta, solidRes, emissivity, sigma,
+                                 qr ? qr[i] : scalar(0), relaxation, refValue[i], vf[i], hSmall);
             refValue[i] = c.refValue;
             refGrad[i] = c.refGrad;
             vf[i] = c.valueFraction;
@@ -1284,8 +1292,17 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
     const std::string km = d.getOrDefault<std::string>("kappaMethod", "fluidThermo");
     if (km != "fluidThermo")
         io::refuse(t, where + "kappaMethod " + km + " outside multi-region cases (fluidThermo is supported)");
-    const std::string qr = d.getOrDefault<std::string>("qr", d.getOrDefault<std::string>("Qr", "none"));
-    if (qr != "none") io::refuse(t, where + "qr " + qr + " outside multi-region cases (none is supported)");
+    qrName_ = d.getOrDefault<std::string>("qr", d.getOrDefault<std::string>("Qr", "none"));
+    if (qrName_ != "none" && io::foundationLibraries())
+        io::refuse(t, where + "qr " + qrName_ + " of OpenFOAM 13/14's externalTemperature outside multi-region cases");
+    if (qrName_ != "none") {
+        // The radiation model's field is looked up at the first update.
+        qrRelaxation_ = static_cast<scalar>(d.getOrDefault<double>("qrRelaxation", 1));
+        if (d.found("qrPrevious"))
+            toDevice(qrPrevious_, readPatchValues<scalar>(d, "qrPrevious", size_), size_);
+        else
+            toDevice(qrPrevious_, std::vector<scalar>(static_cast<std::size_t>(size_), scalar(0)), size_);
+    }
     emissivity_ = static_cast<scalar>(d.getOrDefault<double>("emissivity", 0));
     relaxation_ = static_cast<scalar>(d.getOrDefault<double>("relaxation", 1));
     if (io::foundationLibraries() && (emissivity_ > 0 || relaxation_ != 1))
@@ -1405,11 +1422,25 @@ void ExternalWallHeatFluxTemperaturePatchField::updateCoeffs(const PatchUpdateAr
     const scalar hSmall = esi2412 ? (sizeof(scalar) == 8 ? scalar(1e-300) : scalar(1e-37)) : scalar(0);
     if (!args.boundary)
         throw std::logic_error("externalWallHeatFluxTemperature: updateCoeffs without the field values");
+    const scalar* qr = nullptr;
+    if (qrName_ != "none") {
+        const VolField<scalar>* qrField = reg.scalarField(qrName_);
+        if (!qrField)
+            io::refuse("externalWallHeatFluxTemperature", "patch " + patchName(ctx_, patchi_) + ": qr " + qrName_ +
+                                                              " (no such field; a radiation model provides qr)");
+        qrRelaxKernel(size_, bstart_, qrField->boundary().data(), qrRelaxation_, qrPrevious_.data());
+        qr = qrPrevious_.data();
+    }
     externalWallKernel(ctx_.mesh().view(), size_, start_, bstart_, esi2412, mode_, ke.data(),
                        static_cast<const scalar*>(args.boundary), mode_ == 0 ? Q_->value(time) / area_ : scalar(0),
                        mode_ == 1 ? q_.data() : nullptr, mode_ == 2 ? h_.data() : nullptr,
-                       mode_ == 2 ? Ta_->value(time) : scalar(0), solidRes_, emissivity_, sigma, relaxation_, hSmall,
-                       refValue().data(), refGrad().data(), valueFraction().data());
+                       mode_ == 2 ? Ta_->value(time) : scalar(0), solidRes_, emissivity_, sigma, qr, relaxation_,
+                       hSmall, refValue().data(), refGrad().data(), valueFraction().data());
+}
+
+std::vector<std::pair<std::string, std::string>> ExternalWallHeatFluxTemperaturePatchField::stateEntries() const {
+    if (qrName_ == "none") return {};
+    return {{"qrPrevious", coefficientText(qrPrevious_.toHost())}};
 }
 
 // ---------------------------------------------- constantAlphaContactAngle

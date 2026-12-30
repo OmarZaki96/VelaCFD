@@ -554,9 +554,16 @@ class ExternalWallHeatFluxTemperaturePatchField : public MixedPatchField<scalar>
 public:
     ExternalWallHeatFluxTemperaturePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    // qrPrevious when qr is not none (written back for restarts).
+    std::vector<std::pair<std::string, std::string>> stateEntries() const override;
 
 private:
     int mode_ = 0;  // 0 power, 1 flux, 2 coefficient
+    // The radiative flux qr (a radiation model's field) relaxed against its
+    // value at the previous update: qr = r*qr + (1 - r)*qrPrevious.
+    std::string qrName_ = "none";
+    scalar qrRelaxation_ = 1;
+    Array<scalar> qrPrevious_;
     std::unique_ptr<Function1<scalar>> Q_, Ta_;
     Array<scalar> q_, h_;
     // OpenFOAM v2412: h is a PatchFunction1; a coded one is evaluated at
