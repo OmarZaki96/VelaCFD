@@ -130,6 +130,16 @@ void gatherSlots(const T* x, const Array<label>& slots, Array<T>& v) {
 
 template <class T>
 void VolField<T>::fillGhosts() const {
+    // An internal array set with internal().assign() of the owned cells
+    // only has no ghost slots: make them (filling past its end would write
+    // over other memory).
+    if (ctx_->nGhosts() > 0 && internal_.size() < ctx_->nCellsWithGhosts()) {
+        Array<T> withGhosts(ctx_->nCellsWithGhosts());
+        if (internal_.size() > 0)
+            mem::copyBackendToBackend(withGhosts.data(), internal_.data(),
+                                      sizeof(T) * static_cast<std::size_t>(internal_.size()));
+        const_cast<VolField*>(this)->internal_ = std::move(withGhosts);
+    }
     T* x = const_cast<T*>(internal_.data());
     ctx_->fillGhosts(x);
     if constexpr (std::is_same_v<T, scalar>) {

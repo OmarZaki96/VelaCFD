@@ -1658,7 +1658,7 @@ void FieldExpression13::execute() {
                     }
                     return out;
                 };
-                field.internal().assign(pack(r.in));
+                field.setInternal(pack(r.in));
                 field.boundary().assign(pack(r.bd));
             };
             if (r.nc == 1) {

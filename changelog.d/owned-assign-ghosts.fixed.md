@@ -1,0 +1,1 @@
+- Function objects that set a result field from owned-cell values (OpenFOAM 13 `multiply` and the other field expressions, comfort fields) on meshes with cyclic or processor patches wrote past the end of the field when its ghost cells were next filled; channel395 crashed at its first write. A field set that way now gets its ghost slots back.

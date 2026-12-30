@@ -538,7 +538,31 @@ void testHalo() {
     }
 }
 
+// An internal field set with internal().assign() of the owned cells only
+// (as some function objects did) gets its ghost slots back on the next
+// ghost fill: the fill used to write past the array.
+void testOwnedOnlyAssignKeepsGhosts() {
+    const label n = 8;
+    test::Case c(periodicBox(n, 2, 2));
+    std::vector<PatchFieldSpec<scalar>> s;
+    for (const Patch& p : c.poly.patches) {
+        PatchFieldSpec<scalar> ps;
+        ps.type = p.type == "cyclic" ? "cyclic" : "zeroGradient";
+        s.push_back(ps);
+    }
+    volScalarField f(*c.ctx, "f", std::vector<scalar>(c.mesh->nCells(), 0), s);
+    CHECK(c.ctx->nGhosts() > 0);
+    std::vector<scalar> owned(static_cast<std::size_t>(c.mesh->nCells()));
+    for (std::size_t i = 0; i < owned.size(); ++i) owned[i] = scalar(i);
+    f.internal().assign(owned);
+    f.updateGhosts();
+    CHECK(f.internal().size() == c.ctx->nCellsWithGhosts());
+    const std::vector<scalar> h = f.internal().toHost();
+    for (std::size_t i = 0; i < owned.size(); ++i) CHECK(h[i] == owned[i]);
+}
+
 void run() {
+    testOwnedOnlyAssignKeepsGhosts();
     testGeometry();
     testGradientAcrossCyclic();
     testRefusals();
