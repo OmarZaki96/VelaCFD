@@ -38,6 +38,18 @@ release. Their fixes are in testing for the next release:
     from the initial one (windshieldCondensation: cabin U 27% off).
 - v2412 and v2606 solar-load and view-factor walls with `thermalInertia` use
   the wrong wall temperature in the first step after a restart.
+- **CUDA package only** ([PR 734](https://github.com/OmarZaki96/VelaCFD/pull/734)).
+  CPU builds are not affected:
+  - Particle clouds can put a parcel that sits exactly on a face into the
+    wrong cell. How far off that gets depends on the case. v2412 DPMFoam
+    Goldschmidt was 155% off in U.air after 5 steps, and v2412
+    simplifiedSiwek was 4e-2 off in H2O. This affects every release with
+    GPU clouds. Use the CPU package for Lagrangian cases until the fix is
+    released.
+  - v2412 sprayFoam cases with cloud-number function objects
+    (`ReynoldsNumber`, `WeberNumber`, `NusseltNumber`, `HeatTransferCoeff`,
+    `particleDose`) stop at the first cloud step with a "device-only kernel"
+    error (0.8.0 to 0.11.0).
 
 ## Linux package (Ubuntu 24.04)
 
