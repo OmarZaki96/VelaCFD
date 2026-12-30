@@ -1661,6 +1661,20 @@ void TwoPhaseEulerSolver::aspectRatio(const AspectModel& am, int disp, int cont,
         });
 }
 
+namespace {
+// a * b rounded on its own (see virtualMassCvm).
+VELA_HD inline scalar lambMulRn(scalar a, scalar b) {
+#if defined(__CUDA_ARCH__)
+    if constexpr (sizeof(scalar) == sizeof(double))
+        return __dmul_rn(a, b);
+    else
+        return __fmul_rn(a, b);
+#else
+    return a * b;
+#endif
+}
+}  // namespace
+
 void TwoPhaseEulerSolver::virtualMassCvm(bool lamb, scalar Cvm, int disp, int cont, const AspectModel& am, scalar sigma,
                                          fv::volScalarField& out) const {
     const SW o = wr(out);
@@ -1675,9 +1689,15 @@ void TwoPhaseEulerSolver::virtualMassCvm(bool lamb, scalar Cvm, int disp, int co
     const SP e = rd(E);
     cellsAndFaces(
         *ctx_, VELA_LAMBDA(label k, bool b) {
+            // Near a sphere (E = 1 - SMALL) both differences cancel to
+            // round-off, so the result is OpenFOAM's only if every product is
+            // rounded on its own: never fused into a multiply-add (nvcc
+            // contracts a * b + c by default; host builds do not).
             const scalar Em = minS(maxS(e(k, b), kSmallValue), scalar(1) - kSmallValue);
-            const scalar rt = sqrtS(scalar(1) - sqrS(Em));
-            o(k, b) = (rt - Em * std::acos(Em)) / (Em * std::acos(Em) - sqrS(Em) * rt);
+            const scalar Em2 = lambMulRn(Em, Em);
+            const scalar rt = sqrtS(scalar(1) - Em2);
+            const scalar ea = lambMulRn(Em, std::acos(Em));
+            o(k, b) = (rt - ea) / (ea - lambMulRn(Em2, rt));
         });
 }
 
