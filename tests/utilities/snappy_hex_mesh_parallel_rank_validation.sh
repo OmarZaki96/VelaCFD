@@ -494,5 +494,25 @@ if (cd "$d" && ${V}blockMesh > log.blockMesh 2>&1 && ${V}decomposePar > log.deco
 else
     echo "FAIL v19: a v1912 case was meshed on each processor (or failed)"; tail -3 "$d/log.snappyHexMesh"; fail=1
 fi
+# gz: h4 with writeCompression on. decomposePar writes compressed
+# *ProcAddressing.gz files; snappyHexMesh must remove them with the old mesh
+# (stale addressing would reconstruct wrongly).
+setup h4
+d=$WORK/gz
+rm -rf "$d" && cp -r "$WORK/h4" "$d" && rm -rf "$d"/processor* "$d"/log.*
+sed -i 's/writePrecision 12;/writePrecision 12; writeCompression on;/' "$d/system/controlDict"
+if (cd "$d" && ${V}blockMesh > log.blockMesh 2>&1 && ${V}decomposePar > log.decomposePar 2>&1); then
+    nGz=$(ls "$d"/processor*/constant/polyMesh/*ProcAddressing.gz 2> /dev/null | wc -l)
+    if [ "$nGz" -eq 0 ]; then
+        echo "FAIL gz: decomposePar wrote no compressed addressing (the check would test nothing)"; fail=1
+    elif (cd "$d" && $MPIRUN -np "$(nprocs "$d")" ${V}snappyHexMesh -parallel -overwrite > log.snappyHexMesh 2>&1) &&
+        [ "$(ls "$d"/processor*/constant/polyMesh/*ProcAddressing* 2> /dev/null | wc -l)" -eq 0 ]; then
+        echo "PASS gz ($nGz compressed addressing files removed)"
+    else
+        echo "FAIL gz: addressing files left beside the new mesh"; ls "$d"/processor0/constant/polyMesh; fail=1
+    fi
+else
+    echo "FAIL gz: blockMesh or decomposePar failed"; fail=1
+fi
 [ $fail = 0 ] && echo "snappyHexMeshParallelRank2412 validation PASSED" ||
     { echo "snappyHexMeshParallelRank2412 validation FAILED"; exit 1; }

@@ -16337,8 +16337,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             wo.pointsMinPrecision = 0;
             // processorMeshes::removeFiles (the mesh's faces instance)
             for (const char* a : {"procAddressing", "pointProcAddressing", "faceProcAddressing", "cellProcAddressing",
-                                  "boundaryProcAddressing"})
+                                  "boundaryProcAddressing"}) {
                 fs::remove(outDir / a);
+                fs::remove(outDir / (std::string(a) + ".gz"));  // (compressed)
+            }
             if (!keepSets) fs::remove_all(outDir / "sets");
             fs::create_directories(outDir);
             io::writePolyMesh(mesh, outDir.string(), wo, &st.extras, location0);
