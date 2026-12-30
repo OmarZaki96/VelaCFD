@@ -20660,6 +20660,18 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     z0 == st.faceZone[static_cast<std::size_t>(pr.second)])
                     baffles.push_back(pr);
             }
+            // OpenFOAM 13 createZoneBaffles: each pair is (the face kept on
+            // the old owner side, the added one), in the order of the added
+            // faces. The mesh checks flag the first face, and a zero error
+            // reduction then grows the bad region from its owner cell.
+            auto of13BafflePairs = [&](std::vector<std::pair<label, label> >& bp) {
+                if (!of13) return;
+                for (auto& [a, b] : bp)
+                    if (mesh.owner[static_cast<std::size_t>(a)] > mesh.owner[static_cast<std::size_t>(b)])
+                        std::swap(a, b);
+                std::stable_sort(bp.begin(), bp.end(), [](const auto& x, const auto& y) { return x.second < y.second; });
+            };
+            of13BafflePairs(baffles);
             // dupNonManifoldBoundaryPoints (no faceZones of type boundary).
             if (!of13) std::cout << "Duplicating 0 points on faceZones of type boundary\n";
             // Layers on one side of a faceZone only freeze the other side.
@@ -20802,6 +20814,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         z0 == st.faceZone[static_cast<std::size_t>(pr.second)])
                         moverBaffles.push_back(pr);
                 }
+                of13BafflePairs(moverBaffles);
                 MeshEdges me = meshEdgesOf(mesh);
                 // Rotational cyclic coupling of the mesh layers are added to.
                 PointCoupling layerCpl = makeWaveCoupling();
@@ -22410,9 +22423,27 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         std::vector<double> fr(mr.faceMap.size()), fw(mr.faceMap.size());
                         for (std::size_t c = 0; c < cn.size(); ++c)
                             cn[c] = saved.cellNLayers[static_cast<std::size_t>(mr.cellMap[c])];
-                        for (std::size_t f = 0; f < fr.size(); ++f) {
-                            fr[f] = saved.faceRealThickness[static_cast<std::size_t>(mr.faceMap[f])];
-                            fw[f] = wanted[static_cast<std::size_t>(mr.faceMap[f])];
+                        if (of13) {
+                            // OpenFOAM 13 inplaceReorder(reverseFaceMap): a
+                            // removed face's value lands on its OLD index (in
+                            // face order, so later faces overwrite).
+                            const std::size_t nOld = mr.reverseFaceMap.size();
+                            std::vector<double> r2(nOld, 0.0), w2(nOld, 0.0);
+                            for (std::size_t f = 0; f < nOld; ++f) {
+                                const label t = mr.reverseFaceMap[f];
+                                const std::size_t to = t >= 0 ? static_cast<std::size_t>(t) : f;
+                                r2[to] = saved.faceRealThickness[f];
+                                w2[to] = wanted[f];
+                            }
+                            for (std::size_t f = 0; f < fr.size(); ++f) {
+                                fr[f] = r2[f];
+                                fw[f] = w2[f];
+                            }
+                        } else {
+                            for (std::size_t f = 0; f < fr.size(); ++f) {
+                                fr[f] = saved.faceRealThickness[static_cast<std::size_t>(mr.faceMap[f])];
+                                fw[f] = wanted[static_cast<std::size_t>(mr.faceMap[f])];
+                            }
                         }
                         saved.cellNLayers = std::move(cn);
                         saved.faceRealThickness = std::move(fr);
@@ -22632,7 +22663,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 io::WriteOptions ho = o;
                 if (!of13Mode() && io::v2412Dialect()) ho.binary = wo.binary;
                 std::string s = io::fileHeader("faceSet", location0 + "/sets", "wrongFaces", ho);
-                s += labelListText(labels);
+                if (of13Mode()) {  // OpenFOAM 13 writes the labelHashSet itself
+                    s += "\n" + std::to_string(labels.size()) + "\n(\n";
+                    for (label l : labels) s += std::to_string(l) + " \n";
+                    s += ")";
+                } else {
+                    s += labelListText(labels);
+                }
                 s += io::fileFooter();
                 io::writeFileContents((outDir / "sets" / "wrongFaces").string(), s, false);
             } else {

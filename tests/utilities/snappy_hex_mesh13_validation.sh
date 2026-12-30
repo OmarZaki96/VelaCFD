@@ -16,8 +16,10 @@
 # with near-surface gaps), sideZoneLayers (layers whose side faces join
 # the oriented internal faceZone that meets the patch), symmetrySnap (surfaceImplicit with symmetry
 # ends, whose points keep their smoothed displacement between morph
-# iterations), distance (the sphere region in distance bands) and
-# analyticSnap.
+# iterations), distance (the sphere region in distance bands),
+# analyticSnap, and ballZoneLayers (wall layers next to a sphere's internal
+# faceZone: OpenFOAM 13's zone baffle pairs in the layer shrinker and its
+# layer thickness reordering after the merge).
 #
 # After blockMesh and snappyHexMesh the mesh (constant/polyMesh) and 0/
 # files from their FoamFile line on, and the log from "Create time" on with
@@ -45,7 +47,7 @@ logBody() {  # log -> the log from "Create time" on, timings and the work dir bl
     sed -n '/^Create time/,$p' "$1" | sed -E 's/= [0-9.e+-]+ s/= T s/' | sed "s|$WORK/|WORK/|g"
 }
 
-CASES="surface analytic surfaceSnap surfaceImplicit symmetrySnap distance analyticSnap surfaceLayers analyticLayers span tangent zones baffles boundaryPlate zonedLayers sideZoneLayers polyBackground"
+CASES="surface analytic surfaceSnap surfaceImplicit symmetrySnap distance analyticSnap surfaceLayers analyticLayers span tangent zones baffles boundaryPlate zonedLayers sideZoneLayers polyBackground ballZoneLayers"
 steps() {  # cases dir, out dir
     local d=$1 o=$2 c
     mkdir -p "$o"
@@ -59,7 +61,7 @@ steps() {  # cases dir, out dir
 }
 STEPS="surface surface.log analytic analytic.log surfaceSnap surfaceSnap.log surfaceImplicit surfaceImplicit.log symmetrySnap symmetrySnap.log distance distance.log\
     analyticSnap analyticSnap.log surfaceLayers surfaceLayers.log analyticLayers analyticLayers.log span span.log tangent tangent.log zones zones.log baffles baffles.log boundaryPlate boundaryPlate.log\
-    zonedLayers zonedLayers.log sideZoneLayers sideZoneLayers.log polyBackground polyBackground.log"
+    zonedLayers zonedLayers.log sideZoneLayers sideZoneLayers.log polyBackground polyBackground.log ballZoneLayers ballZoneLayers.log"
 
 rm -rf "$WORK/cases"
 python3 "$HERE/make_snappy13_cases.py" "$WORK/cases"
