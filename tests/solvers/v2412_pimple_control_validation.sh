@@ -13,6 +13,8 @@
 # 2) PIMPLE/ddtCorr off in pimpleFoam (v2412 drops the ddtCorr flux; v1912
 # has no such switch): a 20x20 laminar cavity, three steps, against stored
 # v2412 results; must-fail control with ddtCorr on (7e-3 off).
+# 3) fvSchemes geometry: basic runs as before, other methods are refused.
+# 4) fvSchemes/fvSolution `select`: the named sub-dictionary is used.
 set -eo pipefail
 trap 'echo "v2412_pimple_control_validation.sh: failed at line $LINENO" >&2' ERR
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -65,4 +67,46 @@ echo "== must-fail control (ddtCorr true)"
 if python3 "$FIELDS" "$WORK/ddtOn/case/0.015" "$WORK/ref/ddt/0.015" 1e-9 U p; then
     echo "FAIL: the ddtCorr must-fail control passed"; exit 1
 fi
+# 3) fvSchemes geometry: basic is the geometry Vela computes (same result);
+# any other method (highAspectRatio, ...) changes OpenFOAM's results, so it
+# must be refused rather than run with the basic geometry.
+geo() {  # name type -> exit status of the run
+    rm -rf "${WORK:?}/$1"
+    mkdir -p "$WORK/$1"
+    tar -xzf "$DATA/ddtCorr/case.tar.gz" -C "$WORK/$1"
+    local c="$WORK/$1/case"
+    printf '\ngeometry\n{\n    type %s;\n    minAspect 2;\n    maxAspect 20;\n}\n' "$2" >> "$c/system/fvSchemes"
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" -strict > log.vela 2>&1)
+}
+echo "== fvSchemes geometry basic"
+geo geoBasic basic || { tail -20 "$WORK/geoBasic/case/log.vela"; exit 1; }
+python3 "$FIELDS" "$WORK/geoBasic/case/0.015" "$WORK/ref/ddt/0.015" 1e-9 U p || { echo "FAIL: v2412PimpleControl geometry basic"; exit 1; }
+echo "== fvSchemes geometry highAspectRatio must be refused"
+if geo geoHAR highAspectRatio; then
+    echo "FAIL: geometry highAspectRatio was not refused"; exit 1
+fi
+grep -q "unsupported \[fvSchemes\].*geometry type highAspectRatio" "$WORK/geoHAR/case/log.vela" ||
+    { tail -20 "$WORK/geoHAR/case/log.vela"; echo "FAIL: no geometry refusal"; exit 1; }
+# 4) fvSchemes and fvSolution `select <name>;` (v1912, v2412, OpenFOAM 13):
+# the named sub-dictionary replaces the top level. The top level here holds
+# ddtCorr on and upwind convection; the selected one the stored case's.
+rm -rf "${WORK:?}/select"
+mkdir -p "$WORK/select"
+tar -xzf "$DATA/ddtCorr/case.tar.gz" -C "$WORK/select"
+python3 - "$WORK/select/case/system" <<'PY'
+import sys
+d = sys.argv[1]
+for name, alt in (("fvSolution", lambda b: b.replace("ddtCorr false;", "ddtCorr true;")),
+                  ("fvSchemes", lambda b: b.replace("div(phi,U) Gauss linear;", "div(phi,U) Gauss upwind;"))):
+    p = d + "/" + name; s = open(p).read()
+    i = s.index("}", s.index("FoamFile")) + 1
+    head, body = s[:i], s[i:]
+    other = alt(body)
+    assert other != body, name
+    open(p, "w").write(head + other + "\nselect chosen;\nchosen\n{\n" + body + "\n}\n")
+PY
+(cd "$WORK/select/case" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" -strict > log.vela 2>&1) ||
+    { tail -20 "$WORK/select/case/log.vela"; exit 1; }
+echo "== fvSchemes and fvSolution select"
+python3 "$FIELDS" "$WORK/select/case/0.015" "$WORK/ref/ddt/0.015" 1e-9 U p || { echo "FAIL: v2412PimpleControl select"; exit 1; }
 echo "PASS: v2412PimpleControl (and its must-fail controls failed as they should)"

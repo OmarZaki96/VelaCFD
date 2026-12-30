@@ -1497,6 +1497,25 @@ Case::Case(std::string caseDir, std::string region) : dir_(std::move(caseDir)), 
     reloadSystem();
 }
 
+namespace {
+// fvSchemes and fvSolution `select <name>;` (OpenFOAM v1912, v2412, 13):
+// the named sub-dictionary is used in place of the file's top level.
+// OpenFOAM 14 dropped the keyword (its solvers read the top level).
+void selectSubDictionary(Dictionary& dict, const std::string& file) {
+    const Entry* e = dict.findEntry("select");
+    if (!e || e->isDict()) return;
+    if (foundationVersion() >= 14) return;
+    e->markUsed();
+    const std::string name = dict.get<std::string>("select");
+    const Dictionary* sub = dict.findDict(name);
+    if (!sub) refuse("fvSchemes", file + ": select " + name + ": no sub-dictionary " + name);
+    Dictionary chosen = *sub;
+    // Its entries take the top level's paths (unread-keyword rules).
+    chosen.setName(dict.name());
+    dict = std::move(chosen);
+}
+}  // namespace
+
 void Case::reloadSystem() {
     control_ = readControlDict(dir_);
     fs::path sys = fs::path(dir_) / "system";
@@ -1504,10 +1523,14 @@ void Case::reloadSystem() {
     const std::string schemes = (sys / "fvSchemes").string();
     const std::string solution = (sys / "fvSolution").string();
     fvSchemes_ = fileExists(schemes) ? readDictionary(schemes, parse_) : Dictionary();
+    selectSubDictionary(fvSchemes_, schemes);
     // fvSchemes geometry (OpenFOAM v2006 and later: fvGeometryScheme)
     // changes the face and cell centres; only basic is OpenFOAM's
     // geometry. (v1912 and the Foundation releases have no such entry.)
     if (const Dictionary* g = fvSchemes_.findDict("geometry"); g && !foundationDialect() && esiVersion() >= 2006) {
+        // OpenFOAM reads the section's other entries (minAspect, ...) only for
+        // the methods Vela refuses, so they are not reported as unread.
+        for (const Entry* e : g->entries()) e->markUsed();
         const std::string type = g->getOrDefault<std::string>("type", "basic");
         if (type != "basic") refuse("fvSchemes", "geometry type " + type + " (fvGeometryScheme)");
     }
@@ -1527,6 +1550,7 @@ void Case::reloadSystem() {
         }
     }
     fvSolution_ = fileExists(solution) ? readDictionary(solution, parse_) : Dictionary();
+    selectSubDictionary(fvSolution_, solution);
     upgradeSolverEntries(fvSolution_, solution);
     // v2412 pimpleControl's finalOnLastPimpleIterOnly holds for every PIMPLE
     // solver (io::finalOnLastPimpleIterOnly).
