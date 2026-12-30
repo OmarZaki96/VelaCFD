@@ -374,7 +374,7 @@ void Comfort::execute() {
     }
     const auto make = [&](std::unique_ptr<fv::volScalarField>& f, const char* n, const std::vector<double>& vals) {
         if (!f) f = std::make_unique<fv::volScalarField>(ctx, n, scalar(0), "calculated");
-        f->internal().assign(std::vector<scalar>(vals.begin(), vals.begin() + nc));
+        f->setInternal(std::vector<scalar>(vals.begin(), vals.begin() + nc));
         f->boundary().assign(std::vector<scalar>(vals.begin() + nc, vals.end()));
         publish(*f);
     };
