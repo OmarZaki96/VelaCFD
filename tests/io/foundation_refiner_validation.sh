@@ -305,6 +305,32 @@ EOF2
         'numberOfSubdomains 2;' 'method simple;' 'simpleCoeffs { n (1 2 1); }' > "$1/system/decomposeParDict"
     (cd "$1" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1) || { tail -n 20 "$1/log.decomposePar"; exit 1; }
 }
+turbulent() {  # dir: kEpsilon with wall functions on the walls and the couple's original patches
+    sed -i 's/^simulationType .*/simulationType RAS;\nRAS { model kEpsilon; turbulence on; printCoeffs on; }/' \
+        "$1/constant/momentumTransport"
+    grep -q "simulationType RAS" "$1/constant/momentumTransport" || { echo "turbulent: no simulationType"; exit 1; }
+    local w='#includeEtc "caseDicts/setConstraintTypes"\n    "(walls|nonCouple.*)"'
+    field "$1/0/k" volScalarField "[0 2 -2 0 0 0 0]" "uniform 1e-4" "type kqRWallFunction; value uniform 1e-4;" \
+        "type inletOutlet; inletValue uniform 1e-4; value uniform 1e-4;"
+    field "$1/0/epsilon" volScalarField "[0 2 -3 0 0 0 0]" "uniform 1e-5" \
+        "type epsilonWallFunction; value uniform 1e-5;" "type inletOutlet; inletValue uniform 1e-5; value uniform 1e-5;"
+    field "$1/0/nut" volScalarField "[0 2 -1 0 0 0 0]" "uniform 0" "type nutkWallFunction; value uniform 0;" \
+        "type calculated; value uniform 0;"
+    local f
+    for f in k epsilon nut; do sed -i "s@^    walls {@    $w {@" "$1/0/$f"; done
+    python3 - "$1/system/fvSchemes" "$1/system/fvSolution" <<'EOF3'
+import re, sys
+s = open(sys.argv[1]).read()
+s = re.sub(r"divSchemes\s*\{", "divSchemes\n{\n    div(phi,k) Gauss upwind;\n    div(phi,epsilon) Gauss upwind;", s, count=1)
+if "wallDist" not in s:
+    s += "\nwallDist { method meshWave; }\n"
+open(sys.argv[1], "w").write(s)
+s = open(sys.argv[2]).read()
+assert '"U.*" {' in s
+open(sys.argv[2], "w").write(s.replace('"U.*" {', '"(U|k|epsilon).*" {', 1))
+EOF3
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
     for k in $CASES; do
@@ -337,6 +363,20 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         done
     done
     grep -E "^(Refined|Unrefined) " "$WORK/ref-coupled/log.foamRun" > "$REF/coupled/changes.txt"
+    coupled "$WORK/ref-coupled-kEpsilon"
+    rm -rf "${WORK:?}"/ref-coupled-kEpsilon/processor*
+    turbulent "$WORK/ref-coupled-kEpsilon"
+    (cd "$WORK/ref-coupled-kEpsilon" && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (coupled kEpsilon)"; exit 1; }
+    for t in $TIMES; do
+        mkdir -p "$REF/coupled-kEpsilon/$t/polyMesh"
+        for f in $FIELDS k epsilon nut; do gzip -9 -n -c "$WORK/ref-coupled-kEpsilon/$t/$f" > "$REF/coupled-kEpsilon/$t/$f.gz"; done
+        for f in $MESH; do
+            src="$WORK/ref-coupled-kEpsilon/$t/polyMesh/$f"
+            [ -f "$src" ] || src="$WORK/ref-coupled-kEpsilon/constant/polyMesh/$f"
+            gzip -9 -n -c "$src" > "$REF/coupled-kEpsilon/$t/polyMesh/$f.gz"
+        done
+    done
+    grep -E "^(Refined|Unrefined) " "$WORK/ref-coupled-kEpsilon/log.foamRun" > "$REF/coupled-kEpsilon/changes.txt"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -426,6 +466,50 @@ if compareAll "$WORK/serial-coupled-control" "$r" > "$WORK/serial-coupled-contro
 else
     echo "PASS must-fail control (stitched faces keep their mapped Uf: differs)"
 fi
+
+# kEpsilon with the couple: a solver rebuilt after a change keeps the mapped
+# old level of epsilon, as OpenFOAM 13 (whose start-of-run rule, the first
+# old level made after the wall functions, does not apply again). Must-fail
+# control: the rule replayed after each change (VELA_REBUILT_WALL_OLD_TIME=1).
+rk="$WORK/reference-coupled-kEpsilon"
+rm -rf "$rk"; mkdir -p "$rk/constant"
+for t in $TIMES; do
+    mkdir -p "$rk/$t/polyMesh"
+    for f in $FIELDS k epsilon nut; do gunzip -c "$REF/coupled-kEpsilon/$t/$f.gz" > "$rk/$t/$f"; done
+    for f in $MESH; do gunzip -c "$REF/coupled-kEpsilon/$t/polyMesh/$f.gz" > "$rk/$t/polyMesh/$f"; done
+done
+compareTurbulent() {  # dir
+    local t ok=0
+    for t in $TIMES; do
+        # shellcheck disable=SC2086
+        python3 "$COMPARE" "$rk" "$t" "$1" "$t" "$TOL" $FIELDS k epsilon nut || ok=1
+    done
+    return $ok
+}
+for v in "" control; do
+    d="$WORK/serial-coupled-kEpsilon${v:+-$v}"
+    coupled "$d"
+    rm -rf "${d:?}"/processor*  # a serial run
+    turbulent "$d"
+    if [ -z "$v" ]; then
+        runVela "$d"
+        grep -E "^(Refined|Unrefined) " "$d/log.vela" > "$d/changes.txt" || true
+        cmp -s "$REF/coupled-kEpsilon/changes.txt" "$d/changes.txt" ||
+            { echo "  coupled kEpsilon: refinement history differs from OpenFOAM 13's"; fail=1; }
+        if compareTurbulent "$d"; then
+            echo "PASS refiner with a couple and kEpsilon wall functions, serial = OpenFOAM 13 ($(wc -l < "$REF/coupled-kEpsilon/changes.txt") mesh changes)"
+        else
+            echo "FAIL refiner with a couple and kEpsilon wall functions, serial"; fail=1
+        fi
+    else
+        VELA_REBUILT_WALL_OLD_TIME=1 runVela "$d"
+        if compareTurbulent "$d" > "$d/compare.log" 2>&1; then
+            echo "must-fail control PASSED: the comparison cannot see epsilon's old level after a change"; fail=1
+        else
+            echo "PASS must-fail control (start-of-run old level of epsilon after each change: differs)"
+        fi
+    fi
+done
 
 setUp "$WORK/control" 0 static
 prepare "$WORK/control"

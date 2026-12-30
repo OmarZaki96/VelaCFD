@@ -470,6 +470,10 @@ protected:
     const scalar* wallMass_ = nullptr;
     mutable bool kLowReRead_ = false;
     bool wallOldTimeDone_ = false;
+    // Made by a solver rebuilt on a changed mesh (a refinement or another
+    // topology change): OpenFOAM's fields keep their mapped old levels, so
+    // the start-of-run old-level rules do not apply again.
+    bool rebuiltOnChangedMesh_ = false;
     mutable std::vector<KLowRe> kLowRePatches_;
     Array<scalar> nutBlendN_;       // nutUBlendedWallFunction exponent per boundary face (also v2412 blender n)
     Array<label> nutBlender_;       // v2412 nutk/nutU blender per boundary face; empty when all stepwise

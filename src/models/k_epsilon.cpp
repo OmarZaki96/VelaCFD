@@ -105,7 +105,8 @@ EddyViscosity::EddyViscosity(const ModelContext& mc)
       nut_(readModelField(mc, "nut", nutData_)),
       nuEff_(mc.U.context(), "nuEff", mc.nu, "calculated"),
       mc_(mc),
-      polyMesh_(mc.polyMesh) {}
+      polyMesh_(mc.polyMesh),
+      rebuiltOnChangedMesh_(io::caseOverlay() != nullptr) {}
 
 void EddyViscosity::updateNuEff() {
     const scalar nu = nu_;
@@ -382,6 +383,7 @@ void EddyViscosity::lazyWallOldTime(fv::volScalarField& psi) {
     // Only the first step of a run that did not read an old level (the
     // first storeOldTime then leaves one level).
     if (wallOldTimeDone_ || psi.nOldTimes() == 0) return;
+    if (rebuiltOnChangedMesh_ && std::getenv("VELA_REBUILT_WALL_OLD_TIME") == nullptr) return;
     wallOldTimeDone_ = true;
     if (psi.nOldTimes() != 1 || wall_.cellFraction.empty()) return;
     const label nc = psi.context().nCells();
@@ -2549,7 +2551,7 @@ void KEpsilon::storeOldTimes() {
     // the written ddt0 of a fixed cell sees it). Models with their own
     // correct() keep the old level at the start of the step.
     if (foundation_ && type() == "kEpsilon" && epsilon_.nOldTimes() == 0 && !epsilon_.hasRestartOldTime() &&
-        !epsWallPatches_.empty())
+        !epsWallPatches_.empty() && (!rebuiltOnChangedMesh_ || std::getenv("VELA_REBUILT_WALL_OLD_TIME") != nullptr))
         lazyOld_ = true;
     else
         epsilon_.storeOldTime();
