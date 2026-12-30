@@ -918,8 +918,9 @@ and new points by the whole mesh's labels. Each processor keeps the
 whole-mesh labels of its own cells (updated from the cells all
 processors refine or remove) and refines in that order, so it still
 holds only its own part, and the result is byte for byte the same as
-refining the whole mesh. With a mover or non-conformal couples, and on
-a restart, those cases still refine the whole mesh on every processor,
+refining the whole mesh, also with a mover (solid body, sixDoF or
+rigid-body motion). With non-conformal couples, and on a restart, those
+cases still refine the whole mesh on every processor,
 which needs about 2.8 kB of host memory per cell of the whole mesh on
 every processor; Vela warns once when that comes near the node's memory
 shared by its processors. `VELA_LOCAL_REFINER=0` selects the whole-mesh

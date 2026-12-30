@@ -1632,9 +1632,9 @@ void IncompressibleSolver::createRefinement() {
         // refined cell take their master face by the undecomposed mesh's
         // face order, where a processor face is an internal face): each
         // processor keeps its cells' serial labels (processorRefinement).
-        // With a mover, non-conformal couples or on a restart they still
-        // refine the whole mesh on every processor.
-        if (io::foundationDialect() && (motion_ || restart)) return false;
+        // With non-conformal couples or on a restart they still refine the
+        // whole mesh on every processor.
+        if (io::foundationDialect() && restart) return false;
         if ((motion_ && !motion_->refining()) || nccDecomposed_) return false;
         const char* v = std::getenv("VELA_LOCAL_REFINER");
         return !(v && std::string(v) == "0");
