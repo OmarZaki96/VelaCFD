@@ -570,6 +570,11 @@ CaseLocal<bool> v2412FlagValue(false);  // per case (vela ensemble)
 bool& v2412Flag() { return v2412FlagValue.get(); }
 }  // namespace
 void setV2412Dialect(bool on) { v2412Flag() = on; }
+namespace {
+CaseLocal<bool> finalOnLastOuterValue(false);  // per case (vela ensemble)
+}  // namespace
+void setFinalOnLastPimpleIterOnly(bool on) { finalOnLastOuterValue.get() = on; }
+bool finalOnLastPimpleIterOnly() { return finalOnLastOuterValue.get() && v2412Dialect(); }
 bool v2412Dialect() { return v2412Flag() || (!foundationFlag() && esiVersionFlag() >= 2412); }
 namespace {
 CaseLocal<bool> libraryOnlyFlagValue(false);  // per case (vela ensemble)
@@ -1523,6 +1528,11 @@ void Case::reloadSystem() {
     }
     fvSolution_ = fileExists(solution) ? readDictionary(solution, parse_) : Dictionary();
     upgradeSolverEntries(fvSolution_, solution);
+    // v2412 pimpleControl's finalOnLastPimpleIterOnly holds for every PIMPLE
+    // solver (io::finalOnLastPimpleIterOnly).
+    if (v2412Dialect() && !foundationDialect() && region_.empty())
+        if (const Dictionary* pimple = fvSolution_.findDict("PIMPLE"))
+            setFinalOnLastPimpleIterOnly(pimple->getOrDefault<bool>("finalOnLastPimpleIterOnly", false));
     // OpenFOAM Foundation's solver modules read PIMPLE for steady runs too;
     // the SIMPLE applications they map to read it as SIMPLE.
     if (foundationDialect() && !fvSolution_.findDict("SIMPLE")) {

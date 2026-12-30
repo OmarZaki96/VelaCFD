@@ -1978,9 +1978,16 @@ estimate = 1
 
 [[gate]]
 name = "of14LegacyDuct"
-title = "OpenFOAM 14 legacy rhoPorousSimpleFoam (angledDuctImplicit) on OpenFOAM 13's RAS forms: k and nut in the wall corner cells against stored OpenFOAM 14 results"
+title = "OpenFOAM 14 legacy rhoPorousSimpleFoam (angledDuctImplicit) on OpenFOAM 13's RAS forms and thermo library forms: k and nut in the wall corner cells, T with incompressiblePerfectGas, against stored OpenFOAM 14 results"
 shard = "heat-b"
 script = "tests/io/of14_legacy_duct_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412FinalOnLastOuter"
+title = "v2412 PIMPLE/finalOnLastPimpleIterOnly outside pimpleFoam (rhoPimpleFoam cavity, 3 outer correctors) against stored v2412 results"
+shard = "heat-b"
+script = "tests/solvers/v2412_final_on_last_outer_validation.sh"
 estimate = 1
 
 [[gate]]

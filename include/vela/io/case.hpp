@@ -180,6 +180,11 @@ bool foundationIsothermal();
 // Foundation case), or that uses a keyword only v2412 has (interIsoFoam's
 // reconstructionScheme, ...; setV2412Dialect).
 void setV2412Dialect(bool on);
+// v2412 pimpleControl's PIMPLE/finalOnLastPimpleIterOnly (default off): the
+// pressure takes its Final solver settings in the last outer iteration only,
+// in every solver built on pimpleControl. Read with the case's ESI version.
+void setFinalOnLastPimpleIterOnly(bool on);
+bool finalOnLastPimpleIterOnly();
 bool v2412Dialect();
 // The OpenFOAM version in a file's banner comment ("Version:  v2412" ->
 // 2412), 0 when it has none or the file cannot be read. ESI tutorials and

@@ -538,7 +538,7 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
         }
         pEqn -= fv::fvm::laplacian(rhorAUf, pRgh, lapS, gradP);
         // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
-        const bool finalInner = o.finalCorrector && finalNonOrth;
+        const bool finalInner = o.finalCorrector && (o.finalOuter || !io::finalOnLastPimpleIterOnly()) && finalNonOrth;
         logSolve(pEqn.solve(linearSolver(finalInner ? pName + "Final" : pName)));
         if (!finalNonOrth) continue;
         auto fl = pEqn.flux();
