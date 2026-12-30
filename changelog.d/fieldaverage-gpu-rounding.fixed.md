@@ -1,1 +1,0 @@
-- GPU builds: fieldAverage means now round each product as OpenFOAM does, so they match OpenFOAM bit for bit (seen on decomposed dsmcFoam's momentumMean).

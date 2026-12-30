@@ -13,6 +13,167 @@ of them give the same `vela` as a build from source (see the
 > Please report problems on the
 > [issue tracker](https://github.com/OmarZaki96/VelaCFD/issues).
 
+## Known issues in 0.12.0
+
+Each of these gives a wrong result without a warning, unless it says
+otherwise. All but the last group are also in 0.11.0 and earlier. The fixes
+are written and checked against OpenFOAM, and go into 0.12.1.
+
+**Most likely to matter**
+
+- A run that blows up keeps going to the end with NaN fields (reacting cases
+  with JANAF thermo show T stuck at its upper limit), where OpenFOAM stops
+  with a floating point exception. Chemistry that diverges likewise continues
+  where OpenFOAM stops with "Singular matrix". Workaround: watch the residuals;
+  tighten the chemistry `relTol`/`absTol`.
+- v2412/v2606 `rhoSimpleFoam`, `rhoPimpleFoam`, `sonicFoam` and `reactingFoam`
+  with MRF zones leave out the MRF pressure-work term in the energy equation.
+  Temperatures can be far off (100 K in a fan case).
+- fireFoam (all versions): a wall with `externalWallHeatFluxTemperature` or
+  `externalTemperature` outside a pyrolysis region keeps its starting
+  temperature.
+- `select <name>;` in fvSchemes/fvSolution (v1912, v2412, OpenFOAM 13) is
+  ignored (pitzDaily k 98% off).
+- `writeObjects` skips vector fields such as U, with a wrong "not a field"
+  notice.
+
+**Restarts** (a run continued from a written time differs from an
+uninterrupted one; workaround: don't restart, or restart from time 0)
+
+- OpenFOAM 13/14 incompressibleFluid and multicomponentFluid restarted with
+  `backward` from files without old time levels (`U_0`, `k_0`, ...), for
+  example after switching from Euler: the first step is wrong (3-18% in the
+  cavity, far more in a flame). Workaround: run one Euler step first.
+
+- `fixedFluxPressure`/`fixedFluxExtrapolatedPressure` walls, all versions (up
+  to 3% after one step).
+- Transient solid displacement (`d2dt2 Euler`), all versions: the velocity is
+  lost (plateHole 42%).
+- OpenFOAM 13/14: MRF (rhoUf/Uf not used, up to 3.5% in U), buoyant cases with
+  an incompressible equation of state (p moved to the reference level),
+  `fanPressureJump`, backward time stepping with function-object fields,
+  incompressibleMultiphaseVoF with a moving flow (3e-2), solidDisplacement.
+- v2412/v2606 thermalBaffle regions (baffle Q dropped) and
+  `externalWallHeatFluxTemperature` with relaxation; v2412 solidFoam on a
+  moving mesh; fireFoam pyrolysis panels; `displacementSBRStress` motion.
+- interFoam family on a moving mesh with `correctPhi no` and moving walls
+  (about 6% in U); multiphaseInterFoam/interIsoFoam and scalarTransport with
+  Crank-Nicolson; contact angles with `limit alpha`.
+- Decomposed restarts with `meanVelocityForce` or
+  `directionalPressureGradient` restart the gradient from its initial value.
+  Decomposed OpenFOAM 13 MRF restarts stop. Workaround: restart serially.
+
+**Settings that are read differently from OpenFOAM**
+
+- OpenFOAM 13/14 relaxation factors: steady cases look up `UFinal`; transient
+  pressure relaxation with several outer correctors uses the Final factor for
+  the whole last outer iteration. Workaround: one factor for all, or matching
+  `<name>Final` entries.
+- v2412 `finalOnLastPimpleIterOnly` is applied only by pimpleFoam, and
+  `ddtCorr false` is ignored in pimpleFoam and kinematicParcelFoam.
+- OpenFOAM 13/14 `laplacianSchemes` under those versions' own names (such as
+  `laplacian(interpolate(nuEff),U)`) are not found, so the default is used.
+- OpenFOAM 13 turbulence coefficients that OpenFOAM 13 ignores (LES Ck/Ce,
+  kOmegaSST, buoyantKEpsilon) are used; combustion coefficients written
+  without a `<model>Coeffs` dictionary are ignored; OpenFOAM 14 cases with
+  both `EDC {}` and `EDCCoeffs {}` use the second.
+- OpenFOAM 13/14: `fvConstraints`/`fvModels` are read from both constant/ and
+  system/; `limitPressure` in steady buoyant fluid is ignored; the
+  multiphaseEuler `p_rgh` field relaxation factor is ignored; function
+  objects with `adjustableRunTime` don't limit the time step;
+  `timeVaryingMappedFixedValue` ignores `fieldTable`/`dataDir`/`sample`.
+- ESI fvSchemes geometry methods other than `basic` are treated as `basic`;
+  v2412 `fixedJump` relax/minJump and fan mode, SpalartAllmaras ft2, and LES
+  `Ce` in the LES dictionary are ignored.
+- fvOptions with a `cellZones (...)` list use only `cellZone`; clouds ignore
+  RanzMarshall a/b/m/n, `UrMax` and the `cumulative` distribution; the
+  pressure function object ignores `hydrostaticMode`; fieldAverage ignores
+  `periodicRestart`.
+- `limitVelocity` doesn't re-evaluate the U boundary conditions;
+  `limitTemperature` also clamps fixed-value patches; scalarTransport takes
+  its time scheme from `ddt(U)`; vorticity/enstrophy use the `grad(U)` scheme
+  instead of `curl(U)`.
+
+**Reacting flows and fires (OpenFOAM 13/14 unless noted)**
+
+- Fires with `semiImplicit yes` (k up to 56% off) or `combustionModel
+  diffusion`; `active no` in combustionProperties turns the reactions off,
+  where OpenFOAM keeps burning; fires without `hydrostaticInitialisation`;
+  `adjustTimeStep` limited twice per step; SIMPLErho and species Final
+  relaxation not followed.
+- multicomponentFluid with gravity and heRhoThermo diffuses species with the
+  viscosity (up to 4%); with radiation the flame's heat release is left out of
+  the emission when `EhrrCoeff` is not 0 (24%); `consistent`/`transonic`
+  ignored; with `sensibleInternalEnergy`, diffusivity and pressure work are
+  slightly off.
+- EDC v2016 limits; ISAT with `adjustTimeStep` or LTS (v1912/v2412); XiFluid
+  `limitTemperature` with a phase, and equilibrium Xi with Gulder (Xi stays 1);
+  OpenFOAM 14 cases with OpenFOAM 13's `chemistryType { solver ...; }`.
+- rhoReactingBuoyantFoam runs constant/radiationProperties, which OpenFOAM's
+  solver doesn't; reactingFoam with the `radiation` fvOption and heated walls
+  (1.6%); solarLoad with a fixed sun starting after t=0, and v2412 gridUp.
+
+**Parallel runs**
+
+- OpenFOAM 13/14 `meanVelocityForce` on several processors (nut 11% off next
+  to processor boundaries); bounded turbulence fields at processor boundaries
+  (0.1%); multiphaseEuler with `pRefCell`/`pRefPoint`; potentialFoam with a
+  reference cell; v2606 multi-material solids (anisotropic solids usually stop;
+  isotropic ones give the serial answer).
+
+**Meshing**
+
+- snappyHexMesh with curvature refinement (min level below max level): a ray
+  that hits two surfaces of different levels can refine one or two cells
+  more than OpenFOAM does (v1912 and v2412, serial and parallel).
+
+**Mesh changes (OpenFOAM 13/14)**
+
+- The refiner next to non-conformal couples on a non-moving mesh (U about 2%,
+  and wall-function epsilon up to 55%); the refiner with `correctPhi no`
+  (workaround: `correctPhi yes`).
+
+**Refused although OpenFOAM runs them**
+
+- Decomposed OpenFOAM 13/14 radiation cases where a processor has no face of
+  some wall or opening stop with "a non-uniform emissivity". Workaround: run
+  serially or decompose differently.
+
+**Inputs OpenFOAM refuses but VelaCFD runs**
+
+- Linear solvers that don't suit the matrix (DILU for p, PCG for U); a
+  non-planar `symmetryPlane` patch; incompressibleMultiphaseVoF with
+  `interfaceCompression` in `div(phi,alpha)`; reacting inputs with missing
+  species or unordered thermo temperatures; v1912's `patchPostProcessing` in
+  v2412 cases.
+
+**Smaller**
+
+- `codedFixedValue`/`codedMixed` code that depends on time is up to 0.5% off
+  from the second step (all versions); v2412's decomposePar of a coded case
+  stops unless OpenFOAM compiled the code first.
+- With a relaxed pressure, the face values on jump cyclics
+  (`porousBafflePressure`, `fan`, `fixedJump`, `uniformJump`) differ from
+  OpenFOAM's, so `surfaceFieldValue` output on them can be wrong (2x on a
+  filter baffle); the cell fields are right. The written jump is the file's
+  value, not the current one.
+- nonNewtonianIcoFoam writes the end-of-step nu (the flow is right);
+  kinematicParcelFoam writes no cloud-function output; liquidEvaporation
+  ignores `condensation yes`; localInteraction acts on symmetry and cyclic
+  patches without `patchType`; OpenFOAM 13 `pRefPoint` on a face shifts p by
+  a constant; starts with zero epsilon/omega differ for the first steps;
+  dynamicKEqn and thermal wall functions use the previous step's viscosity.
+
+**New in 0.12.0**
+
+- Decomposed OpenFOAM 13/14 restarts with moving non-conformal couples and
+  `correctPhi no` (U 6e-5). Workaround: `correctPhi yes`, or restart serially.
+
+**GPU builds only**
+
+- twoPhaseEulerFoam with Lamb virtual mass: U.water is 4e-3 off OpenFOAM in
+  bubbleColumnDragG (0.9.0 to 0.12.0). Workaround: the CPU package.
+
 ## Known issues in 0.11.0
 
 These give a wrong result without a warning in 0.11.0 and every earlier

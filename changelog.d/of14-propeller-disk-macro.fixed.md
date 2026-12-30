@@ -1,1 +1,0 @@
-- An OpenFOAM 14 propellerDisk whose `normal` is also used as `$normal` (DTCHullProp's `resistanceDirection $normal;`) no longer stops with "normal: keyword not found".

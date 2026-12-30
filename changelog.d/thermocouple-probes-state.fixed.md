@@ -1,1 +1,0 @@
-- `thermoCoupleProbes` keeps its bead temperatures in the shared functionObjectProperties dictionary instead of rewriting the file, so the state of other function objects written at the same time is no longer lost.

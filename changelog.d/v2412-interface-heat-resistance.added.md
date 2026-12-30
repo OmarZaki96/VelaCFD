@@ -1,1 +1,0 @@
-- OpenFOAM v2412 `interfaceHeatResistance` phase-change model for `interCondensatingEvaporatingFoam` (StefanProblem tutorials): cut-cell interface area, interface-resistance latent heat and the spread pressure source.

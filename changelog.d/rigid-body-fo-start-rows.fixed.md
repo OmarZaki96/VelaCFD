@@ -1,1 +1,0 @@
-- OpenFOAM 13/14 `rigidBodyState` and `rigidBodyForces` now write their start-time row, as OpenFOAM does: the rigid body is built when a function object first asks for it.

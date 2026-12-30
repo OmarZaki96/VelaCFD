@@ -6248,6 +6248,11 @@ bool snappyPerRank(const std::vector<std::string>& argv) {
     }
     const fs::path root = fs::absolute(caseDir).lexically_normal();
     if (io::isFoundationCase(root.string())) return false;
+    // v1912's decomposed snappyHexMesh (it balances after every iteration
+    // and reports no unbalance, among other differences) is not ported, so
+    // v1912 cases, and cases without a version banner (read as v1912),
+    // take the serial mesher with its notice.
+    if (io::esiBannerVersion(root.string()) < 2412) return false;
     // (collated: v2412's form only)
     if (io::fileHandler::hasCollated(root.string()) && io::esiBannerVersion(root.string()) < 2412) return false;
     label nProcs = 0;

@@ -1,1 +1,0 @@
-- A solver run whose `startTime` names no time directory now stops with an error, as OpenFOAM does, instead of starting from the closest time.

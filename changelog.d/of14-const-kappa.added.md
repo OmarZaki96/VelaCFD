@@ -1,1 +1,0 @@
-- OpenFOAM 14 `const` transport with a constant `kappa` instead of `Pr`.

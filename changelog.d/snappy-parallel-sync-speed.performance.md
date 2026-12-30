@@ -1,1 +1,0 @@
-- `snappyHexMesh -parallel` per processor exchanges the values of points shared between processors with the processors holding them only, instead of gathering every processor's on every processor: snapping is several times faster on 16 or more processors.

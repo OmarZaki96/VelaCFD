@@ -1,1 +1,0 @@
-- OpenFOAM 14 cases: the Lain drag model includes OpenFOAM 14's extra 1.86e-15 Re^5.756 term for 80 <= Re < 1500 (OpenFOAM 13 cases unchanged).
