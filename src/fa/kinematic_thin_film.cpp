@@ -247,10 +247,9 @@ KinematicThinFilm::KinematicThinFilm(const std::string& dataDir, const std::stri
     s.divU = parseConvectionScheme(faScheme(s.faSchemes, "divSchemes", "div(" + phi2sN + "," + uN + ")"),
                                    "div(" + phi2sN + "," + uN + ")", kApp);
     if (model == "kinematicThinFilmIBM") {
-        if (parallel::active()) io::refuse(kApp, where + ": kinematicThinFilmIBM in decomposed runs");
         // regionFaIBMList: the bodies, at the start time; UEqn(Ustar)
         // takes the film's ddt and div schemes of Ustar.
-        s.ibm = std::make_unique<FilmIbm>(dataDir, m, std::stod(startTime), where);
+        s.ibm = std::make_unique<FilmIbm>(root, m, std::stod(startTime), where);
         const std::string t = "ddt(" + hN + ",Ustar)";
         const std::string v = faScheme(s.faSchemes, "ddtSchemes", t);
         if (v != "Euler") io::refuse(kApp, "faSchemes " + t + " " + v + " (Euler only)");

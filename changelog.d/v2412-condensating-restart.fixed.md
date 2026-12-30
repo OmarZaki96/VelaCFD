@@ -1,0 +1,1 @@
+- OpenFOAM v2412 `interCondensatingEvaporatingFoam` now makes the flux it reads divergence free once at the start of a run (v2412's `initCorrectPhi.H`), as v2412 does. Before, a restarted run kept the phase-change divergence in the flux and drifted from v2412: on a restarted condensatingVessel U was 50% off after one step, and now matches to 5e-10. v1912 cases are unchanged.

@@ -70,6 +70,7 @@ set(VELA_HOST_SOURCES
   src/mesh/cell_volume_weights.cpp
   src/mesh/gather_mesh.cpp
   src/mesh/overset.cpp
+  src/mesh/overset_distributed.cpp
   src/mesh/overset_cell_volume_weight.cpp
   src/io/lexer.cpp
   src/io/values.cpp

@@ -1162,6 +1162,9 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
             cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = o(k, b) - a(k, b); });
         }
     }
+    // Coupled faces are internal faces with a ghost neighbour (the upwind
+    // value of phiMoving below).
+    alphaVoid.updateGhosts();
     fv::surfaceScalarField phiMovingF(ctx, "phiMoving", scalar(0));
     if (anyStill) {
         scalar* o = phiMovingF.values().data();
@@ -1635,6 +1638,11 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
             const SW a = wr(*ph.alpha);
             const scalar mx = ph.alphaMax;
             cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { a(k, b) = minS(maxS(a(k, b), scalar(0)), mx); });
+            // alpha = min(alpha, alphaVoid) with stationary phases.
+            if (anyStill) {
+                const SP av = rd(alphaVoid);
+                cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { a(k, b) = minS(a(k, b), av(k, b)); });
+            }
         }
     }
     if (of13Reference_ >= 0) {

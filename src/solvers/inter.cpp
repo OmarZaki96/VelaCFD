@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <optional>
 #include <ostream>
@@ -26,11 +27,13 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/linalg/preconditioners.hpp"
 #include "vela/linalg/vector_ops.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/compressible_inter.hpp"
 #include "vela/solvers/inter_iso.hpp"
 #include "vela/solvers/mppic_inter.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
@@ -206,6 +209,30 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
     resetProfileMark();
     loopStart_ = lastMark_;
     setupSeconds_ = std::chrono::duration<double>(loopStart_ - start_).count();
+}
+
+// The MULESCorr predictor's linear solver. In the multicolour sweep order
+// (GPU builds, and CPU builds above naturalDICCells() cells) a predictor
+// stopped at the case's tolerance can settle elsewhere than OpenFOAM's
+// natural-order sweeps do: on the OpenFOAM 14 DTCHull tutorial (105k cells,
+// alpha.water tolerance 1e-8, about two sweeps per solve) the drag ended
+// 0.6% from OpenFOAM's, and 100x below the tolerance it was within 0.01%,
+// for 1-2% more run time (docs/numerics.md). So the tolerance is divided
+// by 100 there, with a notice; VELA_ALPHA_COLOUR_TOL=0 keeps the case's.
+linalg::LinearSolver& InterSolver::alphaPredictorSolver(const std::string& name, label nCells) {
+    linalg::LinearSolver& ls = linearSolver(name);
+    if (!alphaTolChecked_.insert(name).second) return ls;
+    const char* e = std::getenv("VELA_ALPHA_COLOUR_TOL");
+    if ((e && std::string(e) == "0") || linalg::naturalDICRequested(nCells)) return ls;
+    const scalar tol = ls.controls().tolerance;
+    if (!(tol > 0)) return ls;
+    ls.setTolerances(tol / 100, ls.controls().relTol);
+    io::notices().approximated(io::solverDict(case_.fvSolution(), name), "tolerance",
+                               "the " + name + " predictor (MULESCorr) is solved to " + num(tol / 100) +
+                                   ", 100x below the case's tolerance, because this run sweeps in multicolour "
+                                   "order, where a loosely solved predictor can settle away from OpenFOAM's "
+                                   "result (docs/numerics.md); VELA_ALPHA_COLOUR_TOL=0 keeps the case's");
+    return ls;
 }
 
 void InterSolver::setupAcmiScaling() {
@@ -1153,7 +1180,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                     }
                 });
         }
-        logSolve(eqn.solve(linearSolver(solveName)));
+        logSolve(eqn.solve(alphaPredictorSolver(solveName, nc)));
         logPhaseFraction();
         auto ud = eqn.flux();
         alphaPhi10_->values() = ud.values().clone();
@@ -1213,7 +1240,17 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
         std::optional<fv::surfaceScalarField> a1r;
         if (relFlux) a1r.emplace(fv::fvc::interpolate(mflux2, alpha1, alpharScheme.interp, gradA1));
         std::unique_ptr<fv::volScalarField> alphaCN;
-        if (oc > 0) {
+        // OpenFOAM v1912's VoF alphaEqn (interFoam, overInterDyMFoam,
+        // compressibleInterFoam, MPPICInterFoam) always convects the blend
+        // cnCoeff*alpha1 + (1 - cnCoeff)*alpha1.oldTime(), also under Euler:
+        // a temporary with calculated patches, whose limiter gradient takes
+        // the scheme named after the expression (so the default, not
+        // grad(alpha1)).
+        const bool v1912Blend = !io::v2412Dialect() && !io::foundationDialect() && !foundationCompression_ &&
+                                (typeid(*this) == typeid(InterSolver) || typeid(*this) == typeid(OverInterSolver) ||
+                                 dynamic_cast<const CompressibleInterSolver*>(this) != nullptr ||
+                                 dynamic_cast<const MPPICInterSolver*>(this) != nullptr);
+        if (oc > 0 || v1912Blend) {
             // cnCoeff alpha1 + (1 - cnCoeff) alpha1.oldTime()
             alphaCN = std::make_unique<fv::volScalarField>(calcField(ctx, "alphaCN"));
             const scalar w = cnCoeff;
@@ -1223,8 +1260,14 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
             const scalar* ab = alpha1.boundary().data();
             const scalar* a0 = alphaOld_.data();
             const scalar* a0b = alphaOldB_.data();
-            parallel_for(nc, VELA_LAMBDA(label c) { oi[c] = w * ai[c] + (scalar(1) - w) * a0[c]; });
-            parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = w * ab[b] + (scalar(1) - w) * a0b[b]; });
+            if (oc > 0) {
+                parallel_for(nc, VELA_LAMBDA(label c) { oi[c] = w * ai[c] + (scalar(1) - w) * a0[c]; });
+                parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = w * ab[b] + (scalar(1) - w) * a0b[b]; });
+            } else {
+                // 1*alpha1 + 0*alpha1.oldTime() is alpha1 itself.
+                parallel_for(nc, VELA_LAMBDA(label c) { oi[c] = ai[c]; });
+                parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = ab[b]; });
+            }
             if (ctx.nGhosts() > 0) alphaCN->updateGhosts();
         }
         const fv::volScalarField& alphaI = alphaCN ? *alphaCN : alpha1;
@@ -1281,7 +1324,20 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
             const bool cnBlend = !(io::v2412Dialect() && !io::foundationDialect() &&
                                    dynamic_cast<const MPPICInterSolver*>(this) == nullptr);
             const fv::surfaceScalarField& phiU = cnBlend ? phiCN : phi;
-            const auto a1f = fv::fvc::interpolate(phiU, cnBlend ? alphaI : alpha1, alphaScheme.interp, gradA1);
+            fv::GradScheme gradBlend = gradA1;
+            if (v1912Blend) {
+                // Foam::name(scalar): six significant digits.
+                const auto nm = [](scalar x) {
+                    std::ostringstream os;
+                    os << x;
+                    return os.str();
+                };
+                const std::string a = alpha1.name();
+                gradBlend = schemes_.grad("grad(((" + nm(cnCoeff) + "*" + a + ")+(" + nm(scalar(1) - cnCoeff) + "*" +
+                                          a + "_0)))");
+            }
+            const auto a1f = fv::fvc::interpolate(phiU, cnBlend ? alphaI : alpha1, alphaScheme.interp,
+                                                  v1912Blend ? gradBlend : gradA1);
             scalar* o = alphaPhiUn.values().data();
             const scalar* ph = phiU.values().data();
             const scalar* af = a1f.values().data();

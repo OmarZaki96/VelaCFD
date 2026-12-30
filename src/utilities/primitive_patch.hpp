@@ -58,8 +58,9 @@ bool isCoupledPatchType(const std::string& type);
 std::vector<std::vector<label>> readLabelListListFile(const std::string& path);
 // OpenFOAM List output of one inner list: "N{x}" when more than one entry
 // and all equal, "N(a b ..)" up to 10 entries, else one entry per line.
-void appendInnerList(std::string& out, const std::vector<label>& v);
-void appendInnerList(std::string& out, const std::vector<double>& v, int precision);
+// (v1912Layout: OpenFOAM v1912's blank lines around a multi-line list.)
+void appendInnerList(std::string& out, const std::vector<label>& v, bool v1912Layout = false);
+void appendInnerList(std::string& out, const std::vector<double>& v, int precision, bool v1912Layout = false);
 
 // A v2412 meshPoint point patch entry of a pointMesh/boundary file: its
 // points and (constraint count, direction)s in List writeEntry form

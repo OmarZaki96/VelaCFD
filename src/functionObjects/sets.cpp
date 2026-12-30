@@ -35,7 +35,6 @@
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/parallel/comm.hpp"
-#include "vela/parallel/processor_patches.hpp"
 #include "vela/utilities/foam_hash.hpp"
 #include "vtk_xml.hpp"
 #include "vtp_surface.hpp"
@@ -813,10 +812,8 @@ void Sets::buildSets() {
                 if (near) {
                     if (set.type != "midPoint") samples.push_back({0.0, set.start, c0, 1});
                     if (set.type != "face" && !unique.empty()) {
-                        // (midPointSet: the mean of the two sample points.)
                         const double tm = 0.5 * unique[0].t;
-                        const Vec3 x1 = set.start + static_cast<scalar>(unique[0].t) * dir;
-                        samples.push_back({tm, scalar(0.5) * (set.start + x1), c0, 1});
+                        samples.push_back({tm, set.start + static_cast<scalar>(tm) * dir, c0, 1});
                     }
                 }
             }
@@ -834,8 +831,7 @@ void Sets::buildSets() {
                 }
                 if (set.type != "face" && entered >= 0 && i + 1 < unique.size()) {
                     const double tm = 0.5 * (unique[i].t + unique[i + 1].t);
-                    const Vec3 x1 = set.start + static_cast<scalar>(unique[i + 1].t) * dir;
-                    samples.push_back({tm, scalar(0.5) * (x + x1), entered, 1});
+                    samples.push_back({tm, set.start + static_cast<scalar>(tm) * dir, entered, 1});
                 }
             }
         } else if (set.type == "cellCentre") {
@@ -1271,37 +1267,50 @@ InterfaceHeight::InterfaceHeight(Host& host, std::string name, const io::Diction
         gHat_ = g / mag(g);
     }
     const PolyMesh& mesh = host.polyMesh();
-    // In a decomposed run each processor samples its own part of the line
-    // (the processor faces end its segments) and the sums are reduced.
-    const bool decomposed = parallel::nRanks() > 1;
+    // Decomposed runs: each processor samples the part of the line in its
+    // own cells (processor faces end and start its segments), and the
+    // heights are reduced as OpenFOAM does (max of the height above the
+    // boundary, sums of the integrals). Point values add the contributions
+    // across processor patches.
     if (cellPointScheme_) {
-        cellPoint_ = makeCellPoint(host, mesh);
+        if (parallel::nRanks() > 1) {
+            cellPoint_ = std::make_unique<CellPointInterpolation>(
+                mesh, parallel::processorPatches(mesh, host.caseRef().meshExtras()));
+            if (cellPoint_->coupledPoints())
+                io::refuse("functionObjects",
+                           "interfaceHeight: cellPoint values across coupled patches other than "
+                           "processor and translational cyclic patches in decomposed runs");
+        } else {
+            cellPoint_ = makeCellPoint(host, mesh);
+        }
         geo_ = cellPoint_->geometry();
     } else {
         geo_ = computeGeometry(mesh);
     }
-    // mesh.bounds().mag(): the diagonal of the points' bounding box (over
-    // all processors).
-    scalar lo[3] = {scalar(1e300), scalar(1e300), scalar(1e300)}, hi[3] = {-lo[0], -lo[1], -lo[2]};
+    // mesh.bounds().mag(): the diagonal of the points' bounding box (of
+    // every processor's points in a decomposed run).
+    scalar box[6] = {std::numeric_limits<scalar>::max(),    std::numeric_limits<scalar>::max(),
+                     std::numeric_limits<scalar>::max(),    std::numeric_limits<scalar>::lowest(),
+                     std::numeric_limits<scalar>::lowest(), std::numeric_limits<scalar>::lowest()};
     for (const Vec3& x : mesh.points) {
-        lo[0] = std::min(lo[0], x.x), lo[1] = std::min(lo[1], x.y), lo[2] = std::min(lo[2], x.z);
-        hi[0] = std::max(hi[0], x.x), hi[1] = std::max(hi[1], x.y), hi[2] = std::max(hi[2], x.z);
+        box[0] = std::min(box[0], x.x);
+        box[1] = std::min(box[1], x.y);
+        box[2] = std::min(box[2], x.z);
+        box[3] = std::max(box[3], x.x);
+        box[4] = std::max(box[4], x.y);
+        box[5] = std::max(box[5], x.z);
     }
-    if (decomposed) {
-        for (scalar& v : lo) v = -v;
-        parallel::max(lo, 3);
-        for (scalar& v : lo) v = -v;
-        parallel::max(hi, 3);
+    if (parallel::nRanks() > 1) {
+        for (int k = 0; k < 3; ++k) box[k] = -box[k];
+        parallel::max(box, 6);
+        for (int k = 0; k < 3; ++k) box[k] = -box[k];
     }
-    boundsMag_ =
-        mesh.points.empty() && !decomposed ? scalar(0) : mag(Vec3{hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]});
+    boundsMag_ = box[3] < box[0] ? scalar(0) : mag(Vec3{box[3], box[4], box[5]} - Vec3{box[0], box[1], box[2]});
 
     // The headers (writeFileHeader), written when the object is made.
     for (const char* fn : {"height", "position"}) {
         const bool height = fn[0] == 'h';
         DatFile& f = file(fn);
-        // (its own writePrecision is not read: the controlDict's)
-        f.setPrecision(host.caseRef().control().writePrecision);
         const std::size_t W = static_cast<std::size_t>(f.width()) + 1;  // valueWidth(1)
         auto pad = [](std::string t, std::size_t w) { return t.size() >= w ? t : t + std::string(w - t.size(), ' '); };
         for (std::size_t i = 0; i < locations_.size(); ++i)
@@ -1393,13 +1402,7 @@ void InterfaceHeight::write() {
     pf.os() << host_.timeName() << '\t';
     for (const Vec3& loc : locations_) {
         const std::vector<Sample> set = lineSamples(loc + gHat_ * boundsMag_, loc - gHat_ * boundsMag_);
-        // (-GREAT without samples; the largest over the processors)
-        double hLB = set.empty() ? -1e15 : -static_cast<double>(dot(gHat_, loc - set[0].x));
-        if (parallel::nRanks() > 1) {
-            scalar v = static_cast<scalar>(hLB);
-            parallel::max(&v, 1);
-            hLB = v;
-        }
+        double hLB = set.empty() ? -1e300 : -static_cast<double>(dot(gHat_, loc - set[0].x));
         double sumLength = 0, sumLengthAlpha = 0;
         for (std::size_t i = 0; i + 1 < set.size(); ++i) {
             if (set[i].segment != set[i + 1].segment) continue;
@@ -1409,9 +1412,12 @@ void InterfaceHeight::write() {
             sumLengthAlpha += l * (a0 + a1) / 2;
         }
         if (parallel::nRanks() > 1) {
-            const std::vector<double> t = parallel::treeSum({sumLength, sumLengthAlpha});
-            sumLength = t[0];
-            sumLengthAlpha = t[1];
+            scalar h = static_cast<scalar>(std::max(hLB, -1e30));
+            hLB = static_cast<double>(parallel::max(h));
+            scalar sums[2] = {static_cast<scalar>(sumLength), static_cast<scalar>(sumLengthAlpha)};
+            parallel::sum(sums, 2);
+            sumLength = static_cast<double>(sums[0]);
+            sumLengthAlpha = static_cast<double>(sums[1]);
         }
         const double hIB = liquid_ ? sumLengthAlpha : sumLength - sumLengthAlpha;
         const double hIL = hIB - hLB;
@@ -1448,9 +1454,8 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
         markAll(*fo, markAll);
     }
     // Face values are the patch values; point values (interpolate true) are
-    // cellPoint's (v2412+: interpolationScheme cellPoint by default).
-    const std::string scheme = dict.getOrDefault<std::string>(
-        "interpolationScheme", io::esiVersion() >= 2412 && !io::foundationDialect() ? "cellPoint" : "cell");
+    // cellPoint's.
+    const std::string scheme = dict.getOrDefault<std::string>("interpolationScheme", "cell");
     // Surfaces are cut at construction and again at writes after the mesh
     // moved, so sampling at execute times changes nothing; fields made by other function objects are never
     // removed (they are recomputed when those run).
@@ -1500,8 +1505,7 @@ Surfaces::Format Surfaces::readFormat(const io::Dictionary& d, const std::string
     for (const io::Entry* y : opts.entries()) y->markUsed();
     Format f;
     const auto parallelNote = [&](const char* what) {
-        // v2412+ merge the processors' points as VelaCFD does.
-        if (parallel::nRanks() > 1 && !(io::esiVersion() >= 2412 && !io::foundationDialect())) {
+        if (parallel::nRanks() > 1) {
             io::notices().approximated(file, where,
                                        std::string("surfaces: ") + what +
                                            " files of parallel runs hold each processor's part in turn, with the "
@@ -1580,11 +1584,7 @@ Surfaces::Format Surfaces::readFormat(const io::Dictionary& d, const std::string
 // x's barycentric coordinates in it (the cell centre gets none).
 void Surfaces::faceTriangleWeights(label face, const Vec3& x, label tri[3], double w[3]) {
     const PolyMesh& mesh = host_.polyMesh();
-    if (triGeo_.faceAreas.empty() || triGeoTime_ != host_.time()) {
-        triGeo_ = computeGeometry(mesh);
-        triGeoTime_ = host_.time();
-    }
-    const MeshGeometry& geo = triGeo_;
+    const MeshGeometry& geo = host_.context().mesh().hostGeometry();
     if (tetBasePtIs_.empty()) tetBasePtIs_ = lagrangian::TrackMesh(mesh, geo).tetBasePtIs();
     const label* f = mesh.face(face);
     const label nv = mesh.faceSize(face);
@@ -2161,16 +2161,12 @@ void Surfaces::build() {
                 if (type == "isoSurface" && d.found(k)) method = d.get<std::string>(k);
             if (method == "topo" || method == "default") {
                 const std::string key = scope + "/surfaces/" + e->keyword();
+                if (parallel::nRanks() > 1)
+                    io::refuse("functionObjects", d.path() + ": v2412 isoSurface (topo) in a decomposed run");
                 // (The cut's point values come from volPointInterpolation:
                 // coupled patches whose points it does not couple here, and
-                // cyclicACMI faces, which the cut ignores, are refused. A
-                // decomposed run cuts each processor's cells, as v2412.)
-                if (!cellPoint_)
-                    cellPoint_ = parallel::nRanks() > 1
-                                     ? std::make_unique<CellPointInterpolation>(
-                                           host.polyMesh(),
-                                           parallel::processorPatches(host.polyMesh(), host.caseRef().meshExtras()))
-                                     : std::make_unique<CellPointInterpolation>(host.polyMesh());
+                // cyclicACMI faces, which the cut ignores, are refused.)
+                if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
                 for (const Patch& pp : host.polyMesh().patches)
                     if (pp.type == "cyclicACMI" || (cellPoint_->coupledPoints() && pp.type != "processor"))
                         io::refuse("functionObjects",
@@ -2203,9 +2199,6 @@ void Surfaces::build() {
                     topoFilter(d.found("regularise") ? d.get<std::string>("regularise") : std::string(),
                                d.found("regularise"), TopoFilter::diagcell));
                 s.topoSnap = d.getOrDefault<bool>("snap", true);
-                if (parallel::nRanks() > 1 && s.topoFilter == static_cast<int>(TopoFilter::clean))
-                    io::refuse("functionObjects",
-                               d.path() + ": v2412 isoSurface (topo) regularise clean in a decomposed run");
                 if (const io::Entry* be = d.findEntry("bounds")) {
                     std::vector<double> v;
                     const std::string text = io::toString(be->stream());
@@ -2868,10 +2861,9 @@ void Surfaces::buildTopoCuttingPlane(Surface& s, const io::Dictionary& d, const 
                                      const std::string& file, const std::string& key) {
     Host& host = host_;
     const bool interpolate = d.getOrDefault<bool>("interpolate", false);
-    const std::vector<parallel::ProcessorPatch> procs =
-        parallel::nRanks() > 1 ? parallel::processorPatches(host.polyMesh(), host.caseRef().meshExtras())
-                               : std::vector<parallel::ProcessorPatch>();
-    const TopoIsoSurface t = topoCuttingPlane(host.polyMesh(), cutGeometry(host), d, point, normal, true, &procs);
+    if (interpolate && parallel::nRanks() > 1)
+        io::refuse("functionObjects", key + ": v2412 cuttingPlane (topo) with interpolate true in a decomposed run");
+    const TopoIsoSurface t = topoCuttingPlane(host.polyMesh(), cutGeometry(host), d, point, normal, true);
     if (interpolate && scheme_ != "cellPoint") {
         io::notices().approximated(file, key + "/interpolationScheme",
                                    "surfaces: point values are interpolated with cellPoint, not " + scheme_);
@@ -2915,24 +2907,14 @@ void Surfaces::fillTopo(Surface& s, const TopoIsoSurface& t, bool interpolate) {
     if (interpolate) {
         s.interpolate = true;
         s.cutPoints = s.geomPoints;
-        if (!cellPoint_)
-            cellPoint_ = parallel::nRanks() > 1
-                             ? std::make_unique<CellPointInterpolation>(
-                                   mesh, parallel::processorPatches(mesh, host_.caseRef().meshExtras()))
-                             : std::make_unique<CellPointInterpolation>(mesh);
+        if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(mesh);
         if (cellPoint_->coupledPoints())
             io::refuse("functionObjects", "surfaces/" + s.name +
                                               ": interpolated values of a v2412 topological cut next to coupled "
                                               "patches other than translational cyclics and cyclicAMI");
-        // (v2412 cellPointWeight: the cell's tets from the tet base points.)
-        const MeshGeometry geo = cutGeometry(host_);
-        const std::vector<label> base =
-            parallel::nRanks() > 1
-                ? tetBasePointsParallel(mesh, geo, parallel::processorPatches(mesh, host_.caseRef().meshExtras()))
-                : tetBasePointsOF13(mesh, geo);
         s.pointCellWeights.resize(s.cutPoints.size());
         for (std::size_t i = 0; i < s.cutPoints.size(); ++i)
-            s.pointCellWeights[i] = cellPoint_->weightsV2412(s.cutPoints[i], firstCell[i], base);
+            s.pointCellWeights[i] = cellPoint_->weights(s.cutPoints[i], firstCell[i]);
     }
 }
 
@@ -3237,110 +3219,6 @@ std::vector<label> mergeSurfacePoints13(double mergeDim, std::vector<Vec3>& poin
     points = std::move(merged);
     for (label& c : conn) c = map[static_cast<std::size_t>(c)];
     return map;
-}
-
-// OpenFOAM v2412 sampledSurfaces in a decomposed run (surfaceWriter merge:
-// PatchTools::gatherAndMerge, mergePoints): the processors' points in turn;
-// only the selected points (each processor's PrimitivePatch boundaryPoints,
-// local numbers applied to its point list as v2412 does) may merge, within
-// mergeDim. They are sorted (stable) by squared distance from their
-// component-wise minimum, a point joins the first earlier one in that order
-// within its band; every group keeps its lowest original point and the
-// points stay in their original order. Returns old to new (empty when
-// nothing merges).
-std::vector<label> mergeSurfacePoints2412(double mergeDim, std::vector<Vec3>& points, std::vector<label>& conn,
-                                          const std::vector<label>& selection) {
-    const std::size_t n = points.size(), ns = selection.size();
-    if (n == 0 || ns == 0) return {};
-    auto P = [&](std::size_t i) -> const Vec3& { return points[static_cast<std::size_t>(selection[i])]; };
-    double o[3] = {static_cast<double>(P(0).x), static_cast<double>(P(0).y), static_cast<double>(P(0).z)};
-    for (std::size_t i = 1; i < ns; ++i) {
-        o[0] = std::min(o[0], static_cast<double>(P(i).x));
-        o[1] = std::min(o[1], static_cast<double>(P(i).y));
-        o[2] = std::min(o[2], static_cast<double>(P(i).z));
-    }
-    std::vector<double> d2(ns);
-    for (std::size_t i = 0; i < ns; ++i) {
-        const double dx = static_cast<double>(P(i).x) - o[0], dy = static_cast<double>(P(i).y) - o[1],
-                     dz = static_cast<double>(P(i).z) - o[2];
-        d2[i] = dx * dx + dy * dy + dz * dz;
-    }
-    std::vector<std::size_t> order(ns);
-    std::iota(order.begin(), order.end(), std::size_t{0});
-    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return d2[a] < d2[b]; });
-    std::vector<double> tol(ns);
-    for (std::size_t k = 0; k < ns; ++k) {
-        const Vec3& q = P(order[k]);
-        tol[k] = 2 * mergeDim *
-                 (std::abs(static_cast<double>(q.x) - o[0]) + std::abs(static_cast<double>(q.y) - o[1]) +
-                  std::abs(static_cast<double>(q.z) - o[2]));
-    }
-    const double tolSqr = mergeDim * mergeDim;
-    std::vector<label> group(ns, -1);
-    label nGroups = 0;
-    for (std::size_t k = 0; k < ns; ++k) {
-        const std::size_t i = order[k];
-        label match = -1;
-        for (std::size_t j = k; j-- > 0 && std::abs(d2[order[j]] - d2[i]) <= tol[k];) {
-            const Vec3 &a = P(i), &b = P(order[j]);
-            const double dx = static_cast<double>(a.x) - static_cast<double>(b.x),
-                         dy = static_cast<double>(a.y) - static_cast<double>(b.y),
-                         dz = static_cast<double>(a.z) - static_cast<double>(b.z);
-            if (dx * dx + dy * dy + dz * dz <= tolSqr) {
-                match = group[order[j]];
-                break;
-            }
-        }
-        group[i] = match >= 0 ? match : nGroups++;
-    }
-    if (static_cast<std::size_t>(nGroups) == ns) return {};
-    // Each group's lowest original point is kept.
-    std::vector<label> master(static_cast<std::size_t>(nGroups), -1);
-    for (std::size_t i = 0; i < ns; ++i) {
-        label& m = master[static_cast<std::size_t>(group[i])];
-        if (m < 0 || selection[i] < m) m = selection[i];
-    }
-    std::vector<label> to(n);
-    std::iota(to.begin(), to.end(), label{0});
-    for (std::size_t i = 0; i < ns; ++i)
-        to[static_cast<std::size_t>(selection[i])] = master[static_cast<std::size_t>(group[i])];
-    std::vector<label> map(n, -1);
-    std::vector<Vec3> merged;
-    for (std::size_t i = 0; i < n; ++i)
-        if (to[i] == static_cast<label>(i)) {
-            map[i] = static_cast<label>(merged.size());
-            merged.push_back(points[i]);
-        }
-    for (std::size_t i = 0; i < n; ++i) map[i] = map[static_cast<std::size_t>(to[i])];
-    points = std::move(merged);
-    for (label& c : conn) c = map[static_cast<std::size_t>(c)];
-    return map;
-}
-
-// PrimitivePatch::boundaryPoints of a surface: the points of edges used by
-// one face, in the patch's local numbering (first use in the faces),
-// ascending.
-std::vector<label> surfaceBoundaryPoints(const std::vector<label>& conn, const std::vector<label>& offsets) {
-    std::map<label, label> local;
-    for (label c : conn) local.emplace(c, static_cast<label>(local.size()));
-    std::map<std::pair<label, label>, int> edges;
-    label start = 0;
-    for (label e : offsets) {
-        const label m = e - start;
-        for (label k = 0; k < m; ++k) {
-            const label a = conn[static_cast<std::size_t>(start + k)],
-                        b = conn[static_cast<std::size_t>(start + (k + 1) % m)];
-            ++edges[{std::min(a, b), std::max(a, b)}];
-        }
-        start = e;
-    }
-    std::set<label> out;
-    for (const auto& [e, c] : edges)
-        if (c == 1) {
-            out.insert(local.at(e.first));
-            out.insert(local.at(e.second));
-        }
-    return std::vector<label>(out.begin(), out.end());
 }
 
 void writeLegacyVtk13(const fs::path& path, const std::vector<Vec3>& points, const std::vector<label>& conn,
@@ -3833,10 +3711,7 @@ void Surfaces::cutIso(Surface& s) {
         // v2412 sampledIsoSurface (topo): the cells' values and their
         // volPointInterpolation point values, one cut per iso value.
         const MeshGeometry geo = cutGeometry(host_);
-        const std::vector<label> base =
-            parallel::nRanks() > 1
-                ? tetBasePointsParallel(mesh, geo, parallel::processorPatches(mesh, host_.caseRef().meshExtras()))
-                : tetBasePointsOF13(mesh, geo);
+        const std::vector<label> base = tetBasePointsOF13(mesh, geo);
         std::vector<double> cv, pv;
         for (scalar x : f->internalToHost()) cv.push_back(static_cast<double>(x));
         for (scalar x : cellPoint_->pointValues(*f)) pv.push_back(static_cast<double>(x));
@@ -4050,50 +3925,6 @@ void Surfaces::write() {
     // OpenFOAM 13/14 raw surfaces: rawSetWriter on the face centres (or
     // points), every field in one <surface>.xy.
     std::vector<std::vector<double>> raw13Xyz(surfaces_.size());
-    // v2412 in a decomposed run: each surface's points gathered and merged
-    // (on the master: old to new, and the merged points; collective).
-    std::vector<std::vector<label>> merge24(surfaces_.size());
-    std::vector<std::vector<Vec3>> merge24Points(surfaces_.size());
-    const bool esiMerge = parallel::nRanks() > 1 && io::esiVersion() >= 2412 && !io::foundationDialect();
-    if (esiMerge) {
-        // sampledSurfaces: mergeDim = 1e-10 of the mesh bounds' diagonal.
-        double span2 = 0;
-        {
-            const PolyMesh& mesh = host_.polyMesh();
-            scalar lo[3] = {scalar(1e300), scalar(1e300), scalar(1e300)}, hi[3] = {-lo[0], -lo[1], -lo[2]};
-            for (const Vec3& x : mesh.points) {
-                lo[0] = std::min(lo[0], x.x), lo[1] = std::min(lo[1], x.y), lo[2] = std::min(lo[2], x.z);
-                hi[0] = std::max(hi[0], x.x), hi[1] = std::max(hi[1], x.y), hi[2] = std::max(hi[2], x.z);
-            }
-            for (scalar& v : lo) v = -v;
-            parallel::max(lo, 3);
-            parallel::max(hi, 3);
-            for (int k = 0; k < 3; ++k) {
-                const double e = static_cast<double>(hi[k]) + static_cast<double>(lo[k]);
-                span2 += e * e;
-            }
-        }
-        for (std::size_t i = 0; i < surfaces_.size(); ++i) {
-            const Surface& s = surfaces_[i];
-            std::vector<double> xyz;
-            for (const Vec3& x : s.geomPoints) xyz.insert(xyz.end(), {x.x, x.y, x.z});
-            std::size_t firstPoint = 0;
-            xyz = gatherInOrder(xyz, 3, &firstPoint);
-            std::vector<label> conn = s.conn;
-            for (label& c : conn) c += static_cast<label>(firstPoint);
-            conn = gatherInOrder(conn, 1);
-            std::vector<label> sel = surfaceBoundaryPoints(s.conn, s.offsets);
-            for (label& c : sel) c += static_cast<label>(firstPoint);
-            sel = gatherInOrder(sel, 1);
-            if (!parallel::master()) continue;
-            std::vector<Vec3> pts;
-            for (std::size_t k = 0; k + 2 < xyz.size(); k += 3)
-                pts.push_back(Vec3(static_cast<scalar>(xyz[k]), static_cast<scalar>(xyz[k + 1]),
-                                   static_cast<scalar>(xyz[k + 2])));
-            merge24[i] = mergeSurfacePoints2412(1e-10 * std::sqrt(span2), pts, conn, sel);
-            merge24Points[i] = std::move(pts);
-        }
-    }
     for (const auto& field : fields_) {
         const fv::volScalarField* sfld = scalarField(field);
         const fv::volVectorField* vfld = sfld ? nullptr : vectorField(field);
@@ -4272,15 +4103,13 @@ void Surfaces::write() {
                         for (std::size_t c = 0; c < nc; ++c) r[3 + c] += wq * fv[f * nc + c];
                     }
                 }
-            } else if (s.interpolate && s.type == "patch") {
-                // sampledPatch::sampleOnPoints: each point interpolated on
-                // the first face using it (cellPointWeight::findTriangle on
-                // that face's triangles: a degenerate first triangle gives
-                // its corners a third each); a kept patch surface on a moved
-                // mesh at its points where they were.
+            } else if (s.interpolate && s.kept && s.type == "patch") {
+                // A kept patch surface on a moved mesh: its points, where
+                // they were, interpolated on the first face using each
+                // (sampledPatch::sampleOnPoints with cellPointWeight::
+                // findTriangle on that face's current triangles).
                 for (label k = 0; k < n; ++k) {
-                    const Vec3 x = s.kept ? s.geomPoints[static_cast<std::size_t>(k)]
-                                          : host_.polyMesh().points[static_cast<std::size_t>(s.points[static_cast<std::size_t>(k)])];
+                    const Vec3 x = s.geomPoints[static_cast<std::size_t>(k)];
                     double* r = rows.data() + static_cast<std::size_t>(k) * width;
                     r[0] = x.x;
                     r[1] = x.y;
@@ -4367,23 +4196,6 @@ void Surfaces::write() {
                 }
                 parallel::sum(all.data(), static_cast<int>(all.size()));
                 rows.assign(all.begin(), all.end());
-                const std::size_t si = static_cast<std::size_t>(&s - surfaces_.data());
-                if (parallel::master() && s.interpolate && !merge24[si].empty() &&
-                    merge24[si].size() == rows.size() / width) {
-                    // Point values follow their points (inplaceReorder: the
-                    // last duplicate's value), at the merged points.
-                    const std::vector<label>& map = merge24[si];
-                    std::vector<double> merged(merge24Points[si].size() * width, 0.0);
-                    for (std::size_t k = 0; k < map.size(); ++k)
-                        for (std::size_t c = 3; c < width; ++c)
-                            merged[static_cast<std::size_t>(map[k]) * width + c] = rows[k * width + c];
-                    for (std::size_t k = 0; k < merge24Points[si].size(); ++k) {
-                        merged[k * width] = merge24Points[si][k].x;
-                        merged[k * width + 1] = merge24Points[si][k].y;
-                        merged[k * width + 2] = merge24Points[si][k].z;
-                    }
-                    rows = std::move(merged);
-                }
             }
             if (!parallel::master()) continue;
             if (s.fmt.kind == Format::BoundaryData) {
@@ -4509,10 +4321,6 @@ void Surfaces::write() {
                         span2 += (b - a) * (b - a);
                     }
                     if (parallel::master()) pointMap = mergeSurfacePoints13(1e-10 * std::sqrt(span2), points, conn);
-                } else if (esiMerge && parallel::master() && !merge24[i].empty()) {
-                    // (point values were merged with their rows)
-                    points = merge24Points[i];
-                    for (label& c : conn) c = merge24[i][static_cast<std::size_t>(c)];
                 }
             }
             if (!parallel::master()) continue;
@@ -4584,7 +4392,7 @@ void Surfaces::write() {
                     }
             }
             if (s.fmt.kind == Format::Ensight) {
-                if (offsets.empty()) continue;  // v1912 writes no empty surface (all processors' faces)
+                if (s.offsets.empty()) continue;  // v1912 writes no empty surface
                 EnsightSurfaceSeries& series = ensightSeries_[s.name];
                 const long long generation = s.iso ? s.generation : s.builtGen;
                 const bool meshChanged = series.geometryOf != generation;
@@ -4604,7 +4412,7 @@ void Surfaces::write() {
             }
             const fs::path path = dir / (s.name + ".vtp");
             writeVtp(path, host_.timeName(), host_.time(), P, s.fmt.vtpAscii, points, conn, offsets, s.interpolate,
-                     arrays, 1, io::esiVersion() >= 2412 && !io::foundationDialect());
+                     arrays);
             if (log_) host_.log() << "    writing " << path.string() << "\n";
         }
     }

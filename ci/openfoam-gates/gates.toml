@@ -14,6 +14,8 @@
 #             cases) and VELA_SKIP_CASES (skip them): the last part of each
 #             split skips everything the other parts run, so a new case or
 #             group always runs somewhere.
+#             VELA_DEVICE_CHECK = "1" also fails the gate when host code uses
+#             device memory (docs/architecture.md); runs take 2 to 7 times longer
 #   estimate  seconds on a GitHub runner; longest gates start first
 #
 # Adding a gate: add a [[gate]] here (pick the shard with the least work).
@@ -197,10 +199,11 @@ estimate = 30
 
 [[gate]]
 name = "isat"
-title = "TDAC tabulation (ISAT) accuracy against OpenFOAM"
+title = "TDAC tabulation (ISAT) of v1912 and v2412 cases: every decision against OpenFOAM's"
 shard = "heat-a"
 script = "tests/combustion/isat_validation.sh"
-estimate = 120
+env = { VELA_DEVICE_CHECK = "1" }
+estimate = 90
 
 [[gate]]
 name = "chem"
@@ -313,6 +316,13 @@ title = "kOmegaSST wall distance on inlet and outlet patches: v2412 cell values 
 shard = "solvers-2"
 script = "tests/solvers/wall_distance_patch_values_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "wallDistInterval"
+title = "Wall distance on a moving mesh: fvSchemes updateInterval and the distance the inverseDistance motion diffusivity shares with the turbulence model, v1912 live and stored v2412"
+shard = "solvers-2"
+script = "tests/solvers/wall_dist_interval_validation.sh"
+estimate = 60
 
 [[gate]]
 name = "v2412PorousAxisAngle"
@@ -431,6 +441,13 @@ name = "movingInjectorV2412"
 title = "v2412 moving coneNozzleInjection (position and direction tables) against a stored v2412 reference"
 shard = "compressible-2"
 script = "tests/lagrangian/moving_injector_v2412_validation.sh"
+estimate = 15
+
+[[gate]]
+name = "kinematicParcelV2606"
+title = "v2606 kinematicParcelFoam: momentum source over rhoInf, disc injector radius sqrt(rnd), Umag (point and disc cases, v2412-read controls) against a stored v2606 reference"
+shard = "compressible-2"
+script = "tests/lagrangian/kinematic_parcel_v2606_validation.sh"
 estimate = 15
 
 [[gate]]
@@ -1844,6 +1861,7 @@ name = "foundationSingleStep"
 title = "OpenFOAM 13 multicomponentFluid with infinitelyFastChemistry, buoyancy, fvDOM radiation and mixtureFraction soot against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_single_step_validation.sh"
+env = { VELA_DEVICE_CHECK = "1" }
 estimate = 1
 
 [[gate]]
@@ -1879,6 +1897,7 @@ name = "foundationRAS"
 title = "OpenFOAM 13 RAS turbulence in Foundation cases (kEpsilon, kOmegaSST, kOmega and v2f nutMaxCoeff bounds, SpalartAllmaras nut from the pre-solve fv1, realizableKE, decomposed kEpsilon and kOmegaSST, wall functions, stress form) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_ras_validation.sh"
+env = { VELA_DEVICE_CHECK = "1" }
 estimate = 1
 
 [[gate]]
@@ -2075,6 +2094,13 @@ name = "v2412ViewFactorsParallel"
 title = "OpenFOAM v2412 and v2606 viewFactorsGen -parallel on a room around a pillar cut by the decomposition (F, globalFaceFaces, mapDist, viewFactorField per processor, and the serial run) against stored v2412 and v2606 files"
 shard = "heat-b"
 script = "tests/heatTransfer/v2412_view_factors_parallel_validation.sh"
+estimate = 20
+
+[[gate]]
+name = "v1912ViewFactorsParallel"
+title = "OpenFOAM v1912 faceAgglomerate -parallel and viewFactorsGen -parallel on a room around a pillar (serial, 2 and 3 processors; finalAgglom, F, globalFaceFaces, visibleFaceFaces, mapDist bytes, viewFactorField and facesAgglomeration values) against stored v1912 files"
+shard = "heat-b"
+script = "tests/heatTransfer/v1912_view_factors_parallel_validation.sh"
 estimate = 20
 
 [[gate]]
@@ -3409,10 +3435,10 @@ estimate = 1
 
 [[gate]]
 name = "filmIbmV2606"
-title = "v2606 kinematicThinFilmIBM (immersed moving bodies on a velocityFilmShell film: sine and constant rotation, direct and inverse-distance stencils) vs stored v2606 references"
+title = "v2606 kinematicThinFilmIBM (immersed moving bodies on a velocityFilmShell film: sine and constant rotation, direct and inverse-distance stencils) vs stored v2606 references, serial and on 2 processors"
 shard = "solvers-2"
 script = "tests/finiteArea/film_ibm_v2606_validation.sh"
-estimate = 1
+estimate = 2
 
 [[gate]]
 name = "filmCloudV2412"
@@ -3587,4 +3613,11 @@ name = "reactingParcel2412"
 title = "OpenFOAM v2412 hPolynomial enthalpy (no heat of formation in Ha) on the v2412 parcelInBox droplet against stored v2412 results"
 shard = "heat-b"
 script = "tests/lagrangian/reacting_parcel2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14SpalartAllmaras"
+title = "OpenFOAM 13/14 Spalart-Allmaras nut update (fv1 of the nuTilda before its solve) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/solvers/of14_spalart_allmaras_validation.sh"
 estimate = 1
