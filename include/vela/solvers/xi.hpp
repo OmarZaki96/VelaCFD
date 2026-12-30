@@ -215,6 +215,9 @@ protected:
     // The burnt gas fields have old levels (from the first ignition on;
     // a mesh swap clears them).
     bool burntOld14_ = false;
+    // c's old level after a mesh swap: made from c at its first use (cOldLazy14_), for that step only (cOldSet14_).
+    bool cOldLazy14_ = false, cOldSet14_ = false;
+    Array<scalar> cOld14_;
     scalar bMin14_ = scalar(1e-3), mgbCoeff14_ = scalar(1e-3);
     // OpenFOAM 14 Xi model: 0 uniformConstant, 1 equilibrium, 2 transport;
     // XiEq 0 constant, 1 Gulder; profile uniform (0), linear (1), cubic (2).

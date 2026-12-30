@@ -43,7 +43,8 @@
 # ubRhoThermo's alpha.u/alpha.b of the last thermo correct on the walls.
 # Case "egr": the kernel case with exhaust gas (uInhomogeneousEGR fu.u and
 # egr.u, bInhomogeneous ft.b; the Gulder speed takes 1 - f egr), an open top
-# (b meanInletOutlet), kOmegaSST, viscousHeating of both gases,
+# (b meanInletOutlet), kOmegaSST, equilibrium Xi (Gulder XiEq, cubic
+# profile), viscousHeating of both gases,
 # limitTemperature of each gas that clamps it (T.u 331, T.b 1900) and a
 # repeated ignition: combustionDuration ends with the reset (burnt gas back
 # into fu.u, egr.u and h.u), the next period ignites again (the burnt
@@ -78,7 +79,7 @@ QNAMES="bXiQdot tmp<bSource>"
 KEND=3.2e-05
 KNAMES="U p T.u T.b b rho Xi k epsilon nut alphat.u alphat.b"
 SNAMES="$KNAMES fu.u ft.b"
-ENAMES="U p T.u T.b b rho Xi k omega nut alphat.u alphat.b fu.u egr.u ft.b"
+ENAMES="U p T.u T.b b rho k omega nut alphat.u alphat.b fu.u egr.u ft.b"
 MEND=-89.84
 
 banner() {
@@ -522,7 +523,8 @@ END_OF_DICT
 # meanInletOutlet, inletOutlet gases), kOmegaSST, viscous heating of both
 # gases, limitTemperature on each gas that clamps it, and a repeated
 # ignition (period, combustionDuration) whose end resets the burnt gas
-# into the unburnt one (the EGR reset) before igniting again.
+# into the unburnt one (the EGR reset) before igniting again. Xi is the
+# equilibrium model with the Gulder XiEq and a cubic profile.
 setUpEgr() {  # dir
     local c=$1
     setUpKernel "$c"
@@ -593,6 +595,12 @@ s = open(p).read()
 s = s.replace("start 0; duration 2e-05; strength 1.5;",
               "start 0; duration 1.2e-05; strength 1.5; period 2.4e-05; combustionDuration 1.2e-05;")
 s += "viscousHeating.u { type viscousHeating; phase u; }\nviscousHeating.b { type viscousHeating; phase b; }\n"
+open(p, "w").write(s)
+p = c + "/constant/combustionProperties"
+s = open(p).read()
+i = s.index("flameWrinkling")
+s = s[:i] + ("flameWrinkling\n{\n    model equilibrium;\n    eq { model Gulder; SuMin 0.001; }\n"
+             "    profile { model cubic; }\n}\n")
 open(p, "w").write(s)
 hdr = open(c + "/constant/fvModels").read().split("ignition")[0].replace("object fvModels;", "object fvConstraints;")
 open(c + "/system/fvConstraints", "w").write(hdr +

@@ -1130,6 +1130,17 @@ void XiSolver::solveH14(bool unburnt, bool finalIter, const Array<scalar>& stab,
             });
         parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = u ? pbb[i] : 1 - pbb[i]; });
     }
+    if (!unburnt) {
+        // A mesh swap clears every old level in OpenFOAM, and c (= 1 - b,
+        // set in burn() before the burnt equations) gets its old level back
+        // at its first use: the c of that outer iteration, kept for the step.
+        if (cOldLazy14_) {
+            cOld14_ = bcC.clone();
+            cOldLazy14_ = false;
+            cOldSet14_ = true;
+        }
+        if (cOldSet14_) linalg::copy(bc0.span(), cOld14_.cspan());
+    }
     // D = rho (nut + nu) of the gas (laminar: no nut).
     fv::volScalarField D = calcField14(ctx, unburnt ? "Du" : "Db");
     {
@@ -1704,6 +1715,7 @@ void XiSolver::step14() {
     if (meshDynamic()) d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
     storeOldTimesRho();
     b0_14_.advance(b14_->internal(), b14_->boundary());
+    cOldSet14_ = false;  // c's old level is 1 - b's again from the next step
     hu0_14_.advance(uThermo14_->he().internal(), uThermo14_->he().boundary());
     hb0_14_.advance(bThermo14_->he().internal(), bThermo14_->he().boundary());
     if (uThermo14_->nSpecies() > 0) Yu0_14_.advance(uThermo14_->Y(0).internal(), uThermo14_->Y(0).boundary());
@@ -1798,6 +1810,7 @@ void XiSolver::saveSolverState(std::vector<double>& state) const {
 
 void XiSolver::restoreSolverState(const std::vector<double>& state) {
     if (!foundation14_ || state.empty()) return;
+    cOldLazy14_ = true;  // (only a mesh swap saves the state: old levels cleared)
     ignited14_ = state[0] != 0;
     if (state.size() > 1) SuMin14_ = static_cast<scalar>(state[1]);
     restartChecked14_ = true;
