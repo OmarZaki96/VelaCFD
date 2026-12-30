@@ -21,7 +21,7 @@ difference from OpenFOAM where that is larger: round-off amplified by a limiter
 or a wall-function switch), DIFFERS or FAILS (the run
 stopped where the CPU run did not). Exits 1 if any row DIFFERS or FAILS.
 """
-import os, re, shutil, subprocess, sys, time
+import os, re, shlex, shutil, subprocess, sys, time
 
 NUM = re.compile(rb'[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|nan|inf', re.I)
 SKIP = re.compile(r'(ddt0|ddtCorrDdt0)\(|.*_0$|Qdot$')
@@ -197,7 +197,8 @@ def main():
                 elif p and os.path.exists(q):
                     os.remove(q)
         try:
-            p = subprocess.run([vela, '-case', case], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            launch = shlex.split(os.environ.get('GPU_SWEEP_LAUNCHER', ''))
+            p = subprocess.run(launch + [vela, '-case', case], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                timeout=tmo)
             rc, out = p.returncode, p.stdout
         except subprocess.TimeoutExpired as e:
@@ -219,6 +220,11 @@ def main():
         if os.environ.get('GPU_SWEEP_DETAIL') == '1' and rc == 0:
             for l in detail(case, os.path.join(data, 'rows', r['id'], 'cpu')):
                 print('    . ' + l, flush=True)
+        if os.environ.get('GPU_SWEEP_LOG_GREP'):
+            pat = re.compile(os.environ['GPU_SWEEP_LOG_GREP'])
+            for l in out.decode(errors='replace').splitlines():
+                if pat.search(l):
+                    print('    > ' + l[:300], flush=True)
         if st in ('DIFFERS', 'FAILS'):
             bad.append(r['id'])
             tail = out.decode(errors='replace').strip().splitlines()[-15:]

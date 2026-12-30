@@ -3,7 +3,10 @@
 #include "vela/fv/patch_fields.hpp"
 #include "vela/io/parser.hpp"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
+#include <vector>
 #include <stdexcept>
 #include <type_traits>
 
@@ -281,6 +284,27 @@ void MixedPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
             const scalar ph = phi[i];
             vf[i] = inlet ? (ph >= 0 ? scalar(0) : scalar(1)) : (ph >= 0 ? scalar(1) : scalar(0));
         });
+    // Debug only (GPU bisection): what the condition saw.
+    static const bool dbg = [] {
+        const char* e = std::getenv("VELA_DEBUG_MIXED");
+        return e && e[0] == '1';
+    }();
+    if (dbg) {
+        std::vector<scalar> hp(static_cast<std::size_t>(this->size_)), hv(hp.size());
+        mem::copyBackendToHost(hp.data(), phi, hp.size() * sizeof(scalar));
+        mem::copyBackendToHost(hv.data(), vf, hv.size() * sizeof(scalar));
+        scalar mn = hp[0], mx = hp[0], sum = 0;
+        int nIn = 0;
+        for (std::size_t i = 0; i < hp.size(); ++i) {
+            mn = std::min(mn, hp[i]);
+            mx = std::max(mx, hp[i]);
+            sum += hp[i];
+            nIn += hv[i] > 0.5;
+        }
+        std::fprintf(stderr, "VELA_DEBUG_MIXED %s %s args=%d phi min %.12g max %.12g sum %.12g vf1 %d/%d\n",
+                     this->ctx_.patches()[this->patchi_].name.c_str(), typeName_.c_str(),
+                     args.phiBoundary ? 1 : 0, mn, mx, sum, nIn, static_cast<int>(hp.size()));
+    }
 }
 
 template <class T>

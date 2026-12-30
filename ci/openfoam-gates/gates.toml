@@ -3537,3 +3537,10 @@ title = "Settings sweep (one setting at a time on small v2412 cases) against sto
 shard = "solvers-2"
 script = "tests/settings-sweep/gpu_sweep.sh"
 estimate = 60
+
+[[gate]]
+name = "gpuObliqueDebug"
+title = "Debug only: rhoCentralFoam inletOutlet outlet rows on a GPU under several launch modes and the CUDA sanitizer (always fails, to print the log)"
+shard = "solvers-2"
+script = "tests/settings-sweep/gpu_debug_oblique.sh"
+estimate = 10
