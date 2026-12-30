@@ -3,19 +3,20 @@
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
 # Validation gate of restarts with a rotating frame (MRF) or a moving mesh
-# (data/compressibleRestart/<case>/case, a user's
+# and backward time stepping (data/compressibleRestart/<case>/case, a user's
 # own small 2-D cases). Vela runs each case's blockMesh (topoSet, setFields),
 # decomposePar (2), the solver to the middle time on 2 processes, the restart
 # to the end and reconstructPar; the result is compared with the OpenFOAM
 # version's own serial run stopped and restarted at the middle time (its
 # decomposed run agrees with it to 1e-11).
 #  fluidMrf13          OpenFOAM 13 fluid, closed box spun up by an MRF zone,
-#                      Euler. Vela restarted with rhoUf = interpolate(rho*U)
-#                      as on a fresh start, not the written rhoUf.
+#                      backward. Vela restarted with rhoUf = interpolate(rho*U)
+#                      as on a fresh start, not the written rhoUf: 3.5% off in
+#                      U (Euler as well); backward was refused.
 #  vofMrf13            OpenFOAM 13 incompressibleVoF, tank with an MRF zone,
 #                      Euler. Same with Uf: 1.5% off in U after a restart.
 #  fluidMoving13       OpenFOAM 13 fluid, whole mesh in oscillating rotation,
-#                      Euler. OpenFOAM counts the mesh as moving only once
+#                      backward. OpenFOAM counts the mesh as moving only once
 #                      it has moved in this run, so the first restarted step's
 #                      fvc::div(fvc::absolute(phi)) has no mesh flux: 2e-7 off.
 #  fluidMrfMoving13    fluidMrf13's box in oscillating linear motion as well,
@@ -52,6 +53,12 @@
 #                      v2412's decomposed restart; tolerance 1e-6 (Vela 3e-8,
 #                      OpenFOAM's own restart vs straight run 4e-8; with the
 #                      Euler forms U was 1e-2 off).
+#                      fvc::div(fvc::absolute(phi)) has no mesh flux: 2e-7 off
+#                      (Euler as well); backward was refused.
+#  rhoPimpleMoving2412 v2412 rhoPimpleFoam, the same rotation, backward: the
+#                      backward mesh flux, and correctPhi's ddt(psi,pcorr)
+#                      (v2412 takes the backward coefficient from the time
+#                      index, not the pcorr field's old levels). Was refused.
 # Vela and OpenFOAM agree to about 1e-11; tolerance 1e-9. Must-fail control:
 # vofMrf13's omega 20 -> 20.01 rpm.
 #
@@ -71,7 +78,7 @@ WORK=$(cd "$WORK" && pwd)
 DATA="$HERE/data/compressibleRestart"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_COMPRESSIBLE_RESTART_TOL:-1e-9}
-CASES=${VELA_CASES:-"fluidMrf13 vofMrf13 fluidMoving13 fluidMrfMoving13 vofMrfMoving13 rhoPimpleCnMoving2412 reactingCn2412 reactingBackward2412 fireBackward2412"}
+CASES=${VELA_CASES:-"fluidMrf13 vofMrf13 fluidMoving13 fluidMrfMoving13 vofMrfMoving13 rhoPimpleCnMoving2412 reactingCn2412 reactingBackward2412 fireBackward2412 rhoPimpleMoving2412"}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 export OMP_NUM_THREADS=1

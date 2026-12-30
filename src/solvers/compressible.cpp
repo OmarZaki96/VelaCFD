@@ -3090,7 +3090,7 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
     // and its old-old level the file's rhoUf_0 or a copy of the old one.
     const bool foundationMrf = io::foundationDialect() && !mrf_->empty() && !meshDynamic();
     if (foundationMrf) {
-        if (k.backward || cnPhi) io::refuse("MRF", "OpenFOAM 13 MRF: only Euler ddt(rho,U) so far");
+        if (cnPhi) io::refuse("MRF", "OpenFOAM 13 MRF: Crank-Nicolson ddt(rho,U) is not supported yet");
         if (time_->timeIndex() != mrfPIndex_) {
             Array<scalar> np0(nf);
             scalar* o = np0.data();
@@ -4025,10 +4025,12 @@ void CompressibleSolver::setupMeshMotionRho() {
     for (const std::string& term : {std::string("ddt(rho)"), std::string("ddt(rho,U)"), std::string("ddt(p)"),
                                     std::string("ddt(rho,K)"), "ddt(rho," + thermo_->he().name() + ")"}) {
         const fv::DdtScheme::Kind kind = schemes_.ddt(term).kind;
-        if (kind != fv::DdtScheme::Kind::Euler && !(cnOk && kind == fv::DdtScheme::Kind::CrankNicolson))
+        const bool bwOk = kind == fv::DdtScheme::Kind::backward && !refinement_ && !ctx_->overset();
+        if (kind != fv::DdtScheme::Kind::Euler && !bwOk && !(cnOk && kind == fv::DdtScheme::Kind::CrankNicolson))
             io::refuse("dynamicMesh", "ddtSchemes " + term +
-                                          ": only Euler (and CrankNicolson in rhoPimpleFoam without " +
-                                          "refinement) is supported on a moving mesh so far");
+                                          ": only Euler, backward (without refinement or overset) and "
+                                          "CrankNicolson (rhoPimpleFoam without refinement) are supported "
+                                          "on a moving mesh so far");
     }
     if (cnOk) {
         const fv::DdtScheme a = schemes_.ddt("ddt(rho," + U_->name() + ")");
