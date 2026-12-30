@@ -690,6 +690,17 @@ void Sets::releaseMesh() {
 
 void Sets::attachMesh() {
     // OpenFOAM samples the sets again on the changed mesh.
+    if (cellPointFace_) {
+        // cellPointFace is built for a fixed mesh: after a topology change
+        // (dynamicRefineFvMesh) the sets take the value of the cell holding
+        // each sample point.
+        cellPointFace_ = false;
+        cellPointScheme_ = false;
+        cellPoint_.reset();
+        io::notices().approximated(file_, scope_ + "/interpolationScheme",
+                                   "sets: cellPointFace after a mesh change uses the value of the cell holding each "
+                                   "sample point");
+    }
     if (cellPointScheme_) cellPoint_ = makeCellPoint(host_, host_.polyMesh());
     if (!disabled_) buildSets();
 }

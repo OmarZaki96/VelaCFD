@@ -1117,7 +1117,7 @@ public:
 
     // The sets are sampled again on each refined mesh, as OpenFOAM does
     // (cellPoint values at hanging points are not those of v1912 yet).
-    bool supportsMeshChange() const override { return disabled_ || !cellPointScheme_; }
+    bool supportsMeshChange() const override { return disabled_ || !cellPointScheme_ || cellPointFace_; }
     void releaseMesh() override;
     void attachMesh() override;
 
