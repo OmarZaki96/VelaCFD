@@ -3581,6 +3581,11 @@ void CompressibleSolver::addRhoDdtT(fv::FvMatrix<Type>& eqn, const fv::VolField<
     const FvMeshView m = ctx_->mesh().view();
     rho0_.ensure0(rho_->internal(), rho_->boundary());
     const std::string term = "ddt(rho," + psi.name() + ")";
+    // (a species or turbulence field restarted without its <field>_0, see
+    // ddtCoeffs)
+    if (psi.nOldTimes() < 2 && time_->timeIndex() >= 2 && time_->timeIndex() == time_->startTimeIndex() + 1 &&
+        std::find(restartLazy13_.begin(), restartLazy13_.end(), &psi) == restartLazy13_.end())
+        restartLazy13_.push_back(&psi);
     const DdtCoeffs k = ddtCoeffs(term, &psi, {rho_.get(), &psi});
     const bool cn = crankNicolson(term);
     if (k.backward || cn) rho0_.ensure00();

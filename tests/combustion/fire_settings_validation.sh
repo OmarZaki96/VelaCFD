@@ -24,6 +24,9 @@
 # P1_restart_2ranks stops halfway and is restarted from files with the empty
 # lists that OpenFOAM writes for patches without faces on a processor.
 #
+# backward_after_restart (the flame and the lid-driven cavity) goes on with
+# backward from files that Euler steps wrote, so without old time levels.
+#
 # Must-fail control: another heat transfer coefficient must change the fields.
 #
 # Usage: tests/combustion/fire_settings_validation.sh <build-dir> [work-dir]

@@ -3256,10 +3256,12 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
     // index, 0: backward once two levels exist.)
     const long long ti = psi.context().registry().timeIndex();
     // OpenFOAM 13: Euler only for the field's first ddt of the first step
-    // (see VolField::markBackwardDdt).
+    // (see VolField::markBackwardDdt), and the same on the first step of a
+    // restart without the field's <field>_0.
     const bool seen = s.kind == DdtScheme::Kind::backward && io::foundationDialect() && psi.backwardDdtSeen();
+    const bool lazy = io::foundationDialect() && psi.nOldTimes() < 2 && !seen;
     if (s.kind == DdtScheme::Kind::backward) psi.markBackwardDdt();
-    if (s.kind == DdtScheme::Kind::backward && (ti >= 2 || (ti == 0 && psi.nOldTimes() >= 2) || seen)) {
+    if (s.kind == DdtScheme::Kind::backward && ((ti >= 2 && !lazy) || (ti == 0 && psi.nOldTimes() >= 2) || seen)) {
         if (dt0 <= 0) dt0 = dt;
         const scalar c = 1 + dt / (dt + dt0);
         const scalar c00 = dt * dt / (dt0 * (dt + dt0));

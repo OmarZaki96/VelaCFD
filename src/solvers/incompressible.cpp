@@ -1940,8 +1940,10 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
         // restart without U_0/phi_0 (Uf_0) the old-old levels are the old ones.
         // OpenFOAM 13: backward once U's first ddt of the step has run (the
         // momentum equation; see VolField::markBackwardDdt).
-        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward &&
-                              (time_->timeIndex() >= 2 || (io::foundationDialect() && U.backwardDdtSeen()));
+        const bool backward =
+            ddtU.kind == fv::DdtScheme::Kind::backward &&
+            (io::foundationDialect() ? U.backwardDdtSeen() || (time_->timeIndex() >= 2 && U.nOldTimes() >= 2)
+                                     : time_->timeIndex() >= 2);
         if (ddtU.kind == fv::DdtScheme::Kind::backward) U.markBackwardDdt();
         const scalar dt = static_cast<scalar>(time_->deltaT());
         const scalar dt0 = static_cast<scalar>(time_->deltaT0());
