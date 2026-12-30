@@ -90,6 +90,8 @@ void ReactingSolver::setupRadiationOption() {
     if (!radiation_) return;
     radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
     radiation_->setHeatRelease(&Qdot());
+    // qr for the wall conditions that read it (externalWallHeatFluxTemperature).
+    if (!ctx_->registry().scalarField("qr")) ctx_->registry().add("qr", radiation_->qr());
     radiationInEnergy_ = io::foundationDialect();  // OpenFOAM 13 radiation fvModel order
     radiationBeforeEnergy_ = !radiationInEnergy_;
 }
@@ -245,8 +247,8 @@ void ReactingSolver::step() {
     // before prePredictor solves rhoEqn in the first iteration.
     const bool foundationPrev = io::foundationCompressibleForms();
     if (foundationPrev) storePrevIterRho();
-    // rhoEqn.H before the PIMPLE loop.
-    solveContinuity();
+    // rhoEqn.H before the PIMPLE loop (OpenFOAM 13: not with SIMPLErho).
+    if (!foundationSimpleRho()) solveContinuity();
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;

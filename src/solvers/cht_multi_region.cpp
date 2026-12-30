@@ -6056,7 +6056,7 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
             for (Region* r : order) {
                 refreshVoFFilmTransfer(*r);
                 if (r->film13) r->film13->prePredictor();
-                if (r->pimple && outer == 0) r->pimple->solveContinuity();
+                if (r->pimple && outer == 0 && !r->pimple->foundationSimpleRho()) r->pimple->solveContinuity();
                 if (r->vof) r->vof->prePredictorStage(outer + 1, finalIter);
                 if (r->euler) r->euler->of13StagePre(finalIter);
             }

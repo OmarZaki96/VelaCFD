@@ -403,7 +403,7 @@ void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
     // patches after the wall function (evaluateCoupled<coupledFvPatch>).
     if (!io::v2412Dialect() && !omegaWallPatches_.empty()) {
         const Array<label> slots = processorGhostSlots();
-        if (slots.size() > 0) omega_.freezeGhosts(slots);
+        if (slots.size() > 0 && !omega_.ghostsFrozen()) omega_.freezeGhosts(slots);
     }
     // (A processor without wall faces holds them too: the exchange above is
     // with every neighbour, and it sees the old wall cells as well.)

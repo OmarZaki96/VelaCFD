@@ -1335,21 +1335,25 @@ void FireSolver::step() {
     PressureCorrectorOptions o;
     o.transient = true;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
-    solveContinuity();  // rhoEqn.H
+    // OpenFOAM 13 stores the previous iterate at the top of the PIMPLE loop,
+    // before prePredictor solves rhoEqn (not with SIMPLErho).
+    const bool foundationPrev = io::foundationCompressibleForms();
+    if (foundationPrev) storePrevIterRho();
+    if (!foundationSimpleRho()) solveContinuity();  // rhoEqn.H
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
         if (alphatAtPredict_ && alphat_ && (outer == 1 || !d.getOrDefault<bool>("transportPredictionFirst", true)))
             updateAlphat();
-        storePrevIterRho();
+        if (!foundationPrev || outer > 1) storePrevIterRho();
         auto UEqn = assembleMomentumRho(final);
         if (momentumPredictor) {
             solveMomentumPRgh(*UEqn, final);
             updateK();
         }
         fsdFinal_ = final;
-        solveSpecies();      // YEEqn.H: combustion, species ...
-        solveEnergy(final);  // ... radiation and the energy
+        solveSpecies(true, io::foundationDialect() && final);  // YEEqn.H: combustion, species ...
+        solveEnergy(final);                                    // ... radiation and the energy
         {
             const std::vector<scalar> T = thermo_->T().internal().toHost();
             scalar mn = 1e300, mx = -1e300;
@@ -1398,7 +1402,8 @@ int FireSolver::run() {
     while (time_->running()) {
         courantNumberRho(mean, co);
         log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-        if (adjust) {
+        // (OpenFOAM 13/14: foamRun's adjustDeltaT below is the only limit.)
+        if (adjust && !io::foundationDialect()) {
             // setMultiRegionDeltaT.H, then setDeltaT.H.
             const double dt0 = time_->deltaT();
             double diNum = pyrolysis_ ? pyrolysis_->solidRegionDiffNo(dt0) : -1e300;

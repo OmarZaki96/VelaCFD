@@ -29,6 +29,8 @@ public:
     }
     DivScheme div(const std::string& term) const;
     LaplacianScheme laplacian(const std::string& term) const;
+    // -laplacian(gamma, U) of the viscous stress; gamma: "nuEff", "(rho*nuEff)", ...
+    LaplacianScheme viscousLaplacian(const std::string& gamma, const std::string& U) const;
     SnGradScheme snGrad(const std::string& term) const;
     DdtScheme ddt(const std::string& term) const;
     // Text of an entry ("bounded Gauss linearUpwind grad(U)").

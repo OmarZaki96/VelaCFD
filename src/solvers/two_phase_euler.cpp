@@ -233,8 +233,9 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
     if (multiphaseSystem_ && !of13_)
         for (const Phase& ph : phases_)
             if (ph.iate)
-                io::refuse("diameterModel", ph.name + ": the IATE diameter model in a multiphase system runs on "
-                                                      "OpenFOAM 13's multiphaseEuler steps only (two phases)");
+                io::refuse("diameterModel", ph.name +
+                                                ": the IATE diameter model in a multiphase system runs on "
+                                                "OpenFOAM 13's multiphaseEuler steps only (two phases)");
     if (meshMoving()) {
         std::string why;
         if (!of13_)
@@ -2016,8 +2017,8 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
                     if (pt.type != "fixedValue" && pt.type != "zeroGradient" && pt.type != "inletOutlet" &&
                         pt.type != "calculated" && pt.type != "empty" && pt.type != "symmetry" &&
                         pt.type != "symmetryPlane" && pt.type != "wedge" && pt.type != "processor")
-                        io::refuse("mixtureKEpsilon", "patch " + pt.name + ": boundary condition " + pt.type +
-                                                          " of " + n + " is not implemented");
+                        io::refuse("mixtureKEpsilon", "patch " + pt.name + ": boundary condition " + pt.type + " of " +
+                                                          n + " is not implemented");
                 }
                 (f == 0 ? mx.km : mx.epsm) = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, data));
             }
@@ -3329,8 +3330,7 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
             if (nb > 0) parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = muDev2T(split ? scalar(1) : mb[b], gb[b]); });
         }
         auto divTau = of13_ ? fv::fvc::div(gamma, tau) : fv::fvc::div(tau);
-        fv::fvVectorMatrix L =
-            -fv::fvm::laplacian(gamma, U, schemes_.laplacian("laplacian(" + gname + "," + un + ")"), gs);
+        fv::fvVectorMatrix L = -fv::fvm::laplacian(gamma, U, schemes_.viscousLaplacian(gname, un), gs);
         L.addSource(divTau.internal(), 1);
         *M += L;
     }

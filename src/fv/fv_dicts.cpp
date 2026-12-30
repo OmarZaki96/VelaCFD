@@ -68,6 +68,16 @@ DivScheme FvSchemes::div(const std::string& term) const {
 LaplacianScheme FvSchemes::laplacian(const std::string& term) const {
     return parseLaplacianScheme(entry("laplacianSchemes", term));
 }
+LaplacianScheme FvSchemes::viscousLaplacian(const std::string& gamma, const std::string& U) const {
+    // OpenFOAM 13 and 14 interpolate the viscosity themselves
+    // (linearViscousStress) and pass the face field on: the scheme is looked
+    // up under the interpolated field's name, and the interpolation it names
+    // is not used.
+    if (!io::foundationDialect()) return laplacian("laplacian(" + gamma + "," + U + ")");
+    LaplacianScheme s = laplacian("laplacian(interpolate(" + gamma + ")," + U + ")");
+    s.harmonic = false;
+    return s;
+}
 SnGradScheme FvSchemes::snGrad(const std::string& term) const {
     // OpenFOAM 13 fvSchemes: no snGradSchemes reads as { default corrected; }.
     if (io::foundationDialect() && !dict_->findDict("snGradSchemes")) return parseSnGradScheme("corrected");

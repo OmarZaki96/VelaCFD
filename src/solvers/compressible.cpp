@@ -331,7 +331,21 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     }
     ctx_->registry().setThermoDict(&thermo_->settings().dict);
     ctx_->registry().setBoundaryCp([this] { return thermo_->CpBoundary(); });
-    ctx_->registry().setBoundaryKappaEff([this] { return thermo_->kappaEffBoundary(alphat_.get()); });
+    // OpenFOAM 13/14 keep Cp as a field set when the thermo was last corrected;
+    // its external walls take kappaEff = kappa + Cp alphat from that field.
+    if (io::foundationDialect())
+        for (label i = 0; i < thermo_->T().nPatches(); ++i)
+            if (dynamic_cast<const fv::ExternalWallHeatFluxTemperaturePatchField*>(&thermo_->T().patchField(i)))
+                keepThermoCp_ = true;
+    if (keepThermoCp_) keepThermoCp();
+    ctx_->registry().setBoundaryKappaEff([this] {
+        if (!io::foundationDialect() || !keepsThermoCp() || thermoCpBoundary_.size() != ctx_->nBoundaryFaces())
+            return thermo_->kappaEffBoundary(alphat_.get());
+        Array<scalar> out(thermoCpBoundary_.size());
+        specieTransferKappaEff(out.size(), thermoCpBoundary_.data(), thermo_->alpha().boundary().data(),
+                               alphat_ ? alphat_->boundary().data() : nullptr, out.data());
+        return out;
+    });
     if (ctx_->registry().dataDir().empty()) ctx_->registry().setStartTime(case_.dataDir(), startTimeName_);
     ctx_->registry().setBoundaryMuEff([this] { return muEffBoundary(); });
     if (thermo_->nSpecies() > 0) {
@@ -1480,8 +1494,7 @@ fv::fvVectorMatrix CompressibleSolver::divDevRhoReff() {
     }
     auto divTau = foundationStress_ ? fv::fvc::div(muEff, tau) : fv::fvc::div(tau);
     if (v2412Overset()) ctx.overset()->interpolate(divTau.internal().data());
-    fv::fvVectorMatrix M =
-        -fv::fvm::laplacian(muEff, U, schemes_.laplacian("laplacian((rho*nuEff)," + U.name() + ")"), gs);
+    fv::fvVectorMatrix M = -fv::fvm::laplacian(muEff, U, schemes_.viscousLaplacian("(rho*nuEff)", U.name()), gs);
     M.addSource(divTau.internal(), 1);
     return M;
 }
@@ -2322,7 +2335,9 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
 
     // Pressure equation.
     const fv::volScalarField divPhiHbyA = fv::fvc::div(phiHbyA);
-    const std::string lapName = o.consistent ? "laplacian(rhorAtU," + pName + ")" : "laplacian(rhorAUf," + pName + ")";
+    const std::string lapName =
+        o.consistent ? (io::foundationDialect() ? "laplacian(rhoRAtUf," : "laplacian(rhorAtU,") + pName + ")"
+                     : "laplacian(rhorAUf," + pName + ")";
     const fv::LaplacianScheme lapS = schemes_.laplacian(lapName);
     fv::DivScheme phidS;
     fv::GradScheme phidG;
@@ -3333,6 +3348,14 @@ void CompressibleSolver::alphatJayatillekeWallFunction(const JayatillekePatch& j
     const scalar* y = wallY_.data();
     const scalar* aEff = alphaEffB.data();
     scalar* yp = yPlusB_.data();
+    // OpenFOAM 13/14 evaluate this ahead of the momentum predictor, with the
+    // thermo's viscosity of that moment (the hydrostatic initialisation or a
+    // previous outer iteration has changed the density since nut's update).
+    if (foundationStress_) {
+        fv::volScalarField rhoThermo = scalarTemp(*ctx_, "thermo:rho");
+        thermo_->rho(rhoThermo);
+        turbulence_->correctViscosity(&rhoThermo);
+    }
     // y+ of the nut wall function on this patch, else from the wall shear.
     const auto* ev = dynamic_cast<const models::EddyViscosity*>(turbulence_.get());
     if (!ev || !ev->wallFunctionYPlus(jp.patchi, yp)) {
@@ -3830,7 +3853,8 @@ void CompressibleSolver::correctPhiAfterMotion() {
     fv::volScalarField pcorr(ctx, "pcorr", std::vector<scalar>(static_cast<std::size_t>(ctx.nCells()), scalar(0)),
                              specs);
     const fv::surfaceScalarField rAUf(ctx, "rAUf", scalar(1));
-    const fv::LaplacianScheme lapS = schemes_.laplacian("laplacian(rAUf,pcorr)");
+    const fv::LaplacianScheme lapS =
+        schemes_.laplacian(io::foundationDialect() ? "laplacian(rAU,pcorr)" : "laplacian(rAUf,pcorr)");
     const fv::GradScheme gradS = schemes_.grad("grad(pcorr)");
     (void)schemes_.ddt("ddt(psi,pcorr)");
     const label nNonOrth = algorithmDict().getOrDefault<label>("nNonOrthogonalCorrectors", 0);

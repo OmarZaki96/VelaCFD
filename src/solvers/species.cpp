@@ -178,7 +178,11 @@ Array<scalar> CompressibleSolver::nonUnityLewisLaplacianT() const {
     parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = cb[b] * (ab[b] + (tb ? tb[b] : scalar(0))); });
     kEff.updateGhosts();
     const fv::volScalarField lapT =
-        fv::fvc::laplacian(kEff, T, schemes_.laplacian("laplacian(kappaEff,T)"), schemes_.grad("grad(T)"));
+        fv::fvc::laplacian(kEff, T,
+                           schemes_.laplacian(!io::foundationDialect() ? "laplacian(kappaEff,T)"
+                                              : alphat_                ? "laplacian((kappa+(Cp*alphat)),T)"
+                                                                       : "laplacian(kappa,T)"),
+                           schemes_.grad("grad(T)"));
     return lapT.internal().clone();
 }
 
@@ -400,7 +404,7 @@ void CompressibleSolver::solveSpecies(bool heMultivariate, bool finalIter) {
     correctCombustion();
     // reactingFoam: muEff; fireFoam: turbulence->alphaEff().
     const fv::volScalarField mu = alphaEffDiffusion_ ? speciesDiffusivity() : muEff();
-    const std::string dn = alphaEffDiffusion_ ? "alphaEff" : "muEff";
+    const std::string dn = io::foundationDialect() ? "DEff" : alphaEffDiffusion_ ? "alphaEff" : "muEff";
     Array<scalar> sumC(nc), sumB(nb);
     {
         scalar* sc = sumC.data();

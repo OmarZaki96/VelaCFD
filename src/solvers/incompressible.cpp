@@ -2221,7 +2221,9 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             rAtUField->correctBoundaryConditions();
         }
         rAtU = rAtUField.get();
-        lapName = "laplacian((1|((1|(1|A(" + U.name() + ")))-H(1)))," + pName + ")";
+        const std::string rA = "(1|A(" + U.name() + "))", d = "((1|" + rA + ")-H(1))";
+        lapName = "laplacian((1|" + (io::foundationDialect() && !o.porous ? "max(" + d + ",(0.1|" + rA + "))" : d) +
+                  ")," + pName + ")";
 
         const auto snGradp = fv::fvc::snGrad(p, schemes_.snGrad("snGrad(" + pName + ")"), gradP);
         const scalar* sg = snGradp.values().data();

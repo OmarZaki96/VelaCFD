@@ -1040,7 +1040,7 @@ void IncompressibleSolver::correctPhiAfterMotion() {
     }
     const fv::surfaceScalarField rAUf =
         motionRAU_ ? fv::fvc::interpolate(*motionRAU_) : fv::surfaceScalarField(ctx, "rAUf", scalar(1));
-    const std::string lapName = "laplacian(rAUf,pcorr)";
+    const std::string lapName = io::foundationDialect() ? "laplacian(rAU,pcorr)" : "laplacian(rAUf,pcorr)";
     const fv::LaplacianScheme lapS = schemes_.laplacian(lapName);
     const fv::GradScheme gradS = schemes_.grad("grad(pcorr)");
     const label nNonOrth =

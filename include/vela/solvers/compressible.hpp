@@ -207,6 +207,10 @@ public:
     void addBuoyancyEnergySource(fv::fvScalarMatrix& E);
     // Continuity (rhoEqn.H): solves ddt(rho) + div(phi) = 0 for rho.
     void solveContinuity();
+    // OpenFOAM 13/14 PIMPLE simpleRho (SIMPLErho) in a transient run: no
+    // continuity equation before the loop, and rho from the thermo (relaxed)
+    // after each pressure corrector.
+    bool foundationSimpleRho() const;
     // compressibleContinuityErrs.H: rho against thermo.rho().
     void compressibleContinuityErrors();
     // thermo.correctRho(psi*p - psip0, rhoMin, rhoMax) with the

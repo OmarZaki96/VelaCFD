@@ -169,6 +169,8 @@ std::vector<T> writtenBoundary(const fv::VolField<T>& field) {
     a.assign(x);
     ctx.fillGhosts(a.data());
     x = a.toHost();
+    // (processor values held since the field's last evaluation, see bound())
+    if (field.ghostsFrozen()) x = field.internal().toHost();
     const label nInt = ctx.nInternalFaces();
     const auto& ghostStart = ctx.mesh().couplings().patchGhostStart;
     for (std::size_t i = 0; i < patches.size(); ++i) {

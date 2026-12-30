@@ -206,18 +206,18 @@ env = { VELA_DEVICE_CHECK = "1" }
 estimate = 90
 
 [[gate]]
-name = "fireSettings"
-title = "Heated floors of a small fire against stored OpenFOAM v1912, v2412 and 13 fields"
-shard = "heat-a"
-script = "tests/combustion/fire_settings_validation.sh"
-estimate = 1
-
-[[gate]]
 name = "mistakes"
 title = "Wrong settings and unphysical starts of reacting cases (NaN, zeros, temperature ranges, reactions, table settings): an error where OpenFOAM v2412 and 13 stop, and OpenFOAM 13's bounding of a zero epsilon"
 shard = "heat-a"
 script = "tests/combustion/mistakes_validation.sh"
 estimate = 3
+
+[[gate]]
+name = "fireSettings"
+title = "Changed settings of a small fire (heated floors, time step, relaxation, coefficients, schemes) against stored OpenFOAM v1912, v2412, 13 and 14 fields"
+shard = "heat-a"
+script = "tests/combustion/fire_settings_validation.sh"
+estimate = 1
 
 [[gate]]
 name = "chem"

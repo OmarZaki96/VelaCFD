@@ -453,7 +453,26 @@ void EddyViscosity::patchInternalStart(fv::volScalarField& psi, const std::vecto
     }
 }
 
-Array<label> EddyViscosity::processorGhostSlots() const {
+void detail::holdReadProcessorValues(fv::volScalarField& f, const io::FieldData& data) {
+    if (!parallel::active() || io::v2412Dialect() || f.ghostsHeldAtOwn()) return;
+    if (const char* e = std::getenv("VELA_PROCESSOR_V1912"); e && std::string(e) == "0") return;
+    const FvMesh& fm = f.context().mesh();
+    const Couplings& cp = fm.couplings();
+    std::vector<label> faces;
+    std::vector<scalar> values;
+    for (std::size_t p = 0; p < cp.patchNeighbProc.size() && p < data.patches.size(); ++p) {
+        if (cp.patchNeighbProc[p] < 0 || !data.patches[p].hasValue) continue;
+        const label n = f.context().patches()[p].size;
+        const std::vector<double> v = data.patchValues(p, static_cast<std::size_t>(n));
+        for (label i = 0; i < n; ++i) {
+            faces.push_back(fm.coupledFace(static_cast<label>(p), i));
+            values.push_back(static_cast<scalar>(v[static_cast<std::size_t>(i)]));
+        }
+    }
+    if (!faces.empty()) f.holdGhostsUntilEvaluated(Array<label>(faces), values);
+}
+
+Array<label> EddyViscosity::processorGhostSlots(Array<label>* owners) const {
     if (!parallel::active()) return Array<label>();
     if (const char* e = std::getenv("VELA_PROCESSOR_V1912"); e && std::string(e) == "0") return Array<label>();
     const FvMesh& fm = nut_.context().mesh();
@@ -471,6 +490,11 @@ Array<label> EddyViscosity::processorGhostSlots() const {
     label* o = slots.data();
     const fv::FvView v = nut_.context().view();
     parallel_for(slots.size(), VELA_LAMBDA(label j) { o[j] = v.m.neighbour[f[j]]; });
+    if (owners) {
+        *owners = Array<label>(slots.size());
+        label* w = owners->data();
+        parallel_for(slots.size(), VELA_LAMBDA(label j) { w[j] = v.m.owner[f[j]]; });
+    }
     return slots;
 }
 
@@ -515,6 +539,28 @@ void EddyViscosity::boundOversetV2412(fv::volScalarField& psi, scalar psiMin, co
             const scalar p = pi[c];
             pi[c] = maxS(p <= 0 ? maxS(p, ap[c]) : p, psiMin);
         });
+}
+
+void EddyViscosity::boundProcessorValues(fv::volScalarField& psi, scalar psiMin) {
+    // Decomposed runs: OpenFOAM clips the processor patches' values as any
+    // patch's and evaluates them again only in v2412, so until the field's
+    // next evaluation the other processors' bounded cells are seen at
+    // max(value before bounding, psiMin). OpenFOAM 13 and 14 raise a
+    // non-positive value to the face's own (bounded) cell first.
+    if (io::v2412Dialect()) return;
+    Array<label> own;
+    const Array<label> slots = processorGhostSlots(&own);
+    if (!parallel::active()) return;
+    const bool foundation = io::foundationDialect();
+    scalar* pi = psi.internal().data();
+    const label* s = slots.data();
+    const label* w = own.data();
+    parallel_for(
+        slots.size(), VELA_LAMBDA(label j) {
+            const scalar x = pi[s[j]];
+            pi[s[j]] = maxS(foundation && x <= 0 ? maxS(x, pi[w[j]]) : x, psiMin);
+        });
+    if (slots.size() > 0) psi.holdProcessorGhostsAsComputed();
 }
 
 void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
@@ -588,6 +634,7 @@ void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
             // max(max(psi_b, psi_cell pos0(-psi_b)), psiMin), with the cell
             // values already clipped.
             parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = o[c]; });
+            boundProcessorValues(psi, psiMin);
             const label* fc = v.m.owner + v.m.nInternalFaces;
             parallel_for(
                 nb, VELA_LAMBDA(label b) {
@@ -598,6 +645,7 @@ void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
             return;
         }
         parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = o[c]; });
+        boundProcessorValues(psi, psiMin);
     }
     if (io::foundationDialect()) {
         // OpenFOAM 13: a non-positive face value takes its (bounded) cell's.
@@ -2643,7 +2691,7 @@ void KEpsilon::epsilonWallFunction(Array<scalar>& G) {
     // are the new ones.
     if (!io::v2412Dialect() && !epsWallPatches_.empty()) {
         const Array<label> slots = processorGhostSlots();
-        if (slots.size() > 0) epsilon_.freezeGhosts(slots);
+        if (slots.size() > 0 && !epsilon_.ghostsFrozen()) epsilon_.freezeGhosts(slots);
     }
     if (foundation_) {
         models::foundationEpsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);

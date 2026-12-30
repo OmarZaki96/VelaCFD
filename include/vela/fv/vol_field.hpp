@@ -243,6 +243,9 @@ public:
     // (OpenFOAM computes a result's processor values from its operands'
     // processor values, and evaluateLocal leaves them).
     void holdProcessorGhostsAsComputed();
+    // The ghost slots of these coupled faces hold the given values (one per
+    // face: processor patch values read from a file) until then.
+    void holdGhostsUntilEvaluated(const Array<label>& coupledFaces, const std::vector<T>& values);
     bool ghostsFrozen() const { return frozenSlots_.size() > 0; }
 
 private:

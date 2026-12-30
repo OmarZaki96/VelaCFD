@@ -1899,7 +1899,7 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
             }
             auto divTau = split ? fv::fvc::div(*rhoNu_, tau) : fv::fvc::div(tau);
             fv::fvVectorMatrix L =
-                -fv::fvm::laplacian(*rhoNu_, U, schemes_.laplacian("laplacian((rho*nuEff)," + U.name() + ")"), gs);
+                -fv::fvm::laplacian(*rhoNu_, U, schemes_.viscousLaplacian("(rho*nuEff)", U.name()), gs);
             L.addSource(divTau.internal(), 1);
             *M += L;
         }
@@ -1934,7 +1934,8 @@ void InterSolver::correctPhiInitial(bool logContinuity) {
         case_.fvSolution().findDict(algorithm_)
             ? case_.fvSolution().findDict(algorithm_)->getOrDefault<label>("nNonOrthogonalCorrectors", 0)
             : 0;
-    const fv::LaplacianScheme lapS = schemes_.laplacian("laplacian(rAUf,pcorr)");
+    const fv::LaplacianScheme lapS =
+        schemes_.laplacian(io::foundationDialect() ? "laplacian(rAU,pcorr)" : "laplacian(rAUf,pcorr)");
     const fv::GradScheme gradS = schemes_.grad("grad(pcorr)");
     for (label n = 0; n <= nNonOrth; ++n) {
         const bool final = n == nNonOrth;
@@ -2384,7 +2385,7 @@ int InterSolver::run() {
             if (refineMesh()) return 0;  // rebuilt on the new mesh
         }
         if (changeLayerTopology()) return 0;  // rebuilt on the new mesh
-        mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
+        mem::orderFreeBlocks();               // same block addresses every step (automatic graphs)
         profileMark("other (logging, time control)");
         step();
         ++nIterations_;

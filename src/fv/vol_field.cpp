@@ -207,6 +207,30 @@ void VolField<T>::holdProcessorGhosts(bool fill) {
 }
 
 template <class T>
+void VolField<T>::holdGhostsUntilEvaluated(const Array<label>& coupledFaces, const std::vector<T>& values) {
+    thawGhosts();
+    fillGhosts();
+    const label n = coupledFaces.size();
+    if (n == 0) return;
+    Array<label> slots(n);
+    Array<T> vals(n);
+    vals.assign(values);
+    const FvView v = ctx_->view();
+    const label* f = coupledFaces.data();
+    const T* q = vals.data();
+    T* x = internal_.data();
+    label* s = slots.data();
+    parallel_for(
+        n, VELA_LAMBDA(label j) {
+            s[j] = v.m.neighbour[f[j]];
+            x[s[j]] = q[j];
+        });
+    frozenSlots_ = std::move(slots);
+    frozenValues_ = std::move(vals);
+    heldAtOwn_ = true;
+}
+
+template <class T>
 void VolField<T>::holdGhostsAtOwnUntilEvaluated(const Array<label>& coupledFaces) {
     thawGhosts();
     fillGhosts();

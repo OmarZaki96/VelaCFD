@@ -142,8 +142,7 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
             io::refuse("thermophysicalProperties",
                        "rhoReactingBuoyantFoam needs a multi-component mixture (multiComponentMixture or "
                        "reactingMixture)");
-        if (thermo_->psiThermo())
-            io::refuse("thermophysicalProperties", "rhoReactingBuoyantFoam uses heRhoThermo");
+        if (thermo_->psiThermo()) io::refuse("thermophysicalProperties", "rhoReactingBuoyantFoam uses heRhoThermo");
         setupSpecies(true, false);
         // pEqn.H: thermo.correctRho(psi*p - psip0) without rho bounds.
         rhoMin_ = std::numeric_limits<scalar>::lowest();
@@ -154,8 +153,8 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
             if (const io::Dictionary* rs = case_.control().dict.findDict("regionSolvers"))
                 foundationMulticomponent_ = rs->getOrDefault<std::string>(region, "") == "multicomponentFluid";
         if (foundationMulticomponent_ && !thermo_->multiComponent())
-            io::refuse("thermophysicalProperties", "region " + region +
-                                                       ": multicomponentFluid needs a multi-component mixture");
+            io::refuse("thermophysicalProperties",
+                       "region " + region + ": multicomponentFluid needs a multi-component mixture");
         // unityLewisFourier / unityLewisEddyDiffusivity: the species diffuse
         // with kappa/Cp (+ alphat).
         if (foundationMulticomponent_) alphaEffDiffusion_ = true;
@@ -909,6 +908,10 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
         updateStaticPressure(false);
         // p.relax(): the thermodynamic pressure only (p_rgh keeps its value).
         relaxThermoPressure(relaxFinal(o));
+        if (foundationSimpleRho()) {
+            rhoFromThermo();
+            relaxRhoField(relaxFinal(o));
+        }
         // fvc::correctRhoUf(rhoUf, rho, U, phi): the face momentum on a
         // moving mesh.
         if (meshDynamic() && !ctx.overset()) correctRhoUf();
@@ -933,6 +936,11 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
     compressibleContinuityErrors();
     rhoFromThermo();
     updateDpdt();
+}
+
+bool CompressibleSolver::foundationSimpleRho() const {
+    if (!transient_ || !io::foundationCompressibleForms()) return false;
+    return algorithmDict().getOrDefault<bool>("SIMPLErho", false);  // (io::Case maps simpleRho to it)
 }
 
 void CompressibleSolver::relaxRhoField(bool final) {
@@ -1053,8 +1061,7 @@ bool foundationMover(const std::string& caseDir, const std::string& region) {
 
 BuoyantPimpleSolver::BuoyantPimpleSolver(const std::string& caseDir, std::ostream& log, const std::string& region,
                                          bool movingMesh, bool overset, bool reacting)
-    : BuoyantSolver(caseDir, log, "PIMPLE", region, movingMesh || foundationMover(caseDir, region), overset,
-                    reacting) {
+    : BuoyantSolver(caseDir, log, "PIMPLE", region, movingMesh || foundationMover(caseDir, region), overset, reacting) {
     if (meshMoving() && !ctx_->overset()) {
         const io::Dictionary& d = algorithmDict();
         if (d.getOrDefault<bool>("moveMeshOuterCorrectors", false))
@@ -1248,7 +1255,7 @@ void BuoyantPimpleSolver::step() {
     // loop, before prePredictor's rhoEqn: rho's is the thermo's density.
     prevIterStored_ = io::foundationCompressibleForms();
     if (prevIterStored_) storePrevIterRho();
-    solveContinuity();  // rhoEqn.H
+    if (!foundationSimpleRho()) solveContinuity();  // rhoEqn.H
     for (label outer = 1; outer <= nOuter; ++outer) {
         if (!moving || outer > 1) log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;

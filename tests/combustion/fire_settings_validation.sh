@@ -3,12 +3,18 @@
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
 # Settings a user changes in a fire case, on smallPoolFire2D with 16 x 16
-# cells and a few steps, against stored cell values of OpenFOAM v1912, v2412
-# and 13 (data/fire_settings.tar.xz: for each version a base case, and for
+# cells and a few steps, against stored cell values of OpenFOAM v1912, v2412,
+# 13 and 14 (data/fire_settings.tar.xz: for each version a base case, and for
 # each variant the files it changes and a `reference` file).
 #
-# They cover heated floors: externalWallHeatFluxTemperature,
-# externalTemperature and lumpedMassWallTemperature.
+# They cover heated floors (externalWallHeatFluxTemperature,
+# externalTemperature, lumpedMassWallTemperature), an adjustable time step,
+# SIMPLErho, relaxation of the density and of the species, the dictionaries
+# OpenFOAM 13 and 14 take turbulence coefficients from, dynamicKEqn, the
+# scheme names of the viscous and species terms, a thermal wall function, and
+# on two processors a turbulence field that bound() clips next to the
+# processor boundary. The -flame cases are a small opposed-jet hydrogen flame
+# with meanVelocityForce, limitMag and nonUnityLewisEddyDiffusivity's Sct.
 #
 # Must-fail control: another heat transfer coefficient must change the fields.
 #

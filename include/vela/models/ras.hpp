@@ -297,7 +297,8 @@ public:
     // The ghost slots of the processor faces (empty in serial runs and
     // with VELA_PROCESSOR_V1912=0): freezeGhosts() of a field whose
     // processor values v1912 leaves stale.
-    Array<label> processorGhostSlots() const;
+    // owners: also the slots' own cells (the owners of the processor faces).
+    Array<label> processorGhostSlots(Array<label>* owners = nullptr) const;
     fv::fvScalarMatrix transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D,
                                        const Array<label>* procFaces = nullptr,
                                        const Array<scalar>* procD = nullptr) const;
@@ -335,6 +336,8 @@ public:
     // OpenFOAM bound(): clips psi to psiMin, replacing negative values by
     // the local average of max(psi, psiMin).
     void bound(fv::volScalarField& psi, scalar psiMin);
+    // bound()'s effect on the processor patches (decomposed runs).
+    void boundProcessorValues(fv::volScalarField& psi, scalar psiMin);
     void boundOversetV2412(fv::volScalarField& psi, scalar psiMin, const fv::Overset& ov);
     // epsilonWallFunction/omegaWallFunction start-up: the face values are
     // the patch cells' (OpenFOAM's constructors apply zero gradient, so a

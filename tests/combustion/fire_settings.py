@@ -37,15 +37,16 @@ def run(vela, case):
     return rc, open(f"{case}/log.vela").read()
 
 
-def compare(case):
-    """The largest difference of any field and its name."""
-    t = max((d for d in os.listdir(case) if re.fullmatch(r"[\d.e+-]+", d)), key=float)
+def compare(case, parts=("",)):
+    """The largest difference of any field and its name (parts: the processor directories, in order)."""
+    root = f"{case}/{parts[0]}"
+    t = max((d for d in os.listdir(root) if re.fullmatch(r"[\d.e+-]+", d)), key=float)
     worst = (0.0, "none")
     for name, comps, b in reference(case):
-        path = f"{case}/{t}/{name}"
-        if not os.path.exists(path):
+        paths = [f"{case}/{p}/{t}/{name}" for p in parts]
+        if not all(map(os.path.exists, paths)):
             return float("inf"), name + " (not written)"
-        a = internal(path)
+        a = [x for p in paths for x in internal(p)]
         if len(a) == comps:
             a = a * (len(b) // comps)
         elif len(b) == comps:
@@ -71,6 +72,17 @@ def build(data, version, variant, case):
         shutil.copytree(f"{data}/{version}/{variant}", case, dirs_exist_ok=True)
 
 
+def runRanks(vela, case, ranks):
+    """Decomposes the case (decomposeParDict) and runs it on `ranks` processors."""
+    mpi = ["mpirun", "--allow-run-as-root", "--oversubscribe", "-np", str(ranks)]
+    with open(f"{case}/log.vela", "w") as log:
+        for cmd in ([vela, "decomposePar", "-case", case], mpi + [vela, "-case", case, "-parallel"]):
+            rc = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT).returncode
+            if rc:
+                break
+    return rc, open(f"{case}/log.vela").read()
+
+
 def main():
     vela, data, work = sys.argv[1:4]
     bad = 0
@@ -80,12 +92,18 @@ def main():
                 continue
             case = f"{work}/{version}-{variant}"
             build(data, version, variant, case)
-            rc, out = run(vela, case)
+            parts = ("",)
+            if os.path.exists(f"{case}/ranks"):
+                ranks = int(open(f"{case}/ranks").read())
+                parts = [f"processor{i}" for i in range(ranks)]
+                rc, out = runRanks(vela, case, ranks)
+            else:
+                rc, out = run(vela, case)
             if rc:
                 print(f"  FAILED {version} {variant}: " + re.sub(r"\s+", " ", out[out.find("FATAL ERROR"):])[:300])
                 bad += 1
                 continue
-            d, field = compare(case)
+            d, field = compare(case, parts)
             ok = d <= TOLERANCE
             bad += not ok
             print(f"  {'ok    ' if ok else 'FAILED'} {version} {variant}: {d:.1e} ({field}), tolerance {TOLERANCE:.0e}")

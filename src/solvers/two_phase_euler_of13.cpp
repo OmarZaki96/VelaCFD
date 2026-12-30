@@ -1883,7 +1883,7 @@ void TwoPhaseEulerSolver::of13Energy(bool finalIter) {
             // (unityLewisEddyDiffusivity).
             fv::volScalarField kap = calculated(ctx, "kappa");
             phaseKappa(i, kap);
-            fv::volScalarField gam = calculated(ctx, "(" + ph.alpha->name() + "*alphahe)");
+            fv::volScalarField gam = calculated(ctx, "(" + ph.alpha->name() + (ph.alphat ? "*alphaEff)" : "*alphahe)"));
             {
                 const SP a = rd(*ph.alpha);
                 const SP kk = rd(kap);
