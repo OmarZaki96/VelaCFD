@@ -1,0 +1,2 @@
+- `vela foamDictionary` in OpenFOAM 13/14 cases keeps a `$name;` entry as written when it rewrites a file (it used to expand it), writes OpenFOAM 14's new header for `-output`, merges `-entry <dict> -merge '{...}'`, and accepts `-includes` for files without includes.
+- `vela mapFields` takes a relative source case from the working directory in v1912 and v2412 cases too, as OpenFOAM does (`mapFields cavity -case cavityClipped` from their parent failed).

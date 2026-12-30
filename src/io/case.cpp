@@ -54,6 +54,8 @@ const std::vector<UnreadRule> controlDictRules = {
     // restartOnOutput; injectorPipe still carries the old names).
     {"functions/*/resetOnStartUp", L::quiet},
     {"functions/*/resetOnOutput", L::quiet},
+    // OpenFOAM 13 VoF reads it only to adjust the time step.
+    {"maxAlphaCo", L::quiet},
 };
 const std::vector<UnreadRule> fvSchemesRules = {
     {"*Schemes", L::quiet},
@@ -77,6 +79,9 @@ const std::vector<UnreadRule> fvSolutionRules = {
     {"PISO", L::quiet},
     // potentialFoam's settings, kept in cases run by other solvers.
     {"potentialFlow", L::quiet},
+    // chtMultiRegionSimpleFoam reads neither in a region's SIMPLE.
+    {"SIMPLE/nCorrectors", L::quiet},
+    {"SIMPLE/residualControl", L::quiet},
     {"SIMPLE/residualControl/*", L::quiet},
     // Read only when the pressure needs a reference level (no fixed-value
     // pressure patch), in OpenFOAM too.
@@ -93,6 +98,14 @@ const std::vector<UnreadRule> fvSolutionRules = {
     // Only the compressible solvers read it; v1912's incompressible ones
     // ignore it (pimpleFoam vortexShed keeps "transonic no").
     {"PIMPLE/transonic", L::quiet},
+    // Region PIMPLE controls that the multi-region solvers do not read
+    // (v2412 and OpenFOAM 13 read nOuterCorrectors from the top-level
+    // fvSolution, solids no nCorrectors), kept by the tutorials; and a
+    // frozen-flow region's flow controls.
+    {"PIMPLE/nOuterCorrectors", L::quiet},
+    {"PIMPLE/nCorrectors", L::quiet},
+    {"PIMPLE/momentumPredictor", L::quiet},
+    {"PIMPLE/nNonOrthogonalCorrectors", L::quiet},
 };
 const std::vector<UnreadRule> transportRules = {
     {"*Coeffs", L::quiet},
@@ -112,6 +125,28 @@ const std::vector<UnreadRule> fieldRules = {
     {"boundaryField/*/value", L::silent},
     {"boundaryField/*/phi", L::silent},
     {"boundaryField/*/rho", L::silent},
+    // State OpenFOAM writes for mixed-type conditions whose coefficients it
+    // recomputes on the first update (coupled and external wall
+    // temperatures), and the v2412 coupled-temperature log settings.
+    {"boundaryField/*/refValue", L::silent},
+    {"boundaryField/*/refGradient", L::silent},
+    {"boundaryField/*/valueFraction", L::silent},
+    {"boundaryField/*/writeToFile", L::silent},
+    {"boundaryField/*/writePrecision", L::silent},
+    {"boundaryField/*/useUserTime", L::silent},
+    {"boundaryField/*/updateHeader", L::silent},
+    {"boundaryField/*/logInterval", L::silent},
+    // Field names OpenFOAM writes for coupled temperatures (v1912/v2412
+    // temperatureCoupledBase), used only by kappaMethods that need them.
+    {"boundaryField/*/alphaAni", L::silent},
+    {"boundaryField/*/alpha", L::silent},
+    // fixedFluxPressure does not read p0 (tutorials keep it).
+    {"boundaryField/*/p0", L::quiet},
+    // prghTotalPressure reads p0, not p (the Euler CHT tutorials keep both).
+    {"boundaryField/*/p", L::quiet},
+    // Phase temperatures of VoF regions: OpenFOAM 13 builds their
+    // conditions but takes the values from T.
+    {"boundaryField/*/inletValue", L::quiet},
 };
 }  // namespace
 
