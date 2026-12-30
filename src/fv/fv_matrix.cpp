@@ -554,6 +554,15 @@ detail::FvMatrixArrays<T> FvMatrix<T>::arrays() {
     return m;
 }
 
+namespace {
+thread_local bool noFaceFluxCorrection = false;
+}
+NoFaceFluxCorrection::NoFaceFluxCorrection() noexcept : previous_(noFaceFluxCorrection) {
+    noFaceFluxCorrection = true;
+}
+NoFaceFluxCorrection::~NoFaceFluxCorrection() { noFaceFluxCorrection = previous_; }
+bool NoFaceFluxCorrection::active() noexcept { return noFaceFluxCorrection; }
+
 template <class T>
 Array<T>& FvMatrix<T>::faceFluxCorrection() {
     if (!faceFluxCorrection_) {
@@ -1049,6 +1058,7 @@ std::vector<linalg::SolverPerformance> solveImplicitAmi(FvMatrix<scalar>& M, lin
 
 template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolver& solver, const Array<T>* su) {
+    const mem::MemOwner memOwner_("solve work arrays");
     // OpenFOAM fvMatrix::solveSegregatedOrCoupled: maxIter 0 skips the
     // solution altogether (the field, its boundary values included, stays
     // as it is, and nothing is logged).

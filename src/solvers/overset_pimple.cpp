@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <ostream>
 #include <stdexcept>
 #include <string>
@@ -37,6 +38,7 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/incompressible.hpp"
 
@@ -288,9 +290,10 @@ std::shared_ptr<fv::Overset> createCaseOverset(const io::Case& c, fv::FvContext&
     const std::vector<double> zv = z.internalValues(static_cast<std::size_t>(ctx.nCells()));
     std::vector<label> zoneID(zv.size());
     for (std::size_t i = 0; i < zv.size(); ++i) zoneID[i] = static_cast<label>(std::lround(zv[i]));
-    // A decomposed run: every processor computes the stencil on the
-    // undecomposed mesh (constant/polyMesh next to the processor
-    // directories) and follows its part through decomposePar's addressing.
+    // A decomposed run: each processor searches its own cells through
+    // decomposePar's addressing (the whole-mesh search reads the
+    // undecomposed mesh, constant/polyMesh next to the processor
+    // directories, and follows its part).
     std::unique_ptr<fv::Overset::Decomposition> dec;
     if (parallel::active()) {
         const std::string gdir = c.dir() + "/constant/polyMesh";
@@ -300,38 +303,57 @@ std::shared_ptr<fv::Overset> createCaseOverset(const io::Case& c, fv::FvContext&
                 io::refuse("overset", std::string("overset in a decomposed run needs ") + ldir + "/" + f +
                                           " (written by decomposePar)");
         }
-        if (!io::fileExists(gdir + "/faces"))
+        const bool whole = fv::Overset::wholeMeshSearch(settings);
+        if (whole && !io::fileExists(gdir + "/faces"))
             io::refuse("overset", "overset in a decomposed run needs the undecomposed " + gdir);
         dec = std::make_unique<fv::Overset::Decomposition>();
-        dec->global = io::readPolyMesh(gdir);
+        if (whole) dec->global = io::readPolyMesh(gdir);
         dec->cellAddr = io::readSetLabels(ldir + "/cellProcAddressing");
         dec->pointAddr = io::readSetLabels(ldir + "/pointProcAddressing");
-        for (label v : io::readSetLabels(ldir + "/faceProcAddressing")) dec->faceAddr.push_back((v < 0 ? -v : v) - 1);
-        bool ok = static_cast<label>(dec->cellAddr.size()) == ctx.nCells();
-        for (label x : dec->cellAddr) ok = ok && x >= 0 && x < dec->global.nCells;
-        for (label x : dec->pointAddr) ok = ok && x >= 0 && x < static_cast<label>(dec->global.points.size());
-        for (label x : dec->faceAddr) ok = ok && x >= 0 && x < dec->global.nFaces();
+        for (label v : io::readSetLabels(ldir + "/faceProcAddressing")) {
+            dec->faceAddr.push_back((v < 0 ? -v : v) - 1);
+            dec->addr.faceFlip.push_back(v < 0 ? 1 : 0);
+        }
+        dec->addr.cellAddr = dec->cellAddr;
+        dec->addr.faceAddr = dec->faceAddr;
+        dec->addr.pointAddr = dec->pointAddr;
+        for (const parallel::ProcessorPatch& pp : parallel::processorPatches(c.polyMesh(), c.meshExtras())) {
+            if (pp.referPatch >= 0)
+                io::refuse("overset", "overset in a decomposed run: processorCyclic patches are not supported yet");
+            dec->addr.procPatches.emplace_back(pp.patchi, pp.neighbProcNo);
+        }
+        const label nG = whole ? dec->global.nCells : std::numeric_limits<label>::max();
+        const label nGP = whole ? static_cast<label>(dec->global.points.size()) : std::numeric_limits<label>::max();
+        const label nGF = whole ? dec->global.nFaces() : std::numeric_limits<label>::max();
+        bool ok = static_cast<label>(dec->cellAddr.size()) == ctx.nCells() &&
+                  static_cast<label>(dec->faceAddr.size()) == c.polyMesh().nFaces() &&
+                  static_cast<label>(dec->pointAddr.size()) == c.polyMesh().nPoints();
+        for (label x : dec->cellAddr) ok = ok && x >= 0 && x < nG;
+        for (label x : dec->pointAddr) ok = ok && x >= 0 && x < nGP;
+        for (label x : dec->faceAddr) ok = ok && x >= 0 && x < nGF;
         if (parallel::any(!ok))
             io::refuse("overset",
                        "overset in a decomposed run: the processor addressing does not match the "
                        "processor and undecomposed meshes");
-        std::vector<int> counts;
-        const std::vector<label> all = parallel::allGathervOf(dec->cellAddr, &counts);
-        const std::vector<label> allZone = parallel::allGathervOf(zoneID);
-        const auto ng = static_cast<std::size_t>(dec->global.nCells);
-        dec->cellProc.assign(ng, -1);
-        dec->cellLocal.assign(ng, -1);
-        dec->zoneID.assign(ng, -1);
-        std::size_t k = 0;
-        for (std::size_t rank = 0; rank < counts.size(); ++rank)
-            for (int i = 0; i < counts[rank]; ++i, ++k) {
-                const auto g = static_cast<std::size_t>(all[k]);
-                dec->cellProc[g] = static_cast<int>(rank);
-                dec->cellLocal[g] = static_cast<label>(i);
-                dec->zoneID[g] = allZone[k];
-            }
-        if (std::find(dec->cellProc.begin(), dec->cellProc.end(), -1) != dec->cellProc.end())
-            io::refuse("overset", "overset in a decomposed run: the processors do not cover the undecomposed mesh");
+        if (whole) {
+            std::vector<int> counts;
+            const std::vector<label> all = parallel::allGathervOf(dec->cellAddr, &counts);
+            const std::vector<label> allZone = parallel::allGathervOf(zoneID);
+            const auto ng = static_cast<std::size_t>(dec->global.nCells);
+            dec->cellProc.assign(ng, -1);
+            dec->cellLocal.assign(ng, -1);
+            dec->zoneID.assign(ng, -1);
+            std::size_t k = 0;
+            for (std::size_t rank = 0; rank < counts.size(); ++rank)
+                for (int i = 0; i < counts[rank]; ++i, ++k) {
+                    const auto g = static_cast<std::size_t>(all[k]);
+                    dec->cellProc[g] = static_cast<int>(rank);
+                    dec->cellLocal[g] = static_cast<label>(i);
+                    dec->zoneID[g] = allZone[k];
+                }
+            if (std::find(dec->cellProc.begin(), dec->cellProc.end(), -1) != dec->cellProc.end())
+                io::refuse("overset", "overset in a decomposed run: the processors do not cover the undecomposed mesh");
+        }
     }
     auto ov = std::make_shared<fv::Overset>(ctx, std::move(zoneID), settings, std::move(dec));
     // The start time's cellTypes are the stencil's old-time cell types.

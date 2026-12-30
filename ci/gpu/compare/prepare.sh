@@ -180,10 +180,15 @@ for spec in ${MORE_CASES:-}; do
           # case's input, so a CPU run can be compared with the GPU one. pre runs the tutorial's
           # Allrun.pre (or its Allrun, solver left out) with stand-in RunFunctions in place of
           # blockMesh/topoSet/setFields, for cases meshed with subsetMesh, regions or baffles.
+          # snappy meshes with OpenFOAM's blockMesh, surfaceFeatureExtract and snappyHexMesh
+          # (serial, -overwrite; 0/ is copied again from 0.orig); geom=<file> copies
+          # resources/geometry/<file> into constant/triSurface first; bg=<N> multiplies the
+          # background block counts by N in all three directions (motorBike: bg=2 ~ 1.8M cells).
       name=${f%%=*}; rest=${f#*=}; rel=${rest%@*}; n=${rest##*@}; [ "$n" != "$rest" ] || n=30
-      setdt=""; ofapp=""; mech=""; tref=1; keep=""; pre=""; IFS=, read -ra topts <<< "$n"; n=${topts[0]}
+      setdt=""; ofapp=""; mech=""; tref=1; keep=""; pre=""; snap=""; geom=""; bg=1; IFS=, read -ra topts <<< "$n"; n=${topts[0]}
       for o in "${topts[@]:1}"; do
-        case $o in dt=*) setdt=${o#dt=} ;; of=*) ofapp=${o#of=} ;; mech=*) mech=${o#mech=} ;; ref=*) tref=${o#ref=} ;; keep) keep=1 ;; pre) pre=1 ;; esac
+        case $o in dt=*) setdt=${o#dt=} ;; of=*) ofapp=${o#of=} ;; mech=*) mech=${o#mech=} ;; ref=*) tref=${o#ref=} ;; keep) keep=1 ;; pre) pre=1 ;;
+          snappy) snap=1 ;; geom=*) geom=${o#geom=} ;; bg=*) bg=${o#bg=} ;; esac
       done
       c="$OUT/$name"
       [ -d "$TUT/$rel" ] || { echo "WARNING: no tutorial $rel; $name skipped"; continue; }
@@ -229,7 +234,19 @@ for spec in ${MORE_CASES:-}; do
         fd -entry writePrecision -set 17 "$c/system/controlDict"
         touch "$c/.keep"
       fi
-      if [ -n "$pre" ]; then
+      if [ -n "$geom" ]; then
+        mkdir -p "$c/constant/triSurface"; cp "$TUT/resources/geometry/$geom" "$c/constant/triSurface/"
+      fi
+      if [ -n "$snap" ]; then
+        hexRefine "$c" "$bg" 3
+        (cd "$c" && blockMesh > log.blockMesh 2>&1) || { tail "$c/log.blockMesh"; exit 1; }
+        if [ -f "$c/system/surfaceFeatureExtractDict" ]; then
+          (cd "$c" && LD_PRELOAD="$SHIM" surfaceFeatureExtract > log.surfaceFeatureExtract 2>&1) || { tail "$c/log.surfaceFeatureExtract"; exit 1; }
+        fi
+        (cd "$c" && LD_PRELOAD="$SHIM" timeout 5400 snappyHexMesh -overwrite > log.snappyHexMesh 2>&1) || { tail "$c/log.snappyHexMesh"; exit 1; }
+        if [ -d "$c/0.orig" ]; then rm -rf "$c/0"; mkdir "$c/0"; cp -r "$c/0.orig/." "$c/0/"; fi
+        echo "$name: $(grep -E 'mesh : cells:' "$c/log.snappyHexMesh" | tail -1) ($(grep -m1 -oE 'Finished meshing in = [0-9.]+ s' "$c/log.snappyHexMesh"))"
+      elif [ -n "$pre" ]; then
         allrunPre "$c" "$SHIM" || exit 1
       else
         mesh "$c"

@@ -1487,17 +1487,28 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
         if (spec.value.empty()) spec.value.push_back(0);
         y.setPatchField(static_cast<label>(pi), fv::makePatchField<scalar>(ctx, static_cast<label>(pi), spec));
     }
-    mem::synchronize();
-    for (label c = 0; c < nc; ++c) y.internal().data()[c] = wd.cells[c];
+    // Per boundary face: 0 on empty patches, 1 on walls, 2 elsewhere.
+    const label nB = m.nFaces - nIF;
+    std::vector<label> kinds(static_cast<std::size_t>(nB), 0);
     for (const auto& p : patches) {
         if (p.type == "empty") continue;
-        for (label i = 0; i < p.size; ++i) {
-            const label b = p.start - nIF + i;
-            // v2412's meshWave ends with y.correctBoundaryConditions(): the
-            // zeroGradient patches take their cells' values.
-            const bool zg = io::v2412Dialect() && !isWallPatchType(p.type);
-            y.boundary().data()[b] = zg ? wd.cells[m.owner[p.start + i]] : wd.boundary[b];
-        }
+        std::fill_n(kinds.begin() + (p.start - nIF), p.size, isWallPatchType(p.type) ? 1 : 2);
+    }
+    const Array<label> kindA(kinds);
+    const label* kind = kindA.data();
+    y.setInternal(wd.cells);
+    {
+        const Array<scalar> waveB(wd.boundary);
+        const scalar* yw = waveB.data();
+        const scalar* yi = std::as_const(y).internal().data();
+        scalar* yb = y.boundary().data();
+        // v2412's meshWave ends with y.correctBoundaryConditions(): the
+        // zeroGradient patches take their cells' values.
+        const label cellKind = io::v2412Dialect() ? 2 : -1;
+        parallel_for(
+            nB, VELA_LAMBDA(label b) {
+                if (kind[b] != 0) yb[b] = kind[b] == cellKind ? yi[m.owner[nIF + b]] : yw[b];
+            });
     }
     y.updateGhosts();
     // v1912 decomposed runs: meshWave leaves the processor patches of y
@@ -1540,36 +1551,40 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
     do {
         // ny = grad(y)/(|grad(y)| + SMALL), the wall values stay -nf.
         const auto g = fv::fvc::grad(y, gy);
-        mem::synchronize();
-        for (label c = 0; c < nc; ++c) {
-            const Vec3 v = g.internal().data()[c];
-            ny.internal().data()[c] = v / (mag(v) + small);
-        }
-        for (const auto& p : patches) {
-            if (p.type == "empty") continue;
-            const bool wall = isWallPatchType(p.type);
-            for (label i = 0; i < p.size; ++i) {
-                const label f = p.start + i, b = f - nIF;
-                const Vec3 v = g.boundary().data()[b];
-                ny.boundary().data()[b] = wall ? -(m.Sf[f] / m.magSf[f]) : v / (mag(v) + small);
-            }
+        {
+            const Vec3* gi = g.internal().data();
+            const Vec3* gb = g.boundary().data();
+            Vec3* ni = ny.internal().data();
+            Vec3* nb = ny.boundary().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { ni[c] = gi[c] / (mag(gi[c]) + small); });
+            parallel_for(
+                nB, VELA_LAMBDA(label b) {
+                    const label f = nIF + b;
+                    if (kind[b] == 1)
+                        nb[b] = -(m.Sf[f] / m.magSf[f]);
+                    else if (kind[b] == 2)
+                        nb[b] = gb[b] / (mag(gb[b]) + small);
+                });
         }
         ny.updateGhosts();
         const fv::SurfaceField<Vec3> nf = fv::fvc::interpolate(ny);
         fv::surfaceScalarField yPhi(ctx, "yPhi");
-        mem::synchronize();
-        for (label f = 0; f < m.nFaces; ++f) {
-            Vec3 n = nf.values().data()[f];
-            n = n / (mag(n) + small);
-            yPhi.values().data()[f] = dot(m.Sf[f], n);
+        {
+            const Vec3* nv = nf.values().data();
+            scalar* phi = yPhi.values().data();
+            parallel_for(
+                m.nFaces, VELA_LAMBDA(label f) {
+                    const Vec3 n = nv[f] / (mag(nv[f]) + small);
+                    phi[f] = dot(m.Sf[f], n);
+                });
         }
         const auto divPhi = fv::fvc::div(yPhi);
         fv::fvScalarMatrix eqn = fv::fvm::div(yPhi, y, ds, dg);
         if (io::v2412Dialect()) {
             // v2412: + SuSp(-div(yPhi), y) (explicit where div(yPhi) > 0).
             Array<scalar> negDiv(divPhi.internal().clone());
-            mem::synchronize();
-            for (label c = 0; c < nc; ++c) negDiv.data()[c] = -negDiv.data()[c];
+            scalar* nd = negDiv.data();
+            parallel_for(nc, VELA_LAMBDA(label c) { nd[c] = -nd[c]; });
             eqn += fv::fvm::SuSp(negDiv, y);
         } else {
             eqn -= fv::fvm::Sp(divPhi.internal(), y);
@@ -1577,31 +1592,37 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
         // epsilon*y*laplacian(y): every row scaled by epsilon*y of its cell.
         fv::fvScalarMatrix lap = fv::fvm::laplacian(scalar(1), y, ls, gy);
         {
-            mem::synchronize();
-            std::vector<scalar> sc(static_cast<std::size_t>(nc));
-            for (label c = 0; c < nc; ++c) sc[c] = epsilon * y.internal().data()[c];
+            Array<scalar> scA(nc);
+            scalar* sc = scA.data();
+            const scalar* yi = std::as_const(y).internal().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { sc[c] = epsilon * yi[c]; });
             linalg::LduMatrix& A = lap.ldu();
-            auto lo = A.lower();  // the matrix becomes asymmetric (lower starts as a copy of upper)
-            auto up = A.upper();
+            const Span<scalar> lo = A.lower();  // the matrix becomes asymmetric (lower starts as a copy of upper)
+            const Span<scalar> up = A.upper();
             // Coupled faces (decomposed runs: internal faces whose neighbour
             // is a ghost) are scaled by their own cell, as OpenFOAM scales a
             // processor patch's coefficients by the patch-internal field.
-            for (label f = 0; f < nIF; ++f) {
-                const scalar so = sc[m.owner[f]];
-                up[f] *= so;
-                lo[f] *= m.neighbour[f] < nc ? sc[m.neighbour[f]] : so;
-            }
-            auto d = A.diag();
-            for (label c = 0; c < nc; ++c) d[c] *= sc[c];
+            parallel_for(
+                nIF, VELA_LAMBDA(label f) {
+                    const scalar so = sc[m.owner[f]];
+                    up[f] *= so;
+                    lo[f] *= m.neighbour[f] < nc ? sc[m.neighbour[f]] : so;
+                });
+            const Span<scalar> d = A.diag();
             scalar* src = lap.source().data();
-            for (label c = 0; c < nc; ++c) src[c] *= sc[c];
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    d[c] *= sc[c];
+                    src[c] *= sc[c];
+                });
             scalar* ic = lap.internalCoeffs().data();
             scalar* bc = lap.boundaryCoeffs().data();
-            for (label b = 0; b < m.nFaces - nIF; ++b) {
-                const scalar s = sc[m.owner[nIF + b]];
-                ic[b] *= s;
-                bc[b] *= s;
-            }
+            parallel_for(
+                nB, VELA_LAMBDA(label b) {
+                    const scalar s = sc[m.owner[nIF + b]];
+                    ic[b] *= s;
+                    bc[b] *= s;
+                });
         }
         eqn -= lap;
         eqn = std::move(eqn) == ones;
@@ -1624,20 +1645,16 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
     } while (initialResidual > tolerance && ++iter < maxIter);
 
     // y.max(SMALL), cells and boundary faces.
-    mem::synchronize();
-    for (label c = 0; c < nc; ++c) wd.cells[c] = std::max(y.internal().data()[c], small);
-    for (const auto& p : patches) {
-        if (p.type == "empty") continue;
-        for (label i = 0; i < p.size; ++i) {
-            const label b = p.start - nIF + i;
-            wd.boundary[b] = std::max(y.boundary().data()[b], small);
-        }
-    }
+    const std::vector<scalar> yi = y.internal().toHost(), yb = y.boundary().toHost();
+    for (label c = 0; c < nc; ++c) wd.cells[c] = std::max(yi[c], small);
+    for (label b = 0; b < nB; ++b)
+        if (kinds[b] != 0) wd.boundary[b] = std::max(yb[b], small);
     if (withNormals) {
+        const std::vector<Vec3> ni = ny.internal().toHost(), nb = ny.boundary().toHost();
         wd.normals.resize(static_cast<std::size_t>(nc));
-        for (label c = 0; c < nc; ++c) wd.normals[c] = -ny.internal().data()[c];
-        wd.boundaryNormals.assign(static_cast<std::size_t>(m.nFaces - nIF), Vec3{});
-        for (label b = 0; b < m.nFaces - nIF; ++b) wd.boundaryNormals[b] = -ny.boundary().data()[b];
+        for (label c = 0; c < nc; ++c) wd.normals[c] = -ni[c];
+        wd.boundaryNormals.assign(static_cast<std::size_t>(nB), Vec3{});
+        for (label b = 0; b < nB; ++b) wd.boundaryNormals[b] = -nb[b];
     }
 }
 
@@ -1669,7 +1686,6 @@ WallDistance poissonWallDistance(const ModelContext& mc, bool withNormals) {
         mc.services.logSolve(perf);
     }
     const auto g = fv::fvc::grad(yPsi, gs);
-    mem::synchronize();
     WallDistance out;
     out.cells.resize(static_cast<std::size_t>(nc));
     out.boundary.assign(static_cast<std::size_t>(nb), scalar(0));
@@ -1678,10 +1694,8 @@ WallDistance poissonWallDistance(const ModelContext& mc, bool withNormals) {
         out.normals.resize(static_cast<std::size_t>(nc));
         out.boundaryNormals.assign(static_cast<std::size_t>(nb), Vec3{});
     }
-    const scalar* yc = yPsi.internal().data();
-    const scalar* yb = yPsi.boundary().data();
-    const Vec3* gc = g.internal().data();
-    const Vec3* gb = g.boundary().data();
+    const std::vector<scalar> yc = yPsi.internal().toHost(), yb = yPsi.boundary().toHost();
+    const std::vector<Vec3> gc = g.internal().toHost(), gb = g.boundary().toHost();
     for (label c = 0; c < nc; ++c) {
         const scalar mg = mag(gc[c]);
         out.cells[static_cast<std::size_t>(c)] = std::sqrt(magSqr(gc[c]) + scalar(2) * yc[c]) - mg;
@@ -1707,7 +1721,9 @@ namespace {
 // does not): the wave's face distances stay on wall patches (fixedValue),
 // coupled patches evaluate, and every other patch is zeroGradient, so it
 // takes the distance of its cell. The wall normals n likewise.
-void v2412WallDistBoundary(const ModelContext& mc, WallDistance& out) {
+// shared: the patches of the motion diffusivity's wall distance (the
+// fixedValue patches then), else the walls.
+void v2412WallDistBoundary(const ModelContext& mc, WallDistance& out, const std::vector<std::string>* shared) {
     const fv::FvContext& ctx = mc.U.context();
     fv::volScalarField yf(ctx, "y", scalar(0), "calculated");
     yf.setInternal(out.cells);
@@ -1719,7 +1735,9 @@ void v2412WallDistBoundary(const ModelContext& mc, WallDistance& out) {
     const PolyMesh& pm = mc.polyMesh;
     for (label pi = 0; pi < static_cast<label>(ps.size()); ++pi) {
         const auto& p = ps[static_cast<std::size_t>(pi)];
-        if (p.type == "empty" || isWallPatchType(p.type)) continue;
+        const bool listed =
+            shared ? std::find(shared->begin(), shared->end(), p.name) != shared->end() : isWallPatchType(p.type);
+        if (p.type == "empty" || listed) continue;
         const bool coupled = ctx.coupledPatch(pi);
         for (label f = 0; f < p.size; ++f) {
             const std::size_t i = static_cast<std::size_t>(p.start - nIn + f);
@@ -1729,6 +1747,43 @@ void v2412WallDistBoundary(const ModelContext& mc, WallDistance& out) {
                 out.boundaryNormals[i] = out.normals[c];
         }
     }
+}
+
+}  // namespace
+
+namespace {
+
+// The mesh with the motion diffusivity's patches as its walls (the other
+// walls plain patches), kept between moves (only its points change).
+const PolyMesh& sharedWallDistMesh(const PolyMesh& mesh, const std::vector<std::string>& patches) {
+    struct Kept {
+        const PolyMesh* from = nullptr;
+        PolyMesh mesh;
+    };
+    static thread_local Kept k;
+    const bool same = k.from == &mesh && k.mesh.nCells == mesh.nCells && k.mesh.owner == mesh.owner &&
+                      k.mesh.neighbour == mesh.neighbour && k.mesh.faceOffsets == mesh.faceOffsets &&
+                      k.mesh.faceVertices == mesh.faceVertices && k.mesh.patches.size() == mesh.patches.size() &&
+                      std::equal(mesh.patches.begin(), mesh.patches.end(), k.mesh.patches.begin(),
+                                 [&](const Patch& a, const Patch& b) {
+                                     const bool listed =
+                                         std::find(patches.begin(), patches.end(), a.name) != patches.end();
+                                     return a.name == b.name && a.start == b.start && a.size == b.size &&
+                                            (listed ? b.type == "wall" : b.type != "wall");
+                                 });
+    if (same) {
+        k.mesh.points = mesh.points;
+        return k.mesh;
+    }
+    k.from = &mesh;
+    k.mesh = mesh;
+    for (Patch& p : k.mesh.patches) {
+        if (std::find(patches.begin(), patches.end(), p.name) != patches.end())
+            p.type = "wall";
+        else if (isWallPatchType(p.type))
+            p.type = "patch";
+    }
+    return k.mesh;
 }
 
 }  // namespace
@@ -1752,18 +1807,27 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
         (model.rfind("kOmegaSST", 0) == 0 || model.rfind("SpalartAllmaras", 0) == 0 || model == "kkLOmega" ||
          model == "kL"))
         io::refuse("fvSchemes", model + " without a wallDist sub-dictionary (mandatory in OpenFOAM 13 and 14)");
+    // A moving mesh whose inverseDistance motion diffusivity made OpenFOAM's
+    // one wallDist object (v1912/v2412): the distance to its patches, by its
+    // dictionary (patchDist, method meshWave by default).
+    const std::vector<std::string>* shared = motionWallDistPatches(&mc.U.context().mesh());
+    const char* const distDict = shared ? "patchDist" : "wallDist";
     {
         const io::Dictionary* wd0 = mc.schemes.dict().findDict("wallDist");
         // OpenFOAM v1912/v2412 stop here (patchDistMethod reads `method`
         // without a default); Vela carries on with meshWave and says so.
-        if (!io::foundationDialect() && !io::foundationLegacy() && (!wd0 || !wd0->found("method")))
+        if (!shared && !io::foundationDialect() && !io::foundationLegacy() && (!wd0 || !wd0->found("method")))
             io::notices().approximated("system/fvSchemes", "wallDist/method",
                                        model +
                                            " needs the wall distance: OpenFOAM stops without wallDist { method "
                                            "meshWave; } in fvSchemes; VelaCFD uses meshWave");
     }
-    if (const io::Dictionary* wd = mc.schemes.dict().findDict("wallDist")) {
+    if (const io::Dictionary* wd = mc.schemes.dict().findDict(distDict)) {
         const std::string method = wd->getOrDefault<std::string>("method", "meshWave");
+        if (shared && method != "meshWave")
+            io::refuse(model, std::string("the motion diffusivity's wall distance (fvSchemes ") + distDict +
+                                  ") with method " + method + " (only meshWave is supported there)");
+        (void)wd->getOrDefault<label>("updateInterval", 1);
         const io::Dictionary* predictor = wd;
         if (method == "advectionDiffusion") {
             adCoeffs = &wd->subDict("advectionDiffusionCoeffs");
@@ -1832,7 +1896,7 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
         advectionDiffusionWallDistance(mc, *adCoeffs, out, false, false);
         return out;
     }
-    const PolyMesh& pm = mc.polyMesh;
+    const PolyMesh& pm = shared ? sharedWallDistMesh(mc.polyMesh, *shared) : mc.polyMesh;
     MeshGeometry pg;
     pg.cellCentres = geom.cellCentres;
     pg.cellVolumes = geom.cellVolumes;
@@ -1898,7 +1962,7 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
     if (adCoeffs)
         advectionDiffusionWallDistance(mc, *adCoeffs, out, withNormals, true);
     else if (io::v2412Dialect() && !io::foundationDialect())
-        v2412WallDistBoundary(mc, out);
+        v2412WallDistBoundary(mc, out, shared);
     // OpenFOAM 13 non-conformal couples: the FvMesh has boundary faces after
     // the PolyMesh's (the wave knows only the latter). They take the
     // distance of their original PolyMesh face (that face's cell for an
