@@ -1,0 +1,3 @@
+- v2412 decomposed runs: a face sample set keeps both processors' samples at a processor face, surface points shared by processors are merged, and `cuttingPlane` and `isoSurface` (topo) are no longer refused.
+- v2412 vtp surfaces carry the connectivity byte count and the 9-values-per-line ascii layout that v2412 writes.
+- A surface with no faces on any processor is not written in decomposed runs either (OpenFOAM 13 isoSurface at the start time).

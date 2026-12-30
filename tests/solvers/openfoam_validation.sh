@@ -2043,6 +2043,13 @@ fd -entry endTime -set 1.5e-5 "$c/system/controlDict"
 fd -entry writeInterval -set 3 "$c/system/controlDict"
 cases+=("movingConeBackward pimpleFoam velaPimple 1.5e-05 U p phi meshPhi cellMotionUx pointMotionUx")
 tolerance[movingConeBackward]=1e-8
+# The same with Gauss pointLinear gradients: the point interpolation
+# weights follow the moved points.
+c=$WORK/movingConePointLinear
+newCase "$WORK/movingCone" "$c"
+fd -entry gradSchemes/default -set "Gauss pointLinear" "$c/system/fvSchemes"
+cases+=("movingConePointLinear pimpleFoam velaPimple 0.0001 U p phi")
+tolerance[movingConePointLinear]=1e-8
 # moveDynamicMesh (the mesh motion alone, no flow) on the same case: the
 # motion solver's non-Final settings, meshPhi, the points. (Its must-fail
 # control scales the directional diffusivity.)

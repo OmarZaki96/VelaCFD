@@ -54,8 +54,8 @@ public:
     std::string type() const override { return coeffs_ ? "forceCoeffs" : rigidBody_ ? "rigidBodyForces" : "forces"; }
     void execute() override;
     bool supportsMeshChange() const override { return true; }
-    // OpenFOAM 13/14 rigidBodyForces writes a row at the start time.
-    bool foundationExecuteAtStart() const override { return rigidBody_; }
+    // OpenFOAM 13/14 forces write a row at the start time (forceCoeffs too).
+    bool foundationExecuteAtStart() const override { return true; }
     void releaseMesh() override;
     void attachMesh() override;
 
@@ -70,10 +70,14 @@ protected:
     void initialiseBins(const std::vector<Vec3>& porousCentres);
     label bin(const Vec3& d) const;
     void writeForces();
+    void writeForcesFoundation(const Vec3& fp, const Vec3& fv, const Vec3& fo, const Vec3& mp, const Vec3& mv,
+                               const Vec3& mo);
     void writeForces13();
+    void writeBinsFoundation();
     Vec3 currentCofR() const;
     void writeBins();
     void writeCoefficients();
+    void writeCoefficientsFoundation();
     io::FieldData vectorFieldData(const std::string& name, const std::vector<Vec3>& cells,
                                   const std::vector<Vec3>& faces, const io::DimensionSet& dims) const;
 
@@ -109,6 +113,7 @@ protected:
     void coefficients2412(Vec3 out[12]) const;
     scalar magUInf_ = 1, lRef_ = 1, Aref_ = 1;
     Vec3 dragDir_{}, liftDir_{}, sideDir_{};
+    Vec3 pitchAxis13_{};  // OpenFOAM 13/14 forceCoeffs: the pitchAxis entry
     Array<label> faces_;
     Array<scalar> sums_;  // device: force and moment sums, pressure then viscous
     Array<scalar> work_;  // device: per-face contributions, 12 per face
@@ -711,6 +716,11 @@ private:
         std::deque<std::pair<Array<Vec3>, Array<Vec3>>> windowV;      // exact: stored vector fields
     };
     void executeWindowExact(Item& it, double dt);
+    // OpenFOAM's fieldAverage::restart: every average starts again.
+    void restartAverages();
+    bool restartOnOutput_ = false, periodicRestart_ = false;
+    double restartPeriod_ = 0, restartTime_ = 1e300;
+    long long periodIndex_ = 1;
     bool resolve(Item& it);
     void readRestartFields(Item& it);
     void unregister(const Item& it) const;
@@ -1111,6 +1121,7 @@ private:
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     bool disabled_ = false;
     bool vtk_ = false;  // setFormat vtk (else raw)
+    bool csv_ = false;  // setFormat csv (v1912/v2412)
 };
 
 // interfaceHeight (OpenFOAM v2006+): along a line through each location in
@@ -1157,10 +1168,13 @@ private:
         std::string name, type, axis;
         Vec3 start{}, end{};
         label nPoints = 0;
+        std::vector<Vec3> points;  // points set
+        bool ordered = false;      // points: tracked from point to point (distances)
     };
     std::shared_ptr<io::Dictionary> setsDict_;
     std::vector<std::string> fields_;
     std::string interp_;
+    bool csv_ = false;  // setFormat csv: comma-separated, unaligned
     std::vector<Set> sets_;
 };
 
@@ -2095,6 +2109,22 @@ public:
     std::string type() const override { return "multiFieldValue"; }
     void execute() override {}
     void write() override;
+    // (the functions' own state and results, under their scoped names)
+    std::string stateEntry() const override {
+        std::string s;
+        for (const auto& f : functions_) {
+            const std::string e = f->stateEntry();
+            if (e.empty()) continue;
+            if (!s.empty()) s += "\n";
+            s += e;
+        }
+        return s;
+    }
+    std::string resultsEntry() const override {
+        std::string s;
+        for (const auto& f : functions_) s += f->resultsEntry();
+        return s;
+    }
 
 private:
     std::string operation_;
@@ -2572,8 +2602,14 @@ public:
     std::string type() const override { return "valueAverage"; }
     void execute() override;
     void write() override {}
+    // v1912/v2412: per field its totalTime (and an exact window's ages
+    // and values) in the state dictionary, the means among the results.
+    std::string stateEntry() const override;
+    std::string resultsEntry() const override;
 
 private:
+    void readRestart(const io::Dictionary& dict);
+    std::vector<bool> fieldSeen_;
     std::string source_;
     std::vector<std::string> fields_;
     std::vector<std::vector<double>> means_;

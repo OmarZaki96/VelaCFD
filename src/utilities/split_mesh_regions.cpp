@@ -18,8 +18,10 @@
 #include "vela/utilities/split_mesh_regions.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <stdexcept>
@@ -32,6 +34,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/utilities/foam_hash.hpp"
 
 namespace vela::utilities {
 
@@ -64,6 +67,24 @@ std::uint32_t hashWord(std::uint32_t k, std::uint32_t seed) {
 
 // Region pairs in OpenFOAM's iteration order of an edge hash table with
 // 128 buckets: by bucket, the latest inserted first within a bucket.
+// OpenFOAM 14's printTable: columns right-aligned to their widest entry,
+// two spaces apart, dashes under the heading.
+template <std::size_t N>
+void printTable(const std::vector<std::array<std::string, N>>& table) {
+    std::array<std::size_t, N> w{};
+    for (const auto& row : table)
+        for (std::size_t j = 0; j < N; ++j) w[j] = std::max(w[j], row[j].size());
+    for (std::size_t i = 0; i < table.size(); ++i) {
+        if (i == 1) {
+            for (std::size_t j = 0; j < N; ++j) std::cout << (j ? "  " : "") << std::string(w[j], '-');
+            std::cout << '\n';
+        }
+        for (std::size_t j = 0; j < N; ++j)
+            std::cout << (j ? "  " : "") << std::string(w[j] - table[i][j].size(), ' ') << table[i][j];
+        std::cout << '\n';
+    }
+}
+
 std::vector<std::pair<label, label>> hashOrder(const std::vector<std::pair<label, label>>& inserted) {
     constexpr std::uint32_t kBuckets = 128;
     if (inserted.size() > kBuckets)
@@ -95,6 +116,15 @@ void writeLabels(const fs::path& path, const std::string& location, const std::v
 }
 
 }  // namespace
+
+namespace {
+bool& privateAddressing() {
+    static bool on = false;
+    return on;
+}
+}  // namespace
+
+void setSplitMeshRegionsPrivateAddressing(bool on) { privateAddressing() = on; }
 
 int runSplitMeshRegions(const std::vector<std::string>& argv) {
     std::string caseDir = ".";
@@ -146,8 +176,8 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
         }
         if (!cellZones && !cellZonesOnly)
             io::refuse("splitMeshRegions", "regions other than cell zones (-cellZones, -cellZonesOnly)");
-        // (OpenFOAM 13 overwrites unless -noOverwrite.)
-        if (io::isFoundationCase(caseDir)) overwrite = !noOverwrite;
+        // (OpenFOAM 13 overwrites unless -noOverwrite: set below, after the
+        // deprecated -overwrite note.)
         if (noOverwrite && !io::isFoundationCase(caseDir))
             io::refuse("splitMeshRegions", "-noOverwrite is not an option of this OpenFOAM version");
 
@@ -181,6 +211,9 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
         // OpenFOAM v2412: the full log (interface patches, the steps of
         // every region).
         const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
+        // OpenFOAM 14: tables of regions and interfaces, every step named.
+        const bool of14log = io::foundationVersion() >= 14;
+        if (of14log) std::cout << "Creating single patch per inter-region interface\n\n";
         if (esi2412) {
             std::cout << "Creating single patch per inter-region interface.\n\n";
             if (cellZonesOnly)
@@ -328,7 +361,18 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
                                                              ? defaultRegionName
                                                              : defaultRegionName + std::to_string(k++);
         }
-        std::cout << "\nNumber of regions:" << nRegions << "\n\n";
+        if (!of14log) std::cout << "\nNumber of regions:" << nRegions << "\n\n";
+        if (of14log) {
+            std::vector<std::array<std::string, 3>> table{{"Region", "nCells", "cellZone"}};
+            for (label r = 0; r < nRegions; ++r) {
+                const label z = regionZone[static_cast<std::size_t>(r)];
+                table.push_back({names[static_cast<std::size_t>(r)],
+                                 std::to_string(regionCells[static_cast<std::size_t>(r)]),
+                                 z >= 0 ? extras.cellZones[static_cast<std::size_t>(z)].name : std::string("<none>")});
+            }
+            printTable(table);
+            std::cout << "\n";
+        }
 
         // Region of every cell.
         writeLabels(root / "constant" / "cellToRegion", "constant", region, wo);
@@ -359,14 +403,19 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
             }
             fs::create_directories(root / start.name);
             io::writeField((root / start.name / "cellToRegion").string(), f, start.name, wo);
+            if (of14log)
+                std::cout << "Writing region index per cell as a labelList to \"constant/cellToRegion\"\n\n"
+                             "Writing region index per cell as a volScalarField::Internal to \""
+                          << start.name << "/cellToRegion\"\n\n";
             if (esi2412)
                 std::cout << "Writing region per cell as volScalarField to \"" << casePath << "/" << start.name
                           << "/cellToRegion\"\n\n";
         }
-        std::cout << "Region\tCells\n------\t-----\n";
-        for (label r = 0; r < nRegions; ++r) std::cout << r << '\t' << regionCells[static_cast<std::size_t>(r)] << '\n';
-        std::cout << "\nRegion\tZone\tName\n------\t----\t----\n";
-        for (label r = 0; r < nRegions; ++r) {
+        if (!of14log) std::cout << "Region\tCells\n------\t-----\n";
+        for (label r = 0; r < nRegions && !of14log; ++r)
+            std::cout << r << '\t' << regionCells[static_cast<std::size_t>(r)] << '\n';
+        if (!of14log) std::cout << "\nRegion\tZone\tName\n------\t----\t----\n";
+        for (label r = 0; r < nRegions && !of14log; ++r) {
             const label z = regionZone[static_cast<std::size_t>(r)];
             // (v2412: the region's zones as a list.)
             if (esi2412)
@@ -388,12 +437,23 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
         }
         const auto interfaces = hashOrder(inserted);
         std::map<std::pair<label, label>, label> interfaceIndex;
-        std::cout << "\nSizes of interfaces between regions:\n\nInterface\tRegion\tRegion\tFaces\n"
-                     "---------\t------\t------\t-----\n";
+        if (!of14log)
+            std::cout << "\nSizes of interfaces between regions:\n\nInterface\tRegion\tRegion\tFaces\n"
+                         "---------\t------\t------\t-----\n";
+        std::vector<std::array<std::string, 4>> itable{{"Interface", "Owner Region", "Neighbour Region", "nFaces"}};
         for (std::size_t i = 0; i < interfaces.size(); ++i) {
             interfaceIndex[interfaces[i]] = static_cast<label>(i);
-            std::cout << i << "\t\t" << interfaces[i].first << '\t' << interfaces[i].second << '\t'
-                      << faceCount[interfaces[i]] << '\n';
+            const std::string& a = names[static_cast<std::size_t>(interfaces[i].first)];
+            const std::string& b = names[static_cast<std::size_t>(interfaces[i].second)];
+            if (of14log)
+                itable.push_back({a + "_to_" + b, a, b, std::to_string(faceCount[interfaces[i]])});
+            else
+                std::cout << i << "\t\t" << interfaces[i].first << '\t' << interfaces[i].second << '\t'
+                          << faceCount[interfaces[i]] << '\n';
+        }
+        if (of14log && !interfaces.empty()) {
+            printTable(itable);
+            std::cout << "\n";
         }
 
         // Fields of the start time.
@@ -439,6 +499,43 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
                 std::cout << "For interface between region " << a << " and " << b << " added patches\n    " << at
                           << '\t' << a << "_to_" << b << "\n    " << at + 1 << '\t' << b << "_to_" << a << '\n';
             }
+        } else if (of14log) {
+            // ReadFields: per class, the names in the order of a table the
+            // size of the time directory's object list (lookupClass).
+            // (The object list is filled in directory (readdir) order.)
+            std::size_t nObjects = 0;
+            FoamHashOrder all(128);
+            {
+                const std::map<std::string, std::string> known = fieldsIn(tdir);
+                std::error_code ec;
+                for (const auto& e : fs::directory_iterator(tdir, ec)) {
+                    const std::string n = e.path().filename().string();
+                    if (!e.is_regular_file(ec)) continue;
+                    // (every object with a header counts towards the size)
+                    if (!known.count(n)) {
+                        std::ifstream in(e.path());
+                        std::string head(512, '\0');
+                        in.read(head.data(), static_cast<std::streamsize>(head.size()));
+                        if (head.find("FoamFile") != std::string::npos) ++nObjects;
+                        continue;
+                    }
+                    ++nObjects;
+                    all.insert(n);
+                }
+            }
+            std::map<std::string, std::string> clsOf;
+            for (const auto& [name, f] : fields) clsOf[name] = f.className;
+            std::cout << "Reading geometric fields\n";
+            for (const char* cls : kVolClasses) {
+                FoamHashOrder ofClass(nObjects);
+                for (const std::string& n : all.keys())
+                    if (clsOf.count(n) && clsOf[n] == cls) ofClass.insert(n);
+                for (const std::string& n : ofClass.keys()) {
+                    std::cout << "    Reading " << cls << ' ' << n << '\n';
+                    fieldOrder.push_back(n);
+                }
+            }
+            std::cout << "\n" << (interfaces.empty() ? "No interfaces to add\n\n" : "Adding interface patches\n\n");
         } else {
             for (const auto& [name, f] : fields) fieldOrder.push_back(name);
         }
@@ -446,7 +543,10 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
         const std::size_t nOrigPatches = mesh.patches.size();
         for (label r = 0; r < nRegions; ++r) {
             const std::string& rname = names[static_cast<std::size_t>(r)];
-            std::cout << "\nRegion " << r << "\n-------- \nCreating mesh for region " << r << ' ' << rname << '\n';
+            if (of14log)
+                std::cout << "Creating mesh for region '" << rname << "':\n    Mapping fields\n";
+            else
+                std::cout << "\nRegion " << r << "\n-------- \nCreating mesh for region " << r << ' ' << rname << '\n';
             if (esi2412) {
                 // (fvMeshTools::createDummyFvMeshFiles, verbose.)
                 for (const char* f : {"fvSchemes", "fvSolution"})
@@ -552,6 +652,8 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
             std::vector<label> faceAddr, boundaryAddr;
             for (const SubsetFace& nf : sub.faces) faceAddr.push_back(nf.flip ? -(nf.orig + 1) : nf.orig + 1);
             for (const SubsetPatch& sp : sub.patches) boundaryAddr.push_back(sp.orig);
+            if (of14 && privateAddressing())
+                writeLabels(meshDir / ".velaCellRegionAddressing", location, sub.cellMap, wo);
             if (!of14) {
                 writeLabels(meshDir / "faceRegionAddressing", location, faceAddr, wo);
                 writeLabels(meshDir / "cellRegionAddressing", location, sub.cellMap, wo);
@@ -583,7 +685,10 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
             for (const std::string& name : fieldOrder) {
                 const io::FieldData& f =
                     std::find_if(fields.begin(), fields.end(), [&](const auto& x) { return x.first == name; })->second;
-                std::cout << "Mapping field " << name << '\n';
+                if (of14log)
+                    std::cout << "        Mapping " << f.className << ' ' << name << '\n';
+                else
+                    std::cout << "Mapping field " << name << '\n';
                 io::FieldData o = subsetField(f, mesh, sub, (tdir / name).string(), wo, "splitMeshRegions", true);
                 // OpenFOAM 13 adds the interface patches to the whole mesh
                 // first (fvMesh::addPatch: extrapolatedCalculated), then
@@ -596,6 +701,7 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
                         }
                 io::writeField((fdir / name).string(), o, out.name + "/" + rname, wo);
             }
+            if (of14log) std::cout << "    Deleting empty patches\n    Writing new mesh\n\n";
             if (esi2412) {
                 std::cout << "Deleting empty patches\nWriting new mesh\nWriting addressing to base mesh\n";
                 for (const char* k : {"point", "face", "cell", "boundary"})
@@ -604,7 +710,7 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
                               << " back to base mesh.\n";
             }
         }
-        std::cout << (esi2412 ? "End\n\n" : "\nEnd\n\n");
+        std::cout << (esi2412 || of14log ? "End\n\n" : "\nEnd\n\n");
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela splitMeshRegions):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

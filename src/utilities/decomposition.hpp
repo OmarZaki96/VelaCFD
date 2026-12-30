@@ -24,6 +24,16 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
                                   const MeshGeometry& geo, int nProcs, std::string& methodName, bool parallel = false,
                                   const io::MeshExtras* extras = nullptr, const std::string& region = "");
 
+// The levels of a multiLevel decomposeParDict (multiLevelCoeffs, its
+// sub-dictionaries in order): each level's dictionary, method and domains.
+// simple and hierarchical levels are split; others are refused.
+struct MultiLevelLevel {
+    const io::Dictionary* dict = nullptr;
+    std::string method;
+    label nDomains = 0;
+};
+std::vector<MultiLevelLevel> multiLevelLevels(const io::Dictionary& dict);
+
 // Where a face of a processor mesh comes from.
 struct ProcFace {
     label orig = -1;       // face of the undecomposed mesh

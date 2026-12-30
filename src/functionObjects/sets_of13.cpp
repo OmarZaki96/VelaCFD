@@ -204,7 +204,7 @@ std::pair<bool, double> toFace(const lg::TrackMeshView& m, Particle& p, const Ve
     }
     if (!stuckLog) refuse("particle tracking along a set stalled (OpenFOAM 13 warns and abandons the track)");
     const Vec3 x = lg::position(m, p.s);
-    *stuckLog << "--> FOAM Warning : \n    Track got stuck at (" << x.x << ' ' << x.y << ' ' << x.z << ")\n";
+    *stuckLog << io::foamWarningHead() << "\n    Track got stuck at (" << x.x << ' ' << x.y << ' ' << x.z << ")\n";
     p.stepFraction += f * fraction;
     p.behind = 0;
     p.nBehind = 0;
@@ -533,36 +533,6 @@ void move(const SetTrack& td, SetParticle& sp) {
     }
 }
 
-// points::calcSamples (ordered): track from point to point.
-void pointSamples(const SampleMesh& sm, const std::vector<Vec3>& pts, Samples& out) {
-    label segi = 0;
-    std::size_t pointi = 0, pointi0 = static_cast<std::size_t>(-1);
-    double distance = 0;
-    while (pointi < pts.size()) {
-        if (pointi0 != static_cast<std::size_t>(-1)) {
-            for (std::size_t j = pointi0; j < pointi; ++j) distance += mag(pts[j + 1] - pts[j]);
-        }
-        pointi0 = pointi;
-        const label cell = sm.findCell(pts[pointi]);
-        if (cell == -1) {
-            ++pointi;
-            continue;
-        }
-        SetTrack td{sm, pts, true, false, false, out};
-        SetParticle sp;
-        sp.p = makeParticle(sm.v, *sm.tm, pts[pointi], cell);
-        sp.seti = pointi;
-        sp.setF = 1;
-        sp.distance = distance;
-        const std::size_t n0 = out.x.size();
-        store(td, sp);
-        move(td, sp);
-        out.seg.resize(out.x.size(), segi);
-        ++segi;
-        pointi += out.x.size() - n0;
-    }
-}
-
 // Cloud::move for the one particle of a set track: moved on the processor
 // holding it, passed across processor patches (prepareForParallelTransfer:
 // the face within its patch; correctAfterParallelTransfer: that face of the
@@ -615,6 +585,53 @@ void cloudMove(const SetTrack& td, const std::vector<parallel::ProcessorPatch>& 
             lg::reflect(st);
             have = true;
         }
+    }
+}
+
+// points::calcSamples (ordered): track from point to point. Decomposed (pp:
+// the processor patches): the lowest processor holding a point starts the
+// track, which is carried across processors; each processor keeps the
+// samples it made, and the next point follows the global sample count.
+void pointSamples(const SampleMesh& sm, const std::vector<Vec3>& pts, Samples& out,
+                  const std::vector<parallel::ProcessorPatch>& pp, bool par) {
+    const int me = par ? parallel::myRank() : 0;
+    label segi = 0;
+    std::size_t pointi = 0, pointi0 = static_cast<std::size_t>(-1);
+    long long samplei = 0;
+    double distance = 0;
+    while (pointi < pts.size()) {
+        if (pointi0 != static_cast<std::size_t>(-1)) {
+            for (std::size_t j = pointi0; j < pointi; ++j) distance += mag(pts[j + 1] - pts[j]);
+        }
+        pointi0 = pointi;
+        const label myCell = sm.findCell(pts[pointi]);
+        int owner = myCell == -1 ? std::numeric_limits<int>::max() : me;
+        if (par)
+            for (long long o : parallel::allGather(static_cast<long long>(owner)))
+                owner = std::min(owner, static_cast<int>(o));
+        if (owner == std::numeric_limits<int>::max()) {
+            ++pointi;
+            continue;
+        }
+        SetTrack td{sm, pts, true, false, false, out};
+        SetParticle sp;
+        bool have = owner == me;
+        if (have) {
+            sp.p = makeParticle(sm.v, *sm.tm, pts[pointi], myCell);
+            sp.seti = pointi;
+            sp.setF = 1;
+            sp.distance = distance;
+            store(td, sp);
+        }
+        if (par)
+            cloudMove(td, pp, sp, have);
+        else
+            move(td, sp);
+        out.seg.resize(out.x.size(), segi);
+        ++segi;
+        const long long samplei0 = samplei;
+        samplei = par ? parallel::sum(static_cast<long long>(out.x.size())) : static_cast<long long>(out.x.size());
+        pointi += static_cast<std::size_t>(samplei - samplei0);
     }
 }
 
@@ -1598,9 +1615,17 @@ SetsOF13::SetsOF13(Host& host, std::string name, const io::Dictionary& dict)
     interp_ = dict.get<std::string>("interpolationScheme");
     if (interp_ != "cell" && interp_ != "cellPoint" && interp_ != "cellPointFace")
         refuse("interpolationScheme " + interp_ + " (cell, cellPoint and cellPointFace are implemented)");
-    if (interp_ == "cellPointFace" && parallel::nRanks() > 1) refuse("cellPointFace sets in decomposed runs");
     const std::string format = dict.get<std::string>("setFormat");
-    if (format != "raw") refuse("setFormat " + format + " (raw is implemented)");
+    if (format != "raw" && format != "csv") refuse("setFormat " + format + " (raw and csv are implemented)");
+    csv_ = format == "csv";
+    if (csv_) {
+        // OpenFOAM 13 formatOptions { csv { separator ...; } }: only the
+        // default comma.
+        const io::Dictionary* fo = dict.findDict("formatOptions");
+        const io::Dictionary* cd = fo ? fo->findDict("csv") : nullptr;
+        if (cd && cd->found("separator") && cd->get<std::string>("separator").substr(0, 1) != ",")
+            refuse("csv separator other than a comma");
+    }
     for (const char* k : {"writeFormat", "writeCompression"})
         if (dict.found(k)) refuse(std::string(k) + " for sets");
     const io::Entry* se = dict.findEntry("sets");
@@ -1629,9 +1654,17 @@ SetsOF13::SetsOF13(Host& host, std::string name, const io::Dictionary& dict)
             throw std::runtime_error(d.path() + ": axis " + s.axis);
         if (s.type == "uniform" || s.type == "face" || s.type == "midPoint" || s.type == "midPointAndFace")
             refuse("set type " + s.type + " (OpenFOAM 13 renamed it and stops)");
-        if (s.type != "lineUniform" && s.type != "lineFace" && s.type != "lineCell" && s.type != "lineCellFace")
-            refuse("set type " + s.type + " (lineUniform, lineFace, lineCell and lineCellFace are implemented)");
+        if (s.type != "lineUniform" && s.type != "lineFace" && s.type != "lineCell" && s.type != "lineCellFace" &&
+            s.type != "points")
+            refuse("set type " + s.type +
+                   " (lineUniform, lineFace, lineCell, lineCellFace and points are implemented)");
         if (d.found(s.type + "Coeffs")) refuse("set " + s.name + ": " + s.type + "Coeffs");
+        if (s.type == "points") {
+            s.points = d.get<std::vector<Vec3>>("points");
+            s.ordered = d.get<bool>("ordered");
+            sets_.push_back(std::move(s));
+            continue;
+        }
         s.start = d.get<Vec3>("start");
         s.end = d.get<Vec3>("end");
         if (s.type == "lineUniform") s.nPoints = d.get<label>("nPoints");
@@ -1679,6 +1712,8 @@ void SetsOF13::write() {
         shared = std::make_unique<parallel::SharedPoints>(
             host_.polyMesh(), parallel::processorPatches(host_.polyMesh(), host_.caseRef().meshExtras()));
     if (interp_ == "cellPoint" || cpf) cp = std::make_unique<PointInterp13>(sm, shared.get());
+    label nProcFaces = 0;
+    for (const auto& q : procPatches) nProcFaces += q.size;
     // cellPointFace: face values by linear interpolation with OpenFOAM 13's
     // weights (surfaceInterpolation::makeWeights), boundary values on the
     // boundary faces.
@@ -1745,6 +1780,20 @@ void SetsOF13::write() {
                 const std::vector<scalar> pb = polyBoundary(field, bnd[c]);
                 for (std::size_t k = 0; k < pb.size(); ++k)
                     fv[static_cast<std::size_t>(pm.nInternalFaces()) + k] = pb[k];
+                // Processor faces: OpenFOAM 13's processor patch value is
+                // the neighbouring processor's cell value across the face
+                // (processorFvPatchField::evaluate).
+                if (!procPatches.empty()) {
+                    std::vector<Vec3> own(static_cast<std::size_t>(nProcFaces), Vec3{});
+                    for (const auto& q : procPatches)
+                        for (label k = 0; k < q.size; ++k)
+                            own[static_cast<std::size_t>(q.ghostStart + k)].x =
+                                cells[c][static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(q.start + k)])];
+                    const std::vector<Vec3> nbr = parallel::exchangeFaceVectors(procPatches, own);
+                    for (const auto& q : procPatches)
+                        for (label k = 0; k < q.size; ++k)
+                            fv[static_cast<std::size_t>(q.start + k)] = nbr[static_cast<std::size_t>(q.ghostStart + k)].x;
+                }
                 f.faces.push_back(std::move(fv));
             }
         }
@@ -1801,7 +1850,7 @@ void SetsOF13::write() {
         } else if (reg.tensorField(n)) {
             refuse("tensor field " + n + " in sets");
         } else {
-            host_.log() << "--> FOAM Warning :     functionObjects::sets " << name_ << " cannot find required object "
+            host_.log() << io::foamWarningHead() << "    functionObjects::sets " << name_ << " cannot find required object "
                         << n << "\n";
             continue;
         }
@@ -1816,8 +1865,23 @@ void SetsOF13::write() {
                 const double t = static_cast<double>(i) / static_cast<double>(s.nPoints - 1);
                 pts.push_back(static_cast<scalar>(1 - t) * s.start + static_cast<scalar>(t) * s.end);
             }
-            pointSamples(sm, pts, smp);
+            pointSamples(sm, pts, smp, procPatches, par);
             for (std::size_t i = 0; i < smp.x.size(); ++i) smp.dist[i] = mag(smp.x[i] - s.start);
+        } else if (s.type == "points" && s.ordered) {
+            // Tracked from point to point: distances along the points.
+            pointSamples(sm, s.points, smp, procPatches, par);
+        } else if (s.type == "points") {
+            // Unordered: every point found in a cell, its index the segment;
+            // no distances.
+            for (std::size_t i = 0; i < s.points.size(); ++i) {
+                const label c = sm.findCell(s.points[i]);
+                if (c == -1) continue;
+                smp.x.push_back(s.points[i]);
+                smp.seg.push_back(static_cast<label>(i));
+                smp.cell.push_back(c);
+                smp.face.push_back(-1);
+                smp.dist.push_back(0);  // (gathered by segment, then distance)
+            }
         } else {
             lineSamples(sm, s.start, s.end, s.type != "lineCell", s.type != "lineFace", smp, procPatches);
         }
@@ -1910,13 +1974,47 @@ void SetsOF13::write() {
         // Header.
         std::vector<std::string> names;
         // (axis default: the distance and the position.)
-        const bool scalarAxis = s.axis != "xyz";
+        const bool hasDist = !(s.type == "points" && !s.ordered);
+        const bool scalarAxis = s.axis == "x" || s.axis == "y" || s.axis == "z" ||
+                                ((s.axis == "distance" || s.axis == "default") && hasDist);
         const bool pointAxis = s.axis == "xyz" || s.axis == "default";
         if (scalarAxis) names.push_back(s.axis == "default" ? "distance" : s.axis);
         if (pointAxis) names.insert(names.end(), {"x", "y", "z"});
         for (const Field& f : fields)
             for (const auto& c : f.cmpts) names.push_back(c.empty() ? f.name : f.name + "_" + c);
-        std::ofstream os(dir / (s.name + ".xy"));
+        std::ofstream os(dir / (s.name + (csv_ ? ".csv" : ".xy")));
+        if (csv_) {
+            // csv: unaligned names and values joined by commas, segments not
+            // separated.
+            for (std::size_t i = 0; i < names.size(); ++i) os << (i > 0 ? "," : "") << names[i];
+            os << "\n" << std::setprecision(P);
+            for (std::size_t i = 0; i < n; ++i) {
+                if (i > 0) os << "\n";
+                bool first = true;
+                auto put = [&](double v) {
+                    if (!first) os << ',';
+                    os << v;
+                    first = false;
+                };
+                if (s.axis == "x") {
+                    put(smp.x[i].x);
+                } else if (s.axis == "y") {
+                    put(smp.x[i].y);
+                } else if (s.axis == "z") {
+                    put(smp.x[i].z);
+                } else if (scalarAxis) {
+                    put(smp.dist[i]);
+                }
+                if (pointAxis) {
+                    put(smp.x[i].x);
+                    put(smp.x[i].y);
+                    put(smp.x[i].z);
+                }
+                for (const auto& c : cols) put(c[i]);
+            }
+            os << "\n";
+            continue;
+        }
         os << "# ";
         for (std::size_t i = 0; i < names.size(); ++i) {
             if (i > 0) os << ' ';
@@ -2462,7 +2560,7 @@ void StreamlinesOF13::write() {
         if (!getField(n, f)) {
             if (reg.symmTensorField(n) || reg.tensorField(n))
                 io::refuse("streamlines", "tensor field " + n + " along streamlines");
-            host_.log() << "--> FOAM Warning :     functionObjects::streamlines " << name_
+            host_.log() << io::foamWarningHead() << "    functionObjects::streamlines " << name_
                         << " cannot find required object " << n << "\n";
             continue;
         }
@@ -2491,7 +2589,7 @@ void StreamlinesOF13::write() {
     if (boundaryRandom_) {
         // OpenFOAM 13 warns when it first seeds.
         for (const std::string& n : missingSeedPatches_)
-            host_.log() << "--> FOAM Warning : \n    From function Foam::labelHashSet "
+            host_.log() << io::foamWarningHead() << "\n    From function Foam::labelHashSet "
                            "Foam::polyBoundaryMesh::patchSet(const Foam::UList<Foam::wordRe>&, bool, bool) const\n"
                            "    in file meshes/polyMesh/polyBoundaryMesh/polyBoundaryMesh.C at line 814\n"
                            "    Cannot find any patch "
@@ -2504,7 +2602,7 @@ void StreamlinesOF13::write() {
             const double t = static_cast<double>(i) / static_cast<double>(nPoints_ - 1);
             pts.push_back(static_cast<scalar>(1 - t) * start_ + static_cast<scalar>(t) * end_);
         }
-        pointSamples(sm, pts, seeds);
+        pointSamples(sm, pts, seeds, {}, false);
     }
     // The tracks are numbered over the processors' seeds in rank order.
     std::vector<std::size_t> order(seeds.x.size());

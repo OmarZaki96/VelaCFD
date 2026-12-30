@@ -350,6 +350,14 @@ makePar() {  # source-case dir
     } > "$c/constant/cellDecomposition"
 }
 makePar "$WORK/porousDisc" "$WORK/porousDiscPar"
+# isoSloshPar: isoSlosh on 4 processors (simple 2 x 2), against isoSlosh's
+# serial reference: the interface crosses the processor patches, and the
+# bounding passes must stop on every processor together (v2412's gMax/gMin).
+rm -rf "${WORK:?}/isoSloshPar"; mkdir -p "$WORK/isoSloshPar"
+cp -r "$WORK/isoSlosh/0" "$WORK/isoSlosh/constant" "$WORK/isoSlosh/system" "$WORK/isoSloshPar/"
+{ header dictionary decomposeParDict
+  echo 'numberOfSubdomains 4; method simple; coeffs { n (2 2 1); }'
+} > "$WORK/isoSloshPar/system/decomposeParDict"
 MPIRUN=${MPIRUN:-mpirun --oversubscribe}
 
 fieldsOf() {  # scheme writeFields
@@ -414,6 +422,15 @@ if velaPar "$WORK/porousDiscPar"; then
     compare porousDiscPar "$WORK/porousDiscPar/0.008" "$REF/porousDiscPar" $(fieldsOf plicRDF false) || fail=1
 else
     fail=1
+fi
+# shellcheck disable=SC2046
+# (A hang, the passes disagreeing between processors, ends at the timeout.)
+if (cd "$WORK/isoSloshPar" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+    timeout 600 $MPIRUN -np 4 "$BUILD/vela" -strict -parallel > log.vela 2>&1 &&
+    "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1); then
+    compare isoSloshPar "$WORK/isoSloshPar/0.004" "$REF/isoSlosh" $(fieldsOf isoAlpha true) || fail=1
+else
+    echo "isoSloshPar: decomposed vela failed or hung"; fail=1
 fi
 ctl=$WORK/porousDiscPar_control
 makePar "$WORK/porousDisc" "$ctl"

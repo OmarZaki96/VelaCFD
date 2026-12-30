@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <iostream>
 #include <map>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -54,8 +55,70 @@ std::string perProcessorCaseName(const std::string& caseDir) {
     return p.filename().string();
 }
 
+namespace {
+
+// Set while process 0 runs every processor for a summed report.
+bool& summing() {
+    static bool s = false;
+    return s;
+}
+
+// Processor 0's log with the numbers after "size " added up over the
+// processors' logs, when the logs differ in nothing else (else empty).
+std::string sumSizeLogs(const std::vector<std::string>& logs) {
+    std::vector<std::vector<std::string>> lines(logs.size());
+    for (std::size_t p = 0; p < logs.size(); ++p) {
+        std::istringstream in(logs[p]);
+        for (std::string l; std::getline(in, l);) lines[p].push_back(l);
+        if (lines[p].size() != lines[0].size()) return {};
+    }
+    static const std::regex num(R"(\d+)");
+    std::string out;
+    for (std::size_t i = 0; i < lines[0].size(); ++i) {
+        const std::string& l0 = lines[0][i];
+        std::string line;
+        std::vector<std::string> nonNum0;
+        std::vector<std::sregex_iterator> its;
+        for (const auto& lp : lines) its.emplace_back(lp[i].begin(), lp[i].end(), num);
+        // Same text around the numbers on every processor.
+        const std::string text0 = std::regex_replace(l0, num, "#");
+        for (const auto& lp : lines)
+            if (std::regex_replace(lp[i], num, "#") != text0) return {};
+        std::size_t last = 0;
+        for (auto it = std::sregex_iterator(l0.begin(), l0.end(), num); it != std::sregex_iterator(); ++it) {
+            const std::size_t pos = static_cast<std::size_t>(it->position());
+            line += l0.substr(last, pos - last);
+            // ("size N", v2412's "size:N", "with N faces/cells/points")
+            const std::string after = l0.substr(pos + static_cast<std::size_t>(it->length()));
+            const bool isSize = (pos >= 5 && (l0.compare(pos - 5, 5, "size ") == 0 ||
+                                              l0.compare(pos - 5, 5, "size:") == 0)) ||
+                                (pos >= 5 && l0.compare(pos - 5, 5, "with ") == 0 &&
+                                 (after.rfind(" faces", 0) == 0 || after.rfind(" cells", 0) == 0 ||
+                                  after.rfind(" points", 0) == 0)) ||
+                                (pos >= 5 && l0.compare(pos - 5, 5, "Read ") == 0 && after.rfind(" faces", 0) == 0);
+            long long sum = 0;
+            bool equal = true;
+            for (std::size_t p = 0; p < lines.size(); ++p) {
+                const std::string v = (*its[p]).str();
+                sum += std::stoll(v);
+                equal = equal && v == it->str();
+                ++its[p];
+            }
+            // (a processor directory's number: processor 0's is shown)
+            const bool procDir = pos >= 9 && l0.compare(pos - 9, 9, "processor") == 0;
+            if (!isSize && !equal && !procDir) return {};
+            line += isSize ? std::to_string(sum) : it->str();
+            last = pos + static_cast<std::size_t>(it->length());
+        }
+        out += line + l0.substr(last) + "\n";
+    }
+    return out;
+}
+
+}  // namespace
+
 int runPerProcessor(const std::string& tool, const std::vector<std::string>& args,
-                    const std::function<int(const std::vector<std::string>&)>& run) {
+                    const std::function<int(const std::vector<std::string>&)>& run, bool sumSizes) {
     std::string caseDir = ".";
     std::vector<std::string> serial;
     for (std::size_t i = 0; i < args.size(); ++i) {
@@ -75,9 +138,57 @@ int runPerProcessor(const std::string& tool, const std::vector<std::string>& arg
     if (io::fileHandler::hasCollated(root.string())) io::refuse(tool, "-parallel with collated processor data");
     int nProcs = 0;
     while (fs::is_directory(root / ("processor" + std::to_string(nProcs)))) ++nProcs;
+    static int sequentialRank = -1;
+    if (sumSizes && sequentialRank < 0 && nProcs > 1) {
+        // Process 0 does every processor, each log kept, then prints them
+        // as one (the other processes have nothing to do).
+        if (launcherRank() != 0) return 0;
+        if (launcherSize() != 1 && launcherSize() != nProcs)
+            throw std::runtime_error("-parallel: " + std::to_string(launcherSize()) + " processes for " +
+                                     std::to_string(nProcs) + " processor directories");
+        std::vector<std::string> logs;
+        int rc = 0;
+        summing() = true;
+        try {
+            for (int r = 0; r < nProcs; ++r) {
+                sequentialRank = r;
+                std::ostringstream log;
+                std::streambuf* old = std::cout.rdbuf(log.rdbuf());
+                int rr = 0;
+                try {
+                    rr = runPerProcessor(tool, args, run, false);
+                } catch (...) {
+                    std::cout.rdbuf(old);
+                    throw;
+                }
+                std::cout.rdbuf(old);
+                // (the scratch case is the processor's directory to the user)
+                std::string text = log.str();
+                const std::string scratch = (root / (".vela" + tool + "Proc" + std::to_string(r))).string(),
+                                  shown = (root / ("processor" + std::to_string(r))).string();
+                for (std::size_t at; (at = text.find(scratch)) != std::string::npos;)
+                    text.replace(at, scratch.size(), shown);
+                logs.push_back(text);
+                if (rc == 0) rc = rr;
+            }
+        } catch (...) {
+            sequentialRank = -1;
+            summing() = false;
+            throw;
+        }
+        sequentialRank = -1;
+        summing() = false;
+        const std::string summed = sumSizeLogs(logs);
+        std::cout << (summed.empty() ? logs.front() : summed) << "Finalising parallel run\n";
+        if (summed.empty())
+            io::notices().approximated((root / "system").string(), "-parallel",
+                                       tool + " ran on each processor mesh on its own and the processors' reports "
+                                              "differ in more than set sizes; the report above is processor 0's");
+        io::notices().print(std::cerr, false);
+        return rc;
+    }
     // Without an MPI launcher the one process does every processor in turn
     // (the report is processor 0's).
-    static int sequentialRank = -1;
     if (sequentialRank < 0 && launcherSize() == 1 && nProcs > 1) {
         int rc = 0;
         for (int r = 0; r < nProcs; ++r) {
@@ -139,7 +250,7 @@ int runPerProcessor(const std::string& tool, const std::vector<std::string>& arg
     } nameGuard(root.filename().string() + "processor" + std::to_string(rank));
     std::streambuf* old = nullptr;
     static std::ostream null(nullptr);
-    if (rank != 0) old = std::cout.rdbuf(null.rdbuf());
+    if (rank != 0 && !summing()) old = std::cout.rdbuf(null.rdbuf());
     int rc = 0;
     try {
         rc = run(sargs);
@@ -163,9 +274,11 @@ int runPerProcessor(const std::string& tool, const std::vector<std::string>& arg
         fs::rename(e.path(), proc / "constant" / n);
     }
     fs::remove_all(work);
-    if (rank == 0) {
+    if (rank == 0 && !summing()) {
         std::cout << "Finalising parallel run\n";
-        io::notices().approximated((root / "system").string(), "-parallel",
+        // (createZones reports no counts: its log is every processor's.)
+        if (tool != "createZones")
+            io::notices().approximated((root / "system").string(), "-parallel",
                                    tool +
                                        " ran on each processor mesh on its own; the report above is "
                                        "processor 0's (OpenFOAM reports the totals of all processors)");
@@ -234,6 +347,81 @@ std::map<fs::path, fs::file_time_type> meshDirs(const fs::path& c) {
 }  // namespace
 
 namespace {
+
+// The mesh files of `dir` (decomposed or copied from a case's constant
+// directory) moved to `rel` (<instance>/[<region>/]polyMesh): their header
+// location is `rel`'s, as the utility writing there gives them.
+void fixMeshLocation(const fs::path& dir, const fs::path& rel) {
+    if (*rel.begin() == "constant") return;
+    const fs::path from = fs::path("constant") / rel.lexically_relative(*rel.begin());
+    // (also the sets directory's: <mesh>/sets)
+    const std::string a = "location    \"" + from.generic_string(), b = "location    \"" + rel.generic_string();
+    for (const auto& e : fs::recursive_directory_iterator(dir)) {
+        if (!e.is_regular_file() || e.path().extension() == ".gz") continue;
+        std::string text = fileText(e.path());
+        const std::size_t i = text.find(a);
+        if (i == std::string::npos || i > 2048 || (text[i + a.size()] != '"' && text[i + a.size()] != '/')) continue;
+        text.replace(i, a.size(), b);
+        io::writeFileContents(e.path().string(), text, false);
+    }
+}
+
+// A zones file holding no zones ("0()" after its header).
+bool emptyZoneFile(const fs::path& f) {
+    const std::string text = fileText(f);
+    std::size_t i = text.find("FoamFile");
+    if (i == std::string::npos) return false;
+    i = text.find('}', i);
+    if (i == std::string::npos) return false;
+    std::string rest;
+    std::istringstream in(text.substr(i + 1));
+    for (std::string line; std::getline(in, line);) {
+        const auto c = line.find("//");
+        if (c != std::string::npos) line.erase(c);
+        for (char ch : line)
+            if (!std::isspace(static_cast<unsigned char>(ch))) rest += ch;
+    }
+    return rest == "0()";
+}
+
+// The cellMap a utility wrote beside the merged mesh (<time>/[<region>/]
+// polyMesh/cellMap: each new cell's old cell), per processor in its own
+// cells: OpenFOAM's decomposed utility writes each processor's. `newCells`
+// is each processor's new cells (its cellProcAddressing), `cellLocal` each
+// old merged cell's cell on its processor.
+void writeProcessorCellMaps(const fs::path& merged, const fs::path& root, const std::string& region,
+                            const std::vector<std::vector<label>>& newCells, const std::vector<label>& cellLocal) {
+    static const std::regex listStart(R"((\n[ \t]*\n)?(\d+)\n\()");
+    for (const auto& e : fs::directory_iterator(merged)) {
+        if (!e.is_directory() || !isTimeName(e.path().filename().string())) continue;
+        const fs::path rel = fs::path(e.path().filename()) / region / "polyMesh";
+        const fs::path map = merged / rel / "cellMap";
+        if (!fs::is_regular_file(map)) continue;
+        const std::string text = fileText(map);
+        const std::size_t body = text.find("FoamFile");
+        std::smatch m;
+        const std::string after = text.substr(text.find('}', body) + 1);
+        if (body == std::string::npos || !std::regex_search(after, m, listStart)) continue;
+        const std::string head = text.substr(0, text.size() - after.size()) + m.prefix().str() + m[1].str();
+        const std::size_t close = after.find(')', static_cast<std::size_t>(m.position(0) + m.length(0)));
+        if (close == std::string::npos) continue;
+        const std::string tail = after.substr(close + 1);
+        const std::vector<label> global = io::readSetLabels(map.string());
+        for (std::size_t p = 0; p < newCells.size(); ++p) {
+            std::string out = head + std::to_string(newCells[p].size()) + "\n(\n";
+            for (label g : newCells[p]) {
+                const label parent = g >= 0 && static_cast<std::size_t>(g) < global.size()
+                                         ? global[static_cast<std::size_t>(g)]
+                                         : -1;
+                out += std::to_string(parent >= 0 ? cellLocal[static_cast<std::size_t>(parent)] : -1) + "\n";
+            }
+            out += ")" + tail;
+            const fs::path to = root / ("processor" + std::to_string(p)) / rel;
+            fs::create_directories(to);
+            io::writeFileContents((to / "cellMap").string(), out, false);
+        }
+    }
+}
 
 int mergedCase(const std::string& tool, const std::vector<std::string>& args,
                const std::function<int(const std::vector<std::string>&)>& run, const MergedCaseHooks& hooks,
@@ -374,6 +562,11 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
     if (static_cast<label>(cellProc.size()) != nCellsIn ||
         std::find(cellProc.begin(), cellProc.end(), -1) != cellProc.end())
         throw std::runtime_error("-parallel: the processors' cellProcAddressing does not cover the mesh");
+    // The processors' times (as the decomposed run sees them), so that the
+    // utility's time selection is the same.
+    for (const auto& e : fs::directory_iterator(root / "processor0"))
+        if (e.is_directory() && isTimeName(e.path().filename().string()))
+            fs::create_directories(merged / e.path().filename());
     for (const fs::path& rel : copies) {
         fs::create_directories((merged / rel).parent_path());
         fs::copy_file(root / "processor0" / rel, merged / rel, fs::copy_options::overwrite_existing);
@@ -390,11 +583,7 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
         return out;
     };
     const std::map<fs::path, fs::file_time_type> fieldsBefore = timeFiles(merged);
-    io::notices().approximated((root / "system").string(), "-parallel",
-                               tool +
-                                   " ran on the processor meshes merged into one, and each mesh it wrote was "
-                                   "decomposed again with every cell on its processor; OpenFOAM's decomposed " +
-                                   tool + " can number the faces of the processor meshes differently");
+    if (hooks.beforeRun) hooks.beforeRun(cellProc, root.string());
     std::vector<std::string> sargs = {"-case", merged.string()};
     sargs.insert(sargs.end(), serial.begin(), serial.end());
     const int rc = run(sargs);
@@ -402,6 +591,8 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
         fs::remove_all(work);
         return rc;
     }
+    const MergedCaseHooks::ProcAddressing addressingMode =
+        hooks.procAddressing ? hooks.procAddressing() : MergedCaseHooks::ProcAddressing::fresh;
     // Field files the utility wrote (new or changed), by region.
     std::map<std::string, std::vector<fs::path>> newFields;
     for (const auto& [rel, stamp] : timeFiles(merged)) {
@@ -413,6 +604,7 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
     }
     // Each mesh the utility wrote, decomposed as its parent cells are.
     std::size_t k = 0;
+    bool renumbered = true;  // (every mesh replaced by exactAfter)
     for (const auto& [rel, stamp] : meshDirs(merged)) {
         const auto it = before.find(rel);
         if (it != before.end() && it->second == stamp) continue;
@@ -442,6 +634,7 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
         const fs::path regionRel = rel.parent_path().lexically_relative(instance);  // "." or <region>
         const std::string outRegion = regionRel == "." ? std::string() : regionRel.string();
         const fs::path sp = work / ("split" + std::to_string(k++));
+        std::vector<std::vector<label>> procNewCells;
         const fs::path spMesh = outRegion.empty() ? sp / "constant/polyMesh" : sp / "constant" / outRegion / "polyMesh";
         fs::create_directories(sp / "system");
         fs::create_directories(spMesh);
@@ -491,23 +684,89 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
                     fs::create_directories(to.parent_path());
                     fs::copy_file(from, to, fs::copy_options::overwrite_existing);
                 }
+        static const char* const addressing[] = {"cellProcAddressing", "faceProcAddressing", "pointProcAddressing",
+                                                 "boundaryProcAddressing"};
         for (label p = 0; p < nProcs; ++p) {
             const fs::path from = sp / ("processor" + std::to_string(p)) / spMesh.lexically_relative(sp);
             const fs::path to = root / ("processor" + std::to_string(p)) / rel;
             if (!fs::is_directory(from))
                 throw std::runtime_error("-parallel: no processor mesh " + from.string() + " after decomposing");
+            // (the mesh's new cells on this processor, for its cellMap)
+            const std::vector<label> newCells = io::readSetLabels((from / "cellProcAddressing").string());
+            procNewCells.push_back(newCells);
+            std::map<std::string, std::string> old;
+            if (addressingMode == MergedCaseHooks::ProcAddressing::keepOld)
+                for (const char* f : addressing)
+                    if (fs::exists(to / f)) old[f] = fileText(to / f);
+            // (sets the processor mesh already held, rewritten with the same
+            // contents, keep their times: the utility did not write them)
+            std::map<std::string, std::pair<std::string, fs::file_time_type>> oldSets;
+            if (fs::is_directory(to / "sets"))
+                for (const auto& e : fs::directory_iterator(to / "sets"))
+                    if (e.is_regular_file())
+                        oldSets[e.path().filename().string()] = {fileText(e.path()), fs::last_write_time(e.path())};
             fs::remove_all(to);
             fs::create_directories(to.parent_path());
             fs::copy(from, to, fs::copy_options::recursive);
+            // (compared from the FoamFile header on: the banner differs)
+            const auto fromHeader = [](const std::string& t) {
+                const std::size_t i = t.find("FoamFile");
+                return i == std::string::npos ? t : t.substr(i);
+            };
+            for (const auto& [name, old] : oldSets) {
+                const fs::path f = to / "sets" / name;
+                if (!fs::is_regular_file(f) || fromHeader(fileText(f)) != fromHeader(old.first)) continue;
+                io::writeFileContents(f.string(), old.first, false);
+                fs::last_write_time(f, old.second);
+            }
+            if (addressingMode != MergedCaseHooks::ProcAddressing::fresh)
+                for (const char* f : addressing) fs::remove(to / f);
+            for (const auto& [f, text] : old) io::writeFileContents((to / f).string(), text, false);
+            // Zone files the utility wrote with no zones in them: the
+            // decomposed utility writes them on every processor.
+            for (const char* z : {"cellZones", "faceZones", "pointZones"})
+                if (!fs::exists(to / z) && fs::exists(spMesh / z) && emptyZoneFile(spMesh / z))
+                    fs::copy_file(spMesh / z, to / z);
             carryLevel0Edge(spMesh.string(), to.string());
+            fixMeshLocation(to, rel);
+            if (hooks.afterProcessorMesh) hooks.afterProcessorMesh(to.string());
         }
+        writeProcessorCellMaps(merged, root, outRegion, procNewCells, cellLocal);
+        // The decomposed utility's own processor meshes, when the hook can
+        // make them: their files over the redecomposed ones (the old
+        // *ProcAddressing files kept as above).
+        const std::vector<std::string> exactDirs = hooks.exactMeshes ? hooks.exactMeshes(root.string(), rel.string())
+                                                                     : std::vector<std::string>{};
+        if (static_cast<label>(exactDirs.size()) == nProcs) {
+            for (label p = 0; p < nProcs; ++p) {
+                const fs::path to = root / ("processor" + std::to_string(p)) / rel;
+                for (const auto& e : fs::directory_iterator(exactDirs[static_cast<std::size_t>(p)])) {
+                    if (!e.is_regular_file()) continue;
+                    const std::string f = e.path().filename().string();
+                    if (std::find(std::begin(addressing), std::end(addressing), f) != std::end(addressing)) continue;
+                    fs::copy_file(e.path(), to / f, fs::copy_options::overwrite_existing);
+                }
+                fixMeshLocation(to, rel);
+                if (hooks.afterProcessorMesh) hooks.afterProcessorMesh(to.string());
+            }
+        } else {
+            renumbered = false;
+        }
+        if (hooks.leaveUndecomposedMesh) continue;
         // The undecomposed case gets the serial mesh (so that serial tools
         // and later -parallel runs see the mesh the processors hold), with
         // the decomposition OpenFOAM 13's decomposePar writes beside it.
         fs::remove_all(root / rel);
         fs::create_directories((root / rel).parent_path());
         fs::copy(spMesh, root / rel, fs::copy_options::recursive);
+        fixMeshLocation(root / rel, rel);
     }
+    if (!hooks.exact && !renumbered)
+        io::notices().approximated((root / "system").string(), "-parallel",
+                                   tool +
+                                       " ran on the processor meshes merged into one, and each mesh it wrote was "
+                                       "decomposed again with every cell on its processor; OpenFOAM's decomposed " +
+                                       tool + " can number the faces of the processor meshes differently");
     fs::remove_all(work);
     return rc;
 }

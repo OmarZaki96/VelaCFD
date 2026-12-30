@@ -477,7 +477,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         // a static mesh never read nor written.
         if (meshDynamic() && thermo_->dpdt() && case_.hasField("dpdt", startTimeName_)) {
             const auto r = makeVolField<scalar>(ctx, case_.readField("dpdt", startTimeName_));
-            dpdt_->internal().assign(r.internalToHost());
+            dpdt_->setInternal(r.internalToHost());
             dpdt_->boundary().assign(r.boundaryToHost());
         }
         // createDpdt.H takes fvc::ddt(p), which creates p's old level (the
@@ -4778,6 +4778,30 @@ RhoPimpleAdiabaticSolver::RhoPimpleAdiabaticSolver(const std::string& caseDir, s
     }
     psiA0_ = psiA_->internal().clone();
     psiA00_ = psiA_->internal().clone();
+    // OpenFOAM sets psi's old and old-old levels from T.oldTime() (and its
+    // old time), which a restart reads from T_0.
+    if (case_.hasField("T_0", startTimeName_)) {
+        const fv::volScalarField T0 = makeOldTimeField<scalar>(ctx, case_.readField("T_0", startTimeName_));
+        Array<scalar> CpC, CpB, CvC, CvB;
+        heatCapacities(CpC, CpB, CvC, CvB);
+        psiFromT(T0.internal(), CpC, CvC, psiA0_);
+        psiA00_ = psiA0_.clone();
+        TOldC_ = T0.internal().clone();
+        TOldB_ = T0.boundary().clone();
+        hasTOld_ = true;
+    }
+}
+
+// psi = 1/((Cp - Cv) T) cell by cell (outside the constructor: nvcc needs
+// an addressable parent function for a device lambda).
+void RhoPimpleAdiabaticSolver::psiFromT(const Array<scalar>& T, const Array<scalar>& Cp, const Array<scalar>& Cv,
+                                        Array<scalar>& psi) {
+    const label nc = ctx_->nCells();
+    const scalar* t0 = T.data();
+    const scalar* cp = Cp.data();
+    const scalar* cv = Cv.data();
+    scalar* o = psi.data();
+    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = scalar(1) / ((cp[c] - cv[c]) * t0[c]); });
 }
 
 void RhoPimpleAdiabaticSolver::initAdiabaticFluxes() {
@@ -4804,6 +4828,14 @@ void RhoPimpleAdiabaticSolver::initAdiabaticFluxes() {
         const scalar* ph = phi_->values().data();
         scalar* o = phiByRho_->values().data();
         parallel_for(nf, VELA_LAMBDA(label f) { o[f] = v.active(f) > 0 ? ph[f] / r[f] : scalar(0); });
+    }
+    // A restart reads phiByRho's old level as OpenFOAM does (the field's
+    // oldTime() comes from phiByRho_0 when the file is there), so the first
+    // restarted ddtCorr(U, phiByRho) uses it.
+    if (case_.hasField("phiByRho_0", startTimeName_)) {
+        pbr0_ = makeSurfaceField(ctx, case_.readField("phiByRho_0", startTimeName_)).values().clone();
+        pbr00_ = pbr0_.clone();
+        hasPbr0_ = hasPbr00_ = true;
     }
 }
 
@@ -4841,6 +4873,21 @@ void RhoPimpleAdiabaticSolver::updatePsi(const Array<scalar>& CpC, const Array<s
 
 void RhoPimpleAdiabaticSolver::addWriteData(std::vector<io::FieldData>& data) const {
     data.push_back(toFieldData(*phiByRho_, dimensions(0, 3, -1)));
+    // phiByRho_0, which OpenFOAM writes once the old level exists (backward
+    // ddt reads it back on a restart).
+    if (hasTOld_ && ddtBackward(p_->name())) {
+        fv::volScalarField old = scalarTemp(*ctx_, "T_0");
+        old.internal() = TOldC_.clone();
+        old.boundary() = TOldB_.clone();
+        io::DimensionSet dT;
+        dT.exponents = {0, 0, 0, 1, 0, 0, 0};
+        data.push_back(toFieldData(old, dT));
+    }
+    if (hasPbr0_ && ddtBackward(U_->name())) {
+        fv::surfaceScalarField old(*ctx_, "phiByRho_0");
+        old.values() = pbr0_.clone();
+        data.push_back(toFieldData(old, dimensions(0, 3, -1)));
+    }
 }
 
 void RhoPimpleAdiabaticSolver::addDdtCorrPhiByRho(const fv::surfaceScalarField& rhorAUf,
@@ -5215,6 +5262,9 @@ void RhoPimpleAdiabaticSolver::step() {
     storeOldTimesRho();
     psiA00_ = std::move(psiA0_);
     psiA0_ = psiA_->internal().clone();
+    TOldC_ = thermo_->T().internal().clone();
+    TOldB_ = thermo_->T().boundary().clone();
+    hasTOld_ = true;
     if (hasPbr0_) {
         if (hasPbr00_) pbr00_ = std::move(pbr0_);
         pbr0_ = phiByRho_->values().clone();

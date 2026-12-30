@@ -11,6 +11,7 @@
 #include <iostream>
 #include <iterator>
 #include <sstream>
+#include <regex>
 #include <string>
 #include <vector>
 
@@ -1447,7 +1448,8 @@ int perProcessor(const std::string& tool, const std::vector<std::string>& args,
                     a.erase(a.begin() + static_cast<std::ptrdiff_t>(i), a.begin() + static_cast<std::ptrdiff_t>(i) + 2);
                     break;
                 }
-        return utilities::runPerProcessor(tool, a, run);
+        // (topoSet: the set sizes summed over the processors, as OpenFOAM's)
+        return utilities::runPerProcessor(tool, a, run, tool == "topoSet");
     } catch (const io::UnsupportedError& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela " << tool << "):\n" << e.what() << "\n";
         return 2;
@@ -1476,6 +1478,14 @@ void perProcessorTopoSetCheck(const std::vector<std::string>& args) {
                             "surfaceToPoint", "regionsToCell", "holeToFace", "targetVolumeToCell"})
         if (text.find(src) != std::string::npos)
             io::refuse("topoSet", std::string("-parallel with source ") + src + " (it looks across processors)");
+    // OpenFOAM synchronises point sets over the processor patches (a point
+    // a cell selects on one side is in the other side's set too) and counts
+    // a cell's neighbours across them; run per processor these would differ
+    // silently.
+    for (const char* src : {"cellToPoint", "faceToPoint", "nbrToCell"})
+        if (text.find(src) != std::string::npos)
+            io::refuse("topoSet", std::string("-parallel with source ") + src +
+                                      " (OpenFOAM synchronises it across processors; run topoSet before decomposePar)");
 }
 
 }  // namespace
@@ -1555,6 +1565,41 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "checkMesh") {
         const std::vector<std::string> args(argv + 2, argv + argc);
         if (std::find(args.begin(), args.end(), "-parallel") != args.end()) {
+            // The plain report: the serial check of the merged mesh, with
+            // the processors' sums where OpenFOAM's decomposed run prints
+            // them. Options that write sets or fields, or look at other
+            // times, run per processor.
+            bool plain = true;
+            std::string region;
+            for (std::size_t i = 0; i < args.size(); ++i) {
+                const std::string& a = args[i];
+                if ((a == "-case" || a == "-region") && i + 1 < args.size()) {
+                    if (a == "-region") region = args[i + 1];
+                    ++i;
+                    continue;
+                }
+                if (a != "-parallel" && a != "-noTopology") plain = false;
+            }
+            if (plain) {
+                utilities::MergedCaseHooks hooks;
+                hooks.keepDecomposedFields = true;
+                hooks.leaveUndecomposedMesh = true;
+                hooks.exact = true;
+                hooks.beforeRun = [region](const std::vector<label>&, const std::string& root) {
+                    std::vector<std::string> dirs;
+                    for (label p = 0;; ++p) {
+                        const std::filesystem::path d = std::filesystem::path(root) /
+                                                        ("processor" + std::to_string(p)) / "constant" / region /
+                                                        "polyMesh";
+                        if (!std::filesystem::is_directory(d)) break;
+                        dirs.push_back(d.lexically_normal().string());
+                    }
+                    utilities::setCheckMeshProcessorMeshes(dirs);
+                };
+                const int rc = utilities::runOnMergedCase("checkMesh", args, utilities::runCheckMesh, hooks);
+                utilities::setCheckMeshProcessorMeshes({});
+                return rc;
+            }
             return perProcessor("checkMesh", args, utilities::runCheckMesh);
         }
         return utilities::runCheckMesh(args);
@@ -1576,8 +1621,21 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && std::string(argv[1]) == "blockMesh")
         return utilities::runBlockMesh(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "createPatch")
-        return utilities::runCreatePatch(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "createPatch") {
+        const std::vector<std::string> args(argv + 2, argv + argc);
+        if (std::find(args.begin(), args.end(), "-parallel") != args.end()) {
+            try {
+                return utilities::runCreatePatchParallel(args);
+            } catch (const io::UnsupportedError& e) {
+                std::cerr << "--> VelaCFD FATAL ERROR (vela createPatch):\n" << e.what() << "\n";
+                return 2;
+            } catch (const std::exception& e) {
+                std::cerr << "--> VelaCFD FATAL ERROR (vela createPatch):\n" << e.what() << "\n";
+                return 1;
+            }
+        }
+        return utilities::runCreatePatch(args);
+    }
     if (argc > 1 && std::string(argv[1]) == "subsetMesh") {
         const std::vector<std::string> args(argv + 2, argv + argc);
         if (std::find(args.begin(), args.end(), "-parallel") != args.end() &&
@@ -1823,9 +1881,61 @@ int main(int argc, char** argv) {
             // reads no fields: the decomposed ones are left as they are.
             utilities::MergedCaseHooks hooks;
             hooks.keepDecomposedFields = true;
-            hooks.parentCells = [](const std::string& meshDir, label) {
-                // (written to <time>/polyMesh/cellMap, also with -overwrite)
+            // As OpenFOAM's: only the processor meshes change, each with
+            // its own cellMap (v2412), the log shows the processors' sums.
+            hooks.leaveUndecomposedMesh = true;
+            hooks.beforeRun = [&args](const std::vector<label>& cellProc, const std::string& root) {
+                utilities::setRefineMeshParallelLog(cellProc, root);
+                utilities::stashRefineMeshProcessorMeshes(root, args);
+            };
+            // Each processor mesh refined on its own, as OpenFOAM's
+            // decomposed refineMesh does, for its face and point numbering.
+            hooks.exactMeshes = [](const std::string& root, const std::string& rel) {
+                return utilities::refineMeshExactProcessorMeshes(root, rel);
+            };
+            hooks.procAddressing = [] {
+                return io::foundationDialect() ? utilities::MergedCaseHooks::ProcAddressing::remove
+                                               : utilities::MergedCaseHooks::ProcAddressing::keepOld;
+            };
+            // OpenFOAM 13/14 write each processor mesh after a topology
+            // change: the compact note in owner and neighbour, and (OpenFOAM
+            // 14, which reads the processor patches back from file) the
+            // processor group on the processor patches.
+            hooks.afterProcessorMesh = [](const std::string& dir) {
+                if (!io::foundationDialect()) return;
                 namespace fs = std::filesystem;
+                static const std::regex note(
+                    R"re(note(\s+)"nPoints: (\d+) nCells: (\d+) nFaces: (\d+) nInternalFaces: (\d+)";)re");
+                for (const char* f : {"owner", "neighbour"}) {
+                    const fs::path file = fs::path(dir) / f;
+                    if (!fs::exists(file)) continue;
+                    const std::string text = io::readFileContents(file.string());
+                    const std::string out = std::regex_replace(
+                        text, note, "note$1\"nPoints:$2  nCells:$3  nFaces:$4  nInternalFaces:$5\";",
+                        std::regex_constants::format_first_only);
+                    if (out != text) io::writeFileContents(file.string(), out, false);
+                }
+                if (io::foundationVersion() < 14) return;
+                const fs::path boundary = fs::path(dir) / "boundary";
+                if (!fs::exists(boundary)) return;
+                const std::string text = io::readFileContents(boundary.string());
+                static const std::regex proc(R"re((\n(\s+)type(\s+)processor;\n)(?!\s+inGroups))re");
+                const std::string out =
+                    std::regex_replace(text, proc, "$1$2inGroups        List<word> 1(processor);\n");
+                if (out != text) io::writeFileContents(boundary.string(), out, false);
+            };
+            hooks.parentCells = [](const std::string& meshDir, label) {
+                // (written to <time>/polyMesh/cellMap, also with -overwrite;
+                // OpenFOAM 13/14's refineMesh writes no map: the parent
+                // cells it was asked for, beside the merged case's system)
+                namespace fs = std::filesystem;
+                for (fs::path d = fs::path(meshDir).parent_path(); !d.empty() && d != d.parent_path();
+                     d = d.parent_path()) {
+                    if (!fs::is_directory(d / "system")) continue;
+                    if (io::fileExists((d / ".velaRefineMeshParentCells").string()))
+                        return io::readSetLabels((d / ".velaRefineMeshParentCells").string());
+                    break;
+                }
                 const fs::path caseDir = fs::path(meshDir).parent_path().parent_path();
                 std::error_code ec;
                 for (const auto& e : fs::directory_iterator(caseDir, ec)) {
@@ -1834,7 +1944,20 @@ int main(int argc, char** argv) {
                 }
                 return std::vector<label>{};
             };
-            return utilities::runOnMergedCase("refineMesh", args, utilities::runRefineMesh, hooks);
+            const auto run = [](const std::vector<std::string>& sargs) {
+                std::string c = ".";
+                for (std::size_t i = 0; i + 1 < sargs.size(); ++i)
+                    if (sargs[i] == "-case") c = sargs[i + 1];
+                utilities::setRefineMeshParentCellsFile(
+                    (std::filesystem::path(c) / ".velaRefineMeshParentCells").string());
+                const int rc = utilities::runRefineMesh(sargs);
+                utilities::setRefineMeshParentCellsFile("");
+                return rc;
+            };
+            const int rc = utilities::runOnMergedCase("refineMesh", args, run, hooks);
+            utilities::clearRefineMeshProcessorStash();
+            utilities::setRefineMeshParallelLog({}, "");
+            return rc;
         }
         return utilities::runRefineMesh(args);
     }
@@ -2054,10 +2177,20 @@ int main(int argc, char** argv) {
             // A region's cells come from the cells cellRegionAddressing names.
             utilities::MergedCaseHooks hooks;
             hooks.parentCells = [](const std::string& meshDir, label) {
-                const std::string f = meshDir + "/cellRegionAddressing";
-                return io::fileExists(f) ? io::readSetLabels(f) : std::vector<label>{};
+                // (OpenFOAM 14 writes none: the split leaves a private copy)
+                for (const char* n : {"/cellRegionAddressing", "/.velaCellRegionAddressing"}) {
+                    const std::string f = meshDir + n;
+                    if (io::fileExists(f)) return io::readSetLabels(f);
+                }
+                return std::vector<label>{};
             };
-            return utilities::runOnMergedCase("splitMeshRegions", args, utilities::runSplitMeshRegions, hooks);
+            const auto run = [](const std::vector<std::string>& a) {
+                utilities::setSplitMeshRegionsPrivateAddressing(true);
+                const int rc = utilities::runSplitMeshRegions(a);
+                utilities::setSplitMeshRegionsPrivateAddressing(false);
+                return rc;
+            };
+            return utilities::runOnMergedCase("splitMeshRegions", args, run, hooks);
         }
         return utilities::runSplitMeshRegions(args);
     }

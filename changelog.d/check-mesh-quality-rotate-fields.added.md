@@ -1,0 +1,2 @@
+- `vela checkMesh -meshQuality` checks the mesh against `system/meshQualityDict` (v1912, v2412, OpenFOAM 13 and 14 forms) and writes the faces in error to the `meshQualityFaces` set, as OpenFOAM does.
+- OpenFOAM 13 and 14 `transformPoints -rotateFields` rotates the start time's volume and surface fields.

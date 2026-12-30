@@ -3,6 +3,7 @@
 //
 // Function object framework: the controlDict `functions` list, execute and
 // write controls, and the postProcessing/ table files.
+#include "vela/io/case.hpp"
 #include "vela/functionObjects/function_object.hpp"
 
 #include <algorithm>
@@ -132,8 +133,13 @@ DatFile::DatFile(const Host& host, const std::string& foName, const std::string&
         base = base / foName / region;
     else
         base = base / region / foName;
+    // (OpenFOAM 13/14 writeFile: the time at which the file is first
+    // written, which is the start time unless a time window or a missing
+    // field holds the first write back.)
+    const bool firstWriteTime = io::foundationDialect() && !extension.empty() && !host.postProcessing();
     const fs::path dir = base / (!timeDir.empty()    ? timeDir
                                  : extension.empty() ? host.startTimeName()
+                                 : firstWriteTime    ? host.timeName()
                                                      : host.fileStartTimeName());
     std::error_code ec;
     fs::create_directories(dir, ec);
@@ -270,7 +276,7 @@ std::vector<label> FunctionObject::selectPatches(const std::vector<std::string>&
             continue;
         }
         if (!any && warnMissing) {
-            host_.log() << "--> FOAM Warning : \n    From Foam::labelHashSet "
+            host_.log() << io::foamWarningHead() << "\n    From Foam::labelHashSet "
                            "Foam::polyBoundaryMesh::patchSet(const Foam::UList<Foam::wordRe>&, bool, bool) const\n"
                            "    in file meshes/polyMesh/polyBoundaryMesh/polyBoundaryMesh.C at line "
                         << (anyGroups ? "1112\n    Cannot find any patch or group names"
@@ -528,13 +534,14 @@ struct FunctionObjectList::Item {
     TimeControl executeControl, writeControl;
     double timeStart = -1e300, timeEnd = 1e300;
     bool atStart = false;  // OpenFOAM 13 executeAtStart
+    bool exactEnd = false;  // OpenFOAM 13/14: active while time <= endTime
     // v1912 timeControl: controlMode time, trigger, timeOrTrigger or
     // timeAndTrigger (read when triggerStart is given).
     enum class Mode { time, trigger, timeOrTrigger, timeAndTrigger } mode = Mode::time;
     long long triggerStart = std::numeric_limits<int>::max(), triggerEnd = std::numeric_limits<int>::max();
     // OpenFOAM's timeControl::active: half a time step either side.
     bool active(double t, double dt, long long triggeri) const {
-        const bool inTime = t >= timeStart - 0.5 * dt && t <= timeEnd + 0.5 * dt;
+        const bool inTime = t >= timeStart - 0.5 * dt && t <= timeEnd + (exactEnd ? 0.0 : 0.5 * dt);
         const bool inTrigger = triggeri >= triggerStart && triggeri <= triggerEnd;
         switch (mode) {
             case Mode::trigger:
@@ -663,8 +670,19 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
         // In user time (crank-angle degrees on engines), as in OpenFOAM.
         item->executeControl.toTime(host_);
         item->writeControl.toTime(host_);
-        if (d.readIfPresent("timeStart", item->timeStart)) item->timeStart = host_.userTimeToTime(item->timeStart);
-        if (d.readIfPresent("timeEnd", item->timeEnd)) item->timeEnd = host_.userTimeToTime(item->timeEnd);
+        // OpenFOAM 13/14 name the window startTime and endTime, and only a
+        // function object with an execute or write control has one (the
+        // others are not wrapped in a timeControl); v1912 and v2412 name it
+        // timeStart and timeEnd.
+        const bool foundation = io::foundationDialect();
+        const bool windowed = !foundation || d.found("executeControl") || d.found("writeControl") ||
+                              d.found("outputControl");
+        const char* startKey = foundation ? "startTime" : "timeStart";
+        const char* endKey = foundation ? "endTime" : "timeEnd";
+        if (windowed && d.readIfPresent(startKey, item->timeStart))
+            item->timeStart = host_.userTimeToTime(item->timeStart);
+        if (windowed && d.readIfPresent(endKey, item->timeEnd)) item->timeEnd = host_.userTimeToTime(item->timeEnd);
+        item->exactEnd = foundation;
         if (label ts = 0; d.readIfPresent("triggerStart", ts)) {
             item->triggerStart = ts;
             if (label te = 0; d.readIfPresent("triggerEnd", te)) item->triggerEnd = te;
@@ -690,7 +708,8 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
     // OpenFOAM 13 functionObjectList::start: execute and write once (not
     // in -postProcess, which executes once per selected time).
     for (auto& it : items_)
-        if (start && it->atStart && !host_.postProcessing()) {
+        if (start && it->atStart && !host_.postProcessing() &&
+            it->active(host_.time(), host_.deltaT(), host_.triggerIndex)) {
             it->fo->execute();
             it->fo->write();
         }
@@ -725,7 +744,7 @@ void FunctionObjectList::execute() {
         }
     }
     for (auto& it : items_) it->fo->afterStep();
-    if (host_.writeTime()) writeState();
+    if (host_.writeTime() && host_.writesState()) writeState();
 }
 
 void FunctionObjectList::writeState() const {
@@ -751,7 +770,8 @@ void FunctionObjectList::writeState() const {
         body += e;
     }
     if (resultsAt != std::string::npos)
-        body.insert(resultsAt, "cdf7e925f5746741c316f5fbcf39ad0dfca90775\n{\n" + results + "}\n");
+        body.insert(resultsAt, std::string(io::v2412Dialect() ? "cdf7e925f5746741c316f5fbcf39ad0dfca90775" : "results") +
+                                   "\n{\n" + results + "}\n");
     // OpenFOAM v1912/v2412 write the (possibly empty) properties at every
     // write time; OpenFOAM 13 keeps no such dictionary.
     // (Decomposed runs: every processor writes the same dictionary.)
