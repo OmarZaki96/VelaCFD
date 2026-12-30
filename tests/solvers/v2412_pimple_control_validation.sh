@@ -133,6 +133,17 @@ echo "== must-fail control (ft2 false)"
 if python3 "$FIELDS" "$WORK/saNoTrip/case/3" "$WORK/ref/sa/3" 1e-9 U p nuTilda nut; then
     echo "FAIL: the ft2 must-fail control passed"; exit 1
 fi
+# 5b) A nut wall function naming another velocity field (U Ux) is refused
+# (OpenFOAM reads that field; Vela uses the model's velocity only).
+rm -rf "${WORK:?}/nutU"
+mkdir -p "$WORK/nutU"
+tar -xzf "$DATA/saTrip/case.tar.gz" -C "$WORK/nutU"
+sed -i '0,/type            nutkWallFunction;/s//type            nutkWallFunction; U Ux;/' "$WORK/nutU/case/0/nut"
+echo "== nut wall function with U Ux must be refused"
+(cd "$WORK/nutU/case" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" > log.vela 2>&1) &&
+    { echo "FAIL: a nut wall function with U Ux ran"; exit 1; }
+grep -q "U Ux is not the model's velocity field U" "$WORK/nutU/case/log.vela" ||
+    { tail -5 "$WORK/nutU/case/log.vela"; echo "FAIL: nut U refusal message"; exit 1; }
 # 6) v2412 LES Ce: read from the LES dictionary (a <model>Coeffs Ce is not
 # read). pisoFoam LES pitzDaily, Smagorinsky, LES/Ce 1.1 and
 # SmagorinskyCoeffs/Ce 1.0, 3 steps against stored v2412 results;
@@ -155,5 +166,38 @@ lesCe lesCeDefault no
 echo "== must-fail control (no LES/Ce)"
 if python3 "$FIELDS" "$WORK/lesCeDefault/case/3e-05" "$WORK/ref/les/3e-05" 1e-8 U p nut; then
     echo "FAIL: the LES Ce must-fail control passed"; exit 1
+fi
+# 7) v2412 fan conditions: mode (nonDimensional with rpm and dm) with relax
+# 0.5, and mode velocity with minJump 74 (clamps some faces). pimpleFoam
+# TJunctionFan, 1 step against stored v2412 results; must-fail controls
+# without relax and without minJump.
+fan() {  # name pFile edit
+    rm -rf "${WORK:?}/$1"
+    mkdir -p "$WORK/$1"
+    tar -xzf "$DATA/fanModes/case.tar.gz" -C "$WORK/$1"
+    local c="$WORK/$1/case"
+    [ "$2" = minJump ] && cp "$c/p.minJump" "$c/0/p"
+    [ -n "$3" ] && sed -i "$3" "$c/0/p"
+    (cd "$c" && "$BUILD/vela" -strict > log.vela 2>&1) || { tail -20 "$c/log.vela"; exit 1; }
+}
+for v in gA gB; do
+    mkdir -p "$WORK/ref/fan/$v/0.001"
+    for f in U p; do gunzip -c "$DATA/fanModes/$v.$f.gz" > "$WORK/ref/fan/$v/0.001/$f"; done
+done
+fan fanNonDim nonDim ""
+echo "== pimpleFoam TJunctionFan, fan mode nonDimensional with relax (v2412)"
+python3 "$FIELDS" "$WORK/fanNonDim/case/0.001" "$WORK/ref/fan/gA/0.001" 1e-9 U p || { echo "FAIL: v2412PimpleControl fan nonDimensional relax"; exit 1; }
+fan fanMinJump minJump ""
+echo "== pimpleFoam TJunctionFan, fan minJump (v2412)"
+python3 "$FIELDS" "$WORK/fanMinJump/case/0.001" "$WORK/ref/fan/gB/0.001" 1e-9 U p || { echo "FAIL: v2412PimpleControl fan minJump"; exit 1; }
+fan fanNoRelax nonDim "s/ relax 0.5;//"
+echo "== must-fail control (no relax)"
+if python3 "$FIELDS" "$WORK/fanNoRelax/case/0.001" "$WORK/ref/fan/gA/0.001" 1e-9 U p; then
+    echo "FAIL: the fan relax must-fail control passed"; exit 1
+fi
+fan fanNoMinJump minJump "s/ minJump 74;//"
+echo "== must-fail control (no minJump)"
+if python3 "$FIELDS" "$WORK/fanNoMinJump/case/0.001" "$WORK/ref/fan/gB/0.001" 1e-9 U p; then
+    echo "FAIL: the fan minJump must-fail control passed"; exit 1
 fi
 echo "PASS: v2412PimpleControl (and its must-fail controls failed as they should)"

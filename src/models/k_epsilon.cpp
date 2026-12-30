@@ -927,6 +927,14 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
         c.Cmu = static_cast<scalar>(d.getOrDefault<double>("Cmu", 0.09));
         c.kappa = static_cast<scalar>(d.getOrDefault<double>("kappa", 0.41));
         c.E = static_cast<scalar>(d.getOrDefault<double>("E", 9.8));
+        // OpenFOAM (ESI) nut wall functions name their velocity field with U
+        // (default: the model's); Vela uses the model's velocity only.
+        if (!io::foundationDialect() && d.found("U")) {
+            const std::string u = d.get<std::string>("U");
+            if (u != mc_.U.name())
+                io::refuse(model, "nut wall function on patch " + patches[i].name + ": U " + u +
+                                      " is not the model's velocity field " + mc_.U.name());
+        }
         if (!nutCoeffsSet) {
             wf_ = c;
             nutCoeffsSet = true;

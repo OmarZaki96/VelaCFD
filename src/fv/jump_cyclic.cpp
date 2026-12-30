@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <stdexcept>
 #include <type_traits>
 
@@ -13,6 +14,7 @@
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/vol_field.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/ldu_matrix.hpp"
@@ -206,6 +208,28 @@ JumpCyclicPatchField::JumpCyclicPatchField(const FvContext& ctx, label patchi, c
     }
     if (ncc && (kind == Kind::energyJump || kind == Kind::porousBafflePressure))
         io::refuse("jumpCyclic", where + ": not implemented on nonConformalCyclic patches");
+    // OpenFOAM v2412 (not v1912 or OpenFOAM 13/14): every fixedJump reads
+    // minJump (setJump clamps the jump to at least it) and relax (fan and
+    // porousBafflePressure relax their jump towards the step's first one).
+    const bool v2412 = io::v2412Dialect() && !io::foundationDialect();
+    if (v2412 && spec.dict) {
+        const io::Dictionary& d = *spec.dict;
+        if (d.found("minJump")) {
+            if (kind == Kind::energyJump)
+                io::refuse("jumpCyclic", where + ": minJump on an energyJump is not supported");
+            minJump_ = d.get<double>("minJump");
+        }
+        relax_ = d.getOrDefault<double>("relax", -1.0);
+        if (owner_ && relax_ > 0 && d.found("jump0")) {
+            std::vector<scalar> j0 = readPatchValues<scalar>(d, "jump0", nFaces_);
+            if (j0.size() == 1) j0.assign(static_cast<std::size_t>(nFaces_), j0[0]);
+            jump0_.assign(j0.begin(), j0.end());
+        } else if (d.found("jump0")) {
+            d.lookupStream("jump0");
+        }
+        if (jump0_.empty()) jump0_.assign(static_cast<std::size_t>(nFaces_), 0.0);
+        relaxTime_ = ctx.registry().time();
+    }
     if (kind == Kind::energyJump) return;  // set by the thermo
     if (!spec.dict) throw std::runtime_error(where + " needs its dictionary entries");
     const io::Dictionary& d = *spec.dict;
@@ -230,7 +254,28 @@ JumpCyclicPatchField::JumpCyclicPatchField(const FvContext& ctx, label patchi, c
                 const Function1ArgumentUnit si(1);  // (of the velocity)
                 table_ = Function1<scalar>::New("jumpTable", d);
             }
-            if (kind == Kind::fan) {
+            if (kind == Kind::fan && v2412) {
+                // OpenFOAM v2412: an operating mode, the old switches only
+                // with mode velocity; rpm and dm are functions of time.
+                phiName_ = d.getOrDefault<std::string>("phi", "phi");
+                rhoName_ = d.getOrDefault<std::string>("rho", "rho");
+                const std::string mode = d.getOrDefault<std::string>("mode", "velocity");
+                if (mode == "velocity") fanMode_ = FanMode::velocity;
+                else if (mode == "uniformVelocity") fanMode_ = FanMode::uniformVelocity;
+                else if (mode == "volumeFlowRate") fanMode_ = FanMode::volumeFlowRate;
+                else if (mode == "nonDimensional") fanMode_ = FanMode::nonDimensional;
+                else
+                    throw std::runtime_error(where + ": unknown mode " + mode +
+                                             " (velocity, uniformVelocity, volumeFlowRate or nonDimensional)");
+                if (fanMode_ == FanMode::velocity) {
+                    if (d.getOrDefault<bool>("nonDimensional", false)) fanMode_ = FanMode::nonDimensional;
+                    if (d.getOrDefault<bool>("uniformJump", false)) fanMode_ = FanMode::uniformVelocity;
+                }
+                if (fanMode_ == FanMode::nonDimensional) {
+                    rpmFn_ = Function1<scalar>::New("rpm", d);
+                    dmFn_ = Function1<scalar>::New("dm", d);
+                }
+            } else if (kind == Kind::fan) {
                 phiName_ = d.getOrDefault<std::string>("phi", "phi");
                 rhoName_ = d.getOrDefault<std::string>("rho", "rho");
                 uniformJump_ = d.getOrDefault<bool>("uniformJump", false);
@@ -359,11 +404,106 @@ std::vector<double> JumpCyclicPatchField::faceVelocity(const PatchUpdateArgs&, b
     return un;
 }
 
-void JumpCyclicPatchField::setJump(const std::vector<double>& j) {
+void JumpCyclicPatchField::setJump(const std::vector<double>& j, bool clamp) {
     std::vector<scalar> s(j.size());
-    for (std::size_t i = 0; i < j.size(); ++i) s[i] = static_cast<scalar>(j[i]);
+    for (std::size_t i = 0; i < j.size(); ++i) s[i] = static_cast<scalar>(clamp ? std::max(j[i], minJump_) : j[i]);
     jump_.assign(s);
     updateNeighbourJump();
+}
+
+void JumpCyclicPatchField::updateV2412Fan(const PatchUpdateArgs& args) {
+    // OpenFOAM v2412 fan: the face flow rate max(phi, 0) (over rho for a
+    // mass flux), per face over the area (velocity), its area average
+    // (uniformVelocity), its sum (volumeFlowRate), or the sum made
+    // non-dimensional with rpm and dm (nonDimensional).
+    const double pi = 3.14159265358979323846;
+    bool mass = false;
+    (void)faceVelocity(args, mass);  // (checks the flux and its kind)
+    const label cs = coupledStart();
+    const std::vector<scalar> a = deviceRange(ctx_.mesh().view().magSf + cs, nFaces_);
+    const std::vector<scalar> f = deviceRange(ctx_.registry().surfaceScalar(phiName_)->values().data() + cs, nFaces_);
+    std::vector<double> q(f.begin(), f.end());
+    std::vector<scalar> rho;
+    if (mass) rho = deviceRange(patchValues(rhoName_), size_);
+    for (std::size_t i = 0; i < q.size(); ++i) {
+        q[i] = std::max(q[i], 0.0);
+        if (mass) q[i] /= rho[i];
+    }
+    std::vector<double> j(q.size());
+    auto gsum = [](double v) { return parallel::active() ? static_cast<double>(parallel::sum(static_cast<scalar>(v))) : v; };
+    switch (fanMode_) {
+        case FanMode::velocity:
+            for (std::size_t i = 0; i < q.size(); ++i) j[i] = table_->value(q[i] / a[i]);
+            break;
+        case FanMode::uniformVelocity: {
+            double area = 0, s = 0;
+            for (std::size_t i = 0; i < q.size(); ++i) area += a[i];
+            for (std::size_t i = 0; i < q.size(); ++i) s += (q[i] / a[i]) * a[i];
+            const double v = table_->value(gsum(s) / gsum(area));
+            j.assign(q.size(), v);
+            break;
+        }
+        case FanMode::volumeFlowRate: {
+            double s = 0;
+            for (double x : q) s += x;
+            j.assign(q.size(), table_->value(gsum(s)));
+            break;
+        }
+        case FanMode::nonDimensional: {
+            double s = 0;
+            for (double x : q) s += x;
+            s = gsum(s);
+            const double t = ctx_.registry().time();
+            const double rpm = rpmFn_->value(t), dm = dmFn_->value(t);
+            double den = std::pow(pi * dm, 3) * rpm;
+            den = den >= 0 ? den + 1e-300 : den - 1e-300;  // (stabilise VSMALL)
+            s *= 120.0 / den;
+            const double pd = table_->value(s) * (pi * pi * pi * pi) * (dm * rpm) * (dm * rpm) / 1800.0;
+            j.assign(q.size(), pd);
+            break;
+        }
+        case FanMode::v1912:
+            break;
+    }
+    setJump(j, !relaxJump(j));
+}
+
+bool JumpCyclicPatchField::relaxJump(std::vector<double>& j) {
+    // OpenFOAM v2412 fixedJump::relax: after setJump (so j clamped first),
+    // jump = lerp(jump0, jump, relax); jump0 takes the result at the first
+    // relaxation of each time step.
+    if (relax_ < 0) return false;
+    for (double& x : j) x = std::max(x, minJump_);
+    for (std::size_t i = 0; i < j.size(); ++i) j[i] = (1 - relax_) * jump0_[i] + relax_ * j[i];
+    if (relaxTime_ != ctx_.registry().time()) {
+        jump0_ = j;
+        relaxTime_ = ctx_.registry().time();
+    }
+    return true;
+}
+
+namespace {
+std::string listText(const std::vector<double>& v) {
+    char buf[64];
+    bool same = true;
+    for (std::size_t k = 1; k < v.size(); ++k) same = same && v[k] == v[0];
+    if (v.empty() || same) {
+        std::snprintf(buf, sizeof(buf), "uniform %.17g", v.empty() ? 0.0 : v[0]);
+        return buf;
+    }
+    std::string text = "nonuniform List<scalar> " + std::to_string(v.size()) + "(";
+    for (std::size_t k = 0; k < v.size(); ++k) {
+        std::snprintf(buf, sizeof(buf), k ? " %.17g" : "%.17g", v[k]);
+        text += buf;
+    }
+    return text + ")";
+}
+}  // namespace
+
+std::vector<std::pair<std::string, std::string>> JumpCyclicPatchField::stateEntries() const {
+    if (!owner_ || relax_ <= 0) return {};
+    const std::vector<scalar> j = deviceRange(jump_.data(), nFaces_);
+    return {{"jump", listText(std::vector<double>(j.begin(), j.end()))}, {"jump0", listText(jump0_)}};
 }
 
 void JumpCyclicPatchField::updateNeighbourJump() {
@@ -392,10 +532,14 @@ void JumpCyclicPatchField::updateCoeffs(const PatchUpdateArgs& args) {
             updatePrghJump();
             return;
         case Kind::uniformJump:
-            fillArray(jump_, nFaces_, table_->value(ctx_.registry().time()));
+            fillArray(jump_, nFaces_, static_cast<scalar>(std::max(table_->value(ctx_.registry().time()), minJump_)));
             updateNeighbourJump();
             return;
         case Kind::fan: {
+            if (fanMode_ != FanMode::v1912) {
+                updateV2412Fan(args);
+                return;
+            }
             bool mass = false;
             std::vector<double> un = faceVelocity(args, mass);
             for (double& u : un) u = std::max(u, 0.0);
@@ -422,7 +566,7 @@ void JumpCyclicPatchField::updateCoeffs(const PatchUpdateArgs& args) {
                 j[i] = table_->value(un[i]);
                 if (nonDimensional_) j[i] = j[i] * (pi * pi * pi * pi) * (dm_ * rpm_) * (dm_ * rpm_) / 1800.0;
             }
-            setJump(j);
+            setJump(j, !relaxJump(j));
             return;
         }
         case Kind::fanPressureJump: {
@@ -491,9 +635,11 @@ void JumpCyclicPatchField::updateCoeffs(const PatchUpdateArgs& args) {
                 const double sgn = u >= 0 ? 1.0 : -1.0;
                 const double nui = nu.empty() ? reg.turbulenceNu() : static_cast<double>(nu[i]);
                 j[i] = -sgn * (D * nui + I * 0.5 * mag) * mag * length_;
-                if (rhoF) j[i] *= rho[i];
+                // (OpenFOAM v2412 clamps to minJump before and after the
+                // density.)
+                if (rhoF) j[i] = std::max(j[i], minJump_) * rho[i];
             }
-            setJump(j);
+            setJump(j, !relaxJump(j));
             return;
         }
     }
@@ -609,6 +755,13 @@ JumpCyclicVectorPatchField::JumpCyclicVectorPatchField(const FvContext& ctx, lab
     fillArray(jump_, size_, Vec3{});
     if (!spec.dict) throw std::runtime_error(where + " needs its dictionary entries");
     const io::Dictionary& d = *spec.dict;
+    if (io::v2412Dialect() && !io::foundationDialect()) {
+        // OpenFOAM v2412's fixedJump keys; no vector jump condition relaxes.
+        if (d.found("minJump"))
+            io::refuse("jumpCyclic", where + ": minJump on a vector jump condition is not supported");
+        for (const char* k : {"relax", "jump0"})
+            if (d.found(k)) d.lookupStream(k);
+    }
     if (d.found("patchType")) d.lookupStream("patchType");
     if (d.found("value")) d.lookupStream("value");
     if (kind == Kind::uniformJump) {
