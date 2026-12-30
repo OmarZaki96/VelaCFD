@@ -683,7 +683,11 @@ rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
 (cd "$c" && of pimpleFoam > log.pimpleFoam 2>&1) || { echo "cavitySystemCall: pimpleFoam failed"; exit 1; }
 echo "== cavity systemCall"
 if (cd "${c}_vela" && "$BUILD/vela" -strict -case . > log.vela 2>&1); then
-    if [ -f "$c/calls.txt" ] || [ -f "${c}_vela/calls.txt" ]; then
+    if [ "$(id -u)" = 0 ] && [ ! -f "${c}_vela/calls.txt" ] && [ -f "$c/calls.txt" ]; then
+        # OpenFOAM's result came from a cache written by a non-root runner
+        # (GPU pods run as root, where v1912 and VelaCFD run no calls).
+        echo "  no calls as root; the cached OpenFOAM result ran them as another user: not compared"
+    elif [ -f "$c/calls.txt" ] || [ -f "${c}_vela/calls.txt" ]; then
         if cmp -s "$c/calls.txt" "${c}_vela/calls.txt"; then echo "  calls.txt: OK"; else
             echo "  calls.txt differs  FAILED"; fail=1; fi
     else
@@ -709,7 +713,9 @@ if [ "${VELA_SKIP_PARALLEL:-0}" != 1 ] && command -v mpirun >/dev/null && comman
         { echo "cavitySystemCallParallel: pimpleFoam -parallel failed"; exit 1; }
     echo "== cavity systemCall (2 processors)"
     if (cd "${p}_vela" && OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1); then
-        if [ -f "$p/calls.txt" ] || [ -f "${p}_vela/calls.txt" ]; then
+        if [ "$(id -u)" = 0 ] && [ ! -f "${p}_vela/calls.txt" ] && [ -f "$p/calls.txt" ]; then
+            echo "  no calls as root; the cached OpenFOAM result ran them as another user: not compared"
+        elif [ -f "$p/calls.txt" ] || [ -f "${p}_vela/calls.txt" ]; then
             if cmp -s <(sort "$p/calls.txt") <(sort "${p}_vela/calls.txt"); then echo "  calls.txt: OK"; else
                 echo "  calls.txt differs  FAILED"; fail=1; fi
         else
