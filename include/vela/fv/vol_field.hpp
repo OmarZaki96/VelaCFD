@@ -246,6 +246,10 @@ public:
     // The ghost slots of these coupled faces hold the given values (one per
     // face: processor patch values read from a file) until then.
     void holdGhostsUntilEvaluated(const Array<label>& coupledFaces, const std::vector<T>& values);
+    // The cells changed without a boundary update (OpenFOAM's
+    // fvConstraints::constrain(field)): coupled patches follow the cells,
+    // held processor ghosts and every other patch keep their values.
+    void cellsChanged();
     bool ghostsFrozen() const { return frozenSlots_.size() > 0; }
 
 private:

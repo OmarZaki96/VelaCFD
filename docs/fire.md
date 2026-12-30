@@ -226,8 +226,8 @@ true`), more than one pyrolysis zone, `sensibleInternalEnergy`, other combustion
 `tests/combustion/fire_settings_validation.sh` changes one setting at a time
 in smallPoolFire2D (16 x 16 cells, a few steps): heated floors, the
 adjustable time step, `SIMPLErho`, relaxation, turbulence models and their
-coefficients, and the schemes of the viscous and species terms, against
-stored fields of OpenFOAM v1912, v2412, 13 and 14. They agree to 1e-5 of
+coefficients, and the schemes of the viscous and species terms, and in a
+hydrogen flame `meanVelocityForce` and `Sct`, against stored fields of OpenFOAM v1912, v2412, 13 and 14. They agree to 1e-5 of
 each field's range, which is also how far OpenFOAM moves from itself there
 when T changes by 1e-12; the gate compares at 3e-5.
 

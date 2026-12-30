@@ -276,6 +276,15 @@ void VolField<T>::evaluateCoupled() {
 }
 
 template <class T>
+void VolField<T>::cellsChanged() {
+    touch();
+    fillGhosts();
+    for (auto& p : patches_) {
+        if (p->coupled()) p->evaluate(internal_.data(), boundary_.data());
+    }
+}
+
+template <class T>
 void VolField<T>::evaluateBoundaries() {
     releaseHeldGhosts();
     touch();

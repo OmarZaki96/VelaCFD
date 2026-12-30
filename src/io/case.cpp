@@ -1167,6 +1167,7 @@ void foundationThermophysicalTransport(TurbulenceProperties& t) {
         const std::string type = turbulent ? t.simulationType : std::string("laminar");
         std::string model = turbulent ? "eddyDiffusivity" : "Fourier";
         const Dictionary* sub = d.findDict(type);
+        const Dictionary* own = sub;  // the model's own coefficients
         // OpenFOAM reads only the sub-dictionary of the momentum transport's
         // simulationType; the others stay unread.
         for (const char* other : {"laminar", "RAS", "LES"})
@@ -1182,6 +1183,7 @@ void foundationThermophysicalTransport(TurbulenceProperties& t) {
                               foundationBannerVersion(dir.parent_path().string()) >= 14;
             if (of14) coeffs = sub->findDict(model);
             if (!coeffs) coeffs = sub->findDict(model + "Coeffs");
+            own = coeffs ? coeffs : sub;
             // OpenFOAM 13's nonUnityLewisEddyDiffusivity reads Prt in its base
             // class, as unityLewisEddyDiffusivity.
             if (!of14 && model == "nonUnityLewisEddyDiffusivity")
@@ -1200,8 +1202,8 @@ void foundationThermophysicalTransport(TurbulenceProperties& t) {
         // The species diffuse with kappa/Cp + (Prt/Sct) alphat, and the heat
         // flux carries their enthalpies (OpenFOAM 13 reads Sct, no default).
         if (model == "nonUnityLewisEddyDiffusivity") {
-            if (!sub || !sub->found("Sct")) throw ParseError(file + ": " + type + "/Sct: keyword not found");
-            t.Sct = sub->get<double>("Sct");
+            if (!own || !own->found("Sct")) throw ParseError(file + ": " + type + "/Sct: keyword not found");
+            t.Sct = own->get<double>("Sct");
             if (!(t.Sct > 0)) throw ParseError(file + ": " + type + "/Sct must be positive");
         }
     }

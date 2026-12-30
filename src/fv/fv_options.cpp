@@ -996,36 +996,20 @@ public:
         }
         const scalar rAUave = sumR / sel_.V;
         dGradP_ = relaxation_ * (mag(Ubar_) - magUbarAve) / rAUave;
+        const bool foundation = io::foundationDialect();
+        if (foundation) U.holdProcessorGhostsUntilEvaluated();
         meanVelocityCorrectKernel(sel_, U.internal().data(), rAU_.data(), flowDir_, dGradP_);
         // v1912/v2412 re-evaluate the boundary values; OpenFOAM 13's
-        // meanVelocityForce::constrain(U) does not, so they keep the values
-        // of the solve (or pressure correction) before it until U is next
-        // evaluated (a symmetryPlane's tangential velocity, seen by
-        // fvc::grad(U) in the turbulence model and the next momentum
-        // assembly). Coupled patches read the cells on the fly in OpenFOAM.
-        if (io::foundationDialect()) {
-            // Evaluate (so coupled and fixed patches stay consistent), then
-            // put back the old values of the patches that follow the cells.
-            const label nb = U.boundary().size();
-            Array<Vec3> old(nb);
-            {
-                const Vec3* ub = U.boundary().data();
-                Vec3* o = old.data();
-                parallel_for(nb, VELA_LAMBDA(label b) { o[b] = ub[b]; });
-            }
+        // meanVelocityForce::constrain(U) does not, so every patch keeps the
+        // values of the solve (or pressure correction) before it until U is
+        // next evaluated: a symmetryPlane's tangential velocity, the outflow
+        // values of a pressureInletOutletVelocity patch and the neighbours'
+        // cells across a processor patch, all seen by fvc::grad(U) in the
+        // turbulence model and by the next momentum assembly.
+        if (foundation)
+            U.cellsChanged();
+        else
             U.correctBoundaryConditions();
-            const label nIn = host_.ctx.view().m.nInternalFaces;
-            for (label i = 0; i < U.nPatches(); ++i) {
-                const fv::PatchField<Vec3>& pf = U.patchField(i);
-                if (pf.coupled() || pf.fixesValue() || pf.size() == 0) continue;
-                const label b0 = pf.start() - nIn;
-                Vec3* ub = U.boundary().data();
-                const Vec3* o = old.data();
-                parallel_for(pf.size(), VELA_LAMBDA(label k) { ub[b0 + k] = o[b0 + k]; });
-            }
-        } else {
-            U.correctBoundaryConditions();
-        }
         const scalar gradP = gradP0_ + dGradP_;
         host_.log << "Pressure gradient source: uncorrected Ubar = " << fmtNum(host_, magUbarAve)
                   << ", pressure gradient = " << fmtNum(host_, gradP) << "\n";
