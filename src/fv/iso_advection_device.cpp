@@ -532,7 +532,15 @@ IsoAdvection::Stats IsoAdvection::advectDevice(const FvContext& ctx, Array<scala
         updateV2412Kernel(nC, d.alphaOld.data(), d.div.data(), rDeltaT, a);
         // limitFluxesV2412 on the surface cells and their face neighbours.
         const scalar aTol = 100 * kSmall;
-        extrema(nC, a, nullptr, mx, mn);
+        // v2412's gMax/gMin: every processor takes the same number of passes.
+        const auto globalExtrema = [&] {
+            extrema(nC, a, nullptr, mx, mn);
+            if (par) {
+                mx = parallel::max(mx);
+                mn = parallel::min(mn);
+            }
+        };
+        globalExtrema();
         if (controls_.nAlphaBounds > 0 && (mx - 1 > aTol || mn < -aTol)) {
             const std::vector<label> B = boundingCellsV2412(cut);
             const std::vector<label> FB = facesOf(B);
@@ -563,7 +571,7 @@ IsoAdvection::Stats IsoAdvection::advectDevice(const FvContext& ctx, Array<scala
                 for (std::size_t i = 0; i < cells.size(); ++i) av[i] = d.alphaH[sz(cells[i])];
                 scatter(a, cells, av);
                 pushFaces(faces);
-                extrema(nC, a, nullptr, mx, mn);
+                globalExtrema();
             }
         }
     }
