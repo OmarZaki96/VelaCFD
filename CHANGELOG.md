@@ -7,6 +7,914 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-30
+
+### Highlights
+
+- **Wrong results fixed.** These cases ran without a warning and gave a
+  different answer from the OpenFOAM version they are written for. Rerun
+  them with 0.12.0:
+  - **The 0.11.0 known issues:** OpenFOAM 13/14 Crank-Nicolson in
+    compressible and buoyant cases (up to 1e-1), and k-epsilon and k-omega
+    SST next to processor boundaries.
+  - **Restarts:** OpenFOAM 13/14 XiFluid (up to 5e-2), species and unburnt
+    energy, drift-flux, clouds, decomposed particles and heat-transfer cases.
+  - **Lost in an earlier merge, now restored:** DPMFoam/MPPICFoam pressure
+    relaxation (carrier velocity up to 100% off) and `Gauss pointLinear`
+    gradients on moving meshes. The v2412 cavity function objects,
+    floatingObject and DPM across cyclicAMI are back too.
+  - **Parallel runs:** OpenFOAM 13/14 films, OpenFOAM 14 zonal solids and
+    `patchCellsSource` on processor faces; v1912 view factors in parallel;
+    moving region couples (notchedRoller, up to 0.14 in U).
+  - **GPU builds:** cloud kernels put parcels in the wrong cell (DPMFoam
+    155% off). rhoCentralFoam outlets, the TVD limiter (limitedLinear-type
+    schemes, overset about 1%) and fieldAverage now round as the CPU does.
+    The CPU and GPU packages agree within round-off on these.
+- **Crashes fixed:** heap corruption in function objects on meshes with
+  cyclic or processor patches (OpenFOAM 13 channel395); decomposed
+  kOmegaSST when a processor has no wall faces; the OpenFOAM 14 rigid body
+  with the refiner on several processors; a use-after-free at the end of
+  runs with Laplacian mesh motion.
+- **New:**
+  - `snappyHexMesh -parallel` meshes on each processor, as OpenFOAM does.
+  - MRF zones with a cyclicAMI rotating interface.
+  - Decomposed moving couples and OpenFOAM 14 movers.
+  - OpenFOAM 13 and 14 ISAT table decisions.
+  - OpenFOAM 14 hotWire (solidElectricalConduction) and zonal solids.
+  - v2606 kinematicThinFilmIBM in decomposed runs.
+  - Multi-region `vela polyHexcoreMesh`.
+- **Speed and memory:** lower solver memory per cell on GPU builds, with a
+  memory report; interIsoFoam's isoAdvector step and the Laplacian mesh
+  motion run on the device; per-processor overset search.
+- **Toward 1.0:** [docs/roadmap.md](docs/roadmap.md#10) lists what 1.0
+  needs. [docs/stability.md](docs/stability.md) says which settings,
+  variables and commands are stable and which are experimental.
+  [docs/maintainers/silent-results.md](docs/maintainers/silent-results.md)
+  records the silent wrong results found after each release.
+
+### Known issues
+
+0.12.0 still has silent wrong results that were found too late for it. The
+fixes are written and go into 0.12.1, which follows shortly. The full list,
+with workarounds, is in
+[docs/install.md](docs/install.md#known-issues-in-0120). The ones most likely
+to matter:
+
+- A run that blows up keeps going with NaN fields, where OpenFOAM stops.
+- v2412/v2606 compressible and reacting solvers with MRF zones leave out the
+  MRF pressure-work term in the energy equation (100 K off in a fan case).
+- fireFoam walls with `externalWallHeatFluxTemperature` outside a pyrolysis
+  region keep their starting temperature.
+- Restarts with `fixedFluxPressure` walls, transient solid displacement,
+  and many OpenFOAM 13/14 restarts differ from an uninterrupted run.
+- `select <name>;` in fvSchemes/fvSolution is ignored.
+
+### Added
+
+- AMIWeights `writeFields true` in decomposed runs (v2412+): the weight sums
+  of the whole patch written by the master, the processors' patch points
+  merged as v2412's PatchTools::gatherAndMerge merges them. The propeller
+  tutorial's decomposed AMIWeights files have v2606's geometry, point for
+  point.
+- applyBoundaryLayer works on meshes with cyclic patches and, on OpenFOAM v2412 and later cases, with the exactDistance wall distance (the NACA4412 LES tutorial now runs with only VelaCFD); `0/U` is written without the file's macro entries, as OpenFOAM writes it.
+- checkMesh takes `-writeAllSurfaceFields` on OpenFOAM v2606 cases (face_nonOrthoAngle, face_faceWeight, face_skewness, face_cellVolumeRatio, face_minPyrVolume) and writes v2606's faceWeight and minPyrVolume cell fields there (the skewnessCavity tutorial's checkMesh step now runs with only VelaCFD).
+- `vela checkMesh -meshQuality` checks the mesh against `system/meshQualityDict` (v1912, v2412, OpenFOAM 13 and 14 forms) and writes the faces in error to the `meshQualityFaces` set, as OpenFOAM does.
+- OpenFOAM 13 and 14 `transformPoints -rotateFields` rotates the start time's volume and surface fields.
+- `vela checkMesh -region <name>` checks a region's mesh in v1912, v2412, OpenFOAM 13 and OpenFOAM 14 cases, with each version's log, sets and `-writeFields` output.
+- `vela checkMesh -writeSets vtk` writes each face and cell set it makes as a surface under `postProcessing/<instance>/<set>/`, byte-identical to v2412.
+- `vela checkMesh -writeSurfaces`, `-nonOrthThreshold` and `-skewThreshold` in OpenFOAM 13/14 cases: the face and cell sets are written as OpenFOAM 13/14's legacy vtk surfaces under `postProcessing/checkMesh/<instance>/`, byte-identical.
+- Multi-region cases without fluid regions (the jouleHeatingSolid tutorial of OpenFOAM v1912, v2412 and v2606) now run the function objects of their solid regions, and `sets` function objects run in solid regions. They can sample the jouleHeatingSource fields `jouleHeatingSource:V` and `jouleHeatingSource:sigma`, and they write to `postProcessing/<name>/<region>/<time>` as OpenFOAM does. Before, these function objects were skipped with a notice.
+- `vela reconstructPar` reconstructs v2412/v2606 point fields with a `codedFixedValue` patch (it refused them), and `vela decomposePar` no longer refuses a coded patch field whose library is not compiled yet: OpenFOAM compiles it there, and Vela says in a notice that its log leaves wmake's output out. `XiDyMFoam` `oscillatingCylinder` now runs decomposed (within OpenFOAM's own decomposed spread).
+- Coded code can make, store and find a `uniformDimensionedScalarField` in the run's registry (`mesh().thisDb()`, `Time::constant()`, `lookupObjectRef`), as v2412's mesh/blockMesh/pipe tutorial does.
+- OpenFOAM v2412's cpuCabinet tutorial runs its own Allrun with VelaCFD alone and matches v2412: `topoSet` `searchableSurfaceToCell` (box, sphere and cylinder), `reconstructParMesh -allRegions` and `-region` on v2412 cases, `splitMeshRegions -parallel` with a controlDict that includes files, and decomposed multi-region runs whose undecomposed case has no time directory.
+- `vela createBaffles` turns internal faces into more than one master/slave
+  pair (master2/slave2, ...), as v2412 does for a cyclicACMI baffle with its
+  non-overlap patches (the damBreakLeakage tutorial's form): the extra
+  faces, the conversion count, the ACMI's AMI log and its fields' zero
+  value. Gate `createBaffles2412` step acmi. (damBreakLeakage itself uses a
+  coded scale, which v2412 compiles with wmake: still refused.)
+- `vela createBaffles` with controlDict `libs (thermalBaffleModels)` writes
+  `thermalBaffle1D` and `thermalBaffle` patch fields in OpenFOAM's own form,
+  extrudes the 3-D baffle's region mesh (with v2412's mapped offsets), and
+  writes wall functions in their library form, so circuitBoardCooling runs
+  from its own Allrun. The v1912 log now matches v1912's.
+- `vela checkMesh` on v2412-or-later meshes with cyclicACMI couples (AMI built and logged as the mesh is read, checks on the coverage-scaled areas); `vela createPatch` places new patches as v2606 does (before the first empty or processor patch) and keeps the empty ones it made. mesh/createPatch/TJunctionSwitching_createPatch (v2606) runs with only Vela: mesh and logs identical. Gate createPatchAcmi2606.
+- `createPatch -parallel` (v1912/v2412 and OpenFOAM 13/14 forms) works on each processor mesh as OpenFOAM's decomposed createPatch does: new patches go before the processor patches, a patch is removed only when it is empty on every processor, OpenFOAM 13/14 reorder the processor patches by walking them, and the processors' addressing files are removed when the mesh is changed in place. It was refused.
+- `vela createZeroDirectory` runs without an OpenFOAM installation: when
+  `$WM_PROJECT_DIR` has no case set-up templates (and no `-templateDir` is
+  given), it uses VelaCFD's own templates with the same settings, so the
+  v1912 and v2412 createZeroDirectory tutorials write the same 0/ files.
+- `vela decomposePar` on OpenFOAM v2412 cases writes `scale`, `sine`, `cosine`, `square` and ramp Function1 entries (for example in `uniformFixedValue`) in v2412's written form, nested ones included, instead of refusing them. This lets the v2412 potentialFreeSurfaceFoam oscillatingBox tutorial run decomposed.
+- `vela decomposePar` decomposes v2412/v2606 cases with cyclicACMI patches, including a time-varying `scale` (the damBreakLeakage tutorial). These were refused before. decomposePar leaves out OpenFOAM's AMI weight-sum log lines and says so in a notice. The interFoam ACMI scale gate has a 2-processor case that matches OpenFOAM v2412.
+- rhoPimpleAdiabaticFoam runs decomposed (`-parallel`). Its flux correction now reads the old velocity across processor boundaries, where before the solver refused decomposed cases. The `adiabatic` gate also runs rutlandVortex2D on 2 processors against OpenFOAM's serial result.
+- The `interfaceHeight` function object (v2006 and later) runs in decomposed runs. Each processor samples its own part of the line, and the heights are reduced across processors. The `interfaceHeightV2412` gate also runs its case on 4 processors.
+- Jump cyclics (porousBafflePressure, fan, fanPressureJump, uniformJump) run in decomposed cases when each baffle stays whole on one processor, as decomposePar usually leaves it; the patch sums of `uniformJump` and fan curves are taken over all processes. Baffles split into processorCyclic patches are still refused. damBreakPorousBaffle on 2 processors matches OpenFOAM v1912 and v2412.
+- Layer addition and removal (`dynamicMotionSolverTopoFvMesh` with `layerAdditionRemoval`) now runs on decomposed cases. Each processor changes its own part of the layer. The decision uses the layer thickness over all processors (minimum, maximum and mean over the layer cells' edges, OpenFOAM's measure). A `displacementLayeredMotion` region with a `uniformFollow` side now moves with that patch's mean displacement over all processors, so a processor without faces of the patch moves too. `vela reconstructPar` reconstructs fields at a time whose processor meshes changed topology once `reconstructParMesh` has written the complete mesh there. (The v2412 sphereDrop tutorial with its Allrun-parallel.)
+- Decomposed and cyclic runs with the `simple` LES test filter (dynamicKEqn, dynamicLagrangian) and with pressure-implicit porosity (porousSimpleFoam `SIMPLE/nUCorrectors`): the filter's face sums and `laplacian(trTU, p)` now read the neighbour cells across processor and cyclic faces, as OpenFOAM does. Both used to be refused on meshes with coupled patches.
+- PDRFoam cases run decomposed: `vela decomposePar` splits a v2412 mesh written at the start time (PDRMesh's baffled mesh in `0/polyMesh`) into each processor's `0/polyMesh` as v2412 does, `vela reconstructPar` reads processor meshes from there, and `activePressureForceBaffleVelocity`/`activeBaffleVelocity` work in decomposed runs with OpenFOAM's processor rules (v2412: each processor's pressure difference averaged over its own initial cyclic area, then summed; v1912: divided by the wall's total area). `flamePropagationWithObstacles` on 2 ranks matches v2412 (5e-9), also with the baffle opening.
+- `semiPermeableBaffleMassFraction` runs in decomposed cases when both sides of each baffle face are on the same processor (decomposePar's usual split); a baffle cut between processors is still refused. The v2412 membrane tutorial on 2 processors matches OpenFOAM's own 2-processor run.
+- LES `delta smooth` now works across cyclic and processor patches, so decomposed LES cases that use it run instead of being refused (OpenFOAM's face-cell wave: every coupled face starts it). Matches OpenFOAM v1912 on 2 processors (pitzDaily) and v2412's nozzleFlow2D within OpenFOAM's own noise.
+- OpenFOAM v1912 inter-region heat transfer (`constantHeatTransfer`, `variableHeatTransfer`, `tabulatedHeatTransfer`) and `interRegionExplicitPorositySource` in decomposed runs, as in the heatExchanger tutorial's Allrun-parallel. v1912's porous zone is each processor's list of face neighbours, so its decomposed porosity differs from its serial one (a cell at a processor boundary has fewer internal faces); VelaCFD follows the decomposed run.
+- OpenFOAM v2412 `compressibleInterIsoFoam` and `interIsoFoam` (isoAlpha and gradAlpha reconstruction) now run on decomposed meshes. The gradAlpha point stencil reaches cells on other processors, the flux bounding is synced across processor faces as in v2412, and the lagged mixture viscosity is used in parallel too. The v2412 depthCharge2D/3D, notchedDiscInSolidBodyRotation and sphereInReversedVortexFlow tutorials match OpenFOAM v2412's own 2-processor runs. plicRDF on decomposed meshes is still refused.
+- The `setFlow` function object accepts processor patches.
+- `VELA_DEVICE_CHECK=1` (CPU builds on Linux) reports CPU code that uses GPU
+  memory, and GPU code that uses CPU memory, with the source line, without
+  needing a GPU. See docs/architecture.md.
+- `fieldAverage` `restartOnOutput`, `periodicRestart`/`restartPeriod` (v1912, v2412 and OpenFOAM 13 period rules) and `restartTime`; OpenFOAM 13/14 read `base`, `window` and `windowName` for the whole object (approximate window, `<field>Mean_<windowName>`) and keep a phase group last (`alphaMean.water`).
+- `surfaceFieldValue`: OpenFOAM 13 `areaNormalAverage`, `areaNormalIntegrate`, `CoV` and `UI`; v1912/v2412 `sumDirection` and `sumDirectionBalance`.
+- `fieldAverage` continues the averages of an earlier run on a restart, as OpenFOAM does unless `restartOnRestart` or `restartOnOutput` is set: each field's `totalIter` and `totalTime` are written to `<time>/uniform/<name>Properties` (OpenFOAM 13) or `uniform/functionObjects/functionObjectProperties` (v1912, v2412) and read back with the stored means and prime2Means. Averaging used to start again at the start time of every run.
+- `vela foamToEnsight` on OpenFOAM v2412 cases writes v2412's layout: one EnSight case per region (`-allRegions`, `-regions`, `-region`), `data/constant/geometry`, cellZone parts, data directories numbered by `uniform/time` index, and v2412's log.
+- `vela foamToVTK -legacy` writes v2412's legacy VTK files (`VTK/<case>_<index>.vtk`, one file per patch, and the `.vtk.series` file), binary or with `-ascii`. v2412 cases also get its `-no-point-data` and `-patches`/`-excludePatches` log lines.
+- OpenFOAM 13/14 `foamToVTK -parallel` writes what OpenFOAM's decomposed run writes: each processor's legacy files in `processor<N>/VTK` (processor patches left out, title `<case>/processor<N>`), point values joined across the processors as in the undecomposed case, and `processor<N>_<file>` links in the case's `VTK` directory (not with `-noLinks`). It was refused.
+- v2412 `foamToVTK -parallel` (XML and `-legacy`) writes one file per time holding every processor's piece in turn, as OpenFOAM's decomposed run does, with the point values at the processors' shared points joined as in the undecomposed case. It was refused.
+- ISAT chemistry tabulation (`tabulation { method ISAT; }`) of OpenFOAM 13
+  cases now takes the same decision as OpenFOAM 13 in every cell (add, grow
+  or retrieve), so DLR_A_LTS, SandiaD_LTS and the GRI counter-flow flames
+  match it. It is VelaCFD's own implementation of Pope's 1997 paper.
+  OpenFOAM 14 cases with ISAT, refused until now, run too.
+- fvDOM radiation with `useExternalBeam` (the solar beam of solarBeamWithTrees) runs in decomposed cases; it matches OpenFOAM's decomposed run to 1e-9.
+- interfaceHeight function object in decomposed runs (each processor samples its part of the line, heights reduced as OpenFOAM does): verificationAndValidation/multiphase/StefanProblem no longer stops on it. Gate interfaceHeightV2412 decomposed case.
+- The `smooth` LES delta now works in decomposed runs: its face-cell wave
+  crosses the processor patches as OpenFOAM's FaceCellWave does (v1912 and
+  v2412 decomposed throttle runs agree to round-off). Gate
+  `cavitating` case throttleLESPar.
+- `vela mapFields -consistent` accepts `-sourceRegion` and `-targetRegion` in v1912, v2412, OpenFOAM 13 and OpenFOAM 14 cases, with each version's log.
+- `vela mapFields -consistent -subtract` subtracts the mapped source from the target fields in v2412 cases, as v2412 does.
+- `vela mapFields` without `-consistent` on v1912 cases: system/mapFieldsDict `patchMap` and `cuttingPatches` as OpenFOAM's meshToMesh0 (the icoFoam cavity tutorial's cavityClipped step now runs). The v1912 log is OpenFOAM's for both forms.
+- `VELA_MEM_REPORT=1` prints at exit the peak of the solver's backend (GPU) allocations, split by owner: mesh geometry, matrix addressing, colourings, sweep caches, GAMG hierarchy, equations, solve work arrays and turbulence. On the GPU it also gives the device memory in use at that moment.
+- Sampled triangulated surfaces (`sampledTriSurfaceMesh`, v2412's `meshedSurface`) in decomposed runs: each triangle on the processor with the nearest cell, as OpenFOAM; v2412's injectorPipe tutorial runs its own Allrun with VelaCFD alone.
+- `vela moveDynamicMesh -overwrite` (v2412+): one step, the moved points written to `constant/polyMesh`; `solidBodyMotionDisplacement` under `displacementPointSmoothing`; `surfaceMeshExtract -featureAngle` with binary writeFormat (binary `pointMesh/boundary`, read back too). mesh/moveDynamicMesh/rotorDisk_inclined (v2606) runs with only Vela: mesh identical, fields within 1e-13.
+- MRF zones in cases with a `cyclicAMI`, `cyclicACMI` or `cyclicPeriodicAMI` rotating interface, which were refused before. As in OpenFOAM v1912 and v2412, the AMI faces on the zone side act as rotating walls unless `nonRotatingPatches` lists the AMI patches. Validated against OpenFOAM v1912 with simpleFoam and pimpleFoam (mixerVesselAMI2D with its rotor frozen as an MRF zone), serially and on 2 processes.
+- OpenFOAM 13/14 moving non-conformal couples with `correctMeshPhi yes` now run decomposed. Each processor corrects the mesh flux on its own cells, with the processor faces coupled as OpenFOAM's are: the sub-mesh, regions over all processors, the Laplace solve's interfaces and the correction waves across processors. Results match OpenFOAM 13 on 3 processors to round-off. This applies to OpenFOAM 14's simpleRushtonNCC, propeller, annularThermalMixer and VoF mixerVessel.
+- Decomposed OpenFOAM 13/14 cases with non-conformal couples that were meshed in parallel (snappyHexMesh and createNonConformalCouples run with `-parallel`, so there is no complete mesh or processor addressing) now run: the processor meshes are merged in memory, as OpenFOAM's reconstructPar does, to stitch the couples. A field function that reads the mesh with the couples as cyclicAMI pairs (such as a `zonal` internal field) no longer tries to stitch it.
+- OpenFOAM 13 clouds on moving meshes with non-conformal couples (for example mixerVesselHorizontal2DParticles): the couples are stitched again at every move, and parcels cross them as OpenFOAM 13 does, by a ray onto the partner patch and a locate in the partner face's cell. In decomposed runs a parcel whose ray hits a face of another processor is sent there, so these cases now run decomposed. Previously the couples ran as cyclicAMI pairs.
+- OpenFOAM 13 `decomposePar -mesh <name>` (the engine Allruns' swap meshes
+  in constant/meshes, beside the decomposed case; a mesh never stitched
+  needs no fvMesh/polyFaces), Function1 tables with `units` written in SI,
+  turbulentBL's default exponent, and the engine's [CAD] unit in
+  decomposePar. XiFluid/engine2Valve2D's parallel Allrun now runs every
+  utility with only Vela; its foamRun still refuses the mesh swap in a
+  decomposed run.
+- OpenFOAM 13 `subsetMesh -region` and, in decomposed cases, `subsetMesh
+  -parallel` and `extrudeToRegionMesh -parallel` (each kept or extruded cell
+  stays on its processor), and `reconstructPar` of a region's uniform files.
+  The multiRegion/film/hotBoxes Allrun now runs on 12 processors with only
+  Vela and matches OpenFOAM 13's decomposed run to 1e-11.
+- OpenFOAM 13 moving meshes with the refiner (a rigidBodyMotion or
+  solidBody mover with `topoChanger { type refiner; }`, as in the
+  `floatingObject` tutorial) run decomposed: the refiner works on the whole
+  mesh at its moved points and the mover's initial points and weights
+  follow it. 2- and 4-processor runs of `floatingObject` match OpenFOAM
+  13's serial run.
+- OpenFOAM 13 non-conformal couples in decomposed runs, static or moving
+  (incompressibleFluid): `vela decomposePar` writes OpenFOAM 13's
+  `nonConformalProcessorCyclic` patches, every process stitches the whole
+  mesh and keeps its part, the stitched faces between processes are coupled
+  through a halo, and the face fields are mapped across each new stitch with
+  the two sides exchanged between processes. A rotating couple on 2, 3, 4
+  and 6 processors matches OpenFOAM 13's serial run to round-off.
+  `vela reconstructPar` writes the moved points of a decomposed moving mesh.
+  Gate `foundationNonConformal` gains a 2-processor and a 3-processor case.
+- OpenFOAM 13 potential free surface tutorials (`isothermalFluid` with `waveSurfacePressure`, static and moving oscillating box) match OpenFOAM 13: no energy equation in isothermalFluid, foamRun's `deltaTFactor` time-step rule, OpenFOAM 13's `sine`/`square` Function1, surfaceFieldValue face zones from zone generators, and the moving-mesh correctPhi sequence; gate foundationPotentialFreeSurface.
+- OpenFOAM 13's `rigidBodyState` function object for `rigidBodyMotion` meshes: one table per moving body with the body origin, orientation (XYZ Euler angles), velocity and angular velocity, in `angleUnits` / `angularVelocityUnits` (`[rad]`/`[deg]`, `[rad/s]`/`[deg/s]`). Matches OpenFOAM 13 to 1e-10 in the `foundationRigidBodyVoF` gate.
+- OpenFOAM 13 `rigidBodyForces` function object, and OpenFOAM 13's
+  `forces` output format in Foundation cases; gate foundationRigidBodyVoF
+  (a floating box in incompressibleVoF against stored OpenFOAM 13 results).
+- OpenFOAM 13 incompressibleVoF rotatingCube (a solidBody zone turning
+  inside non-conformal couples, the refiner limited to a `cellZone`) in
+  decomposed runs: every process stitches the refined whole mesh after each
+  change, and the refiner's `cellZone` may be split between processes. On
+  2, 3, 4 and 6 processors (every split direction) the coarse copy matches
+  OpenFOAM 13's serial run to 2e-12 over 40 steps and 34 mesh changes. Gate
+  `foundationRotatingCube` gains a 3-processor case.
+- OpenFOAM 13 `solidBody` movers of one `cellZone` together with the `refiner` topology changer, also across moving non-conformal couples, and the refiner's `cellZone`: the incompressibleVoF/rotatingCube tutorial matches OpenFOAM 13 to 7e-12 over 40 steps of refinement and unrefinement; gate `foundationRotatingCube`.
+- `vela snappyHexMesh` (OpenFOAM 13 cases) adds layers next to oriented internal faceZones as OpenFOAM 13 does: the side faces of a one-edge string join each zone whose faces on that patch edge don't cancel, with OpenFOAM 13's flip, instead of refusing. A faceZone with a `type` entry but no `flipMap` now counts as unoriented, as OpenFOAM 13 reads it.
+- OpenFOAM 14 cases: the `atmosphericBoundaryLayerVelocity`, `atmosphericBoundaryLayerTurbulentKineticEnergy` and `atmosphericBoundaryLayerTurbulentEpsilon` patch conditions (inletOutlet towards the layer's log-law profile) and `nutAtmosphericBoundaryLayerWallFunction`, so turbineSiting runs; they match OpenFOAM 14 to round-off, serial and decomposed.
+- `#calc` reads component accessors of vectors and tensors (`$<vector>{centre}.x()`), as OpenFOAM 14's floatingBeam tutorial writes them.
+- OpenFOAM 14 `massSource` fvModels with a `phase` in compressibleVoF cases: injection of one phase into its continuity, the alpha, p_rgh and energy equations, and the mixture momentum and turbulence equations with the fields' `sources` values (the OF14 compressibleVoF damBreakInjection tutorial).
+- OpenFOAM 14 `const` transport with a constant `kappa` instead of `Pr`.
+- OpenFOAM 14 cases with the restructured Lagrangian library's `dynamicParcelCloud` fvModel (for example stackPlume) now run and match OpenFOAM 14: the cloud's momentum source stays in every PIMPLE iteration, as OpenFOAM 14 keeps it.
+- OpenFOAM 14's `multiValveEnginePistonMotion` and `multiValveEngineValveMotion` solid-body motions: a solid region (a piston or valve of a conjugate heat transfer engine, such as `multiRegion/CHT/engine2Valve2D`) follows the piston or valve of its fluid region's `multiValveEngine` mover. The solid points match OpenFOAM 14 exactly, with the valves open or closed.
+- OpenFOAM 13/14 `heatFlux` function object for multicomponent fluids (unity and non-unity Lewis number energy diffusion), and the `heatFlux`, `specieFlux` and `patchFlux` includeFunc configurations. OpenFOAM 14's `specieFlux` is written per face (kg/s), as OpenFOAM 14 does; OpenFOAM 13 cases keep the per-area form.
+- OpenFOAM 14's `greyMeanReaction` absorption-emission model (OpenFOAM 13's greyMeanCombustion, renamed) is read, with its coefficients in a `greyMeanReactionCoeffs` or `greyMeanReaction` dictionary. OpenFOAM 14's smallPoolFire2D matches.
+- OpenFOAM 14 movers named by their motion solver (`mover { type solidBody; solidBodyMotionFunction { type rotatingMotion; ... } }`, `type list;` with sub-dictionaries, multiMotion) are read as their OpenFOAM 13 form.
+- OpenFOAM 14's multiValveEngine mover: its piston and valve distance waves end at the other object's points (kivaTest and engine2Valve2D points equal OpenFOAM 14's). The movingMesh solver module swaps meshes at a meshToMesh topology changer's times, as OpenFOAM's does.
+- `vela createNonConformalCouples -parallel` for OpenFOAM 14 cases: the processor meshes keep their own faces and get OpenFOAM 14's couple, error and `nonConformalProcessorCyclic` patches and `polyFaces` (mixerVessel's 8 processor meshes are identical to OpenFOAM 14's).
+- `vela createZones -parallel`: each processor mesh gets its own zones, as OpenFOAM 13/14 make them, for the zone generators that only look at local geometry; other generators are refused.
+- OpenFOAM 13/14 `vela refineMesh -parallel` keeps every refined cell on its parent cell's processor, over all of its zones' refinements (DTCHull's Allrun now runs end to end with only Vela).
+- OpenFOAM 13/14 `vela reconstructPar` rebuilds a missing complete mesh with its hexRef8 `cellLevel`, `pointLevel` and `level0Edge`, as OpenFOAM does.
+- OpenFOAM 13/14 `vela renumberMesh` renumbers the mesh's cell, face and point sets as OpenFOAM does (renumberSets); `vela decomposePar` and `vela topoSet` write OpenFOAM 13/14 sets as labelHashSets in OpenFOAM's table order.
+- OpenFOAM 14 `vela splitMeshRegions` writes OpenFOAM 14's log (region and interface tables, the steps for every region) and sets the interface patches' fields to `extrapolatedCalculated` with the cell values; `-parallel` now works on OpenFOAM 14 cases, which write no cellRegionAddressing.
+- OpenFOAM 14 warnings from function objects and `vela foamPostProcess` start "--> FOAM Warning:" as OpenFOAM 14's do, and OpenFOAM 14's `foamPostProcess` log names the function objects it constructs.
+- OpenFOAM 13/14 `phaseScalarTransport` function object for incompressibleVoF cases: a tracer in one phase carried by that phase's flux (`alphaPhi.<phase>`, the second phase's being `phi - alphaPhi.<phase1>`), with the viscosity, constant or no diffusivity, `residualAlpha`, and `alpha<Field>` written beside the tracer. `#includeFunc phaseScalarTransport(...)` uses a built-in copy of its configuration file (the OF14 damBreakTracer tutorial).
+- OpenFOAM 14 `volumeSource` fvModels with a `phase` in incompressibleVoF cases: injection of one phase into the phase fraction, the p_rgh continuity, the turbulence equations and (times the phase density) the momentum equation (the OF14 incompressibleVoF damBreakInjection tutorial).
+- OpenFOAM 14 potentialFoam tutorials (potentialFoam/pitzDaily and cylinder) now match OpenFOAM 14: `#includeFunc streamFunction` and `foamPostProcess -func streamFunction` work without OpenFOAM's configuration files, and coded function objects can look a patch up with `mesh().boundary().findIndex(name)`.
+- OpenFOAM 14 `propellerDisk` fvModel: an actuator disk whose thrust and torque follow a Kt/Kq table at the corrected advance ratio, with the rotation-speed `adjustment` from patch forces (written and restarted from `propellerDisk:n`), for the OF14 DTCHullProp tutorial. fvOption fields such as `propellerDisk:force` are now written by the incompressible solvers.
+- OpenFOAM 14 rigid-body meshes move as OpenFOAM 14's multiRigidBody point mover does: weights w/(1 - w)^0.62 averaged with an optional `exterior` body, `innerDistance` optional, no `pointDisplacement` field, and its point mapping on refinement. floatingBeam matches OpenFOAM 14 to 6e-9 (points 2e-15); floatingObject with refinement matches it to 2e-10 (OpenFOAM against itself with points moved 1e-13: 4e-4).
+- The rigid-body state file of OpenFOAM 13 and 14 cases is written in their form (`N ( a b )` lists, `deltaT`, the case's writePrecision).
+- OpenFOAM 14's `sixDoFRigidBodyMotion` point mover (`mover { type sixDoFRigidBodyMotion; ... }`, wingMotion2D_transient): no pointDisplacement is read or written, and each point takes OpenFOAM 14's weighted average of the body's motion and the still exterior's. wingMotion2D_transient matches OpenFOAM 14 to 3e-13 after two steps.
+- OpenFOAM 14's `solidElectricalConduction` fvModel in solid regions: the electric potential `phi` is solved with a constant conductivity or one that is a `fieldFunction` of T, and the Joule heating `div(I*interpolate(phi))` goes into the solid's energy. The current `I`, `phi`, `sigma` (`writeSigma`) and the heating are written and available to function objects. OpenFOAM 14's multiRegion/CHT/hotWire tutorial now runs, and its first iterations match OpenFOAM 14 to 1e-8 with tight solvers.
+- Steady fluid regions without `p_rgh` (the `fluid` module) in OpenFOAM 13/14 `foamMultiRun` cases.
+- OpenFOAM 14 `solidDisplacement` regions in `foamMultiRun` (multiRegion/CHT/thermalBending): thermal stress from the region's temperature, OpenFOAM 14's repeated displacement solve (PIMPLE `nCorrectors` and `D` tolerance), properties without a `thermoType`, and the `h` layer of `coupledTemperature` (`displacementGapHeatTransferCoefficient`, `wallLayersHeatTransferCoefficient`).
+- OpenFOAM 14 wave start fields: an `internalField` of type `waveAlpha` or
+  `waveVelocity` is the wave phase fraction or velocity at the field's time
+  (as OpenFOAM 13's setWaves), and `waveAlpha`/`waveVelocity` patches without
+  a `value` start from their cells, as OpenFOAM 14. OpenFOAM 14's
+  floatingObjectWaves now runs.
+- OpenFOAM 14 XiFluid runs stratified gases: `uInhomogeneous` (fu.u) and
+  `bInhomogeneous` (ft.b) mixtures, their species equations, the cell-by-cell
+  heat of formation and the flame speed's equivalence ratio. The stratified
+  tutorial matches OpenFOAM 14 (to round-off with linear schemes). The gas
+  energies and densities (`h.u`, `h.b`, `rho.u`, `rho.b`) can be written with
+  `writeObjects`.
+- Zone-mixture solids (OpenFOAM 14 `zonalMixture`, v2606 `pureZoneMixture`) now run decomposed. On a split that puts a zone boundary on a processor boundary, Vela gives the serial result; OpenFOAM 14's own decomposed run differs from its serial run there.
+- OpenFOAM 14 solids with `mixture zonalMixture`: each listed cellZone gets its own properties, as in OpenFOAM 14 (zones must not overlap and must cover the mesh). This unblocks the zonal solid in the OpenFOAM 14 reverseBurner tutorial.
+- The OpenFOAM run environment's RunFunctions has `remove0DirFields` (used by OpenFOAM v2606 tutorials such as snappyMultiRegionHeaterImplicit).
+- The OpenFOAM run environment has `wmake` and `wclean` commands that say VelaCFD cannot build OpenFOAM source code and fail, in place of "command not found" (tutorials such as planarPoiseuille build a validation program).
+- An OpenFOAM run environment, so that OpenFOAM tutorial scripts (`Allrun`, `Allclean`) run unchanged with VelaCFD and no OpenFOAM installation: `source <prefix>/share/velacfd/openfoam-env/etc/bashrc` puts on `PATH` one command per OpenFOAM application and utility VelaCFD runs (made from the new `vela -listCommands`) and VelaCFD's own `RunFunctions`, `CleanFunctions`, `foamRunTutorials`, `foamCleanTutorials`, `foamCleanCase`, `foamCleanPolyMesh`, `foamLog`, `foamSequenceVTKFiles` and `paraFoam`, for both OpenFOAM lines. See docs/openfoam-env.md.
+- `vela foamMergeCase` and `vela foamUnMergeCase`, for OpenFOAM Foundation tutorials built from another case and the differences in their `.orig` files (the merged files of all 11 OpenFOAM 13 tutorials that use them match OpenFOAM 13's).
+- `createBaffles`, `splitBaffles` and `splitMeshRegions` accept `-parallel`: the serial utility runs on the merged processor meshes and each mesh it writes is decomposed again with every cell on its processor, so OpenFOAM 13's shellAndTubeHeatExchanger Allmesh runs with only VelaCFD.
+- `vela polyHexcoreMesh` refines like snappyHexMesh's `resolveFeatureAngle` between neighbouring cells too (`refinement { curvatureNeighbours true; }`, set when it reads a snappyHexMeshDict): two neighbouring cubes whose surface normals differ by more than the angle both go to the surface's finest level, so gently curved surfaces such as propeller blades get the same refinement as with snappyHexMesh.
+- `vela polyHexcoreMesh` builds multi-region meshes: several `locationsInMesh` give one cell zone per location and one face zone per pair of regions (`<first>_to_<second>`), as snappyHexMesh makes them for `splitMeshRegions -cellZones`. snappyMultiRegionHeater (v1912, v2412 and its Implicit variant) and sphere_multiRegion now mesh straight from their snappyHexMeshDict; two locations in one region are refused. Gate `multiRegion`.
+- fireFoam's pyrolysis region (`reactingOneDim` and `thermo` panels) in decomposed runs: conduction across the region's processor faces, the mapped walls coupled to the gas across processors, and global pyrolysis log lines and solid time-step limit. fireFoam's compartmentFire tutorial now runs its whole Allrun (8 processes) with only Vela. Moving panels (`moveMesh true`), `qrHSource` and film-covered panels are refused in decomposed runs.
+- `vela reconstructPar` reconstructs v2412/v2606 Lagrangian clouds at times where the processor meshes have moved (it refused them before; `uncoupledKinematicParcelDyMFoam` `rotor2DAMI` decomposed). The reconstructed points are written at `writePrecision` and the moved mesh's `meshPhi` is written as v2412 does.
+- `redistributePar -overwrite` redistributes a decomposed case that has a finite-area mesh to another processor count (v2412 and later; the area mesh and fields follow the new processor meshes, an approximation of faMeshDistributor that gives v2412's files with method simple), collated cases included. filmPanel0's whole Allrun-parallel now runs with only Vela and gives v2606's film fields.
+- v2606 `dynamicContactAngle` keeps the contact angle as the field `dynamicContactAngle:theta` (written with the film; without `Utheta` or `Ttheta` each step adds a sample to the last angle).
+- `redistributePar` prints its notices (the scotch split and the area mesh approximations were recorded but never shown).
+- `vela redistributePar -overwrite` (the meshes replace the processor meshes in `constant`; processors past a smaller count keep empty meshes and fields) and `-region` (v1912 and v2412), as the v2412 snappyMultiRegionHeater tutorial runs them.
+- Decomposed runs accept more processor directories than ranks when `system/decomposeParDict` asks for as many processors as there are ranks, as OpenFOAM does.
+- `vela changeDictionary -parallel` changes each processor's files.
+- Utilities run with `-parallel` on the merged mesh (splitMeshRegions, createBaffles, ...) keep restore0Dir -processor copies of `0.orig` and decompose the fields they write from them (splitMeshRegions' region fields); linked files in `constant` stay links.
+- `vela refineMesh` refines wedge meshes with a refineMeshDict (the
+  multiDirRefinement cell cutter treats wedge patches as ordinary boundary
+  patches), as the v2412 nozzleFlow2D tutorial does. Without a dictionary,
+  or with hexRef8 refinement, wedge meshes are still refused. Gate
+  `refineMesh2412` step wedge.
+- `relativeVelocity` `rotationMode solidBodyRotation` (OpenFOAM v2606): the
+  solidBody `rotatingMotion` of `constant/dynamicMeshDict`, Omega = omega(t)
+  times the axis as written, in the cells of its cellZone (the propeller
+  tutorial).
+- Flow-driven rigid-body and sixDoF mesh motion now run decomposed when the
+  mesh has symmetry planes (OpenFOAM 13 `DTCHullMoving`): the plane normals,
+  the patch edges and the point constraints are those of the whole patch, so
+  a 2-processor run matches OpenFOAM 13's serial run.
+- `prghTotalPressure` accepts the `psi none; gamma ...;` entries that
+  OpenFOAM 13's `decomposePar` and `foamFormatConvert` write.
+- `vela decomposePar` (and the other field-writing utilities) now evaluate a `rotatingWallVelocity` patch that has no `value` entry, as OpenFOAM's constructor does, instead of refusing it (the v2412 `mixerVesselAMI` tutorial's shaft).
+- The setFlow function object's rotation and vortex modes run decomposed: processor patches take the neighbour cells' velocity and their faces get the flux from the raw face centres, as OpenFOAM (sphereInReversedVortexFlow's own Allrun). Gate `interIso` case sphereInReversedVortexFlowPar.
+- `sets` `setFormat csv` (v1912 per field type, v2412 one buffered file, OpenFOAM 13 one file per set with `U_x` names) and OpenFOAM 13 `points` sets (`ordered yes` tracked from point to point with distances, `ordered no` every point found in a cell).
+- The `sets` function object samples symmetric-tensor fields (`turbulenceProperties:R` read by `postProcess` or published by `turbulenceFields`), with OpenFOAM's point constraints of symmetry, symmetryPlane and wedge patches applied to the tensors in cellPoint interpolation. v2412 cases log the sets as v2412 does ("Sampled set:" with each set's writer).
+- Interpolation schemes `limitedCubic`, `limitedCubicV`, `limitedCubic01`, `filteredLinear2` and `filteredLinear2V` (OpenFOAM's limiters, scalar, |U|^2 and V forms).
+- `Gauss harmonic` laplacian schemes: a cell-field diffusivity is interpolated as the reciprocal of the reverse-linear interpolate of its reciprocal, as OpenFOAM does (tensor diffusivities are refused, as in OpenFOAM).
+- Gradient schemes `Gauss skewCorrected linear`, `pointCellsLeastSquares` (least squares over the cells and boundary faces that share a point), `fourth` (leastSquares plus OpenFOAM's fourth-order correction), and `cellLimited<cubic> rt` / `cellLimited<Venkatakrishnan>` / `cellLimited<minmod>` limiter functions (the cubic coefficients of each OpenFOAM release: v1912, v2412 on, OpenFOAM 13/14). pointCellsLeastSquares and fourth refuse coupled, processor, moving and wedge meshes for now.
+- `vela snappyHexMesh` on v2412-or-later cases: `faceZoneNaming region` on zoned refinement surfaces (a faceZone per surface region, named after its patch, with that region's master/slave patches), and v2606's log forms (warning line numbers, displacement scaling line). Gate snappyHexMesh2412 case fzn.
+- `vela snappyHexMesh`: `useTopologicalSnapDetection false` on v2412 and later cases (the geometric problem-cell test: a trial snap, then baffles on the faces of the cells it squashes). The faceZoneRegions tutorial now meshes as v2606 does.
+- `snappyHexMesh -parallel` refines along explicit feature edges (`features` in `castellatedMeshControls`) on each processor too: the feature particles cross the processor faces as OpenFOAM's do, and log and processor meshes match OpenFOAM v2412. Explicit feature snapping (feature attractors, baffle edges, reverse attraction and stringing over the processors) runs per rank too.
+- `snappyHexMesh -parallel` meshes each processor's own part for gap refinement too (`gapLevel` in refinement surfaces and regions): gap rays across processor faces start from the lower rank's cell, the gap-size walk crosses processors, a processor may be left without cells by a rebalance, and the refined patch faces, straight-edge points and non-manifold points are merged and duplicated across the processors. OpenFOAM v2606's `mesh/snappyHexMesh/gap_detection` gives OpenFOAM's log and processor meshes. Gap blocking (`blockLevel`, v2412 and v2606) is per processor as well: the walk from the blocked surfaces crosses the processors and the blocked cells are removed across the processor cuts (a decomposed `opposite_walls` gives OpenFOAM's log and processor meshes). Gap blocking with v1912's walk still uses the serial mesher decomposed again.
+- `snappyHexMesh -parallel` adds layers on each processor's own part as well: layer counts, thicknesses, the medial-axis mover and the layer truncation are synced across the processor faces, the extrusion keeps the processor patches, and the mesh is balanced again at the end, as OpenFOAM does. Log and processor meshes match OpenFOAM v2412. The `layerSets` and `layerFields` output is written per processor too. Layers with faceZones still use the serial mesher decomposed again; layers that need the initial balancing (`maxLocalCells` reached) or new inter-processor patches are refused.
+- `snappyHexMesh -parallel` now meshes `locationsOutsideMesh` cases on each processor (OpenFOAM v2412 and newer, hierarchical and simple decomposition). The leak path is walked across the processors, and `useLeakClosure` hole closure finds and closes the hole the same way OpenFOAM does. The processor meshes, the log, the leak path and `unnamedClosureFaces.vtp` match OpenFOAM v2412 and v2606 on the `sphere_gapClosure` and `motorBike_leakDetection` tutorials, including the deliberately failing first run of `motorBike_leakDetection`.
+- `snappyHexMesh -parallel` now meshes each processor's own part, as OpenFOAM does, when the case only castellates (`snap` and `addLayers` off, no zones) and decomposes with `hierarchical` or `simple`: refinement runs across processor faces, the mesh is rebalanced during refinement (`maxLoadUnbalance`, `maxLocalCells`) and at the end ("Doing final balancing") with OpenFOAM's redistribution order, and each rank holds only its own part. The processor meshes and the log match OpenFOAM v2412. Other parallel cases still use the serial mesher decomposed again, with its notice.
+- `snappyHexMesh -parallel` with scotch decomposition (OpenFOAM v2412 and newer) now meshes on each processor too, balancing as OpenFOAM's scotch does in parallel: the whole cell graph goes to the master, Scotch splits it there and each processor gets its part back. The processor meshes and log match OpenFOAM v2412 and v2606 on the `lumpedPointMotion/building` tutorial and on castellated, snapped and layered gate cases. ptscotch is balanced the same way, with a notice that OpenFOAM's PT-Scotch splits the cells differently. Cases with directional refinement or the `displacementMotionSolver` layer shrinker still use the serial route, because those steps don't run per processor yet.
+- `snappyHexMesh -parallel` on each processor now snaps meshes whose symmetry-plane points lie on processor boundaries: the plane normal is summed over all processors and the corner constraints are combined across processor copies, as OpenFOAM's `pointConstraints` does. This used to be refused. When balancing leaves two copies of a hanging point, where processors met only along an edge, the copies are merged with a notice so refinement can go on; OpenFOAM keeps them apart. Approximations made in a per-processor run are now listed at the end of the run.
+- `snappyHexMesh -parallel` snaps each processor's own part too: patch displacement, smoothing and scaling back run across processor faces, zone baffles are made, split and merged over the processors, and implicit feature snapping gathers each point's face normals from every processor, as OpenFOAM does. Log and processor meshes match OpenFOAM v2412. Cases with `nSmoothInternal` or `nFaceSplitInterval` still use the serial mesher decomposed again, with its notice.
+- `snappyHexMesh -parallel` meshes each processor's own part for surfaces with `faceZone` and `cellZone` too: cell zones walk across processor faces, faces between cell zones get their zones from both sides, free-standing zone faces are split into regions and oriented across the processors, and the final balancing keeps the cells on both sides of a zoned face together, as OpenFOAM does. Log and processor meshes match OpenFOAM v2412. `faceZoneNaming`, `faceZoneControls` and `locationsInMesh` cases still use the serial mesher decomposed again.
+- OpenFOAM v2412 topological cuttingPlanes and isoSurfaces in decomposed runs
+  whatever the processor faces: their tet base points are found as v2412 does
+  (the lower processor with both cells' centres, reindexed on the other side)
+  instead of being refused when a face's first vertex does not serve, and
+  isoSurfaces (topo) are cut on each processor. The propeller tutorial's
+  decomposed surfaces now run. Point values of the cuts follow v2412's
+  cellPointWeight tet search (tet base points, nearest tet outside the cell):
+  the propeller's serial cut values are identical to OpenFOAM v2606's.
+  Decomposed volPointInterpolation next to cyclicAMI patches normalises with
+  the largest copy of a shared point's interpolated one, as v2412.
+- v2412 surfaces in decomposed runs: the processors' surfaces merged as v2412's surface writers merge them (boundary points within 1e-10 of the mesh size, lowest point kept, point values of the last copy), so v2412 topological cuttingPlanes with `interpolate true` run decomposed (cellPoint across processor boundaries); ascii vtk surfaces on v2412 cases with v2412's 9 values per line. Gate v2412TopoCutParallel (interpolated raw and vtk cuts).
+- `vela topoSet`: `searchableSurfaceToCell` with `triSurfaceMesh` or `closedTriSurfaceMesh` (a closed STL/OBJ surface in constant/triSurface), as OpenFOAM v2412/v2606 select the enclosed cells; heatTransfer/solidFoam/multiSolidWithAnisoConduction (v2606) gets the same zones as v2606.
+- `transformPoints -parallel` for v2412 and OpenFOAM 13/14 cases: each processor's points (and, with `-rotateFields`, fields) are transformed as OpenFOAM's decomposed run does, processor patches writing the cells next to them (`-recentre` and `-auto-centre` are refused in parallel).
+- `turbulentInlet` runs in decomposed cases. Each processor draws for its own faces, as OpenFOAM does, and OpenFOAM 13/14 cases take the Foundation versions' per-processor seed, so a decomposed run matches OpenFOAM's decomposed run (OpenFOAM 14 rivuletPanel on 4 processors: 1e-14).
+- `decomposePar` `multiLevel` decomposition (simple and hierarchical levels) for v2412 and OpenFOAM 13 cases, with each version's log.
+- v2412 `decomposePar -fields`.
+- `blockMesh -blockTopology` (v2412 and OpenFOAM 13) and v2412 `-write-obj`, writing `blockTopology.obj` and `blockCentres.obj`; v2412's old-name warnings for `-blockTopology` and `convertToMeters`.
+- `vela topoSet` accepts `-time <t>` and `-latestTime`, and `vela checkMesh` accepts `-noTopology`, in v2412, OpenFOAM 13 and OpenFOAM 14 cases, with the same sets and logs as OpenFOAM.
+- `vela blockMesh` accepts `-noClean`/`-no-clean` in v2412 cases, and otherwise deletes the old `polyMesh` directory first, as v2412 does (stale files such as `cellLevel` no longer survive a rerun).
+- `vela faceAgglomerate -parallel` and `vela viewFactorsGen -parallel` for OpenFOAM v1912 cases, matching v1912's own parallel runs byte for byte (lockstep agglomeration across processors, rays traced through v1912's distributed wall surface, its mapDistribute order). The serial v1912 files (finalAgglom, F, globalFaceFaces, visibleFaceFaces, mapDist) are now also written in OpenFOAM's exact list layout.
+- The v2412 `actuationDiskSource` runs decomposed: the reference velocity, density and cell count (and the variableScaling disk sums) are summed over processors, the monitor-point warning is printed only when no processor holds the point, and only the master writes the file, as v2412 does. Gate v2412Atmospheric case kEpsilonPar.
+- OpenFOAM v2412's `binField` function object with the `singleDirectionUniformBin` model (patch and cellZone sums per bin, `decomposePatchValues`, `cumulative`, given or geometric limits), as used by the v2412 simpleCar and motorBike tutorials. Other bin models are refused.
+- OpenFOAM v2412 cases: `forces` and `forceCoeffs` name their fields `force`, `moment`, `forceCoeff` and `momentCoeff` without the `<name>:` prefix unless `useNamePrefix` is set, as v2412 does; `forceCoeffs` also makes its coefficient fields available to later function objects.
+- `surfaces` with `surfaceFormat boundaryData` write lists of equal values in OpenFOAM's compact `N{value}` form, and in OpenFOAM v2412 cases each file with v2412's FoamFile header and closing line.
+- `vela blockMesh` builds cyclicACMI couples defined in a v2412
+  blockMeshDict, each blockage on the same block faces as its couple, as
+  OpenFOAM v2412 does: the duplicate-face warnings, the AMI and coverage log
+  of the block topology and of the mesh, and the written `scale` table.
+  cyclicPeriodicAMI patches get their v2412 written form (periodicPatch,
+  no required match, nTransforms/nSectors/maxIter off their defaults).
+  v2412's oscillatingInletACMI2D, oscillatingInletPeriodicAMI2D and
+  TJunctionSwitching meshes are identical to v2412's.
+- v2412 cases: sets and probes with `interpolationScheme cellPointFace` (serial runs), `volFieldValue` with `operation none`, and `momentum` with `useNamePrefix`. Gate `cavityFOsV2412` compares the pisoFoam/RAS/cavity function objects with stored v2412 output.
+- `vela checkMesh` takes `-region`, `-regions` and `-allRegions` as OpenFOAM
+  v2412 does, and with `-allGeometry` logs and writes the AMI weight sums of
+  mapped patches sampled with `nearestPatchFaceAMI`
+  (`postProcessing/<region>/checkMesh/*.vtp`). `vela blockMesh` writes such
+  patches with the AMI entries v2412 adds (`AMIMethod`, `requireMatch`,
+  `restartUncoveredSourceFace`, ...).
+- Decomposed compressibleInterIsoFoam runs (OpenFOAM v2412, depthCharge3D): the isoAdvector stencil reaches across processor patches, as in interIsoFoam; results match v2412's own decomposed run. The phase-fraction log line now prints `Max(alpha) - 1` as v2412's compressibleInterIsoFoam does.
+- `vela decomposePar` takes OpenFOAM v2412's method `structured` (the layer
+  of cells next to the given patches split by an inner simple/hierarchical
+  method, then carried through the mesh) and `-fields` (fields over the
+  existing processor meshes), prints geomDecomp's 1/2D-direction warnings,
+  and writes `mappedField` patch fields in v2412's form. The v2412 fireFoam
+  panel tutorials' decomposition steps now run with only Vela.
+- Decomposed runs now support the v2412 cloud function objects that were refused on more than one processor: `particleZoneInfo` (records of a parcel from every processor are combined on the master, as v2412 does, including on restart), `cloudInfo` with a `selection`, `dataCloud` and `vtkCloud` with a selection. Output matches OpenFOAM v2412 on 2 processors.
+- Decomposed runs with `cellPointFace` sets fall back to `cellPoint` with a notice instead of refusing, and sets that are switched off are no longer built.
+- Decomposed v2412 surface films: a film with more than one film-coupled patch (hotBoxes), film injection into clouds, clouds landing on a region film or on a velocityFilmShell wall (pitzDailyWithSprinklers, liquidFilmStepWithSprinklers), finite-area filmSeparation, and the filmFlux function object now run with `-parallel` and match OpenFOAM v2412's own decomposed runs (1e-9 or better). Gate v2412HotBoxesFilm, and a 2-processor stage in filmV2412.
+- `recycleInteraction` runs decomposed: each processor draws its recycled parcels' inlet area fractions from its own random stream and sends them to the processor that owns that part of the inlet patch, as OpenFOAM v2412 does. Parcels that reach a recycle patch while moving between processors are no longer lost. Matches v2412's 2-processor run.
+- OpenFOAM v2412's `turbulentDigitalFilterInlet` on scalar fields (for example a temperature carried by `scalarTransport`): one time and two plane integral scales, `R` as the variance and the mean added without the flow-rate correction, as v2412 does. The fluctuations match v2412's for the same seed.
+- OpenFOAM v2412 `distributedDIC` and `distributedDILU` preconditioners are accepted and run as DIC/DILU (factorised within each processor, so decomposed runs take other iteration counts than v2412, with a notice); the solver log keeps v2412's names (`distributedDICPCG`). The `parProfiling` wrapper solver runs its `baseSolver`, and the `parProfiling` function object is accepted without an MPI timing report. The v2412 tutorial IO/cavity_parProfiling now runs its whole Allrun with only VelaCFD.
+- OpenFOAM v2412 `DMD` in decomposed runs (cylinder2D): v2412's tree sums and parallel TSQR (`nAgglomerationProcs`), per-processor snapshot0 and mode fields; `mapFields` keeps its mapped region in decomposed runs too, so `DMD` with `region` runs there. `DMD` also takes `fieldAverage`'s `Prime2Mean` symmTensor fields and `yPlus`. Results identical to v2412's decomposed run.
+- `createROMfields` (OpenFOAM v2412): fields rebuilt from DMD modes at chosen times, serial or `-parallel`.
+- Solvers' `-postProcess` accepts `-field`/`-fields`, as OpenFOAM's solvers.
+- DPMFoam and MPPICFoam cases on meshes with a turning cyclicAMI now run in OpenFOAM v2412 cases and match v2412: the parcel's crossing of the AMI (a ray over the faces the weights name, the patch `fraction` left untracked), the AMI's share of the cell-point interpolation, the moving-tet cubic solved as v2412 does, the mesh's cell centres for moving tets, no ddtCorr on AMI faces, and the carrier's old phase fraction taken when `correctPhi` is on. OpenFOAM v1912 cases with coupled patches stay refused, since v1912 loses parcels at a turning AMI.
+- Decomposed `dsmcInitialise` and `dsmcFoam` runs (`-parallel`), as OpenFOAM v1912 and v2412 run them: each processor's random generator is seeded with its number, molecules cross processor faces to the neighbour and move on, the fields' processor patches take the neighbour's cells, the log sums the processors, and every processor writes all processors' particle counts. The v2412 supersonicCorner and wedge15Ma5 tutorials now run from their own Allrun.
+- v2412 cases: Lagrangian cloud files of the DSMC and molecular dynamics clouds are written in v2412's layout (`arch` header entry, v2412's blank lines).
+- The `energySpectrum` function object runs in decomposed cases as OpenFOAM
+  v2412 does (every processor's cells scattered to their IJK slots on the
+  master, the extents global), and logs v2412's "Mesh extents" and
+  "Number of cells" lines. v2412's decayIsoTurb Allrun runs with only Vela.
+- `extractEulerianParticles` in decomposed OpenFOAM v2412 runs: regions joined across processors, particles reduced as v2412 does and held by the master, nLocations split per processor; every processor's cloud and properties files match v2412's (eulerianInjection). v2412 also reads patch values on patch 0 (v1912 gives zero there). Gate `v2412ExtractEulerianParallel`.
+- In v2412 cases, finite-area Laplacians apply the non-orthogonal correction on any mesh and keep the skew correction vectors however small, as v2412 does, and the plate of `vibrationShell` accepts the `leastSquares` gradient for its corrected Laplacian.
+- v2412 `setFields` on area fields (with `clipPlaneToFace`/`clipPlaneToCell` sources) and areaWrite output under the area mesh name `region0`: the planeTransport, sphereTransport and liquidFilmFoam cylinder tutorials now run their whole Allrun.
+- OpenFOAM v2412 floatingObject: `accelerationRelaxation` as a Function1
+  of time (rigidBodyMotion), Crank-Nicolson `ddt0` advanced once per time
+  step, and v2412's plain high-order alpha flux in the VoF solvers that
+  share `alphaEqn.H`. Gate `floatingObjectV2412`.
+- OpenFOAM v2412 icoReactingMultiphaseInterFoam interface mass-transfer models: `interfaceOxideRate` with the `timeVaryingMassSorption` boundary condition, `kineticGasEvaporation` and `diffusionGasEvaporation` (Antoine saturation pressure), `includeVolChange`, and the multi-component phase's `addDiffusion`; the oxideFormation and poolEvaporationMultiComponent tutorials match v2412, gate `icoPhaseChangeV2412`.
+- OpenFOAM v2412 `interfaceHeatResistance` phase-change model for `interCondensatingEvaporatingFoam` (StefanProblem tutorials): cut-cell interface area, interface-resistance latent heat and the spread pressure source.
+- Surfaces function object: v2412's `type interface` surface (geometricVoF
+  sampledInterface) for interIsoFoam and compressibleInterIsoFoam, with
+  v2412's extra interface reconstruction at write times, the `vtp` surface
+  format (v2412's alias of `vtk`), and v2412's raw-file headers. Gate
+  interfaceSurface2412.
+- interIsoFoam in the OpenFOAM v2412 dialect (`reconstructionScheme` plicRDF, gradAlpha, isoAlpha) runs on decomposed meshes: the zoneCPC stencil reaches the cells and boundary faces of other processors that share a point, cells next to the interface are marked across processors, the plicRDF residuals are global, and the flux bounding passes its corrections across processor faces, as v2412 does. Cyclic patches together with decomposition are refused. The discInConstantPorousFlow tutorial's decomposed steps run.
+- The v2412 `kineticGasEvaporation` mass-transfer model of icoReactingMultiphaseInterFoam runs decomposed. Decomposed v2412 point interpolation now adds the cyclicAMI contributions across processors (each processor's own faces, the other side's face values gathered), keeps the lowest processor's copy of a shared point, and matches shared points through the processor faces, so the two coincident sides of an AMI stay apart. Gate icoReactingV2412 case mixerPar.
+- OpenFOAM v2412 `log` and `pow` function objects, and v2412 `solverInfo`
+  residual fields in pimpleFoam/pisoFoam cases (smoothSolver, PCG and PBiCG
+  solves, one field per solved vector component).
+- The built-in etc settings also cover `caseDicts/foamyHexMeshDict`, for foamyHexMesh cases read without an OpenFOAM installation.
+- `vela noise` follows OpenFOAM v2412 in v2412 cases: its log form, `surfaceNoise` reading the EnSight case up to the window check, and `-parallel`, so the vortexShed tutorial's noise steps stop as v2412's do.
+- `vela PDRsetFields` on v2412 cases writes v2412's forms: `U` (v1912: `Ubet`), the kinematic `nut` (v1912: `mut`), the ground patch `ground` and the `patchNames { ground ..; outer ..; }` overrides, panel `minThresholdValue` and PDRMeshDict's `wallPatch`/`cyclicMasterPatch` entries, v2412's zero-thickness rule for blow-off panels and its classification log. An outer region around the PDRblock (PDRblockMesh `outer`) is accepted: its cells get the default values, as in v2412. The v2412 tutorial preProcessing/PDRsetFields/simplePipeCage now runs its whole Allrun with only Vela, with every written file identical to v2412's; gate PDRsetFields2412.
+- `vela reconstructPar` on v2412 cases reconstructs clouds with collision records (compact field fields) and takes `-lagrangianFields`, and writes DimensionedFields in v2412's layout: the hopper tutorial's reconstruction is now identical to v2412's.
+- It also reconstructs binary clouds, several clouds at a time and clouds without particles (such as the referredParticleCloud of a parallel collision run), with every file and the log identical to v2412's on the IO/fileHandler tutorial. Binary cloud files written in v2412 cases use v2412's layout.
+- `vela decomposePar` on v2412 cases decomposes clouds with collision records, binary clouds, several clouds and the DimensionedFields that clouds leave (which it skipped before), and `-lagrangianFields` lists that span lines in a quoted shell argument are read as v2412 reads them.
+- `vela redistributePar -decompose` on v2412 cases writes what v2412 writes: method scotch is split as v2412 does (it was refused), the processor files are decomposePar's v2412 forms, and procAddressing has v2412's layout. Collated output uses v2412's collated form, and existing processor directories, collated ones included, are removed first. Redistributing a decomposed v2412 case with scotch notes that the new split is serial scotch's, not v2412's PT-Scotch split.
+- `vela renumberMesh` on v2412 cases takes `-renumber-method random` (v2412's Fisher-Yates shuffle) and names the method in its log. The mesh/parallel/cavity tutorial now runs from its own Allrun with Vela only.
+- `vela decomposePar -fileHandler collated -force` on v2412 cases removes existing processor directories instead of refusing, and collated cases whose time `uniform/` directories hold plain files are read.
+- OpenFOAM v2412 `dynamicRefineFvMesh` with a `solvers` motion list in decomposed runs (`-parallel`): each processor refines what the whole mesh selects, `points0` is mapped with the whole mesh's bounding boxes, then the mesh moves. `reconstructPar` on a v2412 case reconstructs times whose processor meshes changed topology (after `reconstructParMesh`), with the processors' hexRef8 data combined as v2412 does. The oscillatingBox tutorial's Allrun runs with only Vela. Gate v2412RefineMotionParallel.
+- OpenFOAM v2412's `relaxed` snGrad scheme (`Gauss linear limited relaxed 0.33`, as in the v2412 nonOrthogonalChannel tutorial) for the incompressible solvers, with the field relaxation factor `snGrad(<field>)`. A quoted (regex) keyword is now also found by its exact text, as in OpenFOAM, so `"snGrad(p)" 0.5;` applies to `snGrad(p)`.
+- Decomposed rigidBodyMotion runs with symmetryPlane patches in pointDisplacement (OpenFOAM v2412's DTCHullMoving): the symmetry normal is averaged over all processors, shared-point constraints are combined over their copies, the displacement of shared points is synchronised before the corner constraints, and the motion weights come from OpenFOAM's point-edge distance wave carried across processor patches. V0 is written without the processor halo. Gate `v2412RigidBodyParallel`.
+- `vela setExprFields` and `vela setExprBoundaryFields` follow OpenFOAM v2412 on v2412 cases: `readFields` preloads fields, `fieldMask` and `dimensions` (unit names), the v2412 log, only cells set by an unmasked expression, no dimension checks, fields read from the time's files, and binary output in the case's writeFormat. Cases with `libs` in controlDict are refused only when an existing field is modified. Gate setExprFields2412.
+- OpenFOAM v2412 `sets` output and results: one buffered raw file per set
+  (`<set>_<scalars>_<vectors>.xy`), and `average`/`min`/`max`/`size`
+  results per set and over all sets for `valueAverage` and the like.
+- `multiply` of vectors and tensors (scalar times vector or tensor, outer
+  product of two vectors) with v2412's log lines, and `grad` of the flux
+  `phi` (or another surfaceScalarField), as OpenFOAM v2412.
+- `vela snappyHexMesh` on v2412 cases adds layers in `addLayersControls nOuterIter` passes, as v2412 does: each pass adds its slice of every point's layers on the patch the last pass left, the layer counts and thicknesses carry over between passes, and the faceZone points are merged back once at the end. The side faces that layers add on a faceZone now take v2412's zone flip (from the mesh edge's direction). The v2412 tutorial mesh/snappyHexMesh/addLayersToFaceZone (nOuterIter 3) now gives v2412's mesh and log exactly; gate snappyLayersOuter2412.
+- OpenFOAM v2412 `streamLine` output: repeated positions dropped and
+  `setFormat vtk` written as v2412's single `track0.vtp`.
+- `vela surfaceMeshExtract` writes OpenFOAM v2412's VTK PolyData surface
+  (`.vtp`, binary, the zones as "region" cell data) and takes `-constant`
+  (constant/ first in the selected times). v2412's ellipsekkLOmega Allrun
+  runs with only Vela.
+- v2412 topological `cuttingPlane` surfaces in decomposed runs: each processor cuts its own cells, face for face as v2412 (vortexShed's zNormal plane).
+- v2412 topological `cuttingPlane`/`isoSurface` sampled surfaces now run on meshes with cyclic and cyclicAMI patches (propeller, rotatingFanInRoom), and v2412 cell-to-point interpolation divides boundary point values by the interpolated one when the mesh has separated coupled patches, as v2412's volPointInterpolation does (point values on non-conformal cyclicAMI patches were a few percent off).
+- OpenFOAM v2412 `turbulentDigitalFilterInlet` (vector and scalar, `nearestFaceAMI` too) and `turbulentDFSEMInlet` in decomposed runs, matching v2412's parallel results, and decomposePar/redistributePar writing both in v2412's form. `columnAverage` on symmTensor fields (`UPrime2Mean`) and v2412's `columnAverage(<field>)` result name. The oneCellThickPlaneChannel tutorial now runs its whole Allrun with only Vela.
+- OpenFOAM v2606 films with immersed moving bodies (`kinematicThinFilmIBM`, the windshield tutorial) run decomposed, as v2606 does: stencil radius and donor search over every processor, donors in v2606's order. Windshield on 2 processors matches v2606's own 2-processor run to 1e-11; gate `filmIbmV2606` gains a 2-processor stage.
+- OpenFOAM v2606 thermal shells on named area meshes (the `.multi-area` layout). `vela makeFaMesh -allAreas` (and `-area-region`) builds every area listed in `constant/finite-area/regionProperties`. A shell with `area <name>` reads its mesh, faSchemes, faSolution, `faOptions.<area>` and fields under `finite-area/<area>/`. `hotRoomWithThermalShell.multi-area` matches v2606 to 3e-15 in the shells and 1e-8 in the gas over 5 steps with tight solver settings. Gate `v2606MultiAreaThermalShell`.
+- topoSet takes OpenFOAM v2606's `patchDistanceToCell` (cells within a wall distance band from chosen patches) and `cylinderAnnulusToCell`, and `outerRadius` for a cylinder's radius on v2412 and later cases; a v2606 case's cylinder sources use v2606's distance formula.
+- refineMesh takes OpenFOAM v2606's `coordinateSystem user` (per-cell directions from a cartesian or cylindrical system) and refines a mesh stored in a time directory, reading the cellSet from there, as a second refinement does.
+- OpenFOAM v2606 `vibrationShell` cases now run. The shell's fields take v2606's names: `ws`, `h`, `ps` and `as` (or the names given by those entries), with the `suffixing` hint of `vibratingShellCoeffs` (no suffix by default, `_<region>` for `default` or `true`). The finite-area options are read from `constant/finite-area/faOptions` or `system/finite-area/faOptions` first, as v2606 does, and the solid needs only its mechanical properties. Cases written for v2412 are unchanged.
+- The `valueAverage` function object supports OpenFOAM v2412's `windowType exact` (a moving window of stored values), and its log gives each mean's `delta` as v2412 does.
+- `vela viewFactorsGen -parallel` (OpenFOAM v2412 and v2606 forms): view factors of a decomposed case, written per processor as OpenFOAM writes them (each processor's `F` rows, `globalFaceFaces` in global face numbers, and the `mapDist` of the faces it needs from the other processors). Decomposed radiation cases no longer need OpenFOAM to make their view factor files.
+
+### Changed
+
+- VoF runs that sweep in the multicolour order (GPU builds, and CPU builds above 25,000 cells) now solve the MULESCorr alpha predictor to 100x below the case's tolerance, with a notice. On OpenFOAM 14 DTCHull the drag then settles within 0.01% of OpenFOAM's instead of 0.6% away, for 1-2% more run time. `VELA_ALPHA_COLOUR_TOL=0` keeps the case's tolerance.
+- CPU builds now run GAMG's Gauss-Seidel smoothing in OpenFOAM's natural cell order on matrices below 25,000 cells, like the other smoothers and preconditioners since the natural-order default. `VELA_NATURAL_DIC=0` restores the multicolour order. GPU builds don't change. The numerics docs also say how to get OpenFOAM's sweep order on one-sweep solves such as a VoF alpha predictor.
+- `fieldAverage` continues the averages saved by an earlier run on a restart (each field's `totalIter`/`totalTime` from functionObjectProperties and the means written at the start time), as OpenFOAM v1912 and v2412 do unless `restartOnRestart` is on; it used to start averaging again.
+- The GPU comparison workflow can mesh a tutorial with OpenFOAM's snappyHexMesh on the build runner (`tut:` options `snappy`, `geom=<file>`, `bg=<N>`), so 3-D cases such as motorBike can be benchmarked.
+
+### Fixed
+
+- `snappyHexMesh -parallel` on v1912 cases, and on cases without a version banner (read as v1912), takes the serial mesher, decomposed again, with its notice. Before, it meshed on each processor with v2412's steps (balancing and its log, among others), which gave a different mesh from v1912's without saying so.
+- The AMI creation log of a cyclicACMI couple (createPatch, createBaffles, checkMesh) is computed from the unscaled face areas, as OpenFOAM builds it: partly covered faces were reported as covered.
+- `vela createPatch` prints face centres in its duplicate-face warning at writePrecision, as OpenFOAM's stream does.
+- v2412/v2606 `activePressureForceBaffleVelocity` with `forceBased no` averaged the pressure difference over the wall patch's current area (the v1912 rule); v2412 uses the cyclic's initial area, so results differed once the baffle had started to open.
+- Decomposed runs of OpenFOAM v2412+ cases with a cyclicAMI pair split
+  between processors compute the AMI as v2412's distributed AMI (each
+  processor's own walk against the target faces near its source faces),
+  not as one walk over the gathered pair: the weights now match OpenFOAM's
+  decomposed run where the walk depends on the face order (the propeller
+  tutorial's AMIWeights, ~200 faces before). v2606 AMIWeights.dat rows end
+  without the trailing tab.
+- `movingWallVelocity` with `backward` time derivatives on a moving mesh: the wall's normal velocity now comes from the backward mesh flux, which blends this step's mesh flux with the previous step's from the second step on (`fvc::meshPhi(U)`). Before, Vela used this step's flux alone, which put `movingCone` 3e-8 off v1912 and v2412 after two steps.
+- `vela decomposePar` and the utilities that rewrite patch values (createBaffles, mapFields, mapFieldsPar, refineHexMesh, renumberMesh, setAlphaField, setExprFields, transformPoints) no longer stop on binary cases ("expected a number") when a patch value is written back as a list.
+- `vela decomposePar` keeps a `fixedFluxPressure` patch's gradient and, as OpenFOAM's mapping constructor does, writes its value as the cells' values plus the gradient times the face-normal distance, from each processor mesh's own geometry; it used to write a zero gradient.
+- `vela decomposePar` on v2412 cases leaves out a `cellDist` field, as v2412 does.
+- `vela decomposePar`: processorCyclic patches are ordered as OpenFOAM orders them (toward a lower processor the neighbour side's cyclics first).
+- `vela decomposePar` supports v2412's `random` method (with `agglom`), identical to v2412.
+- `vela blockMesh` finds a `cyclicAMI` or `cyclicACMI` patch's neighbour from its `coupleGroup` when no `neighbourPatch` is given, as v2412 does.
+- File names in Function1 entries (`<constant>/`, `<case>/`, `$FOAM_CASE/` and relative names) of decomposed runs refer to the complete case, as in OpenFOAM, not to the processor directory.
+- `vela checkMesh -parallel` treats processor faces as coupled (the cell across from the neighbouring processor's mesh), so `-allGeometry` runs on decomposed meshes and the sets match OpenFOAM's; it writes a set on every processor when any processor finds one, uses OpenFOAM's parallel patch topology check (edge faces summed over the copies coupled through processor faces), counts the regions of the whole mesh, runs without a `constant/` in the case, and v2606's set names (cellDeterminant, faceVolumeRatio). The per-processor tools (checkMesh, topoSet, patchSummary, ...) now run on collated processor data (`processors<n>/`) in v2412 and later cases.
+- `vela checkMesh` writes the two faces between the same pair of cells to upperTriangularFace, with OpenFOAM's "multiple inbetween faces" line (all versions).
+- `checkMesh -parallel` (plain and `-noTopology`) reports what OpenFOAM's decomposed checkMesh does: the whole mesh, with points, faces, patch points and openness summed over the processors and the per-version patch section, instead of processor 0's report.
+- Coupled wall temperature conditions read `thicknessLayers` and `kappaLayers` in the form OpenFOAM writes them back (`List<scalar> 1(0.003)`), as found in every written time and every decomposed case. Before, that form gave a wrong contact resistance without a warning (windshieldDefrost restart: cabin wall temperature 4.7e-4 K off).
+- Multi-region (chtMultiRegionFoam) fluid regions no longer move p to `pRefValue` at start-up when p_rgh has no fixed level. OpenFOAM's chtMultiRegionFoam keeps the file's p, so a restart of a closed v2412 region from a later time (snappyMultiRegionHeater, for example) was up to 2e-2 off in U. buoyantPimpleFoam cases keep the shift.
+- Multi-region heat transfer (v2412/v2606 `chtMultiRegionFoam`): coupled walls with `thermalInertia true` now take the previous wall temperature of the first time step from the start time's files, as OpenFOAM does. Restarted runs (for example `externalSolarLoad` from a written time) were up to 6e-5 K off OpenFOAM's restart in the wall temperature after one step, and 1e-7 in the air velocity after five; uninterrupted runs were not affected.
+- Multi-region runs (v1912/v2412 chtMultiRegionFoam and its variants, OpenFOAM 13/14 foamMultiRun) never listed keywords that nothing read, so a misspelt or unsupported setting in any region's files went unnoticed and `-strict` did not stop on it. They now report them like single-region runs. Keywords OpenFOAM ignores too (a region's own nOuterCorrectors, a solid's nCorrectors, model dictionaries the tutorials keep for models they do not select, state written for mixed-type wall temperatures) are only counted.
+- OpenFOAM 13/14 steady foamMultiRun cases now run the top-level PIMPLE nOuterCorrectors outer loop, as OpenFOAM does in steady (SIMPLE-mode) runs; Vela ran one. The circuit-board case with nOuterCorrectors 2 was 2.9 K off.
+- A dictionary read twice (the multi-region controlDict, for example) kept only the second read's record of what was used, and quoted function-object names lost theirs, which made used entries look unread.
+- OpenFOAM v2412 `chtMultiRegionFoam` cases: a fluid region's velocity boundary conditions are now updated before its turbulence model starts, as v2412 does by building the momentum matrix first. With a `pressureInletOutletVelocity` patch, the first turbulent viscosity on its inflow faces was off (windshieldDefrost restart: exterior `nut` 1.5e-3 off).
+- Collated cloud files: an empty compact field block written as its empty list alone (`0()`, OpenFOAM v2412's block for a processor without particles) is read as empty. The v2412 IO/fileHandler tutorial's distributed multiCollated restart now runs.
+- v2412 `interCondensatingEvaporatingFoam` now corrects the flux at the start as OpenFOAM v2412 does (`initCorrectPhi.H`), so a restart continues like OpenFOAM's restart. Before, a restarted condensatingVessel was 2.5e-2 off in alpha and U. v1912 cases are unchanged.
+- A restart of a multi-species case no longer stops when `Ydefault` is missing from the restart time: as in OpenFOAM, it is also looked for in `constant` and `0`.
+- `continuityError`: the cumulative error sums the write times only, and in OpenFOAM v1912 or v2412 cases is kept in functionObjectProperties and carried on by a restart, as OpenFOAM does.
+- Moving meshes: correctPhi now solves its last non-orthogonal pass with `pcorrFinal` in v1912, v2412 and v2606 cases, as OpenFOAM does (OpenFOAM 13 and 14 keep `pcorr`). Cases with different `pcorr` and `pcorrFinal` settings no longer differ.
+- Gradients' values on cyclic, cyclicAMI and processor patches are
+  OpenFOAM's coupled patch values, the weighted average of the cell
+  gradients on both sides (they used the wall formula). Written gradient
+  fields and the function objects built on them (Q, vorticity, ...) now
+  match OpenFOAM there. For v2412+ cases Q and vorticity re-evaluate their
+  cyclic/cyclicAMI values from their cell values, as v2306+ do: Q on the
+  propeller tutorial's AMI patches is identical to v2606's.
+- `-postProcess -funcs '(Q "grad(U)")'`: quoted entries are one function,
+  as OpenFOAM reads them.
+- `vela createZeroDirectory` no longer refuses binary-format decomposed cases whose processor patches carry `matchTolerance`; it writes them as OpenFOAM does.
+- `vela decomposePar` with v2412 or later case files: a uniformFixedValue patch field whose uniformValue is an expression is written back as v2412 writes it instead of being evaluated (the v2606 squareBendLiq tutorial).
+- Decomposed runs: `forces`/`forceCoeffs` `writeFields` is no longer refused (each processor writes its own force and moment fields, as OpenFOAM does).
+- Decomposed v1912/v2412 runs write `uniform/functionObjects/functionObjectProperties` in every processor directory, not only processor0, so a restarted `fieldAverage` carries on from its totals on every processor (the other processors started again, and the run stopped with an MPI error).
+- Decomposed runs sum cell gradients (Gauss), surface sums and the Courant sums in OpenFOAM's face order, with processor faces after the cell's wall faces. Wall cells beside a processor face differed by round-off that a limitedLinear limiter could amplify on ties (k 1e-5 off OpenFOAM 13 in a decomposed kEpsilon case; now 5e-14).
+- Decomposed runs with a Laplacian mesh-motion solver: after the point conditions, the points shared between processors take the copy of largest magnitude, as OpenFOAM's pointConstraints does. A point on a fixed-value patch on one processor and on another patch on the other (waveMakerMultiPaddlePiston, where bottom1 meets bottom2 at the processor cut) kept different displacements on the two processors, so the processor meshes no longer matched; it now matches OpenFOAM's decomposed run.
+- Decomposed runs of moving wedge (axisymmetric) meshes: the wedge point correction and the wedge and symmetryPlane point constraints now use the patch normal averaged over all processors, as OpenFOAM does. Each processor used its own average, which tilted the moved points by 1e-8 (decomposed `movingCone`: meshPhi 1.3e-8 and p 4e-8 off after 3 steps, now 1e-12).
+- DPMFoam and MPPICFoam on moving meshes no longer re-evaluate the carrier velocity's moving walls right after the motion when `correctPhi` is off. OpenFOAM updates only a field named `U` there, so `U.air` keeps its old wall values until it is next corrected, and the parcels see those.
+- `vela dsmcInitialise` writes its log as OpenFOAM does: no solver set-up
+  lines, the cloud's construction after "Initialising dsmc for Time", and the
+  execution time at the end.
+- Function objects in OpenFOAM v1912/v2412 cases execute before writing when their write control fires on a step their execute control does not, as OpenFOAM's timeControl does (vortexShed's Curle tables now get a row every step).
+- `fieldAverage` logs as OpenFOAM v1912 and v2412 do: the "Reading/initialising field" lines at its first averaging step, "Calculating averages" at every step, "Writing average fields" at write times, and "Restarting averaging for fields" when no restart option is set. It also writes each field's `totalIter` and `totalTime` to `functionObjectProperties`, which decomposed runs now write on every processor.
+- `dsmcFields` in v2412 cases logs v2412's message when `rhoNMean` is too small, with the minimum over all processors.
+- `fieldAverage` `prime2Mean` rounds `sqr(x)` before the product with the weight, as OpenFOAM: the variances now match OpenFOAM's to the last bit (DMD of them amplified the difference).
+- `yPlus` stores its field and computes it at every execution, as OpenFOAM: later function objects read its current values.
+- `Lambda2` in OpenFOAM v2412 and later cases is the middle eigenvalue of
+  symm(S&S + W&W) (v1912 and OpenFOAM 13: minus it), with v2412's
+  symmTensor eigenvalues; `flowType` adds SMALL to the denominator and sums
+  the magnitudes in OpenFOAM's order, as every version does; the cyclic and
+  cyclicAMI patch values of `enstrophy`, `mag`, `magSqr`, `add`, `subtract`,
+  `Lambda2`, `flowType` and the other field operations are evaluated again
+  from their cell values in v2412 cases, as v2306+ do.
+- GPU builds: fieldAverage means now round each product as OpenFOAM does, so they match OpenFOAM bit for bit (seen on decomposed dsmcFoam's momentumMean).
+- `CourantNo`, `PecletNo`, `streamFunction` and `Q` read OpenFOAM's
+  `field` keyword (the flux or velocity they work on), and `reference`
+  counts its `offset` as read before its first execution.
+- `vela makeFaMesh -parallel` (v2412+): the area mesh of an already decomposed case (collated or not), as OpenFOAM's parallel run writes it: serial area mesh in ASCII, processor area meshes and addressing in faMeshReconstructor's order, decomposed start-time area fields, and the same log. v2606 filmPanel0, cylinder, planeTransport and sphereTransport give identical files.
+- v2606 finite-area `edgeProcAddressing` carries the edge direction (edge + 1, negated on the neighbour side) in decomposePar and makeFaMesh output; reconstructPar decodes it. `inletOutlet` area patch fields default to the flux `phis` in v2606.
+- Decomposed finite-area runs: PBiCG took the wrong transposed coupling across processor edges (asymmetric equations stopped converging once the solution reached a processor edge); v2412+ cases now use v2412's processor-edge weights, delta coefficients and correction vectors, and sphereSurfactantFoam evaluates the processor values of `Us`. planeTransport and sphereTransport in parallel now match v2606 (gate `finiteAreaParallel2606`).
+- `vela redistributePar -no-finite-area` (v2412+); redistributing a decomposed finite-area mesh to another processor count is refused instead of dropping the area mesh.
+- `fixedMean` on a decomposed case no longer hangs at start-up when some processors hold no faces of the patch: every processor now decides from the `value` entry (an empty list counts) whether to evaluate the mean at construction, as OpenFOAM does. The v2412 helmholtzResonance tutorial runs on 4 processors.
+- Solvers write face fluxes (`phi`, `meshPhi`, `alphaPhi0`, `phiHbyA`, ...) with OpenFOAM's `oriented oriented;` line in v1912 and v2412 cases, as OpenFOAM does; OpenFOAM 13 cases keep its form without it. Only the Euler-Euler solvers wrote it before.
+- Clouds in v2412 cases write `kinematicCloud:rhokTrans` and the parcels' `UCorrect` as v2412 does (v2412 reads `UCorrect` on restart, so its solvers can now restart from VelaCFD's clouds), with v2412's file header, DimensionedField layout, uniform-list and positions layouts, and kinematicParcelFoam's parcel class `basicKinematicParcel`.
+- OpenFOAM 13/14 function objects: `yPlus` writes its start-time row, `surfaces` reads `cuttingPlane` as `cutPlane`, `volFieldValue`/`surfaceFieldValue` `CoV` divides as OpenFOAM does (0/0 at the start row), the time window is read from `startTime`/`endTime` and only for objects with an execute or write control, ends exactly at `endTime`, also holds back the start-time row, and a table file goes in the time directory of its first write.
+- v2412 `forces`/`forceCoeffs` `writeFields` write `force`, `moment`, `forceCoeff` and `momentCoeff` without the `<name>:` prefix (`useNamePrefix false`).
+- `vela foamDictionary` keeps the release of a v2412-or-later case in the banner of the files it rewrites, so tools run after it on `system/controlDict` no longer fall back to v1912 rules (headers, forms).
+- `vela moveDynamicMesh` no longer reads `MRFProperties` or `fvOptions` (OpenFOAM's utility reads neither; a rotorDisk source on a zone that topoSet makes later stopped it).
+- `vela foamDictionary` in OpenFOAM 13/14 cases keeps a `$name;` entry as written when it rewrites a file (it used to expand it), writes OpenFOAM 14's new header for `-output`, merges `-entry <dict> -merge '{...}'`, and accepts `-includes` for files without includes.
+- `vela mapFields` takes a relative source case from the working directory in v1912 and v2412 cases too, as OpenFOAM does (`mapFields cavity -case cavityClipped` from their parent failed).
+- `vela checkMesh` prints `Time = 0s` in OpenFOAM 13/14 cases, as they do, and `vela topoSet` fails on action `subtract` there, as OpenFOAM 13/14 do (they name it `delete`). The utility settings gate now compares `Time =` log lines, which it skipped before.
+- OpenFOAM 13/14 cases use their own release's `setConstraintTypes` (with the non-conformal types) even when `WM_PROJECT_DIR` names another OpenFOAM; dam-break restarts read the alpha flux under the names earlier Vela versions wrote; `reconstructPar` reconstructs clouds whose barycentric positions file stands in for coordinates again.
+- OpenFOAM 13/14 `coupledTemperature` walls are written as OpenFOAM writes them: `refValue`, `refGradient`, `valueFraction` and `value` first, then the condition's own entries (OpenFOAM 14's `h` with a dimensioned `kappa` and typed layer lists).
+- OpenFOAM 13/14 cases restart with Crank-Nicolson both ways between Vela and OpenFOAM: Vela writes and reads OpenFOAM's names for the old-time state (`CrankNicolson:ddt0(U)`, `CrankNicolson:ddtCorrDdt0(...)`, `CrankNicolson:meshPhi0`, `Vc0`, `alphaPhi.<phase>`), and still reads the names it wrote before. It also writes `Uf_0` from the step OpenFOAM does, and follows OpenFOAM's first old levels of epsilon/omega (after the wall function) and of the VoF density on a restart. Patches of type `internal` are written as such.
+- Decomposed OpenFOAM 13/14 runs with k-epsilon (and the models sharing its wall function) or kOmegaSST now match OpenFOAM's own decomposed runs: epsilon's and omega's processor values stay those of the last solve while the wall functions change the wall cells, and kOmegaSST's F1 takes the neighbour cell's wall distance on processor faces. A decomposed pitzDaily went from 1e-6 (k-epsilon) and 1e-7 (kOmegaSST) to 1e-10; the OpenFOAM 13 RAS gate has decomposed cases.
+- `foamToVTK` in OpenFOAM 13 cases writes OpenFOAM 13's legacy VTK files (`VTK/<case>_<index>.vtk`, one file per patch, face zone and `-allPatches`, ascii or big-endian binary, polyhedra split or written whole) with OpenFOAM 13's options and log, instead of v2412's XML files. Lagrangian clouds are not written yet (a notice says so), and faces of more than four points of split polyhedra are triangulated differently from OpenFOAM 13 (also with a notice).
+- OpenFOAM 13/14 dynamicMeshDict entries that only a `#calc` or `$`
+  expansion of the same file reads (a floating body's `rho` in `mass #calc
+  "$rho*cmptProduct($<vector>L)"`) are no longer reported unread when the
+  mover is read again in its translated form: `-strict` runs OpenFOAM 14's
+  floatingObjectWaves.
+- Lagrangian parcels get OpenFOAM's ids: in OpenFOAM 13 and 14 cases a new parcel without an injector `injectorID` takes `constantProperties/parcelTypeId` as its typeId (OpenFOAM's checkParcelProperties; v1912 and v2412 keep -1). In OpenFOAM 13 and 14 cases, spray parcels record their injection model's index as `injector`, and the second cloud of a clouds fvModel keeps the particle count that its own construction left, since OpenFOAM's one particle counter restarts at each cloud. OpenFOAM 14's aachenBomb and simplifiedSiwek clouds now match.
+- OpenFOAM 13/14 cases: point values next to non-conformal couples (iso surfaces, cellPoint sampling) now follow OpenFOAM 13/14, weighing the cells on both sides of the couple by the coupled share of each face, instead of treating the couple's faces as walls (rotatingCube's iso surface was up to 0.13 off in alpha there).
+- Decomposed OpenFOAM 13, 14 and v2412 cases: a processor patch read without values (no `value` entry, as `setConstraintTypes` and `decomposePar -copyZero` leave it, or a `zonal` internal field) now starts with its own cells' values and keeps them until the field is first evaluated, as OpenFOAM does. Before, Vela exchanged the neighbour values at once, so the first high-order volume-fraction flux across a processor cut lying on an interface differed (1.4e-2 in U on one rank of the 1M-cell OpenFOAM 14 `mixerVessel`).
+- OpenFOAM 13 and 14 cases: realizableKE and Spalart-Allmaras now use those
+  versions' SMALL (DBL_EPSILON, not v1912's 1e-15) in their strain and
+  vorticity clips. Where the strain is weak, as at the outlet of OpenFOAM 14's
+  oscillatingInlet tutorial, nut differed from OpenFOAM by 1.5e-8; it now
+  matches to round-off. New gate of14OscillatingInlet.
+- OpenFOAM 13 and 14 cases with Spalart-Allmaras: nut is now the new nuTilda
+  times the fv1 of the nuTilda before the solve, as those versions compute it
+  (v1912 and v2412 recompute fv1). OpenFOAM 14's airFoil2D matched only to
+  4.6e-10 in nut after one iteration; it now matches to round-off.
+- OpenFOAM 13/14 cases: `surfaceFieldValue`, `volFieldValue`, `residuals`, `probes`, `sets`, `heatFlux` and `specieFlux` now also execute and write at the start time, as OpenFOAM 13/14 do (`executeAtStart` defaults to on there), so their `.dat` files get the same first row.
+- Residual logs record tensor solves (such as the Maxwell model's `sigma`) under their own field name instead of `U`.
+- OpenFOAM 13/14's `#ifeq (<a> <b>)` and `#if (<switch>)` with the operands in parentheses were always read as false, so cases such as OpenFOAM 14's `incompressibleFluid/cylinder` silently took the `#else` branch. Both forms are now read.
+- OpenFOAM 14's `semiPermeableBaffleMassFraction` keeps a `neighbourPatch` entry that OpenFOAM 14 does not read; it no longer gives an unread notice.
+- Function objects' `timeStart`/`timeEnd` take OpenFOAM's half time step
+  either side, so an object whose `timeEnd` is the end time runs at the end
+  time (it was skipped when the summed time came out a bit past it).
+- Function object tables honour the object's own `writePrecision`
+  (OpenFOAM writeFile), not only the controlDict's. `AMIWeights` reads
+  `writeToFile` and `useUserTime`, and `Q` in v2412 cases reads its
+  velocity name from `field` (v1912: `U`).
+- `vela checkMesh` follows fvSchemes `geometry { type highAspectRatio; }` (OpenFOAM v2006 and later): face and cell centres blended towards their averages by the cell aspect ratio, so its report, sets and fields match OpenFOAM's (airfoilWithLayers). Other geometry types, and any geometry other than `basic` in snappyHexMesh and the solvers, are refused; they were ignored before.
+- A GAMG solve that diverges is now repeated by PCG (symmetric matrices) or PBiCGStab (asymmetric) with OpenFOAM's sequential DIC/DILU and the same controls, with a notice. VelaCFD's GAMG smooths with multicolour Gauss-Seidel, and on strongly asymmetric matrices this can diverge where OpenFOAM's DILU smoother converges: the transonic pressure of the OpenFOAM 14 `fluid/squareBend` tutorial reached 1e44 at the second iteration and the run stopped. A GAMG solve capped by maxIter that still lowers its residual stays GAMG, so fixed cycle counts are kept.
+- Notices raised after the first iteration, such as a repeated solve, are now printed at the end of the run. Before, they were only counted.
+- GPU builds: v2412 sprayFoam cases with cloud-number functions (ReynoldsNumber, WeberNumber, ...) no longer stop with "a device-only kernel ran inside a mem::HostScope". The particle-cloud kernels are compiled without fused multiply-adds, so a parcel on a face goes to the same cell as in CPU builds (it could land in the other cell before, which changed the cloud's tracking, collisions and sources).
+- GPU runs: TVD-limited convection schemes (limitedLinear, vanLeer, ...) no longer pick a different limiter from CPU runs and OpenFOAM at faces whose two cells hold equal values. There the limiter follows the sign of a gradient projection that cancels to round-off, and the GPU's fused multiply-adds flipped it (v2412 overset rotatingSquare differed by 6e-2 in U after one step).
+- Field files whose `FoamFile` header has several tokens in `location`
+  (left by the hotBoxes tutorial's Allrun.pre in the wall-film fields) are
+  read, as OpenFOAM reads them; VelaCFD stopped with "unexpected trailing
+  tokens".
+- `chtMultiRegionFoam` and `chtMultiRegionSimpleFoam` (v1912, v2412): `frozenFlow yes` in a fluid region's PIMPLE or SIMPLE dictionary was ignored, so the region's flow was solved anyway. The region now solves only its energy, as in OpenFOAM.
+- v2412 `chtMultiRegionFoam`: a solid region's `nNonOrthogonalCorrectors` made VelaCFD solve the solid energy more than once per outer corrector. v2412 reads the entry but solves once, and VelaCFD now does the same (heater temperature was 1e-4 of its rise off).
+- v2412 `compressible::thermalShell`: the shell evolved only once per time step. v2412 evolves it at every update of the wall, so again in each outer corrector. With linearUpwind or TVD schemes for the energy, the energy gradient also used the previous wall energy. Both now follow v2412 (hotRoomWithThermalShell with 3 outer correctors and linearUpwind energy was 9e-3 of its temperature rise off).
+- v2412 cases: `manualInjection` ends at SOI + SMALL and the pair-collision interaction lists follow v2412's hash-set sizing, so the hopper tutorial's parcels and collision records match v2412's serial run.
+- GPU builds: the `advectionDiffusion` and `Poisson` wall distances, v2412
+  `overRhoSimpleFoam` with density relaxation and `adjointOptimisationFoam` read
+  GPU memory from the CPU. They now work on GPU memory or on copies; the
+  adjoint solver uses memory shared by CPU and GPU, which is slower.
+- `flowRateInletVelocity` with an OpenFOAM 13 `profile` runs in decomposed cases: the wall distance over the patch is computed on the whole patch (with each processor's wall edges, as OpenFOAM syncs them) and normalised by the patch's global maximum; the face centres now use the solver's face numbering.
+- interIsoFoam porosity (OpenFOAM v2412) no longer needs `JensenEtAl2014Coeffs` on a frozen flow, where v2412 never reads it (discInConstantPorousFlow).
+- The ISAT chemistry table of v1912 and v2412 TDAC cases takes the same
+  decision as OpenFOAM's in every cell (add, grow or retrieve). It was an
+  approximate table whose results agreed only to about the tolerance.
+- v2412 reacting cases limit the equilibrium constants of reversible
+  reactions as v2412 does (at VSMALL, not v1912's 1e-6). HO2 in DLR_A_LTS was
+  up to 23% off.
+- OpenFOAM 13 and 14 `absorptionEmissionModel greyMean` ignores `EhrrCoeff`,
+  which only greyMeanCombustion and greyMeanReaction use.
+- Decomposed v2412 interIsoFoam runs could hang: the isoAdvector bounding passes stopped on each processor by its own alpha extrema, not the global ones (v2412's gMax/gMin), so processors could disagree on the number of passes and wait on each other forever. Gate interIsoV2412 has a decomposed isoSlosh case.
+- Laplacian-family mesh motion solvers (displacementLaplacian and others with an inverseDistance diffusivity) read their freed mesh context when the solver was destroyed at the end of a run (found by AddressSanitizer). Came with the shared motion wall distance in 0.12 pre-releases.
+- Layer addition now starts when the thickest layer-cell edge passes `maxLayerThickness`, and removal when the thinnest passes `minLayerThickness`, while the mean thickness moves that way, as OpenFOAM decides. It used the mean thickness for both, which gives the same answer only when the layer has one thickness.
+- `mapFields` takes a relative source case from the working directory in v1912 cases too, as OpenFOAM does (it looked under `-case`, so the cavity tutorial's `mapFields cavity -case cavityFine` failed).
+- `vela mapFields` maps onto the target's `startTime` when its time directory does not exist yet (reading the target fields from the latest earlier time, as OpenFOAM does), instead of the closest existing time: the v1912 icoFoam cavity tutorial's cavityGrade step now matches OpenFOAM.
+- `midPoint` and `midPointAndFace` sample sets take the midpoint of the two crossing points as vectors, as OpenFOAM does (one coordinate could differ in its last digits).
+- A solver run whose `startTime` names no time directory now stops with an error, as OpenFOAM does, instead of starting from the closest time.
+- OpenFOAM v2412 cases: `movingWallVelocity` takes the old face centres
+  as OpenFOAM's `face::centre` of the old points, so a wall at rest gets
+  OpenFOAM's round-off wall velocity; on an open atmosphere that round-off
+  decides inflow or outflow in the first step (floatingObject). v1912 does
+  the same but stays on the mesh face centres for now (see
+  docs/openfoam-versions.md).
+- Decomposed OpenFOAM 13/14 VoF runs: the MULES limiter on processor faces now takes each side's own limiter (chosen by that side's own correction flux) and keeps the smaller, as OpenFOAM does. It differed where the two sides' high-order fluxes disagree (processor values not yet evaluated), e.g. on the processor cuts of the OpenFOAM 14 mixerVessel.
+- multiValveEngine: an OpenFOAM 13 non-conformal couple's original patches that a moving run takes as cyclicAMI pairs (movingMesh, XiFluid) stay static patches of the piston and valves; the exhaust valve of engine2Valve2D moved up to 9 mm wrong after its port opened.
+- decomposePar and the decomposed OpenFOAM 13 refiner stitch non-conformal couples that are not stitched yet (no fvMesh/polyFaces), so that each processor gets its nonConformalProcessorCyclic patches.
+- Decomposed runs of the OpenFOAM 13 cloud solvers on meshes with moving non-conformal couples now stop with a named refusal instead of a confusing error about the undecomposed mesh.
+- OpenFOAM 13/14 cases with non-conformal couples: a cell's Gauss gradient now sums its couple faces in OpenFOAM's fvMesh patch order (after the original patch's remaining faces). On uniform fields the old order changed the sign of the round-off, which flipped TVD and multivariate limiters; engine2Valve2D now matches OpenFOAM 13 to 4e-10 at 5 CAD, down from 4e-3.
+- meshToMesh topology changes onto a mesh identical to the current one map the fields unchanged, as OpenFOAM does.
+- Decomposed `correctMeshPhi yes` on moving non-conformal couples now also corrects the cells around processor-face edges that belong to another processor's original couple faces, as OpenFOAM 13/14 do. The mesh-flux correction matrix now matches OpenFOAM exactly on every processor (OF14 mixerVessel phi went from 3.7e-3 to 1.6e-7 relative).
+- Decomposed runs write each VelaCFD notice line in one piece, so another processor's output can no longer split it in the log.
+- OpenFOAM 13 and 14 multiphaseEuler cases: AttouFerschneider drag's gas-liquid viscous term uses E1, as OpenFOAM 13 does since its 20260407 package and OpenFOAM 14 does (Vela used E2, as v1912, v2412 and older OpenFOAM 13 packages do). With stationary phases, the moving phase fractions are also clipped to the void fraction on boundary faces (`alpha = min(alpha, alphaVoid)`). The of13EulerStationaryBed references are regenerated with the current OpenFOAM 13 package.
+- OpenFOAM 13/14 cases: `uniform/rigidBodyMotionState` is now written with OpenFOAM's blank lines (one after the header, two before the end line). Vela wrote two extra blank lines at each end.
+- OpenFOAM 13 Lagrangian clouds (kinematicParticleCloud, parcel clouds) now restart from the particles of the start time, with the injection's and turbulent dispersion's stored generator states and the cloudSurfaceDistribution sums (were refused; the surface distributions' restart check looked in the wrong folder, so they would have started from zero). A distribution with weight fields stops on restart as OpenFOAM 13 does.
+- `vela decomposePar` splits an OpenFOAM 13 cloud that already holds particles over the processors as OpenFOAM 13 does (was refused), and reads its own written vector `uniformFixedValue` sources.
+- OpenFOAM 13 clouds: the `cloud` type no longer collides parcels (only `collidingCloud` does), and on a moving mesh the wall interaction no longer takes the wall's tangential velocity from U, as OpenFOAM 13 does.
+- OpenFOAM 13/14 Crank-Nicolson cases: each ddt0 now advances once per time step, and the compressible and buoyant modules' ddt0(p) starts in the first step, as OpenFOAM 13 and 14 do (they have no createDpdt.H). Compressible and buoyant Crank-Nicolson cases such as angledDuct and hotRoom were up to 1e-1 off; now 1e-11.
+- OpenFOAM 13/14 VoF cases with a Function1 for the alpha sub-cycles (capillaryRise's `nSubCycles polynomial (0 4)`) and CrankNicolson: the sub-cycle count is checked against CrankNicolson when it is evaluated, at each step, as OpenFOAM does; VelaCFD refused these cases at start-up.
+- OpenFOAM 13/14 multicomponent restarts with CrankNicolson: the species' `CrankNicolson:ddt0(rho,<specie>)` states are read back, so the species do not restart cold.
+- OpenFOAM 13 engine cases with a meshToMesh topology changer (XiFluid engine2Valve2D) now run decomposed: the new processor meshes are swapped in with the fields mapped on the undecomposed meshes, the multiValveEngine mover and the flowRateInletVelocity profiles use distances over the whole mesh, and the zonesGenerator zones of the case's constant directory are made on the processor meshes. They match OpenFOAM 13 on 4 and 8 processors.
+- OpenFOAM 13 boundary conditions read their functions of time in the time's user unit: a table without units in an engine case (as decomposePar writes it) has crank-angle arguments. Before, a decomposed engine case's uniformTotalPressure and flowRateInletVelocity tables were read in seconds.
+- A meshToMesh swap in a serial run lost its boundary conditions (the new mesh was moved away before the fields were mapped).
+- `vela reconstructParMesh` keeps OpenFOAM 13 non-conformal couples (it wrote them as `cyclicAMI` pairs) and reads OpenFOAM 13's `inGroups List<word> 1(...)` form (it wrote `List<word>` as a group, which OpenFOAM 13 cannot read). Decomposed OpenFOAM 13 cases with non-conformal couples no longer stop on a missing `nonConformalProcessorCyclic` field entry.
+- Decomposed OpenFOAM 13 runs with moving non-conformal couples now write each processor's `<time>/fvMesh/polyFaces`, with OpenFOAM 13's face order on couples between regions (blocks by the neighbour cell's processor, `procOffsets`), so OpenFOAM 13's `reconstructPar` and post-processing read VelaCFD's decomposed results.
+- OpenFOAM 13 `foamMultiRun` cases with moving non-conformal couples between regions (`nonConformalMappedWall`, such as the notchedRoller tutorial) now run decomposed: every processor stitches the whole region and keeps its own faces, solid regions move their couples too, and the patch values of the couples (the eddy viscosity included) follow the new stitch after a move, as in serial runs.
+- The built-in `caseDicts/setConstraintTypes` now has OpenFOAM 13's `nonConformalProcessorCyclic` entry, so decomposed OpenFOAM 13 cases read without an OpenFOAM installation.
+- OpenFOAM 13/14 and v1912 decomposed kOmegaSST: omega's processor values keep their last evaluation while the omega wall function sets the wall cells, as for epsilon, so the omega equation's limiter and gradients see the old wall-cell values across the processor patch (3-D step on 2 processes: omega 4e-3 -> 1e-10 against OpenFOAM 13).
+- OpenFOAM 13 `incompressibleDriftFlux` restarts read the stored `Udm`, which OpenFOAM 13 uses in the first alpha solve. Before, VelaCFD started from zero, and the restart ended up 4e-3 off in alpha.
+- The OpenFOAM 13 multiphaseEuler debug dump (`VELA_OF13_DEBUG`) no longer reads device memory from the host on GPU builds.
+- OpenFOAM 13/14 multiphaseEuler cases with a stationary phase (packed beds, phaseSurfaceBoiling) no longer go to NaN when decomposed: the void fraction's upwind value across processor faces now comes from the neighbour processor's cells. Both splits of the bed gate case match the serial OpenFOAM 13 result. OpenFOAM 13's own run on one of the splits differs from its serial run by 1e-3.
+- `vela createExternalCoupledPatchGeometry` on an OpenFOAM 13 or 14 case now takes a field name, as those versions do, and writes the collated `patchPoints` and `patchFaces` (one `# Patch: <name>` block per externalCoupled patch) into the first patch's `commsDir`. It used to write OpenFOAM v1912's per-group layout, which the OpenFOAM 13/14 externalCoupledCavity tutorial's external script can't read.
+- OpenFOAM 13/14 film regions in decomposed runs: the film pressure on processor faces now lags as in OpenFOAM's own decomposed runs (its processor values are sent before the fluid's pressure is mapped in). Before, VelaCFD used the current values, and the film velocity next to processor faces differed from OpenFOAM's 2-processor run from the first step (splashPanel 3e-6 m/s, now 1e-15). Gate `foundationVoFFilm` now compares its 2 and 4-processor runs with OpenFOAM 13's own, and `foundationFilmClouds` tightens its 2-processor tolerance from 1e-7 to 1e-9.
+- OpenFOAM 13 and 14 cases now get the forces and forceCoeffs files those versions write: `forces.dat` with `forces(pressure viscous)` and `moments(pressure viscous)` columns (porous parts only with porosity) and `forces_bins.dat`, `forceCoeffs.dat` with Cm about `pitchAxis`, Cd, Cl, Cl(f), Cl(r) and `forceCoeffs_bins.dat`, each with a row at the start time and the OpenFOAM 13/14 log. They were written in OpenFOAM v1912's force.dat/moment.dat/coefficient.dat layout.
+- Sampled `patch` surfaces on OpenFOAM 13 and 14 meshes with non-conformal couples no longer crash when the patch selection also matches the couples' own patches (`patchSurface(patch=".*(Walls|NonCouple)")` in ballValve). As in OpenFOAM, a patch contributes its poly faces, and the stitched couples have none. The ballValve patch surface is now byte-identical to OpenFOAM 14's.
+- OpenFOAM 13 cases on moving meshes run decomposed with `correctPhi`: the
+  mesh-motion flux correction (pcorr) is pinned at the pressure reference
+  cell on one process, as OpenFOAM 13 does, not at the first cell of every
+  process (which gave results that depended on the decomposition, 1e-6
+  relative).
+- OpenFOAM 13/14 multiphaseEuler: the `phaseForces` function object no longer stops a run whose phase is in more than one phase pair (OpenFOAM 13 `multiphaseEuler/bubblePipe`); each force is summed over the pairs. Its fields now follow OpenFOAM 13's definitions: lift and wall lubrication with OpenFOAM's sign, the virtual mass coefficient with the residual phase fraction and the substantive derivatives of the step's final velocities, and the turbulent dispersion force as `D grad(alpha_other/(alpha + alpha_other))`. The v1912 dialect is unchanged.
+- `pressureInletOutletParSlipVelocity` takes its snGrad from its coefficients, as OpenFOAM's mixed condition, also before the next evaluation (a face whose flux had just turned inward gave a 1e-6 velocity gap on moving meshes).
+- `waveSurfacePressure` in OpenFOAM 13 cases multiplies by the patch density and stores the old zeta once in the first time step.
+- The `power` function object writes its scale in its file header with six significant digits (`[x 1e-09]`), as OpenFOAM does, whatever the write precision.
+- `vela reconstructPar` now joins OpenFOAM 13 clouds (barycentric `positions`) as OpenFOAM 13 does: the processors' particles in processor order, the cell, tet face and tet point mapped to the whole mesh, every field by class, uniform lists as `N{value}`, and the same log. Before, OpenFOAM 13 clouds were left on the processors.
+- OpenFOAM 13 refiner cases with `moveMeshOuterCorrectors yes`: the flux
+  after a refinement is rebuilt from `Uf` and corrected again in every
+  outer corrector, as OpenFOAM 13 does (v1912 and v2412 cases still
+  correct it once).
+- OpenFOAM 13 `noSlip` on a moving mesh follows the mesh's motion normal
+  to the wall (`U = n meshPhi/|Sf|`). Before, it was held at zero. A coarse
+  `floatingObject`, whose mover reaches the tank walls, now matches
+  OpenFOAM 13 to 5e-8 over 20 steps, with 21 refinements and unrefinements
+  (it was 7e-4 after the first one).
+- Decomposed OpenFOAM 13 refiner runs: after an unrefinement the face
+  velocity `Uf` of a merged processor face is interpolated again on both
+  sides, as in a serial run (only the side holding the merged cell found the
+  face touched, so the other kept its mapped value; up to 1% in `U` a step
+  later). `vela reconstructPar` refuses by name the times of a decomposed
+  run whose meshes the refiner changed.
+- Decomposed OpenFOAM 13 refiner runs: the face velocity `Uf` on processor
+  faces a change touches is interpolated with the cell across, mapped
+  fluxes keep their sign where a processor orients a face against the
+  whole mesh, the processor patches are evaluated after a change (v1912's
+  stale mapped values are kept for v1912 cases only), and the point maps,
+  split points and master faces of a change reach each processor. These
+  runs now match the serial ones.
+- OpenFOAM 13 cases with a `rigidBodyMotion` mesh mover now move the points next to the body the way OpenFOAM 13 does, through the quaternion of the body's transformation. Before, Vela applied the rotation matrix directly. When a body's `transform` is written with rounded entries and so is not quite orthogonal, as in the `planingHullW3` tutorial, this moved those points up to about 3e-11 m away from OpenFOAM 13's.
+- OpenFOAM 13 `incompressibleVoF` runs OpenFOAM 13's `interfaceCompression`
+  scheme and MULES instead of v1912's compression flux, and a single
+  `rigidBodyMotion` body moves the mesh points with OpenFOAM 13's septernion
+  interpolation: a floating box now matches OpenFOAM 13 to round-off.
+- OpenFOAM 13 refiner: candidates need an error above zero (cells exactly at a refinement level were candidates), and after an unrefinement the pressure's symmetry-plane and zeroGradient faces keep their mapped values until the pressure solve.
+- OpenFOAM 13 `sets` in decomposed runs now support `interpolationScheme cellPointFace` (processor faces take the neighbouring processor's cell value, as OpenFOAM 13 does) and ordered `points` sets tracked across processors. Unordered `points` sets no longer crash in decomposed runs.
+- OpenFOAM 13/14 utilities write `omegaWallFunction`/`epsilonWallFunction` in their typed form (`beta1` and `blended` first, with the patch-internal value) only when the case loads a library, through controlDict `libs` or a patch `libs` entry. Otherwise they are written as read, because OpenFOAM's own utilities treat them as generic patch fields.
+- OpenFOAM 13/14 restarts with a backward ddt read and write `<specie>_0` for the solved species (multicomponent, and XiFluid's `b`), and XiFluid's unburnt energy takes OpenFOAM 13's Euler first step on a restart. Before, restarted flames ended up up to 1e-1 off OpenFOAM's own restart.
+- Serial OpenFOAM 13 runs with moving non-conformal couples now write `<time>/fvMesh/polyFaces` (per region in `foamMultiRun`), as OpenFOAM 13 does, so OpenFOAM 13 can post-process and restart from VelaCFD's results.
+- OpenFOAM 13/14 `tractionDisplacement` reads `pressure` as a Function1 of time, so restarts from OpenFOAM 13's written fields (`pressure { type uniform; value 0; }`) run instead of being refused, and a time-varying pressure follows its function.
+- OpenFOAM 13 and 14 cases with non-conformal couples: the meshWave wall distance now crosses the stitched couple faces, as OpenFOAM's wave does. Cells next to a couple were up to 40% too far from the nearest wall, which changed kOmegaSST's blending functions (ballValve).
+- OpenFOAM 13/14 wall distance next to a `nonConformalMappedWall` couple (solid-fluid couples between regions): the faces of the couple did not seed the wall distance, so where they cover the original wall faces the distance came from walls further away (up to 3000 times too large in hotWire), which changed k, omega and nut there. The couple's faces now seed it in OpenFOAM's order, and the wall-face correction fans each wall face about its own centre.
+- kOmegaSST and the nut wall functions wrote past an array on meshes with non-conformal couple faces (crash or heap corruption at start-up).
+- OpenFOAM 14 atmospheric boundary layer patch types and field functions in a decomposed run now read `atmosphericBoundaryLayerProperties` from the case's own `constant`, as OpenFOAM does. Before, they looked in `processorN/constant` and stopped (turbineSiting).
+- OpenFOAM 14 atmospheric boundary layer conditions and field functions in a decomposed case read the case's `constant/atmosphericBoundaryLayerProperties`, as OpenFOAM does.
+- OpenFOAM 14 sixDoFRigidBodyMotion and rigidBodyMotion restarts now measure the body's point distances on the mesh of the start time, as OpenFOAM 14 does, instead of on the initial points. A restarted OpenFOAM 14 floating body was up to 2e-3 off in velocity after its first step; it now matches OpenFOAM 14's serial restart to 1e-11, serial and decomposed.
+- Coupled patches ignore a `value $internalField;` that expands to an OpenFOAM 14 field function (a dictionary), so OpenFOAM 14 VoF mixers with zonal initial fields start (mixerVesselHorizontal2D matches to 1e-10).
+- OpenFOAM 13 and 14 `coupledTemperature`: a wall heat source given as `qs` or `Qs` was ignored without a notice. It is now applied, added before the radiative fluxes in OpenFOAM 13 and after them in OpenFOAM 14, as each version does. Results match OpenFOAM 13 and 14 to 1e-13.
+- OpenFOAM 14 `coupledTemperature`: `qrRelaxation` was ignored. The radiative flux is now relaxed against `qrPrevious`, which is read and written so restarts continue the relaxation.
+- OpenFOAM 13 and 14 P1 radiation: a restart now reads the written `qr`, as OpenFOAM does. Before, the first restarted step started from zero wall flux, and coupled walls came out about 1e-6 K off OpenFOAM's restart.
+- OpenFOAM 14 rigid-body meshes with the refiner (for example
+  incompressibleVoF/floatingObject) no longer stop with "topoChange14: wrong
+  weights" in decomposed runs: each body's and the exterior's point weights
+  are now carried through each mesh change, and every processor takes its
+  part of each list. A 2-processor run now equals the serial run.
+- OpenFOAM 14 cases: the Lain drag model includes OpenFOAM 14's extra 1.86e-15 Re^5.756 term for 80 <= Re < 1500 (OpenFOAM 13 cases unchanged).
+- OpenFOAM 13/14 `fluid` cases with PIMPLE `flow off` now solve only the thermophysics on the fluid at rest, with the radiation fvModel corrected before the energy equation (OpenFOAM 14 concentricCylinders). Before, they stopped on the missing momentum schemes.
+- OpenFOAM 13/14 fvDOM grey diffusive walls take the incident flux as the sum of the rays' `qin` as each ray last set it, as OpenFOAM 13/14 do (v1912 sums the rays' current wall intensities). With reflecting walls the radiation intensities were about 1% off.
+- OpenFOAM 13/14 cases whose `system/controlDict` ships only as `controlDict.orig` are read from that file, as OpenFOAM 13/14 read a missing file's `.orig`.
+- Fluid regions of an OpenFOAM 13/14 `foamMultiRun` case with `flow off` in their PIMPLE dictionary now solve only their thermophysics (no momentum or pressure), as OpenFOAM does (the OF14 vacuumFurnace tutorial).
+- OpenFOAM 13/14 `inletOutlet` and `outletInlet` patches with no `value` entry now start as OpenFOAM does: at their `inletValue`, with the constructor's coefficients (value fraction 0, zero gradient) until their first update. Vela previously started them as fixed values, which moved the first step near the outlet (OpenFOAM 14 `wingMotion2D_steady`, whose U, k and omega outlets have no value). Cases from v1912 and v2412 are unchanged.
+- OpenFOAM 14 film cases (`isothermalFilm` and `film` regions) now follow OpenFOAM 14's film rules: no buoyant or capillary pressure flux through patches with a fixed velocity, and the film wall delta coefficients `1/(max(delta, 1e-8)/2)`. The OpenFOAM 14 rivuletPanel, rivuletBox, cylinder, cylinderDripping and splashPanel tutorials match OpenFOAM 14 (they were up to 30% off).
+- OpenFOAM 14 rhoPorousSimpleFoam cases (the legacy application) run with the application's own energy equation, `fvc::div(phi, Ekp)`, and flux, `interpolate(rho)*flux(HbyA)`, instead of stopping on a missing `div(phi,K)` scheme. The angledDuctExplicit and angledDuctImplicit tutorials match OpenFOAM 14.
+- OpenFOAM 14 cases: mesh points are written at max(writePrecision, 15) digits, as OpenFOAM 14 does (they were cut to 15, so at writePrecision 17 some points differed in the last bit).
+- potentialFoam on an OpenFOAM 13/14 case whose dynamicMeshDict moves the mesh stitches its non-conformal couples (no cyclicAMI stand-in), and its zero start velocity leaves directionMixed and pressureInletOutletVelocity conditions as written, as OpenFOAM does (compressibleVoF/ballValve). rigidBodyState and sixDoFRigidBodyState accept mesh changes (floatingObject with a refiner).
+- potentialFoam stitches the non-conformal couples of a case whose dynamicMeshDict moves the mesh (OpenFOAM 13/14 ballValve), instead of coupling them as cyclicAMI pairs, and keeps pressureInletOutletVelocity and directionMixed values when it zeroes U, as OpenFOAM's `U = Zero` does.
+- An OpenFOAM 14 propellerDisk whose `normal` is also used as `$normal` (DTCHullProp's `resistanceDirection $normal;`) no longer stops with "normal: keyword not found".
+- `timeVaryingMappedFixedValue` (and the other planar-interpolated inputs) on data that lie nearly on a line, such as the two rows of a 2-D inlet profile: the Delaunay triangulation now treats points within OpenFOAM's tolerances as on a line, so it keeps the same sliver triangles as OpenFOAM and interpolates the same face values (OpenFOAM 14's `pitzDailySteadyExperimentalInlet` was 10% off at the inlet).
+- `kOmegaSST` and the `nut` wall functions on meshes with non-conformal couples (OpenFOAM 13/14 `nonConformalMappedWall`) wrote past the end of per-face arrays sized by the poly mesh.
+- controlDict `startTime latestTime;` with no `startFrom` (OpenFOAM 14 `vacuumFurnace`) is read as OpenFOAM does: `startFrom` defaults to `latestTime`, and `startTime` is then not read.
+- `#calc` with `$<file>!<keyword>` inside an included file (OpenFOAM 14 `moodyChart`'s `#includeFunc Uprofile`) is read relative to the top-level file.
+- OpenFOAM 14 `pressureInletOutletVelocity` patches whose `tangentialVelocity` was written as a `nonuniform` list (by decomposePar or a solver write) are read as fixed values instead of being refused as an unknown Function1 type.
+- OpenFOAM 14 XiFluid restarts that are already ignited keep the burnt gas as read, as OpenFOAM 14 does, instead of initialising it again from the unburnt gas (T.b was 1e-3 off after one step).
+- OpenFOAM 13/14 XiFluid reads the written `rho` at the start time, as isothermalFluid does, instead of the thermo's density (restarts with outer iterations were 4e-3 off).
+- OpenFOAM 14 `zonalMixture` solids in decomposed runs: where two materials met on a processor boundary, Vela gave OpenFOAM's serial result instead of what OpenFOAM 14 itself computes in parallel. OpenFOAM 14 takes a processor face's material from its own side. The gate case was 0.16 K off OpenFOAM 14's 2-processor run after 2 s; it now matches to 1e-13. The `of14ZonalSolid` gate compares the decomposed run with OpenFOAM 14's own decomposed result, not its serial one.
+- OpenFOAM 13 and 14 solid regions with non-orthogonal correctors now update the solid temperature after each corrector, as OpenFOAM's solid module does. Before this, skewed solid meshes differed from OpenFOAM by up to 1e-5 relative.
+- The OpenFOAM run environment's `foamRunTutorials` runs any directory with `system/` as a case, as OpenFOAM's does, and `getApplication` reads `system/controlDict.orig` when `system/controlDict` is missing (OpenFOAM 13 moriyoshiHomogeneous).
+- OpenFOAM 13 and 14 `extrudeMesh` from more than one patch logs the patch list in OpenFOAM's long form.
+- OpenFOAM 14 `decomposePar` with the multiLevel method indents the per-level "Selecting decomposer" lines, as OpenFOAM 14 does.
+- OpenFOAM 14 cases: `setFields` leaves the old `defaultFieldValues` and `regions` entries unread, as OpenFOAM 14 does, and says so in a notice. `topoSet` keeps OpenFOAM 13's deprecation warning and wording. `snappyHexMesh` and `refineMesh` warnings use OpenFOAM 14's "Warning:" head, and distance refinement levels print without a unit. `extrudeMesh` writes its new empty or wedge sides in no patch group.
+- Decomposed v2412 overset runs with a limited (TVD) scheme on a vector field, such as `Gauss vanLeer`, now match v2412: the limited field magSqr(U) keeps the processor values computed from U's, as v2412's field functions do, instead of taking the other processor's interpolated values.
+- v2412 overset runs with a `leastSquares` gradient or a cell-limited gradient now match v2412: on the overset patch both take zero as the neighbour value (what v2412's overset condition gives), where Vela used the cell value.
+- v2412 overset solvers: an acceptor cell takes its donors' explicit convection-scheme correction, the cellCoBlended Courant sums are interpolated at acceptors, Crank-Nicolson's stored terms advance once per time step (as in v2412), moving walls refresh their velocity after each overset move, and the mesh update interpolates U's old-old level and the Crank-Nicolson ddt0(U). linearUpwind, cellCoBlended and Crank-Nicolson rotating-square runs and Crank-Nicolson restarts now match v2412 to round-off.
+- Function objects that set a result field from owned-cell values (OpenFOAM 13 `multiply` and the other field expressions, comfort fields) on meshes with cyclic or processor patches wrote past the end of the field when its ghost cells were next filled; channel395 crashed at its first write. A field set that way now gets its ghost slots back.
+- `vela decomposePar` and `vela reconstructPar` accept `-noFunctionObjects`, as OpenFOAM's (mixerVesselAMI's Allrun). Gate `reconstructPar2412` case regionsNew.
+- `-parallel` runs of serial mesh tools (snappyHexMesh, createBaffles, splitBaffles, splitMeshRegions, refineMesh): level0Edge is kept through the merge and the re-decomposition, taken from the processors when the undecomposed mesh has none and written to every processor again, as OpenFOAM 13's decomposed runs keep it.
+- `-parallel` utilities that merge the processor meshes (`refineMesh -parallel` when there is no undecomposed mesh, for example) no longer stop on reconstructParMesh's merge tolerance in ASCII cases with a low writePrecision: the merge is written in binary, and the case's own controlDict is restored before the utility runs.
+- `topoSet -parallel` refuses `cellToPoint`, `faceToPoint` and `nbrToCell` (OpenFOAM synchronises them across processors; run per processor they differed silently), and `checkMesh -parallel` no longer crashes on the other processors of OpenFOAM 13/14 cases.
+- v2412/v2606 `patchCellsSource` (with `speciesSorption` and `enthalpySorption` walls) put its source on the wrong cells in decomposed runs, so the result was silently wrong (the groundAbsorption tutorial was 4e-6 off in CH4 and 2e-4 K off in T on 2 processors). It now uses the boundary face's own cell. Serial runs were not affected. The sorption gate has a 2-processor case.
+- `surfaces` patch surfaces with `interpolate true` interpolate each point in the face triangle that holds it, as OpenFOAM's sampledPatch (decomposed runs too); v2412 and later default to `interpolationScheme cellPoint`; decomposed ensight patch surfaces are written when the master holds none of their faces.
+- PBiCGStab on OpenFOAM.com cases (v1912, v2412) with `minIter 1` or more no longer stops at the half step of its first iteration. OpenFOAM.com takes the full step there; only OpenFOAM Foundation counts the iteration first. Stiff equations such as mixtureKEpsilon with dense-suspension drag drifted from OpenFOAM by up to 1e-4 in a few steps.
+- v2412 `prghPermeableAlphaTotalPressure` reads `p` as the PatchFunction1 it is (a Function1 of time such as `constant 0`, or a field). Vela's own and v2412's decomposed processor files write it as `constant 0`, which Vela refused, so `damBreakPermeable` failed on 2 ranks; it now matches v2412 (1e-13).
+- Planar interpolation (`timeVaryingMappedFixedValue`, turbulent inflow, `externalFileSource`) now builds the same triangulation as OpenFOAM's GEOMPACK routine, with its tolerances for nearly collinear points, and normalises its frame as OpenFOAM does (squared distances in v2412). Samples on regular grids could pick different triangles and give interpolated values about 1e-7 off.
+- `vela polyHexcoreMesh`: a rotating-zone surface no longer leaks where another wall (a propeller stem) passes through it at refinement levels finer than the tutorial's; the zone cap is kept in cubes the wall also crosses. Zone faces next to the surface are only joined into the interface where they touch a wall, which removes stray rim faces and keeps cyclicAMI weights near 1 (propeller one level finer: 0.72–1.40, was 0–2.3).
+- `vela postProcess` and `-postProcess` runs no longer write an empty `uniform/functionObjects/functionObjectProperties` at each time (OpenFOAM writes it only through runTime.write). Gate `utilities` case postProcess_hartmann.
+- A line sample that ends on a wall takes the wall's interpolated value exactly (the cell centre's round-off weight is dropped, as in OpenFOAM), and standalone `postProcess` no longer writes `uniform/functionObjects` into the start time.
+- The ESI `profiling` sub-dictionary of system/controlDict, which only reports timings, no longer counts as an unread setting under `-strict`.
+- `reconstructPar -allRegions -newTimes` (v1912 and v2412 cases, the reverseBurner tutorial's Allrun): every region reconstructs the times the case did not have before the run, as OpenFOAM does. For v2412 the reconstructed files now match v2412's exactly: list entries whose values are all the same are written `uniform` (Field::writeEntry), and generic (libthermoTools) patch fields write their value last.
+- OpenFOAM v1912 and v2412 cases read an ASCII number within 1e-300 of zero as 0 (OpenFOAM's ScalarRead); OpenFOAM 13 cases keep it.
+- `reconstructPar` in v2412 and later cases reconstructs clouds in v2412's order (its hash table of cloud names), not in directory order: the log no longer depends on the file system.
+- `vela reconstructPar` accepts `-noLagrangian` on OpenFOAM.com cases and v2412's `-no-lagrangian` (the dsmcFoam tutorials' Allrun uses it), with OpenFOAM's log line.
+- `redistributePar -parallel` no longer hangs when the reading code makes a collective call: the master works as a serial run while the other processes wait. Plain (not decomposedBlockData) files in a collated `processors<N>/` directory are read as one file every processor shares, as v2412 does (v2412's iglooWithFridges Allrun writes its fields there).
+- `vela redistributePar` on OpenFOAM v2412 cases no longer refuses libthermoTools patch conditions such as `compressible::turbulentTemperatureRadCoupledMixed`: it writes them generically, as v2412's redistributePar does (the last step of the snappyMultiRegionHeater tutorials).
+- `refineMesh -parallel` now writes the same processor meshes as OpenFOAM's own decomposed run, face for face and point for point (v2412, OpenFOAM 13 and 14), when every processor face has its cells refined on both sides or on neither. Each processor mesh is refined on its own, and its processor faces are ordered and turned as each version does. Selections that refine only one side of a processor face still run on the merged mesh, with a notice that the numbering can differ. Sets that the run does not change are left untouched on the processors.
+- OpenFOAM 13/14 `refineMesh -parallel` writes the processor meshes' owner/neighbour note in the compact form of a topology change, and OpenFOAM 14 puts its processor patches in the `processor` group, as OpenFOAM's decomposed refineMesh writes them.
+- `refineMesh -parallel` now numbers the processor meshes like OpenFOAM when only one processor refines the cells next to a processor boundary: the other processor's faces are split to match (v2412, OpenFOAM 13 and 14).
+- `refineMesh -parallel` writes what OpenFOAM's decomposed refineMesh writes: each processor's own cellMap and empty zone files (v2412), the processors' old addressing files kept (v1912/v2412) or removed (OpenFOAM 13/14), and the undecomposed mesh left unchanged. Its log shows OpenFOAM's sums over the processors, and meshes written to a time directory carry that time in their headers.
+- Refining runs (v1912 and v2412 cases) write the whole mesh, empty zone files and the hexRef8 data at every write time once the topology has changed, as OpenFOAM does, with OpenFOAM's list forms and its compacted `refinementHistory` (children in hexRef8's anchor order; a processor's history is its clone of the whole mesh's).
+- v2412 interFoam writes `alpha.<phase>_0` (the step's starting alpha) once alpha has sub-cycled, as v2412 does.
+- `sets` function object: face/midPoint sets no longer hang decomposed runs where only some processors hold sample points.
+- OpenFOAM 13/14 foamMultiRun cases with moving non-conformal couples between regions (`nonConformalMappedWall`) run on several processors: a processor whose part of the couple had no faces at the start and gained them with the move kept wall distances for its old faces only, so its wall functions read past their end. The fluid's velocity was wrong by up to 0.14 in `notchedRoller` on 4 processors from the second step, and differed from run to run. Serial runs were not affected. (Affected 0.12 pre-releases since PR 628.)
+- Restarts of multi-region cases with `directionalPressureGradientExplicitSource` or `meanVelocityForce` in a region now start from the initial gradient, as OpenFOAM does: OpenFOAM writes the gradient under `<time>/<region>/uniform` but reads it back from `<time>/uniform`. Vela read the saved gradient, so the restarted flow drifted without a warning (windshieldCondensation restart: cabin velocity 27% off).
+- OpenFOAM 13 `splitMeshRegions` region meshes carry OpenFOAM 13's compact owner/neighbour note; `-parallel` utilities working on the undecomposed mesh keep only the extra mesh files (`pointLevel`, sets, ...) that the processors have too.
+- v2412 `renumberMesh -parallel` writing a new time renumbers the processors' decomposition maps where they were read (`constant/polyMesh`), as v2412 does, instead of writing copies into the new time's `polyMesh`.
+- Decomposed restarts no longer write past the end of fields read from the restart time: the mixture density of `interCondensatingEvaporatingFoam` (which crashed), `rDeltaT` of local time stepping, `dpdt` on moving meshes and a few re-read fields now keep the room for the processor-neighbour cells.
+- DPMFoam/MPPICFoam with outer correctors and relaxation now match OpenFOAM again: the pressure field relaxation is applied, the velocity is rebuilt from the relaxed pressure, and the momentum relaxation includes the cloud's implicit drag. This fix was listed in an earlier changelog but its code never reached a release; MPPIC column with 3 outer correctors and relaxation 0.7 had a carrier velocity 100% off.
+- `Gauss pointLinear` gradients on moving meshes rebuild their point weights when the points move, as listed in an earlier changelog whose code never reached a release (movingCone was 1e-4 off in U).
+- `rhoPimpleAdiabaticFoam` restarts now continue as OpenFOAM's do: `T_0` sets the old levels of the compressibility and `phiByRho_0` is the old flux in `ddtCorr`, both read at a restart and written at write times. Before, a backward-ddt restart was up to 3e-4 off OpenFOAM's restart.
+- GPU builds of rhoCentralFoam and rhoCentralDyMFoam no longer turn part of an `inletOutlet` or `pressureInletOutletVelocity` outlet into an inlet when the outlet's initial velocity is zero. The face mass flux there is now exactly zero, as on the CPU and in OpenFOAM, instead of a 1e-19 rounding residue whose sign read as inflow. With `value uniform (0 0 0)` on such an outlet, the GPU result was up to 25% off in pressure after three steps.
+- OpenFOAM 13/14 `rigidBodyState` and `rigidBodyForces` now write their start-time row, as OpenFOAM does: the rigid body is built when a function object first asks for it.
+- Utilities that rewrite fields (decomposePar, renumberMesh, transformPoints, ...) evaluate a `rotatingWallVelocity` patch without a `value`, as its constructor does (the wall velocity less its normal component), instead of refusing it (mixerVesselAMI). Gate `decomposePar2412` case ami.
+- `runTimeControl` average condition with OpenFOAM v2412 or later case files: averages, log report and the state written to functionObjectProperties follow v2412 (means shared by a control's conditions, single-counted approximate window), a restart carries the state on instead of being refused, and after setting its trigger the control resets and runs again from the next step as v2412 does.
+- The scalarTransport function object with a `phase` no longer corrupts memory in decomposed runs: it scaled its source matrix over the field's ghost cells too, which crashed interFoam angledDuct on 2 processors.
+- `setFields -parallel` writes the processor patch values as OpenFOAM does (OpenFOAM 13/14 the cells beside them, v2412 the neighbouring processor's cells) and logs the totals over all processors.
+- `sets` with `interpolationScheme cellPointFace` (OpenFOAM v1912 and v2412) now interpolate as OpenFOAM does on uniform and cloud sets, instead of taking the cell value. This fixes v2412 simpleCar's sampled pressure, which was 6e-4 off and now matches to 2e-14. Other set types still use cellPoint and say so in a notice.
+- `sets` function objects with `interpolationScheme cellPointFace` no longer stop a `dynamicRefineFvMesh` run: after a mesh change they take the value of the cell holding each sample point, with a notice.
+- `sets` function objects sample symmetric-tensor fields made by other function objects (`turbulenceFields` R/devReff), in their own raw file per set as OpenFOAM, with cell, cellPoint (OpenFOAM's symmetry/wedge point constraints on tensors) and cellPointFace interpolation (backwardFacingStep2D).
+- `interpolationScheme cellPointFace` on face, midPoint and midPointAndFace sets uses the face each sample lies on, as OpenFOAM (it fell back to cellPoint).
+- `probes`/`patchProbes` open the file of every field that exists at the start under the start time with its header, as OpenFOAM v1912/v2412, even when no row is written (timeStart after the run, vortexShed); with an empty `probeLocations` nothing more is written.
+- Overset meshes (v2412 forms): the explicit correction of `linearUpwind`, `LUST` and blended convection schemes is now interpolated at the interpolated cells, as v2412 does. `leastSquares` gradients and `cellLimited`/`cellMDLimited` limiters now take zero as the neighbour value on overset faces, as v2412 does. Before these fixes, cases using them differed from v2412 by up to 1e-3.
+- `Gauss pointLinear` gradients on moving meshes now rebuild their point weights when the points move. They had kept the starting geometry, about 1e-3 off.
+- DPMFoam/MPPICFoam: pressure relaxation (`relaxationFactors { fields { p ...; } }`) is now applied, and the velocity correction uses the relaxed pressure. Momentum relaxation now includes the cloud's implicit drag in the diagonal, as OpenFOAM does. Before, relaxed cases differed by up to 3e-5.
+- interFoam with Crank-Nicolson on decomposed meshes: `ddt0(rho,U)` now uses the density from two steps back. It had used the previous step's density (on decomposed meshes only), which put U up to 2 m/s off from the third step on.
+- Decomposed moving-mesh runs with `backward` (or Crank-Nicolson) wrote `V0` including the ghost cells, so `reconstructPar` refused the time. `V0` now holds only the processor's own cells.
+- `PBiCG` on decomposed meshes, and on meshes with cyclic patches, used to switch silently to `PBiCGStab`. It is now real PBiCG: the transposed products cross the interfaces using the neighbour row's coefficient, as OpenFOAM does. With loose tolerances this had given different results (cavity on 4 processors: U 2e-5 off; now 1e-15).
+- OpenFOAM 14 single-region `solidDisplacement` (foamRun) now repeats the D solve while its initial residual is above the PIMPLE `D` tolerance, up to `nCorrectors` times, as OpenFOAM 14 does. It used to solve once (OpenFOAM 13's form), which was 17% off with `nCorrectors 3`.
+- The `faceLimited`, `faceMDLimited`, `fourth` and `Gauss skewCorrected` gradients, and `skewCorrected` interpolation, now run on decomposed meshes and meshes with cyclic patches. They used to be refused. Coupled faces use the neighbour's values and gradients, as OpenFOAM's coupled patches do, and the skewness test is taken over all processors. On the elbow's skewed mesh over 2 processors, they match OpenFOAM `-parallel` to 1e-11.
+- `decomposePar` and `reconstructPar` now handle the particle collision records (`labelFieldField`, `vectorFieldField` cloud fields) in OpenFOAM v2412's forms. They used to be refused, which stopped decomposed DPM/collision runs (hopper) at reconstruction.
+- The `Gauss pointLinear` and `pointCellsLeastSquares` gradients now run on decomposed meshes; they used to be refused. Point values are summed over every processor sharing the point. `pointCellsLeastSquares` collects the cells and boundary faces of every processor that touches one of the cell's points. Like OpenFOAM, `pointLinear` puts no correction on processor faces, so its results depend on the decomposition. On the elbow over 2 and 4 processors, both match OpenFOAM `-parallel` to 1e-12.
+- Point interpolation on decomposed moving meshes now joins the processors' copies of a shared point even when their coordinates differ by round-off. That happens with motion solvers such as `velocityComponentLaplacian`, where each processor moves its own copy. The copies used to be treated as separate points, so the point values were wrong there: decomposed `movingCone` with `pointLinear` was 6e-2 off in U and now matches OpenFOAM `-parallel` to 1e-8. It affected `pointLinear` and the interface reconstruction of `interIsoFoam` on such meshes.
+- Restarts of the laminar `Maxwell` model now read and write the polymer stress's old time (`sigma_0`) and, with Crank-Nicolson, its scheme state (`ddt0(sigma)`), as OpenFOAM does. Before, the restart used `sigma` as its own old time: planarContraction restarted 8e-2 off in sigma, and now matches to 1e-15.
+- `freestreamPressure` now starts as zero gradient (valueFraction 0) until its first update, as in every OpenFOAM release. Before, it started as fixed value for ESI cases. That made no difference from a uniform start, but on a restart SIMPLEC's first `snGrad(p)` was wrong: airFoil2D with SIMPLEC restarted 4e-3 off, and now matches to 1e-13.
+- Overset restarts read the start time's `cellTypes` as the stencil's old-time cell types, as OpenFOAM does: before, the first hole cut after a restart treated every cell as previously calculated, so cells that had been holes came back differently (v2412 rotatingSquare restarts were 74% off; now 1e-14).
+- OpenFOAM 13/14 `shockFluid`: the viscous momentum and energy solves now use the `<field>Final` solver controls on the last outer corrector, start from the fields at the start of the corrector, and relax against those fields, as OpenFOAM does. With the tutorials' tolerance-limited `smoothSolver` this put `shockFluid/movingCone` 3e-8 off after the first step; it now matches to 1e-13 up to its first mesh swap.
+- OpenFOAM 13/14 shockFluid with the meshToMesh topology changer: the solver rebuilt on the next mesh keeps the step's time step instead of sizing it again from the mapped fluxes. OpenFOAM 14's shockFluid/movingCone tutorial now matches to 1e-9 past both swaps (was 7e-5).
+- Written field files now put short lists (up to ten entries) of vectors and tensors on one line for v1912 cases too, as OpenFOAM v1912 does (`nonuniform List<vector> 3((a b c) ...)`). Before, only scalar lists were.
+- Cloud files follow OpenFOAM's list layout in every version. Fields of up to one entry, or up to ten entries of a plain type, go on one line (`1((0 0.25 0))`). `N{v}` and one-line lists are followed by a single blank line before the closing divider. `positions` and `coordinates` start right after the header's blank line. This covers kinematic, DSMC, molecular-dynamics and laser clouds, and `mapFieldsPar`.
+- `sixDoFRigidBodyMotion` with the symplectic solver took the body weight's moment after the solve had moved the body; every OpenFOAM version takes it at the state the solve starts from. Bodies whose centre of rotation is not the centre of mass (wingMotion) now match OpenFOAM's torque to 1e-12 instead of 1e-8.
+- `snappyHexMesh` reads the decomposition entries of a `distributedTriSurfaceMesh` geometry (`numberOfSubdomains`, `method`, `n`, `decomposeUsingBbs`, ...) instead of refusing them; a serial run queries the surface as a `triSurfaceMesh`, as OpenFOAM does (v2606's distributedTriSurfaceMesh tutorial runs with only Vela).
+- `vela snappyHexMesh` follows fvSchemes `geometry { type highAspectRatio; }` (OpenFOAM v2006 and later) in every mesh-quality check of the castellation, snap and layer stages, as OpenFOAM's fvMesh does; it was refused. airfoilWithLayers and block_with_curvature now run whole with only Vela and match OpenFOAM v2606.
+- `snappyHexMesh -parallel` per processor now meshes the OpenFOAM v2412 tutorials it ran into trouble on: refinement with `nCellsBetweenLevels` above 2 (insidePoints) runs across the processors, curvature refinement compares the surface normals across processor faces, straight-edge and merged-face undo steps restore points and faces across processor boundaries (injectorPipe), removing unreachable regions no longer hangs when one processor has nothing to remove (motorBike), layer extrusion that stops at a processor boundary no longer fails, the final mesh check counts the processor faces as OpenFOAM does, and layer fields write OpenFOAM's form of a patch with no faces on a processor.
+- `snappyHexMesh -parallel` now meshes per processor with `nSmoothInternal`, face splitting (`nFaceSplitInterval`), overset patches and a `refinementHistory` decomposition constraint (rigidBodyHull overset-1 and overset-2, interFoam motorBike), where it used to mesh serially and decompose again.
+- `snappyHexMesh -parallel` per processor on OpenFOAM v2606 cases combines the processor copies of the displacement as v2606 does (the patch values set after the other patches' conditions and combined by smallest magnitude, the scaled displacement by largest vector), so snapped and layered meshes match v2606 to the last digit (turbineSiting), including the layer mover's step after the slip patches (createZeroDirectory and adjoint motorBike).
+- `snappyHexMesh -parallel` per processor prints the number of repatched faces summed over the processors.
+- `snappyHexMesh` on OpenFOAM v2006 and later cases snaps to `searchableSphere` surfaces with those versions' arithmetic for the nearest point, so snapped points no longer differ from OpenFOAM in the last digit.
+- snappyHexMesh: "Mesh refined in", "Mesh snapped in" and "Layers added in" give the whole stage's time (writing included) and "Wrote mesh in" the write alone, as OpenFOAM's stage timers; they printed about 1e-05 s.
+- `vela snappyHexMesh` on OpenFOAM v2606 cases: the layer shrinker's inverseDistance diffusivity takes the cells' wall distances on every patch (v2606 made the distance zeroGradient), v2606's warning about a surface's `regions` keys that match no region is printed, and the shrinker's solver lines are written at the controlDict writePrecision (all versions). iglooWithFridgesDirectionalRefinement's serial mesh and log are identical to v2606's.
+- `snappyHexMesh` in OpenFOAM v2606 cases now writes the leak-path files the way v2606 does. `unnamedClosureFaces.vtp` gives the right connectivity byte count (v2412 gives four times too many), and the leak-path geometry names OpenFOAM 2606 as its writer. A location in no cell is retried slightly moved, and the "not reachable" and "Did not manage to close gap" warnings appear when v2606 prints them.
+- `snappyHexMesh` and `refineMesh` write the `--> FOAM Warning :` header of their warnings to standard output, next to the message, as OpenFOAM does (it went to standard error, so a combined log showed it out of place).
+- Decomposed runs with kOmegaSST and `omegaWallFunction` (v1912, OpenFOAM 13
+  and 14 cases) stopped with an MPI error when a processor had no wall faces
+  next to one that had some.
+- Surface function objects (patchSurface, isoSurface and other `surfaces`) now run on OpenFOAM 13/14 cases whose mesh is refined while it moves (rotatingCube): they are cut again after each mesh change and after the step's motion, as OpenFOAM does, instead of being refused. OpenFOAM 14 `functionalFixedValue` conditions also read back after a refinement.
+- `thermoCoupleProbes` keeps its bead temperatures in the shared functionObjectProperties dictionary instead of rewriting the file, so the state of other function objects written at the same time is no longer lost.
+- `topoSet -parallel` reports set sizes and face counts summed over the processors, as OpenFOAM's decomposed topoSet does, instead of processor 0's.
+- OpenFOAM 13 `topoSet` prints OpenFOAM 13's deprecation warning, `Reading "<dict>"` and its source wording (sphere, cylinder, rotated box, neighbour count, patch, set and zone sources); `setToFaceZone` reads `set`.
+- OpenFOAM 13 `setFields` logs its `-dict`, warns as OpenFOAM 13 does when face values of the deprecated entries fall on internal faces, and skips empty patches; v2412 `setFields`/`topoSet` log the `-dict` file name.
+- `mapFields` prints the source root absolute in every dialect, OpenFOAM 13's header and time lines, and maps fields in OpenFOAM's per-type order.
+- OpenFOAM 13 decomposed `sets` function objects sample on the master like OpenFOAM 13 (processor faces take the value across the face) instead of refusing.
+- OpenFOAM 13 `checkMesh` prints OpenFOAM 13's checks: no zone or boundary-openness checks, patch bounding boxes under "Checking geometry", the full cell determinant, and no sets (OpenFOAM 13 writes them only with `-writeSets`); v2412 shows an empty cellZone's bounding box as v2412 does.
+- OpenFOAM 13 `renumberMesh` leaves `p.orig` alone when `p` is there (and reads a lone `p.orig` as `p`); OpenFOAM 13 `createBaffles` keeps `polyMesh/sets`; OpenFOAM 13 `mergeMeshes -addCases` logs the case path as given; OpenFOAM 13 `foamDictionary` prints `New entry ...` for `-set` and nothing for `-add`.
+- v2412 `foamToVTK` logs the memory lines and `Including fields`, and writes 9 items per ascii line.
+- v1912 interFoam, overInterDyMFoam, compressibleInterFoam and MPPICInterFoam cases: the alpha flux limiter now takes its gradient as OpenFOAM v1912 does, from the blend `cnCoeff*alpha1 + (1 - cnCoeff)*alpha1.oldTime()` (also under Euler), with calculated patches and the default gradient scheme. Before, a limited `grad(alpha.water)` entry was applied there (damBreak: U 20% off v1912 after 3 steps), and a limited default scheme used alpha's own patches (0.2% off). Vela had used v2412's form for both.
+- `refineMesh -parallel` (on the merged case, re-decomposed by parent
+  cell) and refineMesh on meshes with cyclicAMI patches; `-debug-switch
+  GAMGAgglomeration` is accepted with a notice; coded functions can call
+  `sleep()`; finite-area solvers read `system/finite-area/faSchemes` and
+  `faSolution` in v2412 cases. The v2412 implicitAMI-nonblocking tutorial
+  now runs its whole Allrun.
+- `redistributePar -reconstruct` over root times that already exist, with
+  each processor's `uniform/` linked to the root's (the v2412
+  mesh/parallel/filter Allrun now runs with only Vela); collated
+  `decomposePar` writes a processor's missing cloud field as v2412 does
+  (`0()`), and the reconstructParClouds2412 gate checks its
+  redistribute, collated and control cases again.
+- OpenFOAM v2412 cyclicAMI weights on curved non-conformal patches (faces overlapping more than their area) are now computed as v2412 does, bit for bit: vectors divided by scalars component by component, every intersection piece added to the running area, weights a/sum(a) and the covered fraction sum(a)/(the AMI's face area). The refusal of such couples in setFields, createPatch and checkMesh logs is lifted (mixerVesselAMI's setFields, the propeller meshes); setFields prints the AMI log at writePrecision. Gate `setFields2412` case curved.
+- OpenFOAM v2412 cases: `areaWrite` writes v2412's ensight layout: the area mesh is `region0` (`areaWrite/region0/region0.case`), files are binary unless `formatOptions` say otherwise, `fieldsDict` is v2412's writer state file, and there are no `centres` or `faceAreaNormals` fields. The v2412 planeTransport tutorial's areaWrite output now matches.
+- OpenFOAM v2412 cases: `ensightWrite` writes binary files unless its `format` entry says otherwise (v1912 follows the case's `writeFormat`).
+- `vela decomposePar` with `libs (atmosphericModels)` on v2412 cases writes `atmNutkWallFunction` in v2412's form instead of refusing it, and the v2412 `atmBoundaryLayerInlet*` conditions write `initABL 0` after the first write, as v2412 does.
+- v2412 cases: `Lambda2` now writes v2412's sign (the middle eigenvalue of the symmetric part, positive), where Vela wrote the negative v1912 value.
+- v2412 cases: `limitFields` writes the limited fields at its own write times, and `solverInfo` writes a table row at every execution, as v2412 does.
+- `multiply` with a `<field>_0` operand and `div` of a volume field now write the right dimensions.
+- OpenFOAM v2412 `interCondensatingEvaporatingFoam` corrects the interface once per outer iteration (after the alpha sub-cycles), not after every alpha corrector; cases with flow differed from v2412 at 1e-3.
+- OpenFOAM v2412 `interCondensatingEvaporatingFoam` now makes the flux it reads divergence free once at the start of a run (v2412's `initCorrectPhi.H`), as v2412 does. Before, a restarted run kept the phase-change divergence in the flux and drifted from v2412: on a restarted condensatingVessel U was 50% off after one step, and now matches to 5e-10. v1912 cases are unchanged.
+- v2412 `createPatch` no longer logs the creation of cyclicAMI interpolations when the start time has no fields (v2412 builds them lazily); cyclicACMI ones are still logged.
+- `vela decomposePar` on OpenFOAM v2412 cases now accepts a `uniformFixedValue` whose `uniformValue` is an `expression` (with `variables` and `functions`, as in the squareBendLiq tutorial). It writes the dictionary token by token and maps the `value`, as v2412 does. It used to refuse the case.
+- `vela decomposePar` on v2412 overset cases matches v2412: a `pointMesh/boundary` of the mesh's own patches is read and no processor copy is written (it refused before), `-cellDist` writes the overset patch's value, and an overset patch field keeps a value it is given (v1912's overset fields still take the cells' values).
+- v2412 cloud on a region surface film (reactingParcelFoam, `thermoSurfaceFilm` with `splashBai`): a parcel absorbed through a dry or wet splash now gives the film no energy, as v2412's KinematicSurfaceFilm does (Vela gave it mass*hs, as v1912 did). Silent: on a coarse hotBoxes the film was 1.9 K warmer where parcels landed and the vapour 13% off. Splash parcels on region films now also use v2412's dMinSplash/dMaxSplash and its velocity sum.
+- Decomposed films: the cloud log's film counters are summed over the processors (each process printed its own), and v2412 region films print "mass absorbed" and store massTransferred, as v2412 does.
+- Decomposed curvatureSeparation (film injection) no longer reads past its arrays at processor faces (heap overrun).
+- Decomposed surface films (v1912 and v2412): the film's pressure gradient on a processor face now uses the processor values OpenFOAM has there, which lag one step for the mapped gas pressure and the impingement pressure (OpenFOAM sends them before the mapped patch pushes the new values). A decomposed evaporating film was 3e-4 off OpenFOAM's decomposed run in the film velocity; it now matches it to 6e-10 (it followed OpenFOAM's serial run before).
+- Decomposed v2412 finite-area films (velocityFilmShell): the film's velocity solve coupled processor edges with v1912's sign, but v2412's interfaces subtract the neighbour's values. Film flowing across a processor edge was 3e-5 off OpenFOAM's decomposed run, and that error grew. It now matches to 1e-14.
+- Decomposed finite-area films: a processor holding none of the film (or none of its processor edges) ran the area solves with the serial solver, and limitHeight's correction on one processor only, so the run aborted with an MPI message mismatch. A processor with no film faces no longer refuses a cloud-film case.
+- v2412 decomposed overset runs (overPimpleDyMFoam, overSimpleFoam) now follow v2412's own decomposed run instead of its serial one: processor values of rAU, HbyA and the viscous stress come from before the acceptor passes, U and p keep their processor values from the solve through the hole copy and the next mesh update, and the segregated vector solve adds stale processor values as a source, as v2412 does. rotatingSquare on 2 processors matches v2412's 2-processor run to 1e-12 (was 7e-2).
+- v2412 decomposed runs: a face sample set keeps both processors' samples at a processor face, surface points shared by processors are merged, and `cuttingPlane` and `isoSurface` (topo) are no longer refused.
+- v2412 vtp surfaces carry the connectivity byte count and the 9-values-per-line ascii layout that v2412 writes.
+- A surface with no faces on any processor is not written in decomposed runs either (OpenFOAM 13 isoSurface at the start time).
+- forces `writeFields` in decomposed runs (each processor writes its fields), and in v2412 cases the fields are named `force` and `moment` (`<object>:force` only with `useNamePrefix`), as v2412 writes them.
+- v2412 interIsoFoam cases with `porosityEnabled true` and no `JensenEtAl2014Coeffs` run again when the flow is frozen (`frozenFlow yes`), as in OpenFOAM v2412, which reads the coefficients only with the momentum equation (the discInConstantPorousFlow tutorial).
+- `vela decomposePar` and `vela renumberMesh` (also `-parallel`) now write
+  `lumpedPointDisplacement` point patches as OpenFOAM v2412 does (controllers,
+  `dataWritten` on the owner patch, the externalFileCoupler log lines), and
+  `renumberMesh` keeps point fields' processor patches. The v2412
+  `lumpedPointMotion/building/steady` tutorial's `Allrun.pre` runs with only Vela.
+- OpenFOAM v2412 `MPPICDyMFoam`/`DPMDyMFoam` on a moving mesh now match v2412: `correctPhi no` is supported (the carrier flux is `Sf & Ucf` made relative), injected parcels are located in the moved geometry, and a parcel's step fraction advances in v2412's multiplication order (one parcel of the `column` tutorial otherwise took an extra sub-step).
+- v2412 and later: MPPICDyMFoam accepts an MPPIC packing model on a moving mesh, as OpenFOAM does (only damping models stop). An injection position outside the moved mesh now leaves the parcel on the wall face, where v1912 rules stop the run.
+- Decomposed runs with v2412's phase-permeable wall conditions
+  (damBreakPermeable): prghPermeableAlphaTotalPressure reads p as the
+  PatchFunction1 it is ("constant 0", as decomposePar writes it), and both
+  conditions accept the mixed coefficients decomposePar writes (unread, as
+  in v2412) under -strict. Gate `permeableV2412` decomposed case.
+- A `readFields` function object naming a field the solver already holds (such as `phi`, in the v2412 rhoSimpleFoam aerofoilNACA0012 tutorial) no longer stops the run; the field stays as it is, as in OpenFOAM.
+- Cases run without an OpenFOAM installation in the v2412 dialect read v2412's own `caseDicts/setConstraintTypes`: cyclicAMI patches take the internal field as their value (decomposePar no longer refuses them, as in interPhaseChangeDyMFoam's propeller) and processor patches carry none. Gate `decomposePar2412` case ami.
+- OpenFOAM v2412 cases: `sets` store their average/min/max/size results (per set and over all sets) and write one raw file per set with all its fields; `valueAverage` writes `regionFunctionObject.dat` (as v2412 does), logs the delta and stores `<field>Mean`; `reference` reads `refValue` as v2412's Function1 (`sample`, `functionObjectValue` or a constant) and logs "Reference value:". v2412 simpleCar's valueAverage and reference outputs now match.
+- v2412 and later solarLoad: a faceZone with its own entry in `constant/boundaryRadiationProperties` now shades the sun's direct beam when it is opaque, as in OpenFOAM. VelaCFD ignored such entries without saying so: the walls under an opaque internal plate got full sunlight. Zone faces themselves take no solar flux, as in OpenFOAM. Shading zones combined with `useReflectedRays`, and zone faces on transparent patches, are refused by name.
+- OpenFOAM v1912/v2412 cases now write `uniform/time` in OpenFOAM's form
+  (the value at 18 digits, the steps at the write precision, a blank line
+  after each entry), write the empty `uniform/functionObjects/functionObjectProperties`
+  at every write time when no function object stores anything, and leave
+  the patch interaction block out of a cloud's OutputProperties when its
+  model is `none`, as OpenFOAM does.
+- `vela redistributePar -reconstruct` on a v2412 case joins clouds as v2412
+  does: parcels located again in the whole mesh, coordinates and positions
+  of class `Cloud<passivePositionParticle>`, empty clouds left out. The
+  v2412 IO/fileHandler tutorial's reconstruction is now identical to
+  v2412's apart from the held `oriented` flux line.
+- OpenFOAM v2412 and later cases write the `UCorrect` cloud field for every kinematic cloud (zero outside MPPIC), as v2412's KinematicParcel does; before, only MPPIC clouds had it (hopperEmptying's cloud files now match v2412's).
+- `vela viewFactorsGen` now follows OpenFOAM v2412 and v2606 when a case has no
+  `finalAgglom` (their tutorials no longer run `faceAgglomerate`). Each wall face
+  is its own radiating surface, rays are blocked as v2412's ray test blocks them,
+  near faces use the v2412 Gauss quadrature, and F, globalFaceFaces and mapDist
+  come out in each version's layout. Before, it stopped with "cannot find file
+  constant/<region>/finalAgglom". externalSolarLoad and multiRegionHeaterRadiation
+  now give the same files as OpenFOAM, byte for byte.
+- viewFactor radiation in v2412 and later cases now solves each band on its own
+  and sums the bands' fluxes, and leaves out the self view factor, as v2412 does.
+  In v2606 cases the direct sunlight (qprimaryRad) is also subtracted, as v2606
+  does. Two-band cases such as externalSolarLoad had wall qr up to 230 W/m2 off;
+  they now match to 1e-12.
+- topoSet on OpenFOAM v2412 and later cases writes a cellZoneSet, faceZoneSet or pointZoneSet set file in OpenFOAM's hash-table order (it was sorted), and v2606 cases get v2606's zones file layout.
+- refineMesh on OpenFOAM v2412 and later cases orders the halves of split faces as OpenFOAM does when a cell's loop crosses faces far apart in numbering (one face pair could come out swapped).
+- `localAMIComm` in a v2606 controlDict's OptimisationSwitches is accepted (it only decides which ranks take part in AMI exchanges).
+- OpenFOAM v2606 cases of kinematicParcelFoam now divide the parcels' momentum source by `rhoInf`, as v2606 does. Vela used v2412's form, which leaves the source `rhoInf` times larger, without a notice. In v2606's pitzDailyWithSprinklers the film was 30% off after 200 steps, and the gas U 19% off in a small coupled case.
+- OpenFOAM v2606 `coneNozzleInjection` with `injectionMethod disc` places parcels at the radius fraction `sqrt(rnd)`, and its speed is read as `Umag` (`UMag` still works). Vela drew v2412's `rnd` in v2606 cases too, which affects v2606's aachenBomb.
+- `valueAverage` with OpenFOAM v2412 or later case files: a restart carries on the averaging from the start time's functionObjectProperties as v2412 does (unless `resetOnRestart`), and that file is written in v2412's layout.
+- `valueAverage` now continues its averages across a restart as OpenFOAM v2412 does (each field's total time, an exact window's stored values and the means are read from and written to `uniform/functionObjects/functionObjectProperties`, also inside `multiFieldValue`). Before, a restarted run started every average again, up to 40% off. v1912 cases keep v1912's behaviour (the averages start again), and v1912 results are stored under `results`.
+- `valueAverage` vector means now pass through text at the write precision every step, as in OpenFOAM (they drifted by about 5e-7).
+- `vela viewFactorsGen` (OpenFOAM v2412 and v2606 forms): a ray passing exactly through a wall's edge is now blocked or not as in OpenFOAM, whose answer depends on how its search tree groups the wall triangles. Vela builds the same tree. Before, such rays could count as visible where OpenFOAM blocks them (seen on 2 of about 40,000 rays in a decomposed room with a pillar).
+- `vela viewFactorsGen` without `-region` wrote `location "constant/";` in the headers of its files instead of `"constant"`.
+- VTK XML binary files of OpenFOAM v2606 cases break the line after a
+  base64 block only when the block ends with padding, as v2606 writes them
+  (v1912 and v2412: always).
+- Moving meshes (v1912 and v2412 cases): the wall distance now follows OpenFOAM's one-per-mesh `wallDist`. An `inverseDistance` motion diffusivity creates it before the turbulence model, so the turbulence model uses the distance to the diffusivity's patches, and `updateInterval` in the fvSchemes `patchDist` (or, without such a diffusivity, `wallDist`) dictionary recomputes it only every N time steps. Vela used to compute both distances every step and ignored `updateInterval` without a notice.
+- Wave forcing, wave fractions and wave velocities on moving meshes cut the cells with the tet decomposition the mesh had when it was first needed, kept while the points move, as OpenFOAM does (polyMesh::tetBasePtIs). Before, the decomposition came from the moved mesh, which put OpenFOAM 14's floatingObjectWaves 2.4e-5 off in U after one step; it now matches to 3e-11.
+- Moving meshes with wedge patches keep the wedge transforms of the mesh as
+  built while the points move, as OpenFOAM does (it works them out only when
+  the mesh is built). OpenFOAM 14's incompressibleFluid movingCone moves its
+  wedge points by about 1e-11 m, which changed p by 1e-7; it now matches
+  OpenFOAM 14 to 2e-12 (gate `of14MovingCone`).
+
+### Performance
+
+- Matrix colourings build their position arrays only for the solvers that work on colour-ordered vectors, so GAMG levels and other coloured matrices no longer hold them (about 5% of solver memory on motorBike). Results are unchanged.
+- CPU builds on Linux keep freed memory in the heap for reuse (glibc: blocks up to 32 MB come from the heap, up to 1 GB of freed memory is kept). Each temporary field used to be mapped fresh from the system and fault in its pages on first touch; a 480k-cell reacting Euler bubble column runs about 20% faster on 4 threads for about 2% more peak memory. Results are unchanged. `VELA_MALLOC_TUNE=0` turns it off, and user-set `MALLOC_MMAP_THRESHOLD_`/`MALLOC_TRIM_THRESHOLD_` are respected.
+- Starting hex refinement on an existing refined mesh (`snappyHexMesh -parallel` after each load balance, `refineMesh`, `dynamicRefineFvMesh` restarts) is faster: the cell corner search keeps flat lists, and the face users found by the rebuild check are kept for the next refinement.
+- interIsoFoam on static meshes (also decomposed and with plain cyclic patches) runs the isoAdvector step on the device: point values, upwind volumes, the surface-cell search, the divergence, the update and the bounds are kernels, and only the surface cells are cut on the host (the conservative bounding runs there on the cells around them). Results are the same as the host version, bit for bit. At 2M cells on 4 CPU threads the step takes 0.07 s instead of 0.65 s; on a GPU it no longer copies the whole alpha, U and phi fields to the host every step. `VELA_ISO_HOST=1` keeps the host version.
+- interIsoFoam on moving meshes: the point interpolation keeps its sources across a mesh move and renews only its weights and constraints, on several host threads. Results are unchanged; at 1M cells the per-step mesh-motion cost drops from 2.5 s to 1.0 s on 4 threads.
+- In-order cloud moves on GPU builds (`cellValueSourceCorrection`, stochastic dispersion, `splashBai`, steady clouds) can copy only the memory they touch. Set `VELA_HOST_SCOPE_LAZY=1` (Linux) to opt in. Large arrays are then fetched in 64 KB blocks on first touch, and only written blocks are copied back. On v2412 hotBoxes (751k cells) a move copied 158 MB in and 61 MB back before; it now copies 2.4 MB in and 1.7 MB back. Results are byte-identical. It is opt-in until a GPU timing confirms it.
+- The incompressible solvers' momentum assembly holds less memory at its peak. The non-orthogonal correction of the stress Laplacian is no longer kept on the momentum matrix, which matches OpenFOAM for fields that are not fluxRequired. The stress tensor field is freed as soon as its divergence is formed. Results are unchanged.
+- The momentum equation's Laplacian forms its discarded non-orthogonal flux correction in the correction's own array, saving one face vector per face at the momentum assembly (about 4% of the peak on motorBike). Results are unchanged.
+- Laplacian mesh motion (displacement/velocity Laplacian solvers): the cell motion is interpolated to the points on the device with a stencil kept per mesh topology, and the step reuses the geometry the device already computed at the last move instead of computing it again on the host. Results are unchanged; `VELA_MOTION_HOST_INTERPOLATION=1` selects the host version. A 1M-cell deforming box runs 13% faster per step on 4 CPU threads.
+- Moving meshes: the GAMG face-area weights, the forces function object's mesh geometry and an unused mesh-flux copy no longer come back from the device after every mesh move.
+- Decomposed runs with OpenFOAM 13/14 non-conformal couples no longer keep the whole undecomposed mesh on every processor. Each processor now holds only the couple region (the faces at the couples' original and cyclic patches and the cells next to them), gathered from every processor's own faces, so memory per processor follows the couples' size instead of the mesh's. Results are byte-identical. (A case meshed in parallel without decomposePar's addressing is still merged once at start-up to number its faces, and the merged mesh is then dropped.) Couples between regions (`nonConformalMappedWall`) still use the whole mesh.
+- OpenFOAM 13 non-conformal couples on moving meshes now move on the device: the geometry and the mesh arrays are built there, and only the couple faces go to the host for the stitch. On a 110k-cell mixerVessel2D, the copies per time step fall from 79 MB to 28 MB to the device and from 26 MB to 5 MB back to the host, with bit-identical results. Unchanged start points of a move are no longer uploaded again, on every moving mesh.
+- Decomposed runs with moving non-conformal couples keep far fewer placeholder faces on their processor couple patches: each one is now sized from the neighbouring processor's share of the other side of the couple, not the whole patch. On a 76k-cell OpenFOAM 14 mixerVessel on 4 ranks this cuts peak memory per rank from 500–557 MB to 355–407 MB, with identical results.
+- Decomposed OpenFOAM 13 non-conformal couples: each process stitches only
+  the faces around the couples (and the cells next to their original
+  faces) after a move, and gathers only those faces' moved points, instead
+  of the whole mesh's geometry and points. Results are unchanged to the last
+  bit; the host cost per move now follows the couples' size, not the mesh's.
+- cellVolumeWeight overset stencils compute the cell overlaps in one
+  parallel pass before the donor walk by default. Results are bitwise the
+  same as before (checked on nine cellVolumeWeight cases, serial and on two
+  processors); on an A100, twoSimpleRotors (overInterDyMFoam, the one case
+  measured) ran 36% faster per step. `VELA_OVERSET_BATCH=0` turns it off.
+- Decomposed overset runs with inverseDistance, trackingInverseDistance or
+  leastSquares search only each processor's own cells, so a processor no
+  longer holds the whole mesh: on a 460k-cell cylinder on 4 processors, peak
+  memory per processor fell from 1.1 GB to 0.66-0.72 GB. Results are
+  bitwise those of the whole-mesh search, including donors that OpenFOAM's
+  face-cell walk order decides. `VELA_OVERSET_WHOLE_MESH=1` keeps the old
+  search; cellVolumeWeight cases still use it.
+- Overset (inverseDistance) stencil updates keep the zone subsets and cell-face lists between steps while the topology is unchanged, work out each cell's point box once, and mark holes on several host threads. Results are unchanged.
+- Decomposed `dynamicRefineFvMesh` runs (OpenFOAM v1912 and v2412 cases) refine and unrefine each processor's own mesh, as OpenFOAM's hexRef8 does, instead of keeping the whole mesh on every processor. Host memory per processor now follows its own part of the mesh: a 262k-cell cavity refined to 2M cells on 4 processors needs about 2 GB per processor, where before it ran out of memory at 1.4M cells. This covers mesh zones, restarts from processor meshes and v2412 moving meshes (points0 is mapped with the bounding boxes of the whole mesh, as OpenFOAM does). OpenFOAM 13/14 `refiner` cases still refine the whole mesh on every processor, so that a decomposed run matches the serial one. `VELA_LOCAL_REFINER=0` selects the whole-mesh path everywhere.
+- `vela polyHexcoreMesh`: wall layers copy the faces far from the walls once instead of on every shrink pass. On motorBike with 5.27M cells the layer stage takes 18 s instead of 26 s, and the mesh is unchanged.
+- `vela polyHexcoreMesh` refines faster: a cube left whole by a refinement pass keeps its tested level instead of being tested again. On a 5.3M-cell motorBike the refinement passes take 8 s instead of 20 s, with the same mesh.
+- simpleFoam frees the momentum matrix before the pressure solve (its last use is the corrector's A, H and H1), lowering the peak on motorBike by about 2%. Results are unchanged.
+- `snappyHexMesh -parallel` per processor exchanges the values of points shared between processors with the processors holding them only, instead of gathering every processor's on every processor: snapping is several times faster on 16 or more processors.
+- `snappyHexMesh` castellation needs about 15–20% less CPU: the mesh geometry is reused while the mesh is unchanged, and the hex refinement engine sorts its faces by owner, skips the unrefinement-only pass after a refinement, and orders the new faces without per-cell allocations. Meshes and logs are unchanged.
+- GPU builds keep one colour-ordered copy of each smoothed matrix's coefficients instead of also a row-ordered one, which cuts GPU memory per cell. CPU builds keep both, which is about 2.5% faster per step there. `VELA_SWEEP_ROW_COPY=1` keeps both on the GPU as well. Results are unchanged.
+- Steady incompressible runs use less memory (about 8% on the motorBike tutorial): simpleFoam-style solvers free the momentum matrix before the turbulence update, as OpenFOAM's simpleFoam does, and the matrix colouring cache keys on a hash of the matrix structure instead of keeping copies of it. Results are unchanged.
+- `vela surfaceOrient` needs about as much memory as OpenFOAM (5.2 GB against 4.9 GB on a 12.6 million triangle surface; it ran out of memory before), so the v2606 distributedTriSurfaceMesh tutorial runs.
+- TDAC cases with mechanism reduction (DAC) and no table solve all cells in one
+  batch, on the GPU or on all CPU threads. They used one host thread, which made
+  reduction 8 times slower than no reduction on a GPU. Results are
+  bit-identical on the CPU; on four CPU cores the solver step is about 3 times
+  faster.
+- kOmegaSST frees grad(U) and grad(omega) as soon as its update has used them (DES variants keep grad(U)), lowering the turbulence update's memory by about 100 bytes per cell. A memory report (`VELA_MEM_REPORT=1`) also names the stage that reached the peak and the total memory when each owner was at its largest. Results are unchanged.
+
 ## [0.11.0] - 2026-12-28
 
 ### Highlights
@@ -5246,7 +6154,8 @@ OpenFOAM core (`docs/solvers.md`). The license is PolyForm Noncommercial
 - Builds without zlib skip the compressed-file I/O test cases instead of
   failing them, and CMake says that `*.gz` case files are unsupported (#9).
 
-[Unreleased]: https://github.com/OmarZaki96/VelaCFD/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/OmarZaki96/VelaCFD/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/OmarZaki96/VelaCFD/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/OmarZaki96/VelaCFD/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/OmarZaki96/VelaCFD/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/OmarZaki96/VelaCFD/compare/v0.8.0...v0.9.0

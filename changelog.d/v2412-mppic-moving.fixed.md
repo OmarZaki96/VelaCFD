@@ -1,1 +1,0 @@
-- v2412 and later: MPPICDyMFoam accepts an MPPIC packing model on a moving mesh, as OpenFOAM does (only damping models stop). An injection position outside the moved mesh now leaves the parcel on the wall face, where v1912 rules stop the run.

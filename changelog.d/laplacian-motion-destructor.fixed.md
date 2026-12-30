@@ -1,1 +1,0 @@
-- Laplacian-family mesh motion solvers (displacementLaplacian and others with an inverseDistance diffusivity) read their freed mesh context when the solver was destroyed at the end of a run (found by AddressSanitizer). Came with the shared motion wall distance in 0.12 pre-releases.

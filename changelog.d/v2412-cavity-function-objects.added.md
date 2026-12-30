@@ -1,1 +1,0 @@
-- v2412 cases: sets and probes with `interpolationScheme cellPointFace` (serial runs), `volFieldValue` with `operation none`, and `momentum` with `useNamePrefix`. Gate `cavityFOsV2412` compares the pisoFoam/RAS/cavity function objects with stored v2412 output.

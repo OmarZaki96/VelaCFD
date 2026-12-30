@@ -1,1 +1,0 @@
-- GPU runs: TVD-limited convection schemes (limitedLinear, vanLeer, ...) no longer pick a different limiter from CPU runs and OpenFOAM at faces whose two cells hold equal values. There the limiter follows the sign of a gradient projection that cancels to round-off, and the GPU's fused multiply-adds flipped it (v2412 overset rotatingSquare differed by 6e-2 in U after one step).

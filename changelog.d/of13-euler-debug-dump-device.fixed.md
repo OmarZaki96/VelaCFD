@@ -1,1 +1,0 @@
-- The OpenFOAM 13 multiphaseEuler debug dump (`VELA_OF13_DEBUG`) no longer reads device memory from the host on GPU builds.

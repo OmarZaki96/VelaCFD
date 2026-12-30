@@ -1,1 +1,0 @@
-- simpleFoam frees the momentum matrix before the pressure solve (its last use is the corrector's A, H and H1), lowering the peak on motorBike by about 2%. Results are unchanged.

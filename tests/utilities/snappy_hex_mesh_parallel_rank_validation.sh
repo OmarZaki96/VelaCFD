@@ -481,5 +481,18 @@ if compare "$WORK/ltrunc" l26 > /dev/null; then
 else
     echo "l26control (v2412's ltrunc mesh against v2606's) FAILED as expected"
 fi
+# v19: h4 as a v1912 case. v1912's decomposed snappyHexMesh is not ported,
+# so it must take the serial mesher, decomposed again, with its notice.
+setup h4
+d=$WORK/v19
+rm -rf "$d" && cp -r "$WORK/h4" "$d" && rm -rf "$d"/processor* "$d"/log.*
+sed -i 's/Version:  v2412/Version:  v1912/' "$d"/system/*
+if (cd "$d" && ${V}blockMesh > log.blockMesh 2>&1 && ${V}decomposePar > log.decomposePar 2>&1 &&
+    $MPIRUN -np "$(nprocs "$d")" ${V}snappyHexMesh -parallel -overwrite > log.snappyHexMesh 2>&1) &&
+    grep -q "serial mesh, decomposed again" "$d/log.snappyHexMesh"; then
+    echo "PASS v19 (v1912 case meshed by the serial mesher, with its notice)"
+else
+    echo "FAIL v19: a v1912 case was meshed on each processor (or failed)"; tail -3 "$d/log.snappyHexMesh"; fail=1
+fi
 [ $fail = 0 ] && echo "snappyHexMeshParallelRank2412 validation PASSED" ||
     { echo "snappyHexMeshParallelRank2412 validation FAILED"; exit 1; }

@@ -1,1 +1,0 @@
-- `vela decomposePar` decomposes v2412/v2606 cases with cyclicACMI patches, including a time-varying `scale` (the damBreakLeakage tutorial). These were refused before. decomposePar leaves out OpenFOAM's AMI weight-sum log lines and says so in a notice. The interFoam ACMI scale gate has a 2-processor case that matches OpenFOAM v2412.

@@ -1,1 +1,0 @@
-- `sets` function objects with `interpolationScheme cellPointFace` no longer stop a `dynamicRefineFvMesh` run: after a mesh change they take the value of the cell holding each sample point, with a notice.
