@@ -30,6 +30,7 @@
 #include "vela/mesh/fv_mesh.hpp"
 #include "vela/mesh/ncc_remap.hpp"
 #include "vela/models/momentum_transport.hpp"
+#include "vela/parallel/processor_patches.hpp"
 
 namespace vela::parallel {
 struct DecomposedNcc;
@@ -1434,6 +1435,8 @@ private:
     // v2412: the firstIteration flag is kept for solverInfo residual fields.
     bool residualFlagTracked_ = false;
     std::unique_ptr<fv::volScalarField> rDeltaT_;
+    // Decomposed runs: the processor patches the rDeltaT smoothing crosses.
+    std::vector<parallel::ProcessorPatch> ltsProcs_;
 
 public:
     // Public only because nvcc refuses extended __device__ lambdas in

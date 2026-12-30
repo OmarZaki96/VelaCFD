@@ -10,6 +10,9 @@
 # The case: a 2-D channel with a graded mesh, 60 x 20 cells, a uniform inlet
 # into fluid at rest, kEpsilon, 6 steps.
 # Must-fail control: rDeltaTSmoothingCoeff 1 (no smoothing).
+# Decomposed: the same channel on 3 processors (simple, along the channel)
+# against OpenFOAM 13's own 3-processor run (stored in par3/): the
+# smoothing wave crosses the processor faces. Its control: no smoothing.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -120,12 +123,27 @@ EOF
     } > "$c/0/U"
 }
 
+MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+[ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+decomposeDict() {  # dir
+    { header dictionary decomposeParDict
+      echo "numberOfSubdomains 3; method simple; simpleCoeffs { n (3 1 1); }"
+    } > "$1/system/decomposeParDict"
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
     setUp "$WORK/ref" 0.1
     (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
         { echo "OpenFOAM failed"; exit 1; }
     for f in $NAMES; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$REF/$f.gz"; done
+    mkdir -p "$REF/par3"
+    setUp "$WORK/ref3" 0.1
+    decomposeDict "$WORK/ref3"
+    (cd "$WORK/ref3" && blockMesh > log.blockMesh 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np 3 foamRun -parallel > log.foamRun 2>&1 && reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+        { echo "OpenFOAM failed (3 processors)"; exit 1; }
+    for f in $NAMES; do gzip -9 -n -c "$WORK/ref3/$END/$f" > "$REF/par3/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -158,6 +176,26 @@ if python3 "$FIELDS" "$WORK/control/$END" "$r" "$TOL" $NAMES > "$WORK/control/co
 else
     echo "PASS must-fail control (no smoothing)"
 fi
+
+r3="$WORK/reference3/$END"
+rm -rf "$WORK/reference3"; mkdir -p "$r3"
+for f in $NAMES; do gunzip -c "$REF/par3/$f.gz" > "$r3/$f"; done
+for v in par3 par3-control; do
+    c="$WORK/$v"
+    if [ "$v" = par3 ]; then setUp "$c" 0.1; else setUp "$c" 1; fi
+    decomposeDict "$c"
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        OMP_NUM_THREADS=1 $MPIRUN -np 3 "$BUILD/vela" -strict -parallel > log.vela 2>&1 &&
+        "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) || { tail -n 20 "$c"/log.*; exit 1; }
+    # shellcheck disable=SC2086
+    if python3 "$FIELDS" "$c/$END" "$r3" "$TOL" $NAMES > "$c/compare.log" 2>&1; then
+        if [ "$v" = par3 ]; then cat "$c/compare.log"; echo "PASS graded channel on 3 processors"; else
+            cat "$c/compare.log"; echo "must-fail control PASSED on 3 processors"; fail=1; fi
+    else
+        if [ "$v" = par3 ]; then cat "$c/compare.log"; echo "FAIL graded channel on 3 processors"; fail=1; else
+            echo "PASS must-fail control on 3 processors (no smoothing)"; fi
+    fi
+done
 
 [ "$fail" = 0 ] && echo "== foundation incompressibleFluid local time stepping validation: PASS" ||
     { echo "== foundation incompressibleFluid local time stepping validation: FAIL"; exit 1; }

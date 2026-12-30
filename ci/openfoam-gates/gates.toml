@@ -2021,7 +2021,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationLts"
-title = "OpenFOAM 13 incompressibleFluid with local time stepping (localEuler, smoothed and damped rDeltaT) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 incompressibleFluid with local time stepping (localEuler, smoothed and damped rDeltaT) against stored OpenFOAM 13 results, serial and on 3 processors"
 shard = "heat-b"
 script = "tests/io/foundation_lts_validation.sh"
 estimate = 1

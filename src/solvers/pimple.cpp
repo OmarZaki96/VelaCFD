@@ -54,10 +54,7 @@ PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log, const 
                        "local time stepping (localEuler) in this solver is only implemented for "
                        "OpenFOAM 13 incompressibleFluid cases");
         if (meshDynamic()) io::refuse("localEuler", "local time stepping on a moving mesh is not supported");
-        if (parallel::nRanks() > 1 || ctx_->nGhosts() > 0)
-            io::refuse("localEuler",
-                       "local time stepping across coupled (cyclic or processor) faces is not "
-                       "supported in incompressibleFluid yet");
+        if (parallel::nRanks() > 1) ltsProcs_ = parallel::processorPatches(*polyMesh_, case_.meshExtras());
         lts_ = true;
         ltsStartIndex_ = time_->timeIndex();
         // READ_IF_PRESENT, otherwise 1; boundary = the owner cell's value
@@ -101,9 +98,9 @@ void PimpleSolver::setRDeltaT() {
             rd[c] = s / ((2 * maxCo) * v.m.V[c]);
         });
     const scalar big = std::numeric_limits<scalar>::max();
-    scalar minR = parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -rd[c]; }, -big);
+    scalar minR = parallel::max(parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -rd[c]; }, -big));
     minR = -minR;
-    scalar maxR = parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return rd[c]; }, -big);
+    scalar maxR = parallel::max(parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return rd[c]; }, -big));
     const scalar rootVSmall = scalar(1e-150), rootVGreat = scalar(1e150);
     if (d.found("maxDeltaT") || minR < rootVSmall) {
         const scalar clip = scalar(1) / d.get<scalar>("maxDeltaT");
@@ -120,14 +117,17 @@ void PimpleSolver::setRDeltaT() {
     log_ << "Flow time scale min/max = " << num(1 / maxR) << ", " << num(1 / minR) << "\n";
     const auto logScale = [&](const char* what) {
         const scalar* r = rDeltaT_->internal().data();
-        const scalar mn = -parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -(1 / r[c]); }, -big);
-        const scalar mx = parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return 1 / r[c]; }, -big);
+        const scalar mn = -parallel::max(parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -(1 / r[c]); }, -big));
+        const scalar mx = parallel::max(parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return 1 / r[c]; }, -big));
         log_ << what << " = " << num(mn) << ", " << num(mx) << "\n";
     };
     if (smoothingCoeff < 1) {
         std::vector<scalar> h = rDeltaT_->internal().toHost();
         h.resize(static_cast<std::size_t>(nc));
-        fv::fvc::smooth(*polyMesh_, h, smoothingCoeff);
+        if (parallel::nRanks() > 1 || ctx_->nGhosts() > 0)
+            fv::fvc::smooth(*polyMesh_, h, smoothingCoeff, ltsProcs_, &ctx_->mesh().couplings());
+        else
+            fv::fvc::smooth(*polyMesh_, h, smoothingCoeff);
         rDeltaT_->setInternal(h);
         rd = rDeltaT_->internal().data();
     }
