@@ -1298,7 +1298,6 @@ void foundation13BaseCoefficients(Dictionary& coeffs, const Dictionary& sub, con
     if (is({"kOmegaSST", "kOmegaSSTLM", "kOmegaSSTSAS", "kOmegaSSTSato", "kOmegaSSTDES"}))
         bases.push_back({family, sstCoefficients});
     if (is({"buoyantKEpsilon", "LaheyKEpsilon", "continuousGasKEpsilon"})) bases.push_back({"kEpsilon", kEps});
-    if (is({"LRR", "SSG", "DeardorffDiffStress"})) bases.push_back({family, {"couplingFactor"}});
     for (const Base& b : bases) {
         const Dictionary* own = sub.findDict(b.type + "Coeffs");
         takeBaseCoefficients(
