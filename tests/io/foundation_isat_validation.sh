@@ -94,9 +94,9 @@ if [ "${VELA_ISAT_SPEED:-0}" = 1 ]; then
         VELA_CHEMKIN_DIR=$(dirname "$(find "$WORK/examples" -path '*DLR_A_LTS/chemkin/grimech30.dat*' | head -n 1)")
         if [ -f "$VELA_CHEMKIN_DIR/grimech30.dat.gz" ]; then gunzip "$VELA_CHEMKIN_DIR"/*.gz; fi
     fi
-    MODES="direct DAC ISAT-serial ISAT ISAT+DAC-serial ISAT+DAC"
+    MODES="ISAT-serial ISAT ISAT+DAC-serial ISAT+DAC"
     python3 "$HERE/foundation_isat_speed.py" "$BUILD/vela" "$VELA_CHEMKIN_DIR" "$WORK" 64 40 $MODES
-    python3 "$HERE/foundation_isat_speed.py" "$BUILD/vela" "$VELA_CHEMKIN_DIR" "$WORK" 200 16 $MODES
+    python3 "$HERE/foundation_isat_speed.py" "$BUILD/vela" "$VELA_CHEMKIN_DIR" "$WORK" 200 16 direct $MODES
     python3 "$HERE/foundation_isat_speed.py" "$BUILD/vela" "$VELA_CHEMKIN_DIR" "$WORK" 400 8 ISAT-serial ISAT
 fi
 
