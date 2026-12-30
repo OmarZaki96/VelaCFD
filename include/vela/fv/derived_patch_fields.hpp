@@ -407,6 +407,7 @@ public:
 private:
     std::string fieldName_, pName_ = "p";
     scalar kabs_ = 1, kl_ = 0, max_ = 1, rhoS_ = 0;
+    bool allowDesorption_ = true;  // OpenFOAM v2606
     Array<scalar> thickness_;
     Array<label> cells_;
     mutable Array<scalar> dfldp_, mass_;
