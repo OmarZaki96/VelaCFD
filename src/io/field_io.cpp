@@ -112,8 +112,9 @@ std::string fieldValueText(const std::vector<double>& v, bool uniform, int nComp
     // ends an ASCII one with a new line before the ';'.
     std::size_t i = 0;
     while (i < list.size() && std::isdigit(static_cast<unsigned char>(list[i]))) ++i;
-    // OpenFOAM v2412 too (UList::writeList: binary always "\nN\n").
-    if ((foundationDialect() || esiVersion() >= 2412) && i > 0 && i < list.size() && list[i] == '\n') {
+    // OpenFOAM v1912 and v2412 too (UList::writeList: binary always
+    // "\nN\n").
+    if (i > 0 && i < list.size() && list[i] == '\n') {
         s += "\n" + list;
         if (!opts.binary) s += "\n";
         return s;
@@ -693,7 +694,11 @@ static std::string padFunction1Keywords13(const std::string& text) {
 
 void writeField(const std::string& path, const FieldData& f, const std::string& location, const WriteOptions& opts) {
     std::string s = fileHeader(f.className, location, f.name, opts);
-    s += "dimensions      " + f.dimensions.toString() + ";\n\n";
+    // v1912 writes `oriented` right after the dimensions and two blank
+    // lines before internalField; v2412 and OpenFOAM 13 one blank line
+    // after each.
+    const bool v1912 = !foundationDialect() && esiVersion() < 2412;
+    s += "dimensions      " + f.dimensions.toString() + (v1912 ? ";\n" : ";\n\n");
     // OpenFOAM writes `oriented` (surface fields) between dimensions and
     // internalField, other top-level entries after internalField.
     Dictionary rest = f.extra;
@@ -701,16 +706,18 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
         Dictionary o;
         o.set("oriented", e->stream());
         writeDictionary(s, o, 0, opts);
-        s += "\n";
+        if (!v1912) s += "\n";
         rest.remove("oriented");
     }
+    if (v1912) s += "\n\n";
     const std::string internalSuffix = "::Internal";
     if (f.className.size() > internalSuffix.size() &&
         f.className.compare(f.className.size() - internalSuffix.size(), internalSuffix.size(), internalSuffix) == 0) {
         // A DimensionedField (e.g. the mesh's V0): values only, no boundary.
         // (OpenFOAM 13 and v2412: one blank line after the dimensions, as
         // elsewhere; v1912 two.)
-        const bool oneBlank = foundationDialect() || esiVersion() >= 2412;
+        const bool oneBlank = !v1912;
+        if (v1912) s.resize(s.size() - 1);  // one more blank line than dimensions alone: as before
         s += (oneBlank ? "value           " : "\nvalue           ") +
              fieldValueText(f.internal, f.internalUniform, f.nComponents, f.className, opts) +
              (oneBlank ? ";\n" : ";\n\n");

@@ -495,6 +495,33 @@ void writeEsiDerivedForms(io::PatchFieldData& pd, const fv::PatchField<scalar>& 
         pd.dict = std::move(out);
         return;
     }
+    // v1912 nutkWallFunction and nutUWallFunction (nutWallFunction::
+    // writeLocalEntries): U if given, then Cmu, kappa and E always.
+    if ((t == "nutkWallFunction" || t == "nutUWallFunction") && !v2412) {
+        io::Dictionary out;
+        copyTo(out, "type");
+        copyTo(out, "patchType");
+        copyTo(out, "U");
+        for (const auto& [k, d] : {std::pair<const char*, double>{"Cmu", 0.09}, {"kappa", 0.41}, {"E", 9.8}}) {
+            const io::Entry* e = in.findEntry(k, false, false, false);
+            out.set(k, io::TokenList{io::Token::makeScalar(e && e->isStream() ? in.get<double>(k) : d)});
+        }
+        pd.dict = std::move(out);
+        return;
+    }
+    // v1912 epsilonWallFunction: lowReCorrection (default false) before the
+    // fixedValue entries.
+    if (t == "epsilonWallFunction" && !v2412) {
+        io::Dictionary out;
+        const io::Entry* le = in.findEntry("lowReCorrection", false, false, false);
+        const bool low = le && le->isStream() ? in.get<bool>("lowReCorrection") : false;
+        out.set("lowReCorrection", io::TokenList{io::Token::makeLabel(low ? 1 : 0)});
+        copyTo(out, "type");
+        copyTo(out, "patchType");
+        pd.dict = std::move(out);
+        pd.typeInPlace = true;
+        return;
+    }
     // v1912 omegaWallFunction: blended (default true) and beta1 (default
     // 0.075) before the fixedValue entries (type, value); nothing else.
     if (t == "omegaWallFunction" && !v2412) {
@@ -794,9 +821,10 @@ io::FieldData surfaceFieldData(const fv::FvContext& ctx, const std::string& name
         // v1912 has no cyclicPeriodicAMI face-field type: its patches take
         // cyclicAMI (as the volume fields).
         pd.type = p.type == "cyclicPeriodicAMI" ? "cyclicAMI" : isConstraint(p.type) ? p.type : "calculated";
-        pd.hasValue = p.type != "empty";
+        // (v1912 writes an empty patch's face field value too: "nonuniform 0()".)
+        pd.hasValue = p.type != "empty" || (!io::foundationDialect() && io::esiVersion() < 2412);
         pd.valueUniform = false;
-        if (pd.hasValue) {
+        if (pd.hasValue && p.type != "empty") {
             const label pi = static_cast<label>(i);
             const label s0 = ctx.coupledPatch(pi) ? ctx.mesh().coupledFace(pi, 0) : p.start;
             for (label k = 0; k < ctx.mesh().writtenPatchSize(pi); ++k) appendDoubles(pd.value, v[s0 + k]);

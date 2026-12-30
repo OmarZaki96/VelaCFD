@@ -1,0 +1,694 @@
+FoamFile
+{
+    version     N;
+    format      ascii;
+    class       volVectorField;
+    location    "N";
+    object      U;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [N N N N N N N];
+
+
+internalField   nonuniform List<vector> 
+N
+(
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+)
+;
+
+boundaryField
+{
+    inlet
+    {
+        type            fixedValue;
+        value           uniform (N N N);
+    }
+    side
+    {
+        type            zeroGradient;
+    }
+    outlet
+    {
+        type            zeroGradient;
+    }
+    lowerWall
+    {
+        type            noSlip;
+    }
+    upperWall
+    {
+        type            noSlip;
+    }
+    frontAndBack
+    {
+        type            empty;
+    }
+}
+
+
+// ************************************************************************* //
+@@@@
+FoamFile
+{
+    version     N;
+    format      ascii;
+    class       volScalarField;
+    location    "N";
+    object      epsilon;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [N N N N N N N];
+
+
+internalField   nonuniform List<scalar> 
+N
+(
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+)
+;
+
+boundaryField
+{
+    inlet
+    {
+        type            fixedValue;
+        value           uniform N;
+    }
+    side
+    {
+        type            zeroGradient;
+    }
+    outlet
+    {
+        type            zeroGradient;
+    }
+    lowerWall
+    {
+        lowReCorrection N;
+        type            epsilonWallFunction;
+        value           nonuniform List<scalar> N(N N N N);
+    }
+    upperWall
+    {
+        lowReCorrection N;
+        type            epsilonWallFunction;
+        value           nonuniform List<scalar> N(N N N N);
+    }
+    frontAndBack
+    {
+        type            empty;
+    }
+}
+
+
+// ************************************************************************* //
+@@@@
+FoamFile
+{
+    version     N;
+    format      ascii;
+    class       volTensorField;
+    location    "N";
+    object      grad(U);
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [N N N N N N N];
+
+
+internalField   nonuniform List<tensor> 
+N
+(
+(N N N N N N N N N)
+(N N N N N N N N N)
+(N N N N N N N N N)
+(N N N N N N N N N)
+(N N N N N N N N N)
+(N N N N N N N N N)
+(N N N N N N N N N)
+(N N N N N N N N N)
+(N N N N N N N N N)
+(N N N N N N N N N)
+(N N N N N N N N N)
+(N N N N N N N N N)
+(N N N N N N N N N)
+(N N N N N N N N N)
+(N N N N N N N N N)
+(N N N N N N N N N)
+)
+;
+
+boundaryField
+{
+    inlet
+    {
+        type            extrapolatedCalculated;
+        value           uniform (N N N N N N N N N);
+    }
+    side
+    {
+        type            extrapolatedCalculated;
+        value           nonuniform List<tensor> N((N N N N N N N N N) (N N N N N N N N N) (N N N N N N N N N));
+    }
+    outlet
+    {
+        type            extrapolatedCalculated;
+        value           nonuniform List<tensor> N((N N N N N N N N N) (N N N N N N N N N) (N N N N N N N N N) (N N N N N N N N N));
+    }
+    lowerWall
+    {
+        type            extrapolatedCalculated;
+        value           nonuniform List<tensor> N((N N N N N N N N N) (N N N N N N N N N) (N N N N N N N N N) (N N N N N N N N N));
+    }
+    upperWall
+    {
+        type            extrapolatedCalculated;
+        value           nonuniform List<tensor> N((N N N N N N N N N) (N N N N N N N N N) (N N N N N N N N N) (N N N N N N N N N));
+    }
+    frontAndBack
+    {
+        type            empty;
+    }
+}
+
+
+// ************************************************************************* //
+@@@@
+FoamFile
+{
+    version     N;
+    format      ascii;
+    class       volScalarField;
+    location    "N";
+    object      k;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [N N N N N N N];
+
+
+internalField   nonuniform List<scalar> 
+N
+(
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+)
+;
+
+boundaryField
+{
+    inlet
+    {
+        type            fixedValue;
+        value           uniform N;
+    }
+    side
+    {
+        type            zeroGradient;
+    }
+    outlet
+    {
+        type            zeroGradient;
+    }
+    lowerWall
+    {
+        type            kqRWallFunction;
+        value           nonuniform List<scalar> N(N N N N);
+    }
+    upperWall
+    {
+        type            kqRWallFunction;
+        value           nonuniform List<scalar> N(N N N N);
+    }
+    frontAndBack
+    {
+        type            empty;
+    }
+}
+
+
+// ************************************************************************* //
+@@@@
+FoamFile
+{
+    version     N;
+    format      ascii;
+    class       volScalarField;
+    location    "N";
+    object      nut;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [N N N N N N N];
+
+
+internalField   nonuniform List<scalar> 
+N
+(
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+)
+;
+
+boundaryField
+{
+    inlet
+    {
+        type            calculated;
+        value           uniform N;
+    }
+    side
+    {
+        type            calculated;
+        value           nonuniform List<scalar> N(N N N);
+    }
+    outlet
+    {
+        type            calculated;
+        value           nonuniform List<scalar> N(N N N N);
+    }
+    lowerWall
+    {
+        type            nutkWallFunction;
+        Cmu             N;
+        kappa           N;
+        E               N;
+        value           nonuniform List<scalar> N(N N N N);
+    }
+    upperWall
+    {
+        type            nutkWallFunction;
+        Cmu             N;
+        kappa           N;
+        E               N;
+        value           nonuniform List<scalar> N(N N N N);
+    }
+    frontAndBack
+    {
+        type            empty;
+    }
+}
+
+
+// ************************************************************************* //
+@@@@
+FoamFile
+{
+    version     N;
+    format      ascii;
+    class       volScalarField;
+    location    "N";
+    object      p;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [N N N N N N N];
+
+
+internalField   nonuniform List<scalar> 
+N
+(
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+)
+;
+
+boundaryField
+{
+    inlet
+    {
+        type            zeroGradient;
+    }
+    side
+    {
+        type            zeroGradient;
+    }
+    outlet
+    {
+        type            fixedValue;
+        value           uniform N;
+    }
+    lowerWall
+    {
+        type            zeroGradient;
+    }
+    upperWall
+    {
+        type            zeroGradient;
+    }
+    frontAndBack
+    {
+        type            empty;
+    }
+}
+
+
+// ************************************************************************* //
+@@@@
+FoamFile
+{
+    version     N;
+    format      ascii;
+    class       surfaceScalarField;
+    location    "N";
+    object      phi;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [N N N N N N N];
+oriented        oriented;
+
+
+internalField   nonuniform List<scalar> 
+N
+(
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+N
+)
+;
+
+boundaryField
+{
+    inlet
+    {
+        type            calculated;
+        value           uniform N;
+    }
+    side
+    {
+        type            calculated;
+        value           nonuniform List<scalar> N(N N N);
+    }
+    outlet
+    {
+        type            calculated;
+        value           nonuniform List<scalar> N(N N N N);
+    }
+    lowerWall
+    {
+        type            calculated;
+        value           uniform N;
+    }
+    upperWall
+    {
+        type            calculated;
+        value           uniform N;
+    }
+    frontAndBack
+    {
+        type            empty;
+        value           nonuniform N();
+    }
+}
+
+
+// ************************************************************************* //
+@@@@
+FoamFile
+{
+    version     N;
+    format      ascii;
+    class       volSymmTensorField;
+    location    "N";
+    object      turbulenceProperties:R;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [N N N N N N N];
+
+
+internalField   nonuniform List<symmTensor> 
+N
+(
+(N N N N N N)
+(N N N N N N)
+(N N N N N N)
+(N N N N N N)
+(N N N N N N)
+(N N N N N N)
+(N N N N N N)
+(N N N N N N)
+(N N N N N N)
+(N N N N N N)
+(N N N N N N)
+(N N N N N N)
+(N N N N N N)
+(N N N N N N)
+(N N N N N N)
+(N N N N N N)
+)
+;
+
+boundaryField
+{
+    inlet
+    {
+        type            fixedValue;
+        value           uniform (N N N N N N);
+    }
+    side
+    {
+        type            zeroGradient;
+    }
+    outlet
+    {
+        type            zeroGradient;
+    }
+    lowerWall
+    {
+        type            kqRWallFunction;
+        value           nonuniform List<symmTensor> N((N N N N N N) (N N N N N N) (N N N N N N) (N N N N N N));
+    }
+    upperWall
+    {
+        type            kqRWallFunction;
+        value           nonuniform List<symmTensor> N((N N N N N N) (N N N N N N) (N N N N N N) (N N N N N N));
+    }
+    frontAndBack
+    {
+        type            empty;
+    }
+}
+
+
+// ************************************************************************* //
+@@@@
+FoamFile
+{
+    version     N;
+    format      ascii;
+    class       volVectorField;
+    location    "N";
+    object      vorticity;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [N N N N N N N];
+
+
+internalField   nonuniform List<vector> 
+N
+(
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+(N N N)
+)
+;
+
+boundaryField
+{
+    inlet
+    {
+        type            calculated;
+        value           uniform (N N N);
+    }
+    side
+    {
+        type            calculated;
+        value           nonuniform List<vector> N((N N N) (N N N) (N N N));
+    }
+    outlet
+    {
+        type            calculated;
+        value           nonuniform List<vector> N((N N N) (N N N) (N N N) (N N N));
+    }
+    lowerWall
+    {
+        type            calculated;
+        value           nonuniform List<vector> N((N N N) (N N N) (N N N) (N N N));
+    }
+    upperWall
+    {
+        type            calculated;
+        value           nonuniform List<vector> N((N N N) (N N N) (N N N) (N N N));
+    }
+    frontAndBack
+    {
+        type            empty;
+    }
+}
+
+
+// ************************************************************************* //
+@@@@
+FoamFile
+{
+    version     N;
+    format      ascii;
+    class       volVectorField;
+    location    "N";
+    object      wallShearStress;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [N N N N N N N];
+
+
+internalField   uniform (N N N);
+
+boundaryField
+{
+    inlet
+    {
+        type            calculated;
+        value           uniform (N N N);
+    }
+    side
+    {
+        type            calculated;
+        value           uniform (N N N);
+    }
+    outlet
+    {
+        type            calculated;
+        value           uniform (N N N);
+    }
+    lowerWall
+    {
+        type            calculated;
+        value           nonuniform List<vector> N((N N N) (N N N) (N N N) (N N N));
+    }
+    upperWall
+    {
+        type            calculated;
+        value           nonuniform List<vector> N((N N N) (N N N) (N N N) (N N N));
+    }
+    frontAndBack
+    {
+        type            empty;
+    }
+}
+
+
+// ************************************************************************* //
+@@@@

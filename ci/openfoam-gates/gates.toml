@@ -4256,3 +4256,10 @@ title = "OpenFOAM v2412 parcels crossing translational and rotational cyclics (s
 shard = "compressible-1"
 script = "tests/lagrangian/cyclic_crossing_v2412_validation.sh"
 estimate = 3
+
+[[gate]]
+name = "v1912FileLayout"
+title = "v1912 file layout: cell centres, volumes and mesh files byte for byte against OpenFOAM v1912 (ASCII and binary), the layout of ten written fields, and a restart from Vela's older layout"
+shard = "solvers-1"
+script = "tests/io/v1912_file_layout_validation.sh"
+estimate = 1
