@@ -1844,7 +1844,7 @@ estimate = 40
 
 [[gate]]
 name = "foundationInletProfile"
-title = "OpenFOAM 13 flowRateInletVelocity profile (turbulentBL, laminarBL) and meanVelocity against stored OpenFOAM 13 results, and meanVelocity decomposed on 4 processors"
+title = "OpenFOAM 13 flowRateInletVelocity profile (turbulentBL, laminarBL) and meanVelocity against stored OpenFOAM 13 results, meanVelocity decomposed on 4 processors, and timeVaryingMappedFixedValue dataDir/sample/fieldTable"
 shard = "heat-b"
 script = "tests/io/foundation_inlet_profile_validation.sh"
 estimate = 1
