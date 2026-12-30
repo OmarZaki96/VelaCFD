@@ -55,10 +55,12 @@ TOL=${VELA_HOPPER_TOL:-1e-9}
 # The emptying run starts from the mapped cloud, which already differs from
 # OpenFOAM's by the round-off the fill run grew (1e-10), and amplifies it.
 TOL_EMPTY=${VELA_HOPPER_EMPTY_TOL:-1e-7}
-# The rotating fill's collisions amplify round-off fast: a density change of
-# 1e-15 (relative) in VelaCFD's own run moves U by 2e-10 at 0.01 s, and GPU
-# builds reach 2e-9 there (an RTX A5000, 2026-12-29).
-TOL_ROTATE=${VELA_HOPPER_ROTATE_TOL:-1e-8}
+# The rotating fill's collisions amplify round-off fast: in VelaCFD's own
+# CPU run a change of 1e-15 (relative) in the mesh's omega moves parcel 174's
+# U by 3.3e-9 (relative) at 0.01 s, and GPU builds, whose round-off differs
+# from the CPU's, put that parcel 2.1e-9 off (an RTX A5000, 2026-12-29). GPU
+# builds compare the rotating case at 1e-8; CPU builds at TOL.
+TOL_ROTATE_GPU=${VELA_HOPPER_ROTATE_TOL:-1e-8}
 FIELDS=positions,U,d,origId,angularMomentum
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
@@ -285,7 +287,9 @@ if compare empty.0.005 "$WORK/empty/0.005/lagrangian/cloud" "$TOL_EMPTY"; then e
 setUp "$WORK/rotate" rotate 964
 runVela "$WORK/rotate"
 ok=0
-for t in 0.005 0.01; do compare "rotate.$t" "$WORK/rotate/$t/lagrangian/cloud" "$TOL_ROTATE" || ok=1; done
+tolRotate=$TOL
+grep -q "(cuda backend)" "$WORK/rotate/log.vela" && tolRotate=$TOL_ROTATE_GPU
+for t in 0.005 0.01; do compare "rotate.$t" "$WORK/rotate/$t/lagrangian/cloud" "$tolRotate" || ok=1; done
 if [ $ok = 0 ]; then echo "PASS rotate"; else echo "FAIL rotate"; fail=1; fi
 
 setUp "$WORK/control" fill 965
