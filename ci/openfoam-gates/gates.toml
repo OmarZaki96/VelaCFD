@@ -2209,6 +2209,20 @@ script = "tests/heatTransfer/v2412_external_wall_qr_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of13SteadyLimitPressure"
+title = "OpenFOAM 13 limitPressure fvConstraint in a steady buoyant Boussinesq fluid case (p clipped, p_rgh from it) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/heatTransfer/of13_steady_limit_pressure_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13BoussinesqRestart"
+title = "OpenFOAM 13 transient buoyant Boussinesq fluid restart with flow (the file's p kept, no reference shift) against OpenFOAM 13's own restart"
+shard = "heat-b"
+script = "tests/heatTransfer/of13_boussinesq_restart_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412ChtRestart"
 title = "OpenFOAM v2412 chtMultiRegionFoam restarts of a closed fluid region (file p level kept; externalWallHeatFluxTemperature written coefficients and Function1s) against stored v2412 results"
 shard = "heat-b"

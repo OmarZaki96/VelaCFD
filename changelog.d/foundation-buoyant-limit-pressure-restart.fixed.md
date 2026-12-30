@@ -1,0 +1,2 @@
+- OpenFOAM 13/14 steady buoyant `fluid` cases now apply a `limitPressure` fvConstraint (p clipped after each pressure corrector, p_rgh from the clipped p), as OpenFOAM does; it was ignored without a warning. Factor limits (`minFactor`/`maxFactor`) count calculated p patches, as OpenFOAM 13/14 do.
+- OpenFOAM 13/14 transient buoyant cases with an incompressible equation of state (Boussinesq, rhoConst, ...) keep the file's p at start, as OpenFOAM does; VelaCFD shifted p to the reference value as v1912's buoyantPimpleFoam does, which put a restart with flow 1e-4 off in T.

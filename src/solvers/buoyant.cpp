@@ -187,13 +187,10 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
     // fixed level (p_rgh keeps its values). A fluid region of v1912/v2412
     // chtMultiRegionFoam does not (createFluidFields.H only sets the
     // reference cell): a restart keeps the file's p.
-    // (Not OpenFOAM 13 with a compressible thermo: no reference level.)
-    const int eos = thermo_->properties().eos;
-    const bool incompressibleEos = eos == thermo::ThermoProperties::rhoConst ||
-                                   eos == thermo::ThermoProperties::incompressiblePerfectGas ||
-                                   eos == thermo::ThermoProperties::icoPolynomial ||
-                                   eos == thermo::ThermoProperties::Boussinesq;
-    const bool foundationNoRef = io::foundationCompressibleForms() && !incompressibleEos;
+    // (Not OpenFOAM 13/14: the fluid modules only set the reference cell,
+    // and keep the file's p. A restart with flow takes p's level into the
+    // first step's energy equation, e's pressure work div(phi, p/rho).)
+    const bool foundationNoRef = io::foundationCompressibleForms();
     const bool chtRegion = !region.empty() && !io::foundationDialect();
     if (transient_ && !reacting_ && p_->needReference() && !foundationNoRef && !chtRegion)
         shiftThermoPressure(pRefValue_ - cellValue(*pt_, pRefCell_));
@@ -841,6 +838,18 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
 
     if (!tr) {
         continuityErrors();
+        // OpenFOAM 13/14 steady: fvConstraints().constrain(p), and p_rgh
+        // from p when it clipped.
+        if (io::foundationCompressibleForms()) {
+            // (p is calculated there: its correctBoundaryConditions() keeps
+            // the clipped face values.)
+            bool clipped = false;
+            limitPressure(&clipped);
+            if (clipped) {
+                pRghFromP();
+                pRgh.correctBoundaryConditions();
+            }
+        }
         // Closed volume: the pressure level from the reference value
         // (incompressible) or the initial mass.
         // (OpenFOAM 13: only a compressible thermo's level is corrected.)
