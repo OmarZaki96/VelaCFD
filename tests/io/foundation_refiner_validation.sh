@@ -382,6 +382,20 @@ for k in $CASES; do
     fi
 done
 
+# correctPhi no: OpenFOAM 13 corrects the flux after every topology change
+# anyway (correctPhi || mesh.topoChanged()) and keeps rAU, so its result is
+# the static case's, bit for bit.
+setUp "$WORK/static-nocorrectphi" 1 static
+sed -i 's/correctPhi yes;/correctPhi no;/' "$WORK/static-nocorrectphi/system/fvSolution"
+grep -q "correctPhi no;" "$WORK/static-nocorrectphi/system/fvSolution" || { echo "FAIL: correctPhi edit"; exit 1; }
+prepare "$WORK/static-nocorrectphi"
+runVela "$WORK/static-nocorrectphi"
+if compareAll "$WORK/static-nocorrectphi" "$WORK/reference-static"; then
+    echo "PASS refiner dam break, correctPhi no = OpenFOAM 13 (which corrects after a change anyway)"
+else
+    echo "FAIL refiner dam break, correctPhi no"; fail=1
+fi
+
 # Serial with the couple: after a change OpenFOAM 13's stitcher re-interpolates
 # the face velocity Uf of the stitched faces from U. Must-fail control: the
 # stitched faces keep their mapped Uf (VELA_REFINER_STITCHED_UF=mapped).

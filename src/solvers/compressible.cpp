@@ -948,7 +948,8 @@ void CompressibleSolver::snapshotExtraData(std::vector<io::FieldData>& data) con
         rhoTimesU(*ctx_, *rho_, *U_, rhoU);
         data.push_back(toFieldData(rhoU, dimensions(1, -2, -1)));
     }
-    if (meshDynamic() && writeDivRhoU_ && algorithmDict().getOrDefault<bool>("correctPhi", true)) {
+    if (meshDynamic() && writeDivRhoU_ &&
+        (algorithmDict().getOrDefault<bool>("correctPhi", true) || foundationTopoChanging())) {
         auto& self = const_cast<CompressibleSolver&>(*this);
         self.storeDivRhoU();
         fv::volScalarField div(*ctx_, "divrhoU", scalar(0), "calculated");
@@ -4075,7 +4076,11 @@ void RhoPimpleSolver::step() {
     // the time step is set; it does not depend on it).
     // After a refinement the rebuilt solver has the divrhoU of the old mesh,
     // mapped (OpenFOAM computes it before mesh.update()).
-    if (meshDynamic() && d.getOrDefault<bool>("correctPhi", true) && !(topoChanged_ && divRhoUMapped_)) storeDivRhoU();
+    // OpenFOAM 13/14 (isothermalFluid::preSolve) stores divrhoU when correctPhi
+    // is on or the mesh has a topology changer (correctPhi || topoChanging()).
+    if (meshDynamic() && (d.getOrDefault<bool>("correctPhi", true) || foundationTopoChanging()) &&
+        !(topoChanged_ && divRhoUMapped_))
+        storeDivRhoU();
     storeOldTimesRho();
     const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
     const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
@@ -4088,7 +4093,9 @@ void RhoPimpleSolver::step() {
     o.consistent = d.getOrDefault<bool>("consistent", false);
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     // readDyMControls.H: correctPhi defaults to on for a moving mesh.
-    const bool correctPhi = meshDynamic() && d.getOrDefault<bool>("correctPhi", true);
+    // OpenFOAM 13/14's motionCorrector: correctPhi || mesh.topoChanged().
+    const bool correctPhi =
+        meshDynamic() && (d.getOrDefault<bool>("correctPhi", true) || (io::foundationDialect() && topoChanged_));
     const bool moveMeshOuter = meshMoving() && d.getOrDefault<bool>("moveMeshOuterCorrectors", false);
     // OpenFOAM 13 repeats the flux correction after a refinement in every outer corrector.
     const bool topoOuter =

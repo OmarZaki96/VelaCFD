@@ -2503,9 +2503,14 @@ void XiSolver::step13() {
     // OpenFOAM 13 isothermalFluid::preSolve: divrhoU on the mesh before the
     // move; the mesh moves at the first outer iteration (moveMesh, then
     // motionCorrector's correctPhi), as fluid's.
-    const bool correctPhi = meshDynamic() && d.getOrDefault<bool>("correctPhi", true);
+    // motionCorrector corrects the flux when correctPhi is on or the topology
+    // changed (correctPhi || topoChanged()); preSolve stores divrhoU when
+    // correctPhi is on or the mesh has a topology changer.
+    const bool correctPhiOn = d.getOrDefault<bool>("correctPhi", true);
+    const bool correctPhi = meshDynamic() && (correctPhiOn || topoChanged_);
     const bool moveMeshOuter = meshMoving() && d.getOrDefault<bool>("moveMeshOuterCorrectors", false);
-    if (correctPhi && !(topoChanged_ && divRhoUMapped_)) storeDivRhoU();
+    if (meshDynamic() && (correctPhiOn || foundationTopoChanging()) && !(topoChanged_ && divRhoUMapped_))
+        storeDivRhoU();
     if (meshDynamic()) d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
     storeOldTimesRho();
     for (label i = 0; i < thermo_->nSpecies(); ++i) thermo_->Y(i).storeOldTime();

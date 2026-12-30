@@ -313,7 +313,9 @@ void InterSolver::setupCorrectPhiAndMotion(bool initialCorrectPhi) {
             }
         }
         const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
-        if (!initialCorrectPhi || !pd || pd->getOrDefault<bool>("correctPhi", true)) {
+        // OpenFOAM 13/14 keep rAU with a topology changer whatever correctPhi
+        // says (correctPhi || mesh.topoChanging()).
+        if (!initialCorrectPhi || !pd || pd->getOrDefault<bool>("correctPhi", true) || foundationTopoChanging()) {
             if (case_.hasField("rAU", startTimeName_)) {
                 // A restart, or a solver rebuilt on a refined mesh.
                 motionRAU_ = std::make_unique<fv::volScalarField>(
@@ -737,7 +739,8 @@ const fv::volScalarField* InterSolver::findExtraScalarField(const std::string& n
 
 void InterSolver::snapshotExtraData(std::vector<io::FieldData>& data) const {
     const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
-    if (pd && !pd->getOrDefault<bool>("correctPhi", true)) data.push_back(toFieldData(*nHatf_, dimensions(0, 2, 0)));
+    if (pd && !pd->getOrDefault<bool>("correctPhi", true) && !foundationTopoChanging())
+        data.push_back(toFieldData(*nHatf_, dimensions(0, 2, 0)));
 }
 
 void InterSolver::extraWriteData(std::vector<io::FieldData>& data) const {
@@ -2213,7 +2216,9 @@ void InterSolver::step() {
         d->findEntry("correctPhi");
         d->findEntry("moveMeshOuterCorrectors");
     }
-    const bool correctPhi = meshDynamic() && d->getOrDefault<bool>("correctPhi", true);
+    // OpenFOAM 13/14's motionCorrector: correctPhi || mesh.topoChanged().
+    const bool correctPhi =
+        meshDynamic() && (d->getOrDefault<bool>("correctPhi", true) || (io::foundationDialect() && topoChanged_));
     const bool moveMeshOuter = meshMoving() && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
     // OpenFOAM 13 repeats the flux correction after a refinement in every outer corrector.
     const bool topoOuter =

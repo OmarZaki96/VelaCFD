@@ -1151,9 +1151,12 @@ void BuoyantPimpleSolver::foundationMoveMesh(bool final) {
     // move, for correctPhi.
     // (After a meshToMesh swap the rebuilt solver has the divrhoU of the
     // old mesh, mapped.)
-    const bool correctPhi = d.getOrDefault<bool>("correctPhi", true);
-    if (correctPhi && !(topoChanged_ && divRhoUMapped_)) storeDivRhoU();
-    moveMesh(correctPhi, final);
+    // OpenFOAM 13/14: divrhoU when correctPhi is on or the mesh has a topology
+    // changer; the flux correction when correctPhi is on or the topology
+    // changed (motionCorrector: correctPhi || topoChanged()).
+    const bool correctPhiOn = d.getOrDefault<bool>("correctPhi", true);
+    if ((correctPhiOn || foundationTopoChanging()) && !(topoChanged_ && divRhoUMapped_)) storeDivRhoU();
+    moveMesh(correctPhiOn || topoChanged_, final);
     // buoyancy::moveMesh: gh and ghf on the moved mesh.
     if (gh_ && ghf_) makeGh(false);
     topoChanged_ = false;

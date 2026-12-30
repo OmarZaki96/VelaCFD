@@ -222,7 +222,9 @@ void PimpleSolver::step() {
     o.consistent = d.getOrDefault<bool>("consistent", false);
     o.nNonOrthCorr = setup_.plainPiso ? 0 : d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     // readDyMControls.H: correctPhi defaults to on for a moving mesh.
-    const bool correctPhi = d.getOrDefault<bool>("correctPhi", meshDynamic());
+    // OpenFOAM 13/14's motionCorrector: correctPhi || mesh.topoChanged().
+    const bool correctPhi =
+        d.getOrDefault<bool>("correctPhi", meshDynamic()) || (io::foundationDialect() && topoChanged_);
     const bool moveMeshOuter = d.getOrDefault<bool>("moveMeshOuterCorrectors", false);
     // OpenFOAM 13 repeats the flux correction after a refinement in every outer corrector.
     const bool topoOuter =
