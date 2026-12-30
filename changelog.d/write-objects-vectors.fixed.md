@@ -1,0 +1,1 @@
+- `writeObjects` skipped vector fields such as U (with a notice calling them "not a field of this run") and wrote every field it did write with `calculated` conditions; it now writes vector fields too, and a field read at the start keeps that file's boundary conditions, as OpenFOAM writes them.

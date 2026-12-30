@@ -1,0 +1,1 @@
+- OpenFOAM 14 XiFluid: the `equilibrium` flame wrinkling model with the Gulder XiEq left Xi at 1, so the flame burnt as if laminar; Xi now follows 1 + profile (XiEq - 1) with the Gulder XiEq, on cells and boundary faces, as in OpenFOAM 14.
