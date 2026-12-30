@@ -1612,6 +1612,13 @@ script = "tests/parallel/sst_no_wall_processor_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationChannelParallel"
+title = "OpenFOAM 13 channel395 (WALE, meanVelocityForce, fieldAverage, multiply) on 2 processors against stored OpenFOAM 13 results"
+shard = "heat-a"
+script = "tests/parallel/foundation_channel_parallel_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412MDLimitedParallel"
 title = "cellMDLimited gradients on a 2-processor mesh (TJunction k-epsilon, one step) against stored OpenFOAM v2412 results"
 shard = "heat-a"

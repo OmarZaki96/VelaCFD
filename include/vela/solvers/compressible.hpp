@@ -549,6 +549,9 @@ protected:
     io::FieldData QdotData_;
     bool QdotFromFile_ = false;
     TimeLevels<Vec3> U0_;
+    // The old velocity's processor values are not the neighbours' cells
+    // (OpenFOAM 13/14: a constraint changed the cells without an update).
+    bool U0Held_ = false;
     Array<scalar> phi0_, phi00_;
     bool hasPhi0_ = false, hasPhi00_ = false;
     // Crank-Nicolson flux correction on a moving mesh: OpenFOAM's

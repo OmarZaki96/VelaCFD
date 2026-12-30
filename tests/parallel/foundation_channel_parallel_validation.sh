@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# OpenFOAM 13's incompressibleFluid/channel395 with 12 x 16 x 8 cells (WALE,
+# meanVelocityForce, cyclic in x and z, fieldAverage, uniform, tr and
+# multiply), 3 steps on 2 processors against stored cell values of
+# OpenFOAM 13 on 2 processors. meanVelocityForce changes the cells without
+# updating the processor values the turbulence model then reads, and the
+# products of `multiply` have ghost cells.
+#
+# Must-fail control: another Ubar must change U.
+#
+# Usage: tests/parallel/foundation_channel_parallel_validation.sh <build-dir> [work-dir]
+set -eo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: foundation_channel_parallel_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(mktemp -d "$(cd "$WORK" && pwd)/channel_XXXXXX")
+export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}
+
+run() { # run <case> [sed expression for fvConstraints]
+    mkdir -p "$1"
+    tar -xJf "$HERE/data/foundationChannel.tar.xz" -C "$1" --strip-components=1
+    if [ -n "$2" ]; then sed -i "$2" "$1/system/fvConstraints"; fi
+    "$BUILD/vela" decomposePar -case "$1" > "$1/log.decomposePar"
+    timeout 300 mpirun --allow-run-as-root --oversubscribe -np 2 "$BUILD/vela" -case "$1" -parallel \
+        > "$1/log.vela" 2>&1 || { echo "FAILED: the run stopped"; tail -5 "$1/log.vela"; exit 1; }
+}
+
+run "$WORK/case"
+run "$WORK/control" 's/0\.1335/0.1345/'
+grep -q "0.1345" "$WORK/control/system/fvConstraints"
+
+python3 -B - "$WORK" <<'EOF'
+import sys
+
+TOLERANCE = 1e-9  # relative to the field's range
+
+
+def internal(path):
+    s = open(path).read()
+    body = s[s.index("internalField"):s.index("boundaryField")]
+    return [float(x) for x in body[body.index("(") + 1:body.rindex(")")].replace("(", " ").replace(")", " ").split()]
+
+
+def worst(case):
+    out = {}
+    for line in open(f"{case}/reference"):
+        if line.startswith("#"):
+            continue
+        name, _, *ref = line.split()
+        ref = [float(x) for x in ref]
+        val = [x for r in (0, 1) for x in internal(f"{case}/processor{r}/0.6/{name}")]
+        assert len(val) == len(ref), name
+        out[name] = max(abs(a - b) for a, b in zip(val, ref)) / (max(ref) - min(ref))
+    return out
+
+
+bad = False
+for name, d in worst(sys.argv[1] + "/case").items():
+    print(f"  {name}: {d:.1e} (tolerance {TOLERANCE:.0e})")
+    bad |= not d <= TOLERANCE
+d = worst(sys.argv[1] + "/control")["U"]
+print(f"  control, another Ubar must change U: {d:.1e}")
+bad |= not d > 1e-3
+sys.exit("OpenFOAM 13 channel on 2 processors: FAILED" if bad else 0)
+EOF
+echo "OpenFOAM 13 channel on 2 processors: PASSED"

@@ -1350,6 +1350,18 @@ void CompressibleSolver::updateK() {
     // OpenFOAM's K = 0.5*magSqr(U) gives constraint patches (symmetry,
     // wedge, ...) their own values: for a scalar, the cell value.
     evaluateConstraintPatches(*K_);
+    // Processor values U keeps from its last evaluation (a constraint has
+    // changed the cells since) give K's.
+    K_->thawGhosts();
+    if (U_->ghostsFrozen()) {
+        U_->updateGhosts();
+        const Vec3* u = U_->internal().data();
+        scalar* k = K_->internal().data();
+        parallel_for(
+            ctx_->nCellsWithGhosts() - nc,
+            VELA_LAMBDA(label g) { k[nc + g] = scalar(0.5) * dot(u[nc + g], u[nc + g]); });
+        K_->holdProcessorGhostsAsComputed();
+    }
 }
 
 void CompressibleSolver::relaxField(fv::volScalarField& f, const Array<scalar>& prevC, const Array<scalar>& prevB,
@@ -1383,6 +1395,7 @@ void CompressibleSolver::storeOldTimesRho() {
     psi0_.advance(thermo_->psi().internal(), thermo_->psi().boundary());
     if (buoyant_) pt0_.advance(pt_->internal(), pt_->boundary());
     U0_.advance(U_->internal(), U_->boundary());
+    U0Held_ = U_->ghostsFrozen();
     if (meshDynamic()) {
         UfOldOld_ = std::move(UfOld_);
         UfOld_ = Uf_.clone();
@@ -2817,6 +2830,15 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
                 if (bw) xb[b] = a0 * a - a00 * (r00b[b] * u00b[b]);
             });
     }
+    if (U0Held_ && !bw) {
+        Array<scalar> r0g = rho0_.c0.clone();
+        ctx.fillGhosts(r0g.data());
+        const scalar* r0 = r0g.data();
+        const Vec3* u0 = U0_.c0.data();
+        Vec3* o = rhoU0.internal().data();
+        parallel_for(ctx.nCellsWithGhosts() - nc, VELA_LAMBDA(label g) { o[nc + g] = r0[nc + g] * u0[nc + g]; });
+        rhoU0.holdProcessorGhostsAsComputed();
+    }
     const fv::surfaceVectorField rhoU0f = fv::fvc::interpolate(rhoU0);
     std::unique_ptr<fv::surfaceVectorField> Xf;
     if (bw) Xf = std::make_unique<fv::surfaceVectorField>(fv::fvc::interpolate(rhoUc));
@@ -3334,6 +3356,17 @@ void CompressibleSolver::alphatFilmWallFunction(const AlphatFilmPatch& fp) {
 void CompressibleSolver::alphatJayatillekeWallFunction(const JayatillekePatch& jp, const Array<scalar>& alphaEffB) {
     const FvMeshView m = ctx_->mesh().view();
     const Patch& p = ctx_->patches()[jp.patchi];
+    // OpenFOAM 13/14 evaluate this ahead of the momentum predictor, with the
+    // thermo's viscosity of that moment (the hydrostatic initialisation or a
+    // previous outer iteration has changed the density since nut's update).
+    // Every processor does, also one without faces on this patch.
+    const fv::volScalarField* nuLam = nullptr;
+    if (foundationStress_) {
+        fv::volScalarField rhoThermo = scalarTemp(*ctx_, "thermo:rho");
+        thermo_->rho(rhoThermo);
+        turbulence_->correctViscosity(&rhoThermo);
+        nuLam = laminarViscosityField();
+    }
     if (p.size == 0) return;
     const label start = p.start, bstart = p.start - m.nInternalFaces;
     const fv::volScalarField& nut = *turbulence_->findField("nut");
@@ -3348,14 +3381,6 @@ void CompressibleSolver::alphatJayatillekeWallFunction(const JayatillekePatch& j
     const scalar* y = wallY_.data();
     const scalar* aEff = alphaEffB.data();
     scalar* yp = yPlusB_.data();
-    // OpenFOAM 13/14 evaluate this ahead of the momentum predictor, with the
-    // thermo's viscosity of that moment (the hydrostatic initialisation or a
-    // previous outer iteration has changed the density since nut's update).
-    if (foundationStress_) {
-        fv::volScalarField rhoThermo = scalarTemp(*ctx_, "thermo:rho");
-        thermo_->rho(rhoThermo);
-        turbulence_->correctViscosity(&rhoThermo);
-    }
     // y+ of the nut wall function on this patch, else from the wall shear.
     const auto* ev = dynamic_cast<const models::EddyViscosity*>(turbulence_.get());
     if (!ev || !ev->wallFunctionYPlus(jp.patchi, yp)) {
@@ -3375,7 +3400,6 @@ void CompressibleSolver::alphatJayatillekeWallFunction(const JayatillekePatch& j
         // laminar mu/rhoThermo), alphat_w = alpha_w max(Pr yPlus/T+ - 1, 0)
         // above the thermal sublayer (T+ = Prt (log(E yPlus)/kappa + P)),
         // zero below it.
-        const fv::volScalarField* nuLam = laminarViscosityField();
         const scalar* nub = nuLam->boundary().data();
         parallel_for(
             p.size, VELA_LAMBDA(label i) {
