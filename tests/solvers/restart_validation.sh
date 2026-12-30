@@ -1083,6 +1083,40 @@ PY
     fi
 fi
 
+# interfaceTrackingFvMesh (contactAngleCavity, backward): U_0's
+# freeSurfaceVelocity patch is read with a zero gradient (v1912: value =
+# the cell value). Vela's own U_0 holds U's gradient, which Vela applied:
+# restarting from Vela's files was 9e-3 off in cellMotionU, from
+# OpenFOAM's (gradient 0) it was right. Control: U_0 removed.
+if case_on contactAngleCavityRestart; then
+    c="$WORK/contactAngleCavityRestart"
+    rm -rf "${c:?}"
+    cp -r "$TUT/incompressible/pimpleFoam/laminar/contactAngleCavity" "$c"
+    chmod -R u+w "$c"
+    for k in p pFinal U UFinal '"cellMotionU|cellMotionUFinal"'; do
+        fd -entry "solvers/$k/tolerance" -set 1e-12 "$c/system/fvSolution"
+        fd -entry "solvers/$k/relTol" -set 0 "$c/system/fvSolution"
+        fd -entry "solvers/$k/maxIter" -set 5000 "$c/system/fvSolution"
+    done
+    fd -entry libs -remove "$c/system/controlDict"
+    fd -entry dynamicFvMeshLibs -add "(interfaceTrackingFvMesh)" "$c/constant/dynamicMeshDict"
+    fd -entry PIMPLE/pRefCell -remove "$c/system/fvSolution"
+    fd -entry PIMPLE/pRefValue -remove "$c/system/fvSolution"
+    fd -entry writeInterval -set 5 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && makeFaMesh > log.makeFaMesh 2>&1) ||
+        { echo "contactAngleCavityRestart: mesh generation failed"; fail=1; }
+    shim=""
+    if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+        mkdir -p "$WORK/shim"
+        printf '%s\n' '#include <string.h>' \
+            'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+            > "$WORK/shim/digest.c"
+        cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+        shim="$WORK/shim/libdigest.so"
+    fi
+    LD_PRELOAD="$shim" PAT0=U_0 restart_case contactAngleCavityRestart "$c" pimpleFoam 0.0005 0.001 1e-7 U p phi meshPhi cellMotionU pointMotionU
+fi
 # solidEquilibriumDisplacementFoam restarted (beamEndLoad, iteration 5 of
 # 10): OpenFOAM zeroes Dcorr at start-up (Dcorr *= 0.0) and so sigmaExp;
 # Vela kept Dcorr = D and sigmaExp from grad(D) (right only at a start from

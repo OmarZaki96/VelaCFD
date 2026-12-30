@@ -105,10 +105,10 @@ estimate = 1450
 
 [[gate]]
 name = "restart"
-title = "Restarts with backward and Crank-Nicolson ddt (_0 and ddt0 files), a steady restart with relaxed p on fixed-flux walls and a displacementSBRStress mesh-motion restart, a transient solidDisplacementFoam restart (D_0), a scalarTransport function-object restart with backward ddt (s_0) and a solidEquilibriumDisplacementFoam restart (zero Dcorr at start), against OpenFOAM"
+title = "Restarts with backward and Crank-Nicolson ddt (_0 and ddt0 files), a steady restart with relaxed p on fixed-flux walls and a displacementSBRStress mesh-motion restart, a transient solidDisplacementFoam restart (D_0), a scalarTransport function-object restart with backward ddt (s_0), a solidEquilibriumDisplacementFoam restart (zero Dcorr at start) and an interfaceTrackingFvMesh restart (U_0 free-surface gradient), against OpenFOAM"
 shard = "solvers-2"
 script = "tests/solvers/restart_validation.sh"
-estimate = 200
+estimate = 230
 
 [[gate]]
 name = "compressible-1"

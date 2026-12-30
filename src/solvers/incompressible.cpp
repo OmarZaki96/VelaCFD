@@ -2123,10 +2123,12 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
             const Vec3* uf0 = UfOld_.data();
             scalar* p0 = phiUf0.data();
             parallel_for(nf, VELA_LAMBDA(label f) { p0[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf0[f]) : scalar(0); });
-            if (backward && nOldUf_ >= 2) {
+            if (backward && nOldUf_ >= 2 && UfOldOld_.size() == nf) {
                 // backward: Uf's level before, through the current faces too
                 // (OpenFOAM 13 runs backward from the first step, before Uf
-                // has an old-old level)
+                // has an old-old level; after a restart without Uf_0 there is
+                // none yet: the old level is used, as OpenFOAM's oldTime() of
+                // a field with one level)
                 phiUf00 = Array<scalar>(nf);
                 const Vec3* uf00 = UfOldOld_.data();
                 scalar* p00 = phiUf00.data();
