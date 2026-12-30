@@ -430,7 +430,9 @@ VELA_HD inline scalar sfcdLimiter(scalar phict) {
 }
 
 // Limiter of a scalar face: w the linear (owner) weight, dgP/dgN the cell
-// gradients projected on d = C_N - C_P.
+// gradients projected on d = C_N - C_P. Callers project with dotRounded:
+// where both cell values are equal, the TVD ratio takes the sign of that
+// projection alone, which is then round-off.
 VELA_HD inline scalar faceLimiter(Interp kind, scalar k, scalar w, scalar flux, scalar pP, scalar pN, scalar dgP,
                                   scalar dgN) {
     const scalar gradf = pN - pP;
@@ -483,7 +485,7 @@ void tvdWeightsScalar(const FvView v, const scalar* phi, const scalar* vi, const
             const scalar lim =
                 b01 && outside01(phi[f], vi[o], vi[n])
                     ? scalar(0)
-                    : faceLimiter(kind, k, v.m.weights[f], phi[f], vi[o], vi[n], dot(d, g[o]), dot(d, g[n]));
+                    : faceLimiter(kind, k, v.m.weights[f], phi[f], vi[o], vi[n], dotRounded(d, g[o]), dotRounded(d, g[n]));
             w[f] = lim * v.m.weights[f] + (1 - lim) * pos0(phi[f]);
         });
 }
@@ -2580,7 +2582,7 @@ Array<scalar> multivariateWeights(const surfaceScalarField& phi, const std::vect
                 const scalar l =
                     b01 && outside01(pphi[f], vi[o], vi[n])
                         ? scalar(0)
-                        : faceLimiter(kind, k, v.m.weights[f], pphi[f], vi[o], vi[n], dot(d, g[o]), dot(d, g[n]));
+                        : faceLimiter(kind, k, v.m.weights[f], pphi[f], vi[o], vi[n], dotRounded(d, g[o]), dotRounded(d, g[n]));
                 pl[f] = l < pl[f] ? l : pl[f];
             });
     }
