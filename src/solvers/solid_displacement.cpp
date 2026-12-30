@@ -1,5 +1,6 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/core/fill.hpp"
 #include "vela/solvers/solid_displacement.hpp"
 
 #include <algorithm>
@@ -366,6 +367,10 @@ void SolidDisplacementSolver::readDisplacement() {
         io::FieldData cd = case_.hasField("Dcorr", startTimeName_) ? case_.readField("Dcorr", startTimeName_) : Ddata_;
         cd.name = "Dcorr";
         Dcorr_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(ctx, cd));
+        // ... then zeroed (OpenFOAM: Dcorr *= 0.0, cells and patch values),
+        // so a restart from a displaced D starts with no correction.
+        fillArray(Dcorr_->internal(), Dcorr_->internal().size(), Vec3{});
+        fillArray(Dcorr_->boundary(), Dcorr_->boundary().size(), Vec3{});
     }
 
     // The stress divergence is Gauss linear or Gauss cubic (others refused).
@@ -389,13 +394,17 @@ void SolidDisplacementSolver::readDisplacement() {
     log_ << "Calculating stress field sigmaD\n\n";
     sigmaD_ = std::make_unique<fv::volTensorField>(ctx, "sigmaD", Tensor{}, "calculated");
     if (equilibrium_) {
-        // sigmaD from D, and the explicit stress sigmaExp of the correction.
+        // sigmaD from D, and the explicit stress sigmaExp of the (zero)
+        // correction: zero (it was computed from grad(D), which only agrees
+        // at a start from rest: a restart was 3x off).
         const auto gradD = fv::fvc::grad(*D_, schemes_.grad("grad(D)"));
         sigmaExp_ = std::make_unique<fv::volTensorField>(ctx, "sigmaExp", Tensor{}, "calculated");
         equilibriumKernel(gradD.internal().size(), gradD.internal().data(), mu_, lambda_, scalar(1), true,
                           sigmaD_->internal().data(), sigmaExp_->internal().data());
         equilibriumKernel(gradD.boundary().size(), gradD.boundary().data(), mu_, lambda_, scalar(1), true,
                           sigmaD_->boundary().data(), sigmaExp_->boundary().data());
+        fillArray(sigmaExp_->internal(), sigmaExp_->internal().size(), Tensor{});
+        fillArray(sigmaExp_->boundary(), sigmaExp_->boundary().size(), Tensor{});
         reportNotices(false);
         return;
     }

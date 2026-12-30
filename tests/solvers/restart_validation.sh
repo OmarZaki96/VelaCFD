@@ -1083,5 +1083,41 @@ PY
     fi
 fi
 
+# solidEquilibriumDisplacementFoam restarted (beamEndLoad, iteration 5 of
+# 10): OpenFOAM zeroes Dcorr at start-up (Dcorr *= 0.0) and so sigmaExp;
+# Vela kept Dcorr = D and sigmaExp from grad(D) (right only at a start from
+# rest: the restarted stress was 3x off). Control: OpenFOAM's uninterrupted
+# run differs, so the case does test the restart's start-up state.
+if case_on solidEquilibriumRestart; then
+    c="$WORK/solidEquilibriumRestart"
+    rm -rf "${c:?}"
+    cp -r "$TUT/stressAnalysis/solidEquilibriumDisplacementFoam/beamEndLoad" "$c"
+    sed -i 's/^writeInterval .*/writeInterval 5;/; s/^writePrecision .*/writePrecision 17;/' "$c/system/controlDict"
+    python3 - "$c/system/fvSolution" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s, k = re.subn(r'"\(D\|Dcorr\)"\s*\{[^}]*\}', '"(D|Dcorr)" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; }', s)
+assert k == 1, "no (D|Dcorr) solver entry"
+open(p, "w").write(s)
+PY
+    echo "== solidEquilibriumRestart (solidEquilibriumDisplacementFoam beamEndLoad, restart at 5, compare at 10)"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && solidEquilibriumDisplacementFoam > log.run 2>&1) ||
+        { echo "  solidEquilibriumDisplacementFoam failed"; tail "$c/log.run"; fail=1; }
+    o="${c}_ofRestart" v="${c}_velaRestart"
+    restart_copy "$c" "$o" 5
+    (cd "$o" && solidEquilibriumDisplacementFoam > log.run 2>&1) || { echo "  OpenFOAM restart failed"; fail=1; }
+    restart_copy "$c" "$v" 5
+    vela_restart "$v" "$v/log.vela" || { echo "  vela restart failed"; tail "$v/log.vela"; fail=1; }
+    echo "  vela restart vs OpenFOAM restart:"
+    python3 "$COMPARE" "$o/10" "$v/10" 1e-8 D sigma sigmaEq || fail=1
+    if python3 "$COMPARE" "$c/10" "$v/10" 1e-8 D sigma sigmaEq > "$v/compare_straight.txt"; then
+        echo "  control (OpenFOAM's uninterrupted run): agrees too, so the case tests no restart state"
+        fail=1
+    else
+        echo "  control (OpenFOAM's uninterrupted run): differs (as required)"
+    fi
+fi
+
 if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
 echo "== restart gate passed"
