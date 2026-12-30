@@ -145,6 +145,10 @@ const std::vector<io::UnreadRule> thermoRules = {
     {"stoichiometricAirFuelMassRatio", L::quiet},
     {"*/transport/As", L::quiet},
     {"*/transport/Ts", L::quiet},
+    // An equationOfState dictionary kept for another equation of state
+    // (the chtMultiRegionTwoPhaseEulerFoam tutorials: rho beside
+    // perfectGas), which OpenFOAM does not read either.
+    {"mixture/equationOfState", L::quiet},
 };
 
 std::string word(const io::Dictionary& d, const char* key) { return d.get<std::string>(key); }
@@ -893,6 +897,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         const io::Dictionary& md = s.dict.subDict("mixture");
         for (const io::Entry* e : md.entries()) {
             if (!e->isDict()) continue;
+            e->markUsed();
             s.zoneNames.push_back(e->keyword());
             s.zoneProps.push_back(readSpecie(e->dict()));
             s.zoneKappaTensor.push_back(s.kappaTensor);
