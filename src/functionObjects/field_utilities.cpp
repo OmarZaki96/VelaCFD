@@ -776,9 +776,9 @@ std::string ContinuityError::stateEntry() const {
 std::string ContinuityError::resultsEntry() const {
     if (!written_ || !io::v2412Dialect()) return {};
     std::string s = "    " + name_ + "\n    {\n        scalar\n        {\n";
-    for (const auto& [k, v] :
-         {std::pair<const char*, double>{"local", local_}, {"global", global_}, {"cumulative", cumulative_}})
-        s += continuityKeyword("            ", k) + continuityNumber(v) + ";\n";
+    const std::array<std::pair<const char*, double>, 3> entries{
+        {{"local", local_}, {"global", global_}, {"cumulative", cumulative_}}};
+    for (const auto& [k, v] : entries) s += continuityKeyword("            ", k) + continuityNumber(v) + ";\n";
     return s + "        }\n    }\n";
 }
 
