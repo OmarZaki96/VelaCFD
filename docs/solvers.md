@@ -923,12 +923,17 @@ rigid-body motion). Each processor writes its cells' whole-mesh labels
 (`velaCellAddressing`) beside its mesh, so that a restart refines per
 processor in the same order; a restart from processor meshes without
 them (written by OpenFOAM, or by a run with `VELA_LOCAL_REFINER=0`)
-refines the whole mesh. With non-conformal couples those cases still
-refine the whole mesh on every processor,
-which needs about 2.8 kB of host memory per cell of the whole mesh on
-every processor; Vela warns once when that comes near the node's memory
-shared by its processors. `VELA_LOCAL_REFINER=0` selects the whole-mesh
-path for every case.
+refines the whole mesh. With non-conformal couples each processor also
+numbers its faces and points as the whole mesh's refinement does (the
+couples' stitch follows the whole mesh's face order), so a decomposed
+rotatingCube refines per processor too (at 392k cells on 4 processors,
+about 680 MB per processor instead of 1.1 GB). A restart with couples,
+couples between regions (`nonConformalMappedWall`) and
+`VELA_REFINER_SERIAL_ORDER=0` still refine the whole mesh on every
+processor, which needs about 2.8 kB of host memory per cell of the whole
+mesh on every processor; Vela warns once when that comes near the node's
+memory shared by its processors. `VELA_LOCAL_REFINER=0` selects the
+whole-mesh path for every case.
 Once the topology has changed in a run, the whole mesh, empty zone files
 and the hexRef8 data are written at every write time, on every processor
 (v1912 and v2412), with OpenFOAM's list forms and `refinementHistory` (a
