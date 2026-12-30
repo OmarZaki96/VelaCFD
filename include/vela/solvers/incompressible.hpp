@@ -273,6 +273,15 @@ struct PressureCorrectorOptions {
     bool simpleCoal = false;
 };
 
+// Whether the relaxation of p, p_rgh and rho in a pressure corrector takes
+// the factor of "<name>Final". v1912 to v2606: in the last outer iteration
+// of a transient run. OpenFOAM 13/14 (pisoControl::isFinal): in the last
+// corrector of every outer iteration, steady runs included; for an equation
+// inside the non-orthogonal loop, in its last pass only.
+inline bool relaxFinal(const PressureCorrectorOptions& o, bool finalNonOrth = true) {
+    return io::foundationCompressibleForms() ? o.finalCorrector && finalNonOrth : o.transient && o.finalOuter;
+}
+
 // Validation only: VELA_EMULATE_V1912_ALIASING=1 reproduces a defect of the
 // Debian OpenFOAM v1912 build, whose `tmp<tensorField> & tmp<vectorField>`
 // writes the result into the vector's storage and, in every odd cell, reads

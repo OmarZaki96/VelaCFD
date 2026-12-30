@@ -243,7 +243,7 @@ void ScalarTransport::execute() {
     const fv::DivScheme ds = schemes.div("div(" + phiName_ + "," + schemesField_ + ")");
     const fv::GradScheme gs =
         schemes.grad(ds.interp.gradName.empty() ? "grad(" + schemesField_ + ")" : ds.interp.gradName);
-    const double relax = fv::relaxFactor(host_.caseRef().fvSolution(), "equations", schemesField_, false);
+    const double relax = fv::relaxFactorAsNamed(host_.caseRef().fvSolution(), "equations", schemesField_);
     // Steady runs keep the time derivative unless the scheme is
     // steadyState (as v1912: Euler acts as a relaxation by deltaT).
     const bool ddt = host_.transient() ||
@@ -583,7 +583,7 @@ EnergyTransport::EnergyTransport(Host& host, std::string name, const io::Diction
     // Matched to v1912 in transient runs (relaxed or not); v1912's steady
     // solve differs from scalarTransport's in a way not yet reproduced.
     if (!host.transient()) io::refuse("functionObjects", dict.path() + ": energyTransport in steady-state runs");
-    relax_ = fv::relaxFactor(host.caseRef().fvSolution(), "equations", schemesField_, false);
+    relax_ = fv::relaxFactorAsNamed(host.caseRef().fvSolution(), "equations", schemesField_);
     if (phiName_ != host.phi().name()) {
         throw std::runtime_error("function object " + name_ + ": no flux field " + phiName_);
     }
@@ -756,7 +756,7 @@ void EnergyTransport::executeMultiphase() {
             });
     }
     const scalar rDt = scalar(1) / static_cast<scalar>(host_.deltaT());
-    const double rf = fv::relaxFactor(host_.caseRef().fvSolution(), "equations", schemesField_, false);
+    const double rf = fv::relaxFactorAsNamed(host_.caseRef().fvSolution(), "equations", schemesField_);
     const scalar relax = rf > 0 ? static_cast<scalar>(rf) : scalar(0);
     s.storeOldTime();
     const Array<scalar> s0 = s.internal().clone();

@@ -3672,6 +3672,13 @@ script = "tests/solvers/of13_vof_pcorr_names_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationRelaxation"
+title = "OpenFOAM 13 relaxation factors (<name>Final, patterns and default before <name> in steady runs; pFinal in the last pressure corrector of every outer corrector) in incompressibleFluid, fluid and incompressibleVoF against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_relaxation_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationFluidPRef"
 title = "OpenFOAM 13 pressure reference in a transient fluid case with an incompressible thermo (closed rhoConst cavity) against stored OpenFOAM 13 results"
 shard = "heat-b"

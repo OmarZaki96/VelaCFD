@@ -2311,6 +2311,8 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         io::setFoundationBeginTime(beginTime);
     }
     log_ << "Create time\n\n";
+    if (io::foundationDialect())
+        fv::setFoundationSteadyRelaxation(!(solidFoam_ ? !case_->fvSolution().findDict("SIMPLE") : transient_));
 
     // Fluid regions first, then solid regions (each in the listed order),
     // as OpenFOAM creates and solves them. solidFoam: the case root is the
@@ -5294,7 +5296,7 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
     fv::volScalarField& h = th.he();
     const FvMeshView m = r.ctx->mesh().view();
     r.finalIter = finalIter && transient_;
-    const std::string solverName = r.finalIter ? h.name() + "Final" : h.name();
+    const bool foundation = io::foundationDialect();
     th.rho(*r.rho);
     // v2412 with implicitly coupled walls: one assembly, solved with the
     // other regions (solveCoupledEnergy).
@@ -5302,6 +5304,11 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
     // fvModels().correct() (OpenFOAM 13/14 solid::prePredictor).
     if (io::foundationDialect()) r.options->correctModels();
     for (label nonOrth = 0; nonOrth < nLoops; ++nonOrth) {
+        // OpenFOAM 13/14 (nonOrthogonalSolutionControl::isFinal): the Final
+        // settings apply in the last non-orthogonal pass only; the
+        // relaxation factors' in steady runs too.
+        const bool finalPass = !foundation || nonOrth == nLoops - 1;
+        const std::string solverName = r.finalIter && finalPass ? h.name() + "Final" : h.name();
         // solidFoam corrects the thermo after every energy solution.
         if ((solidFoam_ || io::foundationDialect()) && nonOrth > 0) th.rho(*r.rho);
         // The coupled condition and the energy coefficients are updated
@@ -5384,10 +5391,15 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
             scalar* S = E.source().data();
             parallel_for(r.ctx->nCells(), VELA_LAMBDA(label c) { S[c] += m.V[c] * dv[c]; });
         }
-        double a = fv::relaxFactor(r.cs->fvSolution(), "equations", h.name(), r.finalIter);
+        const auto relaxOf = [&](const std::string& n) {
+            return finalPass ? fv::relaxFactor(r.cs->fvSolution(), "equations", n, r.finalIter)
+                             : fv::relaxFactorAsNamed(r.cs->fvSolution(), "equations", n);
+        };
         // OpenFOAM 13 solids solve the internal energy e (VelaCFD: h with
-        // Cp = Cv), so their factors are named e.
-        if (a < 0 && io::foundationDialect()) a = fv::relaxFactor(r.cs->fvSolution(), "equations", "e", r.finalIter);
+        // Cp = Cv), so their factors are named e (looked up first: "default"
+        // would match h).
+        double a = foundation ? relaxOf("e") : scalar(-1);
+        if (a < 0) a = relaxOf(h.name());
         if (a > 0) E.relax(static_cast<scalar>(a));
         r.options->constrain(E);
         if (implicitEnergy_) {

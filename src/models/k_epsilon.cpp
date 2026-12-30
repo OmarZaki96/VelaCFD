@@ -1644,7 +1644,7 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
         // (topOSource adds its porosity term to yWall).
         const bool opts = io::v2412Dialect();
         if (opts) mc.services.addSources(eqn);
-        const double alpha = fv::relaxFactor(fvSol, "equations", "yWall", false);
+        const double alpha = fv::relaxFactorAsNamed(fvSol, "equations", "yWall");
         if (alpha > 0) eqn.relax(static_cast<scalar>(alpha));
         if (opts) mc.services.constrain(eqn);
         const auto perf = eqn.solve(mc.services.linearSolver("yWall"));

@@ -2053,9 +2053,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
     // OpenFOAM 13 isothermalFluid::correctPressure starts from the relaxed
     // thermodynamic density whatever simpleRho says.
     const auto relaxRho = [&]() {
-        double a = fv::relaxFactor(case_.fvSolution(), "fields", rho_->name(), transient_ && o.finalOuter);
-        // OpenFOAM 13: a missing <name>Final factor falls back to <name>.
-        if (a < 0 && transient_ && o.finalOuter) a = fv::relaxFactor(case_.fvSolution(), "fields", rho_->name(), false);
+        const double a = fv::relaxFactor(case_.fvSolution(), "fields", rho_->name(), relaxFinal(o));
         if (a >= 0 && rhoPrevC_.size() == rho_->internal().size())
             relaxField(*rho_, rhoPrevC_, rhoPrevB_, static_cast<scalar>(a));
     };
@@ -2081,7 +2079,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         parallel_for(nc, VELA_LAMBDA(label c) { rc[c] = minS(maxS(rc[c], lo), hi); });
         parallel_for(nb, VELA_LAMBDA(label b) { rb[b] = minS(maxS(rb[b], lo), hi); });
         rho_->updateGhosts();
-        const double a = fv::relaxFactor(case_.fvSolution(), "fields", rho_->name(), transient_ && o.finalOuter);
+        const double a = fv::relaxFactor(case_.fvSolution(), "fields", rho_->name(), relaxFinal(o));
         if (a >= 0 && rhoPrevC_.size() == rho_->internal().size())
             relaxField(*rho_, rhoPrevC_, rhoPrevB_, static_cast<scalar>(a));
     };
@@ -2413,7 +2411,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         }
         if (transonic && !legacyTransonic) {
             // Relax the pressure equation to keep it diagonally dominant.
-            const double a = fv::relaxFactor(case_.fvSolution(), "equations", pName, transient_ && o.finalOuter);
+            const double a = fv::relaxFactor(case_.fvSolution(), "equations", pName, relaxFinal(o, finalNonOrth));
             if (a > 0) pEqn->relax(static_cast<scalar>(a));
         }
         // OpenFOAM 13 sets the level only for an incompressible thermo.
@@ -2463,7 +2461,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         }
     };
     const auto relaxP = [&]() {
-        const double a = fv::relaxFactor(case_.fvSolution(), "fields", pName, transient_ && o.finalOuter);
+        const double a = fv::relaxFactor(case_.fvSolution(), "fields", pName, relaxFinal(o));
         if (a >= 0 && pPrevIter_.size() == p.internal().size() && pPrevB_.size() == p.boundary().size())
             relaxField(p, pPrevIter_, pPrevB_, static_cast<scalar>(a));
     };
@@ -2550,7 +2548,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         if (pLimited || closedVolume) p.correctBoundaryConditions();
         rhoFromThermo();
         if (!transonic) {
-            const double a = fv::relaxFactor(case_.fvSolution(), "fields", rho_->name(), false);
+            const double a = fv::relaxFactor(case_.fvSolution(), "fields", rho_->name(), relaxFinal(o));
             if (a >= 0 && rhoPrevC_.size() == rho_->internal().size())
                 relaxField(*rho_, rhoPrevC_, rhoPrevB_, static_cast<scalar>(a));
         }
@@ -3899,11 +3897,13 @@ RhoSimpleSolver::RhoSimpleSolver(const std::string& caseDir, std::ostream& log)
     : CompressibleSolver(caseDir, log, "SIMPLE") {
     // (Also OpenFOAM 13's legacy rhoPorousSimpleFoam: predict() first.)
     alphatAtPredict_ = foundationStress_ || io::foundationLegacy();
+    fv::setFoundationSteadyRelaxation(io::foundationCompressibleForms());
 }
 
 RhoSimpleSolver::RhoSimpleSolver(const std::string& caseDir, std::ostream& log, bool overset)
     : CompressibleSolver(caseDir, log, "SIMPLE", false, "", true, overset, false, overset) {
     alphatAtPredict_ = foundationStress_ || io::foundationLegacy();
+    fv::setFoundationSteadyRelaxation(io::foundationCompressibleForms());
 }
 
 void RhoSimpleSolver::iterate() {

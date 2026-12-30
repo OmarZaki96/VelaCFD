@@ -2382,7 +2382,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
 
     // Explicit pressure relaxation for the momentum corrector.
     {
-        const double alpha = fv::relaxFactor(case_.fvSolution(), "fields", pName, o.transient && o.finalOuter);
+        const double alpha = fv::relaxFactor(case_.fvSolution(), "fields", pName, relaxFinal(o));
         if (alpha >= 0 && alpha != 1 && pPrevIter_.size() == p.internal().size()) {
             // OpenFOAM's field relaxation blends the boundary values too
             // rather than re-evaluating them: a mixed pressure whose
