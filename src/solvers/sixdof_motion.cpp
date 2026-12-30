@@ -534,9 +534,12 @@ Vec3 SixDoFMotion::momentPoint() const { return toVec(d_->x); }
 std::vector<Vec3> SixDoFMotion::newPoints(double deltaT, double, const Vec3& fluidForce, const Vec3& fluidMoment,
                                           bool firstIter) {
     d_->solve(deltaT, toV(fluidForce), toV(fluidMoment), firstIter);
+    d_->mesh.evaluateExpr = true;  // (the start state keeps the values read)
     d_->updatePoints();
     return d_->mesh.points;
 }
+
+void SixDoFMotion::setTime(double t) { d_->mesh.time = t; }
 
 io::FieldData SixDoFMotion::writeData() const { return d_->mesh.writeData(); }
 

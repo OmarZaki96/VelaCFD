@@ -255,6 +255,13 @@ script = "tests/functionObjects/v2412_function_objects_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "exprPointBC"
+title = "exprValue point condition on rigid-body mesh motion against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/expr_point_bc_validation.sh"
+estimate = 4
+
+[[gate]]
 name = "meshedSurfaceV2412"
 title = "v2412 meshedSurface sampling (maxDistance, defaultValue, point values) and surfaceFieldValue weightFields against stored v2412 output"
 shard = "solvers-2"

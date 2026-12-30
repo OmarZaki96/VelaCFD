@@ -1,0 +1,1 @@
+- `exprValue` point condition on `pointDisplacement` for `sixDoFRigidBodyMotion` and `rigidBodyMotion` meshes (point-patch expressions: `pts()`, `point()`, `pointDisplacement`), matching OpenFOAM v1912 (gate `exprPointBC`, about 1e-11). Laplacian motion solvers stop on it, as in v1912.

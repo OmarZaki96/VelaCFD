@@ -7,6 +7,7 @@
 #include <map>
 #include <stdexcept>
 
+#include "../utilities/vol_expr.hpp"
 #include "body_motion_detail.hpp"
 #include "vela/core/tensor.hpp"
 #include "vela/io/case.hpp"
@@ -168,6 +169,7 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
     const std::string path = c.dataDir() + "/" + startTime + "/pointDisplacement";
     pointData = io::readField(path, &c.meshExtras().patches, &sizes, mesh.nPoints(), c.parseOptions());
     std::vector<label> symmetryPatches;
+    std::vector<PatchCondition> exprConditions;  // patch order
     fixedPoint.assign(points0.size(), 0);
     fixedValue.assign(points0.size(), Vec3{});
     for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
@@ -187,12 +189,59 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
             // A planar symmetry patch constrains its points as a symmetry
             // plane does.
             symmetryPatches.push_back(static_cast<label>(i));
+        } else if (pd.type == "exprValue") {
+            const std::string where = path + ": patch " + mesh.patches[i].name + ": exprValue";
+            if (parallel::nRanks() > 1) io::refuse("dynamicMesh", where + " in a decomposed run");
+            PatchCondition pc;
+            pc.patch = static_cast<label>(i);
+            pc.expr = true;
+            pc.pts = pts[i];
+            const io::Dictionary& d = pd.dict;
+            for (const char* k : {"storedVariables", "delayedVariables", "globalScopes", "timelines", "lookuptables",
+                                  "lookuptables2D", "functionPlugins"})
+                if (d.found(k)) io::refuse("dynamicMesh", where + ": " + k);
+            for (const char* k :
+                 {"debug", "debugScanner", "debugParser", "searchInMemory", "searchFiles", "cacheReadFields"})
+                if (const io::Entry* e = d.findEntry(k)) e->markUsed();
+            if (d.getOrDefault<bool>("evalOnConstruct", false)) io::refuse("dynamicMesh", where + ": evalOnConstruct");
+            if (!d.found("valueExpr")) throw std::runtime_error(where + ": The valueExpr was not defined!");
+            pc.valueExpr =
+                utilities::expr::expandExpression(d.get<std::string>("valueExpr"), d, nullptr, 6, "exprValue");
+            if (d.found("variables")) pc.variables = utilities::expr::variableStrings(d, nullptr, 6, "exprValue");
+            // The start state: the value read (v1912 warns without one and
+            // keeps zero).
+            const std::vector<double> v = pointData.patchValues(i, pts[i].size());
+            pc.values.assign(pts[i].size(), Vec3{});
+            for (std::size_t k = 0; k < pts[i].size() && !v.empty(); ++k)
+                pc.values[k] = Vec3{scalar(v[3 * k]), scalar(v[3 * k + 1]), scalar(v[3 * k + 2])};
+            exprConditions.push_back(std::move(pc));
         } else if (!body && pd.type != "calculated" && pd.type != "zeroGradient" && pd.type != "processor" &&
                    pd.type != "empty" && pd.type != "internal") {
             io::refuse("dynamicMesh", path + ": patch " + mesh.patches[i].name + ": point condition " + pd.type +
                                           " is not supported with " + what +
-                                          " yet (fixedValue, symmetryPlane, planar symmetry, "
+                                          " yet (fixedValue, symmetryPlane, planar symmetry, exprValue, "
                                           "calculated, zeroGradient and empty are)");
+        }
+    }
+    polyMesh = &mesh;
+    std::size_t nextExpr = 0;
+    // exprValue patches take their place in the patch order of the
+    // conditions (between the fixedValue and symmetry ones).
+    const auto takeExpr = [&](std::size_t i) {
+        if (nextExpr < exprConditions.size() && exprConditions[nextExpr].patch == static_cast<label>(i)) {
+            conditions.push_back(std::move(exprConditions[nextExpr++]));
+            return true;
+        }
+        return false;
+    };
+    if (symmetryPatches.empty() && !exprConditions.empty()) {
+        for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
+            if (takeExpr(i)) continue;
+            if (pointData.patches[i].type == "fixedValue") {
+                PatchCondition pc;
+                pc.pts = pts[i];
+                conditions.push_back(std::move(pc));
+            }
         }
     }
     if (!symmetryPatches.empty()) {
@@ -235,6 +284,7 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
             const Patch& p = mesh.patches[i];
             const bool sym = std::find(symmetryPatches.begin(), symmetryPatches.end(), static_cast<label>(i)) !=
                              symmetryPatches.end();
+            if (takeExpr(i)) continue;
             if (pointData.patches[i].type == "fixedValue" || (sym && p.size > 0)) {
                 PatchCondition pc;
                 pc.symmetry = sym;
@@ -383,7 +433,18 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
 
 void BodyPoints::constrain(std::vector<Vec3>& points) const {
     if (!shared && conditions.empty() && cornerPts.empty()) return;  // (shared: collective)
+    if (lastPoints.empty()) lastPoints = points0;
+    bool anyExpr = false;
     for (const PatchCondition& pc : conditions) {
+        if (pc.expr) {
+            anyExpr = true;
+            if (evaluateExpr) evaluateExpression(pc, points);
+            for (std::size_t k = 0; k < pc.pts.size(); ++k) {
+                const auto q = static_cast<std::size_t>(pc.pts[k]);
+                points[q] = points0[q] + pc.values[k];
+            }
+            continue;
+        }
         if (!pc.symmetry) {
             for (const label q : pc.pts) {
                 const auto qi = static_cast<std::size_t>(q);
@@ -424,6 +485,54 @@ void BodyPoints::constrain(std::vector<Vec3>& points) const {
         const auto qi = static_cast<std::size_t>(cornerPts[k]);
         points[qi] = points0[qi] + dot(cornerT[k], points[qi] - points0[qi]);
     }
+    if (anyExpr) lastPoints = points;
+}
+
+// v1912's valuePointPatchField::evaluate puts the previous values into the
+// field first, then updates the condition: pointDisplacement on the
+// patch's own points is its previous values, pts() the mesh points before
+// this move.
+void BodyPoints::evaluateExpression(const PatchCondition& pc, std::vector<Vec3>& points) const {
+    namespace ex = utilities::expr;
+    for (std::size_t k = 0; k < pc.pts.size(); ++k) {
+        const auto q = static_cast<std::size_t>(pc.pts[k]);
+        points[q] = points0[q] + pc.values[k];
+    }
+    std::vector<Vec3> local(pc.pts.size());
+    for (std::size_t k = 0; k < pc.pts.size(); ++k) local[k] = lastPoints[static_cast<std::size_t>(pc.pts[k])];
+    ex::VolContext ec;
+    ec.mesh = polyMesh;
+    ec.time = time;
+    ec.tool = "exprValue";
+    ec.patch = static_cast<int>(pc.patch);
+    ec.patchPoints = &local;
+    const std::string patchName = polyMesh->patches[static_cast<std::size_t>(pc.patch)].name;
+    ec.field = [this, &pc, &points, &patchName](const std::string& name, int, ex::VolValue& out) {
+        if (name == "pointDisplacement") {
+            out.kind = ex::Kind::vector;
+            out.point = true;
+            out.cells.clear();
+            for (const label q : pc.pts) {
+                const Vec3 d = points[static_cast<std::size_t>(q)] - points0[static_cast<std::size_t>(q)];
+                out.cells.insert(out.cells.end(), {double(d.x), double(d.y), double(d.z)});
+            }
+            return true;
+        }
+        if (name.find('.') != std::string::npos) return false;  // a method suffix: tried again without
+        io::refuse("dynamicMesh", "pointDisplacement patch " + patchName + ": exprValue with field " + name +
+                                      " (only pointDisplacement is known to these expressions)");
+    };
+    ex::VolDriver driver(ec);
+    driver.addVariables(pc.variables);
+    const ex::VolValue r = driver.parse(pc.valueExpr);
+    if (!r.point)
+        throw std::runtime_error("pointDisplacement patch " + patchName + ": exprValue \"" + pc.valueExpr +
+                                 "\": Expected a point field,  but found a field");
+    if (r.kind != ex::Kind::vector)
+        throw std::runtime_error("pointDisplacement patch " + patchName + ": exprValue \"" + pc.valueExpr +
+                                 "\": The expected return type vector is different from the stored result type");
+    for (std::size_t k = 0; k < pc.pts.size(); ++k)
+        pc.values[k] = Vec3{scalar(r.cells[3 * k]), scalar(r.cells[3 * k + 1]), scalar(r.cells[3 * k + 2])};
 }
 
 io::FieldData BodyPoints::writeData() const {
@@ -434,6 +543,14 @@ io::FieldData BodyPoints::writeData() const {
     for (std::size_t i = 0; i < points.size(); ++i) {
         const Vec3 dp = points[i] - points0[i];
         p.internal.insert(p.internal.end(), {double(dp.x), double(dp.y), double(dp.z)});
+    }
+    for (const PatchCondition& pc : conditions) {
+        if (!pc.expr) continue;
+        io::PatchFieldData& pd = p.patches[static_cast<std::size_t>(pc.patch)];
+        pd.hasValue = true;
+        pd.valueUniform = false;
+        pd.value.clear();
+        for (const Vec3& v : pc.values) pd.value.insert(pd.value.end(), {double(v.x), double(v.y), double(v.z)});
     }
     return p;
 }

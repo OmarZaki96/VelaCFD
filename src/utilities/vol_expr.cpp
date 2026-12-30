@@ -450,12 +450,21 @@ private:
         if (!patchMode()) return static_cast<std::size_t>(d_.ctx_.mesh->nCells);
         return static_cast<std::size_t>(thePatch().size);  // polyPatch size, also for empty patches
     }
+    bool pointMode() const { return patchMode() && d_.ctx_.patchPoints != nullptr; }
+    std::size_t nPoints() const { return d_.ctx_.patchPoints ? d_.ctx_.patchPoints->size() : 0; }
+    std::size_t nFor(bool point) const { return point ? nPoints() : nCells(); }
+    // Face and point values never combine (OpenFOAM's grammar has no rule
+    // for it: a syntax error).
+    static void sameDomain(const VolValue& a, const VolValue& b, const std::string& what) {
+        if (a.point != b.point) fatal("Syntax error: " + what + " of a face and a point field");
+    }
     // The fvPatch geometry of an empty patch has no faces, so it does not
     // combine with the polyPatch-sized values.
     void refuseEmptyGeometry(const std::string& f) const {
         if (thePatch().type == "empty") io::refuse(tool(), f + "() on empty patch " + thePatch().name);
     }
     const Vec3& faceArea(std::size_t i) const {
+        needGeometry();
         return d_.ctx_.geom->faceAreas[static_cast<std::size_t>(thePatch().start) + i];
     }
     // fvPatch::magSf: mag(Sf).
@@ -464,14 +473,20 @@ private:
         return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
     }
     const char* tool() const { return d_.ctx_.tool; }
+    void needGeometry() const {
+        if (!d_.ctx_.geom) io::refuse(tool(), "face geometry (pos(), area(), face()) in point-patch expressions here");
+    }
 
-    VolValue make(Kind k, double v0, double v1 = 0, double v2 = 0) const {
+    VolValue make(Kind k, double v0, double v1 = 0, double v2 = 0) const { return makeOn(false, k, v0, v1, v2); }
+    VolValue makeOn(bool point, Kind k, double v0, double v1 = 0, double v2 = 0) const {
         VolValue r;
         r.kind = k;
+        r.point = point;
         const int nc = r.nc();
         const double c[3] = {v0, v1, v2};
-        r.cells.resize(nCells() * nc);
-        for (std::size_t i = 0; i < nCells(); ++i)
+        const std::size_t n = nFor(point);
+        r.cells.resize(n * nc);
+        for (std::size_t i = 0; i < n; ++i)
             for (int k2 = 0; k2 < nc; ++k2) r.cells[i * nc + k2] = c[k2];
         r.patches.resize(sizes_.size());
         r.known.assign(sizes_.size(), 1);
@@ -499,12 +514,12 @@ private:
     // Elementwise result of kind `k` from one or two (or three) operands.
     template <class F>
     VolValue map1(Kind k, const VolValue& a, F f) const {
-        VolValue r = make(k, 0);
+        VolValue r = makeOn(a.point, k, 0);
         const int na = a.nc(), nr = r.nc();
         auto apply = [&](const std::vector<double>& in, std::vector<double>& out, std::size_t n) {
             for (std::size_t i = 0; i < n; ++i) f(&in[i * na], &out[i * nr]);
         };
-        apply(a.cells, r.cells, nCells());
+        apply(a.cells, r.cells, nFor(a.point));
         for (std::size_t p = 0; p < sizes_.size(); ++p) {
             apply(pv(a, p), r.patches[p], sizes_[p]);
             r.known[p] = a.known[p];
@@ -513,13 +528,14 @@ private:
     }
     template <class F>
     VolValue map2(Kind k, const VolValue& a, const VolValue& b, F f) const {
-        VolValue r = make(k, 0);
+        sameDomain(a, b, "an operation");
+        VolValue r = makeOn(a.point, k, 0);
         const int na = a.nc(), nb = b.nc(), nr = r.nc();
         auto apply = [&](const std::vector<double>& x, const std::vector<double>& y, std::vector<double>& out,
                          std::size_t n) {
             for (std::size_t i = 0; i < n; ++i) f(&x[i * na], &y[i * nb], &out[i * nr]);
         };
-        apply(a.cells, b.cells, r.cells, nCells());
+        apply(a.cells, b.cells, r.cells, nFor(a.point));
         for (std::size_t p = 0; p < sizes_.size(); ++p) {
             apply(pv(a, p), pv(b, p), r.patches[p], sizes_[p]);
             r.known[p] = a.known[p] && b.known[p];
@@ -573,6 +589,8 @@ private:
         expectOp(":");
         VolValue b = ternary();
         if (c.kind != Kind::logical || a.kind != b.kind || a.kind == Kind::logical) typeError("?:", a, b);
+        sameDomain(a, b, "?:");
+        sameDomain(c, a, "?:");
         VolValue r = a;
         r.sliced = false;
         const int nc = a.nc();
@@ -582,7 +600,7 @@ private:
             for (std::size_t i = 0; i < n; ++i)
                 for (int k = 0; k < nc; ++k) out[i * nc + k] = boolOp(cv[i]) ? av[i * nc + k] : bv[i * nc + k];
         };
-        sel(c.cells, a.cells, b.cells, r.cells, nCells());
+        sel(c.cells, a.cells, b.cells, r.cells, nFor(a.point));
         for (std::size_t p = 0; p < sizes_.size(); ++p) {
             sel(pv(c, p), pv(a, p), pv(b, p), r.patches[p], sizes_[p]);
             r.known[p] = c.known[p] && a.known[p] && b.known[p];
@@ -778,7 +796,7 @@ private:
     VolValue reduce(const std::string& f, const VolValue& a) {
         if (a.kind == Kind::logical) typeError(f, a);
         const int nc = a.nc();
-        const std::size_t n = nCells();
+        const std::size_t n = nFor(a.point);
         double r[3] = {0, 0, 0};
         for (int k = 0; k < nc; ++k) {
             if (f == "min" || f == "max") {
@@ -796,7 +814,7 @@ private:
             if (n == 0) io::refuse(tool(), "average of an empty field");
             for (int k = 0; k < nc; ++k) r[k] = r[k] / static_cast<double>(n);
         }
-        VolValue out = make(a.kind, r[0], r[1], r[2]);
+        VolValue out = makeOn(a.point, a.kind, r[0], r[1], r[2]);
         out.dims = a.dims;
         // Assigned in the argument's storage: sliced patches ignore it.
         if (a.sliced) {
@@ -932,6 +950,17 @@ private:
         if (f == "weightAverage" || f == "weightSum") {
             // exprDriver::weightedAverage / weightedSum with magSf weights.
             if (a.size() != 1 || a[0].kind == L) fatal("Syntax error: " + f);
+            if (a[0].point) {
+                // Point values: the plain gAverage / gSum (no weights).
+                const int nc = a[0].nc();
+                const std::size_t n = nPoints();
+                double w[3] = {0, 0, 0};
+                for (std::size_t i = 0; i < n; ++i)
+                    for (int k = 0; k < nc; ++k) w[k] += a[0].cells[i * nc + k];
+                if (f == "weightAverage")
+                    for (int k = 0; k < nc; ++k) w[k] = n ? w[k] / static_cast<double>(n) : 0.0;
+                return makeOn(true, a[0].kind, w[0], w[1], w[2]);
+            }
             refuseEmptyGeometry(f);
             const int nc = a[0].nc();
             double s = 0, w[3] = {0, 0, 0};
@@ -951,6 +980,7 @@ private:
         }
         if (f == "pos" && a.empty() && patchMode()) {
             refuseEmptyGeometry(f);
+            needGeometry();
             VolValue r = make(V, 0);
             for (std::size_t i = 0; i < nCells(); ++i) {
                 const Vec3& c = d_.ctx_.geom->faceCentres[static_cast<std::size_t>(thePatch().start) + i];
@@ -979,8 +1009,10 @@ private:
         if (f == "vector") {
             if (a.size() != 3) fatal("Syntax error: vector() takes three scalars");
             for (const VolValue& x : a) need(x, S, "vector()");
-            VolValue r = make(V, 0);
-            for (std::size_t i = 0; i < nCells(); ++i)
+            sameDomain(a[0], a[1], "vector()");
+            sameDomain(a[0], a[2], "vector()");
+            VolValue r = makeOn(a[0].point, V, 0);
+            for (std::size_t i = 0; i < nFor(a[0].point); ++i)
                 for (int k = 0; k < 3; ++k) r.cells[i * 3 + k] = a[k].cells[i];
             for (std::size_t p = 0; p < sizes_.size(); ++p) {
                 for (std::size_t i = 0; i < sizes_[p]; ++i)
@@ -1042,10 +1074,52 @@ private:
         return scalarFunction(f, a[0]);
     }
 
+    // pts(): the patch points; point(value): a uniform point field of a
+    // number, Zero, pi(), degToRad(), radToDeg() or time() (OpenFOAM's
+    // svalue), or point(true|false).
+    VolValue pointFunction(const std::string& f) {
+        if (f == "pts") {
+            expectOp("(");
+            expectOp(")");
+            VolValue r = makeOn(true, Kind::vector, 0);
+            const std::vector<Vec3>& pts = *d_.ctx_.patchPoints;
+            for (std::size_t i = 0; i < pts.size(); ++i) {
+                r.cells[i * 3] = pts[i].x, r.cells[i * 3 + 1] = pts[i].y, r.cells[i * 3 + 2] = pts[i].z;
+            }
+            r.dims[1] = 1;
+            return r;
+        }
+        expectOp("(");
+        const Token t = peek();
+        double v = 0;
+        Kind k = Kind::scalar;
+        ++p_;
+        if (t.type == Tok::number) {
+            v = t.value;
+        } else if (t.type == Tok::keyword && (t.text == "true" || t.text == "false")) {
+            k = Kind::logical;
+            v = t.text == "true" ? 1 : 0;
+        } else if (t.type == Tok::keyword && t.text == "Zero") {
+            v = 0;
+        } else if (t.type == Tok::keyword &&
+                   (t.text == "pi" || t.text == "degToRad" || t.text == "radToDeg" || t.text == "time")) {
+            expectOp("(");
+            expectOp(")");
+            v = t.text == "pi"         ? M_PI
+                : t.text == "degToRad" ? M_PI / 180.0
+                : t.text == "radToDeg" ? 180.0 / M_PI
+                                       : d_.ctx_.time;
+        } else {
+            fatal("Syntax error: point() takes a number, Zero, pi(), degToRad(), radToDeg(), time(), true or false");
+        }
+        expectOp(")");
+        return makeOn(true, k, v);
+    }
+
     VolValue variable(const std::string& name) {
         const auto it = d_.variables_.find(name);
         const VolValue& src = it->second;
-        VolValue r = make(src.kind, 0);
+        VolValue r = makeOn(src.point, src.kind, 0);
         r.cells = src.cells;
         return r;
     }
@@ -1106,6 +1180,14 @@ private:
                     if (!d_.ctx_.hasTimeStep) io::refuse(tool(), t.text + "()");
                     return make(Kind::scalar, t.text == "deltaT" ? d_.ctx_.deltaT : d_.ctx_.arg);
                 }
+                if (pointMode() && (t.text == "pts" || t.text == "point")) return pointFunction(t.text);
+                if (patchMode() && (t.text == "faceToPoint" || t.text == "pointToFace"))
+                    // v1912 swaps the two interpolations (faceToPoint calls
+                    // pointToFaceInterpolate and the reverse), which then
+                    // abort on the field size.
+                    fatal(t.text +
+                          "(): OpenFOAM v1912 aborts here (\"given field does not correspond to patch\": its "
+                          "faceToPoint and pointToFace interpolate the wrong way)");
                 if (patchMode() && inList(kPatchFuncIdents, t.text)) {
                     if (t.text == "floor" || t.text == "ceil" || t.text == "round" || t.text == "hypot" ||
                         t.text == "area" || t.text == "face")

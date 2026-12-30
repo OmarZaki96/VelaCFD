@@ -35,6 +35,9 @@ struct VolValue {
     // slices of the mesh face centres (VolContext::faceCentres), shared
     // and modified in place.
     bool sliced = false;
+    // Values per patch point (point-patch expressions: pts(), point(),
+    // point fields) instead of per face; the two never combine.
+    bool point = false;
     int nc() const { return kind == Kind::vector ? 3 : 1; }
 };
 
@@ -81,6 +84,11 @@ struct VolContext {
     bool hasTimeStep = false;
     double deltaT = 0;
     double arg = 0;
+    // Point-patch expressions (exprValue on point fields): the current
+    // positions of the patch's points (in OpenFOAM's localPoints order),
+    // pts() and point(value) give point values. The result must be point
+    // values. geom may then be null (face geometry is refused).
+    const std::vector<Vec3>* patchPoints = nullptr;
 };
 
 class VolDriver {

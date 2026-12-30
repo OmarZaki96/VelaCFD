@@ -218,6 +218,7 @@ public:
     std::vector<Vec3> newPointsBodies(double deltaT, double deltaT0, const std::vector<Vec3>& fluidForce,
                                       const std::vector<Vec3>& fluidMoment, bool firstIter) override;
     io::FieldData writeData() const override { return pointsWriter_.writeData(); }
+    void setTime(double t) override { pointsWriter_.time = t; }
     void writeState(const std::string& timeDir, const std::string& location) const override;
     std::string description() const override;
     std::vector<double> state() const override;
@@ -761,6 +762,7 @@ std::vector<Vec3> RigidBodyMotion::newPointsBodies(double dt, double, const std:
     forceOrigins_.resize(forceBodies_.size());
     for (std::size_t fb = 0; fb < forceBodies_.size(); ++fb) forceOrigins_[fb] = kF[forceBodies_[fb]].o;
     for (label it = 0; it < nIter_; ++it) solveStep(dt, fluidForce, fluidMoment);
+    pointsWriter_.evaluateExpr = true;  // (the start state keeps the exprValue values read)
     updatePoints();
     return pointsWriter_.points;
 }
@@ -846,8 +848,9 @@ void RigidBodyMotion::updatePoints() {
             points[i] = toVec(mv(Rs, vsub(toV(points0[i]), vscale(s, t))));
         }
     }
-    // pointDisplacement's patch conditions are the same for every body.
-    if (!forceBodies_.empty()) bodies_[forceBodies_.front()].mesh.constrain(points);
+    // pointDisplacement's patch conditions are the same for every body
+    // (pointsWriter_ holds them, with the exprValue state).
+    if (!forceBodies_.empty()) pointsWriter_.constrain(points);
 }
 
 // OpenFOAM 14 multiRigidBody: the bodies' septernions (the exterior's the

@@ -923,6 +923,7 @@ std::vector<Vec3> IncompressibleSolver::bodyPoints(const fv::MeshMotion& motion,
     Vec3 c0{};
     const bool track = !bodyMotion_->displacementName().empty() && bodyMotion_->displacementPoint(c0);
     std::vector<Vec3> points;
+    bodyMotion_->setTime(time_->value());
     if (bodyForces_.size() == 1) {
         Vec3 F{}, M{};
         bodyForces_[0]->compute(bodyMotion_->momentPoint(), F, M);

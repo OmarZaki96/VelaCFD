@@ -1417,6 +1417,15 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
             const std::vector<double> n = pd.dict.get<std::vector<double>>("n");
             if (n.size() != 3) throw std::runtime_error(path + ": patch " + patches[i].name + ": n must be a vector");
             pp.normal = Vec3{static_cast<scalar>(n[0]), static_cast<scalar>(n[1]), static_cast<scalar>(n[2])};
+        } else if (pp.type == "exprValue") {
+            // v1912's Laplacian motion solvers give the cell motion field
+            // the point patch's type where it is not a fixedValue kind, and
+            // there is no finite-volume exprValue: they stop with "Unknown
+            // patchField type exprValue".
+            throw std::runtime_error(path + ": patch " + patches[i].name +
+                                     ": exprValue cannot drive a Laplacian mesh motion (OpenFOAM v1912 stops too: "
+                                     "Unknown patchField type exprValue for the cell motion field); it works with "
+                                     "sixDoFRigidBodyMotion and rigidBodyMotion");
         } else if (pp.type == "lumpedPointDisplacement") {
             if (!kVector || !displacement_)
                 io::refuse("dynamicMesh", path + ": patch " + patches[i].name +

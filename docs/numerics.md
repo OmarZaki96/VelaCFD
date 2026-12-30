@@ -303,6 +303,20 @@ OpenFOAM v1912 unless noted:
   condition without a `value` entry. VelaCFD writes the mixed
   coefficients it read, while OpenFOAM writes the current ones, so right
   after a restart the boundary values can differ until the first update.
+- `exprValue` (point fields, `pointDisplacement` of `sixDoFRigidBodyMotion`
+  and `rigidBodyMotion`): a point-patch expression evaluated each time the
+  body moves the mesh, after the body has set the displacement, in patch
+  order with the `fixedValue` patches. Point values come from `pts()` (the
+  patch points before the move), `point(value)` (a number, `Zero`, `pi()`,
+  `degToRad()`, `radToDeg()`, `time()`, `true` or `false`) and
+  `pointDisplacement`, whose values on the condition's own points are its
+  previous values (v1912 puts them back before the update); numbers and
+  face values do not combine with point values, `weightAverage` and
+  `weightSum` of point values are unweighted. `faceToPoint` and
+  `pointToFace` stop, as they do in v1912 (which interpolates the wrong way
+  in both). v1912's Laplacian motion solvers stop on an `exprValue` patch
+  (their cell motion field would get the finite-volume type `exprValue`),
+  and so does VelaCFD.
 - `phaseHydrostaticPressure`: mixed with value fraction = the face's
   `phaseFraction` (default alpha) bounded to [0, 1] and reference value
   `pRefValue + rho g.(Cf - pRefPoint)`; the file's `value` at the start.
