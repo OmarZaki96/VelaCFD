@@ -706,6 +706,10 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
                 jayatilleke_.push_back(jp);
             } else if (pd.type == "alphatFilmWallFunction") {
                 const io::Dictionary& d = pd.dict;
+                if (const std::string f = d.getOrDefault<std::string>("filmRegion", "surfaceFilmProperties");
+                    f != "surfaceFilmProperties")
+                    io::refuse("alphatFilmWallFunction", "patch " + pd.name + ": filmRegion " + f +
+                                                             " (the surfaceFilmProperties film only)");
                 AlphatFilmPatch fp{i, 5.5, 11.05, 0.09, 0.41, 0.85};
                 fp.B = static_cast<scalar>(d.getOrDefault<double>("B", 5.5));
                 fp.yPlusCrit = static_cast<scalar>(d.getOrDefault<double>("yPlusCrit", 11.05));

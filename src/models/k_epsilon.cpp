@@ -930,6 +930,10 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
                 z0H[static_cast<std::size_t>(patches[i].start - nIn) + j] = static_cast<scalar>(z0[j]);
         } else if (nt == "nutkFilmWallFunction") {
             const io::Dictionary& d = nutData_.patches[i].dict;
+            if (const std::string f = d.getOrDefault<std::string>("filmRegion", "surfaceFilmProperties");
+                f != "surfaceFilmProperties")
+                io::refuse(model, "nutkFilmWallFunction on patch " + patches[i].name + ": filmRegion " + f +
+                                      " (the surfaceFilmProperties film only)");
             nutkFilmPatches_.push_back({pi, coeff(d, "B", scalar(5.5)), coeff(d, "yPlusCrit", scalar(11.05))});
         } else if (nt.find("WallFunction") != std::string::npos || nt.find("LowRe") != std::string::npos) {
             throw std::runtime_error(model + ": nut boundary condition " + nt + " on patch " + patches[i].name +
