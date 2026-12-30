@@ -231,6 +231,10 @@ them.
 
 - A query is retrieved within 1 + `tolerance` of the ellipsoid's radius, and
   negative mass fractions of the linear approximation are set to zero.
+- v1912 and v2412: where the time step can change (`adjustTimeStep yes`, local
+  time stepping), the last-listed specie is returned as the record stored it,
+  without the linear correction. It is seldom seen, as that specie is usually
+  the inert one.
 - Growth needs the error of the mass fractions (not T, p or deltaT) within
   the tolerance. A record grows `maxGrowth` + 1 times, and is dropped at the
   end of the step that used up the last one.

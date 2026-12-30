@@ -287,6 +287,11 @@ ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s
         if (tm != "none" && tm != "ISAT")
             io::refuse("tabulation", ch + ": tabulation method " + tm + " is not supported (none, ISAT)");
         s.tabulation = tm == "ISAT" && tab.getOrDefault<bool>("active", false);
+        s.variableTimeStep = c.control().adjustTimeStep;
+        if (const io::Dictionary* ddt = c.fvSchemes().findDict("ddtSchemes")) {
+            const std::string t = ddt->getOrDefault<std::string>("default", "");
+            s.variableTimeStep = s.variableTimeStep || t.rfind("localEuler", 0) == 0;
+        }
         if (s.tabulation) {
             // VelaCFD's own ISAT (Pope 1997, Contino et al. 2011): the same
             // settings, its own tree and growth rules, so results agree
@@ -3766,6 +3771,10 @@ void Chemistry::solveTdac(scalar deltaTUniform, const scalar* deltaTCells) {
     // ISAT's composition: Y, T, p and deltaT.
     const int nd = n + 3;
     if (!table_) makeTable();
+    // With a time step that can change (adjustTimeStep or local time
+    // stepping, not EDC's own times) the last specie of the list is returned
+    // as the record has it, without the linear correction (measured).
+    table_->holdDim(settings_.variableTimeStep ? n - 1 : -1);
     std::vector<double> phiq(static_cast<std::size_t>(nd)), Rphiq(static_cast<std::size_t>(nd)), Amap;
     std::vector<char> activeDims(static_cast<std::size_t>(nd), 1);
     for (label cell = 0; cell < nc; ++cell) {

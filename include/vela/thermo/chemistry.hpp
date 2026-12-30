@@ -166,6 +166,7 @@ struct ChemistrySettings {
     int maxGrowth = 10, maxNumNewDim = 0;
     double maxDepthFactor = 2;
     bool growPoints = true;
+    bool variableTimeStep = false;  // adjustTimeStep or localEuler
     // OpenFOAM 13's chemistryModel (a Foundation case with OpenFOAM 13's
     // forms): mass-fraction EulerImplicit from the old-time state, with the
     // fast or exact jacobian (chemistryProperties `jacobian`).
