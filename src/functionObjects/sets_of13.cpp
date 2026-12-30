@@ -2355,14 +2355,16 @@ void vtkValues(std::ostream& os, const std::vector<T>& v) {
 }  // namespace
 
 // A decomposed run: the undecomposed mesh (constant/polyMesh next to the
-// processor directories) and decomposePar's addressing, gathered once; the
-// fields and points are gathered onto it at each write.
+// processor directories) and decomposePar's addressing, read and gathered
+// once on the master, which tracks; the fields and points are gathered
+// onto it at each write. The other processors keep only their own boundary
+// list.
 struct StreamlinesOF13::Decomposed {
-    PolyMesh global;
-    std::vector<label> allCells, allPoints;  // every processor's cell/point addressing, in rank order
-    std::vector<int> cellProc;               // per undecomposed cell
+    PolyMesh global;                         // master only
+    std::vector<label> allCells, allPoints;  // master only: every processor's cell/point addressing, in rank order
+    std::vector<int> cellProc;               // master only: per undecomposed cell
     std::vector<label> localBoundary;        // this processor's boundary faces off processor patches
-    std::vector<label> allBoundary;          // every processor's: their undecomposed boundary faces
+    std::vector<label> allBoundary;          // master only: every processor's undecomposed boundary faces
 };
 
 StreamlinesOF13::StreamlinesOF13(Host& host, std::string name, const io::Dictionary& dict)
@@ -2429,25 +2431,32 @@ StreamlinesOF13::StreamlinesOF13(Host& host, std::string name, const io::Diction
                 "streamlines in a decomposed run need the undecomposed constant/polyMesh and decomposePar's "
                 "cell, face and point addressing");
         auto d = std::make_shared<Decomposed>();
-        d->global = io::readPolyMesh(gdir);
+        const bool master = parallel::master();
+        if (master) d->global = io::readPolyMesh(gdir);
+        // The undecomposed sizes, from the master: cells, points, faces, internal faces.
+        long long gsize[4] = {0, 0, 0, 0};
+        if (master)
+            gsize[0] = d->global.nCells, gsize[1] = static_cast<long long>(d->global.points.size()),
+            gsize[2] = d->global.nFaces(), gsize[3] = d->global.nInternalFaces();
+        parallel::broadcastBytes(gsize, sizeof(gsize));
         const std::vector<label> cellAddr = io::readSetLabels(ldir + "/cellProcAddressing");
         const std::vector<label> pointAddr = io::readSetLabels(ldir + "/pointProcAddressing");
         std::vector<label> faceAddr;
         for (label v : io::readSetLabels(ldir + "/faceProcAddressing")) faceAddr.push_back((v < 0 ? -v : v) - 1);
-        const PolyMesh& g = d->global;
         bool ok = static_cast<label>(cellAddr.size()) == lm.nCells && pointAddr.size() == lm.points.size() &&
                   static_cast<label>(faceAddr.size()) == lm.nFaces();
-        for (label x : cellAddr) ok = ok && x >= 0 && x < g.nCells;
-        for (label x : pointAddr) ok = ok && x >= 0 && x < static_cast<label>(g.points.size());
-        for (label x : faceAddr) ok = ok && x >= 0 && x < g.nFaces();
+        for (label x : cellAddr) ok = ok && x >= 0 && x < gsize[0];
+        for (label x : pointAddr) ok = ok && x >= 0 && x < gsize[1];
+        for (label x : faceAddr) ok = ok && x >= 0 && x < gsize[2];
+        const label gInternal = static_cast<label>(gsize[3]);
         std::vector<label> globalBoundary;
         for (const Patch& pp : lm.patches) {
             if (pp.type == "processor") continue;
             for (label k = 0; k < pp.size; ++k) {
                 const label gf = ok ? faceAddr[static_cast<std::size_t>(pp.start + k)] : 0;
-                ok = ok && gf >= g.nInternalFaces();
+                ok = ok && gf >= gInternal;
                 d->localBoundary.push_back(pp.start + k - lm.nInternalFaces());
-                globalBoundary.push_back(gf - g.nInternalFaces());
+                globalBoundary.push_back(gf - gInternal);
             }
         }
         if (parallel::any(!ok))
@@ -2455,15 +2464,19 @@ StreamlinesOF13::StreamlinesOF13(Host& host, std::string name, const io::Diction
                 "streamlines in a decomposed run: the processor addressing does not match the processor and "
                 "undecomposed meshes");
         std::vector<int> counts;
-        d->allCells = parallel::allGathervOf(cellAddr, &counts);
-        d->allPoints = parallel::allGathervOf(pointAddr);
-        d->allBoundary = parallel::allGathervOf(globalBoundary);
-        d->cellProc.assign(static_cast<std::size_t>(g.nCells), -1);
-        std::size_t k = 0;
-        for (std::size_t rank = 0; rank < counts.size(); ++rank)
-            for (int i = 0; i < counts[rank]; ++i, ++k)
-                d->cellProc[static_cast<std::size_t>(d->allCells[k])] = int(rank);
-        if (std::find(d->cellProc.begin(), d->cellProc.end(), -1) != d->cellProc.end())
+        d->allCells = parallel::gathervOf(cellAddr, &counts);
+        d->allPoints = parallel::gathervOf(pointAddr);
+        d->allBoundary = parallel::gathervOf(globalBoundary);
+        bool covered = true;
+        if (master) {
+            d->cellProc.assign(static_cast<std::size_t>(gsize[0]), -1);
+            std::size_t k = 0;
+            for (std::size_t rank = 0; rank < counts.size(); ++rank)
+                for (int i = 0; i < counts[rank]; ++i, ++k)
+                    d->cellProc[static_cast<std::size_t>(d->allCells[k])] = int(rank);
+            covered = std::find(d->cellProc.begin(), d->cellProc.end(), -1) == d->cellProc.end();
+        }
+        if (parallel::any(!covered))
             srefuse("streamlines in a decomposed run: the processors do not cover the undecomposed mesh");
         decomposed_ = std::move(d);
     }
@@ -2546,7 +2559,7 @@ void StreamlinesOF13::write() {
     if (decomposed_) {
         Decomposed& d = *decomposed_;
         localGeo = computeGeometry(host_.polyMesh());
-        const std::vector<Vec3> pts = parallel::allGathervOf(host_.polyMesh().points);
+        const std::vector<Vec3> pts = parallel::gathervOf(host_.polyMesh().points);
         for (std::size_t k = 0; k < pts.size(); ++k) d.global.points[static_cast<std::size_t>(d.allPoints[k])] = pts[k];
         if (parallel::master()) global = std::make_unique<SampleMesh>(d.global);
     } else {
@@ -2567,10 +2580,10 @@ void StreamlinesOF13::write() {
         const PolyMesh& g = d.global;
         std::vector<std::vector<scalar>> gc(static_cast<std::size_t>(nCmpt)), gb(static_cast<std::size_t>(nCmpt));
         for (std::size_t k = 0; k < static_cast<std::size_t>(nCmpt); ++k) {
-            const std::vector<scalar> ac = parallel::allGathervOf(c[k]);
+            const std::vector<scalar> ac = parallel::gathervOf(c[k]);
             std::vector<scalar> lb;
             for (label i : d.localBoundary) lb.push_back(pb[k][static_cast<std::size_t>(i)]);
-            const std::vector<scalar> ab = parallel::allGathervOf(lb);
+            const std::vector<scalar> ab = parallel::gathervOf(lb);
             if (!tracks) continue;
             gc[k].assign(static_cast<std::size_t>(g.nCells), scalar(0));
             for (std::size_t i = 0; i < ac.size(); ++i) gc[k][static_cast<std::size_t>(d.allCells[i])] = ac[i];

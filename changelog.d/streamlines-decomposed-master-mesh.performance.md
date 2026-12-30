@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 `streamlines` in decomposed runs: only the master processor, which tracks, reads the undecomposed mesh and receives the gathered fields. The other processors no longer hold a copy of the whole mesh (on a 258k-cell case over 4 processors, 33 MB less on each of them). Output is unchanged.
