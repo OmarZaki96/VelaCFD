@@ -168,9 +168,10 @@ void appendScalarList(std::string& out, const double* v, std::size_t n, int nCom
         return;
     }
     appendLabel(out, static_cast<std::int64_t>(n));
-    // OpenFOAM writes short ASCII lists on one line: v1912 scalars only,
-    // OpenFOAM 13 and v2412 every contiguous type (vectors, tensors too).
-    const bool inlineList = n <= 10 && (nComp == 1 || foundationDialect() || esiVersion() >= 2412);
+    // OpenFOAM writes short ASCII lists of a contiguous type (scalars,
+    // vectors, tensors) on one line: UList::writeList, every release
+    // (v1912 included: "nonuniform List<vector> 3((a b c) ...)").
+    const bool inlineList = n <= 10;
     out += inlineList ? "(" : "\n(\n";
     for (std::size_t i = 0; i < n; ++i) {
         if (nComp == 1) {

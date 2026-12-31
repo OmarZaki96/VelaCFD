@@ -27,18 +27,34 @@ double mag(const PPoint& a) { return std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] 
 
 }  // namespace
 
-PrimitivePatch::PrimitivePatch(const std::vector<std::vector<label>>& faces) {
+PrimitivePatch::PrimitivePatch(const std::vector<std::vector<label>>& faces, bool withFaceFaces) {
     const std::size_t nF = faces.size();
-    std::unordered_map<label, label> toLocal;
     localFaces.resize(nF);
-    for (std::size_t f = 0; f < nF; ++f)
-        for (label v : faces[f]) {
-            auto [it, isNew] = toLocal.emplace(v, static_cast<label>(meshPoints.size()));
-            if (isNew) meshPoints.push_back(v);
-            localFaces[f].push_back(it->second);
+    {
+        std::unordered_map<label, label> toLocal;
+        for (std::size_t f = 0; f < nF; ++f) {
+            localFaces[f].reserve(faces[f].size());
+            for (label v : faces[f]) {
+                auto [it, isNew] = toLocal.emplace(v, static_cast<label>(meshPoints.size()));
+                if (isNew) meshPoints.push_back(v);
+                localFaces[f].push_back(it->second);
+            }
         }
+    }
+    meshPoints.shrink_to_fit();
     const std::size_t nP = meshPoints.size();
+    std::size_t nFaceEdges = 0;
+    for (const auto& F : localFaces) nFaceEdges += F.size();
+    // (each internal edge is shared by two faces)
+    edges.reserve(nFaceEdges / 2 + 1);
+    edgeFaces.reserve(nFaceEdges / 2 + 1);
     std::vector<std::vector<label>> pointFaces(nP);
+    {
+        std::vector<label> n(nP, 0);
+        for (const auto& F : localFaces)
+            for (label v : F) ++n[static_cast<std::size_t>(v)];
+        for (std::size_t p = 0; p < nP; ++p) pointFaces[p].reserve(static_cast<std::size_t>(n[p]));
+    }
     for (std::size_t f = 0; f < nF; ++f)
         for (label v : localFaces[f]) pointFaces[static_cast<std::size_t>(v)].push_back(static_cast<label>(f));
     auto faceEdge = [&](std::size_t f, std::size_t i) {
@@ -49,7 +65,7 @@ PrimitivePatch::PrimitivePatch(const std::vector<std::vector<label>>& faces) {
         return (a[0] == b[0] && a[1] == b[1]) || (a[0] == b[1] && a[1] == b[0]);
     };
     faceEdges.resize(nF);
-    faceFaces.resize(nF);
+    if (withFaceFaces) faceFaces.resize(nF);
     for (std::size_t f = 0; f < nF; ++f) faceEdges[f].assign(localFaces[f].size(), -1);
     for (std::size_t f = 0; f < nF; ++f) {
         const std::size_t ne = localFaces[f].size();
@@ -67,8 +83,10 @@ PrimitivePatch::PrimitivePatch(const std::vector<std::vector<label>>& faces) {
                         found = true;
                         nei[i].push_back(g);
                         neiEdge[i].push_back(static_cast<label>(j));
-                        faceFaces[f].push_back(g);
-                        faceFaces[ug].push_back(static_cast<label>(f));
+                        if (withFaceFaces) {
+                            faceFaces[f].push_back(g);
+                            faceFaces[ug].push_back(static_cast<label>(f));
+                        }
                     }
             }
             if (found) ++nNeighbours;
@@ -85,7 +103,9 @@ PrimitivePatch::PrimitivePatch(const std::vector<std::vector<label>>& faces) {
             const label e = static_cast<label>(edges.size());
             edges.push_back(faceEdge(f, best));
             faceEdges[f][best] = e;
-            std::vector<label> ef{static_cast<label>(f)};
+            std::vector<label> ef;
+            ef.reserve(nei[best].size() + 1);
+            ef.push_back(static_cast<label>(f));
             for (std::size_t k = 0; k < nei[best].size(); ++k) {
                 faceEdges[static_cast<std::size_t>(nei[best][k])][static_cast<std::size_t>(neiEdge[best][k])] = e;
                 ef.push_back(nei[best][k]);
@@ -96,6 +116,7 @@ PrimitivePatch::PrimitivePatch(const std::vector<std::vector<label>>& faces) {
         }
     }
     nInternalEdges = static_cast<label>(edges.size());
+    std::vector<std::vector<label>>().swap(pointFaces);
     for (std::size_t f = 0; f < nF; ++f)
         for (std::size_t i = 0; i < localFaces[f].size(); ++i)
             if (faceEdges[f][i] < 0) {
@@ -104,6 +125,12 @@ PrimitivePatch::PrimitivePatch(const std::vector<std::vector<label>>& faces) {
                 edgeFaces.push_back({static_cast<label>(f)});
             }
     pointEdges.resize(nP);
+    {
+        std::vector<label> n(nP, 0);
+        for (const auto& E : edges)
+            for (label v : E) ++n[static_cast<std::size_t>(v)];
+        for (std::size_t p = 0; p < nP; ++p) pointEdges[p].reserve(static_cast<std::size_t>(n[p]));
+    }
     for (std::size_t e = 0; e < edges.size(); ++e)
         for (label v : edges[e]) pointEdges[static_cast<std::size_t>(v)].push_back(static_cast<label>(e));
 }

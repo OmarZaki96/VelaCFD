@@ -721,19 +721,6 @@ struct Pyrolysis::Impl {
 
 namespace {
 
-// gSum: reduce(sumOp) over OpenFOAM's tree communication (process p takes
-// the sums of p + 2^j, 2^j below p's lowest set bit, in order), n values.
-std::vector<double> treeSum(const std::vector<double>& mine) {
-    if (!parallel::active()) return mine;
-    const std::size_t n = mine.size();
-    std::vector<double> all = parallel::allGathervOf(mine);
-    const std::size_t np = n ? all.size() / n : 0;
-    for (std::size_t step = 1; step < np; step *= 2)
-        for (std::size_t q = 0; q + step < np; q += 2 * step)
-            for (std::size_t j = 0; j < n; ++j) all[q * n + j] = all[q * n + j] + all[(q + step) * n + j];
-    return std::vector<double>(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(n));
-}
-
 template <class Vec>
 std::vector<scalar> toScalar(const Vec& v) {
     return std::vector<scalar>(v.begin(), v.end());
@@ -2197,7 +2184,7 @@ void Pyrolysis::evolve(double deltaT) {
             s += im.V[ck] * rs;
         }
         // fvc::domainIntegrate: gSum(V f)
-        const std::vector<double> sums = treeSum({q, g, s});
+        const std::vector<double> sums = parallel::treeSum({q, g, s});
         im.totalHeatRR = sums[0];
         im.addedGasMass += sums[1] * deltaT;
         im.lostSolidMass += sums[2] * deltaT;

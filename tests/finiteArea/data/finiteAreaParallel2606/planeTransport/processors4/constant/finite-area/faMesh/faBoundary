@@ -1,0 +1,510 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  2606                                  |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      binary;
+    arch        "LSB;label=32;scalar=64";
+    class       decomposedBlockData;
+    object      faBoundary;
+    data.format     ascii;
+    data.class      faBoundaryMesh;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+
+// processor0
+1147
+(FoamFile
+{
+    version     2.0;
+    format      ascii;
+    arch        "LSB;label=32;scalar=64";
+    class       faBoundaryMesh;
+    location    "constant/finite-area/faMesh";
+    object      faBoundary;
+}
+4
+(
+    inlet
+    {
+        type            patch;
+        ngbPolyPatchIndex 0;
+        edgeLabels      List<label> 
+20
+(
+566
+567
+568
+569
+570
+571
+572
+573
+574
+575
+576
+577
+578
+579
+580
+581
+582
+583
+584
+586
+)
+;
+    }
+    outlet
+    {
+        type            patch;
+        ngbPolyPatchIndex 2;
+        edgeLabels      List<label> 0();
+    }
+    bound
+    {
+        type            symmetry;
+        inGroups        1(symmetry);
+        ngbPolyPatchIndex 1;
+        edgeLabels      List<label> 
+30
+(
+565
+585
+587
+588
+589
+590
+591
+592
+593
+594
+595
+596
+597
+598
+599
+600
+601
+602
+603
+604
+605
+606
+607
+608
+609
+610
+611
+612
+613
+634
+)
+;
+    }
+    procBoundary0to1
+    {
+        type            processor;
+        inGroups        1(processor);
+        ngbPolyPatchIndex -1;
+        edgeLabels      List<label> 
+20
+(
+614
+615
+616
+617
+618
+619
+620
+621
+622
+623
+624
+625
+626
+627
+628
+629
+630
+631
+632
+633
+)
+;
+        myProcNo        0;
+        neighbProcNo    1;
+    }
+))
+
+// processor1
+1172
+(5
+(
+    inlet
+    {
+        type            patch;
+        ngbPolyPatchIndex 0;
+        edgeLabels      List<label> 0();
+    }
+    outlet
+    {
+        type            patch;
+        ngbPolyPatchIndex 2;
+        edgeLabels      List<label> 0();
+    }
+    bound
+    {
+        type            symmetry;
+        inGroups        1(symmetry);
+        ngbPolyPatchIndex 1;
+        edgeLabels      List<label> 
+30
+(
+565
+585
+587
+588
+589
+590
+591
+592
+593
+594
+595
+596
+597
+598
+599
+600
+601
+602
+603
+604
+605
+606
+607
+608
+609
+610
+611
+612
+613
+634
+)
+;
+    }
+    procBoundary1to0
+    {
+        type            processor;
+        inGroups        1(processor);
+        ngbPolyPatchIndex -1;
+        edgeLabels      List<label> 
+20
+(
+566
+567
+568
+569
+570
+571
+572
+573
+574
+575
+576
+577
+578
+579
+580
+581
+582
+583
+584
+586
+)
+;
+        myProcNo        1;
+        neighbProcNo    0;
+    }
+    procBoundary1to2
+    {
+        type            processor;
+        inGroups        1(processor);
+        ngbPolyPatchIndex -1;
+        edgeLabels      List<label> 
+20
+(
+614
+615
+616
+617
+618
+619
+620
+621
+622
+623
+624
+625
+626
+627
+628
+629
+630
+631
+632
+633
+)
+;
+        myProcNo        1;
+        neighbProcNo    2;
+    }
+))
+
+// processor2
+1172
+(5
+(
+    inlet
+    {
+        type            patch;
+        ngbPolyPatchIndex 0;
+        edgeLabels      List<label> 0();
+    }
+    outlet
+    {
+        type            patch;
+        ngbPolyPatchIndex 2;
+        edgeLabels      List<label> 0();
+    }
+    bound
+    {
+        type            symmetry;
+        inGroups        1(symmetry);
+        ngbPolyPatchIndex 1;
+        edgeLabels      List<label> 
+30
+(
+565
+585
+587
+588
+589
+590
+591
+592
+593
+594
+595
+596
+597
+598
+599
+600
+601
+602
+603
+604
+605
+606
+607
+608
+609
+610
+611
+612
+613
+634
+)
+;
+    }
+    procBoundary2to1
+    {
+        type            processor;
+        inGroups        1(processor);
+        ngbPolyPatchIndex -1;
+        edgeLabels      List<label> 
+20
+(
+566
+567
+568
+569
+570
+571
+572
+573
+574
+575
+576
+577
+578
+579
+580
+581
+582
+583
+584
+586
+)
+;
+        myProcNo        2;
+        neighbProcNo    1;
+    }
+    procBoundary2to3
+    {
+        type            processor;
+        inGroups        1(processor);
+        ngbPolyPatchIndex -1;
+        edgeLabels      List<label> 
+20
+(
+614
+615
+616
+617
+618
+619
+620
+621
+622
+623
+624
+625
+626
+627
+628
+629
+630
+631
+632
+633
+)
+;
+        myProcNo        2;
+        neighbProcNo    3;
+    }
+))
+
+// processor3
+941
+(4
+(
+    inlet
+    {
+        type            patch;
+        ngbPolyPatchIndex 0;
+        edgeLabels      List<label> 0();
+    }
+    outlet
+    {
+        type            patch;
+        ngbPolyPatchIndex 2;
+        edgeLabels      List<label> 
+20
+(
+614
+615
+616
+617
+618
+619
+620
+621
+622
+623
+624
+625
+626
+627
+628
+629
+630
+631
+632
+633
+)
+;
+    }
+    bound
+    {
+        type            symmetry;
+        inGroups        1(symmetry);
+        ngbPolyPatchIndex 1;
+        edgeLabels      List<label> 
+30
+(
+565
+585
+587
+588
+589
+590
+591
+592
+593
+594
+595
+596
+597
+598
+599
+600
+601
+602
+603
+604
+605
+606
+607
+608
+609
+610
+611
+612
+613
+634
+)
+;
+    }
+    procBoundary3to2
+    {
+        type            processor;
+        inGroups        1(processor);
+        ngbPolyPatchIndex -1;
+        edgeLabels      List<label> 
+20
+(
+566
+567
+568
+569
+570
+571
+572
+573
+574
+575
+576
+577
+578
+579
+580
+581
+582
+583
+584
+586
+)
+;
+        myProcNo        3;
+        neighbProcNo    2;
+    }
+))

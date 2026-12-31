@@ -627,7 +627,7 @@ struct ThermalBaffleRegion::Impl {
     std::unique_ptr<io::Case> rc;
     std::unique_ptr<FvMesh> rmesh;
     std::unique_ptr<fv::FvContext> rctx;
-    io::FieldData pdata;
+    io::FieldData pdata, Qdata;
     std::unique_ptr<fv::volScalarField> rp;
     std::unique_ptr<thermo::FluidThermo> rth;
     std::unique_ptr<fv::volScalarField> Q, rho;
@@ -785,9 +785,15 @@ ThermalBaffleRegion::ThermalBaffleRegion(const fv::FvContext& ctx, const io::Cas
             markAllUsed(d);
         }
     }
-    im.Q = std::make_unique<fv::volScalarField>(im.rc->hasField("Q", startTime)
-                                                    ? makeVolField<scalar>(*im.rctx, im.rc->readField("Q", startTime))
-                                                    : fv::volScalarField(*im.rctx, "Q", scalar(0), "calculated"));
+    // Q: READ_IF_PRESENT (from v2412 also AUTO_WRITE, see write), so a
+    // v2412 restart reads it from the start time (without it the baffle
+    // restarted with no heat source: T 0.28 relative off).
+    if (im.rc->hasField("Q", startTime)) {
+        im.Qdata = im.rc->readField("Q", startTime);
+        im.Q = std::make_unique<fv::volScalarField>(makeVolField<scalar>(*im.rctx, im.Qdata));
+    } else {
+        im.Q = std::make_unique<fv::volScalarField>(*im.rctx, "Q", scalar(0), "calculated");
+    }
     im.rho = std::make_unique<fv::volScalarField>(*im.rctx, "rho", scalar(0), "calculated");
     im.solver = linalg::makeSolver(fv::solverControls(io::solverDict(im.rc->fvSolution(), "h")));
     im.nNonOrthCorr = im.rc->fvSolution().getOrDefault<label>("nNonOrthCorr", 0);
@@ -869,7 +875,16 @@ void ThermalBaffleRegion::write(double time, long long timeIndex, double deltaT)
     Impl& im = *impl_;
     const io::FieldData Td = im.rth->TwriteData();
     const io::FieldData pd = toFieldData(*im.rp, im.pdata);
-    im.rc->writeTime(time, {&Td, &pd}, timeIndex, deltaT);
+    // Q is AUTO_WRITE from v2412 (v1912: NO_WRITE, so its restarts lose it).
+    if (io::foundationDialect() || io::esiVersion() < 2412) {
+        im.rc->writeTime(time, {&Td, &pd}, timeIndex, deltaT);
+        return;
+    }
+    io::DimensionSet qDims;
+    qDims.exponents = {1, -1, -3, 0, 0, 0, 0};  // dimEnergy/dimVolume/dimTime
+    const io::FieldData qd =
+        im.Qdata.name.empty() ? toFieldData(*im.Q, qDims, "calculated") : toFieldData(*im.Q, im.Qdata);
+    im.rc->writeTime(time, {&Td, &pd, &qd}, timeIndex, deltaT);
 }
 
 }  // namespace vela::solvers

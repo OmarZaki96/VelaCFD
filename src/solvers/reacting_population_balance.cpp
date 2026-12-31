@@ -151,39 +151,6 @@ void TwoPhaseEulerSolver::initPopulationBalance(int vgi) {
         ctx_->registry().add(*g.f);
         g.f0 = g.f->internal().clone();
     }
-    // The size groups of the start time must add to one.
-    {
-        Array<scalar> sumA, volA(nc);
-        zeroedArrayS(sumA, nc);
-        {
-            scalar* sa = sumA.data();
-            scalar* va = volA.data();
-            const fv::FvView fvw = ctx.view();
-            parallel_for(nc, VELA_LAMBDA(label c) { va[c] = fvw.m.V[c]; });
-            for (const PopulationBalance::Group& g : pb.groups) {
-                if (g.vg != vgi) continue;
-                const scalar* fg = g.f->internal().data();
-                parallel_for(nc, VELA_LAMBDA(label c) { sa[c] = sa[c] + fg[c]; });
-            }
-        }
-        const std::vector<scalar> sum = sumA.toHost();
-        const std::vector<scalar> V = volA.toHost();
-        double sv = 0, s = 0, mn = 1e300, mx = -1e300;
-        for (label c = 0; c < nc; ++c) {
-            const double x = sum[static_cast<std::size_t>(c)];
-            s += x * V[static_cast<std::size_t>(c)];
-            sv += V[static_cast<std::size_t>(c)];
-            mn = std::min(mn, x);
-            mx = std::max(mx, x);
-        }
-        const io::Dictionary& sd = io::solverDict(case_.fvSolution(), pb.name);
-        const bool renorm =
-            sd.getOrDefault<bool>("renormalizeAtRestart", false) || sd.getOrDefault<bool>("renormalize", false);
-        if (!renorm && (std::abs(1 - s / sv) >= 1e-5 || std::abs(1 - mx) >= 1e-5 || std::abs(1 - mn) >= 1e-5))
-            throw std::runtime_error("Initial values of the sizeGroups belonging to velocityGroup " + ph.name +
-                                     " must add to unity (set renormalize or renormalizeAtRestart in the " + pb.name +
-                                     " solver dictionary)");
-    }
     const io::Dictionary& sd = io::solverDict(case_.fvSolution(), pb.name);
     if (sd.getOrDefault<bool>("renormalizeAtRestart", false) || sd.getOrDefault<bool>("renormalize", false)) {
         // f *= pos(f), then f /= fSum (cells and the assignable patches).
@@ -216,6 +183,66 @@ void TwoPhaseEulerSolver::initPopulationBalance(int vgi) {
                 parallel_for(sz, VELA_LAMBDA(label k) { fb[s0 + k] = kb[s0 + k]; });
             }
         }
+    }
+    // The size groups must add to one, checked after the start-time
+    // renormalisation: OpenFOAM's velocityGroup divides by the sum taken
+    // before negative values are zeroed, so a renormalised field with
+    // negative entries can still fail this check, and OpenFOAM stops.
+    {
+        Array<scalar> sumA, volA(nc);
+        zeroedArrayS(sumA, nc);
+        {
+            scalar* sa = sumA.data();
+            scalar* va = volA.data();
+            const fv::FvView fvw = ctx.view();
+            parallel_for(nc, VELA_LAMBDA(label c) { va[c] = fvw.m.V[c]; });
+            for (const PopulationBalance::Group& g : pb.groups) {
+                if (g.vg != vgi) continue;
+                const scalar* fg = g.f->internal().data();
+                parallel_for(nc, VELA_LAMBDA(label c) { sa[c] = sa[c] + fg[c]; });
+            }
+        }
+        const std::vector<scalar> sum = sumA.toHost();
+        const std::vector<scalar> V = volA.toHost();
+        double sv = 0, s = 0, mn = 1e300, mx = -1e300;
+        for (label c = 0; c < nc; ++c) {
+            const double x = sum[static_cast<std::size_t>(c)];
+            s += x * V[static_cast<std::size_t>(c)];
+            sv += V[static_cast<std::size_t>(c)];
+            mn = std::min(mn, x);
+            mx = std::max(mx, x);
+        }
+        // OpenFOAM's min/max of the sum field include its boundary values
+        // (the weighted average does not): an inletOutlet outlet whose
+        // inflow faces hold inletValue 0 for every group makes the sum 0
+        // there, so such a restart stops in OpenFOAM too.
+        {
+            std::vector<double> bsum;
+            const fv::volScalarField* first = nullptr;
+            for (const PopulationBalance::Group& g : pb.groups) {
+                if (g.vg != vgi) continue;
+                const std::vector<scalar> fb = g.f->boundary().toHost();
+                if (!first) {
+                    first = g.f.get();
+                    bsum.assign(fb.size(), 0.0);
+                }
+                for (std::size_t k = 0; k < fb.size() && k < bsum.size(); ++k) bsum[k] += fb[k];
+            }
+            if (first)
+                for (label p = 0; p < first->nPatches(); ++p) {
+                    const fv::PatchField<scalar>& pf = first->patchField(p);
+                    if (pf.type() == "empty") continue;
+                    for (label k = 0; k < pf.size(); ++k) {
+                        const double x = bsum[static_cast<std::size_t>(pf.boundaryStart() + k)];
+                        mn = std::min(mn, x);
+                        mx = std::max(mx, x);
+                    }
+                }
+        }
+        if ((std::abs(1 - s / sv) >= 1e-5 || std::abs(1 - mx) >= 1e-5 || std::abs(1 - mn) >= 1e-5))
+            throw std::runtime_error("Initial values of the sizeGroups belonging to velocityGroup " + ph.name +
+                                     " must add to unity (set renormalize or renormalizeAtRestart in the " + pb.name +
+                                     " solver dictionary)");
     }
     zeroedArrayS(vg.dmdt, nc);
     ph.dIate = std::make_unique<fv::volScalarField>(calculated(ctx, "d." + ph.name));

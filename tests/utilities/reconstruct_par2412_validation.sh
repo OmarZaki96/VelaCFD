@@ -9,8 +9,10 @@
 # finite-area mesh and fields), "region" (-region fluid, a uniform/ directory),
 # "regions" (-allRegions over fluid and solid, uniform/ in both places) and
 # "collated" (decomposed with -fileHandler collated: read from processors4/),
-# "coded" ("region" with coded and expression patch fields, see coded())
-# and "regionsNew" ("regions" reconstructed with -allRegions -newTimes
+# "coded" ("region" with coded and expression patch fields, see coded()),
+# "collisions" ("cyclic" with collision records in its cloud), "moved"
+# ("cyclic" with each processor's points at 0.25 moved, see moved()) and
+# "regionsNew" ("regions" reconstructed with -allRegions -newTimes
 # -noFunctionObjects, its
 # processor files as a solver writes them, see solverWritten()):
 # meshed and decomposed (vela, or v2412 for the reference), each
@@ -37,12 +39,54 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/reconstructPar2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="cyclic region regions collated coded regionsNew"
+CASES=${RECONSTRUCT_PAR2412_CASES:-"cyclic region regions collated coded regionsNew collisions moved timeMesh"}
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases"
 mkdir -p "$WORK/control"
 cp -r "$WORK/cases/cyclic" "$WORK/control/cyclic"
 cp -r "$WORK/cases/region" "$WORK/cases/coded"
+# "collisions": "cyclic" whose cloud also has collision records, lists of
+# lists per particle (labelFieldField, vectorFieldField; empty, one and
+# several entries, components written as -0).
+cp -r "$WORK/cases/cyclic" "$WORK/cases/collisions"
+cp -r "$WORK/cases/cyclic" "$WORK/cases/moved"
+# "timeMesh": "cyclic" without its cloud and finite-area mesh, the mesh in
+# 0/polyMesh too (its points stretched in x), as PDRMesh leaves a case: the
+# processors' meshes are only in their 0/polyMesh.
+cp -r "$WORK/cases/cyclic" "$WORK/cases/timeMesh"
+rm -f "$WORK/cases/timeMesh/faMesh"
+cat > "$WORK/cases/timeMesh/post.py" << 'PYEOF'
+import re
+import shutil
+
+shutil.copytree("constant/polyMesh", "0/polyMesh")
+src = open("0/polyMesh/points").read()
+m = re.search(r"\n(\d+)\n\(\n", src)
+n = int(m.group(1))
+lines = src[m.end():].split("\n")
+pts = []
+for line in lines[:n]:
+    x, y, z = (float(v) for v in line.strip("()").split())
+    pts.append("(%.10g %.10g %.10g)" % (1.5 * x, y, z))
+head = src[:m.start()].replace('"constant/polyMesh"', '"0/polyMesh"')
+open("0/polyMesh/points", "w").write(head + "\n%d\n(\n" % n + "\n".join(pts) + "\n" + "\n".join(lines[n:]))
+PYEOF
+cat >> "$WORK/cases/collisions/post.py" << 'PYEOF'
+
+
+def lists(name, cls, item):
+    items = []
+    for i in range(len(parts)):
+        m = (i * 7) % 4
+        e = [item(i, j) for j in range(m)]
+        items.append("%d(%s)" % (m, " ".join(e)))
+    write(name, cls, items)
+
+
+lists("collisionRecordsPairAccessed", "labelFieldField", lambda i, j: str((i + j) % 2))
+lists("collisionRecordsPairData", "vectorFieldField",
+      lambda i, j: "(%s 1.25e-%d %.9g)" % ("-0" if (i + j) % 3 == 0 else "0.5", 3 + j, 0.003 * (i + 1)))
+PYEOF
 cp -r "$WORK/cases/regions" "$WORK/cases/regionsNew"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
@@ -105,6 +149,8 @@ run() {  # case dir, extra shift
         { [ ! -f faMesh ] || "${FAMESH[@]}" > log.makeFaMesh 2>&1; } &&
         "${DECOMPOSE[@]}" "${args[@]}" > log.decomposePar 2>&1) || return 1
     later "$1" "$2"
+    [ "$(basename "$1")" != moved ] || moved "$1"
+    [ "$(basename "$1")" != timeMesh ] || rm -rf "$1"/processor*/0.25/polyMesh
     if [ "$(basename "$1")" = coded ]; then
         coded "$1"
         if [ "${MAKE_REFERENCE:-}" = 1 ]; then
@@ -114,6 +160,7 @@ run() {  # case dir, extra shift
         else
             mkdir -p "$1/dynamicCode/platforms/linux64GccDPInt32Opt/lib"
             : > "$1/dynamicCode/platforms/linux64GccDPInt32Opt/lib/libfrontU_0.so"
+            : > "$1/dynamicCode/platforms/linux64GccDPInt32Opt/lib/libfrontDisp_0.so"
         fi
     fi
     if [ "$(basename "$1")" = regionsNew ]; then
@@ -160,7 +207,29 @@ EOF
     mkdir -p "$1/0.5"
 }
 
-# "coded": U's front patch a codedFixedValue, T's bottom patch a
+# "moved": every processor's points at 0.25 (polyMesh/points) its constant
+# ones stretched in y and shifted in z, as a moving mesh writes them: the
+# complete points are reconstructed and the cloud's positions are those in
+# the moved mesh (its barycentric coordinates as they are).
+moved() {  # case dir
+    python3 - "$1"/processor[0-9]* << 'EOF'
+import os, re, sys
+for d in sys.argv[1:]:
+    src = open(d + "/constant/polyMesh/points").read()
+    m = re.search(r"\n(\d+)\n\(\n", src)
+    n = int(m.group(1))
+    lines = src[m.end():].split("\n")
+    pts = []
+    for line in lines[:n]:
+        x, y, z = (float(v) for v in line.strip("()").split())
+        pts.append("(%r %r %r)" % (x, y * 1.03125, z + 0.0625))
+    head = src[:m.start()].replace('location    "constant/polyMesh";', 'location    "0.25/polyMesh";')
+    os.makedirs(d + "/0.25/polyMesh", exist_ok=True)
+    open(d + "/0.25/polyMesh/points", "w").write(head + "\n%d\n(\n" % n + "\n".join(pts) + "\n" + "\n".join(lines[n:]))
+EOF
+}
+
+# "coded": U's and pointDisplacement's front patches a codedFixedValue, T's bottom patch a
 # uniformFixedValue of an expression PatchFunction1, in every processor's
 # 0.25/fluid.
 coded() {  # case dir
@@ -179,6 +248,18 @@ for d in sys.argv[1:]:
                "            type            expression;\n            variables       ( \"a = 300\" );\n"
                "            expression      #{ a + 10 #};\n        }\n", t)
     open(d + "/T", "w").write(t)
+    # A point field with a codedFixedValue patch (the XiDyMFoam
+    # oscillatingCylinder form).
+    pv = ("FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       pointVectorField;\n"
+          "    object      pointDisplacement;\n}\n\ndimensions      [0 1 0 0 0 0 0];\n\n"
+          "internalField   uniform (0 0 0);\n\nboundaryField\n{\n"
+          "    \"(left|right)\"\n    {\n        type            cyclic;\n    }\n"
+          "    \"(bottom|top|back)\"\n    {\n        type            fixedValue;\n        value           uniform (0 0 0);\n    }\n"
+          "    front\n    {\n        type            codedFixedValue;\n        value           uniform (0 0.001 0);\n"
+          "        name            frontDisp;\n        code            #{\n"
+          "            operator==(vector(0, 0.001, 0));\n        #};\n    }\n"
+          "    \"procBoundary.*\"\n    {\n        type            processor;\n    }\n}\n")
+    open(d + "/pointDisplacement", "w").write(pv)
 EOF
 }
 
@@ -194,9 +275,9 @@ logBody() {  # case dir
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v reconstructPar >/dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
-    rm -rf "${REF:?}"
     for c in $CASES; do
         d="$WORK/cases/$c"
+        rm -rf "${REF:?}/$c"
         mkdir -p "$REF/$c"
         run "$d" 0 || { echo "OpenFOAM failed for $c"; tail -5 "$d"/log.*; exit 1; }
         logBody "$d" | gzip -9n > "$REF/$c/log.gz"

@@ -225,6 +225,14 @@ cat >> "$v/system/fvConstraints" <<EOF
 fixedTemperature { type fixedTemperature; cellZone porosity; mode uniform; temperature 350; }
 porosityTurbulence { type fixedValue; cellZone porosity; fieldValues { k 1; epsilon 150; } }
 EOF
+# OpenFOAM 13 refuses SIMPLE/pMinFactor and pMaxFactor: the same limits go
+# in fvConstraints as limitPressure minFactor/maxFactor.
+pmin=$(sed -n 's/^ *pMinFactor  *\([^;]*\);.*/\1/p' "$v/system/fvSolution")
+pmax=$(sed -n 's/^ *pMaxFactor  *\([^;]*\);.*/\1/p' "$v/system/fvSolution")
+if [ -n "$pmin$pmax" ]; then
+    sed -i '/^ *p\(Min\|Max\)Factor /d' "$v/system/fvSolution"
+    echo "limitp { type limitPressure; ${pmin:+minFactor $pmin;} ${pmax:+maxFactor $pmax;} }" >> "$v/system/fvConstraints"
+fi
 cp -r "$v" "${v}_control"
 sed -i 's/temperature 350;/temperature 351;/' "${v}_control/system/fvConstraints"
 

@@ -42,12 +42,12 @@ export VELA_SOLVER_SELECTION=exact
 
 # The v2412 banner makes Vela read the case in the v2412 dialect.
 hdr() {
-    printf '/*---*\\\n| Version:  v2412 |\n\\*---*/\n'
+    printf '/*---*\\\n| Version:  %s |\n\\*---*/\n' "${VER:-v2412}"
     printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
 }
 
-makeCase() {  # <dir> <kabs>
-local c=$1 k=$2
+makeCase() {  # <dir> <kabs> [more speciesSorption entries]
+local c=$1 k=$2 more=${3:-}
 rm -rf "$c"; mkdir -p "$c/system" "$c/constant" "$c/0"
 { hdr dictionary blockMeshDict; cat <<'X'
 convertToMeters 1;
@@ -124,7 +124,7 @@ X
   } > $c/0/$1; }
 fld p volScalarField "[1 -1 -2 0 0 0 0]" "uniform 1e5" "type zeroGradient;" "type fixedValue; value uniform 1e5;"
 fld N2 volScalarField "[0 0 0 0 0 0 0]" "uniform 0.7" "type zeroGradient;" "type zeroGradient;"
-fld CH4 volScalarField "[0 0 0 0 0 0 0]" "uniform 0.3" "type speciesSorption; equilibriumModel Langmuir; kinematicModel PseudoFirstOrder; kabs $k; kl 0.01; max 0.1; thickness uniform 1e-3; rhoS 2000; value uniform 0.3;" "type zeroGradient;"
+fld CH4 volScalarField "[0 0 0 0 0 0 0]" "uniform 0.3" "type speciesSorption; equilibriumModel Langmuir; kinematicModel PseudoFirstOrder; kabs $k; kl 0.01; max 0.1; thickness uniform 1e-3; rhoS 2000; $more value uniform 0.3;" "type zeroGradient;"
 fld T volScalarField "[0 0 0 1 0 0 0]" "uniform 300" "type enthalpySorption; enthalpyModel calculated; enthalpyTable { type table; values ((0 0) (1e-2 1e4) (4e-2 2e4)); } species CH4; includeHs true; Hvap 1e6; value uniform 300;" "type zeroGradient;"
 { hdr volVectorField U; cat <<'X'
 dimensions [0 1 -1 0 0 0 0];
@@ -226,6 +226,27 @@ if runCase "$ctl"; then
     fi
 else
     fail=1
+fi
+# OpenFOAM v2606 allowDesorption false: the ground starts above its
+# equilibrium (mass 0.5), so it would desorb; v2606 keeps the rate at zero.
+# Against stored v2606 results (CH4, N2, T and p: the flow is then only
+# round-off, ~1e-10 m/s); must-fail control: allowDesorption true.
+REF26="$HERE/data/v2412Sorption/v2606NoDesorption"
+c26=$WORK/v2606
+VER=v2606 makeCase "$c26" 1 "mass uniform 0.5; allowDesorption false;"
+if runCase "$c26" -strict; then
+    echo "== v2606 allowDesorption false"
+    # shellcheck disable=SC2086
+    python3 "$FIELDS" "$c26/$END" "$REF26/$END" "$TOL" CH4 N2 T p || fail=1
+else
+    fail=1
+fi
+c26c=$WORK/v2606control
+VER=v2606 makeCase "$c26c" 1 "mass uniform 0.5; allowDesorption true;"
+if runCase "$c26c" && ! python3 "$FIELDS" "$c26c/$END" "$REF26/$END" "$TOL" CH4 N2 T p > "$c26c/compare.log" 2>&1; then
+    echo "must-fail control (allowDesorption true): FAIL as required"
+else
+    echo "must-fail control (allowDesorption true) PASSED or did not run"; fail=1
 fi
 if [ $fail = 0 ]; then
     echo "v2412 sorption validation: PASS"

@@ -5,6 +5,7 @@
 // documentation and checked against it (tests/solvers/expr_bc_validation.sh).
 // The expressions are those of the setExprFields/setExprBoundaryFields
 // utilities (src/utilities/vol_expr), with the run's fields known by name.
+#include "vela/core/distributed.hpp"
 #include "vela/fv/expr_patch_fields.hpp"
 
 #include <cctype>
@@ -192,17 +193,23 @@ std::vector<double> PatchEvaluator<T>::operator()(const std::string& text, const
     const PolyMesh* pm = ctx.registry().polyMesh();
     if (!pm) io::refuse("boundary conditions", where + " in this solver (no mesh for the expressions)");
     const MeshGeometry& g = ctx.mesh().hostGeometry();
+    // FvMesh numbering (hostGeometry and ctx.patches() starts are shifted by
+    // the coupled faces; pm's are not).
+    std::vector<label> starts;
+    for (const Patch& p : ctx.patches()) starts.push_back(p.start);
     if (faceCentres_.empty()) {
-        for (const Patch& p : pm->patches) {
+        for (std::size_t pi = 0; pi < pm->patches.size(); ++pi) {
+            const Patch& p = pm->patches[pi];
             std::vector<double> c;
             if (p.type != "empty")
-                for (label i = 0; i < p.size; ++i) put(c, g.faceCentres[static_cast<std::size_t>(p.start + i)]);
+                for (label i = 0; i < p.size; ++i) put(c, g.faceCentres[static_cast<std::size_t>(starts[pi] + i)]);
             faceCentres_.push_back(std::move(c));
         }
     }
     ex::VolContext ec;
     ec.mesh = pm;
     ec.geom = &g;
+    ec.geomPatchStarts = &starts;
     ec.time = ctx.registry().time();
     ec.faceCentres = &faceCentres_;
     ec.tool = "expression boundary condition";
@@ -267,7 +274,9 @@ void ExprPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
     constexpr ex::Kind want = std::is_same_v<T, Vec3> ? ex::Kind::vector : ex::Kind::scalar;
     const auto evaluate = [&](const std::string& text, ex::Kind kind) { return eval(text, impl_->variables, kind); };
     const auto toT = [&](const std::vector<double>& c) { return toValues<T>(c, n); };
-    if (n == 0) return;
+    // Decomposed runs: every process evaluates, also with no faces here,
+    // because sum/average/weightAverage/remote variables reduce over all.
+    if (n == 0 && !dist::active()) return;
     if (impl_->valueExpr.empty())
         fillArray(this->refValue(), n, T{});
     else
@@ -356,7 +365,7 @@ template <class T>
 void UniformMixedPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
     const FvContext& ctx = this->ctx_;
     const label n = this->size_;
-    if (n == 0) return;
+    if (n == 0 && !dist::active()) return;  // expressions reduce over every process
     const std::string where = "patch " + ctx.patches()[this->patchi_].name + ": uniformMixed";
     const PatchEvaluator<T> eval(ctx, this->patchi_, impl_->fieldName, args, impl_->faceCentres, where);
     const scalar t = ctx.registry().time();
@@ -508,11 +517,14 @@ std::vector<T> PatchExpression<T>::evaluate(const PatchUpdateArgs& args, const P
     const PolyMesh* pm = ctx.registry().polyMesh();
     if (!pm) io::refuse("PatchFunction1", m.where + " in this solver (no mesh for the expression)");
     const MeshGeometry& g = ctx.mesh().hostGeometry();
+    std::vector<label> starts;  // FvMesh numbering, as hostGeometry
+    for (const Patch& p : ctx.patches()) starts.push_back(p.start);
     if (m.faceCentres.empty()) {
-        for (const Patch& p : pm->patches) {
+        for (std::size_t pi = 0; pi < pm->patches.size(); ++pi) {
+            const Patch& p = pm->patches[pi];
             std::vector<double> c;
             if (p.type != "empty")
-                for (label i = 0; i < p.size; ++i) put(c, g.faceCentres[static_cast<std::size_t>(p.start + i)]);
+                for (label i = 0; i < p.size; ++i) put(c, g.faceCentres[static_cast<std::size_t>(starts[pi] + i)]);
             m.faceCentres.push_back(std::move(c));
         }
     }
@@ -522,6 +534,7 @@ std::vector<T> PatchExpression<T>::evaluate(const PatchUpdateArgs& args, const P
     ec.geom = &g;
     ec.time = r.time();
     ec.faceCentres = &m.faceCentres;
+    ec.geomPatchStarts = &starts;
     ec.tool = "PatchFunction1 expression";
     ec.patch = static_cast<int>(m.patchi);
     ec.remoteVariables = true;

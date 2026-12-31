@@ -28,6 +28,8 @@
 #            foamUnMergeCase gives back the variant's own files.
 #   runTutorials foamRunTutorials on a directory with a case without an
 #            Allrun (blockMesh, then the application).
+#   remove0  remove0DirFields (v2606 tutorials) on 0/<region> and the
+#            processor directories, other fields and regions kept.
 #
 # Must-fail control: the cavity comparison with cavityHighRe's
 # viscosity changed after the run.
@@ -203,5 +205,16 @@ velaEnv "$r" foamRunTutorials > "$r/out" 2>&1 || { echo "  foamRunTutorials fail
 [ -f "$r/one/log.blockMesh" ] && [ -f "$r/one/log.icoFoam" ] && [ -d "$r/one/0.5" ] || { echo "  case not run"; fail=1; }
 velaEnv "$r" foamCleanTutorials > /dev/null 2>&1
 [ ! -e "$r/one/log.icoFoam" ] && [ ! -d "$r/one/0.5" ] && [ ! -d "$r/one/constant/polyMesh" ] || { echo "  foamCleanTutorials left results"; fail=1; }
+
+# ---------------------------------------------------------------------------
+echo "== remove0: remove0DirFields"
+z="$WORK/remove0"
+rm -rf "$z"
+for d in 0/solid processor0/0/solid processor1/0/solid 0/fluid; do mkdir -p "$z/$d" && touch "$z/$d/T" "$z/$d/U" "$z/$d/p"; done
+printf '. "$WM_PROJECT_DIR/bin/tools/RunFunctions"\nremove0DirFields -region solid -- "U p"\n' > "$z/run.sh"
+velaEnv "$z" bash ./run.sh > "$z/out" 2>&1 || { echo "  remove0DirFields failed"; cat "$z/out"; fail=1; }
+left=$(cd "$z" && find . -type f -path '*/0/*' | sort | tr '\n' ' ')
+[ "$left" = "./0/fluid/T ./0/fluid/U ./0/fluid/p ./0/solid/T ./processor0/0/solid/T ./processor1/0/solid/T " ] ||
+    { echo "  remove0DirFields left: $left"; fail=1; }
 
 [ $fail = 0 ] && echo "openfoam_env_validation: PASS" || { echo "openfoam_env_validation: FAIL"; exit 1; }

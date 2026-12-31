@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/mesh/poly_mesh.hpp"
 
+#include <cmath>
+#include <cstdio>
 #include <stdexcept>
+#include <vector>
 #include <string>
 
 namespace vela {
@@ -10,6 +13,59 @@ namespace vela {
 namespace {
 [[noreturn]] void fail(const std::string& msg) { throw std::runtime_error("PolyMesh::validate: " + msg); }
 }  // namespace
+
+void PolyMesh::checkSymmetryPlanes(bool areaWeighted) const {
+    // A face's area vector as OpenFOAM's face::areaNormal sums it: the
+    // triangles from each edge to the point average.
+    const auto areaVector = [&](label f) {
+        const label* v = face(f);
+        const label n = faceSize(f);
+        const auto tri = [](const Vec3& a, const Vec3& b, const Vec3& c) { return scalar(0.5) * cross(b - a, c - a); };
+        if (n == 3) return tri(points[v[0]], points[v[1]], points[v[2]]);
+        Vec3 c{};
+        for (label k = 0; k < n; ++k) c += points[v[k]];
+        c /= scalar(n);
+        Vec3 a{};
+        for (label k = 0; k < n; ++k) a += tri(points[v[k]], points[v[(k + 1) % n]], c);
+        return a;
+    };
+    const auto fmt = [](const Vec3& v) {
+        char b[96];
+        std::snprintf(b, sizeof b, "(%g %g %g)", double(v.x), double(v.y), double(v.z));
+        return std::string(b);
+    };
+    for (const Patch& p : patches) {
+        if (p.type != "symmetryPlane" || p.size == 0) continue;
+        std::vector<Vec3> unit(static_cast<std::size_t>(p.size));
+        Vec3 sumUnit{}, sumArea{};
+        for (label i = 0; i < p.size; ++i) {
+            const Vec3 a = areaVector(p.start + i);
+            const double m = std::sqrt(double(dot(a, a)));
+            unit[static_cast<std::size_t>(i)] = m > 1e-150 ? a / scalar(m) : Vec3{};
+            sumUnit += unit[static_cast<std::size_t>(i)];
+            sumArea += a;
+        }
+        Vec3 n = sumUnit / scalar(p.size);
+        if (areaWeighted) {
+            const double m = std::sqrt(double(dot(sumArea, sumArea)));
+            n = m > 1e-150 ? sumArea / scalar(m) : Vec3{};
+        }
+        for (label i = 0; i < p.size; ++i) {
+            const Vec3& u = unit[static_cast<std::size_t>(i)];
+            if (areaWeighted && u.x == 0 && u.y == 0 && u.z == 0) continue;
+            const Vec3 d = n - u;
+            if (double(dot(d, d)) <= 1e-15) continue;
+            const label f = p.start + i;
+            Vec3 c{};
+            for (label k = 0; k < faceSize(f); ++k) c += points[face(f)[k]];
+            c /= scalar(faceSize(f));
+            throw std::runtime_error("Symmetry plane '" + p.name + "' is not planar: the face at " + fmt(c) +
+                                     " has the normal " + fmt(u) + ", the patch's mean normal is " + fmt(n) +
+                                     ". Split the patch into planar parts or use the symmetry patch type "
+                                     "(OpenFOAM stops here too).");
+        }
+    }
+}
 
 void PolyMesh::validate() const {
     const label nF = nFaces();
