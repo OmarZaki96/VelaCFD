@@ -1,1 +1,0 @@
-- `snappyHexMesh` (v2412 and later) refines for curvature by radius as well as by angle when any surface has a `curvatureLevel`. Two surface hits whose radius of curvature is below the cell size now mark the cell, as OpenFOAM's `highCurvature` does. Before, only the angle test ran, so too few cells were refined (and none at `resolveFeatureAngle 180`).

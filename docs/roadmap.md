@@ -126,7 +126,15 @@ processor and refinement per processor. The full list, and the known issues
 that 0.12.1 fixes, are in
 [CHANGELOG.md](../CHANGELOG.md#0120---2026-12-30).
 
-## Where things stand (0.12)
+## 0.12.1: the 0.12.0 known issues (released 2026-12-31)
+
+Fixes for the silent wrong results listed as 0.12.0's known issues, and
+more found by the tutorial and settings sweeps: about 180 entries. The
+known issues that wait for 0.13 are in
+[install.md](install.md#known-issues-in-0121), and the full list of fixes in
+[CHANGELOG.md](../CHANGELOG.md#0121---2026-12-31).
+
+## Where things stand (0.12.1)
 
 - **OpenFOAM v1912:** `vela` runs all 103 solver applications and 157 of
   the 158 utilities (`surfaceBooleanFeatures` is the one left). 345 of 393

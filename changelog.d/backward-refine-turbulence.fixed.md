@@ -1,1 +1,0 @@
-- Adaptive refinement with a backward ddt now keeps the old levels of the turbulence fields (k, epsilon, ...) too when the mesh changes: they ran a first-order step there (k about 4% off).

@@ -1,1 +1,0 @@
-- Contact angles with `limit alpha` (v1912, v2412 and OpenFOAM 13/14 VoF): a restart no longer clips the face values the condition is read with. OpenFOAM leaves them unclipped until the next evaluation, so the first restarted step was 1e-4 off without a warning.

@@ -1,1 +1,0 @@
-- OpenFOAM 13/14 `tractionDisplacement` reads `pressure` as a Function1 of time (for example a `table`), uniform over the patch, and reads back the dictionary form OpenFOAM writes; both were refused, so restarting any OpenFOAM 13 solidDisplacement case stopped.

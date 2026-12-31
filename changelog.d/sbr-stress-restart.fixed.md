@@ -1,1 +1,0 @@
-- `displacementSBRStress` mesh motion restarts as OpenFOAM v1912 and 13 do: the cellMotion patches of `cellDisplacement` start from the values written at the restart time, which the first step's explicit gradient sees (Vela started them at zero). OpenFOAM 13 SnakeRiverCanyon (moveDynamicMesh) restarted with its mesh up to 39 m off after one step.

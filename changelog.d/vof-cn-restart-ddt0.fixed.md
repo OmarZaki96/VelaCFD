@@ -1,1 +1,0 @@
-- multiphaseInterFoam, interIsoFoam and the other VOF solvers that keep their own field output write the Crank-Nicolson state `ddt0(rho,U)` at write times, and multiphaseInterFoam reads it back on a restart, as OpenFOAM does. A restart with a Crank-Nicolson `ddt(rho,U)` used to start the scheme again, with different results and no warning.

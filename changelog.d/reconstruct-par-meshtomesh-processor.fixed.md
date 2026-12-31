@@ -1,1 +1,0 @@
-- `vela reconstructPar` reassembles decomposed runs whose processor meshes were swapped by the OpenFOAM 13/14 `meshToMesh` topology changer: such time meshes carry no `boundaryProcAddressing` (OpenFOAM 13 writes none either), and reconstruction used to stop on the missing file.

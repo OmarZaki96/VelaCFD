@@ -1,5 +1,0 @@
-- OpenFOAM 13 cases: `createBaffles` no longer rewrites the fields when its dictionary uses the `master`/`slave` spelling (OpenFOAM 13 leaves them alone unless `fields yes`), so baffle entries written in `0/` stay.
-- OpenFOAM 13 cases: `pRefPoint` on a cell face now picks the cell OpenFOAM 13 picks (point-in-cell test), so the pressure level matches.
-- OpenFOAM 13 `incompressibleFluid` with MRF zones keeps the face velocity `Uf` as OpenFOAM 13 does (and reads and writes `Uf`, `Uf_0`): with a backward time scheme results differed from the second step.
-- A decomposed run with MRF zones no longer stops on restart with "cannot find file ./<time>/U".
-- `pMin`/`pMax`/`pMinFactor`/`pMaxFactor`/`rhoMin`/`rhoMax` in `fvSolution` of an OpenFOAM 13 case now stop with a pointer to `system/fvConstraints`, as OpenFOAM 13 does, instead of being used silently.

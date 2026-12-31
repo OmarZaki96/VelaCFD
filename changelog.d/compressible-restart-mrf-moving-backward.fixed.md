@@ -1,0 +1,2 @@
+- OpenFOAM 13 `fluid` and `incompressibleVoF` with MRF zones also restart from the `_0` level of the written face momentum with backward, Euler included.
+- Backward time stepping in OpenFOAM 13 `fluid` with MRF zones or a moving mesh, and in v2412 `rhoPimpleFoam` on a moving mesh (before refused); matches OpenFOAM straight through, after a restart and decomposed.

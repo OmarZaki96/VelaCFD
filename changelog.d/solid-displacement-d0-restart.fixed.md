@@ -1,1 +1,0 @@
-- Transient `solidDisplacementFoam` and OpenFOAM 13/14 `solidDisplacement` restarts (d2dt2 Euler) keep the velocity: `D_0` is written once D has an old-old level and read back at a restart, as OpenFOAM does. Vela wrote no `D_0` and started both old levels from D, so a restarted run was silently wrong (v1912 plateHole 42% off after four steps).

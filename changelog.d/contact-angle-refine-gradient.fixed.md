@@ -1,1 +1,0 @@
-- interFoam-family solvers with adaptive refinement keep a contact-angle wall's mapped gradient after each refinement, as OpenFOAM does. The solver rebuilt on the refined mesh recomputed it, so velocities near the contact line were up to 1e-2 off after one step with no warning (v1912 and v2412 cases).

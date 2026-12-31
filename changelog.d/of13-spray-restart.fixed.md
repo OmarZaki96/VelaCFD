@@ -1,1 +1,0 @@
-- OpenFOAM 13/14 spray clouds restart from OpenFOAM's own output: VelaCFD asked for a `user` parcel field that OpenFOAM 13/14's SprayParcel does not have, and stopped. VelaCFD no longer writes that field for those cases, and it now writes OpenFOAM 13/14's `injector` value on new parcels (the injection model's index, where it wrote 1).

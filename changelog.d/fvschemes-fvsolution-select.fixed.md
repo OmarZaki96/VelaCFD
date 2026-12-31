@@ -1,1 +1,0 @@
-- `select <name>;` in `fvSchemes` and `fvSolution` (OpenFOAM v1912, v2412 and 13) now uses the named sub-dictionary in place of the file's top level, as OpenFOAM does. Before this, Vela ignored `select` and silently used the top-level schemes and solver settings (pitzDaily: k up to 98% off). OpenFOAM 14 dropped the keyword, and its cases keep reading the top level.

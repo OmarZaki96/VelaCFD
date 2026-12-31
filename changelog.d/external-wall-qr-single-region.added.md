@@ -1,1 +1,0 @@
-- `externalWallHeatFluxTemperature` with `qr` now runs in single-region OpenFOAM v2412/v2606 cases (buoyantSimpleFoam, buoyantPimpleFoam with P1 or fvDOM radiation). Before, Vela refused it outside multi-region cases. `qrRelaxation` and the written `qrPrevious` are followed, so restarts match too.

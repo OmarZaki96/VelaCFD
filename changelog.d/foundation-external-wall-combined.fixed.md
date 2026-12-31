@@ -1,1 +1,0 @@
-- OpenFOAM 13/14 `externalTemperature` on a single-region fluid now combines `h`/`Ta` with `q` and `Q` as OpenFOAM does (flux Q/area + q, transfer coefficient h). VelaCFD 0.11 picked one of them and silently dropped `h` when `q` or `Q` was also given (wall T 10-20% off). Multi-region cases were not affected.
