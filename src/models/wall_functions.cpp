@@ -1728,8 +1728,8 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
         if (cellInfo[c].valid()) d.cells[c] = std::sqrt(cellInfo[c].distSqr);
     // The wall normal travels with the nearest wall face (WallLocationData
     // of the face wave): the cells it reached take that face's unit normal.
-    if (d.normals.size() == static_cast<std::size_t>(nC))
-        for (label c = 0; c < nC; ++c)
+    if (d.normals.size() == static_cast<std::size_t>(nC)) {
+        for (label c = 0; c < nC; ++c) {
             if (cellInfo[c].valid() && cellInfo[c].wall < nF) {
                 const Vec3& a = geom.faceAreas[static_cast<std::size_t>(cellInfo[c].wall)];
                 d.normals[c] = a / mag(a);
@@ -1737,6 +1737,8 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
                 const Vec3& a = remote[static_cast<std::size_t>(cellInfo[c].wall - nT)].area;
                 d.normals[c] = a / mag(a);
             }
+        }
+    }
     if (wallData && d.data.size() == static_cast<std::size_t>(nC))
         for (label c = 0; c < nC; ++c)
             if (cellInfo[c].valid() && cellInfo[c].wall < nF)
