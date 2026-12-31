@@ -1782,12 +1782,10 @@ void IncompressibleSolver::readCrankNicolsonRestart() {
         c.resize(static_cast<std::size_t>(ctx_->nCellsWithGhosts()), Vec3{});
         cnCorrU_.assign(c);
         if (ctx_->nGhosts() > 0) ctx_->fillGhosts(cnCorrU_.data());
-        // ESI, rebuilt after a refinement step: the processor faces keep the
-        // mapped values (OpenFOAM never evaluates the DDt0 field's processor
-        // patches: a merged cell across shows its children's values).
-        // Read on a restart they are the written ones, except in v2412, which
-        // evaluates processor patches as it reads a field.
-        if (ctx_->nGhosts() > 0 && (!io::v2412Dialect() || resuming_)) {
+        // Processor faces keep the values of the file: OpenFOAM never
+        // evaluates the DDt0 field's processor patches (after a refinement
+        // step a merged cell across shows its children's values).
+        if (ctx_->nGhosts() > 0) {
             std::vector<Vec3> g = cnCorrU_.toHost();
             const auto& ghostStart = ctx_->mesh().couplings().patchGhostStart;
             const label nInt = ctx_->nInternalFaces();
