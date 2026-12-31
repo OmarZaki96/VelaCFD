@@ -537,7 +537,10 @@ summed over the cyclic copies of each point first (the points matched
 face by face across every cyclic pair, so an edge of a box periodic in
 two directions joins its four copies), as `globalMeshData::syncPointData`
 does, then over processors, the processorCyclic copies included.
-Rotational cyclics are refused with `dual` averaging. Note that a
+On rotational cyclics the vector averages of a point's copies are turned
+into each copy's frame (`syncPointData` with `mapDistribute::transform`);
+rotational cyclics split between processors (`processorCyclic`) are
+refused with `dual` averaging. Note that a
 decomposed MPPIC run drifts from its serial one within a few steps in
 OpenFOAM too (the relaxation damping amplifies round-off in the velocity
 variance of parcels injected with one velocity), so the gate compares a

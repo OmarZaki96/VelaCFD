@@ -253,10 +253,9 @@ void MPPIC::buildCyclicGroups() {
         const Patch& n = m.patches[ni];
         bool identity = true;
         const Tensor F = cyclicForwardTransform(m, mesh_.geometry(), p, n, identity);
-        // Rotational cyclics turn the dual averages of vectors: not checked
-        // against OpenFOAM yet.
-        if (!identity)
-            refuse("patches", "MPPIC parcels on rotational cyclic patch " + p.name + " are not supported yet");
+        // Rotational cyclics: vector averages are turned into each copy's
+        // frame (syncPointData with mapDistribute::transform).
+        (void)identity;
         for (label i = 0; i < p.size; ++i) {
             const label fa = p.start + i, fb = n.start + i;
             const label na = m.faceSize(fa);

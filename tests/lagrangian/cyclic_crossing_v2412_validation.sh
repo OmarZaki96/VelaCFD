@@ -59,6 +59,14 @@
 #     1e-11 from the serial one; without the sum across processorCyclic
 #     it is 1e-4 off.
 #   * mppicDefault: averagingMethod left out (v2106 and later: basic).
+# - mppicsector: MPPICFoam in the 60-degree sector (rotational cyclics),
+#   explicit packing and relaxation damping with dual averaging, 45 parcels
+#   next to both cyclics in the swirl: the vector averages of a point's
+#   cyclic copies are turned into each copy's frame (syncPointData with
+#   mapDistribute::transform; without the turn the parcels are 3 m/s off).
+#   * mppicSector: serial, stopped at 0.01 and restarted to 0.02.
+#   * mppicSectorSplit: 2 processors along the axis (the cyclics stay whole
+#     on each processor, their points shared), restarted at 0.01.
 # - collide: icoUncoupledKinematicParcelFoam, the channel with 13 parcels
 #   of 3 cm (pairCollision, pairSpringSliderDashpot,
 #   wallLocalSpringSliderDashpot) from two injectors moving towards each
@@ -205,6 +213,15 @@ collideSplit() {  # collideSplit <name> <n>
     sed -i "s/n (2 1 1);/n ($2);/" "$c/system/decomposeParDict"
     mesh "$c"; decompose "$c"; endAt "$c" 0.05; run "$c" log.run1 par; endAt "$c" 0.1; run "$c" log.run2 par
 }
+mppicSector() {
+    local c; c=$(fresh mppicSector mppicsector)
+    mesh "$c"; endAt "$c" 0.01; run "$c" log.run1; endAt "$c" 0.02; run "$c" log.run2
+}
+mppicSectorSplit() {
+    local c; c=$(fresh mppicSectorSplit mppicsector)
+    sed -i 's/n (2 1 1);/n (1 1 2);/' "$c/system/decomposeParDict"
+    mesh "$c"; decompose "$c"; endAt "$c" 0.01; run "$c" log.run1 par; endAt "$c" 0.02; run "$c" log.run2 par
+}
 mppicDefault() {
     local c; c=$(fresh mppicDefault mppic)
     sed -i '/averagingMethod dual;/d' "$c/constant/kinematicCloudProperties"
@@ -265,6 +282,15 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
         done
     done
     store "$WORK/mppicDefault/mppic/0.1" "mppicDefault/0.1"
+    mppicSector; mppicSectorSplit
+    for t in 0.01 0.02; do
+        store "$WORK/mppicSector/mppicsector/$t" "mppicSector/$t"
+        for p in 0 1; do store "$WORK/mppicSectorSplit/mppicsector/processor$p/$t" "mppicSectorSplit/processor$p/$t"; done
+    done
+    for f in U.air p; do
+        python3 -c 'import re, sys; print(re.sub(r"(?<![\w.])[-+]?\d+\.\d+(?:[eE][-+]?\d+)?", lambda m: "%.13g" % float(m.group(0)), open(sys.argv[1]).read()), end="")' \
+            "$WORK/mppicSector/mppicsector/0.02/$f" | gzip -9n > "$REF/mppicSector/0.02/$f.gz"
+    done
     echo "reference written to $REF"
     exit 0
 fi
@@ -432,6 +458,20 @@ echo "== MPPICFoam channel, averagingMethod left out (basic)"
 mppicDefault
 check "  t = 0.1 parcels" "$WORK/mppicDefault/mppic/0.1" "$REF/mppicDefault/0.1"
 for f in U.air p; do check "  t = 0.1 $f" "$WORK/mppicDefault/mppic/0.1/$f" "$REF/mppicDefault/0.1/$f" field; done
+
+echo "== MPPICFoam sector, rotational cyclics, explicit packing and damping, restarted at 0.01"
+mppicSector
+for t in 0.01 0.02; do check "  t = $t parcels" "$WORK/mppicSector/mppicsector/$t" "$REF/mppicSector/$t"; done
+for f in U.air p; do check "  t = 0.02 $f" "$WORK/mppicSector/mppicsector/0.02/$f" "$REF/mppicSector/0.02/$f" field; done
+if command -v mpirun > /dev/null; then
+    echo "== MPPICFoam sector, 2 processors along the axis, restarted at 0.01"
+    mppicSectorSplit
+    for t in 0.01 0.02; do
+        for p in 0 1; do
+            check "  t = $t processor$p" "$WORK/mppicSectorSplit/mppicsector/processor$p/$t" "$REF/mppicSectorSplit/processor$p/$t"
+        done
+    done
+fi
 
 echo "== must-fail control: cell interpolation against the cellPoint reference"
 channelCell
