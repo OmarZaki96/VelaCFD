@@ -1,0 +1,1 @@
+- snappyHexMesh no longer counts a surface patch of a constraint type (such as `empty`) as a meshed patch, as in OpenFOAM: no extra problem-cell baffles next to it, and the neighbour levels and nearest-patch walks leave it out.

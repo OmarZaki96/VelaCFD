@@ -1,0 +1,1 @@
+- snappyHexMesh with `writeCompression on` no longer replaces the cellZones, faceZones and pointZones it writes with empty lists, and the per-processor copies of a decomposed run keep the compressed zone and surfaceIndex files.

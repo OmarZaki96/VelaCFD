@@ -19,7 +19,10 @@
 # iterations), distance (the sphere region in distance bands),
 # analyticSnap, and ballZoneLayers (wall layers next to a sphere's internal
 # faceZone: OpenFOAM 13's zone baffle pairs in the layer shrinker and its
-# layer thickness reordering after the merge). restore14 is an OpenFOAM 14
+# layer thickness reordering after the merge), minVolScaled (analyticSnap
+# with minVol 1e-4: OpenFOAM 13 scales it by the cube of the mesh's
+# smallest bounding-box span; with VELA_QUALITY_ABSOLUTE_MINVOL=1 it must
+# FAIL). restore14 is an OpenFOAM 14
 # case referenced with OpenFOAM 14 (MAKE_REFERENCE=14).
 #
 # After blockMesh and snappyHexMesh the mesh (constant/polyMesh) and 0/
@@ -48,7 +51,7 @@ logBody() {  # log -> the log from "Create time" on, timings and the work dir bl
     sed -n '/^Create time/,$p' "$1" | sed -E 's/= [0-9.e+-]+ s/= T s/' | sed "s|$WORK/|WORK/|g"
 }
 
-CASES="surface analytic surfaceSnap surfaceImplicit symmetrySnap distance analyticSnap surfaceLayers analyticLayers span tangent zones baffles boundaryPlate zonedLayers sideZoneLayers polyBackground ballZoneLayers"
+CASES="surface analytic surfaceSnap surfaceImplicit symmetrySnap distance analyticSnap surfaceLayers analyticLayers span tangent zones baffles boundaryPlate zonedLayers sideZoneLayers polyBackground ballZoneLayers minVolScaled"
 steps() {  # cases dir, out dir
     local d=$1 o=$2 c
     mkdir -p "$o"
@@ -62,7 +65,8 @@ steps() {  # cases dir, out dir
 }
 STEPS="surface surface.log analytic analytic.log surfaceSnap surfaceSnap.log surfaceImplicit surfaceImplicit.log symmetrySnap symmetrySnap.log distance distance.log\
     analyticSnap analyticSnap.log surfaceLayers surfaceLayers.log analyticLayers analyticLayers.log span span.log tangent tangent.log zones zones.log baffles baffles.log boundaryPlate boundaryPlate.log\
-    zonedLayers zonedLayers.log sideZoneLayers sideZoneLayers.log polyBackground polyBackground.log ballZoneLayers ballZoneLayers.log"
+    zonedLayers zonedLayers.log sideZoneLayers sideZoneLayers.log polyBackground polyBackground.log ballZoneLayers ballZoneLayers.log\
+    minVolScaled minVolScaled.log"
 
 rm -rf "$WORK/cases"
 python3 "$HERE/make_snappy13_cases.py" "$WORK/cases"
@@ -121,6 +125,17 @@ if compare "$WORK/out-control" > "$WORK/control.log"; then
     echo "must-fail control PASSED: the comparison cannot see the refinement level"; fail=1
 else
     echo "PASS must-fail control"
+fi
+
+echo "== must-fail control (minVol not scaled)"
+CASES="minVolScaled"
+STEPS="minVolScaled minVolScaled.log"
+rm -rf "$WORK/out-mvcontrol"
+VELA_QUALITY_ABSOLUTE_MINVOL=1 steps "$WORK/cases" "$WORK/out-mvcontrol" > /dev/null 2>&1 || true
+if compare "$WORK/out-mvcontrol" > "$WORK/mvcontrol.log"; then
+    echo "must-fail control PASSED: minVol unscaled matched"; fail=1
+else
+    echo "PASS must-fail control (minVol)"
 fi
 
 if [ "$fail" = 0 ]; then echo "== snappyHexMesh13 validation: PASS"; else echo "== snappyHexMesh13 validation: FAIL"; exit 1; fi

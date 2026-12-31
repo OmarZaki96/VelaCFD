@@ -4523,7 +4523,8 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     }
         // OpenFOAM's blockMesh stops building the mesh on a symmetryPlane
         // patch that is not planar (nothing is written).
-        mesh.checkSymmetryPlanes(io::v2412Dialect());
+        // (The area-weighted normal is v2412's: earlier releases average unit normals.)
+        mesh.checkSymmetryPlanes(!io::foundationDialect() && io::esiSince(2412));
         io::writePolyMesh(mesh, outDir.string(), mwo, &extras, location);
         if (ordered && !of13) {
             // The topology change writes every zone file.

@@ -37,6 +37,10 @@
 # Extruding a patch next to the cyclics (v2412 aborts) must be refused.
 # Must-fail control: the case with one vertex of "cyclic" moved by 0.01
 # must FAIL. MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
+# EXTRUDE_ESI=2212 or 2406 runs the surface steps (v2412's rules hold for
+# them from v2206) with the case's banner set to that release, against
+# tests/utilities/data/extrudeMeshEsi/<release> (MAKE_REFERENCE=1 with that
+# release sourced).
 #
 # Usage: tests/utilities/extrude_mesh2412_validation.sh <build-dir> [work-dir]
 
@@ -49,12 +53,19 @@ WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/extrudeMesh2412"
+ESI=${EXTRUDE_ESI:-}
+case $ESI in
+    "") ;;
+    2212 | 2406) REF="$HERE/data/extrudeMeshEsi/$ESI" ;;
+    *) echo "EXTRUDE_ESI must be 2212 or 2406"; exit 1 ;;
+esac
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 EXTRUDE=("$BUILD/vela" extrudeMesh)
 [ "${MAKE_REFERENCE:-}" = 1 ] && EXTRUDE=(extrudeMesh)
 
 STEPS="normal direction wedge mesh surface source polyArc polySpline zones fzBox fzPlane"
+[ -n "$ESI" ] && STEPS="surface polyArc polySpline"
 
 dictOf() {  # step -> extrudeMeshDict entries
     echo 'FoamFile { version 2.0; format ascii; class dictionary; object extrudeMeshDict; }'
@@ -151,6 +162,15 @@ EOF
     (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1)
     rm -f "$c"/log.*
     dictOf "$3" > "$c/system/extrudeMeshDict"
+    if [ -n "$ESI" ]; then
+        sed -i "s/Version:  v2412/Version:  v$ESI/" "$c"/system/* "$c"/constant/polyMesh/* 2> /dev/null || true
+        printf '%s\n' "/*--------------------------------*- C++ -*----------------------------------*\\" \
+            "| =========                 |                                                 |" \
+            "|  \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |" \
+            "|   \\\\    /   O peration     | Version:  v$ESI                                 |" \
+            "\\*---------------------------------------------------------------------------*/" \
+            | cat - "$c/system/extrudeMeshDict" > "$c/system/emd" && mv "$c/system/emd" "$c/system/extrudeMeshDict"
+    fi
     if [ "$3" = source ]; then
         # The source case in a sub-directory, at writePrecision 12 (the
         # log then follows it, the case's controlDict says 6).
@@ -258,11 +278,13 @@ fail=0
 run "$WORK/cases" "$WORK/out" || { echo "vela failed"; tail -n 5 "$WORK"/out/*.case/log.extrudeMesh; exit 1; }
 if compare "$WORK/out"; then echo "PASS cases"; else echo "FAIL cases"; fail=1; fi
 
+if [ -z "$ESI" ]; then
 echo "== a patch next to cyclics (v2412 aborts in polyTopoChange) must be refused"
 prepare "$WORK/cases" "$WORK/refuse" normal keep
 rc=0
 (cd "$WORK/refuse" && "${EXTRUDE[@]}" > log.extrudeMesh 2>&1) || rc=$?
 if [ $rc = 2 ]; then echo "PASS refused: $(tail -n 1 "$WORK/refuse/log.extrudeMesh")"; else echo "FAIL: exit $rc, not refused"; fail=1; fi
+fi
 
 echo "== must-fail control (one vertex of \"cyclic\" moved by 0.01)"
 run "$WORK/control" "$WORK/out-control" > /dev/null 2>&1 || true
@@ -272,4 +294,4 @@ else
     echo "PASS must-fail control"
 fi
 
-if [ "$fail" = 0 ]; then echo "== extrudeMesh2412 validation: PASS"; else echo "== extrudeMesh2412 validation: FAIL"; exit 1; fi
+if [ "$fail" = 0 ]; then echo "== extrudeMesh${ESI:-2412} validation: PASS"; else echo "== extrudeMesh${ESI:-2412} validation: FAIL"; exit 1; fi

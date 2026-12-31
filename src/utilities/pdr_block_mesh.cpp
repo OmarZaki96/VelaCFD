@@ -437,7 +437,9 @@ std::string pdrOuterReport(const io::Dictionary& dict, int precision) {
 std::array<std::vector<double>, 3> readPDRblockGrid(const io::Dictionary& dict, int precision) {
     Out out;
     out.precision = precision;
-    out.esi24 = !io::foundationDialect() && io::esiVersion() >= 2412;
+    // (v2412's rules from v2012, which brought the outer region: checked
+    // against the v2212 and v2406 tutorials.)
+    out.esi24 = !io::foundationDialect() && io::esiSince(2012);
     const double scale = dict.getOrDefault<double>("scale", -1.0);
     std::array<std::vector<double>, 3> grid;
     for (int c = 0; c < 3; ++c)
@@ -478,7 +480,8 @@ int runPDRblockMesh(const std::vector<std::string>& argv) {
         io::WriteOptions wo = control.writeOptions();
         Out out;
         out.precision = wo.precision > 0 ? wo.precision : 6;
-        const bool esi24 = !io::foundationDialect() && io::esiVersion() >= 2412;
+        // (v2412's rules from v2012, which brought the outer region.)
+        const bool esi24 = !io::foundationDialect() && io::esiSince(2012);
         out.esi24 = esi24;
         if (noOuter && !esi24) io::refuse(kTool, "-no-outer (an OpenFOAM v2412 option)");
         std::string instance = "constant";
