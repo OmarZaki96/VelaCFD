@@ -16,8 +16,13 @@
 # Checks: the log names the v2412 forms; the same case with a v1912 banner
 # must FAIL against the reference.
 #
+# The same case with a v2212 banner is compared with what OpenFOAM v2212
+# computed (tests/lagrangian/data/v2212Dsmc): v2412's draw order arrived in
+# v2006 and its tracking in v2012, so a v2212 case gets both.
+#
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference
-# (with FOAM_TUTORIALS pointing at the v1912 tutorials, the case CI runs).
+# (with FOAM_TUTORIALS pointing at the v1912 tutorials, the case CI runs);
+# RELEASE=v2212 with OpenFOAM v2212 sourced writes the v2212 one.
 #
 # Usage: tests/lagrangian/v2412_dsmc_validation.sh <build-dir> [work-dir]
 
@@ -76,6 +81,10 @@ PY
 c="$WORK/v2412"
 makeCase "$c" v2412
 if [ -n "$MAKE_REFERENCE" ]; then
+    REL=${RELEASE:-v2412}
+    REF="$HERE/data/${REL}Dsmc"
+    c="$WORK/$REL"
+    makeCase "$c" "$REL"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && dsmcInitialise > log.dsmcInitialise 2>&1 && dsmcFoam > log.dsmcFoam 2>&1)
     rm -rf "${REF:?}"
     mkdir -p "$REF"
@@ -97,6 +106,12 @@ echo "== v2412 banner: fields at $END against OpenFOAM v2412"
 grep -q "^OpenFOAM v2412 forms (controlDict header)" "$c/log.vela" ||
     { echo "  log does not name the v2412 forms  FAILED"; fail=1; }
 python3 "$FIELDS" "$c/$END" "$REF" 0 $FIELD_LIST || fail=1
+
+echo "== v2212 banner: fields at $END against OpenFOAM v2212"
+c="$WORK/v2212"
+makeCase "$c" v2212
+run "$c"
+python3 "$FIELDS" "$c/$END" "$HERE/data/v2212Dsmc" 0 $FIELD_LIST || fail=1
 
 echo "== control: v1912 banner (must fail)"
 o="$WORK/v1912"

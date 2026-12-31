@@ -167,8 +167,11 @@ ScalarTransport::ScalarTransport(Host& host, std::string name, const io::Diction
             io::refuse("functionObjects", dict.path() + ": scalarTransport solved with MULES (solvers/" + fieldName_ +
                                               "/nSubCycles) is not supported yet");
     }
-    v2412Write_ = !io::foundationDialect() && io::v2412Dialect();
-    if (v2412Write_) dict.readIfPresent("tolerance", tol_);
+    // v2206 made the field NO_WRITE and writes it from the object's own
+    // write(); v2412 added the corrector `tolerance`.
+    v2412Write_ = io::esiSince(2206);
+    v2412Tolerance_ = io::esiSince(2412);
+    if (v2412Tolerance_) dict.readIfPresent("tolerance", tol_);
     if (phiName_ != host.phi().name()) {
         throw std::runtime_error("function object " + name_ + ": no flux field " + phiName_);
     }
@@ -312,12 +315,12 @@ void ScalarTransport::execute() {
         host_.logSolve(perf);
         // OpenFOAM v2412 stops the corrector loop once the initial residual
         // is below `tolerance` (default 1).
-        if (v2412Write_ && !perf.empty() && perf.front().initialResidual < tol_) break;
+        if (v2412Tolerance_ && !perf.empty() && perf.front().initialResidual < tol_) break;
     }
     if (log_) host_.log() << "\n";
     // OpenFOAM 13's and v2412's scalarTransport write their field
     // themselves after executing (v1912: with the solver's fields, before).
-    if ((io::foundationDialect() || io::v2412Dialect()) && host_.writeTime())
+    if ((io::foundationDialect() || v2412Write_) && host_.writeTime())
         writeField(solvers::toFieldData(*s_, data_));
 }
 

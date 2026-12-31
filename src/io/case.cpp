@@ -577,6 +577,12 @@ CaseLocal<bool> finalOnLastOuterValue(false);  // per case (vela ensemble)
 void setFinalOnLastPimpleIterOnly(bool on) { finalOnLastOuterValue.get() = on; }
 bool finalOnLastPimpleIterOnly() { return finalOnLastOuterValue.get() && v2412Dialect(); }
 bool v2412Dialect() { return v2412Flag() || (!foundationFlag() && esiVersionFlag() >= 2412); }
+bool esiSince(int release) {
+    if (foundationFlag()) return false;
+    const int v = esiVersionFlag();
+    if (v >= 2306) return v >= release;
+    return v >= release || (v2412Flag() && release <= 2412);
+}
 namespace {
 CaseLocal<bool> libraryOnlyFlagValue(false);  // per case (vela ensemble)
 bool& libraryOnlyFlag() { return libraryOnlyFlagValue.get(); }
