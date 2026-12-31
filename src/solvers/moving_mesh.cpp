@@ -783,12 +783,28 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         // Decomposed non-conformal couples: the whole mesh takes every
         // processor's moved points and is stitched again.
         if (nccDecomposed_) parallel::updateDecomposedNccPoints(*nccDecomposed_, *movedMesh_);
+        // The processor ghosts' faces, in slot order: a new stitch that
+        // changes them (couples across processors) renumbers the slots that
+        // fields hold values in; one that keeps them (couples inside each
+        // processor, mapped walls) does not, and the held values stay.
+        const auto processorSlotFaces = [&](label offset) {
+            std::vector<label> f{offset, mesh_->nGhosts()};
+            const std::vector<label>& pf = mesh_->polyFaces();
+            const label first = mesh_->nPolyInternalFaces();
+            for (label g = offset; g < mesh_->nGhosts(); ++g)
+                f.push_back(first + g < static_cast<label>(pf.size()) ? pf[first + g] : -1);
+            return f;
+        };
+        const std::vector<label> slotsBefore = processorSlotFaces(ctx_->processorGhostStart());
         const Couplings cp = decomposedCouplings_(*movedMesh_, &amiHalo, &haloOffset);
         mesh_->movePoints(*movedMesh_, stepStartPoints_, newStep, &cp);
         stitchMeshPhi = nonConformalStitchLayout(*mesh_);
         if (!stitchMeshPhi.empty()) {
-            // The new stitch renumbers the coupled faces and their ghosts.
-            ctx_->ghostsRenumbered();
+            static const bool always = [] {
+                const char* e = std::getenv("VELA_STITCH_RENUMBERS_ALWAYS");
+                return e && std::string(e) == "1";
+            }();
+            if (always || processorSlotFaces(haloOffset) != slotsBefore) ctx_->ghostsRenumbered();
             remapStitchedFields(stitchBefore, stitchMeshPhi, dt);
         }
         ctx_->meshMoved(amiHalo);
