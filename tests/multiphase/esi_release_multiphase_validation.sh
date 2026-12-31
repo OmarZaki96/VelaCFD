@@ -41,6 +41,10 @@
 #   and the first step's old density comes from it; one step, U, T, p_rgh
 #   and k to 1e-9 (Vela 3e-16). Control: the same start without the rho
 #   file must FAIL (1e-7 off).
+# restartRhoInter2412: interFoam damBreak restarted at 0.003 with a uniform
+#   rho file of 800. interFoam (and interIso, multiphaseInter,
+#   interPhaseChange, MPPICInter) also read rho READ_IF_PRESENT and store
+#   its old time at once; two steps to 1e-9. Control: without the file.
 #
 # Usage: tests/multiphase/esi_release_multiphase_validation.sh <build-dir> [work-dir]
 set -eo pipefail
@@ -122,25 +126,31 @@ check damBreakCN2212 damBreakCN2212 0.005 1e-9 v2106 U alpha.water p_rgh
 check condensatingVessel2212 condensatingVessel2212 5e-05 1e-9 v1912 U alpha.liquid T
 check depthCharge2212 depthCharge2212 3e-05 1e-9 v2006 U T p_rgh
 
-echo "== case restartRho2412: a restart takes the written rho"
-unpack restartRho2412 "$WORK/restartRho"
-if run "$WORK/restartRho" && compare restartRho2412 "$WORK/restartRho/4e-05" 1e-9 U T p_rgh k; then
-    echo "   PASS"
-else
-    echo "   FAIL"
-    fail=1
-fi
-echo "== control restartRho2412 without the rho file (must FAIL)"
-unpack restartRho2412 "$WORK/restartRho-control"
-rm -f "$WORK/restartRho-control/3e-05/rho"
-if run "$WORK/restartRho-control" && compare restartRho2412 "$WORK/restartRho-control/4e-05" 1e-9 U T p_rgh k > "$WORK/restartRho-control.txt"; then
-    cat "$WORK/restartRho-control.txt"
-    echo "   control PASSED (the written rho is not used)"
-    fail=1
-else
-    cat "$WORK/restartRho-control.txt" 2>/dev/null || true
-    echo "   control failed as it must"
-fi
+restartRho() { # case start-time result-time fields...
+    local c=$1 t0=$2 t=$3
+    shift 3
+    echo "== case $c: a restart takes the written rho"
+    unpack "$c" "$WORK/$c"
+    if run "$WORK/$c" && compare "$c" "$WORK/$c/$t" 1e-9 "$@"; then
+        echo "   PASS"
+    else
+        echo "   FAIL"
+        fail=1
+    fi
+    echo "== control $c without the rho file (must FAIL)"
+    unpack "$c" "$WORK/$c-control"
+    rm -f "$WORK/$c-control/$t0/rho"
+    if run "$WORK/$c-control" && compare "$c" "$WORK/$c-control/$t" 1e-9 "$@" > "$WORK/$c-control.txt"; then
+        cat "$WORK/$c-control.txt"
+        echo "   control PASSED (the written rho is not used)"
+        fail=1
+    else
+        cat "$WORK/$c-control.txt" 2>/dev/null || true
+        echo "   control failed as it must"
+    fi
+}
+restartRho restartRho2412 3e-05 4e-05 U T p_rgh k
+restartRho restartRhoInter2412 0.003 0.005 U alpha.water p_rgh
 
 alpha0() { # dir banner -> 0 if alpha.water_0 was written
     unpack damBreakCN2212 "$1"

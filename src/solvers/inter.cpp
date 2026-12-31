@@ -669,6 +669,15 @@ void InterSolver::plicCorrect(const fv::volScalarField& alpha, const fv::surface
     faceAlpha.values().assign(x);
 }
 
+bool InterSolver::readsWrittenRho() const { return !io::foundationLibraries(); }
+
+void InterSolver::readWrittenRho() {
+    if (!rho_ || !readsWrittenRho() || !case_.hasField("rho", startTimeName_)) return;
+    const auto r = makeVolField<scalar>(*ctx_, case_.readField("rho", startTimeName_));
+    rho_->setInternal(r.internalToHost());
+    if (ctx_->nGhosts() > 0) rho_->updateGhosts();
+}
+
 void InterSolver::initFields() {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
@@ -707,6 +716,7 @@ void InterSolver::initFields() {
     // contact-angle walls it sees the corrected alpha1 (and alpha2 from
     // before the correction).
     updateRho();
+    readWrittenRho();
     rho0_ = rho_->internal().clone();
 
     // rhoPhi = interpolate(rho) phi.

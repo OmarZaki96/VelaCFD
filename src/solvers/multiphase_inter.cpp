@@ -316,6 +316,7 @@ void MultiphaseInterSolver::initMultiphaseFields() {
     mu_ = std::make_unique<fv::volScalarField>(calculated(ctx, "(rho*nu)"));
     updateRho();
     correctMixture();
+    readWrittenRho();
     ctx_->registry().add(*rho_);
     rho0_ = rho_->internal().clone();
     rhoPhi_ = std::make_unique<fv::surfaceScalarField>(ctx, "rhoPhi", scalar(0));
