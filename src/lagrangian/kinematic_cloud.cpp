@@ -3465,6 +3465,22 @@ void KinematicCloud::readProperties() {
                 io::notices().approximated(rel, "localInteractionCoeffs/patches/" + e->keyword(),
                                            "no patch matches " + e->keyword() + " (ignored, as in OpenFOAM)");
         }
+        if (io::foundationDialect()) {
+            // OpenFOAM 13/14 LocalInteraction keeps its counters per mesh
+            // patch (the processor patches, which come last, excluded) and
+            // writes them as lists of that size.
+            foundationLocal_ = true;
+            std::size_t nNP = np;
+            while (nNP > 0 && (pm.patches[nNP - 1].type == "processor" || pm.patches[nNP - 1].type == "processorCyclic"))
+                --nNP;
+            groupNames_.clear();
+            localActive_.assign(nNP, 0);
+            for (std::size_t i = 0; i < nNP; ++i) {
+                groupNames_.push_back(pm.patches[i].name);
+                localActive_[i] = rulesHost_[i].handled ? 1 : 0;
+                rulesHost_[i].group = static_cast<int>(i);
+            }
+        }
     } else if (pim != "none") {
         refuse("patchInteractionModel", rel + ": patch interaction model " + pim +
                                             " is not supported yet (standardWallInteraction, localInteraction, "
@@ -10031,6 +10047,19 @@ void KinematicCloud::info() const {
     log_ << "    Parcel fate: system (number, mass)\n"
          << "      - escape                      = " << escapedParcels_ << ", " << num(escapedMass_.total()) << "\n";
     auto groupLines = [&]() {
+        if (foundationLocal_) {
+            // OpenFOAM 13/14 LocalInteraction::info: the patches with an
+            // interaction.
+            for (std::size_t i = 0; i < groupNames_.size(); ++i) {
+                if (!localActive_[i]) continue;
+                log_ << "    Parcel fate (number, mass)      : patch " << groupNames_[i] << "\n"
+                     << "      - escape                      = " << escapeN_[i] << ", "
+                     << num(escapeMass_[i].total()) << "\n"
+                     << "      - stick                       = " << stickN_[i] << ", " << num(stickMass_[i].total())
+                     << "\n";
+            }
+            return;
+        }
         for (std::size_t i = 0; i < groupNames_.size(); ++i) {
             // StandardWallInteraction and LocalInteraction word this differently.
             if (interactionModel_ == "localInteraction")
@@ -12480,7 +12509,30 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                    << (film_.of13 ? "cloudFilmTransfer" : "thermoSurfaceFilm")
                    << "\n    {\n        nParcelsTransferred " << fc.transferred << ";\n        nParcelsInjected "
                    << fc.injected << ";\n        nParcelsSplashed " << fc.splashed << ";\n    }\n}\n\n";
-            if (foundation_) {
+            if (foundation_ && foundationLocal_) {
+                // OpenFOAM 13/14 LocalInteraction::info: one entry per patch
+                // ("N { v }" when all are equal).
+                auto list = [&](const char* key, auto get) {
+                    os << "        " << key;
+                    for (std::size_t k = std::string(key).size(); k < 16; ++k) os << ' ';
+                    const std::size_t n = groupNames_.size();
+                    bool same = true;
+                    for (std::size_t i = 1; i < n; ++i) same = same && get(i) == get(0);
+                    if (n > 0 && same) {
+                        os << n << " { " << get(0) << " };\n";
+                    } else {
+                        os << n << " (";
+                        for (std::size_t i = 0; i < n; ++i) os << (i ? " " : "") << get(i);
+                        os << ");\n";
+                    }
+                };
+                os << "patchInteractionModel\n{\n    " << interactionModel_ << "\n    {\n";
+                list("nEscape", [&](std::size_t i) { return std::to_string(escapeN_[i]); });
+                list("massEscape", [&](std::size_t i) { return fmt(escapeMass_[i].total(), prec); });
+                list("nStick", [&](std::size_t i) { return std::to_string(stickN_[i]); });
+                list("massStick", [&](std::size_t i) { return fmt(stickMass_[i].total(), prec); });
+                os << "    }\n}\n\n";
+            } else if (foundation_) {
                 // OpenFOAM 13 StandardWallInteraction::info: the totals.
                 if (!interactionModel_.empty()) {
                     label ne = 0, ns = 0;
@@ -12954,6 +13006,34 @@ void KinematicCloud::readRestartUniform(const std::string& timeDir) {
                     in.massDeferred = m->getOrDefault<double>("massDeferred", 0.0);
                     in.nParcelsDeferred = m->getOrDefault<double>("nParcelsDeferred", 0.0);
                 }
+        // OpenFOAM 13/14 LocalInteraction reads its per-patch lists back
+        // (getModelProperty) and adds the new counts to them.
+        if (const io::Dictionary* pmd = foundationLocal_ ? op.findDict("patchInteractionModel") : nullptr)
+            if (const io::Dictionary* li = pmd->findDict(interactionModel_)) {
+                auto values = [&](const char* key) {
+                    std::vector<double> v;
+                    bool brace = false;
+                    if (const io::Entry* e = li->findEntry(key))
+                        for (const io::Token& t : e->stream()) {
+                            if (t.isPunct('{')) brace = true;
+                            if (t.type == io::Token::Type::Label) v.push_back(static_cast<double>(t.labelValue));
+                            if (t.type == io::Token::Type::Scalar) v.push_back(t.scalarValue);
+                        }
+                    std::vector<double> out(groupNames_.size(), 0.0);
+                    if (v.empty()) return out;
+                    for (std::size_t i = 0; i < out.size(); ++i)
+                        out[i] = brace ? (v.size() > 1 ? v[1] : 0.0) : (1 + i < v.size() ? v[1 + i] : 0.0);
+                    return out;
+                };
+                const auto ne = values("nEscape"), me = values("massEscape");
+                const auto ns = values("nStick"), ms = values("massStick");
+                for (std::size_t i = 0; i < groupNames_.size(); ++i) {
+                    escapeN_[i] = static_cast<label>(ne[i]);
+                    escapeMass_[i] = WriteSum{me[i], 0.0};
+                    stickN_[i] = static_cast<label>(ns[i]);
+                    stickMass_[i] = WriteSum{ms[i], 0.0};
+                }
+            }
         if (const io::Dictionary* sf = op.findDict("surfaceFilm"))
             if (const io::Dictionary* t = sf->findDict("cloudFilmTransfer")) {
                 filmTransferred0_ = static_cast<label>(t->getOrDefault<double>("nParcelsTransferred", 0.0));

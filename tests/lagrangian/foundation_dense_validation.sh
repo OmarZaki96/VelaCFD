@@ -12,7 +12,9 @@
 # numberFlux and volumeFlux cloud functions.
 # The case: a square settling column, 1 x 1 x 40 cells, 300 glass parcels
 # placed at fixed pseudo-random points, implicit packing, relaxation damping,
-# stochastic isotropy, 40 time steps.
+# stochastic isotropy, 40 time steps. The cloud's written localInteraction
+# counters must have OpenFOAM 13's per-patch list form, which OpenFOAM reads
+# back on a restart.
 # Stored references name cloud:x as cloud_x.
 # Must-fail control: particle density 2526 -> 2528.526.
 #
@@ -202,6 +204,26 @@ EOF
     } > "$c/0/p"
 }
 
+# The patchInteractionModel block of the cloud's written properties, one
+# entry per line with the spacing collapsed. OpenFOAM 13 LocalInteraction
+# keeps per-patch lists there and reads them back on a restart.
+patchFate() {  # time-dir
+    python3 - "$1/uniform/lagrangian/cloud/cloudOutputProperties" <<'EOF'
+import re, sys
+s = open(sys.argv[1]).read()
+i = s.index("patchInteractionModel")
+depth, j = 0, s.index("{", i)
+for k in range(j, len(s)):
+    depth += {"{": 1, "}": -1}.get(s[k], 0)
+    if depth == 0:
+        break
+for line in s[i:k + 1].splitlines():
+    line = re.sub(r"\s+", " ", line).strip()
+    if line:
+        print(line)
+EOF
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
     setUp "$WORK/ref" 2526
@@ -209,6 +231,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed"; exit 1; }
     for f in $NAMES; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$REF/${f//:/_}.gz"; done
     for f in $FOFILES; do gzip -9 -n -c "$WORK/ref/postProcessing/$f" > "$REF/${f%%/*}.dat.gz"; done
+    patchFate "$WORK/ref/$END" > "$REF/patchInteractionModel.txt"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -268,6 +291,12 @@ for f in $FOFILES; do
         echo "FAIL ${f%%/*}"; fail=1
     fi
 done
+
+if diff "$REF/patchInteractionModel.txt" <(patchFate "$WORK/column/$END"); then
+    echo "PASS localInteraction per-patch counters"
+else
+    echo "FAIL localInteraction per-patch counters"; fail=1
+fi
 
 setUp "$WORK/control" 2528.526
 runVela "$WORK/control"

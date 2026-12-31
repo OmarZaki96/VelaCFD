@@ -740,6 +740,11 @@ private:
     bool wallVel_ = false, wallLazy_ = true, wallOldCreated_ = false, wallPrevSet_ = false;
     double meshDeltaT_ = 0;
     std::vector<std::string> groupNames_;
+    // OpenFOAM 13/14 localInteraction: the groups are the mesh's patches
+    // before the processor patches (LocalInteraction counts per patch and
+    // writes per-patch lists); patches with an interaction.
+    bool foundationLocal_ = false;
+    std::vector<char> localActive_;
     mutable std::vector<WriteSum> stickMass_, escapeMass_;
     std::vector<label> stickN_, escapeN_;
     // Decomposed runs: this processor's patch interaction counts since the
