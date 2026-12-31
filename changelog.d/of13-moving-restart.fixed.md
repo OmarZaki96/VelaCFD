@@ -10,3 +10,7 @@
 - A restart from a mesh whose topology changed (`<time>/polyMesh`) with an
   OpenFOAM 13/14 mover and no `<time>/points0` is now refused by name, as
   OpenFOAM stops, instead of moving the mesh from the wrong initial points.
+- A decomposed restart of a refining mesh whose processor directories have
+  no `constant/polyMesh` (decomposed from a refined time alone) is now
+  refused with a message saying what to do, instead of stopping on a
+  missing file.

@@ -1917,6 +1917,12 @@ void IncompressibleSolver::createRefinement() {
     // refinement onto it, although the case itself reads the mesh of the
     // start time (its faces instance).
     std::optional<PolyMesh> constantStart;
+    // A processor directory decomposed from a refined time alone
+    // (decomposePar -time) has no starting mesh to replay the refinement on.
+    if (restart && distributed && parallel::any(!io::fileExists(case_.dataDir() + "/constant/polyMesh/points")))
+        io::refuse("dynamicMesh", "restarting a decomposed dynamicRefineFvMesh run needs each processor's "
+                                  "constant/polyMesh (the decomposed initial mesh, with its ProcAddressing): "
+                                  "decompose the case from its initial mesh, or reconstruct it and run in serial");
     if (restart && fs::path(case_.meshDir()) != fs::path(case_.dataDir()) / "constant" / "polyMesh")
         constantStart = io::readPolyMesh(case_.dataDir() + "/constant/polyMesh");
     const PolyMesh* startMesh = constantStart ? &*constantStart : polyMesh_;
