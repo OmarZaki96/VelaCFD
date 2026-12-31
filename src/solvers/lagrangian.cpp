@@ -127,18 +127,52 @@ IcoUncoupledKinematicParcelSolver::IcoUncoupledKinematicParcelSolver(const std::
 // misses eligibly, which is the first face of the AMI addressing unless all
 // its triangles are degenerate.
 void setAmiCrossing(const PolyMesh& pm, const FvMesh& fm, lagrangian::TrackMesh& tm) {
-    bool any = false;
+    bool any = false, anyCyclic = false;
     for (const auto& pt : pm.patches) {
         if (pt.type == "cyclicAMI") {
             any = true;
+        } else if (pt.type == "cyclic") {
+            anyCyclic = true;
         } else if (pt.type.rfind("cyclic", 0) == 0 && pt.size > 0) {
             io::refuse("patches", "particle tracking across " + pt.type + " patches (" + pt.name +
-                                      ") is not supported yet (cyclicAMI only)");
+                                      ") is not supported yet (cyclic and cyclicAMI only)");
         }
     }
-    if (!any) return;
     const Couplings& cp = fm.couplings();
     const label nb = pm.nFaces() - pm.nInternalFaces();
+    {
+        // processorCyclic: the receiving patch's rotation (its ghosts'
+        // transform), for parcels arriving through it.
+        std::vector<label> perPatch(pm.patches.size(), -1);
+        for (std::size_t i = 0; i < pm.patches.size(); ++i) {
+            if (pm.patches[i].type != "processorCyclic" || i >= cp.patchGhostStart.size()) continue;
+            const label g0 = cp.patchGhostStart[i];
+            if (g0 >= 0 && pm.patches[i].size > 0) perPatch[i] = cp.ghostTransform[static_cast<std::size_t>(g0)];
+        }
+        tm.setProcessorRotations(perPatch, cp.transforms);
+    }
+    if (anyCyclic) {
+        // particle::hitCyclicPatch: a particle hitting the neighbour-side
+        // face of a ghost enters the ghost's face; its U is turned by that
+        // face's patch forwardT (the ghost's transform, neighbour -> this
+        // side).
+        std::vector<label> recv(static_cast<std::size_t>(nb), -2), tr(static_cast<std::size_t>(nb), -1);
+        for (label g = 0; g < cp.nGhosts; ++g) {
+            const label f = cp.ghostFace[static_cast<std::size_t>(g)];
+            const label patch = pm.whichPatch(f);
+            if (pm.patches[static_cast<std::size_t>(patch)].type != "cyclic") continue;
+            const label k = cp.donorOffsets[static_cast<std::size_t>(g)];
+            if (k == cp.donorOffsets[static_cast<std::size_t>(g) + 1]) continue;
+            const label from = cp.donorFaces[static_cast<std::size_t>(k)];
+            if (from < 0) continue;
+            recv[static_cast<std::size_t>(from - pm.nInternalFaces())] = f;
+            tr[static_cast<std::size_t>(from - pm.nInternalFaces())] = cp.ghostTransform[static_cast<std::size_t>(g)];
+        }
+        tm.setCyclicReceive(recv, tr, cp.transforms);
+    } else {
+        tm.setCyclicReceive({}, {}, {});
+    }
+    if (!any) return;
     std::vector<label> recv(static_cast<std::size_t>(nb), -2);
     for (label g = 0; g < cp.nGhosts; ++g) {
         const label f = cp.ghostFace[static_cast<std::size_t>(g)];

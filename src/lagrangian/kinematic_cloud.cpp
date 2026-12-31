@@ -3323,10 +3323,11 @@ void KinematicCloud::readProperties() {
         // particle::hitSymmetryPatch reflects U (a colliding parcel's force,
         // angular momentum and torque too: not done, refused on a hit).
         rulesHost_[i].symmetry = (t == "symmetry" || t == "symmetryPlane") && !colliding_;
-        rulesHost_[i].transfer = t == "processor" ? 1 : 0;
-        if (t == "processorCyclic")
-            refuse("parallel", "cloud " + name_ + ": patch " + pm.patches[i].name +
-                                   ": parcels crossing processorCyclic patches are not supported yet");
+        rulesHost_[i].transfer = t == "processor" || t == "processorCyclic" ? 1 : 0;
+        // MPPIC averaging and packing models across the couple: not done.
+        if (mppicCloud_ && (t == "cyclic" || t == "processorCyclic") && pm.patches[i].size > 0)
+            refuse("patches", "cloud " + name_ + ": patch " + pm.patches[i].name + ": MPPIC parcels on " + t +
+                                  " patches are not supported yet");
     }
     if (parallel::active()) procPatches_ = parallel::processorPatches(pm, case_.meshExtras());
     auto interactionKind = [&](const std::string& type, const std::string& where) {
@@ -5013,6 +5014,10 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                             int kind = r.handled ? r.kind : 3;
                             if (kind == 3) {
                                 // Not handled: particle::hitFace's default.
+                                if (r.constraint && m.cycReceive && m.cycReceive[s.face - m.nInternalFaces] >= 0) {
+                                    hitCyclic(m, s, Up);
+                                    continue;
+                                }
                                 if (r.constraint && m.amiReceive && m.amiReceive[s.face - m.nInternalFaces] != -2) {
                                     // hitFace(s): the whole step's displacement (v2412's
                                     // AMI ray and fraction use it).
@@ -9429,8 +9434,10 @@ void KinematicCloud::transferParcels(scalar dt, bool correct) {
         for (int r = 0; r < parallel::nRanks(); ++r)
             if (r != me) peers.push_back(r);
     } else {
+        // (processorCyclic patches add more patches to the same processor)
         for (const auto& p : procPatches_) peers.push_back(p.neighbProcNo);
         std::sort(peers.begin(), peers.end());
+        peers.erase(std::unique(peers.begin(), peers.end()), peers.end());
     }
     auto peerOf = [&](int rank) -> std::size_t {
         return static_cast<std::size_t>(std::lower_bound(peers.begin(), peers.end(), rank) - peers.begin());
@@ -9440,9 +9447,11 @@ void KinematicCloud::transferParcels(scalar dt, bool correct) {
             if (face >= procPatches_[i].start && face < procPatches_[i].start + procPatches_[i].size) return i;
         throw std::logic_error("cloud " + name_ + ": a parcel left through a face of no processor patch");
     };
-    auto patchOfRank = [&](int rank) -> std::size_t {
+    // The receiving patch: the one to the sending processor with the same
+    // tag (0 for the processor patch, the cyclic pair's for processorCyclic).
+    auto patchOfRank = [&](int rank, int tag) -> std::size_t {
         for (std::size_t i = 0; i < procPatches_.size(); ++i)
-            if (procPatches_[i].neighbProcNo == rank) return i;
+            if (procPatches_[i].neighbProcNo == rank && procPatches_[i].tag == tag) return i;
         throw std::logic_error("cloud " + name_ + ": a parcel came from a processor without a processor patch");
     };
     std::size_t perParcel = sizeof(label);  // the transfer kind first
@@ -9498,7 +9507,7 @@ void KinematicCloud::transferParcels(scalar dt, bool correct) {
                     }
                     TrackState& st = h.state[k];
                     int rank = 0;
-                    const label kind = sw[k];
+                    label kind = sw[k];
                     if (kind == 2) {
                         // prepareForNonConformalCyclicTransfer: the face and
                         // the position travel as they are.
@@ -9508,6 +9517,7 @@ void KinematicCloud::transferParcels(scalar dt, bool correct) {
                         const std::size_t i = patchOfFace(st.face);
                         st.face -= procPatches_[i].start;  // prepareForParallelTransfer
                         rank = procPatches_[i].neighbProcNo;
+                        kind = 1 + 4 * procPatches_[i].tag;  // the patch pair travels with it
                     }
                     const std::size_t d = peerOf(rank);
                     const auto* kb = reinterpret_cast<const unsigned char*>(&kind);
@@ -9570,7 +9580,13 @@ void KinematicCloud::transferParcels(scalar dt, bool correct) {
                     st.face = st.tetFace;
                     continue;
                 }
-                const std::size_t pi = patchOfRank(peers[oi]);
+                const std::size_t pi = patchOfRank(peers[oi], static_cast<int>((kind - 1) / 4));
+                if (const Tensor* T = mesh_.processorRotation(procPatches_[pi].patchi)) {
+                    // correctAfterParallelTransfer: transformProperties(forwardT)
+                    Vec3& U = R.U.back();
+                    U = Vec3{T->xx * U.x + T->xy * U.y + T->xz * U.z, T->yx * U.x + T->yy * U.y + T->yz * U.z,
+                             T->zx * U.x + T->zy * U.y + T->zz * U.z};
+                }
                 const label face = procPatches_[pi].start + st.face;
                 st.face = face;
                 st.tetFace = face;

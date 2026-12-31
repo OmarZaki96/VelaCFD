@@ -68,6 +68,11 @@ private:
     bool constrained_ = false;
     Array<label> offsets_, sources_;
     Array<scalar> weights_;
+    // Rotational cyclic points: per point, the sources taken across with
+    // their weights and rotation tensors (vector fields only).
+    Array<label> rotPoints_, rotOffsets_, rotSources_, rotTransforms_;
+    Array<scalar> rotWeights_;
+    Array<Tensor> rotT_;
     // Symmetry patch points (one kernel per patch, in patch order) with the
     // point normals, then the patch-edge points with their constraint
     // tensors.

@@ -112,6 +112,8 @@ DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log, bool movingM
     // outside the mesh on a turning rotor, so it is not matched).
     for (const Patch& pt : polyMesh_->patches) {
         if (pt.type.rfind("cyclic", 0) != 0 || pt.size == 0) continue;
+        // Plain cyclics (v2412): particle::hitCyclicPatch is ported.
+        if (pt.type == "cyclic" && io::v2412Dialect()) continue;
         if (parallel::active())
             io::refuse("coupledPatches",
                        "decomposed DPMFoam cases with " + pt.type + " patches (" + pt.name + ") are not supported yet");

@@ -21,6 +21,7 @@
 #include <limits>
 
 #include "vela/core/config.hpp"
+#include "vela/core/tensor.hpp"
 #include "vela/core/vector.hpp"
 
 namespace vela::lagrangian {
@@ -81,6 +82,14 @@ struct TrackMeshView {
     // (cyclicAMIPolyPatch::pointFace), -1 if none, -2 for faces of other
     // patches. Null without cyclicAMI patches.
     const label* amiReceive = nullptr;
+    // Plain cyclic patches (per boundary face, index face - nInternalFaces):
+    // the face of the neighbour patch a particle crossing this face enters
+    // (cyclicPolyPatch::transformGlobalFace), -2 for faces of other
+    // patches, and the index into cycT of the receiving patch's forwardT
+    // (-1: none, a parallel patch). Null without cyclic patches.
+    const label* cycReceive = nullptr;
+    const label* cycTransform = nullptr;
+    const Tensor* cycT = nullptr;
     // v2412 (cyclicAMIPolyPatch::pointFace): per boundary face, the faces
     // of the neighbour patch it overlaps in AMI addressing order (CSR,
     // polyMesh face indices) and whether its patch is the AMI owner.
@@ -1149,6 +1158,31 @@ VELA_HD inline bool hitCyclicAMI(const TrackMeshView& m, TrackState& s, const Ve
     locateInCell(m, s, pos, direction, m.owner[recv], ok);
     s.face = s.tetFace;
     return true;
+}
+
+// particle::hitCyclicPatch: the particle moves to the receiving face of
+// the neighbour patch and its owner cell. The barycentric coordinates are
+// kept with the tet point counted the other way (faces either side of a
+// coupled patch are numbered in opposite directions) and the triangle
+// reflected; the change of triangle transforms the position. U is turned
+// by the receiving patch's forwardT on a rotational couple (KinematicParcel
+// ::transformProperties; a separation leaves U as it is).
+VELA_HD inline void hitCyclic(const TrackMeshView& m, TrackState& s, Vec3& U) {
+    const label bf = s.face - m.nInternalFaces;
+    const label recv = m.cycReceive[bf];
+    s.face = s.tetFace = recv;
+    s.cell = m.owner[recv];
+    const label nPts = m.faceOffsets[recv + 1] - m.faceOffsets[recv];
+    s.tetPt = nPts - 1 - s.tetPt;
+    const scalar c = s.y.c;
+    s.y.c = s.y.d;
+    s.y.d = c;
+    const label t = m.cycTransform[bf];
+    if (t >= 0) {
+        const Tensor& T = m.cycT[t];
+        U = Vec3{T.xx * U.x + T.xy * U.y + T.xz * U.z, T.yx * U.x + T.yy * U.y + T.yz * U.z,
+                 T.zx * U.x + T.zy * U.y + T.zz * U.z};
+    }
 }
 
 // tracking::faceNormalAndDisplacement: the motion over the rest of the

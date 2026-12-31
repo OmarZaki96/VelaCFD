@@ -4249,3 +4249,10 @@ title = "reconstructPar of OpenFOAM 13's decomposed run with the refiner (merged
 shard = "utilities"
 script = "tests/utilities/foundation_par_refine_reconstruct_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "cyclicCrossing2412"
+title = "OpenFOAM v2412 parcels crossing translational and rotational cyclics (serial, restarted, processorCyclic; cellPoint; DPMFoam two-way) against stored v2412 references"
+shard = "compressible-1"
+script = "tests/lagrangian/cyclic_crossing_v2412_validation.sh"
+estimate = 3
