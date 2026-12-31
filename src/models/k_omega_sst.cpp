@@ -682,6 +682,7 @@ void KOmegaSST::correct(bool finalIter) {
         ghostValues(omega_, wOld);
     }
     omegaWallFunction(G);
+    detail::evaluateCoupledAfterWallUpdate(omega_);
     if (lazyOld_) {
         omega_.storeOldTime();
         lazyOld_ = false;
@@ -967,6 +968,7 @@ void KOmega::correct(bool finalIter) {
             });
     }
     omegaWallFunction(G);
+    detail::evaluateCoupledAfterWallUpdate(omega_);
 
     // alpha*nut + nu, through the blended diffusivity with equal coefficients.
     const fv::volScalarField F1f(ctx, "F1", scalar(0), "calculated");
@@ -1137,6 +1139,7 @@ void KOmega2006::correct(bool finalIter) {
     // wall cells' omega.
     omega_.updateCoeffs();
     omegaWallFunction(G);
+    detail::evaluateCoupledAfterWallUpdate(omega_);
 
     // max(sigmaDo (grad k & grad omega)/omega, 0) and beta0 fBeta, from the
     // k and omega before the solves.

@@ -507,6 +507,13 @@ script = "tests/multiphase/v2412_refine_motion_parallel_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412RefineRasParallel"
+title = "OpenFOAM v2412 interFoam with dynamicRefineFvMesh and kOmegaSST on 2 processors (omega pushed to processor neighbours after its wall update, ESI v2306+) against v2412's own decomposed run"
+shard = "multiphase-a"
+script = "tests/multiphase/v2412_refine_ras_parallel_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412ScalarTransport"
 title = "OpenFOAM v2412 scalarTransport with a phase in interFoam (alphaPhiUn flux, written by the object, tolerance) against a stored v2412 reference"
 shard = "multiphase-a"

@@ -175,6 +175,7 @@ void KEpsilonPhitF::correct(bool finalIter) {
             });
     }
     epsilonWallFunction(G);
+    detail::evaluateCoupledAfterWallUpdate(epsilon_);
 
     const scalar* dU = divU.internal().data();
     const scalar* ki = k_.internal().data();

@@ -168,6 +168,7 @@ void LaunderSharmaKE::correct(bool finalIter) {
         parallel_for(nc, VELA_LAMBDA(label c) { g[c] = ni[c] * devTwoSymmDdot(gu[c]); });
     }
     epsilonWallFunction(G);
+    detail::evaluateCoupledAfterWallUpdate(epsilon_);
 
     const scalar* dU = divU.internal().data();
     const scalar* ki = k_.internal().data();

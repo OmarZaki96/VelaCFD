@@ -2796,6 +2796,7 @@ void KEpsilon::correct(bool finalIter) {
             });
     }
     epsilonWallFunction(G);
+    detail::evaluateCoupledAfterWallUpdate(epsilon_);
     if (lazyOld_) {
         epsilon_.storeOldTime();
         lazyOld_ = false;
