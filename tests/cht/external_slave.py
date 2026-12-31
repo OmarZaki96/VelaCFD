@@ -93,6 +93,13 @@ def solver_alive():
 deadline = time.time() + 1800
 while time.time() < deadline:
     if not solver_alive():
+        # (its last act may be the lock file's status=done: read it first)
+        try:
+            with open(lock) as f:
+                if "status=done" in f.read():
+                    break
+        except FileNotFoundError:
+            pass
         sys.exit("external_slave: the solver exited after %d exchanges" % step)
     if os.path.exists(lock):
         try:
