@@ -10,7 +10,8 @@
   (v2206), DES family (v2212), Spalart-Allmaras k estimate (v2106), kL
   (v2112), atmospheric wall functions and directionalMeshWave (v2006).
   Finite area point normals (v2112) and skew correction (v2212).
-  CrankNicolson's once-per-step ddt0 (v2012), the cubic gradient limiter
+  CrankNicolson's once-per-step ddt0 in every solver (v2012; p 7e-3 off
+  on a v2212 cavity), `finalOnLastPimpleIterOnly` (v2006), the cubic gradient limiter
   (v2106), blockMesh `transform`, `prescale` and vector `scale` (v2112),
   whole-number reals read as labels (v2006), scalarTransport writing its
   field after solving (v2206).
