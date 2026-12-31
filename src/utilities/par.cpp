@@ -6935,7 +6935,10 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             // The complete mesh's points at this time when it moved (for the
             // clouds' positions).
             std::vector<Vec3> movedPoints;
-            if (t != "constant") {
+            // (v1912: processor meshes with their own faces at this time,
+            // e.g. written by redistributePar, are read as they are, as before
+            // the moved-points rule; only moved points are reconstructed.)
+            if (t != "constant" && (of13 || esi24r || !io::fileExists((pt / "polyMesh/faces").string()))) {
                 // A moving mesh: the processors' points at this time
                 // (domainDecomposition::reconstructPoints, writeComplete).
                 bool moved = true;
