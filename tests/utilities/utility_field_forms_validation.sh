@@ -21,7 +21,9 @@
 #     keeping its read value (g) (Vela wrote patches as read);
 #   - createBaffles' patchFields likewise (uniformFixedValue keeps its read
 #     value), and on a baffle without faces every entry is an empty list
-#     with a constant uniformValue kept from v2112 (zero before).
+#     with a constant uniformValue kept from v2112 (zero before);
+#   - mergeOrSplitBaffles merging them back: the emptied baffle patches'
+#     entries are empty lists (Vela refused).
 # Case: pitzDaily, renumberMesh -overwrite, setFields and createBaffles
 # -overwrite (dictionaries below). Against live OpenFOAM v1912 and
 # stored OpenFOAM v2106/v2412 output (data/utilityFieldForms/<rel>.<f>.gz,
@@ -159,6 +161,10 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
     (cd "$c" && createBaffles -overwrite > log.createBaffles 2>&1) || { tail -n 20 "$c/log.createBaffles"; echo "OpenFOAM createBaffles failed"; exit 1; }
     for f in $BAFF; do gzip -9 -n -c "$c/0/$f" > "$DATA/$MAKE_REFERENCE.createBaffles.$f.gz"; done
     echo "stored $DATA/$MAKE_REFERENCE.createBaffles.*.gz"
+    (cd "$c" && mergeOrSplitBaffles -overwrite > log.mergeOrSplitBaffles 2>&1) ||
+        { tail -n 20 "$c/log.mergeOrSplitBaffles"; echo "OpenFOAM mergeOrSplitBaffles failed"; exit 1; }
+    for f in $BAFF; do gzip -9 -n -c "$c/0/$f" > "$DATA/$MAKE_REFERENCE.mergeBaffles.$f.gz"; done
+    echo "stored $DATA/$MAKE_REFERENCE.mergeBaffles.*.gz"
     exit 0
 fi
 
@@ -210,6 +216,18 @@ if command -v createBaffles > /dev/null 2>&1; then
         s=0; same "$WORK/bve1912/0/$f" "$WORK/bof1912/0/$f" || s=$?
         check "v1912 createBaffles $f = OpenFOAM v1912" "$s" pass
     done
+    # mergeOrSplitBaffles on OpenFOAM's baffles: the merged-away patches'
+    # entries become empty lists.
+    cp -r "$WORK/bof1912" "$WORK/mof1912"
+    cp -r "$WORK/bof1912" "$WORK/mve1912"
+    (cd "$WORK/mof1912" && mergeOrSplitBaffles -overwrite > log.mergeOrSplitBaffles 2>&1) ||
+        { tail -n 20 "$WORK/mof1912/log.mergeOrSplitBaffles"; echo "FAIL OpenFOAM v1912 mergeOrSplitBaffles"; exit 1; }
+    s=0; (cd "$WORK/mve1912" && "$BUILD/vela" mergeOrSplitBaffles -overwrite > log.mergeOrSplitBaffles 2>&1) || s=$?
+    check "v1912 Vela mergeOrSplitBaffles runs" "$s" pass
+    for f in $BAFF; do
+        s=0; same "$WORK/mve1912/0/$f" "$WORK/mof1912/0/$f" || s=$?
+        check "v1912 mergeOrSplitBaffles $f = OpenFOAM v1912" "$s" pass
+    done
 else
     echo "FAIL OpenFOAM v1912 (createBaffles) not found"; exit 1
 fi
@@ -220,6 +238,12 @@ for r in 2106 2412; do
     for f in $BAFF; do
         s=0; same "$WORK/bve$r/0/$f" "$DATA/$r.createBaffles.$f.gz" || s=$?
         check "v$r createBaffles $f = OpenFOAM v$r" "$s" pass
+    done
+    s=0; (cd "$WORK/bve$r" && "$BUILD/vela" mergeOrSplitBaffles -overwrite > log.mergeOrSplitBaffles 2>&1) || s=$?
+    check "v$r Vela mergeOrSplitBaffles runs" "$s" pass
+    for f in $BAFF; do
+        s=0; same "$WORK/bve$r/0/$f" "$DATA/$r.mergeBaffles.$f.gz" || s=$?
+        check "v$r mergeOrSplitBaffles $f = OpenFOAM v$r" "$s" pass
     done
 done
 s=0; same "$DATA/2106.createBaffles.g.gz" "$DATA/2412.createBaffles.g.gz" || s=$?

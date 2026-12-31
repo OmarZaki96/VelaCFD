@@ -359,6 +359,12 @@ int runMergeOrSplitBaffles(const std::vector<std::string>& argv) {
                 spaceIfGeneric(pd, f.className, {}, wo);
                 const auto& keep = keptFaces[p];
                 if (static_cast<label>(keep.size()) == op.size) continue;
+                // A patch that loses all its faces (merged baffles): every
+                // per-face entry an empty list.
+                if (keep.empty()) {
+                    emptyPatchEntries(pd, nc, wo);
+                    continue;
+                }
                 // A patch that lost faces: its per-face entries keep the
                 // values of the faces left.
                 const io::Dictionary src = pd.dict;
@@ -421,7 +427,7 @@ int runMergeOrSplitBaffles(const std::vector<std::string>& argv) {
         const fs::path fdir = root / timeName / regionPath;
         fs::create_directories(fdir, ec);
         for (const auto& [name, fld] : fields)
-            io::writeField((fdir / name).string(), fld, (fs::path(timeName) / regionPath).string(), wo);
+            io::writeField((fdir / name).string(), fld, regionPath.empty() ? timeName : (fs::path(timeName) / regionPath).string(), wo);
         if (split) {
             // The sets and processor addressing of the mesh written are
             // removed; the duplicated points (both labels) go to a pointSet.

@@ -111,8 +111,11 @@ const char* listType(int nc, const io::Token& t) {
     }
 }
 
+std::string emptyListText(const char* type, bool binary);
+
 std::string listText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& opts) {
-    if (v.empty()) return "nonuniform List<" + std::string(type) + "> 0()";
+    // (An empty list as the release writes it: "nonuniform 0()" before v2006.)
+    if (v.empty()) return emptyListText(type, opts.binary);
     std::string s = "nonuniform List<" + std::string(type) + "> ";
     std::string list;
     io::appendScalarList(list, v.data(), v.size() / nc, nc, opts);

@@ -1485,7 +1485,8 @@ int runReconstructParMesh(const std::vector<std::string>& argv) {
                 for (int p = 0; p < nProcs; ++p)
                     for (label c : cellAddr[static_cast<std::size_t>(p)]) dist[static_cast<std::size_t>(c)] = p;
                 const fs::path cdDir = root / t / regionDir;
-                writeLabels(cdDir / "cellDecomposition", "cellDecomposition", (fs::path(t) / regionDir).string(), dist,
+                writeLabels(cdDir / "cellDecomposition", "cellDecomposition",
+                            regionDir.empty() ? std::string(t) : (fs::path(t) / regionDir).string(), dist,
                             wo);
                 std::cout << "\nWrote decomposition to \"" << (cdDir / "cellDecomposition").string()
                           << "\" for use in manual decomposition.\n";
