@@ -174,6 +174,21 @@ std::vector<ncc::StitchMesh::Cyclic> stitchCyclics(const PolyMesh& mesh) {
     return out;
 }
 
+// The original patches of a mesh's couples to other regions
+// (nonConformalMappedWall), in patch order, each once.
+std::vector<label> mappedOriginalPatches(const PolyMesh& mesh) {
+    std::vector<label> out;
+    for (const Patch& p : mesh.patches) {
+        if (p.type != "nonConformalMappedWall") continue;
+        const label o = findPatch(mesh, p.coupling.originalPatch);
+        if (o < 0)
+            throw std::runtime_error("nonConformalMappedWall patch " + p.name + ": original patch '" +
+                                     p.coupling.originalPatch + "' not found");
+        if (std::find(out.begin(), out.end(), o) == out.end()) out.push_back(o);
+    }
+    return out;
+}
+
 bool sortedHas(const std::vector<label>& v, label x) { return std::binary_search(v.begin(), v.end(), x); }
 
 label sortedIndex(const std::vector<label>& v, label x) {
@@ -219,7 +234,8 @@ void buildRegion(DecomposedNcc& ctx, const PolyMesh& local) {
     const PolyMesh& G = ctx.global;
     auto R = std::make_shared<DecomposedNcc::CoupleRegion>();
     R->specs = coupleSpecs(G);
-    if (R->specs.empty())
+    const std::vector<label> mappedOrig = mappedOriginalPatches(G);
+    if (R->specs.empty() && mappedOrig.empty())
         throw std::runtime_error("non-conformal couples in a decomposed run: the undecomposed mesh has none");
     const std::vector<ncc::StitchMesh::Cyclic> cyclics = stitchCyclics(G);
     const label gIn = ctx.globalInternalFaces;
@@ -232,6 +248,7 @@ void buildRegion(DecomposedNcc& ctx, const PolyMesh& local) {
         std::vector<char> orig(G.patches.size(), 0), any(G.patches.size(), 0);
         for (const ncc::NccCoupleSpec& sp : R->specs)
             orig[static_cast<std::size_t>(sp.origPatch)] = any[static_cast<std::size_t>(sp.origPatch)] = 1;
+        for (const label o : mappedOrig) orig[static_cast<std::size_t>(o)] = any[static_cast<std::size_t>(o)] = 1;
         for (const auto& cy : cyclics)
             any[static_cast<std::size_t>(cy.patch)] = any[static_cast<std::size_t>(cy.nbrPatch)] = 1;
         for (std::size_t pi = 0; pi < G.patches.size(); ++pi) {
@@ -415,9 +432,12 @@ void buildRegion(DecomposedNcc& ctx, const PolyMesh& local) {
     for (label q : allGathervOf(mine)) R->gatheredPoint.push_back(sortedIndex(R->pointGlobal, q));
     // The cells next to the original faces, and their faces.
     R->cellIndex.assign(static_cast<std::size_t>(pm.nCells), -1);
-    for (const ncc::NccCoupleSpec& sp : R->specs) {
-        const Patch& p = pm.patches[static_cast<std::size_t>(sp.origPatch)];
-        if (p.size != G.patches[static_cast<std::size_t>(sp.origPatch)].size)
+    std::vector<label> origPatches;
+    for (const ncc::NccCoupleSpec& sp : R->specs) origPatches.push_back(sp.origPatch);
+    origPatches.insert(origPatches.end(), mappedOrig.begin(), mappedOrig.end());
+    for (const label op : origPatches) {
+        const Patch& p = pm.patches[static_cast<std::size_t>(op)];
+        if (p.size != G.patches[static_cast<std::size_t>(op)].size)
             throw std::logic_error("non-conformal couples in a decomposed run: original faces missing from the region");
         for (label f = p.start; f < p.start + p.size; ++f) {
             const label c = pm.owner[static_cast<std::size_t>(f)];
@@ -461,19 +481,12 @@ void buildRegion(DecomposedNcc& ctx, const PolyMesh& local) {
 // The region's cell centres and stitch at the current points: the cells as
 // computePolyGeometry makes them (the same operations in the same order),
 // the stitch as stitchNonConformalCouples (on the region's faces).
-void ensureGlobalGeometry(DecomposedNcc& ctx) {
-    if (ctx.geometryValid && !ctx.mapped) return;
-    if (ctx.mapped) {
-        // Couples between regions: the whole mesh, stitched with the
-        // other regions' (made again at every computeGeometry).
-        ctx.globalGeometry = computeGeometry(ctx.global);
-        if (!ctx.globalGeometry.stitch)
-            throw std::runtime_error("non-conformal couples in a decomposed run: the undecomposed mesh has none");
-        ctx.geometryValid = true;
-        return;
-    }
-    if (!ctx.couples) throw std::logic_error("non-conformal couples in a decomposed run: no couple region");
-    DecomposedNcc::CoupleRegion& R = *ctx.couples;
+std::shared_ptr<DecomposedNcc> neighbourRegionNcc(const DecomposedNcc& ctx, const std::string& nbrRegion);
+void stitchMappedRegions(DecomposedNcc& ctx);
+
+// The region cells' centres, as computePolyGeometry makes them (the same
+// operations in the same order).
+void regionCentres(DecomposedNcc::CoupleRegion& R) {
     const PolyMesh& G = R.poly;
     R.centres.assign(R.cells.size(), Vec3{});
     for (std::size_t c = 0; c < R.cells.size(); ++c) {
@@ -501,6 +514,20 @@ void ensureGlobalGeometry(DecomposedNcc& ctx) {
         }
         R.centres[c] = std::abs(vol) > geom::vSmall ? cc / vol : cEst;
     }
+}
+
+void ensureGlobalGeometry(DecomposedNcc& ctx) {
+    // (Couples between regions: made again at every call, since the stitch
+    // depends on the other regions' points too.)
+    if (ctx.geometryValid && !ctx.mapped) return;
+    if (!ctx.couples) throw std::logic_error("non-conformal couples in a decomposed run: no couple region");
+    DecomposedNcc::CoupleRegion& R = *ctx.couples;
+    regionCentres(R);
+    if (ctx.mapped) {
+        stitchMappedRegions(ctx);
+        ctx.geometryValid = true;
+        return;
+    }
     ncc::StitchResult S = ncc::stitch(R.mesh, R.specs);
     for (auto& faces : S.polyFaces)
         for (int& f : faces) f = static_cast<int>(R.stitchFace[static_cast<std::size_t>(f)]);
@@ -512,8 +539,6 @@ void ensureGlobalGeometry(DecomposedNcc& ctx) {
 // The centre of the owner cell of whole-mesh face gf (one next to an
 // original face).
 const Vec3& ownerCentre(const DecomposedNcc& ctx, label gf) {
-    if (ctx.mapped)
-        return ctx.globalGeometry.cellCentres[static_cast<std::size_t>(ctx.global.owner[static_cast<std::size_t>(gf)])];
     const label i = ctx.couples->cellIndex[static_cast<std::size_t>(ctx.couples->ownerCell(gf))];
     if (i < 0) throw std::logic_error("non-conformal couples: a cell outside the couples' region");
     return ctx.couples->centres[static_cast<std::size_t>(i)];
@@ -522,29 +547,26 @@ const Vec3& ownerCentre(const DecomposedNcc& ctx, label gf) {
 // The stitch of the whole mesh (couples between regions) or of the
 // couples' region.
 const ncc::StitchResult& contextStitch(const DecomposedNcc& ctx) {
-    return ctx.mapped ? *ctx.globalGeometry.stitch : *ctx.couples->stitch;
+    return *ctx.couples->stitch;
 }
 
 }  // namespace
 
 label DecomposedNcc::localFaceOf(label gf) const {
-    if (mapped) return localFace[static_cast<std::size_t>(gf)];
     const label rf = couples->regionFace(gf);
     return rf < 0 ? -1 : couples->localFace[static_cast<std::size_t>(rf)];
 }
 
 int DecomposedNcc::ownerRankOf(label gf) const {
-    if (mapped) return cellRank[static_cast<std::size_t>(global.owner[static_cast<std::size_t>(gf)])];
     return couples->cellRank[static_cast<std::size_t>(couples->ownerCell(gf))];
 }
 
 label DecomposedNcc::ownerLocalOf(label gf) const {
-    if (mapped) return cellLocal[static_cast<std::size_t>(global.owner[static_cast<std::size_t>(gf)])];
     return couples->cellLocal[static_cast<std::size_t>(couples->ownerCell(gf))];
 }
 
 const PolyMesh& decomposedRegionMesh(const DecomposedNcc& ctx) {
-    if (ctx.mapped || !ctx.couples) throw std::logic_error("decomposedRegionMesh: no couple region");
+    if (!ctx.couples) throw std::logic_error("decomposedRegionMesh: no couple region");
     return ctx.couples->poly;
 }
 
@@ -617,6 +639,141 @@ std::shared_ptr<DecomposedNcc> neighbourRegionNcc(const DecomposedNcc& ctx, cons
     return n;
 }
 
+// The stitch of a region with couples between regions: its couple region
+// stitched together with the couple regions of every region the couples
+// reach (in the order they are met, as stitchNonConformalCouples combines
+// the regions' whole meshes), in whole-mesh face numbers. The stitch only
+// takes the faces at the couples' points, so the regions' other faces do
+// not change it.
+void stitchMappedRegions(DecomposedNcc& ctx) {
+    std::vector<DecomposedNcc*> ctxs{&ctx};
+    std::vector<std::shared_ptr<DecomposedNcc>> held;
+    std::vector<std::string> names{""};
+    for (const Patch& p : ctx.global.patches)
+        if (p.type == "nonConformalMappedWall") {
+            const auto nbr = neighbourRegionNcc(ctx, p.coupling.neighbourRegion);
+            const label np = findPatch(nbr->global, p.coupling.neighbourPatch);
+            if (np < 0)
+                throw std::runtime_error("nonConformalMappedWall patch " + p.name + ": no patch " +
+                                         p.coupling.neighbourPatch + " in region " + p.coupling.neighbourRegion);
+            names[0] = nbr->global.patches[static_cast<std::size_t>(np)].coupling.neighbourRegion;
+            break;
+        }
+    for (std::size_t k = 0; k < ctxs.size(); ++k)
+        for (const Patch& p : ctxs[k]->global.patches) {
+            if (p.type != "nonConformalMappedWall") continue;
+            const std::string& r = p.coupling.neighbourRegion;
+            if (std::find(names.begin(), names.end(), r) != names.end()) continue;
+            held.push_back(neighbourRegionNcc(*ctxs[k], r));
+            if (!held.back()->couples)
+                throw std::logic_error("non-conformal couples between regions: region " + r + " has no couple region");
+            ctxs.push_back(held.back().get());
+            names.push_back(r);
+        }
+
+    ncc::StitchMesh sm;
+    std::vector<int> faceStart, patchStart;
+    for (const DecomposedNcc* c : ctxs) {
+        const ncc::StitchMesh& m = c->couples->mesh;
+        const int p0 = static_cast<int>(sm.points.size()), f0 = static_cast<int>(sm.owner.size());
+        const int c0 = sm.owner.empty() ? 0 : 1 + *std::max_element(sm.owner.begin(), sm.owner.end());
+        faceStart.push_back(f0);
+        patchStart.push_back(static_cast<int>(sm.patches.size()));
+        sm.points.insert(sm.points.end(), m.points.begin(), m.points.end());
+        const int v0 = static_cast<int>(sm.faceVertices.size());
+        if (sm.faceOffsets.empty()) sm.faceOffsets.push_back(0);
+        for (std::size_t f = 1; f < m.faceOffsets.size(); ++f) sm.faceOffsets.push_back(v0 + m.faceOffsets[f]);
+        for (int v : m.faceVertices) sm.faceVertices.push_back(p0 + v);
+        for (int o : m.owner) sm.owner.push_back(c0 + o);
+        for (const auto& pr : m.patches) sm.patches.push_back({f0 + pr.start, pr.size});
+        for (ncc::StitchMesh::Cyclic cy : m.cyclics) {
+            cy.patch += patchStart.back();
+            cy.nbrPatch += patchStart.back();
+            sm.cyclics.push_back(cy);
+        }
+    }
+    sm.nInternalFaces = ctx.couples->mesh.nInternalFaces;
+
+    std::vector<ncc::NccCoupleSpec> specs;
+    std::map<int, int> pairOrigSize;               // mapped patch (combined numbering) -> orig faces of both sides
+    std::map<int, std::pair<int, int>> mappedNbr;  // own mapped patch -> (combined nbr patch, region index)
+    for (std::size_t k = 0; k < ctxs.size(); ++k) {
+        const PolyMesh& m = ctxs[k]->global;
+        const int pk = patchStart[k];
+        for (std::size_t i = 0; i < m.patches.size(); ++i) {
+            const Patch& p = m.patches[i];
+            if (p.type == "nonConformalCyclic") {
+                for (ncc::NccCoupleSpec sp : ctxs[k]->couples->specs)
+                    if (sp.patch == static_cast<int>(i)) {
+                        sp.patch += pk;
+                        sp.origPatch += pk;
+                        sp.nbrPatch += pk;
+                        specs.push_back(sp);
+                    }
+            } else if (p.type == "nonConformalMappedWall") {
+                ncc::NccCoupleSpec sp;
+                sp.patch = pk + static_cast<int>(i);
+                const label oi = findPatch(m, p.coupling.originalPatch);
+                const auto r = std::find(names.begin(), names.end(), p.coupling.neighbourRegion);
+                const std::size_t nk = static_cast<std::size_t>(r - names.begin());
+                const label ni = r == names.end() ? -1 : findPatch(ctxs[nk]->global, p.coupling.neighbourPatch);
+                if (oi < 0 || ni < 0 || ctxs[nk]->global.patches[static_cast<std::size_t>(ni)].type != p.type)
+                    throw std::runtime_error("nonConformalMappedWall patch " + p.name + ": original patch '" +
+                                             p.coupling.originalPatch + "' or neighbour patch '" +
+                                             p.coupling.neighbourPatch + "' of region " + p.coupling.neighbourRegion +
+                                             " not found");
+                sp.origPatch = pk + static_cast<int>(oi);
+                sp.nbrPatch = patchStart[nk] + static_cast<int>(ni);
+                sp.owner = p.coupling.nonConformalOwner ? 1 : 0;
+                specs.push_back(sp);
+                if (k == 0) mappedNbr[sp.patch] = {sp.nbrPatch, static_cast<int>(nk)};
+                const PolyMesh& nm = ctxs[nk]->global;
+                pairOrigSize[sp.patch] =
+                    static_cast<int>(m.patches[static_cast<std::size_t>(oi)].size) +
+                    static_cast<int>(
+                        nm.patches[static_cast<std::size_t>(findPatch(
+                                       nm, nm.patches[static_cast<std::size_t>(ni)].coupling.originalPatch))]
+                            .size);
+            }
+        }
+    }
+
+    ncc::StitchResult S = ncc::stitch(sm, specs);
+    const std::size_t npOwn = ctx.global.patches.size();
+    const auto& own = ctx.couples->stitchFace;
+    const int nfOwn = static_cast<int>(own.size());
+    auto res = std::make_shared<ncc::StitchResult>();
+    res->polyFaces.resize(npOwn);
+    res->Sf.resize(npOwn);
+    res->Cf.resize(npOwn);
+    for (std::size_t P = 0; P < npOwn; ++P) {
+        for (int f : S.polyFaces[P]) {
+            if (f < 0 || f >= nfOwn) throw std::logic_error("stitchMappedRegions: a stitched face of another region");
+            res->polyFaces[P].push_back(static_cast<int>(own[static_cast<std::size_t>(f)]));
+        }
+        res->Sf[P] = std::move(S.Sf[P]);
+        res->Cf[P] = std::move(S.Cf[P]);
+    }
+    res->pairOrigSize.assign(npOwn, -1);
+    res->nbrPolyFaces.assign(npOwn, {});
+    for (const auto& [pi, nb] : mappedNbr) {
+        const std::size_t nk = static_cast<std::size_t>(nb.second);
+        const auto& nbrStitch = ctxs[nk]->couples->stitchFace;
+        std::vector<int>& out = res->nbrPolyFaces[static_cast<std::size_t>(pi)];
+        for (int f : S.polyFaces[static_cast<std::size_t>(nb.first)])
+            out.push_back(static_cast<int>(nbrStitch[static_cast<std::size_t>(f - faceStart[nk])]));
+    }
+    for (const auto& [pi, n] : pairOrigSize)
+        if (pi < static_cast<int>(npOwn)) res->pairOrigSize[static_cast<std::size_t>(pi)] = n;
+    for (std::size_t i = 0; i < S.changedFaces.size(); ++i)
+        if (S.changedFaces[i] < nfOwn) {
+            res->changedFaces.push_back(static_cast<int>(own[static_cast<std::size_t>(S.changedFaces[i])]));
+            res->changedSf.push_back(S.changedSf[i]);
+            res->changedCf.push_back(S.changedCf[i]);
+        }
+    ctx.couples->stitch = std::move(res);
+}
+
 // The processor of the neighbour face's cell of each stitched face of a
 // couple between regions (whole-mesh stitch order).
 std::vector<int> mappedNeighbourRanks(const DecomposedNcc& ctx, const ncc::StitchResult& S, std::size_t P) {
@@ -625,7 +782,7 @@ std::vector<int> mappedNeighbourRanks(const DecomposedNcc& ctx, const ncc::Stitc
     const auto& nbrFaces = S.nbrPolyFaces[P];
     std::vector<int> rn(nbrFaces.size());
     for (std::size_t k = 0; k < nbrFaces.size(); ++k)
-        rn[k] = nbr->cellRank[static_cast<std::size_t>(nbr->global.owner[static_cast<std::size_t>(nbrFaces[k])])];
+        rn[k] = nbr->ownerRankOf(nbrFaces[k]);
     return rn;
 }
 }  // namespace
@@ -640,7 +797,7 @@ std::vector<label> nonConformalMappedPartners(const std::string& region, const s
     const label P = findPatch(G, patch);
     if (P < 0 || G.patches[static_cast<std::size_t>(P)].type != "nonConformalMappedWall")
         throw std::runtime_error("nonConformalMappedWall patch " + patch + " not in region " + region);
-    const ncc::StitchResult& S = *ctx.globalGeometry.stitch;
+    const ncc::StitchResult& S = *ctx.couples->stitch;
     const auto& faces = S.polyFaces[static_cast<std::size_t>(P)];
     const auto& nbrFaces = S.nbrPolyFaces[static_cast<std::size_t>(P)];
     if (faces.size() != nbrFaces.size()) throw std::logic_error("nonConformalMappedPartners: face lists");
@@ -651,7 +808,7 @@ std::vector<label> nonConformalMappedPartners(const std::string& region, const s
     std::vector<std::vector<label>> cnt(nr, std::vector<label>(nr, 0));
     std::vector<int> roOf(faces.size());
     for (std::size_t k = 0; k < faces.size(); ++k) {
-        roOf[k] = ctx.cellRank[static_cast<std::size_t>(G.owner[static_cast<std::size_t>(faces[k])])];
+        roOf[k] = ctx.ownerRankOf(faces[k]);
         ++cnt[static_cast<std::size_t>(rnOf[k])][static_cast<std::size_t>(roOf[k])];
     }
     std::vector<std::vector<label>> start(nr, std::vector<label>(nr, 0));
@@ -750,12 +907,9 @@ std::shared_ptr<DecomposedNcc> makeDecomposedNcc(const PolyMesh& local, const st
         throw std::runtime_error("non-conformal couples in a decomposed run need the undecomposed mesh " +
                                  globalPolyMeshDir);
     // Only the undecomposed mesh's patches (the couple region comes from the
-    // processors' faces), unless it has couples between regions.
+    // processors' faces).
     PolyMesh global;
     io::readBoundary(globalPolyMeshDir, &global.patches);
-    bool mapped = false;
-    for (const Patch& p : global.patches) mapped = mapped || p.type == "nonConformalMappedWall";
-    if (mapped) global = io::readPolyMesh(globalPolyMeshDir);
     std::vector<label> faceAddr;
     std::vector<char> faceFlip;
     for (label v : io::readSetLabels(localPolyMeshDir + "/faceProcAddressing")) {
@@ -790,35 +944,13 @@ std::shared_ptr<DecomposedNcc> makeDecomposedNcc(const PolyMesh& local, PolyMesh
     ctx->globalInternalFaces = global.patches.empty() ? 0 : global.patches.front().start;
     for (label f : ctx->faceAddr)
         if (f < 0 || f >= nFaces) throw std::runtime_error("faceProcAddressing out of range");
-    if (!ctx->mapped) {
-        // The couple region only (collective); the whole mesh's patches.
-        PolyMesh patches;
-        patches.patches = std::move(global.patches);
-        ctx->global = std::move(patches);
-        buildRegion(*ctx, local);
-        return ctx;
-    }
-    ctx->global = std::move(global);
-    const PolyMesh& G = ctx->global;
-    for (label c : ctx->cellAddr)
-        if (c < 0 || c >= G.nCells) throw std::runtime_error("cellProcAddressing out of range");
-    ctx->localFace.assign(static_cast<std::size_t>(G.nFaces()), -1);
-    for (std::size_t f = 0; f < ctx->faceAddr.size(); ++f)
-        ctx->localFace[static_cast<std::size_t>(ctx->faceAddr[f])] = static_cast<label>(f);
-    // Every processor's cells.
-    std::vector<int> counts;
-    const std::vector<label> all = allGathervOf(ctx->cellAddr, &counts);
-    ctx->cellRank.assign(static_cast<std::size_t>(G.nCells), -1);
-    ctx->cellLocal.assign(static_cast<std::size_t>(G.nCells), -1);
-    std::size_t k = 0;
-    for (int r = 0; r < static_cast<int>(counts.size()); ++r)
-        for (int i = 0; i < counts[static_cast<std::size_t>(r)]; ++i, ++k) {
-            const label c = all[k];
-            ctx->cellRank[static_cast<std::size_t>(c)] = r;
-            ctx->cellLocal[static_cast<std::size_t>(c)] = i;
-        }
-    for (int r : ctx->cellRank)
-        if (r < 0) throw std::runtime_error("non-conformal couples in a decomposed run: a cell on no processor");
+    // The couple region only (collective); the whole mesh's patches.
+    // (Couples between regions too: the region holds their original faces,
+    // stitched with the other regions' couple regions.)
+    PolyMesh patches;
+    patches.patches = std::move(global.patches);
+    ctx->global = std::move(patches);
+    buildRegion(*ctx, local);
     return ctx;
 }
 
@@ -826,19 +958,11 @@ void setActiveDecomposedNcc(std::shared_ptr<DecomposedNcc> ctx) { activeContext(
 std::shared_ptr<DecomposedNcc> activeDecomposedNcc() { return activeContext(); }
 
 void updateDecomposedNccPoints(DecomposedNcc& ctx, const PolyMesh& local) {
-    if (ctx.mapped) {
-        // Couples between regions: every point (the whole-mesh stitch and
-        // the previous points of the wall velocity).
-        std::vector<int> counts;
-        const std::vector<label> addr = allGathervOf(ctx.pointAddr, &counts);
-        const std::vector<Vec3> pts = allGathervOf(local.points);
-        ctx.previousPoints = ctx.global.points;
-        for (std::size_t i = 0; i < addr.size(); ++i) ctx.global.points[static_cast<std::size_t>(addr[i])] = pts[i];
-        ctx.geometryValid = false;
-    } else {
-        // Only the region's points (each processor sends its own).
-        gatherRegionPoints(ctx, local);
-    }
+    // Only the region's points (each processor sends its own); couples
+    // between regions keep the region's points before the move too (the
+    // wall velocity of moving couples between regions).
+    if (ctx.mapped) ctx.previousPoints = ctx.couples->poly.points;
+    gatherRegionPoints(ctx, local);
 }
 
 void stitchDecomposed(DecomposedNcc& ctx, const PolyMesh& mesh, MeshGeometry& g) {

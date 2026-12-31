@@ -641,7 +641,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     if (nccDecomposed_ && freshDecomposedNcc && movedMesh_ && time_->value() != 0 && !io::caseOverlay() &&
         std::getenv("VELA_NCC_RESTART_POINTS") == nullptr) {
         parallel::updateDecomposedNccPoints(*nccDecomposed_, *movedMesh_);
-        if (nccDecomposed_->mapped) nccDecomposed_->previousPoints = nccDecomposed_->global.points;
+        if (nccDecomposed_->mapped) nccDecomposed_->previousPoints = parallel::decomposedRegionMesh(*nccDecomposed_).points;
     }
     if (setup_.refiningMesh && (!motion_ || motion_->refiner() || motion_->refining())) createRefinement();
     if (motion_ && motion_->meshToMesh()) createMeshToMesh();
