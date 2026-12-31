@@ -2959,6 +2959,15 @@ void IncompressibleSolver::writeRefinedMesh() const {
             ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << hex.level0Edge() << ";\n"
                << (esi ? "\n" : "") << io::fileFooter();
             std::ofstream(tdir + "/polyMesh/level0Edge") << ls.str();
+            // OpenFOAM 13 keeps level0Edge as a global object: a decomposed
+            // run writes it once, in the case's own time directory (OpenFOAM
+            // 14's is local to each processor). The processor's copy stays
+            // for Vela's restarts.
+            if (io::foundationDialect() && io::foundationVersion() < 14 && case_.dir() != case_.dataDir() &&
+                parallel::master()) {
+                std::filesystem::create_directories(case_.dir() + "/" + tname + "/polyMesh");
+                std::ofstream(case_.dir() + "/" + tname + "/polyMesh/level0Edge") << ls.str();
+            }
         }
         refinement_->meshWritten = true;
     }
