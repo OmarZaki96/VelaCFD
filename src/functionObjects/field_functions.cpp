@@ -1606,27 +1606,36 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
 void SurfaceFieldValue::setPatchFaces() {
     const fv::FvContext& ctx = host_.context();
     const MeshGeometry& geo = ctx.mesh().hostGeometry();
-    std::vector<label> faces;
+    std::vector<label> faces, surfaceFaces;
     magSf_.clear();
     Sf_.clear();
     area_ = 0;
     for (label pi : patches_) {
         const auto& p = ctx.patches()[static_cast<std::size_t>(pi)];
         if (p.type == "empty") continue;
+        // Surface fields (phi, alphaPhi0.water, ...) of a coupled patch hold
+        // their values on the coupled internal faces; the patch's boundary
+        // faces are inactive copies.
+        const bool coupled = ctx.coupledPatch(pi);
         for (label f = 0; f < p.size; ++f) {
             const auto Sf = geo.faceAreas[static_cast<std::size_t>(p.start + f)];
             magSf_.push_back(mag(Sf));
             Sf_.insert(Sf_.end(), {Sf.x, Sf.y, Sf.z});
             faces.push_back(p.start - ctx.nInternalFaces() + f);
+            surfaceFaces.push_back(coupled ? ctx.mesh().coupledFace(pi, f) : p.start + f);
             area_ += magSf_.back();
         }
     }
     deviceFaces_.assign(faces);
+    deviceSurfaceFaces_.assign(surfaceFaces);
     nFaces_ = parallel::sum(static_cast<long long>(faces.size()));
     area_ = parallel::sum(static_cast<scalar>(area_));
 }
 
-void SurfaceFieldValue::releaseMesh() { deviceFaces_ = Array<label>(); }
+void SurfaceFieldValue::releaseMesh() {
+    deviceFaces_ = Array<label>();
+    deviceSurfaceFaces_ = Array<label>();
+}
 
 void SurfaceFieldValue::attachMesh() {
     if (disabled_) return;
@@ -1689,7 +1698,7 @@ std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int
         nComponents = 1;
         // A surface field holds every face; boundary faces follow the
         // internal ones.
-        for (scalar x : gatherToHost<scalar>(deviceFaces_, sf->values().data() + nInt)) out.push_back(x);
+        for (scalar x : gatherToHost<scalar>(deviceSurfaceFaces_, sf->values().data())) out.push_back(x);
         return out;
     }
     if (const fv::volScalarField* s = scalarField(field)) {

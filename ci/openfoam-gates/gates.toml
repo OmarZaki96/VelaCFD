@@ -4356,3 +4356,10 @@ title = "Utility rules of ESI releases v2006-v2406 dated to the release that cha
 shard = "heat-b"
 script = "tests/utilities/esi_release_utilities_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "coupledPatchSurfaceValue"
+title = "surfaceFieldValue of fluxes (phi, alphaPhi0.water) and fields on a cyclic patch, serial and on 2 processors, vs stored v2412 files"
+shard = "solvers-2"
+script = "tests/functionObjects/coupled_patch_surface_value_validation.sh"
+estimate = 2

@@ -711,6 +711,7 @@ private:
     long long nFaces_ = 0;
     double area_ = 0;
     Array<label> deviceFaces_;  // boundary-face indices of the patch
+    Array<label> deviceSurfaceFaces_;  // the same faces as surface-field indices (coupled patches: their coupled internal faces)
     bool headerWritten_ = false;
 };
 

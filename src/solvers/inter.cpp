@@ -757,6 +757,11 @@ void InterSolver::initFields() {
         const scalar* ph = phi_->values().data();
         parallel_for(nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? ph[f] * a[f] : scalar(0); });
     }
+    // OpenFOAM registers the limited flux (alphaPhi0.<phase1>; OpenFOAM 13/14
+    // alphaPhi.<phase1>), so function objects such as surfaceFieldValue can
+    // sample it.
+    alphaPhi10_->setName(apName);
+    ctx_->registry().add(*alphaPhi10_);
     alphaPhiCorr0_ = std::make_unique<fv::surfaceScalarField>(ctx, "alphaPhi1Corr0", scalar(0));
 
     readRhoUDdt0();
