@@ -68,6 +68,22 @@ tight() { # case, solver dictionary keys...: converged linear solves
 fail=0
 
 # Copies the case's constant, system, 0 and the restart time directory.
+# vela_restart <dir> <log>: vela on a restart copy; PAR=1 runs it on two
+# processors (vela decomposePar of the restart time, reconstructPar).
+vela_restart() {
+    if [ "${PAR:-}" = 1 ]; then
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+            'numberOfSubdomains 2;' 'method simple;' 'coeffs { n (2 1 1); }' > "$1/system/decomposeParDict"
+        (cd "$1" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+            OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > "$2" 2>&1 < /dev/null &&
+            "$BUILD/vela" reconstructPar > log.reconstructPar 2>&1)
+    else
+        "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+    fi
+}
+MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+[ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+
 restart_copy() { # src dst time
     rm -rf "${2:?}"
     mkdir -p "$2"
@@ -90,6 +106,8 @@ restart_case() {
     # read (the must-fail control removes them; the _0 files stay).
     local n0 pat='*_0' what='_0'
     [ "${KIND:-}" = cn ] && pat='ddt0(* *Ddt0(*' && what='ddt0'
+    # PAT0: only these old-time files (the control removes just them).
+    [ -n "${PAT0:-}" ] && pat=$PAT0 && what=$PAT0
     n0=$(cd "$c/$tr" && { ls -d -- $pat 2>/dev/null || true; } | tr "\n" " ")
     echo "  OpenFOAM's $what files at $tr: ${n0:-none}"
     [ -n "$n0" ] || { echo "  no $what files written: the case does not test anything"; fail=1; }
@@ -99,7 +117,7 @@ restart_case() {
     (cd "$o" && $app > log.$app 2>&1) || { echo "  $app restart failed"; fail=1; return; }
 
     restart_copy "$c" "$v" "$tr"
-    "$BUILD/vela" -strict -case "$v" > "$v/log.vela" 2>&1 || { echo "  vela restart failed"; tail "$v/log.vela"; fail=1; return; }
+    vela_restart "$v" "$v/log.vela" || { echo "  vela restart failed"; tail "$v/log.vela"; fail=1; return; }
     echo "  vela restart vs OpenFOAM restart:"
     python3 "$COMPARE" "$o/$te" "$v/$te" "$tol" $fields || fail=1
     for f in $n0; do
@@ -108,7 +126,7 @@ restart_case() {
 
     restart_copy "$c" "$n" "$tr"
     (cd "$n/$tr" && rm -f -- $pat)
-    "$BUILD/vela" -strict -case "$n" > "$n/log.vela" 2>&1 || { echo "  control run failed"; fail=1; return; }
+    vela_restart "$n" "$n/log.vela" || { echo "  control run failed"; fail=1; return; }
     if python3 "$COMPARE" "$o/$te" "$n/$te" "$tol" $fields > "$n/compare.txt"; then
         echo "  must-fail control (no $what files): PASSED the comparison, so the gate cannot see them"
         cat "$n/compare.txt"
@@ -244,6 +262,13 @@ if case_on channelCN; then
     cn "$WORK/channelCN"
     KIND=cn restart_case channelCN "$WORK/channelCN" pimpleFoam 0.03 0.05 1e-10 U p
 fi
+# The same restarted on two processors: the read ddt0 has the ghost slots
+# too (it was zeroed before, 5e-2 off).
+if case_on channelCNParallel && command -v mpirun > /dev/null; then
+    channel "$WORK/channelCNParallel" 0
+    cn "$WORK/channelCNParallel"
+    PAR=1 KIND=cn restart_case channelCNParallel "$WORK/channelCNParallel" pimpleFoam 0.03 0.05 1e-10 U p
+fi
 if case_on channelKEpsilonCN; then
     channel "$WORK/channelKEpsilonCN" 1
     cn "$WORK/channelKEpsilonCN"
@@ -276,6 +301,104 @@ if case_on sineWaveDampingCN; then
     sine_wave "$WORK/sineWaveDampingCN"
     cn "$WORK/sineWaveDampingCN"
     KIND=cn restart_case sineWaveDampingCN "$WORK/sineWaveDampingCN" rhoPimpleFoam 0.0005 0.00052 1e-9 U p T rho
+fi
+
+# ------------------------------- pimpleFoam movingCone, decomposed
+# A moving mesh restarted on two processors: decomposePar hands each
+# processor its part of V0 (the volumes before the last move), and the
+# restart keeps it with the ghost slots (lost before: CN 1e-2 off,
+# backward diverged).
+moving_cone() { # dir ddt
+    local c=$1
+    rm -rf "${c:?}"
+    cp -r "$TUT/incompressible/pimpleFoam/laminar/movingCone" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.* "$c/constant/polyMesh" "$c"/[1-9]* "$c"/0.[0-9]*
+    sed -i '/^functions/,/^}/d' "$c/system/controlDict"
+    fd -entry ddtSchemes/default -set "$2" "$c/system/fvSchemes"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set 20 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry writeFormat -set ascii "$c/system/controlDict"
+    # (A decomposed GAMG agglomerates per processor: PCG keeps the
+    # solves independent of the decomposition.)
+    fd -entry solvers/p -set "{ solver PCG; preconditioner DIC; }" "$c/system/fvSolution"
+    fd -entry 'solvers/"pcorr.*"' -set "{ solver PCG; preconditioner DIC; }" "$c/system/fvSolution"
+    tight "$c" p pFinal '"pcorr.*"' U UFinal cellMotionUx
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "blockMesh failed"; exit 1; }
+}
+# v1912 decomposePar refuses moved points (only v2412 cases decompose
+# them), so the case says v2412 and VelaCFD's serial restart is the
+# reference: the decomposed restart must agree with it, and must not
+# without the processors' V0.
+moving_cone_par() { # name ddt
+    local name=$1 c="$WORK/$1" k
+    echo "== $name (vela restart at 1e-4 on two processors vs vela serial restart, at 2e-4)"
+    moving_cone "$c" "$2"
+    fd -entry endTime -set 1e-4 "$c/system/controlDict"
+    # (after foamDictionary, which writes its own banner)
+    as2412() { grep -rl "Version:" "$1/0" "$1/system" "$1/constant" | xargs sed -i 's/Version:  *v*[0-9.]*/Version:  2412/'; }
+    as2412 "$c"
+    "$BUILD/vela" -strict -case "$c" > "$c/log.first" 2>&1 || { echo "  first leg failed"; fail=1; return; }
+    for k in ser par ctl; do
+        restart_copy "$c" "${c}_$k" 0.0001
+        fd -entry endTime -set 2e-4 "${c}_$k/system/controlDict"
+        as2412 "${c}_$k"
+    done
+    "$BUILD/vela" -strict -case "${c}_ser" > "${c}_ser/log.run" 2>&1 || { echo "  serial restart failed"; fail=1; return; }
+    for k in par ctl; do
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+            'numberOfSubdomains 2;' 'method simple;' 'coeffs { n (2 1 1); }' > "${c}_$k/system/decomposeParDict"
+        (cd "${c}_$k" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1) || { echo "  decomposePar failed"; fail=1; return; }
+        [ $k = ctl ] && rm -f "${c:?}_ctl"/processor*/0.0001/V0
+        (cd "${c}_$k" && OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.run 2>&1 < /dev/null &&
+            "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+            { echo "  decomposed restart ($k) failed"; fail=1; return; }
+    done
+    local te
+    te=$(cd "${c}_ser" && ls -d [0-9]* | sort -g | tail -1)
+    python3 "$COMPARE" "${c}_ser/$te" "${c}_par/$te" 1e-6 U p || fail=1
+    if python3 "$COMPARE" "${c}_ser/$te" "${c}_ctl/$te" 1e-6 U p > "${c}_ctl/compare.txt"; then
+        echo "  must-fail control (no V0 on the processors): NOT detected"
+        fail=1
+    else
+        echo "  must-fail control (no V0 on the processors): detected (as required)"
+    fi
+}
+if case_on movingConeBackwardParallel && command -v mpirun > /dev/null; then
+    moving_cone_par movingConeBackwardParallel backward
+fi
+if case_on movingConeCNParallel && command -v mpirun > /dev/null; then
+    moving_cone_par movingConeCNParallel "CrankNicolson 0.9"
+fi
+
+# ------------------------------- pimpleFoam planarContraction, laminar Maxwell
+# The polymer stress's backward ddt: OpenFOAM writes and reads sigma_0.
+planar_contraction() { # dir
+    local c=$1
+    rm -rf "${c:?}"
+    cp -r "$TUT/incompressible/pimpleFoam/laminar/planarContraction" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.* "$c/constant/polyMesh" "$c"/[1-9]* "$c"/0.[0-9]*
+    # (foamDictionary cannot read the #includeFunc in the functions block.)
+    sed -i '/^functions/,/^}/d' "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set 3 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry writeFormat -set ascii "$c/system/controlDict"
+    fd -entry solvers/p -set "{ solver PCG; preconditioner DIC; }" "$c/system/fvSolution"
+    fd -entry 'solvers/"(U|sigma)"' -set "{ solver PBiCGStab; preconditioner DILU; }" "$c/system/fvSolution"
+    tight "$c" p pFinal '"(U|sigma)"' '"(U|sigma)Final"'
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "blockMesh failed"; exit 1; }
+}
+if case_on planarContraction; then
+    planar_contraction "$WORK/planarContraction"
+    PAT0=sigma_0 restart_case planarContraction "$WORK/planarContraction" pimpleFoam 0.0006 0.0012 1e-9 U p sigma
+fi
+if case_on planarContractionCN; then
+    planar_contraction "$WORK/planarContractionCN"
+    cn "$WORK/planarContractionCN"
+    PAT0='ddt0(sigma)' restart_case planarContractionCN "$WORK/planarContractionCN" pimpleFoam 0.0006 0.0012 1e-9 U p sigma
 fi
 
 # ----------------------------------------- interFoam damBreak, Crank-Nicolson
@@ -442,6 +565,13 @@ hot_room() { # dir app-dir
 if case_on hotRoomBuoyant; then
     hot_room "$WORK/hotRoomBuoyant" buoyantPimpleFoam
     restart_case hotRoomBuoyant "$WORK/hotRoomBuoyant" buoyantPimpleFoam 10 20 1e-7 U p_rgh p T k epsilon
+fi
+# The same restarted on two processors: vela decomposePar keeps the
+# fixedFluxPressure gradient the restart time holds (it wrote a zero
+# gradient before, 2e-2 off).
+if case_on hotRoomBuoyantParallel && command -v mpirun > /dev/null; then
+    hot_room "$WORK/hotRoomBuoyantParallel" buoyantPimpleFoam
+    PAR=1 restart_case hotRoomBuoyantParallel "$WORK/hotRoomBuoyantParallel" buoyantPimpleFoam 10 20 1e-7 U p_rgh p T k epsilon
 fi
 if case_on hotRoomBoussinesq; then
     hot_room "$WORK/hotRoomBoussinesq" buoyantBoussinesqPimpleFoam

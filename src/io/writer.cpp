@@ -22,14 +22,28 @@ namespace fs = std::filesystem;
 
 namespace vela::io {
 
-std::string fileHeader(const std::string& className, const std::string& location, const std::string& object,
-                       const WriteOptions& opts, const std::string& note) {
-    std::string h;
-    h += "/*--------------------------------*- C++ -*----------------------------------*\\\n";
+std::string fileBanner() {
+    std::string h = "/*--------------------------------*- C++ -*----------------------------------*\\\n";
     h += "  VelaCFD ";
     h += versionString;
-    h += "  (OpenFOAM-compatible case file)\n";
+    if (foundationDialect()) {
+        // Seven lines, as OpenFOAM 13/14 files have: tutorial scripts cut
+        // files by line number (biconic25-55Run35 keeps the first 17 lines
+        // of points).
+        h += "\n  GPU-native finite-volume CFD\n";
+        h += "  OpenFOAM-compatible case file\n";
+        h += "  Website:  https://velacfd.com\n";
+        h += "  Format:   OpenFOAM Foundation (openfoam.org) dialect\n";
+    } else {
+        h += "  (OpenFOAM-compatible case file)\n";
+    }
     h += "\\*---------------------------------------------------------------------------*/\n";
+    return h;
+}
+
+std::string fileHeader(const std::string& className, const std::string& location, const std::string& object,
+                       const WriteOptions& opts, const std::string& note) {
+    std::string h = fileBanner();
     h += "FoamFile\n{\n";
     // OpenFOAM 13 headers carry no version or arch entries; v1912 writes
     // the class, then arch for binary files only (IOobject::writeHeader);
@@ -245,7 +259,16 @@ void writeDictionary(std::string& out, const Dictionary& dict, int indent, const
     const std::string pad(static_cast<std::size_t>(indent), ' ');
     for (const Entry* e : dict.entries()) {
         const std::string kw = e->isPattern() ? "\"" + e->keyword() + "\"" : e->keyword();
-        if (e->isDict()) {
+        if (e->isDict() && !kw.empty() && kw[0] == kOldStyleDictMark) {
+            // OpenFOAM v1912's `os.writeKeyword(k) << dict << nl`: the
+            // keyword padded, the dictionary, then a blank line.
+            const std::string k = kw.substr(1);
+            out += pad + k;
+            out.append(static_cast<std::size_t>(std::max(1, 16 - static_cast<int>(k.size()))), ' ');
+            out += "\n" + pad + "{\n";
+            writeDictionary(out, e->dict(), indent + 4, opts);
+            out += pad + "}\n\n";
+        } else if (e->isDict()) {
             out += pad + kw + "\n" + pad + "{\n";
             writeDictionary(out, e->dict(), indent + 4, opts);
             out += pad + "}\n";

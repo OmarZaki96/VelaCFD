@@ -1,0 +1,1 @@
+- `vela viewFactorsGen -parallel` (OpenFOAM v2412 and v2606 forms): view factors of a decomposed case, written per processor as OpenFOAM writes them (each processor's `F` rows, `globalFaceFaces` in global face numbers, and the `mapDist` of the faces it needs from the other processors). Decomposed radiation cases no longer need OpenFOAM to make their view factor files.

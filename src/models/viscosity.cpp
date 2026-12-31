@@ -13,6 +13,7 @@
 #include "ras_util.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 
 namespace vela::models {
@@ -143,8 +144,7 @@ ViscosityModel::ViscosityModel(const io::Dictionary& laminar, scalar nu0, const 
     if (type_ != "CrossPowerLaw")
         io::refuse("laminarModel",
                    file + ": generalisedNewtonian viscosityModel " + type_ + " is not implemented (CrossPowerLaw)");
-    const io::Dictionary* cd = laminar.findDict(type_ + "Coeffs");
-    const io::Dictionary& d = cd ? *cd : laminar;
+    const io::Dictionary& d = io::modelTypeDict(laminar, type_);
     if (d.found("tauStar")) io::refuse("laminarModel", file + ": CrossPowerLaw tauStar is not implemented (give m)");
     c_.kind = Kind::CrossPowerLaw;
     c_.nu0 = nu0;

@@ -1,0 +1,1 @@
+- kOmegaSST frees grad(U) and grad(omega) as soon as its update has used them (DES variants keep grad(U)), lowering the turbulence update's memory by about 100 bytes per cell. A memory report (`VELA_MEM_REPORT=1`) also names the stage that reached the peak and the total memory when each owner was at its largest. Results are unchanged.

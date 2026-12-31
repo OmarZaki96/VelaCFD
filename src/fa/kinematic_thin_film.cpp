@@ -16,6 +16,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/lagrangian/random.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/thermo/liquid_properties.hpp"
 
 namespace vela::fa {
@@ -184,8 +185,9 @@ KinematicThinFilm::KinematicThinFilm(const std::string& dataDir, const std::stri
         io::refuse(kApp, where + ": liquidFilmModel " + model + " (kinematicThinFilm and kinematicThinFilmIBM only)");
     s.mesh = std::make_unique<FaMesh>(FaMesh::read(dataDir));
     const FaMesh& m = *s.mesh;
+    const std::string root = caseRoot(dataDir);
     for (const char* name : {"faSchemes", "faSolution"}) {
-        const std::string path = dataDir + "/system/finite-area/" + name;
+        const std::string path = root + "/system/finite-area/" + name;
         io::Dictionary& d = std::string(name) == "faSchemes" ? s.faSchemes : s.faSolution;
         d = io::readDictionary(path, po);
         io::notices().watch(d, path);
@@ -212,19 +214,20 @@ KinematicThinFilm::KinematicThinFilm(const std::string& dataDir, const std::stri
         markUsedTree(*s.faSolution.findEntry("PIMPLE"));
     }
     {
-        const std::string controlPath = dataDir + "/system/controlDict";
+        const std::string controlPath = root + "/system/controlDict";
         const io::Dictionary cd = io::readDictionary(controlPath, po);
         s.writeOpts.binary = cd.getOrDefault<std::string>("writeFormat", "ascii") == "binary";
         s.writeOpts.compress = cd.getOrDefault<bool>("writeCompression", false);
     }
     {
-        const std::string gFile = dataDir + "/constant/g";
+        std::string gFile = dataDir + "/constant/g";
+        if (!io::fileExists(gFile)) gFile = root + "/constant/g";
         static thread_local io::Dictionary gd;
         gd = io::readDictionary(gFile, po);
         s.g = gd.get<P3>("value");
     }
     s.readModel(dict);
-    s.readFaOptions(dataDir, po);
+    s.readFaOptions(root, po);
 
     // Schemes and solvers.
     const std::string hN = "hf_" + s.region, uN = "Uf_" + s.region;
@@ -240,7 +243,7 @@ KinematicThinFilm::KinematicThinFilm(const std::string& dataDir, const std::stri
     if (model == "kinematicThinFilmIBM") {
         // regionFaIBMList: the bodies, at the start time; UEqn(Ustar)
         // takes the film's ddt and div schemes of Ustar.
-        s.ibm = std::make_unique<FilmIbm>(dataDir, m, std::stod(startTime), where);
+        s.ibm = std::make_unique<FilmIbm>(root, m, std::stod(startTime), where);
         const std::string t = "ddt(" + hN + ",Ustar)";
         const std::string v = faScheme(s.faSchemes, "ddtSchemes", t);
         if (v != "Euler") io::refuse(kApp, "faSchemes " + t + " " + v + " (Euler only)");
@@ -368,7 +371,8 @@ double KinematicThinFilm::courantNumber(double deltaT) const {
         co = any ? std::max(co, v) : v;
         any = true;
     }
-    return co * deltaT;
+    if (!any) co = 0;
+    return reduceMax(co) * deltaT;
 }
 
 void KinematicThinFilm::addSources(std::size_t face, double mass, const P3& momentum, double pressure) {
@@ -528,7 +532,8 @@ void KinematicThinFilm::Impl::correctLimitHeight() {
                     any = true;
                 }
         }
-        if (any) h.evaluate();
+        // v2412 sums the limited counts over the processors.
+        if (parallel::any(any)) h.evaluate();
     }
 }
 
@@ -875,6 +880,19 @@ std::vector<double> KinematicThinFilm::Impl::separatedMassRatio() const {
         if (-phiEdge > phiMax[n]) {
             phiMax[n] = -phiEdge;
             cosAngle[n] = dot(mgHat, UHat[o]);
+        }
+    }
+    // Processor edges: the neighbour's UHat from the processor patch value.
+    for (std::size_t p = 0; p < Uf.bf.size(); ++p) {
+        if (!Uf.coupled(p)) continue;
+        for (std::size_t i = 0; i < Uf.bf[p].value.size(); ++i) {
+            const std::size_t e = Uf.edgeOf(p, i);
+            const std::size_t o = static_cast<std::size_t>(m.owner[e]);
+            const P3& ub = Uf.bf[p].value[i];
+            if (phi2s[e] > phiMax[o]) {
+                phiMax[o] = phi2s[e];
+                cosAngle[o] = dot(mgHat, ub / (mag(ub) + rootVSmall));
+            }
         }
     }
     for (std::size_t i = 0; i < nf; ++i) {

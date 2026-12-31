@@ -38,7 +38,7 @@ length of one test run. Everything here is set up to keep that bill small.
 
 ## Solver timing cases
 
-When the solvers exist, the build job also generates timing cases with OpenFOAM's
+The build job also generates timing cases with OpenFOAM's
 `blockMesh` (`prepare-cases.sh`, on the free runner). After `ctest`, the pod runs
 each case and the log ends with a `Timing summary` giving the wall time and the
 last `Time =` line. Each case has a 10 min timeout. Currently:
@@ -50,6 +50,28 @@ last `Time =` line. Each case has a 10 min timeout. Currently:
 
 The build runner also times OpenFOAM `simpleFoam` on each case (one core), and the
 summary reports the GPU speedup in total and per iteration.
+
+## Gate runs and package checks (manual dispatch)
+
+- `gates`: OpenFOAM validation gates (names from `ci/openfoam-gates/gates.toml`,
+  space-separated) run on the pod with the GPU build against their stored
+  OpenFOAM references, so the pod needs no OpenFOAM. Each gate gets 840 s; the
+  log ends with a `Gate summary` (PASS/FAIL/TIMEOUT and seconds), and a failing
+  gate's log is printed in full. The build then includes MPI, so decomposed
+  gate cases run with `mpirun` on the pod's GPU. Gates that generate their case
+  with OpenFOAM tools or read OpenFOAM's tutorials fail with a message saying
+  so. Set `ctest_args` to `-R ^nothing_matches$` to skip `ctest`.
+- `package_mpi`: a release tag, optionally followed by cells per side (e.g.
+  `v0.9.0 1000`). The pod installs that release's CUDA `.deb` (checksum
+  checked), runs a lid-driven cavity serially and with `mpirun -np 2`, prints the
+  peak memory of each GPU in both runs (`PKGMPI` lines) and compares the
+  decomposed fields with the serial ones. Above 200 cells per side it uses GAMG
+  for p and 20 steps.
+- `gpu_count`: GPUs on the RunPod pod; 2 puts the two ranks of `package_mpi` on
+  separate GPUs (each rank takes local rank mod GPU count).
+
+Runs of the same branch cancel each other, so dispatch concurrent runs from
+different branches.
 
 ## What the build expects
 

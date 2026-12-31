@@ -1,0 +1,1 @@
+- `sixDoFRigidBodyMotion` with the symplectic solver took the body weight's moment after the solve had moved the body; every OpenFOAM version takes it at the state the solve starts from. Bodies whose centre of rotation is not the centre of mass (wingMotion) now match OpenFOAM's torque to 1e-12 instead of 1e-8.

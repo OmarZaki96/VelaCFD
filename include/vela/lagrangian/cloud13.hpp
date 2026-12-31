@@ -35,6 +35,8 @@
 #include "vela/fv/function1.hpp"
 #include "vela/lagrangian/random13.hpp"
 #include "vela/lagrangian/tracking.hpp"
+#include "vela/parallel/processor_patches.hpp"
+#include "vela/parallel/shared_points.hpp"
 
 namespace vela {
 struct PolyMesh;
@@ -53,6 +55,17 @@ class PointInterpolation;
 // OpenFOAM's string hash (Bob Jenkins' lookup3 hashlittle, seed 0): the seed
 // of a generator named by a word (randomGenerator::seed(word)).
 std::uint32_t openfoamStringHash(const std::string& s, std::uint32_t seed = 0);
+
+// The text of an OpenFOAM file after its FoamFile header, without comments.
+std::string fileBody13(const std::string& text);
+// A value as OpenFOAM writes it: a number, or a list "( a b )", "N( a b )"
+// or "N{ a }" of values (nested), parsed from `pos`.
+struct Value13 {
+    double x = 0;
+    bool list = false;
+    std::vector<Value13> items;
+};
+Value13 parseValue13(const std::string& text, std::size_t& pos, const std::string& where);
 
 class Cloud13 {
 public:
@@ -129,7 +142,7 @@ private:
                         // 3 + patch: on a boundary face, -1 to be removed
     };
     struct PatchVelocity {
-        int type = 0;  // 0 escape, 1 rebound, 2 stick
+        int type = 0;  // 0 escape, 1 rebound, 2 stick, 3 processor
         scalar e = 1, mu = 0;
     };
     struct Injection {
@@ -140,6 +153,7 @@ private:
         Random13 global, local, globalStart, localStart;
         long long timeIndex = -1;
         std::vector<scalar> faceSumArea;
+        std::vector<scalar> procSumArea;  // cumulative patch area over the processors
         std::vector<std::vector<scalar>> faceTriSumArea;
         bool carrierU = true;
         Vec3 U{};
@@ -161,6 +175,8 @@ private:
 
     void readModels(const io::Case& c);
     void readFields(const io::Case& c, const std::string& startTime);
+    void readModelStates(const io::Case& c, const std::string& dir);
+    void readParticles(const std::string& dir);
     void inject(double t, double dt, long long timeIndex);
     Vec3 interpolateUc(const Particle& p) const;
     scalar trackToFace(Particle& p, const Vec3& displacement, scalar fraction) const;
@@ -207,6 +223,15 @@ private:
     std::vector<std::vector<label>> pointCells_;
     std::vector<std::vector<scalar>> pointCellWeights_;
     std::vector<label> pointAccumulating_;
+    // Decomposed runs: the processor patches (LagrangianMesh processor
+    // patches move the particles to the neighbour) and the points shared
+    // with other processors (the accumulation's syncPointList).
+    std::vector<parallel::ProcessorPatch> procPatches_;
+    std::vector<int> procPatchOf_;  // per mesh patch: index in procPatches_, -1
+    std::unique_ptr<parallel::SharedPoints> shared_;
+    std::vector<char> pointShared_;
+    void crossProcessors();
+    void setupParallel(const io::Case& c);
     scalar maxTimeStepFraction_ = 1, maxCellLengthScaleFraction_ = 1;
     int nCorrectors_ = 0;
     bool UcCellPoint_ = true;

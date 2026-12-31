@@ -104,6 +104,11 @@ struct DesHybridScheme {
     InterpScheme scheme1, scheme2;
     std::string deltaName;  // registered LES delta ("delta", "hmax")
     scalar CDES = 0.65, U0 = 1, L0 = 1, sigmaMin = 0, sigmaMax = 1, OmegaLim = 1e-3;
+    // OpenFOAM v2412: the optional nut limiter after OmegaLim (default 1;
+    // above 1 the GAM extension raises nut to min((Cs delta)^2 S, nutLim nut)
+    // in the turbulent length scale).
+    scalar nutLim = 1;
+    bool nutLimGiven = false;  // the optional nutLim token is present
 };
 
 struct LocalBlendedScheme {
@@ -137,8 +142,13 @@ struct SnGradScheme {
     Kind kind = Kind::corrected;
     // limited: 0 = uncorrected, 1 = corrected, 0.333/0.5 typical.
     scalar limitCoeff = 1;
+    // OpenFOAM v2412 relaxed: the full correction blended with the previous
+    // one, factor relaxationFactors/fields/snGrad(<field>) ("relaxed", or
+    // inside limited: "limited relaxed 0.33").
+    bool relaxed = false;
 };
-// "corrected", "uncorrected", "orthogonal", "limited corrected 0.33", "limited 0.5"
+// "corrected", "uncorrected", "orthogonal", "limited corrected 0.33", "limited 0.5",
+// "relaxed", "limited relaxed 0.33" (v2412)
 SnGradScheme parseSnGradScheme(const std::string& entry);
 
 // ----------------------------------------------------------- laplacian

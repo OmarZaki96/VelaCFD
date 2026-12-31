@@ -1,0 +1,1 @@
+- OpenFOAM 13 `splitMeshRegions` region meshes carry OpenFOAM 13's compact owner/neighbour note; `-parallel` utilities working on the undecomposed mesh keep only the extra mesh files (`pointLevel`, sets, ...) that the processors have too.

@@ -92,6 +92,12 @@ inline void assignBoundaryValues(fv::volScalarField& f, const scalar* values) {
         const fv::PatchField<scalar>& pf = f.patchField(i);
         if (pf.size() == 0 || pf.isEmpty() || pf.coupled()) continue;
         if (!pf.assignable() && pf.type() != "slip") continue;
+        // The epsilon/omega (and v2, f) wall functions are fixedValue
+        // conditions in OpenFOAM; Vela stores them as calculated patches.
+        const std::string& t = pf.type();
+        if (t == "epsilonWallFunction" || t == "omegaWallFunction" || t == "atmEpsilonWallFunction" ||
+            t == "atmOmegaWallFunction" || t == "v2WallFunction" || t == "fWallFunction")
+            continue;
         pf.assign(values, b);
     }
 }

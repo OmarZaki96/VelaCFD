@@ -21,6 +21,11 @@ namespace vela::mesher {
 
 struct LayerSettings {
     int nLayers = 3;
+    // Grown from the surface with mitred corners (layerControls
+    // mitreEdges): a column's direction is the point's own drop to the
+    // real surface, so wall faces far from the point's mean normal do not
+    // fix it (they would at every mitred edge).
+    bool mitreEdges = false;
     double expansionRatio = 1.2;
     // Thickness of the layer farthest from the wall, relative to the local
     // cell size; the total follows from nLayers and expansionRatio.

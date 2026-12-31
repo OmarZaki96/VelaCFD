@@ -1404,7 +1404,13 @@ std::unique_ptr<LaplacianMotion> newPointSmoothingMotion(const PolyMesh& mesh, c
 
 bool needsV2412PointConditions(const io::Case& c, const std::string& startTime) {
     if (!io::v2412Dialect()) return false;
-    if (fs::exists(fs::path(c.dataDir()) / "constant" / "polyMesh" / "pointMesh" / "boundary")) return true;
+    // A pointMesh/boundary with extra point patches (meshPoint, from the
+    // pointBoundaryMesh debug switch); v2412 also writes one that only lists
+    // the mesh's own patches (e.g. after topoSet on overset cases).
+    const fs::path pmb = fs::path(c.dataDir()) / "constant" / "polyMesh" / "pointMesh" / "boundary";
+    if (fs::exists(pmb))
+        for (const io::PointBoundaryPatch& bp : io::readPointMeshBoundary(pmb.string()))
+            if (bp.dict.getOrDefault<std::string>("type", "") == "meshPoint") return true;
     const fs::path f = fs::path(c.dataDir()) / startTime / "pointDisplacement";
     if (!fs::exists(f)) return false;
     const std::string s = readText(f.string());

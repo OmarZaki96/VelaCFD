@@ -1,0 +1,1 @@
+- OpenFOAM 13 `solidBody` movers of one `cellZone` together with the `refiner` topology changer, also across moving non-conformal couples, and the refiner's `cellZone`: the incompressibleVoF/rotatingCube tutorial matches OpenFOAM 13 to 7e-12 over 40 steps of refinement and unrefinement; gate `foundationRotatingCube`.

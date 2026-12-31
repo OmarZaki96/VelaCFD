@@ -31,6 +31,12 @@
 #             inflow; 20 steps. OpenFOAM 13's blockMesh numbers the faces
 #             of cyclic patches its own way, so this case uses the stored
 #             OpenFOAM 13 mesh.
+#   boxPar    the box case decomposed in 2 (simple 2 1 1): dsmcInitialise and
+#             dsmcFoam with -parallel. OpenFOAM 13 seeds each processor's
+#             generator with seed + (UINT64_MAX/nProcs)*rank, so each
+#             processor's cloud and fields are compared exactly with
+#             OpenFOAM 13's decomposed run (parcels cross the processor
+#             faces; the logged totals are summed over the processors).
 # Each case runs dsmcInitialise (compared with OpenFOAM 13's initial state)
 # and then dsmcFoam from it; the cloud and the fields at the end, those of
 # the fieldAverage and dsmcFields function objects included, are compared.
@@ -58,6 +64,20 @@ CLOUD_FILES="positions U Ei typeId origId"
 INIT_FIELDS="dsmcSigmaTcRMax rhoN rhoM dsmcRhoN momentum linearKE internalE iDof"
 END_FIELDS="rhoN rhoM dsmcRhoN momentum linearKE internalE iDof q fD dsmcSigmaTcRMax rhoNMean momentumMean internalEMean UMean translationalT internalT overallT p"
 MESH_FILES="points faces owner neighbour boundary"
+PAR_FIELDS="rhoN dsmcRhoN momentum linearKE q fD dsmcSigmaTcRMax rhoNMean p"
+NPROC=2
+MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+[ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+
+# parDict <case dir>: the decomposition of the boxPar case.
+parDict() {
+    cat > "$1/system/decomposeParDict" <<'DICT'
+FoamFile { format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains 2;
+method          simple;
+simpleCoeffs { n (2 1 1); }
+DICT
+}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 endTime() {  # the case's last time directory name
@@ -83,6 +103,19 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
             for f in $MESH_FILES; do gzip -9 -n -c "$d/constant/polyMesh/$f" > "$REF/$c.mesh.$f.gz"; done
         fi
     done
+    d="$WORK/ref_boxPar"
+    $CASE box "$d"
+    parDict "$d"
+    (cd "$d" && blockMesh > log.blockMesh 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np $NPROC dsmcInitialise -parallel > log.dsmcInitialise 2>&1 &&
+        $MPIRUN -np $NPROC dsmcFoam -parallel > log.dsmcFoam 2>&1)
+    t=$(endTime box)
+    for ((q = 0; q < NPROC; q++)); do
+        for f in $CLOUD_FILES; do gzip -9 -n -c "$d/processor$q/$t/lagrangian/dsmc/$f" > "$REF/boxPar.p$q.$f.gz"; done
+        for f in $PAR_FIELDS; do gzip -9 -n -c "$d/processor$q/$t/$f" > "$REF/boxPar.p$q.$f.gz"; done
+    done
+    grep -E "Total number|Number of dsmc|Collisions  |Particles inserted" "$d/log.dsmcInitialise" "$d/log.dsmcFoam" |
+        sed 's|^.*/log|log|' | gzip -9 -n > "$REF/boxPar.log.gz"
     echo "reference written to $REF (OpenFOAM $WM_PROJECT_VERSION)"
     exit 0
 fi
@@ -143,6 +176,36 @@ for c in $CASES; do
     compare "$c dsmcInitialise" "$WORK/ref_$c/0" "$WORK/vela_$c/0" "$INIT_FIELDS"
     compare "$c dsmcFoam" "$WORK/ref_$c/$t" "$WORK/vela_$c/$t" "$END_FIELDS"
 done
+
+echo "-- boxPar: the box decomposed in $NPROC"
+d="$WORK/vela_boxPar"
+$CASE box "$d"
+parDict "$d"
+t=$(endTime box)
+if (cd "$d" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+    $MPIRUN -np $NPROC "$BUILD/vela" -solver dsmcInitialise -parallel > log.dsmcInitialise 2>&1 &&
+    $MPIRUN -np $NPROC "$BUILD/vela" -solver dsmcFoam -parallel > log.dsmcFoam 2>&1); then
+    ok=1
+    for ((q = 0; q < NPROC; q++)); do
+        r="$WORK/ref_boxPar/processor$q/$t"
+        mkdir -p "$r/lagrangian/dsmc"
+        for f in $CLOUD_FILES; do gunzip -c "$REF/boxPar.p$q.$f.gz" > "$r/lagrangian/dsmc/$f"; done
+        for f in $PAR_FIELDS; do gunzip -c "$REF/boxPar.p$q.$f.gz" > "$r/$f"; done
+        $CLOUD "$r/lagrangian/dsmc" "$d/processor$q/$t/lagrangian/dsmc" && $FIELDS "$d/processor$q/$t" "$r" 0 $PAR_FIELDS ||
+            ok=0
+    done
+    # The logged counts (summed over the processors).
+    if ! diff <(gunzip -c "$REF/boxPar.log.gz") <(cd "$d" && grep -E "Total number|Number of dsmc|Collisions  |Particles inserted" \
+        log.dsmcInitialise log.dsmcFoam); then
+        echo "   boxPar: the logged counts differ"
+        ok=0
+    fi
+    if [ $ok = 1 ]; then echo "   boxPar: PASS"; else echo "   boxPar: FAILED"; FAILED="$FAILED boxPar"; fi
+else
+    echo "   boxPar: vela failed (see $d/log.*)"
+    tail -5 "$d"/log.* || true
+    FAILED="$FAILED boxPar"
+fi
 
 echo "-- control: slab with the N2 mass 46.5e-27 -> 46.5000465e-27 (must FAIL)"
 run slab "$WORK/control_slab" 46.5000465e-27

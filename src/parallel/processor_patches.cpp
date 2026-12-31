@@ -263,6 +263,12 @@ ProcessorHalo::ProcessorHalo(std::vector<ProcessorPatch> patches, const std::vec
     });
 }
 
+std::shared_ptr<const ProcessorHalo> ProcessorHalo::faceSlots() const {
+    std::vector<label> fc(static_cast<std::size_t>(nGhosts_));
+    for (label s = 0; s < nGhosts_; ++s) fc[static_cast<std::size_t>(s)] = s;
+    return std::make_shared<const ProcessorHalo>(patches_, fc, nGhosts_);
+}
+
 std::shared_ptr<const ProcessorHalo> ProcessorHalo::coarsened(const std::vector<label>& agg, label nCoarse) const {
     std::vector<label> fc(hostFaceCells_.size());
     for (std::size_t s = 0; s < fc.size(); ++s) fc[s] = agg.at(static_cast<std::size_t>(hostFaceCells_[s]));
@@ -366,7 +372,8 @@ void ProcessorHalo::startBytes(const void* x, std::size_t bytesPerCell, unsigned
         deviceExchange(t);
         return;
     }
-    const bool direct = cudaAware() || std::string(mem::backendName()) == "cpu";
+    // (MPI may touch the buffers until finish(): VELA_DEVICE_CHECK stages them.)
+    const bool direct = cudaAware() || (std::string(mem::backendName()) == "cpu" && !mem::deviceCheckOn);
     const bool zeroCopy = !direct && zeroCopyStaging();
 
     const unsigned char* send = nullptr;
@@ -424,6 +431,7 @@ void ProcessorHalo::finish() const {
         detail::flushDeferredLaunches();
         VELA_CUDA_CHECK(cudaStreamWaitEvent(detail::currentStream(), side().done, 0));
         joinPending_ = false;
+        if (mem::hostVisibleArrays && !detail::capturing()) mem::synchronize();
     }
 #endif
     if (!pending_) return;

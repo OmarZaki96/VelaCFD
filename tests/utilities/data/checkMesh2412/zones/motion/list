@@ -1,0 +1,9 @@
+concaveCells.gz
+concaveFaces.gz
+lowQualityTetFaces.gz
+nonManifoldPoints.gz
+nonOrthoFaces.gz
+skewFaces.gz
+underdeterminedCells.gz
+warpedFaces.gz
+wrongOrientedFaces.gz

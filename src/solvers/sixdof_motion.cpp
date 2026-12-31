@@ -77,6 +77,10 @@ struct SixDoFMotion::Impl {
 
     // Mesh.
     BodyPoints mesh;
+    // OpenFOAM 14's sixDoFRigidBodyMotion point mover (a multiRigidBody):
+    // no pointDisplacement; each point takes the weighted average of the
+    // body's septernion and the still exterior's.
+    bool of14 = false;
 
     V inertia() const {
         const V r = vsub(com0, cor0);
@@ -166,17 +170,15 @@ struct SixDoFMotion::Impl {
         }
     }
 
-    // New accelerations from the external force and moment plus restraints
-    // and weight, at the current state.
+    // New accelerations from the external force and moment (the fluid's
+    // and the weight's, taken before the solve moved the body, as every
+    // OpenFOAM version's motion solver does) plus the restraints at the
+    // current state.
     void updateAcceleration(const V& fExt, const V& tExt) {
         V Fr, Tr;
         restraintForces(Fr, Tr);
-        const V com = centreOfMass();
-        const V W = vscale(mass, g);
-        const V F = vadd(vadd(fExt, Fr), W);
-        const V T = vadd(vadd(tExt, Tr), vcross(vsub(com, x), W));
-        const V aNew = vscale(1 / mass, F);
-        const V tauNew = mv(mT(Q), T);
+        const V aNew = vadd(vscale(1 / mass, fExt), vscale(1 / mass, Fr));
+        const V tauNew = vadd(mv(mT(Q), tExt), mv(mT(Q), Tr));
         if (nSolves == 0) {
             a = aNew;
             tau = tauNew;
@@ -192,7 +194,12 @@ struct SixDoFMotion::Impl {
     V xS{}, vS{}, aS{}, piS{}, tauS{};
     M QS = eye();
 
-    void solve(double dt, const V& fExt, const V& tExt, bool firstIter) {
+    void solve(double dt, const V& fluidForce, const V& fluidMoment, bool firstIter) {
+        // The weight and its moment about the centre of rotation, at the
+        // state the solve starts from.
+        const V W = vscale(mass, g);
+        const V fExt = vadd(fluidForce, W);
+        const V tExt = vadd(fluidMoment, vcross(vsub(centreOfMass(), x), W));
         if (firstIter) {
             xS = x, vS = v, aS = a, piS = pi, tauS = tau;
             QS = Q;
@@ -234,7 +241,32 @@ struct SixDoFMotion::Impl {
         ++nSolves;
     }
 
+    // sixDoFRigidBodyMotion::transform0: septernion(q.transform(initial
+    // centre of rotation) - centre of rotation, q), q = quaternion(Q Q0^T);
+    // the exterior's the identity.
+    void updatePoints14() {
+        const std::array<double, 4> q = quaternionOfOf13(mm(Q, mT(Q0init)));
+        const std::vector<std::array<double, 4>> r{q, {1, 0, 0, 0}};
+        const std::vector<V> t{vsub(ofQtransform(q, cor0), x), V{0, 0, 0}};
+        std::vector<Vec3>& points = mesh.points;
+        const std::vector<Vec3>& points0 = mesh.points0;
+        points.resize(points0.size());
+        std::vector<double> w(2);
+        std::array<double, 4> sr;
+        V st;
+        for (std::size_t i = 0; i < points0.size(); ++i) {
+            w[0] = mesh.scale[i];
+            w[1] = 0;
+            of14Average(w, r, t, sr, st);
+            points[i] = toVec(ofQtransform(sr, vsub(toV(points0[i]), st)));
+        }
+    }
+
     void updatePoints() {
+        if (of14) {
+            updatePoints14();
+            return;
+        }
         // The body transform relative to its initial placement.
         const M R = mm(Q, mT(Q0init));
         // Partly moving points (v1912): the quaternion of Q^T Q0 is raised
@@ -411,7 +443,8 @@ SixDoFMotion::SixDoFMotion(const io::Dictionary& c, const PolyMesh& mesh, const 
     d.velocityName = c.getOrDefault<std::string>("CofGvelocity", "");
     d.displacementName = c.getOrDefault<std::string>("cOfGdisplacement", "none");
     if (d.displacementName == "none") d.displacementName.clear();
-    d.innerDistance = c.get<scalar>("innerDistance");
+    d.innerDistance = io::foundationBannerVersion(cs.dir()) >= 14 ? c.getOrDefault<scalar>("innerDistance", 0)
+                                                                  : c.get<scalar>("innerDistance");
     d.outerDistance = c.get<scalar>("outerDistance");
     readBody(d, c, gravity);
     d.x = d.cor0;
@@ -431,6 +464,16 @@ SixDoFMotion::SixDoFMotion(const io::Dictionary& c, const PolyMesh& mesh, const 
         d.tau = readV(s, "torque", d.tau);
     }
 
+    d.of14 = io::foundationBannerVersion(cs.dir()) >= 14;
+    if (d.of14) {
+        if (c.getOrDefault<bool>("test", false))
+            io::refuse("dynamicMesh", c.path() + "/test: the sixDoFRigidBodyMotion test mode is not supported yet");
+        if (c.found("exterior") || c.found("bodies") || c.found("pointZones"))
+            io::refuse("dynamicMesh", c.path() +
+                                          ": sixDoFRigidBodyMotion with exterior, bodies or pointZones is not "
+                                          "supported yet (a body of patches with a still exterior is)");
+        d.mesh.readPointConditions = false;
+    }
     d.mesh.init(c, d.patches, d.innerDistance, d.outerDistance, mesh, points0, cs, startTime, "sixDoFRigidBodyMotion");
     // The points of the start time (the current state).
     d.updatePoints();

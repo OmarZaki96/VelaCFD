@@ -39,6 +39,22 @@ on:
         description: "Extra ctest args (e.g. -R cavity)"
         required: false
         default: ""
+      gates:
+        description: "OpenFOAM gates to run with the GPU build against their stored references (names from ci/openfoam-gates/gates.toml, space-separated)"
+        required: false
+        default: ""
+      gate_logs:
+        description: "With gates: print the first N lines of each solver log of a failing gate"
+        required: false
+        default: "0"
+      package_mpi:
+        description: "Release tag whose CUDA .deb is installed and run with mpirun -np 2, optional cells per side (e.g. v0.9.0 1000)"
+        required: false
+        default: ""
+      gpu_count:
+        description: "GPUs on the RunPod pod (2 for a two-GPU check)"
+        required: false
+        default: "1"
       provider:
         description: "GPU provider: packet (packet.ai) or runpod (RunPod Secure Cloud, real NVIDIA driver)"
         type: choice
@@ -81,13 +97,18 @@ jobs:
          github.event.label.name == 'gpu-bench' || github.event.label.name == 'gpu-profile'))
     runs-on: ubuntu-24.04
     container: nvidia/cuda:12.6.3-devel-ubuntu24.04
-    timeout-minutes: 60
+    timeout-minutes: 100
     outputs:
       ntests: ${{ steps.count.outputs.ntests }}
     steps:
       - uses: actions/checkout@v4
       - name: Install CMake
-        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev
+        env:
+          GATES: ${{ inputs.gates }}
+        run: |
+          apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev
+          # gates: decomposed gate cases run with mpirun on the pod's GPU.
+          if [ -n "$GATES" ]; then apt-get install -y -qq --no-install-recommends libopenmpi-dev openmpi-bin; fi
       - name: Configure and build
         run: |
           # Fixed path so the build tree works unchanged on the GPU pod.
@@ -106,7 +127,7 @@ jobs:
       - name: Prepare solver timing cases
         # Meshes are generated here with OpenFOAM's blockMesh (free runner), so the
         # paid GPU pod only runs VelaCFD on them. Skipped until the solvers exist.
-        if: steps.count.outputs.ntests != '0' && hashFiles('apps/velaSimple.cpp') != ''
+        if: steps.count.outputs.ntests != '0' && hashFiles('apps/velaSimple.cpp') != '' && inputs.gates == '' && inputs.package_mpi == ''
         continue-on-error: true
         run: |
           # The CUDA image excludes /usr/share/doc from packages; the tutorials live there.
@@ -132,7 +153,7 @@ jobs:
     needs: build
     if: needs.build.outputs.ntests != '0'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 70
     env:
       PACKET_API_KEY: ${{ secrets.PACKET_API_KEY }}
       RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
@@ -148,6 +169,8 @@ jobs:
 
       - name: Launch pod
         id: launch
+        env:
+          RUNPOD_GPU_COUNT: ${{ inputs.gpu_count || '1' }}
         run: |
           if [ "$PROVIDER" = runpod ]; then
             [ -n "$RUNPOD_API_KEY" ] || { echo "::error::RUNPOD_API_KEY secret is not set"; exit 1; }
@@ -211,11 +234,14 @@ jobs:
 
       - name: Run tests on GPU
         if: steps.launch.outputs.id != ''
-        timeout-minutes: 30
+        timeout-minutes: 58
+        env:
+          GATES: ${{ inputs.gates }}
+          PKG_MPI: ${{ inputs.package_mpi }}
         run: |
           $SCP vela-build.tgz ci/gpu/remote-test.sh "$DEST:/tmp/"
           ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH \
-            "PROFILE='$PROFILE' CTEST_ARGS='${{ inputs.ctest_args }}' timeout 1700 bash /tmp/remote-test.sh"
+            "PROFILE='$PROFILE' CTEST_ARGS='${{ inputs.ctest_args }}' GATES='$GATES' GATE_LOGS='${{ inputs.gate_logs || 0 }}' PKG_MPI='$PKG_MPI' timeout 3300 bash /tmp/remote-test.sh"
 
       - name: Fetch profiles
         if: always() && steps.launch.outputs.id != '' && env.PROFILE == 'true'

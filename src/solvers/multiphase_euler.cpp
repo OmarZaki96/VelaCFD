@@ -1229,7 +1229,7 @@ void MultiphaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Cvm, co
     const scalar rho = ph.rho, nu = ph.nu;
 
     const fv::DivScheme ds = schemes_.div("div(" + ph.alphaPhi->name() + "," + un + ")");
-    auto M = std::make_unique<fv::fvVectorMatrix>(fv::fvm::div(*ph.alphaPhi, U, ds, gs));
+    auto M = std::make_unique<fv::fvVectorMatrix>(fv::fvm::div(*ph.alphaPhi, U, ds, schemes_.divGrad(ds, un)));
     {
         scalar* D = M->ldu().diag().data();
         Vec3* S = M->source().data();
@@ -1242,7 +1242,7 @@ void MultiphaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Cvm, co
             // old-old levels of alpha and U (U's with its boundary values).
             const std::string k = ph.alpha->name() + "," + un;
             CnDdt0<Vec3>& z = cnVector("ddt0(" + k + ")", 0);
-            const CnStep st = cnStep("ddt(" + k + ")", z.start, z.index);
+            const CnStep st = cnStep("ddt(" + k + ")", z);
             const Vec3* u00 = ph.U00.use(U.oldTime());
             ph.U00B.use(ph.U0B);
             const scalar* a00 = ph.alpha00.use(ph.alphaStep0);
@@ -1267,7 +1267,7 @@ void MultiphaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Cvm, co
     // + (alpha/rho) Cvm (ddt(U) + div(phi, U) - Sp(div(phi), U)): row scaling.
     {
         const fv::DivScheme dsp = schemes_.div("div(" + ph.phi->name() + "," + un + ")");
-        fv::fvVectorMatrix B = fv::fvm::div(*ph.phi, U, dsp, gs);
+        fv::fvVectorMatrix B = fv::fvm::div(*ph.phi, U, dsp, schemes_.divGrad(dsp, un));
         const auto divPhi = fv::fvc::div(*ph.phi);
         {
             scalar* D = B.ldu().diag().data();
@@ -1281,7 +1281,7 @@ void MultiphaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Cvm, co
             const Vec3* d0 = nullptr;
             if (cn_) {
                 CnDdt0<Vec3>& z = cnVector("ddt0(" + un + ")", 0);
-                st = cnStep("ddt(" + un + ")", z.start, z.index);
+                st = cnStep("ddt(" + un + ")", z);
                 const Vec3* u00 = ph.U00.use(U.oldTime());
                 if (st.evaluate)
                     euler::cnAdvanceProduct<Vec3>(z.c, nc, st.rDtCoef0, st.oc, nullptr, nullptr, u0, nullptr, nullptr,
@@ -1549,8 +1549,8 @@ void MultiphaseEulerSolver::correctPressure(const std::vector<std::unique_ptr<fv
                 const std::string un = ph.U->name();
                 CnDdt0<Vec3>& zu = cnVector("ddtCorrDdt0(" + un + ")", nb);
                 CnDdt0<scalar>& zp = cnScalar("ddtCorrDdt0(" + ph.phi->name() + ")", 0);
-                cs = cnStep("ddt(" + un + ")", zu.start, zu.index);
-                const CnStep sp = cnStep("ddt(" + un + ")", zp.start, zp.index);
+                cs = cnStep("ddt(" + un + ")", zu);
+                const CnStep sp = cnStep("ddt(" + un + ")", zp);
                 if (cs.evaluate) {
                     euler::cnAdvanceProduct<Vec3>(zu.c, nc, cs.rDtCoef0, cs.oc, nullptr, nullptr,
                                                   ph.U->oldTime().data(), nullptr, nullptr,
@@ -1860,8 +1860,7 @@ void MultiphaseEulerSolver::substantiveDerivative(int i) {
     const label nc = ctx_->nCells();
     const std::string un = ph.U->name();
     const fv::DivScheme ds = schemes_.div("div(" + ph.phi->name() + "," + un + ")");
-    const fv::GradScheme gs = schemes_.grad("grad(" + un + ")");
-    const auto divPhiU = fv::fvc::div(*ph.phi, *ph.U, ds, gs);
+    const auto divPhiU = fv::fvc::div(*ph.phi, *ph.U, ds, schemes_.divGrad(ds, un));
     const auto divPhi = fv::fvc::div(*ph.phi);
     const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
     Vec3* o = ph.DDtU.data();
@@ -1873,7 +1872,7 @@ void MultiphaseEulerSolver::substantiveDerivative(int i) {
         // fvc::ddt(U) = rDtCoef (U - U0) - oc ddt0(U) (ddt0 advanced again
         // after the momentum matrix's use from the second step on).
         CnDdt0<Vec3>& z = cnVector("ddt0(" + un + ")", 0);
-        const CnStep st = cnStep("ddt(" + un + ")", z.start, z.index);
+        const CnStep st = cnStep("ddt(" + un + ")", z);
         if (st.evaluate)
             euler::cnAdvanceProduct<Vec3>(z.c, nc, st.rDtCoef0, st.oc, nullptr, nullptr, u0, nullptr, nullptr,
                                           ph.U00.use(ph.U->oldTime()));

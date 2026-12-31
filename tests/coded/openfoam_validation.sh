@@ -466,7 +466,7 @@ for entry in "profile|8|0/U|s/1.5\*bump/1.5015*bump/|U p phi" \
     (cd "$c" && of $app > "log.$app" 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail -30 "$v/log.vela"; fail=1; continue; }
     echo "== $name ($app, t = $t)"
-    python3 "$COMPARE" "$v/$t" "$c/$t" 1e-6 $fields || fail=1
+    python3 "$COMPARE" "$v/$t" "$c/$t" 1e-10 $fields || fail=1
     if [ "$name" = foFields ]; then
         # codeData persists: one execute per step (10 steps), codeEnd runs.
         grep -q "codedFields: executes 10, inlet patch 0" "$v/log.vela" &&
@@ -476,7 +476,7 @@ for entry in "profile|8|0/U|s/1.5\*bump/1.5015*bump/|U p phi" \
     sed -i "$ctlSed" "${v}_control/$ctlFile"
     if cmp -s "${v}_control/$ctlFile" "$v/$ctlFile"; then echo "  control edit did not apply: $ctlSed"; fail=1; fi
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
-    if python3 "$COMPARE" "${v}_control/$t" "$c/$t" 1e-6 $fields > "${v}_control/compare.txt"; then
+    if python3 "$COMPARE" "${v}_control/$t" "$c/$t" 1e-10 $fields > "${v}_control/compare.txt"; then
         echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change"
         cat "${v}_control/compare.txt"; fail=1
     else

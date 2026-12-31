@@ -1,0 +1,1 @@
+- Coupled wall temperature conditions read `thicknessLayers` and `kappaLayers` in the form OpenFOAM writes them back (`List<scalar> 1(0.003)`), as found in every written time and every decomposed case. Before, that form gave a wrong contact resistance without a warning (windshieldDefrost restart: cabin wall temperature 4.7e-4 K off).

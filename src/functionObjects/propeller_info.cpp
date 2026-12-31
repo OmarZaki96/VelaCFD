@@ -42,7 +42,7 @@ Vec3 fromCartesian(const Vec3& v) { return {std::hypot(v.x, v.y), std::atan2(v.y
 }  // namespace
 
 PropellerInfo::PropellerInfo(Host& host, std::string name, const io::Dictionary& dict)
-    : Forces(host, std::move(name), dict, false, "propellerInfo") {
+    : Forces(host, std::move(name), dict, false, false, "propellerInfo") {
     radius_ = dict.get<scalar>("radius");
     const std::string mode = dict.get<std::string>("rotationMode");
     if (mode == "MRF") {

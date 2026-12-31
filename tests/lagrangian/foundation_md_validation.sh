@@ -17,8 +17,16 @@
 # steps:
 #   md     mdFoam
 #   equil  mdEquilibrationFoam (targetTemperature 250)
+#   par    mdFoam decomposed on 2 processors (simple 2 1 1): decomposePar
+#          splits the cloud (OpenFOAM 13 keeps the cloud's order), the
+#          molecules within rCut of the other processor are referred and
+#          the ones crossing the processor faces move over;
+#          reconstructPar joins it again
 # The clouds must agree to 1e-9 relative (as tests/lagrangian/md_validation.sh:
 # the interaction lists sum the forces in another order).
+# Decomposed mdInitialise: the molecules it adds on each of the 2
+# processors must be as many as OpenFOAM 13's (their velocities and
+# orientations are random).
 # Must-fail control: md with the O-O Lennard-Jones epsilon changed by 1e-6
 # relative in the VelaCFD copy must FAIL.
 #
@@ -36,6 +44,10 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/foundationMd"
 END=2e-13
 INIT_FILES="positions Q v a pi tau specialPosition special id origId origProcId"
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
 END_FILES="positions Q v a pi tau id"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
@@ -44,6 +56,14 @@ setup() {
     rm -rf "${1:?}"
     cp -r "$HERE/mdBox" "$1"
     sed -i '/^application/d' "$1/system/controlDict"
+    printf 'FoamFile\n{\n    format      ascii;\n    class       dictionary;\n    object      decomposeParDict;\n}\n\nnumberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); }\n' \
+        > "$1/system/decomposeParDict"
+}
+# counts <dir>: the molecules on each processor at time 0.
+counts() {
+    for p in 0 1; do
+        sed -n '/^[0-9]/{s/[^0-9].*//;p;q}' "$1/processor$p/0/lagrangian/moleculeCloud/id"
+    done | tr '\n' ' '
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
@@ -59,11 +79,19 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         (cd "$WORK/ref_$c" && $app > log.$app 2>&1)
         for f in $END_FILES; do gzip -9 -n -c "$WORK/ref_$c/$END/lagrangian/moleculeCloud/$f" > "$REF/$c.$f.gz"; done
     done
+    rm -rf "${WORK:?}/ref_par"; cp -r "$WORK/ref_init" "$WORK/ref_par"
+    (cd "$WORK/ref_par" && decomposePar > log.decomposePar 2>&1 && $MPIRUN -np 2 mdFoam -parallel > log.mdFoam 2>&1 &&
+        reconstructPar -latestTime > log.reconstructPar 2>&1)
+    for f in $END_FILES; do gzip -9 -n -c "$WORK/ref_par/$END/lagrangian/moleculeCloud/$f" > "$REF/par.$f.gz"; done
+    setup "$WORK/ref_parInit"
+    (cd "$WORK/ref_parInit" && blockMesh > log.blockMesh 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np 2 mdInitialise -parallel > log.mdInitialise 2>&1)
+    counts "$WORK/ref_parInit" > "$REF/parInit.counts"
     echo "reference written to $REF (OpenFOAM $WM_PROJECT_VERSION)"
     exit 0
 fi
 
-# run <label> <app> <dir> [O-O epsilon]
+# run <label> <app> <dir> [O-O epsilon]; label par runs decomposed.
 run() {
     setup "$3"
     (cd "$3" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1)
@@ -79,6 +107,16 @@ s, n = re.subn(r"(O-O\s*\{[^}]*?epsilon\s+)[^;]*", lambda m: m.group(1) + e, s, 
 assert n == 1, "no O-O epsilon"
 open(p, "w").write(s)
 PY
+    fi
+    if [ "$1" = par ]; then
+        (cd "$3" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+            $MPIRUN -np 2 "$BUILD/vela" -strict -solver "$2" -parallel > "log.$2" 2>&1 &&
+            "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) || {
+            echo "   $1: vela failed (see $3/log.*)"
+            tail -5 "$3/log.$2" || true
+            return 1
+        }
+        return 0
     fi
     (cd "$3" && "$BUILD/vela" -strict -solver "$2" > "log.$2" 2>&1) || {
         echo "   $1: vela failed (see $3/log.$2)"
@@ -116,9 +154,9 @@ PY
 
 FAILED=""
 echo "== reference: $REF, work dir: $WORK"
-for c in md equil; do
+for c in md equil par; do
     app=mdFoam; [ "$c" = equil ] && app=mdEquilibrationFoam
-    echo "-- $c ($app, 200 steps)"
+    echo "-- $c ($app, 200 steps$([ "$c" = par ] && echo ", 2 processors"))"
     if run "$c" "$app" "$WORK/vela_$c" && compare "$c" "$WORK/vela_$c"; then
         echo "   $c: PASS"
     else
@@ -126,6 +164,19 @@ for c in md equil; do
         FAILED="$FAILED $c"
     fi
 done
+
+echo "-- parInit (mdInitialise on 2 processors)"
+setup "$WORK/vela_parInit"
+if (cd "$WORK/vela_parInit" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+        "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np 2 "$BUILD/vela" -strict -solver mdInitialise -parallel > log.mdInitialise 2>&1); then
+    got=$(counts "$WORK/vela_parInit"); want=$(cat "$REF/parInit.counts")
+    echo "   molecules per processor: $got(OpenFOAM 13: $want)"
+    if [ "$got" = "$want" ]; then echo "   parInit: PASS"; else echo "   parInit: FAILED"; FAILED="$FAILED parInit"; fi
+else
+    echo "   parInit: vela failed (see $WORK/vela_parInit/log.*)"
+    FAILED="$FAILED parInit"
+fi
 
 echo "-- control: md with the O-O epsilon changed by 1e-6 relative (must FAIL)"
 eps=$(python3 -c "

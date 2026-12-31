@@ -1,0 +1,219 @@
+Starting time loop
+
+fieldAverage fieldAverage1:
+    Restarting averaging for fields:
+        rhoN: starting averaging at time 0
+        rhoM: starting averaging at time 0
+        dsmcRhoN: starting averaging at time 0
+        momentum: starting averaging at time 0
+        linearKE: starting averaging at time 0
+        internalE: starting averaging at time 0
+        iDof: starting averaging at time 0
+        q: starting averaging at time 0
+        fD: starting averaging at time 0
+
+Time = 1e-06
+
+    Particles inserted              = 62
+    Collisions                      = 65
+    Acceptance rate                 = 1
+
+Cloud name: dsmc
+    Number of dsmc particles        = 8041
+    Number of molecules             = 9.6492e+17
+    Mass in system                  = 6.3974196e-08
+    Average linear momentum         = (1.279658815e-22 -6.933123332e-26 -2.626495334e-25)
+   |Average linear momentum|        = 1.279661698e-22
+    Average linear kinetic energy   = 1.298368817e-19
+    Average internal energy         = 0
+    Average total energy            = 1.298368817e-19
+
+fieldAverage fieldAverage1:
+    Reading/initialising field rhoNMean
+    Reading/initialising field rhoMMean
+    Reading/initialising field dsmcRhoNMean
+    Reading/initialising field momentumMean
+    Reading/initialising field linearKEMean
+    Reading/initialising field internalEMean
+    Reading/initialising field iDofMean
+    Reading/initialising field qMean
+    Reading/initialising field fDMean
+
+fieldAverage fieldAverage1 write:
+    Calculating averages
+
+Time = 2e-06
+
+    Particles inserted              = 126
+    Collisions                      = 88
+    Acceptance rate                 = 1
+
+Cloud name: dsmc
+    Number of dsmc particles        = 8114
+    Number of molecules             = 9.7368e+17
+    Mass in system                  = 6.4554984e-08
+    Average linear momentum         = (1.279057788e-22 -3.849440025e-26 -3.243696033e-25)
+   |Average linear momentum|        = 1.279061959e-22
+    Average linear kinetic energy   = 1.29796812e-19
+    Average internal energy         = 0
+    Average total energy            = 1.29796812e-19
+
+fieldAverage fieldAverage1 write:
+    Calculating averages
+
+Time = 3e-06
+
+    Particles inserted              = 156
+    Collisions                      = 78
+    Acceptance rate                 = 1
+
+Cloud name: dsmc
+    Number of dsmc particles        = 8210
+    Number of molecules             = 9.852e+17
+    Mass in system                  = 6.531876e-08
+    Average linear momentum         = (1.278661072e-22 -8.010407419e-26 -3.681623179e-25)
+   |Average linear momentum|        = 1.278666623e-22
+    Average linear kinetic energy   = 1.298278076e-19
+    Average internal energy         = 0
+    Average total energy            = 1.298278076e-19
+
+fieldAverage fieldAverage1 write:
+    Calculating averages
+
+Time = 4e-06
+
+    Particles inserted              = 209
+    Collisions                      = 66
+    Acceptance rate                 = 0.9850746269
+
+Cloud name: dsmc
+    Number of dsmc particles        = 8370
+    Number of molecules             = 1.0044e+18
+    Mass in system                  = 6.659172e-08
+    Average linear momentum         = (1.277139428e-22 -7.707179829e-26 -3.613887096e-25)
+   |Average linear momentum|        = 1.277144773e-22
+    Average linear kinetic energy   = 1.298097321e-19
+    Average internal energy         = 0
+    Average total energy            = 1.298097321e-19
+
+fieldAverage fieldAverage1 write:
+    Calculating averages
+
+Time = 5e-06
+
+    Particles inserted              = 185
+    Collisions                      = 97
+    Acceptance rate                 = 0.9897959184
+
+Cloud name: dsmc
+    Number of dsmc particles        = 8477
+    Number of molecules             = 1.01724e+18
+    Mass in system                  = 6.7443012e-08
+    Average linear momentum         = (1.275745021e-22 -3.445403625e-26 -3.783627805e-25)
+   |Average linear momentum|        = 1.275750678e-22
+    Average linear kinetic energy   = 1.296781128e-19
+    Average internal energy         = 0
+    Average total energy            = 1.296781128e-19
+
+fieldAverage fieldAverage1 write:
+    Calculating averages
+
+Time = 6e-06
+
+    Particles inserted              = 213
+    Collisions                      = 87
+    Acceptance rate                 = 0.9886363636
+
+Cloud name: dsmc
+    Number of dsmc particles        = 8622
+    Number of molecules             = 1.03464e+18
+    Mass in system                  = 6.8596632e-08
+    Average linear momentum         = (1.275047137e-22 -1.126585122e-25 -3.927602991e-25)
+   |Average linear momentum|        = 1.275053684e-22
+    Average linear kinetic energy   = 1.296691544e-19
+    Average internal energy         = 0
+    Average total energy            = 1.296691544e-19
+
+fieldAverage fieldAverage1 write:
+    Calculating averages
+
+Time = 7e-06
+
+    Particles inserted              = 184
+    Collisions                      = 99
+    Acceptance rate                 = 1
+
+Cloud name: dsmc
+    Number of dsmc particles        = 8751
+    Number of molecules             = 1.05012e+18
+    Mass in system                  = 6.9622956e-08
+    Average linear momentum         = (1.274054624e-22 -1.038321531e-25 -3.978738944e-25)
+   |Average linear momentum|        = 1.27406126e-22
+    Average linear kinetic energy   = 1.296157675e-19
+    Average internal energy         = 0
+    Average total energy            = 1.296157675e-19
+
+fieldAverage fieldAverage1 write:
+    Calculating averages
+
+Time = 8e-06
+
+    Particles inserted              = 188
+    Collisions                      = 97
+    Acceptance rate                 = 0.9797979798
+
+Cloud name: dsmc
+    Number of dsmc particles        = 8883
+    Number of molecules             = 1.06596e+18
+    Mass in system                  = 7.0673148e-08
+    Average linear momentum         = (1.273478906e-22 -9.606807491e-26 -4.43519614e-25)
+   |Average linear momentum|        = 1.273486992e-22
+    Average linear kinetic energy   = 1.295925452e-19
+    Average internal energy         = 0
+    Average total energy            = 1.295925452e-19
+
+fieldAverage fieldAverage1 write:
+    Calculating averages
+
+Time = 9e-06
+
+    Particles inserted              = 163
+    Collisions                      = 101
+    Acceptance rate                 = 1
+
+Cloud name: dsmc
+    Number of dsmc particles        = 8974
+    Number of molecules             = 1.07688e+18
+    Mass in system                  = 7.1397144e-08
+    Average linear momentum         = (1.272800799e-22 -1.232019485e-25 -4.856998863e-25)
+   |Average linear momentum|        = 1.272810662e-22
+    Average linear kinetic energy   = 1.295948612e-19
+    Average internal energy         = 0
+    Average total energy            = 1.295948612e-19
+
+fieldAverage fieldAverage1 write:
+    Calculating averages
+
+Time = 1e-05
+
+    Particles inserted              = 149
+    Collisions                      = 101
+    Acceptance rate                 = 0.9805825243
+
+Cloud name: dsmc
+    Number of dsmc particles        = 9045
+    Number of molecules             = 1.0854e+18
+    Mass in system                  = 7.196202e-08
+    Average linear momentum         = (1.271180684e-22 -1.939874623e-25 -4.761321145e-25)
+   |Average linear momentum|        = 1.271191081e-22
+    Average linear kinetic energy   = 1.294490556e-19
+    Average internal energy         = 0
+    Average total energy            = 1.294490556e-19
+
+fieldAverage fieldAverage1 write:
+    Calculating averages
+
+    Writing average fields
+
+dsmcFields dsmcFields1 : Small value (1e-300) in rhoNMean field - not calculating to avoid division by zero
+

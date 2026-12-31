@@ -1,0 +1,1 @@
+- The `power` function object writes its scale in its file header with six significant digits (`[x 1e-09]`), as OpenFOAM does, whatever the write precision.

@@ -9,6 +9,7 @@
 #include <stdexcept>
 
 #include "foam_constants.hpp"
+#include "vela/core/host_parallel.hpp"
 #include "vela/mesh/geometry.hpp"
 
 namespace vela::utilities::quality {
@@ -215,11 +216,30 @@ Controls readControls(const io::Dictionary& dict, bool of13) {
 }
 
 std::vector<std::vector<label>> cellFaces(const PolyMesh& mesh) {
-    std::vector<std::vector<label>> cells(static_cast<std::size_t>(mesh.nCells));
-    for (label f = 0; f < mesh.nFaces(); ++f)
-        cells[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])].push_back(f);
-    for (label f = 0; f < mesh.nInternalFaces(); ++f)
-        cells[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])].push_back(f);
+    // Each cell's faces in face order, owned faces first: gathered into
+    // one flat list, then copied into the per-cell lists on several
+    // threads (the allocations dominate; their order does not matter).
+    const std::size_t nC = static_cast<std::size_t>(mesh.nCells);
+    const std::size_t nF = static_cast<std::size_t>(mesh.nFaces());
+    const std::size_t nI = static_cast<std::size_t>(mesh.nInternalFaces());
+    std::vector<std::size_t> start(nC + 1, 0);
+    for (std::size_t f = 0; f < nF; ++f) ++start[static_cast<std::size_t>(mesh.owner[f]) + 1];
+    for (std::size_t f = 0; f < nI; ++f) ++start[static_cast<std::size_t>(mesh.neighbour[f]) + 1];
+    for (std::size_t c = 0; c < nC; ++c) start[c + 1] += start[c];
+    std::vector<label> flat(start[nC]);
+    {
+        std::vector<std::size_t> fill(start.begin(), start.end() - 1);
+        for (std::size_t f = 0; f < nF; ++f)
+            flat[fill[static_cast<std::size_t>(mesh.owner[f])]++] = static_cast<label>(f);
+        for (std::size_t f = 0; f < nI; ++f)
+            flat[fill[static_cast<std::size_t>(mesh.neighbour[f])]++] = static_cast<label>(f);
+    }
+    std::vector<std::vector<label>> cells(nC);
+    hostParallelFor(static_cast<label>(nC), [&](label c) {
+        const std::size_t i = static_cast<std::size_t>(c);
+        cells[i].assign(flat.begin() + static_cast<std::ptrdiff_t>(start[i]),
+                        flat.begin() + static_cast<std::ptrdiff_t>(start[i + 1]));
+    });
     return cells;
 }
 
@@ -261,27 +281,35 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
         os << head << tail << nWrong - nReported << "\n";
         nReported = nWrong;
     };
+    // A check over checkFaces: bad(f) evaluated on several threads, the
+    // faces inserted in checkFaces order (insertOrder stays as serial).
+    std::vector<char> hit;
+    auto markFaces = [&](const auto& bad) {
+        const label n = static_cast<label>(checkFaces.size());
+        hit.assign(checkFaces.size(), 0);
+        hostParallelFor(n, [&](label i) {
+            hit[static_cast<std::size_t>(i)] = bad(checkFaces[static_cast<std::size_t>(i)]) ? 1 : 0;
+        });
+        for (std::size_t i = 0; i < checkFaces.size(); ++i)
+            if (hit[i]) insert(checkFaces[i]);
+    };
 
     if (c.maxNonOrtho < 180.0 - fk::small()) {
         const double thr = std::cos(degToRad(c.maxNonOrtho));
-        auto check = [&](label f, V s, V d) {
-            const double dDotS = dot(d, s) / (mag(d) * mag(s) + fk::vSmall());
-            if (dDotS < thr) insert(f);
-        };
-        for (label f : checkFaces) {
-            if (f < nInt)
-                check(f, fa(f), cc(nei(f)) - cc(own(f)));
-            else if (isCoupled(f))
-                check(f, fa(f), ncc(f) - cc(own(f)));
-        }
-        for (const auto& [f0, f1] : baffles) check(f0, fa(f0), cc(own(f1)) - cc(own(f0)));
+        auto bad = [&](V s, V d) { return dot(d, s) / (mag(d) * mag(s) + fk::vSmall()) < thr; };
+        markFaces([&](label f) {
+            if (f < nInt) return bad(fa(f), cc(nei(f)) - cc(own(f)));
+            if (isCoupled(f)) return bad(fa(f), ncc(f) - cc(own(f)));
+            return false;
+        });
+        for (const auto& [f0, f1] : baffles)
+            if (bad(fa(f0), cc(own(f1)) - cc(own(f0)))) insert(f0);
         report("    non-orthogonality > " + num(c.maxNonOrtho, 3), " degrees                        : ");
     }
     if (c.minVol > -fk::great()) {
-        for (label f : checkFaces) {
-            if (pyramidMag(m, f, cc(own(f))) > -c.minVol) insert(f);
-            if (f < nInt && pyramidMag(m, f, cc(nei(f))) < c.minVol) insert(f);
-        }
+        markFaces([&](label f) {
+            return pyramidMag(m, f, cc(own(f))) > -c.minVol || (f < nInt && pyramidMag(m, f, cc(nei(f))) < c.minVol);
+        });
         for (const auto& [f0, f1] : baffles) {
             if (pyramidMag(m, f0, cc(own(f0))) > -c.minVol) insert(f0);
             if (pyramidMag(m, f0, cc(own(f1))) < c.minVol) insert(f0);
@@ -289,18 +317,15 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
         report("    faces with face pyramid volume < " + num(c.minVol, 5), "                 : ");
     }
     if (c.minTetQuality > -fk::great()) {
-        for (label f : checkFaces) {
+        markFaces([&](label f) {
             // OpenFOAM passes the owner centre as the "face centre" here.
-            if (faceTetBad(m, c.minTetQuality, f, cc(own(f)), fcen(f))) insert(f);
-            if (f < nInt) {
-                if (faceTetBad(m, c.minTetQuality, f, fcen(f), cc(nei(f)))) insert(f);
-                if (findSharedBasePoint(m, g, f, cc(nei(f)), c.minTetQuality) == -1) insert(f);
-            } else if (isCoupled(f)) {
-                if (findSharedBasePoint(m, g, f, ncc(f), c.minTetQuality) == -1) insert(f);
-            } else if (findBasePoint(m, g, f, c.minTetQuality) == -1) {
-                insert(f);
-            }
-        }
+            if (faceTetBad(m, c.minTetQuality, f, cc(own(f)), fcen(f))) return true;
+            if (f < nInt)
+                return faceTetBad(m, c.minTetQuality, f, fcen(f), cc(nei(f))) ||
+                       findSharedBasePoint(m, g, f, cc(nei(f)), c.minTetQuality) == -1;
+            if (isCoupled(f)) return findSharedBasePoint(m, g, f, ncc(f), c.minTetQuality) == -1;
+            return findBasePoint(m, g, f, c.minTetQuality) == -1;
+        });
         for (const auto& [f0, f1] : baffles) {
             if (faceTetBad(m, c.minTetQuality, f0, cc(own(f0)), fcen(f0))) insert(f0);
             if (faceTetBad(m, c.minTetQuality, f0, fcen(f0), cc(own(f1)))) insert(f0);
@@ -310,7 +335,7 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
     }
     if (c.maxConcave < 180.0 - fk::small()) {
         const double maxSin = std::sin(degToRad(c.maxConcave));
-        for (label f : checkFaces) {
+        markFaces([&](label f) {
             const label n = m.faceSize(f);
             const label* v = m.face(f);
             const V faceNormal = normalised(fa(f));
@@ -326,30 +351,26 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
                     const double magEdgeNormal = mag(edgeNormal);
                     if (!(magEdgeNormal < maxSin)) {
                         edgeNormal = edgeNormal / magEdgeNormal;
-                        if (dot(edgeNormal, faceNormal) < fk::small()) insert(f);
+                        if (dot(edgeNormal, faceNormal) < fk::small()) return true;
                     }
                 }
                 ePrev = e10;
                 magEPrev = magE10;
             }
-        }
+            return false;
+        });
         report("    faces with concavity > " + num(c.maxConcave, 3), " degrees                     : ");
     }
     if (c.minArea > -fk::small()) {
-        for (label f : checkFaces)
-            if (mag(fa(f)) < c.minArea) insert(f);
+        markFaces([&](label f) { return mag(fa(f)) < c.minArea; });
         report("    faces with area < " + num(c.minArea, 5), " m^2                            : ");
     }
     if (c.maxIntSkew > 0 || c.maxBounSkew > 0) {
-        for (label f : checkFaces) {
-            if (f < nInt) {
-                if (faceSkewness(m, g, f, cc(own(f)), cc(nei(f))) > c.maxIntSkew) insert(f);
-            } else if (isCoupled(f)) {
-                if (faceSkewness(m, g, f, cc(own(f)), ncc(f)) > c.maxIntSkew) insert(f);
-            } else if (boundaryFaceSkewness(m, g, f, cc(own(f))) > c.maxBounSkew) {
-                insert(f);
-            }
-        }
+        markFaces([&](label f) {
+            if (f < nInt) return faceSkewness(m, g, f, cc(own(f)), cc(nei(f))) > c.maxIntSkew;
+            if (isCoupled(f)) return faceSkewness(m, g, f, cc(own(f)), ncc(f)) > c.maxIntSkew;
+            return boundaryFaceSkewness(m, g, f, cc(own(f))) > c.maxBounSkew;
+        });
         for (const auto& [f0, f1] : baffles)
             if (faceSkewness(m, g, f0, cc(own(f0)), cc(own(f1))) > c.maxIntSkew) insert(f0);
         os << "    faces with skewness > " << num(c.maxIntSkew, 3) << " (internal) or " << num(c.maxBounSkew, 3)
@@ -357,61 +378,56 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
         nReported = nWrong;
     }
     if (c.minWeight >= 0 && c.minWeight < 1) {
-        auto check = [&](label f, V ownC, V neiC) {
+        auto bad = [&](label f, V ownC, V neiC) {
             const V fc = fcen(f), a = fa(f);
             const double dOwn = std::abs(dot(a, fc - ownC));
             const double dNei = std::abs(dot(a, neiC - fc));
             const double w = std::min(dNei, dOwn) / (dNei + dOwn + fk::vSmall());
-            if (w < c.minWeight) insert(f);
+            return w < c.minWeight;
         };
-        for (label f : checkFaces) {
-            if (f < nInt)
-                check(f, cc(own(f)), cc(nei(f)));
-            else if (isCoupled(f))
-                check(f, cc(own(f)), ncc(f));
-        }
-        for (const auto& [f0, f1] : baffles) check(f0, cc(own(f0)), cc(own(f1)));
+        markFaces([&](label f) {
+            if (f < nInt) return bad(f, cc(own(f)), cc(nei(f)));
+            if (isCoupled(f)) return bad(f, cc(own(f)), ncc(f));
+            return false;
+        });
+        for (const auto& [f0, f1] : baffles)
+            if (bad(f0, cc(own(f0)), cc(own(f1)))) insert(f0);
         report("    faces with interpolation weights (0..1)  < " + num(c.minWeight, 5), "       : ");
     }
     if (c.minVolRatio >= 0) {
         auto vol = [&](label cell) { return std::abs(g.cellVolumes[static_cast<std::size_t>(cell)]); };
-        auto check = [&](label f, double a, double b) {
-            const double r = std::min(a, b) / (std::max(a, b) + fk::vSmall());
-            if (r < c.minVolRatio) insert(f);
-        };
-        for (label f : checkFaces) {
-            if (f < nInt)
-                check(f, vol(own(f)), vol(nei(f)));
-            else if (isCoupled(f))
-                check(f, vol(own(f)), std::abs(coupled->neiVol[static_cast<std::size_t>(f)]));
-        }
-        for (const auto& [f0, f1] : baffles) check(f0, vol(own(f0)), vol(own(f1)));
+        auto bad = [&](double a, double b) { return std::min(a, b) / (std::max(a, b) + fk::vSmall()) < c.minVolRatio; };
+        markFaces([&](label f) {
+            if (f < nInt) return bad(vol(own(f)), vol(nei(f)));
+            if (isCoupled(f)) return bad(vol(own(f)), std::abs(coupled->neiVol[static_cast<std::size_t>(f)]));
+            return false;
+        });
+        for (const auto& [f0, f1] : baffles)
+            if (bad(vol(own(f0)), vol(own(f1)))) insert(f0);
         report("    faces with volume ratio of neighbour cells < " + num(c.minVolRatio, 5), "     : ");
     }
     if (c.minTwist > -1) {
-        for (label f : checkFaces) {
+        markFaces([&](label f) {
             const label n = m.faceSize(f);
-            if (n <= 3) continue;
-            const V nf = f < nInt        ? normalised(cc(nei(f)) - cc(own(f)))
+            if (n <= 3) return false;
+            const V nf = f < nInt       ? normalised(cc(nei(f)) - cc(own(f)))
                          : isCoupled(f) ? normalised(ncc(f) - cc(own(f)))
                                         : normalised(fcen(f) - cc(own(f)));
-            if (nf.x == 0 && nf.y == 0 && nf.z == 0) continue;
+            if (nf.x == 0 && nf.y == 0 && nf.z == 0) return false;
             const label* v = m.face(f);
             for (label i = 0; i < n; ++i) {
                 const V tri = triAreaNormal(pt(v[i]), pt(v[(i + 1) % n]), fcen(f));
                 const double magTri = mag(tri);
-                if (magTri > fk::vSmall() && dot(nf, tri / magTri) < c.minTwist) {
-                    insert(f);
-                    break;
-                }
+                if (magTri > fk::vSmall() && dot(nf, tri / magTri) < c.minTwist) return true;
             }
-        }
+            return false;
+        });
         report("    faces with face twist < " + num(c.minTwist, 5), "                          : ");
     }
     if (c.minTriangleTwist > -1) {
-        for (label f : checkFaces) {
+        markFaces([&](label f) {
             const label n = m.faceSize(f);
-            if (n <= 3) continue;
+            if (n <= 3) return false;
             const label* v = m.face(f);
             const V fc = fcen(f);
             label start = -1;
@@ -425,7 +441,7 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
                     break;
                 }
             }
-            if (start == -1) continue;
+            if (start == -1) return false;
             label i = start;
             do {
                 i = (i + 1) % n;
@@ -433,28 +449,25 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
                 const double magTri = mag(triN);
                 if (magTri > fk::vSmall()) {
                     triN = triN / magTri;
-                    if (dot(prevN, triN) < c.minTriangleTwist) {
-                        insert(f);
-                        break;
-                    }
+                    if (dot(prevN, triN) < c.minTriangleTwist) return true;
                     prevN = triN;
                 } else if (c.minTriangleTwist > 0) {
-                    insert(f);
-                    break;
+                    return true;
                 }
             } while (i != start);
-        }
+            return false;
+        });
         report("    faces with triangle twist < " + num(c.minTriangleTwist, 5), "                      : ");
     }
     if (c.minFaceFlatness > -fk::small()) {
-        for (label f : checkFaces) {
+        markFaces([&](label f) {
             const label n = m.faceSize(f);
-            if (n <= 3) continue;
+            if (n <= 3) return false;
             const label* v = m.face(f);
             double sumArea = 0;
             for (label i = 0; i < n; ++i) sumArea += mag(triAreaNormal(pt(v[i]), pt(v[(i + 1) % n]), fcen(f)));
-            if (sumArea / mag(fa(f)) < c.minFaceFlatness) insert(f);
-        }
+            return sumArea / mag(fa(f)) < c.minFaceFlatness;
+        });
         report("    faces with flatness < " + num(c.minFaceFlatness, 5), "                      : ");
     }
     if (c.minDet > -1) {
@@ -463,8 +476,9 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
             affected[static_cast<std::size_t>(own(f))] = 1;
             if (f < nInt) affected[static_cast<std::size_t>(nei(f))] = 1;
         }
-        for (label cell = 0; cell < m.nCells; ++cell) {
-            if (!affected[static_cast<std::size_t>(cell)]) continue;
+        std::vector<char> badCell(static_cast<std::size_t>(m.nCells), 0);
+        hostParallelFor(m.nCells, [&](label cell) {
+            if (!affected[static_cast<std::size_t>(cell)]) return;
             double t[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
             double magAreaSum = 0;
             for (label f : cells[static_cast<std::size_t>(cell)]) {
@@ -480,9 +494,11 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
             const double det = t[0] * t[4] * t[8] + t[1] * t[5] * t[6] + t[2] * t[3] * t[7] - t[0] * t[5] * t[7] -
                                t[1] * t[3] * t[8] - t[2] * t[4] * t[6];
             const double scaledDet = det / 0.037037037037037;
-            if (scaledDet < c.minDet)
+            if (scaledDet < c.minDet) badCell[static_cast<std::size_t>(cell)] = 1;
+        });
+        for (label cell = 0; cell < m.nCells; ++cell)
+            if (badCell[static_cast<std::size_t>(cell)])
                 for (label f : cells[static_cast<std::size_t>(cell)]) insert(f);
-        }
         report("    faces on cells with determinant < " + num(c.minDet, 5), "                : ");
     }
     log = os.str();

@@ -1,0 +1,3 @@
+- OpenFOAM v2412 `DMD` in decomposed runs (cylinder2D): v2412's tree sums and parallel TSQR (`nAgglomerationProcs`), per-processor snapshot0 and mode fields; `mapFields` keeps its mapped region in decomposed runs too, so `DMD` with `region` runs there. `DMD` also takes `fieldAverage`'s `Prime2Mean` symmTensor fields and `yPlus`. Results identical to v2412's decomposed run.
+- `createROMfields` (OpenFOAM v2412): fields rebuilt from DMD modes at chosen times, serial or `-parallel`.
+- Solvers' `-postProcess` accepts `-field`/`-fields`, as OpenFOAM's solvers.

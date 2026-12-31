@@ -1,0 +1,1 @@
+- v2412 topological `cuttingPlane` surfaces in decomposed runs: each processor cuts its own cells, face for face as v2412 (vortexShed's zNormal plane).

@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 shockFluid with the meshToMesh topology changer: the solver rebuilt on the next mesh keeps the step's time step instead of sizing it again from the mapped fluxes. OpenFOAM 14's shockFluid/movingCone tutorial now matches to 1e-9 past both swaps (was 7e-5).

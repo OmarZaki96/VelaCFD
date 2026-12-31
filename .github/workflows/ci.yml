@@ -93,8 +93,9 @@ jobs:
     name: CUDA backend (compile only, CUDA ${{ matrix.cuda }})
     runs-on: ubuntu-24.04
     # A cold-cache build of the whole tree took ~25-30 min with -j 2; with
-    # CUDA 12.9 it now passes 45 min (killed at 94% on 2026-12-16).
-    timeout-minutes: 75
+    # CUDA 12.9 it now passes 45 min (killed at 94% on 2026-12-16), and by
+    # 2026-12-25 it took 52-75 min and hit a 75-min limit on main.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -128,7 +129,11 @@ jobs:
       - name: Configure
         run: |
           nvcc --version
-          cmake -S . -B build -DVELA_ENABLE_CUDA=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES="80;89" \
+          # One architecture (sm_80) halves a cold-cache build, which took
+          # about 70 min for two. Pull requests and main use the same flags so
+          # main's compiler cache stays usable. sm_89 is compiled by the GPU
+          # tests on RTX 4090s, and the release package builds sm_80 to sm_90.
+          cmake -S . -B build -DVELA_ENABLE_CUDA=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES="80" \
                 -DCMAKE_CUDA_COMPILER="$CUDAToolkit_ROOT/bin/nvcc" \
                 -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
       - name: Build

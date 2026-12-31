@@ -89,10 +89,31 @@ std::vector<io::PatchInfo> patchInfos(const FaMesh& mesh) {
 
 }  // namespace
 
+io::FieldData readAreaFieldData(const std::string& path, const FaMesh& mesh) {
+    const std::vector<io::PatchInfo> infos = patchInfos(mesh);
+    std::vector<label> sizes;
+    for (const FaPatch& p : mesh.patches) sizes.push_back(p.size());
+    return io::readField(path, &infos, &sizes, mesh.nFaces());
+}
+
+// v2412 keeps area fields in <time>/finite-area/; v1912 in <time>/.
+std::string areaFieldPath(const std::string& dataDir, const std::string& time, const std::string& name) {
+    const fs::path plain = fs::path(dataDir) / time / name;
+    const fs::path sub = fs::path(dataDir) / time / "finite-area" / name;
+    std::error_code ec;
+    if (!fs::exists(plain, ec) && fs::exists(sub, ec)) return sub.string();
+    return plain.string();
+}
+
+bool areaFieldsInSubdir(const std::string& dataDir, const std::string& time) {
+    std::error_code ec;
+    return fs::is_directory(fs::path(dataDir) / time / "finite-area", ec);
+}
+
 template <class T>
 AreaField<T> readAreaField(const std::string& dataDir, const std::string& time, const std::string& name,
                            const FaMesh& mesh, EdgeLookup lookup) {
-    const std::string path = (fs::path(dataDir) / time / name).string();
+    const std::string path = areaFieldPath(dataDir, time, name);
     const std::vector<io::PatchInfo> infos = patchInfos(mesh);
     std::vector<label> sizes;
     for (const FaPatch& p : mesh.patches) sizes.push_back(p.size());
@@ -227,7 +248,7 @@ io::FieldData edgeFieldData(const FaMesh& mesh, const std::string& name, const i
 
 bool readEdgeScalarField(const std::string& dataDir, const std::string& time, const std::string& name,
                          const FaMesh& mesh, std::vector<double>& values) {
-    const std::string path = (fs::path(dataDir) / time / name).string();
+    const std::string path = areaFieldPath(dataDir, time, name);
     if (!fs::exists(path)) return false;
     const std::vector<io::PatchInfo> infos = patchInfos(mesh);
     std::vector<label> sizes;

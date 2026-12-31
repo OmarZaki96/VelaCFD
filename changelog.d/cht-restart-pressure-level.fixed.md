@@ -1,0 +1,1 @@
+- Multi-region (chtMultiRegionFoam) fluid regions no longer move p to `pRefValue` at start-up when p_rgh has no fixed level. OpenFOAM's chtMultiRegionFoam keeps the file's p, so a restart of a closed v2412 region from a later time (snappyMultiRegionHeater, for example) was up to 2e-2 off in U. buoyantPimpleFoam cases keep the shift.

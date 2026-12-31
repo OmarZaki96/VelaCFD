@@ -20,7 +20,7 @@ import math, os, random, struct, sys
 
 root = sys.argv[1]
 of13 = '--of13' in sys.argv[2:]
-UNSUPPORTED13 = ('baffles', 'plane', 'openEdges no', 'nonManifoldEdges no')
+UNSUPPORTED13 = ('baffles', 'plane')
 
 
 def case(name, entries, fmt='ascii', prec=6):
@@ -200,18 +200,18 @@ write_stl(os.path.join(ts, 'plate.stl'), gp, gt,
 # --- insideBox/outsideBox subsets (the box also goes to subsetBox.obj /
 # deleteBox.obj in the working directory) and geometricTestOnly (region
 # changes alone are no features).
+ts = case('geometric', [
+    ('ball.obj', ['extractFromSurfaceCoeffs { includedAngle 165; geometricTestOnly yes; }', 'writeObj no;']),
+    ('plate.stl', ['includedAngle 150;', 'geometricTestOnly yes;', 'writeObj no;']),
+])
+write_obj(os.path.join(ts, 'ball.obj'), bp, bt, bg)
+write_stl(os.path.join(ts, 'plate.stl'), gp, gt,
+          [('a', [k for k in range(len(gt)) if gg[k] == 'a']), ('b', [k for k in range(len(gt)) if gg[k] == 'b'])])
 if not of13:
     ts = case('boxes', [
         ('ball.obj', ['includedAngle 165;', 'subsetFeatures { insideBox (-0.6 -0.5 -2) (0.5 0.45 0.3); }',
                       'writeObj no;']),
         ('plate.stl', ['includedAngle 150;', 'subsetFeatures { outsideBox (0 0 -1) (0.5 1 1); }', 'writeObj no;']),
-    ])
-    write_obj(os.path.join(ts, 'ball.obj'), bp, bt, bg)
-    write_stl(os.path.join(ts, 'plate.stl'), gp, gt,
-              [('a', [k for k in range(len(gt)) if gg[k] == 'a']), ('b', [k for k in range(len(gt)) if gg[k] == 'b'])])
-    ts = case('geometric', [
-        ('ball.obj', ['extractFromSurfaceCoeffs { includedAngle 165; geometricTestOnly yes; }', 'writeObj no;']),
-        ('plate.stl', ['includedAngle 150;', 'geometricTestOnly yes;', 'writeObj no;']),
     ])
     write_obj(os.path.join(ts, 'ball.obj'), bp, bt, bg)
     write_stl(os.path.join(ts, 'plate.stl'), gp, gt,
@@ -278,7 +278,7 @@ if not of13:
     p, t, g = fold([0.07, 0.2, 0.08], False)
     write_obj(os.path.join(ts, 'fold.obj'), p, t, g)
 
-if not of13:
+if True:
     # nonManifoldEdges no on edges of more than two faces: duplicated faces
     # (one normal bin: dropped; flipped copies in the same region: dropped;
     # copies in another region: kept), a fin across a plate (two bins at a
@@ -306,3 +306,23 @@ if of13:
     for nm, reg in (('regions', True), ('single', False), ('trimmed', True)):
         p, t, g = fold(angles, reg)
         write_obj(os.path.join(ts, nm + '.obj'), p, t, g)
+
+if of13:
+    # A shell between a bumpy sphere and a smaller, off-centre one turned
+    # inside out (two groups): point closeness across the gap and through
+    # the inner hole, the VTK file, and geometricTestOnly with verboseObj.
+    crng = random.Random(13)
+    op, otri = icosphere(2, crng, 0.06)
+    ip, itri = icosphere(1, crng, 0.04)
+    ip = [(0.45 * x + 0.12, 0.45 * y - 0.05, 0.45 * z + 0.03) for (x, y, z) in ip]
+    n = len(op)
+    pts = op + ip
+    tris = otri + [(a + n, c + n, b + n) for (a, b, c) in itri]
+    groups = ['outer'] * len(otri) + ['inner'] * len(itri)
+    ts = case('closeness', [
+        ('shell.obj', ['includedAngle 160;', 'closeness { pointCloseness yes; externalAngleTolerance 70; }',
+                       'writeVTK yes;']),
+        ('shellGeom.obj', ['includedAngle 160;', 'geometricTestOnly yes;', 'writeObj yes;', 'verboseObj yes;']),
+    ])
+    for nm in ('shell', 'shellGeom'):
+        write_obj(os.path.join(ts, nm + '.obj'), pts, tris, groups)

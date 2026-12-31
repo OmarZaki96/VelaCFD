@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "vela/fv/vol_field.hpp"
+#include "vela/mesh/fv_mesh.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 #include "vela/parallel/processor_patches.hpp"
@@ -69,7 +70,39 @@ public:
     // this implementation does not add.
     bool coupledPoints() const { return coupledPoints_; }
 
+    // OpenFOAM 13/14 volPointInterpolation at the points of the original
+    // faces of nonConformalCyclic couples (serial runs): a point's boundary
+    // factor f is the largest uncoupled fraction of its boundary faces; the
+    // cells around it weigh (1 - f)/d (none when f is 1), each stitched part
+    // of a face the neighbour cell at (1 - f) a/d from its centre seen
+    // across, each uncoupled part its boundary value at f a/d from the
+    // part's centre (a: the part's share of the poly face's area).
+    // False when the mesh has such couples but the weights were left as
+    // they are (decomposed runs, rotational couples).
+    bool foundationNonConformal(const FvMesh& fvMesh);
+
     const MeshGeometry& geometry() const { return geo_; }
+    // The points moved (same topology; g = computeGeometry(mesh) of the
+    // moved points): the geometry, weights and constraints renewed from the
+    // kept sources, as a new interpolation would make them. Not with AMI
+    // sides (amiPoints(): their weights follow the geometry). Collective.
+    void meshMoved(const MeshGeometry& g);
+    // The interpolation weights: per point, sources (cell >= 0, or
+    // -(boundary face)-1) and weights; pointValues() without the coupled
+    // sums and constraints.
+    const std::vector<label>& pointOffsets() const { return pointOffsets_; }
+    const std::vector<label>& pointSources() const { return pointSources_; }
+    const std::vector<scalar>& pointWeights() const { return pointWeights_; }
+    // pointValues()' symmetry/wedge constraints on the listed points only:
+    // each point's transforms in the same order.
+    void constrainPoints(std::vector<Vec3>& v, const std::vector<label>& points) const;
+    // pointValues()' coupled sums (processor copies, cyclic and
+    // processorCyclic sides; collective) on a full-size vector, and the
+    // points they read or write. AMI sides are not listed (amiPoints()).
+    template <class T>
+    void synchronise(std::vector<T>& v) const;
+    std::vector<label> synchronisedPoints() const;
+    bool amiPoints() const { return !amiPairs_.empty(); }
     const std::vector<label>& cellFaceOffsets() const { return cellFaceOffsets_; }
     const std::vector<label>& cellFaces() const { return cellFaces_; }
 
@@ -87,9 +120,13 @@ private:
     // normalised weights.
     std::vector<label> pointOffsets_, pointSources_;
     std::vector<scalar> pointWeights_;
+    // OpenFOAM v2412 volPointInterpolation with separated coupled patches:
+    // per point, 1 / (interpolated one) on boundary points (empty otherwise).
+    std::vector<scalar> separatedNorm_;
     std::vector<label> cellFaceOffsets_, cellFaces_;
     bool coupledPoints_ = false;
     label nShared_ = 0;               // points shared with other processors
+    bool foundationRules_ = false;    // OpenFOAM 13 point synchronisation across cyclics
     std::vector<label> sharedEntry_;  // per point: entry among them, or -1
     std::vector<char> sharedMaster_;  // per point: this processor holds the master copy
     // processorCyclic patches of translational cyclics: per face vertex (in
@@ -108,8 +145,8 @@ private:
     std::vector<std::vector<std::pair<label, label>>> cyclicPairs_;
     template <class T>
     void addCyclic(std::vector<T>& v) const;
-    // OpenFOAM v2412 cyclicAMIPointPatchField::swapAddSeparated (serial,
-    // no transform), per owner-side cyclicAMI patch: each side's point
+    // OpenFOAM v2412 cyclicAMIPointPatchField::swapAddSeparated (no
+    // transform), per owner-side cyclicAMI patch: each side's point
     // values go to its faces (mean of the face's points), through the AMI
     // weights to the other side's faces (a face under lowWeightCorrection
     // keeps its own value) and back to that side's points (inverse distance
@@ -121,6 +158,7 @@ private:
         std::vector<scalar> pointFaceWeights;
         std::vector<label> donorOffsets{0}, donorFaces;  // per face: other side's local faces (-1: own)
         std::vector<scalar> donorWeights;
+        bool gathered = false;  // decomposed: donor faces among every process's faces of the other side
     };
     std::vector<std::pair<AmiSide, AmiSide>> amiPairs_;
     void buildAmi();
@@ -133,11 +171,17 @@ private:
         std::vector<Vec3> normals;
     };
     std::vector<PointOp> patchOps_;
+    // Per point: its (patch op, index) entries in constrain()'s order,
+    // built on first use by constrainPoints.
+    mutable std::vector<label> pointOpOffsets_;
+    mutable std::vector<std::pair<label, label>> pointOps_;
+    mutable std::vector<label> pointCorner_;  // per point: corner entry or -1
     std::vector<label> cornerPoints_;
     std::vector<int> cornerRank_;
     std::vector<Vec3> cornerDir_;
     void makeConstraints();
     void constrain(std::vector<Vec3>& v) const;
+    void constrain(std::vector<SymmTensor>& v) const;
 };
 
 // Whether a patch type couples its faces to other cells (no patch values

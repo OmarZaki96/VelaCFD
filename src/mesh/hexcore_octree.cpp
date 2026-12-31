@@ -23,9 +23,84 @@ Octree::Octree(const std::array<double, 3>& origin, double h0, const std::array<
     for (std::int64_t k = 0; k < n0[2]; ++k)
         for (std::int64_t j = 0; j < n0[1]; ++j)
             for (std::int64_t i = 0; i < n0[0]; ++i) {
-                index_[key(0, {i, j, k})] = leaves_.size();
+                index_.set(key(0, {i, j, k}), leaves_.size());
                 leaves_.push_back({0, {i, j, k}});
             }
+}
+
+void Octree::FlatIndex::clear() {
+    keys_.clear();
+    values_.clear();
+    size_ = 0;
+    mask_ = 0;
+}
+
+void Octree::FlatIndex::reserve(std::size_t n) {
+    std::size_t cap = 16;
+    while (cap < 2 * n) cap <<= 1;
+    if (cap <= keys_.size()) return;
+    std::vector<std::uint64_t> oldKeys(cap, kEmpty);
+    std::vector<std::size_t> oldValues(cap);
+    oldKeys.swap(keys_);
+    oldValues.swap(values_);
+    mask_ = cap - 1;
+    size_ = 0;
+    for (std::size_t i = 0; i < oldKeys.size(); ++i)
+        if (oldKeys[i] != kEmpty) set(oldKeys[i], oldValues[i]);
+}
+
+void Octree::FlatIndex::grow() { reserve(keys_.empty() ? 8 : keys_.size()); }
+
+std::size_t Octree::FlatIndex::slot(std::uint64_t key) const {
+    std::uint64_t x = key + 0x9e3779b97f4a7c15ULL;  // splitmix64 finaliser
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return static_cast<std::size_t>(x ^ (x >> 31)) & mask_;
+}
+
+long Octree::FlatIndex::find(std::uint64_t key) const {
+    if (size_ == 0) return -1;
+    for (std::size_t i = slot(key);; i = (i + 1) & mask_) {
+        if (keys_[i] == key) return static_cast<long>(values_[i]);
+        if (keys_[i] == kEmpty) return -1;
+    }
+}
+
+void Octree::FlatIndex::set(std::uint64_t key, std::size_t value) {
+    if (2 * (size_ + 1) > keys_.size()) grow();
+    for (std::size_t i = slot(key);; i = (i + 1) & mask_) {
+        if (keys_[i] == key) {
+            values_[i] = value;
+            return;
+        }
+        if (keys_[i] == kEmpty) {
+            keys_[i] = key;
+            values_[i] = value;
+            ++size_;
+            return;
+        }
+    }
+}
+
+void Octree::FlatIndex::erase(std::uint64_t key) {
+    if (size_ == 0) return;
+    std::size_t i = slot(key);
+    while (keys_[i] != key) {
+        if (keys_[i] == kEmpty) return;
+        i = (i + 1) & mask_;
+    }
+    // Backward shift: move later entries of the probe run into the hole
+    // when their home slot is not between the hole and them.
+    for (std::size_t j = (i + 1) & mask_; keys_[j] != kEmpty; j = (j + 1) & mask_) {
+        const std::size_t home = slot(keys_[j]);
+        if (((j - home) & mask_) >= ((j - i) & mask_)) {
+            keys_[i] = keys_[j];
+            values_[i] = values_[j];
+            i = j;
+        }
+    }
+    keys_[i] = kEmpty;
+    --size_;
 }
 
 std::size_t Octree::LatticeHash::operator()(const Lattice& p) const {
@@ -39,8 +114,9 @@ void Octree::indexCorners() {
     for (const Leaf& c : leaves_) {
         const std::int64_t s = std::int64_t{1} << (kMaxLevel - c.level);
         for (int q = 0; q < 8; ++q)
-            corners_.emplace(
-                Lattice{(c.ijk[0] + (q & 1)) * s, (c.ijk[1] + ((q >> 1) & 1)) * s, (c.ijk[2] + (q >> 2)) * s}, 1);
+            corners_.set(packLattice(Lattice{(c.ijk[0] + (q & 1)) * s, (c.ijk[1] + ((q >> 1) & 1)) * s,
+                                             (c.ijk[2] + (q >> 2)) * s}),
+                         1);
     }
 }
 
@@ -53,7 +129,7 @@ void Octree::edgePoints(const Lattice& a, const Lattice& b, std::vector<Lattice>
         if ((a[k] + b[k]) % 2 != 0) return;
         m[k] = (a[k] + b[k]) / 2;
     }
-    if (m == a || m == b || !corners_.count(m)) return;
+    if (m == a || m == b || corners_.find(packLattice(m)) < 0) return;
     edgePoints(a, m, out);
     out.push_back(m);
     edgePoints(m, b, out);
@@ -103,10 +179,7 @@ std::uint64_t Octree::key(int level, const std::array<std::int64_t, 3>& ijk) con
            (static_cast<std::uint64_t>(ijk[1]) << 20) | static_cast<std::uint64_t>(ijk[2]);
 }
 
-long Octree::find(int level, const std::array<std::int64_t, 3>& ijk) const {
-    const auto it = index_.find(key(level, ijk));
-    return it == index_.end() ? -1 : static_cast<long>(it->second);
-}
+long Octree::find(int level, const std::array<std::int64_t, 3>& ijk) const { return index_.find(key(level, ijk)); }
 
 long Octree::findAtOrAbove(int level, std::array<std::int64_t, 3> ijk) const {
     for (int a = 0; a < 3; ++a)
@@ -172,23 +245,25 @@ void Octree::neighbours(std::size_t leaf, int d, std::vector<std::size_t>& out) 
     }
     // Finer leaves: the children of the neighbour cube on the side facing
     // this leaf, recursively.
+    collectFiner(c.level, nb, a, s, out);
+}
+
+void Octree::collectFiner(int level, std::array<std::int64_t, 3> ijk, int a, std::int64_t s,
+                          std::vector<std::size_t>& out) const {
+    const long f = find(level, ijk);
+    if (f >= 0) {
+        out.push_back(static_cast<std::size_t>(f));
+        return;
+    }
+    if (level >= kMaxLevel) throw std::runtime_error("octree: missing leaf");
     const int b = (a + 1) % 3, e = (a + 2) % 3;
-    std::function<void(int, std::array<std::int64_t, 3>)> collect = [&](int level, std::array<std::int64_t, 3> ijk) {
-        const long f = find(level, ijk);
-        if (f >= 0) {
-            out.push_back(static_cast<std::size_t>(f));
-            return;
-        }
-        if (level >= kMaxLevel) throw std::runtime_error("octree: missing leaf");
-        for (int q = 0; q < 4; ++q) {
-            std::array<std::int64_t, 3> ch{2 * ijk[0], 2 * ijk[1], 2 * ijk[2]};
-            ch[a] += s > 0 ? 0 : 1;
-            ch[b] += q & 1;
-            ch[e] += (q >> 1) & 1;
-            collect(level + 1, ch);
-        }
-    };
-    collect(c.level, nb);
+    for (int q = 0; q < 4; ++q) {
+        std::array<std::int64_t, 3> ch{2 * ijk[0], 2 * ijk[1], 2 * ijk[2]};
+        ch[a] += s > 0 ? 0 : 1;
+        ch[b] += q & 1;
+        ch[e] += (q >> 1) & 1;
+        collectFiner(level + 1, ch, a, s, out);
+    }
 }
 
 std::size_t Octree::refine(std::vector<char> flags, int buffer) {
@@ -242,7 +317,7 @@ std::size_t Octree::refine(std::vector<char> flags, int buffer) {
                 leaves_[l] = ch;
             else
                 leaves_.push_back(ch);
-            index_[key(ch.level, ch.ijk)] = at;
+            index_.set(key(ch.level, ch.ijk), at);
         }
         ++nSplit;
     }

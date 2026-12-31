@@ -16,6 +16,11 @@
 #              (warning), a patch from a set of back faces, an existing
 #              patch given more faces, a patch that stays empty; -overwrite
 #   time       the same without -overwrite (the mesh in a new time)
+#   acmi       faces named by two patch sources (v2412 adds each again as a
+#              duplicate face, warning once): a cyclicACMI pair top/part of
+#              bottom with their blockage walls from the same faces (the
+#              AMI and ACMI coverage logged twice), duplicates of faces in
+#              two faceZones
 # Every file of the case (from its FoamFile line on) and the log from
 # "Create time" on must be identical. Must-fail control: the case with one
 # vertex of "cyclic" moved by 0.01 must FAIL. MAKE_REFERENCE=1 with v2412
@@ -37,9 +42,29 @@ REF="$HERE/data/createPatch2412"
 PATCH=("$BUILD/vela" createPatch)
 [ "${MAKE_REFERENCE:-}" = 1 ] && PATCH=(createPatch)
 
-STEPS="overwrite time"
+STEPS="overwrite time acmi"
 
-dictOf() {  # -> createPatchDict
+dictOf() {  # step -> createPatchDict
+    if [ "$1" = acmi ]; then
+        cat << 'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object createPatchDict; }
+pointSync false;
+patches
+(
+    { name cTop; patchInfo { type cyclicACMI; neighbourPatch cBot; nonOverlapPatch bTop;
+      transform translational; separationVector (0 -1.5 0); }
+      constructFrom patches; patches (top); }
+    { name bTop; patchInfo { type wall; } constructFrom patches; patches (top); }
+    { name cBot; patchInfo { type cyclicACMI; neighbourPatch cTop; nonOverlapPatch bBot;
+      transform translational; separationVector (0 1.5 0); }
+      constructFrom set; set fBot; }
+    { name bBot; patchInfo { type wall; } constructFrom set; set fBot; }
+    { name backPart; patchInfo { type patch; } constructFrom set; set fBack; }
+    { name backAll; patchInfo { type wall; } constructFrom set; set fAll; }
+);
+EOF
+        return
+    fi
     cat << 'EOF'
 FoamFile { version 2.0; format ascii; class dictionary; object createPatchDict; }
 pointSync false;
@@ -76,6 +101,8 @@ actions
     { name fFront; type faceSet; action subset; source boxToFace; box (2.6 -1 -1) (9 2 2); }
     { name fAll; type faceSet; action new; source patchToFace; patch back; }
     { name fTop; type faceSet; action new; source patchToFace; patch top; }
+    { name fBot; type faceSet; action new; source patchToFace; patch bottom; }
+    { name fBot; type faceSet; action subset; source boxToFace; box (-1 -1 -1) (1.7 2 2); }
     { name zA; type faceZoneSet; action new; source setToFaceZone; faceSet fAll; }
     { name zB; type faceZoneSet; action new; source setToFaceZone; faceSet fAll; }
     { name zB; type faceZoneSet; action add; source setToFaceZone; faceSet fTop; }
@@ -83,7 +110,7 @@ actions
 EOF
     (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" topoSet > log.topoSet 2>&1)
     rm -f "$c"/log.*
-    dictOf > "$c/system/createPatchDict"
+    dictOf "$3" > "$c/system/createPatchDict"
 }
 
 logBody() {  # log -> the log from "Create time" on

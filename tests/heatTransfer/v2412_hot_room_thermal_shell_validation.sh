@@ -22,6 +22,11 @@
 # Must-fail controls: the external heat transfer coefficient 10.1 instead of
 # 10, the shell without qr, and the shell 1.01 mm thick. Determinism: a
 # second run writes identical bytes.
+# Decomposed: Vela's decomposePar, mpirun -np 2 vela -parallel, Vela's
+# reconstructPar (simple (2 1 1), the area mesh cut across the ceiling)
+# against OpenFOAM v2412's own 2-processor run (data/.../refpar: OpenFOAM's
+# serial and 2-processor shell temperatures differ by ~5e-6 themselves);
+# the 1.01 mm shell decomposed the same way must FAIL.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
 #
@@ -54,6 +59,12 @@ runVela() {
         "$VELA" -strict > log.vela 2>&1) || { tail -20 "$1"/log.* 2>/dev/null; return 1; }
 }
 
+# decomposeDict dir: 2 processors, simple (2 1 1)
+decomposeDict() {
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\ncoeffs { n (2 1 1); }\n' \
+        > "$1/system/decomposeParDict"
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     c="$WORK/reference"
     fresh "$c"
@@ -64,7 +75,18 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     mkdir -p "$DATA/ref/finite-area"
     for f in T U k epsilon nut p_rgh G; do gzip -9c "$c/5/$f" > "$DATA/ref/$f.gz"; done
     gzip -9c "$c/5/finite-area/Ts_ceilingShell" > "$DATA/ref/finite-area/Ts_ceilingShell.gz"
-    echo "reference written to $DATA/ref"
+    p="$WORK/referencePar"
+    fresh "$p"
+    decomposeDict "$p"
+    (cd "$p" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
+        createPatch -overwrite > log.createPatch 2>&1 && makeFaMesh > log.makeFaMesh 2>&1 &&
+        decomposePar > log.decomposePar 2>&1 && mpirun -np 2 buoyantPimpleFoam -parallel > log.run 2>&1 &&
+        reconstructPar > log.reconstructPar 2>&1)
+    rm -rf "${DATA:?}/refpar"
+    mkdir -p "$DATA/refpar/finite-area"
+    for f in T U k epsilon nut p_rgh G; do gzip -9c "$p/5/$f" > "$DATA/refpar/$f.gz"; done
+    gzip -9c "$p/5/finite-area/Ts_ceilingShell" > "$DATA/refpar/finite-area/Ts_ceilingShell.gz"
+    echo "reference written to $DATA/ref and $DATA/refpar"
     exit 0
 fi
 
@@ -73,11 +95,31 @@ rm -rf "$ref"
 mkdir -p "$ref/finite-area"
 for f in T U k epsilon nut p_rgh G finite-area/Ts_ceilingShell; do gunzip -c "$DATA/ref/$f.gz" > "$ref/$f"; done
 
-compare() {  # case-dir
-    local ok=0
-    python3 "$FIELDS" "$1/5" "$ref" "$TOL" T@300 U k epsilon nut p_rgh@100000 G || ok=1
-    python3 "$FIELDS" "$1/5/finite-area" "$ref/finite-area" "$TOL" Ts_ceilingShell@300 || ok=1
+refpar="$WORK/refpar"
+rm -rf "$refpar"
+mkdir -p "$refpar/finite-area"
+for f in T U k epsilon nut p_rgh G finite-area/Ts_ceilingShell; do gunzip -c "$DATA/refpar/$f.gz" > "$refpar/$f"; done
+
+compare() {  # case-dir [reference]
+    local ok=0 r=${2:-$ref}
+    python3 "$FIELDS" "$1/5" "$r" "$TOL" T@300 U k epsilon nut p_rgh@100000 G || ok=1
+    python3 "$FIELDS" "$1/5/finite-area" "$r/finite-area" "$TOL" Ts_ceilingShell@300 || ok=1
     return $ok
+}
+
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+# runDecomposed dir: mesh, area mesh, decompose, solve on 2 processors, reconstruct
+runDecomposed() {
+    decomposeDict "$1"
+    # shellcheck disable=SC2086 # MPIRUN holds its options
+    (cd "$1" && "$VELA" blockMesh > log.blockMesh 2>&1 && "$VELA" topoSet > log.topoSet 2>&1 &&
+        "$VELA" createPatch -overwrite > log.createPatch 2>&1 && "$VELA" makeFaMesh > log.makeFaMesh 2>&1 &&
+        "$VELA" decomposePar > log.decomposePar 2>&1 &&
+        OMP_NUM_THREADS=1 $MPIRUN -np 2 "$VELA" -parallel -strict > log.vela 2>&1 < /dev/null &&
+        "$VELA" reconstructPar > log.reconstructPar 2>&1) || { tail -20 "$1"/log.* 2>/dev/null; return 1; }
 }
 
 fail=0
@@ -94,6 +136,30 @@ runVela "$d"
 same=1
 for f in T U k epsilon finite-area/Ts_ceilingShell; do cmp -s "$c/5/$f" "$d/5/$f" || same=0; done
 if [ $same = 1 ]; then echo "  repeated run: identical bytes"; else echo "  repeated run differs  FAILED"; fail=1; fi
+
+if ! command -v mpirun > /dev/null; then
+    echo "== decomposed: SKIPPED (mpirun not found)"
+else
+    echo "== decomposed on 2 processors, against stored OpenFOAM v2412 2-processor results"
+    p="$WORK/par"
+    fresh "$p"
+    if runDecomposed "$p"; then compare "$p" "$refpar" || { echo "FAILED"; fail=1; }; else
+        echo "decomposed run FAILED"
+        fail=1
+    fi
+    pc="$WORK/parControl"
+    fresh "$pc"
+    sed -i 's/^\(        thickness  *\)1e-3;/\11.01e-3;/' "$pc/0/T"
+    if ! runDecomposed "$pc"; then
+        echo "must-fail control (decomposed, shell 1.01 mm): the run failed"
+        fail=1
+    elif compare "$pc" "$refpar" > "$pc/compare.log" 2>&1; then
+        echo "must-fail control (decomposed, shell 1.01 mm) PASSED: the comparison cannot see it"
+        fail=1
+    else
+        echo "  must-fail control (decomposed, shell 1.01 mm): fails as required"
+    fi
+fi
 
 # control label file sed-expression
 control() {

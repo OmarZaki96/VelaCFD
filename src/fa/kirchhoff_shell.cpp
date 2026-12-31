@@ -130,9 +130,14 @@ struct KirchhoffShell::Impl {
         setLevel(tmpl, l);
         Level r;
         r.v = facLaplacian(tmpl, lapCorrected);
+        // (extrapolatedCalculated, corrected: the edge faces' values, the
+        // neighbours' face values on processor patches)
+        tmpl.internal = r.v;
+        tmpl.exchangeProcessor();
         for (std::size_t p = 0; p < tmpl.bf.size(); ++p) {
             std::vector<double> b(tmpl.bf[p].value.size());
-            for (std::size_t i = 0; i < b.size(); ++i) b[i] = r.v[tmpl.edgeFace(p, i)];
+            for (std::size_t i = 0; i < b.size(); ++i)
+                b[i] = tmpl.coupled(p) ? tmpl.bf[p].value[i] : r.v[tmpl.edgeFace(p, i)];
             r.b.push_back(std::move(b));
         }
         return r;
@@ -170,8 +175,9 @@ KirchhoffShell::KirchhoffShell(const std::string& dataDir, const std::string& st
 
     s.mesh = std::make_unique<FaMesh>(FaMesh::read(dataDir));
     const FaMesh& m = *s.mesh;
+    const std::string root = caseRoot(dataDir);
     for (const char* name : {"faSchemes", "faSolution"}) {
-        const std::string path = dataDir + "/system/finite-area/" + name;
+        const std::string path = root + "/system/finite-area/" + name;
         io::Dictionary& d = std::string(name) == "faSchemes" ? s.faSchemes : s.faSolution;
         d = io::readDictionary(path, po);
         io::notices().watch(d, path);
@@ -189,7 +195,7 @@ KirchhoffShell::KirchhoffShell(const std::string& dataDir, const std::string& st
     s.nNonOrthCorr = s.faSolution.get<int>("nNonOrthCorr");
     s.nSubCycles = s.faSolution.get<int>("nSubCycles");
     {
-        const std::string controlPath = dataDir + "/system/controlDict";
+        const std::string controlPath = root + "/system/controlDict";
         const io::Dictionary cd = io::readDictionary(controlPath, po);
         s.writeOpts.binary = cd.getOrDefault<std::string>("writeFormat", "ascii") == "binary";
         s.writeOpts.compress = cd.getOrDefault<bool>("writeCompression", false);
@@ -199,7 +205,7 @@ KirchhoffShell::KirchhoffShell(const std::string& dataDir, const std::string& st
     // faOptions (constant/, then system/): the options of type
     // externalFileSource applying to the displacement.
     for (const char* dir : {"constant", "system"}) {
-        const std::string path = dataDir + "/" + dir + "/faOptions";
+        const std::string path = root + "/" + dir + "/faOptions";
         if (!std::filesystem::exists(path)) continue;
         s.faOptions = io::readDictionary(path, po);
         io::notices().watch(s.faOptions, path);
@@ -211,7 +217,7 @@ KirchhoffShell::KirchhoffShell(const std::string& dataDir, const std::string& st
             if (type != "externalFileSource")
                 io::refuse(kApp,
                            path + ": finite-area option " + k + " of type " + type + " (externalFileSource only)");
-            s.sources.push_back(std::make_unique<ExternalFileSource>(dataDir, k, od, m, faceCentres, where));
+            s.sources.push_back(std::make_unique<ExternalFileSource>(root, k, od, m, faceCentres, where));
         }
         break;
     }
@@ -404,6 +410,8 @@ void KirchhoffShell::Impl::solveDisplacement(double time, long long timeIndex, d
         mn = std::min(mn, v);
         mx = std::max(mx, v);
     }
+    mn = reduceMin(mn);
+    mx = reduceMax(mx);
     char buf[96];
     std::snprintf(buf, sizeof(buf), "%.*g %.*g", logPrecision, mn, logPrecision, mx);
     log << w.name << " min/max   = (" << buf << ")\n";

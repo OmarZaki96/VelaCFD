@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -72,12 +73,19 @@ std::vector<T> interWorldSwap(int rank, int tag, const std::vector<T>& send) {
 // True if the MPI library can read and write GPU memory directly.
 bool cudaAware();
 
+// Runs `work` on this process alone: until it returns, the run looks serial
+// to it (not active, one rank, collectives return their own value). For a
+// utility that one process runs while the others wait.
+int runAlone(const std::function<int()>& work);
+
 // ---- deterministic reductions (all ranks receive the result) -----------
 scalar sum(scalar local);
 long long sum(long long local);
 scalar max(scalar local);
 scalar min(scalar local);
 bool any(bool local);
+// Element-wise maximum of a byte array over all ranks, in place.
+void maxBytes(unsigned char* values, std::size_t n);
 // Element-wise sum of n values (in place).
 void sum(scalar* values, int n);
 void max(scalar* values, int n);

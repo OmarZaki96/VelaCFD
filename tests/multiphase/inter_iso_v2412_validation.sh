@@ -23,6 +23,13 @@
 #               (constant/porosityProperties, JensenEtAl2014 coefficients)
 #               and a porosity field falling from 1 at x = 0 to 0.4 at x = 1
 #               (1 - 0.6 x per cell column), 20 steps
+#   porousDisc  rdfDisc with that porosity field and porosityProperties
+#               without coefficients (frozen flow: only the alpha
+#               equation sees the porosity, as discInConstantPorousFlow)
+#   porousDiscPar porousDisc on 4 processors (manual decomposition at
+#               x = 0.125 and y = 0.2, through the disc): the v2412
+#               zoneCPCStencil reaches across the processors, compared
+#               after reconstructPar with v2412's own 4-processor run
 #   rdfCyclic   32 x 32 cells, cyclic left and right sides, frozen flow
 #               (1 0.25 0) carrying a disc of radius 0.2 at (0.75 0.5)
 #               across the cyclic pair, plicRDF, 50 steps of 5 ms
@@ -39,7 +46,8 @@
 # Must-fail controls: rdfCyclic with the flow speed changed by 1%,
 # rdfMoving with omega changed by 1%, rdfRefine with g changed by 1%,
 # rdfSlosh with the water viscosity changed by 1%,
-# rdfDisc with plicRDF limited to 1 iteration, and porousSlosh with the
+# rdfDisc with plicRDF limited to 1 iteration (also porousDiscPar), and
+# porousSlosh with the
 # added-mass coefficient gamma_p changed by 1%, must FAIL against the
 # references.
 #
@@ -172,10 +180,12 @@ EOF
     { header dictionary turbulenceProperties
       echo "simulationType laminar;"
     } > "$c/constant/turbulenceProperties"
-    if [ "${6:-}" = porous ]; then
+    if [ "${6:-}" = porous ] || [ "${6:-}" = porousFrozen ]; then
         { header dictionary porosityProperties
           echo "porosityEnabled true;"
-          echo "JensenEtAl2014Coeffs { alpha 500; beta 2; gamma_p 0.34; d50 0.0159; KC 128; }"
+          if [ "$6" = porous ]; then
+              echo "JensenEtAl2014Coeffs { alpha 500; beta 2; gamma_p 0.34; d50 0.0159; KC 128; }"
+          fi
         } > "$c/constant/porosityProperties"
         { header volScalarField porosity
           echo "dimensions [0 0 0 0 0 0 0];"
@@ -303,6 +313,7 @@ cases=(
     "rdfSlosh slosh plicRDF true 0.004"
     "rdfDisc disc plicRDF false 0.008"
     "porousSlosh slosh isoAlpha false 0.004 porous"
+    "porousDisc disc plicRDF false 0.008 porousFrozen"
 )
 # name kind endTime (plicRDF, made after the cases above)
 extras=(
@@ -322,6 +333,25 @@ for entry in "${extras[@]}"; do
     cases+=("$name $kind plicRDF false $tEnd")
 done
 
+# porousDiscPar: porousDisc decomposed into 4 by cell columns and rows.
+makePar() {  # source-case dir
+    local c=$2
+    rm -rf "${c:?}"; mkdir -p "$c"
+    cp -r "$1/0" "$1/constant" "$1/system" "$c/"
+    { header dictionary decomposeParDict
+      echo 'numberOfSubdomains 4; method manual; coeffs { dataFile "cellDecomposition"; }'
+    } > "$c/system/decomposeParDict"
+    { header labelList cellDecomposition
+      echo 1600; echo "("
+      for j in $(seq 0 39); do for i in $(seq 0 39); do
+          echo $(( (i >= 5 ? 1 : 0) + (j >= 8 ? 2 : 0) ))
+      done; done
+      echo ")"
+    } > "$c/constant/cellDecomposition"
+}
+makePar "$WORK/porousDisc" "$WORK/porousDiscPar"
+MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+
 fieldsOf() {  # scheme writeFields
     local f="alpha.water U p_rgh"
     [ "$2" = true ] && f="$f interfaceNormal.water interfaceCentre.water"
@@ -340,6 +370,12 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         mkdir -p "$REF/$name"
         for f in $(fieldsOf "$scheme" "$wf"); do cp "$of/$tEnd/$f" "$REF/$name/"; done
     done
+    of="$WORK/porousDiscPar_v2412"
+    rm -rf "${of:?}"; cp -r "$WORK/porousDiscPar" "$of"
+    (cd "$of" && decomposePar > log.decomposePar 2>&1 && $MPIRUN -np 4 interIsoFoam -parallel > log.interIsoFoam 2>&1 &&
+        reconstructPar -latestTime > log.reconstructPar 2>&1)
+    mkdir -p "$REF/porousDiscPar"
+    for f in $(fieldsOf plicRDF false); do cp "$of/0.008/$f" "$REF/porousDiscPar/"; done
     echo "reference written to $REF ($WM_PROJECT_VERSION)"
     exit 0
 fi
@@ -366,6 +402,29 @@ for entry in "${cases[@]}"; do
     # shellcheck disable=SC2046
     compare "$name" "$WORK/$name/$tEnd" "$REF/$name" $(fieldsOf "$scheme" "$wf") || fail=1
 done
+
+velaPar() {  # case-dir
+    (cd "$1" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np 4 "$BUILD/vela" -strict -parallel > log.vela 2>&1 &&
+        "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+        { echo "$1: decomposed vela failed"; tail -20 "$1/log.vela"; return 1; }
+}
+# shellcheck disable=SC2046
+if velaPar "$WORK/porousDiscPar"; then
+    compare porousDiscPar "$WORK/porousDiscPar/0.008" "$REF/porousDiscPar" $(fieldsOf plicRDF false) || fail=1
+else
+    fail=1
+fi
+ctl=$WORK/porousDiscPar_control
+makePar "$WORK/porousDisc" "$ctl"
+sed -i 's/clip true;/clip true; iterations 1;/' "$ctl/system/fvSolution"
+# shellcheck disable=SC2046
+if velaPar "$ctl" && ! compare "control (porousDiscPar 1 iteration)" "$ctl/0.008" "$REF/porousDiscPar" \
+    $(fieldsOf plicRDF false) > "$ctl/compare.log" 2>&1; then
+    echo "must-fail control (porousDiscPar 1 iteration): FAIL as required"
+else
+    cat "$ctl/compare.log" 2>/dev/null; echo "must-fail control (porousDiscPar 1 iteration) did not fail"; fail=1
+fi
 
 # must-fail controls: name sed-expression file label
 control() {
@@ -395,5 +454,20 @@ control rdfSlosh 's/nu 1e-06; rho 1000;/nu 1.01e-06; rho 1000;/' constant/transp
 control rdfDisc 's/clip true;/clip true; iterations 1;/' system/fvSolution "plicRDF 1 iteration" 0.008 plicRDF false
 control porousSlosh 's/gamma_p 0.34;/gamma_p 0.3434;/' constant/porosityProperties "gamma_p x 1.01" \
     0.004 isoAlpha false
+
+# The isoAdvector step on the device (static serial meshes) gives the host
+# version's results exactly: isoSlosh again with VELA_ISO_HOST=1.
+hostRun=$WORK/isoSlosh_host
+rm -rf "${hostRun:?}"; mkdir -p "$hostRun"
+cp -r "$WORK/isoSlosh/constant" "$WORK/isoSlosh/system" "$WORK/isoSlosh/0" "$hostRun/"
+if (cd "$hostRun" && VELA_ISO_HOST=1 "$BUILD/vela" -strict > log.vela 2>&1); then
+    if diff -r "$WORK/isoSlosh/0.004" "$hostRun/0.004" > /dev/null; then
+        echo "isoSlosh device step = host step: PASS"
+    else
+        echo "isoSlosh device step = host step: FAIL"; diff -rq "$WORK/isoSlosh/0.004" "$hostRun/0.004"; fail=1
+    fi
+else
+    echo "isoSlosh (VELA_ISO_HOST=1): vela failed"; tail -20 "$hostRun/log.vela"; fail=1
+fi
 
 [ $fail = 0 ] && echo "interIsoFoam (v2412) validation: PASS" || { echo "interIsoFoam (v2412) validation: FAIL"; exit 1; }

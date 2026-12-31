@@ -1,0 +1,1 @@
+- GPU builds keep one colour-ordered copy of each smoothed matrix's coefficients instead of also a row-ordered one, which cuts GPU memory per cell. CPU builds keep both, which is about 2.5% faster per step there. `VELA_SWEEP_ROW_COPY=1` keeps both on the GPU as well. Results are unchanged.

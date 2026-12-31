@@ -422,8 +422,8 @@ void TwoPhaseEulerSolver::correctKineticTheory(int i, bool finalIter) {
         //    + Sp(-J1) + Sp(J2/(Theta + ThetaSmall))
         // alpha here is the local max(alpha, 0), whose old time is itself.
         const fv::GradScheme gs = schemes_.grad("grad(" + tn + ")");
-        fv::fvScalarMatrix M =
-            fv::fvm::div(*ph.alphaRhoPhi, Theta, schemes_.div("div(" + ph.alphaRhoPhi->name() + "," + tn + ")"), gs);
+        const fv::DivScheme tds = schemes_.div("div(" + ph.alphaRhoPhi->name() + "," + tn + ")");
+        fv::fvScalarMatrix M = fv::fvm::div(*ph.alphaRhoPhi, Theta, tds, schemes_.divGrad(tds, tn));
         {
             const RDt rt = rdt();
             scalar* D = M.ldu().diag().data();
@@ -1103,7 +1103,8 @@ void TwoPhaseEulerSolver::correctMixtureKEpsilon(bool finalIter) {
         const fv::GradScheme gs = schemes_.grad("grad(" + n + ")");
         fv::fvScalarMatrix M =
             fv::fvm::ddt(psi, static_cast<scalar>(dt), schemes_.ddt("ddt(" + n + ")"), static_cast<scalar>(dt0));
-        M += fv::fvm::div(*mx.phim, psi, schemes_.div("div(phim," + n + ")"), gs);
+        const fv::DivScheme mds = schemes_.div("div(phim," + n + ")");
+        M += fv::fvm::div(*mx.phim, psi, mds, schemes_.divGrad(mds, n));
         {
             // - Sp(div(phim)) (v1912), + SuSp(-div(phim)) (OpenFOAM 13).
             const auto dp = fv::fvc::div(*mx.phim);
@@ -1490,12 +1491,18 @@ void TwoPhaseEulerSolver::dragOrCdRe(int disp, int cont, const DragModel& dm, co
             } else if (type == 11) {
                 // TomiyamaKataokaZunSakaguchi
                 const scalar Eom = maxS(eo(k, b), resEo);
-                CdRe = maxS(scalar(24) * (scalar(1) + scalar(0.15) * powS(Re, scalar(0.687))) / maxS(Re, resRe),
-                            scalar(8) * Eom / (scalar(3) * (Eom + scalar(4.0)))) *
-                       maxS(Re, resRe);
+                if (f13)
+                    // OpenFOAM 13: max(24 (1 + 0.15 Re^0.687), 8 Eo Re/(3 (Eo + 4)))
+                    CdRe = maxS(scalar(24) * (scalar(1) + scalar(0.15) * powS(Re, scalar(0.687))),
+                                scalar(8) * eo(k, b) * Re / (scalar(3) * (eo(k, b) + scalar(4.0))));
+                else
+                    CdRe = maxS(scalar(24) * (scalar(1) + scalar(0.15) * powS(Re, scalar(0.687))) / maxS(Re, resRe),
+                                scalar(8) * Eom / (scalar(3) * (Eom + scalar(4.0)))) *
+                           maxS(Re, resRe);
             } else if (type == 12) {
-                // Beetstra (alpha1 limited by the continuous residualAlpha)
-                const scalar a1 = maxS(ad(k, b), resAc);
+                // Beetstra (alpha1 limited by the continuous residualAlpha;
+                // OpenFOAM 13: by the dispersed one)
+                const scalar a1 = maxS(ad(k, b), f13 ? resA : resAc);
                 const scalar Res = a2 * Re;
                 const scalar ResLim = maxS(Res, resRe);
                 const scalar F0 = scalar(10) * a1 / sqrS(a2) + sqrS(a2) * (scalar(1) + scalar(1.5) * sqrtS(a1));
@@ -1547,7 +1554,7 @@ void TwoPhaseEulerSolver::dragOrCdRe(int disp, int cont, const DragModel& dm, co
 
 void TwoPhaseEulerSolver::attouFerschneiderK(const DragModel& dm, int a, int b, fv::volScalarField& K) const {
     // v1912 AttouFerschneider::K(), by the pair's phases:
-    // gas-liquid E2 (OpenFOAM 14: E1) mu_g (oms/d_s)^2 R^2/max(a_g, ra_g)
+    // gas-liquid E2 mu_g (oms/d_s)^2 R^2/max(a_g, ra_g)
     //            + E2 rho_g |U_g - U_l| (1 - a_g)/d_s R,
     //   oms = max(1 - a_g, ra_l), R = cbrt(max(a_s, ra_s)/oms);
     // gas-solid  E1 mu_g (oms/d_s)^2 R^2/max(a_g, ra_g)
@@ -1585,7 +1592,9 @@ void TwoPhaseEulerSolver::attouFerschneiderK(const DragModel& dm, int a, int b, 
     const VP Ul = rd(*pl.U);
     const scalar rag = pg.residualAlpha, ral = pl.residualAlpha, ras = ps.residualAlpha;
     const scalar E1 = dm.E1, E2 = dm.E2;
-    const scalar Egl = dm.afGasLiquidE1 ? E1 : E2;
+    // Gas-liquid viscous term: E2 in v1912/v2412 (and in OpenFOAM 13 up to
+    // the 20260212 package), E1 in OpenFOAM 13 from 20260407 and in 14.
+    const scalar Egl = io::foundationDialect() ? E1 : E2;
     const SW o = wr(K);
     cellsAndFaces(
         ctx, VELA_LAMBDA(label k, bool bf) {
@@ -1678,8 +1687,8 @@ void TwoPhaseEulerSolver::virtualMassCvm(bool lamb, scalar Cvm, int disp, int co
         });
 }
 
-void TwoPhaseEulerSolver::heatTransferK(int type, scalar Nu0, int disp, int cont, scalar resA, bool cpv,
-                                        scalar* o, scalar minRelaxTime) const {
+void TwoPhaseEulerSolver::heatTransferK(int type, scalar Nu0, int disp, int cont, scalar resA, bool cpv, scalar* o,
+                                        scalar minRelaxTime) const {
     // RanzMarshall: 6 max(alpha_d, residualAlpha) kappa_c Nu/d^2 with
     // Nu = 2 + 0.6 sqrt(Re) cbrt(Pr), Pr = nu_c Cp_c rho_c/kappa_c;
     // spherical: 60 max(alpha_d, residualAlpha) kappa_c/d^2 (type 3, OpenFOAM
@@ -1723,10 +1732,10 @@ void TwoPhaseEulerSolver::heatTransferK(int type, scalar Nu0, int disp, int cont
                 const scalar sa2 = sqrS(a2);
                 const scalar Re = magV(Ud[c] - Uc[c]) * dd[c] / nu[c];
                 const scalar Pr = nu[c] * cp[c] * rc[c] / ka[c];
-                const scalar Nu = (scalar(7) - scalar(10) * a2 + scalar(5) * sa2) *
-                                      (scalar(1) + scalar(0.7) * std::pow(Re, scalar(0.2)) * cbrtS(Pr)) +
-                                  (scalar(1.33) - scalar(2.4) * a2 + scalar(1.2) * sa2) * std::pow(Re, scalar(0.7)) *
-                                      cbrtS(Pr);
+                const scalar Nu =
+                    (scalar(7) - scalar(10) * a2 + scalar(5) * sa2) *
+                        (scalar(1) + scalar(0.7) * std::pow(Re, scalar(0.2)) * cbrtS(Pr)) +
+                    (scalar(1.33) - scalar(2.4) * a2 + scalar(1.2) * sa2) * std::pow(Re, scalar(0.7)) * cbrtS(Pr);
                 o[c] = scalar(6.0) * maxS(ad[c], resA) * ka[c] * Nu / sqrS(dd[c]);
             } else if (type == 2) {
                 o[c] = scalar(6.0) * maxS(ad[c], resA) * ka[c] * Nu0 / sqrS(dd[c]);
@@ -1805,8 +1814,8 @@ TwoPhaseEulerSolver::DragModel TwoPhaseEulerSolver::readDragModel(const std::str
         if (!in) throw std::runtime_error(src + ": timeScaleFiltered drag for " + pair + ": dragModel not found");
         m = readDragModel(src, *in, pair, disp);
         if (m.type == 14)
-            io::refuse("dragModel", src + ": timeScaleFiltered AttouFerschneider drag for " + pair +
-                                        " is not implemented");
+            io::refuse("dragModel",
+                       src + ": timeScaleFiltered AttouFerschneider drag for " + pair + " is not implemented");
         m.minRelaxTime = entryValue(d, "minRelaxTime");
         m.swarm = false;
         m.swarmResidualAlpha = m.swarmL = 0;
@@ -1847,16 +1856,22 @@ TwoPhaseEulerSolver::DragModel TwoPhaseEulerSolver::readDragModel(const std::str
         m.afSolid = idx("solid");
         m.E1 = entryValue(d, "E1");
         m.E2 = entryValue(d, "E2");
-        m.afGasLiquidE1 = io::foundationBannerVersion(case_.dir()) >= 14;
     }
     // OpenFOAM Foundation dropped residualRe from SchillerNaumann, WenYu,
     // GidaspowErgunWenYu and GidaspowSchillerNaumann: v1912's max(Re,
     // residualRe) acts only above Re = 1000, so 0 gives the same drag.
-    if ((t == 0 || t == 2 || t == 3 || t == 4) && io::foundationDialect() && !d.found("residualRe"))
+    // It also dropped it (and TomiyamaKataokaZunSakaguchi's residualEo)
+    // from the Tomiyama models, Beetstra and Tenneti, where 0 gives
+    // OpenFOAM 13's forms (Re >= 0).
+    const bool f13Re = io::foundationDialect() && !d.found("residualRe");
+    if (f13Re && (t == 0 || t == 2 || t == 3 || t == 4 || t == 9 || t == 11 || t == 12 || t == 13))
         m.residualRe = 0;
     else if (t == 0 || t == 2 || t == 3 || t == 4 || t == 9 || t == 11 || t == 12 || t == 13)
         m.residualRe = entryValue(d, "residualRe");
-    if (t == 9 || t == 11) m.residualEo = entryValue(d, "residualEo");
+    if (t == 11 && io::foundationDialect() && !d.found("residualEo"))
+        m.residualEo = 0;
+    else if (t == 9 || t == 11)
+        m.residualEo = entryValue(d, "residualEo");
     if (t == 9) m.residualE = entryValue(d, "residualE");
     if (t == 10) m.A = entryValue(d, "A");
     if (const io::Dictionary* s = d.findDict("swarmCorrection")) {
@@ -1980,7 +1995,9 @@ void TwoPhaseEulerSolver::zeroGradWallValues(fv::volVectorField& x) {
     const label ni = ctx.nInternalFaces();
     if (!wallBoundaryFaces_) {
         std::vector<label> faces;
-        for (const Patch& pt : polyMesh_->patches)
+        // The fv patches (decomposed runs number processor faces as
+        // internal ones, so the poly mesh's starts are off).
+        for (const Patch& pt : ctx.patches())
             if (isWallPatchType(pt.type))
                 for (label f = pt.start; f < pt.start + pt.size; ++f) faces.push_back(f - ni);
         wallBoundaryFaces_ = std::make_unique<Array<label>>(faces);
@@ -2069,9 +2086,10 @@ void TwoPhaseEulerSolver::liftCoefficient(const ForceModel& m, int t, int disp, 
                 const scalar q = std::sqrt(scalar(0.5) * (Rew / Re));
                 const scalar lo = Re - scalar(40) <= 0 ? scalar(1) : scalar(0);
                 const scalar hi = Re - scalar(40) > 0 ? scalar(1) : scalar(0);
-                const scalar Cld = (lo * scalar(6.46)) * ((scalar(1) - scalar(0.3314) * q) * std::exp(scalar(-0.1) * Re) +
-                                                         scalar(0.3314) * q) +
-                                   ((hi * scalar(6.46)) * scalar(0.0524)) * std::sqrt((scalar(0.5) * (Rew / Re)) * Re);
+                const scalar Cld =
+                    (lo * scalar(6.46)) *
+                        ((scalar(1) - scalar(0.3314) * q) * std::exp(scalar(-0.1) * Re) + scalar(0.3314) * q) +
+                    ((hi * scalar(6.46)) * scalar(0.0524)) * std::sqrt((scalar(0.5) * (Rew / Re)) * Re);
                 w(kk, b) = (scalar(3) / (twoPi * std::sqrt(Rew + small))) * Cld;
             });
         return;
@@ -2212,10 +2230,22 @@ void TwoPhaseEulerSolver::pairForce(int model, const ForceModel& m, int disp, in
             });
         // zeroInNearWallCells: the damping is zero in the cells of the walls.
         if (m.zeroNearWall) {
+            // OpenFOAM zeroes only the internal values: a processor patch
+            // keeps the neighbour's undamped value (wallDampingModel::damping),
+            // which fvc::flux takes on processor faces (see of13Forces).
+            unzeroedProcGhosts_.clear();
+            if (ctx.nProcessorGhosts() > 0) {
+                ctx.fillGhosts(F.internal().data());
+                const std::vector<Vec3> all = F.internal().toHost();
+                const auto first = all.begin() + ctx.nCells() + ctx.processorGhostOffset();
+                unzeroedProcGhosts_.assign(first, first + ctx.nProcessorGhosts());
+            }
             const label ni = ctx.nInternalFaces();
             if (!wallBoundaryFaces_) {
                 std::vector<label> faces;
-                for (const Patch& pt : polyMesh_->patches)
+                // The fv patches (decomposed runs number processor faces
+                // as internal ones, so the poly mesh's starts are off).
+                for (const Patch& pt : ctx.patches())
                     if (isWallPatchType(pt.type))
                         for (label f = pt.start; f < pt.start + pt.size; ++f) faces.push_back(f - ni);
                 wallBoundaryFaces_ = std::make_unique<Array<label>>(faces);
@@ -2224,8 +2254,7 @@ void TwoPhaseEulerSolver::pairForce(int model, const ForceModel& m, int disp, in
             const fv::FvView v = ctx.view();
             const label* wf = wallBoundaryFaces_->data();
             Vec3* fc = F.internal().data();
-            parallel_for(
-                nw, VELA_LAMBDA(label q) { fc[v.m.owner[ni + wf[q]]] = Vec3{}; });
+            parallel_for(nw, VELA_LAMBDA(label q) { fc[v.m.owner[ni + wf[q]]] = Vec3{}; });
         }
     }
 }

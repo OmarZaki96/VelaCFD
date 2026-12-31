@@ -15,6 +15,9 @@
 #   none     -featureAngle 180 without time directories (constant)
 #   zone     -featureAngle 60, the patch inlet and a faceZone (from
 #            `vela topoSet`) with -extractZonePoints
+#   vtp      every patch but mid as a VTK PolyData surface (.vtp,
+#            binary, the zones as "region" cell data), times from
+#            -constant -time none (constant/ alone)
 # Every file of the case (from its FoamFile line on) and the log from
 # "Create time" on must be identical. Must-fail control: block B's first
 # vertex moved by 0.01 must FAIL. MAKE_REFERENCE=1 with v2412 sourced
@@ -36,7 +39,7 @@ REF="$HERE/data/surfaceMeshExtract2412"
 EXTRACT=("$BUILD/vela" surfaceMeshExtract)
 [ "${MAKE_REFERENCE:-}" = 1 ] && EXTRACT=(surfaceMeshExtract)
 
-STEPS="all walls none zone"
+STEPS="all walls none zone vtp"
 
 argsOf() {  # step -> surfaceMeshExtract options
     case $1 in
@@ -44,6 +47,7 @@ argsOf() {  # step -> surfaceMeshExtract options
         walls) echo "-featureAngle 100 -patches (walls) constant/triSurface/walls.stl" ;;
         none) echo "-featureAngle 180 constant/triSurface/none.obj" ;;
         zone) echo "-featureAngle 60 -patches (inlet) -faceZones (fz) -extractZonePoints constant/triSurface/zone.obj" ;;
+        vtp) echo "-excludePatches (mid) -constant -time none constant/triSurface/walls.vtp" ;;
     esac
 }
 
@@ -103,6 +107,7 @@ run() {  # generated cases dir, out dir, x of block B's first vertex
         (cd "$c" && "${EXTRACT[@]}" $(argsOf "$s") > log.surfaceMeshExtract 2>&1) || return 1
         # (the OBJ header holds the time it was written)
         sed -i '1s/^\(# Wavefront OBJ file written\) .*/\1 DATE/' "$c"/constant/triSurface/*.obj 2>/dev/null || true
+        sed -i '2s/^<!-- surface written .* -->$/<!-- surface written DATE -->/' "$c"/constant/triSurface/*.vtp 2>/dev/null || true
         python3 "$HERE/case_bundle.py" "$c" "$o/$s" .
         logBody "$c/log.surfaceMeshExtract" "$c" > "$o/$s.log"
     done

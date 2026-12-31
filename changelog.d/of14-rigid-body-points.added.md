@@ -1,0 +1,2 @@
+- OpenFOAM 14 rigid-body meshes move as OpenFOAM 14's multiRigidBody point mover does: weights w/(1 - w)^0.62 averaged with an optional `exterior` body, `innerDistance` optional, no `pointDisplacement` field, and its point mapping on refinement. floatingBeam matches OpenFOAM 14 to 6e-9 (points 2e-15); floatingObject with refinement matches it to 2e-10 (OpenFOAM against itself with points moved 1e-13: 4e-4).
+- The rigid-body state file of OpenFOAM 13 and 14 cases is written in their form (`N ( a b )` lists, `deltaT`, the case's writePrecision).

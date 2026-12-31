@@ -1,0 +1,28 @@
+#!/bin/sh
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# paraFoam [-case <dir>] [-touch|-touch-all] [...]: ParaView is not part
+# of VelaCFD. With -touch (or -touch-all) this writes the <case>.foam file
+# ParaView opens the case by; otherwise it starts ParaView on that file
+# when paraview is on PATH, and else only says so (a tutorial script that
+# calls it goes on). Part of VelaCFD's OpenFOAM run environment.
+touch=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+    -case) cd "$2" || exit 1; shift ;;
+    -touch | -touch-all | -touchAll) touch=yes ;;
+    -region) shift ;;
+    -h | -help) sed -ne '5,9s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    *) ;;
+    esac
+    shift
+done
+f=${PWD##*/}.foam
+: > "$f"
+[ -n "$touch" ] && { echo "Created $f"; exit 0; }
+if command -v paraview > /dev/null 2>&1; then
+    exec paraview --data="$f"
+fi
+echo "VelaCFD notice: paraFoam: ParaView is not part of VelaCFD and was not found; open $PWD/$f in ParaView"
+exit 0

@@ -116,6 +116,7 @@ private:
 
 int runSplitCells(const std::vector<std::string>& argv) {
     std::string caseDir = ".", setName;
+    bool noOverwrite = false;
     bool overwrite = false, haveSet = false, geometry = false;
     double edgeTol = 0.2;
     std::vector<std::string> positional;
@@ -131,12 +132,15 @@ int runSplitCells(const std::vector<std::string>& argv) {
                 edgeTol = parseScalar(argv[++i], "-tol");
             } else if (s == "-geometry") {
                 geometry = true;
+            } else if (s == "-noOverwrite") {
+                noOverwrite = true;
             } else if (s == "-overwrite") {
                 overwrite = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela splitCells [-case <dir>] [-overwrite] [-set <name>] [-geometry] "
-                             "[-tol <scalar>] <edgeAngle>\n"
-                             "Split cells with flat faces, as OpenFOAM's splitCells does.\n";
+                std::cout
+                    << "Usage: vela splitCells [-case <dir>] [-overwrite] [-noOverwrite] [-set <name>] [-geometry] "
+                       "[-tol <scalar>] <edgeAngle>\n"
+                       "Split cells with flat faces, as OpenFOAM's splitCells does.\n";
                 return 0;
             } else if (s.size() > 1 && s[0] == '-' &&
                        !(std::isdigit(static_cast<unsigned char>(s[1])) || s[1] == '.')) {
@@ -153,6 +157,12 @@ int runSplitCells(const std::vector<std::string>& argv) {
         const double minSin = std::sin(featureAngle * (kPi / 180.0));
 
         const fs::path root(caseDir);
+        // OpenFOAM 13 overwrites by default; -noOverwrite writes the mesh to
+        // the next time.
+        if (io::isFoundationCase(caseDir))
+            overwrite = !noOverwrite;
+        else if (noOverwrite)
+            io::refuse(kTool, "-noOverwrite outside OpenFOAM 13 cases");
         const io::ControlDict control = io::readControlDict(caseDir);
         const io::WriteOptions wo = control.writeOptions();
         const StartTime startT = startTimeOf(control, caseDir);

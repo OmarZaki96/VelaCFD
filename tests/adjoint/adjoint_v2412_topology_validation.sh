@@ -72,6 +72,15 @@ WORK=$(cd "$WORK" && pwd)
 DATA="$HERE/data/v2412Topology"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 export VELA_SOLVER_SELECTION=exact
+# Multicolour DIC/DILU (VELA_NATURAL_DIC=0) is pinned here; a caller can
+# still set it. v2412's cut-face points are ordered by their angle about
+# the face centre and merged only with the previous point, so a point at
+# +-pi is kept twice when round-off puts its copies at both ends; on
+# nullSpace2D one interface face does so with the natural order's
+# round-off (1e-12 in beta), which adds one STL facet. OpenFOAM's own
+# result depends on its round-off the same way.
+: "${VELA_NATURAL_DIC:=0}"
+export VELA_NATURAL_DIC
 echo "== work dir: $WORK"
 
 # write <case> <name>: the case directory (mesh, fields, dictionaries).

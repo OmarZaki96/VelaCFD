@@ -1,0 +1,1 @@
+- `movingWallVelocity` with `backward` time derivatives on a moving mesh: the wall's normal velocity now comes from the backward mesh flux, which blends this step's mesh flux with the previous step's from the second step on (`fvc::meshPhi(U)`). Before, Vela used this step's flux alone, which put `movingCone` 3e-8 off v1912 and v2412 after two steps.

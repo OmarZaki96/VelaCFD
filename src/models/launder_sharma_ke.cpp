@@ -201,7 +201,12 @@ void LaunderSharmaKE::correct(bool finalIter) {
         eqn.addSource(su, 1);
         eqn.addSource(E, 1);
         relax(eqn, finalIter);
-        if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
+        // OpenFOAM 13 wall functions on stitched (non-conformal) walls set
+        // only the wall fraction of each wall cell.
+        if (foundation_)
+            setWallValues(eqn, finalIter);
+        else if (wall_.nMaskedCells > 0)
+            eqn.setValues(wall_.wallCellMask, epsilon_.internal());
         solve(eqn, finalIter);
         if (foundation_)
             boundEpsilonLS();

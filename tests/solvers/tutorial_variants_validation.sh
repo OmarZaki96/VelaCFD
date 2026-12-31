@@ -153,6 +153,21 @@ for scheme in QUICKV SFCDV SuperBeeV UMISTV QUICK SFCD; do
     cases+=("cavity_$scheme icoFoam 0.55 U p phi")
 done
 
+# cavity_faceMDLimited: vanLeer on U limits on magSqr(U), whose gradient
+# here is faceMDLimited; magSqr(U) has calculated patches, which fix the
+# value, so its boundary faces take part in the limiting.
+c="$WORK/cavity_faceMDLimited"
+newCase "$ICO/cavity/cavity" "$c"
+fd -entry "divSchemes/div(phi,U)" -set "Gauss vanLeer" "$c/system/fvSchemes"
+fd -entry "gradSchemes/default" -set "faceMDLimited Gauss linear 0.5" "$c/system/fvSchemes"
+fd -entry startTime -set 0.5 "$c/system/controlDict"
+times "$c" 0.55 10
+tight "$c" p pFinal U
+run "$c" blockMesh
+cp -r "$cav/0.5" "$c/"
+rm -rf "$c/0.5/uniform"
+cases+=("cavity_faceMDLimited icoFoam 0.55 U p phi")
+
 # cavityClipped: the clipped-corner mesh, 0.5 mapped from cavity with the
 # tutorial's mapFieldsDict (patch map lid -> movingWall, cut patches).
 c="$WORK/cavityClipped"

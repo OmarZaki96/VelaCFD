@@ -2324,8 +2324,15 @@ the pore volume. Porosity needs an Euler `ddt(rho,U)` and no MRF zones
 (refused otherwise). compressibleInterIsoFoam refuses `porosityEnabled`
 (v2412 stops there too, as it creates no porosity field).
 
-Not yet in the v2412 dialect: moving, refining and decomposed meshes,
-cyclic patches, and plicRDF on contact-angle walls (all refused).
+On decomposed meshes (`-parallel`) the zoneCPC stencil of each cell also
+holds the cells and boundary faces of the other processors that share a
+point with it, the cells next to the interface are marked across
+processors, the plicRDF residuals are summed over all processors and the
+flux bounding passes its corrections across the processor faces, as
+v2412's zoneDistribute and isoAdvection do; a plicRDF disc crossing the
+corner of four processors agrees with v2412's own 4-processor run to
+1e-15. Not yet in the v2412 dialect: cyclic patches on decomposed meshes,
+and plicRDF on contact-angle walls (refused).
 The v2412 tutorials damBreak, iobasin, notchedDiscInSolidBodyRotation,
 standingWave, weirOverflow, discInConstantFlow, waveExampleStreamFunction
 and porousDamBreak (verificationAndValidation) agree with v2412 after one

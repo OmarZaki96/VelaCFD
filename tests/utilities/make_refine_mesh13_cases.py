@@ -17,8 +17,15 @@ copies into constant/polyMesh/sets after blockMesh.
   set     a cellSet, tilted e1, the deprecated -overwrite
   cellZone  a blockMesh block zone named by `zone`
   hex     useHexTopology with three directions (hexRef8)
+  hexRef8  `hexRef8 yes` (2:1 extension, the hexRef8 level files) on a
+          box zone at the front of a mesh whose front and back are a
+          translational cyclic
   all     -all on the 3-D mesh
   all2d   -all on a 2-D mesh (front and back empty)
+  wedge   two box zones in sequence on a tapered axisymmetric wedge: the
+          axis prisms' cuts miss their hex neighbours' mid-edge cuts, so
+          those loops are rejected (with OpenFOAM's warning) and retried on
+          the refined mesh, where the cut passes through existing points
 
 Usage: make_refine_mesh13_cases.py <out> [first box upper x]
 """
@@ -79,12 +86,38 @@ blocks
 
 boundary
 (
-    front { type %(fb)s; faces ((0 3 4 1) (1 4 5 2) (3 6 7 4) (4 7 8 5)); }
-    back { type %(fb)s; faces ((9 10 13 12) (10 11 14 13) (12 13 16 15) (13 14 17 16)); }
+    front { type %(fb)s;%(fbf)s faces ((0 3 4 1) (1 4 5 2) (3 6 7 4) (4 7 8 5)); }
+    back { type %(fb)s;%(fbb)s faces ((9 10 13 12) (10 11 14 13) (12 13 16 15) (13 14 17 16)); }
     bottom { type wall; faces ((0 1 10 9) (1 2 11 10)); }
     top { type wall; faces ((6 15 16 7) (7 16 17 8)); }
     inlet { type patch; faces ((0 9 12 3) (3 12 15 6)); }
     outlet { type patch; faces ((2 5 14 11) (5 8 17 14)); }
+);
+"""
+
+WEDGE = HEADER % "blockMeshDict" + """vertices
+(
+    (0 0 0) (3 0 0)
+    (0 0.4 -0.017464377163404824) (3 0.9 -0.03929484861766085)
+    (0 1.2 -0.05239313149021447) (3 1.5 -0.06549141436276809)
+    (0 0.4 0.017464377163404824) (3 0.9 0.03929484861766085)
+    (0 1.2 0.05239313149021447) (3 1.5 0.06549141436276809)
+);
+
+blocks
+(
+    hex (0 1 3 2 0 1 7 6) (6 3 1) simpleGrading (1 0.5 1)
+    hex (2 3 5 4 6 7 9 8) (6 2 1) simpleGrading (1 1 1)
+);
+
+boundary
+(
+    axis { type empty; faces ((0 1 1 0)); }
+    inlet { type patch; faces ((0 2 6 0) (2 4 8 6)); }
+    outlet { type patch; faces ((1 7 3 1) (3 7 9 5)); }
+    wall { type wall; faces ((4 5 9 8)); }
+    front { type wedge; faces ((0 1 3 2) (2 3 5 4)); }
+    back { type wedge; faces ((0 6 7 1) (6 8 9 7)); }
 );
 """
 
@@ -156,6 +189,30 @@ useHexTopology  yes;
 
 zone    block3;
 """,
+    "hexRef8": """hexRef8         yes;
+
+zone
+{
+    type    box;
+    box     (0.3 0.1 -1) (%(upper)s 0.4 0.1);
+}
+""",
+    "wedge": GLOBAL % "e1" + """
+zones
+{
+    level1
+    {
+        type    box;
+        box     (0 0 -1) (2.6 1 1);
+    }
+
+    level2
+    {
+        type    box;
+        box     (0 0 -1) (2.2 0.5 1);
+    }
+}
+""",
     "hex": GLOBAL % "e1 e2 e3" + """
 useHexTopology  yes;
 
@@ -173,8 +230,10 @@ CASES = {
     "set": ["-overwrite"],
     "cellZone": [],
     "hex": [],
+    "hexRef8": [],
     "all": ["-all"],
     "all2d": ["-all"],
+    "wedge": [],
 }
 
 
@@ -189,10 +248,15 @@ def main():
     upper = sys.argv[2] if len(sys.argv) > 2 else "0.8"
     for name, args in CASES.items():
         d = os.path.join(out, name)
-        write(os.path.join(d, "system", "controlDict"), CONTROL)
+        # (the wedge at full precision: OpenFOAM warns about a wedge patch
+        # whose face normals differ by more than 3e-8)
+        write(os.path.join(d, "system", "controlDict"),
+              CONTROL.replace("writePrecision  7", "writePrecision  15") if name == "wedge" else CONTROL)
         two_d = name == "all2d"
+        cyclic = name == "hexRef8"  # (front and back a translational cyclic)
         write(os.path.join(d, "system", "blockMeshDict"),
-              BLOCK % {"nz": 1 if two_d else 2, "fb": "empty" if two_d else "patch"})
+              WEDGE if name == "wedge" else BLOCK % {"nz": 1 if two_d else 2, "fb": "empty" if two_d else ("cyclic" if cyclic else "patch"),
+                       "fbf": " neighbourPatch back;" if cyclic else "", "fbb": " neighbourPatch front;" if cyclic else ""})
         for f in ("fvSchemes", "fvSolution"):
             write(os.path.join(d, "system", f), HEADER % f)
         if name in DICTS:

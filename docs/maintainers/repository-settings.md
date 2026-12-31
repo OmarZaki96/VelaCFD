@@ -21,7 +21,8 @@ reproduced or audited.
   - `CUDA backend (compile only, CUDA 12.6.3)`, `CUDA backend (compile only, CUDA 12.9.1)`
   - `Conventional Commits` (PR title lint)
   - `OpenFOAM case compatibility`: a summary job that passes only when the
-    gates build and every `OpenFOAM gates (<shard>)` job passed, so shards
+    gates build, every `OpenFOAM gates (<shard>)` job and the standalone
+    gate jobs (adjoint, particle collisions, DPM/MPPIC) passed, so shards
     can be added or renamed (in `ci/openfoam-gates/gates.toml` and the
     `openfoam-gates` matrix) without touching branch protection
 - Linear history and conversation resolution required.
@@ -36,7 +37,7 @@ Automation pushes and opens PRs under the owner's account, so every CI run
 can produce an email. To keep volume low:
 
 - Batch related changes into one commit and one push. Avoid chains of small
-  pushes to a PR branch, since each push reruns about 16 CI jobs.
+  pushes to a PR branch, since each push reruns about 24 CI jobs.
 - Don't re-request reviews, re-assign, or post status comments on PRs. Status
   belongs in the project thread, not on GitHub.
 - Re-run a failed job at most once.

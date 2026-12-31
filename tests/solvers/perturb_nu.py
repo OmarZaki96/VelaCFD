@@ -8,7 +8,8 @@
 #   perturb_nu.py <case> ulp         nu = next double above nu
 # Handles "nu 1e-05;", "nu [0 2 -1 0 0 0 0] 1e-05;" and "nu nu [..] 1e-05;"
 # in constant/transportProperties or constant/physicalProperties. Cases with
-# a generalised-Newtonian transportModel have no nu: their nu0 is perturbed.
+# a generalised-Newtonian transportModel have no nu: their nu0 is perturbed
+# (Casson, which has none: m).
 # scalarTransportFoam and laplacianFoam cases have no viscosity: their
 # diffusivity DT is (the field 0/DT when the case has one). financialFoam
 # cases: the volatility sigma in constant/financialProperties. Maxwell
@@ -103,6 +104,8 @@ def main():
             coeffs = re.search(model.group(1) + r"Coeffs\s*\{", text)
             start = coeffs.end() if coeffs else 0
             m = re.compile(r"^(\s*nu0\b[^;]*?)([-+0-9.eE]+)(\s*;)", re.M).search(text, start)
+            if not m:  # Casson: no nu0, its plastic viscosity m
+                m = re.compile(r"^(\s*m\b[^;]*?)([-+0-9.eE]+)(\s*;)", re.M).search(text, start)
     name = "nu"
     if not m:
         m = re.search(r"^(\s*DT\b[^;]*?)([-+0-9.eE]+)(\s*;)", text, re.M)

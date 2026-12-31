@@ -17,6 +17,14 @@ struct SolverControls {
     std::string solver = "PCG";            // PCG | PBiCGStab | GAMG | smoothSolver | AmgX
     std::string dictSolver;                // the fvSolution `solver` entry, before any substitution
     std::string preconditioner = "DIC";    // none | diagonal | DIC | DILU | GAMG
+    // v2412 distributedDIC/distributedDILU, run as DIC/DILU: the name the
+    // solver log prints while that preconditioner is the one in use.
+    std::string distributedPreconditioner;
+    std::string printedPreconditioner() const {
+        return !distributedPreconditioner.empty() && distributedPreconditioner == "distributed" + preconditioner
+                   ? distributedPreconditioner
+                   : preconditioner;
+    }
     std::string smoother = "GaussSeidel";  // mapped to GPU-parallel smoothers
     scalar tolerance = 1e-6;
     scalar relTol = 0;
@@ -28,6 +36,11 @@ struct SolverControls {
     // tolerance and relTol per component.
     bool coupled = false;
     bool noNorm = false;  // v2412 `norm none`: residuals are not normalised
+    // PBiCGStab's half-step exit counts the iteration being tested against
+    // minIter (OpenFOAM Foundation: ++nIterations >= minIter); OpenFOAM.com
+    // tests the count before it (nIterations >= minIter), so with minIter 1
+    // the first iteration always takes the full step.
+    bool halfStepCountsIteration = true;
     // VelaCFD internal: solve with makeSequentialSolver (OpenFOAM's serial
     // PCG in face order) where the caller must follow OpenFOAM's iterates.
     bool sequential = false;

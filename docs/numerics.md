@@ -87,6 +87,13 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
 - **laplacianSchemes**: `Gauss linear corrected | uncorrected | orthogonal |
   limited [corrected] <c>`. The non-orthogonal correction is explicit and
   stored as `faceFluxCorrection`, so `fvMatrix::flux()` includes it.
+  OpenFOAM v2412's `relaxed` (also `limited relaxed <c>`, and in
+  snGradSchemes) blends each correction with the field's previous unrelaxed
+  one, relax*new + (1 - relax)*old, where relax is the field relaxation
+  factor `snGrad(<field>)` (the run stops if none applies); limited then
+  acts on the relaxed correction. It is refused in other dialects (they
+  have no such scheme) and, for now, outside the incompressible solvers
+  (simpleFoam, pimpleFoam and their relatives).
 - **ddtSchemes**: `steadyState`, `Euler`, `backward` (falls back to Euler for
   the first step), `CrankNicolson <psi>` (psi in [0, 1]; 1 is pure
   Crank-Nicolson, 0 is Euler). CrankNicolson follows OpenFOAM's form: the
@@ -379,6 +386,22 @@ OpenFOAM v1912 unless noted:
   read past its grid (a patch point on the far edge), the face takes the
   last grid row and a notice says so. Serial runs only; `nearestCell`
   mapping of `constant/boundaryData` only.
+- OpenFOAM v2412 forms of both (a case with a v2412 banner):
+  `turbulentDigitalFilterInlet` follows v2412's rewrite. A virtual patch
+  spans the inlet's bounding box in `n` (`ny nz`) rectangles, each face
+  takes the area-weighted mean of the rectangles it overlaps (AMI weights,
+  `faceAreaWeightAMI` only), `L` is in time and lengths (divided by
+  `deltaT` and the rectangle sizes), `kernelType` is `Gaussian` or
+  `exponential` and `fsm` switches on the forward-stepwise blend. `mean` and
+  `R` are v2412 PatchFunction1 entries: a value, or `mappedFile` (fields in
+  `constant/boundaryData/<patch>`, `mapMethod` nearest or planar,
+  `fieldTable`, times interpolated linearly). `turbulentDFSEMInlet` takes
+  `U`, `R` and `L` the same way, scaled by `Uref`/`Lref`, with v2412's eddy
+  intensity `scale (10 v0)^m / sqrt(nEddy)`, its closed support and its
+  draw order. Both seed their random generators from the clock, as v2412
+  does, so two runs differ unless `time()` is fixed. Serial runs only.
+  v2412's `vanDriest` delta takes y and y* from each cell's nearest wall
+  face (no y+ cut-off in the wave), which these channel cases need.
 - `turbulentInlet` (scalars and vectors): once per time step each face
   value relaxes towards `referenceField` plus a random fluctuation,
   `v = (1 - alpha) v + alpha (ref + rmsCorr cmptMultiply(r - 0.5, fluctuationScale) |ref|)`
@@ -500,6 +523,8 @@ keys `nCellsInCoarsestLevel`, `nPreSweeps`, `nPostSweeps`, `nFinestSweeps`,
 |---|---|
 | `PCG`, `PBiCGStab` (`PBiCG` maps here), `smoothSolver`, `GAMG` | same names |
 | `DIC`, `DILU` | multicolour DIC/DILU |
+| v2412 `distributedDIC`, `distributedDILU` | multicolour DIC/DILU within each processor (v2412 also eliminates across processor faces: other iteration counts in decomposed runs, notice; the log prints v2412's names) |
+| v2412 `parProfiling` solver | its `baseSolver`, without MPI timings (notice) |
 | `diagonal`, `none`, `GAMG` preconditioners | same names |
 | `GaussSeidel`, `symGaussSeidel`, `DILU` smoothers | multicolour Gauss-Seidel |
 | GAMG `DIC`, `DICGaussSeidel` smoothers | CPU: block DIC (then multicolour Gauss-Seidel); GPU: multicolour Gauss-Seidel |
@@ -552,7 +577,9 @@ cavity `PBiCGStab`/`DILU` ends as close to OpenFOAM as natural order does.
 Solves that converge, or end at `maxIter` with a smaller residual than they
 started with (as OpenFOAM's own sometimes do), are unchanged.
 `VELA_DIC_SEQUENTIAL_FALLBACK=0` turns this off as well. Gate:
-`gaussSeidelFallback`.
+`gaussSeidelFallback` (run with `VELA_NATURAL_DIC=0`, since CPU builds sweep
+small matrices in natural order by default). Both fallbacks matter mainly on GPU builds
+and CPU runs with `VELA_NATURAL_DIC=0`.
 
 ### Choosing OpenFOAM's DILU order (`sequentialDILU`)
 
@@ -601,11 +628,17 @@ meshes always recompute (v1912 deletes the cached field while the mesh
 changes); `active false` turns caching off. Multi-region solvers still
 recompute every gradient.
 
-### Natural-order DIC/DILU on CPU (opt-in)
+### Natural-order DIC/DILU on CPU (the CPU default below 25k cells)
 
-`VELA_NATURAL_DIC=1` makes the `DIC` and `DILU` preconditioners of CPU
-builds use OpenFOAM's own factorisation, in the mesh's face order, instead
-of the multicolour one (item 1 below). The iteration counts then follow
+On CPU builds the `DIC` and `DILU` preconditioners (and `GaussSeidel`
+smoothing) of a matrix with fewer than 25,000 cells use OpenFOAM's own
+factorisation, in the mesh's face order, instead of the multicolour one
+(item 1 below); larger matrices keep the threaded multicolour order, which
+is faster there on several threads (the break-even on 4 threads was about
+25k cells). `VELA_NATURAL_DIC_CELLS` moves the limit, and
+`VELA_NATURAL_DIC=1` or `0` forces one order for every size. Overset
+solvers keep the multicolour order unless `VELA_NATURAL_DIC=1` is set. In a
+decomposed run each processor decides by its own cell count. The iteration counts then follow
 OpenFOAM's. It helps where the multicolour order converges poorly and the
 serial sweeps cost little: a single core, small meshes, and structured or
 stretched meshes, where the multicolour order is red-black. On the v2412
@@ -613,17 +646,59 @@ adjoint sbend tutorial (24k cells) a p solve takes about 150 PCG iterations
 instead of 570, and the topology tutorial R_05x (13k cells) runs as fast as
 OpenFOAM v2412 on one core (21 s for two optimisation cycles, against 29 s).
 On large meshes with several threads the parallel multicolour sweeps win
-(cavity 400x400 on 4 threads: 42 s against 56 s). A matrix whose faces are
+(cavity 400x400 on 4 threads: 42 s against 56 s). That is why the
+default switches to the multicolour order from 25k cells. A matrix whose faces are
 not in OpenFOAM's order keeps the multicolour factorisation. GPU builds
-ignore the switch. Results differ from the default within the solver
-tolerances. It runs the same code as the fvSolution name `sequentialDIC`,
-so the two give identical results on CPU builds; `sequentialDILU` sweeps
-forward in neighbour order, as OpenFOAM's DILU does, which rounds slightly
-differently.
+always use the multicolour order. The two orders give results that differ
+within the solver tolerances. Mostly that holds for whole runs too, but
+a VoF alpha.water solve stopped at a loose absolute tolerance can settle
+somewhere else in the colour order. Two OpenFOAM 14 tutorials on CPU
+builds (both above 25k cells, so colour-ordered by default) were run to
+their end in both orders, against OpenFOAM 14 and against OpenFOAM's own
+spread with every tolerance and relTol 10x tighter:
 
-The same switch runs the `GaussSeidel` and `symGaussSeidel` sweeps of
-`smoothSolver` in natural cell order, one cell after another, as OpenFOAM
-does. On the v1912 pimpleFoam pitzDaily tutorial refined to 49k cells the
+- hotRadiationRoomFvDOM (104k cells, steady, converged in 914-918
+  iterations in all runs): in the colour order the wall heat flux is
+  within 0.13% of OpenFOAM's on every patch, and the temperatures are
+  within 0.11 K. OpenFOAM's own spread is 0.05% and 0.15 K. The natural
+  order matches OpenFOAM to 1.5e-4 K. The two orders end in the same
+  place.
+- DTCHull on a coarser mesh (105k cells, 4000 LTS iterations): the lift
+  agrees within 0.003% in both orders. The colour order's drag settles
+  0.6% from OpenFOAM's (-15.43 N against -15.34 N), where OpenFOAM's
+  spread is 0.016% and the natural order 0.001%. The difference comes
+  from the alpha.water solve (`symGaussSeidel`, `tolerance 1e-8`,
+  `relTol 0`), which stops after about two sweeps. Started from the
+  natural-order state, the colour order drifts back to the same drag
+  within 300 iterations. Tightening the k and omega solves changes
+  nothing, but an alpha.water `tolerance` of 1e-9 or 1e-10 brings the
+  colour order's drag back to within 0.01% of OpenFOAM's. That costs 4
+  or 5 sweeps per solve instead of 2, and 1-2% more run time on this
+  case.
+
+So wherever the sweeps run in the multicolour order (GPU builds, and CPU
+builds above 25k cells), Vela solves the MULESCorr alpha predictor to
+100x below the case's `tolerance`, and an `approximated` notice says so.
+On DTCHull that gives the drag above for a few more sweeps per solve.
+`VELA_ALPHA_COLOUR_TOL=0` keeps the case's tolerance. On a CPU build,
+`VELA_NATURAL_DIC=1` instead reproduces OpenFOAM's sweeps exactly (on the
+OpenFOAM 13 DTCHullMoving tutorial, U then matched to 4.5e-9). A GPU build
+cannot sweep in that order. The natural order runs the same code as the
+fvSolution name `sequentialDIC`, so the two give identical results on CPU
+builds; `sequentialDILU` sweeps forward in neighbour order, as OpenFOAM's
+DILU does, which rounds slightly differently. The natural order also avoids
+a failure of the colour order: on the rhoPimpleFoam RAS cavity refined to
+25.6k cells, colour-order symGaussSeidel diverges on Ux at step 18 where
+OpenFOAM converges.
+
+The same default runs the `GaussSeidel` and `symGaussSeidel` sweeps of
+`smoothSolver`, and the Gauss-Seidel smoothing of `GAMG` on every level
+(decided by the fine matrix's size), in natural cell order, one cell after
+another, as OpenFOAM does. On the OpenFOAM 13 pitzDailySteady tutorial
+(12k cells) the GAMG change is small: it converges in 285 to 287 SIMPLE
+iterations against OpenFOAM's 285, and takes 1155 to 1168 p V-cycles
+against 1153 (1189 to 1196 in the multicolour order), about 3.5% slower
+per iteration on 1 thread and 1-3% on 4. On the v1912 pimpleFoam pitzDaily tutorial refined to 49k cells the
 U, k and epsilon solves then take OpenFOAM's sweep counts (Ux 326 against
 605 in 20 steps; OpenFOAM 326).
 
@@ -644,6 +719,60 @@ every solver already); `n8` gives the same factorisation at any thread
 count and was 1.2x to 4.4x faster than the multicolour order on the same
 cases.
 
+### GAMG DIC block size on large 3-D meshes
+
+On CPU builds the finest level's DIC smoother blocks (item 1 below) hold
+at least the widest front of cells (the most cells at one distance from
+where a Cuthill-McKee order starts; a well-numbered mesh's cell numbers
+advance front by front too). They are doubled from 1024 cells until they
+do, and stay at most a sixteenth of the level. On a large 3-D mesh a
+1024-cell block is only part of one front, so the couplings from front
+to front, the strongest across flat cells, never fall inside a block.
+v2412 DTCHull (846k cells, widest front 19k, 32k-cell blocks): its first
+3 steps take 78 pressure V-cycles instead of 317 (OpenFOAM v2412: 72) and
+27 s instead of 34 s on 4 threads. OpenFOAM 14 wave3D (3.2M cells, 37k,
+64k-cell blocks): 30 instead of 155 in the first step (OpenFOAM 14: 87),
+49 s instead of 81 s. planeChannel (2.7M cells, 4.5k): 98 instead of 103
+in 3 steps, and a 1M-cell cavity 208 instead of 216. 2-D meshes (pitzDaily, damBreak) keep
+1024-cell blocks. The block size depends only on the mesh, so results do
+not depend on the thread count. `VELA_GAMG_DIC_BLOCK`, when set, is used
+on every level as given.
+
+### GAMG on meshes with scattered cell numbers
+
+On CPU builds GAMG follows the mesh instead of its cell numbers on levels
+where the numbering scatters neighbours (`VELA_GAMG_LOCAL_ORDER=1`, the
+CPU default; `0` turns it off; GPU builds keep it off unless set, because
+in their colour order, run on a CPU build, it cost up to 25% more time on
+nozzleFlow2D and forcedUpstreamWave although it saved V-cycles; it has not
+been timed on a GPU). On such a level more than half
+the internal faces join cells more than a 1024-cell run apart, and over
+1.4 times as many as along a Cuthill-McKee order of the cells (on 3-D
+meshes a Cuthill-McKee front is wider than a run, so even a good order
+crosses many runs: well-numbered 3-D meshes reach 1.27, DTCHull after
+`renumberMesh`, and OpenFOAM 14's refined wave3D 1.58). On such a level
+the DIC smoother blocks (item 1 below) are cut from the Cuthill-McKee
+order, and the finest level is agglomerated in that order, so its
+aggregates, and the coarse cells numbered as they are made, follow the
+mesh. Meshes from `refineMesh` or `extrudeMesh` are often numbered like
+this, and pairwise agglomeration (OpenFOAM's too) then makes poor
+aggregates while 1024-cell blocks drop most couplings. On the OpenFOAM 13
+wave tutorial (14.5k cells) with a tolerance of 1e-12 the first pcorr
+solve stops at 1000 V-cycles at 1e-6 by default, takes 42 V-cycles with
+the switch and 709 or more in OpenFOAM 13 (33 after `renumberMesh`), and a
+time step takes 0.27 s instead of 3.3 s. On forcedUpstreamWave the four p
+solves of a step take 51, 35, 41 and 32 V-cycles instead of 151, 94, 93
+and 82 (OpenFOAM 13: 79, 40, 38, 29). GPU builds get the agglomeration
+part (wave tutorial in colour order: 102 V-cycles instead of over 1000).
+Levels numbered well, such as blockMesh meshes, are left as they are, so
+pitzDaily and airFoil2D give the same results with and without the
+switch; there the Cuthill-McKee order would cost V-cycles (pitzDaily
+agglomerated in it: 1904 instead of 993). `VELA_GAMG_LOCAL_ORDER=2`
+applies the order on every level. Results do not depend on the thread
+count, and differ from those without it within the solver tolerances.
+On a GPU build, or with any OpenFOAM solver, `renumberMesh` on such a
+mesh gives the same gain for every solver.
+
 ## GPU-motivated differences from OpenFOAM
 
 These change iteration counts slightly but not the converged solution:
@@ -652,8 +781,9 @@ These change iteration counts slightly but not the converged solution:
    are sequential in cell order. VelaCFD colours the matrix graph (2 colours on
    hex meshes) and sweeps one colour at a time in parallel. As a DIC/DILU
    preconditioner this red-black order can take several times OpenFOAM's
-   PCG iterations on structured or stretched meshes; CPU builds can use
-   OpenFOAM's order instead (`VELA_NATURAL_DIC=1`, above).
+   PCG iterations on structured or stretched meshes. CPU builds use
+   OpenFOAM's order by default (above); `VELA_NATURAL_DIC=0` selects the
+   multicolour order there too.
 2. **GAMG.** Agglomeration follows OpenFOAM's pairwise matching (one pass
    per level, about 2x coarsening, alternating the cell order between
    levels). Faces are weighted as OpenFOAM's `faceAreaPair` (the default)

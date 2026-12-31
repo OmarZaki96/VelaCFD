@@ -1,0 +1,1 @@
+- `fixedMean` on a decomposed case no longer hangs at start-up when some processors hold no faces of the patch: every processor now decides from the `value` entry (an empty list counts) whether to evaluate the mean at construction, as OpenFOAM does. The v2412 helmholtzResonance tutorial runs on 4 processors.

@@ -37,7 +37,13 @@ inline bool colourOrderedSmoother(label nCells) {
     return t > 0 && nCells >= t;
 }
 
+// 1e-300 is 0 in single precision, which would turn every breakdown guard
+// below into a test against 0; float builds use 1e-37 (OpenFOAM's VSMALL).
+#ifdef VELA_SINGLE_PRECISION
+constexpr scalar vSmall = 1e-37f;
+#else
 constexpr scalar vSmall = 1e-300;
+#endif
 constexpr scalar normSmall = 1e-20;
 
 }  // namespace vela::linalg::detail

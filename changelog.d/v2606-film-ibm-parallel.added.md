@@ -1,0 +1,1 @@
+- OpenFOAM v2606 films with immersed moving bodies (`kinematicThinFilmIBM`, the windshield tutorial) run decomposed, as v2606 does: stencil radius and donor search over every processor, donors in v2606's order. Windshield on 2 processors matches v2606's own 2-processor run to 1e-11; gate `filmIbmV2606` gains a 2-processor stage.

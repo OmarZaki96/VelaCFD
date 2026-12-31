@@ -27,6 +27,7 @@ each ended by a NUL:
 
 Usage: make_block_mesh13_cases.py <out>
 """
+import gzip
 import math
 import os
 import sys
@@ -398,9 +399,84 @@ defaultPatch
     case(out, "dict", t, args=("-dict", "blockMeshDict.alt"), dict_path="system/blockMeshDict.alt")
 
 
+def projected(out):
+    # Scaled (convertToMeters 0.01) projection onto a sphere and onto a
+    # gzipped OBJ surface given as OpenFOAM 13's "type triSurface".
+    pts = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0), (-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1)]
+    t = header() + "convertToMeters 0.01;\n\n" + """geometry
+{
+    ball
+    {
+        type sphere;
+        centre (0.13 -0.07 3);
+        radius 3;
+    }
+    dome
+    {
+        type triSurface;
+        file "dome.obj";
+    }
+}
+
+vertices
+(
+""" + "".join("    project (%s) (%s)\n" % (" ".join("%.9g" % c for c in q), "ball" if q[2] == 0 else "dome")
+              for q in pts) + """);
+
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) (8 7 4) simpleGrading (1 1 1)
+);
+
+edges
+(
+    project 0 1 (ball)
+    project 1 2 (ball)
+    project 2 3 (ball)
+    project 3 0 (ball)
+    project 4 5 (dome)
+    project 5 6 (dome)
+    project 6 7 (dome)
+    project 7 4 (dome)
+);
+
+faces
+(
+    project (0 3 2 1) ball
+    project (4 5 6 7) dome
+);
+
+boundary
+(
+    bottom
+    {
+        type wall;
+        faces ((0 3 2 1));
+    }
+    top
+    {
+        type patch;
+        faces ((4 5 6 7));
+    }
+);
+"""
+    case(out, "projected", t)
+    n = 10
+    xs = [-1.6 + 3.2 * i / (n - 1) for i in range(n)]
+    obj = ["v %.12g %.12g %.12g" % (x, y, 1.2 - 0.15 * (x * x + y * y) + 0.05 * x * y) for y in xs for x in xs]
+    for j in range(n - 1):
+        for i in range(n - 1):
+            a, b, c, d = j * n + i + 1, j * n + i + 2, (j + 1) * n + i + 2, (j + 1) * n + i + 1
+            obj += ["f %d %d %d" % (a, b, c), "f %d %d %d" % (a, c, d)]
+    g = os.path.join(out, "projected/constant/geometry")
+    os.makedirs(g, exist_ok=True)
+    with gzip.GzipFile(os.path.join(g, "dome.obj.gz"), "wb", mtime=0) as f:
+        f.write(("\n".join(obj) + "\n").encode())
+
+
 def main():
     out = sys.argv[1]
-    for f in (graded, curved, nodefault, quiet, cyclicT, cyclicR, mapped, meshes, dictopt):
+    for f in (graded, curved, nodefault, quiet, cyclicT, cyclicR, mapped, meshes, dictopt, projected):
         f(out)
 
 

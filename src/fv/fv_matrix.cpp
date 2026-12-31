@@ -4,8 +4,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -154,6 +156,25 @@ void insertComponent(T* dst, const scalar* src, label n, int cmpt) {
 }
 
 // diagD = diag0 + sum_b ic_d ; bD = source_d + sum_b bc_d
+// OpenFOAM's lduMatrix::solver::New: PCG, PPCG and PPCR are solvers for
+// symmetric matrices, and an asymmetric equation (a convection term) is
+// refused with them. Checked on the coefficients (VelaCFD may keep a lower
+// triangle equal to the upper one), only for those solvers.
+void checkSymmetricSolver(const linalg::SolverControls& c, const linalg::LduMatrix& A, const std::string& field) {
+    if (c.solver != "PCG" && c.solver != "PPCG" && c.solver != "PPCR") return;
+    if (A.symmetric()) return;
+    const scalar* lo = A.lower().data();
+    const scalar* up = A.upper().data();
+    scalar asym = parallel_max<scalar>(
+        A.nFaces(), VELA_LAMBDA(label f) { return lo[f] != up[f] ? scalar(1) : scalar(0); }, scalar(0));
+    globalSumInPlace(&asym);  // every process decides the same
+    if (asym > 0)
+        io::refuse("fvSolution", "solvers/" + field + ": " + c.solver +
+                                     " is a solver for symmetric matrices, and the " + field +
+                                     " equation is asymmetric (OpenFOAM refuses it too; use PBiCGStab, PBiCG, "
+                                     "smoothSolver or GAMG)");
+}
+
 template <class T>
 void componentSystem(const FvView v, const scalar* diag0, const T* source, const T* ic, const T* bc, const T* su,
                      int cmpt, scalar* diagD, scalar* bD) {
@@ -473,9 +494,15 @@ void fluxKernel(const FvView v, const linalg::LduMatrixView A, const T* psi, con
 // (the coupled source a segregated vector solve keeps after a topology
 // change of a decomposed run).
 template <class T>
-void staleCoupledSource(const FvView v, label n, int d, const T* st, const T* fr, const scalar* up, scalar* b) {
+void staleCoupledSource(const FvView v, label n, int d, const T* st, const T* fr, const scalar* up, scalar* b,
+                        const label* type = nullptr, const scalar* factor = nullptr) {
     parallel_for(
         n, VELA_LAMBDA(label c) {
+            // Overset rows (OpenFOAM addInterpolation): the processor
+            // coefficients of interpolated rows are scaled by 1 - f, those
+            // of hole rows are zero.
+            if (type && type[c] == 2) return;
+            const scalar sc = type && type[c] == 1 ? scalar(1) - factor[c] : scalar(1);
             scalar s = 0;
             for (label j = v.m.cellFaceOffsets[c]; j < v.m.cellFaceOffsets[c + 1]; ++j) {
                 const label fc = v.m.cellFaces[j];
@@ -484,7 +511,7 @@ void staleCoupledSource(const FvView v, label n, int d, const T* st, const T* fr
                 const scalar ds = d == 0 ? st[nb].x - fr[nb].x : d == 1 ? st[nb].y - fr[nb].y : st[nb].z - fr[nb].z;
                 s -= up[fc] * ds;
             }
-            b[c] += s;
+            b[c] += sc * s;
         });
 }
 
@@ -526,6 +553,15 @@ detail::FvMatrixArrays<T> FvMatrix<T>::arrays() {
     }
     return m;
 }
+
+namespace {
+thread_local bool noFaceFluxCorrection = false;
+}
+NoFaceFluxCorrection::NoFaceFluxCorrection() noexcept : previous_(noFaceFluxCorrection) {
+    noFaceFluxCorrection = true;
+}
+NoFaceFluxCorrection::~NoFaceFluxCorrection() { noFaceFluxCorrection = previous_; }
+bool NoFaceFluxCorrection::active() noexcept { return noFaceFluxCorrection; }
 
 template <class T>
 Array<T>& FvMatrix<T>::faceFluxCorrection() {
@@ -796,22 +832,33 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solve(linalg::LinearSolver& 
 // v1912 lduMatrix::setResidualField(initial = true): GAMG and PBiCGStab
 // hand b - A x of their start vector to "initialResidual:<field>" while the
 // solution control's firstIteration flag is set (the other solvers pass
-// initial = false, which a mesh with solution data never stores).
+// initial = false, which a mesh with solution data never stores). In v2412
+// smoothSolver, PCG and PBiCG pass initial = true as well.
 template <class T>
 void FvMatrix<T>::storeInitialResidual(const linalg::LinearSolver& solver, const Array<scalar>& x,
-                                       const Array<scalar>& b) const {
+                                       const Array<scalar>& b, const std::string& name, const scalar* diag) const {
     FieldRegistry& reg = context().registry();
     if (!reg.hasResidualFields()) return;
-    std::vector<scalar>* out = reg.residualField("initialResidual:" + psi_->name());
+    std::vector<scalar>* out = reg.residualField("initialResidual:" + (name.empty() ? psi_->name() : name));
     if (!out) return;
     const std::string& s = solver.controls().dictSolver;
-    if ((s != "GAMG" && s != "PBiCGStab") || !reg.firstIteration()) return;
+    const bool v2412 = io::esiVersion() >= 2412 && !io::foundationDialect();
+    const bool sets = s == "GAMG" || s == "PBiCGStab" ||
+                      (v2412 && (s == "smoothSolver" || s == "PCG" || s == "PBiCG" || s == "FPCG"));
+    if (!sets || !reg.firstIteration()) return;
     const label n = context().nCells();
     Array<scalar> ax(n);
     A_.Amul(ax.span(), x.cspan());
     scalar* pa = ax.data();
     const scalar* pb = b.data();
-    parallel_for(n, VELA_LAMBDA(label c) { pa[c] = pb[c] - pa[c]; });
+    const scalar* px = x.data();
+    const scalar* d0 = std::as_const(A_).diag().data();
+    if (diag) {
+        // A_ holds another diagonal: swap in the component's.
+        parallel_for(n, VELA_LAMBDA(label c) { pa[c] = pb[c] - (pa[c] + (diag[c] - d0[c]) * px[c]); });
+    } else {
+        parallel_for(n, VELA_LAMBDA(label c) { pa[c] = pb[c] - pa[c]; });
+    }
     *out = ax.toHost();
 }
 
@@ -1011,6 +1058,7 @@ std::vector<linalg::SolverPerformance> solveImplicitAmi(FvMatrix<scalar>& M, lin
 
 template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolver& solver, const Array<T>* su) {
+    const mem::MemOwner memOwner_("solve work arrays");
     // OpenFOAM fvMatrix::solveSegregatedOrCoupled: maxIter 0 skips the
     // solution altogether (the field, its boundary values included, stays
     // as it is, and nothing is logged).
@@ -1042,6 +1090,7 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
     static const char* names6[] = {"xx", "xy", "xz", "yy", "yz", "zz"};
     const char* const* names = nc == 6 ? names6 : names3;
     const bool coupledSolve = solver.controls().coupled;
+    checkSymmetricSolver(solver.controls(), A_, psi_->name());
     if (coupledSolve) {
         // OpenFOAM fvMatrix::solveCoupled, as far as it is supported.
         if (nc != 3) {
@@ -1076,7 +1125,8 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
         insertComponent(psi_->internal().data(), x.data(), n, 0);
         perfs.push_back(perf);
     } else {
-        if (context().registry().hasResidualFields()) {
+        const bool componentResiduals = io::esiVersion() >= 2412 && !io::foundationDialect();
+        if (context().registry().hasResidualFields() && !componentResiduals) {
             for (int d = 0; d < nc; ++d) {
                 const std::string r = "initialResidual:" + psi_->name() + names[d];
                 if (context().registry().residualField(r))
@@ -1123,7 +1173,7 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
             }
         }
         if constexpr (nc == 3) {
-            if (ctx.ghostsPinned(psi_->internal().data())) {
+            if (ctx.ghostsPinned(psi_->internal().data()) || psi_->ghostsFrozen()) {
                 // After a topology change of a decomposed run, OpenFOAM's
                 // segregated vector solve adds the coupled boundary source
                 // from the processor patches' stored (mapped) values and
@@ -1147,6 +1197,11 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
         }
         std::vector<linalg::SolverPerformance> res;
         const FvMesh& mesh = ctx.mesh();
+        if (componentResiduals && context().registry().hasResidualFields() && !coupledSolve) {
+            // v2412: each component's solve stores its b - A x.
+            for (std::size_t k = 0; k < dirs.size(); ++k)
+                storeInitialResidual(solver, xs[k], bs[k], psi_->name() + names[dirs[k]], ds[k].data());
+        }
         if (mesh.couplings().transforms.empty()) {
             res = solver.solveComponents(A_, dsp, xsp, bsp);
         } else {
@@ -1330,12 +1385,31 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
 
     static const char* names3[] = {"x", "y", "z"};
     std::vector<linalg::SolverPerformance> perfs;
+    Array<T> staleFresh;
+    if constexpr (nc == 3) {
+        if (ctx.ghostsPinned(psi_->internal().data()) || psi_->ghostsFrozen()) {
+            staleFresh = psi_->internal().clone();
+            ctx.fillGhosts(staleFresh.data());
+            psi_->updateGhosts();
+        }
+    }
     for (int d = 0; d < nc; ++d) {
         if (nc == 3 && !ctx.solveDirection(d)) continue;
         Array<scalar> x(n), b(n), dd(n);
         componentSystem(v, dMod.data(), srcMod.data(), icMod.data(), bcMod.data(), static_cast<const T*>(nullptr), d,
                         dd.data(), b.data());
         extractComponent(psi_->internal().data(), x.data(), n, d);
+        if constexpr (nc == 3) {
+            // As in the plain solve (fvMatrix::solveSegregated): the coupled
+            // boundary source from the processor patches' stored values,
+            // removed again with the current values across. The processor
+            // values are stale here when the field kept them (v2412
+            // decomposed overset: through mesh.update, after the hole copy).
+            if (staleFresh.size() > 0)
+                staleCoupledSource(v, n, d, psi_->internal().data(), staleFresh.data(),
+                                   std::as_const(A_).upper().data(), b.data(), ov.cellTypes().data(),
+                                   ov.factor().data());
+        }
         linalg::copy(M.diag(), dd.cspan());
         linalg::SolverPerformance perf = solver.solve(M, x.span(), b.cspan());
         perf.fieldName = nc == 1 ? psi_->name() : psi_->name() + names3[d % 3];
@@ -1348,10 +1422,17 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
     // OpenFOAM v2412 (oversetFvMeshBase::solveOverset): a hole cell next
     // to a calculated cell takes that cell's value, in internal-face order
     // (decomposed: this processor's internal faces, not its processor faces).
+    // No boundary update follows, so decomposed, the processor values stay
+    // those of the solve until the field's next evaluation.
     if constexpr (nc == 1 || nc == 3) {
         if (io::v2412Dialect()) {
-            // Every process exchanges (the halo is collective), also one
+            static const bool fresh = [] {
+                const char* e = std::getenv("VELA_OVERSET_PROCESSOR_FRESH");  // control: exchange after the copy
+                return e && std::string(e) == "1";
+            }();
+            // Every process takes part (the halo is collective), also one
             // without such hole cells.
+            if (ov.distributed() && !fresh) psi_->holdProcessorGhostsUntilEvaluated();
             const bool copied = ov.copyHoleNeighbours(psi_->internal().data());
             if (copied || ov.distributed()) psi_->updateGhosts();
         }

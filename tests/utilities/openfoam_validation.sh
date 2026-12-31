@@ -29,7 +29,7 @@
 #                 channel395 (cyclics, zones) and a sheared 3D box; then
 #                 `vela reconstructPar` against reconstructPar on the
 #                 OpenFOAM-decomposed cavity
-#   map           `vela mapFields -consistent` against mapFields (every
+#   map           `vela mapFields` (-consistent, and with mapFieldsDict) against mapFields (every
 #                 written field, compare_trees.py) for the three map
 #                 methods: a cavity solved on a strongly graded mesh onto
 #                 a uniform one, onto a larger one (cells outside the
@@ -87,7 +87,9 @@
 #   createZeroDirectory  `vela createZeroDirectory` against
 #                 createZeroDirectory: log, 0/ fields and rewritten boundary
 #                 files for the three tutorials (meshes stood in by boundary
-#                 files), laminar/RAS models, selectors, -parallel, failures
+#                 files), laminar/RAS models, selectors, -parallel, failures;
+#                 VelaCFD's own templates (no OpenFOAM installation) must
+#                 give the same files
 #   patchSummary  `vela patchSummary` against patchSummary: the log on every
 #                 fourth blockMesh tutorial and on cavity variants (patch
 #                 groups, -expand, time options, region, -parallel, .gz and
@@ -858,6 +860,23 @@ EOF
     write_dpd "$D/pitzDaily/system/decomposeParDict" hierarchical "2 2 1"
     decompose_pair decompose_pitzDaily "$D/pitzDaily" pass
 
+    # A value entry that differs from the Function1 at the start time:
+    # uniformFixedValue keeps it (its mapping constructor maps the value),
+    # uniformTotalPressure takes p0 at the start time (it does not map).
+    rm -rf "$D/pitzValue" && cp -r "$D/pitzDaily" "$D/pitzValue" && rm -rf "$D/pitzValue"/processor*
+    python3 - "$D/pitzValue" <<'PVEOF'
+import re, sys
+d = sys.argv[1]
+for f, patch, rep in (('0/U', 'inlet', 'type uniformFixedValue; uniformValue table ((0 (5 0 0)) (10 (15 0 0))); '
+                       'value uniform (10 0 0);'),
+                      ('0/p', 'outlet', 'type uniformTotalPressure; p0 table ((0 40) (10 60)); value uniform 50;')):
+    s = open(d + '/' + f).read()
+    s, n = re.subn(r'(\n\s*' + patch + r'\s*\{)[^}]*\}', r'\1 ' + rep + ' }', s, count=1)
+    assert n == 1, f
+    open(d + '/' + f, 'w').write(s)
+PVEOF
+    decompose_pair decompose_valueEntries "$D/pitzValue" pass
+
     # Time-varying Function1 entries, written in their v1912 form with the
     # value evaluated at the field's time: uniformTotalPressure p0 table
     # (gamma 1 without psi), uniformFixedValue sine, csvFile (dictionary and
@@ -1237,9 +1256,24 @@ if selected map; then
         echo "     (map_box3D skipped: run with the decompose section)"
     fi
 
-    rc=0
-    (cd "$M/tgt" && "$BUILD/vela" mapFields ../src >log.refused 2>&1) || rc=$?
-    if [ $rc = 2 ]; then echo "ok   map_nonConsistentRefused"; else echo "FAIL map_nonConsistentRefused (exit $rc)"; fail=1; fi
+    # Without -consistent (system/mapFieldsDict): a smaller cavity inside
+    # the source whose lid patch is called "lid" (patchMap (lid movingWall))
+    # and whose fixedWalls hold values (cuttingPatches (fixedWalls): faces
+    # inside the source, on its internal faces, so the cell walk decides).
+    cavity_variant "$M/sub" "17 23 1" "1 1 1" 0.08
+    (
+        cd "$M/sub"
+        sed -i 's/movingWall/lid/' system/blockMeshDict 0/U 0/p
+        blockMesh >log.blockMesh 2>&1
+        foamDictionary -entry boundaryField.fixedWalls -set "{ type fixedValue; value uniform (0 0 0); }" 0/U >/dev/null
+        foamDictionary -entry boundaryField.fixedWalls -set "{ type fixedValue; value uniform 0; }" 0/p >/dev/null
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object mapFieldsDict; }' \
+            'patchMap (lid movingWall);' 'cuttingPatches (fixedWalls);' > system/mapFieldsDict
+    )
+    for m in interpolate mapNearest cellPointInterpolate; do
+        map_pair "map_subMesh_$m" "$M/sub" pass ../map-cases/src -sourceTime latestTime -mapMethod $m
+    done
+    map_pair map_subMesh_control "$M/sub" fail ../map-cases/src -sourceTime latestTime
 fi
 
 # ---------------------------------------------------------------- checkMesh
@@ -10122,6 +10156,15 @@ if selected createZeroDirectory; then
             return
         fi
         if [ $vrc -ne 0 ]; then echo "FAIL $name: vela createZeroDirectory failed: $(tail -1 "$dir.vela/log.czd")"; fail=1; return; fi
+        # VelaCFD's own templates (no OpenFOAM installation): the same files.
+        rm -rf "$dir.velab" && cp -r "$dir" "$dir.velab"
+        if ! (cd "$dir.velab" && WM_PROJECT_DIR=$dir.velab/noOpenFOAM "$BUILD/vela" createZeroDirectory "$@" \
+            >log.czd 2>&1); then
+            echo "FAIL $name: vela createZeroDirectory with its own templates failed: $(tail -1 "$dir.velab/log.czd")"
+            fail=1; return
+        fi
+        if ! diff -r -x log.czd "$dir.vela" "$dir.velab" >/dev/null; then
+            echo "FAIL $name: VelaCFD's own templates give other files"; fail=1; return; fi
         if ! diff <(sed -n '/^Create time/,$p' "$dir.of/log.czd") "$dir.vela/log.czd" >/dev/null; then
             echo "FAIL $name: logs differ"; fail=1; return; fi
         local f n=0
@@ -10218,6 +10261,12 @@ coeffs { n (2 1 1); }
 DD
     (cd "$Z/parallel" && mkdir -p 0 && PWD=$Z/parallel decomposePar -force >/dev/null 2>&1 && rm -rf 0)
     cz_pair createZeroDirectory_parallel "$Z/parallel" -parallel
+    # The same in binary format (processor patches' matchTolerance).
+    cp -r "$Z/cavity" "$Z/parallelBinary"
+    cp "$Z/parallel/system/decomposeParDict" "$Z/parallelBinary/system/"
+    sed -i 's/^writeFormat .*/writeFormat     binary;/' "$Z/parallelBinary/system/controlDict"
+    (cd "$Z/parallelBinary" && mkdir -p 0 && PWD=$Z/parallelBinary decomposePar -force >/dev/null 2>&1 && rm -rf 0)
+    cz_pair createZeroDirectory_parallelBinary "$Z/parallelBinary" -parallel
     # Must-fail control: another case's field.
     if ! diff <(sed -n '/^FoamFile/,$p' "$Z/cavity.of/0/U") <(sed -n '/^FoamFile/,$p' "$Z/motorBike.vela/0/U") >/dev/null; then
         echo "ok   createZeroDirectory_control (must-fail control failed as it should)"
@@ -12150,8 +12199,8 @@ pd_pair() {  # name input-dir expect args... (PD_VELA_ARGS replaces vela's args)
         echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
     local ok=1 res
     res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.pd) || ok=0
-    # The log from "Feature:" on (OpenFOAM's banner and "Create mesh" lines dropped).
-    if ! diff <(sed -n '/^Feature:/,$p' "$WORK/$name.of/log.pd") "$WORK/$name.vela/log.pd" >/dev/null; then
+    # The log from "Create time" on (OpenFOAM's banner dropped).
+    if ! diff <(sed -n '/^Create time/,$p' "$WORK/$name.of/log.pd") <(sed -n '/^Create time/,$p' "$WORK/$name.vela/log.pd") >/dev/null; then
         ok=0; res="$res
 log differs"
     fi

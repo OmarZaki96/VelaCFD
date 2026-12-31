@@ -276,6 +276,33 @@ exchanges go through MPI. The log's `Exchanges:` line says which is used.
   (it has no `cyclicPeriodicAMI` face-field type). Split `cyclicACMI`
   pairs are still refused: keep them on one processor with
   `preservePatches`.
+- OpenFOAM 13 non-conformal couples (`nonConformalCyclic`, made by
+  `createNonConformalCouples`) may cross processors, static or moving
+  (incompressibleFluid). `vela decomposePar` writes OpenFOAM 13's faceless
+  `nonConformalProcessorCyclic` patches (one per couple patch and pair of
+  processors that hold its two original patches), and runs decomposed by
+  OpenFOAM 13 read as they are. Every process holds the undecomposed mesh
+  and stitches its couples as a serial run does, from the faces around the
+  couples' original patches only (on a moving mesh again after every move,
+  gathering only those faces' moved points), and keeps its part: the
+  stitched faces whose two sides are its own on its `nonConformalCyclic`
+  patches, the others on its `nonConformalProcessorCyclic` patch to the
+  other side's process, whose ghosts an `AmiHalo` fills. On a moving mesh
+  the face fields are mapped across the new stitch as in a serial run, the
+  two sides of each processor couple face exchanged between their
+  processes, and `vela reconstructPar` writes the moved points of each
+  time. Results do not depend on the decomposition (2, 3, 4 and 6
+  processors match a serial run to round-off). With the refiner as well
+  (incompressibleVoF rotatingCube) the stitch follows the refined whole
+  mesh: the refiner's mesh and each processor's new addressing go to the
+  rebuilt solver, and the refiner's `cellZone` is the whole mesh's.
+  `vela reconstructParMesh` keeps the couples' patches as they are
+  (OpenFOAM 13's own reconstructPar of a mesh that snappyHexMesh made in
+  parallel works too). Refused in decomposed runs: PIMPLE
+  `correctMeshPhi yes` (incompressibleFluid/propeller sets it: run that
+  case serially, or with `correctMeshPhi no`, where the decomposed run
+  matches Vela's serial run to round-off), and couples together with split
+  `cyclicAMI` pairs.
 - Wall distance (meshWave, for k-omega SST, Spalart-Allmaras, LES/DES)
   crosses processor patches like OpenFOAM's FaceCellWave, iterating until
   no process has changes left.
@@ -290,9 +317,22 @@ exchanges go through MPI. The log's `Exchanges:` line says which is used.
   fixed send lists (`RemoteCells`). The contact angle force treats a
   processor face as v1912 does (its patch value is the neighbour cell's),
   and with distributed random angles each process draws its own sequence,
-  as OpenFOAM does. Film summaries and Courant numbers are reduced over the
-  processes. Films coupled to a VOF liquid (compressibleInterFilmFoam) are
-  still refused in decomposed runs.
+  as OpenFOAM does. Film summaries, Courant numbers and the cloud's film
+  counters (parcels absorbed, mass absorbed, ejected, splashed) are reduced
+  over the processes. A film may have several film-coupled patches (v2412
+  hotBoxes: floor and boxes), and clouds may land on it, separate from it
+  (curvatureSeparation, v2412 filmSeparation on finite-area films) or be
+  injected from it on any process. The film's pressure terms on a processor
+  face follow OpenFOAM: its correctBoundaryConditions of pPrimary and pSp
+  sends the cell values before the mapped patch pushes the new ones, so the
+  processor value is the one from before this step's push. The v2412
+  filmFlux function object and clouds on a velocityFilmShell wall run
+  decomposed too, also with processors that hold none of the film. In v2412
+  cases the area film's velocity solve couples processor edges as v2412
+  does (the neighbour's values subtracted, as in a serial run); v1912's
+  form differs and is kept for v1912 cases. v2606's immersed moving bodies
+  on a film (kinematicThinFilmIBM) run decomposed as v2606 does. Films coupled to a VOF liquid (compressibleInterFilmFoam)
+  are still refused in decomposed runs.
 
 ## Validation
 
@@ -365,10 +405,12 @@ Surface films on reactingParcelFoam's rivuletPanel (gas split 2x2, film
 4x1, so many film cells sample the gas on another processor): the
 tutorial's kinematic film with random contact angles matches OpenFOAM's
 decomposed run to 1e-15, and an evaporating thermoSingleLayer film over
-the solved gas matches OpenFOAM's serial run to 1e-11. OpenFOAM's own
+the solved gas matches OpenFOAM's decomposed run to 6e-10. OpenFOAM's
 decomposed evaporating film drifts from its serial run (3e-4 in the film
-velocity at 0.01 s, from the second step), while VelaCFD's stays at its
-serial run.
+velocity at 0.01 s, from the second step) through the lagging processor
+values of the film's pressure terms (above), and VelaCFD's follows it.
+v2412's hotBoxes, with parcels landing on a two-patch film, matches
+OpenFOAM v2412's decomposed run to 1e-11 (gate v2412HotBoxesFilm).
 Each case has a must-fail control (nu changed by 0.1%), and a determinism
 gate requires identical bytes from two decomposed runs (and different bytes
 after a one-ULP change of nu).

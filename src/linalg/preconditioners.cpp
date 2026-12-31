@@ -287,9 +287,49 @@ std::vector<const void*> SequentialDILUPreconditioner::graphKey() const {
     return {this, rD_.data(), losort_.data(), &A_->addressing(), M.diag, M.upper, M.lower};
 }
 
-bool naturalDICRequested() {
+namespace {
+// VELA_NATURAL_DIC: "1" forces OpenFOAM's natural order, "0" the
+// multicolour order; unset = natural below naturalDICCells() cells.
+int naturalDICSetting() {
     const char* e = std::getenv("VELA_NATURAL_DIC");
-    return e && *e && std::string(e) != "0";
+    if (!e || !*e) return -1;
+    return std::string(e) == "0" ? 0 : 1;
+}
+}  // namespace
+
+label naturalDICCells() {
+    // Break-even of the sequential sweep against the threaded multicolour
+    // one on 4 CPU threads (pitzDaily, buoyantCavity, multiRegionHeater):
+    // about 25k cells. VELA_NATURAL_DIC_CELLS changes it.
+    const char* e = std::getenv("VELA_NATURAL_DIC_CELLS");
+    if (e && *e) return static_cast<label>(std::strtol(e, nullptr, 10));
+    return 25000;
+}
+
+namespace {
+thread_local bool naturalDICDefaultBlocked = false;
+}
+
+void blockNaturalDICDefault(bool blocked) { naturalDICDefaultBlocked = blocked; }
+
+bool naturalDICRequested(label nCells) {
+#if defined(VELA_ENABLE_CUDA)
+    (void)nCells;
+    return false;  // GPU builds keep the multicolour order
+#else
+    const int s = naturalDICSetting();
+    if (s >= 0) return s == 1;
+    if (naturalDICDefaultBlocked) return false;
+    return nCells < naturalDICCells();
+#endif
+}
+
+bool naturalDICForced() {
+#if defined(VELA_ENABLE_CUDA)
+    return false;
+#else
+    return naturalDICSetting() == 1;
+#endif
 }
 
 label naturalDICBlocks(label nCells) {
@@ -344,6 +384,7 @@ void NaturalDILUPreconditioner::update(const LduMatrix& A) {
     detail::flushDeferredLaunches();
     const auto& l = A.addressing().hostLower();
     const auto& u = A.addressing().hostUpper();
+    const mem::KernelAccess access(false);  // the CPU backend's kernel
     const scalar* d = A.diag().data();
     const scalar* up = A.upper().data();
     const scalar* lo = A.lower().data();
@@ -380,6 +421,7 @@ void NaturalDILUPreconditioner::sweep(Span<scalar> w, Span<const scalar> r, cons
     const scalar* R = r.data();
     const scalar* rD = rD_.data();
     (void)n;
+    const mem::KernelAccess access(false);  // the CPU backend's kernel
     const BlockColoring& bc = A_->addressing().blockColoring(request_, BlockMode::ranges);
     const label nb = bc.nBlocks;
     const label* F = bc.hostBlockFaces.data();

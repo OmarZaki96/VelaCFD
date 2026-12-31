@@ -1,0 +1,1 @@
+- v2412 `createPatch` no longer logs the creation of cyclicAMI interpolations when the start time has no fields (v2412 builds them lazily); cyclicACMI ones are still logged.

@@ -14,6 +14,7 @@
 #include <numeric>
 #include <ostream>
 #include <stdexcept>
+#include <type_traits>
 
 #include "types.hpp"
 #include "vela/core/exec.hpp"
@@ -167,6 +168,24 @@ void accumulate(label n, const T* a, scalar w, bool first, T* o) {
 void ownerValues(const FvMeshView m, label nInt, label nb, const scalar* c, scalar* b) {
     parallel_for(nb, VELA_LAMBDA(label i) { b[i] = c[m.owner[nInt + i]]; });
 }
+void ownerValues(const FvMeshView m, label nInt, label nb, const Vec3* c, Vec3* b) {
+    parallel_for(nb, VELA_LAMBDA(label i) { b[i] = c[m.owner[nInt + i]]; });
+}
+
+// fvc::grad of a face field (gaussGrad::gradf): the sum of Sf ssf over
+// each cell's faces (outward), divided by the cell volume.
+void gradOfFaceField(const FvMeshView m, const scalar* ssf, Vec3* g) {
+    parallel_for(
+        m.nCells, VELA_LAMBDA(label c) {
+            Vec3 sum{0, 0, 0};
+            for (label k = m.cellFaceOffsets[c]; k < m.cellFaceOffsets[c + 1]; ++k) {
+                const label f = m.cellFaces[k];
+                const scalar w = m.owner[f] == c ? ssf[f] : -ssf[f];
+                sum = sum + w * m.Sf[f];
+            }
+            g[c] = sum / m.V[c];
+        });
+}
 
 // OpenFOAM Foundation's cylindrical function object: R = (r^, (a x r)^, a)
 // rows at each point (r the radial part of the direction from the origin),
@@ -232,10 +251,23 @@ io::FieldData tensorFieldData(const fv::VolField<Tensor>& f, const io::Dimension
 
 FieldOperation::FieldOperation(Host& host, std::string name, const io::Dictionary& dict, Kind kind)
     : FunctionObject(host, std::move(name), dict), kind_(kind) {
-    static const char* names[] = {
-        "mag",        "magSqr",           "components",       "add",      "subtract",   "grad",   "div",
-        "Lambda2",    "writeCellCentres", "writeCellVolumes", "flowType", "lambVector", "MachNo", "derivedFields",
-        "cylindrical"};
+    static const char* names[] = {"mag",
+                                  "magSqr",
+                                  "components",
+                                  "add",
+                                  "subtract",
+                                  "grad",
+                                  "div",
+                                  "Lambda2",
+                                  "writeCellCentres",
+                                  "writeCellVolumes",
+                                  "flowType",
+                                  "lambVector",
+                                  "MachNo",
+                                  "derivedFields",
+                                  "cylindrical",
+                                  "log",
+                                  "pow"};
     type_ = names[static_cast<int>(kind)];
     // v2412 renamed lambVector LambVector (the type names the result).
     if (kind == Kind::lambVector && dict.getOrDefault<std::string>("type", type_) == "LambVector") type_ = "LambVector";
@@ -293,6 +325,21 @@ FieldOperation::FieldOperation(Host& host, std::string name, const io::Dictionar
         case Kind::cellCentres:
         case Kind::cellVolumes:
             break;
+        case Kind::log:
+        case Kind::pow:
+            fields_ = {dict.get<std::string>("field")};
+            resultName_ = dict.getOrDefault<std::string>("result", type_ + "(" + fields_[0] + ")");
+            checkDimensions_ = dict.getOrDefault<bool>("checkDimensions", true);
+            scale_ = dict.getOrDefault<double>("scale", 1.0);
+            offset_ = dict.getOrDefault<double>("offset", 0.0);
+            if (kind == Kind::log) {
+                // (OpenFOAM: SMALL, and no less than it)
+                clip_ = dict.getOrDefault<double>("clip", 1e-15);
+                if (clip_ < 1e-15) throw std::runtime_error(dict.path() + ": clip must be at least 1e-15");
+            } else {
+                n_ = dict.get<double>("n");
+            }
+            break;
         case Kind::cylindrical:
             fields_ = {dict.get<std::string>("field")};
             origin_ = dict.get<Vec3>("origin");
@@ -336,6 +383,24 @@ void FieldOperation::execute() {
             results_.push_back(std::move(r));
         };
         switch (kind_) {
+            case Kind::log:
+            case Kind::pow: {
+                if (!scalarField(fields_[0]))
+                    throw std::runtime_error("function object " + name_ + ": scalar field " + fields_[0] +
+                                             " not found");
+                const io::DimensionSet d = dimensionsOf(fields_[0]);
+                io::DimensionSet out = d;
+                if (kind_ == Kind::pow)
+                    for (double& e : out.exponents) e *= n_;
+                // (with dimension checking, log needs a dimensionless field
+                // and the offset a dimensionless result)
+                if (checkDimensions_ && !(kind_ == Kind::pow ? out : d).dimensionless())
+                    throw std::runtime_error("function object " + name_ + ": " + type_ + " of " + fields_[0] + " " +
+                                             d.toString() +
+                                             ": dimensions are not dimensionless (checkDimensions false allows it)");
+                scalarResult(resultName_, out, "calculated");
+                break;
+            }
             case Kind::mag:
             case Kind::magSqr: {
                 if (!scalarField(fields_[0]) && !vectorField(fields_[0]) &&
@@ -374,6 +439,11 @@ void FieldOperation::execute() {
             case Kind::grad:
                 if (scalarField(fields_[0])) {
                     vectorResult(resultName_, perLength(dimensionsOf(fields_[0]), 1), "extrapolatedCalculated");
+                } else if (fields_[0] == host_.phi().name() || host_.findSurfaceField(fields_[0])) {
+                    // A face field (v2412 grad: fvc::grad of a
+                    // surfaceScalarField), such as the flux.
+                    vectorResult(resultName_, perLength(dimensionsOf(fields_[0]), 1), "extrapolatedCalculated");
+                    gradOfFace_ = true;
                 } else if (vectorField(fields_[0])) {
                     Result r;
                     r.t = std::make_unique<fv::VolField<Tensor>>(ctx, resultName_, Tensor{}, "calculated");
@@ -434,6 +504,23 @@ void FieldOperation::execute() {
     const FvMeshView m = ctx.mesh().view();
     const label nInt = ctx.nInternalFaces();
     switch (kind_) {
+        case Kind::log:
+        case Kind::pow: {
+            const fv::volScalarField& x = *scalarField(fields_[0]);
+            fv::volScalarField& r = *results_[0].s;
+            const auto f = [&](scalar v) -> scalar {
+                const double y = kind_ == Kind::log ? std::log(std::max(static_cast<double>(v), clip_))
+                                                    : std::pow(static_cast<double>(v), n_);
+                return static_cast<scalar>(scale_ * y + offset_);
+            };
+            std::vector<scalar> in(x.internal().size()), bd(x.boundary().size());
+            const std::vector<scalar> xi = x.internal().toHost(), xb = x.boundary().toHost();
+            for (std::size_t i = 0; i < in.size(); ++i) in[i] = f(xi[i]);
+            for (std::size_t i = 0; i < bd.size(); ++i) bd[i] = f(xb[i]);
+            r.setInternal(in);
+            r.boundary().assign(bd);
+            break;
+        }
         case Kind::mag:
         case Kind::magSqr: {
             const bool sq = kind_ == Kind::magSqr;
@@ -513,7 +600,15 @@ void FieldOperation::execute() {
             break;
         }
         case Kind::grad: {
-            if (results_[0].v) {
+            if (gradOfFace_) {
+                const fv::surfaceScalarField* sf =
+                    fields_[0] == host_.phi().name() ? &host_.phi() : host_.findSurfaceField(fields_[0]);
+                if (!sf)
+                    throw std::runtime_error("function object " + name_ + ": face field " + fields_[0] + " not found");
+                fv::volVectorField& r = *results_[0].v;
+                gradOfFaceField(m, sf->values().data(), r.internal().data());
+                ownerValues(m, nInt, r.boundary().size(), r.internal().data(), r.boundary().data());
+            } else if (results_[0].v) {
                 const fv::volScalarField& x = *scalarField(fields_[0]);
                 auto G = fv::fvc::grad(x, host_.schemes().grad("grad(" + x.name() + ")"));
                 results_[0].v->internal() = G.internal().clone();
@@ -883,7 +978,8 @@ void TurbulenceFields::execute() {
             scalar b = 0;
             if (it.field == "fd") {
                 model.desFd(it.s->internal().data(), &b);
-                it.s->boundary().assign(std::vector<scalar>(nuEff[1].size(), b));
+                if (!model.desFdBoundary(it.s->boundary().data()))
+                    it.s->boundary().assign(std::vector<scalar>(nuEff[1].size(), b));
             } else {
                 model.lesRegion(it.s->internal().data());
                 if (model.lesRegionBoundary(it.s->boundary().data())) continue;
@@ -978,11 +1074,12 @@ void TurbulenceFields::write() {
 PecletNo::PecletNo(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     resultName_ = dict.getOrDefault<std::string>("result", "Pe");
-    const std::string phi = dict.getOrDefault<std::string>("phi", "phi");
+    // (OpenFOAM's fieldExpression `field`, default phi)
+    const std::string phi = dict.getOrDefault<std::string>("field", dict.getOrDefault<std::string>("phi", "phi"));
     if (phi != host.phi().name()) throw std::runtime_error(dict.path() + ": phi " + phi + " is not the flux here");
-    if (!host.compressible()) {
-        io::notices().ignored(dict, "rho", "PecletNo: volumetric flux (incompressible solver), rho not used");
-    } else if (dict.getOrDefault<std::string>("rho", "rho") != "rho") {
+    // rho is read always and used only with a mass flux, as in OpenFOAM.
+    const std::string rhoName = dict.getOrDefault<std::string>("rho", "rho");
+    if (host.compressible() && rhoName != "rho") {
         throw std::runtime_error(dict.path() + ": rho " + dict.get<std::string>("rho") + " (the density field is rho)");
     }
 }
@@ -1048,9 +1145,12 @@ VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary&
     static const char* ops[] = {
         "none", "sum", "sumMag",      "average",         "volAverage",         "volIntegrate",        "min",
         "max",  "CoV", "weightedSum", "weightedAverage", "weightedVolAverage", "weightedVolIntegrate"};
-    if (std::find(std::begin(ops), std::end(ops), operation_) == std::end(ops)) {
+    // OpenFOAM 13/14 also have minMag and maxMag (the extreme magnitude).
+    const bool magOp = operation_ == "minMag" || operation_ == "maxMag";
+    if (std::find(std::begin(ops), std::end(ops), operation_) == std::end(ops) && !(magOp && io::foundationDialect())) {
         throw std::runtime_error(dict.path() + ": operation " + operation_ + " is not implemented");
     }
+    writeLocation_ = io::foundationDialect() && dict.getOrDefault<bool>("writeLocation", false);
     if (operation_.rfind("weighted", 0) == 0) weightField_ = dict.get<std::string>("weightField");
     // OpenFOAM v2412's postOperation (none, mag, sqrt): only the default.
     if (const std::string post = dict.getOrDefault<std::string>("postOperation", "none"); post != "none") {
@@ -1058,7 +1158,10 @@ VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary&
     }
     // OpenFOAM v1912's initialise() ends its (otherwise empty) report with
     // two newlines.
-    if (log_) {
+    // OpenFOAM 13/14 log only when asked (or under postProcess) and report
+    // the selection when read.
+    if (io::foundationDialect()) log_ = dict.getOrDefault<bool>("log", host.postProcessing());
+    if (log_ && !io::foundationDialect()) {
         if (!weightField_.empty()) host.log() << "    weight field = " << weightField_;
         host.log() << "\n\n";
     }
@@ -1071,6 +1174,16 @@ VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary&
     double v = 0;
     for (label c : cells_) v += V[static_cast<std::size_t>(c)];
     volume_ = parallel::sum(static_cast<scalar>(v));
+    if (io::foundationDialect()) {
+        std::ostream& log = host.log();
+        log << "volFieldValue " << this->name() << " read:\n";
+        log << "    number of cells = " << nCells_ << "\n";
+        if (nCells_) log << "    volume = " << host.num(volume_) << "\n";
+        log << "    operation = " << operation_ << "\n";
+        if (!weightField_.empty()) log << "    weight field = " << weightField_ << "\n";
+        if (scaleFactor_ != 1.0) log << "    scale factor = " << host.num(scaleFactor_);
+        log << "\n";
+    }
 }
 
 void VolFieldValue::setCells() {
@@ -1134,7 +1247,17 @@ void VolFieldValue::writeRegionFields() const {
 void VolFieldValue::write() {
     if (writeFields_) writeRegionFields();
     if (operation_ == "none") return;
-    DatFile& file = this->file("volFieldValue");
+    // The Foundation's writeFile makes the file at the first write, in that
+    // time's directory; a write that finds none of the fields (say, at the
+    // start time, before the solver makes them) writes nothing.
+    std::string timeDir;
+    if (io::foundationDialect() && !headerWritten_) {
+        if (std::none_of(fields_.begin(), fields_.end(),
+                         [&](const std::string& f) { return scalarField(f) || vectorField(f); }))
+            return;
+        timeDir = host_.timeName();
+    }
+    DatFile& file = this->file("volFieldValue", ".dat", timeDir);
     const auto& V = host_.context().mesh().hostGeometry().cellVolumes;
     std::vector<double> w;
     if (!weightField_.empty()) {
@@ -1146,7 +1269,15 @@ void VolFieldValue::write() {
         std::string column, field;
         int n;
         double v[3];
+        // OpenFOAM 13/14 min/max of a scalar and minMag/maxMag: the cell
+        // where the extreme is (the first such cell on its processor).
+        bool located = false;
+        Vec3 cc{};
+        long long cell = -1;
+        int proc = -1;
     };
+    const bool magOp = operation_ == "minMag" || operation_ == "maxMag";
+    const auto& C = host_.context().mesh().hostGeometry().cellCentres;
     std::vector<Out> outs;
     for (const auto& f : fields_) {
         std::vector<double> x;
@@ -1163,6 +1294,47 @@ void VolFieldValue::write() {
             continue;
         }
         Out o{operation_ + "(" + f + ")", f, n, {0, 0, 0}};
+        if (io::foundationDialect() && (magOp || (n == 1 && (operation_ == "min" || operation_ == "max")))) {
+            const bool mn = operation_ == "min" || operation_ == "minMag";
+            auto value = [&](label i) {
+                const std::size_t k = static_cast<std::size_t>(i) * static_cast<std::size_t>(n);
+                if (!magOp) return x[k];
+                double m2 = 0;
+                for (int c = 0; c < n; ++c)
+                    m2 += x[k + static_cast<std::size_t>(c)] * x[k + static_cast<std::size_t>(c)];
+                return std::sqrt(m2);
+            };
+            double r = mn ? 1e300 : -1e300;  // vGreat for an empty zone
+            label at = -1;
+            for (label i : cells_) {
+                const double v = value(i) * scaleFactor_;
+                if (at < 0 || (mn ? v < r : v > r)) {
+                    r = v;
+                    at = i;
+                }
+            }
+            o.n = 1;
+            o.located = true;
+            const int nProc = parallel::nRanks();
+            // The extreme over the processors; a tie keeps the later one.
+            std::vector<scalar> all = parallel::allGatherv(std::vector<scalar>{static_cast<scalar>(r)});
+            int best = 0;
+            for (int q = 1; q < static_cast<int>(all.size()); ++q)
+                if (!(mn ? all[static_cast<std::size_t>(best)] < all[static_cast<std::size_t>(q)]
+                         : all[static_cast<std::size_t>(best)] > all[static_cast<std::size_t>(q)]))
+                    best = q;
+            if (all.size() <= 1) best = 0;
+            Vec3 cc = at >= 0 ? C[static_cast<std::size_t>(at)] : Vec3{};
+            std::vector<scalar> loc =
+                parallel::allGatherv(std::vector<scalar>{cc.x, cc.y, cc.z, static_cast<scalar>(at)});
+            const std::size_t b = static_cast<std::size_t>(best) * 4;
+            o.v[0] = all[static_cast<std::size_t>(best)];
+            o.cc = Vec3{loc[b], loc[b + 1], loc[b + 2]};
+            o.cell = static_cast<long long>(loc[b + 3]);
+            o.proc = nProc > 1 ? best : -1;
+            outs.push_back(o);
+            continue;
+        }
         for (int c = 0; c < n; ++c) {
             auto at = [&](label i) { return x[static_cast<std::size_t>(i) * static_cast<std::size_t>(n) + c]; };
             if (operation_ == "min" || operation_ == "max") {
@@ -1230,7 +1402,14 @@ void VolFieldValue::write() {
         file.headerValue("Volume", file.fmt(volume_));
         if (!weightField_.empty()) file.headerValue("Weight field", weightField_);
         std::vector<std::string> cols;
-        for (const auto& o : outs) cols.push_back(o.column);
+        for (const auto& o : outs) {
+            cols.push_back(o.column);
+            if (writeLocation_ && o.located) {
+                cols.push_back("location");
+                cols.push_back("cell");
+                if (parallel::nRanks() > 1) cols.push_back("processor");
+            }
+        }
         file.columnsUnpadded(cols);
         headerWritten_ = true;
     }
@@ -1249,15 +1428,28 @@ void VolFieldValue::write() {
         } else {
             file << Vec3(static_cast<scalar>(o.v[0]), static_cast<scalar>(o.v[1]), static_cast<scalar>(o.v[2]));
         }
+        if (writeLocation_ && o.located) {
+            file << o.cc;
+            file.os() << "\t" << o.cell;
+            if (o.proc >= 0) file.os() << "\t" << o.proc;
+        }
         if (log_) {
-            // OpenFOAM v1912: "    <operation>(<region name>) of <field> = <value>".
+            // OpenFOAM v1912: "    <operation>(<region name>) of <field> = <value>";
+            // OpenFOAM 13/14 add " at location <cc> in cell <celli>" (and
+            // " on processor <proci>") where the result has a cell.
             std::ostream& log = host_.log();
             log << "    " << operation_ << "(" << region_.substr(region_.find(' ') + 1) << ") of " << o.field << " = ";
             if (o.n == 1) {
-                log << host_.num(o.v[0]) << "\n";
+                log << host_.num(o.v[0]);
             } else {
-                log << "(" << host_.num(o.v[0]) << " " << host_.num(o.v[1]) << " " << host_.num(o.v[2]) << ")\n";
+                log << "(" << host_.num(o.v[0]) << " " << host_.num(o.v[1]) << " " << host_.num(o.v[2]) << ")";
             }
+            if (o.located && o.cell >= 0) {
+                log << " at location (" << host_.num(o.cc.x) << " " << host_.num(o.cc.y) << " " << host_.num(o.cc.z)
+                    << ") in cell " << o.cell;
+            }
+            if (o.located && o.proc >= 0) log << " on processor " << o.proc;
+            log << "\n";
         }
     }
     file.endRow();
@@ -1270,18 +1462,6 @@ namespace {
 // out = sum of the components of the diagonal (cells or boundary faces).
 void traceOf(label n, const Vec3* d, scalar* out) {
     parallel_for(n, VELA_LAMBDA(label i) { out[i] = d[i].x + d[i].y + d[i].z; });
-}
-void multiplyScalar(label n, const scalar* a, scalar* out) {
-    parallel_for(n, VELA_LAMBDA(label i) { out[i] *= a[i]; });
-}
-void multiplyVector(label n, const scalar* a, Vec3* out) {
-    parallel_for(n, VELA_LAMBDA(label i) { out[i] = a[i] * out[i]; });
-}
-void scaleVector(label n, const scalar* a, const Vec3* v, Vec3* out) {
-    parallel_for(n, VELA_LAMBDA(label i) { out[i] = a[i] * v[i]; });
-}
-void copyScalar(label n, const scalar* a, scalar* out) {
-    parallel_for(n, VELA_LAMBDA(label i) { out[i] = a[i]; });
 }
 }  // namespace
 
@@ -1334,8 +1514,24 @@ std::string FieldExpression13::type() const {
                                         : "multiply";
 }
 
+namespace {
+inline scalar cmpt(const Vec3& v, int c) { return c == 0 ? v.x : c == 1 ? v.y : v.z; }
+inline scalar cmpt(const Tensor& t, int c) { return t[c]; }
+inline scalar& cmptRef(Vec3& v, int c) { return c == 0 ? v.x : c == 1 ? v.y : v.z; }
+inline scalar& cmptRef(Tensor& t, int c) { return t[c]; }
+}  // namespace
+
 void FieldExpression13::execute() {
     const fv::FvContext& ctx = host_.context();
+    const bool first = first_;
+    first_ = false;
+    if (first && (kind_ == Kind::tr || kind_ == Kind::multiply)) {
+        for (const auto& f : fields_) {
+            const bool found = kind_ == Kind::tr ? host_.functionObjectDeviceSymmTensors.count(f) > 0
+                                                 : scalarField(f) || vectorField(f);
+            if (!found) return;
+        }
+    }
     switch (kind_) {
         case Kind::uniform:
             if (vector_ && !v_) v_ = std::make_unique<fv::volVectorField>(ctx, resultName_, vValue_, "calculated");
@@ -1367,40 +1563,113 @@ void FieldExpression13::execute() {
             break;
         }
         case Kind::multiply: {
-            // Scalars multiply together; one vector field may be among them.
-            const fv::volVectorField* vec = nullptr;
-            std::vector<const fv::volScalarField*> sc;
-            dims_ = io::DimensionSet{};
-            for (const auto& f : fields_) {
+            // OpenFOAM's multiply (OpenFOAM 13, v2412): the first field times
+            // each further one; a scalar times anything, or two vectors
+            // (their outer product, a tensor).
+            struct Operand {
+                int nc = 0;  // 1 scalar, 3 vector, 9 tensor
+                std::vector<double> in, bd;
+            };
+            const auto operand = [&](const std::string& f, Operand& o) {
+                const auto take = [&](const auto& field, int nc) {
+                    o.nc = nc;
+                    const auto copy = [&](const auto& h, std::vector<double>& out) {
+                        out.clear();
+                        out.reserve(h.size() * static_cast<std::size_t>(nc));
+                        for (const auto& x : h) {
+                            if constexpr (std::is_same_v<std::decay_t<decltype(x)>, scalar>) {
+                                out.push_back(x);
+                            } else {
+                                for (int c = 0; c < nc; ++c) out.push_back(cmpt(x, c));
+                            }
+                        }
+                    };
+                    copy(field.internalToHost(), o.in);
+                    copy(field.boundaryToHost(), o.bd);
+                };
                 if (const fv::volScalarField* x = scalarField(f)) {
-                    sc.push_back(x);
-                } else if (const fv::volVectorField* x = vectorField(f); x && !vec) {
-                    vec = x;
+                    take(*x, 1);
+                } else if (const fv::volVectorField* x = vectorField(f)) {
+                    take(*x, 3);
+                } else if (const auto it = host_.functionObjectTensors.find(f);
+                           it != host_.functionObjectTensors.end()) {
+                    take(*it->second, 9);
                 } else {
-                    throw std::runtime_error("function object " + name_ + ": " + f +
-                                             " is not a scalar field (or the one vector field) of this run");
+                    return false;
                 }
+                return true;
+            };
+            const bool esi = !io::foundationDialect();
+            std::ostream& log = host_.log();
+            if (esi && log_) log << "multiply " << name_ << " execute:\n";
+            Operand r;
+            dims_ = io::DimensionSet{};
+            for (std::size_t i = 0; i < fields_.size(); ++i) {
+                const std::string& f = fields_[i];
+                Operand o;
+                if (!operand(f, o))
+                    throw std::runtime_error("function object " + name_ + ": " + f +
+                                             " is not a scalar, vector or tensor field of this run");
                 const io::DimensionSet d = dimensionsOf(f);
                 for (std::size_t k = 0; k < dims_.exponents.size(); ++k) dims_.exponents[k] += d.exponents[k];
+                if (i == 0) {
+                    if (esi && log_) log << "    Initialising " << resultName_ << " to " << f << "\n";
+                    r = std::move(o);
+                    continue;
+                }
+                if (r.nc != 1 && o.nc != 1 && !(r.nc == 3 && o.nc == 3))
+                    io::refuse("functionObjects",
+                               "multiply " + name_ + ": " + resultName_ + " * " + f +
+                                   " (OpenFOAM: an unsupported operation, the result is left as it is)");
+                if (esi && log_) log << "    Performing " << resultName_ << " * " << f << "\n";
+                const int nc = r.nc == 1 ? o.nc : o.nc == 1 ? r.nc : 9;
+                const auto product = [&](const std::vector<double>& a, const std::vector<double>& b) {
+                    const std::size_t n = a.size() / static_cast<std::size_t>(r.nc);
+                    std::vector<double> out(n * static_cast<std::size_t>(nc));
+                    for (std::size_t q = 0; q < n; ++q) {
+                        const double* x = &a[q * static_cast<std::size_t>(r.nc)];
+                        const double* y = &b[q * static_cast<std::size_t>(o.nc)];
+                        double* z = &out[q * static_cast<std::size_t>(nc)];
+                        if (r.nc == 1) {
+                            for (int c = 0; c < nc; ++c) z[c] = x[0] * y[c];
+                        } else if (o.nc == 1) {
+                            for (int c = 0; c < nc; ++c) z[c] = x[c] * y[0];
+                        } else {
+                            for (int a3 = 0; a3 < 3; ++a3)
+                                for (int b3 = 0; b3 < 3; ++b3) z[3 * a3 + b3] = x[a3] * y[b3];
+                        }
+                    }
+                    return out;
+                };
+                r.in = product(r.in, o.in);
+                r.bd = product(r.bd, o.bd);
+                r.nc = nc;
             }
-            if (vec) {
-                if (!v_) v_ = std::make_unique<fv::volVectorField>(ctx, resultName_, Vec3{}, "calculated");
-                scaleVector(vec->internal().size(), sc[0]->internal().data(), vec->internal().data(),
-                            v_->internal().data());
-                scaleVector(vec->boundary().size(), sc[0]->boundary().data(), vec->boundary().data(),
-                            v_->boundary().data());
-                for (std::size_t k = 1; k < sc.size(); ++k) {
-                    multiplyVector(v_->internal().size(), sc[k]->internal().data(), v_->internal().data());
-                    multiplyVector(v_->boundary().size(), sc[k]->boundary().data(), v_->boundary().data());
-                }
-            } else {
+            const auto fill = [&](auto& field, int nc) {
+                using T = typename decltype(field.internalToHost())::value_type;
+                const auto pack = [&](const std::vector<double>& v) {
+                    std::vector<T> out(v.size() / static_cast<std::size_t>(nc));
+                    for (std::size_t q = 0; q < out.size(); ++q) {
+                        if constexpr (std::is_same_v<T, scalar>) {
+                            out[q] = static_cast<scalar>(v[q]);
+                        } else {
+                            for (int c = 0; c < nc; ++c) cmptRef(out[q], c) = static_cast<scalar>(v[q * nc + c]);
+                        }
+                    }
+                    return out;
+                };
+                field.internal().assign(pack(r.in));
+                field.boundary().assign(pack(r.bd));
+            };
+            if (r.nc == 1) {
                 if (!s_) s_ = std::make_unique<fv::volScalarField>(ctx, resultName_, scalar(0), "calculated");
-                copyScalar(s_->internal().size(), sc[0]->internal().data(), s_->internal().data());
-                copyScalar(s_->boundary().size(), sc[0]->boundary().data(), s_->boundary().data());
-                for (std::size_t k = 1; k < sc.size(); ++k) {
-                    multiplyScalar(s_->internal().size(), sc[k]->internal().data(), s_->internal().data());
-                    multiplyScalar(s_->boundary().size(), sc[k]->boundary().data(), s_->boundary().data());
-                }
+                fill(*s_, 1);
+            } else if (r.nc == 3) {
+                if (!v_) v_ = std::make_unique<fv::volVectorField>(ctx, resultName_, Vec3{}, "calculated");
+                fill(*v_, 3);
+            } else {
+                if (!t_) t_ = std::make_unique<fv::VolField<Tensor>>(ctx, resultName_, Tensor{}, "calculated");
+                fill(*t_, 9);
             }
             break;
         }
@@ -1413,16 +1682,22 @@ void FieldExpression13::execute() {
         v_->updateGhosts();
         publish(*v_, &dims_);
     }
+    if (t_) {
+        t_->updateGhosts();
+        publish(*t_, &dims_);
+    }
 }
 
 void FieldExpression13::write() {
-    if (!s_ && !v_) execute();
+    if (!s_ && !v_ && !t_ && first_) execute();
+    if (!s_ && !v_ && !t_) return;  // an input not there yet (the start time)
     if (log_)
         host_.log() << "    functionObjects::" << type() << " " << name_ << " writing field: " << resultName_ << "\n";
     if (s_) writeField(solvers::toFieldData(*s_, dims_, "calculated"));
     if (v_)
         writeField(
             solvers::toFieldData(*v_, dims_, kind_ == Kind::reconstruct ? "extrapolatedCalculated" : "calculated"));
+    if (t_) writeField(tensorFieldData(*t_, dims_, "calculated"));
 }
 
 }  // namespace vela::functionObjects

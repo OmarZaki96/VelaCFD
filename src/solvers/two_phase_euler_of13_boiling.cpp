@@ -221,8 +221,8 @@ VELA_HD inline WbOut wbCalc(const WbView& w, const WbLag& l, scalar wet, scalar 
     const scalar A1 = maxS(1 - A2, scalar(1e-4));
     const scalar A2E = minS(kPiWb13 * (o.dDep * o.dDep) * o.N * Al / 4, scalar(5));
     o.mDot = (1.0 / 6.0) * A2E * o.dDep * l.rhoV * o.fDep * l.AbyV;
-    const scalar hQ = 2 * l.kbcL * l.CpL * o.fDep *
-                      std::sqrt(w.bwtr / maxS(o.fDep, wbSmall()) / (kPiWb13 * l.kbcL / l.rhoL));
+    const scalar hQ =
+        2 * l.kbcL * l.CpL * o.fDep * std::sqrt(w.bwtr / maxS(o.fDep, wbSmall()) / (kPiWb13 * l.kbcL / l.rhoL));
     o.qQ = A2 * hQ * maxS(T - Tl, scalar(0));
     o.qE = o.mDot * l.L / l.AbyV;
     const scalar gradT = l.delta * maxS(T - l.TcL, wbSmall() * l.TcL);
@@ -396,10 +396,9 @@ void TwoPhaseEulerSolver::of13ReadNutWalls(int i) {
     for (label p = 0; p < np && p < static_cast<label>(nut.patches.size()); ++p) {
         const io::PatchFieldData& pd = nut.patches[static_cast<std::size_t>(p)];
         if (pd.type.find("WallFunction") == std::string::npos) continue;
-        ph.of13NutWall[static_cast<std::size_t>(p)] = {
-            static_cast<scalar>(pd.dict.getOrDefault<double>("Cmu", 0.09)),
-            static_cast<scalar>(pd.dict.getOrDefault<double>("kappa", 0.41)),
-            static_cast<scalar>(pd.dict.getOrDefault<double>("E", 9.8))};
+        ph.of13NutWall[static_cast<std::size_t>(p)] = {static_cast<scalar>(pd.dict.getOrDefault<double>("Cmu", 0.09)),
+                                                       static_cast<scalar>(pd.dict.getOrDefault<double>("kappa", 0.41)),
+                                                       static_cast<scalar>(pd.dict.getOrDefault<double>("E", 9.8))};
     }
 }
 
@@ -414,8 +413,8 @@ void TwoPhaseEulerSolver::of13ReadExternalWalls() {
         for (label p = 0; p < T.nPatches(); ++p) {
             if (T.patchField(p).type() != "multiphaseExternalTemperature") continue;
             const io::Dictionary& pd = ph.thermo->Tdata().patches[static_cast<std::size_t>(p)].dict;
-            const std::string where = T.name() + " patch " + patches[static_cast<std::size_t>(p)].name +
-                                      ": multiphaseExternalTemperature: ";
+            const std::string where =
+                T.name() + " patch " + patches[static_cast<std::size_t>(p)].name + ": multiphaseExternalTemperature: ";
             Phase::Of13ExternalWall w;
             w.patch = p;
             const Patch& pt = patches[static_cast<std::size_t>(p)];
@@ -462,7 +461,8 @@ void TwoPhaseEulerSolver::of13ReadExternalWalls() {
                 w.layerRes = static_cast<scalar>(res);
                 w.haveLayers = true;
             }
-            if (pd.found("qr")) io::refuse("multiphaseExternalTemperature", where + "qr (radiation) is not implemented");
+            if (pd.found("qr"))
+                io::refuse("multiphaseExternalTemperature", where + "qr (radiation) is not implemented");
             w.relaxation = static_cast<scalar>(pd.getOrDefault<double>("relaxation", 1));
             ph.of13ExternalWalls.push_back(std::move(w));
             of13NeedsBoundaryCp_ = true;
@@ -523,9 +523,7 @@ void TwoPhaseEulerSolver::of13ExternalWallCoeffs(int i) {
         parallel_for(
             mp.size(), VELA_LAMBDA(label k) {
                 const label f = s0 + k, b = b0 + k, c = m.owner[f];
-                const auto kEff = [&](int j) {
-                    return E.at[j] ? E.k[j][b] + E.cp[j][b] * E.at[j][b] : E.k[j][b];
-                };
+                const auto kEff = [&](int j) { return E.at[j] ? E.k[j][b] + E.cp[j][b] * E.at[j][b] : E.k[j][b]; };
                 const scalar akThis = E.a[E.self][b] * kEff(E.self);
                 scalar sumK = 0, sumKTc = 0, sumKT = 0;
                 for (int j = 0; j < E.n; ++j) {
@@ -609,7 +607,7 @@ void readBoilingModels(TwoPhaseEulerSolver::Of13WallBoiling& wb, const io::Dicti
             wb.alphaLiquid1 = static_cast<scalar>(m.get<double>("alphaLiquid1"));
         } else {
             io::refuse(who, src + ": partitioningModel " + t +
-                                          " is not implemented (Lavieville, phaseFraction, linear, cosine)");
+                                " is not implemented (Lavieville, phaseFraction, linear, cosine)");
         }
     }
     {
@@ -625,8 +623,7 @@ void readBoilingModels(TwoPhaseEulerSolver::Of13WallBoiling& wb, const io::Dicti
         const io::Dictionary& m = sub("departureDiameterModel");
         const std::string t = m.get<std::string>("type");
         if (t != "TolubinskiKostanchuk")
-            io::refuse(who,
-                       src + ": departureDiameterModel " + t + " is not implemented (TolubinskiKostanchuk)");
+            io::refuse(who, src + ": departureDiameterModel " + t + " is not implemented (TolubinskiKostanchuk)");
         wb.dRef = static_cast<scalar>(m.getOrDefault<double>("dRef", 6e-4));
         wb.dMax = static_cast<scalar>(m.getOrDefault<double>("dMax", 0.0014));
         wb.dMin = static_cast<scalar>(m.getOrDefault<double>("dMin", 1e-6));
@@ -635,8 +632,7 @@ void readBoilingModels(TwoPhaseEulerSolver::Of13WallBoiling& wb, const io::Dicti
         const io::Dictionary& m = sub("departureFrequencyModel");
         const std::string t = m.get<std::string>("type");
         if (t != "KocamustafaogullariIshii")
-            io::refuse(who,
-                       src + ": departureFrequencyModel " + t + " is not implemented (KocamustafaogullariIshii)");
+            io::refuse(who, src + ": departureFrequencyModel " + t + " is not implemented (KocamustafaogullariIshii)");
         wb.Cf = static_cast<scalar>(m.getOrDefault<double>("Cf", 1.18));
     }
     wb.tolerance = static_cast<scalar>(d.getOrDefault<double>("tolerance", static_cast<double>(wbRootSmall())));
@@ -656,8 +652,9 @@ void TwoPhaseEulerSolver::of13ReadWallBoiling(Of13PhaseChange& pc, const io::Dic
     Phase& V = phases_[static_cast<std::size_t>(pc.p2)];
     for (Phase* ph : {&L, &V})
         if (!ph->alphat || !ph->turbulence || !ph->turbulence->findField("k"))
-            io::refuse("wallBoiling", src + ": phase " + ph->name +
-                                          " needs a RAS turbulence model with k and an alphat field (nut wall functions)");
+            io::refuse("wallBoiling",
+                       src + ": phase " + ph->name +
+                           " needs a RAS turbulence model with k and an alphat field (nut wall functions)");
     of13ReadNutWalls(pc.p1);
     of13ReadNutWalls(pc.p2);
     const auto& patches = ctx_->patches();
@@ -671,8 +668,9 @@ void TwoPhaseEulerSolver::of13ReadWallBoiling(Of13PhaseChange& pc, const io::Dic
         const bool vb = fv::isWallBoilingAlphatType(V.alphatData.patches[static_cast<std::size_t>(p)].type);
         if (lb != vb)
             throw std::runtime_error(src + ": the field " + (lb ? L.alphat->name() : V.alphat->name()) +
-                                     " has a boiling wall function on patch " + patches[static_cast<std::size_t>(p)].name +
-                                     " but " + (vb ? L.alphat->name() : V.alphat->name()) + " does not");
+                                     " has a boiling wall function on patch " +
+                                     patches[static_cast<std::size_t>(p)].name + " but " +
+                                     (vb ? L.alphat->name() : V.alphat->name()) + " does not");
         if (!lb) continue;
         const Patch& pt = patches[static_cast<std::size_t>(p)];
         if (L.of13NutWall[static_cast<std::size_t>(p)][0] <= 0 || V.of13NutWall[static_cast<std::size_t>(p)][0] <= 0)
@@ -697,8 +695,9 @@ void TwoPhaseEulerSolver::of13ReadWallBoiling(Of13PhaseChange& pc, const io::Dic
         {
             std::vector<label> order(n);
             for (std::size_t k = 0; k < n; ++k) order[k] = static_cast<label>(k);
-            std::stable_sort(order.begin(), order.end(),
-                             [&](label a, label b) { return cells[static_cast<std::size_t>(a)] < cells[static_cast<std::size_t>(b)]; });
+            std::stable_sort(order.begin(), order.end(), [&](label a, label b) {
+                return cells[static_cast<std::size_t>(a)] < cells[static_cast<std::size_t>(b)];
+            });
             for (std::size_t q = 0; q < n;) {
                 const label c = cells[static_cast<std::size_t>(order[q])];
                 sc.push_back(c);
@@ -761,8 +760,8 @@ void TwoPhaseEulerSolver::of13CorrectWallBoiling(Of13PhaseChange& pc) {
             });
         // gMin/gAverage/gMax of the patch's rates.
         const scalar* x = w.mDot.data();
-        const scalar mn = -parallel::max(
-            parallel_max<scalar>(w.size, VELA_LAMBDA(label k) { return -x[k]; }, std::numeric_limits<scalar>::lowest()));
+        const scalar mn = -parallel::max(parallel_max<scalar>(
+            w.size, VELA_LAMBDA(label k) { return -x[k]; }, std::numeric_limits<scalar>::lowest()));
         const scalar mx = parallel::max(
             parallel_max<scalar>(w.size, VELA_LAMBDA(label k) { return x[k]; }, std::numeric_limits<scalar>::lowest()));
         const scalar sm = parallel::sum(parallel_sum<scalar>(w.size, VELA_LAMBDA(label k) { return x[k]; }));
@@ -864,18 +863,19 @@ void TwoPhaseEulerSolver::of13WallBoilingPatch(Of13PhaseChange& pc, Of13WallBoil
             const label b = v.b0 + k, f = v.start + k, c = v.m.owner[f];
             const scalar aL = v.alphaL[b];
             wet[k] = wetFraction13(part, aCrit, a0, a1, aL);
-            const scalar atConvV = jayAlphat13(EV, kappaV, CmuV, v.Prt, rhoVb[b], muVb[b] / rhoVb[b], kapVb[b], CpVb[b],
-                                               yV[b], kVc[c]);
+            const scalar atConvV =
+                jayAlphat13(EV, kappaV, CmuV, v.Prt, rhoVb[b], muVb[b] / rhoVb[b], kapVb[b], CpVb[b], yV[b], kVc[c]);
             atV[k] = (1 - wet[k]) / maxS(1 - aL, rootSmall) * atConvV;
             WbLag l = wbLagged(v, k, rhoVb[b], rhoVb[b]);
-            l.atConvL = jayAlphat13(v.EL, v.kappaL, v.CmuL, v.Prt, v.rhoL[b], l.nuL, v.kappaLw[b], v.CpL[b], v.y[b], kLc[c]);
+            l.atConvL =
+                jayAlphat13(v.EL, v.kappaL, v.CmuL, v.Prt, v.rhoL[b], l.nuL, v.kappaLw[b], v.CpL[b], v.y[b], kLc[c]);
             const scalar isB = wbR(v, l, wet[k], l.Tsat) < 0 ? scalar(1) : scalar(0);
             const scalar T0 = l.Tsat;
             const scalar T1 = maxS(l.Tw + (l.Tw - l.Tsat), l.Tsat * (1 + std::sqrt(tol)));
             ef[k] = (1 - l.isFixed) * isB * (T1 - T0) / (T0 + T1);
         });
-    scalar e = parallel::max(parallel_max<scalar>(
-        w.size, VELA_LAMBDA(label k) { return ef[k]; }, -std::numeric_limits<scalar>::max() / 10));
+    scalar e = parallel::max(
+        parallel_max<scalar>(w.size, VELA_LAMBDA(label k) { return ef[k]; }, -std::numeric_limits<scalar>::max() / 10));
     int nIter = 0;
     for (; e > tol; e /= 2) ++nIter;
     scalar* dDep = w.dDep.data();
@@ -888,7 +888,8 @@ void TwoPhaseEulerSolver::of13WallBoilingPatch(Of13PhaseChange& pc, Of13WallBoil
         w.size, VELA_LAMBDA(label k) {
             const label b = v.b0 + k, f = v.start + k, c = v.m.owner[f];
             WbLag l = wbLagged(v, k, rhoVb[b], rhoVb[b]);
-            l.atConvL = jayAlphat13(v.EL, v.kappaL, v.CmuL, v.Prt, v.rhoL[b], l.nuL, v.kappaLw[b], v.CpL[b], v.y[b], kLc[c]);
+            l.atConvL =
+                jayAlphat13(v.EL, v.kappaL, v.CmuL, v.Prt, v.rhoL[b], l.nuL, v.kappaLw[b], v.CpL[b], v.y[b], kLc[c]);
             const scalar wk = wet[k];
             const scalar isB = wbR(v, l, wk, l.Tsat) < 0 ? scalar(1) : scalar(0);
             scalar T0 = l.Tsat;
@@ -1003,28 +1004,6 @@ bool TwoPhaseEulerSolver::phaseYPlusPatch(const std::string& phase, label patchi
     return false;
 }
 
-bool TwoPhaseEulerSolver::phaseMapField(io::FieldData& out) const {
-    // OpenFOAM 13/14 phaseMap: <member of the first phase's fraction>.map =
-    // sum of i alpha_i over the phases in their phaseProperties order,
-    // boundary values included.
-    if (phases_.empty()) return false;
-    const std::string first = phases_[0].alpha->name();
-    const std::string member = first.substr(0, first.rfind('.'));
-    fv::volScalarField m = calculated(*ctx_, member + ".map");
-    const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
-    scalar* mi = m.internal().data();
-    scalar* mb = m.boundary().data();
-    for (std::size_t i = 0; i < phases_.size(); ++i) {
-        const scalar level = static_cast<scalar>(i);
-        const scalar* ai = phases_[i].alpha->internal().data();
-        const scalar* ab = phases_[i].alpha->boundary().data();
-        parallel_for(nc, VELA_LAMBDA(label c) { mi[c] += level * ai[c]; });
-        if (nb > 0) parallel_for(nb, VELA_LAMBDA(label b) { mb[b] += level * ab[b]; });
-    }
-    out = toFieldData(m, io::DimensionSet{{0, 0, 0, 0, 0, 0, 0}}, "calculated");
-    return true;
-}
-
 bool TwoPhaseEulerSolver::wallBoilingPropertyField(const std::string& property, io::FieldData& out) const {
     // wallBoilingProperty: wallBoiling:<property>, zero in the cells and on
     // other patches, the property on the boiling patches.
@@ -1082,11 +1061,13 @@ void TwoPhaseEulerSolver::of13ReadSurfaceBoiling(Of13PhaseChange& pc, const io::
     if (pc.mpair < 0) throw std::runtime_error(src + ": no interface between the phases");
     for (std::size_t q = 0; q < mpairs_.size(); ++q) {
         const MPair& pr = mpairs_[q];
-        if ((pr.a == pc.p1 && pr.b == wb->solid) || (pr.a == wb->solid && pr.b == pc.p1)) wb->lsPair = static_cast<int>(q);
+        if ((pr.a == pc.p1 && pr.b == wb->solid) || (pr.a == wb->solid && pr.b == pc.p1))
+            wb->lsPair = static_cast<int>(q);
     }
     if (wb->lsPair < 0 || !mpairs_[static_cast<std::size_t>(wb->lsPair)].htSided)
-        throw std::runtime_error(src + ": no two-resistance heat transfer models found that provide a heat transfer "
-                                       "coefficient between phases " +
+        throw std::runtime_error(src +
+                                 ": no two-resistance heat transfer models found that provide a heat transfer "
+                                 "coefficient between phases " +
                                  phases_[static_cast<std::size_t>(pc.p1)].name + " and " + sn);
     // OpenFOAM 14: L = ha_vapour(p, Tsat) - ha_liquid(p, Tsat) (OpenFOAM 13:
     // the liquid's ha at its own temperature).
@@ -1172,8 +1153,7 @@ void TwoPhaseEulerSolver::of13CorrectSurfaceBoiling(Of13PhaseChange& pc) {
             const scalar dd = maxS(minS(dRef * std::exp(-(Tsat - TL[c]) / scalar(45)), dMax), dMin);
             dDep[c] = dd;
             // KocamustafaogullariIshii
-            const scalar fd =
-                (Cf / dd) * pow025S(sigma * magG * (rhoL[c] - rhoV[c]) / (rhoL[c] * rhoL[c]));
+            const scalar fd = (Cf / dd) * pow025S(sigma * magG * (rhoL[c] - rhoV[c]) / (rhoL[c] * rhoL[c]));
             fDep[c] = fd;
             // LemmertChawla, at the surface temperature
             const scalar N = Cn * NRef * std::pow(maxS((Tsurf - Tsat) / dTRef, scalar(0)), scalar(1.805));
@@ -1224,20 +1204,31 @@ bool TwoPhaseEulerSolver::of13PhaseWallHeatFlux(const std::string& name, Array<s
         if (phases_[j].name == name) i = static_cast<int>(j);
     if (i < 0) return false;
     const Phase& ph = phases_[static_cast<std::size_t>(i)];
-    // OpenFOAM 13's phase solid transport (isotropic): q = -interpolate(alpha
-    // kappa) snGrad(T); the fluid phases' transport models are not covered.
-    if (!ph.solidThermal)
-        io::refuse("functionObjects", "wallHeatFlux of the moving phase " + name +
-                                          " (only stationary solid phases are implemented)");
+    // OpenFOAM 13's phase transport q() on a wall: the solid's isotropic
+    // and the fluid phases' Fourier and eddyDiffusivity: -alpha kappaEff
+    // snGrad(T), kappaEff = kappa (+ Cp alphat); unityLewisFourier and
+    // unityLewisEddyDiffusivity: -alpha alphaEff snGrad(he), alphaEff =
+    // kappa/Cpv (+ alphat).
     const label nb = ctx_->nBoundaryFaces();
     fv::volScalarField kap = calculated(*ctx_, "kappa." + name);
     phaseKappa(i, kap);
+    const bool fromT = ph.solidThermal || (ph.turbProps && ph.turbProps->temperatureGradientHeatFlux);
+    fv::volScalarField cp = calculated(*ctx_, "Cp." + name);
+    if (!ph.solidThermal) phaseCp(i, cp, !fromT);
     coef = Array<scalar>(nb);
     const scalar* a = ph.alpha->boundary().data();
     const scalar* k = kap.boundary().data();
+    const scalar* c = cp.boundary().data();
+    const scalar* at = ph.alphat && !ph.solidThermal ? ph.alphat->boundary().data() : nullptr;
     scalar* o = coef.data();
-    parallel_for(nb, VELA_LAMBDA(label b) { o[b] = a[b] * k[b]; });
-    field = &ph.thermo->T();
+    if (ph.solidThermal) {
+        parallel_for(nb, VELA_LAMBDA(label b) { o[b] = a[b] * k[b]; });
+    } else if (fromT) {
+        parallel_for(nb, VELA_LAMBDA(label b) { o[b] = a[b] * (at ? k[b] + c[b] * at[b] : k[b]); });
+    } else {
+        parallel_for(nb, VELA_LAMBDA(label b) { o[b] = a[b] * (at ? k[b] / c[b] + at[b] : k[b] / c[b]); });
+    }
+    field = fromT ? &ph.thermo->T() : &ph.thermo->he();
     return true;
 }
 

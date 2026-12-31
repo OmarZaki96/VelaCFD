@@ -175,6 +175,10 @@ VELA_HD inline FaceCoeffs faceCoeffs(int kind, const Vec3& Sf, const Vec3& Cf, c
     } else if (kind == 1) {
         r.weight = cw;
         d = cd;
+    } else if (kind == 3) {
+        // nonConformalErrorFvPatch::delta: Cf - C.
+        r.weight = 1;
+        d = Cf - Co;
     } else {
         r.weight = 1;
         // OpenFOAM fvPatch::delta(): patch-normal component of Cf - C.

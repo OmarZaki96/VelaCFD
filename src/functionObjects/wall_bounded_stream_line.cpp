@@ -78,7 +78,14 @@ WallBoundedStreamLine::WallBoundedStreamLine(Host& host, std::string name, const
     dict.findEntry("cloud");  // name of OpenFOAM's particle cloud: nothing to store
     io::notices().ignored(dict, "bounds", "wallBoundedStreamLine: tracks are not clipped to bounds");
     if (parallel::nRanks() > 1) {
-        io::refuse("functionObjects", dict.path() + ": wallBoundedStreamLine in decomposed runs");
+        // Tracks crossing processor boundaries are not ported: the run goes
+        // on and the function object writes nothing.
+        io::notices().ignored(file, scope,
+                              "wallBoundedStreamLine: tracking in decomposed runs is not implemented, so "
+                              "nothing is written");
+        markUsed(dict);
+        disabled_ = true;
+        return;
     }
 
     const io::Dictionary& set = dict.subDict("seedSampleSet");

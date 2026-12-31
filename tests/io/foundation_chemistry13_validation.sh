@@ -25,13 +25,50 @@
 #     about the ODE tolerance (1e-5 here; again the same against a
 #     perturbed Vela run). The rates and the jacobian are the ones the
 #     EulerImplicit run checks to round-off.
+#   dac, tdac: the seulex run with DAC mechanism reduction, and with DAC and
+#     the ISAT table (whose decisions foundation_isat_validation.sh checks
+#     cell by cell).
 #   edc: EDC v2005 over k-epsilon, EulerImplicit, 3 steps, to 1e-9: kappa from
 #     nu = mu/rho of the thermo, the chemistry over tauStar from the old time.
 #   radiation: the EulerImplicit run with P1 radiation from OpenFOAM 13's
 #     radiation fvModel, 3 steps, to 1e-9 (G compared too).
-# Must-fail control: the seulex run without the reaction-level Thigh.
+#   greymean14: the of14 run with P1 radiation and the gas absorption of
+#     OpenFOAM 14's greyMean, which ignores EhrrCoeff, to 1e-6 (reading
+#     EhrrCoeff moves G by 1e-4).
+#   dachalf: the dac run with only the left half of the box hot at the
+#     start. On 2 processors too (vela decomposePar, method simple (2 1 1);
+#     mpirun, MPIRUN overrides the launcher), against the serial reference,
+#     to the ODE tolerance: a specie the reduction makes active on one
+#     processor is active on both, as over the whole mesh in the serial run
+#     (each processor's own set left them solving different species
+#     equations, and the run hung). Skipped without mpirun or an MPI build.
+#   of14: the seulex run as an OpenFOAM 14 case (banner Version 14,
+#     chemistryProperties without chemistryType and with an `ode`
+#     dictionary, reactionProperties for combustionProperties), 3 steps,
+#     against stored OpenFOAM 14 results, to 1e-4. OpenFOAM 14 integrates
+#     the chemistry as 13's chemistryModel with the ode solver. seulex at
+#     absTol 1e-16, relTol 1e-10: at the seulex run's tolerances OpenFOAM 14
+#     and 13 themselves differ by 1e-3 in OH after 3 steps (their step
+#     choices); converged, Vela and OpenFOAM 14 agree to 4e-7.
+#   ltsdac: the DAC run with local time stepping (localEuler, smoothed
+#     rDeltaT), decomposed on 2 processes, 3 steps, against OpenFOAM 13's
+#     decomposed run (reconstructed), to 5e-4 (the radicals move with
+#     seulex's step choices, as in the seulex run): every process solves the
+#     species active on any process (OpenFOAM's syncSpeciesActive) and the
+#     time scale is smoothed across the processor patch.
+#   seulex14: the seulex run as an OpenFOAM 14 case (banner Version 14), whose
+#     chemistryProperties has no chemistryType or `chemistry` switch and an
+#     `ode` dictionary, against stored OpenFOAM 14 results. OpenFOAM 14 keeps
+#     OpenFOAM 13's chemistryModel but changed seulex's Jacobian-reuse test
+#     and error memory (max(1, dy1), max(4 err, 1)) and dropped the rootSmall
+#     floor on Kc in the reverse rates.
+# Must-fail controls: the seulex run without the reaction-level Thigh, and
+# the seulex14 run with OpenFOAM 13's banner and forms against the OpenFOAM
+# 14 results.
 #
-# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
+# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference
+# (ONLY=<run> rewrites one run: of14 and greymean14 with OpenFOAM 14
+# sourced).
 #
 # Usage: tests/io/foundation_chemistry13_validation.sh <build-dir> [work-dir]
 
@@ -48,7 +85,7 @@ FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_CHEMISTRY13_TOL:-1e-9}
 ODE_TOL=${VELA_CHEMISTRY13_ODE_TOL:-1e-4}
 NAMES="U p T H2 O2 H O OH HO2 H2O H2O2"
-namesOf() { if [ "$1" = radiation ]; then echo "$NAMES G"; else echo "$NAMES"; fi; }
+namesOf() { if [[ "$1" = radiation || "$1" = grey* ]]; then echo "$NAMES G"; else echo "$NAMES"; fi; }
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 header() {
@@ -85,7 +122,14 @@ boundary
 );
 EOF
     } > "$c/system/blockMeshDict"
-    { header dictionary controlDict
+    { if [ "${solver%14}" != "$solver" ]; then
+          printf '/*--------------------------------*- C++ -*----------------------------------*\\\n'
+          printf '  =========                 |\n  \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox\n'
+          printf '   \\\\    /   O peration     | Website:  https://openfoam.org\n'
+          printf '    \\\\  /    A nd           | Version:  %s\n' "${BANNER:-14}"
+          printf '     \\\\/     M anipulation  |\n\\*---------------------------------------------------------------------------*/\n'
+      fi
+      header dictionary controlDict
       cat <<EOF
 solver multicomponentFluid;
 startFrom startTime; startTime 0; stopAt endTime; endTime $end; deltaT 1e-06;
@@ -94,6 +138,23 @@ writeFormat ascii; writePrecision 17; writeCompression off;
 timeFormat general; timePrecision 6; runTimeModifiable false; adjustTimeStep no;
 EOF
     } > "$c/system/controlDict"
+    if [[ "${6:-}" = of14* ]]; then
+        # The banner OpenFOAM 14 writes: Vela reads the case as OpenFOAM 14's.
+        { printf '/*---------------------------------------------------------------------------*\\\n'
+          printf '  =========                 |\n'
+          printf '  \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox\n'
+          printf '   \\\\    /   O peration     | Website:  https://openfoam.org\n'
+          printf '    \\\\  /    A nd           | Version:  14\n'
+          printf '     \\\\/     M anipulation  |\n'
+          printf '\\*---------------------------------------------------------------------------*/\n'
+          cat "$c/system/controlDict"; } > "$c/system/controlDict.tmp"
+        mv "$c/system/controlDict.tmp" "$c/system/controlDict"
+    elif [ "${6:-}" = lts ]; then
+        sed -i 's/deltaT 1e-06;/deltaT 1;/' "$c/system/controlDict"
+        { header dictionary decomposeParDict
+          printf 'numberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); }\n'
+        } > "$c/system/decomposeParDict"
+    fi
     { header dictionary fvSchemes
       cat <<'EOF'
 ddtSchemes { default Euler; }
@@ -111,6 +172,7 @@ interpolationSchemes { default linear; }
 snGradSchemes { default orthogonal; }
 EOF
     } > "$c/system/fvSchemes"
+    [ "${6:-}" = lts ] && sed -i 's/^ddtSchemes { default Euler; }/ddtSchemes { default localEuler; }/' "$c/system/fvSchemes"
     { header dictionary fvSolution
       cat <<'EOF'
 solvers
@@ -122,6 +184,7 @@ solvers
 PIMPLE { momentumPredictor yes; nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }
 EOF
     } > "$c/system/fvSolution"
+    [ "${6:-}" = lts ] && sed -i 's/nNonOrthogonalCorrectors 0; }/nNonOrthogonalCorrectors 0;\n    maxCo 0.005; maxDeltaT 1e-5; rDeltaTSmoothingCoeff 0.02; rDeltaTDampingCoeff 0.5;\n    alphaTemp 0.05; alphaY 0.05; Yref { O2 0.1; H2 0.1; } }/' "$c/system/fvSolution"
     { header dictionary physicalProperties
       cat <<'EOF'
 thermoType
@@ -141,7 +204,15 @@ EOF
         cp "$DATA/reactions" "$c/constant/reactions"
     fi
     { header dictionary chemistryProperties
-      if [ "${solver#ode}" != "$solver" ]; then
+      if [ "$solver" = ode14 ]; then
+          # OpenFOAM 14: no chemistryType, the ODE solver in `ode` (the of14
+          # run at tight tolerances, seulex14 at the seulex run's).
+          if [ "${6:-}" = of14 ]; then
+              printf 'initialChemicalTimeStep 1e-08;\node { solver seulex; absTol 1e-16; relTol 1e-10; }\n'
+          else
+              printf 'initialChemicalTimeStep 1e-08;\node { solver seulex; absTol 1e-12; relTol 1e-6; }\n'
+          fi
+      elif [ "${solver#ode}" != "$solver" ]; then
           printf 'chemistryType { solver ode; }\nchemistry on;\ninitialChemicalTimeStep 1e-08;\n'
           printf 'odeCoeffs { solver seulex; absTol 1e-12; relTol 1e-6; }\n'
           case $solver in
@@ -186,11 +257,18 @@ EOF
         sed -i 's/^    div(phi,K) Gauss linear;/&\n    div(phi,k) Gauss upwind;\n    div(phi,epsilon) Gauss upwind;/' \
             "$c/system/fvSchemes"
         sed -i 's/"(U|h|Yi)(Final)?"/"(U|h|Yi|k|epsilon)(Final)?"/' "$c/system/fvSolution"
+    elif [[ "${6:-}" = of14* ]]; then
+        { header dictionary reactionProperties; echo 'reactionModel laminar;'; } > "$c/constant/reactionProperties"
+        { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
     else
-        { header dictionary combustionProperties; echo 'combustionModel laminar;'; } > "$c/constant/combustionProperties"
+        if [ "$solver" = ode14 ]; then
+            { header dictionary reactionProperties; echo 'reactionModel laminar;'; } > "$c/constant/reactionProperties"
+        else
+            { header dictionary combustionProperties; echo 'combustionModel laminar;'; } > "$c/constant/combustionProperties"
+        fi
         { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
     fi
-    if [ "${6:-}" = radiation ]; then
+    if [[ "${6:-}" = radiation || "${6:-}" = of14greymean ]]; then
         # P1 radiation through OpenFOAM 13's radiation fvModel (a case
         # without the fvModel does not radiate, whatever radiationProperties
         # says).
@@ -204,6 +282,19 @@ EOF
           echo 'scatterModel none;'
           echo 'sootModel none;'
         } > "$c/constant/radiationProperties"
+        if [[ "${6:-}" = of14greymean ]]; then
+            local absorber='Tcommon 1000; invTemp true; Tlow 200; Thigh 2500;'
+            { header dictionary radiationProperties
+              echo "radiationModel P1; solverFreq 1; absorptionEmissionModel greyMean;"
+              echo greyMean
+              echo '{'
+              echo '    lookUpTableFileName none; EhrrCoeff 1;'
+              echo "    H2O { $absorber loTcoeffs (0.3 10 0 0 0 0); hiTcoeffs (-0.23093 -1.1239e3 9.4153e6 -2.99885e9 0.51382e12 -1.868e10); }"
+              echo "    H2 { $absorber loTcoeffs (0.2 0 0 0 0 0); hiTcoeffs (0.4 100 0 0 0 0); }"
+              echo '}'
+              echo 'scatterModel none; sootModel none;'
+            } > "$c/constant/radiationProperties"
+        fi
         local g='type MarshakRadiation; T T; emissivityMode lookup; emissivity uniform 1; value uniform 0;'
         scalarField "$c" G 0 "$g" "$g" "$g" '[1 0 -3 0 0 0 0]'
         sed -i 's/^    "p(Final)?".*/&\n    "G(Final)?" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }/' \
@@ -215,6 +306,15 @@ EOF
     species "$c" Ydefault 0 0 0
     scalarField "$c" T 1200 'type fixedValue; value uniform 300;' 'type fixedValue; value uniform 300;' \
         'type inletOutlet; inletValue uniform 300; value uniform 300;' '[0 0 0 1 0 0 0]'
+    if [ "${6:-}" = half ]; then
+        # Only the left half (cells i < 15 of the 30 x 10) starts hot, so the
+        # reduction activates species there only at first.
+        local list
+        list=$(awk 'BEGIN { for (c = 0; c < 300; ++c) print (c % 30 < 15 ? 1200 : 300) }')
+        awk -v l="$list" '/^internalField/ { n = split(l, v, "\n"); printf "internalField nonuniform List<scalar> %d\n(\n", n;
+            for (i = 1; i <= n; ++i) print v[i]; print ");"; next } { print }' "$c/0/T" > "$c/0/T.half"
+        mv "$c/0/T.half" "$c/0/T"
+    fi
     scalarField "$c" p 1e5 'type zeroGradient;' 'type zeroGradient;' \
         'type totalPressure; p0 uniform 1e5;' '[1 -1 -2 0 0 0 0]'
     { header volVectorField U
@@ -226,22 +326,45 @@ EOF
     } > "$c/0/U"
 }
 
-RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20 dac:ode-dac:2e-05:20 tdac:ode-tdac:2e-05:20 edc:EulerImplicit:3e-06:3:edc radiation:EulerImplicit:3e-06:3:radiation"
+RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20 dac:ode-dac:2e-05:20 tdac:ode-tdac:2e-05:20 edc:EulerImplicit:3e-06:3:edc radiation:EulerImplicit:3e-06:3:radiation dachalf:ode-dac:2e-05:20:half of14:ode14:3e-06:3:of14 greymean14:ode14:3e-06:3:of14greymean ltsdac:ode-dac:3:3:lts seulex14:ode14:2e-05:20"
 
+# MAKE_REFERENCE=1 with OpenFOAM 13 sourced writes the runs other than
+# seulex14; with OpenFOAM 14 sourced and REF_RUNS=seulex14:ode14:2e-05:20,
+# that run.
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    for run in $RUNS; do
+    for run in ${REF_RUNS:-${RUNS% seulex14:*}}; do
         IFS=: read -r name solver end steps mode <<< "$run"
+        # MAKE_ONLY=<name>: rewrite that run's reference only.
+        [ -n "${MAKE_ONLY:-}" ] && [ "$MAKE_ONLY" != "$name" ] && continue
+        [ -n "${ONLY:-}" ] && [ "$ONLY" != "$name" ] && continue
         rm -rf "${DATA:?}/$name"; mkdir -p "$DATA/$name"
         setUp "$WORK/ref-$name" "$solver" "$end" "$steps" "" "$mode"
-        (cd "$WORK/ref-$name" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
-            { echo "OpenFOAM failed"; exit 1; }
+        if [ "$mode" = lts ]; then
+            (cd "$WORK/ref-$name" && blockMesh > log.blockMesh 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+                mpirun -np 2 foamRun -parallel > log.foamRun 2>&1 && reconstructPar > log.reconstructPar 2>&1) ||
+                { echo "OpenFOAM failed"; exit 1; }
+        else
+            (cd "$WORK/ref-$name" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+                { echo "OpenFOAM failed"; exit 1; }
+        fi
         for f in $(namesOf "$name"); do gzip -9 -n -c "$WORK/ref-$name/$end/$f" > "$DATA/$name/$f.gz"; done
     done
     echo "reference written to $DATA ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
 
-runVela() {  # dir
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+runVela() {  # dir [lts]
+    if [ "${2:-}" = lts ]; then
+        (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+            OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -strict -parallel > log.vela 2>&1 &&
+            "$BUILD/vela" reconstructPar > log.reconstructPar 2>&1) ||
+            { tail -n 20 "$1"/log.*; exit 1; }
+        return
+    fi
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && OMP_NUM_THREADS=1 "$BUILD/vela" -strict > log.vela 2>&1) ||
         { tail -n 20 "$1"/log.*; exit 1; }
 }
@@ -258,45 +381,11 @@ for run in $RUNS; do
     IFS=: read -r name solver end steps mode <<< "$run"
     r=$(reference "$name" "$end")
     setUp "$WORK/$name" "$solver" "$end" "$steps" "" "$mode"
-    runVela "$WORK/$name"
-    if [ "$name" = tdac ]; then
-        # ISAT's results move with the tree's history, which differs from
-        # OpenFOAM 13's (VelaCFD's own ISAT): the tabulation's error against
-        # the untabulated seulex run must be no larger than OpenFOAM 13's.
-        if python3 - "$WORK/$name/$end" "$r" "$(reference seulex 2e-05)" $NAMES <<'PY'
-import gzip, re, sys
-def field(d, f):
-    s = open(f"{d}/{f}").read()
-    i = s.index("internalField")
-    m = re.match(r"internalField\s+uniform\s+(\S+);", s[i:])
-    if m:
-        return None
-    j = s.index("(", s.index("\n", i))
-    return [float(x) for x in s[j + 1:s.index(")", j)].split()]
-vela, of13, exact = sys.argv[1:4]
-ok = True
-for f in sys.argv[4:]:
-    if f == "U":
-        continue
-    a, b, e = field(vela, f), field(of13, f), field(exact, f)
-    if a is None:
-        continue
-    scale = max(abs(x) for x in e) or 1
-    ev = max(abs(x - y) for x, y in zip(a, e)) / scale
-    eo = max(abs(x - y) for x, y in zip(b, e)) / scale
-    bad = ev > 2 * eo + 1e-9
-    ok &= not bad
-    print(f"  {f}: tabulation error VelaCFD {ev:.3e}, OpenFOAM 13 {eo:.3e}{'  FAILED' if bad else ''}")
-sys.exit(0 if ok else 1)
-PY
-        then
-            echo "PASS $name"
-        else
-            echo "FAIL $name"; fail=1
-        fi
-        continue
-    fi
+    runVela "$WORK/$name" "$mode"
     tol=$TOL; [ "${solver#ode}" != "$solver" ] && tol=$ODE_TOL
+    [ "$name" = greymean14 ] && tol=1e-6
+    # (seulex's order and step choices: OH moves by 1.2e-4 of its peak)
+    [ "$name" = ltsdac ] && tol=${VELA_CHEMISTRY13_LTS_TOL:-5e-4}
     # shellcheck disable=SC2086
     if python3 "$FIELDS" "$WORK/$name/$end" "$r" "$tol" $(namesOf "$name"); then
         echo "PASS $name"
@@ -304,6 +393,28 @@ PY
         echo "FAIL $name"; fail=1
     fi
 done
+
+mkdir -p "$WORK/none"
+if ! command -v "${MPIRUN%% *}" > /dev/null 2>&1 ||
+    "$BUILD/vela" -parallel -case "$WORK/none" 2>&1 | grep -q "unsupported \[parallel\]"; then
+    echo "SKIP dachalf on 2 processors (no mpirun or no MPI build)"
+else
+    c="$WORK/dachalf-parallel"
+    r=$(reference dachalf 2e-05)
+    setUp "$c" ode-dac 2e-05 20 "" half
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); }\n' \
+        > "$c/system/decomposeParDict"
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        OMP_NUM_THREADS=1 timeout 600 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+        "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+        { tail -n 20 "$c"/log.*; echo "FAIL dachalf on 2 processors"; exit 1; }
+    # shellcheck disable=SC2086
+    if python3 "$FIELDS" "$c/2e-05" "$r" "$ODE_TOL" $NAMES; then
+        echo "PASS dachalf on 2 processors"
+    else
+        echo "FAIL dachalf on 2 processors"; fail=1
+    fi
+fi
 
 r=$(reference seulex 2e-05)
 setUp "$WORK/control" ode 2e-05 20 noThigh
@@ -314,6 +425,25 @@ if python3 "$FIELDS" "$WORK/control/2e-05" "$r" "$ODE_TOL" $NAMES > "$WORK/contr
     echo "must-fail control PASSED: the comparison cannot see the reaction temperature limits"; fail=1
 else
     echo "PASS must-fail control (no reaction-level Thigh)"
+fi
+
+# OpenFOAM 14 forms: the same case read as OpenFOAM 13 (banner 13, with
+# chemistryType and odeCoeffs) must not match OpenFOAM 14's results.
+r=$(reference seulex14 2e-05)
+BANNER=13 setUp "$WORK/control14" ode14 2e-05 20
+sed -i 's/^initialChemicalTimeStep.*/chemistryType { solver ode; }\nchemistry on;\ninitialChemicalTimeStep 1e-08;/; s/^ode {/odeCoeffs {/' \
+    "$WORK/control14/constant/chemistryProperties"
+sed 's/reactionProperties/combustionProperties/; s/^reactionModel/combustionModel/' "$WORK/control14/constant/reactionProperties" \
+    > "$WORK/control14/constant/combustionProperties"
+rm -f "$WORK/control14/constant/reactionProperties"
+grep -q "Version:  13" "$WORK/control14/system/controlDict" || { echo "control14 edit failed"; exit 1; }
+runVela "$WORK/control14"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/control14/2e-05" "$r" "$ODE_TOL" $NAMES > "$WORK/control14/compare.log" 2>&1; then
+    cat "$WORK/control14/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see OpenFOAM 14's seulex and Kc forms"; fail=1
+else
+    echo "PASS must-fail control (seulex14 run with OpenFOAM 13's forms)"
 fi
 
 [ "$fail" = 0 ] && echo "== foundation chemistry (OpenFOAM 13 chemistryModel) validation: PASS" ||

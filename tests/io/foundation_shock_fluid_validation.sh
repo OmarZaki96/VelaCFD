@@ -21,16 +21,24 @@
 #            Foam::constant::thermodynamic::RR, $variables of its
 #            dictionary in the code, lookupObject of wallShearStress)
 #            writing Cf, 4 steps.
+#   loose    the viscous case with two outer correctors and unconverged
+#            smoothSolver solves (maxIter 4; relTol 0.1, <field>Final
+#            relTol 0): OpenFOAM 13 selects the Final controls on the last
+#            corrector and solves its one U and e equations from the fields
+#            at the start of the corrector, 4 steps.
 #   moving   a laminar gas in an axisymmetric wedge pushed by a piston wall
 #            (velocityComponentLaplacian mover; OpenFOAM 13 keeps a moving
 #            wall's values on a move, relaxes UEqn and EEqn at factor 1 and
 #            sizes the time step from the fluxes before the move), with the
 #            meshToMesh topology changer swapping to a finer mesh
 #            (constant/meshes/1e-07) after 12 steps, 25 steps.
+#   movingStep the same with writes every 7e-8 s to 2.1e-7 s, so the time
+#            step changes at the swap (the rebuilt solver keeps the step's
+#            time step).
 # All start with fields that change at the first step, where OpenFOAM 13
 # creates the old time of K lazily (K_0 = the new K).
 # Must-fail controls: top T 1.25853 -> 1.26 (oblique), As 1.458e-6 ->
-# 1.5e-6 (viscous, lts, albada), piston speed 100 -> 101 (moving).
+# 1.5e-6 (viscous, lts, albada, loose), piston speed 100 -> 101 (moving, movingStep).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -50,7 +58,7 @@ TOL=${VELA_SHOCK_FLUID_TOL:-1e-9}
 # moving: the piston's compression waves grow round-off (1e-13 at step 3)
 # through the limiters to 3e-9 by the end.
 TOL_MOVING=${VELA_SHOCK_FLUID_TOL_MOVING:-1e-8}
-CASES=${VELA_SHOCK_FLUID_CASES:-oblique viscous lts albada moving}
+CASES=${VELA_SHOCK_FLUID_CASES:-oblique viscous lts albada loose moving movingStep facelim}
 NAMES="U p T rho"
 names() { if [ "$1" = albada ]; then echo "$NAMES Cf"; else echo "$NAMES"; fi; }
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
@@ -106,16 +114,16 @@ mfield() {  # file class dims internal piston outlet top bottom
     } > "$1"
 }
 
-setUpMoving() {  # dir piston-speed
-    local c=$1 up=$2
+setUpMoving() {  # dir piston-speed [end write-interval]
+    local c=$1 up=$2 end=${3:-2e-07} wi=${4:-2e-07}
     wedgeMesh "$c/system/blockMeshDict" 0 20
     mkdir -p "$c/system/meshes/1e-07"
     wedgeMesh "$c/system/meshes/1e-07/blockMeshDict" 1e-05 24
     { header dictionary controlDict
       cat <<EOF2
 solver shockFluid;
-startFrom startTime; startTime 0; stopAt endTime; endTime 2e-07; deltaT 1e-08;
-writeControl adjustableRunTime; writeInterval 2e-07; purgeWrite 0;
+startFrom startTime; startTime 0; stopAt endTime; endTime $end; deltaT 1e-08;
+writeControl adjustableRunTime; writeInterval $wi; purgeWrite 0;
 writeFormat ascii; writePrecision 17; writeCompression off;
 timeFormat general; timePrecision 8; runTimeModifiable false; adjustTimeStep yes; maxCo 0.2;
 EOF2
@@ -219,12 +227,26 @@ EOF2
     } > "$1/system/functions"
 }
 
+solverControls() {  # case
+    if [ "$1" = loose ]; then
+        printf '    "(U|e)" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-300; relTol 0.1; maxIter 4; }\n'
+        printf '    "(U|e)Final" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-300; relTol 0; maxIter 4; }\n'
+    else
+        printf '    "U.*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }\n'
+        printf '    "e.*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }\n'
+    fi
+}
+
 setUp() {  # dir case control
     local c=$1 k=$2 ctl=$3
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
-    local L H nx ny dt end adjust nOuter bottom ddt=Euler pimple="" rec=vanLeer
+    local L H nx ny dt end adjust nOuter bottom ddt=Euler pimple="" rec=vanLeer grad="default Gauss linear;"
     if [ "$k" = moving ]; then
         setUpMoving "$c" "${ctl:-100}"
+        return
+    fi
+    if [ "$k" = movingStep ]; then
+        setUpMoving "$c" "${ctl:-100}" 2.1e-07 7e-08
         return
     fi
     if [ "$k" = oblique ]; then
@@ -236,7 +258,9 @@ setUp() {  # dir case control
     else
         L=1e-3; H=5e-4; nx=30; ny=15; dt=1e-9; end=4e-9; adjust="adjustTimeStep no;"; nOuter=1
         bottom="wall"
+        [ "$k" != loose ] || nOuter=2
         [ "$k" != albada ] || { rec=vanAlbada; codedFunctions "$c"; }
+        [ "$k" != facelim ] || grad="default Gauss linear; grad(rho) faceLimited Gauss linear 1;"
     fi
     { header dictionary blockMeshDict
       cat <<EOF2
@@ -266,7 +290,7 @@ EOF2
       cat <<EOF2
 fluxScheme Kurganov;
 ddtSchemes { default $ddt; }
-gradSchemes { default Gauss linear; }
+gradSchemes { $grad }
 divSchemes { default none; }
 laplacianSchemes { default Gauss linear corrected; }
 interpolationSchemes { default linear; reconstruct(rho) $rec; reconstruct(U) ${rec}V; reconstruct(T) $rec; }
@@ -278,8 +302,7 @@ EOF2
 solvers
 {
     "(rho|rhoU|rhoE).*" { solver diagonal; }
-    "U.*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
-    "e.*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
+$(solverControls "$k")
 }
 PIMPLE { nOuterCorrectors $nOuter; $pimple }
 EOF2
@@ -356,7 +379,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         echo "$e" > "$REF/$k/time"
         for f in $(names "$k"); do gzip -9 -n -c "$WORK/ref-$k/$e/$f" > "$REF/$k/$f.gz"; done
         gzip -9 -n -c "$WORK/ref-$k/constant/polyMesh/points" > "$REF/$k/points.gz"
-        [ "$k" != moving ] || gzip -9 -n -c "$WORK/ref-$k/constant/meshes/1e-07/polyMesh/points" > "$REF/$k/points-1e-07.gz"
+        [ "${k#moving}" = "$k" ] || gzip -9 -n -c "$WORK/ref-$k/constant/meshes/1e-07/polyMesh/points" > "$REF/$k/points-1e-07.gz"
     done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
@@ -365,7 +388,7 @@ fi
 runVela() {  # dir case
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
         gunzip -c "$REF/$2/points.gz" > constant/polyMesh/points && meshes "$BUILD/vela" blockMesh &&
-        { [ "$2" != moving ] || gunzip -c "$REF/$2/points-1e-07.gz" > constant/meshes/1e-07/polyMesh/points; } &&
+        { [ "${2#moving}" = "$2" ] || gunzip -c "$REF/$2/points-1e-07.gz" > constant/meshes/1e-07/polyMesh/points; } &&
         "$BUILD/vela" -strict > log.vela 2>&1) ||
         { tail -n 20 "$1"/log.*; exit 1; }
 }
@@ -381,14 +404,14 @@ for k in $CASES; do
     [ "$(lastTime "$WORK/case-$k")" = "$e" ] || { echo "FAIL $k: last time $(lastTime "$WORK/case-$k"), OpenFOAM 13 $e"; fail=1; continue; }
     # shellcheck disable=SC2086
     tol=$TOL
-    [ "$k" != moving ] || tol=$TOL_MOVING
+    [ "${k#moving}" = "$k" ] || tol=$TOL_MOVING
     # shellcheck disable=SC2086
     if python3 "$FIELDS" "$WORK/case-$k/$e" "$r" "$tol" $(names "$k"); then
         echo "PASS $k"
     else
         echo "FAIL $k"; fail=1
     fi
-    case $k in oblique) ctl=1.26 ;; viscous | albada) ctl=1.5e-06 ;; *) ctl=101 ;; esac
+    case $k in oblique) ctl=1.26 ;; viscous | albada | loose | facelim) ctl=1.5e-06 ;; *) ctl=101 ;; esac
     setUp "$WORK/control-$k" "$k" "$ctl"
     runVela "$WORK/control-$k" "$k"
     # shellcheck disable=SC2086

@@ -28,6 +28,9 @@ struct TopoContext {
     // they are not geometry->cellCentres: OpenFOAM v2412 moves them with a
     // source's solidBodyMotionFunction (fvOptions selectionMode geometric).
     const std::vector<Vec3>* cellCentres = nullptr;
+    // The case directory's name (OpenFOAM's default surfaceName of
+    // searchableSurfaceToCell, shown in its log line).
+    std::string caseName;
 };
 
 // Kind of set a source type adds to; throws an UnsupportedError naming the
@@ -59,9 +62,11 @@ std::string esi2412Message(std::string line);
 // orientation. `warnings` receives OpenFOAM's warnings (setsToFaceZone
 // faces whose orientation the cell set leaves undetermined).
 bool isZoneSource(const std::string& type);
+// `order` (setsToFaceZone): the faces in the order the source walks them.
 std::string applyZoneSource(const std::string& type, const io::Dictionary& dict, const TopoContext& ctx, SetKind kind,
                             bool subtract, const std::vector<char>& current, std::vector<char>& selected,
-                            std::vector<char>& flip, std::vector<std::string>* warnings = nullptr);
+                            std::vector<char>& flip, std::vector<std::string>* warnings = nullptr,
+                            std::vector<label>* order = nullptr);
 
 // OpenFOAM's short number format (6 significant digits) for log lines.
 std::string formatNumber(double v);

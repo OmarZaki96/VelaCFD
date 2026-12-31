@@ -1,0 +1,1 @@
+- Decomposed OpenFOAM 13/14 VoF runs: the MULES limiter on processor faces now takes each side's own limiter (chosen by that side's own correction flux) and keeps the smaller, as OpenFOAM does. It differed where the two sides' high-order fluxes disagree (processor values not yet evaluated), e.g. on the processor cuts of the OpenFOAM 14 mixerVessel.

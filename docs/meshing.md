@@ -8,6 +8,10 @@ on their meshes.
 
 ## Poly-hexcore mesher
 
+Settings by kind of geometry, a starter dictionary and the measured
+accuracy: [poly-hexcore-guide.md](poly-hexcore-guide.md). This section is
+the full reference.
+
 Status: experimental. Stages 1 to 3 and a first layer stage run on the host
 (`vela polyHexcoreMesh`, dictionary `system/polyHexcoreMeshDict`); quality
 fixes and the GPU paths are still to come. What is implemented:
@@ -65,22 +69,40 @@ stretched back; layer thicknesses are then relative to the cell's extent
 along the wall normal), `locationInMesh`, surfaces `{ type triSurfaceMesh;
 file <name>; regions { <region> { name <patch>; } } }` as in
 snappyHexMesh,
-`refinement { surfaces regions resolveFeatureAngle nCellsBetweenLevels }`
-(a region may add `gapLevel (n min max)` and `gapMode mixed|inside|outside`:
+`refinement { surfaces regions limits resolveFeatureAngle nCellsBetweenLevels surfaceMarking curvatureNeighbours }`
+(surfaceMarking `crossed`, the default: a surface refines the cubes it crosses; `centreLines`: also
+both cubes of every face whose centre-to-centre line it crosses, as snappyHexMesh, which the
+snappyHexMeshDict reader sets; a cube whose surface normals differ by more than
+resolveFeatureAngle goes to the surface's finest level, and with `curvatureNeighbours true`,
+which the reader also sets, so do two neighbouring cubes whose surface normals differ by
+that much, as snappyHexMesh's curvature test: a surface curving gently over a few cubes then
+gets its finest level too. On the propeller tutorial this puts the blades' inner half at
+level 5 as snappyHexMesh does, for 2% more cells)
+(a surface may add `curvatureLevel (n start max ignore)`, as snappyHexMesh:
+its cubes are refined until n of them span the surface's radius of
+curvature, up to level max, radii below a cube of level ignore not counted
+(-1: all) and points on sharp edges (past resolveFeatureAngle) left to the
+surface's level; `limits { <box> { mode inside|outside; level l; } }` holds
+the surface triangles inside, or outside, the box to level l;
+a region may add `gapLevel (n min max)` and `gapMode mixed|inside|outside`:
 cubes of level min up to max are split until a gap between facing walls
 holds n cubes, measured from the surface across to the facing one as
 snappyHexMesh's small-gap refinement; a max above 12 means 12;
 `thinRefinement { levels 2; minLostFraction 0.1; }` refines where the cut lost surface, below;
 `edgeRefinement { levels 1; angle 30; }` refines the cubes where a wall face came out turned more than
-`angle` from the surface under it, a sharp edge cut across, and redoes the cut, `levels` times),
-and `cutCells` (true), `snapFraction` (0.3), `minVolumeFraction` (0.2),
+`angle` from the surface under it, a sharp edge cut across, and redoes the cut, `levels` times;
+`skewRefinement { levels 4; }` refines the cubes next to cells left with a skewed face (checkMesh's
+skewness above 4, mostly parts smaller than the cubes) and redoes the cut, up to `levels` times;
+off by default, and the mesher prints a note naming it when the finished mesh has such faces),
+and `cutCells` (true), `collapseSkewedEdges` (true: faces left skewed have their short edges collapsed
+where no face around gets more skewed or non-orthogonal; box sides and zone surfaces keep their points), `snapFraction` (0.3), `minVolumeFraction` (0.2),
 `crossingClamp` (0.02), `sheetEdgeExtension` (0.5) at the top level; `addLayers` (false),
 `layers { <surface, patch or quoted patch regex> { nSurfaceLayers n; } }` (one n for all) and
 `layerControls { layerMethod surface; expansionRatio 1.2;
 finalLayerThickness 0.3; minThickness 0.05; nSmoothThickness 10;
 maxEdgeFraction 0.5; maxNonOrtho 70; maxVolumeRatio 1000; minFaceWeight 0;
 mixedFaceLayers 0; featureAngle 60; convexFeatureAngle 60; maxGapFraction 0.4;
-nSmoothNormals 3; maxSlope 0.25; slidePatches (); }` (featureAngle to maxSlope: the offset surface;
+nSmoothNormals 3; maxSlope 0.25; mitreEdges false; mitreAngle 30; slidePatches (); }` (featureAngle to mitreAngle: the offset surface; mitreEdges: below, with convexFeatureAngle 120 and sharpEdgeAngle 45 unless set;
 slidePatches: box sides that layers slide along, for meshes one cell thick). The
 Inputs section below is the full design.
 
@@ -153,9 +175,21 @@ two patches meet, are kept in the cut. Where such an edge crosses a cube
 face, the face's chord between the two crossings is bent through the
 point where the edge crosses, on both cubes of the face; the wall in the
 cube is then split along the edge into one face on each side, where the
-cell stays convex across it (around a convex solid corner the fluid cell
-is reflex, and a split there inverts face pyramids, so the wall stays one
-face). A lattice point snapped onto the surface beside a sharp corner,
+cell stays convex across it. Around a convex solid corner (a box's
+vertical edge inside a cube) the fluid cell is reflex there, and one
+cell with a wall bent across the edge acts as a chamfer up to a cube
+wide; instead, where the edge crosses two opposite faces of the cube, the
+runs on both faces are split from the edge's point to the face's corner
+opposite the solid one (both cubes of each face split it the same way),
+and the cube becomes two convex cells, each with a flat wall, joined by
+the quad between the edge and that cube edge. A cube split this way next
+to a cell that ends up with a skewed face (a thin half merged into a long
+cell) is left whole on a retry. On a 28 m box at 16 cubes across, this
+took the drag's spread over four positions on the lattice from ±4% to
+±0.9% (48.1-49.0 kN, snappyHexMesh 48.1-48.4 kN), one level finer from
+46.5 to 49.6 kN (snappyHexMesh 49.4), and windAroundBuildings from 856k
+to 886k N (snappyHexMesh 893k). It is on wherever sharp edges
+are (`sharpEdgeAngle` > 0, the default without surface layers or with mitred corners). A lattice point snapped onto the surface beside a sharp corner,
 whose crossings lie on two faces of the corner (a box's roof and side),
 moves onto the corner itself rather than to the mean of the crossings,
 which lies on neither and tilted the walls next to it across the corner.
@@ -315,11 +349,12 @@ parts removed snappyHexMesh's mesh gives Cd 0.494 instead of 0.414). Now
 10.9 m² are kept and Cd drops to 0.427, with 3 prism layers or without
 (snappyHexMesh 0.414, 3% lower), and 0.422 with the edge extension. One
 level finer (surface level (6 7)) poly-hexcore gives 0.404 and
-snappyHexMesh 0.413: snappyHexMesh is mesh-converged at the tutorial's
-levels and poly-hexcore is not yet. The front fairing carries about 3 N
+snappyHexMesh 0.413: without wall layers snappyHexMesh is mesh-converged
+at the tutorial's levels and poly-hexcore is not. With 3 wall layers
+poly-hexcore comes within 1% at the tutorial's levels (below). The front fairing carries about 3 N
 more pressure drag than on snappyHexMesh's mesh at both levels, with or
-without the extension; that difference is not explained yet. In practice,
-give poly-hexcore one surface level more than a snappyHexMesh mesh of the
+without the extension; that difference is not explained. In practice,
+add wall layers, or give poly-hexcore one surface level more than a snappyHexMesh mesh of the
 same body to reach the same accuracy (it meshes much faster: 140 s
 against 19 min at level (6 7) on motorBike); see "Matching
 snappyHexMesh's accuracy" below for the cheapest setting. A copy that is not exactly coincident
@@ -400,16 +435,25 @@ inlet 82% too large, now 3% short); a layers entry that matches no patch still s
 off sharp edges. Inlet discs closing thin-walled pipes are still up to 13%
 short at their rims.
 
-Known limits (11 of the 40 tutorials surveyed on 2026-12-24 fail a check):
+Known limits (11 of the 40 tutorials surveyed on 2026-12-24 fail a check;
+with `skewRefinement { levels 4; }` on every case, 32 of 42 pass instead
+of 29: both propeller cases and LES motorBike (23 skewed faces to none)
+pass, adjoint motorBike goes from 2 to 1, but simpleFoam's motorBike from
+2 to 3, and meshing takes up to 4x longer (LES motorBike 149 to 582 s),
+so it is off by default. On the 7 distinct tutorial surfaces of the
+robustness sweep that kept skewed faces, it clears all of them for
+0.01-0.7% more cells. Each round redoes the whole cut: on simpleFoam's
+motorBike a round costs about 16 s, of which the cut itself is 9 s, so
+recutting only the cubes near the skewed cells could save at most about
+half; two levels of refinement per round instead of one leave more
+skewed faces (BLADES 15 or 8, against none after 4 single rounds). With
+layers, the remaining skewed faces come from the layers themselves, which
+refining the cut does not touch):
 
-- **Skewed wall triangles** (motorBike variants 2-23 faces, mixerVesselAMI
-  2): tiny cut triangles whose every merge makes a concave cell. These
+- **Skewed wall triangles** (LES motorBike: 2 faces): tiny cut triangles whose every merge makes a concave cell. These
   are boundary faces under snappyHexMesh's own `maxBoundarySkewness 20`
   (worst 16, LES motorBike), and snappyHexMesh's LES motorBike mesh has
-  more of them (121 faces, worst 8.2, against 23 here).
-- **propeller** (8 faces at 4.9): slivers on the rotating zone's faces
-  near the caps whose two cells across the zone differ; a fix needs a
-  merge on one side of the zone only.
+  more of them (121 faces, worst 8.2, against 2 here).
 - **annularCombustorTurbine**: a rotational cyclic sector; its sides
   cannot stay matched on a cube lattice (and its cylindrical background
   would need over 1e9 cubes).
@@ -470,6 +514,22 @@ the time (building the cut cells and numbering them) still runs on one
 thread. `VELA_PHC_TIMING=1` prints each cut-cell stage's time and
 resident memory.
 
+Larger meshes, same machine, 4 threads, background cubes scaled down
+further (measured 2026-12-25):
+
+| poly-hexcore cells | time | peak memory |
+|---|---|---|
+| 3.79M | 108 s | 4.9 GB |
+| 6.01M | 188 s | 7.4 GB |
+| 8.99M | 258 s | 11.2 GB |
+
+Time grows about linearly (roughly 30 s per million cells on 4 threads)
+and memory at about 1.25 kB per cell, so 15 GB of RAM holds about 11M
+cells. The peak is in the layer stage, which holds the core mesh and the
+layered mesh at once; without layers the peak is the end of the cut-cell
+stage (6.1 GB at 6M cells). snappyHexMesh was not run above 2M cells: at
+1.89M it already took 25 minutes.
+
 ### Flow results against snappyHexMesh
 
 Each tutorial was run to its normal end (or longer, where its
@@ -480,7 +540,7 @@ poly-hexcore mesh with the same levels:
 | Tutorial | Compared | poly-hexcore against snappyHexMesh |
 |---|---|---|
 | motorBike (simpleFoam) | drag coefficient | +0.4% at the tutorial's levels (0.4172 against 0.4156) |
-| windAroundBuildings | building drag | -4.6%; -1.2% with `edgeRefinement { levels 2; }` (below) |
+| windAroundBuildings | building drag | -0.8% (was -4.6% before corner cubes were split; below) |
 | rotorDisk | rotor lift, drag | +1.0%, -0.9% |
 | turbineSiting | flow speed at the two turbines (1500 iterations) | -1.0%, -0.1% |
 | injectorPipe | tracer flow through 3 planes | within the planes' own sampling error (both meshes miss the exact 0.005 kg/s by up to 5%) |
@@ -497,16 +557,19 @@ layers on boxes, an inlet's area); the gate now checks what a case's
 - **Thin parts and plates** thinner than the local cells: cut cells lose
   their area (a warning names each patch more than 10% short). Refine
   there, use `thinRefinement`, or wrap the part.
-- **Sharp-edged bodies with steps smaller than the cells:** without
-  `edgeRefinement` the cut chamfers those edges (windAroundBuildings 4.6%
-  low; with it 1.2% low). With layers, as on motorBike, the tutorial's
+- **Sharp-edged bodies with steps smaller than the cells:** corner cubes
+  are split along the edge, but where a cube holds two edges (a ledge
+  narrower than a cube) the cut can still chamfer them; `edgeRefinement`
+  refines there (windAroundBuildings 0.8% low by default). With layers, as on motorBike, the tutorial's
   levels are enough without it.
 - **Sharp edges at coarse levels:** with layers on, sharp edges are
   rounded off and some area is lost at them.
 - **Rotational cyclic sectors** (annularCombustorTurbine) and **layers
   added to an existing mesh** (`castellatedMesh false`): not supported.
-- **Zones whose edges meet a wall at a rim** (mixerVesselAMI): a few
-  skewed faces remain.
+- **Rotating zones refined past the tutorial's levels** (propeller one
+  level finer): the zone's rim steps off the cylinder, and the rotating
+  flow can diverge. At the tutorial's levels the propeller meshes and runs,
+  but its thrust comes out about 8% below snappyHexMesh's.
 
 Otherwise poly-hexcore is the faster route, and the extra level it needs
 is still cheaper to mesh than snappyHexMesh's mesh.
@@ -541,7 +604,7 @@ converged drag, as snappyHexMesh does, provided the body has wall layers.
 Layers are what matter (without them the drag is 2.6% high), so check the
 `Layers:` line in the log: patches meshed as thin sheets (zero-thickness
 parts such as the fairing and windshield, a third of motorBike's wall)
-get no layers yet. Giving the body its finest level everywhere, (b b)
+get no layers. Giving the body its finest level everywhere, (b b)
 where snappyHexMesh has (a b), gains another 0.6% for 9% more cells.
 Keep nCellsBetweenLevels at 3: a thinner refined band (1) saves cells but
 loses accuracy, because the wake just off the body needs the fine cells
@@ -578,7 +641,8 @@ faces and refines their cubes:
 | Mesh | Cells | Fx (N) |
 |---|---|---|
 | poly-hexcore, surface (3 3) | 259k | 852k |
-| poly-hexcore, (3 3), `edgeRefinement { levels 1; }` | 264k | 875k |
+| poly-hexcore, (3 3), corner snapping and corner cubes split (default now) | 260k | 886k |
+| poly-hexcore, (3 3), `edgeRefinement { levels 1; }` (before corner splits) | 264k | 875k |
 | poly-hexcore, (3 3), `edgeRefinement { levels 2; }` | 274k | 883k |
 | poly-hexcore, (3 3), nCellsBetweenLevels 1 | 128k | 843k |
 
@@ -608,30 +672,63 @@ limit, takes the layers back there, and the case runs:
 layer coverage from 63% to 41% and moves Cd from 0.4172 to 0.4253. Set
 it when layers on a sharp-edged body make the solver diverge.
 
-A single sharp-edged body needs more cells than motorBike does. A 28 m
-cube in windAroundBuildings' domain (no layers, 400 iterations on 4 CPU
-threads, a box around it one level coarser than the surface; converged
-drag about 52 kN from snappyHexMesh's finest meshes):
+**Mitred corners, for layers on sharp-edged bodies.** With layers the
+core is cut against the offset surface, and by default that surface has
+no sharp edges: the layers taper to nothing at every sharp edge, or, with
+`convexFeatureAngle 120`, their columns bend round it into a 45-degree
+bevel. The cut then chamfers the building corners (only 2 cubes split
+along a corner on windAroundBuildings, against 1899 without layers), and
+layered meshes come out lower than unlayered ones. With
+`layerControls { convexFeatureAngle 120; mitreEdges true; }` and
+`sharpEdgeAngle 45;`, a point on a sharp edge or corner moves to the
+point one layer thickness from every face meeting there, so the offset
+surface keeps the edges; the cubes holding them are split as without
+layers, and the layer columns end on the real edges:
+
+| Mesh, 3 layers | Box Fx (kN), 4 lattice positions | windAroundBuildings Fx (N) |
+|---|---|---|
+| snappyHexMesh | 50.3-50.8 | 935k |
+| poly-hexcore, default layers | 45.7 (one position) | 881k, only with `minFaceWeight 0.05` |
+| poly-hexcore, `mitreEdges` | 48.4-51.0, mean 49.7 | 910k (OpenFOAM's simpleFoam on the same mesh: 910k) |
+
+windAroundBuildings with `mitreEdges` runs to the end without
+`minFaceWeight`, in Vela and in OpenFOAM. It stays off by default: on
+motorBike, whose thin fairings and rounded parts gain little from sharp
+offset edges, Cd moves from 0.4172 to 0.4189 (0.4212 with
+`sharpEdgeAngle 45` as well). snappyHexMesh's thicker layers
+(`finalLayerThickness 0.5`) made the box worse (mean 48.3 kN).
+`mitreAngle` (30 degrees) is the angle between two triangles' normals
+above which they count as different faces at a point; mitres longer than
+2.5 layer thicknesses (edges turning by more than about 130 degrees) keep
+the smoothed normal. `mitreFlatSpan n` (0: off) mitres only points where
+every face plane stays flat (within `mitreFlatAngle`, 5 degrees) out to n
+layer thicknesses, and keeps only those edges sharp in the cut (results in
+poly-hexcore-guide.md).
+
+A single sharp-edged body: a 28 m cube in windAroundBuildings' domain
+(no layers, 400 iterations on 4 CPU threads, a box around it one level
+coarser than the surface; converged drag about 52 kN from both meshers'
+finest meshes):
 
 | Mesh | Cells | Meshing + solve | Fx (kN) |
 |---|---|---|---|
 | snappyHexMesh, surface level 4 | 167k | 1.8 min | 49.4 |
 | snappyHexMesh, surface level 5 | 575k | 8.1 min | 51.7 |
 | snappyHexMesh, surface level 6 (box region 4) | 811k | 13 min | 51.9 |
-| poly-hexcore, surface level 4 | 238k | 2.6 min | 46.3 |
-| poly-hexcore, surface level 5 | 753k | 9.6 min | 49.6 |
-| ... and `edgeRefinement { levels 1; }` | 753k | 9.6 min | 50.8 |
-| poly-hexcore, surface level 6 (box region 4) | 1.17M | 17 min | 51.0 |
+| poly-hexcore, surface level 4 | 238k | 2.3 min | 49.6 |
+| poly-hexcore, surface level 5 | 753k | 9.4 min | 51.5 |
+| poly-hexcore, surface level 6 (box region 4) | 1.17M | 15.6 min | 51.6 |
 
-snappyHexMesh is within 1% at level 5; poly-hexcore is still 1.9% low
-at 1.17M cells. At the finest level its windward pressure is right (0.9%
-high); what is missing is suction on the back face (4.5% low), with small
-chamfers left at the edges: separation at the sharp edges. Keeping those
-edges sharp in the cut (tried, not kept) gained under 1% on the box and
-lost 2% on windAroundBuildings. For sharp-edged bluff bodies, refine one
-level more than snappyHexMesh would and try `edgeRefinement { levels 1;
-}`, which here gained 2-3.5% at levels 4 and 5 for under 1% more cells
-(but lost 3.7% at level 3, and two rounds did worse than one).
+With corner cubes split along the box's edges (above), poly-hexcore
+follows snappyHexMesh level for level: within 0.5% at every level here,
+and within 1% of the converged drag from level 5, like snappyHexMesh, for
+about 30% more cells and time at the same level. Before the split it was
+2-6% low at every level (46.3 kN at level 4, 51.0 at level 6) and
+depended on where the box sat on the lattice by ±4%. windAroundBuildings,
+default levels (3 3) and one finer (4 4): 886k and 884k N, against
+snappyHexMesh's 893k and 905k. `edgeRefinement` is no longer needed for
+single edges; it still helps where a ledge narrower than a cube puts two
+edges in one cube.
 
 ### Why cut cells rather than a tetrahedral gap
 
@@ -659,7 +756,8 @@ other meshers to polyhedra.
 ### Inputs
 
 `system/polyHexcoreMeshDict`, close to `snappyHexMeshDict` so cases convert
-easily:
+easily. Without one, the case's `snappyHexMeshDict` is translated on the
+fly (see the [user guide](poly-hexcore-guide.md#meshing-from-a-snappyhexmeshdict)):
 
 ```
 geometry          // triangulated surfaces (STL, OBJ, legacy VTK), searchable boxes

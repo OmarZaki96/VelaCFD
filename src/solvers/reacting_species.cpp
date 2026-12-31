@@ -89,7 +89,7 @@ void TwoPhaseEulerSolver::solveSpecies(bool finalIter) {
                 if (cn_) {
                     const std::string key = ph.alpha->name() + ",thermo:rho." + ph.name + "," + yn;
                     CnDdt0<scalar>& z = cnScalar("ddt0(" + key + ")", 0);
-                    st = cnStep("ddt(" + key + ")", z.start, z.index);
+                    st = cnStep("ddt(" + key + ")", z);
                     const scalar* y00 = ph.Y00[static_cast<std::size_t>(k)].use(Y.oldTime());
                     const scalar* a00 = ph.alpha00.use(ph.alpha0);
                     const scalar* r00 = ph.rho00.use(ph.rho0);
@@ -136,7 +136,7 @@ void TwoPhaseEulerSolver::solveSpecies(bool finalIter) {
                     }
                     const std::string key = "(residualAlpha*thermo:rho." + ph.name + ")," + yn;
                     CnDdt0<scalar>& z = cnScalar("ddt0(" + key + ")", 0);
-                    st = cnStep("ddt(" + key + ")", z.start, z.index);
+                    st = cnStep("ddt(" + key + ")", z);
                     const scalar* y00 = ph.Y00[static_cast<std::size_t>(k)].use(Y.oldTime());
                     if (st.evaluate)
                         euler::cnAdvanceProduct<scalar>(z.c, nc, st.rDtCoef0, st.oc, nullptr, arr.data(), y0, nullptr,

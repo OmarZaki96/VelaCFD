@@ -21,6 +21,9 @@ MoveDynamicMeshSolver::MoveDynamicMeshSolver(const std::string& caseDir, std::os
           s.passive = true;
           s.readU = false;
           s.movingMesh = true;
+          // OpenFOAM 13/14's movingMesh solver module applies the mover's
+          // meshToMesh topology changer too (the mesh swaps at its mesh times).
+          s.meshToMesh = true;
           s.engineMesh = u == Utility::moveEngineMesh;
           return s;
       }()) {
@@ -41,12 +44,18 @@ MoveDynamicMeshSolver::MoveDynamicMeshSolver(const std::string& caseDir, std::os
 }
 
 int MoveDynamicMeshSolver::run() {
-    startFunctionObjects();
-    while (time_->running()) {
-        time_->increment();
-        ctx_->registry().setTime(time_->value());
-        ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
-        log_ << "Time = " << time_->timeName() << "\n\n";
+    if (!resuming_) startFunctionObjects();
+    while (resuming_ || time_->running()) {
+        if (resuming_) {
+            // Rebuilt on the meshToMesh changer's new mesh: this time step goes on.
+            resuming_ = false;
+        } else {
+            time_->increment();
+            ctx_->registry().setTime(time_->value());
+            ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+            log_ << "Time = " << time_->timeName() << "\n\n";
+            if (changeMeshToMesh()) return 0;  // rebuilt on the new mesh
+        }
         mem::orderFreeBlocks();
         clearSolverRecords();
         // mesh.update() outside the PIMPLE loop: the motion solver's

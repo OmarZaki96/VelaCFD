@@ -13,8 +13,8 @@
 # added later (haloToCell, targetVolumeToCell, cellToFaceZone, ...).
 #
 # The faceZones file (and cellZones / pointZones) must be identical from its FoamFile line on; the sets
-# are compared with compare_topo_set.py (OpenFOAM writes them in hash
-# order); the log must match from "mesh not changed." to the last action.
+# are compared with compare_topo_set.py and then byte for byte (v2412
+# writes them in its hash-table order); the log must match from "mesh not changed." to the last action.
 # Must-fail control: the planes moved to z = 0.33 (and the first box of
 # "sources" widened) must FAIL.
 # MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
@@ -75,6 +75,15 @@ compare() {  # reference case, case dir -> 0 when zones, sets and log match
     for z in $ZONES; do [ -f "$ref/$z" ] && cp "$ref/$z" "$2/ref/$z"; done
     cp -r "$ref/sets" "$2/ref/sets"
     python3 "$HERE/compare_topo_set.py" "$2/ref" "$2/constant/polyMesh" > /dev/null || { echo "  sets differ"; r=1; }
+    # v2412 writes a set in its hash-table order: the files must be identical
+    # (zone sets, named in a zones file, are left to compare_topo_set.py).
+    local f
+    for f in "$ref"/sets/*; do
+        [ -f "$f" ] || continue
+        cat "$ref"/*Zones 2>/dev/null | grep -qE "^\(?$(basename "$f")$" && continue
+        cmp -s <(body < "$f") <(body < "$2/constant/polyMesh/sets/$(basename "$f")") ||
+            { echo "  set $(basename "$f") order differs"; r=1; }
+    done
     cmp -s "$ref/log.topoSet" <(actions < "$2/log.topoSet") || { echo "  log differs"; r=1; }
     return $r
 }

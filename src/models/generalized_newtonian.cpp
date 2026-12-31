@@ -78,7 +78,15 @@ void LaminarGeneralizedNewtonian::update() {
     gnNu_.updateGhosts();
 }
 
-void LaminarGeneralizedNewtonian::correct(bool /*finalIter*/) { update(); }
+void LaminarGeneralizedNewtonian::correct(bool /*finalIter*/) {
+    // correct() follows the momentum equation in every solver: a solver whose
+    // momentum equation did not take the model's viscosity would silently run
+    // with the fluid's.
+    if (!used_)
+        io::refuse("laminarModel",
+                   "generalizedNewtonian: this solver's momentum equation does not use the model's viscosity yet");
+    update();
+}
 
 std::vector<io::FieldData> LaminarGeneralizedNewtonian::writeData() const {
     io::DimensionSet dims;

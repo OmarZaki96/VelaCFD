@@ -43,6 +43,9 @@ struct CutResult {
     // All faces: the old faces (index = old face, modified in place), then
     // the added ones in the order OpenFOAM adds them.
     std::vector<CutFace> faces;
+    // cutCellsDirs with dropBad: the cells whose loop did not fit the cuts
+    // before it (left uncut, in cutting order).
+    std::vector<label> badCells;
 };
 
 // Cuts `cells` (in this order) normal to `dir`. `cellCentres` are
@@ -50,6 +53,11 @@ struct CutResult {
 // cuts OpenFOAM would reject or warn about.
 CutResult cutCells(const PolyMesh& m, const std::vector<Vec3>& cellCentres, const std::vector<label>& cells,
                    const Vec3& dir);
+
+// The same with a direction per listed cell; `geometric` (refineMesh's
+// geometricCut) cuts every cell by the plane through its centre.
+CutResult cutCellsDirs(const PolyMesh& m, const std::vector<Vec3>& cellCentres, const std::vector<label>& cells,
+                       const std::vector<Vec3>& dirs, bool geometric, bool dropBad = false);
 
 // cellCuts from cut edges (each cut at its weight from the edge's start,
 // edges numbered as foamEdgeNumbers) followed by meshCutter, as

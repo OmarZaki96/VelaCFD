@@ -93,6 +93,16 @@
 
 set -eo pipefail
 
+# Multicolour DIC/DILU (VELA_NATURAL_DIC=0) is pinned here; a caller can still
+# override it. The chem and khrt clouds are chaotic in round-off (random-number
+# stream shifts from round-off ties in parcel tracking and breakup): OpenFOAM
+# v1912 itself, with only the initial T changed from 800 to 800.00000000000k,
+# moves the chem spray sources by 0.12 in 1 of 4 runs and the khrt ones by 4e-5
+# in all 4. Vela's multicolour order lands on v1912's realisation, so the order
+# is pinned to keep these comparisons exact.
+: "${VELA_NATURAL_DIC:=0}"
+export VELA_NATURAL_DIC
+
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 BUILD=$(cd "${1:?usage: spray_validation.sh <build-dir> [work-dir]}" && pwd)
 WORK=${2:-$(mktemp -d)}

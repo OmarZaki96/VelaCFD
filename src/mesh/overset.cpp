@@ -29,20 +29,16 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
+
+#include "overset_internal.hpp"
+#include "vela/core/host_parallel.hpp"
 
 namespace vela::overset {
 
-namespace {
-
-constexpr unsigned char kOther = 0;
-constexpr unsigned char kPatch = 1;
-constexpr unsigned char kOverset = 2;
-
-constexpr scalar kGreat = 1e15;     // OpenFOAM GREAT (double)
-constexpr double kOfSmall = 1e-15;  // OpenFOAM SMALL (double)
-constexpr double kOfVSmall = 1e-300;
-constexpr double kRootVSmall = 1e-150;
+namespace detail {
 
 // OpenFOAM's leastSquares cellCellStencil weights (an inverseDistance
 // stencil with implicit least-squares weights): d_j = donor_j - sample,
@@ -142,20 +138,6 @@ std::vector<double> leastSquaresWeights(const Vec3& sample, const std::vector<Ve
     return weights;
 }
 
-struct Box {
-    Vec3 min{kGreat, kGreat, kGreat};
-    Vec3 max{-kGreat, -kGreat, -kGreat};
-    void add(const Vec3& p) {
-        min = Vec3{std::min(min.x, p.x), std::min(min.y, p.y), std::min(min.z, p.z)};
-        max = Vec3{std::max(max.x, p.x), std::max(max.y, p.y), std::max(max.z, p.z)};
-    }
-    Vec3 span() const { return max - min; }
-    bool overlaps(const Box& b) const {
-        return b.max.x >= min.x && b.min.x <= max.x && b.max.y >= min.y && b.min.y <= max.y && b.max.z >= min.z &&
-               b.min.z <= max.z;
-    }
-};
-
 scalar cmpt(const Vec3& v, int i) { return i == 0 ? v.x : (i == 1 ? v.y : v.z); }
 
 using Divs = std::array<label, 3>;
@@ -213,12 +195,6 @@ bool overlapsPatchVoxel(const std::vector<unsigned char>& v, const Box& bb, cons
     return false;
 }
 
-// Mesh connectivity in OpenFOAM's order.
-struct Topology {
-    std::vector<label> cellFaceOffsets, cellFaces;  // cells(): owned faces, then neighboured
-    std::vector<label> facePatch;                   // per boundary face (f - nInternal)
-};
-
 Topology buildTopology(const PolyMesh& m) {
     Topology t;
     const label nc = m.nCells, nf = m.nFaces(), ni = m.nInternalFaces();
@@ -262,17 +238,6 @@ bool outsidePlane(const Vec3& pt, const Vec3& base, Vec3 n) {
     n = n / (mag(n) + kOfVSmall);
     return dot(pt - base, n) > kOfSmall;
 }
-
-// One zone as OpenFOAM's fvMeshSubset sees it (cells in increasing order,
-// internal faces in mesh order, then boundary faces, then the faces exposed
-// to other zones).
-struct ZoneMesh {
-    std::vector<label> cells;                          // zone cells (mesh numbering)
-    std::vector<label> local;                          // mesh cell -> zone cell, -1 outside
-    std::vector<label> faceOffsets, faces;             // cells() of the subset mesh (mesh face labels)
-    std::vector<label> cellCellOffsets, cellCells;     // cellCells() of the subset mesh (mesh labels)
-    std::vector<label> faceOwner, faceNeighbour;       // per mesh face: subset owner/neighbour (mesh labels) or -1
-};
 
 ZoneMesh buildZone(const PolyMesh& m, const std::vector<label>& zoneID, label z) {
     ZoneMesh zm;
@@ -359,33 +324,25 @@ scalar minTetQuality(const PolyMesh& m, const std::vector<label>& s, const Vec3&
 // Internal faces: first base whose fans are good from both cells
 // (findSharedBasePoint); the rest from the zone cell (findBasePoint); none
 // good: index 0. The overset and other patches are not coupled.
-struct TetBasePoints {
-    const PolyMesh* m;
-    const MeshGeometry* g;
-    const ZoneMesh* zm;
-    std::vector<label> point;
-    TetBasePoints(const PolyMesh& mesh, const MeshGeometry& geom, const ZoneMesh& z)
-        : m(&mesh), g(&geom), zm(&z), point(static_cast<std::size_t>(mesh.nFaces()), -1) {}
-    label operator()(label f) {
-        label& bp = point[static_cast<std::size_t>(f)];
-        if (bp >= 0) return bp;
-        const label* fv = m->face(f);
-        const label n = m->faceSize(f);
-        std::vector<label> s(fv, fv + n);
-        const label own = zm->faceOwner[f], nei = zm->faceNeighbour[f];
-        if (own != m->owner[f])
-            for (label i = 1; i < n; ++i) s[i] = fv[n - i];
-        constexpr scalar tol = scalar(kOfSmall * kOfSmall);
-        label b = -1;
-        for (label k = 0; k < n && b < 0; ++k) {
-            const scalar qo = minTetQuality(*m, s, g->cellCentres[own], true, k);
-            const scalar q = nei >= 0 ? std::min(qo, minTetQuality(*m, s, g->cellCentres[nei], false, k)) : qo;
-            if (q > tol) b = k;
-        }
-        bp = s[b < 0 ? 0 : b];
-        return bp;
+label TetBasePoints::operator()(label f) {
+    label& bp = point[static_cast<std::size_t>(f)];
+    if (bp >= 0) return bp;
+    const label* fv = m->face(f);
+    const label n = m->faceSize(f);
+    std::vector<label> s(fv, fv + n);
+    const label own = zm->faceOwner[f], nei = zm->faceNeighbour[f];
+    if (own != m->owner[f])
+        for (label i = 1; i < n; ++i) s[i] = fv[n - i];
+    constexpr scalar tol = scalar(kOfSmall * kOfSmall);
+    label b = -1;
+    for (label k = 0; k < n && b < 0; ++k) {
+        const scalar qo = minTetQuality(*m, s, g->cellCentres[own], true, k);
+        const scalar q = nei >= 0 ? std::min(qo, minTetQuality(*m, s, g->cellCentres[nei], false, k)) : qo;
+        if (q > tol) b = k;
     }
-};
+    bp = s[b < 0 ? 0 : b];
+    return bp;
+}
 
 // polyMesh::pointInCell(p, celli, CELL_TETS): the cell cut into tets (cell
 // centre + the fan of each face from its tetBasePtIs point), in the subset
@@ -419,7 +376,7 @@ bool pointInCell(const PolyMesh& m, const Topology& t, const MeshGeometry& g, Te
 // holding its centre (-1: none), by OpenFOAM's FaceCellWave walk (the result
 // on centres that lie on a face shared by two tgt cells depends on it).
 std::vector<label> waveDonors(const PolyMesh& m, const Topology& t, const MeshGeometry& g, const ZoneMesh& src,
-                              const ZoneMesh& tgt) {
+                              const ZoneMesh& tgt, const std::vector<Box>& cellBoxes) {
     constexpr label unset = -2;
     const label ns = static_cast<label>(src.cells.size());
     std::vector<label> cellData(static_cast<std::size_t>(ns), unset);  // by src zone cell
@@ -432,7 +389,7 @@ std::vector<label> waveDonors(const PolyMesh& m, const Topology& t, const MeshGe
     std::vector<Box> boxes;
     boxes.reserve(tgt.cells.size());
     for (label c : tgt.cells) {
-        Box b = cellBox(m, t, c);
+        Box b = cellBoxes[static_cast<std::size_t>(c)];
         b.add(g.cellCentres[c]);
         boxes.push_back(b);
         tbb.add(b.min);
@@ -614,27 +571,76 @@ bool betterDonor(label destMesh, label currentDonorMesh, label newDonorMesh) {
     return nw == cur && newDonorMesh > currentDonorMesh;
 }
 
-}  // namespace
+}  // namespace detail
+
+using namespace detail;
 
 label CellCellStencil::count(CellType ty) const {
     return static_cast<label>(std::count(cellTypes.begin(), cellTypes.end(), static_cast<label>(ty)));
 }
 
 bool constraintPatchType(const std::string& type) {
-    static const char* const kTypes[] = {"empty",       "symmetry",          "symmetryPlane", "wedge",
-                                         "cyclic",      "cyclicAMI",         "cyclicACMI",    "cyclicSlip",
-                                         "processor",   "processorCyclic",   "cyclicPeriodicAMI",
-                                         "nonuniformTransformCyclic"};
+    static const char* const kTypes[] = {
+        "empty",     "symmetry",        "symmetryPlane",     "wedge",
+        "cyclic",    "cyclicAMI",       "cyclicACMI",        "cyclicSlip",
+        "processor", "processorCyclic", "cyclicPeriodicAMI", "nonuniformTransformCyclic"};
     for (const char* t : kTypes)
         if (type == t) return true;
     return false;
 }
 
+// The topology-only parts of inverseDistance (cell faces, zone subsets),
+// kept between calls on the same topology and zones. The key is a copy of
+// the topology itself, so any change (an AMR step, a rebuilt overset mesh)
+// rebuilds them.
+struct TopologyCache {
+    std::vector<label> faceOffsets, faceVertices, owner, neighbour, zoneID;
+    std::vector<std::pair<label, label>> patches;
+    std::vector<std::string> patchTypes;
+    label nCells = -1;
+    Topology topology;
+    std::vector<ZoneMesh> zones;
+
+    bool matches(const PolyMesh& m, const std::vector<label>& z) const {
+        if (nCells != m.nCells || patches.size() != m.patches.size()) return false;
+        for (std::size_t i = 0; i < patches.size(); ++i) {
+            const Patch& p = m.patches[i];
+            if (patches[i] != std::pair<label, label>{p.start, p.size} || patchTypes[i] != p.type) return false;
+        }
+        return faceOffsets == m.faceOffsets && faceVertices == m.faceVertices && owner == m.owner &&
+               neighbour == m.neighbour && zoneID == z;
+    }
+    void store(const PolyMesh& m, const std::vector<label>& z) {
+        nCells = m.nCells;
+        faceOffsets = m.faceOffsets;
+        faceVertices = m.faceVertices;
+        owner = m.owner;
+        neighbour = m.neighbour;
+        zoneID = z;
+        patches.clear();
+        patchTypes.clear();
+        for (const Patch& p : m.patches) {
+            patches.emplace_back(p.start, p.size);
+            patchTypes.push_back(p.type);
+        }
+    }
+};
+
 CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const std::vector<label>& zoneID,
                                 const std::vector<label>& previousCellTypes, const InverseDistanceSettings& s) {
     const label nc = m.nCells, nf = m.nFaces(), ni = m.nInternalFaces();
     if (static_cast<label>(zoneID.size()) != nc) throw std::runtime_error("overset: zoneID has the wrong size");
-    const Topology t = buildTopology(m);
+    // One cache per thread (vela ensemble runs cases on separate threads).
+    thread_local TopologyCache cache;
+    if (!cache.matches(m, zoneID)) {
+        cache.store(m, zoneID);
+        cache.topology = buildTopology(m);
+        label nz = 0;
+        for (label z : zoneID) nz = std::max(nz, z + 1);
+        cache.zones.assign(static_cast<std::size_t>(std::max<label>(nz, 0)), ZoneMesh{});
+        hostParallelFor(nz, [&](label z) { cache.zones[static_cast<std::size_t>(z)] = buildZone(m, zoneID, z); });
+    }
+    const Topology& t = cache.topology;
 
     Box allBb;
     for (const Vec3& p : m.points) allBb.add(p);
@@ -652,9 +658,10 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
     out.nCellsPerZone.assign(static_cast<std::size_t>(nZones), 0);
     for (label z : zoneID) ++out.nCellsPerZone[z];
 
-    std::vector<ZoneMesh> zones;
-    zones.reserve(static_cast<std::size_t>(nZones));
-    for (label z = 0; z < nZones; ++z) zones.push_back(buildZone(m, zoneID, z));
+    const std::vector<ZoneMesh>& zones = cache.zones;
+    // Every cell's point box, used by all the searches below.
+    std::vector<Box> cellBoxes(static_cast<std::size_t>(nc));
+    hostParallelFor(nc, [&](label c) { cellBoxes[static_cast<std::size_t>(c)] = cellBox(m, t, c); });
 
     // Voxel boxes and divisions.
     std::vector<Box> patchBb(static_cast<std::size_t>(nZones));
@@ -665,7 +672,7 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
             b.max = s.searchBoxMax;
         } else if (!zones[z].cells.empty()) {
             for (label c : zones[z].cells) {
-                const Box cb = cellBox(m, t, c);
+                const Box& cb = cellBoxes[static_cast<std::size_t>(c)];
                 b.add(cb.min);
                 b.add(cb.max);
             }
@@ -704,8 +711,8 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
         for (int c = 0; c < 3; ++c) divs[c] = solved[c] ? nDivs : 1;
     }
     out.voxels = divs;
-    const std::size_t nVox = static_cast<std::size_t>(divs[0]) * static_cast<std::size_t>(divs[1]) *
-                             static_cast<std::size_t>(divs[2]);
+    const std::size_t nVox =
+        static_cast<std::size_t>(divs[0]) * static_cast<std::size_t>(divs[1]) * static_cast<std::size_t>(divs[2]);
 
     // 1. markBoundaries.
     std::vector<std::vector<unsigned char>> patchParts(static_cast<std::size_t>(nZones));
@@ -735,12 +742,14 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
     std::vector<label> cellTypes(static_cast<std::size_t>(nc), calculated);
     auto markHoles = [&](label srcI, label tgtI) {
         if (!patchBb[srcI].overlaps(patchBb[tgtI])) return;
-        for (label c : zones[tgtI].cells) {
-            Box cb = cellBox(m, t, c);
+        const std::vector<label>& tc = zones[tgtI].cells;
+        hostParallelFor(static_cast<label>(tc.size()), [&](label i) {
+            const label c = tc[static_cast<std::size_t>(i)];
+            Box cb = cellBoxes[static_cast<std::size_t>(c)];
             cb.min = cb.min - smallVec;
             cb.max = cb.max + smallVec;
             if (overlapsPatchVoxel(patchParts[srcI], patchBb[srcI], divs, cb, s.tracking)) cellTypes[c] = hole;
-        }
+        });
     };
     for (label a = 0; a < nZones - 1; ++a) {
         for (label b = a + 1; b < nZones; ++b) {
@@ -752,7 +761,7 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
     // 3. markDonors.
     std::vector<label> donor(static_cast<std::size_t>(nc), -1), donorZone(static_cast<std::size_t>(nc), -1);
     auto markDonors = [&](label srcI, label tgtI) {
-        const std::vector<label> tgtToSrc = waveDonors(m, t, g, zones[tgtI], zones[srcI]);
+        const std::vector<label> tgtToSrc = waveDonors(m, t, g, zones[tgtI], zones[srcI], cellBoxes);
         const ZoneMesh& tz = zones[tgtI];
         for (std::size_t i = 0; i < tz.cells.size(); ++i) {
             const label sc = tgtToSrc[i];
@@ -829,7 +838,8 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
         std::vector<label> regionType(static_cast<std::size_t>(nRegions), 0);
         for (label f = 0; f < ni; ++f) {
             if (!blocked[f]) continue;
-            if (cellTypes[m.owner[f]] != hole && regionType[region[m.owner[f]]] == 0) regionType[region[m.owner[f]]] = 1;
+            if (cellTypes[m.owner[f]] != hole && regionType[region[m.owner[f]]] == 0)
+                regionType[region[m.owner[f]]] = 1;
             if (cellTypes[m.neighbour[f]] != hole && regionType[region[m.neighbour[f]]] == 0) {
                 regionType[region[m.neighbour[f]]] = 1;
             }

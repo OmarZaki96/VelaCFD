@@ -304,7 +304,7 @@ sootModel       none;
 
 solarLoad in multi-region cases other than inside viewFactor
 (`useSolarLoad`), non-zero `qro`, fvDOM's
-`useSolarLoad` and `cacheDiv`, the sun beam in decomposed runs, 2-D meshes
+`useSolarLoad` and `cacheDiv`, 2-D meshes
 whose empty direction is not z, other absorption/emission models, scatter
 and soot models
 are refused by name,

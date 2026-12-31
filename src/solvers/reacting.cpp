@@ -203,7 +203,12 @@ void CompressibleSolver::setRDeltaTReacting(bool parcel, const scalar* hsTrans) 
     }
     if (smoothingCoeff < 1) {
         std::vector<scalar> h = rDeltaT_.toHost();
-        fv::fvc::smooth(*polyMesh_, h, smoothingCoeff);
+        // (Decomposed: the wave crosses the processor patches, as in
+        // OpenFOAM's FaceCellWave.)
+        if (parallel::nRanks() > 1 || ctx.nGhosts() > 0)
+            fv::fvc::smooth(*polyMesh_, h, smoothingCoeff, ltsProcs_, &ctx.mesh().couplings());
+        else
+            fv::fvc::smooth(*polyMesh_, h, smoothingCoeff);
         rDeltaT_.assign(h);
     }
     // Limit the rate of change: the time scale grows by at most a fraction
@@ -236,6 +241,10 @@ void ReactingSolver::step() {
     PressureCorrectorOptions o;
     o.transient = true;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    // OpenFOAM 13 stores the previous iterate at the top of the PIMPLE loop,
+    // before prePredictor solves rhoEqn in the first iteration.
+    const bool foundationPrev = io::foundationCompressibleForms();
+    if (foundationPrev) storePrevIterRho();
     // rhoEqn.H before the PIMPLE loop.
     solveContinuity();
     for (label outer = 1; outer <= nOuter; ++outer) {
@@ -243,7 +252,7 @@ void ReactingSolver::step() {
         const bool final = outer == nOuter;
         if (alphatAtPredict_ && alphat_ && (outer == 1 || !d.getOrDefault<bool>("transportPredictionFirst", true)))
             updateAlphat();
-        storePrevIterRho();
+        if (!foundationPrev || outer > 1) storePrevIterRho();
         auto UEqn = assembleMomentumRho(final);
         if (momentumPredictor) {
             solveMomentum(*UEqn, final);

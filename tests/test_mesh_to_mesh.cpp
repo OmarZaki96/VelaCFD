@@ -4,6 +4,7 @@
 // Cell overlap volumes between two meshes of the same box (mapFields): each
 // cell's overlaps add up to its volume, from either side, also with warped
 // cells (the tetrahedron path), and the overlaps are symmetric.
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <random>
@@ -24,10 +25,13 @@ static void checkSums(const MeshOverlaps& o, const MeshGeometry& rows, const Mes
             s += o.amounts[k];
             colSum[static_cast<std::size_t>(o.items[k])] += o.amounts[k];
         }
-        CHECK_NEAR(s, double(rows.cellVolumes[c]), tol(1e-14, 1e-6));
+        // Overlaps below 1e-6 of the row cell's volume are dropped, as in
+        // OpenFOAM's meshToMesh (a handful per cell at most).
+        CHECK_NEAR(s, double(rows.cellVolumes[c]), std::max(tol(1e-14, 1e-6), 1e-5 * double(rows.cellVolumes[c])));
     }
     for (std::size_t d = 0; d < colSum.size(); ++d)
-        CHECK_NEAR(colSum[d], double(cols.cellVolumes[d]), tol(1e-14, 1e-6));
+        CHECK_NEAR(colSum[d], double(cols.cellVolumes[d]),
+                   std::max(tol(1e-14, 1e-6), 1e-5 * double(cols.cellVolumes[d])));
 }
 
 static void run() {

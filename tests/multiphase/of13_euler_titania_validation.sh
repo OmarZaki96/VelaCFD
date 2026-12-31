@@ -505,6 +505,33 @@ fi
 if python3 "$FIELDS" "$c/$END_TIME" "$ref" "$TOL" $COMPARE; then echo "PASS titania"; else echo "FAIL titania"; fail=1; fi
 if python3 "$FIELDS" "$c/$END_TIME" "$ref" "$TOL" "$MDOT"; then echo "PASS titania cached mDot_TiO2"; else echo "FAIL titania cached mDot_TiO2"; fail=1; fi
 if compareDistributions "$c"; then echo "PASS titania size distributions"; else echo "FAIL titania size distributions"; fail=1; fi
+# The decomposed run: Vela's decomposePar (which must keep the size groups'
+# `sources`), 2 ranks, reconstructPar, compared with the serial reference.
+# Vela's 2-rank run is within 3e-8 of its serial one (f5, the amplifying
+# group; the rest 1e-10 or better). Skipped without an MPI build.
+MPIRUN="mpirun --oversubscribe"
+[ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+if ! command -v mpirun > /dev/null || "$BUILD/vela" -parallel -case "$WORK/none" 2>&1 | grep -q "unsupported \[parallel\]"; then
+    echo "== decomposed run: SKIPPED (mpirun or an MPI build not found)"
+else
+    cp=$WORK/titania_par
+    rm -rf "${cp:?}"
+    writeCase "$cp"
+    cp -r "$c/constant/polyMesh" "$cp/constant/"
+    cat > "$cp/system/decomposeParDict" <<EOF
+FoamFile { format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains 2;
+method simple;
+simpleCoeffs { n (2 1 1); }
+EOF
+    (cd "$cp" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1) || { echo "vela decomposePar failed"; exit 1; }
+    grep -q "^sources" "$cp/processor0/0/f0.particles" || { echo "FAIL decomposePar dropped the size groups' sources"; fail=1; }
+    (cd "$cp" && OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+        "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+        { echo "vela decomposed run failed"; tail -20 "$cp/log.vela"; exit 1; }
+    if python3 "$FIELDS" "$cp/$END_TIME" "$ref" "$TOL" $COMPARE; then echo "PASS titania decomposed"; else echo "FAIL titania decomposed"; fail=1; fi
+    if compareDistributions "$cp"; then echo "PASS titania decomposed size distributions"; else echo "FAIL titania decomposed size distributions"; fail=1; fi
+fi
 # The surface variant.
 sref=$WORK/ref-surface
 rm -rf "${sref:?}"; mkdir -p "$sref"

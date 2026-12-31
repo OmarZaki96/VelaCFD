@@ -24,6 +24,9 @@
 # Compared: T of both regions relative to its change from 300 K, U and
 # p_rgh relative to their largest values; tolerance 1e-8 (the two models
 # differ by 1.7e-3).
+# Also a probes function object in the solid region: OpenFOAM 13 writes it
+# to postProcessing/solid/<name>/0/T (v1912: <name>/solid/0/T), with the
+# start-time row; compared to the stored file within the same tolerance.
 # Must-fail control: the default-model run against the Fourier reference.
 #
 # The meshes (OpenFOAM 13 blockMesh + splitMeshRegions -cellZones) are
@@ -68,6 +71,14 @@ writeInterval   1;
 writeFormat     ascii;
 writePrecision  15;
 timePrecision   6;
+functions
+{
+    solidProbe
+    {
+        type probes; libs ("libsampling.so"); region solid;
+        probeLocations ((0.05 0.004 0.0025)); fields (T);
+    }
+}
 X
     } > "$d/system/controlDict"
     { header dictionary blockMeshDict; cat <<'X'
@@ -260,6 +271,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         mkdir -p "$REF/$model/fluid" "$REF/$model/solid"
         for f in T U p_rgh; do gzip -9 -n -c "$WORK/ref-$model/$END/fluid/$f" > "$REF/$model/fluid/$f.gz"; done
         gzip -9 -n -c "$WORK/ref-$model/$END/solid/T" > "$REF/$model/solid/T.gz"
+        gzip -9 -n -c "$WORK/ref-$model/postProcessing/solid/solidProbe/0/T" > "$REF/$model/solidProbe.gz"
     done
     for r in fluid solid; do
         mkdir -p "$REF/mesh/$r"
@@ -305,6 +317,20 @@ for region, field in (("solid", "T"), ("fluid", "T"), ("fluid", "U"), ("fluid", 
     scale = max(abs(x - base) for x in a)
     d = max(abs(x - y) for x, y in zip(a, b)) / scale
     print(f"   {region}/{field}: max |diff| / {scale:.4g} = {d:.3e}")
+    ok = ok and d <= 1e-8
+try:
+    b = open(f"{run}/postProcessing/solid/solidProbe/0/T").read().splitlines()
+except OSError:
+    b = None
+a = gzip.open(f"{ref}/solidProbe.gz", "rt").read().splitlines()
+if b is None:
+    print("   solidProbe: no postProcessing/solid/solidProbe/0/T"); ok = False
+elif [l for l in a if l.startswith("#")] != [l for l in b if l.startswith("#")] or len(a) != len(b):
+    print("   solidProbe: header or row count differs"); ok = False
+else:
+    d = max(abs(float(x) - float(y)) for la, lb in zip(a, b) if not la.startswith("#")
+            for x, y in zip(la.split(), lb.split())) / 100.0
+    print(f"   solidProbe: {len(b)} lines, max |diff| / 100 = {d:.3e}")
     ok = ok and d <= 1e-8
 sys.exit(0 if ok else 1)
 PY

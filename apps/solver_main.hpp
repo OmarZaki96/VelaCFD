@@ -50,6 +50,7 @@ struct Options {
     bool help = false;
     bool version = false;
     bool postProcess = false;
+    bool fieldsOption = false;  // -field/-fields given
     std::string time;  // -time: comma-separated times and ranges (a:b, :b, a:)
     bool latestTime = false, noZero = false;
     std::vector<std::string> funcs;  // -func / -funcs: function objects to run instead of controlDict's
@@ -131,6 +132,12 @@ inline bool parseOptions(int argc, char** argv, const char* name, bool allowSolv
             o.dict = argv[++i];
         } else if (isOpt(a, "funcs") && hasValue) {
             for (const auto& f : splitFuncs(argv[++i])) o.funcs.push_back(f);
+        } else if ((isOpt(a, "field") || isOpt(a, "fields")) && hasValue) {
+            // (OpenFOAM's solvers take them with -postProcess and use them
+            // only in the standalone postProcess: the solver reads its own
+            // fields.)
+            o.fieldsOption = true;
+            ++i;
         } else if (allowSolver &&
                    (isOpt(a, "writep") || isOpt(a, "writephi") || isOpt(a, "writePhi") || isOpt(a, "initialiseUBCs") ||
                     isOpt(a, "withFunctionObjects") || isOpt(a, "functionObjects") || isOpt(a, "checkAMI"))) {
@@ -139,10 +146,18 @@ inline bool parseOptions(int argc, char** argv, const char* name, bool allowSolv
             o.pName = argv[++i];
         } else if (isOpt(a, "cloud") && hasValue) {
             o.cloud = argv[++i];
+        } else if (isOpt(a, "decomposeParDict") && hasValue) {
+            // (OpenFOAM's tutorial scripts pass it to parallel solver runs;
+            // the processor directories are read, so it changes nothing.)
+            ++i;
         } else {
             std::cerr << name << ": unknown option " << a << " (see -help)\n";
             return false;
         }
+    }
+    if (o.fieldsOption && !o.postProcess) {
+        std::cerr << name << ": -field and -fields go with -postProcess\n";
+        return false;
     }
     if ((!o.funcs.empty() || !o.dict.empty()) && !o.postProcess) {
         std::cerr << name << ": -func, -funcs and -dict go with -postProcess\n";
@@ -157,6 +172,8 @@ inline const char* commonUsage() {
            "  -strict          stop if any setting is ignored or not read (useful in scripts and CI)\n"
            "  -parallel        run a decomposePar case, one process per processor directory and GPU:\n"
            "                   mpirun -np <n> vela -parallel\n"
+           "  -decomposeParDict <file>  accepted for OpenFOAM scripts; not needed (the processor\n"
+           "                   directories are read)\n"
            "  -fileHandler <h> decomposed files: uncollated (processor<N>/, default), masterUncollated or\n"
            "                   collated (processors<n>/, one file per object); -ioRanks '(0 r ...)' groups\n"
            "                   the collated files, -roots '(\"dir\" ...)' gives the case roots of ranks 1, 2, ...\n"
@@ -170,6 +187,7 @@ inline const char* commonUsage() {
            "                   e.g. -func 'mag(U)' or -func 'flowRatePatch(name=outlet)'\n"
            "  -funcs <list>    with -postProcess: several, e.g. -funcs '(vorticity mag(U))'\n"
            "  -dict <file>     with -postProcess: run the `functions` of this file (e.g. system/preProcess)\n"
+           "  -fields <list>   with -postProcess: accepted, as OpenFOAM's solvers (they read their own fields)\n"
            "  -cloud <name>    Lagrangian solvers: the cloud (default kinematicCloud)\n"
            "  -help            this text\n"
            "  -version         print the version\n";

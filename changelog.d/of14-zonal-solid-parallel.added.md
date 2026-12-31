@@ -1,0 +1,1 @@
+- Zone-mixture solids (OpenFOAM 14 `zonalMixture`, v2606 `pureZoneMixture`) now run decomposed. On a split that puts a zone boundary on a processor boundary, Vela gives the serial result; OpenFOAM 14's own decomposed run differs from its serial run there.

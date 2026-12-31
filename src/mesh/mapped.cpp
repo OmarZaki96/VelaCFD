@@ -150,6 +150,9 @@ std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region) {
         // Patches sampling another region (multi-region cases) are coupled
         // by the multi-region solver; they have no sample cells here.
         // (Likewise patches sampling another world, v2412 multiWorld.)
+        if (p.type == "mappedInternal" && !m.sampleRegion.empty() && m.sampleRegion != thisRegion)
+            io::refuse("mappedSampleMode", "patch " + p.name + ": a mappedInternal patch sampling another region (" +
+                                               m.sampleRegion + ") is not supported yet");
         if ((!m.sampleRegion.empty() && m.sampleRegion != thisRegion) || !m.sampleWorld.empty()) {
             m.sampleCells.clear();
             continue;
@@ -238,6 +241,13 @@ std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region) {
                     c += g.faceCentres[q.start + i] * a;
                     area += a;
                 }
+                // (Over every rank: the patches may sit on different ranks.)
+                if (distributed) {
+                    scalar v[4] = {c.x, c.y, c.z, area};
+                    parallel::sum(v, 4);
+                    c = Vec3{v[0], v[1], v[2]};
+                    area = v[3];
+                }
                 return area > 0 ? c / area : c;
             };
             scalar a0 = 0, a1 = 0;
@@ -249,7 +259,8 @@ std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region) {
         std::vector<scalar> dist(x.size(), std::numeric_limits<scalar>::max());
         m.sampleCells.assign(x.size(), -1);
         for (std::size_t i = 0; i < x.size(); ++i) {
-            m.sampleCells[i] = m.samplesFaces ? findFace(x[i], dist[i]) : findContainingCell(mesh, g, cellFaces, x[i], m.lowestCell);
+            m.sampleCells[i] =
+                m.samplesFaces ? findFace(x[i], dist[i]) : findContainingCell(mesh, g, cellFaces, x[i], m.lowestCell);
         }
         m.sendProcs.clear();
         m.sendOffsets.clear();

@@ -36,8 +36,8 @@ std::string FvSchemes::entry(const std::string& section, const std::string& term
                     throw std::runtime_error("fvSchemes: gradSchemes/" + term + ": cubic names its own gradient");
                 const std::string g = entry("gradSchemes", gradName);
                 if (g != "Gauss linear")
-                    io::refuse(section, term + " " + e + ": the cubic correction from gradient " + gradName + " (" +
-                                            g + ") is not supported (Gauss linear is)");
+                    io::refuse(section, term + " " + e + ": the cubic correction from gradient " + gradName + " (" + g +
+                                            ") is not supported (Gauss linear is)");
                 e.erase(at + 6, to - (at + 6));
             }
         }
@@ -46,7 +46,27 @@ std::string FvSchemes::entry(const std::string& section, const std::string& term
 }
 
 GradScheme FvSchemes::grad(const std::string& term) const { return parseGradScheme(entry("gradSchemes", term)); }
-DivScheme FvSchemes::div(const std::string& term) const { return parseDivScheme(entry("divSchemes", term)); }
+DivScheme FvSchemes::div(const std::string& term) const {
+    DivScheme s = parseDivScheme(entry("divSchemes", term));
+    // v2412 DEShybrid reads its optional nutLim with readScalarOrDefault,
+    // which takes the token's scalar value: a whole number written without
+    // a decimal point (a label token, e.g. `10`) gives 0, which turns the
+    // GAM limiter off. The entry text cannot tell `10` from `10.0`, so look
+    // at the token: nutLim is the entry's last number.
+    if (s.interp.des && s.interp.des->nutLimGiven) {
+        const io::TokenList tl = io::schemeFor(*dict_, "divSchemes", term);  // a copy: gcc -Wdangling-reference
+        for (auto it = tl.rbegin(); it != tl.rend(); ++it) {
+            if (it->type == io::Token::Type::Label) {
+                auto d = std::make_shared<DesHybridScheme>(*s.interp.des);
+                d->nutLim = 0;
+                s.interp.des = d;
+                break;
+            }
+            if (it->type == io::Token::Type::Scalar) break;
+        }
+    }
+    return s;
+}
 LaplacianScheme FvSchemes::laplacian(const std::string& term) const {
     return parseLaplacianScheme(entry("laplacianSchemes", term));
 }
@@ -76,34 +96,39 @@ DdtScheme FvSchemes::ddt(const std::string& term) const {
 linalg::SolverControls solverControls(const io::Dictionary& d) {
     linalg::SolverControls c;
     c.solver = d.get<std::string>("solver");
-    if (c.solver == "parProfiling") {
-        // OpenFOAM v2412: times its baseSolver's parallel communication.
-        c.solver = d.get<std::string>("baseSolver");
-        io::notices().add({io::NoticeKind::approximated, d.sourceName(), d.path() + "/solver",
-                           "parProfiling (communication timing) is not reported; its baseSolver " + c.solver + " runs",
-                           false});
-    }
-    c.dictSolver = c.solver;
     c.noticeFile = d.sourceName();
     c.noticeKey = d.path();
+    // v2412 parProfiling: a wrapper that times the MPI calls of its
+    // baseSolver (reported by the parProfiling function object).
+    if (c.solver == "parProfiling") {
+        if (!d.found("baseSolver")) io::refuse("fvSolution", d.path() + ": solver parProfiling without a baseSolver");
+        c.solver = d.get<std::string>("baseSolver");
+        io::notices().approximated(d, "solver", "parProfiling runs its baseSolver " + c.solver + " without MPI timing");
+    }
+    c.dictSolver = c.solver;
     // OpenFOAM's default preconditioner depends on the solver; "none" is
     // what an absent entry means for the Krylov solvers.
     c.preconditioner = "none";
     if (const io::Entry* e = d.findEntry("preconditioner")) {
         if (e->isDict()) {
             c.preconditioner = e->dict().get<std::string>("preconditioner");
+            e->dict().findEntry("coupled");  // distributedDIC/DILU option
         } else {
             c.preconditioner = d.get<std::string>("preconditioner");
         }
     }
+    // v2412 distributedDIC/DILU: DIC/DILU that also eliminate across
+    // processor (and cyclicAMI) faces, processor colour by colour. VelaCFD
+    // factorises within each processor, as DIC/DILU: same answer at the
+    // tolerances, other iteration counts in decomposed runs.
     if (c.preconditioner == "distributedDIC" || c.preconditioner == "distributedDILU") {
-        // OpenFOAM v2412: DIC/DILU that also couple across processor
-        // boundaries; Vela's multicolour DIC/DILU gives the same answer.
-        io::notices().add(
-            {io::NoticeKind::approximated, d.sourceName(), d.path() + "/preconditioner",
-             c.preconditioner + " runs as " + c.preconditioner.substr(11) + " (same answer, different iteration path)",
-             true});
-        c.preconditioner = c.preconditioner.substr(11);
+        const std::string base = c.preconditioner.substr(11);
+        io::notices().approximated(d, "preconditioner",
+                                   c.preconditioner + " runs as " + base +
+                                       " (factorised within each processor; iteration counts of decomposed runs "
+                                       "differ from OpenFOAM's)");
+        c.distributedPreconditioner = c.preconditioner;
+        c.preconditioner = base;
     }
     std::string type = "segregated";
     d.readIfPresent("type", type);
@@ -133,6 +158,7 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
     }
     d.readIfPresent("maxIter", c.maxIter);
     d.readIfPresent("minIter", c.minIter);
+    c.halfStepCountsIteration = io::foundationDialect();
     // v2412 residual normalisation: default and L1_scaled are OpenFOAM's
     // usual normFactor (the only one v1912 has); none divides by 1.
     if (d.found("norm")) {
@@ -284,6 +310,27 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
             // only the iteration path depends on the agglomeration.
             g->findEntry("updateInterval");
         }
+    }
+    if (c.solver == "smoothSolver" || gamg) {
+        // OpenFOAM's smoothers; an unknown name stops OpenFOAM.
+        static const char* const known[] = {
+            "GaussSeidel", "symGaussSeidel", "nonBlockingGaussSeidel", "DIC",    "DILU",
+            "FDIC",        "DICGaussSeidel", "DILUGaussSeidel",        "Jacobi", "diagonal"};
+        bool ok = c.smoother.empty() && !gamg;
+        for (const char* k : known) ok = ok || c.smoother == k;
+        if (!ok)
+            throw std::runtime_error(d.path() + "/smoother: unknown smoother '" + c.smoother +
+                                     "' (GaussSeidel, symGaussSeidel, nonBlockingGaussSeidel, DIC, DILU, FDIC, "
+                                     "DICGaussSeidel, DILUGaussSeidel)");
+        // smoothSolver: the incomplete-factorisation smoothers do not match
+        // OpenFOAM sweep for sweep, so a loose tolerance or relTol stops at
+        // a different point (the converged answer is the same).
+        if (c.solver == "smoothSolver" && (c.smoother == "DIC" || c.smoother == "DILU" || c.smoother == "FDIC" ||
+                                           c.smoother == "DICGaussSeidel" || c.smoother == "DILUGaussSeidel"))
+            n.approximated(d, "smoother",
+                           "smoothSolver smoother " + c.smoother +
+                               " runs as Gauss-Seidel sweeps: with relTol or a loose tolerance the solution stops at "
+                               "a different point than OpenFOAM's (use GaussSeidel or symGaussSeidel to match)");
     }
     if (c.smoother == "DICGaussSeidel" || c.smoother == "GaussSeidel" || c.smoother == "symGaussSeidel" ||
         c.smoother == "DIC" || c.smoother == "DILU" || c.preconditioner == "DIC" || c.preconditioner == "DILU") {

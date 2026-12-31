@@ -1,0 +1,1 @@
+- forces `writeFields` in decomposed runs (each processor writes its fields), and in v2412 cases the fields are named `force` and `moment` (`<object>:force` only with `useNamePrefix`), as v2412 writes them.

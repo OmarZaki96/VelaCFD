@@ -17,6 +17,11 @@ on:
         description: "Only build the Windows zip and attach it to the existing release of this tag"
         type: boolean
         default: false
+      packages_only:
+        description: "Only build this package flavour from the tag and attach it to the existing release (none: a full release)"
+        type: choice
+        options: [none, cpu, cuda]
+        default: none
 
 permissions:
   contents: write
@@ -24,7 +29,7 @@ permissions:
 
 jobs:
   release:
-    if: ${{ !inputs.windows_only }}
+    if: ${{ !inputs.windows_only && (inputs.packages_only == '' || inputs.packages_only == 'none') }}
     runs-on: ubuntu-24.04
     env:
       TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
@@ -129,12 +134,16 @@ jobs:
   # same build.
   packages:
     needs: release
+    # packages_only builds one flavour for a release whose other jobs already ran.
+    if: ${{ !cancelled() && !inputs.windows_only && (needs.release.result == 'success' || inputs.packages_only == 'cpu' || inputs.packages_only == 'cuda') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # The CUDA build (several GPU architectures) can take over 90 minutes on a
+    # GitHub runner; v0.10.0's was cancelled at 90.
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        flavour: [cpu, cuda]
+        flavour: ${{ fromJSON((inputs.packages_only == 'cpu' || inputs.packages_only == 'cuda') && format('["{0}"]', inputs.packages_only) || '["cpu","cuda"]') }}
     env:
       TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     steps:
@@ -173,7 +182,7 @@ jobs:
     # Cross-compiled CPU zip; checked against the Linux package on the cavity.
     needs: [release, packages]
     # windows_only attaches the zip to a release whose other jobs already ran.
-    if: ${{ !cancelled() && (inputs.windows_only || needs.packages.result == 'success') }}
+    if: ${{ !cancelled() && (inputs.windows_only || (needs.release.result == 'success' && needs.packages.result == 'success')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:

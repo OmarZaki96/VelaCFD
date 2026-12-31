@@ -20,6 +20,8 @@
 #     the energy equation reads the stored K (set after the momentum
 #     predictor and the corrector) and a compressible thermo sets no
 #     pressure reference (the lid holds the level here), and
+#   - LRR (OpenFOAM 13's Reynolds-stress flux with the rho weight, nu =
+#     mu/rho of the current thermo in each outer iteration),
 #   - kOmegaSSTSteady: the kOmegaSST case steady (steadyState ddt, relaxed,
 #     3 iterations) as a channel (the side walls an inlet and an outlet),
 #     where the energy equation takes fvc::div(phi, K) of the K that the
@@ -51,7 +53,7 @@ REF="$HERE/data/foundationFluidRAS"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_FLUID_RAS_TOL:-1e-7}
 END=0.03
-MODELS="kEpsilon kOmegaSST LaunderSharmaKE steady kOmegaSSTSteady"
+MODELS=${VELA_FLUID_RAS_MODELS:-"kEpsilon kOmegaSST LaunderSharmaKE steady kOmegaSSTSteady LRR"}
 SEND=5
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
@@ -61,7 +63,11 @@ endOf() {  # model: the time compared
 }
 
 names() {  # model
-    if [ "${1%Steady}" != kOmegaSST ]; then echo "U p T rho phi k epsilon nut alphat"; else echo "U p T rho phi k omega nut alphat"; fi
+    case "${1%Steady}" in
+        kOmegaSST) echo "U p T rho phi k omega nut alphat" ;;
+        LRR) echo "U p T rho phi R epsilon nut alphat" ;;
+        *) echo "U p T rho phi k epsilon nut alphat" ;;
+    esac
 }
 
 header() {
@@ -150,6 +156,7 @@ divSchemes
     div(phi,k) Gauss linear;
     div(phi,epsilon) Gauss linear;
     div(phi,omega) Gauss linear;
+    div(phi,R) Gauss linear;
     div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear;
 }
 laplacianSchemes { default Gauss linear orthogonal; }
@@ -167,7 +174,7 @@ solvers
 {
     "rho.*" { solver diagonal; }
     "p.*" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }
-    "(U|h|k|epsilon|omega).*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+    "(U|h|k|epsilon|omega|R).*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
 }
 EOF2
       if [ "$steady" = 1 ]; then
@@ -233,11 +240,16 @@ EOF2
     # Steady: a channel (inlet left, outlet right, the hot lid on top), since
     # a steady compressible pressure equation in a closed cavity is singular.
     [ -n "$relax" ] && openChannel "$c"
+    if [ "$model" = LRR ]; then
+        field "$c/0/R" volSymmTensorField '[0 2 -2 0 0 0 0]' 'uniform (0.00217 0 0 0.00217 0 0.00217)' \
+            'type kqRWallFunction; value uniform (0.00217 0 0 0.00217 0 0.00217);' \
+            'type kqRWallFunction; value uniform (0.00217 0 0 0.00217 0 0.00217);'
+    fi
     [ "$model" = kOmegaSST ] && rm "$c/0/epsilon" || rm "$c/0/omega"
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF"
+    mkdir -p "$REF"
     for m in $MODELS; do
         mkdir -p "$REF/$m"
         setUp "$WORK/ref-$m" "$m" 1.44
@@ -245,7 +257,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
             { echo "OpenFOAM failed ($m)"; exit 1; }
         for f in $(names "$m"); do gzip -9 -n -c "$WORK/ref-$m/$(endOf "$m")/$f" > "$REF/$m/$f.gz"; done
     done
-    gzip -9 -n -c "$WORK/ref-kEpsilon/constant/polyMesh/points" > "$REF/points.gz"
+    if [ -d "$WORK/ref-kEpsilon" ]; then gzip -9 -n -c "$WORK/ref-kEpsilon/constant/polyMesh/points" > "$REF/points.gz"; fi
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi

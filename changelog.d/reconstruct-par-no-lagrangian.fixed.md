@@ -1,0 +1,1 @@
+- `vela reconstructPar` accepts `-noLagrangian` on OpenFOAM.com cases and v2412's `-no-lagrangian` (the dsmcFoam tutorials' Allrun uses it), with OpenFOAM's log line.

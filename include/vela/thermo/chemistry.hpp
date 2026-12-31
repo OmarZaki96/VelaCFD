@@ -170,7 +170,11 @@ struct ChemistrySettings {
     // forms): mass-fraction EulerImplicit from the old-time state, with the
     // fast or exact jacobian (chemistryProperties `jacobian`).
     bool of13 = false;
+    scalar minKc = scalar(1e-6);  // the least equilibrium constant of a reversible reaction (v2412: VSMALL)
     bool exactJacobian = false;
+    // OpenFOAM 14's chemistry (no chemistryType; the ode solver dictionary
+    // `ode`): OpenFOAM 13's model with OpenFOAM 14's seulex and Kc forms.
+    bool of14 = false;
 };
 
 // Reads constant/chemistryProperties and combustionProperties; refuses
@@ -207,9 +211,6 @@ public:
     ~Chemistry();
     Chemistry(const Chemistry&) = delete;
     Chemistry& operator=(const Chemistry&) = delete;
-    // TDAC tabulation: the time step is a composition variable when it may
-    // change (v1912: adjustTimeStep or local time stepping).
-    void setVariableTimeStep(bool v) { variableTimeStep_ = v; }
 
     // Integrates the chemistry over deltaT in every cell (OpenFOAM
     // StandardChemistryModel::solve): rho = psi p, T, p and Y from the
@@ -279,6 +280,8 @@ public:
     void setActive(label i) {
         if (!active_.empty()) active_[static_cast<std::size_t>(i)] = 1;
     }
+    // OpenFOAM's syncSpeciesActive across the processes (collective).
+    void syncActive();
     // TDAC's TabulationResults field (written at every write time): 0 at
     // the start, then per cell 0 (added to the table), 1 (grown) or 2
     // (retrieved, and every cell without tabulation).
@@ -322,8 +325,12 @@ private:
     std::vector<ReactionData> hostReactions_;
     std::vector<scalar> W_;
     // TDAC
+    void makeTable();
     void solveTdac(scalar deltaTUniform, const scalar* deltaTCells);
-    // OpenFOAM 13 chemistryModel with reduction and/or tabulation: each cell
+    // Reduction without a table: all cells in one batch (on the GPU in a CUDA
+    // build). rho: the density, or null for psi p.
+    void solveReduced(scalar deltaTUniform, const scalar* deltaTCells, const scalar* rho, const scalar* p);
+    // OpenFOAM 13 chemistryModel with tabulation (and reduction): each cell
     // on the host, in cell order, from the old-time Y, T and the given
     // density and pressure (host copies).
     void solveTdac13(scalar deltaTUniform, const std::vector<scalar>& deltaTCells, const std::vector<scalar>& rho0,
@@ -335,7 +342,6 @@ private:
     std::vector<scalar> tabulationResults_;
     label timeSteps_ = 0;
     std::unique_ptr<isat::Table> table_;
-    bool variableTimeStep_ = false;
 };
 
 }  // namespace vela::thermo

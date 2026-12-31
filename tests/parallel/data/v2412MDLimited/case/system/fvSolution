@@ -1,0 +1,66 @@
+
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      fvSolution;
+}
+
+
+solvers
+{
+    p
+    {
+        solver          PCG; preconditioner DIC; maxIter 5000;
+        tolerance       1e-15;
+        relTol          0;
+        
+    }
+
+    pFinal
+    {
+        solver          PCG; preconditioner DIC; maxIter 5000;
+        tolerance       1e-15;
+        relTol          0;
+        
+    }
+
+    "(U|k|epsilon|s)"
+    {
+        solver          PBiCGStab; preconditioner DILU; maxIter 5000;
+        
+        tolerance       1e-15;
+        relTol          0;
+    }
+
+    "(U|k|epsilon|s)Final"
+    {
+        $U;
+        tolerance       1e-15;
+        relTol          0;
+    }
+}
+
+PIMPLE
+{
+    nOuterCorrectors 1;
+    nCorrectors     2;
+    nNonOrthogonalCorrectors 0;
+    pRefCell        0;
+    pRefValue       0;
+}
+
+relaxationFactors
+{
+    equations
+    {
+        "U.*"           1;
+        "k.*"           1;
+        "epsilon.*"     1;
+        "s.*"           1;
+    }
+}
+
+
+

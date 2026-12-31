@@ -21,6 +21,16 @@
 #   exception for times below 1 without xMin), y limits, no grid, 640 x 480 and writePrecision 8,
 #   written every 10 steps.
 # - a runTimePostProcessing entry, which must not stop the run (-strict).
+# - allFields: solverInfo with a field pattern (".*"): one column group per
+#   solved field, in sorted order; the header and the initial residuals
+#   (rounded, as OpenFOAM's solver performance dictionary keeps them, to the
+#   writePrecision) must match.
+# - report: foamReport on a template of the gate's own, with the built-in
+#   mesh and time values, dictionaryValue (a file path and a case object,
+#   a scalar, a word and a sub-dictionary), fileRegEx (last match after the
+#   last section separator, two groups), environmentVariable, userValue,
+#   functionObjectValue and a key nothing provides; the reports written at
+#   0.06 and 0.12 must be identical to v2412's.
 # Must-fail control: the lid velocity changed by 1% must change the graphs.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
@@ -119,6 +129,30 @@ functions
         writeControl timeStep;
         writeInterval 10;
     }
+    allFields { type solverInfo; libs (utilityFunctionObjects); fields (".*"); }
+    report
+    {
+        type foamReport; libs (utilityFunctionObjects);
+        writeControl writeTime;
+        template "<system>/reportTemplate.txt";
+        substitutions
+        {
+            schemes { type dictionaryValue; object fvSchemes; entries { div divSchemes; lap "laplacianSchemes/default"; } }
+            solution
+            {
+                type dictionaryValue; path "<system>/fvSolution";
+                entries { pSolver "solvers/p/solver"; pTol "solvers/p/tolerance"; piso PISO; }
+            }
+            notes
+            {
+                type fileRegEx; path "notes.txt";
+                entries { pair "value (.*) and (.*)"; first "first (.*)"; }
+            }
+            env { type environmentVariable; entries { greeting VELA_REPORT_GREETING; } }
+            user { type userValue; entries { author "gate author"; } }
+            results { type functionObjectValue; functionObject lid; entries { lidP "areaAverage(movingWall,p)"; } }
+        }
+    }
     pictures
     {
         type runTimePostProcessing; libs (runTimePostProcessing);
@@ -163,10 +197,39 @@ B
       echo "dimensions [0 2 -2 0 0 0 0]; internalField uniform 0;"
       echo "boundaryField { \"(movingWall|fixedWalls)\" { type zeroGradient; } frontAndBack { type empty; } }"
     } > "$c/0/p"
+    cat > "$c/system/reportTemplate.txt" <<'B'
+Report at {{ of_time }} (step {{OF_TIME_INDEX}}, deltaT {{of_time_deltat}}, {{OF_NTIMES}} times)
+Processors {{OF_NPROCS}} [{{OF_PROC_ZERO_DIR}}], regions {{OF_NREGIONS}}, clouds {{OF_NCLOUDS}}
+Mesh: {{OF_MESH_NCELLS}} cells, {{OF_MESH_NFACES}} faces ({{OF_MESH_NINTERNALFACES}} internal, {{OF_MESH_NBOUNDARYFACES}} boundary), {{OF_MESH_NEDGES}} edges, {{OF_MESH_NPOINTS}} points, {{OF_MESH_NPATCHES}} patches
+Bounds {{OF_MESH_BOUNDS_MIN}} to {{OF_MESH_BOUNDS_MAX}}
+p solver {{pSolver}} to {{pTol}}; laplacian {{lap}}
+{{div}}
+{{piso}}
+Notes: {{pair}} / {{first}}
+Greeting {{greeting}} from {{author}}; lid pressure {{lidP}}; unknown {{noSuchKey}}
+B
+    cat > "$c/notes.txt" <<'B'
+first one
+value 1 and 2
+Time = a
+first two
+value 3 and 4
+value 5 and 6
+Time = b
+first three
+B
     (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "$c: blockMesh failed"; exit 1; }
 }
 
-GRAPHS="residuals/0.06/residuals.svg residuals/0.12/residuals.svg averages/0.05/averages.svg averages/0.1/averages.svg"
+GRAPHS="residuals/0.06/residuals.svg residuals/0.12/residuals.svg averages/0.05/averages.svg averages/0.1/averages.svg report/0.06/report.txt report/0.12/report.txt"
+export VELA_REPORT_GREETING=hello
+
+# The header lines and the *_initial columns of a solverInfo file.
+initialColumns() {
+    awk -F'\t' 'NR == 1 { print; next }
+        NR == 2 { for (i = 1; i <= NF; i++) { n = $i; gsub(/ /, "", n); if (i == 1 || n ~ /_initial$/) keep[i] = 1 } print; next }
+        { s = ""; for (i = 1; i <= NF; i++) if (keep[i]) s = s $i "\t"; print s }' "$1"
+}
 
 CASE=$WORK/cavity
 rm -rf "${CASE:?}"
@@ -180,12 +243,16 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     (cd "$of" && icoFoam > log.icoFoam 2>&1)
     rm -rf "${REF:?}"
     for g in $GRAPHS; do mkdir -p "$REF/$(dirname "$g")"; cp "$of/postProcessing/$g" "$REF/$g"; done
+    initialColumns "$of/postProcessing/allFields/0/solverInfo.dat" > "$REF/allFields.dat"
     echo "reference written to $REF ($WM_PROJECT_VERSION)"
     exit 0
 fi
 
 compare() {  # case-dir
     local bad=0
+    if [ ! -f "$1/postProcessing/allFields/0/solverInfo.dat" ]; then echo "  allFields solverInfo: missing"; bad=1
+    elif initialColumns "$1/postProcessing/allFields/0/solverInfo.dat" | cmp -s - "$REF/allFields.dat"; then echo "  allFields solverInfo: identical"
+    else echo "  allFields solverInfo: differs"; initialColumns "$1/postProcessing/allFields/0/solverInfo.dat" | diff "$REF/allFields.dat" - | head -4 | cut -c1-200; bad=1; fi
     for g in $GRAPHS; do
         if [ ! -f "$1/postProcessing/$g" ]; then echo "  $g: missing"; bad=1
         elif cmp -s "$1/postProcessing/$g" "$REF/$g"; then echo "  $g: identical"

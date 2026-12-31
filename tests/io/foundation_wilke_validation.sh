@@ -14,6 +14,11 @@
 # differently.
 # Must-fail control: the same case with multicomponentMixture (mass-fraction
 # mixed transport coefficients).
+# Relaxation case: 5 steps with nOuterCorrectors 3 and fields { rho 0.7; },
+# equations 0.7. OpenFOAM 13 stores rho's previous iterate at the top of the
+# PIMPLE loop, before the first iteration's rhoEqn, and relaxes
+# rho = thermo.rho() towards it at the start of every corrector. Its control
+# drops the rho factor.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -31,6 +36,9 @@ REF="$HERE/data/foundationWilke"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_WILKE13_TOL:-1e-10}
 END=0.0002
+RELAX_END=5e-05
+RELAX_PIMPLE='nOuterCorrectors 3; nCorrectors 2;'
+RELAX='fields { rho 0.7; } equations { ".*" 0.7; }'
 NAMES="U p T CH4 O2 N2"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
@@ -51,8 +59,8 @@ species() {  # name W As Ts Tcommon high low
     printf '    transport { As %s; Ts %s; }\n}\n' "$3" "$4"
 }
 
-setUp() {  # dir mixture
-    local c=$1 mixture=$2
+setUp() {  # dir mixture [end PIMPLE-correctors relaxation-body]
+    local c=$1 mixture=$2 end=${3:-$END} corr=${4:-'nOuterCorrectors 1; nCorrectors 2;'} relax=${5:-}
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     { header dictionary blockMeshDict
       cat <<'EOF'
@@ -71,8 +79,8 @@ EOF
     { header dictionary controlDict
       cat <<EOF
 solver multicomponentFluid;
-startFrom startTime; startTime 0; stopAt endTime; endTime $END; deltaT 1e-05;
-writeControl timeStep; writeInterval 20; purgeWrite 0;
+startFrom startTime; startTime 0; stopAt endTime; endTime $end; deltaT 1e-05;
+writeControl runTime; writeInterval $end; purgeWrite 0;
 writeFormat ascii; writePrecision 17; writeCompression off;
 timeFormat general; timePrecision 6; runTimeModifiable false; adjustTimeStep no;
 EOF
@@ -95,15 +103,16 @@ snGradSchemes { default orthogonal; }
 EOF
     } > "$c/system/fvSchemes"
     { header dictionary fvSolution
-      cat <<'EOF'
+      cat <<EOF
 solvers
 {
     "rho.*" { solver diagonal; }
     "p(Final)?" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
     "(U|h|Yi)(Final)?" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
 }
-PIMPLE { momentumPredictor yes; nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }
+PIMPLE { momentumPredictor yes; $corr nNonOrthogonalCorrectors 0; }
 EOF
+      if [ -n "$relax" ]; then printf 'relaxationFactors { %s }\n' "$relax"; fi
     } > "$c/system/fvSolution"
     { header dictionary physicalProperties
       cat <<EOF
@@ -156,6 +165,11 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
         { echo "OpenFOAM failed"; exit 1; }
     for f in $NAMES; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$REF/$f.gz"; done
+    setUp "$WORK/refRelax" coefficientWilkeMulticomponentMixture "$RELAX_END" "$RELAX_PIMPLE" "$RELAX"
+    (cd "$WORK/refRelax" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+        { echo "OpenFOAM failed"; exit 1; }
+    mkdir -p "$REF/relax"
+    for f in $NAMES; do gzip -9 -n -c "$WORK/refRelax/$RELAX_END/$f" > "$REF/relax/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -187,6 +201,27 @@ if python3 "$FIELDS" "$WORK/control/$END" "$r" "$TOL" $NAMES > "$WORK/control/co
     echo "must-fail control PASSED: the comparison cannot see Wilke's mixing"; fail=1
 else
     echo "PASS must-fail control (multicomponentMixture)"
+fi
+
+r="$WORK/reference/relax/$RELAX_END"
+mkdir -p "$r"
+for f in $NAMES; do gunzip -c "$REF/relax/$f.gz" > "$r/$f"; done
+setUp "$WORK/relax" coefficientWilkeMulticomponentMixture "$RELAX_END" "$RELAX_PIMPLE" "$RELAX"
+runVela "$WORK/relax"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/relax/$RELAX_END" "$r" "$TOL" $NAMES; then
+    echo "PASS rho relaxation"
+else
+    echo "FAIL rho relaxation"; fail=1
+fi
+setUp "$WORK/relaxControl" coefficientWilkeMulticomponentMixture "$RELAX_END" "$RELAX_PIMPLE" 'equations { ".*" 0.7; }'
+runVela "$WORK/relaxControl"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/relaxControl/$RELAX_END" "$r" "$TOL" $NAMES > "$WORK/relaxControl/compare.log" 2>&1; then
+    cat "$WORK/relaxControl/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see rho's relaxation"; fail=1
+else
+    echo "PASS must-fail control (no rho relaxation)"
 fi
 
 [ "$fail" = 0 ] && echo "== foundation multicomponentFluid hePsiThermo + Wilke validation: PASS" ||

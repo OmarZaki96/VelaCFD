@@ -26,8 +26,8 @@ fixes only.
    - brings the front page and roadmap up to the release: the status line
      in `README.md` (version and the v1912 solver and utility counts from
      `docs/features.md`) and its "What it runs" table, and in
-     `docs/roadmap.md` a section for the release and the "applications
-     that `vela` runs" list. Nothing checks these, so they fall behind
+     `docs/roadmap.md` a section for the release and its "Where things
+     stand" section. Nothing checks these, so they fall behind
      unless the release PR updates them.
 3. Merge the release PR (squash).
 4. Tag the merge commit and push the tag:
@@ -43,11 +43,20 @@ fixes only.
    Where tags cannot be pushed (for example from a cloud session), run the
    `Release` workflow from `main` instead (Actions > Release > Run workflow,
    with the tag as input). It tags the head of `main` and continues below.
+   Between the release PR's merge and this step, hold every other merge
+   (turn auto-merge off on the open PRs): a PR merged in between leaves
+   `changelog.d/` fragments on `main`, and the workflow refuses to tag.
 5. The `Release` workflow checks that the tag matches the CMake version,
    extracts the changelog section, attaches a source tarball with
    `SHA256SUMS`, and publishes the GitHub Release with an auto-generated list
-   of merged PRs (grouped by label, see `.github/release.yml`).
-6. Close the milestone and announce the release.
+   of merged PRs (grouped by label, see `.github/release.yml`). Its
+   `packages` jobs then attach the CPU and CUDA `.deb`/`.tar.gz` packages
+   and push the container images, and its `windows` job attaches the
+   Windows zip, which `windows-native` runs on a real Windows runner. A
+   failed Windows job can be re-run alone with the `windows_only` input.
+6. Check that every asset is attached (install the CPU `.deb` and run a
+   tutorial with it), close the milestone, open the next one, and turn
+   auto-merge back on in small groups.
 
 ## Hotfixes
 

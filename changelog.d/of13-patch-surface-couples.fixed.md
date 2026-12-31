@@ -1,0 +1,1 @@
+- Sampled `patch` surfaces on OpenFOAM 13 and 14 meshes with non-conformal couples no longer crash when the patch selection also matches the couples' own patches (`patchSurface(patch=".*(Walls|NonCouple)")` in ballValve). As in OpenFOAM, a patch contributes its poly faces, and the stitched couples have none. The ballValve patch surface is now byte-identical to OpenFOAM 14's.

@@ -1,2 +1,5 @@
-- Overset cellVolumeWeight stencil: the cell overlap geometry is shared host/device code, and `VELA_OVERSET_BATCH=1` computes every candidate pair's overlap in one parallel pass before the walk (same stencil to the bit; twoRotorsInter mesh motion 4.2 s to 2.6 s over 20 steps on 4 threads).
-- `VELA_OVERSET_BATCH=backend` runs the batched overlap pass as backend kernels (on the GPU in CUDA builds, compiled without fused multiply-adds so the volumes equal the host's).
+- cellVolumeWeight overset stencils compute the cell overlaps in one
+  parallel pass before the donor walk by default. Results are bitwise the
+  same as before (checked on nine cellVolumeWeight cases, serial and on two
+  processors); on an A100, twoSimpleRotors (overInterDyMFoam, the one case
+  measured) ran 36% faster per step. `VELA_OVERSET_BATCH=0` turns it off.

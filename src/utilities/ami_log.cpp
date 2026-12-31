@@ -37,7 +37,9 @@ void logAmiCreation(const PolyMesh& mesh, const MeshGeometry& geo, std::size_t i
     }
     // advancingFrontAMI::checkPatches (requireMatch): the target patch's
     // box, inflated by 0.05 of its diagonal, must hold the source patch's.
-    if (p.coupling.AMIRequireMatch) {
+    // (cyclicACMI switches requireMatch off.)
+    const bool acmi = p.type == "cyclicACMI";
+    if (p.coupling.AMIRequireMatch && !acmi) {
         const auto box = [&](const Patch& q, Vec3& lo, Vec3& hi) {
             const scalar big = std::numeric_limits<scalar>::max();
             lo = Vec3{big, big, big};
@@ -72,16 +74,6 @@ void logAmiCreation(const PolyMesh& mesh, const MeshGeometry& geo, std::size_t i
     }
     const AmiFaceStats srcStats = amiFaceStats(mesh, geo, static_cast<label>(i));
     const AmiFaceStats tgtStats = amiFaceStats(mesh, geo, static_cast<label>(j));
-    // v2412's faceAreaWeightAMI intersects faces differently from v1912's
-    // where the two sides do not conform (curved 3-D patches: weight sums
-    // above 1); only the v1912 overlaps are known.
-    if (esi24)
-        for (const AmiFaceStats* st : {&srcStats, &tgtStats})
-            for (const double w : st->weightSum)
-                if (w > 1 + 1e-9)
-                    io::refuse(utility, "AMI weights of patches " + p.name + " and " + nb.name +
-                                            " (faces overlapping more than their area; OpenFOAM v2412's "
-                                            "faceAreaWeightAMI overlaps are not matched there)");
     const double tol = p.coupling.lowWeightCorrection;
     // Faces without any overlap (sum 0) are not counted as low.
     const auto report = [&](const char* side, const AmiFaceStats& st) {
@@ -104,23 +96,57 @@ void logAmiCreation(const PolyMesh& mesh, const MeshGeometry& geo, std::size_t i
     };
     report("source", srcStats);
     report("target", tgtStats);
+    if (acmi && esi24) {
+        // cyclicACMIPolyPatch::reportCoverage (tolerance 1e-10).
+        const auto coverage = [](const char* side, const std::vector<double>& w) {
+            const double tolerance = 1e-10;
+            label nUncovered = 0, nCovered = 0;
+            for (const double x : w) {
+                if (x < tolerance)
+                    ++nUncovered;
+                else if (x > 1 - tolerance)
+                    ++nCovered;
+            }
+            std::cout << "ACMI: Patch " << side << " uncovered/blended/covered = " << nUncovered << ", "
+                      << static_cast<label>(w.size()) - nUncovered - nCovered << ", " << nCovered << "\n";
+        };
+        coverage("source", srcStats.weightSum);
+        coverage("target", tgtStats.weightSum);
+    }
     if (src) *src = srcStats.weightSum;
     if (tgt) *tgt = tgtStats.weightSum;
 }
 
-void logAllAmiCreation(const PolyMesh& mesh, const MeshGeometry& geo, const std::string& utility) {
+void logAllAmiCreation(const PolyMesh& mesh, const MeshGeometry& geo, const std::string& utility, bool acmiOnly) {
     for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
         const Patch& p = mesh.patches[i];
-        if (p.type == "cyclicACMI" || p.type == "cyclicPeriodicAMI" ||
-            (p.type == "cyclicAMI" && !p.coupling.periodicPatch.empty()))
+        if (acmiOnly && p.type != "cyclicACMI") continue;
+        if (p.type == "cyclicPeriodicAMI" || (p.type == "cyclicAMI" && !p.coupling.periodicPatch.empty()))
             io::refuse(utility, "AMI creation log of " + p.type + " patch " + p.name + " (OpenFOAM v2412)");
-        if (p.type != "cyclicAMI") continue;
+        if (p.type != "cyclicAMI" && p.type != "cyclicACMI") continue;
         const auto it = std::find_if(mesh.patches.begin(), mesh.patches.end(),
                                      [&](const Patch& q) { return q.name == p.coupling.neighbourPatch; });
         if (it == mesh.patches.end()) throw std::runtime_error("patch " + p.name + ": neighbourPatch not found");
         const std::size_t j = static_cast<std::size_t>(it - mesh.patches.begin());
         if (j < i || p.size == 0) continue;
         logAmiCreation(mesh, geo, i, j, true, utility);
+    }
+}
+
+void readPatchCouplings(PolyMesh& mesh, const std::vector<const io::Dictionary*>& dicts) {
+    for (std::size_t p = 0; p < mesh.patches.size() && p < dicts.size(); ++p) {
+        const io::Dictionary& d = *dicts[p];
+        PatchCoupling& c = mesh.patches[p].coupling;
+        d.readIfPresent("neighbourPatch", c.neighbourPatch);
+        d.readIfPresent("lowWeightCorrection", c.lowWeightCorrection);
+        d.readIfPresent("requireMatch", c.AMIRequireMatch);
+        d.readIfPresent("nonOverlapPatch", c.nonOverlapPatch);
+        d.readIfPresent("periodicPatch", c.periodicPatch);
+        d.readIfPresent("transform", c.transform);
+        if (d.readIfPresent("separationVector", c.separation)) c.hasSeparation = true;
+        d.readIfPresent("rotationAxis", c.rotationAxis);
+        d.readIfPresent("rotationCentre", c.rotationCentre);
+        if (d.readIfPresent("rotationAngle", c.rotationAngle)) c.hasRotationAngle = true;
     }
 }
 

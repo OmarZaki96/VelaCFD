@@ -31,6 +31,10 @@
 #include "vela/mesh/ncc_remap.hpp"
 #include "vela/models/momentum_transport.hpp"
 
+namespace vela::parallel {
+struct DecomposedNcc;
+}  // namespace vela::parallel
+
 namespace vela::functionObjects {
 class FunctionObjectList;
 class PatchForces;
@@ -67,6 +71,11 @@ public:
     // writeInterval of runTime writes, maxDeltaT) are then in user time and
     // converted; value() is in seconds, timeName() in user time.
     RunTime(const io::ControlDict& control, double startTime, long long startIndex = 0, double userScale = 1);
+    // OpenFOAM 13/14 Time::beginTime (controlDict, else the start time's
+    // uniform/time, else the start time, in user time): runTime writes count
+    // from it, so a restart keeps the first run's write schedule.
+    void setBeginTime(double userBegin);
+    double beginTime() const { return begin_ * userScale_; }
     // A restart with adjustTimeStep: the time step and the previous one, as
     // written in <time>/uniform/time.
     void setRestartDeltaT(double dt, double dt0) {
@@ -136,7 +145,9 @@ private:
 
     io::ControlDict control_;
     double userScale_ = 1;
+    int basePrecision_ = 6;  // controlDict timePrecision (OpenFOAM 13's tolerance)
     double start_, t_, dt_, dt0_, lastDt_ = 0;
+    double begin_ = 0;  // write-schedule origin (start_ unless setBeginTime)
     double initDt_ = 0, writtenDt0_ = 0;
     long long index_, startIndex_;
     long long writeTimeIndex_ = 0;
@@ -157,6 +168,7 @@ private:
 // solver's initial points, kept across rebuilds (layer_topology.cpp).
 struct LayerTopology;
 struct MeshToMeshChanger;
+struct MeshToMeshMapping;
 // dynamicMotionSolverFvMeshAMI: the original mesh and the motion's
 // reference points, kept across rebuilds (mesh_refinement.cpp).
 struct AmiTopology;
@@ -200,11 +212,17 @@ struct ResumeState {
 
 // Options of the pressure corrector shared by SIMPLE and PIMPLE.
 struct PressureCorrectorOptions {
+    // Called once the corrector has read all it needs from UEqn (A, H, H1),
+    // before the pressure solve; UEqn must not be used after it.
+    std::function<void()> releaseUEqn;
     bool consistent = false;  // SIMPLEC
     bool transient = false;   // pimpleFoam form (ddtCorr, rAtU limiter)
     label nNonOrthCorr = 0;
     bool finalOuter = true;      // last outer (PIMPLE) iteration
     bool finalCorrector = true;  // last PISO corrector of the outer iteration
+    // v2412 transient solverInfo residual fields: first outer iteration and
+    // first PISO corrector (pimpleControl's firstIteration flag).
+    bool firstIterFlag = false;
     // p_rgh corrector: adjustPhi when the pressure has no fixed level
     // (interFoam and buoyantBoussinesqSimpleFoam do, buoyantBoussinesqPimpleFoam
     // does not).
@@ -292,6 +310,10 @@ struct CnDdt0 {
     // use in a step other than this one (the creation step; the run's start
     // step for a field read on a restart, whose start is -2).
     long long index = -1;
+    // OpenFOAM v2412 also stamps the DDt0Field with the time index when it
+    // evaluates it, so ddt0 advances once per step, at its first use; this
+    // is the step of that evaluation (v2412, OpenFOAM 13 and 14 cases).
+    mutable long long evaluated = -1;
 };
 // An old-old time level kept outside a VolField: OpenFOAM creates it as a
 // copy of the old level when a ddt scheme first asks for it, and shifts it
@@ -486,6 +508,11 @@ public:
     // and the coefficients of a use of ddt scheme `term` in this step.
     bool crankNicolson(const std::string& term) const;
     CnStep cnStep(const std::string& term, long long start, long long index) const;
+    // The same for a kept ddt0: in v2412 cases `evaluate` is true at most
+    // once per time step, and a call with `evaluates` (the caller advances
+    // ddt0 when `evaluate` is true) uses it up.
+    template <class T>
+    CnStep cnStep(const std::string& term, const CnDdt0<T>& z, bool evaluates = true) const;
     // (a flux key, ddtCorrDdt0(phi) or ddtCorrDdt0(phi.<phase>), lives on
     // all faces).
     CnDdt0<scalar>& cnScalar(const std::string& key, label nb);
@@ -519,6 +546,9 @@ public:
     // The same from another dictionary's `functions` (the entries of one
     // region of a multi-region case).
     void startFunctionObjects(const io::Dictionary& controlDict);
+    // After the function objects' start-time execution (OpenFOAM 13/14
+    // executeAtStart), before the first time step.
+    virtual void functionObjectsStarted() {}
     void executeFunctionObjects();
     // Adaptive refinement: hands the function objects (released from this
     // mesh, their fields mapped by `map`) to the rebuilt solver, which
@@ -578,6 +608,9 @@ public:
     // (null when off) and the corrected new mesh flux of the last move.
     std::unique_ptr<NonConformalMeshPhiCorrection> meshPhiCorrection(double deltaT);
     Array<scalar> correctedMeshPhi_;
+    // remapStitchedFaceFields, then the patch values of the couples
+    // between regions (the eddy viscosity too).
+    void remapStitchedFields(const NonConformalStitchLayout& before, const NonConformalStitchLayout& after, double dt);
     void remapStitchedFaceFields(const NonConformalStitchLayout& before, const NonConformalStitchLayout& after,
                                  double deltaT);
     // The derived solver's own face fields mapped across a new stitch (the
@@ -692,6 +725,15 @@ public:
     // times, the fields are mapped to the mesh of constant/meshes/<time>
     // and the solver is rebuilt on it. True if so: run() must return.
     bool changeMeshToMesh();
+    // The undecomposed and processor mesh directories of a decomposed run's
+    // current meshes after a meshToMesh swap (empty before one).
+    std::pair<std::string, std::string> meshToMeshMeshDirs() const;
+    bool changeMeshToMeshDecomposed(const std::string& meshTimeName, const std::string& regionDir,
+                                    const std::string& dir, PolyMesh tgt, io::MeshExtras extras);
+    std::vector<io::FieldData> meshToMeshFieldData();
+    bool finishMeshToMesh(const MeshToMeshMapping& m, PolyMesh&& tgt, io::MeshExtras&& extras, const std::string& dir,
+                          std::vector<io::FieldData>* mapped = nullptr,
+                          const std::function<void(io::FieldData&)>* mapFn = nullptr);
     bool meshToMeshActive() const { return meshToMesh_ != nullptr; }
     // Writes the swapped mesh at the first write time after a swap.
     void writeMeshToMeshMesh() const;
@@ -833,7 +875,6 @@ protected:
     virtual bool wallBoilingPropertyField(const std::string& /*property*/, io::FieldData& /*out*/) const {
         return false;
     }
-    // The phaseMap function object's field (multiphaseEuler phases).
     virtual bool phaseMapField(io::FieldData& /*out*/) const { return false; }
     // A population balance for the sizeDistribution function object.
     virtual bool populationBalanceView(const std::string& /*name*/,
@@ -934,6 +975,8 @@ protected:
     void moveBodies(bool firstIter);
     // The body motion's new points (it is made on the first call).
     std::vector<Vec3> bodyPoints(const fv::MeshMotion& motion, bool firstIter);
+    void ensureBodyMotion(const fv::MeshMotion& motion);
+    const BodyMotion* startedBodyMotion();
     // Velocities bodies publish (sixDoF CofGvelocity) for drivenLinearMotion.
     std::map<std::string, Vec3> publishedVelocities_;
     // v2412 cOfGdisplacement: each body's summed centre-of-rotation moves.
@@ -946,6 +989,9 @@ protected:
     // Decomposed runs: the couplings of a (moved) mesh, processor and split
     // AMI patches included, and the AMI halo of its split AMI weights.
     std::function<Couplings(const PolyMesh&, std::shared_ptr<const parallel::AmiHalo>*, label*)> decomposedCouplings_;
+    // Decomposed runs with non-conformal couples: the whole mesh, stitched
+    // on every processor (parallel/split_ncc).
+    std::shared_ptr<parallel::DecomposedNcc> nccDecomposed_;
     std::vector<Vec3> stepStartPoints_;  // the points at the start of the time step
     long long motionTimeIndex_ = -1;     // time step of the last move
     Array<Vec3> Uf_, UfOld_;             // mesh-face velocity and its old time level
@@ -1090,6 +1136,21 @@ protected:
     std::vector<ActiveBaffle> activeBaffles_;
     void readActiveBaffles();
     void updateActiveBaffles();
+    // OpenFOAM v2412 cyclicACMI `scale` (a Function1 of time on the owner
+    // patch): readAcmiScales evaluates it at the start time before the
+    // geometry is built; once per time step, at the first momentum matrix,
+    // updateAcmiScales evaluates it at the new time and, when it changed,
+    // rescales the face areas of both halves and their nonOverlapPatches
+    // (cyclicACMIPolyPatch::updateAreas; cell volumes, weights and delta
+    // coefficients are kept, and so is the wall distance).
+    struct AcmiScale {
+        label patch = -1;
+        std::unique_ptr<fv::Function1<scalar>> fn;
+    };
+    std::vector<AcmiScale> acmiScales_;
+    long long acmiScaleTimeIndex_ = -1;
+    void readAcmiScales(double t0);
+    void updateAcmiScales();
     std::unique_ptr<fv::volVectorField> U_;
     // OpenFOAM 13 isothermalFluid's netForce: the relaxed net
     // pressure-buoyancy force of the last p_rgh corrector, which the next
@@ -1278,6 +1339,8 @@ private:
     // each step from the local Courant number (setRDeltaT.C).
     bool lts_ = false;
     long long ltsStartIndex_ = 0;
+    // v2412: the firstIteration flag is kept for solverInfo residual fields.
+    bool residualFlagTracked_ = false;
     std::unique_ptr<fv::volScalarField> rDeltaT_;
 
 public:

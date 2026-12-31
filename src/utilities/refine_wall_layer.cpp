@@ -60,6 +60,7 @@ double parseScalar(const std::string& s) {
 
 int runRefineWallLayer(const std::vector<std::string>& argv) {
     std::string caseDir = ".", setName;
+    bool noOverwrite = false;
     bool overwrite = false, haveSet = false;
     std::vector<std::string> positional;
     try {
@@ -70,10 +71,13 @@ int runRefineWallLayer(const std::vector<std::string>& argv) {
             } else if (s == "-useSet" && i + 1 < argv.size()) {
                 setName = argv[++i];
                 haveSet = true;
+            } else if (s == "-noOverwrite") {
+                noOverwrite = true;
             } else if (s == "-overwrite") {
                 overwrite = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela refineWallLayer [-case <dir>] [-overwrite] [-useSet <name>] <patches> "
+                std::cout << "Usage: vela refineWallLayer [-case <dir>] [-overwrite] [-noOverwrite] [-useSet <name>] "
+                             "<patches> "
                              "<edgeFraction>\n"
                              "Refine cells next to specified patches, as OpenFOAM's refineWallLayer does.\n";
                 return 0;
@@ -91,6 +95,12 @@ int runRefineWallLayer(const std::vector<std::string>& argv) {
         const double weight = parseScalar(positional[1]);
 
         const fs::path root(caseDir);
+        // OpenFOAM 13 overwrites by default; -noOverwrite writes the mesh to
+        // the next time.
+        if (io::isFoundationCase(caseDir))
+            overwrite = !noOverwrite;
+        else if (noOverwrite)
+            io::refuse(kTool, "-noOverwrite outside OpenFOAM 13 cases");
         const io::ControlDict control = io::readControlDict(caseDir);
         const io::WriteOptions wo = control.writeOptions();
         const StartTime startT = startTimeOf(control, caseDir);

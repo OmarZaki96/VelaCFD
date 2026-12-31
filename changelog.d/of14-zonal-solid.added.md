@@ -1,0 +1,1 @@
+- OpenFOAM 14 solids with `mixture zonalMixture`: each listed cellZone gets its own properties, as in OpenFOAM 14 (zones must not overlap and must cover the mesh). This unblocks the zonal solid in the OpenFOAM 14 reverseBurner tutorial.

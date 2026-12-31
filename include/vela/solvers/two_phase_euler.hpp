@@ -221,6 +221,9 @@ public:
         Array<Vec3> DDtU;
         // Old-time levels (cells, and boundary faces where needed).
         Array<scalar> alpha0, alpha0B, rho0, rho0B, K0, phi0;
+        // OpenFOAM 13: the old level's patch values are taken at the first
+        // phase-fraction solution (OpenFOAM creates the old level there).
+        bool alpha0Lazy = false;
         // OpenFOAM 13 with MRF zones: Sf . Uf (MovingPhaseModel::correctUf), and at the step start.
         Array<scalar> of13PhiUf, of13PhiUf0;
         // OpenFOAM 13 on a moving mesh: the face velocity Uf.<phase> (its
@@ -565,6 +568,7 @@ public:
     const std::vector<MPair>& multiphasePairs() const { return mpairs_; }
     void readMultiphaseModels(const io::Dictionary& pp);
     void foundationMultiphaseEulerNotices(const std::string& why);
+    void markIsothermalEnergySolversUsed();
     // f1 weights "a in b" (b continuous), f2 "b in a".
     void pairBlending(int model, const MPair& pr, fv::volScalarField& f1, fv::volScalarField& f2) const;
     // phiF_i = sum over the pairs' blended lift and wall-lubrication forces
@@ -648,10 +652,14 @@ public:
     // (Df snGrad(alpha_k/max(alpha_a + alpha_b, residualAlpha_k)) magSf) of
     // every pair to the phases' explicit force fluxes Fg (faces).
     void of13ForceFluxes(std::vector<Array<scalar>>& Fg);
+    // faceMomentum: the blended lift (3) or wall lubrication (4) face force
+    // flux of a pair (on its first phase).
+    void of13FaceForce(int model, const MPair& pr, Array<scalar>& Ff);
     // The blended turbulent dispersion D of a pair (OpenFOAM 13 models;
     // zero on the boundary faces where either phase's flux is fixed).
     void of13TurbulentDispersion(const MPair& pr, fv::volScalarField& D);
-    void of13PairForce(int model, const MPair& pr, fv::volVectorField& F);
+    void of13PairForce(int model, const MPair& pr, fv::volVectorField& F, std::vector<Vec3>* procF = nullptr,
+                       bool* pinF = nullptr);
     // OpenFOAM 13/14 phaseForces: each force summed over the phase's pairs.
     void of13PhaseForceFields(int p, std::vector<io::FieldData>& out);
     void of13TurbulenceStabilisation(int i, fv::fvScalarMatrix& eqn) const;
@@ -659,13 +667,14 @@ public:
     const io::Dictionary* of13Pimple() const;
     // The region's Courant numbers (OpenFOAM 13 correctCoNum; printed).
     void of13RegionCourant(scalar& mean, scalar& co) const { courant(mean, co); }
-    void of13SolveAlphas();
+    void of13SolveAlphas(bool finalIter);
     // OpenFOAM 13 multiphaseEuler on a moving mesh (two_phase_euler_of13_motion.cpp):
     // moveMesh and motionCorrector of the first outer corrector (divU0, the
     // move, the phases' moving walls, phaseSystem::correctPhi), the face
     // velocities (createUf, correctUf) and the mesh flux terms.
     bool of13MovingSupported(std::string& why) const;
     void of13InitUf();
+    void of13InitMrfUf();
     void of13MoveMesh(bool finalIter);
     void of13CorrectPhi(const Array<scalar>& divU0, bool finalIter);
     void of13CorrectUf(int i);
@@ -888,7 +897,8 @@ public:
     std::vector<Of13PhaseChange> of13Pc_;
     // The DUDt matrices' A and H of a phase (fvm::ddt(U) + fvm::div(phi, U)
     // - fvm::Sp(div(phi), U)), cells and boundary faces.
-    void of13DUDt(int i, fv::volScalarField& A, fv::volVectorField& H) const;
+    // ddt false: UgradU only (faceMomentum virtual mass).
+    void of13DUDt(int i, fv::volScalarField& A, fv::volVectorField& H, bool ddt = true) const;
     // IATE: the kappai equation and the diameter (fluid.correct()).
     void correctIATE(int i, bool finalIter);
     void correctIATEReacting(int i, bool finalIter);
@@ -1126,6 +1136,9 @@ public:
     void setRDeltaT();
 
 private:
+    // OpenFOAM 13: the phases' thermal conductivities kappa.<phase>,
+    // computed when a function object looks them up.
+    std::map<std::string, std::unique_ptr<fv::volScalarField>> of13PhaseKappa_;
     void readPhaseProperties();
     void readPhase(Phase& ph, const io::Dictionary& d);
     void readInterfacialModels(const io::Dictionary& d);
@@ -1154,7 +1167,9 @@ private:
     /// ddt0(U) after each fvm::ddt(U) that comes before the phase's lazy
     /// first DUDt (which then advances ddt0(U) once more).
     std::vector<std::vector<Array<Vec3>>> cnZSnap_;
-public:  // PopBal13 and its members are used in extended __device__ lambdas (nvcc needs public access)
+    // Public through popBal13PcRate: nvcc needs an extended __device__
+    // lambda's enclosing function, and the types it names, to be.
+public:
     // OpenFOAM 13 populationBalanceModel with one velocity group: size
     // groups x = pi/6 dSph^3 (spherical shape), coalescence
     // AdachiStuartFokkink, breakup Kusters with Laakkonen daughters.
@@ -1255,7 +1270,7 @@ public:  // PopBal13 and its members are used in extended __device__ lambdas (nv
         // (parent, daughter) pairs in OpenFOAM 13's order.
         std::vector<std::vector<double>> delta;
         std::vector<std::pair<std::size_t, std::size_t>> binaryPairs;
-        std::vector<Array<scalar>> Su, Sp;  // per group, cell values
+        std::vector<Array<scalar>> Su, Sp;             // per group, cell values
         std::vector<Array<scalar>> expansion, dilErr;  // per phase
         long counter = 0;
     };
@@ -1264,9 +1279,9 @@ public:  // PopBal13 and its members are used in extended __device__ lambdas (nv
     // interfacialGrowthSizeGroup (q = 2) of size group i: the source and
     // internal coefficients of f_i's equation (kappa: of kappa_i's, with
     // ParkRogakSurfaceAreaVolumeRatio values), from the current f.
+public:  // holds extended __device__ lambdas (nvcc needs public access)
     void popBal13GrowthCoeffs(const PopBal13::PcSource& q, std::size_t i, const Array<scalar>& S, bool kappa,
                               Array<scalar>& sc, Array<scalar>& ic) const;
-
     bool popBal13PcRate(const PopBal13::PcSource& q, int p, Array<scalar>& S) const;
     // nucleationSizeGroup: the wallBoiling model's d() (the vapour's
     // diameter where no wall boils into the cell, else the rate-weighted
@@ -1285,6 +1300,7 @@ public:  // PopBal13 and its members are used in extended __device__ lambdas (nv
     // populationBalanceSystem::heatTransfer() of phase i (addDmdtHefs of the
     // interfacial, expansion and model-source rates), into heEqn.
     void addPopBal13Energy(int i, fv::fvScalarMatrix& M) const;
+
 private:
     PopBal13 pb13_;
     // populationBalanceTwoPhaseSystem: one population balance with one
@@ -1543,6 +1559,9 @@ private:
     std::unique_ptr<fv::volVectorField> nWall_;
     // Boundary-face indices of the wall patches, built on first use.
     std::unique_ptr<Array<label>> wallBoundaryFaces_;
+    // pairForce with zeroInNearWallCells in a decomposed run: the processor
+    // ghosts of the force before the wall cells were zeroed (else empty).
+    mutable std::vector<Vec3> unzeroedProcGhosts_;
     // implicitPhasePressure: the particle-pressure diffusivity
     // Df1 + Df2 of the last pressure corrector (faces), once there is one.
     bool implicitPhasePressure_ = false;
@@ -1581,9 +1600,6 @@ private:
     // with the per-patch flags they were built from.
     std::vector<char> of13AlphaFixedSig_, of13UFixedSig_;
     std::vector<Array<scalar>> of13FixedB_, of13UFixed_;
-    // Per phase and boundary face: 1 where the phase fraction itself is
-    // fixed (of13FixedB_ also holds OpenFOAM 14's fixed-flux faces).
-    std::vector<Array<scalar>> of13AlphaValueFixedB_;
     // OpenFOAM 14: per phase, 1 on boundary faces where its flux is fixed at 0.
     std::vector<Array<scalar>> of14ZeroFluxB_;
     Array<scalar> of13AllFixedB_;

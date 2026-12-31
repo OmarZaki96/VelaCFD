@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 cases use their own release's `setConstraintTypes` (with the non-conformal types) even when `WM_PROJECT_DIR` names another OpenFOAM; dam-break restarts read the alpha flux under the names earlier Vela versions wrote; `reconstructPar` reconstructs clouds whose barycentric positions file stands in for coordinates again.

@@ -1,0 +1,1 @@
+- OpenFOAM 14 film cases (`isothermalFilm` and `film` regions) now follow OpenFOAM 14's film rules: no buoyant or capillary pressure flux through patches with a fixed velocity, and the film wall delta coefficients `1/(max(delta, 1e-8)/2)`. The OpenFOAM 14 rivuletPanel, rivuletBox, cylinder, cylinderDripping and splashPanel tutorials match OpenFOAM 14 (they were up to 30% off).

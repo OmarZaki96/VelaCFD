@@ -30,6 +30,7 @@
 
 #include "field_files.hpp"
 #include "meshed_surface_io.hpp"
+#include "topo_change.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/lexer.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -37,6 +38,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/utilities/block_mesh.hpp"
 
 namespace vela::utilities {
 
@@ -335,10 +337,109 @@ std::string vtkReaderLog2412(const std::string& text) {
     return os.str();
 }
 
+// OpenFOAM v2412's polyline extrudeModel: the surface carried along a chain
+// of block edges (line, arc, spline, polyLine), each layer at the arc-length
+// fraction sumThickness(layer), its offset from the chain's start rotated
+// from the start direction to the local one. Returns point(surfacePoint,
+// layer).
+std::function<Vd(const Vd&, label)> polylineModel2412(const io::Dictionary& coeffs,
+                                                      std::function<double(label)> sumThickness,
+                                                      std::function<std::string(double)> num) {
+    const std::vector<Vec3> vertices = coeffs.get<std::vector<Vec3>>("vertices");
+    auto segs = std::make_shared<std::vector<EdgeSegment2412>>(
+        edgeSegments2412(coeffs.lookupStream("edges"), vertices, "polylineCoeffs/edges"));
+    if (segs->empty()) throw std::runtime_error("polyline: no edges");
+    constexpr double kSmall = 1e-15, kDelta = 1e-6;
+    const double relTol = coeffs.getOrDefault<double>("toleranceCheck", kSmall);
+    auto toVd = [](const Vec3& v) { return Vd{double(v.x), double(v.y), double(v.z)}; };
+    auto magV = [](const Vd& v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); };
+    auto dotV = [](const Vd& a, const Vd& b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+    auto pos = [segs, toVd](std::size_t i, double s) { return toVd((*segs)[i].position(s)); };
+    for (std::size_t i = 1; i < segs->size(); ++i) {
+        if (magV(sub(pos(i, 0), pos(i - 1, 1))) > kSmall)
+            throw std::runtime_error("Supplied polyline is not continuous.");
+        const Vd v0 = normalised(sub(pos(i - 1, 1), pos(i - 1, 1 - kDelta)));
+        const Vd v1 = normalised(sub(pos(i, kDelta), pos(i, 0)));
+        if (dotV(v1, v0) < 1 - relTol) throw std::runtime_error("Supplied polyline is not smooth.");
+    }
+    // Cumulative length, normalised; y = segment index.
+    auto x = std::make_shared<std::vector<double>>(segs->size() + 1, 0.0);
+    double total = 0;
+    for (std::size_t i = 0; i < segs->size(); ++i) {
+        total += (*segs)[i].length;
+        (*x)[i + 1] = total;
+    }
+    for (double& v : *x) v /= total;
+    // interpolateXY(lambda, x, y) with y_i = i.
+    auto interp = [x](double lambda) {
+        const std::vector<double>& xo = *x;
+        const std::size_t n = xo.size();
+        std::size_t lo = 0;
+        while (lo < n && xo[lo] > lambda) ++lo;
+        if (lo < n)
+            for (std::size_t i = lo; i < n; ++i)
+                if (xo[i] > xo[lo] && xo[i] <= lambda) lo = i;
+        std::size_t hi = 0;
+        while (hi < n && xo[hi] < lambda) ++hi;
+        if (hi < n)
+            for (std::size_t i = hi; i < n; ++i)
+                if (xo[i] < xo[hi] && xo[i] >= lambda) hi = i;
+        if (lo < n && hi < n && lo != hi)
+            return double(lo) + ((lambda - xo[lo]) / (xo[hi] - xo[lo])) * (double(hi) - double(lo));
+        if (lo == hi) return double(lo);
+        if (lo == n) return double(hi);
+        return double(lo);
+    };
+    auto positionAndDirection = [segs, interp, pos](double lambda, Vd& p, Vd& n) {
+        const double y = interp(lambda);
+        long i = static_cast<long>(std::floor(y));
+        double s = y - double(i);
+        const long last = static_cast<long>(segs->size()) - 1;
+        if (i > last) {
+            i = last;
+            s = 1.0;
+        }
+        const std::size_t si = static_cast<std::size_t>(i);
+        p = pos(si, s);
+        n = normalised(sub(pos(si, std::min(s + kDelta, 1.0)), pos(si, std::max(s - kDelta, 0.0))));
+    };
+    Vd p0, n0;
+    positionAndDirection(0, p0, n0);
+    return [=](const Vd& surfacePoint, label layer) {
+        Vd dp = sub(surfacePoint, p0);
+        if (layer == 0) {
+            const double m = magV(dp);
+            if (std::abs(dotV(mul(1.0 / m, dp), n0)) > relTol)
+                std::cout << "--> FOAM Warning : \n    From virtual Foam::point "
+                             "Foam::extrudeModels::polyline::operator()(const Foam::point&, const Foam::vector&, "
+                             "Foam::label) const\n    in file polyline/polyline.C at line 147\n    The starting "
+                             "point of the polyline does not appear to lie of the supplied surface. Apparent "
+                             "absolute misalignment is "
+                          << num(dotV(dp, n0)) << "\n";
+        }
+        Vd p, n;
+        positionAndDirection(sumThickness(layer), p, n);
+        const double cosTheta = dotV(n, n0);
+        if (cosTheta < 1 - kSmall) {
+            const Vd axis = normalised(crossV(n0, n));
+            // quaternion(axis, cosTheta, true).transform(dp)
+            const double h = 0.5 * (cosTheta + 1);
+            const double w = std::sqrt(h);
+            const Vd v = mul(std::sqrt(1 - h), axis);
+            // a = mulq0v(dp) = (-(v & dp), w dp + v ^ dp); (a * conj(q)).v
+            const double aw = -dotV(v, dp);
+            const Vd av = add(mul(w, dp), crossV(v, dp));
+            const Vd cv{-v.x, -v.y, -v.z};
+            dp = add(add(mul(aw, cv), mul(w, av)), crossV(av, cv));
+        }
+        return add(p, dp);
+    };
+}
+
 int extrudeSurface(const io::Dictionary& dict, const fs::path& root, const std::string& caseDir) {
     const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
     const std::string model = dict.get<std::string>("extrudeModel");
-    if (model != "linearNormal" && model != "linearDirection")
+    if (model != "linearNormal" && model != "linearDirection" && !(esi2412 && model == "polyline"))
         io::refuse(kTool, "constructFrom surface with extrudeModel " + model);
     const io::Dictionary* cp = dict.findDict(model + "Coeffs");
     const io::Dictionary& coeffs = cp ? *cp : dict;
@@ -353,11 +454,17 @@ int extrudeSurface(const io::Dictionary& dict, const fs::path& root, const std::
         if (std::abs(1.0 - ratio) < 1e-15) return static_cast<double>(k) / static_cast<double>(nLayers);
         return (1.0 - std::pow(ratio, static_cast<double>(k))) / (1.0 - std::pow(ratio, static_cast<double>(nLayers)));
     };
-    const double thickness = coeffs.get<double>("thickness");
-    if (thickness <= 0) throw std::runtime_error("thickness should be positive : " + std::to_string(thickness));
+    const bool polyline = model == "polyline";
+    const double thickness = polyline ? 0.0 : coeffs.get<double>("thickness");
+    if (!polyline && thickness <= 0)
+        throw std::runtime_error("thickness should be positive : " + std::to_string(thickness));
     std::vector<double> layerPoints(static_cast<std::size_t>(nLayers));
     Vd direction;
-    if (model == "linearNormal") {
+    std::function<Vd(const Vd&, label)> polylinePoint;
+    std::function<std::string(double)> numFn;  // (set with the log precision)
+    if (polyline) {
+        polylinePoint = polylineModel2412(coeffs, sumThickness, [&numFn](double v) { return numFn(v); });
+    } else if (model == "linearNormal") {
         const double first = coeffs.getOrDefault<double>("firstCellThickness", 0.0);
         if (nLayers > 1 && first > 0) {
             if (thickness <= first) throw std::runtime_error("firstCellThickness leave no room for further layers");
@@ -406,6 +513,7 @@ int extrudeSurface(const io::Dictionary& dict, const fs::path& root, const std::
         o << v;
         return o.str();
     };
+    numFn = num;
     auto vec = [&](const Vd& v) { return "(" + num(v.x) + " " + num(v.y) + " " + num(v.z) + ")"; };
     if (esi2412) {
         // (Kept alive: findDict points into it.)
@@ -559,7 +667,9 @@ int extrudeSurface(const io::Dictionary& dict, const fs::path& root, const std::
     ePts.reserve((static_cast<std::size_t>(nLayers) + 1) * nP);
     for (label k = 0; k <= nLayers; ++k)
         for (std::size_t i = 0; i < nP; ++i) {
-            if (k == 0) {
+            if (polyline) {
+                ePts.push_back(polylinePoint(lp[i], k));
+            } else if (k == 0) {
                 ePts.push_back(lp[i]);
             } else if (model == "linearNormal") {
                 ePts.push_back(add(lp[i], mul(layerPoints[static_cast<std::size_t>(k - 1)], pointN[i])));
@@ -851,6 +961,432 @@ void collapseShortEdges13(PolyMesh& out, std::vector<D3>& pts, io::MeshExtras& o
     pts = std::move(np);
 }
 
+// ---- v2412 constructFrom mesh with sourceFaceZones -------------------------
+// addPatchCellLayer::setRefinement with extrusion inside the mesh (extrude_
+// true): the layers grow from the zone faces along the zone normals (face
+// normals, minus for flipped faces) into the cells on that side, whose
+// points move to the added layer points (findDuplicatedPoints); the cell on
+// the other side keeps the old points. polyTopoChange actions, in order:
+// points (per patch point, per layer), cells (per face, per layer; master =
+// the cell behind the face), the layer faces (per face, per layer; the last
+// one the top face), the zone faces modified (old cell to the first added
+// cell, out of their zone), the side faces (per face, per string of edges
+// with the same neighbour face), the faces behind the layers renumbered.
+struct ZoneExtrusion {
+    PolyMesh out;
+    io::MeshExtras ox;
+    std::vector<D3> outPts;
+    std::vector<label> added;  // addedCells cellSet, in insertion order
+};
+
+ZoneExtrusion extrudeFaceZones2412(const PolyMesh& mesh, const io::MeshExtras& extras, const std::vector<D3>& pts,
+                                   const std::vector<label>& ppFaces, const std::vector<char>& ppFlip,
+                                   const std::vector<label>& meshPoints, const std::vector<std::vector<label>>& lf,
+                                   const std::vector<D3>& layerPts, label nLayers) {
+    const std::size_t nF = ppFaces.size(), nP = meshPoints.size();
+    const label nF0 = mesh.nFaces(), nIF0 = mesh.nInternalFaces();
+    std::vector<label> facePatch(static_cast<std::size_t>(nF0), -1);
+    for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+        const Patch& pt = mesh.patches[p];
+        if (pt.size > 0 && (pt.type.rfind("cyclic", 0) == 0 || pt.type == "processor" || pt.type == "processorCyclic"))
+            io::refuse(kTool, "extrusion from sourceFaceZones on a mesh with coupled patches");
+        for (label i = 0; i < pt.size; ++i) facePatch[static_cast<std::size_t>(pt.start + i)] = static_cast<label>(p);
+    }
+    std::vector<label> faceZone(static_cast<std::size_t>(nF0), -1);
+    std::vector<char> faceFlip(static_cast<std::size_t>(nF0), 0);
+    for (std::size_t z = 0; z < extras.faceZones.size(); ++z) {
+        const io::Zone& fz = extras.faceZones[z];
+        for (std::size_t i = 0; i < fz.labels.size(); ++i) {
+            const std::size_t f = static_cast<std::size_t>(fz.labels[i]);
+            if (faceZone[f] != -1) io::refuse(kTool, "extrusion from sourceFaceZones with a face in several faceZones");
+            faceZone[f] = static_cast<label>(z);
+            faceFlip[f] = i < fz.flipMap.size() && fz.flipMap[i];
+        }
+    }
+    std::vector<label> cellZone(static_cast<std::size_t>(mesh.nCells), -1), pointZone(pts.size(), -1);
+    for (std::size_t z = 0; z < extras.cellZones.size(); ++z)
+        for (label c : extras.cellZones[z].labels) cellZone[static_cast<std::size_t>(c)] = static_cast<label>(z);
+    for (std::size_t z = 0; z < extras.pointZones.size(); ++z)
+        for (label p : extras.pointZones[z].labels) pointZone[static_cast<std::size_t>(p)] = static_cast<label>(z);
+    std::vector<label> pointMap(pts.size(), -1);  // mesh point -> patch point
+    for (std::size_t i = 0; i < nP; ++i) pointMap[static_cast<std::size_t>(meshPoints[i])] = static_cast<label>(i);
+    std::vector<char> isPp(static_cast<std::size_t>(nF0), 0);
+    for (std::size_t f = 0; f < nF; ++f) {
+        const label mf = ppFaces[f];
+        if (isPp[static_cast<std::size_t>(mf)]) io::refuse(kTool, "a face twice in the extruded faceZones");
+        isPp[static_cast<std::size_t>(mf)] = 1;
+        if (mf >= nIF0 && ppFlip[f])
+            io::refuse(kTool, "a flipped boundary face in the extruded faceZones (nothing to extrude from)");
+    }
+
+    // Patch edges (in face order): faceEdges[f][fp] joins lf[f][fp] and the
+    // next point; edgeFaces in face order.
+    std::map<std::pair<label, label>, label> edgeIndex;
+    std::vector<std::pair<label, label>> edges;
+    std::vector<std::vector<label>> faceEdges(nF), edgeFaces;
+    for (std::size_t f = 0; f < nF; ++f) {
+        const auto& v = lf[f];
+        for (std::size_t k = 0; k < v.size(); ++k) {
+            const label a = v[k], b = v[(k + 1) % v.size()];
+            const auto key = std::make_pair(std::min(a, b), std::max(a, b));
+            auto [it, isNew] = edgeIndex.emplace(key, static_cast<label>(edges.size()));
+            if (isNew) {
+                edges.push_back(key);
+                edgeFaces.emplace_back();
+            }
+            faceEdges[f].push_back(it->second);
+            edgeFaces[static_cast<std::size_t>(it->second)].push_back(static_cast<label>(f));
+        }
+    }
+    const std::size_t nE = edges.size();
+    for (std::size_t e = 0; e < nE; ++e)
+        if (edgeFaces[e].size() > 2) io::refuse(kTool, "an edge shared by more than two extruded zone faces");
+
+    // calcExtrudeInfo / globalEdgeInfo (zone info from any face): per patch
+    // edge the last zoned internal face on it (not extruded), then the first
+    // boundary face (non-coupled patches in order) for the face, patch and
+    // (still unset) zone. Mesh edges run from the lower point label.
+    std::vector<label> edgeToFace(nE, -1), edgeToPatch(nE, -1), edgeToZone(nE, -1);
+    std::vector<char> edgeToFlip(nE, 0);
+    auto faceEdgeVisit = [&](label f, auto&& fn) {
+        const label* v = mesh.face(f);
+        const label n = mesh.faceSize(f);
+        label prev = v[n - 1];
+        for (label k = 0; k < n; ++k) {
+            const label cur = v[k];
+            const label lp = pointMap[static_cast<std::size_t>(prev)], lc = pointMap[static_cast<std::size_t>(cur)];
+            if (lp >= 0 && lc >= 0) {
+                const auto it = edgeIndex.find({std::min(lp, lc), std::max(lp, lc)});
+                if (it != edgeIndex.end()) fn(static_cast<std::size_t>(it->second), prev < cur);
+            }
+            prev = cur;
+        }
+    };
+    for (label f = 0; f < nIF0; ++f) {
+        if (isPp[static_cast<std::size_t>(f)] || faceZone[static_cast<std::size_t>(f)] == -1) continue;
+        faceEdgeVisit(f, [&](std::size_t e, bool same) {
+            edgeToFace[e] = f;
+            edgeToZone[e] = faceZone[static_cast<std::size_t>(f)];
+            edgeToFlip[e] = same ? faceFlip[static_cast<std::size_t>(f)] : !faceFlip[static_cast<std::size_t>(f)];
+        });
+    }
+    for (std::size_t p = 0; p < mesh.patches.size(); ++p)
+        for (label i = 0; i < mesh.patches[p].size; ++i) {
+            const label f = mesh.patches[p].start + i;
+            if (isPp[static_cast<std::size_t>(f)]) continue;
+            faceEdgeVisit(f, [&](std::size_t e, bool same) {
+                if (edgeToFace[e] == -1) edgeToFace[e] = f;
+                if (edgeToPatch[e] == -1) edgeToPatch[e] = static_cast<label>(p);
+                if (edgeToZone[e] == -1) {
+                    edgeToZone[e] = faceZone[static_cast<std::size_t>(f)];
+                    edgeToFlip[e] =
+                        same ? faceFlip[static_cast<std::size_t>(f)] : !faceFlip[static_cast<std::size_t>(f)];
+                }
+            });
+        }
+    std::vector<label> edgePatchID(nE, -1);
+    for (std::size_t e = 0; e < nE; ++e)
+        if (edgeFaces[e].size() == 1) {
+            edgePatchID[e] = edgeToPatch[e];
+            if (edgePatchID[e] == -1)
+                io::refuse(kTool, "an extruded faceZone edge inside the mesh (no side patch for its face)");
+        }
+
+    // Points, cells.
+    PolyMesh ext = mesh;
+    std::vector<D3> outPts = pts;
+    std::vector<label> pointMaster(pts.size());
+    for (std::size_t i = 0; i < pts.size(); ++i) pointMaster[i] = static_cast<label>(i);
+    std::vector<std::vector<label>> addedPoints(nP);
+    for (std::size_t i = 0; i < nP; ++i)
+        for (label k = 0; k < nLayers; ++k) {
+            addedPoints[i].push_back(static_cast<label>(outPts.size()));
+            outPts.push_back(layerPts[i * static_cast<std::size_t>(nLayers) + static_cast<std::size_t>(k)]);
+            pointMaster.push_back(meshPoints[i]);
+            const D3& q = outPts.back();
+            ext.points.emplace_back(static_cast<scalar>(q.x), static_cast<scalar>(q.y), static_cast<scalar>(q.z));
+        }
+    std::vector<label> cellMaster(static_cast<std::size_t>(mesh.nCells));
+    for (label c = 0; c < mesh.nCells; ++c) cellMaster[static_cast<std::size_t>(c)] = c;
+    std::vector<std::vector<label>> addedCells(nF);
+    for (std::size_t f = 0; f < nF; ++f) {
+        const label mf = ppFaces[f];
+        const label master =
+            !ppFlip[f] ? mesh.owner[static_cast<std::size_t>(mf)] : mesh.neighbour[static_cast<std::size_t>(mf)];
+        for (label k = 0; k < nLayers; ++k) {
+            addedCells[f].push_back(ext.nCells++);
+            cellMaster.push_back(master);
+        }
+    }
+
+    // Faces as polyTopoChange holds them, with their zones.
+    std::vector<TopoFace> faces;
+    std::vector<label> tZone;
+    std::vector<char> tFlip;
+    for (label f = 0; f < nF0; ++f) {
+        TopoFace t;
+        const label* v = mesh.face(f);
+        t.v.assign(v, v + mesh.faceSize(f));
+        t.own = mesh.owner[static_cast<std::size_t>(f)];
+        t.nei = f < nIF0 ? mesh.neighbour[static_cast<std::size_t>(f)] : -1;
+        t.patch = facePatch[static_cast<std::size_t>(f)];
+        t.master = f;
+        faces.push_back(std::move(t));
+        tZone.push_back(faceZone[static_cast<std::size_t>(f)]);
+        tFlip.push_back(faceFlip[static_cast<std::size_t>(f)]);
+    }
+    auto reverseFace = [](std::vector<label> v) {
+        std::reverse(v.begin() + 1, v.end());
+        return v;
+    };
+    std::vector<std::vector<label>> layerFaces(nF);
+    for (std::size_t f = 0; f < nF; ++f) {
+        const label mf = ppFaces[f];
+        layerFaces[f].push_back(mf);
+        for (label i = 0; i < nLayers; ++i) {
+            TopoFace t;
+            for (label q : lf[f]) t.v.push_back(addedPoints[static_cast<std::size_t>(q)][static_cast<std::size_t>(i)]);
+            label zone = -1;
+            bool zoneFlip = false;
+            if (i == nLayers - 1) {
+                t.patch = facePatch[static_cast<std::size_t>(mf)];
+                zone = faceZone[static_cast<std::size_t>(mf)];
+                zoneFlip = faceFlip[static_cast<std::size_t>(mf)];
+                if (t.patch == -1) {
+                    t.own = !ppFlip[f] ? mesh.neighbour[static_cast<std::size_t>(mf)]
+                                       : mesh.owner[static_cast<std::size_t>(mf)];
+                    t.nei = addedCells[f][static_cast<std::size_t>(i)];
+                    if (!ppFlip[f]) {
+                        t.v = reverseFace(t.v);
+                        zoneFlip = !zoneFlip;
+                    }
+                } else {
+                    t.own = addedCells[f][static_cast<std::size_t>(i)];
+                }
+            } else {
+                t.own = addedCells[f][static_cast<std::size_t>(i)];
+                t.nei = addedCells[f][static_cast<std::size_t>(i) + 1];
+                if (ppFlip[f]) t.v = reverseFace(t.v);
+            }
+            t.master = mf;
+            layerFaces[f].push_back(static_cast<label>(faces.size()));
+            faces.push_back(std::move(t));
+            tZone.push_back(zone);
+            tFlip.push_back(zoneFlip);
+        }
+    }
+    for (std::size_t f = 0; f < nF; ++f) {
+        const label mf = ppFaces[f];
+        TopoFace& t = faces[static_cast<std::size_t>(mf)];
+        if (ppFlip[f]) t.v = reverseFace(t.v);
+        t.own = !ppFlip[f] ? mesh.owner[static_cast<std::size_t>(mf)] : mesh.neighbour[static_cast<std::size_t>(mf)];
+        t.nei = addedCells[f][0];
+        t.patch = -1;
+        tZone[static_cast<std::size_t>(mf)] = -1;
+        tFlip[static_cast<std::size_t>(mf)] = 0;
+    }
+    // Side faces: per string of patch edges with the same neighbour face
+    // (one edge when it has none), layer by layer: the layer's lower points
+    // forward and its upper points back (reversed for flipped faces).
+    std::vector<char> doneEdge(nE, 0);
+    auto nbrOf = [&](std::size_t e, label f) -> label {
+        const auto& ef = edgeFaces[e];
+        if (ef.size() != 2) return -1;
+        return ef[0] != f ? ef[0] : ef[1];
+    };
+    for (std::size_t pf = 0; pf < nF; ++pf) {
+        const auto& fEdges = faceEdges[pf];
+        const label nfe = static_cast<label>(fEdges.size());
+        for (label fpi = 0; fpi < nfe; ++fpi) {
+            label startFp = -1;
+            for (label k = 0; k < nfe; ++k)
+                if (!doneEdge[static_cast<std::size_t>(fEdges[static_cast<std::size_t>(k)])]) {
+                    startFp = k;
+                    break;
+                }
+            if (startFp == -1) continue;
+            const label me = static_cast<label>(pf);
+            const label nbr0 = nbrOf(static_cast<std::size_t>(fEdges[static_cast<std::size_t>(startFp)]), me);
+            auto sameNbr = [&](label k) {
+                const std::size_t e = static_cast<std::size_t>(fEdges[static_cast<std::size_t>(k)]);
+                return !doneEdge[e] && nbrOf(e, me) == nbr0;
+            };
+            label endFp = startFp;
+            if (nbr0 != -1) {
+                const label initFp = startFp;
+                while (true) {
+                    const label prevFp = (startFp - 1 + nfe) % nfe;
+                    if (prevFp == initFp)
+                        throw std::runtime_error("addPatchCellLayer: problem walking the edge string");
+                    if (!sameNbr(prevFp)) break;
+                    startFp = prevFp;
+                }
+                endFp = startFp;
+                while (true) {
+                    const label nextFp = (endFp + 1) % nfe;
+                    if (!sameNbr(nextFp)) break;
+                    endFp = nextFp;
+                }
+            }
+            const auto& fv = lf[pf];
+            const label fs = static_cast<label>(fv.size());
+            const label nStr = endFp >= startFp ? endFp - startFp + 2 : endFp + fs - startFp + 2;
+            std::vector<label> sv(static_cast<std::size_t>(nStr));
+            label k = startFp;
+            for (label i = 0; i < nStr - 1; ++i) {
+                sv[static_cast<std::size_t>(i)] = fv[static_cast<std::size_t>(k)];
+                doneEdge[static_cast<std::size_t>(fEdges[static_cast<std::size_t>(k)])] = 1;
+                k = (k + 1) % fs;
+            }
+            sv.back() = fv[static_cast<std::size_t>(k)];
+            const std::size_t startEdge = static_cast<std::size_t>(fEdges[static_cast<std::size_t>(startFp)]);
+            const label nbrF = nbrOf(startEdge, me);
+            for (label i = 0; i < nLayers; ++i) {
+                std::vector<label> nf;
+                auto addVertex = [&](label p) {
+                    if (nf.empty() || (nf.back() != p && nf.front() != p)) nf.push_back(p);
+                };
+                for (label v : sv)
+                    addVertex(i == 0 ? meshPoints[static_cast<std::size_t>(v)]
+                                     : addedPoints[static_cast<std::size_t>(v)][static_cast<std::size_t>(i) - 1]);
+                for (auto it = sv.rbegin(); it != sv.rend(); ++it)
+                    addVertex(addedPoints[static_cast<std::size_t>(*it)][static_cast<std::size_t>(i)]);
+                if (nf.size() < 3) continue;
+                if (!ppFlip[pf]) {
+                    // (extrude_ == ppFlip: reversed; extrude_ is true.)
+                } else {
+                    nf = reverseFace(nf);
+                }
+                {
+                    std::set<label> u(nf.begin(), nf.end());
+                    if (u.size() != nf.size())
+                        throw std::runtime_error("addPatchCellLayer: side face with duplicate vertices");
+                }
+                TopoFace t;
+                t.v = std::move(nf);
+                t.own = addedCells[pf][static_cast<std::size_t>(i)];
+                if (nbrF == -1) {
+                    t.patch = edgePatchID[startEdge];
+                    t.master = edgeToFace[startEdge];
+                } else {
+                    t.nei = addedCells[static_cast<std::size_t>(nbrF)][static_cast<std::size_t>(i)];
+                    if (t.own > t.nei) throw std::runtime_error("addPatchCellLayer: side face owner above neighbour");
+                }
+                faces.push_back(std::move(t));
+                const label ez = edgeToZone[startEdge];
+                tZone.push_back(ez);
+                tFlip.push_back(ez != -1 && !edgeToFlip[startEdge] ? 1 : 0);
+            }
+        }
+    }
+    // findDuplicatedPoints: from the cells on the extruded side of the zone
+    // faces, through the faces (not the zone faces) sharing their points,
+    // every face using a patch point moves to its last layer point.
+    {
+        std::vector<std::vector<char>> mark(static_cast<std::size_t>(nF0));
+        std::vector<char> affected(static_cast<std::size_t>(mesh.nCells), 0);
+        for (std::size_t f = 0; f < nF; ++f) {
+            const label mf = ppFaces[f];
+            auto& m = mark[static_cast<std::size_t>(mf)];
+            m.assign(lf[f].size(), 1);
+            if (ppFlip[f])
+                affected[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(mf)])] = 1;
+            else if (mf < nIF0)
+                affected[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(mf)])] = 1;
+        }
+        std::vector<std::vector<label>> cellsF(static_cast<std::size_t>(mesh.nCells));
+        for (label f = 0; f < nF0; ++f) {
+            cellsF[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])].push_back(f);
+            if (f < nIF0) cellsF[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])].push_back(f);
+        }
+        while (true) {
+            std::vector<char> newAffected(static_cast<std::size_t>(mesh.nCells), 0);
+            label nChanged = 0;
+            for (label c = 0; c < mesh.nCells; ++c) {
+                if (!affected[static_cast<std::size_t>(c)]) continue;
+                std::set<label> minPV;
+                for (label f : cellsF[static_cast<std::size_t>(c)]) {
+                    const auto& m = mark[static_cast<std::size_t>(f)];
+                    for (std::size_t k = 0; k < m.size(); ++k)
+                        if (m[k]) minPV.insert(mesh.face(f)[k]);
+                }
+                for (label f : cellsF[static_cast<std::size_t>(c)]) {
+                    const label oldN = nChanged;
+                    const label n = mesh.faceSize(f);
+                    for (label k = 0; k < n; ++k) {
+                        if (!minPV.count(mesh.face(f)[k])) continue;
+                        auto& m = mark[static_cast<std::size_t>(f)];
+                        m.resize(static_cast<std::size_t>(n), 0);
+                        if (!m[static_cast<std::size_t>(k)]) {
+                            m[static_cast<std::size_t>(k)] = 1;
+                            ++nChanged;
+                        }
+                    }
+                    if (!isPp[static_cast<std::size_t>(f)] && nChanged > oldN) {
+                        newAffected[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] = 1;
+                        if (f < nIF0)
+                            newAffected[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])] = 1;
+                    }
+                }
+            }
+            if (nChanged == 0) break;
+            affected = newAffected;
+        }
+        for (label f = 0; f < nF0; ++f) {
+            const auto& m = mark[static_cast<std::size_t>(f)];
+            if (isPp[static_cast<std::size_t>(f)] || m.empty()) continue;
+            TopoFace& t = faces[static_cast<std::size_t>(f)];
+            for (std::size_t k = 0; k < m.size(); ++k) {
+                if (!m[k]) continue;
+                const label lp = pointMap[static_cast<std::size_t>(t.v[k])];
+                if (lp >= 0) t.v[k] = addedPoints[static_cast<std::size_t>(lp)].back();
+            }
+        }
+    }
+
+    ZoneExtrusion r;
+    TopoResult tr = changeMesh(ext, faces, std::vector<char>(static_cast<std::size_t>(ext.nCells), 0),
+                               std::vector<char>(ext.points.size(), 0));
+    r.out = std::move(tr.mesh);
+    r.outPts = std::move(outPts);
+    r.ox.patches = extras.patches;
+    for (std::size_t z = 0; z < extras.cellZones.size(); ++z) {
+        io::Zone nz{extras.cellZones[z].name, extras.cellZones[z].type, {}, {}};
+        for (label c = 0; c < ext.nCells; ++c)
+            if (cellZone[static_cast<std::size_t>(cellMaster[static_cast<std::size_t>(c)])] == static_cast<label>(z))
+                nz.labels.push_back(c);
+        r.ox.cellZones.push_back(std::move(nz));
+    }
+    for (std::size_t z = 0; z < extras.pointZones.size(); ++z) {
+        io::Zone nz{extras.pointZones[z].name, extras.pointZones[z].type, {}, {}};
+        for (std::size_t p = 0; p < r.outPts.size(); ++p)
+            if (pointZone[static_cast<std::size_t>(pointMaster[p])] == static_cast<label>(z))
+                nz.labels.push_back(static_cast<label>(p));
+        r.ox.pointZones.push_back(std::move(nz));
+    }
+    {
+        std::vector<std::pair<label, char>> newZone(static_cast<std::size_t>(r.out.nFaces()), {-1, 0});
+        for (std::size_t fi = 0; fi < faces.size(); ++fi) {
+            const label nf = tr.reverseFaceMap[fi];
+            if (nf >= 0) newZone[static_cast<std::size_t>(nf)] = {tZone[fi], tFlip[fi]};
+        }
+        for (const io::Zone& z : extras.faceZones) r.ox.faceZones.push_back({z.name, z.type, {}, {}});
+        for (label f = 0; f < r.out.nFaces(); ++f) {
+            const auto [z, fl] = newZone[static_cast<std::size_t>(f)];
+            if (z < 0) continue;
+            r.ox.faceZones[static_cast<std::size_t>(z)].labels.push_back(f);
+            r.ox.faceZones[static_cast<std::size_t>(z)].flipMap.push_back(fl != 0);
+        }
+    }
+    // addedCells: the owners of the layer faces above the first (v2412 also
+    // for the top face, which an internal zone face's cell owns).
+    for (std::size_t f = 0; f < nF; ++f)
+        for (std::size_t i = 1; i < layerFaces[f].size(); ++i)
+            r.added.push_back(
+                r.out.owner[static_cast<std::size_t>(tr.reverseFaceMap[static_cast<std::size_t>(layerFaces[f][i])])]);
+    return r;
+}
+
 }  // namespace
 
 int runExtrudeMesh(const std::vector<std::string>& argv) {
@@ -926,15 +1462,17 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
         io::WriteOptions wo = io::readControlDict(caseDir).writeOptions();
         wo.precision = io::readControlDict(src).writeOptions().precision;
         wo.pointsMinPrecision = 0;
-        if (!dict.found("sourcePatches") && dict.found("sourceFaceZones"))
-            io::refuse(kTool, "extrusion from sourceFaceZones");
-        auto sourcePatches = dict.get<std::vector<std::string>>("sourcePatches");
+        // v2412 constructFrom mesh: sourceFaceZones (when there are no
+        // sourcePatches) extrude zone faces inside the mesh.
+        const bool zoneMode = !dict.found("sourcePatches") && dict.found("sourceFaceZones");
+        if (zoneMode && !(esi2412 && meshMode)) io::refuse(kTool, "extrusion from sourceFaceZones");
+        auto sourcePatches = dict.get<std::vector<std::string>>(zoneMode ? "sourceFaceZones" : "sourcePatches");
         // v2412: the items are a wordRes (quoted ones regular expressions),
         // matched against patch names and groups (polyBoundaryMesh::indices,
         // sorted; nothing matched is no error).
         std::vector<std::pair<bool, std::string>> sourceMatchers;  // (regex, text)
         if (esi2412) {
-            const io::TokenList& toks = dict.lookupStream("sourcePatches");
+            const io::TokenList& toks = dict.lookupStream(zoneMode ? "sourceFaceZones" : "sourcePatches");
             std::size_t i = 0;
             if (i < toks.size() && toks[i].isLabel()) ++i;
             if (i < toks.size() && toks[i].isPunct('(')) ++i;
@@ -1058,7 +1596,25 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
 
         // The extruded faces, their source patches and local points.
         std::vector<label> faces, facePatch, sourceIds;
-        if (esi2412) {
+        std::vector<char> faceFlips;  // sourceFaceZones: the zone flips
+        if (zoneMode) {
+            // zoneFaces: the matching zones in zone order, their faces and
+            // flips in zone order.
+            for (const io::Zone& z : extras.faceZones) {
+                bool hit = false;
+                for (const auto& sm : sourceMatchers)
+                    if (sm.first ? std::regex_match(z.name, std::regex(sm.second, std::regex::extended))
+                                 : z.name == sm.second)
+                        hit = true;
+                if (!hit) continue;
+                for (std::size_t i = 0; i < z.labels.size(); ++i) {
+                    faces.push_back(z.labels[i]);
+                    facePatch.push_back(-1);
+                    faceFlips.push_back(i < z.flipMap.size() && z.flipMap[i] ? 1 : 0);
+                }
+            }
+            if (faces.empty()) io::refuse(kTool, "sourceFaceZones matching no faces");
+        } else if (esi2412) {
             for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
                 bool hit = false;
                 for (const auto& sm : sourceMatchers) {
@@ -1081,6 +1637,7 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
             }
         }
         for (const label p : sourceIds) {
+            if (zoneMode) break;
             for (label i = 0; i < mesh.patches[static_cast<std::size_t>(p)].size; ++i) {
                 faces.push_back(mesh.patches[static_cast<std::size_t>(p)].start + i);
                 facePatch.push_back(p);
@@ -1106,7 +1663,8 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
         for (std::size_t f = 0; f < nF; ++f) {
             std::vector<D3> fp;
             for (label q : lf[f]) fp.push_back(pts[static_cast<std::size_t>(localPoints[static_cast<std::size_t>(q)])]);
-            const D3 n = unit(areaVector(fp));
+            D3 n = unit(areaVector(fp));
+            if (!faceFlips.empty() && faceFlips[f]) n = -1.0 * n;
             for (label q : lf[f]) normals[static_cast<std::size_t>(q)] = normals[static_cast<std::size_t>(q)] + n;
         }
         for (D3& n : normals) n = unit(n);
@@ -1241,7 +1799,17 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
         } else {
             io::refuse(kTool, "extrudeModel " + model);
         }
-        if (of13 || esi2412) {
+        if (zoneMode) {
+            if (model != "linearNormal" && model != "linearDirection")
+                io::refuse(kTool, "extrusion from sourceFaceZones with extrudeModel " + model);
+            std::cout << "Extruding faceZones " << sourcePatches.size() << "(";
+            for (std::size_t i = 0; i < sourcePatches.size(); ++i)
+                std::cout << (i ? " " : "")
+                          << (sourceMatchers[i].first ? "\"" + sourcePatches[i] + "\"" : sourcePatches[i]);
+            std::cout << ") on mesh \"" << srcShown << "\"\n\n";
+            printOptimisationSwitches(io::readControlDict(src), kTool);
+            std::cout << "Create mesh for time = 0\n\nAdding overall 0 processor patches.\n";
+        } else if (of13 || esi2412) {
             std::cout << "Extruding patches " << sourcePatches.size() << "(";
             for (std::size_t i = 0; i < sourcePatches.size(); ++i)
                 std::cout << (i ? " " : "")
@@ -1291,252 +1859,278 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
                                                             k)]) < tol)
                         io::refuse(kTool, "a wedge with points on its axis (OpenFOAM collapses those edges)");
         }
-        // Old points and cells (constructFrom mesh: the whole source mesh).
-        const label nOldPoints = meshMode ? static_cast<label>(pts.size()) : static_cast<label>(nP);
-        const label nOldCells = meshMode ? mesh.nCells : 0;
-        auto P = [&](label local, label layer) -> label {
-            if (layer == 0) return meshMode ? localPoints[static_cast<std::size_t>(local)] : local;
-            return nOldPoints + local * nLayers + (layer - 1);
-        };
-        auto C = [&](std::size_t f, label layer) { return nOldCells + static_cast<label>(f) * nLayers + layer; };
+        PolyMesh out;
+        io::MeshExtras ox;
+        std::vector<label> zoneAdded;
+        if (zoneMode) {
+            std::vector<D3> layerPts(outPts.begin() + static_cast<std::ptrdiff_t>(nP), outPts.end());
+            ZoneExtrusion zx =
+                extrudeFaceZones2412(mesh, extras, pts, faces, faceFlips, localPoints, lf, layerPts, nLayers);
+            out = std::move(zx.out);
+            ox = std::move(zx.ox);
+            outPts = std::move(zx.outPts);
+            zoneAdded = std::move(zx.added);
+        } else {
+            // Old points and cells (constructFrom mesh: the whole source mesh).
+            const label nOldPoints = meshMode ? static_cast<label>(pts.size()) : static_cast<label>(nP);
+            const label nOldCells = meshMode ? mesh.nCells : 0;
+            auto P = [&](label local, label layer) -> label {
+                if (layer == 0) return meshMode ? localPoints[static_cast<std::size_t>(local)] : local;
+                return nOldPoints + local * nLayers + (layer - 1);
+            };
+            auto C = [&](std::size_t f, label layer) { return nOldCells + static_cast<label>(f) * nLayers + layer; };
 
-        // Patch edges: (a, b) sorted -> faces using it (with a -> b in face order).
-        std::map<std::pair<label, label>, std::vector<std::tuple<std::size_t, label, label>>> edges;
-        for (std::size_t f = 0; f < nF; ++f)
-            for (std::size_t k = 0; k < lf[f].size(); ++k) {
-                const label a = lf[f][k], b = lf[f][(k + 1) % lf[f].size()];
-                edges[{std::min(a, b), std::max(a, b)}].emplace_back(f, a, b);
+            // Patch edges: (a, b) sorted -> faces using it (with a -> b in face order).
+            std::map<std::pair<label, label>, std::vector<std::tuple<std::size_t, label, label>>> edges;
+            for (std::size_t f = 0; f < nF; ++f)
+                for (std::size_t k = 0; k < lf[f].size(); ++k) {
+                    const label a = lf[f][k], b = lf[f][(k + 1) % lf[f].size()];
+                    edges[{std::min(a, b), std::max(a, b)}].emplace_back(f, a, b);
+                }
+            // Other boundary faces of the source mesh by edge (global points).
+            std::map<std::pair<label, label>, label> edgePatch;
+            {
+                std::vector<bool> extruded(static_cast<std::size_t>(mesh.nFaces()), false);
+                for (label f : faces) extruded[static_cast<std::size_t>(f)] = true;
+                for (std::size_t p = 0; p < mesh.patches.size(); ++p)
+                    for (label i = 0; i < mesh.patches[p].size; ++i) {
+                        const label f = mesh.patches[p].start + i;
+                        if (extruded[static_cast<std::size_t>(f)]) continue;
+                        const label* v = mesh.face(f);
+                        const label n = mesh.faceSize(f);
+                        for (label k = 0; k < n; ++k) {
+                            const label a = v[k], b = v[(k + 1) % n];
+                            edgePatch.emplace(std::make_pair(std::min(a, b), std::max(a, b)), static_cast<label>(p));
+                        }
+                    }
             }
-        // Other boundary faces of the source mesh by edge (global points).
-        std::map<std::pair<label, label>, label> edgePatch;
-        {
-            std::vector<bool> extruded(static_cast<std::size_t>(mesh.nFaces()), false);
-            for (label f : faces) extruded[static_cast<std::size_t>(f)] = true;
-            for (std::size_t p = 0; p < mesh.patches.size(); ++p)
-                for (label i = 0; i < mesh.patches[p].size; ++i) {
-                    const label f = mesh.patches[p].start + i;
+
+            // Source faces (not extruded) by edge: side faces take their face zone.
+            std::map<std::pair<label, label>, std::vector<label>> edgeFaces;
+            {
+                std::vector<bool> extruded(static_cast<std::size_t>(mesh.nFaces()), false);
+                for (label f : faces) extruded[static_cast<std::size_t>(f)] = true;
+                for (label f = 0; f < mesh.nFaces(); ++f) {
                     if (extruded[static_cast<std::size_t>(f)]) continue;
                     const label* v = mesh.face(f);
                     const label n = mesh.faceSize(f);
                     for (label k = 0; k < n; ++k) {
                         const label a = v[k], b = v[(k + 1) % n];
-                        edgePatch.emplace(std::make_pair(std::min(a, b), std::max(a, b)), static_cast<label>(p));
+                        edgeFaces[{std::min(a, b), std::max(a, b)}].push_back(f);
                     }
                 }
-        }
-
-        // Source faces (not extruded) by edge: side faces take their face zone.
-        std::map<std::pair<label, label>, std::vector<label>> edgeFaces;
-        {
-            std::vector<bool> extruded(static_cast<std::size_t>(mesh.nFaces()), false);
-            for (label f : faces) extruded[static_cast<std::size_t>(f)] = true;
-            for (label f = 0; f < mesh.nFaces(); ++f) {
-                if (extruded[static_cast<std::size_t>(f)]) continue;
-                const label* v = mesh.face(f);
-                const label n = mesh.faceSize(f);
-                for (label k = 0; k < n; ++k) {
-                    const label a = v[k], b = v[(k + 1) % n];
-                    edgeFaces[{std::min(a, b), std::max(a, b)}].push_back(f);
-                }
             }
-        }
-        std::vector<bool> zoned(static_cast<std::size_t>(mesh.nFaces()), false);
-        for (const io::Zone& z : extras.faceZones)
-            for (label f : z.labels) zoned[static_cast<std::size_t>(f)] = true;
-        // The source face a side face on local edge (a, b) takes its zone from:
-        // the one non-extruded face on that edge (none when there are several).
-        auto sideSource = [&](label a, label b) -> label {
-            const label ga = localPoints[static_cast<std::size_t>(a)], gb = localPoints[static_cast<std::size_t>(b)];
-            const auto it = edgeFaces.find({std::min(ga, gb), std::max(ga, gb)});
-            if (it == edgeFaces.end()) return -1;
-            if (it->second.size() == 1) return it->second[0];
-            for (label f : it->second)
-                if (zoned[static_cast<std::size_t>(f)])
-                    io::refuse(kTool, "a face zone on an edge shared by several faces next to the extruded patches");
-            return -1;
-        };
-        struct OutFace {
-            label owner, neighbour;
-            std::vector<label> v;
-            label source = -1;    // source face whose face zone this face takes
-            bool toggle = false;  // its zone flip is the source face's flip toggled
-        };
-        // Side faces: toggled when the source face's owner is not the cell
-        // under the side face's owner, and again for flipNormals.
-        auto sideToggle = [&](label sf, std::size_t f) {
-            return sf >= 0 && ((mesh.owner[static_cast<std::size_t>(sf)] !=
-                                mesh.owner[static_cast<std::size_t>(faces[f])]) != flip);
-        };
-        std::vector<OutFace> internal;
-        std::vector<std::vector<OutFace>> byPatch(mesh.patches.size());
-        std::vector<bool> isExtruded(static_cast<std::size_t>(mesh.nFaces()), false);
-        for (label f : faces) isExtruded[static_cast<std::size_t>(f)] = true;
-        if (meshMode) {
-            // The source mesh's faces keep their zones; the extruded ones
-            // become internal (owner: the old cell, neighbour: the first
-            // layer's cell) and leave theirs.
-            auto verts = [&](label f) {
-                const label* v = mesh.face(f);
-                return std::vector<label>(v, v + mesh.faceSize(f));
-            };
-            for (label f = 0; f < mesh.nInternalFaces(); ++f)
-                internal.push_back({mesh.owner[static_cast<std::size_t>(f)],
-                                    mesh.neighbour[static_cast<std::size_t>(f)], verts(f), f});
-            for (std::size_t f = 0; f < nF; ++f)
-                internal.push_back({mesh.owner[static_cast<std::size_t>(faces[f])], C(f, 0), verts(faces[f])});
-            for (std::size_t p = 0; p < mesh.patches.size(); ++p)
-                for (label i = 0; i < mesh.patches[p].size; ++i) {
-                    const label f = mesh.patches[p].start + i;
-                    if (!isExtruded[static_cast<std::size_t>(f)])
-                        byPatch[p].push_back({mesh.owner[static_cast<std::size_t>(f)], -1, verts(f), f});
-                }
-        }
-        auto quad = [&](label a, label b, label k) {
-            return std::vector<label>{P(a, k), P(b, k), P(b, k + 1), P(a, k + 1)};
-        };
-        for (std::size_t f = 0; f < nF; ++f) {
-            for (label k = 0; k + 1 < nLayers; ++k) {
-                std::vector<label> v;
-                for (label q : lf[f]) v.push_back(P(q, k + 1));
-                internal.push_back({C(f, k), C(f, k + 1), v});
-            }
-        }
-        for (const auto& [key, users] : edges) {
-            if (users.size() > 2) io::refuse(kTool, "an edge shared by more than two extruded faces");
-            if (users.size() == 2) {
-                auto u0 = users[0], u1 = users[1];
-                if (std::get<0>(u1) < std::get<0>(u0)) std::swap(u0, u1);
-                const auto [f1, a, b] = u0;
-                const std::size_t f2 = std::get<0>(u1);
-                const label sf = sideSource(a, b);
-                const bool t = sideToggle(sf, f1);
-                for (label k = 0; k < nLayers; ++k) internal.push_back({C(f1, k), C(f2, k), quad(a, b, k), sf, t});
-            }
-        }
-        std::sort(internal.begin(), internal.end(), [](const OutFace& x, const OutFace& y) {
-            return std::tie(x.owner, x.neighbour) < std::tie(y.owner, y.neighbour);
-        });
-        // Boundary faces.
-        for (std::size_t f = 0; f < nF; ++f) {
-            std::vector<label> top;
-            for (label q : lf[f]) top.push_back(P(q, nLayers));
-            byPatch[static_cast<std::size_t>(facePatch[f])].push_back({C(f, nLayers - 1), -1, top, faces[f]});
-        }
-        for (std::size_t f = 0; f < nF && !meshMode; ++f) {
-            std::vector<label> bottom{lf[f][0]};
-            for (std::size_t k = lf[f].size() - 1; k > 0; --k) bottom.push_back(lf[f][k]);
-            byPatch[static_cast<std::size_t>(exposedPatch)].push_back({C(f, 0), -1, bottom, faces[f], true});
-        }
-        for (std::size_t f = 0; f < nF; ++f)
-            for (std::size_t e = 0; e < lf[f].size(); ++e) {
-                const label a = lf[f][e], b = lf[f][(e + 1) % lf[f].size()];
-                if (edges.at({std::min(a, b), std::max(a, b)}).size() != 1) continue;
+            std::vector<bool> zoned(static_cast<std::size_t>(mesh.nFaces()), false);
+            for (const io::Zone& z : extras.faceZones)
+                for (label f : z.labels) zoned[static_cast<std::size_t>(f)] = true;
+            // The source face a side face on local edge (a, b) takes its zone from:
+            // the one non-extruded face on that edge (none when there are several).
+            auto sideSource = [&](label a, label b) -> label {
                 const label ga = localPoints[static_cast<std::size_t>(a)],
                             gb = localPoints[static_cast<std::size_t>(b)];
-                const auto it = edgePatch.find({std::min(ga, gb), std::max(ga, gb)});
-                if (it == edgePatch.end()) throw std::runtime_error("open edge of the extruded patches");
-                // (v2412 aborts in polyTopoChange when side faces would go
-                // to a coupled patch.)
-                if (esi2412) {
-                    const std::string& st = mesh.patches[static_cast<std::size_t>(it->second)].type;
-                    if (st.rfind("cyclic", 0) == 0 || st == "processor")
-                        io::refuse(kTool, "side faces on the coupled patch " +
-                                              mesh.patches[static_cast<std::size_t>(it->second)].name +
-                                              " (OpenFOAM v2412 aborts)");
+                const auto it = edgeFaces.find({std::min(ga, gb), std::max(ga, gb)});
+                if (it == edgeFaces.end()) return -1;
+                if (it->second.size() == 1) return it->second[0];
+                for (label f : it->second)
+                    if (zoned[static_cast<std::size_t>(f)])
+                        io::refuse(kTool,
+                                   "a face zone on an edge shared by several faces next to the extruded patches");
+                return -1;
+            };
+            struct OutFace {
+                label owner, neighbour;
+                std::vector<label> v;
+                label source = -1;    // source face whose face zone this face takes
+                bool toggle = false;  // its zone flip is the source face's flip toggled
+            };
+            // Side faces: toggled when the source face's owner is not the cell
+            // under the side face's owner, and again for flipNormals.
+            auto sideToggle = [&](label sf, std::size_t f) {
+                return sf >= 0 && ((mesh.owner[static_cast<std::size_t>(sf)] !=
+                                    mesh.owner[static_cast<std::size_t>(faces[f])]) != flip);
+            };
+            std::vector<OutFace> internal;
+            std::vector<std::vector<OutFace>> byPatch(mesh.patches.size());
+            std::vector<bool> isExtruded(static_cast<std::size_t>(mesh.nFaces()), false);
+            for (label f : faces) isExtruded[static_cast<std::size_t>(f)] = true;
+            if (meshMode) {
+                // The source mesh's faces keep their zones; the extruded ones
+                // become internal (owner: the old cell, neighbour: the first
+                // layer's cell) and leave theirs.
+                auto verts = [&](label f) {
+                    const label* v = mesh.face(f);
+                    return std::vector<label>(v, v + mesh.faceSize(f));
+                };
+                for (label f = 0; f < mesh.nInternalFaces(); ++f)
+                    internal.push_back({mesh.owner[static_cast<std::size_t>(f)],
+                                        mesh.neighbour[static_cast<std::size_t>(f)], verts(f), f});
+                for (std::size_t f = 0; f < nF; ++f)
+                    internal.push_back({mesh.owner[static_cast<std::size_t>(faces[f])], C(f, 0), verts(faces[f])});
+                for (std::size_t p = 0; p < mesh.patches.size(); ++p)
+                    for (label i = 0; i < mesh.patches[p].size; ++i) {
+                        const label f = mesh.patches[p].start + i;
+                        if (!isExtruded[static_cast<std::size_t>(f)])
+                            byPatch[p].push_back({mesh.owner[static_cast<std::size_t>(f)], -1, verts(f), f});
+                    }
+            }
+            auto quad = [&](label a, label b, label k) {
+                return std::vector<label>{P(a, k), P(b, k), P(b, k + 1), P(a, k + 1)};
+            };
+            for (std::size_t f = 0; f < nF; ++f) {
+                for (label k = 0; k + 1 < nLayers; ++k) {
+                    std::vector<label> v;
+                    for (label q : lf[f]) v.push_back(P(q, k + 1));
+                    internal.push_back({C(f, k), C(f, k + 1), v});
                 }
-                const label sf = sideSource(a, b);
-                const bool t = sideToggle(sf, f);
-                for (label k = 0; k < nLayers; ++k)
-                    byPatch[static_cast<std::size_t>(it->second)].push_back({C(f, k), -1, quad(a, b, k), sf, t});
             }
-
-        PolyMesh out;
-        out.nCells = nOldCells + static_cast<label>(nF) * nLayers;
-        if (meshMode) outPts.erase(outPts.begin(), outPts.begin() + static_cast<std::ptrdiff_t>(nP));
-        if (meshMode) outPts.insert(outPts.begin(), pts.begin(), pts.end());
-        for (const D3& p : outPts)
-            out.points.emplace_back(static_cast<scalar>(p.x), static_cast<scalar>(p.y), static_cast<scalar>(p.z));
-        out.faceOffsets.push_back(0);
-        std::vector<std::pair<label, bool>> outSource;
-        auto add = [&](const OutFace& of) {
-            outSource.emplace_back(of.source, of.toggle);
-            out.faceVertices.insert(out.faceVertices.end(), of.v.begin(), of.v.end());
-            out.faceOffsets.push_back(static_cast<label>(out.faceVertices.size()));
-            out.owner.push_back(of.owner);
-            if (of.neighbour >= 0) out.neighbour.push_back(of.neighbour);
-        };
-        for (const OutFace& of : internal) add(of);
-        io::MeshExtras ox;
-        ox.topoChangeNote = of13;
-        for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
-            Patch np = mesh.patches[p];
-            np.start = out.nFaces();
-            np.size = static_cast<label>(byPatch[p].size());
-            for (const OutFace& of : byPatch[p]) add(of);
-            io::PatchInfo info = extras.patches[p];
-            const bool extrudedSide =
-                static_cast<label>(p) == exposedPatch ||
-                std::find(facePatch.begin(), facePatch.end(), static_cast<label>(p)) != facePatch.end();
-            // OpenFOAM 13 changes the exposed patch and the source patch
-            // (when it is the only one) only.
-            const bool frontBack = of13 ? (static_cast<label>(p) == exposedPatch ||
-                                           (sourcePatches.size() == 1 && np.name == sourcePatches[0]))
-                                        : extrudedSide;
-            const std::string sideType = model == "wedge" ? "wedge" : (of13 && model == "plane") ? "empty" : "";
-            if (!sideType.empty() && frontBack) {
-                // The two sides become plain wedge (empty) patches.
-                np.type = sideType;
-                info = io::PatchInfo{};
-                info.name = np.name;
-                info.type = sideType;
-                info.dict.setText("type", sideType);
-                info.dict.setText("inGroups", (of13 ? "List<word> 1(" : "1(") + sideType + ")");
+            for (const auto& [key, users] : edges) {
+                if (users.size() > 2) io::refuse(kTool, "an edge shared by more than two extruded faces");
+                if (users.size() == 2) {
+                    auto u0 = users[0], u1 = users[1];
+                    if (std::get<0>(u1) < std::get<0>(u0)) std::swap(u0, u1);
+                    const auto [f1, a, b] = u0;
+                    const std::size_t f2 = std::get<0>(u1);
+                    const label sf = sideSource(a, b);
+                    const bool t = sideToggle(sf, f1);
+                    for (label k = 0; k < nLayers; ++k) internal.push_back({C(f1, k), C(f2, k), quad(a, b, k), sf, t});
+                }
             }
-            out.patches.push_back(np);
-            ox.patches.push_back(info);
-        }
-        // Zones. Cells take the zones of their source face's owner cell, the
-        // layers of a point that of the point; faces that of their source face
-        // (tops and bottoms: the extruded face; sides: the one other face on the
-        // edge), with the flip rules above (bottoms toggle). Labels sorted.
-        for (const io::Zone& z : extras.cellZones) {
-            std::vector<bool> in(static_cast<std::size_t>(mesh.nCells), false);
-            for (label c : z.labels) in[static_cast<std::size_t>(c)] = true;
-            io::Zone nz{z.name, z.type, meshMode ? z.labels : std::vector<label>{}, {}};
+            std::sort(internal.begin(), internal.end(), [](const OutFace& x, const OutFace& y) {
+                return std::tie(x.owner, x.neighbour) < std::tie(y.owner, y.neighbour);
+            });
+            // Boundary faces.
+            for (std::size_t f = 0; f < nF; ++f) {
+                std::vector<label> top;
+                for (label q : lf[f]) top.push_back(P(q, nLayers));
+                byPatch[static_cast<std::size_t>(facePatch[f])].push_back({C(f, nLayers - 1), -1, top, faces[f]});
+            }
+            for (std::size_t f = 0; f < nF && !meshMode; ++f) {
+                std::vector<label> bottom{lf[f][0]};
+                for (std::size_t k = lf[f].size() - 1; k > 0; --k) bottom.push_back(lf[f][k]);
+                byPatch[static_cast<std::size_t>(exposedPatch)].push_back({C(f, 0), -1, bottom, faces[f], true});
+            }
             for (std::size_t f = 0; f < nF; ++f)
-                if (in[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(faces[f])])])
-                    for (label k = 0; k < nLayers; ++k) nz.labels.push_back(C(f, k));
-            std::sort(nz.labels.begin(), nz.labels.end());
-            ox.cellZones.push_back(std::move(nz));
-        }
-        for (const io::Zone& z : extras.pointZones) {
-            std::set<label> in(z.labels.begin(), z.labels.end());
-            io::Zone nz{z.name, z.type, meshMode ? z.labels : std::vector<label>{}, {}};
-            for (std::size_t i = 0; i < nP; ++i)
-                if (in.count(localPoints[i])) {
-                    if (!meshMode) nz.labels.push_back(static_cast<label>(i));
-                    for (label k = 1; k <= nLayers; ++k) nz.labels.push_back(P(static_cast<label>(i), k));
+                for (std::size_t e = 0; e < lf[f].size(); ++e) {
+                    const label a = lf[f][e], b = lf[f][(e + 1) % lf[f].size()];
+                    if (edges.at({std::min(a, b), std::max(a, b)}).size() != 1) continue;
+                    const label ga = localPoints[static_cast<std::size_t>(a)],
+                                gb = localPoints[static_cast<std::size_t>(b)];
+                    const auto it = edgePatch.find({std::min(ga, gb), std::max(ga, gb)});
+                    if (it == edgePatch.end()) throw std::runtime_error("open edge of the extruded patches");
+                    // (v2412 aborts in polyTopoChange when side faces would go
+                    // to a coupled patch.)
+                    if (esi2412) {
+                        const std::string& st = mesh.patches[static_cast<std::size_t>(it->second)].type;
+                        // (AMI patches take them: no face ordering.)
+                        if ((st.rfind("cyclic", 0) == 0 && st != "cyclicAMI" && st != "cyclicACMI") ||
+                            st == "processor")
+                            io::refuse(kTool, "side faces on the coupled patch " +
+                                                  mesh.patches[static_cast<std::size_t>(it->second)].name +
+                                                  " (OpenFOAM v2412 aborts)");
+                    }
+                    const label sf = sideSource(a, b);
+                    bool t = sideToggle(sf, f);
+                    if (esi2412 && sf >= 0) {
+                        // v2412 addPatchCellLayer::globalEdgeInfo: the zone flip
+                        // of the source face against the mesh edge (low to high
+                        // point label), then inverted for the side face.
+                        const label* v = mesh.face(sf);
+                        const label n = mesh.faceSize(sf);
+                        bool lowToHigh = false;
+                        for (label k = 0; k < n; ++k)
+                            if (v[k] == std::min(ga, gb) && v[(k + 1) % n] == std::max(ga, gb)) lowToHigh = true;
+                        t = lowToHigh;
+                    }
+                    for (label k = 0; k < nLayers; ++k)
+                        byPatch[static_cast<std::size_t>(it->second)].push_back({C(f, k), -1, quad(a, b, k), sf, t});
                 }
-            std::sort(nz.labels.begin(), nz.labels.end());
-            ox.pointZones.push_back(std::move(nz));
-        }
-        {
-            std::vector<std::pair<label, bool>> zoneOf(static_cast<std::size_t>(mesh.nFaces()), {-1, false});
-            for (std::size_t zi = 0; zi < extras.faceZones.size(); ++zi) {
-                const io::Zone& z = extras.faceZones[zi];
-                for (std::size_t i = 0; i < z.labels.size(); ++i)
-                    zoneOf[static_cast<std::size_t>(z.labels[i])] = {static_cast<label>(zi),
-                                                                     i < z.flipMap.size() && z.flipMap[i]};
-                ox.faceZones.push_back({z.name, z.type, {}, {}});
+
+            out.nCells = nOldCells + static_cast<label>(nF) * nLayers;
+            if (meshMode) outPts.erase(outPts.begin(), outPts.begin() + static_cast<std::ptrdiff_t>(nP));
+            if (meshMode) outPts.insert(outPts.begin(), pts.begin(), pts.end());
+            for (const D3& p : outPts)
+                out.points.emplace_back(static_cast<scalar>(p.x), static_cast<scalar>(p.y), static_cast<scalar>(p.z));
+            out.faceOffsets.push_back(0);
+            std::vector<std::pair<label, bool>> outSource;
+            auto add = [&](const OutFace& of) {
+                outSource.emplace_back(of.source, of.toggle);
+                out.faceVertices.insert(out.faceVertices.end(), of.v.begin(), of.v.end());
+                out.faceOffsets.push_back(static_cast<label>(out.faceVertices.size()));
+                out.owner.push_back(of.owner);
+                if (of.neighbour >= 0) out.neighbour.push_back(of.neighbour);
+            };
+            for (const OutFace& of : internal) add(of);
+            ox.topoChangeNote = of13;
+            for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+                Patch np = mesh.patches[p];
+                np.start = out.nFaces();
+                np.size = static_cast<label>(byPatch[p].size());
+                for (const OutFace& of : byPatch[p]) add(of);
+                io::PatchInfo info = extras.patches[p];
+                const bool extrudedSide =
+                    static_cast<label>(p) == exposedPatch ||
+                    std::find(facePatch.begin(), facePatch.end(), static_cast<label>(p)) != facePatch.end();
+                // OpenFOAM 13 changes the exposed patch and the source patch
+                // (when it is the only one) only.
+                const bool frontBack = of13 ? (static_cast<label>(p) == exposedPatch ||
+                                               (sourcePatches.size() == 1 && np.name == sourcePatches[0]))
+                                            : extrudedSide;
+                const std::string sideType = model == "wedge" ? "wedge" : (of13 && model == "plane") ? "empty" : "";
+                if (!sideType.empty() && frontBack) {
+                    // The two sides become plain wedge (empty) patches.
+                    np.type = sideType;
+                    info = io::PatchInfo{};
+                    info.name = np.name;
+                    info.type = sideType;
+                    info.dict.setText("type", sideType);
+                    info.dict.setText("inGroups", (of13 ? "List<word> 1(" : "1(") + sideType + ")");
+                }
+                out.patches.push_back(np);
+                ox.patches.push_back(info);
             }
-            for (label f = 0; f < out.nFaces(); ++f) {
-                const auto [sf, toggle] = outSource[static_cast<std::size_t>(f)];
-                if (sf < 0) continue;
-                const auto [zi, fl] = zoneOf[static_cast<std::size_t>(sf)];
-                if (zi < 0) continue;
-                io::Zone& nz = ox.faceZones[static_cast<std::size_t>(zi)];
-                nz.labels.push_back(f);
-                nz.flipMap.push_back(fl != toggle);
+            // Zones. Cells take the zones of their source face's owner cell, the
+            // layers of a point that of the point; faces that of their source face
+            // (tops and bottoms: the extruded face; sides: the one other face on the
+            // edge), with the flip rules above (bottoms toggle). Labels sorted.
+            for (const io::Zone& z : extras.cellZones) {
+                std::vector<bool> in(static_cast<std::size_t>(mesh.nCells), false);
+                for (label c : z.labels) in[static_cast<std::size_t>(c)] = true;
+                io::Zone nz{z.name, z.type, meshMode ? z.labels : std::vector<label>{}, {}};
+                for (std::size_t f = 0; f < nF; ++f)
+                    if (in[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(faces[f])])])
+                        for (label k = 0; k < nLayers; ++k) nz.labels.push_back(C(f, k));
+                std::sort(nz.labels.begin(), nz.labels.end());
+                ox.cellZones.push_back(std::move(nz));
+            }
+            for (const io::Zone& z : extras.pointZones) {
+                std::set<label> in(z.labels.begin(), z.labels.end());
+                io::Zone nz{z.name, z.type, meshMode ? z.labels : std::vector<label>{}, {}};
+                for (std::size_t i = 0; i < nP; ++i)
+                    if (in.count(localPoints[i])) {
+                        if (!meshMode) nz.labels.push_back(static_cast<label>(i));
+                        for (label k = 1; k <= nLayers; ++k) nz.labels.push_back(P(static_cast<label>(i), k));
+                    }
+                std::sort(nz.labels.begin(), nz.labels.end());
+                ox.pointZones.push_back(std::move(nz));
+            }
+            {
+                std::vector<std::pair<label, bool>> zoneOf(static_cast<std::size_t>(mesh.nFaces()), {-1, false});
+                for (std::size_t zi = 0; zi < extras.faceZones.size(); ++zi) {
+                    const io::Zone& z = extras.faceZones[zi];
+                    for (std::size_t i = 0; i < z.labels.size(); ++i)
+                        zoneOf[static_cast<std::size_t>(z.labels[i])] = {static_cast<label>(zi),
+                                                                         i < z.flipMap.size() && z.flipMap[i]};
+                    ox.faceZones.push_back({z.name, z.type, {}, {}});
+                }
+                for (label f = 0; f < out.nFaces(); ++f) {
+                    const auto [sf, toggle] = outSource[static_cast<std::size_t>(f)];
+                    if (sf < 0) continue;
+                    const auto [zi, fl] = zoneOf[static_cast<std::size_t>(sf)];
+                    if (zi < 0) continue;
+                    io::Zone& nz = ox.faceZones[static_cast<std::size_t>(zi)];
+                    nz.labels.push_back(f);
+                    nz.flipMap.push_back(fl != toggle);
+                }
             }
         }
         {
@@ -1579,8 +2173,9 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
         io::writePolyMesh(out, outDir.string(), wo, &ox, "constant/polyMesh");
         if (meshMode) {
             // The added cells, as cellSet addedCells.
-            std::vector<label> added;
-            for (label c = nOldCells; c < out.nCells; ++c) added.push_back(c);
+            std::vector<label> added = zoneAdded;
+            if (!zoneMode)
+                for (label c = mesh.nCells; c < out.nCells; ++c) added.push_back(c);
             std::cout << "Writing added cells to cellSet addedCells\n\n";
             std::error_code ec;
             fs::create_directories(outDir / "sets", ec);

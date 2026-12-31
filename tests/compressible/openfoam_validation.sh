@@ -381,6 +381,15 @@ fd -entry writeInterval -set 10 "$c/system/controlDict"
 tight "$c" p '"(U|e|k|epsilon)"'
 cases+=("squareBendKEpsilon rhoSimpleFoam 20 U p T rho phi k epsilon nut alphat")
 
+# The same with RAS `turbulence off`: nut keeps the value validate() gave
+# it, and so does alphat (rho nut/Prt of the start; OpenFOAM's correct()
+# returns before correctNut), while rho changes.
+c="$WORK/squareBendTurbulenceOff"
+rm -rf "$c"
+cp -r "$WORK/squareBendKEpsilon" "$c"
+fd -entry RAS/turbulence -set off "$c/constant/turbulenceProperties"
+cases+=("squareBendTurbulenceOff rhoSimpleFoam 20 U p T rho phi nut alphat")
+
 # Water from v1912's liquidProperties (heRhoThermo, pureMixture,
 # `properties liquid`, `mixture { H2O; }`: NSRDS rho, Cp, h, mu and kappa of
 # T, psi 0, e = h - p/rho): rhoSimpleFoam/squareBendLiq (k-epsilon,
@@ -816,6 +825,13 @@ c="$WORK/cavityStretchedNoCorrectPhi"
 newCase "$WORK/cavityStretched" "$c"
 fd -entry PIMPLE/correctPhi -add no "$c/system/fvSolution"
 cases+=("cavityStretchedNoCorrectPhi rhoPimpleFoam 0.1 U p T rho phi meshPhi rhoUf cellDisplacement")
+# correctPhi's last non-orthogonal pass solves with pcorrFinal (CorrectPhi:
+# pcorr.select(finalNonOrthogonalIter())): a loose pcorr next to the tight
+# "pcorr.*" (which pcorrFinal matches) must not change the result.
+c="$WORK/cavityStretchedPcorrFinal"
+newCase "$WORK/cavityStretched" "$c"
+fd -entry solvers/pcorr -add '{ solver PCG; preconditioner DIC; tolerance 1e-3; relTol 0.5; }' "$c/system/fvSolution"
+cases+=("cavityStretchedPcorrFinal rhoPimpleFoam 0.1 U p T rho phi meshPhi rhoUf cellDisplacement")
 # Crank-Nicolson (ocCoeff 0.9) on the deforming mesh: every ddt term, the
 # mesh flux (fvc::meshPhi, advanced at each use), the movingWallVelocity
 # walls and the face-momentum flux correction; in enthalpy and in internal

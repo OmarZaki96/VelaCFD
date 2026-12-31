@@ -13,6 +13,9 @@
 #   pairs    a wall pair with patchFields, and a cyclic pair with a fan
 #            (polynomial jumpTable), internalFacesOnly
 #   existing baffles into the existing patches bottom and front
+#   acmi     a cyclicACMI baffle (scale table) with its non-overlap wall
+#            patches as master2/slave2 (as the damBreakLeakage tutorial):
+#            two faces per side, the ACMI's AMI log, its fields' zero value
 # Every file of the case (from its FoamFile line on) and the log from
 # "Create time" on must be identical. Must-fail control: the case with one
 # vertex of "cyclic" moved by 0.01 must FAIL. MAKE_REFERENCE=1 with v2412
@@ -34,7 +37,7 @@ REF="$HERE/data/createBaffles2412"
 BAFFLES=("$BUILD/vela" createBaffles)
 [ "${MAKE_REFERENCE:-}" = 1 ] && BAFFLES=(createBaffles)
 
-STEPS="pairs existing"
+STEPS="pairs existing acmi"
 
 dictOf() {  # step -> createBafflesDict
     echo 'FoamFile { version 2.0; format ascii; class dictionary; object createBafflesDict; }'
@@ -62,6 +65,28 @@ baffles
             {
                 p { type fan; patchType cyclic; jump uniform 0; value uniform 0; jumpTable polynomial 2((100 0) (-5 1)); }
             }
+        }
+    }
+}
+EOF
+        ;;
+        acmi) cat << 'EOF'
+internalFacesOnly true;
+baffles
+{
+    plate
+    {
+        type faceZone; zoneName zPlate;
+        patches
+        {
+            master
+            {
+                name acmiA; type cyclicACMI; neighbourPatch acmiB; nonOverlapPatch blockA;
+                scale table ((0 0) (1 1));
+            }
+            slave { name acmiB; type cyclicACMI; neighbourPatch acmiA; nonOverlapPatch blockB; }
+            master2 { name blockA; type wall; }
+            slave2 { name blockB; type wall; }
         }
     }
 }
@@ -177,5 +202,21 @@ if compare "$WORK/out-control" > "$WORK/control.log"; then
 else
     echo "PASS must-fail control"
 fi
+
+# A field that #includes a file from <constant> (annularThermalMixer's
+# caseSettings) is read with the case directory: same files as without it.
+echo "== field with #include \"<constant>/...\""
+for v in plain include; do
+    c=$WORK/inc-$v.case
+    prepare "$WORK/cases" "$c" pairs
+    if [ $v = include ]; then
+        echo 'unusedSetting 1;' > "$c/constant/settings"
+        sed -i '0,/^dimensions/s|^dimensions|#include "<constant>/settings"\n\ndimensions|' "$c/0/U"
+        grep -q '^#include "<constant>/settings"' "$c/0/U" || { echo "FAIL include: test setup"; fail=1; }
+    fi
+    (cd "$c" && "$BUILD/vela" createBaffles -overwrite > log.createBaffles 2>&1) || { echo "FAIL include: vela failed ($v): $(grep -A1 FATAL "$c/log.createBaffles" | tail -1)"; fail=1; }
+    python3 "$HERE/case_bundle.py" "$c" "$WORK/inc-$v" . > /dev/null 2>&1 || true
+done
+if cmp -s <(grep -vi setting "$WORK/inc-plain" | grep -v "inc-plain" | grep -v "^$") <(grep -vi setting "$WORK/inc-include" | grep -v "inc-include" | grep -v "^$"); then echo "PASS include"; else echo "FAIL include: files differ"; fail=1; fi
 
 if [ "$fail" = 0 ]; then echo "== createBaffles2412 validation: PASS"; else echo "== createBaffles2412 validation: FAIL"; exit 1; fi

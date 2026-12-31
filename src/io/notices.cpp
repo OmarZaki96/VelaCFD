@@ -348,6 +348,7 @@ bool knownLibraries(const Entry& e) {
         // core, turbulence, atmospheric and fvOptions libraries.
         static const std::set<std::string> known = {"fieldFunctionObjects",
                                                     "fusedFiniteVolume",  // v2412 fusedGauss = Gauss
+                                                    "fusedTurbulenceModels",  // v2606 fused kEpsilon/kOmegaSST
                                                     "solverFunctionObjects",
                                                     "initialisationFunctionObjects",
                                                     "sampling",
@@ -386,7 +387,7 @@ bool knownLibraries(const Entry& e) {
 }
 
 void checkCaseSupport(const std::string& caseDir, const Dictionary& control, bool movingMesh, bool refiningMesh,
-                      bool interfaceTracking, bool /*meshToMesh: the solver refuses swaps itself*/) {
+                      bool interfaceTracking, bool /*meshToMesh: the solver refuses swaps itself*/, bool staticSolver) {
     ParseOptions po;
     po.caseDir = caseDir;
     const fs::path c(caseDir);
@@ -415,6 +416,10 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         if (!fo.bXiIgnition.empty() && control.getOrDefault<std::string>("solver", "") != "XiFluid")
             refuse("fvModels", fo.source + ": " + fo.bXiIgnition.front().first +
                                    " (b-Xi ignition) is supported only with the XiFluid solver");
+        if (!fo.bXiKernelCorr.empty() &&
+            (control.getOrDefault<std::string>("solver", "") != "XiFluid" || foundationVersion() < 14))
+            refuse("fvModels", fo.source + ": " + fo.bXiKernelCorr.front().first +
+                                   " (bXiKernelCorr) is supported only with OpenFOAM 14's XiFluid");
         if (!fo.parcelClouds.empty() && control.getOrDefault<std::string>("solver", "") != "fluid")
             refuse("fvModels", fo.source + ": " + fo.parcelClouds.front() +
                                    " (parcelCloud) is supported only with the fluid solver");
@@ -446,12 +451,22 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
     // dynamicRefineFvMesh dictionary that nothing reads.
     std::string application;
     control.readIfPresent("application", application);
-    static const std::set<std::string> staticMeshApps{"PDRFoam",           "simpleFoam",    "porousSimpleFoam",
-                                                      "SRFSimpleFoam",     "rhoSimpleFoam", "rhoPorousSimpleFoam",
-                                                      "buoyantSimpleFoam", "potentialFoam", "icoFoam",
-                                                      "pisoFoam",          "DPMFoam",       "MPPICFoam",
+    static const std::set<std::string> staticMeshApps{"PDRFoam",
+                                                      "simpleFoam",
+                                                      "porousSimpleFoam",
+                                                      "SRFSimpleFoam",
+                                                      "rhoSimpleFoam",
+                                                      "rhoPorousSimpleFoam",
+                                                      "buoyantSimpleFoam",
+                                                      "potentialFoam",
+                                                      "icoFoam",
+                                                      "pisoFoam",
+                                                      "DPMFoam",
+                                                      "MPPICFoam",
                                                       "adjointOptimisationFoam"};
-    const bool staticApp = staticMeshApps.count(application) > 0;
+    // (staticSolver: a solver that never moves the mesh, as OpenFOAM 13's
+    // potentialFoam, which reads the dynamicMeshDict but does not update.)
+    const bool staticApp = staticSolver || staticMeshApps.count(application) > 0;
     if (const fs::path p = c / "constant" / "dynamicMeshDict"; fs::exists(p) && !staticApp) {
         const Dictionary d = readDynamicMeshDict(p.string(), po);
         std::string type = "staticFvMesh";
@@ -506,6 +521,19 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         if (nProc == 0)
             refuse("parallel",
                    "-parallel was given but the case has no processor* directories; run decomposePar first");
+        // More processor directories than ranks: OpenFOAM runs on the
+        // first ones when decomposeParDict asks for that many (a case
+        // redistributed to fewer processors keeps empty ones).
+        if (nProc > parallel::nRanks() && fileHandler::settings().roots.empty()) {
+            int dictN = 0;
+            try {
+                const fs::path d = c / "system" / "decomposeParDict";
+                if (fs::exists(d)) dictN = readDictionary(d.string()).get<int>("numberOfSubdomains");
+            } catch (const std::exception&) {
+                dictN = 0;
+            }
+            if (dictN == parallel::nRanks()) nProc = dictN;
+        }
         if (nProc != parallel::nRanks())
             refuse("parallel", "the case is decomposed into " + std::to_string(nProc) + " processor directories but " +
                                    std::to_string(parallel::nRanks()) +

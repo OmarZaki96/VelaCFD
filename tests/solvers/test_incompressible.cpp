@@ -137,7 +137,7 @@ void testPoiseuille(bool consistent) {
     // looser solver tolerances. (Uy is round-off noise, so only p is
     // under residual control.)
     const std::string lsTol = dp64 ? "1e-10; maxIter 1000" : "1e-5; maxIter 50";
-    const std::string control = dp64 ? " residualControl { p 1e-6; }" : "";
+    const std::string control = dp64 ? " residualControl { p 1e-8; }" : "";
     writeText(c + "/system/fvSolution", header("dictionary", "system", "fvSolution") +
                                             "solvers\n{\n    p { solver GAMG; smoother GaussSeidel; tolerance " +
                                             lsTol +

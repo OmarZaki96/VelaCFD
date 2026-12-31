@@ -25,6 +25,10 @@
 # cells (heatSource fvModel); 10 steps of 0.5 ms. The liquid's
 # temperature-dependent density makes the two codes differ at 1e-9 (as
 # foundationCompressibleVoF's liquid case).
+# Function objects (system/functions) of each region: patchAverage of the
+# liquid region's coupled-wall T (run by the compressibleVoF region) and
+# the solid's residuals(e) (its energy solves); headers and rows exactly,
+# numbers within TABLE_TOL.
 # Must-fail control: the floor's conductivity 1% higher must not match.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, splitMeshRegions,
@@ -97,6 +101,10 @@ writeFormat ascii; writePrecision 17; writeCompression off; timeFormat general; 
 adjustTimeStep no; maxCo 1; maxAlphaCo 1;
 EOF
     } > "$c/system/controlDict"
+    { header dictionary functions
+      echo "#includeFunc patchAverage(name=floorT, region=fluid, patch=fluid_to_solid, field=T)"
+      echo "#includeFunc residuals(region=solid, e)"
+    } > "$c/system/functions"
     { header dictionary fvSolution
       echo "PIMPLE { nOuterCorrectors 1; nEnergyCorrectors 2; }"
     } > "$c/system/fvSolution"
@@ -225,6 +233,38 @@ EOF
     } > "$c/0/solid/T"
 }
 
+FLOOR_T="fluid/floorT/0/surfaceFieldValue.dat"
+SOLID_RES="solid/residuals(e,region=solid)/0/residuals.dat"
+TABLE_TOL=1e-6
+
+# A function-object table against its reference: headers, N/A and the row
+# count exactly, numbers within a relative TABLE_TOL.
+compareTable() {  # file reference.gz
+    python3 - "$1" "$2" "$TABLE_TOL" <<'PY'
+import gzip, sys
+a = open(sys.argv[1]).read().splitlines()
+b = gzip.open(sys.argv[2], "rt").read().splitlines()
+tol = float(sys.argv[3])
+if len(a) != len(b): sys.exit("%s: %d lines, OpenFOAM 13 %d" % (sys.argv[1], len(a), len(b)))
+d = 0.0
+for x, y in zip(a, b):
+    if x.startswith("#") or y.startswith("#"):
+        if x != y: sys.exit("header differs:\n%s\n%s" % (x, y))
+        continue
+    tx, ty = x.split(), y.split()
+    if len(tx) != len(ty): sys.exit("row differs:\n%s\n%s" % (x, y))
+    for p, q in zip(tx, ty):
+        try:
+            fp, fq = float(p), float(q)
+        except ValueError:
+            if p != q: sys.exit("row differs:\n%s\n%s" % (x, y))
+            continue
+        d = max(d, abs(fp - fq) / max(abs(fq), 1e-300))
+print("%s: %d lines, largest relative difference %.3g" % (sys.argv[1].split("/postProcessing/")[1], len(a), d))
+sys.exit(0 if d < tol else 1)
+PY
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF/fluid" "$REF/solid"
     c=$WORK/case
@@ -236,6 +276,8 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         { echo "OpenFOAM failed"; exit 1; }
     for f in $FLUID; do gzip -9 -n -c "$c/$END_TIME/fluid/$f" > "$REF/fluid/$f.gz"; done
     for f in $SOLID; do gzip -9 -n -c "$c/$END_TIME/solid/$f" > "$REF/solid/$f.gz"; done
+    gzip -9 -n -c "$c/postProcessing/$FLOOR_T" > "$REF/floorT.dat.gz"
+    gzip -9 -n -c "$c/postProcessing/$SOLID_RES" > "$REF/solidResiduals.dat.gz"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -258,6 +300,12 @@ compare() {  # dir
 }
 fail=0
 if compare "$c"; then echo "PASS case"; else echo "FAIL case"; fail=1; fi
+if compareTable "$c/postProcessing/$FLOOR_T" "$REF/floorT.dat.gz" &&
+    compareTable "$c/postProcessing/$SOLID_RES" "$REF/solidResiduals.dat.gz"; then
+    echo "PASS region function objects"
+else
+    echo "FAIL region function objects"; fail=1
+fi
 
 # Must-fail control: the floor's conductivity 1% higher.
 ctl=$WORK/control

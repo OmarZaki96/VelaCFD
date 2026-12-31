@@ -20,6 +20,9 @@ a graded radial direction) and whose outer faces are projected by
 (block face) pairs and by vertices.
 "cylinder": binary, a quarter-annulus block whose outer face and edges
 are projected onto a cylinder, one edge reversed.
+"merge": binary, three blocks with unequal divisions joined by two
+mergePatchPairs whose patches share points (v2412 attaches them one
+after the other); the merged patches and empty zones are removed.
 
 Usage: make_block_mesh2412_cases.py <out> [vertex shift]
 """
@@ -445,6 +448,289 @@ def ball_stl():
     return "\n".join(out) + "\n"
 
 
+MERGE = HEADER % "blockMeshDict" + """scale 0.01;
+
+vertices
+(
+    (0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 0.5) (1 0 0.5) (1 1 0.5) (0 1 0.5)
+    (1 0 0) (2.2 0 0) (2.2 1 0) (1 1 0) (1 0 0.5) (2.2 0 0.5) (2.2 1 0.5) (1 1 0.5)
+    (0 1 0) (2.2 1 0) (2.2 1.4 0) (0 1.4 0) (0 1 0.5) (2.2 1 0.5) (2.2 1.4 0.5) (0 1.4 0.5)
+);
+
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) left (5 4 2) simpleGrading (1 1.3 1)
+    hex (8 9 10 11 12 13 14 15) right (6 3 2) simpleGrading (0.8 1 1)
+    hex (16 17 18 19 20 21 22 23) top (7 2 2) simpleGrading (1 1 1)
+);
+
+boundary
+(
+    leftSide { type patch; faces ((1 2 6 5)); }
+    rightSide { type patch; faces ((8 12 15 11)); }
+    lower { type wall; faces ((2 3 7 6) (10 11 15 14)); }
+    upper { type wall; faces ((16 20 21 17)); }
+    walls
+    {
+        type wall;
+        faces
+        (
+            (0 4 7 3) (0 1 5 4) (0 3 2 1) (4 5 6 7)
+            (9 10 14 13) (8 9 13 12) (8 11 10 9) (12 13 14 15)
+            (16 19 23 20) (17 21 22 18) (19 18 22 23) (16 17 18 19) (20 23 22 21)
+        );
+    }
+);
+
+mergePatchPairs
+(
+    (leftSide rightSide)
+    (lower upper)
+);
+"""
+
+# An extruded circle about a curved centre line (written gzipped only, as
+# the tutorials copy it), projected vertices, edges (projectCurve) and
+# faces, with a vector prescale and a rotation applied to the final points.
+PIPE = HEADER % "blockMeshDict" + """
+prescale (1.25 1 1);
+transform { origin (0 0 0); rotation axisAngle; axis (1 0 0); angle 30; }
+
+geometry
+{
+    tube { type extrudedCircle; file "centre.vtk"; radius 0.5; }
+    inletPlane { type plate; origin (-4 -50 -50); span (0 100 100); }
+    outletPlane { type plate; origin (-1.5 -50 -50); span (0 100 100); }
+}
+
+vertices
+(
+    project (-4 0 -0.5) (tube inletPlane)
+    project (-4 1 -0.5) (tube inletPlane)
+    project (-4 1 0.5) (tube inletPlane)
+    project (-4 0 0.5) (tube inletPlane)
+    project (-1.5 0 -0.5) (tube outletPlane)
+    project (-1.5 1 -0.5) (tube outletPlane)
+    project (-1.5 1 0.5) (tube outletPlane)
+    project (-1.5 0 0.5) (tube outletPlane)
+);
+
+blocks ( hex (0 4 5 1 3 7 6 2) (12 6 6) simpleGrading (1 1 1) );
+
+edges
+(
+    project 0 1 (tube inletPlane)
+    project 1 2 (tube inletPlane)
+    project 2 3 (tube inletPlane)
+    project 3 0 (tube inletPlane)
+    project 4 5 (tube outletPlane)
+    project 5 6 (tube outletPlane)
+    project 6 7 (tube outletPlane)
+    project 7 4 (tube outletPlane)
+    projectCurve 0 4 (tube)
+    projectCurve 1 5 (tube)
+    projectCurve 2 6 (tube)
+    projectCurve 3 7 (tube)
+);
+
+faces
+(
+    project (0 4 7 3) tube
+    project (1 2 6 5) tube
+    project (0 1 5 4) tube
+    project (3 7 6 2) tube
+);
+
+boundary
+(
+    inlet { type patch; faces ((0 3 2 1)); }
+    outlet { type patch; faces ((4 5 6 7)); }
+    walls { type wall; faces ((0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2)); }
+);
+"""
+
+
+def centre_vtk(shift):
+    import math
+    n = 21
+    pts = []
+    for i in range(n):
+        x = -5.0 + 4.0 * i / (n - 1)
+        pts.append((x, 0.4 + 0.1 * math.sin(1.3 * x), 0.35 * math.sin(0.9 * x + 0.4)))
+    s = "# vtk DataFile Version 4.0\nvtk output\nASCII\nDATASET POLYDATA\nPOINTS %d double\n" % n
+    s += "\n".join("%.6g %.6g %.6g" % p for p in pts) + "\n"
+    s += "LINES 1 %d\n%d %s\n" % (n + 1, n, " ".join(str(i) for i in range(n)))
+    return s
+
+
+
+COUPLE = HEADER % "blockMeshDict" + """scale 1;
+
+vertices
+(
+    (0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 0.1) (1 0 0.1) (1 1 0.1) (0 1 0.1)
+    (0 -1 0) (1 -1 0) (1 0 0) (0 0 0) (0 -1 0.1) (1 -1 0.1) (1 0 0.1) (0 0 0.1)
+);
+
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) (5 4 1) simpleGrading (1 1 1)
+    hex (8 9 10 11 12 13 14 15) (3 2 1) simpleGrading (1 1 1)
+);
+
+boundary
+(
+    upperBottom
+    {
+        type            cyclicAMI;
+        inGroups        (pair);
+        coupleGroup     pair;
+        faces           ((0 4 5 1));
+    }
+    walls
+    {
+        type wall;
+        faces           ((3 7 6 2) (0 3 7 4) (1 5 6 2) (8 11 15 12) (9 13 14 10) (8 9 13 12));
+    }
+    lowerTop
+    {
+        type            cyclicAMI;
+        inGroups        (pair);
+        coupleGroup     pair;
+        faces           ((11 15 14 10));
+    }
+    frontAndBack
+    {
+        type empty;
+        faces           ((0 1 2 3) (4 5 6 7) (8 9 10 11) (12 13 14 15));
+    }
+);
+"""
+
+
+PERIODIC = HEADER % "blockMeshDict" + """scale 1;
+
+vertices
+(
+    (0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 0.1) (1 0 0.1) (1 1 0.1) (0 1 0.1)
+    (1 -0.3 0) (2 -0.3 0) (2 0.7 0) (1 0.7 0) (1 -0.3 0.1) (2 -0.3 0.1) (2 0.7 0.1) (1 0.7 0.1)
+);
+
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) (4 5 1) simpleGrading (1 1 1)
+    hex (8 9 10 11 12 13 14 15) (3 7 1) simpleGrading (1 1 1)
+);
+
+boundary
+(
+    ami1
+    {
+        type            cyclicPeriodicAMI;
+        inGroups        (cyclicAMI);
+        neighbourPatch  ami2;
+        periodicPatch   right1;
+        nTransforms     1;
+        maxIter         20;
+        faces           ((1 2 6 5));
+    }
+    ami2
+    {
+        type            cyclicPeriodicAMI;
+        inGroups        (cyclicAMI);
+        neighbourPatch  ami1;
+        periodicPatch   right1;
+        nSectors        0;
+        faces           ((8 12 15 11));
+    }
+    right1
+    {
+        type            cyclic;
+        neighbourPatch  right2;
+        transform       translational;
+        separationVector (0 1 0);
+        faces           ((8 9 13 12));
+    }
+    right2
+    {
+        type            cyclic;
+        neighbourPatch  right1;
+        transform       translational;
+        separationVector (0 -1 0);
+        faces           ((11 15 14 10));
+    }
+    walls
+    {
+        type wall;
+        faces           ((0 4 7 3) (0 1 5 4) (3 7 6 2) (9 10 14 13));
+    }
+    frontAndBack
+    {
+        type empty;
+        faces           ((0 3 2 1) (4 5 6 7) (8 11 10 9) (12 13 14 15));
+    }
+);
+"""
+
+
+ACMI = HEADER % "blockMeshDict" + """scale 1;
+
+vertices
+(
+    (0 0.3 0) (1 0.3 0) (1 0.7 0) (0 0.7 0) (0 0.3 0.1) (1 0.3 0.1) (1 0.7 0.1) (0 0.7 0.1)
+    (1 0 0) (3 0 0) (3 1 0) (1 1 0) (1 0 0.1) (3 0 0.1) (3 1 0.1) (1 1 0.1)
+);
+
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) inlet (4 5 1) simpleGrading (1 1 1)
+    hex (8 9 10 11 12 13 14 15) (6 7 1) simpleGrading (1 1 1)
+);
+
+boundary
+(
+    inlet
+    {
+        type patch;
+        faces ((0 4 7 3));
+    }
+    acmi1
+    {
+        type            cyclicACMI;
+        neighbourPatch  acmi2;
+        nonOverlapPatch acmi1Blockage;
+        faces           ((2 6 5 1));
+        scale           table
+        (
+            (0.00   1.0)
+            (0.25   0.5)
+        );
+    }
+    acmi1Blockage
+    {
+        type wall;
+        faces ((2 6 5 1));
+    }
+    acmi2
+    {
+        type            cyclicACMI;
+        neighbourPatch  acmi1;
+        nonOverlapPatch acmi2Blockage;
+        faces           ((8 12 15 11));
+    }
+    acmi2Blockage
+    {
+        type wall;
+        faces ((8 12 15 11));
+    }
+    walls
+    {
+        type wall;
+        faces ((0 1 5 4) (3 7 6 2) (8 9 13 12) (11 15 14 10) (9 10 14 13));
+    }
+);
+"""
+
 CASES = {
     "arcs": (CONTROL, ARCS),
     "wedge": (CONTROL.replace("binary;", "ascii;"), WEDGE),
@@ -453,6 +739,11 @@ CASES = {
     "cylinder": (CONTROL, CYLINDER),
     "spheroid": (CONTROL, SPHEROID),
     "trisurf": (CONTROL, TRISURF),
+    "merge": (CONTROL, MERGE),
+    "pipe": (CONTROL, PIPE),
+    "couple": (CONTROL, COUPLE),
+    "periodic": (CONTROL, PERIODIC),
+    "acmi": (CONTROL, ACMI),
 }
 
 
@@ -471,6 +762,11 @@ def main():
             os.makedirs(os.path.join(c, "constant", "geometry"), exist_ok=True)
             with open(os.path.join(c, "constant", "geometry", "ball.stl"), "w") as f:
                 f.write(ball_stl())
+        if name == "pipe":
+            import gzip
+            os.makedirs(os.path.join(c, "constant", "geometry"), exist_ok=True)
+            with open(os.path.join(c, "constant", "geometry", "centre.vtk.gz"), "wb") as f:
+                f.write(gzip.compress(centre_vtk(shift).encode(), mtime=0))
 
 
 if __name__ == "__main__":

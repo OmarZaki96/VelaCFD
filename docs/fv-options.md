@@ -114,8 +114,17 @@ With `Omega = omega(t) * axis/|axis|`:
   `nonRotatingPatches`; boundary faces of zone cells on other patches are
   rotating walls (flux 0, velocity `Omega x (Cf - origin)`); faces of
   cyclic and processor patches with a zone cell on either side get the
-  relative flux like internal faces (other coupled patch types next to a
-  case with MRF zones are refused);
+  relative flux like internal faces;
+- a `cyclicAMI` (or `cyclicACMI`, `cyclicPeriodicAMI`) rotating interface
+  follows OpenFOAM v1912 and v2412, which do not count AMI patches as
+  coupled: its faces on the zone side are rotating-wall faces (relative
+  flux 0) unless `nonRotatingPatches` lists the AMI patches, which then get
+  the relative flux; faces on the other side keep the absolute flux. The
+  default leaves the zone's flux unbalanced by whatever crosses the
+  interface (OpenFOAM's usual advice is to list the AMI patches), and the
+  log says how many AMI faces were taken as rotating walls. Other coupled
+  patch types in a case with MRF zones, and AMI patches in OpenFOAM 13
+  cases, are refused;
 - the fixedFluxPressure gradient uses the relative boundary flux;
 - in `pimpleFoam` and `rhoPimpleFoam`, the `ddtCorr` flux correction is
   zero on the zone faces.

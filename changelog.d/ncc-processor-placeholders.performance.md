@@ -1,0 +1,1 @@
+- Decomposed runs with moving non-conformal couples keep far fewer placeholder faces on their processor couple patches: each one is now sized from the neighbouring processor's share of the other side of the couple, not the whole patch. On a 76k-cell OpenFOAM 14 mixerVessel on 4 ranks this cuts peak memory per rank from 500–557 MB to 355–407 MB, with identical results.

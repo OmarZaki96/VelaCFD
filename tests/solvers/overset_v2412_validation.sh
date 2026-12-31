@@ -31,7 +31,9 @@
 #   rotatingSquare   overPimpleDyMFoam rotatingSquare (v2412 tutorial; stored
 #                    mesh, own dictionaries), 3 steps; rotatingSquareLimited
 #                    the same with limitedLinear, 2 steps; rotatingSquareSymmetry
-#                    with the walls a symmetry patch, 3 steps
+#                    with the walls a symmetry patch, 3 steps;
+#                    rotatingSquareRestart: 1 step, then 2 restarted from it;
+#                    rotatingSquareCN(Restart): Crank-Nicolson + cellCoBlended
 # (The tutorial meshes: on coarser ones acceptors tie between donors.)
 # The listed fields must agree within 1e-8 of their largest reference value
 # (they agree to ~1e-11). VelaCFD runs with -strict.
@@ -221,10 +223,10 @@ check "$C" 0.003 U p cellTypes
 # setting a hole value. It has POROUS cells, holes that become calculated
 # cells, a moving wall around the hole and acceptors that are donors of
 # other acceptors.
-# rotatingSquare case divScheme nSteps
+# rotatingSquare case divScheme nSteps [ddtScheme]
 RSQ_MESH="$REF/rotatingSquareMesh"
 rotatingSquare() {
-local c=$1 div=$2 n=$3 end
+local c=$1 div=$2 n=$3 ddt=${4:-Euler} end
 end=$(python3 -c "print(repr(0.02 * $n))")
 rm -rf "$c"
 mkdir -p "$c/constant/polyMesh" "$c/system" "$c/0"
@@ -248,7 +250,7 @@ adjustTimeStep no;
 EOF
 } > "$c/system/controlDict"
 { rsqHeader dictionary fvSchemes; cat <<EOF
-ddtSchemes { default Euler; }
+ddtSchemes { default $ddt; }
 gradSchemes { default Gauss linear; }
 divSchemes
 {
@@ -341,22 +343,142 @@ rotatingSquare "$C" "Gauss linear" 3
 run "$C" overPimpleDyMFoam
 check "$C" 0.06 U p cellTypes
 
-# The same on 2 processors, against the same v2412 results: holes next to
-# live cells copy their value on one processor only (the ghost exchange
-# after it must run on every processor).
-if [ "${MAKE_REFERENCE:-0}" != 1 ] && command -v mpirun > /dev/null; then
+# A restart: one step written, then two more from it. v2412's stencil reads
+# the start time's cellTypes as its old-time cell types (former holes that
+# become calculated turn interpolated or stay holes, as in a run that never
+# stopped). Must-fail control: the same restart without 0.02/cellTypes.
+C="$WORK/rotatingSquareRestart"
+echo "== rotatingSquareRestart"
+rotatingSquare "$C" "Gauss linear" 1
+run "$C" overPimpleDyMFoam
+sed -i 's/^startFrom .*/startFrom latestTime;/; s/^endTime .*/endTime 0.06;/; s/^writeInterval .*/writeInterval 1;/' \
+    "$C/system/controlDict"
+if [ "${MAKE_REFERENCE:-0}" != 1 ]; then
+    rm -rf "$WORK/rotatingSquareRestartNoTypes"
+    cp -r "$C" "$WORK/rotatingSquareRestartNoTypes"
+    rm -f "$WORK/rotatingSquareRestartNoTypes/0.02/cellTypes"
+fi
+run "$C" overPimpleDyMFoam
+check "$C" 0.06 U p cellTypes
+if [ "${MAKE_REFERENCE:-0}" != 1 ]; then
+    D="$WORK/rotatingSquareRestartNoTypes"
+    run "$D" overPimpleDyMFoam
+    mkdir -p "$WORK/ref/rotatingSquareRestart/0.06"
+    if python3 "$COMPARE" "$D/0.06" "$WORK/ref/rotatingSquareRestart/0.06" "$TOL" U p cellTypes > "$D/compare.txt"; then
+        echo "  must-fail control (restart without cellTypes): PASSED, so the gate cannot see them"
+        cat "$D/compare.txt"
+        FAILED=1
+    else
+        echo "  must-fail control (restart without cellTypes): detected (as required)"
+    fi
+fi
+
+# The same on 2 processors, against v2412's own 2-processor run (which
+# differs from its serial one by 2e-2). Decomposed, v2412 computes the
+# processor values of field operations patch by patch (rAU, HbyA, the
+# viscous stress miss the acceptor passes), keeps U's and p's processor
+# values from the solve through the hole copy and the next mesh update, and
+# its segregated vector solve adds the stale processor values as a source.
+# The second case has no hole value (holes keep their own value).
+# MAKE_REFERENCE runs v2412 on VelaCFD's decomposition (v2412's own
+# decomposePar wants values on the overset patches; the result is the same).
+# Control: VELA_OVERSET_PROCESSOR_FRESH=1 (fresh processor values) fails.
+if command -v mpirun > /dev/null; then
     MPIRUN=${MPIRUN:-mpirun --oversubscribe}
     [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
-    D="$WORK/rotatingSquareParallel"
-    echo "== rotatingSquareParallel"
-    rotatingSquare "$D" "Gauss linear" 3
-    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
-        'numberOfSubdomains 2;' 'method simple;' 'coeffs { n (2 1 1); }' > "$D/system/decomposeParDict"
-    (cd "$D" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
-        OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
-        "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
-        { echo "decomposed vela failed in $D"; tail -20 "$D"/log.*; exit 1; }
-    CHECK_NAME=rotatingSquare check "$D" 0.06 U p cellTypes
+    rsqParallel() {
+        local d=$1 name=$2
+        shift 2
+        (cd "$d" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1) ||
+            { echo "decomposePar failed in $d"; tail -20 "$d/log.decomposePar"; exit 1; }
+        if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
+            (cd "$d" && bash -c "source '$OF2412' >/dev/null 2>&1 && $MPIRUN -np 2 overPimpleDyMFoam -parallel &&
+                reconstructPar -latestTime" > log.of 2>&1 < /dev/null) ||
+                { echo "v2412 failed in $d"; tail -20 "$d/log.of"; exit 1; }
+        else
+            (cd "$d" && env "$@" OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+                "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+                { echo "decomposed vela failed in $d"; tail -20 "$d"/log.*; exit 1; }
+        fi
+        CHECK_NAME=$name check "$d" 0.06 U p cellTypes
+    }
+    for variant in holeValue ownValue; do
+        D="$WORK/rotatingSquareParallel-$variant"
+        echo "== rotatingSquareParallel ($variant)"
+        rotatingSquare "$D" "Gauss linear" 3
+        [ $variant = ownValue ] && sed -i 's/ setHoleCellValue true; holeCellValue (0.5 0.25 0);//' "$D/0/U"
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+            'numberOfSubdomains 2;' 'method simple;' 'coeffs { n (2 1 1); }' > "$D/system/decomposeParDict"
+        rsqParallel "$D" "rotatingSquareParallel-$variant"
+    done
+    if [ "${MAKE_REFERENCE:-0}" != 1 ]; then
+        D="$WORK/rotatingSquareParallel-control"
+        echo "== rotatingSquareParallel control (fresh processor values, must fail)"
+        rotatingSquare "$D" "Gauss linear" 3
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+            'numberOfSubdomains 2;' 'method simple;' 'coeffs { n (2 1 1); }' > "$D/system/decomposeParDict"
+        SAVED=$FAILED
+        FAILED=0
+        rsqParallel "$D" "rotatingSquareParallel-holeValue" VELA_OVERSET_PROCESSOR_FRESH=1
+        if [ $FAILED = 0 ]; then
+            echo "  control: PASSED BUT SHOULD FAIL"
+            FAILED=1
+        else
+            echo "  control: fails as it should"
+            FAILED=$SAVED
+        fi
+    fi
+
+    # vanLeer on 2 processors: the limited field magSqr(U) takes its
+    # processor values from U's (held since the mesh update's first
+    # interpolation pass), and grad(magSqr(U)) and the limiter read those,
+    # not the other processor's interpolated value. One linear step first
+    # (from the uniform start the limiter ties on round-off), then one
+    # vanLeer step from the decomposed time. Control:
+    # VELA_OVERSET_LIMITED_FRESH=1 (the other processor's values) fails.
+    rsqLegs() {
+        local d=$1 name=$2
+        shift 2
+        rotatingSquare "$d" "Gauss linear" 1
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+            'numberOfSubdomains 2;' 'method simple;' 'coeffs { n (2 1 1); }' > "$d/system/decomposeParDict"
+        (cd "$d" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1) ||
+            { echo "decomposePar failed in $d"; tail -20 "$d/log.decomposePar"; exit 1; }
+        for leg in 1 2; do
+            if [ $leg = 2 ]; then
+                sed -i 's/div(phi,U) Gauss linear;/div(phi,U) Gauss vanLeer;/' "$d/system/fvSchemes"
+                sed -i 's/^startFrom startTime;/startFrom latestTime;/; s/^endTime .*/endTime 0.04;/' "$d/system/controlDict"
+            fi
+            if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
+                (cd "$d" && bash -c "source '$OF2412' >/dev/null 2>&1 && $MPIRUN -np 2 overPimpleDyMFoam -parallel" \
+                    > log.of$leg 2>&1 < /dev/null) || { echo "v2412 failed in $d"; tail -20 "$d/log.of$leg"; exit 1; }
+            else
+                (cd "$d" && env "$@" OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict \
+                    > log.vela$leg 2>&1 < /dev/null) || { echo "decomposed vela failed in $d"; tail -20 "$d/log.vela$leg"; exit 1; }
+            fi
+        done
+        if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
+            (cd "$d" && bash -c "source '$OF2412' >/dev/null 2>&1 && reconstructPar -latestTime" > log.rec 2>&1 < /dev/null)
+        else
+            (cd "$d" && "$BUILD/vela" reconstructPar -latestTime > log.rec 2>&1)
+        fi || { echo "reconstructPar failed in $d"; tail -20 "$d/log.rec"; exit 1; }
+        CHECK_NAME=$name check "$d" 0.04 U p cellTypes
+    }
+    echo "== rotatingSquareParallelVanLeer"
+    rsqLegs "$WORK/rotatingSquareParallelVanLeer" rotatingSquareParallelVanLeer
+    if [ "${MAKE_REFERENCE:-0}" != 1 ]; then
+        echo "== rotatingSquareParallelVanLeer control (other processor's limited values, must fail)"
+        SAVED=$FAILED
+        FAILED=0
+        rsqLegs "$WORK/rotatingSquareParallelVanLeer-control" rotatingSquareParallelVanLeer VELA_OVERSET_LIMITED_FRESH=1
+        if [ $FAILED = 0 ]; then
+            echo "  control: PASSED BUT SHOULD FAIL"
+            FAILED=1
+        else
+            echo "  control: fails as it should"
+            FAILED=$SAVED
+        fi
+    fi
 fi
 
 # limitedLinear limits on magSqr(U), a field result that v2412 interpolates
@@ -366,6 +488,65 @@ echo "== rotatingSquareLimited"
 rotatingSquare "$C" "Gauss limitedLinear 1" 2
 run "$C" overPimpleDyMFoam
 check "$C" 0.04 U p cellTypes
+
+# leastSquares and the cell limiters take the overset patch's
+# patchNeighbourField, which v2412's overset condition returns as zero
+# (leastSquares with the vectors of an uncoupled patch). One Gauss linear
+# step first (the uniform start ties), then one step with the gradient
+# scheme. Controls: VELA_OVERSET_LS_CELL=1 / VELA_OVERSET_LIMIT_CELL=1 (the
+# cell value, as the Gauss interpolation uses) fail.
+rsqGradLegs() {
+    local c=$1 grad=$2
+    rotatingSquare "$c" "Gauss linear" 1
+    run "$c" overPimpleDyMFoam
+    sed -i "s/^gradSchemes { default Gauss linear; }/gradSchemes { default $grad; }/" "$c/system/fvSchemes"
+    sed -i 's/^startFrom startTime;/startFrom latestTime;/; s/^endTime .*/endTime 0.04;/' "$c/system/controlDict"
+    run "$c" overPimpleDyMFoam
+}
+for gc in "rotatingSquareLeastSquares:cellLimited leastSquares 1:VELA_OVERSET_LS_CELL" \
+    "rotatingSquareCellLimited:cellLimited Gauss linear 1:VELA_OVERSET_LIMIT_CELL"; do
+    IFS=: read -r name grad control <<< "$gc"
+    echo "== $name ($grad)"
+    rsqGradLegs "$WORK/$name" "$grad"
+    check "$WORK/$name" 0.04 U p cellTypes
+    if [ "${MAKE_REFERENCE:-0}" != 1 ]; then
+        echo "== $name control ($control=1, must fail)"
+        SAVED=$FAILED
+        FAILED=0
+        (export "$control=1"; rsqGradLegs "$WORK/$name-control" "$grad")
+        CHECK_NAME=$name check "$WORK/$name-control" 0.04 U p cellTypes
+        if [ $FAILED = 0 ]; then
+            echo "  control: PASSED BUT SHOULD FAIL"
+            FAILED=1
+        else
+            echo "  control: fails as it should"
+            FAILED=$SAVED
+        fi
+    fi
+done
+
+# Crank-Nicolson with cellCoBlended (linearUpwind below Co 1, upwind above
+# 10), 3 steps, then the same restarted after its first step. v2412:
+# fvc::surfaceIntegrate of the explicit correction and fvc::surfaceSum of
+# cellCoBlended's Courant number build fields, so both take donor values
+# at the acceptors; Crank-Nicolson's ddt0 and meshPhiCN_0 advance once per
+# step (evaluate() sets their time index); the mesh update interpolates U's
+# old-old level always and ddt0(U) once it exists (not in a run's first
+# step, a restart reads it at the first momentum equation); the moving
+# wall takes its velocity at every overset move.
+C="$WORK/rotatingSquareCN"
+echo "== rotatingSquareCN"
+rotatingSquare "$C" "Gauss cellCoBlended 1 linearUpwind grad(U) 10 upwind" 3 "CrankNicolson 1"
+run "$C" overPimpleDyMFoam
+check "$C" 0.06 U p cellTypes
+C="$WORK/rotatingSquareCNRestart"
+echo "== rotatingSquareCNRestart"
+rotatingSquare "$C" "Gauss cellCoBlended 1 linearUpwind grad(U) 10 upwind" 1 "CrankNicolson 1"
+run "$C" overPimpleDyMFoam
+sed -i 's/^startFrom .*/startFrom latestTime;/; s/^endTime .*/endTime 0.06;/; s/^writeInterval .*/writeInterval 1;/' \
+    "$C/system/controlDict"
+run "$C" overPimpleDyMFoam
+check "$C" 0.06 U p cellTypes
 
 # The walls as a symmetry patch: HbyA is a copy of U assigned rAU*H, so the
 # symmetry condition evaluates and carries no normal flux.
@@ -414,6 +595,164 @@ if [ "${MAKE_REFERENCE:-0}" != 1 ] && command -v mpirun > /dev/null; then
         "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
         { echo "decomposed vela failed in $D"; tail -20 "$D"/log.*; exit 1; }
     CHECK_NAME=twoRotorsInter check "$D" 0.001 alpha.water U p_rgh p cellTypes
+
+fi
+
+# Each processor searches its own cells (the default for decomposed
+# inverseDistance runs): the same results as the whole-mesh search
+# (VELA_OVERSET_WHOLE_MESH=1), every written field bitwise, on 3
+# processors. Two squares in a channel, meshed at 12 digits, so that 3
+# background cells have centres on faces shared by two donor candidates and
+# only the order of the face-cell walk decides their donor (checked with
+# VELA_OVERSET_WALK_REPORT). Control: VELA_OVERSET_WALK_LOWEST=1 (the lowest
+# candidate, without the walk) must differ.
+if [ "${MAKE_REFERENCE:-0}" != 1 ] && command -v mpirun > /dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    searchCase() {
+        local d=$1
+        rm -rf "$d"
+        mkdir -p "$d/system" "$d/constant" "$d/0"
+        cat > "$d/system/blockMeshDict" << 'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 0.01;
+vertices ( (0 0 0) (2 0 0) (2 1 0) (0 1 0) (0 0 1) (2 0 1) (2 1 1) (0 1 1)
+  (0.15 0.35 0) (0.85 0.35 0) (0.85 0.65 0) (0.15 0.65 0) (0.15 0.35 1) (0.85 0.35 1) (0.85 0.65 1) (0.15 0.65 1)
+  (1.15 0.15 0) (1.45 0.15 0) (1.45 0.85 0) (1.15 0.85 0) (1.15 0.15 1) (1.45 0.15 1) (1.45 0.85 1) (1.15 0.85 1) );
+blocks ( hex (0 1 2 3 4 5 6 7) (140 70 1) simpleGrading (1 1 1)
+  hex (8 9 10 11 12 13 14 15) zone1 (60 24 1) simpleGrading (1 1 1)
+  hex (16 17 18 19 20 21 22 23) zone2 (24 60 1) simpleGrading (1 1 1) );
+boundary (
+  overset1 { type overset; faces ( (8 12 15 11) (10 14 13 9) (11 15 14 10) (9 13 12 8) ); }
+  overset2 { type overset; faces ( (16 20 23 19) (18 22 21 17) (19 23 22 18) (17 21 20 16) ); }
+  walls { type wall; faces ( (3 7 6 2) (1 5 4 0) ); }
+  inlet { type wall; faces ( (0 4 7 3) ); }
+  outlet { type wall; faces ( (2 6 5 1) ); }
+  hole { type wall; faces (); }
+  frontAndBack { type empty; faces ( (0 3 2 1) (4 5 6 7) ); }
+  frontAndBack1 { type empty; faces ( (8 11 10 9) (12 13 14 15) ); }
+  frontAndBack2 { type empty; faces ( (16 19 18 17) (20 21 22 23) ); }
+);
+EOF
+        cat > "$d/system/topoSetDict" << 'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions (
+  { name keep; type cellSet; action new; source zoneToCell; zones (zone1 zone2); }
+  { name keep; type cellSet; action subset; source boxToCell; boxes ( (0.0025 0.0045 -1) (0.0075 0.0055 1) (0.0125 0.0025 -1) (0.0135 0.0075 1) ); }
+  { name keep; type cellSet; action invert; }
+);
+EOF
+        cat > "$d/system/controlDict" << 'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
+application overInterDyMFoam; startFrom startTime; startTime 0; stopAt endTime; endTime 0.003; deltaT 0.001;
+writeControl timeStep; writeInterval 1; writeFormat ascii; writePrecision 12; timeFormat general; timePrecision 6;
+adjustTimeStep no; maxCo 1; maxAlphaCo 1; maxDeltaT 1;
+EOF
+        cat > "$d/system/fvSchemes" << 'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(rhoPhi,U) Gauss upwind; div(phi,alpha) Gauss vanLeer; div(phirb,alpha) Gauss linear; div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+oversetInterpolation { method trackingInverseDistance; searchBox (-0.01 -0.01 0) (0.03 0.02 0.01); searchBoxDivisions 3{(264 264 1)}; allowInterpolatedDonors false; }
+oversetInterpolationSuppressed { grad(p_rgh); surfaceIntegrate(phiHbyA); }
+fluxRequired { default no; pcorr; p_rgh; alpha.water; }
+EOF
+        cat > "$d/system/fvSolution" << 'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers {
+  "alpha.water.*" { nAlphaCorr 1; nAlphaSubCycles 1; cAlpha 1; MULESCorr no; nLimiterIter 3; solver smoothSolver; smoother symGaussSeidel; tolerance 1e-12; relTol 0; }
+  "(p_rgh|pcorr)(Final)?" { solver PBiCGStab; preconditioner DILU; tolerance 1e-12; relTol 0; }
+  "U(Final)?" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-12; relTol 0; }
+}
+PIMPLE { momentumPredictor no; correctPhi no; nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; pRefPoint (0.0002 0.0099 0.001); pRefValue 0; }
+relaxationFactors { equations { ".*" 1; } }
+EOF
+        cat > "$d/system/setFieldsDict" << 'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object setFieldsDict; }
+defaultFieldValues ( volScalarFieldValue zoneID 0 volScalarFieldValue alpha.water 0 );
+regions ( zoneToCell { zone zone1; fieldValues ( volScalarFieldValue zoneID 1 ); }
+          zoneToCell { zone zone2; fieldValues ( volScalarFieldValue zoneID 2 ); }
+          boxToCell { box (-1 -1 -1) (1 0.005 1); fieldValues ( volScalarFieldValue alpha.water 1 ); } );
+EOF
+        cat > "$d/system/decomposeParDict" << 'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains 3; method hierarchical; coeffs { n (3 1 1); order xyz; }
+EOF
+        cat > "$d/constant/dynamicMeshDict" << 'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicOversetFvMesh;
+solver multiSolidBodyMotionSolver;
+multiSolidBodyMotionSolverCoeffs {
+  zone1 { solidBodyMotionFunction multiMotion; multiMotionCoeffs {
+      a { solidBodyMotionFunction linearMotion; velocity (-0.1 -0.1 0); }
+      b { solidBodyMotionFunction rotatingMotion; origin (0.005 0.005 0.005); axis (0 0 1); omega 20; } } }
+}
+EOF
+        cat > "$d/constant/transportProperties" << 'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object transportProperties; }
+phases (water air);
+water { transportModel Newtonian; nu 1e-06; rho 1000; }
+air { transportModel Newtonian; nu 1.48e-05; rho 1; }
+sigma 0;
+EOF
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }' \
+            'simulationType laminar;' > "$d/constant/turbulenceProperties"
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class uniformDimensionedVectorField; object g; }' \
+            'dimensions [0 1 -2 0 0 0 0]; value (0 -9.81 0);' > "$d/constant/g"
+        (cd "$d" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" topoSet > log.topoSet 2>&1 &&
+            "$BUILD/vela" subsetMesh keep -patch hole -overwrite > log.subsetMesh 2>&1) ||
+            { echo "meshing failed in $d"; tail -20 "$d"/log.*; exit 1; }
+        local bc='"overset.*" { type overset; } "(walls|inlet|outlet|hole)" { type zeroGradient; } "frontAndBack.*" { type empty; }'
+        local h='FoamFile { version 2.0; format ascii; class'
+        echo "$h volScalarField; object zoneID; } dimensions [0 0 0 0 0 0 0]; internalField uniform 0; boundaryField { $bc }" > "$d/0/zoneID"
+        echo "$h volScalarField; object alpha.water; } dimensions [0 0 0 0 0 0 0]; internalField uniform 0; boundaryField { $bc }" > "$d/0/alpha.water"
+        echo "$h volScalarField; object p_rgh; } dimensions [1 -1 -2 0 0 0 0]; internalField uniform 0; boundaryField { \"overset.*\" { type overset; } \"(walls|inlet|outlet|hole)\" { type fixedFluxPressure; value uniform 0; } \"frontAndBack.*\" { type empty; } }" > "$d/0/p_rgh"
+        echo "$h volScalarField; object p; } dimensions [1 -1 -2 0 0 0 0]; internalField uniform 0; boundaryField { \"overset.*\" { type overset; } \"(walls|inlet|outlet|hole)\" { type calculated; value uniform 0; } \"frontAndBack.*\" { type empty; } }" > "$d/0/p"
+        echo "$h volVectorField; object U; } dimensions [0 1 -1 0 0 0 0]; internalField uniform (0 0 0); boundaryField { \"overset.*\" { type overset; } \"(walls|inlet|outlet|hole)\" { type movingWallVelocity; value uniform (0 0 0); } \"frontAndBack.*\" { type empty; } }" > "$d/0/U"
+        echo "$h pointVectorField; object pointDisplacement; } dimensions [0 1 0 0 0 0 0]; internalField uniform (0 0 0); boundaryField { \"overset.*\" { type calculated; value uniform (0 0 0); } \"(walls|inlet|outlet)\" { type fixedValue; value uniform (0 0 0); } hole { type calculated; value uniform (0 0 0); } \"frontAndBack.*\" { type empty; } }" > "$d/0/pointDisplacement"
+        (cd "$d" && "$BUILD/vela" setFields > log.setFields 2>&1 && "$BUILD/vela" decomposePar > log.decomposePar 2>&1) ||
+            { echo "setFields/decomposePar failed in $d"; tail -20 "$d"/log.*; exit 1; }
+    }
+    searchRun() {
+        local d=$1
+        shift
+        rm -rf "$d"
+        cp -r "$WORK/searchBase" "$d"
+        (cd "$d" && env "$@" OMP_NUM_THREADS=1 $MPIRUN -np 3 "$BUILD/vela" -parallel -strict > log.vela 2> log.vela.err < /dev/null) ||
+            { echo "decomposed vela failed in $d"; tail -20 "$d"/log.vela*; exit 1; }
+    }
+    sameFields() {
+        local a=$1 b=$2 n=0 bad=0 f
+        for f in $(cd "$a" && find processor* -path '*/[0-9]*' -type f ! -path '*/0/*' | sort); do
+            n=$((n + 1))
+            cmp -s "$a/$f" "$b/$f" || bad=$((bad + 1))
+        done
+        echo "  $n written files, $bad differ"
+        [ "$n" -gt 0 ] && [ "$bad" = 0 ]
+    }
+    echo "== twoSquaresSearch (per-processor search = whole-mesh search)"
+    searchCase "$WORK/searchBase"
+    searchRun "$WORK/twoSquaresSearch-local" VELA_OVERSET_WHOLE_MESH=0 VELA_OVERSET_WALK_REPORT=1
+    searchRun "$WORK/twoSquaresSearch-whole" VELA_OVERSET_WHOLE_MESH=1
+    nWalk=$(grep 'overset walk' "$WORK/twoSquaresSearch-local/log.vela.err" | awk '{s += $8} END {print s + 0}')
+    echo "  $nWalk acceptor donors decided by the walk order"
+    if sameFields "$WORK/twoSquaresSearch-local" "$WORK/twoSquaresSearch-whole" && [ "$nWalk" -gt 0 ]; then
+        echo "  PASS"
+    else
+        echo "  FAIL"
+        FAILED=1
+    fi
+    echo "== twoSquaresSearch control (lowest candidate, must differ)"
+    searchRun "$WORK/twoSquaresSearch-lowest" VELA_OVERSET_WALK_LOWEST=1
+    if sameFields "$WORK/twoSquaresSearch-lowest" "$WORK/twoSquaresSearch-whole"; then
+        echo "  control: PASSED BUT SHOULD FAIL"
+        FAILED=1
+    else
+        echo "  control: fails as it should"
+    fi
 fi
 
 C="$WORK/twoRotorsCavit"

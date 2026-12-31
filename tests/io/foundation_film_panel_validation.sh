@@ -20,6 +20,10 @@
 #
 # A second run gives the film inlet a turbulentInlet thickness (OpenFOAM
 # 13's random generator; the film's alpha inlet takes it every step).
+# A third runs that case decomposed on 2 processes, the inlet split
+# between them, against OpenFOAM 13's decomposed run: each process draws
+# from its own generator, whose seed OpenFOAM 13 offsets by
+# (UINT64_MAX/nProcs)*myProcNo.
 #
 # Usage: tests/io/foundation_film_panel_validation.sh <build-dir> [work-dir]
 
@@ -39,6 +43,7 @@ FILM_NAMES="delta alpha U phi alphaRhoPhi T@300"
 MESH="points faces owner neighbour boundary"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
+export OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1 OMPI_MCA_rmaps_base_oversubscribe=1
 
 header() {
     printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
@@ -208,6 +213,12 @@ EOF2
     } > "$c/system/controlDict"
 }
 
+decomposeDict() {  # dir: 2 processes split across the inlet's span
+    { header dictionary decomposeParDict
+      printf 'numberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); }\n'
+    } > "$1/system/decomposeParDict"
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF/film" "$REF/panel" "$REF/mesh/film" "$REF/mesh/panel"
     setUp "$WORK/ref"
@@ -229,6 +240,17 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     (cd "$WORK/refTurb" && foamMultiRun > log.foamMultiRun 2>&1) ||
         { tail -20 "$WORK"/refTurb/log.*; echo "OpenFOAM failed"; exit 1; }
     for f in delta alpha U phi alphaRhoPhi T; do gzip -9 -n -c "$WORK/refTurb/$END/film/$f" > "$REF/turbulent/film/$f.gz"; done
+    # Decomposed on 2 processes.
+    mkdir -p "$REF/turbulentPar/film"
+    setUp "$WORK/refPar" 200 turbulent
+    cp -r "$WORK/ref/constant/film/polyMesh" "$WORK/refPar/constant/film/"
+    cp -r "$WORK/ref/constant/panel/polyMesh" "$WORK/refPar/constant/panel/"
+    decomposeDict "$WORK/refPar"
+    (cd "$WORK/refPar" && decomposePar -allRegions > log.decomposePar 2>&1 &&
+        mpirun -np 2 foamMultiRun -parallel > log.foamMultiRun 2>&1 &&
+        reconstructPar -allRegions > log.reconstructPar 2>&1) ||
+        { tail -20 "$WORK"/refPar/log.*; echo "OpenFOAM failed"; exit 1; }
+    for f in delta alpha U phi alphaRhoPhi T; do gzip -9 -n -c "$WORK/refPar/$END/film/$f" > "$REF/turbulentPar/film/$f.gz"; done
     echo "reference written to $REF (OpenFOAM $WM_PROJECT_VERSION)"
     exit 0
 fi
@@ -247,9 +269,9 @@ compare() {  # dir
         python3 "$FIELDS" "$1/$END/panel" "$WORK/reference/panel" "$TOL" T@300
 }
 
-compareTurbulent() {  # dir
+compareTurbulent() {  # dir [reference]
     # shellcheck disable=SC2086
-    python3 "$FIELDS" "$1/$END/film" "$WORK/reference/turbulent" "$TOL" $FILM_NAMES
+    python3 "$FIELDS" "$1/$END/film" "$WORK/reference/${2:-turbulent}" "$TOL" $FILM_NAMES
 }
 
 rm -rf "$WORK/reference"; mkdir -p "$WORK/reference/film" "$WORK/reference/panel"
@@ -257,6 +279,8 @@ for f in delta alpha U phi alphaRhoPhi T; do gunzip -c "$REF/film/$f.gz" > "$WOR
 gunzip -c "$REF/panel/T.gz" > "$WORK/reference/panel/T"
 mkdir -p "$WORK/reference/turbulent"
 for f in delta alpha U phi alphaRhoPhi T; do gunzip -c "$REF/turbulent/film/$f.gz" > "$WORK/reference/turbulent/$f"; done
+mkdir -p "$WORK/reference/turbulentPar"
+for f in delta alpha U phi alphaRhoPhi T; do gunzip -c "$REF/turbulentPar/film/$f.gz" > "$WORK/reference/turbulentPar/$f"; done
 fail=0
 setUp "$WORK/case"
 runVela "$WORK/case"
@@ -279,6 +303,30 @@ if compareTurbulent "$WORK/case" > "$WORK/turbulent/control.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the inlet fluctuations"; fail=1
 else
     echo "PASS must-fail control (fixed inlet against the turbulentInlet reference)"
+fi
+# Decomposed: per-process generators (OpenFOAM 13's seed offsets).
+setUp "$WORK/parallel" 200 turbulent
+for r in film panel; do
+    mkdir -p "$WORK/parallel/constant/$r/polyMesh"
+    for f in $MESH; do gunzip -c "$REF/mesh/$r/$f.gz" > "$WORK/parallel/constant/$r/polyMesh/$f"; done
+done
+decomposeDict "$WORK/parallel"
+(cd "$WORK/parallel" && "$BUILD/vela" decomposePar -allRegions > log.decomposePar 2>&1 &&
+    mpirun -np 2 "$BUILD/vela" -strict -parallel > log.vela 2>&1 &&
+    "$BUILD/vela" reconstructPar -allRegions > log.reconstructPar 2>&1) ||
+    { tail -n 20 "$WORK"/parallel/log.*; exit 1; }
+if compareTurbulent "$WORK/parallel" turbulentPar; then
+    echo "PASS film panel, turbulentInlet thickness, 2 processes"
+else
+    echo "FAIL film panel, turbulentInlet thickness, 2 processes"; fail=1
+fi
+# Must-fail control: the serial run against the decomposed reference (the
+# comparison sees the per-process seeds).
+if compareTurbulent "$WORK/turbulent" turbulentPar > "$WORK/parallel/control.log" 2>&1; then
+    cat "$WORK/parallel/control.log"
+    echo "must-fail control PASSED: the comparison cannot see the per-process seeds"; fail=1
+else
+    echo "PASS must-fail control (serial run against the decomposed reference)"
 fi
 [ "$fail" = 0 ] && echo "== foundation film panel validation: PASS" ||
     { echo "== foundation film panel validation: FAIL"; exit 1; }

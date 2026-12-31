@@ -54,7 +54,15 @@ VELA_HD inline scalar thermoSqrt(scalar x) {
 // selected transport / thermo / equation of state / energy combination.
 struct ThermoProperties {
     enum Energy : int { sensibleEnthalpy = 0, sensibleInternalEnergy = 1, absoluteEnthalpy = 2 };
-    enum Capacity : int { hConst = 0, eConst = 1, janaf = 2, hPolynomial = 3, liquidCapacity = 4, hTabulated = 5, hTabulated13 = 6 };
+    enum Capacity : int {
+        hConst = 0,
+        eConst = 1,
+        janaf = 2,
+        hPolynomial = 3,
+        liquidCapacity = 4,
+        hTabulated = 5,
+        hTabulated13 = 6
+    };
     enum Transport : int {
         constTransport = 0,
         sutherland = 1,
@@ -63,7 +71,7 @@ struct ThermoProperties {
         WLF = 4,
         liquidTransport = 5,
         tabulatedTransport = 6,
-        tabulatedTransport13 = 7  // OpenFOAM 13 uniformTable2 mu, kappa
+        tabulated13 = 7  // OpenFOAM 13 tabulated (uniform p-T tables)
     };
     enum EquationOfState : int {
         perfectGas = 0,
@@ -77,7 +85,7 @@ struct ThermoProperties {
         PengRobinsonGas = 8,
         liquid = 9,
         icoTabulated = 10,
-        rhoTabulated = 11  // OpenFOAM 13 uniformTable2 rho(p, T)
+        rhoTabulated = 11
     };
     static constexpr int kPoly = 8;  // coefficients of the <8> polynomials
     static constexpr scalar kPstd = scalar(1e5);  // standard pressure [Pa]
@@ -184,8 +192,7 @@ struct ThermoProperties {
             return a + ly * (b - a);
         }
     };
-    // OpenFOAM 13: rhoTabulated rho; hTabulated13 hs, Cp, Cv; tabulatedTransport13
-    // mu, kappa.
+    // rhoTabulated rho; hTabulated13 hs, Cp, Cv; tabulated13 transport mu, kappa.
     Table2 tRho, tHs, tCp, tCv, tMu, tKappa;
 
     // The temperature clamped to the valid range (janaf; others: as is).
@@ -484,7 +491,7 @@ struct ThermoProperties {
         if (transport == polynomial) return poly(muC, T);
         if (transport == tabulatedTransport) return tabF(tabMu, muC, T);
         if (transport == liquidTransport) return nsrds(muC, T);
-        if (transport == tabulatedTransport13) return tMu.value(p, T);
+        if (transport == tabulated13) return tMu.value(p, T);
         if (transport == WLF) return mu0 * std::exp(-C1 * (T - Tr) / (C2 + T - Tr));
         return transport == constTransport ? mu0 : As * thermoSqrt(T) / (scalar(1) + Ts / T);
     }
@@ -493,7 +500,7 @@ struct ThermoProperties {
         if (transport == polynomial) return poly(kappaC, T);
         if (transport == tabulatedTransport) return tabF(tabKappa, kappaC, T);
         if (transport == liquidTransport) return nsrds(kappaC, T);
-        if (transport == tabulatedTransport13) return tKappa.value(p, T);
+        if (transport == tabulated13) return tKappa.value(p, T);
         if (transport == constTransport || transport == WLF) return Cp(p, T) * mu(p, T) * rPr;
         const scalar cv = Cv(p, T);
         return mu(p, T) * cv * (scalar(1.32) + scalar(1.77) * R / cv);
@@ -768,6 +775,8 @@ struct ThermoSettings {
     // zoneProps (a cell in several zones: the last of them in the mesh's
     // zone order), filled from the case's cellZones.
     bool zoneMixture = false;
+    // OpenFOAM 14 zonalMixture rules (zones listed, no overlap, spanning).
+    bool zonalZones = false;
     std::vector<std::string> zoneNames;
     std::vector<ThermoProperties> zoneProps;
     std::vector<SymmTensor> zoneKappaTensor;  // constAnIso
@@ -853,6 +862,9 @@ public:
         return nullptr;
     }
     const io::FieldData& Tdata() const { return Tdata_; }
+    // The T file's patch entries, for solvers that write extra entries
+    // (OpenFOAM 14 coupledTemperature qrPrevious).
+    io::FieldData& TdataMutable() { return Tdata_; }
 
     // Multi-component mixtures (OpenFOAM basicSpecieMixture): mass
     // fractions, one per specie; empty for a pure mixture.
@@ -942,6 +954,16 @@ public:
     // boundary faces). Nothing for hePsiThermo (OpenFOAM correctRho).
     void correctRho(const Array<scalar>& deltaRhoCells, const Array<scalar>& deltaRhoBoundary, scalar rhoMin,
                     scalar rhoMax);
+    // OpenFOAM 14 XiFluid's ubRhoThermo: this thermo holds the mixture of an
+    // unburnt (u) and a burnt (b) gas thermo, mixed by the regress variable
+    // b: rho = 1/(b/rho_u + c/rho_b), psi likewise, mu and alpha = b x_u +
+    // c x_b (c = 1 - b). correct() corrects both gases, then the mixture;
+    // correctRho(dp) (the pressure change itself, not psi dp) corrects
+    // each gas by its own psi dp. This thermo's T is a copy of T.u; its he
+    // is not used.
+    void setUbMixture(FluidThermo& u, FluidThermo& b, const fv::volScalarField& bField);
+    bool ubMixture() const { return ubU_ != nullptr; }
+    void mixUb();
 
     // Updates the energy boundary coefficients from T (OpenFOAM's
     // fixedEnergy / gradientEnergy / mixedEnergy updateCoeffs): called
@@ -981,6 +1003,10 @@ public:
     const Array<scalar>& storedKappaBoundary() const { return storedKappaBoundary_; }
     // Cp at the boundary faces' p and T (all boundary faces).
     Array<scalar> CpBoundary() const;
+    // The thermal conductivity kappa(p, T) on cells and boundary faces
+    // (OpenFOAM 13's stored thermo kappa; the stored values of the last
+    // correct() where the thermo keeps them), into k.
+    void kappaInto(fv::volScalarField& k) const;
     // Cp (alpha + alphat) at the boundary faces (OpenFOAM kappaEff(patchi));
     // alphat may be null (laminar).
     Array<scalar> kappaEffBoundary(const fv::volScalarField* alphat) const;
@@ -1056,6 +1082,10 @@ private:
     io::FieldData TuData_;
     std::unique_ptr<fv::volScalarField> Tu_, heu_;
     std::vector<int> heuKind_;
+    // ubRhoThermo (setUbMixture).
+    FluidThermo* ubU_ = nullptr;
+    FluidThermo* ubB_ = nullptr;
+    const fv::volScalarField* ubb_ = nullptr;
 };
 
 }  // namespace vela::thermo

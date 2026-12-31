@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(VelaCFD VERSION 0.9.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
+project(VelaCFD VERSION 0.11.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
 
 option(VELA_ENABLE_CUDA "Build the CUDA backend (otherwise the CPU reference backend)" ON)
 option(VELA_SINGLE_PRECISION "Use float instead of double for vela::scalar" OFF)
@@ -68,12 +68,15 @@ set(VELA_HOST_SOURCES
   src/mesh/refined_base_mesh.cpp
   src/mesh/dynamic_refinement.cpp
   src/mesh/cell_volume_weights.cpp
+  src/mesh/gather_mesh.cpp
   src/mesh/overset.cpp
+  src/mesh/overset_distributed.cpp
   src/mesh/overset_cell_volume_weight.cpp
   src/io/lexer.cpp
   src/io/values.cpp
   src/io/dictionary.cpp
   src/io/parser.cpp
+  src/io/foundation_configs.cpp
   src/io/calc_expression.cpp
   src/io/expression.cpp
   src/io/writer.cpp
@@ -93,6 +96,7 @@ set(VELA_HOST_SOURCES
   src/functionObjects/wall_bounded_stream_line.cpp
   src/parallel/comm.cpp
   src/parallel/split_ami.cpp
+  src/parallel/split_ncc.cpp
 )
 set(VELA_HOST_SOURCES ${VELA_HOST_SOURCES}
   src/linalg/ldu_addressing.cpp
@@ -132,6 +136,7 @@ set(VELA_CUDA_SOURCES
   src/mesh/fv_mesh.cpp
   src/mesh/device_geometry.cpp
   src/mesh/overset_overlap_device.cpp
+  src/solvers/laplacian_motion_device.cpp
   src/linalg/vector_ops.cpp
   src/linalg/ldu_matrix.cpp
   src/linalg/solver.cpp
@@ -173,6 +178,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fvc_smooth.cpp
   src/fv/mules.cpp
   src/fv/iso_advection.cpp
+  src/fv/iso_advection_device.cpp
   src/fv/mplic.cpp
   src/fv/fv_options.cpp
   src/fv/fv_option_sources.cpp
@@ -345,6 +351,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/fire.cpp
   src/solvers/pyrolysis.cpp
   src/solvers/xi.cpp
+  src/solvers/xi14.cpp
   src/solvers/pdr.cpp
   src/solvers/active_baffles.cpp
   src/thermo/chemistry.cpp
@@ -353,11 +360,15 @@ set(VELA_CUDA_SOURCES
   src/thermo/fluid_thermo.cpp
   src/thermo/liquid_properties.cpp
   src/functionObjects/forces.cpp
+  src/functionObjects/propeller_info.cpp
+  src/functionObjects/dmd.cpp
+  src/functionObjects/dmd_linalg.cpp
   src/functionObjects/comfort_age.cpp
   src/functionObjects/propeller_info.cpp
   src/functionObjects/scalar_transport.cpp
   src/functionObjects/electric_potential.cpp
   src/functionObjects/graph_function_object.cpp
+  src/functionObjects/foam_report.cpp
   src/functionObjects/wall_fields.cpp
   src/functionObjects/external_coupled_function_object.cpp
   src/functionObjects/field_functions.cpp
@@ -377,6 +388,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/decomposition.cpp
   src/utilities/poly_faces.cpp
   src/utilities/par.cpp
+  src/utilities/refinement_history.cpp
   src/utilities/field_files.cpp
   src/utilities/cloud_files.cpp
   src/utilities/subset_mesh.cpp
@@ -454,6 +466,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/map_fields_par.cpp
   src/utilities/vol_expr.cpp
   src/utilities/poly_hexcore_mesh.cpp
+  src/utilities/poly_hexcore_from_snappy.cpp
   src/utilities/cfmesh_tools.cpp
   src/utilities/surface_wrap.cpp
   src/utilities/delaunay_mesh.cpp
@@ -477,12 +490,14 @@ set(VELA_CUDA_SOURCES
   src/utilities/surface_feature_convert.cpp
   src/utilities/refinement_level.cpp
   src/utilities/post_process.cpp
+  src/utilities/cell_decomposer.cpp
   src/utilities/time_selector.cpp
   src/utilities/foam_restore_fields.cpp
   src/utilities/surface_inertia.cpp
   src/utilities/surface_check.cpp
   src/utilities/foam_format_convert.cpp
   src/utilities/temporal_interpolate.cpp
+  src/utilities/create_rom_fields.cpp
   src/utilities/deformed_geom.cpp
   src/utilities/orient_face_zone.cpp
   src/utilities/foam_to_ensight.cpp
@@ -531,6 +546,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/foam_dictionary.cpp
   src/utilities/foam_list.cpp
   src/utilities/create_zero_directory.cpp
+  src/utilities/create_zero_directory_templates.cpp
   src/utilities/chemkin_to_foam.cpp
   src/utilities/pdr_block_mesh.cpp
   src/utilities/create_box_turb.cpp
@@ -550,6 +566,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/foam_to_vtk.cpp
   src/utilities/lumped_point_tools.cpp
   src/utilities/topo_set.cpp
+  src/utilities/per_processor.cpp
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/iso_surface.cpp
   src/functionObjects/sets.cpp
@@ -579,7 +596,10 @@ set_source_files_properties(src/mesh/device_geometry.cpp PROPERTIES COMPILE_OPTI
 # The turbulentDFSEMInlet eddy sums match the host loop they replaced the
 # same way.
 set_source_files_properties(src/fv/dfsem_kernels.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
+set_source_files_properties(src/fv/iso_advection_device.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
 set_source_files_properties(src/mesh/overset_overlap_device.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
+# The motion solvers' point interpolation matches the host loop it replaced.
+set_source_files_properties(src/solvers/laplacian_motion_device.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
 
 add_library(vela STATIC ${VELA_HOST_SOURCES} ${VELA_CUDA_SOURCES})
 add_library(Vela::vela ALIAS vela)
@@ -725,6 +745,10 @@ set(CMAKE_INSTALL_DOCDIR "share/doc/velacfd" CACHE PATH "Documentation directory
 include(GNUInstallDirs)
 install(FILES README.md LICENSE.md COMMERCIAL.md CHANGELOG.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
 install(DIRECTORY docs/ DESTINATION ${CMAKE_INSTALL_DOCDIR}/docs PATTERN "maintainers" EXCLUDE)
+# The OpenFOAM run environment (docs/openfoam-env.md): source
+# <prefix>/share/velacfd/openfoam-env/etc/bashrc to run OpenFOAM tutorial
+# scripts unchanged.
+install(DIRECTORY share/openfoam-env/ DESTINATION share/velacfd/openfoam-env USE_SOURCE_PERMISSIONS)
 
 if(VELA_ENABLE_CUDA)
   set(_vela_pkg_flavour "cuda")

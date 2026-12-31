@@ -197,6 +197,16 @@ static void testCase() {
     CHECK(p.findPatch("xMin")->type == "zeroGradient");
     CHECK(p.findPatch("zMin")->type == "empty");
 
+    // OpenFOAM never reads the header's location: hotBoxes' Allrun.pre
+    // leaves several tokens there, which must not stop the read.
+    {
+        std::string garbled = kP;
+        garbled.replace(garbled.find("object p;"), 9,
+                        "location \"0/region0_to_\"(region0_to.*)\"Region_masterRegion\"; object p;");
+        writeText(caseDir + "/0.05/p", garbled);
+        CHECK(c.readField("p", "0.05").findPatch("xMax")->type == "fixedValue");
+    }
+
     // A nonuniform value of the wrong size is an error naming the patch.
     {
         std::string bad = kU;

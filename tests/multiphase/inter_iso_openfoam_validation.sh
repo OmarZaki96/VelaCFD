@@ -33,6 +33,7 @@
 #   notchedDiscInSolidBodyRotation  setFlow rotation, the flow reversed at
 #                        0.1 s, to 0.2 s
 #   sphereInReversedVortexFlow  setFlow vortex3D on 24^3 cells, to 0.1 s
+#   sphereInReversedVortexFlowPar  the same decomposed into 4 processors
 #                        (OpenFOAM's own alpha moves 1e-4 by 0.25 s when the
 #                        flow scale changes by one ULP)
 #   iobasin              the inlet/outlet basin tutorial (flowRateInletVelocity,
@@ -149,7 +150,7 @@ damBreakCase() {
 }
 iso() { echo "solvers/\"alpha.water.*\"/$1"; }
 
-declare -A tol aliased
+declare -A tol aliased par
 cases=()
 
 c="$WORK/damBreak"
@@ -330,6 +331,14 @@ setFlowCase sphereInReversedVortexFlow "$c" 0.1 24
 fd -entry PIMPLE/pRefCell -remove "$c/system/fvSolution"
 fd -entry PIMPLE/pRefValue -remove "$c/system/fvSolution"
 cases+=("sphereInReversedVortexFlow 0.1 setFlow s/amplitude       1;/amplitude       1.001;/")
+# The same decomposed into 4 (simple 2 2 1), both codes run with -parallel
+# and reconstructPar: setFlow on the processor patches (U from the
+# neighbour cells, phi from the raw face centres as other boundary faces).
+cp -r "$c" "$WORK/sphereInReversedVortexFlowPar"
+fd -entry numberOfSubdomains -set 4 "$WORK/sphereInReversedVortexFlowPar/system/decomposeParDict"
+fd -entry coeffs/n -set "(2 2 1)" "$WORK/sphereInReversedVortexFlowPar/system/decomposeParDict"
+cases+=("sphereInReversedVortexFlowPar 0.1 setFlow s/amplitude       1;/amplitude       1.001;/")
+par[sphereInReversedVortexFlowPar]=1
 
 # iobasin: the tutorial (a basin between an inlet duct with
 # flowRateInletVelocity and an outlet duct with flowRateOutletVelocity, the
@@ -508,8 +517,17 @@ aliased[weirOverflow]=1
 # --- run and compare -----------------------------------------------------------
 t=1e-9
 fail=0
+MPIRUN=${MPIRUN:-mpirun --oversubscribe}
 vela() {  # case-dir log-file
-    VELA_EMULATE_V1912_ALIASING=${aliased[$(basename "${1%_vela*}")]:-} "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+    local n
+    n=$(basename "${1%_vela*}")
+    if [ -n "${par[$n]:-}" ]; then
+        (cd "$1" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+            $MPIRUN -np 4 "$BUILD/vela" -strict -parallel > "$2" 2>&1 &&
+            "$BUILD/vela" reconstructPar > log.reconstructPar 2>&1)
+        return
+    fi
+    VELA_EMULATE_V1912_ALIASING=${aliased[$n]:-} "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
 }
 for entry in "${cases[@]}"; do
     read -r name tEnd kind control <<<"$entry"
@@ -524,7 +542,13 @@ for entry in "${cases[@]}"; do
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    (cd "$c" && of $APP > log.$APP 2>&1) || { echo "$name: $APP failed"; tail "$c/log.$APP"; exit 1; }
+    if [ -n "${par[$name]:-}" ]; then
+        (cd "$c" && of decomposePar > log.decomposePar 2>&1 &&
+            LD_PRELOAD="$PRELOAD" $MPIRUN -np 4 -x LD_PRELOAD $APP -parallel > log.$APP 2>&1 &&
+            of reconstructPar > log.reconstructPar 2>&1) || { echo "$name: $APP failed"; tail "$c/log.$APP"; exit 1; }
+    else
+        (cd "$c" && of $APP > log.$APP 2>&1) || { echo "$name: $APP failed"; tail "$c/log.$APP"; exit 1; }
+    fi
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela ($APP)" "$v/log.vela" || { echo "$name: vela did not run $APP"; fail=1; }
     echo "== $name (t = $tEnd, tolerance $t)"

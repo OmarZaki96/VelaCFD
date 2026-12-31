@@ -25,20 +25,31 @@
 
 namespace vela::thermo::isat {
 
+// The table follows the 1997 paper to the letter: the initial EOA from the
+// singular values of the unscaled A raised to at least 1/2, and cutting
+// planes that bisect the old and new records where the old record's EOA is
+// the unit sphere. What the paper leaves open follows OpenFOAM as measured
+// by running v1912, v2412, 13 and 14, which all keep the same table
+// (docs/combustion.md): a retrieve reaches 1 + tolerance EOA radii; a record
+// goes at the end of the step in which it has grown maxGrowth times or
+// outlives maxLifeTime (counted from its addition); a full table drops such
+// records first, or else all; and the tree is checked every step, whatever
+// checkEntireTreeInterval says.
 struct Settings {
     double tolerance = 1e-4;
-    // Per dimension: the composition variables' scale (the error and the
-    // EOA are measured in phi_i / (scale_i * tolerance)).
+    // Per dimension: the composition variables' scale (the error is measured
+    // in phi_i / (scale_i * tolerance)).
     std::vector<double> scale;
+    // The mass fractions, the first dimensions: the error of the linear
+    // approximation is taken over them, and they are not retrieved negative.
+    int errorDims = 0;
     long maxLeafs = 5000;
-    long maxLifeTime = 100;  // time steps a leaf may stay unused
+    long maxLifeTime = 100;  // time steps a record may live
     int maxGrowth = 10;
-    long checkInterval = 1;      // time steps between tree checks
-    double maxDepthFactor = 2;   // rebalance when depth > f log2(leafs)
+    double maxDepthFactor = 2;  // rebalance when depth > f log2(leafs)
     long minBalanceThreshold = 1;
     bool growPoints = true;
-    int maxNumNewDim = 0;  // dimensions inactive at phi0 a growth may add
-    int maxSecondary = 10;  // leaves the secondary retrieve may test
+    int maxNumNewDim = 0;  // species a growth may add to the record's
 };
 
 class Table {
@@ -53,8 +64,8 @@ public:
     // (phi, R, A) (returns 0). A is row-major nDims x nDims; active marks
     // the dimensions the reduced mechanism kept at phi (nullptr: all).
     int add(const double* phi, const double* R, const double* A, const char* active);
-    // Once per chemistry solve: ages the leaves, drops the stale ones and
-    // rebalances the tree.
+    // Once per chemistry solve: drops the expired leaves and rebalances the
+    // tree.
     void update();
 
     long nLeafs() const { return static_cast<long>(liveLeafs_); }
@@ -65,8 +76,8 @@ private:
         std::vector<double> phi0, R0, A, L;  // L: lower triangular, row-major
         std::vector<char> active;
         int nGrowth = 0;
-        long lastUsed = 0;
-        int node = -1;  // tree node holding the leaf
+        long created = 0;  // the step it was added
+        int node = -1;     // tree node holding the leaf
         bool alive = false;
     };
     struct Node {
@@ -89,27 +100,34 @@ private:
     int lastLeaf_ = -1;  // leaf reached by the last failed retrieve
 
     int search(const double* phi) const;
-    int secondarySearch(const double* phi) const;
     bool inside(const Leaf& l, const double* phi) const;
     void initialEoa(Leaf& l) const;
-    bool grow(Leaf& l, const double* phi);
+    void grow(Leaf& l, const double* phi);
     int newLeaf();
     int newNode();
     void removeLeaf(int li);
-    void rebuild();
-    int build(std::vector<int>& ids, std::size_t b, std::size_t e, int parent);
+    bool removeExpired();
+    void clear();
+    void cuttingPlane(Node& s, const Leaf& old, const double* phi) const;
+    void insert(int li, int other);
+    void balance();
     int depthOf(int node) const;
 };
 
 // Dense helpers (row-major).
-// Symmetric eigen-decomposition by cyclic Jacobi rotations: a is
-// overwritten, w the eigenvalues, V the eigenvectors (columns).
-void symmetricEigen(int n, std::vector<double>& a, std::vector<double>& w, std::vector<double>& V);
-// Cholesky factor (lower) of a symmetric positive definite matrix; false
-// when it is not positive definite.
-bool cholesky(int n, const std::vector<double>& M, std::vector<double>& L);
-// Inverse by Gauss-Jordan elimination with partial pivoting; false when
-// singular.
+// Singular value decomposition A = U diag(w) V^T by one-sided Jacobi
+// rotations: a is overwritten with U, w holds the singular values
+// (unsorted) and V the right singular vectors (columns). Small singular
+// values keep their relative accuracy.
+void svd(int n, std::vector<double>& a, std::vector<double>& w, std::vector<double>& V);
+// Lower triangular L with L L^T = B^T B, from the QR factorisation of B
+// (overwritten); the products B^T B are never formed.
+void gramFactor(int n, std::vector<double>& B, std::vector<double>& L);
+// Inverse by an LU factorisation that picks its pivots relative to the size
+// of each row; false when singular. The rows of a chemistry jacobian differ
+// by many orders of magnitude; this keeps the entries that should vanish at
+// zero, where other pivots leave round-off that later counts as a species
+// that has moved.
 bool invert(int n, std::vector<double>& a);
 
 }  // namespace vela::thermo::isat

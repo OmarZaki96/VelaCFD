@@ -1,0 +1,70 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  2412                                  |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    arch        "LSB;label=32;scalar=64";
+    class       polyBoundaryMesh;
+    location    "constant/polyMesh";
+    object      boundary;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+7
+(
+    floor
+    {
+        type            wall;
+        inGroups        1(wall);
+        nFaces          50;
+        startFace       3894;
+    }
+    ceiling
+    {
+        type            wall;
+        inGroups        1(wall);
+        nFaces          50;
+        startFace       3944;
+    }
+    inlet
+    {
+        type            patch;
+        nFaces          40;
+        startFace       3994;
+    }
+    outlet
+    {
+        type            patch;
+        nFaces          40;
+        startFace       4034;
+    }
+    fixedWalls
+    {
+        type            empty;
+        inGroups        1(empty);
+        nFaces          4000;
+        startFace       4074;
+    }
+    baffleFacesThermoBaffle1D_master
+    {
+        type            wall;
+        inGroups        2(wall baffleFacesThermoBaffle1D);
+        nFaces          16;
+        startFace       8074;
+    }
+    baffleFacesThermoBaffle1D_slave
+    {
+        type            wall;
+        inGroups        2(wall baffleFacesThermoBaffle1D);
+        nFaces          16;
+        startFace       8090;
+    }
+)
+
+// ************************************************************************* //

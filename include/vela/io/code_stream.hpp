@@ -15,6 +15,9 @@ struct CodeStreamRequest {
     std::string where;    // "system/blockMeshDict:19" (messages, #line)
     std::string caseDir;  // the library goes to <caseDir>/dynamicCode
     int precision = 6;    // digits of the scalars written to os
+    // OpenFOAM 14's #codeDict: the code sets the entries of `dict`, which
+    // are written out as dictionary entries.
+    bool dictOutput = false;
 };
 
 // The text the code wrote. Throws with the compiler's or the code's message.

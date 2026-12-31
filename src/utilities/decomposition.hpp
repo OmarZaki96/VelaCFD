@@ -18,9 +18,11 @@ namespace vela::utilities {
 // Processor of every cell from system/decomposeParDict (simple,
 // hierarchical, manual). `log` receives the method line. `parallel`:
 // hierarchical splits as a parallel run makes them (redistributePar).
+// `region`: the mesh region, whose constant/<region> holds a manual
+// dataFile.
 std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string& caseDir, const PolyMesh& mesh,
                                   const MeshGeometry& geo, int nProcs, std::string& methodName, bool parallel = false,
-                                  const io::MeshExtras* extras = nullptr);
+                                  const io::MeshExtras* extras = nullptr, const std::string& region = "");
 
 // Where a face of a processor mesh comes from.
 struct ProcFace {
@@ -43,6 +45,9 @@ struct ProcMesh {
     // this processor, and for nonConformalProcessorCyclic patches the cell
     // (complete numbering) across.
     std::vector<std::vector<label>> ncFaces, ncPolyFaces, ncAcross;
+    // nonConformalMappedWall patches: where each neighbour processor's block
+    // of faces starts (one per processor; empty for the other patches).
+    std::vector<std::vector<label>> ncProcOffsets;
 };
 
 // Build the processor meshes. Cyclic patches split between processors
@@ -51,7 +56,16 @@ struct ProcMesh {
 // the poly faces of every non-conformal patch (by patch index); every pair
 // of processors holding the two original patches of a couple gets a
 // nonConformalProcessorCyclic patch, in OpenFOAM 13's order.
+// `mappedNbrProc`: for each nonConformalMappedWall patch (by patch index),
+// the processor of the neighbour region's cell behind each of its poly
+// faces; the processor's faces go in blocks by that processor.
 std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extras, const std::vector<label>& cellProc,
-                                int nProcs, const std::vector<std::vector<label>>* ncPolyFaces = nullptr);
+                                int nProcs, const std::vector<std::vector<label>>* ncPolyFaces = nullptr,
+                                const std::vector<std::vector<label>>* mappedNbrProc = nullptr);
+
+// The poly faces of the non-conformal patches (by patch index) of a whole
+// mesh whose couples are not stitched yet (no fvMesh/polyFaces): the stitch
+// of the mesh at its points, as OpenFOAM 13's fvMesh makes it on reading.
+std::vector<std::vector<label>> stitchedNonConformalPolyFaces(const PolyMesh& mesh);
 
 }  // namespace vela::utilities

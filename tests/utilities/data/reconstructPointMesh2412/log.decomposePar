@@ -1,0 +1,101 @@
+Create time
+
+Overriding DebugSwitches according to controlDict
+    pointBoundaryMesh 1;
+
+Decomposing mesh
+
+Create mesh
+pointBoundaryMesh::pointBoundaryMesh(const IOobject&, const pointMesh&, const polyBoundaryMesh&): Constructing from boundary file "constant/polyMesh/pointMesh/boundary"
+pointBoundaryMesh::pointBoundaryMesh(const IOobject&, const pointMesh&, const polyBoundaryMesh&): constructed pointBoundaryMesh:
+    index:0 patch:walls type:wall
+    index:1 patch:edgeLine type:meshPoint
+    index:2 patch:corners type:meshPoint
+
+Calculating distribution of cells
+Decomposition method simple [2] (region region0)
+
+Finished decomposition in T s
+
+Calculating original mesh data
+
+Distributing cells to processors
+
+Distributing faces to processors
+
+Distributing points to processors
+
+Constructing processor meshes
+Overriding DebugSwitches according to controlDict
+    pointBoundaryMesh 1;
+
+pointBoundaryMesh::pointBoundaryMesh(const pointMesh&, const polyBoundaryMesh&): constructed pointBoundaryMesh:
+    index:0 patch:walls type:wall
+    index:1 patch:procBoundary0to1 type:processor
+label pointBoundaryMesh::findPatchID(const word&) const Patch named edgeLine not found.  Available patch names: 2(walls procBoundary0to1)
+label pointBoundaryMesh::findPatchID(const word&) const Patch named corners not found.  Available patch names: 3(walls procBoundary0to1 edgeLine)
+pointBoundaryMesh::reorder(const labelUList&, const bool): reordered pointBoundaryMesh:
+    index:0 patch:walls type:wall
+    index:1 patch:edgeLine type:meshPoint
+    index:2 patch:corners type:meshPoint
+    index:3 patch:procBoundary0to1 type:processor
+
+Processor 0
+    Number of cells = 32
+    Number of points = 75
+    Number of faces shared with processor 1 = 16
+    Number of processor patches = 1
+    Number of processor faces = 16
+    Number of boundary faces = 48
+Overriding DebugSwitches according to controlDict
+    pointBoundaryMesh 1;
+
+pointBoundaryMesh::pointBoundaryMesh(const pointMesh&, const polyBoundaryMesh&): constructed pointBoundaryMesh:
+    index:0 patch:walls type:wall
+    index:1 patch:procBoundary1to0 type:processor
+label pointBoundaryMesh::findPatchID(const word&) const Patch named edgeLine not found.  Available patch names: 2(walls procBoundary1to0)
+label pointBoundaryMesh::findPatchID(const word&) const Patch named corners not found.  Available patch names: 3(walls procBoundary1to0 edgeLine)
+pointBoundaryMesh::reorder(const labelUList&, const bool): reordered pointBoundaryMesh:
+    index:0 patch:walls type:wall
+    index:1 patch:edgeLine type:meshPoint
+    index:2 patch:corners type:meshPoint
+    index:3 patch:procBoundary1to0 type:processor
+
+Processor 1
+    Number of cells = 32
+    Number of points = 75
+    Number of faces shared with processor 0 = 16
+    Number of processor patches = 1
+    Number of processor faces = 16
+    Number of boundary faces = 48
+
+Number of processor faces = 16
+Max number of cells = 32 (0% above average 32)
+Max number of processor patches = 1 (0% above average 1)
+Max number of faces between processors = 16 (0% above average 16)
+
+Time = 0
+
+Processor 0: field transfer
+Overriding DebugSwitches according to controlDict
+    pointBoundaryMesh 1;
+
+pointBoundaryMesh::pointBoundaryMesh(const IOobject&, const pointMesh&, const polyBoundaryMesh&): Constructing from boundary file "constant/polyMesh/pointMesh/boundary"
+pointBoundaryMesh::pointBoundaryMesh(const IOobject&, const pointMesh&, const polyBoundaryMesh&): constructed pointBoundaryMesh:
+    index:0 patch:walls type:wall
+    index:1 patch:edgeLine type:meshPoint
+    index:2 patch:corners type:meshPoint
+    index:3 patch:procBoundary0to1 type:processor
+Processor 1: field transfer
+Overriding DebugSwitches according to controlDict
+    pointBoundaryMesh 1;
+
+pointBoundaryMesh::pointBoundaryMesh(const IOobject&, const pointMesh&, const polyBoundaryMesh&): Constructing from boundary file "constant/polyMesh/pointMesh/boundary"
+pointBoundaryMesh::pointBoundaryMesh(const IOobject&, const pointMesh&, const polyBoundaryMesh&): constructed pointBoundaryMesh:
+    index:0 patch:walls type:wall
+    index:1 patch:edgeLine type:meshPoint
+    index:2 patch:corners type:meshPoint
+    index:3 patch:procBoundary1to0 type:processor
+
+End
+

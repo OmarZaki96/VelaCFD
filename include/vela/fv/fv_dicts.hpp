@@ -21,6 +21,12 @@ public:
     explicit FvSchemes(const io::Dictionary& dict) : dict_(&dict) {}
 
     GradScheme grad(const std::string& term) const;
+    // The gradient a div scheme of `field` uses: its own named one
+    // (linearUpwind <name>, looked up in gradSchemes, as every OpenFOAM
+    // flavour does), else grad(<field>).
+    GradScheme divGrad(const DivScheme& ds, const std::string& field) const {
+        return grad(ds.interp.gradName.empty() ? "grad(" + field + ")" : ds.interp.gradName);
+    }
     DivScheme div(const std::string& term) const;
     LaplacianScheme laplacian(const std::string& term) const;
     SnGradScheme snGrad(const std::string& term) const;

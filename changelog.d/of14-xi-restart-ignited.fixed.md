@@ -1,0 +1,2 @@
+- OpenFOAM 14 XiFluid restarts that are already ignited keep the burnt gas as read, as OpenFOAM 14 does, instead of initialising it again from the unburnt gas (T.b was 1e-3 off after one step).
+- OpenFOAM 13/14 XiFluid reads the written `rho` at the start time, as isothermalFluid does, instead of the thermo's density (restarts with outer iterations were 4e-3 off).

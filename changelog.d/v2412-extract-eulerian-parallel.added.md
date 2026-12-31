@@ -1,0 +1,1 @@
+- `extractEulerianParticles` in decomposed OpenFOAM v2412 runs: regions joined across processors, particles reduced as v2412 does and held by the master, nLocations split per processor; every processor's cloud and properties files match v2412's (eulerianInjection). v2412 also reads patch values on patch 0 (v1912 gives zero there). Gate `v2412ExtractEulerianParallel`.

@@ -1,0 +1,1 @@
+- `#calc` reads component accessors of vectors and tensors (`$<vector>{centre}.x()`), as OpenFOAM 14's floatingBeam tutorial writes them.

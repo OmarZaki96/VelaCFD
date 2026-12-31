@@ -192,6 +192,27 @@ if runCase "$c" -strict; then
 else
     fail=1
 fi
+# The same on 2 processors, each with part of the sorbing wall:
+# patchCellsSource must put each face's source on its own face cell in the
+# processor meshes too (reconstructed, same reference). Skipped where mpirun
+# is missing.
+if command -v mpirun > /dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    cp=$WORK/parallel
+    makeCase "$cp" 1
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+        'numberOfSubdomains 2;' 'method simple;' 'coeffs { n (2 1 1); delta 0.001; }' > "$cp/system/decomposeParDict"
+    if (cd "$cp" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.run 2>&1 < /dev/null &&
+        "$BUILD/vela" reconstructPar > log.reconstructPar 2>&1); then
+        echo "== 2 processors, reconstructed"
+        # shellcheck disable=SC2086
+        python3 "$FIELDS" "$cp/$END" "$REF/$END" "$TOL" $FIELDS_LIST || fail=1
+    else
+        echo "decomposed vela failed"; tail -20 "$cp"/log.*; fail=1
+    fi
+fi
 ctl=$WORK/control
 makeCase "$ctl" 1.2
 if runCase "$ctl"; then

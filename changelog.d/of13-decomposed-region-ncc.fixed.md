@@ -1,0 +1,2 @@
+- OpenFOAM 13 `foamMultiRun` cases with moving non-conformal couples between regions (`nonConformalMappedWall`, such as the notchedRoller tutorial) now run decomposed: every processor stitches the whole region and keeps its own faces, solid regions move their couples too, and the patch values of the couples (the eddy viscosity included) follow the new stitch after a move, as in serial runs.
+- The built-in `caseDicts/setConstraintTypes` now has OpenFOAM 13's `nonConformalProcessorCyclic` entry, so decomposed OpenFOAM 13 cases read without an OpenFOAM installation.

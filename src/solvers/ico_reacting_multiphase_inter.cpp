@@ -24,6 +24,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::solvers {
@@ -527,6 +528,12 @@ void IcoReactingMultiphaseInterSolver::initIcoFields() {
     rho0_ = rho_->internal().clone();
     rhoPhi_ = std::make_unique<fv::surfaceScalarField>(ctx, "rhoPhi", scalar(0));
     ctx_->registry().add(*rhoPhi_);
+    // The tutorials' T solver entry carries residualAlpha, which v2412's
+    // TEqn does not read.
+    if (const io::Dictionary* sv = case_.fvSolution().findDict("solvers"))
+        for (const char* n : {"T", "TFinal"})
+            if (const io::Entry* e = sv->findEntry(n); e && e->isDict())
+                if (const io::Entry* r = e->dict().findEntry("residualAlpha")) r->markUsed();
     // kappaMethod fluidThermo (externalWallHeatFluxTemperature,
     // lumpedMassWallTemperature): OpenFOAM v2412 finds the
     // multiphaseInterSystem and takes its kappaEff(patchi) =
@@ -1500,15 +1507,13 @@ void IcoReactingMultiphaseInterSolver::kineticInterface(std::size_t mi) {
     // htc = 2|C|/(2 - |C|) L rhov/sqrt(2 pi Tact^3 R/Mv), L = |Hc_from -
     // Hc_to|, rhov = rho_to (C > 0) or rho_from.
     MassTransfer& m = massTransfer_[mi];
-    if (parallel::nRanks() > 1)
-        io::refuse("phaseProperties",
-                   "massTransferModel kineticGasEvaporation in decomposed runs is not "
-                   "implemented yet");
     const PolyMesh& pm = polyMeshRef();
     if (!isoCut_) {
         fv::IsoAdvection::Controls c;
         c.v2412 = true;
         isoCut_ = std::make_unique<fv::IsoAdvection>(pm, c);
+        // Decomposed: point values add the copies across processors.
+        if (parallel::nRanks() > 1) isoCut_->setProcessorPatches(parallel::processorPatches(pm, case_.meshExtras()));
         isoCutTimeIndex_ = time_->timeIndex();
     } else if (meshMoving() && isoCutTimeIndex_ != time_->timeIndex()) {
         isoCut_->meshMoved();
@@ -2063,7 +2068,10 @@ void IcoReactingMultiphaseInterSolver::step() {
     o.nNonOrthCorr = d->getOrDefault<label>("nNonOrthogonalCorrectors", 0);
 
     // readDyMControls.H: correctPhi defaults to on for a moving mesh.
-    const bool correctPhi = meshMoving() && d->getOrDefault<bool>("correctPhi", true);
+    // (createDyMControls.H reads it on a static mesh too, where it only
+    // decides whether rAU is kept between the correctors.)
+    const bool correctPhiEntry = d->getOrDefault<bool>("correctPhi", meshMoving());
+    const bool correctPhi = meshMoving() && correctPhiEntry;
     const bool moveMeshOuter = meshMoving() && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
     if (meshMoving()) d->findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
 

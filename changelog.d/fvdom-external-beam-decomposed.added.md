@@ -1,0 +1,1 @@
+- fvDOM radiation with `useExternalBeam` (the solar beam of solarBeamWithTrees) runs in decomposed cases; it matches OpenFOAM's decomposed run to 1e-9.

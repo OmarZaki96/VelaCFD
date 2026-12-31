@@ -426,6 +426,66 @@ private:
     std::vector<std::array<scalar, 6>> values_;
 };
 
+// OpenFOAM 14's multiValveEnginePistonMotion and multiValveEngineValveMotion:
+// a solid region that follows a piston or valve of the multiValveEngine
+// mover of its fluid region. The piston moves by position * axis; a valve by
+// lift * axis while open (lift at least minLift), else not at all. Both are
+// evaluated at the user time (crank angle) of the current time.
+class EngineObjectMotion : public SolidBodyMotionFunction {
+public:
+    EngineObjectMotion(const io::Dictionary& d, const std::string& caseDir, bool valve) {
+        const std::string region = d.get<std::string>("fluidRegion");
+        const std::string type = valve ? "multiValveEngineValveMotion" : "multiValveEnginePistonMotion";
+        const std::filesystem::path file =
+            std::filesystem::path(caseDir.empty() ? "." : caseDir) / "constant" / region / "dynamicMeshDict";
+        if (!std::filesystem::exists(file))
+            throw std::runtime_error(d.path() + ": " + type + " needs the fluid region's " + file.string());
+        io::ParseOptions po;
+        po.caseDir = caseDir;
+        fluid_ = std::make_unique<io::Dictionary>(io::readDynamicMeshDict(file.string(), po));
+        std::string solver;
+        if (!fluid_->readIfPresent("motionSolver", solver)) fluid_->readIfPresent("solver", solver);
+        if (solver != "multiValveEngine")
+            throw std::runtime_error(d.path() + ": the " + type +
+                                     " motion function requires the motion solver for the associated fluid region "
+                                     "(i.e., " +
+                                     region + ") to be of type multiValveEngine");
+        const io::Dictionary* object = fluid_->findDict("piston");
+        if (valve) {
+            const std::string name = d.get<std::string>("valve");
+            const io::Dictionary* vd = fluid_->findDict("valves");
+            object = vd ? vd->findDict(name) : nullptr;
+            if (!object)
+                throw std::runtime_error(d.path() + ": a valve named '" + name +
+                                         "' was not found in the multiValveEngine mover for region " + region);
+            minLift_ = object->get<double>("minLift");
+        }
+        if (!object) throw std::runtime_error(file.string() + ": no piston");
+        axis_ = object->get<Vec3>("axis");
+        // Evaluated at the crank angle itself, not at a time in seconds.
+        const Function1ArgumentUnit raw(1.0);
+        motion_ = Function1<scalar>::New("motion", *object);
+        valve_ = valve;
+        userScale_ = 1.0 / io::userTimeUnitSeconds();
+    }
+
+    RigidTransform transformation(double t) const override {
+        const double theta = t * userScale_;
+        const double x = motion_->value(theta);
+        RigidTransform r;
+        if (!valve_ || x >= minLift_) r.t = axis_ * static_cast<scalar>(x);
+        return r;
+    }
+
+private:
+    std::unique_ptr<io::Dictionary> fluid_;
+    std::unique_ptr<Function1<scalar>> motion_;
+    Vec3 axis_{};
+    bool valve_ = false;
+    double minLift_ = 0;
+    double userScale_ = 1;
+};
+
 }  // namespace
 
 DrivenLinearMotion::DrivenLinearMotion(const io::Dictionary& d)
@@ -446,7 +506,7 @@ RigidTransform DrivenLinearMotion::transformation(double) const {
 
 std::unique_ptr<SolidBodyMotionFunction> SolidBodyMotionFunction::New(const std::string& type,
                                                                       const io::Dictionary& dict,
-                                                                      const std::string& /*caseDir*/) {
+                                                                      const std::string& caseDir) {
     const io::Dictionary& c = coeffs(dict, type);
     // OpenFOAM 13 reads the functions' arguments in the time's user unit.
     const Function1ArgumentUnit userTime(io::foundationDialect() ? io::userTimeUnitSeconds() : 1.0);
@@ -459,10 +519,14 @@ std::unique_ptr<SolidBodyMotionFunction> SolidBodyMotionFunction::New(const std:
     if (type == "tabulated6DoFMotion") return std::make_unique<Tabulated6DoFMotion>(c);
     if (type == "sixDoFMotion") return std::make_unique<SixDoFMotion>(c);
     if (type == "drivenLinearMotion") return std::make_unique<DrivenLinearMotion>(dict);
+    if (type == "multiValveEnginePistonMotion" || type == "multiValveEngineValveMotion")
+        return std::make_unique<EngineObjectMotion>(dict, caseDir.empty() ? io::notices().caseDir() : caseDir,
+                                                    type == "multiValveEngineValveMotion");
     io::refuse("dynamicMesh", dict.path() + "/solidBodyMotionFunction: " + type +
                                   " is not supported yet (rotatingMotion, linearMotion, oscillatingLinearMotion, "
-                                  "oscillatingRotatingMotion, SDA, tabulated6DoFMotion, sixDoFMotion, multiMotion and, in a list of motion solvers, "
-                                  "drivenLinearMotion are)");
+                                  "oscillatingRotatingMotion, SDA, tabulated6DoFMotion, sixDoFMotion, multiMotion, "
+                                  "multiValveEnginePistonMotion, multiValveEngineValveMotion and, in a list of motion "
+                                  "solvers, drivenLinearMotion are)");
     return nullptr;
 }
 
@@ -805,6 +869,7 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
         } else {
             if (!z) throw std::runtime_error(c.path() + "/cellZone: no cellZone " + zone + " in the mesh");
             for (label ci : z->labels) cellIn[static_cast<std::size_t>(ci)] = 1;
+            cellZone_ = zone;
         }
     } else if (c.found("cellSet")) {
         if (caseDir_.empty()) io::refuse("dynamicMesh", c.path() + "/cellSet: select the moving cells with a cellZone");
