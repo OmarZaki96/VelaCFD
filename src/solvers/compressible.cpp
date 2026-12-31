@@ -48,6 +48,13 @@
 namespace vela::solvers {
 
 namespace {
+// VELA_FOUNDATION_READ_DPDT=1 (a gate's control): an OpenFOAM 13/14 case
+// writes and reads dpdt on a moving mesh as v1912/v2412 do (Vela up to
+// 0.12.1).
+bool foundationReadDpdt() {
+    const char* v = std::getenv("VELA_FOUNDATION_READ_DPDT");
+    return v && std::string(v) == "1";
+}
 
 // Boundary arrays for OpenFOAM 13's specieTransfer conditions (kernels kept
 // out of the constructor: nvcc's extended lambdas need an addressable parent).
@@ -494,8 +501,11 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         dpdt_ = std::make_unique<fv::volScalarField>(scalarTemp(ctx, "dpdt"));
         // createDpdt.H: on a dynamic mesh read when present (written with the
         // fields, so a restart continues with the previous step's dp/dt); on
-        // a static mesh never read nor written.
-        if (meshDynamic() && thermo_->dpdt() && case_.hasField("dpdt", startTimeName_)) {
+        // a static mesh never read nor written. OpenFOAM 13/14 fluid modules
+        // never read nor write it (a restart starts with dp/dt = 0); only a
+        // topology change maps it (the rebuilt solver's overlay).
+        if (meshDynamic() && thermo_->dpdt() && case_.hasField("dpdt", startTimeName_) &&
+            (!io::foundationCompressibleForms() || io::caseOverlay() || foundationReadDpdt())) {
             const auto r = makeVolField<scalar>(ctx, case_.readField("dpdt", startTimeName_));
             dpdt_->setInternal(r.internalToHost());
             dpdt_->boundary().assign(r.boundaryToHost());
@@ -3829,7 +3839,8 @@ void CompressibleSolver::writeFieldsRho() {
     for (auto& f : turbulence_->writeData()) data.push_back(std::move(f));
     if (alphat_) data.push_back(toFieldData(*alphat_, alphatData_));
     if (lts_) data.push_back(toFieldData(*rDeltaTField_, dimensions(0, 0, -1)));
-    if (dpdt_ && thermo_->dpdt() && meshDynamic()) data.push_back(toFieldData(*dpdt_, dimensions(1, -1, -3)));
+    if (dpdt_ && thermo_->dpdt() && meshDynamic() && (!io::foundationCompressibleForms() || foundationReadDpdt()))
+        data.push_back(toFieldData(*dpdt_, dimensions(1, -1, -3)));
     // Mass fractions of a multi-component mixture.
     for (label i = 0; i < thermo_->nSpecies(); ++i)
         if (!chemistry_ || chemistry_->reducedActive(i)) data.push_back(toFieldData(thermo_->Y(i), thermo_->Ydata(i)));

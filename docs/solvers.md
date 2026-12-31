@@ -914,7 +914,15 @@ refined to 2M cells on 4 processors needs about 2 GB per processor.
 OpenFOAM 13/14 `refiner` cases follow the serial run instead: OpenFOAM's
 refinement can take a processor face, an internal face of the whole
 mesh, as the master of a refined cell's new faces, and it orders faces
-and new points by the whole mesh's labels. Each processor keeps the
+and new points by the whole mesh's labels. So the face velocities
+(`Uf`, `rhoUf`, `Uf.<phase>`) that the refiner re-interpolates on faces
+made from a master face are those of the serial run. OpenFOAM's own
+decomposed run picks the masters in each processor's face order, which
+moves its velocity from its serial run's by 2.3e-4 m/s (0.1% of the
+largest) in a heated-room fluid case with converged solvers; Vela's
+decomposed run stays within 1.4e-5 m/s of the serial run there (the rest is
+OpenFOAM's wall-function behaviour at the processor cut, which Vela
+follows). Each processor keeps the
 whole-mesh labels of its own cells (updated from the cells all
 processors refine or remove) and refines in that order, so it still
 holds only its own part, and the result is byte for byte the same as

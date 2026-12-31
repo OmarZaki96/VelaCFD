@@ -20,6 +20,12 @@
 # Must-fail controls: netForce recomputed on the new mesh
 # (VELA_FLUID_REFINER_NETFORCE=recomputed) and Final predictors after the
 # flux correction (VELA_CORRECTPHI_FINAL_PREDICTORS=1).
+# A restart from VelaCFD's own files at 10 (one step, to 12) is compared with
+# OpenFOAM 13's restart from its files: OpenFOAM 13 neither writes nor reads
+# dpdt, so its restart starts with dp/dt = 0 (in this closed room the
+# pressure level then moves by about 1.9 Pa); control
+# VELA_FOUNDATION_READ_DPDT=1 (dpdt written and read, as Vela did up to
+# 0.12.1).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -36,6 +42,10 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/foundationFluidRefiner"
 COMPARE="$HERE/../solvers/compare_refined.py"
 TOL=${VELA_FLUID_REFINER_TOL:-1e-9}
+# (A restart from VelaCFD's own files: their last digits differ from
+# OpenFOAM 13's by up to 1e-11 relative, which the tutorial-like solver
+# tolerances carry to 1e-9 after one step.)
+RESTART_TOL=${VELA_FLUID_REFINER_RESTART_TOL:-1e-8}
 TIMES="10 20"
 FIELDS="U T p_rgh"
 MESH="points faces owner neighbour boundary"
@@ -175,6 +185,12 @@ prepare() {  # dir tool-prefix: the mesh and the heated floor faces
         { tail -n 20 "$1"/log.*; exit 1; }
 }
 
+restartDir() {  # run-dir restart-dir: a restart from the run's 10, one step to 12
+    rm -rf "${2:?}"; mkdir -p "$2"
+    cp -r "$1/constant" "$1/system" "$1/10" "$2/"
+    sed -i 's/startFrom startTime;/startFrom latestTime;/; s/endTime [0-9]*;/endTime 12;/; s/writeInterval 5;/writeInterval 1;/' "$2/system/controlDict"
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
     setUp "$WORK/ref"
@@ -192,6 +208,11 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         done
     done
     grep -E "^(Refined|Unrefined) " "$WORK/ref/log.foamRun" > "$REF/changes.txt"
+    restartDir "$WORK/ref" "$WORK/ref-restart"
+    (cd "$WORK/ref-restart" && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM's restart failed"; exit 1; }
+    mkdir -p "$REF/restart12/polyMesh"
+    for f in $FIELDS; do gzip -9 -n -c "$WORK/ref-restart/12/$f" > "$REF/restart12/$f.gz"; done
+    for f in $MESH; do gzip -9 -n -c "$WORK/ref-restart/12/polyMesh/$f" > "$REF/restart12/polyMesh/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -203,6 +224,10 @@ for t in $TIMES; do
     for f in $FIELDS; do gunzip -c "$REF/$t/$f.gz" > "$r/$t/$f"; done
     for f in $MESH; do gunzip -c "$REF/$t/polyMesh/$f.gz" > "$r/$t/polyMesh/$f"; done
 done
+
+mkdir -p "$r/12/polyMesh"
+for f in $FIELDS; do gunzip -c "$REF/restart12/$f.gz" > "$r/12/$f"; done
+for f in $MESH; do gunzip -c "$REF/restart12/polyMesh/$f.gz" > "$r/12/polyMesh/$f"; done
 
 runCase() {  # dir [VAR=value]: VelaCFD's run, 0 when it matches the reference
     local c=$1 t ok=0
@@ -228,6 +253,29 @@ if runCase "$WORK/case"; then
     echo "PASS fluid heated room with the refiner ($(wc -l < "$REF/changes.txt") mesh changes)"
 else
     echo "FAIL fluid heated room with the refiner"; fail=1
+fi
+restartCase() {  # run-dir [VAR=value]: VelaCFD's restart from the run's 10, 0 when it matches
+    restartDir "$1" "$1-restart"
+    (cd "$1-restart" && env ${2:+"$2"} "$BUILD/vela" -strict > log.vela 2>&1) || { tail -n 20 "$1-restart/log.vela"; exit 1; }
+    # shellcheck disable=SC2086
+    python3 "$COMPARE" "$r" 12 "$1-restart" 12 "$RESTART_TOL" $FIELDS
+}
+if [ -e "$WORK/case/10/dpdt" ]; then
+    echo "FAIL VelaCFD wrote dpdt (OpenFOAM 13 does not)"; fail=1
+elif restartCase "$WORK/case"; then
+    echo "PASS restart from VelaCFD's own files at 10"
+else
+    echo "FAIL restart from VelaCFD's own files at 10"; fail=1
+fi
+c="$WORK/control-dpdt"
+setUp "$c"
+prepare "$c" "$BUILD/vela"
+sed -i 's/endTime 20;/endTime 10;/' "$c/system/controlDict"
+(cd "$c" && VELA_FOUNDATION_READ_DPDT=1 "$BUILD/vela" -strict > log.vela 2>&1) || { tail -n 20 "$c/log.vela"; exit 1; }
+if restartCase "$c" VELA_FOUNDATION_READ_DPDT=1 > "$c.log" 2>&1; then
+    echo "FAIL control VELA_FOUNDATION_READ_DPDT=1 matched (the gate cannot see it)"; fail=1
+else
+    echo "PASS control VELA_FOUNDATION_READ_DPDT=1 departs"
 fi
 for control in VELA_FLUID_REFINER_NETFORCE=recomputed VELA_CORRECTPHI_FINAL_PREDICTORS=1; do
     if runCase "$WORK/control-${control%%=*}" "$control" > "$WORK/control-${control%%=*}.log" 2>&1; then
