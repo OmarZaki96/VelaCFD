@@ -8,15 +8,21 @@
 import math, os, struct, sys
 d, binary = sys.argv[1], sys.argv[2] == '1'
 os.makedirs(d + '/data', exist_ok=True)
-nx, ny = 7, 6
+# A third argument 'grid' writes a fine regular quad grid instead: its
+# nearly collinear rows and columns after the planar jitter are where the
+# Delaunay tolerances of the planar interpolation decide the triangles.
+grid = len(sys.argv) > 3 and sys.argv[3] == 'grid'
+nx, ny = (10, 8) if grid else (7, 6)
 pts = [(0.1 * i / nx, 0.08 * j / ny, 0.0) for j in range(ny + 1) for i in range(nx + 1)]
 pid = lambda i, j: j * (nx + 1) + i
-extra = len(pts); pts.append((0.1 * 3.5 / nx, 0.08 * 3 / ny, 0.0))
+extra = len(pts)
+if not grid: pts.append((0.1 * 3.5 / nx, 0.08 * 3 / ny, 0.0))
 tris, quads, polys = [], [], []
 for j in range(ny):
     for i in range(nx):
         a, b, c, e = pid(i, j), pid(i + 1, j), pid(i + 1, j + 1), pid(i, j + 1)
-        if (i, j) == (3, 3): polys.append([a, extra, b, c, e])
+        if grid: quads.append([a, b, c, e])
+        elif (i, j) == (3, 3): polys.append([a, extra, b, c, e])
         elif (i + j) % 3 == 0: tris += [[a, b, c], [a, c, e]]
         else: quads.append([a, b, c, e])
 faces = tris + quads + polys
@@ -54,6 +60,7 @@ for n, t in enumerate(times):
     w = W(d + '/data/%08d/p' % n)
     w.s('p'); w.s('part'); w.i(1)
     for name, blk in (('tria3', tris), ('quad4', quads), ('nsided', polys)):
+        if not blk: continue  # as OpenFOAM's writer: no header for an empty element type
         w.s(name)
         for f in blk:
             x, y, _ = cen(f)

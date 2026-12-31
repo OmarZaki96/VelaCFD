@@ -46,24 +46,6 @@ double equationRelaxation(const io::Dictionary& faSolution, const std::string& f
     return 0;
 }
 
-// v2606's suffix hint (regionFaModel and fa::option `suffixing`, looked up in
-// <model>Coeffs, then in the dictionary): a switch that is false names the
-// fields without a suffix, a true one or "default" with "_<region>", any
-// other word is the suffix itself. Without the entry: no suffix.
-std::string suffixHint(const io::Dictionary& dict, const std::string& coeffsName, const std::string& region) {
-    std::string hint;
-    const io::Dictionary* coeffs = dict.findDict(coeffsName);
-    if (coeffs && coeffs->found("suffixing"))
-        hint = coeffs->get<std::string>("suffixing");
-    else if (dict.found("suffixing"))
-        hint = dict.get<std::string>("suffixing");
-    else
-        return "";
-    bool on = false;
-    if (hint == "0" || hint == "1" || io::parseSwitch(hint, on)) return (on || hint == "1") ? "_" + region : "";
-    return hint == "default" ? "_" + region : hint;
-}
-
 // A word entry that v2606 renamed: the new key, else the old one (v2606
 // still reads it), else the default.
 std::string renamedWord(const io::Dictionary& d, const char* key, const char* oldKey, const std::string& deflt) {
@@ -91,16 +73,26 @@ public:
     std::vector<ShellOption> list;
 };
 
-std::shared_ptr<ThermalShellOptions> ThermalShell::readOptions(const std::string& dataDirIn) {
+std::string ThermalShell::areaName(const io::Dictionary& dict) {
+    const std::string a = dict.getOrDefault<std::string>("area", "region0");
+    return a == "region0" ? std::string() : a;
+}
+
+std::shared_ptr<ThermalShellOptions> ThermalShell::readOptions(const std::string& dataDirIn, const std::string& area) {
     const std::string dataDir = caseRoot(dataDirIn);
     auto r = std::make_shared<ThermalShellOptions>();
     // As v2412 (v2606 looks under finite-area/ first): constant/, then
-    // system/.
+    // system/. A named area (v2606) has only faOptions.<area> under
+    // finite-area/.
     const bool v2606 = io::esiVersion() >= 2606;
     std::vector<std::string> candidates;
-    if (v2606) candidates = {"constant/finite-area/faOptions", "system/finite-area/faOptions"};
-    candidates.push_back("constant/faOptions");
-    candidates.push_back("system/faOptions");
+    if (!area.empty()) {
+        candidates = {"constant/finite-area/faOptions." + area, "system/finite-area/faOptions." + area};
+    } else {
+        if (v2606) candidates = {"constant/finite-area/faOptions", "system/finite-area/faOptions"};
+        candidates.push_back("constant/faOptions");
+        candidates.push_back("system/faOptions");
+    }
     std::string path;
     for (const std::string& c : candidates)
         if (io::fileExists(dataDir + "/" + c)) {
@@ -130,8 +122,7 @@ std::shared_ptr<ThermalShellOptions> ThermalShell::readOptions(const std::string
         // The shell temperature the option acts on: v2412 `T` (default T,
         // never the shell's Ts_<region>, so such an option is refused
         // below); v2606 `Ts` (old name T), default "Ts" + suffix.
-        const std::string defaultTs =
-            v2606 ? "Ts" + suffixHint(o, type + "Coeffs", s.region) : std::string("T");
+        const std::string defaultTs = v2606 ? "Ts" + suffixHint(o, type + "Coeffs", s.region) : std::string("T");
         if (type == "externalHeatFluxSource") {
             s.field = v2606 ? renamedWord(o, "Ts", "T", defaultTs) : o.getOrDefault<std::string>("T", "T");
             s.emissivity = o.getOrDefault<double>("emissivity", 0);
@@ -152,7 +143,8 @@ std::shared_ptr<ThermalShellOptions> ThermalShell::readOptions(const std::string
         } else if (type == "contactHeatFluxSource") {
             s.kind = ShellOption::Kind::contact;
             s.field = v2606 ? renamedWord(o, "Ts", "T", defaultTs) : o.getOrDefault<std::string>("T", "T");
-            const std::string Tp = v2606 ? o.getOrDefault<std::string>("Tprimary", "T") : o.get<std::string>("Tprimary");
+            const std::string Tp =
+                v2606 ? o.getOrDefault<std::string>("Tprimary", "T") : o.get<std::string>("Tprimary");
             if (Tp != "T") io::refuse(kApp, where + ": Tprimary " + Tp + " (the gas temperature T)");
             const std::string km = o.get<std::string>("kappaMethod");
             if (km != "fluidThermo") io::refuse(kApp, where + ": kappaMethod " + km + " (fluidThermo only)");
@@ -173,7 +165,7 @@ std::shared_ptr<ThermalShellOptions> ThermalShell::readOptions(const std::string
 }
 
 struct ThermalShell::Impl {
-    std::string where, region, qrName;
+    std::string where, region, qrName, area;
     bool active = true;
     std::unique_ptr<FaMesh> mesh;
     io::Dictionary faSchemes, faSolution;
@@ -203,8 +195,10 @@ ThermalShell::ThermalShell(const std::string& dataDir, const std::string& startT
     s.active = dict.get<bool>("active");
     const std::string model = dict.get<std::string>("thermalShellModel");
     if (model != "thermalShell") io::refuse(kApp, where + ": thermalShellModel " + model + " (thermalShell only)");
-    if (dict.found("area") && dict.get<std::string>("area") != "region0")
-        io::refuse(kApp, where + ": area " + dict.get<std::string>("area") + " (the default area mesh only)");
+    s.area = areaName(dict);
+    if (!s.area.empty() && io::esiVersion() < 2606)
+        io::refuse(kApp, where + ": area " + s.area + " (named area meshes: v2606 cases only)");
+    const std::string areaSub = s.area.empty() ? std::string() : "/" + s.area;
     s.qrName = dict.getOrDefault<std::string>("qr", "none");
     if (s.qrName == "none") s.qrName.clear();
     const double thickness = dict.getOrDefault<double>("thickness", 0);
@@ -215,11 +209,11 @@ ThermalShell::ThermalShell(const std::string& dataDir, const std::string& startT
         s.kappa = th.get<double>("kappa");
         for (const char* k : {"W", "Hf", "emissivity"}) (void)th.getOrDefault<double>(k, 0);
     }
-    s.mesh = std::make_unique<FaMesh>(FaMesh::read(dataDir));
+    s.mesh = std::make_unique<FaMesh>(FaMesh::read(dataDir, false, s.area));
     const FaMesh& m = *s.mesh;
     const std::string root = caseRoot(dataDir);
     for (const char* name : {"faSchemes", "faSolution"}) {
-        const std::string path = root + "/system/finite-area/" + name;
+        const std::string path = root + "/system/finite-area" + areaSub + "/" + name;
         io::Dictionary& d = std::string(name) == "faSchemes" ? s.faSchemes : s.faSolution;
         d = io::readDictionary(path, po);
         io::notices().watch(d, path);
@@ -265,7 +259,7 @@ ThermalShell::ThermalShell(const std::string& dataDir, const std::string& startT
     s.controls = faSolverControls(s.faSolution, TN);
     s.relax = equationRelaxation(s.faSolution, TN);
 
-    const std::string fdir = startTime + "/finite-area";
+    const std::string fdir = startTime + "/finite-area" + areaSub;
     s.T = readAreaField<double>(dataDir, fdir, TN, m);
     s.h = readAreaField<double>(dataDir, fdir, hN, m);
     if (thickness > 0) {
@@ -274,8 +268,7 @@ ThermalShell::ThermalShell(const std::string& dataDir, const std::string& startT
         for (auto& b : s.h.bf) std::fill(b.value.begin(), b.value.end(), thickness);
     }
     s.qs.assign(static_cast<std::size_t>(m.nFaces()), 0.0);
-    if (io::fileExists(dataDir + "/" + fdir + "/" + qsN))
-        s.qs = readAreaField<double>(dataDir, fdir, qsN, m).internal;
+    if (io::fileExists(dataDir + "/" + fdir + "/" + qsN)) s.qs = readAreaField<double>(dataDir, fdir, qsN, m).internal;
     for (const ShellOption& o : s.options->list)
         if (o.region == s.region && o.field != TN)
             io::refuse(kApp, "faOptions " + o.name + ": field " + o.field + " (the shell temperature " + TN + ")");
@@ -370,11 +363,12 @@ void ThermalShell::Impl::solveEnergy(const Inputs& in) {
 
 void ThermalShell::write(const std::string& timeDir, const std::string& timeName, int precision) const {
     const Impl& s = *d_;
-    const std::string dir = timeDir + "/finite-area";
+    const std::string areaSub = s.area.empty() ? std::string() : "/" + s.area;
+    const std::string dir = timeDir + "/finite-area" + areaSub;
     std::filesystem::create_directories(dir);
     io::WriteOptions opts = s.writeOpts;
     opts.precision = precision;
-    const std::string loc = timeName + "/finite-area";
+    const std::string loc = timeName + "/finite-area" + areaSub;
     io::writeField(dir + "/" + s.T.name, areaFieldData(s.T), loc, opts);
     io::writeField(dir + "/" + s.h.name, areaFieldData(s.h), loc, opts);
 }

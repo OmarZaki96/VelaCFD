@@ -29,6 +29,10 @@ struct Track {
     std::vector<double> samples;
 };
 
+// OpenFOAM v2412's vtk track output: one XML PolyData file track0.vtp.
+void writeTracksVtp(const std::filesystem::path& dir, int precision, const std::vector<TrackField>& sampled,
+                    std::size_t width, const std::vector<std::size_t>& column, const std::vector<Track>& tracks);
+
 // Writes track0_<scalar fields> and track0_<vector fields> in raw (.xy) or
 // legacy vtk format; returns the files written.
 std::vector<std::string> writeTracks(const std::filesystem::path& dir, const std::string& format,

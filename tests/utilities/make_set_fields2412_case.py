@@ -13,7 +13,9 @@ Usage: make_set_fields2412_case.py <case> [control]
 """
 import os, sys
 case = sys.argv[1]
-control = len(sys.argv) > 2 and sys.argv[2] == "control"
+mode = sys.argv[2] if len(sys.argv) > 2 else ""
+control = mode in ("control", "curvedControl")
+curved = mode.startswith("curved")
 H = r"""/*--------------------------------*- C++ -*----------------------------------*\
 | =========                 |                                                 |
 | \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
@@ -40,7 +42,42 @@ writeCompression off; timeFormat general; timePrecision 6;
 """)
 w("system/fvSchemes", "dictionary", "ddtSchemes { default Euler; }\ngradSchemes { default Gauss linear; }\ndivSchemes { default none; }\nlaplacianSchemes { default Gauss linear corrected; }\ninterpolationSchemes { default linear; }\nsnGradSchemes { default corrected; }\n")
 w("system/fvSolution", "dictionary", "solvers {}\n")
-w("system/blockMeshDict", "dictionary", """scale 1;
+# `curved` (and `curvedControl`): the same patches on a 3-D quarter annulus
+# (r 0.5 to 1.5, z 0 to 0.3) whose blocks meet at r = 1 with different
+# cell counts around and along z: a curved non-conformal AMI couple (its
+# faces overlap more than their area).
+CURVED = """scale 1;
+vertices
+(
+    (0.5 0 0) (1 0 0) (0 1 0) (0 0.5 0) (0.5 0 0.3) (1 0 0.3) (0 1 0.3) (0 0.5 0.3)
+    (1 0 0) (1.5 0 0) (0 1.5 0) (0 1 0) (1 0 0.3) (1.5 0 0.3) (0 1.5 0.3) (0 1 0.3)
+);
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) (4 9 3) simpleGrading (1 1 1)
+    hex (8 9 10 11 12 13 14 15) (3 13 4) simpleGrading (1 1 1)
+);
+edges
+(
+    arc 1 2 (0.70710678118654757 0.70710678118654757 0)
+    arc 5 6 (0.70710678118654757 0.70710678118654757 0.3)
+    arc 0 3 (0.35355339059327379 0.35355339059327379 0)
+    arc 4 7 (0.35355339059327379 0.35355339059327379 0.3)
+    arc 9 10 (1.0606601717798214 1.0606601717798214 0)
+    arc 13 14 (1.0606601717798214 1.0606601717798214 0.3)
+    arc 8 11 (0.70710678118654757 0.70710678118654757 0)
+    arc 12 15 (0.70710678118654757 0.70710678118654757 0.3)
+);
+boundary
+(
+    walls { type wall; faces ((0 4 7 3) (0 1 5 4) (8 12 13 9) (9 13 14 10)); }
+    top { type patch; faces ((3 7 6 2) (11 10 14 15)); }
+    amiA { type cyclicAMI; neighbourPatch amiB; transform noOrdering; faces ((1 2 6 5)); }
+    amiB { type cyclicAMI; neighbourPatch amiA; transform noOrdering; faces ((8 11 15 12)); }
+    frontAndBack { type wall; faces ((0 3 2 1) (4 5 6 7) (8 9 10 11) (12 15 14 13)); }
+);
+"""
+w("system/blockMeshDict", "dictionary", CURVED if curved else """scale 1;
 vertices
 (
     (0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 0.1) (1 0 0.1) (1 1 0.1) (0 1 0.1)
@@ -108,9 +145,10 @@ B = """    walls
     }
     frontAndBack
     {
-        type            empty;
+        type            FRONTBACK;
     }
 """
+B = B.replace("FRONTBACK", "zeroGradient" if curved else "empty")
 w("0/alpha.water", "volScalarField", "dimensions [0 0 0 0 0 0 0];\ninternalField uniform 0;\nboundaryField\n{\n" + B % (
   "type alphaContactAngle;\n        thetaProperties ((water air) 90 0 0 0);\n        limit gradient;\n        value uniform 0;",
   "type inletOutlet;\n        inletValue uniform 0;\n        value uniform 0;") + "}\n")

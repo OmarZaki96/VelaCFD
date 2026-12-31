@@ -61,6 +61,10 @@ public:
     };
     static void applyOverrides(const FaceOverrides& o, const FvArrays& a);
     std::vector<scalar> sweptVolumes() const { return sv_.toHost(); }
+    // Whether the last compute was for exactly these points (bit for bit).
+    bool computedAt(const std::vector<Vec3>& p) const;
+    // The points of the last compute, on the backend.
+    const Array<Vec3>& points() const { return p1_; }
 
 private:
     label nP_ = 0, nF_ = 0, nIF_ = 0, nC_ = 0;
@@ -79,7 +83,7 @@ void scatterFaceAreas(Vec3* Sf, scalar* magSf, const std::vector<label>& faces, 
 
 void gamgFaceAreaWeights(const Vec3* Sf, label n, scalar* weights, scalar* magnitudes);
 
-// movingWallVelocity on faces start .. start+n-1: Up = (Cf - Cf0)/dt (zero
+// movingWallVelocity on faces start .. start+n-1: Up = (Cf - Cf0)/dt (zero; Cf0 per patch face, from 0)
 // when atRest) with its normal component replaced by the mesh flux's,
 // meshPhi/(|Sf| + 1e-300); written to up[0 .. n-1].
 void movingWallVelocity(const Vec3* Cf, const Vec3* Cf0, const Vec3* Sf, const scalar* meshPhi, label start, label n,

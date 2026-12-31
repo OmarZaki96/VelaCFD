@@ -208,15 +208,33 @@ struct ResumeState {
         std::vector<char> mapped;    // whether it had coupled faces before
     };
     std::vector<MappedWallValues> mappedWalls;
+    // Crank-Nicolson counters of the replaced solver (its ddt0 values travel
+    // mapped in the snapshot): OpenFOAM maps the DDt0Fields and keeps their
+    // time indices, so the rebuilt solver continues rather than restarts.
+    struct CnCounters {
+        scalar coef = 1, offCentre = 0;
+        long long index = -1, steps = 0, evaluated = -1;
+        bool evaluatedOnce = false, restarted = false;
+    };
+    std::map<std::string, CnCounters> cnFields;
+    bool cnCorrCarried = false;
+    long long cnCorrIndex = -1, cnCorrSteps = 0, cnCorrFirstAdvance = -1, cnCorrEvaluated = -1;
+    bool cnCorrRestarted = false;
 };
 
 // Options of the pressure corrector shared by SIMPLE and PIMPLE.
 struct PressureCorrectorOptions {
+    // Called once the corrector has read all it needs from UEqn (A, H, H1),
+    // before the pressure solve; UEqn must not be used after it.
+    std::function<void()> releaseUEqn;
     bool consistent = false;  // SIMPLEC
     bool transient = false;   // pimpleFoam form (ddtCorr, rAtU limiter)
     label nNonOrthCorr = 0;
     bool finalOuter = true;      // last outer (PIMPLE) iteration
     bool finalCorrector = true;  // last PISO corrector of the outer iteration
+    // v2412 transient solverInfo residual fields: first outer iteration and
+    // first PISO corrector (pimpleControl's firstIteration flag).
+    bool firstIterFlag = false;
     // p_rgh corrector: adjustPhi when the pressure has no fixed level
     // (interFoam and buoyantBoussinesqSimpleFoam do, buoyantBoussinesqPimpleFoam
     // does not).
@@ -233,6 +251,9 @@ struct PressureCorrectorOptions {
     // none) on the right-hand side, no reference level, and the pressure
     // limits applied after the continuity equation.
     bool parcelPRgh = false;
+    // SIMPLErho of the solvers that read it: rhoPimpleFoam's family,
+    // reactingParcelFoam, and OpenFOAM 13 and 14 everywhere.
+    bool simpleRho = false;
     const scalar* Srho = nullptr;
     // ... and fvOptions(psi, p_rgh, rho.name()) (scalarSemiImplicitSource).
     bool rhoOptions = false;
@@ -266,6 +287,15 @@ struct PressureCorrectorOptions {
     // psi*p before and += psi*p after the solution instead of correctRho.
     bool simpleCoal = false;
 };
+
+// Whether the relaxation of p, p_rgh and rho in a pressure corrector takes
+// the factor of "<name>Final". v1912 to v2606: in the last outer iteration
+// of a transient run. OpenFOAM 13/14 (pisoControl::isFinal): in the last
+// corrector of every outer iteration, steady runs included; for an equation
+// inside the non-orthogonal loop, in its last pass only.
+inline bool relaxFinal(const PressureCorrectorOptions& o, bool finalNonOrth = true) {
+    return io::foundationCompressibleForms() ? o.finalCorrector && finalNonOrth : o.transient && o.finalOuter;
+}
 
 // Validation only: VELA_EMULATE_V1912_ALIASING=1 reproduces a defect of the
 // Debian OpenFOAM v1912 build, whose `tmp<tensorField> & tmp<vectorField>`
@@ -306,7 +336,7 @@ struct CnDdt0 {
     long long index = -1;
     // OpenFOAM v2412 also stamps the DDt0Field with the time index when it
     // evaluates it, so ddt0 advances once per step, at its first use; this
-    // is the step of that evaluation (v2412 cases only).
+    // is the step of that evaluation (v2412, OpenFOAM 13 and 14 cases).
     mutable long long evaluated = -1;
 };
 // An old-old time level kept outside a VolField: OpenFOAM creates it as a
@@ -365,6 +395,8 @@ void remapNonConformalMappedPatchFields(const fv::FvContext& ctx, const NonConfo
 // the CAD unit.
 double foundationUserTimeScale(const io::ControlDict& control);
 
+class PimpleResidualControl;
+
 class IncompressibleSolver {
 public:
     IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm);
@@ -401,6 +433,7 @@ public:
     const fv::surfaceScalarField& phi() const { return *phi_; }
     const fv::FvContext& context() const { return *ctx_; }
     const RunTime& runTime() const { return *time_; }
+    bool hasRunTime() const { return time_ != nullptr; }
     const models::IncompressibleMomentumTransport& turbulence() const { return *turbulence_; }
     const fv::FvOptions& fvOptions() const { return *fvOptions_; }
     const fv::MRFZoneList& mrf() const { return *mrf_; }
@@ -433,6 +466,9 @@ public:
     // After the pressure correctors, before the turbulence correction
     // (SRF solvers: U = Urel + the frame velocity).
     virtual void updateDerivedVelocity() {}
+    // U keeps an old-old level (backward fvc::meshPhi(U) combines two
+    // steps' mesh fluxes once it does).
+    virtual bool velocityHasOldOld() const;
     // Solves UEqn == -grad(p) and records residuals.
     void solveMomentum(fv::fvVectorMatrix& UEqn, bool finalIter);
     // OpenFOAM adjustPhi: scales the adjustable outflow of phiHbyA so that
@@ -567,6 +603,27 @@ public:
     // below `relTol`. `solveIndex` (empty at the start of the step) keeps
     // where each field's solves of the iteration begin.
     bool outerCorrectorConverged(const io::Dictionary* control, std::map<std::string, std::size_t>& solveIndex);
+    // pimpleControl::loop of one time step: `while (loop.next())` runs the
+    // outer iterations loop.outer = 1, 2, ... up to nOuter, or fewer once the
+    // PIMPLE residualControl (OpenFOAM 13/14: outerCorrectorResidualControl)
+    // is met; loop.final marks the last one. next() logs the iteration
+    // (without the first one's line when logFirst is off).
+    class OuterLoop {
+    public:
+        OuterLoop(IncompressibleSolver& solver, const io::Dictionary& pimple, label nOuter, bool logFirst = true);
+        ~OuterLoop();
+        bool next();
+        label outer = 0;
+        bool final = false;
+
+    private:
+        IncompressibleSolver& s_;
+        label nOuter_;
+        bool logFirst_, converged_ = false;
+        std::unique_ptr<PimpleResidualControl> rc_;  // v1912 to v2606
+        const io::Dictionary* control_ = nullptr;    // OpenFOAM 13/14
+        std::map<std::string, std::size_t> solveIndex_;
+    };
     // A fluid region of a multi-region case: the multi-region solver sets
     // the time step and advances the region's time with its own.
     void regionIncrementTime(double deltaT);
@@ -614,6 +671,10 @@ public:
     // OpenFOAM CorrectPhi: phi made divergence free by a pcorr Laplacian
     // (the compressible solvers: by a pcorr equation with psi ddt(pcorr)).
     virtual void correctPhiAfterMotion();
+    // Whether CorrectPhi runs after the motion (its correctUphiBCs evaluates
+    // the patches that fix U); moveMesh(true, ...) also serves solvers that
+    // only want the absolute flux Sf & Uf (DPMFoam with correctPhi off).
+    virtual bool correctPhiRuns() const { return true; }
     // fvc::makeRelative of the solver's flux phi after a move: phi -=
     // meshPhi, or for a mass flux phi -= interpolate(rho)*meshPhi.
     virtual void makeFluxRelative(fv::surfaceScalarField& phi, scalar sign = 1) { makeRelative(phi, sign); }
@@ -678,6 +739,10 @@ public:
     // A dynamic mesh (moving or refining): the mesh-face velocity Uf exists
     // and the pressure equation's flux correction uses its old time level.
     bool meshDynamic() const { return motion_ != nullptr || refinement_ != nullptr; }
+    // OpenFOAM 13/14 mesh.topoChanging(): a topology changer (refiner, meshToMesh).
+    bool foundationTopoChanging() const {
+        return io::foundationDialect() && (refinement_ != nullptr || meshToMesh_ != nullptr);
+    }
 
     // ---- adaptive refinement (dynamicRefineFvMesh; pimpleFoam, interFoam) ----
     // After each change of the mesh the solver is rebuilt on the new mesh:
@@ -745,6 +810,9 @@ public:
     // refinement) and their restoration in the rebuilt solver, from the
     // mapped current values.
     virtual void oldTimeLevelNames(std::vector<std::string>& /*names*/) const {}
+    // Crank-Nicolson counters carried across a solver rebuild.
+    void carryCrankNicolson(ResumeState& st) const;
+    void adoptCrankNicolson(const ResumeState& st);
     virtual void restoreOldTimeLevels(const std::vector<std::string>& /*names*/) {}
     // The fields written at write times.
     std::vector<io::FieldData> collectFieldData(bool snapshot) const;
@@ -779,6 +847,9 @@ protected:
         // transport model are read; U is read only if `readU`.
         bool passive = false;
         bool readU = true;
+        // No MRF zones or finite-volume options are read (moveDynamicMesh
+        // creates neither).
+        bool noOptions = false;
         // No pressure field (boundaryFoam): p() is an unwritten zero
         // placeholder, the rest (transport, turbulence) is read as usual.
         bool readP = true;
@@ -885,6 +956,7 @@ protected:
     // The specie diffusivity DEff of a multi-component mixture (the
     // thermophysical transport's, the same for every specie); null without.
     virtual std::unique_ptr<fv::volScalarField> speciesDiffusivityField() const { return nullptr; }
+    virtual std::unique_ptr<fv::surfaceScalarField> heatFluxField() const { return nullptr; }
     // Lagrangian clouds for function objects (particle solvers).
     virtual std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const { return {}; }
     // -postProcess: reads the solver's other fields of time `t` (after p, U,
@@ -966,6 +1038,8 @@ protected:
     std::vector<std::unique_ptr<functionObjects::PatchForces>> bodyForces_;
     // Patch forces of sixDoFRigidBodyDisplacement point conditions, by patch.
     std::map<label, std::unique_ptr<functionObjects::PatchForces>> bcForces_;
+    // Forces on sets of patches for fvOptions (OpenFOAM 14 propellerDisk).
+    std::map<std::string, std::unique_ptr<functionObjects::PatchForces>> optionForces_;
     void moveBodies(bool firstIter);
     // The body motion's new points (it is made on the first call).
     std::vector<Vec3> bodyPoints(const fv::MeshMotion& motion, bool firstIter);
@@ -979,7 +1053,7 @@ protected:
     void writeBodyState() const;
     std::unique_ptr<PolyMesh> movedMesh_;  // the mesh at the current points
     MappedWallVelocityFn mappedWallVelocity_;
-    std::vector<Vec3> meshPoints0_;        // the points of constant/polyMesh
+    std::vector<Vec3> meshPoints0_;  // the points of constant/polyMesh
     // Decomposed runs: the couplings of a (moved) mesh, processor and split
     // AMI patches included, and the AMI halo of its split AMI weights.
     std::function<Couplings(const PolyMesh&, std::shared_ptr<const parallel::AmiHalo>*, label*)> decomposedCouplings_;
@@ -998,8 +1072,11 @@ protected:
     std::shared_ptr<const io::Dictionary> moveUpdateZones_;
     bool moveUpdateZonesRead_ = false;
     void checkMoveUpdateZones();
-    Array<Vec3> UfOldOld_;               // and the level before (backward ddt)
-    int nOldUf_ = 0;                     // old levels of Uf stored (0..2)
+    Array<Vec3> UfOldOld_;  // and the level before (backward ddt)
+    int nOldUf_ = 0;        // old levels of Uf stored (0..2)
+    // appendOldTimeData for a refinement snapshot: a restart's pending old
+    // levels count too.
+    mutable bool snapshotOldLevels_ = false;
     // The compressible solvers keep the face momentum rhoUf in Uf_ (created
     // by the solver once rho exists, written as rhoUf).
     bool momentumUf_ = false;
@@ -1007,6 +1084,16 @@ protected:
     // A face velocity Uf kept on a static mesh too (v2412
     // compressibleInterIsoFoam: createUf.H, ddtCorr(U, Uf), written).
     bool staticUf_ = false;
+    // OpenFOAM 13 incompressibleFluid with MRF zones on a static mesh: Uf
+    // (constructed, corrected from the absolute flux after each pressure
+    // corrector, used by ddtCorr(U, phi, Uf), read and written as Uf/Uf_0).
+    bool mrfUf_ = false;
+    // OpenFOAM 13/14 with MRF zones (compressible and p_rgh solvers): Sf &
+    // Uf.oldTime() (rhoUf) and its old level for ddtCorr. At the run's start
+    // Uf is the file's Uf or interpolate(U); after, the absolute flux of each
+    // step's end (fvc::correctUf/correctRhoUf).
+    Array<scalar> mrfP0_, mrfP00_;
+    long long mrfPIndex_ = -1;
     // The p_rgh flux correction on a moving mesh takes the old relative
     // flux (fvc::ddtCorr(U, phi)), not the old Uf (fvc::ddtCorr(U, phi, Uf)).
     bool ddtCorrOldPhiOnMovingMesh_ = false;
@@ -1029,6 +1116,7 @@ protected:
     // fvc::meshPhi(U) with a backward ddt(U): c meshPhi - c00 (previous
     // step's meshPhi); empty when it equals meshPhi_ (Euler).
     Array<scalar> meshPhiPrev_;
+    int movesThisRun_ = 0;  // time steps that moved the mesh in this run
     Array<scalar> meshPhiDdt_;
     bool meshPhiBackward_ = false;
     // interFoam with correctPhi: 1/A of the last pressure corrector (1 at
@@ -1050,6 +1138,10 @@ protected:
     // A restart of a moving mesh: the movingWallVelocity values at rest
     // (OpenFOAM's initial correctUphiBCs).
     void restartMovingWalls();
+    // correctUphiBCs before a restart's initial flux correction: the flux
+    // of every patch that fixes U becomes U & Sf, with moving walls taking
+    // the written mesh flux (meshPhi).
+    void restartFixedValueFluxes();
     // Adaptive refinement: the refinement engine (kept across rebuilds), the
     // mesh changed at the start of this time step, the solver was rebuilt
     // in this time step (run() continues it), and the state a rebuild
@@ -1179,7 +1271,6 @@ protected:
     Array<scalar> phiOld_, phiOldOld_;
     // OpenFOAM 13 MRF runs: time index of the run's first step (Uf starts as
     // interpolate(U): no ddtCorr then).
-    long long mrfUfStart_ = -1;
     // Per ghost: 0 on cyclicAMI faces, which get no ddtCorr
     // (OpenFOAM's ddtCouplingCoeff), else 1; empty without such ghosts.
     Array<scalar> ddtCorrGhostMask_;
@@ -1317,6 +1408,10 @@ public:
     bool crankNicolsonOnMovingMesh() const override { return typeid(*this) == typeid(PimpleSolver); }
 
 protected:
+    // nonNewtonianIcoFoam corrects the viscosity at the start of each time
+    // step (fluid.correct() before UEqn), so the written nu is the one the
+    // step used; pisoFoam/pimpleFoam correct it after the pressure.
+    bool viscosityAtStepStart_ = false;
     PimpleSolver(const std::string& caseDir, std::ostream& log, const Setup& setup);
     // SRFPimpleFoam: solves the momentum predictor whatever the dictionary says.
     bool alwaysSolveMomentum_ = false;
@@ -1333,6 +1428,8 @@ private:
     // each step from the local Courant number (setRDeltaT.C).
     bool lts_ = false;
     long long ltsStartIndex_ = 0;
+    // v2412: the firstIteration flag is kept for solverInfo residual fields.
+    bool residualFlagTracked_ = false;
     std::unique_ptr<fv::volScalarField> rDeltaT_;
 
 public:

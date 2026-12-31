@@ -21,8 +21,18 @@
 # linear solver converged to 1e-14. The mesh is made by `vela blockMesh`.
 # U, p, k, omega and nut must agree within 1e-8 of their largest
 # reference value.
-# Must-fail control: the same case with a v1912 banner (v1912's AMI walk
-# and per-patch wall distance) must FAIL against the references.
+# AMIWeights files also of a decomposed -postProcess (4 processors: the
+# processors' patch points merged as v2412 merges them), and of a copy
+# whose AMI faces are warped at random, serial and decomposed: v2412's
+# decomposed AMI walks each processor's source faces against the target
+# faces near them, which there gives other weights than the serial walk.
+# Q and grad(U) computed from v2412's fields of the last time: every patch
+# value, the cyclicAMI ones too (coupled gradient values, Q re-evaluated
+# from its cells after the field functions).
+# Must-fail controls: the same case with a v1912 banner (v1912's AMI walk
+# and per-patch wall distance) must FAIL against the references; the warped
+# copy's decomposed statistics must FAIL against the serial ones; Q with a
+# v1912 banner (no re-evaluation) must FAIL on the cyclicAMI patches.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
 #
@@ -39,6 +49,11 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/ami2412"
 FIELDS="$HERE/compare_fields.py"
 TOL=1e-8
+MPIRUN=${MPIRUN:-mpirun --allow-run-as-root --oversubscribe}
+# Field functions compared on the last time (reference files named without
+# parentheses).
+POST_FUNCS='(Q "grad(U)" Lambda2 flowType "mag(U)" enstrophy)'
+POST_FIELDS=(Q "grad(U)" Lambda2 flowType "mag(U)" enstrophy)
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-2}
 
@@ -144,6 +159,8 @@ solvers
 PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }
 EOD
     } > "$c/system/fvSolution"
+    { header dictionary decomposeParDict; echo 'numberOfSubdomains 4; method simple; coeffs { n (2 2 1); }'; } \
+        > "$c/system/decomposeParDict"
     { header dictionary transportProperties; echo 'transportModel Newtonian; nu 1e-05;'; } > "$c/constant/transportProperties"
     { header dictionary turbulenceProperties
       echo 'simulationType RAS; RAS { RASModel kOmegaSST; turbulence on; printCoeffs off; }'; } \
@@ -168,6 +185,39 @@ EOD
     (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { cat "$c/log.blockMesh"; exit 1; }
 }
 
+# perturbCase dir: the AMI patches' inner points moved radially at random
+# (amplitude 0.06, seed 2), each side on its own: warped faces whose
+# overlaps v2412's walk finds in an order-dependent way, so that the
+# decomposed AMI (each processor's own walk) differs from the serial one.
+perturbCase() {
+    python3 - "$1/constant/polyMesh" <<'PY'
+import math, random, re, sys
+d = sys.argv[1]
+txt = open(d + "/points").read()
+m = re.search(r"\n(\d+)\n\(\n", txt)
+n, st = int(m.group(1)), m.end()
+rows = txt[st:].split("\n")
+X = [list(map(float, l.strip("()").split())) for l in rows[:n]]
+ftxt = open(d + "/faces").read()
+m2 = re.search(r"\n(\d+)\n\(\n", ftxt)
+F = [list(map(int, re.match(r"\d+\((.*)\)", l).group(1).split())) for l in ftxt[m2.end():].split("\n")[:int(m2.group(1))]]
+b = open(d + "/boundary").read()
+random.seed(2)
+for name in ("AMI1", "AMI2"):
+    mm = re.search(name + r"\s*\{[^}]*?nFaces\s+(\d+);[^}]*?startFace\s+(\d+);", b, re.S)
+    nf, sf = int(mm.group(1)), int(mm.group(2))
+    for p in sorted(set(q for f in F[sf:sf + nf] for q in f)):
+        x, y, z = X[p]
+        a = math.atan2(y, x)
+        if z < 1e-9 or z > 0.3 - 1e-9 or a < 1e-9 or a > math.pi / 2 - 1e-9:
+            continue
+        r = math.hypot(x, y) + 0.06 * (2 * random.random() - 1)
+        X[p] = [r * math.cos(a), r * math.sin(a), z]
+open(d + "/points", "w").write(txt[:st] + "\n".join("(%.17g %.17g %.17g)" % tuple(v) for v in X) + "\n" +
+                               "\n".join(rows[n:]))
+PY
+}
+
 FIELDS_LIST="U p k omega nut"
 TIMES="0.002 0.004 0.006"
 
@@ -184,6 +234,31 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
     mkdir -p "$REF/AMIWeights"
     cp "$WORK/ref/postProcessing/AMIWeights1/0.006/AMI1_src.vtp" "$WORK/ref/postProcessing/AMIWeights1/0.006/AMI2_tgt.vtp" \
         "$REF/AMIWeights/"
+    # Field functions of the last time (their cyclicAMI patch values).
+    (cd "$WORK/ref" && pimpleFoam -postProcess -time 0.006 -funcs "$POST_FUNCS" > log.post 2>&1) ||
+        { tail -30 "$WORK/ref/log.post"; exit 1; }
+    mkdir -p "$REF/post"
+    for f in "${POST_FIELDS[@]}"; do gzip -9n -c "$WORK/ref/0.006/$f" > "$REF/post/${f//[()]/}.gz"; done
+    # Decomposed: the processors' halves merged (AMIWeights of
+    # `pimpleFoam -postProcess -parallel` at time 0).
+    makeCase "$WORK/refPar" v2412
+    (cd "$WORK/refPar" && decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np 4 pimpleFoam -postProcess -parallel -time 0 > log.post 2>&1) ||
+        { tail -30 "$WORK/refPar/log.post"; exit 1; }
+    mkdir -p "$REF/AMIWeightsParallel"
+    cp "$WORK/refPar/postProcessing/AMIWeights1/0/AMI1_src.vtp" "$WORK/refPar/postProcessing/AMIWeights1/0/AMI2_tgt.vtp" \
+        "$REF/AMIWeightsParallel/"
+    # The perturbed case: serial and decomposed.
+    makeCase "$WORK/refPert" v2412
+    perturbCase "$WORK/refPert"
+    (cd "$WORK/refPert" && pimpleFoam -postProcess -time 0 > log.ser 2>&1 && mv postProcessing ppSer &&
+        decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np 4 pimpleFoam -postProcess -parallel -time 0 > log.par 2>&1 && mv postProcessing ppPar) ||
+        { tail -30 "$WORK/refPert/log.par"; exit 1; }
+    for k in Ser Par; do
+        mkdir -p "$REF/AMIWeightsPerturbed$k"
+        cp "$WORK/refPert/pp$k/AMIWeights1/0/"{AMI1_src.vtp,AMI2_tgt.vtp,AMIWeights.dat} "$REF/AMIWeightsPerturbed$k/"
+    done
     echo "reference written to $REF"
     exit 0
 fi
@@ -212,8 +287,8 @@ compare v2412 || { echo "FAIL: ami2412"; exit 1; }
 # AMIWeights writeFields (v2412): the weight-sum VTK files at the last
 # time, the text identical, the base64 blocks' size headers and integer
 # arrays identical, the Float32 values within 1e-6.
-for f in AMI1_src.vtp AMI2_tgt.vtp; do
-    python3 - "$WORK/v2412/postProcessing/AMIWeights1/0.006/$f" "$REF/AMIWeights/$f" <<'PY' || { echo "FAIL: ami2412 ($f)"; exit 1; }
+compareVtp() {  # <vela file> <reference file>
+    python3 - "$1" "$2" <<'PY'
 import base64, re, struct, sys
 def parse(path):
     s = open(path).read()
@@ -238,11 +313,114 @@ for (na, ha, va), (nb, hb, vb) in zip(a, b):
 print("  %s: %s" % (sys.argv[1].split("/")[-1], "ok" if ok else "DIFFERS"))
 sys.exit(0 if ok else 1)
 PY
+}
+for f in AMI1_src.vtp AMI2_tgt.vtp; do
+    compareVtp "$WORK/v2412/postProcessing/AMIWeights1/0.006/$f" "$REF/AMIWeights/$f" || { echo "FAIL: ami2412 ($f)"; exit 1; }
 done
+# The same files of a decomposed -postProcess (time 0): the processors'
+# patch points merged as v2412's PatchTools::gatherAndMerge does.
+makeCase "$WORK/par" v2412
+(cd "$WORK/par" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+    $MPIRUN -np 4 "$BUILD/vela" -postProcess -parallel -time 0 > log.post 2>&1) ||
+    { tail -30 "$WORK/par/log.post"; exit 1; }
+for f in AMI1_src.vtp AMI2_tgt.vtp; do
+    compareVtp "$WORK/par/postProcessing/AMIWeights1/0/$f" "$REF/AMIWeightsParallel/$f" ||
+        { echo "FAIL: ami2412 (decomposed $f)"; exit 1; }
+done
+# Field functions from v2412's fields of the last time: every patch value
+# within 1e-12 of the patch's largest, the cyclicAMI ones too (the gradient
+# there is the coupled patch value w gP + (1 - w) gN; the cyclicAMI values
+# of the others are evaluated again from their cell values after the field
+# functions, as v2306+ do; Lambda2 is the middle eigenvalue, not minus it).
+# postFields name version: Vela's field functions on a copy of the reference
+# fields with that banner.
+postFields() {
+    makeCase "$WORK/$1" "$2"
+    mkdir -p "$WORK/$1/0.006"
+    cp "$WORK/ref/0.006/"{U,p,k,omega,nut} "$WORK/$1/0.006/"
+    (cd "$WORK/$1" && "$BUILD/vela" -postProcess -time 0.006 -funcs "$POST_FUNCS" > log.post 2>&1) ||
+        { tail -30 "$WORK/$1/log.post"; exit 1; }
+}
+# comparePatches dir: the field functions of dir/0.006 against the reference.
+comparePatches() {
+    local f
+    for f in "${POST_FIELDS[@]}"; do
+        gunzip -c "$REF/post/${f//[()]/}.gz" > "$WORK/ref/0.006/$f.ref"
+        python3 - "$1/0.006/$f" "$WORK/ref/0.006/$f.ref" <<'PY' || return 1
+import re, sys
+def fields(path):
+    s = open(path).read()
+    out = {}
+    i = s.index("internalField")
+    out["internal"] = s[i:s.index("boundaryField")]
+    for m in re.finditer(r"\n    (\w+)\n    \{(.*?)\n    \}", s[s.index("boundaryField"):], re.S):
+        v = re.search(r"value\s+(nonuniform[^;]*);", m.group(2), re.S)
+        if v:
+            out[m.group(1)] = v.group(1)
+    return out
+def numbers(t):
+    t = t[t.index(">") + 1:] if ">" in t else t
+    t = t[t.index("(") + 1:]
+    return [float(x) for x in re.findall(r"[-+]?[0-9.]+(?:[eE][-+]?[0-9]+)?", t)]
+a, b = fields(sys.argv[1]), fields(sys.argv[2])
+ok = set(a) == set(b)
+for k in b:
+    x, y = numbers(a.get(k, "nonuniform List<scalar> 0()")), numbers(b[k])
+    sc = max([abs(t) for t in y] + [1e-300])
+    good = len(x) == len(y) and all(abs(p - q) <= 1e-12 * sc for p, q in zip(x, y))
+    if not good:
+        print("  %s %s: differs" % (sys.argv[1].split("/")[-1], k))
+    ok = ok and good
+sys.exit(0 if ok else 1)
+PY
+    done
+}
+postFields postV2412 v2412
+comparePatches "$WORK/postV2412" || { echo "FAIL: ami2412 (field functions)"; exit 1; }
+echo "  ${POST_FIELDS[*]} patch values: ok"
+# The perturbed case (warped AMI faces): serial and decomposed, each as
+# v2412's own run; the decomposed one walks each processor's source faces
+# against the target faces near them (its .dat differs from the serial).
+makeCase "$WORK/pert" v2412
+perturbCase "$WORK/pert"
+(cd "$WORK/pert" && "$BUILD/vela" -postProcess -time 0 > log.ser 2>&1 && mv postProcessing ppSer &&
+    "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+    $MPIRUN -np 4 "$BUILD/vela" -postProcess -parallel -time 0 > log.par 2>&1 && mv postProcessing ppPar) ||
+    { tail -30 "$WORK/pert/log.par"; exit 1; }
+for k in Ser Par; do
+    for f in AMI1_src.vtp AMI2_tgt.vtp; do
+        compareVtp "$WORK/pert/pp$k/AMIWeights1/0/$f" "$REF/AMIWeightsPerturbed$k/$f" ||
+            { echo "FAIL: ami2412 (perturbed $k $f)"; exit 1; }
+    done
+done
+# datRow <vela .dat> <reference .dat>: the statistics row within 1e-12.
+datRow() {
+    python3 - "$1" "$2" <<'PY'
+import sys
+def row(p):
+    r = [l for l in open(p) if not l.startswith("#")][-1].split()
+    return r[:3], [float(x) for x in r[3:] if x not in ("true", "false")]
+(ha, a), (hb, b) = row(sys.argv[1]), row(sys.argv[2])
+sys.exit(0 if ha == hb and len(a) == len(b) and all(abs(x - y) <= 1e-12 * max(1, abs(y)) for x, y in zip(a, b)) else 1)
+PY
+}
+datRow "$WORK/pert/ppPar/AMIWeights1/0/AMIWeights.dat" "$REF/AMIWeightsPerturbedPar/AMIWeights.dat" ||
+    { echo "FAIL: ami2412 (perturbed decomposed AMIWeights.dat)"; exit 1; }
+echo "== decomposed statistics against the serial run's (must FAIL)"
+if datRow "$WORK/pert/ppPar/AMIWeights1/0/AMIWeights.dat" "$REF/AMIWeightsPerturbedSer/AMIWeights.dat"; then
+    echo "FAIL: the must-fail control (decomposed AMI as the serial one) passed"
+    exit 1
+fi
 run v1912 v1912
 echo "== v1912 banner, v1912 AMI walk and wall distance (must FAIL)"
 if compare v1912; then
     echo "FAIL: the must-fail control (v1912 forms) passed"
+    exit 1
+fi
+echo "== Q with a v1912 banner: no re-evaluation of its cyclicAMI values (must FAIL)"
+postFields postV1912 v1912
+if comparePatches "$WORK/postV1912"; then
+    echo "FAIL: the must-fail control (Q of v1912 forms) passed"
     exit 1
 fi
 echo "PASS: ami2412 (and its must-fail control failed as it should)"

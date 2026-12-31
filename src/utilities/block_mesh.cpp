@@ -48,10 +48,12 @@
 #include <stdexcept>
 #include <unordered_map>
 
+#include "ami_log.hpp"
 #include "coupled_order13.hpp"
 #include "field_files.hpp"
 #include "foam_octree.hpp"
 #include "foam_tri_geometry.hpp"
+#include "mesh_edges.hpp"
 #include "non_conformal13.hpp"
 #include "sliding_interface.hpp"
 #include "topo_change.hpp"
@@ -63,6 +65,7 @@
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/utilities/patch_entries.hpp"
+#include "vela/utilities/shape_mesh.hpp"
 
 namespace vela::utilities {
 
@@ -1894,6 +1897,98 @@ std::vector<std::array<label, 4>> blockSubFaces(const Block& b, int f) {
     return out;
 }
 
+// The geometry of a mesh before its cyclicACMI faces are scaled by their
+// coverage (the areas its AMI is built from).
+MeshGeometry acmiUnscaledGeometry(const PolyMesh& mesh) {
+    PolyMesh m = mesh;
+    for (Patch& p : m.patches)
+        if (p.type == "cyclicACMI") p.type = "patch";
+    return computeGeometry(m);
+}
+
+// polyMesh::setTopology's warning for a patch face on a cell face that an
+// earlier patch already holds (OpenFOAM v2412).
+std::string duplicateFaceWarning2412(const std::vector<label>& face, label cell, label facei, std::size_t patchi,
+                                     const std::string& name) {
+    std::ostringstream os;
+    os << "--> FOAM Warning : \n    From void Foam::polyMesh::setTopology(const Foam::cellShapeList&, const "
+          "Foam::faceListList&, const Foam::wordList&, Foam::labelList&, Foam::labelList&, Foam::label&, "
+          "Foam::label&, Foam::cellList&)\n    in file meshes/polyMesh/polyMeshFromShapeMesh.C at line 363\n"
+          "    Trying to specify a boundary face "
+       << face.size() << '(';
+    for (std::size_t k = 0; k < face.size(); ++k) os << (k ? " " : "") << face[k];
+    os << ") on the face on cell " << cell
+       << " which is either an internal face or already belongs to some other patch. This is face " << facei
+       << " of patch " << patchi << " named " << name << ".\n";
+    return os.str();
+}
+
+// The block topology as OpenFOAM v2412 builds its polyMesh (one cell per
+// block, the block vertices as points): the named patches' faces in
+// order, each the cell's own face, a face already held by an earlier
+// patch appended again (setTopology's duplicate faces), with the warnings
+// that prints. Internal and undefined faces are left out: only the
+// patches' geometry is used (the cyclicACMI log).
+struct TopologyMesh2412 {
+    PolyMesh mesh;
+    std::vector<const io::Dictionary*> dicts;  // per patch
+    long nDuplicates = 0;
+    std::string warnings;
+};
+
+TopologyMesh2412 topologyMesh2412(const std::vector<Block>& blocks, const std::vector<Vec3>& verts,
+                                  const std::vector<PatchSpec>& patches) {
+    TopologyMesh2412 t;
+    for (const Vec3& v : verts) t.mesh.points.push_back(v);
+    t.mesh.nCells = static_cast<label>(blocks.size());
+    t.mesh.faceOffsets.push_back(0);
+    std::map<std::array<label, 4>, std::vector<std::pair<std::size_t, int>>> byKey;
+    for (std::size_t b = 0; b < blocks.size(); ++b)
+        for (int f = 0; f < 6; ++f) {
+            std::array<label, 4> k{};
+            for (int q = 0; q < 4; ++q)
+                k[static_cast<std::size_t>(q)] = blocks[b].v[static_cast<std::size_t>(kFace[f][q])];
+            std::sort(k.begin(), k.end());
+            byKey[k].push_back({b, f});
+        }
+    std::vector<long> heldBy(blocks.size() * 6, -1);
+    for (std::size_t pi = 0; pi < patches.size(); ++pi) {
+        const PatchSpec& ps = patches[pi];
+        Patch op;
+        op.name = ps.name;
+        op.type = ps.dict.getOrDefault<std::string>("type", "patch");
+        op.start = t.mesh.nFaces();
+        bool warned = false;
+        for (std::size_t fi = 0; fi < ps.faces.size(); ++fi) {
+            std::array<label, 4> k = ps.faces[fi];
+            std::sort(k.begin(), k.end());
+            const auto it = byKey.find(k);
+            if (it == byKey.end() || it->second.size() != 1) continue;  // (reported elsewhere)
+            const auto [b, f] = it->second.front();
+            long& h = heldBy[b * 6 + static_cast<std::size_t>(f)];
+            if (h >= 0) {
+                if (h == static_cast<long>(pi))
+                    throw std::runtime_error("blockMesh: patch " + ps.name + " holds a block face twice");
+                ++t.nDuplicates;
+                if (!warned)
+                    t.warnings += duplicateFaceWarning2412(std::vector<label>(ps.faces[fi].begin(), ps.faces[fi].end()),
+                                                           static_cast<label>(b), static_cast<label>(fi), pi, ps.name);
+                warned = true;
+            } else {
+                h = static_cast<long>(pi);
+            }
+            for (int q = 0; q < 4; ++q)
+                t.mesh.faceVertices.push_back(blocks[b].v[static_cast<std::size_t>(kFace[f][q])]);
+            t.mesh.faceOffsets.push_back(static_cast<label>(t.mesh.faceVertices.size()));
+            t.mesh.owner.push_back(static_cast<label>(b));
+        }
+        op.size = t.mesh.nFaces() - op.start;
+        t.mesh.patches.push_back(op);
+        t.dicts.push_back(&ps.dict);
+    }
+    return t;
+}
+
 // The number of passes of OpenFOAM 13's point-merge loop (blockMesh's
 // "Creating merge list ." line): the block topology as OpenFOAM builds it
 // from the block shapes, the merge labels of its first pass over every
@@ -2722,6 +2817,7 @@ void mergePatchPairsFoundation(PolyMesh& mesh, io::MeshExtras& extras,
 int runBlockMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".", dictPath, region, meshName;
     bool noClean = false;
+    std::string writeObj;  // -blockTopology (v1912 name) or v2412's -write-obj
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
@@ -2733,13 +2829,15 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                 region = argv[++i];
             } else if (s == "-mesh" && i + 1 < argv.size()) {
                 meshName = argv[++i];  // OpenFOAM 13: system/meshes/<name> -> constant/meshes/<name>
-            } else if (s == "-noClean" && io::foundationDialect()) {
+            } else if (s == "-noClean" || s == "-no-clean") {
                 noClean = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
                 std::cout << "Usage: vela blockMesh [-case <dir>] [-dict <file>] [-region <name>]\n"
                              "Create constant/polyMesh from system/blockMeshDict, as OpenFOAM's blockMesh does.\n";
                 return 0;
-            } else if (s == "-blockTopology" || s == "-noClean" || s == "-sets" || s == "-time" ||
+            } else if (s == "-blockTopology" || (s == "-write-obj" && !io::foundationDialect())) {
+                writeObj = s;
+            } else if (s == "-sets" || s == "-time" ||
                        s == "-noFunctionObjects") {
                 io::refuse("blockMesh", s + " is not supported yet");
             } else {
@@ -3023,6 +3121,20 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         double scale = 1;
         std::array<double, 3> scale3{1, 1, 1}, prescale3{1, 1, 1};
         bool vecScale = false, vecPrescale = false;
+        // v2412 reports the old option name while reading its arguments,
+        // before any dictionary warning.
+        if (g_esi2412 && writeObj == "-blockTopology")
+            std::cerr << "--> FOAM IOWarning :\n    Found [v1912] '-blockTopology' instead of '-write-obj' "
+                         "option\n\n    This option is "
+                      << (io::esiVersion() / 100 - 19) * 12 + (io::esiVersion() % 100 - 12) << " months old.\n\n";
+        // v2412 reads convertToMeters as scale's old name (version 1012),
+        // which it reports on standard error.
+        if (g_esi2412 && !dict.found("scale") && dict.found("convertToMeters"))
+            std::cerr << "--> FOAM IOWarning :\n    Found [v1012] 'convertToMeters' entry instead of 'scale' in "
+                         "dictionary \""
+                      << fs::relative(dictPath, caseDir).generic_string()
+                      << "\"\n\n    This keyword is "
+                      << (io::esiVersion() / 100 - 10) * 12 + (io::esiVersion() % 100 - 12) << " months old.\n\n";
         if (g_esi2412 && readScaling3(dict.found("scale") ? "scale" : "convertToMeters", scale3)) {
             vecScale = scale3[0] != 1 || scale3[1] != 1 || scale3[2] != 1;
             if (!vecScale) scale3 = {1, 1, 1};
@@ -3324,6 +3436,9 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         defaulted("checkBlockFaceOrientation", "true");
         // OpenFOAM 13's `verbose no` drops the progress lines.
         const bool esiLog = g_esi2412 && !of13;
+        bool hasAcmi = false;  // (v2412)
+        std::string esiMeshTail;
+        if (!writeObj.empty() && !esiLog && !of13) io::refuse("blockMesh", writeObj + " in a v1912 case");
         const bool verbose = !(of13 || esiLog) || dict.getOrDefault<bool>("verbose", true);
         if ((of13 || esiLog) && verbose)
             std::cout << (dict.found("edges") ? "Creating block edges\n" + curveMessages
@@ -3481,12 +3596,46 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         }
         std::vector<std::vector<std::array<label, 4>>> patchFaceLists;
         for (const PatchSpec& p : patches) patchFaceLists.push_back(p.faces);
+        // -blockTopology: the block topology (blockMesh::topology(): the
+        // vertices, one hex cell per block, the dictionary's patches and the
+        // default patch) as OBJ files: its points and primitiveMesh edges,
+        // and its cell centres. v2412 writes the vertices scaled, OpenFOAM
+        // 13 as given.
+        auto writeTopologyObj = [&](double factor) {
+            for (const Block& b : blocks)
+                for (int i = 0; i < 8; ++i)
+                    for (int j = i + 1; j < 8; ++j)
+                        if (b.v[static_cast<std::size_t>(i)] == b.v[static_cast<std::size_t>(j)])
+                            io::refuse("blockMesh", writeObj + " with collapsed blocks");
+            std::vector<Vec3> pts;
+            for (const Vec3& v : verts) pts.push_back(static_cast<scalar>(factor) * v);
+            std::vector<CellShape> cells;
+            for (const Block& b : blocks) cells.push_back({CellModel::hex, std::vector<label>(b.v.begin(), b.v.end())});
+            std::vector<ShapePatch> sp;
+            for (const PatchSpec& p : patches) {
+                ShapePatch q;
+                q.name = p.name;
+                q.type = p.dict.getOrDefault<std::string>("type", "patch");
+                for (const auto& f : p.faces) q.faces.push_back(std::vector<label>(f.begin(), f.end()));
+                sp.push_back(std::move(q));
+            }
+            io::MeshExtras ex;
+            const PolyMesh topo = shapeMesh(pts, cells, sp, defaultName, defaultType, &ex);
+            const MeshGeometry tg = computeGeometry(topo);
+            std::ofstream os((fs::path(caseDir) / "blockTopology.obj").string());
+            for (const Vec3& x : topo.points) os << "v " << x.x << ' ' << x.y << ' ' << x.z << '\n';
+            for (const auto& e : meshEdges(topo).edges) os << "l " << e[0] + 1 << ' ' << e[1] + 1 << '\n';
+            std::ofstream oc((fs::path(caseDir) / "blockCentres.obj").string());
+            for (const Vec3& x : tg.cellCentres) oc << "v " << x.x << ' ' << x.y << ' ' << x.z << '\n';
+        };
         if (esiLog) {
             // OpenFOAM v2412: blockMesh topology and check (blockMeshCheck.C).
-            // (cyclicACMI: v2412 builds the AMI and logs it while checking.)
+            // (cyclicACMI: v2412 builds the AMI of the topology and of the
+            // mesh while their polyMeshes are constructed, and logs it.)
             for (const PatchSpec& p : patches)
-                if (p.dict.getOrDefault<std::string>("type", "patch") == "cyclicACMI")
-                    io::refuse("blockMesh", "cyclicACMI patch " + p.name + " (OpenFOAM v2412's log of it)");
+                if (p.dict.getOrDefault<std::string>("type", "patch") == "cyclicACMI") hasAcmi = true;
+            if (hasAcmi && !mergePairs.empty())
+                io::refuse("blockMesh", "cyclicACMI patches with mergePatchPairs (OpenFOAM v2412's log of them)");
             if (verbose) {
                 std::cout << "\nCreating topology patches - "
                           << (dict.found("patches") ? "from patches section\n\nReading physicalType from existing "
@@ -3505,6 +3654,11 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                 io::refuse("blockMesh",
                            "the block faces could not be matched point by point the way OpenFOAM "
                            "v2412 matches them");
+            // polyMesh::setTopology: a patch face on a block face that an
+            // earlier patch holds (an ACMI blockage behind its couple) is
+            // appended to the cell, with one warning per patch.
+            const TopologyMesh2412 topo = topologyMesh2412(blocks, verts, patches);
+            std::cout << topo.warnings;
             if (nDef > 0) {
                 const std::string from =
                     "--> FOAM Warning : \n    From Foam::polyMesh::polyMesh(const Foam::IOobject&, "
@@ -3517,7 +3671,12 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     if (patches[p].name == defaultName)
                         std::cout << from << "934\n    Reusing existing patch " << p << " for undefined faces.\n";
             }
-            const long nBoundary = 6 * static_cast<long>(blocks.size()) - 2 * nInt;
+            if (hasAcmi) {
+                PolyMesh tm = topo.mesh;
+                readPatchCouplings(tm, topo.dicts);
+                logAllAmiCreation(tm, acmiUnscaledGeometry(tm), "blockMesh", true);
+            }
+            const long nBoundary = 6 * static_cast<long>(blocks.size()) - 2 * nInt + topo.nDuplicates;
             std::cout << "\nCheck topology\n";
             if (verbose)
                 std::cout << "\n\tBasic statistics\n\t\tNumber of internal faces : " << nInt
@@ -3771,6 +3930,28 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                 std::cout << "Creating block offsets\nCreating merge list ("
                           << (geometric ? "geometric" : "topological") << " search).."
                           << std::string(static_cast<std::size_t>(std::max(passes, 0)), '.') << "\n";
+            if (!writeObj.empty()) {
+                if (vecScale || vecPrescale || prescale != 1 || dict.found("transform"))
+                    io::refuse("blockMesh", writeObj + " with a vector scale, prescale or transform");
+                writeTopologyObj(scale);
+                std::cout << "\nWriting block structure in obj format: blockTopology.obj\n"
+                             "Writing block centres in obj format: blockCentres.obj\n\nEnd\n\n";
+                return 0;
+            }
+            // cleanMeshDirectory: the old polyMesh directory goes (unless
+            // -noClean, or it holds blockMeshDict).
+            if (!noClean && fs::exists(outDir)) {
+                const std::string rel =
+                    fs::absolute(outDir).lexically_normal().lexically_relative(fs::absolute(caseDir).lexically_normal())
+                        .string();
+                if (fs::exists(outDir / "blockMeshDict")) {
+                    std::cout << "Not deleting polyMesh directory \"" << rel << "\"\n    because it contains blockMeshDict\n";
+                } else {
+                    std::cout << "Deleting polyMesh directory \"" << rel << "\"\n";
+                    std::error_code ec;
+                    fs::remove_all(outDir, ec);
+                }
+            }
             std::cout << "\nCreating polyMesh from blockMesh\nCreating patches\nCreating cells\nCreating points with "
                          "scale ("
                       << num(prescale * prescale3[0] * scale * scale3[0]) << ' '
@@ -3793,11 +3974,18 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             std::vector<std::string> zn;
             for (const Block& b : blocks)
                 if (!b.zone.empty() && std::find(zn.begin(), zn.end(), b.zone) == zn.end()) zn.push_back(b.zone);
+            // (After the mesh's duplicate-face warnings and AMI log.)
+            std::ostringstream tail;
             if (!zn.empty()) {
-                std::cout << "Adding cell zones\n";
-                for (std::size_t z = 0; z < zn.size(); ++z) std::cout << "    " << z << '\t' << zn[z] << "\n";
+                tail << "Adding cell zones\n";
+                for (std::size_t z = 0; z < zn.size(); ++z) tail << "    " << z << '\t' << zn[z] << "\n";
             }
-            if (mergePairs.empty()) std::cout << "No patch pairs to merge\n";
+            if (mergePairs.empty()) tail << "No patch pairs to merge\n";
+            esiMeshTail = tail.str();
+            if (!hasAcmi) {
+                std::cout << esiMeshTail;
+                esiMeshTail.clear();
+            }
         }
         if (of13) {
             const int passes = mergePasses13(blocks, verts, patchFaceLists);
@@ -3808,6 +3996,12 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             if (verbose)
                 std::cout << "Creating block offsets\nCreating merge list "
                           << std::string(static_cast<std::size_t>(passes), '.') << "\n";
+            if (!writeObj.empty()) {
+                writeTopologyObj(1.0);
+                std::cout << "\nDumping block structure as Lightwave obj format to \"blockTopology.obj\"\n\n"
+                             "Dumping block centres as Lightwave obj format to \"blockCentres.obj\"\n\nend\n";
+                return 0;
+            }
             std::cout << "\nCreating polyMesh from blockMesh\n";
             if (verbose)
                 std::cout << "Creating patches\nCreating cells\nCreating points with scale " << num(scale) << "\n";
@@ -3992,8 +4186,13 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         // The cell faces (cell * 6 + model face) of every patch.
         const bool overset = oversetLoaded(io::readDictionary((fs::path(caseDir) / "system" / "controlDict").string()));
         std::vector<std::vector<label>> patchCellFaces(patches.size());
+        // (v2412: which patch holds a cell face; a later patch may hold it
+        // again, with one warning per patch, printed with the mesh's AMIs.)
+        std::vector<int> heldBy(esiLog ? static_cast<std::size_t>(nCells) * 6 : 0, -1);
+        std::string duplicateLog;
         for (std::size_t pi = 0; pi < patches.size(); ++pi) {
             const PatchSpec& p = patches[pi];
+            bool warned = false;
             for (const auto& pf : p.faces) {
                 const auto [bi, f] = findBlockFace(pf, dictPath + "/boundary/" + p.name);
                 blockFaceCells(bi, f, [&, bi = bi, f = f](int i, int j, int k) {
@@ -4001,10 +4200,20 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     if (neighbourOf[static_cast<std::size_t>(c)][static_cast<std::size_t>(f)] >= 0)
                         throw std::runtime_error(dictPath + ": patch " + p.name + " uses an internal face of block " +
                                                  std::to_string(bi));
-                    char& u = used[static_cast<std::size_t>(c) * 6 + static_cast<std::size_t>(f)];
-                    if (u)
+                    const std::size_t cf = static_cast<std::size_t>(c) * 6 + static_cast<std::size_t>(f);
+                    char& u = used[cf];
+                    if (u && esiLog && heldBy[cf] >= 0 && heldBy[cf] != static_cast<int>(pi)) {
+                        if (!warned)
+                            duplicateLog += duplicateFaceWarning2412(
+                                faces[static_cast<std::size_t>(c)][static_cast<std::size_t>(f)], c,
+                                static_cast<label>(patchCellFaces[pi].size()), pi, p.name);
+                        warned = true;
+                    } else if (u) {
                         throw std::runtime_error(dictPath + ": patch " + p.name + " uses a face of block " +
                                                  std::to_string(bi) + " that already belongs to a patch");
+                    } else if (esiLog) {
+                        heldBy[cf] = static_cast<int>(pi);
+                    }
                     u = 1;
                     if (faces[static_cast<std::size_t>(c)][static_cast<std::size_t>(f)].size() >= 3)
                         patchCellFaces[pi].push_back(c * 6 + f);
@@ -4053,10 +4262,40 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             outPatches.push_back(op);
             io::Dictionary pd = patches[pi].dict;
             if (of13) pd.remove("faces");  // (OpenFOAM 13 drops the faces of generic patches)
+            if (!of13 && (op.type == "cyclicAMI" || op.type == "cyclicACMI") && pd.found("coupleGroup") &&
+                !pd.found("neighbourPatch")) {
+                // cyclicAMIPolyPatch::neighbPatchName: the other patch of
+                // the coupleGroup patch group (which must hold two).
+                const std::string group = pd.get<std::string>("coupleGroup");
+                std::vector<std::string> members;
+                for (const PatchSpec& q : patches) {
+                    std::vector<std::string> g;
+                    if (const io::Entry* e = q.dict.findEntry("inGroups", false, false))
+                        for (const io::Token& t : e->stream())
+                            if (t.isWord()) g.push_back(t.text);
+                    if (std::find(g.begin(), g.end(), group) != g.end()) members.push_back(q.name);
+                }
+                if (members.size() != 2 || std::find(members.begin(), members.end(), op.name) == members.end())
+                    io::refuse("blockMesh", "patch " + op.name + ": coupleGroup " + group +
+                                                " not on exactly two patches (with this one)");
+                pd.setText("neighbourPatch", members[0] == op.name ? members[1] : members[0]);
+            }
             extras.patches.push_back(
                 patchEntry(patches[pi].name, pd, "blockMesh", overset, region.empty() ? "region0" : region));
         }
         mesh.patches = outPatches;
+        if (esiLog && hasAcmi) {
+            std::cout << duplicateLog;
+            PolyMesh am = mesh;
+            am.nCells = nCells;
+            std::vector<const io::Dictionary*> dicts;
+            for (const auto& info : extras.patches) dicts.push_back(&info.dict);
+            readPatchCouplings(am, dicts);
+            logAllAmiCreation(am, acmiUnscaledGeometry(am), "blockMesh", true);
+            std::cout << esiMeshTail;
+        } else if (!duplicateLog.empty()) {
+            std::cout << duplicateLog;
+        }
 
         // Cyclic patches: their neighbour halves are ordered to match the
         // owner halves, as OpenFOAM's topology change does.
@@ -4221,7 +4460,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             extras.cellZones.push_back(std::move(z));
         }
 
-        if (!of13) {
+        if (!of13 && !noClean) {
             std::error_code ec;
             for (const char* f :
                  {"points", "faces", "owner", "neighbour", "boundary", "cellZones", "faceZones", "pointZones", "sets"})
@@ -4253,6 +4492,9 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                                     (v.isScalar() ? v.scalarValue : static_cast<double>(v.labelValue)) * scale);
                         pe.dict.set(k, std::move(t));
                     }
+        // OpenFOAM's blockMesh stops building the mesh on a symmetryPlane
+        // patch that is not planar (nothing is written).
+        mesh.checkSymmetryPlanes(io::v2412Dialect());
         io::writePolyMesh(mesh, outDir.string(), mwo, &extras, location);
         if (ordered && !of13) {
             // The topology change writes every zone file.

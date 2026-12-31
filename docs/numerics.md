@@ -87,6 +87,13 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
 - **laplacianSchemes**: `Gauss linear corrected | uncorrected | orthogonal |
   limited [corrected] <c>`. The non-orthogonal correction is explicit and
   stored as `faceFluxCorrection`, so `fvMatrix::flux()` includes it.
+  OpenFOAM v2412's `relaxed` (also `limited relaxed <c>`, and in
+  snGradSchemes) blends each correction with the field's previous unrelaxed
+  one, relax*new + (1 - relax)*old, where relax is the field relaxation
+  factor `snGrad(<field>)` (the run stops if none applies); limited then
+  acts on the relaxed correction. It is refused in other dialects (they
+  have no such scheme) and, for now, outside the incompressible solvers
+  (simpleFoam, pimpleFoam and their relatives).
 - **ddtSchemes**: `steadyState`, `Euler`, `backward` (falls back to Euler for
   the first step), `CrankNicolson <psi>` (psi in [0, 1]; 1 is pure
   Crank-Nicolson, 0 is Euler). CrankNicolson follows OpenFOAM's form: the
@@ -383,16 +390,30 @@ OpenFOAM v1912 unless noted:
   `turbulentDigitalFilterInlet` follows v2412's rewrite. A virtual patch
   spans the inlet's bounding box in `n` (`ny nz`) rectangles, each face
   takes the area-weighted mean of the rectangles it overlaps (AMI weights,
-  `faceAreaWeightAMI` only), `L` is in time and lengths (divided by
+  `faceAreaWeightAMI`; `nearestFaceAMI` gives each face the rectangle
+  holding its projected centre, ties on a rectangle edge refused), `L` is in time and lengths (divided by
   `deltaT` and the rectangle sizes), `kernelType` is `Gaussian` or
   `exponential` and `fsm` switches on the forward-stepwise blend. `mean` and
   `R` are v2412 PatchFunction1 entries: a value, or `mappedFile` (fields in
   `constant/boundaryData/<patch>`, `mapMethod` nearest or planar,
-  `fieldTable`, times interpolated linearly). `turbulentDFSEMInlet` takes
+  `fieldTable`, times interpolated linearly). It also takes scalar fields:
+  `L` then holds one time and two plane scales, `R` is the variance (the
+  filtered noise is scaled by `sqrt(R)`) and the mean is added with no
+  flow-rate correction. `turbulentDFSEMInlet` takes
   `U`, `R` and `L` the same way, scaled by `Uref`/`Lref`, with v2412's eddy
   intensity `scale (10 v0)^m / sqrt(nEddy)`, its closed support and its
   draw order. Both seed their random generators from the clock, as v2412
-  does, so two runs differ unless `time()` is fixed. Serial runs only.
+  does, so two runs differ unless `time()` is fixed. Decomposed runs follow
+  v2412 in parallel (gate turbulentInflow2412Parallel): the digital
+  filter's random box is drawn on the master and is the same on every
+  processor, the bounding box, mean sizes and flow-rate sums are global (in
+  OpenFOAM's reduction order) and each processor maps its own faces;
+  `constant/boundaryData` is read from the case root. DFSEM draws each
+  eddy's inlet area on the master and seeds it on the processor that holds
+  that area, sums eddy counts and volumes over the processors and adds
+  every processor's eddies to each face. decomposePar writes both
+  conditions in v2412's form (non-default entries only, PatchFunction1s
+  as `mappedFile` with `<key>Coeffs` or `constant`).
   v2412's `vanDriest` delta takes y and y* from each cell's nearest wall
   face (no y+ cut-off in the wave), which these channel cases need.
 - `turbulentInlet` (scalars and vectors): once per time step each face
@@ -516,8 +537,10 @@ keys `nCellsInCoarsestLevel`, `nPreSweeps`, `nPostSweeps`, `nFinestSweeps`,
 |---|---|
 | `PCG`, `PBiCGStab` (`PBiCG` maps here), `smoothSolver`, `GAMG` | same names |
 | `DIC`, `DILU` | multicolour DIC/DILU |
+| v2412 `distributedDIC`, `distributedDILU` | multicolour DIC/DILU within each processor (v2412 also eliminates across processor faces: other iteration counts in decomposed runs, notice; the log prints v2412's names) |
+| v2412 `parProfiling` solver | its `baseSolver`, without MPI timings (notice) |
 | `diagonal`, `none`, `GAMG` preconditioners | same names |
-| `GaussSeidel`, `symGaussSeidel`, `DILU` smoothers | multicolour Gauss-Seidel |
+| `GaussSeidel`, `symGaussSeidel`, `DILU` smoothers | multicolour Gauss-Seidel; a GAMG solve that diverges (ends at maxIter above its initial residual) is repeated by PCG or PBiCGStab with the sequential DIC/DILU, with a notice (`VELA_DIC_SEQUENTIAL_FALLBACK=0`: never) |
 | GAMG `DIC`, `DICGaussSeidel` smoothers | CPU: block DIC (then multicolour Gauss-Seidel); GPU: multicolour Gauss-Seidel |
 | smoothSolver `DIC` smoother | multicolour Gauss-Seidel |
 | `type coupled; solver PBiCCCG;` (vector tolerances) | coupled PBiCCCG, `DILU`/`diagonal`/`none` |
@@ -641,7 +664,40 @@ On large meshes with several threads the parallel multicolour sweeps win
 default switches to the multicolour order from 25k cells. A matrix whose faces are
 not in OpenFOAM's order keeps the multicolour factorisation. GPU builds
 always use the multicolour order. The two orders give results that differ
-within the solver tolerances. The natural order runs the same code as the
+within the solver tolerances. Mostly that holds for whole runs too, but
+a VoF alpha.water solve stopped at a loose absolute tolerance can settle
+somewhere else in the colour order. Two OpenFOAM 14 tutorials on CPU
+builds (both above 25k cells, so colour-ordered by default) were run to
+their end in both orders, against OpenFOAM 14 and against OpenFOAM's own
+spread with every tolerance and relTol 10x tighter:
+
+- hotRadiationRoomFvDOM (104k cells, steady, converged in 914-918
+  iterations in all runs): in the colour order the wall heat flux is
+  within 0.13% of OpenFOAM's on every patch, and the temperatures are
+  within 0.11 K. OpenFOAM's own spread is 0.05% and 0.15 K. The natural
+  order matches OpenFOAM to 1.5e-4 K. The two orders end in the same
+  place.
+- DTCHull on a coarser mesh (105k cells, 4000 LTS iterations): the lift
+  agrees within 0.003% in both orders. The colour order's drag settles
+  0.6% from OpenFOAM's (-15.43 N against -15.34 N), where OpenFOAM's
+  spread is 0.016% and the natural order 0.001%. The difference comes
+  from the alpha.water solve (`symGaussSeidel`, `tolerance 1e-8`,
+  `relTol 0`), which stops after about two sweeps. Started from the
+  natural-order state, the colour order drifts back to the same drag
+  within 300 iterations. Tightening the k and omega solves changes
+  nothing, but an alpha.water `tolerance` of 1e-9 or 1e-10 brings the
+  colour order's drag back to within 0.01% of OpenFOAM's. That costs 4
+  or 5 sweeps per solve instead of 2, and 1-2% more run time on this
+  case.
+
+So wherever the sweeps run in the multicolour order (GPU builds, and CPU
+builds above 25k cells), Vela solves the MULESCorr alpha predictor to
+100x below the case's `tolerance`, and an `approximated` notice says so.
+On DTCHull that gives the drag above for a few more sweeps per solve.
+`VELA_ALPHA_COLOUR_TOL=0` keeps the case's tolerance. On a CPU build,
+`VELA_NATURAL_DIC=1` instead reproduces OpenFOAM's sweeps exactly (on the
+OpenFOAM 13 DTCHullMoving tutorial, U then matched to 4.5e-9). A GPU build
+cannot sweep in that order. The natural order runs the same code as the
 fvSolution name `sequentialDIC`, so the two give identical results on CPU
 builds; `sequentialDILU` sweeps forward in neighbour order, as OpenFOAM's
 DILU does, which rounds slightly differently. The natural order also avoids
@@ -650,8 +706,13 @@ a failure of the colour order: on the rhoPimpleFoam RAS cavity refined to
 OpenFOAM converges.
 
 The same default runs the `GaussSeidel` and `symGaussSeidel` sweeps of
-`smoothSolver` in natural cell order, one cell after another, as OpenFOAM
-does. On the v1912 pimpleFoam pitzDaily tutorial refined to 49k cells the
+`smoothSolver`, and the Gauss-Seidel smoothing of `GAMG` on every level
+(decided by the fine matrix's size), in natural cell order, one cell after
+another, as OpenFOAM does. On the OpenFOAM 13 pitzDailySteady tutorial
+(12k cells) the GAMG change is small: it converges in 285 to 287 SIMPLE
+iterations against OpenFOAM's 285, and takes 1155 to 1168 p V-cycles
+against 1153 (1189 to 1196 in the multicolour order), about 3.5% slower
+per iteration on 1 thread and 1-3% on 4. On the v1912 pimpleFoam pitzDaily tutorial refined to 49k cells the
 U, k and epsilon solves then take OpenFOAM's sweep counts (Ux 326 against
 605 in 20 steps; OpenFOAM 326).
 

@@ -51,7 +51,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `mag`, `components`, `grad`, `div`, `Lambda2`, ... | fields | [field operations](#field-operations) |
 | `turbulenceFields` | `turbulenceProperties:<field>` fields | k, epsilon, omega, nuTilda, nut, nuEff, R, devReff, L, I |
 | `volFieldValue` | `volFieldValue.dat` | sums, averages, integrals, min/max and CoV over all cells |
-| `sets` | `<set>_<fields>.xy` or `.vtk` per write time | field values along lines and at point clouds (raw or vtk format) |
+| `sets` | `<set>_<fields>.xy` or `.vtk` per write time | field values along lines and at point clouds (raw or vtk format); scalar, vector and symmetric-tensor fields (such as `turbulenceProperties:R`), with cellPoint tensors transformed at symmetry, symmetryPlane and wedge points as in OpenFOAM |
 | `surfaces` | `<field>_<surface>.raw` or `<surface>.vtp` per write time | values on patches and plane cuts (raw or vtk format) |
 | `streamLine` | `sets/<name>/<time>/track0_<fields>.xy` or `.vtk` | stream lines from seed points, sampled with cellPoint |
 | `wallBoundedStreamLine` | `sets/<name>/<time>/track0_<fields>.xy` or `.vtk` | tracks over wall faces along the near-wall velocity, from patch face seeds |
@@ -59,11 +59,12 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `vtkWrite` | `.vtu`/`.vtp`/`.vtm` files | [details](#vtkwrite) |
 | `ensightWrite` | EnSight Gold `.case` and data files | [details](#ensightwrite) |
 | `areaWrite` | area fields as ensight or vtk surfaces | finiteArea solvers only ([finite-area.md](finite-area.md#function-objects-areawrite)) |
+| `surfaceCourantNumber` | v2412 area Courant number (log, .dat, field) | finiteArea solvers, v2412 cases ([finite-area.md](finite-area.md#openfoam-v2412-cases)) |
 | `energySpectrum` | `<name>/<time>/<name>.dat` | [details](#energyspectrum) |
 | `regionSizeDistribution` | `diameter_<quantity>.xy` per write time, `<field>_liquidCore` and `<field>_background` fields | [details](#regionsizedistribution) |
 | `stabilityBlendingFactor` | `stabilityBlendingFactor.dat`, `blendedIndicator<field>` at write times | [details](#stabilityblendingfactor) |
 | `AMIWeights` | `AMIWeights.dat` and a log table at each write | per `cyclicAMI` pair (owner side): min, max and average of the faces' AMI weight sums (overlap area over face area) and of their neighbour counts, on both sides. The weights come from v1912's own algorithm and face-area intersection, so counts and weight sums match OpenFOAM v1912 (the `.dat` is identical on the snapped pimpleFoam/RAS/propeller interface, where v1912 counts some overlaps twice). Decomposed runs give the statistics of the whole pair and add a `distributed` column (`true` when the pair is split between processors), as v1912. `writeFields yes`, cyclicACMI and cyclicPeriodicAMI patches are refused |
-| `mapFields` | `<time>/<mapRegion>/<field>` at write times | volume scalar and vector `fields` mapped onto the mesh in `constant/<mapRegion>/polyMesh`: each cell gets the overlap-volume-weighted average of the cells it overlaps (overlaps below 1e-6 of the cell's volume dropped, as OpenFOAM's meshToMesh), each patch face the overlap-area-weighted sum over the faces of the patch of the same name (OpenFOAM `mapMethod cellVolumeWeight`, `patchMapMethod faceAreaWeightAMI`, `consistent yes`); `correctedCellVolumeWeight` extrapolates each source value to the overlap centroid with its gradient (scheme `grad(<field>)`; for vectors `grad(U) & dx`, as v1912); patches are written as `calculated`; in serial runs the mapped fields stay in the region for the function objects after it (v2412 `DMD` with `region`). Needs `system/<mapRegion>/fvSchemes` and `fvSolution`, as v1912. With `consistent no`, `patchMap (<patch here> <region patch> ...)` pairs patches and the region's `cuttingPatches` take the values of their cells; a region patch in neither is refused (v1912 writes uninitialised memory there). Decomposed runs (the region decomposed with `decomposePar -region`, in any decomposition) map each processor's part of the region from the whole of this mesh, gathered on every processor; the region's processor patches take the mapped values of the cells across them, as v1912. Refused: other map methods (v1912's `mapNearest` crashes), coupled patches. Cells with warped faces are cut about their face centres, so they can differ from OpenFOAM by the warp |
+| `mapFields` | `<time>/<mapRegion>/<field>` at write times | volume scalar and vector `fields` mapped onto the mesh in `constant/<mapRegion>/polyMesh`: each cell gets the overlap-volume-weighted average of the cells it overlaps (overlaps below 1e-6 of the cell's volume dropped, as OpenFOAM's meshToMesh), each patch face the overlap-area-weighted sum over the faces of the patch of the same name (OpenFOAM `mapMethod cellVolumeWeight`, `patchMapMethod faceAreaWeightAMI`, `consistent yes`); `correctedCellVolumeWeight` extrapolates each source value to the overlap centroid with its gradient (scheme `grad(<field>)`; for vectors `grad(U) & dx`, as v1912); patches are written as `calculated`; the mapped fields stay in the region for the function objects after it (v2412 `DMD` with `region`; decomposed runs too). Needs `system/<mapRegion>/fvSchemes` and `fvSolution`, as v1912. With `consistent no`, `patchMap (<patch here> <region patch> ...)` pairs patches and the region's `cuttingPatches` take the values of their cells; a region patch in neither is refused (v1912 writes uninitialised memory there). Decomposed runs (the region decomposed with `decomposePar -region`, in any decomposition) map each processor's part of the region from the whole of this mesh, gathered on every processor; the region's processor patches take the mapped values of the cells across them, as v1912. Refused: other map methods (v1912's `mapNearest` crashes), coupled patches. Cells with warped faces are cut about their face centres, so they can differ from OpenFOAM by the warp |
 | `sixDoFRigidBodyState` | `sixDoFRigidBodyState.dat` at each write | the `sixDoFRigidBodyMotion` body's centre of rotation, centre of mass, orientation as XYZ Euler angles, velocity and angular velocity (`angleFormat` radians, the default, or degrees), as v1912's library of that name (`libs (sixDoFRigidBodyState)` is accepted). Matches v1912 to about 5e-13 on the sixDoFNewmark and sixDoFCrankNicolson gates (tests/solvers). Any other mesh motion stops the run with an error, as in OpenFOAM |
 | `thermoCoupleProbes` | `T` file of bead temperatures (other fields: header only) | compressible solvers: a bead (`rho`, `Cp`, `d`, `epsilon`) at each probe point heated by convection from the fluid (Whitaker sphere correlation) and by `radiationField`; heated over one time step in each step where the object executes or writes, as OpenFOAM v1912; the state is stored in `uniform/functionObjects/functionObjectProperties` for restarts. with `solver` `RKCK45` or `rodas23` Vela takes OpenFOAM's adaptive steps (`absTol`, `relTol`, `maxSteps`, `safeScale`, `alphaIncrease`, `alphaDecrease`, `minScale`, `maxScale`), so the bead temperature carries OpenFOAM's truncation error and matches it to round-off; other solvers integrate to round-off (a notice); `Tinit` is ignored (as in v1912); in decomposed runs each processor integrates its beads and stores all of them in its own `functionObjectProperties`, as v1912; `interpolationScheme cellPoint` interpolates every sampled quantity (T, |U|, rho, kappa = Cp alpha, mu, Cp, G) from cell and boundary values, as v1912 |
 | `systemCall` | (commands) | `executeCalls`, `writeCalls` and `endCalls` run in a shell at each execute, each write and at the end, in function-object order; exit codes are ignored; like OpenFOAM v1912, nothing runs (with its warning) for root; in decomposed runs every processor runs every call, as v1912 |
@@ -83,7 +84,12 @@ Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
 `writeControl`/`writeInterval` (`timeStep`, `writeTime`, `runTime`,
 `adjustableRunTime`, `clockTime`, `cpuTime`, `onEnd`, `none`; the old
 `outputControl`/`outputInterval` names are accepted), `timeStart`,
-`timeEnd`. Numbers are written with the controlDict `writePrecision`,
+`timeEnd` (each widened by half the time step, as OpenFOAM's timeControl, so
+a `timeEnd` equal to the end time still runs there). When the write control
+fires on a step the execute control does not, the object executes first
+(OpenFOAM v1912/v2412's timeControl; OpenFOAM 13 does not), so for example
+Curle with `executeInterval 10` and the default `writeControl timeStep`
+writes a fresh row every step. Numbers are written with the controlDict `writePrecision`,
 columns padded to `writePrecision + 8` characters, as OpenFOAM. If a table
 already exists (a rerun from the same start time), the new one is written
 as `<file>_<time>.dat`.
@@ -157,6 +163,9 @@ end points) and cumulative sums when asked.
 (patch face values of the selected patches, porous cell values, zero
 elsewhere), forceCoeffs only `<name>:forceCoeff` and `<name>:momentCoeff`
 (the same over Aref pDyn and Aref lRef pDyn), at its write times as v1912.
+In v2412 cases the names have no `<name>:` prefix unless `useNamePrefix`
+is set (`force`, `moment`, ...), and in decomposed runs each processor
+writes its own part (processor patches zero), as v2412.
 The force and moment fields exist from the start, so probes, patchProbes
 and surfaces can sample them every step (vortexShed probes `forces:force`).
 Refused in decomposed runs. Both objects set v1912's results (Cd, ...,
@@ -223,6 +232,13 @@ in the SIMPLE incompressible solvers (simpleFoam and the steady solvers
 sharing its pressure loop) the first non-orthogonal corrector of each pressure solve and all other
 solves. Other solvers keep a notice that the fields are not written; vector
 fields are refused.
+
+In OpenFOAM v2412 cases the smoothSolver, PCG and PBiCG solves hand the
+residual over too, the PIMPLE/PISO incompressible solvers (pimpleFoam,
+pisoFoam) keep the flag as v2412's pimpleControl does (set in the first
+outer iteration, for its pressure solves only in the first PISO corrector's
+first non-orthogonal corrector), and a vector field gives one
+`initialResidual:<f><x|y|z>` per solved component.
 
 ## yPlus and wallShearStress
 
@@ -342,8 +358,16 @@ boundary value is sampled, in the probes layout.
 with `prime2Mean`, the variance (a symmTensor for vectors) are updated on
 the GPU each time the function object executes, weighted by the time step
 (`base time`) or equally (`base iteration`), and written at write times.
-Averaging starts with the run: a restarted run does not continue the
-averages of an earlier one (reported as approximated).
+A restarted run continues the averages saved at its start time, as v1912
+and v2412 do unless `restartOnRestart` (or `restartOnOutput`) is on: each
+field's `totalIter` and `totalTime` from
+`<start>/uniform/functionObjects/functionObjectProperties` (each
+processor's own in decomposed runs) and the means and variances written at
+the start time, with the log's `<field>: iters = <n> time = <t>`; a field
+without saved state starts again, as does an exact window. A saved average
+whose mean file is missing, or one on a `subRegion` surface, is refused.
+OpenFOAM Foundation cases start averaging with the run (reported as
+approximated).
 
 In cases with an OpenFOAM v2412 banner, `window <w>` with `windowType`
 `approximate` (the weight becomes dt/w once the averaging time exceeds the
@@ -351,7 +375,7 @@ window) or `exact` (the fields of the steps inside the window are kept and
 averaged exactly, as v2412's fieldAverageItem, on a time or iteration
 base), `windowName` (the means become `<field>Mean_<windowName>`) and
 `useNamePrefix` (`<name>:` before the mean names) follow v2412 (gate
-fieldAverage2412). An exact window refuses `allowRestart yes` (the
+fieldAverage2412, which also continues the case from a restart). An exact window refuses `allowRestart yes` (the
 intermediate window fields are not written) and `prime2Mean`; in other
 cases `window` stops the run with `unsupported [fieldAverageWindow]`.
 
@@ -387,6 +411,14 @@ the same names (`<set>_<scalar fields>.vtk`, `<set>_<vector fields>.vtk`):
 the sample points (through single precision, as OpenFOAM v1912) and one
 `FIELD attributes` array per field, as OpenFOAM v1912 writes them.
 
+In cases with an OpenFOAM v2412 banner the raw output is v2412's buffered
+form: one file per set, `<set>_<scalar fields>_<vector fields>.xy`, with the
+scalar columns before the vector ones (`formatOptions { raw { buffer false; } }`
+is refused). Each set also gives v2412's results, which `valueAverage` and
+the other function objects that read results can use: `average(<set>,<field>)`,
+`min(...)`, `max(...)` (component by component) and `size(...)` of the
+written points, and the same over all sets as `average(<field>)` and so on.
+
 ## surfaces
 
 `fields`, `surfaceFormat` (`raw`, `vtk`, `ensight`, `boundaryData` or `none`) and `surfaces ( <name> { type patch;
@@ -396,7 +428,11 @@ the v1912 tutorials), written to
 `FACE_DATA` header, then the face centre and the patch value of each face
 of the listed patches, in OpenFOAM's raw layout. With `interpolate true`
 the file has `POINT_DATA`: the patch points, in the order the faces first
-use them, with their cellPoint point values. `triangulate true` on a
+use them, with their interpolated point values: each point is interpolated
+on the first face that uses it, at the point itself, in the triangle of the
+face's fan from its tet base point that holds it (all three weights 1/3 on
+a degenerate triangle), as OpenFOAM's sampledPatch. From v2412 the default
+`interpolationScheme` is `cellPoint` (v1912: `cell`). `triangulate true` on a
 patch surface is reported as ignored (the faces are written whole, as with
 v1912's default `triangulate false`).
 
@@ -521,16 +557,19 @@ true` a plane or cuttingPlane is kept for `surfaceFieldValue`
 (`regionType functionObjectSurface`, `fluxSummary` `mode
 functionObjectSurface`, `fieldAverage` `subRegion`); a `store` given
 beside `surfaces` is every surface's default. A surface with `enabled
-false` is skipped (not sampled, not written), as v1912. `sampledTriSurfaceMesh`
-(`surface <file>` in `constant/triSurface`, STL or OBJ, `source cells` or
+false` is skipped (not sampled, not written), as v1912. In the OpenFOAM v2412 dialect `type interface` (v2412's geometricVoF sampledInterface, for interIsoFoam and compressibleInterIsoFoam) samples the reconstructed free surface: one polygon per interface cell, cut from that cell's plane and its corners ordered by angle about the cut's centre, as v2412; at each write the interface is first reconstructed again from the end-of-step alpha, as v2412 does (with plicRDF these are the planes the next step starts from). Values are cell values (`interpolate true` is refused, as v2412 has no point sampling for it). `surfaceFormat vtp` is v2412's name for `vtk` (XML PolyData). In the v2412 dialect raw headers separate the column names by one space (`# x y z  p`, `U_x U_y U_z`), as v2412. `sampledTriSurfaceMesh`
+(v2412: `meshedSurface`; `surface <file>` in `constant/triSurface`, STL or OBJ, `source cells` or
 `insideCells`) samples a triangulated surface with the cell value of each
 triangle, faces sorted by region: with `source cells` the cell is, as in
 v1912, the one with the nearest centre among the cells whose bounding box
 meets the surface's (intersected with the mesh's, grown by half its span
 each way and by 1e-6 of its diagonal), which matters where the surface lies
 on mesh faces; `insideCells` keeps the triangles whose centre is in a cell.
-It is refused with `interpolate true`, `source boundaryFaces` and in
-decomposed runs. `sampleOnExecute` and
+In decomposed runs the box uses the whole mesh's bounds and each triangle
+goes to the processor whose cell is nearest (the lower processor on a tie),
+as OpenFOAM; a processor without faces writes its surface means as
+`nonuniform 0()`. It is refused with `interpolate true` and `source
+boundaryFaces`. `sampleOnExecute` and
 `removeFieldsOnExecute` change nothing here (the mesh does not move, and
 fields of function objects are recomputed when those run).
 
@@ -588,6 +627,14 @@ writes the tracks of processor 0, then processor 1, and so on, each in the
 order its particles stopped. This is the order OpenFOAM v1912 writes them
 in (checked with 3 and 4 processors on pitzDaily); it is not the seed order
 of a serial run.
+
+In OpenFOAM v2412 cases a sample is kept only where the particle has moved
+(v2412 drops repeated positions), and `setFormat vtk` writes v2412's single
+XML file `track0.vtp` (binary Float32 points, `Lines` with offsets before
+connectivity, scalar fields then vector fields as point data) with no
+"Writing data" log lines. v2412's own tracking can end a track a few cells
+before VelaCFD's, so tracks longer than two steps (`lifeTime` above 2) are
+reported as approximated.
 
 ## streamlines (OpenFOAM 13)
 
@@ -723,16 +770,29 @@ dimensions and patch types:
 | `mag`, `magSqr` | `mag(<field>)`, `magSqr(<field>)` | `field` scalar or vector |
 | `components` | `<field>x`, `<field>y`, `<field>z` | `field` a vector field |
 | `add`, `subtract` | `add(<a>,<b>,...)`, `subtract(...)` | `fields` of one type; `result` renames |
-| `grad` | `grad(<field>)` | vector (of a scalar) or tensor (of a vector), `extrapolatedCalculated` patches |
+| `grad` | `grad(<field>)` | vector (of a scalar or of the flux `phi` and other surfaceScalarFields: sum of Sf phi over the cell's faces / V, as OpenFOAM v2412) or tensor (of a vector), `extrapolatedCalculated` patches |
 | `div` | `div(phi)`, `div(<vector field>)` | of the flux, or of a vector field (also one written by an earlier function object, e.g. `lambVector`) with its `div(<field>)` scheme (`Gauss linear`); patch values from the owner cells |
-| `Lambda2` | `Lambda2` | minus the middle eigenvalue of S&S + W&W, S and W the symmetric and skew parts of grad U |
-| `flowType` | `flowType` | (\|D\| - \|W\|)/(\|D\| + \|W\|) of D = symm(grad U), W = skew(grad U): 1 shear/strain, 0 simple shear, -1 rotation |
+| `Lambda2` | `Lambda2` | minus the middle eigenvalue of S&S + W&W, S and W the symmetric and skew parts of grad U (v2412 and later: the middle eigenvalue itself, of symm(S&S + W&W) by v2412's symmTensor eigenvalues) |
+| `flowType` | `flowType` | (\|D\| - \|W\|)/(\|D\| + \|W\| + SMALL) of D = symm(grad U), W = skew(grad U): 1 shear/strain, 0 simple shear, -1 rotation |
+| `relativeVelocity` (v2606) | `U_relative` (`result`) | U - Omega ^ (C - origin) in rotating cells, `backgroundMode` zero, `specified` (`refVelocity`) or `copy` elsewhere, zeroGradient patches. `rotationMode specified` (origin, normalised axis, omega/rpm/n, zones by name, regular expression or key), `MRF` (the MRF zones), or `solidBodyRotation`: the solidBody `rotatingMotion` of `constant/dynamicMeshDict` (Omega = omega(t) times the axis as written, not normalised), in the cells of its `cellZone`, every cell without one; refused with a `cellSet` selection, in `-postProcess` mode and in solvers that do not move the mesh |
 | `lambVector` | `lambVector` | (curl U) ^ U |
 | `PecletNo` | `Pe` (surfaceScalarField) | \|phi\| / (\|Sf\| nuEff_f deltaCoeff), nuEff = nu + nut linearly interpolated, deltaCoeff = 1/\|d\| |
 | `writeCellCentres` | `C`, `Cx`, `Cy`, `Cz` | face centres on patches |
 | `writeCellVolumes` | `V` | 0 on patches |
 | `turbulenceFields` | `turbulenceProperties:<f>` | see below |
 | `derivedFields` | `rhoU`, `pTotal` (`derived (...)`) | rho U and p + 0.5 rho \|U\|^2 with the field rho; without one rhoRef U and rhoRef (p + 0.5 \|U\|^2) (`rhoRef`, default 1) |
+
+`log` and `pow` (OpenFOAM v2412): `scale log(max(<field>, clip)) + offset`
+(`clip` at least 1e-15, its default) and `scale pow(<field>, n) + offset` of
+a scalar field, `calculated` patches, result `log(<field>)`/`pow(<field>)`
+or `result`; `checkDimensions false` keeps the field's dimensions for `log`
+(they must be none otherwise) and allows the offset on a dimensioned `pow`.
+
+`multiply` (`fields (a b ...)`, `result`) multiplies the fields in turn
+with OpenFOAM v2412's rules and log lines: a scalar times a scalar, vector
+or tensor, and a vector times a vector (the outer product, a tensor); other
+combinations are refused. Its operands can be results of earlier function
+objects.
 
 `turbulenceFields` writes any of `k`, `epsilon`, `omega`, `nuTilda`, `nut`,
 `nuEff`, `R`, `devReff`, `L` and `I` of the RAS model. The model's own fields
@@ -836,7 +896,10 @@ in OpenFOAM v1912's layout. `writeFields true` is reported as ignored.
 
 `continuityError` writes `continuityError.dat` at each write: local =
 deltaT times the volume average of |div(phi)|, global = the same without
-the magnitude, and their running sum (incompressible solvers). `timeInfo`
+the magnitude, and their running sum over the write times, as OpenFOAM
+sums it (incompressible solvers). In v1912 and v2412 cases the sum is kept
+in the state dictionary and carried on by a restart (gate
+`valueAverageRestart2412`). `timeInfo`
 writes `timeInfo.dat` with the CPU time and whole seconds of wall time
 since the start of the run. With `perTimeStep true` it adds the CPU and wall time
 of the step (cpu/step, clock/step) as v1912.
@@ -909,13 +972,21 @@ each group, and each condition without one, ends the run on its own.
   or exact) and `nIterStartUp` (10): holds once every result is within
   `tolerance` of its time average, after `nIterStartUp` + 1 calls. The
   averages follow v1912 exactly, including its approximate window (whose
-  total time grows twice per step) and its exact-window sum. A restart
-  whose start time holds the object's state is refused (unless
-  `resetOnRestart`).
+  total time grows twice per step) and its exact-window sum. A v1912
+  restart whose start time holds the object's state is refused (unless
+  `resetOnRestart`). In OpenFOAM v2412 cases the averages are v2412's
+  (valueAverageBase: the total time grows once per step, `tolerance`
+  optional; the means are the control's results `<field>Mean`, shared by
+  its conditions; vector results and an exact window's stored entries
+  rounded to `writePrecision`), with v2412's report in the log, and a
+  restart carries on each condition's state and the means (with
+  `resetOnRestart` only `iter` is kept, as in v2412). A satisfied
+  condition without a `groupID` skips the later conditions of the step.
 
 `satisfiedAction setTrigger` with `trigger` sets the function objects'
 trigger index instead of ending the run (it only grows; the control then
-stops), and any function object with `triggerStart` (optional `triggerEnd`)
+stops; in v2412 its conditions reset and it runs again from the next step,
+writing `active 0` and `canRestart 1` to its state), and any function object with `triggerStart` (optional `triggerEnd`)
 and `controlMode` trigger, timeOrTrigger or timeAndTrigger runs according
 to it from the same time step, as v1912. The index is written as
 `triggerIndex` in `uniform/functionObjects/functionObjectProperties` and
@@ -950,7 +1021,9 @@ from its first step. Other condition types are refused.
   midPointAndFace sample set, in `height.dat` (hB above the boundary, hL
   above the location) and `position.dat` (the interface point), laid out
   as v2412 writes them (gate `interfaceHeightV2412`). As OpenFOAM, its own
-  `writePrecision` is not read. Serial runs only.
+  `writePrecision` is not read. In a decomposed run each processor
+  samples its own part of the line (processor faces end its segments) and
+  the heights are reduced as OpenFOAM reduces them.
 - `fieldValueDelta` (`operation` add, subtract, min, max or average;
   `region1`, `region2`: surfaceFieldValue or volFieldValue dictionaries):
   combines the two results of each field. The regions write their own
@@ -1049,8 +1122,14 @@ from its first step. Other condition types are refused.
   On its first compression v2412 reads one value past its eigenvalue list
   (heap memory); VelaCFD takes it as zero, which the packaged v2412 also
   finds for some `maxRank` values only, so with others the results differ
-  by ~1e-11. Other DMD models, decomposed runs, moving meshes and
-  constraint patches are refused.
+  by ~1e-11. Fields: volume scalars and vectors, `fieldAverage`'s
+  `<field>Prime2Mean` (symmTensor) and `yPlus`. Decomposed runs follow
+  v2412: every processor holds its own rows (a processor without cells or
+  faces of the patch one zero row), the sums go over OpenFOAM's tree
+  communication and Rx is v2412's parallel direct TSQR with
+  `nAgglomerationProcs` (default 20); each processor writes its own
+  snapshot0 and mode fields (results identical to v2412's decomposed run).
+  Other DMD models, moving meshes and constraint patches are refused.
 
 ## fluxSummary, surfaceDistance, blendingFactor, nearWallFields, streamFunction
 
@@ -1178,7 +1257,16 @@ values from each processor's own faces.
   volFieldValue, ...) in `valueAverage.dat`; a result that does not exist
   is written `n/a`. With a window the weight of the new value is
   dt/window once the window is full, else dt over the time averaged. Vector
-  results are rounded to `writePrecision` digits first, as v1912.
+  results are rounded to `writePrecision` digits first, as v1912. In
+  OpenFOAM v2412 cases `windowType` picks the window: `approximate` (the
+  above), `none` (no window) or `exact` (the time-weighted mean of the
+  values of the last `window` seconds, as v2412 keeps them); the log adds
+  each mean's `delta` from the current value.
+  On a restart v2412 carries on from the state in
+  `uniform/functionObjects/functionObjectProperties` of the start time
+  (each field's averaging time, the means and, for an exact window, the
+  window's times and values, as v2412 rounds them) unless
+  `resetOnRestart`; that file is written in v2412's layout.
 - `writeDictionary` (`dictionaries`): logs the dictionaries it monitors;
   nothing is written.
 - `Curle` (`patches`, `c0`, `result`, default `Curle`): the far-field

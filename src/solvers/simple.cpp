@@ -13,10 +13,14 @@
 namespace vela::solvers {
 
 SimpleSolver::SimpleSolver(const std::string& caseDir, std::ostream& log)
-    : IncompressibleSolver(caseDir, log, "SIMPLE") {}
+    : IncompressibleSolver(caseDir, log, "SIMPLE") {
+    fv::setFoundationSteadyRelaxation(io::foundationCompressibleForms());
+}
 
 SimpleSolver::SimpleSolver(const std::string& caseDir, std::ostream& log, const Setup& setup)
-    : IncompressibleSolver(caseDir, log, "SIMPLE", setup) {}
+    : IncompressibleSolver(caseDir, log, "SIMPLE", setup) {
+    fv::setFoundationSteadyRelaxation(io::foundationCompressibleForms());
+}
 
 const io::Dictionary& SimpleSolver::dict() const {
     if (solutionControls_) return *solutionControls_;
@@ -40,7 +44,13 @@ void SimpleSolver::iterate() {
     }
     o.consistent = !porous_ && d.getOrDefault<bool>("consistent", false);
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    // The momentum matrix is freed before the pressure solve (its last use
+    // is the corrector's A, H and H1).
+    o.releaseUEqn = [&UEqn] { UEqn.reset(); };
     correctPressure(*UEqn, o);
+    // As simpleFoam's scope ends it: the momentum matrix is not needed by
+    // the turbulence update, which then runs without it in memory.
+    UEqn.reset();
     profileMark("pressure correction");
     updateDerivedVelocity();
     turbulence_->correctViscosity();

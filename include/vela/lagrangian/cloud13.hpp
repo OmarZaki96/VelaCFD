@@ -56,6 +56,17 @@ class PointInterpolation;
 // of a generator named by a word (randomGenerator::seed(word)).
 std::uint32_t openfoamStringHash(const std::string& s, std::uint32_t seed = 0);
 
+// The text of an OpenFOAM file after its FoamFile header, without comments.
+std::string fileBody13(const std::string& text);
+// A value as OpenFOAM writes it: a number, or a list "( a b )", "N( a b )"
+// or "N{ a }" of values (nested), parsed from `pos`.
+struct Value13 {
+    double x = 0;
+    bool list = false;
+    std::vector<Value13> items;
+};
+Value13 parseValue13(const std::string& text, std::size_t& pos, const std::string& where);
+
 class Cloud13 {
 public:
     // cloudName: the function object's cloud (its name); nu: the carrier's
@@ -164,6 +175,8 @@ private:
 
     void readModels(const io::Case& c);
     void readFields(const io::Case& c, const std::string& startTime);
+    void readModelStates(const io::Case& c, const std::string& dir);
+    void readParticles(const std::string& dir);
     void inject(double t, double dt, long long timeIndex);
     Vec3 interpolateUc(const Particle& p) const;
     scalar trackToFace(Particle& p, const Vec3& displacement, scalar fraction) const;

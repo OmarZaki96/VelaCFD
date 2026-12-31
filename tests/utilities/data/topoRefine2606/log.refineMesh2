@@ -1,0 +1,51 @@
+Refining according to "system/refineMeshDict_level2"
+Read 60 cells from cellSet "1/polyMesh/sets/r1"
+--> FOAM Warning : 
+    From void Foam::cellCuts::setFromCellCutter(const Foam::cellLooper&, const Foam::List<Foam::refineCell>&)
+    in file meshCut/cellCuts/cellCuts.C at line 2435
+    Found loop on cell 22 that resulted in an unexpected bad cut.
+    Suggestions:
+      - Turn on the debug switch for 'cellCuts' to get geometry files that identify this cell.
+      - Also keep in mind to check the defined reference directions, as these are most likely the origin of the problem.
+--> FOAM Warning : 
+    From void Foam::cellCuts::setFromCellCutter(const Foam::cellLooper&, const Foam::List<Foam::refineCell>&)
+    in file meshCut/cellCuts/cellCuts.C at line 2435
+    Found loop on cell 26 that resulted in an unexpected bad cut.
+    Suggestions:
+      - Turn on the debug switch for 'cellCuts' to get geometry files that identify this cell.
+      - Also keep in mind to check the defined reference directions, as these are most likely the origin of the problem.
+--> FOAM Warning : 
+    From void Foam::cellCuts::setFromCellCutter(const Foam::cellLooper&, const Foam::List<Foam::refineCell>&)
+    in file meshCut/cellCuts/cellCuts.C at line 2435
+    Found loop on cell 35 that resulted in an unexpected bad cut.
+    Suggestions:
+      - Turn on the debug switch for 'cellCuts' to get geometry files that identify this cell.
+      - Also keep in mind to check the defined reference directions, as these are most likely the origin of the problem.
+--> FOAM Warning : 
+    From void Foam::cellCuts::setFromCellCutter(const Foam::cellLooper&, const Foam::List<Foam::refineCell>&)
+    in file meshCut/cellCuts/cellCuts.C at line 2435
+    Found loop on cell 45 that resulted in an unexpected bad cut.
+    Suggestions:
+      - Turn on the debug switch for 'cellCuts' to get geometry files that identify this cell.
+      - Also keep in mind to check the defined reference directions, as these are most likely the origin of the problem.
+--> FOAM Warning : 
+    From void Foam::cellCuts::setFromCellCutter(const Foam::cellLooper&, const Foam::List<Foam::refineCell>&)
+    in file meshCut/cellCuts/cellCuts.C at line 2435
+    Found loop on cell 228 that resulted in an unexpected bad cut.
+    Suggestions:
+      - Turn on the debug switch for 'cellCuts' to get geometry files that identify this cell.
+      - Also keep in mind to check the defined reference directions, as these are most likely the origin of the problem.
+--> FOAM Warning : 
+    From void Foam::cellCuts::setFromCellCutter(const Foam::cellLooper&, const Foam::List<Foam::refineCell>&)
+    in file meshCut/cellCuts/cellCuts.C at line 2435
+    Found loop on cell 235 that resulted in an unexpected bad cut.
+    Suggestions:
+      - Turn on the debug switch for 'cellCuts' to get geometry files that identify this cell.
+      - Also keep in mind to check the defined reference directions, as these are most likely the origin of the problem.
+Writing refined cells (120) to cellSet "2/polyMesh/sets/refinedCells"
+Writing map from new to old cell to "2/polyMesh/cellMap"
+Mesh edge statistics:
+    x aligned :  number:792	minLen:0.02829176	maxLen:0.07102985
+    y aligned :  number:836	minLen:0.003990948	maxLen:0.07567004
+    z aligned :  number:443	minLen:0.1	maxLen:0.1
+    other     :  number:14	minLen:0.062017637	maxLen:0.073871591

@@ -59,7 +59,7 @@ A `scalarTransport` function object takes the options of its own
 |---|---|---|
 | `scalarSemiImplicitSource`, `vectorSemiImplicitSource`, `symmTensorSemiImplicitSource` | keys of `injectionRateSuSp` | `field (Su Sp)`: adds `Su + Sp*psi` (implicit where `Sp > 0`), divided by the selection volume with `volumeMode absolute`, per unit volume with `specific` |
 | `scalarFixedValueConstraint`, `vectorFixedValueConstraint`, `symmTensorFixedValueConstraint` | keys of `fieldValues` | fixes the field to the value in the selected cells. The symmTensor forms act on the Reynolds-stress equation `R` (LRR, SSG, DeardorffDiffStress) and the viscoelastic stress `sigma` (Maxwell), whose equations now take fvOptions sources, constraints and corrections as OpenFOAM v1912. The tensor and sphericalTensor forms are not provided: no solver has an equation of those types |
-| `meanVelocityForce` | `fields (U)` | uniform pressure gradient along `Ubar` that drives the volume-averaged velocity to `|Ubar|` (`relaxation`, default 1); reads and writes `<time>/uniform/<name>Properties` (`gradient`) and logs `Pressure gradient source: ...` |
+| `meanVelocityForce` | `fields (U)` | uniform pressure gradient along `Ubar` that drives the volume-averaged velocity to `|Ubar|` (`relaxation`, default 1); reads and writes `<time>/uniform/<name>Properties` (`gradient`) and logs `Pressure gradient source: ...`. In OpenFOAM 13 and 14 cases every patch keeps its values until `U` is next evaluated, as in those versions |
 | `patchMeanVelocityForce` | `fields (U)` | as `meanVelocityForce`, with the velocity averaged over the faces of `patch` (area-weighted) |
 | `limitVelocity` | `U` (keyword `U`) | scales the velocity down to `max` in the selected cells (and on non-fixed boundary faces with `selectionMode all`) |
 | `velocityDampingConstraint` | `UNames` or `U` | adds `V^(2/3) (|U| - UMax)` to the diagonal where `|U| > UMax`; logs the number of damped cells |
@@ -114,8 +114,17 @@ With `Omega = omega(t) * axis/|axis|`:
   `nonRotatingPatches`; boundary faces of zone cells on other patches are
   rotating walls (flux 0, velocity `Omega x (Cf - origin)`); faces of
   cyclic and processor patches with a zone cell on either side get the
-  relative flux like internal faces (other coupled patch types next to a
-  case with MRF zones are refused);
+  relative flux like internal faces;
+- a `cyclicAMI` (or `cyclicACMI`, `cyclicPeriodicAMI`) rotating interface
+  follows OpenFOAM v1912 and v2412, which do not count AMI patches as
+  coupled: its faces on the zone side are rotating-wall faces (relative
+  flux 0) unless `nonRotatingPatches` lists the AMI patches, which then get
+  the relative flux; faces on the other side keep the absolute flux. The
+  default leaves the zone's flux unbalanced by whatever crosses the
+  interface (OpenFOAM's usual advice is to list the AMI patches), and the
+  log says how many AMI faces were taken as rotating walls. Other coupled
+  patch types in a case with MRF zones, and AMI patches in OpenFOAM 13
+  cases, are refused;
 - the fixedFluxPressure gradient uses the relative boundary flux;
 - in `pimpleFoam` and `rhoPimpleFoam`, the `ddtCorr` flux correction is
   zero on the zone faces.

@@ -354,6 +354,10 @@ void TwoPhaseEulerSolver::correctPhaseEDC(int i) {
     const scalar small = scalar(1e-15);  // OpenFOAM SMALL
     const scalar C1 = ph.chem.C1, C2 = ph.chem.C2, Cg = ph.chem.Cgamma, Ct = ph.chem.Ctau, e1 = ph.chem.exp1,
                  e2 = ph.chem.exp2;
+    // v2016's limits: v1912 to v2606 fixed numbers (the default Cgamma and
+    // Ctau, exchanged), OpenFOAM 13/14 the coefficients Ctau and Cgamma.
+    const bool of13 = io::foundationCompressibleForms();
+    const scalar CtauMax = of13 ? Ct : scalar(2.1377), CgammaMin = of13 ? Cg : scalar(0.4082);
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             const scalar nu = mu[c] / (rhoS[c] + small);
@@ -365,10 +369,10 @@ void TwoPhaseEulerSolver::correctPhaseEDC(int i) {
                 Da = Da > scalar(1e-10) ? Da : scalar(1e-10);
                 const scalar ReT = k2 / (nu * eps[c] + small);
                 scalar CtauI = C1 / (Da * std::sqrt(ReT + 1));
-                CtauI = CtauI < scalar(2.1377) ? CtauI : scalar(2.1377);
+                CtauI = CtauI < CtauMax ? CtauI : CtauMax;
                 scalar CgammaI = C2 * std::sqrt(Da * (ReT + 1));
                 CgammaI = CgammaI < 5 ? CgammaI : scalar(5);
-                CgammaI = CgammaI > scalar(0.4082) ? CgammaI : scalar(0.4082);
+                CgammaI = CgammaI > CgammaMin ? CgammaI : CgammaMin;
                 gammaL = CgammaI * std::sqrt(std::sqrt(nu * eps[c] / (k2 + small)));
                 ts[c] = CtauI * std::sqrt(nu / (eps[c] + small));
             } else {

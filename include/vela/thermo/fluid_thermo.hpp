@@ -87,7 +87,7 @@ struct ThermoProperties {
         icoTabulated = 10,
         rhoTabulated = 11
     };
-    static constexpr int kPoly = 8;  // coefficients of the <8> polynomials
+    static constexpr int kPoly = 8;               // coefficients of the <8> polynomials
     static constexpr scalar kPstd = scalar(1e5);  // standard pressure [Pa]
 
     int energy = sensibleEnthalpy;
@@ -123,7 +123,9 @@ struct ThermoProperties {
     // perfectFluid's to Cp, and incompressiblePerfectGas has Cp - Cv = R;
     // v1912's add none.
     bool foundationEosH = false;
-    scalar kappa0 = 0;  // constIso (solids): thermal conductivity [W/(m K)]
+    scalar kappa0 = 0;  // constIso (solids), constTransport with constKappa: thermal conductivity [W/(m K)]
+    // constTransport given a constant kappa instead of Pr (OpenFOAM 14).
+    bool constKappa = false;
 
     // rPolynomial coefficients C0..C4.
     scalar C[5] = {0, 0, 0, 0, 0};
@@ -198,7 +200,7 @@ struct ThermoProperties {
     // The temperature clamped to the valid range (janaf; others: as is).
     VELA_HD scalar limit(scalar T) const {
         if (capacity != janaf || (T >= Tlow && T <= Thigh)) return T;
-        return T < Tlow ? Tlow : Thigh;
+        return T < Tlow ? Tlow : T > Thigh ? Thigh : T;  // (NaN stays NaN)
     }
 
     // Polynomials in T: icoPolynomial rho, hPolynomial Cp and its integral
@@ -501,18 +503,20 @@ struct ThermoProperties {
         if (transport == tabulatedTransport) return tabF(tabKappa, kappaC, T);
         if (transport == liquidTransport) return nsrds(kappaC, T);
         if (transport == tabulated13) return tKappa.value(p, T);
+        if (transport == constTransport && constKappa) return kappa0;
         if (transport == constTransport || transport == WLF) return Cp(p, T) * mu(p, T) * rPr;
         const scalar cv = Cv(p, T);
         return mu(p, T) * cv * (scalar(1.32) + scalar(1.77) * R / cv);
     }
     // Thermal diffusivity of enthalpy kappa/Cp [kg/(m s)].
     VELA_HD scalar alphah(scalar p, scalar T) const {
-        return transport == constTransport || transport == WLF ? mu(p, T) * rPr : kappa(p, T) / Cp(p, T);
+        return (transport == constTransport && !constKappa) || transport == WLF ? mu(p, T) * rPr
+                                                                                : kappa(p, T) / Cp(p, T);
     }
 
     // Temperature from the energy, Newton iteration from T0 (OpenFOAM
     // species::thermo::T with tol 1e-4 and at most 100 iterations). Returns
-    // a negative value if the iteration does not converge.
+    // a negative value if the iteration does not converge or gives NaN.
     VELA_HD scalar THE(scalar he, scalar p, scalar T0) const {
         if (T0 < 0) return scalar(-1);
         scalar Test = T0, Tnew = T0;
@@ -523,6 +527,7 @@ struct ThermoProperties {
             Tnew = limit(Test - (HE(p, Test) - he) / Cpv(p, Test));
             if (iter++ > 100) return scalar(-1);
         } while ((Tnew - Test > 0 ? Tnew - Test : Test - Tnew) > Ttol);
+        if (!(Tnew - Tnew == 0)) return scalar(-1);
         return Tnew;
     }
 };
@@ -593,7 +598,10 @@ VELA_HD inline void mixAdd(ThermoProperties& m, scalar& Ym, const ThermoProperti
         if (m.transport == ThermoProperties::constTransport) {
             // constTransport::operator+=
             m.mu0 = a * m.mu0 + b * s.mu0;
-            m.rPr = scalar(1) / (a / m.rPr + b / s.rPr);
+            if (m.constKappa)
+                m.kappa0 = a * m.kappa0 + b * s.kappa0;
+            else
+                m.rPr = scalar(1) / (a / m.rPr + b / s.rPr);
         } else if (m.transport == ThermoProperties::polynomial) {
             // polynomialTransport::operator+=
             for (int j = 0; j < ThermoProperties::kPoly; ++j) {
@@ -612,7 +620,7 @@ VELA_HD inline void mixAdd(ThermoProperties& m, scalar& Ym, const ThermoProperti
 // mass fraction changes, but constTransport is rebuilt from Pr = 1/rPr.
 VELA_HD inline ThermoProperties scaledSpecie(const ThermoProperties& s) {
     ThermoProperties m = s;
-    if (m.transport == ThermoProperties::constTransport) m.rPr = scalar(1) / (scalar(1) / m.rPr);
+    if (m.transport == ThermoProperties::constTransport && !m.constKappa) m.rPr = scalar(1) / (scalar(1) / m.rPr);
     return m;
 }
 
@@ -677,7 +685,12 @@ enum PremixedKind : int {
     homogeneousMixture = 1,
     inhomogeneousMixture = 2,
     inhomogeneousFuMixture = 3,
-    inhomogeneousEGRMixture = 4
+    inhomogeneousEGRMixture = 4,
+    // OpenFOAM 14 XiFluid's unburnt uInhomogeneous gas (species {fu}; sp
+    // fuel, oxidant) and burnt bInhomogeneous gas (species {ft}; sp fuel,
+    // oxidant, products).
+    uInhomogeneous14 = 5,
+    bInhomogeneous14 = 6
 };
 
 // homogeneousMixture::mixture(b): the reactants above b = 0.999, the
@@ -712,6 +725,17 @@ VELA_HD inline ThermoProperties inhomogeneousMixFu(const ThermoProperties* sp, s
     scalar Ym = fu;
     mixAdd(m, Ym, scaledSpecie(sp[1]), ox);
     mixAdd(m, Ym, scaledSpecie(sp[2]), pr);
+    m.R = m.RR / m.W;
+    return m;
+}
+
+// OpenFOAM 14 UInhomogeneousMixture::mixture(fu): the oxidant below fu =
+// 1e-4, else fu*fuel + (1 - fu)*oxidant.
+VELA_HD inline ThermoProperties uInhomogeneousMix14(const ThermoProperties* sp, scalar fu) {
+    if (fu < scalar(0.0001)) return sp[1];
+    ThermoProperties m = scaledSpecie(sp[0]);
+    scalar Ym = fu;
+    mixAdd(m, Ym, scaledSpecie(sp[1]), 1 - fu);
     m.R = m.RR / m.W;
     return m;
 }
@@ -775,6 +799,8 @@ struct ThermoSettings {
     // zoneProps (a cell in several zones: the last of them in the mesh's
     // zone order), filled from the case's cellZones.
     bool zoneMixture = false;
+    // OpenFOAM 14 zonalMixture rules (zones listed, no overlap, spanning).
+    bool zonalZones = false;
     std::vector<std::string> zoneNames;
     std::vector<ThermoProperties> zoneProps;
     std::vector<SymmTensor> zoneKappaTensor;  // constAnIso
@@ -860,6 +886,9 @@ public:
         return nullptr;
     }
     const io::FieldData& Tdata() const { return Tdata_; }
+    // The T file's patch entries, for solvers that write extra entries
+    // (OpenFOAM 14 coupledTemperature qrPrevious).
+    io::FieldData& TdataMutable() { return Tdata_; }
 
     // Multi-component mixtures (OpenFOAM basicSpecieMixture): mass
     // fractions, one per specie; empty for a pure mixture.
@@ -900,6 +929,10 @@ public:
             if (premixed == inhomogeneousFuMixture) return inhomogeneousMixFu(species, stoic, Y[0][i], Y[1][i]);
             if (premixed == inhomogeneousEGRMixture)
                 return inhomogeneousMixEGR(species, stoic, Y[0][i], Y[1][i], Y[3][i]);
+            // OpenFOAM 14 BInhomogeneousMixture::mixture(ft) is v1912's
+            // inhomogeneous mixture of fully burnt gas (b = 0).
+            if (premixed == uInhomogeneous14) return uInhomogeneousMix14(species, Y[0][i]);
+            if (premixed == bInhomogeneous14) return inhomogeneousMix(species, stoic, Y[0][i], scalar(0));
             return n ? mixSpecies(species, n, Y, i) : pure;
         }
         VELA_HD ThermoProperties cell(label c) const { return zones ? zones[zoneC[c]] : at(Yc, c); }
@@ -986,6 +1019,10 @@ public:
     // Foundation thermo stores Cp_ and Cv_ there); empty outside the
     // Foundation dialect, where Cpv follows the current mass fractions.
     const Array<scalar>& storedCpv() const { return storedCpv_; }
+    // OpenFOAM 13: Cp/Cpv as correct() last left Cp_ and Cv_ (internal
+    // energy only).
+    Array<scalar> storedCpByCpvCells_, storedCpByCpvBoundary_;
+    void storeCpByCpv();
     // Multi-component Foundation mixtures (and any Foundation thermo with
     // setStoreCpKappa(true)): Cp and kappa (= Cp alpha) of the last
     // correct(), cells and boundary faces (empty otherwise).

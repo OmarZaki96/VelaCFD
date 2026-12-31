@@ -14,6 +14,10 @@
 //    header "// Patch: <region> <patch>": the patch points in order of first
 //    use in its faces (at writePrecision) and the faces in those local
 //    numbers.
+// On an OpenFOAM 13/14 case the argument is a field name instead: the
+// field's externalCoupled patches (externalCoupled, externalCoupledTemperature)
+// write <commsDir>[/<region>]/patchPoints and patchFaces, with the commsDir
+// of the first one, per patch "# Patch: <patch>\n<n>\n(\n...\n)\n\n".
 #include "vela/utilities/create_external_coupled_patch_geometry.hpp"
 
 #include <algorithm>
@@ -25,6 +29,7 @@
 #include <unordered_map>
 
 #include "vela/io/case.hpp"
+#include "vela/io/field_io.hpp"
 #include "vela/io/lexer.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
@@ -64,6 +69,124 @@ std::string num(double v, int precision) {
     return s;
 }
 
+bool externalCoupledType(const std::string& t) { return t == "externalCoupled" || t == "externalCoupledTemperature"; }
+
+// OpenFOAM 13/14: `createExternalCoupledPatchGeometry <fieldName>`.
+int runFoundation(const std::vector<std::string>& argv) {
+    std::string caseDir = ".", region, field;
+    for (std::size_t i = 0; i < argv.size(); ++i) {
+        const std::string& s = argv[i];
+        auto value = [&]() -> std::string {
+            if (i + 1 >= argv.size()) throw std::runtime_error(s + " needs a value");
+            return argv[++i];
+        };
+        if (s == "-case") {
+            caseDir = value();
+        } else if (s == "-region") {
+            region = value();
+        } else if (s == "-help" || s == "-h" || s == "--help") {
+            std::cout << "Usage: vela createExternalCoupledPatchGeometry [-case <dir>] [-region <name>] <fieldName>\n"
+                         "Write the geometry of a field's externalCoupled patches, as OpenFOAM 13/14's\n"
+                         "createExternalCoupledPatchGeometry does.\n";
+            return 0;
+        } else if (!s.empty() && s[0] == '-') {
+            io::refuse(kTool, s + " is not supported yet");
+        } else if (field.empty()) {
+            field = s;
+        } else {
+            throw std::runtime_error("unexpected argument " + s);
+        }
+    }
+    if (field.empty()) throw std::runtime_error("missing the fieldName argument");
+    if (region == "region0") region.clear();
+    const fs::path root(caseDir);
+    const io::ControlDict control = io::readControlDict(caseDir);
+    const int prec = control.writeOptions().precision;
+    const std::string time = io::timeName(control.startTime, control);
+    std::cout << "Create time\n\n"
+              << "Create mesh " << (region.empty() ? "" : region + " ") << "for time = " << time << "\n\n";
+    const fs::path meshDir = root / "constant" / region / "polyMesh";
+    io::MeshExtras extras;
+    const PolyMesh mesh = io::readPolyMesh(meshDir.string(), &extras, false);
+    fs::path fieldPath = root / time / region / field;
+    if (!fs::exists(fieldPath) && fs::exists(fieldPath.string() + ".gz")) fieldPath += ".gz";
+    if (!fs::exists(fieldPath)) {
+        std::cout << "Field " << field << " not found\n\nEnd\n\n";
+        return 0;
+    }
+    const io::FieldData fd = io::readField(fieldPath.string(), &extras.patches);
+    if (io::fieldComponents(fd.className) == 0) {
+        std::cout << "Field " << field << " not found\n\nEnd\n\n";
+        return 0;
+    }
+    std::vector<std::size_t> coupled;
+    for (std::size_t p = 0; p < fd.patches.size() && p < mesh.patches.size(); ++p)
+        if (externalCoupledType(fd.patches[p].type)) coupled.push_back(p);
+    if (coupled.empty()) {
+        std::cout << "Field " << field << " found, but does not have any externalCoupled boundary conditions\n\nEnd\n\n";
+        return 0;
+    }
+    std::cout << "Generating external coupled geometry for field " << field << "\n";
+    // A patch's directory: its commsDir (with $FOAM_CASE expanded), then the
+    // region. Every patch makes its own; the first one's gets the files.
+    auto baseDir = [&](const io::Dictionary& d) {
+        std::string comms = d.get<std::string>("commsDir");
+        for (const char* var : {"${FOAM_CASE}", "$FOAM_CASE", "<case>"}) {
+            const std::size_t i = comms.find(var);
+            if (i != std::string::npos)
+                comms.replace(i, std::string(var).size(), fs::absolute(root).lexically_normal().string());
+        }
+        std::string ds = (fs::path(comms) / (region.empty() ? "." : region)).lexically_normal().string();
+        while (ds.size() > 1 && ds.back() == '/') ds.pop_back();
+        return fs::path(ds);
+    };
+    for (std::size_t p : coupled) fs::create_directories(baseDir(fd.patches[p].dict));
+    const io::Dictionary& first = fd.patches[coupled[0]].dict;
+    const fs::path dir = baseDir(first);
+    const bool log = first.getOrDefault<bool>("log", false);
+    if (log)
+        std::cout << "writing collated patch points to: \"" << (dir / "patchPoints").string() << "\"\n"
+                  << "writing collated patch faces to: \"" << (dir / "patchFaces").string() << "\"\n";
+    const std::vector<double> xyz = readPointsDouble(meshDir);
+    std::string pts, fcs;
+    for (std::size_t p : coupled) {
+        const Patch& pp = mesh.patches[p];
+        std::unordered_map<label, label> local;
+        std::vector<label> order;
+        std::string faces;
+        for (label f = pp.start; f < pp.start + pp.size; ++f) {
+            const label* v = mesh.face(f);
+            const label nv = mesh.faceSize(f);
+            faces += std::to_string(nv) + "(";
+            for (label j = 0; j < nv; ++j) {
+                auto [it, added] = local.emplace(v[j], static_cast<label>(order.size()));
+                if (added) order.push_back(v[j]);
+                faces += (j ? " " : "") + std::to_string(it->second);
+            }
+            faces += ")\n";
+        }
+        const std::string header = "# Patch: " + pp.name + "\n";
+        pts += header + std::to_string(order.size()) + "\n(\n";
+        for (label q : order) {
+            const std::size_t k = 3 * static_cast<std::size_t>(q);
+            pts += "(" + num(xyz[k], prec) + " " + num(xyz[k + 1], prec) + " " + num(xyz[k + 2], prec) + ")\n";
+        }
+        pts += ")\n\n";
+        fcs += header + std::to_string(pp.size) + "\n(\n" + faces + ")\n\n";
+    }
+    io::writeFileContents((dir / "patchPoints").string(), pts, false);
+    io::writeFileContents((dir / "patchFaces").string(), fcs, false);
+    // The patch conditions go out of scope: each removes the lock file.
+    for (std::size_t p : coupled) {
+        if (!fd.patches[p].dict.getOrDefault<bool>("log", false)) continue;
+        std::cout << "externalCoupled: removing lock file\n";
+    }
+    std::error_code ec;
+    fs::remove(dir / "OpenFOAM.lock", ec);
+    std::cout << "\nEnd\n\n";
+    return 0;
+}
+
 }  // namespace
 
 int runCreateExternalCoupledPatchGeometry(const std::vector<std::string>& argv) {
@@ -71,6 +194,7 @@ int runCreateExternalCoupledPatchGeometry(const std::vector<std::string>& argv) 
     std::vector<std::string> regions;
     bool haveRegion = false;
     try {
+        if (io::foundationDialect()) return runFoundation(argv);
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
             auto value = [&]() -> std::string {

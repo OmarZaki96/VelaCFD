@@ -168,9 +168,10 @@ void appendScalarList(std::string& out, const double* v, std::size_t n, int nCom
         return;
     }
     appendLabel(out, static_cast<std::int64_t>(n));
-    // OpenFOAM writes short ASCII lists on one line: v1912 scalars only,
-    // OpenFOAM 13 and v2412 every contiguous type (vectors, tensors too).
-    const bool inlineList = n <= 10 && (nComp == 1 || foundationDialect() || esiVersion() >= 2412);
+    // OpenFOAM writes short ASCII lists of a contiguous type (scalars,
+    // vectors, tensors) on one line: UList::writeList, every release
+    // (v1912 included: "nonuniform List<vector> 3((a b c) ...)").
+    const bool inlineList = n <= 10;
     out += inlineList ? "(" : "\n(\n";
     for (std::size_t i = 0; i < n; ++i) {
         if (nComp == 1) {
@@ -259,7 +260,16 @@ void writeDictionary(std::string& out, const Dictionary& dict, int indent, const
     const std::string pad(static_cast<std::size_t>(indent), ' ');
     for (const Entry* e : dict.entries()) {
         const std::string kw = e->isPattern() ? "\"" + e->keyword() + "\"" : e->keyword();
-        if (e->isDict()) {
+        if (e->isDict() && !kw.empty() && kw[0] == kOldStyleDictMark) {
+            // OpenFOAM v1912's `os.writeKeyword(k) << dict << nl`: the
+            // keyword padded, the dictionary, then a blank line.
+            const std::string k = kw.substr(1);
+            out += pad + k;
+            out.append(static_cast<std::size_t>(std::max(1, 16 - static_cast<int>(k.size()))), ' ');
+            out += "\n" + pad + "{\n";
+            writeDictionary(out, e->dict(), indent + 4, opts);
+            out += pad + "}\n\n";
+        } else if (e->isDict()) {
             out += pad + kw + "\n" + pad + "{\n";
             writeDictionary(out, e->dict(), indent + 4, opts);
             out += pad + "}\n";

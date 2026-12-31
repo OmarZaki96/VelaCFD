@@ -155,6 +155,8 @@ public:
         hasRestartOld_ = true;
     }
     bool hasRestartOldTime() const { return hasRestartOld_; }
+    const Array<T>& restartOldTime() const { return restartOld_; }
+    const Array<T>& restartOldTimeBoundary() const { return restartOldB_; }
     // Boundary values at the old-time levels (stored with the internal ones).
     const Array<T>& oldTimeBoundary() const { return oldB_; }
     const Array<T>& oldOldTimeBoundary() const { return oldOldB_; }
@@ -181,6 +183,7 @@ public:
         // OpenFOAM 13 (Foundation): assigning ddt0 updates its time index,
         // so it advances once per time step (at its first use).
         long long evaluated = -1;
+        bool evaluatedOnce = false;  // a call has evaluated ddt0 (v2412 reuse)
         // Read from a restart's ddt0(<name>) file (OpenFOAM's DDt0Field read
         // constructor: full off-centring from the first step, ddt0 advanced
         // at its first use).
@@ -233,10 +236,25 @@ public:
     // (correctBoundaryConditions, evaluateCoupled, evaluateBoundaries).
     void holdGhostsAtOwnUntilEvaluated(const Array<label>& coupledFaces);
     bool ghostsHeldAtOwn() const { return heldAtOwn_; }
+    // The ghosts were held when the old level was stored: oldTime()'s ghost
+    // slots, not the neighbours' old cells, are the old processor values.
+    bool oldGhostsHeld() const { return oldGhostsHeld_ && oldNumbering_ == ctx_->ghostNumbering(); }
     // The processor ghosts keep their current values (the neighbours' cells
     // now) until the field's next evaluation, as OpenFOAM's processor patch
     // values do when the cells change without a boundary update.
     void holdProcessorGhostsUntilEvaluated();
+    // The processor ghosts keep the values they hold now, without taking the
+    // neighbours' cells first: the patchwise result of a field function
+    // (OpenFOAM computes a result's processor values from its operands'
+    // processor values, and evaluateLocal leaves them).
+    void holdProcessorGhostsAsComputed();
+    // The ghost slots of these coupled faces hold the given values (one per
+    // face: processor patch values read from a file) until then.
+    void holdGhostsUntilEvaluated(const Array<label>& coupledFaces, const std::vector<T>& values);
+    // The cells changed without a boundary update (OpenFOAM's
+    // fvConstraints::constrain(field)): coupled patches follow the cells,
+    // held processor ghosts and every other patch keep their values.
+    void cellsChanged();
     bool ghostsFrozen() const { return frozenSlots_.size() > 0; }
 
 private:
@@ -254,11 +272,15 @@ private:
     std::vector<label> jumpOwners_;  // owner patches of jump cyclics
     Array<label> frozenSlots_;       // freezeGhosts
     Array<T> frozenValues_;
+    long frozenNumbering_ = 0;  // FvContext::ghostNumbering() of the slots
     bool heldAtOwn_ = false;  // holdGhostsAtOwnUntilEvaluated
     void releaseHeldGhosts();
+    void holdProcessorGhosts(bool fill);
     Array<T> old_, oldOld_, oldB_, oldOldB_;
     label nOld_ = 0;
     bool freshOld_ = false;
+    bool oldGhostsHeld_ = false;
+    long oldNumbering_ = 0;  // FvContext::ghostNumbering() of the old level
     Array<T> restartOld_, restartOldB_;
     bool hasRestartOld_ = false;
     long long timeIndex_ = 0;

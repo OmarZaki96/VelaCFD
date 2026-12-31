@@ -28,6 +28,9 @@ class LduMatrix;
 
 namespace vela::fv {
 
+template <class T>
+class VolField;
+
 class JumpCyclicPatchField : public CoupledPatchField<scalar> {
 public:
     // fanPressureJump: OpenFOAM Foundation's fan, the jump a function of the
@@ -80,18 +83,30 @@ public:
     // neighbour side's interpolated jump (AMI pairs; nothing on cyclics).
     void refreshNeighbourJump() { updateNeighbourJump(); }
     bool ami() const { return ami_; }
+    // The written jump (OpenFOAM's fixedJump::write): the owner writes its
+    // current jump, the other side none (fixedJump, uniformJump, fan,
+    // porousBafflePressure on cyclics; OpenFOAM 13/14 fanPressureJump; with
+    // v2412's relax also jump0).
+    std::vector<std::pair<std::string, std::string>> stateEntries() const override;
+    std::vector<std::string> droppedEntries() const override;
+    // Each side's ghosts take their own jump (AMI pairs, prghCyclicPressure).
+    bool perSide() const { return ami_ || kind_ == Kind::prghCyclicPressure; }
     // prghCyclicPressure: the owner takes over the neighbour side's jump
     // read from its file (`jump`), once both conditions exist.
     void adoptNeighbourJump(const JumpCyclicPatchField& nbr);
 
 private:
-    // Each side's ghosts take their own jump (AMI pairs, prghCyclicPressure).
-    bool perSide() const { return ami_ || kind_ == Kind::prghCyclicPressure; }
     void updatePrghJump();
     // Per-face host values of the flux, divided by the face area (and the
     // density for a mass flux).
     std::vector<double> faceVelocity(const PatchUpdateArgs& args, bool& massFlux) const;
-    void setJump(const std::vector<double>& j);
+    void setJump(const std::vector<double>& j, bool clamp = true);
+    // OpenFOAM 13/14 fanPressureJump and v2412 with relax: the owner writes
+    // its jump (and jump0 with relax), which a restart reads back.
+    std::vector<std::pair<std::string, std::string>> relaxOrFanState() const;
+    // OpenFOAM v2412 relax (false without one): clamps and relaxes j.
+    bool relaxJump(std::vector<double>& j);
+    void updateV2412Fan(const PatchUpdateArgs& args);
     // The neighbour side's jump (AMI: interpolated from the owner's).
     void updateNeighbourJump();
 
@@ -123,6 +138,14 @@ private:
     bool uniformJump_ = false, nonDimensional_ = false;
     bool fanCurve_ = false, reverse_ = false;  // fanPressureJump
     double rpm_ = 0, dm_ = 0;
+    // OpenFOAM v2412 fan operating mode (v1912: the switches above).
+    enum class FanMode { v1912, velocity, uniformVelocity, volumeFlowRate, nonDimensional };
+    FanMode fanMode_ = FanMode::v1912;
+    std::unique_ptr<Function1<scalar>> rpmFn_, dmFn_;
+    // OpenFOAM v2412 minJump / relax (jump0, the time index it was set at).
+    double minJump_ = -1e300, relax_ = -1;
+    std::vector<double> jump0_;
+    double relaxTime_ = -1e300;  // (time-step key: the time)
 };
 
 // Vector jump cyclics: fixedJump and uniformJump on vector fields, and
@@ -170,5 +193,19 @@ private:
 // same type (OpenFOAM fails otherwise).
 template <class T>
 std::vector<label> jumpCyclicOwners(const std::vector<std::unique_ptr<PatchField<T>>>& patches, bool validate);
+
+// Explicit field relaxation of a field with jump cyclics (p.relax()). OpenFOAM
+// blends the boundary values too, and a coupled patch is then not evaluated
+// again before the values are used or written. v1912 and the Foundation
+// releases keep the blend of the two jump cyclic values; v2412 re-evaluates
+// the coupled patches of the blended field as plain cyclics (the arithmetic's
+// result has cyclic, not jump cyclic, patches), so the values are the cyclic
+// interpolation of the relaxed cells without the jump.
+//   saveJumpCyclicValues: before VolField::evaluateCoupled(), the blended
+//   values of the jump cyclic patches; restoreJumpCyclicValues puts back
+//   either those (v1912, Foundation) or, plain, the evaluated values with
+//   the jump taken out (v2412).
+std::vector<scalar> saveJumpCyclicValues(const VolField<scalar>& f);
+void restoreJumpCyclicValues(VolField<scalar>& f, const std::vector<scalar>& saved, bool plain);
 
 }  // namespace vela::fv

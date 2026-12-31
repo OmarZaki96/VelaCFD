@@ -200,6 +200,50 @@ does:
 
 `areaWrite` is refused in decomposed runs.
 
+In v2412 and later cases:
+
+- `mpirun -np N vela makeFaMesh -parallel` (`-decomposeParDict` and
+  `-fileHandler collated` accepted) builds the area mesh of a case already
+  decomposed with `decomposePar -no-finite-area` or `redistributePar
+  -decompose -no-finite-area`, collated (`processors<N>/`) or not. It
+  writes what OpenFOAM's parallel run writes: the serial area mesh in
+  `constant/finite-area/faMesh` in ASCII (faMeshReconstructor), each
+  processor's area mesh and addressing (patch edges in the processor's
+  edge order, processor patches by neighbour with their edges in the
+  lower processor's edge order), the start time's area fields decomposed,
+  and its log (mesh sizes summed over the processors, `Number of processor
+  edges`, `Wrote proc-addressing and serial mesh`, `Decomposing N area
+  fields`). v2606 writes `faceProcAddressing` there with the edge
+  addressing, and VelaCFD does the same. v2606 tutorials filmPanel0,
+  cylinder, planeTransport and sphereTransport give the same files;
+- v2606 `edgeProcAddressing` (decomposePar and makeFaMesh -parallel)
+  encodes the edge direction as face addressing does: edge + 1, negated
+  on the side of the edge's neighbour face. reconstructPar decodes it,
+  with v2606's test for older unencoded files (a 0 entry);
+- processor edges use v2412's `processorFaPatch` geometry: interpolation
+  weight `lEN/lPN` and `lPN` with the skew correction vectors, delta
+  coefficients and non-orthogonal correction vectors from the unit delta
+  (own centre to edge minus the neighbour's) in the area's tangent plane
+  (v2412 normalises the whole delta field at every edge of a patch, which
+  VelaCFD repeats);
+- sphereSurfactantFoam evaluates the processor values of `Us` before the
+  normal component is removed (v2412 `evaluateCoupled`);
+- `inletOutlet` area patch fields default to the flux `phis` in v2606.
+
+In all versions, PBiCG's transposed products take the transposed
+coupling across processor edges (the area matrix's internal coefficients,
+`lduMatrix::Tmul`'s `interfaceIntCoeffs`); they used the row's coupling
+before, which broke convergence of asymmetric equations once the
+solution reached a processor edge. Gate `finiteAreaParallel2606`
+(planeTransport and sphereTransport against stored v2606 output, must-fail
+control with Ds 1% larger).
+
+Refused in decomposed v2412+ cases: setFields on area fields and the
+surfaceCourantNumber function object (liquidFilmFoam's cylinder
+Allrun-parallel). Redistributing a decomposed area mesh to another
+processor count (filmPanel0's `redistributePar -overwrite`) is described
+under redistributePar in utilities.md.
+
 ## Function objects: areaWrite
 
 The finite-area solvers run v1912's `areaWrite` function object (any other
@@ -241,6 +285,38 @@ the area mesh as a surface:
 
 As in v1912 the function objects run after each time step's output, so a
 field such as `Cs_0` holds the previous step's values.
+
+## OpenFOAM v2412 cases
+
+A case with a v2412 banner may use v2412's layout:
+
+- area fields in `<time>/finite-area/` (read from there when the file is
+  not in `<time>/`; written there when the start time has a `finite-area/`
+  directory, volume fields such as `Cvf`, `H` and `U` stay in `<time>/`);
+- `faSchemes` and `faSolution` in `system/finite-area/`, the area mesh in
+  `constant/finite-area/faMesh`;
+- `setFields` sets area fields (`areaScalarFieldValue`,
+  `areaVectorFieldValue`, ...) in `defaultFieldValues` and, for a face
+  source (such as `clipPlaneToFace`), on the area faces of the selected
+  mesh faces, with v2412's log ("Detected finite-area mesh", "Selected
+  n/N area faces", "Skip ... for finite-volume");
+- the `surfaceCourantNumber` function object (v2412's regionFaModels):
+  0.5 deltaT sum(|phis|)/S per area face, logged each step ("Surface
+  Courant number: mean: ... max: ..."), written to
+  `postProcessing/<name>/<startTime>/surfaceCourantNumber.dat` and, at
+  write times, as the zeroGradient area field `result` (default
+  `surfaceCo`). executeControl other than every time step and writeControl
+  other than writeTime are refused, as are decomposed runs;
+- areaWrite writes under the area mesh's v2412 name `region0`
+  (`postProcessing/<name>/region0/region0.case`). v2412's own ensight
+  defaults (binary, its fieldsDict layout, no `centres` and
+  `faceAreaNormals`) are not matched yet.
+
+`tests/finiteArea/finite_area2412_validation.sh` (CI gate `finiteArea2412`)
+compares these with stored v2412 output: planeTransport's `Cs` (7e-16),
+the cylinder's setFields log and fields (identical), and 3 cylinder steps
+with surfaceCourantNumber (log, .dat and field within 1e-6, where
+liquidFilmFoam itself agrees to about 2e-8).
 
 ## Validation
 

@@ -11,7 +11,7 @@
 # OpenFOAM's septernion slerp (pow through acos) is ill-conditioned: the
 # moved points follow it operation for operation. Between outer correctors
 # the body's viscous force reads the mixture viscosity of the last alpha
-# solve. Fields and the rigidBodyMotionState are compared.
+# solve. Fields and the rigidBodyMotionState (values and layout) are compared.
 # A second case adds the waveForcing fvModel (Stokes5 waves, four forcing
 # regions, lambdaCoeff and lambdaBoundaryCoeff from the wave speed) and
 # Crank-Nicolson time stepping: the forcing scale follows the moving cell
@@ -59,6 +59,7 @@ REF="$HERE/data/of13FloatingBody"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_OF13_FLOATING_TOL:-1e-9}
 END=0.02
+DT=0.01
 END3=0.03
 NAMES="U p_rgh alpha.water phi meshPhi pointDisplacement"
 NAMES3="U p_rgh alpha.water phi meshPhi"
@@ -419,7 +420,18 @@ if [ "${MAKE_REFERENCE14:-}" = 1 ]; then
         fi
         gzip -9 -n -c "$WORK/ref-$v/$END/polyMesh/points" > "$REF/$v/movedPoints.gz"
     done
-    echo "OpenFOAM 14 references written to $REF/of14, of14sixDoF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    # The OpenFOAM 14 sixDoF body restarted after one step.
+    v=of14restart
+    rm -rf "${REF:?}/$v"; mkdir -p "$REF/$v"
+    setUp "$WORK/ref-$v" 15 of14sixDoF
+    sed -i "s/endTime $END;/endTime $DT;/; s/writeInterval 2;/writeInterval 1;/" "$WORK/ref-$v/system/controlDict"
+    (cd "$WORK/ref-$v" && blockMesh > log.blockMesh 2>&1 && subsetMesh -noFields -overwrite > log.subsetMesh 2>&1 &&
+        setFields > log.setFields 2>&1 && foamRun > log.foamRun 2>&1 &&
+        sed -i "s/endTime $DT;/endTime $END;/; s/startFrom startTime;/startFrom latestTime;/" system/controlDict &&
+        foamRun > log.restart 2>&1) || { echo "OpenFOAM failed"; tail -n 30 "$WORK/ref-$v"/log.*; exit 1; }
+    for f in $NAMES14; do gzip -9 -n -c "$WORK/ref-$v/$END/$f" > "$REF/$v/$f.gz"; done
+    gzip -9 -n -c "$WORK/ref-$v/$END/polyMesh/points" > "$REF/$v/movedPoints.gz"
+    echo "OpenFOAM 14 references written to $REF/of14, of14sixDoF, of14restart ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
 
@@ -475,6 +487,13 @@ for k in a:
     bad = d > tol * max(r, 1e-300)
     ok &= not bad
     print("  body %s: max |diff| = %.3e (max |ref| = %.3e)%s" % (k, d, r, "  FAILED" if bad else ""))
+# The layout below the header (entries, blank lines), numbers left out.
+def layout(f):
+    s = open(f).read()
+    s = s[s.index("// * *"):]
+    return re.sub(r"[-+]?[0-9][0-9.eE+-]*", "#", s)
+if layout(sys.argv[1]) != layout(sys.argv[2]):
+    print("  body state file: layout differs from OpenFOAM's  FAILED"); ok = False
 sys.exit(0 if ok else 1)
 EOF
 }
@@ -632,6 +651,37 @@ if python3 "$FIELDS" "$WORK/of14sixDoF/$END" "$r" "$TOL" $NAMES14 &&
     echo "PASS OpenFOAM 14 sixDoF body (point mover, weight moment)"
 else
     echo "FAIL OpenFOAM 14 sixDoF body (point mover, weight moment)"; fail=1
+fi
+
+# A restart: OpenFOAM 14 measures the body's point distances on the mesh of
+# the start time (the moved mesh).
+restart14() {  # dir
+    setUp "$1" 15 of14sixDoF
+    sed -i "s/endTime $END;/endTime $DT;/; s/writeInterval 2;/writeInterval 1;/" "$1/system/controlDict"
+    runVela "$1"
+    sed -i "s/endTime $DT;/endTime $END;/; s/startFrom startTime;/startFrom latestTime;/" "$1/system/controlDict"
+    grep -q "startFrom latestTime;" "$1/system/controlDict"
+    (cd "$1" && "$BUILD/vela" > log.restart 2>&1) || { tail -n 20 "$1/log.restart"; exit 1; }
+}
+r="$WORK/reference-of14restart/$END"
+rm -rf "$WORK/reference-of14restart"; mkdir -p "$r/polyMesh"
+for f in $NAMES14; do gunzip -c "$REF/of14restart/$f.gz" > "$r/$f"; done
+gunzip -c "$REF/of14restart/movedPoints.gz" > "$r/polyMesh/points"
+restart14 "$WORK/of14restart"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/of14restart/$END" "$r" "$TOL" $NAMES14 &&
+    comparePoints "$WORK/of14restart/$END/polyMesh/points" "$r/polyMesh/points"; then
+    echo "PASS OpenFOAM 14 sixDoF body restarted after one step"
+else
+    echo "FAIL OpenFOAM 14 sixDoF body restarted after one step"; fail=1
+fi
+VELA_BODY_DISTANCE_INITIAL=1 restart14 "$WORK/control-restart"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/control-restart/$END" "$r" "$TOL" $NAMES14 > "$WORK/control-restart/compare.log" 2>&1; then
+    cat "$WORK/control-restart/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see where the restart measures distances"; fail=1
+else
+    echo "PASS must-fail control (restart distances on the initial points)"
 fi
 
 r="$WORK/reference/$END"

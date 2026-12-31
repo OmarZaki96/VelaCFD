@@ -12,6 +12,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/io/case.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::solvers {
 
@@ -105,7 +106,14 @@ fv::VolField<T> makeVolField(const fv::FvContext& ctx, const io::FieldData& data
         s.dict = std::make_shared<io::Dictionary>(pd.dict);
         if (pd.hasValue && n > 0) s.value = toValues<T>(data.patchValues(i, n));
         s.gradient = patchEntry<T>(pd.dict, "gradient", n);
-        s.inletValue = patchEntry<T>(pd.dict, "inletValue", n);
+        // (entries computed on read, not written back: OpenFOAM 14's
+        // atmospheric boundary layer conditions)
+        if (const io::Dictionary* cd = data.computed.findDict(patches[i].name)) {
+            auto merged = std::make_shared<io::Dictionary>(pd.dict);
+            for (const io::Entry* e : cd->entries()) merged->set(e->keyword(), e->stream());
+            s.dict = merged;
+        }
+        s.inletValue = patchEntry<T>(*s.dict, "inletValue", n);
         if (s.inletValue.empty()) s.inletValue = patchEntry<T>(pd.dict, "outletValue", n);
         // OpenFOAM v2412's mixed conditions write a `source` entry that no
         // condition reads back (thermalBaffle1D after createBaffles).
@@ -115,7 +123,10 @@ fv::VolField<T> makeVolField(const fv::FvContext& ctx, const io::FieldData& data
         // Other conditions use these keywords with their own meaning (e.g.
         // surfaceNormalFixedValue's scalar refValue) and read them themselves.
         if (s.type == "mixed" || s.type == "exprMixed" || s.type == "externalCoupled" ||
-            s.type == "externalCoupledTemperature" || s.type == "multiphaseExternalTemperature") {
+            s.type == "externalCoupledTemperature" || s.type == "multiphaseExternalTemperature" ||
+            // A restart starts from the coefficients it wrote (v2412's
+            // relaxation blends with them).
+            (s.type == "externalWallHeatFluxTemperature" && pd.dict.found("refValue"))) {
             s.refValue = patchEntry<T>(pd.dict, "refValue", n);
             s.refGradient = patchEntry<T>(pd.dict, "refGradient", n);
             if (pd.dict.found("valueFraction")) s.valueFraction = patchEntry<scalar>(pd.dict, "valueFraction", n);
@@ -130,17 +141,20 @@ fv::VolField<T> makeVolField(const fv::FvContext& ctx, const io::FieldData& data
     // function dictionary that coupled patches ignore) starts with its own
     // cells' values and keeps them until the field's first evaluation.
     const char* hold = std::getenv("VELA_PROCESSOR_HOLD");  // "0": gate control
-    if (ctx.nGhosts() > 0 && (io::foundationDialect() || io::v2412Dialect()) && !(hold && std::string(hold) == "0")) {
+    // Holding is collective (two ghost exchanges): every process takes part
+    // when any holds, also one with no such faces (or no ghosts at all).
+    if ((io::foundationDialect() || io::v2412Dialect()) && !(hold && std::string(hold) == "0")) {
         const Couplings& cp = ctx.mesh().couplings();
         std::vector<label> faces;
-        for (std::size_t i = 0; i < patches.size(); ++i) {
+        for (std::size_t i = 0; ctx.nGhosts() > 0 && i < patches.size(); ++i) {
             const io::PatchFieldData& pd = data.patches[i];
             if (i >= cp.patchNeighbProc.size() || cp.patchNeighbProc[i] < 0 || pd.hasValue) continue;
             if (patches[i].type != "processor" && patches[i].type != "processorCyclic") continue;
             for (label k = 0; k < patches[i].size; ++k)
                 faces.push_back(ctx.mesh().coupledFace(static_cast<label>(i), k));
         }
-        if (!faces.empty()) field.holdGhostsAtOwnUntilEvaluated(Array<label>(faces));
+        if (parallel::max(faces.empty() ? scalar(0) : scalar(1)) > 0)
+            field.holdGhostsAtOwnUntilEvaluated(Array<label>(faces));
     }
     return field;
 }
@@ -155,13 +169,18 @@ std::vector<T> writtenBoundary(const fv::VolField<T>& field) {
     const auto& patches = ctx.patches();
     bool processor = false;
     for (const Patch& p : patches) processor = processor || p.type == "processor" || p.type == "processorCyclic";
-    if (!processor) return b;
+    // fillGhosts is collective (cyclicAMI halos reach other processes too):
+    // every process takes part when any has processor patches, also one that
+    // is joined to the others only through a cyclicAMI.
+    if (parallel::max(processor ? scalar(1) : scalar(0)) == 0) return b;
     std::vector<T> x = field.internalToHost();
     x.resize(static_cast<std::size_t>(ctx.nCellsWithGhosts()));
     Array<T> a;
     a.assign(x);
     ctx.fillGhosts(a.data());
     x = a.toHost();
+    // (processor values held since the field's last evaluation, see bound())
+    if (field.ghostsFrozen()) x = field.internal().toHost();
     const label nInt = ctx.nInternalFaces();
     const auto& ghostStart = ctx.mesh().couplings().patchGhostStart;
     for (std::size_t i = 0; i < patches.size(); ++i) {
@@ -204,13 +223,44 @@ void writeV2412ExternalWall(io::PatchFieldData& pd, const fv::MixedPatchField<sc
                : in.findEntry("q", false, false, false) ? "flux"
                                                         : "coefficient";
     out.setText("mode", mode);
-    for (const char* k : {"kappaMethod", "kappa", "alphaAni", "alpha", "kappaValue", "alphaValue", "Q", "q", "h", "Ta"})
-        copy(k);
+    for (const char* k : {"kappaMethod", "kappa", "alphaAni", "alpha", "kappaValue", "alphaValue"}) copy(k);
+    // Q and Ta are Function1s, q and h PatchFunction1s, written by their
+    // writeData(): a plain number is a Constant ("constant x"); a
+    // PatchFunction1's "uniform x" is a uniform ConstantField, written
+    // "constant x" too. Other forms are copied.
+    for (const char* k : {"Q", "q", "h", "Ta"}) {
+        const io::Entry* e = in.findEntry(k, false, false, false);
+        if (!e) continue;
+        if (!e->isStream()) {  // a dictionary form (coded, table file, ...)
+            copy(k);
+            continue;
+        }
+        const io::TokenList& t = e->stream();
+        const bool patchFunction = k[0] == 'q' || k[0] == 'h';
+        if (t.size() == 1 && t[0].isNumber())
+            out.setText(k, "constant " + t[0].toString());
+        else if (patchFunction && t.size() == 2 && t[0].isWord("uniform") && t[1].isNumber())
+            out.setText(k, "constant " + t[1].toString());
+        else
+            copy(k);
+    }
+    // Lists by List::writeEntry: "List<scalar> N(...)".
+    const auto list = [&](const char* key) {
+        const io::Entry* e = in.findEntry(key, false, false, false);
+        if (!e) return;
+        const std::vector<double> v = in.get<std::vector<double>>(key);
+        io::TokenList t{io::Token::makeWord("List<scalar>"), io::Token::makeLabel(static_cast<std::int64_t>(v.size()))};
+        t.push_back(io::Token::makePunct('('));
+        t.back().glued = true;
+        for (double x : v) t.push_back(io::Token::makeScalar(x));
+        t.push_back(io::Token::makePunct(')'));
+        out.set(key, t);
+    };
     if (mode == "coefficient") {
         if (number("relaxation", 1) < 1) copy("relaxation");
         if (number("emissivity", 0) > 0) copy("emissivity");
-        copy("thicknessLayers");
-        copy("kappaLayers");
+        list("thicknessLayers");
+        list("kappaLayers");
     }
     std::string qr = "none";
     if (const io::Entry* e = in.findEntry("qr", false, false, false); e && e->isStream())
@@ -239,6 +289,264 @@ void writeV2412ExternalWall(io::PatchFieldData& pd, const fv::MixedPatchField<sc
     out.setText("refGradient", text(m.refGrad().toHost()));
     out.setText("valueFraction", text(m.valueFraction().toHost()));
     pd.dict = std::move(out);
+}
+
+namespace {
+// "uniform x" or "nonuniform List<scalar> N(...)" (the writer reformats the
+// numbers at the write precision).
+std::string scalarListText(const std::vector<scalar>& v) {
+    char buf[64];
+    bool same = true;
+    for (std::size_t k = 1; k < v.size(); ++k) same = same && v[k] == v[0];
+    if (v.empty() || same) {
+        std::snprintf(buf, sizeof(buf), "%.17g", v.empty() ? 0.0 : static_cast<double>(v[0]));
+        return std::string("uniform ") + buf;
+    }
+    std::string t = "nonuniform List<scalar> " + std::to_string(v.size()) + "(";
+    for (std::size_t k = 0; k < v.size(); ++k) {
+        std::snprintf(buf, sizeof(buf), k ? " %.17g" : "%.17g", static_cast<double>(v[k]));
+        t += buf;
+    }
+    return t + ")";
+}
+
+// OpenFOAM 13/14 coupledTemperature: type, refValue, refGradient,
+// valueFraction, value, then the condition's own entries (OpenFOAM 14's
+// `h` with kappa as a dimensioned value and its layer lists typed).
+void writeCoupledTemperatureEntries(io::PatchFieldData& pd, const fv::MixedPatchField<scalar>& m) {
+    io::Dictionary own;
+    for (const io::Entry* e : pd.dict.entries()) {
+        const std::string& k = e->keyword();
+        if (k == "type" || k == "value" || k == "refValue" || k == "refGradient" || k == "valueFraction") continue;
+        if (e->isDict())
+            own.set(k, e->dict());
+        else
+            own.set(k, e->stream());
+    }
+    if (io::foundationVersion() >= 14) {
+        if (io::Dictionary* h = own.findDict("h")) {
+            if (const io::Entry* e = h->findEntry("kappa"); e && !e->isDict()) {
+                const auto& ts = e->stream();
+                int nNum = 0, nOther = 0;
+                double v = 0;
+                for (const io::Token& t : ts) {
+                    if (t.type == io::Token::Type::Scalar || t.type == io::Token::Type::Label) {
+                        ++nNum;
+                        v = t.type == io::Token::Type::Scalar ? t.scalarValue : static_cast<double>(t.labelValue);
+                    } else if (!t.isPunct(';')) {
+                        ++nOther;
+                    }
+                }
+                if (nNum == 1 && nOther == 0) {
+                    char buf[64];
+                    std::snprintf(buf, sizeof(buf), "%.17g", v);
+                    h->setText("kappa", std::string("[1 1 -3 -1 0 0 0] ") + buf);
+                }
+            }
+            for (const char* key : {"thicknessLayers", "kappaLayers"}) {
+                if (!h->found(key)) continue;
+                const std::vector<double> v = h->get<std::vector<double>>(key);
+                std::vector<scalar> sv(v.begin(), v.end());
+                std::string t = scalarListText(sv);
+                if (t.rfind("uniform ", 0) == 0 || sv.size() == 1) {
+                    char buf[64];
+                    t = "List<scalar> " + std::to_string(sv.size()) + "(";
+                    for (std::size_t k = 0; k < sv.size(); ++k) {
+                        std::snprintf(buf, sizeof(buf), k ? " %.17g" : "%.17g", static_cast<double>(sv[k]));
+                        t += buf;
+                    }
+                    t += ")";
+                } else {
+                    t = t.substr(std::string("nonuniform ").size());
+                }
+                h->setText(key, t);
+            }
+        }
+    }
+    io::Dictionary d;
+    d.setText("type", pd.type);
+    d.setText("refValue", scalarListText(m.refValue().toHost()));
+    d.setText("refGradient", scalarListText(m.refGrad().toHost()));
+    d.setText("valueFraction", scalarListText(m.valueFraction().toHost()));
+    pd.dict = std::move(d);
+    pd.trailing = std::move(own);
+}
+}  // namespace
+
+// v2412/v2606 write() of the common wall functions: type (patchType),
+// then nutWallFunction's U and the coefficients that differ from 0.09,
+// 0.41 and 9.8 and wallFunctionBlenders' blending (n with binomial) for
+// nutk/nutU; blending, lowReCorrection (if true) or beta1 (if not
+// 0.075) and the coefficients for epsilon/omega. The blending defaults are
+// those of each condition (omega binomial with n 2, nut stepwise with n 4,
+// epsilon stepwise with n 2). Other entries are left out.
+bool writeV2412WallFunction(io::PatchFieldData& pd) {
+    const bool nut = pd.type == "nutkWallFunction" || pd.type == "nutUWallFunction";
+    const bool eps = pd.type == "epsilonWallFunction", omega = pd.type == "omegaWallFunction";
+    if (!nut && !eps && !omega) return false;
+    const io::Dictionary& in = pd.dict;
+    io::Dictionary out;
+    const auto copy = [&](const char* key) {
+        const io::Entry* e = in.findEntry(key, false, false, false);
+        if (!e || e->isDict()) return false;
+        out.set(key, e->stream());
+        return true;
+    };
+    const auto differs = [&](const char* key, double deflt) {
+        const io::Entry* e = in.findEntry(key, false, false, false);
+        if (e && e->isStream() && in.get<double>(key) != deflt) out.set(key, e->stream());
+    };
+    const auto coeffs = [&] {
+        differs("Cmu", 0.09);
+        differs("kappa", 0.41);
+        differs("E", 9.8);
+    };
+    const auto blenders = [&](const char* deflt, double nDeflt) {
+        std::string b = deflt;
+        if (const io::Entry* e = in.findEntry("blending", false, false, false); e && e->isStream())
+            b = in.get<std::string>("blending");
+        out.setText("blending", b);
+        if (b == "binomial") {
+            if (!copy("n")) {
+                char buf[32];
+                std::snprintf(buf, sizeof(buf), "%g", nDeflt);
+                out.setText("n", buf);
+            }
+        }
+    };
+    copy("type");
+    copy("patchType");
+    if (nut) {
+        copy("U");
+        coeffs();
+        blenders("stepwise", 4);
+    } else if (eps) {
+        blenders("stepwise", 2);
+        if (const io::Entry* e = in.findEntry("lowReCorrection", false, false, false);
+            e && e->isStream() && in.get<bool>("lowReCorrection"))
+            out.set("lowReCorrection", e->stream());
+        coeffs();
+    } else {
+        blenders("binomial", 2);
+        differs("beta1", 0.075);
+        coeffs();
+    }
+    pd.dict = std::move(out);
+    return true;
+}
+
+// v1912/v2412/v2606 write() of conditions whose written entries differ
+// from what the case gave: alphatWallFunction's Prt (v1912 always; v2412
+// only if not 0.85), the mixing-length inlets' mixingLength, phi and k,
+// the intensity inlet's U and phi (only if not the default names), and the
+// radiation mixed conditions (greyDiffusiveRadiation, wideBand...,
+// Marshak...): their solver-set refValue, refGradient, valueFraction (and
+// v2412's source 0), then the value and T if not "T" (Trad for the
+// fixed-temperature Marshak). OpenFOAM 13/14 are not handled here.
+void writeEsiDerivedForms(io::PatchFieldData& pd, const fv::PatchField<scalar>& pf) {
+    const io::Dictionary& in = pd.dict;
+    const auto copyTo = [&](io::Dictionary& out, const char* key) {
+        const io::Entry* e = in.findEntry(key, false, false, false);
+        if (!e) return false;
+        if (e->isDict())
+            out.set(key, e->dict());
+        else
+            out.set(key, e->stream());
+        return true;
+    };
+    const auto word = [&](const char* key, const char* deflt) {
+        const io::Entry* e = in.findEntry(key, false, false, false);
+        return e && e->isStream() ? in.get<std::string>(key) : std::string(deflt);
+    };
+    const bool v2412 = io::esiVersion() >= 2412;
+    const std::string& t = pd.type;
+    if (t == "compressible::alphatWallFunction" || t == "alphatWallFunction") {
+        const io::Entry* e = in.findEntry("Prt", false, false, false);
+        const double prt = e && e->isStream() ? in.get<double>("Prt") : 0.85;
+        io::Dictionary out;
+        copyTo(out, "type");
+        copyTo(out, "patchType");
+        if (!v2412 || prt != 0.85) {
+            if (e && e->isStream())
+                out.set("Prt", e->stream());
+            else
+                out.setText("Prt", "0.85");
+        }
+        pd.dict = std::move(out);
+        return;
+    }
+    if (t == "turbulentMixingLengthFrequencyInlet" || t == "turbulentMixingLengthDissipationRateInlet") {
+        io::Dictionary out;
+        copyTo(out, "type");
+        copyTo(out, "patchType");
+        copyTo(out, "mixingLength");
+        out.setText("phi", word("phi", "phi"));
+        out.setText("k", word("k", "k"));
+        pd.dict = std::move(out);
+        return;
+    }
+    if (t == "turbulentIntensityKineticEnergyInlet") {
+        io::Dictionary out;
+        copyTo(out, "type");
+        copyTo(out, "patchType");
+        copyTo(out, "intensity");
+        if (word("U", "U") != "U") copyTo(out, "U");
+        if (word("phi", "phi") != "phi") copyTo(out, "phi");
+        pd.dict = std::move(out);
+        return;
+    }
+    // v1912 omegaWallFunction: blended (default true) and beta1 (default
+    // 0.075) before the fixedValue entries (type, value); nothing else.
+    if (t == "omegaWallFunction" && !v2412) {
+        io::Dictionary out;
+        const io::Entry* be = in.findEntry("blended", false, false, false);
+        const bool blended = be && be->isStream() ? in.get<bool>("blended") : true;
+        out.set("blended", io::TokenList{io::Token::makeLabel(blended ? 1 : 0)});
+        const io::Entry* b1 = in.findEntry("beta1", false, false, false);
+        out.set("beta1", io::TokenList{io::Token::makeScalar(b1 && b1->isStream() ? in.get<double>("beta1") : 0.075)});
+        copyTo(out, "type");
+        copyTo(out, "patchType");
+        pd.dict = std::move(out);
+        pd.typeInPlace = true;
+        return;
+    }
+    const bool grey = t == "greyDiffusiveRadiation" || t == "wideBandDiffusiveRadiation";
+    const bool marshak = t == "MarshakRadiation" || t == "MarshakRadiationFixedTemperature";
+    if (!grey && !marshak) return;
+    const auto* m = dynamic_cast<const fv::MixedPatchField<scalar>*>(&pf);
+    if (!m) return;
+    io::Dictionary out;
+    copyTo(out, "type");
+    copyTo(out, "patchType");
+    const std::size_t n = static_cast<std::size_t>(pf.size());
+    const auto vals = [&](const std::vector<scalar>& v) {
+        std::vector<double> d(v.begin(), v.end());
+        if (d.size() == 1 && n != 1) d.assign(n, d[0]);
+        return d;
+    };
+    pd.fieldEntries.clear();
+    pd.fieldEntries.emplace_back("refValue", vals(m->refValue().toHost()));
+    pd.fieldEntries.emplace_back("refGradient", vals(m->refGrad().toHost()));
+    pd.fieldEntries.emplace_back("valueFraction", vals(m->valueFraction().toHost()));
+    if (v2412) pd.fieldEntries.emplace_back("source", std::vector<double>(n, 0.0));
+    io::Dictionary after;
+    if (t == "MarshakRadiationFixedTemperature") {
+        copyTo(after, "Trad");
+    } else if (word("T", "T") != "T") {
+        copyTo(after, "T");
+    }
+    if (grey && v2412) {
+        for (const char* k : {"qRadExt", "qRadExtDir"}) {
+            const io::Entry* e = in.findEntry(k, false, false, false);
+            if (!e || !e->isStream()) continue;
+            bool zero = true;
+            for (const io::Token& tk : e->stream())
+                if (tk.isNumber() && tk.number() != 0) zero = false;
+            if (!zero) after.set(k, e->stream());
+        }
+    }
+    pd.dict = std::move(out);
+    pd.trailing = std::move(after);
 }
 
 template <class T>
@@ -289,13 +597,24 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
             if (pd.type == "externalWallHeatFluxTemperature" && io::v2412Dialect() && !io::foundationDialect())
                 if (const auto* m = dynamic_cast<const fv::MixedPatchField<scalar>*>(&pf))
                     writeV2412ExternalWall(pd, *m);
+            if (io::v2412Dialect() && !io::foundationDialect()) writeV2412WallFunction(pd);
+            if (!io::foundationDialect()) writeEsiDerivedForms(pd, pf);
+        }
+        // OpenFOAM 13/14 coupledTemperature writes its mixed coefficients
+        // and value first (mixedFvPatchField::write), then its own entries.
+        if constexpr (std::is_same_v<T, scalar>) {
+            if (pd.type == "coupledTemperature" && io::foundationDialect()) {
+                if (const auto* m = dynamic_cast<const fv::MixedPatchField<scalar>*>(&pf))
+                    writeCoupledTemperatureEntries(pd, *m);
+            }
         }
         // Gradient set by the solver (fixedFluxPressure; fixedGradient set by
         // humidityTemperatureCoupledMixed) is written back.
         if (pd.type == "fixedFluxPressure" || pd.type == "fixedGradient" ||
             pd.type == "fixedFluxExtrapolatedPressure" || pd.type == "constantAlphaContactAngle" ||
             pd.type == "timeVaryingAlphaContactAngle" || pd.type == "dynamicAlphaContactAngle" ||
-            pd.type == "freeSurfaceVelocity" || (pd.type == "contactAngle" && io::foundationDialect())) {
+            pd.type == "freeSurfaceVelocity" || (pd.type == "contactAngle" && io::foundationDialect()) ||
+            pd.type == "fixedIncidentRadiation") {
             if (const auto* m = dynamic_cast<const fv::MixedPatchField<T>*>(&pf)) {
                 const auto g = m->refGrad().toHost();
                 std::vector<double> gd;
@@ -323,6 +642,19 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
                     text += ")";
                 }
                 pd.dict.setText("gradient", text);
+                // fixedIncidentRadiation (a pyrolysis region's T): written as
+                // OpenFOAM writes it, the gradient right after the type; a
+                // restart reads it back (without it the wall temperature
+                // restarts at the cell's: pyrolysis T 1e-4 off).
+                if (pd.type == "fixedIncidentRadiation") {
+                    std::vector<std::pair<std::string, io::TokenList>> rest;
+                    for (const io::Entry* e : pd.dict.entries())
+                        if (e->isStream() && e->keyword() != "type" && e->keyword() != "gradient" &&
+                            e->keyword() != "value")
+                            rest.emplace_back(e->keyword(), e->stream());
+                    for (const auto& [k, t] : rest) pd.dict.remove(k);
+                    for (auto& [k, t] : rest) pd.dict.set(k, std::move(t));
+                }
             }
         }
     }
@@ -449,7 +781,13 @@ io::FieldData surfaceFieldData(const fv::FvContext& ctx, const std::string& name
 }
 
 io::FieldData toFieldData(const fv::surfaceScalarField& phi, const io::DimensionSet& dims) {
-    return surfaceFieldData<scalar>(phi.context(), phi.name(), phi.toHost(), dims);
+    io::FieldData out = surfaceFieldData<scalar>(phi.context(), phi.name(), phi.toHost(), dims);
+    // OpenFOAM v1912/v2412 mark face fluxes (the fields made from the face
+    // area vectors: phi, meshPhi, alphaPhi, phiHbyA, ...) "oriented" and
+    // write the mark after the dimensions; OpenFOAM 13 has no such mark.
+    // (Interpolated, unoriented face fields take it off.)
+    if (!io::foundationDialect()) out.extra.setText("oriented", "oriented");
+    return out;
 }
 
 io::FieldData toFieldData(const fv::FvContext& ctx, const std::string& name, const Array<Vec3>& faceValues,
@@ -467,6 +805,29 @@ void markAllUsed(const io::Dictionary& d) {
     }
 }
 }  // namespace
+
+template <class T>
+void holdReadProcessorValues(fv::VolField<T>& f, const io::FieldData& data) {
+    // Collective (a ghost exchange): decided alike on every process, also
+    // one without coupled faces that have values.
+    if (!dist::active() || io::v2412Dialect() || parallel::max(f.ghostsHeldAtOwn() ? scalar(1) : scalar(0)) > 0)
+        return;
+    if (const char* e = std::getenv("VELA_PROCESSOR_V1912"); e && std::string(e) == "0") return;
+    const FvMesh& fm = f.context().mesh();
+    const Couplings& cp = fm.couplings();
+    std::vector<label> faces;
+    std::vector<T> values;
+    for (std::size_t p = 0; p < cp.patchNeighbProc.size() && p < data.patches.size(); ++p) {
+        if (cp.patchNeighbProc[p] < 0 || !data.patches[p].hasValue) continue;
+        const label n = f.context().patches()[p].size;
+        const std::vector<T> v = toValues<T>(data.patchValues(p, static_cast<std::size_t>(n)));
+        for (label i = 0; i < n; ++i) {
+            faces.push_back(fm.coupledFace(static_cast<label>(p), i));
+            values.push_back(v[static_cast<std::size_t>(i)]);
+        }
+    }
+    if (parallel::max(faces.empty() ? scalar(0) : scalar(1)) > 0) f.holdGhostsUntilEvaluated(Array<label>(faces), values);
+}
 
 template <class T>
 fv::VolField<T> makeOldTimeField(const fv::FvContext& ctx, const io::FieldData& data0) {
@@ -487,6 +848,7 @@ fv::VolField<T> makeOldTimeField(const fv::FvContext& ctx, const io::FieldData& 
     }
     f0.boundary().assign(b);
     f0.updateGhosts();
+    holdReadProcessorValues(f0, data0);
     return f0;
 }
 
@@ -500,25 +862,37 @@ void seedOldTime(fv::VolField<T>& field, const io::FieldData& data0) {
 
 template <class T>
 io::FieldData toOldTimeFieldData(const fv::VolField<T>& field, const io::FieldData& written) {
+    return toOldTimeFieldData(field, written, field.oldTime(), field.oldTimeBoundary());
+}
+
+template <class T>
+io::FieldData toOldTimeFieldData(const fv::VolField<T>& field, const io::FieldData& written,
+                                 const Array<T>& oldInternal, const Array<T>& oldBoundary) {
     const fv::FvContext& ctx = field.context();
     io::FieldData out = written;
     out.name = field.name() + "_0";
     out.internalUniform = false;
     out.internal.clear();
-    std::vector<T> x = field.oldTime().toHost();
+    std::vector<T> x = oldInternal.toHost();
     x.resize(static_cast<std::size_t>(ctx.nCells()));
     for (const T& v : x) appendDoubles(out.internal, v);
-    std::vector<T> b = field.oldTimeBoundary().toHost();
+    std::vector<T> b = oldBoundary.toHost();
     const auto& patches = ctx.patches();
     bool processor = false;
     for (const Patch& p : patches) processor = processor || p.type == "processor" || p.type == "processorCyclic";
     if (processor) {
         // Processor faces carry the neighbour's old value (writtenBoundary).
-        x.resize(static_cast<std::size_t>(ctx.nCellsWithGhosts()));
-        Array<T> a;
-        a.assign(x);
-        ctx.fillGhosts(a.data());
-        x = a.toHost();
+        // Held ones are those of the old level itself.
+        const bool held = field.oldGhostsHeld() && oldInternal.size() >= ctx.nCellsWithGhosts();
+        if (held) {
+            x = oldInternal.toHost();
+        } else {
+            x.resize(static_cast<std::size_t>(ctx.nCellsWithGhosts()));
+            Array<T> a;
+            a.assign(x);
+            ctx.fillGhosts(a.data());
+            x = a.toHost();
+        }
         const auto& ghostStart = ctx.mesh().couplings().patchGhostStart;
         const label nInt0 = ctx.nInternalFaces();
         for (std::size_t i = 0; i < patches.size(); ++i) {
@@ -612,10 +986,14 @@ template void readCellFieldValues<SymmTensor>(const fv::FvContext&, const io::Fi
 template fv::VolField<scalar> makeVolField<scalar>(const fv::FvContext&, const io::FieldData&);
 template fv::VolField<scalar> makeOldTimeField<scalar>(const fv::FvContext&, const io::FieldData&);
 template fv::VolField<Vec3> makeOldTimeField<Vec3>(const fv::FvContext&, const io::FieldData&);
+template void holdReadProcessorValues<scalar>(fv::VolField<scalar>&, const io::FieldData&);
+template void holdReadProcessorValues<Vec3>(fv::VolField<Vec3>&, const io::FieldData&);
 template void seedOldTime<scalar>(fv::VolField<scalar>&, const io::FieldData&);
 template void seedOldTime<Vec3>(fv::VolField<Vec3>&, const io::FieldData&);
 template io::FieldData toOldTimeFieldData<scalar>(const fv::VolField<scalar>&, const io::FieldData&);
 template io::FieldData toOldTimeFieldData<Vec3>(const fv::VolField<Vec3>&, const io::FieldData&);
+template io::FieldData toOldTimeFieldData<scalar>(const fv::VolField<scalar>&, const io::FieldData&,
+                                                  const Array<scalar>&, const Array<scalar>&);
 template fv::VolField<Vec3> makeVolField<Vec3>(const fv::FvContext&, const io::FieldData&);
 template io::FieldData toFieldData<scalar>(const fv::VolField<scalar>&, const io::FieldData&);
 template io::FieldData toFieldData<Vec3>(const fv::VolField<Vec3>&, const io::FieldData&);

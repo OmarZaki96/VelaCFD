@@ -454,24 +454,24 @@ void FaMesh::calcGeometry() {
     for (std::size_t e = ni; e < ne; ++e) {
         const P3 eN = Le[e] / magLe[e];
         const P3 delta = eN * dot(eN, Ce[e] - Cf[static_cast<std::size_t>(owner[e])]);
-        if (coupled(e) && io::v2412Dialect()) {
+        if (coupled(e) && v2412) {
             // v2412 processorFaPatch::makeLPN/makeWeights/makeDeltaCoeffs:
-            // skew-corrected lengths to the neighbour's face centre, the
-            // delta (Ce - Cf) - (nbrCe - nbrCf).
+            // the skew-corrected distances to the neighbour's centre, and
+            // the unit delta (own centre-to-edge minus the neighbour's) in
+            // the area's tangent plane.
             const P3 sv = skewVec(e);
-            const double lPE = mag(Ce[e] - sv - Cf[static_cast<std::size_t>(owner[e])]);
             const double lEN = mag(nbrCf[e] - Ce[e] + sv);
-            double PN = lPE + lEN;
-            if (std::abs(PN) < kSmall) PN = kSmall;
-            if (std::abs(PN) > kSmall) weights[e] = lEN / PN;
-            procLPN[e] = PN;
+            double pn = mag(Ce[e] - sv - Cf[static_cast<std::size_t>(owner[e])]) + lEN;
+            if (std::abs(pn) < kSmall) pn = kSmall;
+            procLPN[e] = pn;
+            weights[e] = std::abs(pn) > kSmall ? lEN / pn : 1.0;
             P3 edgeNormal = normalised(cross(Le[e], vec(e)));
             P3 unitDelta = (Ce[e] - Cf[static_cast<std::size_t>(owner[e])]) - (nbrCe[e] - nbrCf[e]);
             unitDelta -= edgeNormal * dot(edgeNormal, unitDelta);
             unitDelta = normalised(unitDelta);
             edgeNormal = normalised(Le[e]);
-            const double alpha = PN * dot(edgeNormal, unitDelta);
-            deltaCoeffs[e] = std::abs(alpha) > kSmall ? 1.0 / std::max(alpha, 0.05 * PN) : kSmall;
+            const double alpha = pn * dot(edgeNormal, unitDelta);
+            deltaCoeffs[e] = std::abs(alpha) > kSmall ? 1.0 / std::max(alpha, 0.05 * pn) : kSmall;
             continue;
         }
         if (coupled(e)) {
@@ -486,7 +486,7 @@ void FaMesh::calcGeometry() {
         deltaCoeffs[e] = 1.0 / dot(eN, delta);
     }
 
-    // Non-orthogonal correction vectors (dropped when the largest
+    // Non-orthogonal correction vectors (v1912 drops them when the largest
     // non-orthogonality is below 0.1 degree).
     {
         std::vector<P3> cv(ne, P3{0, 0, 0});
@@ -504,31 +504,33 @@ void FaMesh::calcGeometry() {
             const double a = std::asin(sinAlpha) * 180.0 / M_PI;
             if (e == 0 || a > nonOrth) nonOrth = a;
         }
-        // The coefficient is reduced over the processors (v1912: corrVecs
-        // stay zero on processor edges, as on every boundary edge).
-        if (io::v2412Dialect() && hasProc_) {
-            // v2412 processorFaPatch::makeCorrectionVectors (non-zero on
-            // processor edges too). v2412 keeps the vectors on any mesh; on
-            // a near-orthogonal one (below 0.1 degree everywhere) they are
-            // round-off and dropped, as for serial runs.
-            for (std::size_t e = ni; e < ne; ++e) {
-                if (!coupled(e)) continue;
-                P3 edgeNormal = normalised(cross(Le[e], vec(e)));
-                P3 unitDelta = (Ce[e] - Cf[static_cast<std::size_t>(owner[e])]) - (nbrCe[e] - nbrCf[e]);
-                unitDelta -= edgeNormal * dot(edgeNormal, unitDelta);
-                unitDelta = normalised(unitDelta);
-                edgeNormal = normalised(Le[e]);
-                const double alpha = dot(unitDelta, edgeNormal);
-                const double dc = std::abs(alpha) > kSmall ? 1.0 / alpha : kSmall;
-                cv[e] = edgeNormal - dc * unitDelta;
-                double sinAlpha = dc * mag(cv[e]);
-                sinAlpha = std::max(-1.0, std::min(sinAlpha, 1.0));
-                const double a = std::asin(sinAlpha) * 180.0 / M_PI;
-                if (a > nonOrth) nonOrth = a;
+        // The coefficient is reduced over the processors (corrVecs stay zero
+        // on processor edges in v1912, as on every boundary edge).
+        nonOrth = reduceMax(nonOrth);
+        if (v2412 && hasProc_) {
+            // v2412 processorFaPatch::makeCorrectionVectors, per patch: its
+            // loop normalises the whole unit-delta field at every edge, so
+            // edge i's delta is normalised i times before its tangent-plane
+            // projection (the last normalise is the one it keeps).
+            for (const FaPatch& p : patches) {
+                if (!p.processor()) continue;
+                for (label i = 0; i < p.size(); ++i) {
+                    const std::size_t e = static_cast<std::size_t>(p.start + i);
+                    P3 unitDelta = (Ce[e] - Cf[static_cast<std::size_t>(owner[e])]) - (nbrCe[e] - nbrCf[e]);
+                    for (label k = 0; k < i; ++k) unitDelta = normalised(unitDelta);
+                    P3 edgeNormal = normalised(cross(Le[e], vec(e)));
+                    unitDelta -= edgeNormal * dot(edgeNormal, unitDelta);
+                    unitDelta = normalised(unitDelta);
+                    edgeNormal = normalised(Le[e]);
+                    const double alpha = dot(unitDelta, edgeNormal);
+                    const double dc = std::abs(alpha) > kSmall ? 1.0 / alpha : kSmall;
+                    cv[e] = edgeNormal - dc * unitDelta;
+                }
             }
         }
-        nonOrth = reduceMax(nonOrth);
-        if ((ni > 0 || parallel::active()) && !(nonOrth < 0.1)) corrVecs = std::move(cv);
+        // v2412 (edgeInterpolation::orthogonal) never calls a mesh
+        // orthogonal: the correction is applied however small it is.
+        if ((ni > 0 || parallel::active()) && (io::v2412Dialect() || !(nonOrth < 0.1))) corrVecs = std::move(cv);
     }
 
     transforms.assign(ne, {identity(), identity(), identity()});
@@ -639,11 +641,15 @@ void writeFaMeshFiles(const std::string& faMeshDir, const std::vector<label>& fa
 std::string caseRoot(const std::string& dataDir) {
     const std::filesystem::path d(dataDir);
     const std::string b = d.filename().string();
-    if (parallel::active() && b.rfind("processor", 0) == 0) return d.parent_path().string();
+    if (parallel::active() && b.rfind("processor", 0) == 0) {
+        // (collated files: the staging copy <case>/.velaCollated/processor<N>)
+        const std::filesystem::path up = d.parent_path();
+        return up.filename() == ".velaCollated" ? up.parent_path().string() : up.string();
+    }
     return dataDir;
 }
 
-FaMesh FaMesh::read(const std::string& caseDir, bool emptyEdges) {
+FaMesh FaMesh::read(const std::string& caseDir, bool emptyEdges, const std::string& area) {
     const std::string polyDir = io::polyMeshDir(caseDir);
     io::MeshExtras extras;
     const PolyMesh mesh = io::readPolyMesh(polyDir, &extras, false);
@@ -673,7 +679,9 @@ FaMesh FaMesh::read(const std::string& caseDir, bool emptyEdges) {
     // v2412's layout: constant/finite-area/faMesh (chosen by the files
     // present, as a case of the system/finite-area layout has no banner
     // to tell; constant/faMesh wins when both exist with v1912 banners).
-    {
+    if (!area.empty() && area != "region0") {
+        faDir = fs::path(caseDir) / "constant" / "finite-area" / area / "faMesh";
+    } else {
         const fs::path v2412Dir = fs::path(caseDir) / "constant" / "finite-area" / "faMesh";
         if (fs::exists(v2412Dir / "faceLabels") && (io::esiVersion() >= 2412 || !fs::exists(faDir / "faceLabels")))
             faDir = v2412Dir;

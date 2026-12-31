@@ -26,8 +26,15 @@ struct LoopStatus {
 struct Convergence {
     scalar tolerance = 0, relTol = 0;
     label maxIter = 0, minIter = 0;
+    // PBiCGStab half-step exit: 1 to count the tested iteration against
+    // minIter (SolverControls::halfStepCountsIteration), else 0.
+    label halfStep = 1;
     explicit Convergence(const SolverControls& c)
-        : tolerance(c.tolerance), relTol(c.relTol), maxIter(c.maxIter), minIter(c.minIter) {}
+        : tolerance(c.tolerance),
+          relTol(c.relTol),
+          maxIter(c.maxIter),
+          minIter(c.minIter),
+          halfStep(c.halfStepCountsIteration ? 1 : 0) {}
 
     // SolverPerformance::checkConvergence
     VELA_HD bool converged(scalar final, scalar initial) const {

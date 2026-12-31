@@ -10,6 +10,7 @@
 #include <limits>
 #include <map>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -218,15 +219,59 @@ namespace {
 
 WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls,
                                const Couplings* couplings, bool withNormals, const std::vector<scalar>* wallData,
-                               scalar yPlusCutOff, const std::vector<char>* skipWallFaces, const Vec3* direction);
+                               scalar yPlusCutOff, const std::vector<char>* skipWallFaces, const Vec3* direction,
+                               const ExtraWallSeeds* extraSeeds);
 
 }  // namespace
 
+namespace {
+struct MotionWallDist {
+    const void* owner;
+    std::vector<std::string> patches;
+};
+std::unordered_map<const FvMesh*, MotionWallDist>& motionWallDists() {
+    static thread_local std::unordered_map<const FvMesh*, MotionWallDist> m;
+    return m;
+}
+}  // namespace
+
+void setMotionWallDistPatches(const FvMesh* mesh, const void* owner, const std::vector<std::string>* patches) {
+    auto& m = motionWallDists();
+    const auto it = m.find(mesh);
+    if (!patches) {
+        if (it != m.end() && it->second.owner == owner) m.erase(it);
+        return;
+    }
+    // The first user makes the object (a second motion solver on the same
+    // mesh finds it).
+    if (it == m.end()) m.emplace(mesh, MotionWallDist{owner, *patches});
+}
+
+const std::vector<std::string>* motionWallDistPatches(const FvMesh* mesh) {
+    if (io::foundationDialect() || io::foundationLegacy()) return nullptr;
+    const auto& m = motionWallDists();
+    const auto it = m.find(mesh);
+    return it == m.end() ? nullptr : &it->second.patches;
+}
+
+bool wallDistUpdateDue(const io::Dictionary* dict, long long timeIndex) {
+    if (io::foundationDialect() || io::foundationLegacy()) return true;
+    const long long n = dict ? dict->getOrDefault<label>("updateInterval", 1) : 1;
+    if (io::v2412Dialect() ? n <= 0 : n == 0) return false;
+    return timeIndex % n == 0;
+}
+
+bool wallDistMoveDue(const ModelContext& mc) {
+    const char* d = motionWallDistPatches(&mc.U.context().mesh()) ? "patchDist" : "wallDist";
+    return wallDistUpdateDue(mc.schemes.dict().findDict(d), mc.services.timeIndex());
+}
+
 WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls,
                                   const Couplings* couplings, bool withNormals, const std::vector<scalar>* wallData,
-                                  scalar yPlusCutOff, const std::vector<char>* skipWallFaces, const Vec3* direction) {
+                                  scalar yPlusCutOff, const std::vector<char>* skipWallFaces, const Vec3* direction,
+                                  const ExtraWallSeeds* extraSeeds) {
     WallDistance d = meshWaveDistances(mesh, geom, correctWalls, couplings, withNormals, wallData, yPlusCutOff,
-                                       skipWallFaces, direction);
+                                       skipWallFaces, direction, extraSeeds);
     // OpenFOAM v2412 ends meshWave::correct with y.correctBoundaryConditions()
     // (and n's): the patches that are not walls are zeroGradient (symmetry
     // and wedge give the same for y), so they take their cells' distance
@@ -253,7 +298,8 @@ namespace {
 
 WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls,
                                const Couplings* couplings, bool withNormals, const std::vector<scalar>* wallData,
-                               scalar yPlusCutOff, const std::vector<char>* skipWallFaces, const Vec3* direction) {
+                               scalar yPlusCutOff, const std::vector<char>* skipWallFaces, const Vec3* direction,
+                               const ExtraWallSeeds* extraSeeds) {
     const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
     const auto& C = geom.cellCentres;
     std::vector<Vec3> Cf(geom.faceCentres.begin(), geom.faceCentres.begin() + nF);
@@ -269,7 +315,7 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
         std::vector<std::pair<label, label>> keys;
         for (label g = 0; g < couplings->nGhosts; ++g) {
             const std::size_t gi = static_cast<std::size_t>(g);
-            if (!couplings->ghostOwnGeometry[gi] ||
+            if (gi >= couplings->ghostOwnGeometry.size() || !couplings->ghostOwnGeometry[gi] ||
                 (!couplings->ghostPlaceholder.empty() && couplings->ghostPlaceholder[gi]))
                 continue;
             if (couplings->donorOffsets[gi + 1] - couplings->donorOffsets[gi] != 1) continue;
@@ -289,7 +335,14 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
     }
     const label nX = static_cast<label>(xOwner.size());
     const label nT = nF + nX;
-    const auto ownerOf = [&](label f) { return f < nF ? mesh.owner[f] : xOwner[static_cast<std::size_t>(f - nF)]; };
+    // Extra wall seeds are faces nT.. (owned by their poly face's cell; only
+    // ever changed faces of the first sweep, in no cell's face list).
+    const label nE = extraSeeds ? static_cast<label>(extraSeeds->face.size()) : 0;
+    const auto ownerOf = [&](label f) {
+        return f < nF   ? mesh.owner[f]
+               : f < nT ? xOwner[static_cast<std::size_t>(f - nF)]
+                        : mesh.owner[extraSeeds->face[static_cast<std::size_t>(f - nT)]];
+    };
 
     // Faces of each cell in OpenFOAM primitiveMesh::cells() order: the faces
     // it owns, then those it neighbours, each in face order (stitched faces
@@ -306,8 +359,8 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
     }
 
     // FaceCellWave of wallPoint from the centres of the wall faces.
-    std::vector<WallPoint> faceInfo(static_cast<std::size_t>(nT)), cellInfo(static_cast<std::size_t>(nC));
-    std::vector<char> faceChanged(static_cast<std::size_t>(nT), 0), cellChanged(static_cast<std::size_t>(nC), 0);
+    std::vector<WallPoint> faceInfo(static_cast<std::size_t>(nT + nE)), cellInfo(static_cast<std::size_t>(nC));
+    std::vector<char> faceChanged(static_cast<std::size_t>(nT + nE), 0), cellChanged(static_cast<std::size_t>(nC), 0);
     std::vector<label> changedFaces, changedCells;
     std::vector<label> wallPatches;
     // OpenFOAM v2412 cyclicACMI area fractions: a face with at most half of
@@ -335,6 +388,16 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
             faceChanged[f] = 1;
             changedFaces.push_back(f);
         }
+    }
+    for (label x = 0; x < nE; ++x) {
+        const std::size_t i = static_cast<std::size_t>(x), f = static_cast<std::size_t>(nT + x);
+        const label pf = extraSeeds->face[i];
+        faceInfo[f].origin = extraSeeds->centre[i];
+        faceInfo[f].distSqr = 0;
+        faceInfo[f].normal = extraSeeds->area[i] / mag(extraSeeds->area[i]);
+        if (wallData) faceInfo[f].data = (*wallData)[pf - nIn];
+        faceChanged[f] = 1;
+        changedFaces.push_back(nT + x);
     }
     // Cyclic patches: partner patch and forward transform of each coupled
     // patch (FaceCellWave::handleCyclicPatches).
@@ -369,7 +432,7 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
         if (nX > 0) {
             std::vector<std::pair<label, WallPoint>> sent;
             for (label f : changedFaces) {
-                if (f < nF) continue;
+                if (f < nF || f >= nT) continue;
                 const label to = xPartner[static_cast<std::size_t>(f - nF)];
                 if (to < 0) continue;
                 WallPoint w = faceInfo[f];
@@ -788,6 +851,10 @@ void EddyViscosity::meshMoved() {
     if (wall_.faceWeight.size() > 0) updateAcmiWallWeights(wall_, polyMesh_);
 }
 
+namespace {
+bool mappedWallFunctions(const WallData& w, const FvMesh& fvMesh);
+}  // namespace
+
 void EddyViscosity::updateNearWallDistance() {
     if (!nearWallStale_) return;
     nearWallStale_ = false;
@@ -829,7 +896,10 @@ void EddyViscosity::updateNearWallDistance() {
     if (wall_.faceWeight.size() > 0) updateAcmiWallWeights(wall_, polyMesh_);
     // OpenFOAM 13 non-conformal couples: the wall cells' stitched wall area
     // fractions of the new stitch.
-    if (wall_.of13 && !wall_.cellFraction.empty())
+    // (Also where no wall cell had stitched wall faces yet: a processor's
+    // part of a couple between regions can gain its first faces with the
+    // move; the distances then cover the new stitch's wall faces too.)
+    if (wall_.of13 && (!wall_.cellFraction.empty() || mappedWallFunctions(wall_, fm)))
         setFoundationWallFractions(wall_, polyMesh_, U_.context().mesh(), false);
 }
 
@@ -1027,7 +1097,8 @@ void updateAcmiWallWeights(WallData& w, const PolyMesh& mesh) {
 
 void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, label nCorrections, WallDistance& d,
                                    const Couplings* ncc, const std::vector<char>* skipWallFaces,
-                                   const std::vector<scalar>* wallData, scalar yPlusCutOff) {
+                                   const std::vector<scalar>* wallData, scalar yPlusCutOff,
+                                   const ExtraWallSeeds* extraSeeds) {
     if (nCorrections <= 0) return;
     const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
     const auto& C = geom.cellCentres;
@@ -1045,7 +1116,11 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
         std::vector<std::pair<label, label>> keys;
         for (label g = 0; g < ncc->nGhosts; ++g) {
             const std::size_t gi = static_cast<std::size_t>(g);
-            if (!ncc->ghostOwnGeometry[gi] || (!ncc->ghostPlaceholder.empty() && ncc->ghostPlaceholder[gi])) continue;
+            // (The ghosts after the stitched ones, such as other processors'
+            // cells of a split couple, have no entry.)
+            if (gi >= ncc->ghostOwnGeometry.size() || !ncc->ghostOwnGeometry[gi] ||
+                (!ncc->ghostPlaceholder.empty() && ncc->ghostPlaceholder[gi]))
+                continue;
             if (ncc->donorOffsets[gi + 1] - ncc->donorOffsets[gi] != 1) continue;
             const label df =
                 ncc->donorFaces.empty() ? label(-1) : ncc->donorFaces[static_cast<std::size_t>(ncc->donorOffsets[gi])];
@@ -1087,8 +1162,16 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
     std::vector<Info> faceInfo(static_cast<std::size_t>(nT)), cellInfo(static_cast<std::size_t>(nC));
     std::vector<char> faceChanged(static_cast<std::size_t>(nT), 0), cellChanged(static_cast<std::size_t>(nC), 0);
     std::vector<label> changedFaces, changedCells;
+    // The wall polygons fan about their own (poly) centre.
+    std::vector<Vec3> fanCf;
+    if (extraSeeds && !extraSeeds->changedFace.empty()) {
+        fanCf.assign(Cf.begin(), Cf.begin() + nF);
+        for (std::size_t i = 0; i < extraSeeds->changedFace.size(); ++i)
+            fanCf[static_cast<std::size_t>(extraSeeds->changedFace[i])] = extraSeeds->polyCentre[i];
+    }
+    const std::vector<Vec3>& fanC = fanCf.empty() ? Cf : fanCf;
     auto update = [&](Info& x, const Vec3& pt, const Info& w) {
-        const scalar dd = faceDistance(mesh, w.wall, Cf[w.wall], pt);
+        const scalar dd = faceDistance(mesh, w.wall, fanC[w.wall], pt);
         const scalar dist2 = dd * dd;
         if (x.valid()) {
             const scalar diff = x.distSqr - dist2;
@@ -1111,6 +1194,15 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
             changedFaces.push_back(f);
         }
     }
+    // Extra seeds: a wall polygon seeded again changes nothing; a skipped
+    // one enters at its first piece.
+    if (extraSeeds)
+        for (label f : extraSeeds->face) {
+            if (faceChanged[static_cast<std::size_t>(f)]) continue;
+            faceInfo[f] = {f, 0};
+            faceChanged[f] = 1;
+            changedFaces.push_back(f);
+        }
     auto faceToCell = [&]() {
         for (label f : changedFaces) {
             const Info info = faceInfo[f];

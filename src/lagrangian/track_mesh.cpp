@@ -430,6 +430,22 @@ void TrackMesh::setAmiReceive(const std::vector<label>& receive) {
     if (!receive.empty()) amiReceive_.assign(receive);
 }
 
+void TrackMesh::setAmiCandidates(const std::vector<label>& offsets, const std::vector<label>& faces,
+                                 const std::vector<label>& owner, const std::vector<scalar>& fraction) {
+    amiFractionHost_ = fraction;
+    amiFraction_ = Array<scalar>(static_cast<label>(fraction.size()));
+    if (!fraction.empty()) amiFraction_.assign(fraction);
+    amiCandOffsetsHost_ = offsets;
+    amiCandFacesHost_ = faces;
+    amiOwnerHost_ = owner;
+    amiCandOffsets_ = Array<label>(static_cast<label>(offsets.size()));
+    amiCandFaces_ = Array<label>(static_cast<label>(faces.size()));
+    amiOwner_ = Array<label>(static_cast<label>(owner.size()));
+    if (!offsets.empty()) amiCandOffsets_.assign(offsets);
+    if (!faces.empty()) amiCandFaces_.assign(faces);
+    if (!owner.empty()) amiOwner_.assign(owner);
+}
+
 void TrackMesh::setNonConformalRays(const NonConformalRays& r) {
     nccHost_ = r;
     auto up = [](auto& dev, const auto& host) {
@@ -468,6 +484,12 @@ TrackMeshView TrackMesh::view() const {
         v.cellCentresNew = ccNew_.data();
     }
     if (!amiReceiveHost_.empty()) v.amiReceive = amiReceive_.data();
+    if (!amiCandOffsetsHost_.empty()) {
+        v.amiCandOffsets = amiCandOffsets_.data();
+        v.amiCandFaces = amiCandFaces_.data();
+        v.amiOwner = amiOwner_.data();
+        v.amiFraction = amiFraction_.data();
+    }
     if (!nccHost_.offsets.empty()) {
         v.nccOffsets = nccOffsets_.data();
         v.nccTargets = nccTargets_.data();
@@ -505,6 +527,12 @@ TrackMeshView TrackMesh::hostView() const {
         v.cellCentresNew = ccNewHost_.data();
     }
     if (!amiReceiveHost_.empty()) v.amiReceive = amiReceiveHost_.data();
+    if (!amiCandOffsetsHost_.empty()) {
+        v.amiCandOffsets = amiCandOffsetsHost_.data();
+        v.amiCandFaces = amiCandFacesHost_.data();
+        v.amiOwner = amiOwnerHost_.data();
+        v.amiFraction = amiFractionHost_.data();
+    }
     if (!nccHost_.offsets.empty()) {
         v.nccOffsets = nccHost_.offsets.data();
         v.nccTargets = nccHost_.targets.data();

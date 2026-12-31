@@ -26,6 +26,12 @@
 # fields and rebuilds rhoUf from rho*U, as OpenFOAM 13 does. Must-fail
 # control: cone wall 320 K -> 321 K.
 #
+# Case "fluidNoCorrectPhi": the fluid case with correctPhi no. OpenFOAM 13
+# still corrects the flux after a swap (motionCorrector: correctPhi ||
+# topoChanged()) and keeps divrhoU when the mesh has a topology changer;
+# compared after the first swap (1e-9). Must-fail control: the same run
+# against the correctPhi yes reference (OpenFOAM 13 differs by 0.9 K).
+#
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference
 # (OpenFOAM 13 runs on VelaCFD's blockMesh output).
 #
@@ -230,6 +236,11 @@ PYEOF
 }
 
 FLUID_T=0.0015
+
+noCorrectPhi() {  # dir
+    sed -i 's/PIMPLE { correctPhi yes;/PIMPLE { correctPhi no;/' "$1/system/fvSolution"
+    grep -q "correctPhi no;" "$1/system/fvSolution" || { echo "correctPhi no not set"; exit 1; }
+}
 FLUID_FIELDS="U p T rho"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
@@ -248,6 +259,15 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     (cd "$WORK/reffluid" && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (fluid)"; exit 1; }
     mkdir -p "$REF/fluid/$FLUID_T"
     for f in $FLUID_FIELDS; do gzip -9 -n -c "$WORK/reffluid/$FLUID_T/$f" > "$REF/fluid/$FLUID_T/$f.gz"; done
+    setUp "$WORK/reffluidNoCorrectPhi" cycle
+    toFluid "$WORK/reffluidNoCorrectPhi"
+    noCorrectPhi "$WORK/reffluidNoCorrectPhi"
+    prepare "$WORK/reffluidNoCorrectPhi"
+    (cd "$WORK/reffluidNoCorrectPhi" && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (correctPhi no)"; exit 1; }
+    mkdir -p "$REF/fluidNoCorrectPhi/$FLUID_T"
+    for f in $FLUID_FIELDS; do
+        gzip -9 -n -c "$WORK/reffluidNoCorrectPhi/$FLUID_T/$f" > "$REF/fluidNoCorrectPhi/$FLUID_T/$f.gz"
+    done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -315,6 +335,33 @@ if python3 "$COMPARE" "$WORK/fluidControl/$FLUID_T" "$WORK/reference/fluid/$FLUI
     echo "must-fail control PASSED: the fluid comparison cannot see the wall temperature"; fail=1
 else
     echo "PASS must-fail control (fluid, wall 320 K -> 321 K)"
+fi
+
+mkdir -p "$WORK/reference/fluidNoCorrectPhi/$FLUID_T"
+for f in $FLUID_FIELDS; do
+    gunzip -c "$REF/fluidNoCorrectPhi/$FLUID_T/$f.gz" > "$WORK/reference/fluidNoCorrectPhi/$FLUID_T/$f"
+done
+setUp "$WORK/fluidNoCorrectPhi" cycle
+toFluid "$WORK/fluidNoCorrectPhi"
+noCorrectPhi "$WORK/fluidNoCorrectPhi"
+prepare "$WORK/fluidNoCorrectPhi"
+sed -i "s/^endTime .*/endTime $FLUID_T;/" "$WORK/fluidNoCorrectPhi/system/controlDict"
+(cd "$WORK/fluidNoCorrectPhi" && "$BUILD/vela" -strict > log.vela 2>&1) ||
+    { tail -n 20 "$WORK/fluidNoCorrectPhi/log.vela"; exit 1; }
+# shellcheck disable=SC2086
+if python3 "$COMPARE" "$WORK/fluidNoCorrectPhi/$FLUID_T" "$WORK/reference/fluidNoCorrectPhi/$FLUID_T" "$TIGHT" \
+    $FLUID_FIELDS; then
+    echo "PASS meshToMesh moving cone (fluid, correctPhi no)"
+else
+    echo "FAIL meshToMesh moving cone (fluid, correctPhi no)"; fail=1
+fi
+# shellcheck disable=SC2086
+if python3 "$COMPARE" "$WORK/fluidNoCorrectPhi/$FLUID_T" "$WORK/reference/fluid/$FLUID_T" "$TIGHT" $FLUID_FIELDS \
+    > "$WORK/fluidNoCorrectPhi/control.log" 2>&1; then
+    cat "$WORK/fluidNoCorrectPhi/control.log"
+    echo "must-fail control PASSED: correctPhi no gives the correctPhi yes result"; fail=1
+else
+    echo "PASS must-fail control (fluid, correctPhi no against the correctPhi yes reference)"
 fi
 
 [ "$fail" = 0 ] && echo "== foundation meshToMesh validation: PASS" ||

@@ -92,6 +92,8 @@ struct DdtCoeffs {
 
 class CompressibleSolver : public IncompressibleSolver {
 public:
+    // rhoPimpleFoam: U's levels live in U0_ (fvm::ddt(rho,U) makes the old-old one).
+    bool velocityHasOldOld() const override { return U0_.has00; }
     // buoyant: the p_rgh solvers (vela/solvers/buoyant.hpp), which solve for
     // p_rgh and keep the thermodynamic pressure p in pStatic_.
     // rhoIO false: the density is neither read nor written (reactingFoam).
@@ -161,6 +163,8 @@ public:
     // Energy equation (EEqn.H of rhoSimpleFoam / rhoPimpleFoam), followed
     // by thermo.correct().
     void solveEnergy(bool finalIter);
+    // A boolean entry of the PIMPLE/SIMPLE dictionary (false when absent).
+    bool algorithmSwitch(const std::string& key) const;
     // Momentum resistance added after the momentum equation's relaxation
     // (rhoPorousSimpleFoam's porosity zones).
     void addMomentumResistance(fv::fvVectorMatrix& /*UEqn*/) override {}
@@ -205,6 +209,10 @@ public:
     void addBuoyancyEnergySource(fv::fvScalarMatrix& E);
     // Continuity (rhoEqn.H): solves ddt(rho) + div(phi) = 0 for rho.
     void solveContinuity();
+    // OpenFOAM 13/14 PIMPLE simpleRho (SIMPLErho) in a transient run: no
+    // continuity equation before the loop, and rho from the thermo (relaxed)
+    // after each pressure corrector.
+    bool foundationSimpleRho() const;
     // compressibleContinuityErrs.H: rho against thermo.rho().
     void compressibleContinuityErrors();
     // thermo.correctRho(psi*p - psip0, rhoMin, rhoMax) with the
@@ -316,6 +324,9 @@ public:
     // Qdot alone (read if present, else zero): the heat release field that
     // every chtMultiRegionFoam fluid region has and writes.
     void setupQdot();
+    // The fvOptions/fvModels way to radiation (reactingFoam and the other
+    // reacting applications without a radiation model of their own).
+    void setupRadiationOption();
     bool hasSpecies() const { return inert_ >= 0; }
     // Species equations (YEqn.H); also computes the multivariate convection
     // weights, which the energy equation then uses when heMultivariate
@@ -330,6 +341,8 @@ public:
     // The species diffusivity: alphaEff, or OpenFOAM 13
     // nonUnityLewisEddyDiffusivity's kappa/Cp + (Prt/Sct) alphat (Sct_ > 0).
     fv::volScalarField speciesDiffusivity() const;
+    // sum_i interpolate(hs_i) snGrad(Y_i), every face.
+    Array<scalar> hsGradY() const;
     // OpenFOAM 13 keeps Cp as a thermo field set when the thermo is
     // corrected: from now on, store it at every energy correct (kappaEff of
     // coupled walls and nonUnityLewisEddyDiffusivity use it).
@@ -357,6 +370,9 @@ public:
     // OpenFOAM 13's laminar/PaSR correct (chemistry settings of13).
     void correctReaction13();
     long long chemistryTimeIndex_ = -1;
+    // EDC, OpenFOAM 13/14: T and Y at the start of the time step.
+    Array<scalar> edcT0_;
+    std::vector<Array<scalar>> edcY0_;
     std::vector<label> dmcFuel_, dmcOx_;  // diffusionMulticomponent: per reaction
     // combustion->correct() and Qdot before the species equations (the
     // chemistry, when on; EDC also computes kappa with the chemistry off).
@@ -377,6 +393,7 @@ public:
     void setupMeshMotionRho();
     // divrhoU = div(absolute(phi)) on the mesh before the move (the source
     // of the compressible CorrectPhi).
+    bool foundationRestartNotMovingYet() const;
     void storeDivRhoU();
     // OpenFOAM 13's mesh-motion pressure work (isothermalFluid::pressureWork
     // on a moving mesh): div(interpolate(rho)*meshPhi(rho, U), p/rho).
@@ -401,6 +418,13 @@ protected:
         if (!thermo_ || thermo_->nSpecies() == 0) return nullptr;
         return std::make_unique<fv::volScalarField>(speciesDiffusivity());
     }
+
+public:
+    // (Public: nvcc refuses extended __device__ lambdas inside non-public
+    // member functions.)
+    std::unique_ptr<fv::surfaceScalarField> heatFluxField() const override;
+
+protected:
     void reloadExtraFields(const std::string& t) override;
     bool keepsOldTime(const std::string& name) const override;
     // Adaptive refinement: the fields the rebuilt solver takes over.
@@ -408,6 +432,9 @@ protected:
     void restoreOldTimeLevels(const std::vector<std::string>& names) override;
 
 public:  // nvcc does not allow device lambdas in non-public members
+    // rhoUf as fvc::correctRhoUf leaves it: interpolate(rho*U) with its
+    // normal part from the face mass flux (for writing).
+    Array<Vec3> mrfRhoUf(const scalar* rc, const scalar* rb, const Vec3* uc, const Vec3* ub, const scalar* flux) const;
     void readExtraRestartOldTimes() override;
 
 protected:
@@ -446,6 +473,8 @@ protected:
     std::unique_ptr<fv::volScalarField> rDeltaTField_;
     // Decomposed local time stepping: the processor patches for fvc::smooth.
     std::vector<parallel::ProcessorPatch> ltsProcs_;
+    bool rhoUfOldOldAsked_ = false;  // rhoUf.oldTime().oldTime() asked for (Crank-Nicolson)
+    bool rhoUfOldWrite_ = false;     // rhoUf_0 written (its old-old kept at a store)
     long long startTimeIndex_ = 0;
     std::unique_ptr<thermo::FluidThermo> thermo_;
     // OpenFOAM 14 XiFluid (ubRhoThermo): the unburnt and burnt gas thermos
@@ -531,12 +560,15 @@ protected:
     io::FieldData QdotData_;
     bool QdotFromFile_ = false;
     TimeLevels<Vec3> U0_;
+    // The old velocity's processor values are not the neighbours' cells
+    // (OpenFOAM 13/14: a constraint changed the cells without an update).
+    bool U0Held_ = false;
     Array<scalar> phi0_, phi00_;
     bool hasPhi0_ = false, hasPhi00_ = false;
     // Crank-Nicolson flux correction on a moving mesh: OpenFOAM's
     // ddtCorrDdt0(rhoUf) (the face momentum's own time derivative).
     Array<Vec3> cnRhoUf_;
-    Array<scalar> divRhoU_;  // moving mesh with correctPhi
+    Array<scalar> divRhoU_;       // moving mesh with correctPhi
     bool writeDivRhoU_ = true;    // false: divrhoU is not a written field (rhoCentralDyMFoam, sonicDyMFoam)
     // overBuoyantPimpleDyMFoam v2412 solves pcorr without the overset rows
     // (mesh.fvMesh::solve; the overset patches zero gradient).
@@ -730,6 +762,7 @@ public:
     // Start-up phi = (interpolate(rho)*interpolate(U)) & Sf and phiByRho =
     // phi/interpolate(rho), each unless read (the constructor's).
     void initAdiabaticFluxes();
+    void psiFromT(const Array<scalar>& T, const Array<scalar>& Cp, const Array<scalar>& Cv, Array<scalar>& psi);
     // fvc::ddtCorr(U, phiByRho), added to phiHbyA multiplied by rhorAUf*rhof.
     void addDdtCorrPhiByRho(const fv::surfaceScalarField& rhorAUf, const fv::surfaceScalarField& rhof,
                             fv::surfaceScalarField& phiHbyA);
@@ -746,6 +779,10 @@ private:
     scalar T0_ = 0, p0Eos_ = 0;
     std::unique_ptr<fv::volScalarField> psiA_;
     Array<scalar> psiA0_, psiA00_;  // old levels (both set at the start)
+    // T at the start of the step (OpenFOAM's T.oldTime(), written as T_0;
+    // a restart reads it for psi's old levels)
+    Array<scalar> TOldC_, TOldB_;
+    bool hasTOld_ = false;
     std::unique_ptr<fv::surfaceScalarField> phiByRho_;
     Array<scalar> pbr0_, pbr00_;  // old levels of phiByRho
     bool hasPbr0_ = false, hasPbr00_ = false;
