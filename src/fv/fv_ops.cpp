@@ -3287,7 +3287,6 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
     // (see VolField::markBackwardDdt), and the same on the first step of a
     // restart without the field's <field>_0.
     const bool seen = s.kind == DdtScheme::Kind::backward && io::foundationDialect() && psi.backwardDdtSeen();
-    const bool lazy = io::foundationDialect() && psi.nOldTimes() < 2 && !seen;
     if (s.kind == DdtScheme::Kind::backward) psi.markBackwardDdt();
     // (OpenFOAM 13/14 decide by the field's old levels alone: GREAT while
     // it has fewer than two, whatever the time index. A restart's

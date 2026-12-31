@@ -2113,7 +2113,6 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
     dict.findEntry("resetOnStartUp");
     dict.findEntry("resetOnOutput");
     // v2412: useNamePrefix (since v2112) puts "<name>:" before the mean field names.
-    const bool v2412 = io::v2412Dialect();
     const bool usePrefix = io::esiSince(2112) && dict.getOrDefault<bool>("useNamePrefix", false);
     for (const io::Entry* e : fields.entries()) {
         if (!e->isDict()) continue;

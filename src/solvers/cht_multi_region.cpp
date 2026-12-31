@@ -2780,7 +2780,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                     st += a * mag(nK - n * dot(nK, n));
                     sk += a * mag(nK);
                 }
-                const double factor = parallel::sum(st) / parallel::sum(sk);
+                const double factor = static_cast<double>(parallel::sum(static_cast<scalar>(st))) / parallel::sum(static_cast<scalar>(sk));
                 if (factor > 1e-3) {
                     r.unaligned[static_cast<std::size_t>(i)] = 1;
                     log_ << "    Kappa is not aligned with patch " << r.ctx->patches()[static_cast<std::size_t>(i)].name

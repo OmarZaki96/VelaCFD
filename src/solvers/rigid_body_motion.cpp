@@ -768,7 +768,7 @@ RigidBodyMotion::RigidBodyMotion(const io::Dictionary& dict, const io::Dictionar
         if (!m.valuesFromMapped && !pd.internalUniform && pd.internal.size() == 3 * points0.size()) {
             heldDisplacement_.resize(points0.size());
             for (std::size_t i = 0; i < points0.size(); ++i)
-                heldDisplacement_[i] = Vec3{pd.internal[3 * i], pd.internal[3 * i + 1], pd.internal[3 * i + 2]};
+                heldDisplacement_[i] = Vec3{static_cast<scalar>(pd.internal[3 * i]), static_cast<scalar>(pd.internal[3 * i + 1]), static_cast<scalar>(pd.internal[3 * i + 2])};
         }
     }
     updatePoints();
