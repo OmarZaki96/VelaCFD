@@ -593,8 +593,10 @@ bool IncompressibleSolver::updateMovingWallVelocity(bool atRest, fv::volVectorFi
         // flux), which Vela does not reproduce: v1912 runs keep the mesh
         // face centres. The rest on the device, where the moved mesh's
         // geometry is (the same arithmetic as the host's, bit for bit).
+        // ESI's movingWallVelocity has had this form since v2006 (v2206 and
+        // v2212 give v2412's answer).
         const label n = mp->size();
-        const bool faceForm = io::v2412Dialect();
+        const bool faceForm = io::esiSince(2006);
         Array<Vec3> oldFc;
         if (faceForm) oldFc = Array<Vec3>(n);
         if (faceForm && !atRest) {

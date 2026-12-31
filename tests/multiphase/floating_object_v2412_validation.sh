@@ -24,6 +24,10 @@
 # fields and the body state).
 # Must-fail control: a constant accelerationRelaxation 0.7 (the v1912
 # tutorial's) must differ.
+# The same case with the v2212 banner (the Function1 form dates from ESI
+# v2112; v2212 tutorials give the table), against OpenFOAM v2212's results
+# in tests/multiphase/data/floatingObjectV2212 (MAKE_REFERENCE=v2212 with
+# OpenFOAM v2212 sourced rewrites them).
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced (and FOAM_TUTORIALS pointing
 # at the v1912 tutorials) rewrites the stored reference.
@@ -39,6 +43,8 @@ WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/floatingObjectV2412"
+VER=v2412
+if [ "${MAKE_REFERENCE:-}" = v2212 ]; then VER=v2212; REF="$HERE/data/floatingObjectV2212"; MAKE_REFERENCE=1; fi
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=5e-8
 T_END=0.06
@@ -59,11 +65,11 @@ makeCase() {
     mkdir -p "$c"
     cp -r "$TUT/0.orig" "$TUT/constant" "$TUT/system" "$c/"
     chmod -R u+w "$c"
-    python3 - "$c" "$relax" "$T_END" <<'PY'
+    python3 - "$c" "$relax" "$T_END" "${4:-$VER}" <<'PY'
 import re, sys
-c, relax, tEnd = sys.argv[1:4]
+c, relax, tEnd, ver = sys.argv[1:5]
 banner = ("/*--------------------------------*- C++ -*----------------------------------*\\\n"
-          "| Version:  v2412                                                            |\n"
+          "| Version:  %s                                                            |\n" % ver +
           "\\*---------------------------------------------------------------------------*/\n")
 p = c + "/system/controlDict"
 s = open(p).read()
@@ -89,7 +95,7 @@ if relax == "table":
                "accelerationRelaxation table ((0 0) (0.0299999 0) (0.03 0.7));", s)
 open(p, "w").write(s)
 PY
-    grep -q "^| Version:  v2412" "$c/system/controlDict" || { echo "$c: banner not set"; exit 1; }
+    grep -q "^| Version:  ${4:-$VER}" "$c/system/controlDict" || { echo "$c: banner not set"; exit 1; }
     if [ "$relax" = table ]; then
         grep -q "accelerationRelaxation table" "$c/constant/dynamicMeshDict" ||
             { echo "$c: relaxation table not set"; exit 1; }
@@ -174,6 +180,17 @@ if runVela "$WORK/constant"; then
     fi
 else
     fail=1
+fi
+
+echo "== v2212 banner, relaxation table: Vela against the stored OpenFOAM v2212 results"
+REF2="$HERE/data/floatingObjectV2212"
+makeCase "$WORK/v2212" table "$BUILD/vela" v2212
+if (cd "$WORK/v2212" && "$BUILD/vela" -strict > log.vela 2>&1); then
+    # shellcheck disable=SC2086
+    python3 "$FIELDS" "$WORK/v2212/$T_END" "$REF2" "$TOL" $COMPARED || { echo "  FAILED"; fail=1; }
+    compareState "$WORK/v2212/$T_END/uniform/rigidBodyMotionState" "$REF2/rigidBodyMotionState" || fail=1
+else
+    echo "$WORK/v2212: vela failed"; tail -20 "$WORK/v2212/log.vela"; fail=1
 fi
 
 [ $fail = 0 ] && echo "PASS: floatingObjectV2412" || { echo "FAIL: floatingObjectV2412"; exit 1; }

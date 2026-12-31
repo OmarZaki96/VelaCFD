@@ -295,7 +295,7 @@ private:
 
     std::string rhoName_ = "rho", solver_ = "Newmark";
     double rhoInf_ = 1, aRelax_ = 1, aDamp_ = 1;
-    // v2412: accelerationRelaxation is a Function1 of time.
+    // ESI v2112+: accelerationRelaxation is a Function1 of time.
     std::unique_ptr<fv::Function1<scalar>> aRelaxFn_;
     // v2412 cOfGdisplacement: the displacement name and the body whose
     // frame origin (cCofR(bodyIdCofG)) it follows.
@@ -500,7 +500,8 @@ RigidBodyMotion::RigidBodyMotion(const io::Dictionary& dict, const io::Dictionar
     // v1912 reads rho from the coefficients and rhoInf from the dictionary itself.
     rhoName_ = c.getOrDefault<std::string>("rho", "rho");
     if (rhoName_ == "rhoInf") rhoInf_ = dict.found("rhoInf") ? dict.get<scalar>("rhoInf") : c.get<scalar>("rhoInf");
-    if (io::v2412Dialect() && c.found("accelerationRelaxation"))
+    // (A Function1 of time from ESI v2112.)
+    if (io::esiSince(2112) && c.found("accelerationRelaxation"))
         aRelaxFn_ = fv::Function1<scalar>::New("accelerationRelaxation", c);
     else
         aRelax_ = c.getOrDefault<scalar>("accelerationRelaxation", 1);
