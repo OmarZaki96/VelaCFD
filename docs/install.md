@@ -12,6 +12,7 @@ of them give the same `vela` as a build from source (see the
 > and every release repeats that check. The images only start `vela -help`.
 >
 > **0.12.1:** the CPU `.deb` gives the same cavity fields as a source build,
+> the Windows zip runs the cavity on Windows with the same fields as Linux,
 > and the CUDA `.deb` installs with the right version and checksum. The
 > 0.12.1 CUDA package has not been run on a GPU yet (no GPU was available
 > when it was released).
