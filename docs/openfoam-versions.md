@@ -1680,8 +1680,11 @@ tutorials:
   With an engine `userTime` the listed times are crank angles.
 - The volume fields are mapped by cell-volume intersection (the overlaps
   OpenFOAM 13's advancing front reaches; an uncovered cell takes the value of
-  the nearest mapped one) and the patch fields by face-area intersection
-  (patches paired by name; constraint patches such as wedges re-evaluated).
+  the nearest mapped one) and the patch fields as OpenFOAM 13's intersection
+  patchToPatch maps them: the source patch projected onto the target along
+  its point normals, each target face taking the area-weighted mean of the
+  source faces it couples with (patches paired by name; constraint patches
+  such as wedges re-evaluated).
   Surface and point fields are not mapped: Uf is interpolated from the
   mapped U, the point velocity starts at zero and the old time levels are
   dropped. The first write after a swap writes the whole mesh.
@@ -1697,12 +1700,12 @@ tutorials:
 - The time step follows OpenFOAM 13's foamRun: limited by `maxCo` and
   `maxDeltaT`, growing by at most `deltaTFactor` (1.2) a step.
 
-movingCone matches OpenFOAM 13 through its six swaps (tight linear solvers):
-to 1e-8 between swaps and 4e-6 at the end. OpenFOAM 13's face intersection
-projects along point normals and so couples a little of the faces next to
-the cone's corners; VelaCFD leaves those slivers out, which changes the wall
-pressure there before the first corrector of the step after a swap
-(reported as an approximation). The `fluid` cone matches to 1e-10 after its
+movingCone matches OpenFOAM 13 through its swaps to round-off (1e-14 in U
+after the forward and backward swaps of the gate case; VelaCFD 0.12 and
+earlier mapped the patch fields by projected face overlap, which left out
+the slivers the point normals couple round the cone's corners and was 2e-3
+off after the second swap; `VELA_MESH_TO_MESH_PATCH_OVERLAP=1` brings that
+back, with an approximated notice). The `fluid` cone matches to 1e-10 after its
 first swap. XiFluid/engine2Valve2D matches OpenFOAM 13 to 1e-12 up to the
 first swap that opens a valve (100 CAD, upwind schemes), then differs by about 1e-3 in the
 cells of the valve gap. Gate `foundationMeshToMesh`.
