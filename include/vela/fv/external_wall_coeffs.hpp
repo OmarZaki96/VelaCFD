@@ -8,11 +8,15 @@
 //     outer surface behind the layers), added to hp and hp*Ta; relaxation
 //     towards the wall temperature and a value fraction of 1; refValue 0 in
 //     the flux modes.
-//   v2412/v2606: h + VSMALL; a linearised radiative coefficient
-//     hrad = e sigma (Ta^3 + Ts^3 + Ta Ts (Ta + Ts)) with the outer surface
-//     temperature Ts iterated to 1% behind the layers, then
-//     hp = 1/(1/(h + hrad) + sum t/k); relaxation between the previous and
-//     the new coefficients; refValue 293.15 in the flux modes.
+//   later ESI releases, each from the release that changed it (esi: the
+//     case's release, 0 for v1912's rules):
+//     v2006: h + VSMALL; relaxation between the previous and the new
+//       coefficients;
+//     v2212: a linearised radiative coefficient
+//       hrad = e sigma (Ta^3 + Ts^3 + Ta Ts (Ta + Ts)) with the outer surface
+//       temperature Ts iterated to 1% behind the layers, then
+//       hp = 1/(1/(h + hrad) + sum t/k) (v1912's radiation form before);
+//     v2406: refValue 293.15 in the flux modes (0 before).
 #pragma once
 
 #include "vela/core/config.hpp"
@@ -26,17 +30,17 @@ struct ExternalWallFace {
 // mode: 0 power (Qflux = Q/area), 1 flux (q), 2 coefficient (h, Ta).
 // qr: the (relaxed) radiative flux on the face; kdc: kappa*deltaCoeff;
 // rv0/vf0: the previous coefficients (v2412 relaxation).
-VELA_HD inline ExternalWallFace externalWallFace(bool esi2412, int mode, scalar Tp, scalar kappa, scalar kdc,
+VELA_HD inline ExternalWallFace externalWallFace(int esi, int mode, scalar Tp, scalar kappa, scalar kdc,
                                                  scalar Qflux, scalar q, scalar h, scalar Ta, scalar solidRes,
                                                  scalar emissivity, scalar sigma, scalar qr, scalar relaxation,
                                                  scalar rv0, scalar vf0, scalar hSmall) {
     scalar rv = 0, rg = 0, vf = 0;
     if (mode == 0 || mode == 1) {
         rg = ((mode == 0 ? Qflux : q) + qr) / kappa;
-        rv = esi2412 ? scalar(293.15) : scalar(0);
+        rv = esi >= 2406 ? scalar(293.15) : scalar(0);
     } else {
         scalar hp, hpTa;
-        if (esi2412) {
+        if (esi >= 2212) {
             const scalar hc = h + hSmall;
             scalar hrad = 0;
             if (emissivity > 0) {
@@ -88,7 +92,7 @@ VELA_HD inline ExternalWallFace externalWallFace(bool esi2412, int mode, scalar 
             vf = hp / (hp + kdc);
         }
     }
-    if (esi2412) {
+    if (esi >= 2006) {
         vf = (1 - relaxation) * vf0 + relaxation * vf;
         rv = (1 - relaxation) * rv0 + relaxation * rv;
     } else {

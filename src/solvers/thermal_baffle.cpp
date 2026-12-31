@@ -540,7 +540,9 @@ void writeBaffleRegionMesh(const PolyMesh& fm, label master, const std::string& 
                            const std::string& coupleGroup, const std::string& caseDir, const std::string& region,
                            label nLayers, scalar thickness, bool internal, int precision,
                            std::vector<Vec3>* topOffsets) {
-    const bool v2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
+    // The region mesh as v2412's thermalBaffle writes it (sampleRegion and
+    // top offsets: thermalBaffleFvPatchScalarField, v2412 only).
+    const bool v2412 = io::esiSince(2412);
     PolyMesh rm = extrudeBaffleMesh(fm, fm.patches[static_cast<std::size_t>(master)], nLayers, thickness, internal);
     const std::string slaveGroup = coupleGroup.substr(0, coupleGroup.find('_')) + "_slave";
     std::vector<Vec3> offsets;
@@ -785,8 +787,8 @@ ThermalBaffleRegion::ThermalBaffleRegion(const fv::FvContext& ctx, const io::Cas
             markAllUsed(d);
         }
     }
-    // Q: READ_IF_PRESENT (from v2412 also AUTO_WRITE, see write), so a
-    // v2412 restart reads it from the start time (without it the baffle
+    // Q: READ_IF_PRESENT (from v2006 also AUTO_WRITE, see write), so a
+    // restart from v2006 on reads it from the start time (without it the baffle
     // restarted with no heat source: T 0.28 relative off).
     if (im.rc->hasField("Q", startTime)) {
         im.Qdata = im.rc->readField("Q", startTime);
@@ -875,8 +877,8 @@ void ThermalBaffleRegion::write(double time, long long timeIndex, double deltaT)
     Impl& im = *impl_;
     const io::FieldData Td = im.rth->TwriteData();
     const io::FieldData pd = toFieldData(*im.rp, im.pdata);
-    // Q is AUTO_WRITE from v2412 (v1912: NO_WRITE, so its restarts lose it).
-    if (io::foundationDialect() || io::esiVersion() < 2412) {
+    // Q is AUTO_WRITE from v2006 (v1912: NO_WRITE, so its restarts lose it).
+    if (!io::esiSince(2006)) {
         im.rc->writeTime(time, {&Td, &pd}, timeIndex, deltaT);
         return;
     }

@@ -4160,3 +4160,10 @@ title = "Cases from ESI releases v2006-v2406 get each v2412 rule from the releas
 shard = "heat-b"
 script = "tests/io/esi_release_rules_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "esiReleaseHeatRules"
+title = "Heat-transfer rules of ESI releases v2006-v2406 from the release that changed them (solid relaxation v2112, external wall v2006/v2212, coupled-wall layers v2112/v2206) against stored OpenFOAM v2112 and v2212 results"
+shard = "heat-b"
+script = "tests/heatTransfer/esi_release_heat_rules_validation.sh"
+estimate = 1
