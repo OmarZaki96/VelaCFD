@@ -25,6 +25,9 @@
 # div(phiMRF,p) entry (data/mrfPressureWork2412/parcel) must run and match
 # OpenFOAM v2412 (gas U, T and the parcels at 0.15 s). VelaCFD used to stop
 # there on the missing entry, or add the term when the entry was there.
+# Fifth check: a user's rhoReactingBuoyantFoam case with an MRF zone
+# (data/mrfPressureWork2412/buoyant, 4 steps) must match OpenFOAM v2412 to
+# 1e-10. VelaCFD used to leave the term out there: U 1.6e-4 off after 4 steps.
 #
 # Usage: tests/solvers/mrf_pressure_work2412_validation.sh <build-dir> [work-dir]
 set -euo pipefail
@@ -127,6 +130,20 @@ for f, rd, tol in (("positions", items, 1e-10), ("U", items, 1e-9), ("d", scalar
 PY
 else
     tail -n 5 "$pc"/log.*; FAILED="$FAILED parcel-run"
+fi
+
+echo "== rhoReactingBuoyantFoam with MRF: the term from v2406 (reactingFoam's EEqn)"
+# A user's own case (counterFlowFlame2D-based, heRhoThermo, gravity, an MRF zone over
+# the whole mesh, chemistry off, upwind h): 4 steps against OpenFOAM v2412's run.
+# Without the term VelaCFD was 1.6e-4 off in U.
+rm -rf "$WORK/buoyant"; mkdir -p "$WORK/buoyant"; tar -xzf "$DATA/buoyant/case.tar.gz" -C "$WORK/buoyant"
+bc="$WORK/buoyant/case"
+if (cd "$bc" && "$BUILD/vela" blockMesh > log.bm 2>&1 && "$BUILD/vela" -solver rhoReactingBuoyantFoam > log.run 2>&1); then
+    bref="$WORK/buoyantRef/4e-06"; rm -rf "$WORK/buoyantRef"; mkdir -p "$bref"
+    for f in U T p; do gunzip -c "$DATA/buoyant/reference/$f.gz" > "$bref/$f"; done
+    python3 "$FIELDS" "$bc/4e-06" "$bref" 1e-10 U T p || FAILED="$FAILED buoyant-fields"
+else
+    tail -n 5 "$bc"/log.*; FAILED="$FAILED buoyant-run"
 fi
 
 echo "== must-fail control: omega 60 -> 60.5"

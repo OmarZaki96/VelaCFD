@@ -12,6 +12,7 @@
 #include "vela/solvers/reacting.hpp"
 #include "vela/solvers/fire.hpp"
 #include "vela/solvers/reacting_parcel.hpp"
+#include "vela/solvers/buoyant.hpp"
 
 #include <typeinfo>
 
@@ -2094,9 +2095,10 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     // MRF zones: EEqn += fvc::div(MRF.phi(), p), the pressure work of the
     // frame flux. ESI added it in v2406; v1912-v2312, OpenFOAM 13/14 and the
     // fireFoam and parcel solvers (their own EEqn) have no such term.
-    const bool reactingFoamEEqn = dynamic_cast<const ReactingSolver*>(this) &&
-                                  !dynamic_cast<const FireSolver*>(this) &&
-                                  !dynamic_cast<const ReactingParcelSolver*>(this);
+    const bool reactingFoamEEqn = (dynamic_cast<const ReactingSolver*>(this) &&
+                                   !dynamic_cast<const FireSolver*>(this) &&
+                                   !dynamic_cast<const ReactingParcelSolver*>(this)) ||
+                                  dynamic_cast<const RhoReactingBuoyantSolver*>(this);
     if (!mrf_->empty() && io::esiSince(2406) &&
         (dynamic_cast<const RhoSimpleSolver*>(this) || dynamic_cast<const RhoPimpleSolver*>(this) ||
          dynamic_cast<const SonicSolver*>(this) || reactingFoamEEqn)) {
