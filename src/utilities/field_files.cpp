@@ -182,8 +182,8 @@ std::string entryText(const std::vector<double>& v, int nc, const char* type, co
 std::string emptyListText(const char* type, bool binary) {
     // OpenFOAM 13 keeps the list type: "nonuniform List<T> 0()".
     if (io::foundationDialect()) return std::string("nonuniform List<") + type + (binary ? "> \n0\n" : "> 0()");
-    // OpenFOAM v2412 too (binary "nonuniform List<T> 0").
-    if (io::esiVersion() >= 2412) return std::string("nonuniform List<") + type + (binary ? "> 0" : "> 0()");
+    // OpenFOAM v2412 too (binary "nonuniform List<T> 0"), since v2006.
+    if (io::esiSince(2006)) return std::string("nonuniform List<") + type + (binary ? "> 0" : "> 0()");
     return binary ? "nonuniform 0" : "nonuniform 0()";
 }
 
@@ -1513,9 +1513,9 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         bool f1Constant = false;      // ... a constant (PatchFunction1 ConstantField)
         for (const Key& k : form.keys) {
             const io::Entry* e = d.findEntry(k.key, false, false);
-            // (v2412 flowRateInletVelocity writes extrapolateProfile only when on.)
+            // (v2412 flowRateInletVelocity writes extrapolateProfile only when on, since v2106.)
             if (t == "flowRateInletVelocity" && std::string(k.key) == "extrapolateProfile" &&
-                !io::foundationDialect() && io::esiVersion() >= 2412) {
+                io::esiSince(2106)) {
                 if (e && d.get<bool>(k.key)) out.setText(k.key, "true");
                 continue;
             }

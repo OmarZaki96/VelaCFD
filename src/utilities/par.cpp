@@ -644,7 +644,7 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
             a.rm = true;
         else if (s == "-noLagrangian" && !decompose && io::foundationDialect())
             a.noLagrangian = true;
-        else if ((s == "-noLagrangian" || (s == "-no-lagrangian" && io::esiVersion() >= 2412)) && !decompose &&
+        else if ((s == "-noLagrangian" || (s == "-no-lagrangian" && io::esiSince(2112))) && !decompose &&
                  !io::foundationDialect())
             a.noLagrangian = true;
         else if (s == "-noSets" && !decompose && io::foundationDialect())
@@ -653,9 +653,9 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
             a.constant = true;
         else if (s == "-fields" && decompose && (io::foundationDialect() || io::esiVersion() >= 2412))
             a.fieldsOnly = true;
-        else if (s == "-no-finite-area" && decompose && !io::foundationDialect() && io::esiVersion() >= 2412)
+        else if (s == "-no-finite-area" && decompose && io::esiSince(2112))
             a.noFiniteArea = true;
-        else if ((s == "-noSets" || (s == "-no-sets" && io::esiVersion() >= 2412)) && decompose)
+        else if ((s == "-noSets" || (s == "-no-sets" && io::esiSince(2112))) && decompose)
             a.noSets = true;
         else if (s == "-newTimes" && !decompose)
             a.newTimes = true;

@@ -107,8 +107,9 @@ std::vector<std::array<double, 3>> rotated(const std::vector<Vec3>& centres, dou
                          d2 - a2};
     std::vector<std::array<double, 3>> p(centres.size());
     // OpenFOAM v2412 geomDecomp applies it as a coordinate system,
-    // csys.localPosition = R^T & c (v1912 and OpenFOAM 13: R & c).
-    const bool transposed = !io::foundationDialect() && io::esiVersion() >= 2412;
+    // csys.localPosition = R^T & c (since v2106; v1912 to v2012 and
+    // OpenFOAM 13: R & c).
+    const bool transposed = io::esiSince(2106);
     for (std::size_t i = 0; i < p.size(); ++i) {
         const Vec3& c = centres[i];
         if (transposed)
