@@ -648,6 +648,10 @@ struct ReactingKernel {
     // OpenFOAM 13 ReactingMultiphaseParcel: Cp = CpEff(T0) before the heat
     // transfer.
     bool cpEffAtT0 = false;
+    // OpenFOAM 13/14: a multiphase parcel's new mass is what
+    // updateMassFractions returns (the sum of the phases' new masses); the
+    // ESI versions take mass0 less the losses.
+    bool massFromPhases = false;
     const scalar *Tc = nullptr, *Cpc = nullptr, *kappac = nullptr, *pc = nullptr;
     CarrierCell gas;
     const thermo::LiquidMixtureView* liq = nullptr;
@@ -836,7 +840,13 @@ VELA_HD inline ReactingStepResult reactingStep(const ReactingKernel& K, label ce
     }
     double dMassTot = 0;
     for (int i = 0; i < K.nL; ++i) dMassTot += dMassPC[i];
-    const double mass1 = mass0 - dMassTot;
+    double mass1 = mass0 - dMassTot;
+    if (multi && K.massFromPhases) {
+        // OpenFOAM 13/14: the sum of the phases' new masses (see the
+        // ReactingMultiphase parcel below).
+        mass1 = (mass0 * double(Y[K.idG]) + (mass0 * double(Y[K.idL]) - dMassTot)) + mass0 * double(Y[K.idS]);
+        if (mass1 < kThermoRootVSmall) mass1 = kThermoRootVSmall;
+    }
     if (multi) {
         if (double(np0) * mass1 < K.minParcelMass) {
             res.keep = false;
@@ -1104,7 +1114,7 @@ VELA_HD inline ReactingStepResult multiphaseStep(const ReactingKernel& K, label 
                 Sh -= dMassPC[lid] * dh / dt;
             }
             if (K.bird) {
-                const double Wc = rhoc * kThermoRR * Tc / pc;
+                const double Wc = rhoc * K.pcs.RR * Tc / pc;
                 for (int i = 0; i < K.nL; ++i) {
                     const int cid = K.cidL[i];
                     const thermo::ThermoProperties& sp = K.gas.sp[cid];
@@ -1122,6 +1132,7 @@ VELA_HD inline ReactingStepResult multiphaseStep(const ReactingKernel& K, label 
     // Devolatilisation (calcDevolatilisation, constantRateDevolatilisation).
     double dMassDV[kMaxSrcM] = {};
     label cc = canCombust;
+    if (cs.noDevolBurns && cc != -1) cc = 1;
     if (cs.devol != 0 && !(T0 < cs.TDevol) && cc != -1) {
         bool done = true;
         for (int v = 0; v < cs.nVolatile; ++v) {
@@ -1138,7 +1149,7 @@ VELA_HD inline ReactingStepResult multiphaseStep(const ReactingKernel& K, label 
         res.devolMass = double(np0) * dMassTot;
         Sh -= dMassTot * cs.LDevol / dt;
         if (K.bird) {
-            double Wc = rhoc * kThermoRR * Tc / pc;
+            double Wc = rhoc * K.pcs.RR * Tc / pc;
             if (Wc < kThermoSmall) Wc = kThermoSmall;
             const double c15 = std::cbrt(15.0) + std::cbrt(15.0);
             const double beta = c15 * c15;
@@ -1167,9 +1178,9 @@ VELA_HD inline ReactingStepResult multiphaseStep(const ReactingKernel& K, label 
         if (!(fComb < kThermoSmall)) {
             const double YO2 = K.gas.Y[cs.O2][cell];
             const double D0 = cs.C1 / d0 * std::pow(0.5 * (T0 + Tc), 0.75);
-            const double Rk = cs.C2 * std::exp(-cs.E / (kThermoRR * Tc));
+            const double Rk = cs.C2 * std::exp(-cs.E / (K.pcs.RR * Tc));
             const double Ap = pi * (d0 * d0);
-            double dmC = Ap * rhoc * kThermoRR * Tc * YO2 / cs.WO2 * D0 * Rk / (D0 + Rk) * dt;
+            double dmC = Ap * rhoc * K.pcs.RR * Tc * YO2 / cs.WO2 * D0 * Rk / (D0 + Rk) * dt;
             const double cap = mass0 * fComb;
             dmC = cap < dmC ? cap : dmC;
             const double dOmega = dmC / cs.WC;
@@ -1194,7 +1205,15 @@ VELA_HD inline ReactingStepResult multiphaseStep(const ReactingKernel& K, label 
     for (int i = 0; i < K.nG; ++i) sG += dMassDV[i];
     for (int i = 0; i < K.nL; ++i) sL += dMassPC[i];
     for (int i = 0; i < K.nS; ++i) sSol += dMassSRSolid[i];
-    const double mass1 = ((mass0 - sG) - sL) - sSol;
+    // OpenFOAM 13/14: updateMassFractions returns the sum of the phases' new
+    // masses, each mass0*YMix minus its losses, so it keeps any departure of
+    // the phase fractions' sum from 1 (e.g. fractions read back from a
+    // written time). v1912 to v2606: mass0 less the losses.
+    double mass1 = ((mass0 - sG) - sL) - sSol;
+    if (K.massFromPhases) {
+        mass1 = ((mass0 * double(Y[K.idG]) - sG) + (mass0 * double(Y[K.idL]) - sL)) + (mass0 * double(Y[K.idS]) - sSol);
+        if (mass1 < kThermoRootVSmall) mass1 = kThermoRootVSmall;
+    }
     if (double(np0) * mass1 < K.minParcelMass) {
         res.keep = false;
         if (S) {
@@ -1298,10 +1317,10 @@ VELA_HD inline ReactingStepResult multiphaseStep(const ReactingKernel& K, label 
                 sx += Xinf[i];
             }
             for (int i = 0; i < n; ++i) Xinf[i] /= sx;
-            double q = sumCs * kThermoRR * T0 / pc;
+            double q = sumCs * K.pcs.RR * T0 / pc;
             if (q > 1.0) q = 1.0;
             const double Xsff = 1.0 - q;
-            const double CsTot = pc / (kThermoRR * T0);
+            const double CsTot = pc / (K.pcs.RR * T0);
             double Xs[kMaxCarrierSpecies], Ys[kMaxCarrierSpecies];
             double sX = 0, sY = 0;
             for (int i = 0; i < n; ++i) {
@@ -1326,7 +1345,7 @@ VELA_HD inline ReactingStepResult multiphaseStep(const ReactingKernel& K, label 
                 sumYiCbrtW += Ys[i] * cbrtW;
             }
             if (Cps < kThermoRootVSmall) Cps = kThermoRootVSmall;
-            rhos *= pc / (kThermoRR * Tsv);
+            rhos *= pc / (K.pcs.RR * Tsv);
             if (rhos < kThermoRootVSmall) rhos = kThermoRootVSmall;
             mus /= sumYiSqrtW;
             if (mus < kThermoRootVSmall) mus = kThermoRootVSmall;
@@ -1462,7 +1481,7 @@ VELA_HD inline ReactingStepResult heterogeneousStep(const ReactingKernel& K, lab
         const double Cb = fComb < kThermoSmall ? 0.0 : double(K.gas.Y[hs.O2][cell]) * rhoc / hs.WO2;
         if (!(fComb < kThermoSmall) && !(Cb < kThermoSmall)) {
             const double WFuel = K.sol[hs.fuel].W, WProd = K.sol[hs.prod].W;
-            const double k = hs.A * std::exp(-hs.Ea / (kThermoRR * T0));
+            const double k = hs.A * std::exp(-hs.Ea / (K.pcs.RR * T0));
             const double Deff = hs.D12 * hs.epsilon / hs.gamma;
             const double Sc = (sv.mus / sv.rhos) / (hs.D12 + kThermoRootVSmall);
             const double alpha = (2.0 + 0.6 * std::sqrt(Res) * std::cbrt(Sc)) * hs.D12 / (d0 + kThermoRootVSmall);
@@ -2291,8 +2310,8 @@ VELA_HD inline ReactingStepResult sprayStep(const ReactingKernel& K, label cell,
         if (K.atomization != 0) {
             double Tc = K.corrected ? K.TcCorr : double(K.Tc[cell]);
             if (Tc < K.TMin) Tc = K.TMin;
-            const double Wc = double(rhoc) * kThermoRR * Tc / pc;
-            const double R = kThermoRR / Wc;
+            const double Wc = double(rhoc) * K.pcs.RR * Tc / pc;
+            const double R = K.pcs.RR / Wc;
             const double Tav = (2.0 * double(T) + Tc) / 3.0;
             const double rhoAv = pc / (R * Tav);
             atomize(K, dt, d, sp, rho1, double(sp[spMu]), sigma, rhoAv, Up, pos, ageP, pc, double(T), X, rnd, bad);
@@ -2713,6 +2732,8 @@ void KinematicCloud::readProperties() {
                                    : "/physicalProperties";
         const io::Dictionary thermoDict = io::readDictionary(case_.constantDir() + tf, po);
         reacting_ = readReactingSettings(reacting_.kind, dict, thermoDict, rel, reacting_.spray);
+        reacting_.coal.noDevolBurns =
+            foundation_ && reacting_.kind == CloudKind::reactingMultiphase && reacting_.coal.devol == 0;
         // OpenFOAM 13's ThermoCloud has the carrier's liquids too (its
         // parcelThermo: CloudFilmTransfer's liquid).
         if (foundation_ && reacting_.kind == CloudKind::thermo)
@@ -3619,6 +3640,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         RK.thermoLiqN = static_cast<int>(r.thermoLiquidY13.size());
         for (std::size_t k = 0; k < r.thermoLiquidY13.size(); ++k) RK.thermoLiqY[k] = r.thermoLiquidY13[k];
         RK.cpEffAtT0 = foundation_ && r.kind == CloudKind::reactingMultiphase;
+        RK.massFromPhases = foundation_;
         const bool multiLayout = r.kind == CloudKind::reactingMultiphase || r.kind == CloudKind::heterogeneous;
         if (multiLayout) {
             RK.offG = r.phaseOffset(r.idGas);

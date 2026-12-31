@@ -1899,6 +1899,13 @@ script = "tests/lagrangian/foundation_clouds_validation.sh"
 estimate = 40
 
 [[gate]]
+name = "foundationCoal"
+title = "OpenFOAM 13 coal parcels (reactingMultiphaseCloud: devolatilisation, char oxidation, no devolatilisation, a restart from written fractions) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/lagrangian/foundation_coal_validation.sh"
+estimate = 10
+
+[[gate]]
 name = "foundationInletProfile"
 title = "OpenFOAM 13 flowRateInletVelocity profile (turbulentBL, laminarBL) and meanVelocity against stored OpenFOAM 13 results, meanVelocity decomposed on 4 processors, and timeVaryingMappedFixedValue dataDir/sample/fieldTable"
 title = "OpenFOAM 13 flowRateInletVelocity profile (turbulentBL, laminarBL) and meanVelocity against stored OpenFOAM 13 results, meanVelocity decomposed on 4 processors, and PIMPLE flow off refused"

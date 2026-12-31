@@ -272,6 +272,13 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
     // constants epsilon0 and f0.
     if (sm.found("radiation")) {
         s.radiation = switchOn(sm.get<std::string>("radiation"));
+        // ReactingParcel (one-phase reacting and spray parcels) adds the
+        // radiation to its heat transfer and to the cloud's radiation sums;
+        // Vela's one-phase parcels do not have it yet.
+        if (s.radiation && kind == CloudKind::reacting)
+            refuse("radiation", rel +
+                                    ": subModels radiation on for a one-phase reacting or spray cloud is not "
+                                    "supported yet (thermo, coal and multiphase clouds are)");
         if (s.radiation) {
             s.epsilon0 = cp.get<double>("epsilon0");
             s.f0 = cp.get<double>("f0");
