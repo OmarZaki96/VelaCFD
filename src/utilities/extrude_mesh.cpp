@@ -437,7 +437,8 @@ std::function<Vd(const Vd&, label)> polylineModel2412(const io::Dictionary& coef
 }
 
 int extrudeSurface(const io::Dictionary& dict, const fs::path& root, const std::string& caseDir) {
-    const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
+    // (The v2412 rules hold from v2206: the v2212 and v2406 tutorials match.)
+    const bool esi2412 = !io::foundationDialect() && io::esiSince(2206);
     const std::string model = dict.get<std::string>("extrudeModel");
     if (model != "linearNormal" && model != "linearDirection" && !(esi2412 && model == "polyline"))
         io::refuse(kTool, "constructFrom surface with extrudeModel " + model);

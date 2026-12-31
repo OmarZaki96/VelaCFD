@@ -19,7 +19,10 @@
 # Every file of the case (from its FoamFile line on) and the log from
 # "Create time" on must be identical. Must-fail control: the cases with one
 # vertex of the box moved by 0.01 must FAIL. MAKE_REFERENCE=1 with v2412
-# sourced rewrites the reference.
+# sourced rewrites the reference. MESH_TIDY_ESI=2212 or 2406 runs the
+# extrude step with that release's banner against
+# tests/utilities/data/meshTidyEsi/<release> (MAKE_REFERENCE=1 with that
+# release sourced).
 #
 # Usage: tests/utilities/mesh_tidy2412_validation.sh <build-dir> [work-dir]
 
@@ -32,12 +35,19 @@ WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/meshTidy2412"
+ESI=${MESH_TIDY_ESI:-}
+case $ESI in
+    "") ;;
+    2212 | 2406) REF="$HERE/data/meshTidyEsi/$ESI" ;;
+    *) echo "MESH_TIDY_ESI must be 2212 or 2406"; exit 1 ;;
+esac
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 VELA=("$BUILD/vela")
 [ "${MAKE_REFERENCE:-}" = 1 ] && VELA=()
 
 STEPS="collapse split merge extrude"
+[ -n "$ESI" ] && STEPS="extrude"
 
 BANNER='/*--------------------------------*- C++ -*----------------------------------*\
 | =========                 |                                                 |
@@ -46,6 +56,7 @@ BANNER='/*--------------------------------*- C++ -*-----------------------------
 |   \\  /    A nd           | Website:  www.openfoam.com                      |
 |    \\/     M anipulation  |                                                 |
 \*---------------------------------------------------------------------------*/'
+[ -n "$ESI" ] && BANNER=${BANNER/v2412/v$ESI}
 
 dict() {  # case object -> header of a dictionary (stdin: the body)
     printf '%s\nFoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       dictionary;\n    object      %s;\n}\n\n' \
@@ -191,7 +202,7 @@ compare() {  # out dir -> 0 when every step matches
             if [ -f "$1/$x" ] && cmp -s <(gunzip -c "$REF/$x.gz") "$1/$x"; then
                 echo "  $x identical"
             else
-                echo "  $x differs from v2412's"; r=1
+                echo "  $x differs from v${ESI:-2412}'s"; r=1
             fi
         done
     done
@@ -210,4 +221,4 @@ else
     echo "PASS must-fail control"
 fi
 
-if [ "$fail" = 0 ]; then echo "== meshTidy2412 validation: PASS"; else echo "== meshTidy2412 validation: FAIL"; exit 1; fi
+if [ "$fail" = 0 ]; then echo "== meshTidy${ESI:-2412} validation: PASS"; else echo "== meshTidy${ESI:-2412} validation: FAIL"; exit 1; fi

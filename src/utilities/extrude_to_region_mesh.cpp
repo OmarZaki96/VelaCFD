@@ -245,8 +245,9 @@ std::vector<P3> readPointsDouble(const fs::path& dir) {
 void writeLabels(const fs::path& path, const std::string& object, const std::string& location, const std::string& note,
                  const std::vector<label>& v, const io::WriteOptions& opts) {
     std::string s = io::fileHeader("labelList", location, object, opts, note);
-    // (v2412 writes a labelIOList: a blank line before the size.)
-    if (!io::foundationDialect() && io::esiVersion() >= 2412)
+    // (v2412 writes a labelIOList: a blank line before the size. Seen in
+    // v2212's and v2406's output too; earlier releases not checked.)
+    if (!io::foundationDialect() && io::esiSince(2212))
         io::appendLabelIOList(s, v.data(), v.size(), opts);
     else
         io::appendLabelList(s, v.data(), v.size(), opts);
@@ -417,8 +418,9 @@ void writeMesh(const OutMesh& m, const std::vector<io::PatchInfo>& entries, cons
         for (const P3& x : m.pts) xyz.insert(xyz.end(), x.begin(), x.end());
         const std::size_t at = s.size();
         io::appendScalarList(s, xyz.data(), m.pts.size(), 3, wo);
-        // (OpenFOAM 13 and v2412 put a blank line before the size.)
-        if (of13 || io::esiVersion() >= 2412) io::foundationListGap(s, at, wo.binary);
+        // (OpenFOAM 13 and v2412 put a blank line before the size; v2212
+        // and v2406 too.)
+        if (of13 || (!io::foundationDialect() && io::esiSince(2212))) io::foundationListGap(s, at, wo.binary);
         s += io::fileFooter();
         io::writeFileContents((meshDir / "points").string(), s, wo.compress);
     }
@@ -1411,8 +1413,9 @@ int runExtrudeToRegionMesh(const std::vector<std::string>& argv) {
         const io::Dictionary& coeffs = cptr ? *cptr : dict;
         std::cout << "Create time\n\nCreate mesh for time = " << io::timeName(control.startTime, control)
                   << "\n\nSelecting extrudeModel " << model << "\n";
-        const bool esi2412 = io::esiVersion() >= 2412;
-        if (esi2412) {
+        // (extrudeModel DebugInfo is on in every ESI etc/controlDict from v2006.)
+        const bool modelInfo = !io::foundationDialect() && io::esiSince(2006);
+        if (modelInfo) {
             // (extrudeModel's DebugInfo: on in v2412's etc/controlDict.)
             // (Kept alive: findDict points into it.)
             const io::Dictionary control2412 = io::readDictionary((root / "system" / "controlDict").string(), po);
@@ -1532,8 +1535,9 @@ int runExtrudeToRegionMesh(const std::vector<std::string>& argv) {
                 std::cout << "Writing dummy \"" << shell << "/fvSchemes\"\n";
                 std::string text =
                     io::fileHeader("dictionary", (fs::path("system") / regionDir / shell).string(), "fvSchemes", wo);
-                // (v2412 puts a blank line between the dictionaries.)
-                const char* sep = io::esiVersion() >= 2412 ? "\n" : "";
+                // (v2412 puts a blank line between the dictionaries; v2212
+                // and v2406 too.)
+                const char* sep = !io::foundationDialect() && io::esiSince(2212) ? "\n" : "";
                 text +=
                     std::string("divSchemes\n{\n}\n") + sep + "gradSchemes\n{\n}\n" + sep + "laplacianSchemes\n{\n}\n";
                 text += io::fileFooter();
@@ -1806,7 +1810,7 @@ int runExtrudeToRegionMesh(const std::vector<std::string>& argv) {
                 offsets[p].push_back(sub(pc, faceCentreMesh(rm.faces[rf], rm.pts)));
             }
         }
-        // v2412: a mappedWall whose offsets all lie within 10*SMALL of the
+        // v2012 on: a mappedWall whose offsets all lie within 10*SMALL of the
         // region patch's bounding-box span from their average (gAverage)
         // gets that uniform offset; top patches of every zone first, then
         // the bottom ones, logged per mesh.
@@ -1829,7 +1833,9 @@ int runExtrudeToRegionMesh(const std::vector<std::string>& argv) {
             for (std::size_t k = 0; k < 3; ++k) avg[k] = sum[k] / static_cast<double>(o.size());
             return avg;
         };
-        if (esi2412) {
+        // (The uniformity check is in OpenFOAM from v2012.)
+        const bool uniformOffsets = !io::foundationDialect() && io::esiSince(2012);
+        if (uniformOffsets) {
             for (std::size_t p = 0; p < regionPatches.size(); ++p) {
                 if (regionPatches[p].type != "mappedWall" || regionPatches[p].cloned) continue;
                 const std::vector<P3>& o = offsets[p];
@@ -1881,7 +1887,7 @@ int runExtrudeToRegionMesh(const std::vector<std::string>& argv) {
         std::vector<io::PatchInfo> rEntries;
         for (std::size_t p = 0; p < regionPatches.size(); ++p) {
             if (rSize[p] == 0) {
-                if (!esi2412) std::cout << "Deleting patch " << p << " name:" << regionPatches[p].name << "\n";
+                if (!uniformOffsets) std::cout << "Deleting patch " << p << " name:" << regionPatches[p].name << "\n";
                 continue;
             }
             rEntries.push_back(entryFor(regionPatches[p], regionName, sampleMode, &offsets[p], wo.precision, wo.binary,

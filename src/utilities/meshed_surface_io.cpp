@@ -314,8 +314,9 @@ MeshedSurface readMeshedVtk(const std::string& text, const std::string& file, co
                     // Face zones by region id: one zone (all 0) is the
                     // default zone0; anything else is refused.
                     c.skipNumbers(0, ty);
-                    // (v2412 only: other versions' zone naming not checked.)
-                    bool allZero = nComp == 1 && !io::foundationDialect() && io::esiVersion() >= 2412;
+                    // (From v2206, checked against v2212 and v2406; other
+                    // versions' zone naming not checked.)
+                    bool allZero = nComp == 1 && !io::foundationDialect() && io::esiSince(2206);
                     for (long k = 0; k < nTuples * nComp; ++k)
                         if (c.number() != 0) allZero = false;
                     if (!allZero || wanted != static_cast<long>(s.faces.size()) + nLines)
