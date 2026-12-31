@@ -460,10 +460,11 @@ fd -entry 'solvers/"(k|epsilon|Theta).*"' -set \
     '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 1000; minIter 1; }' "$c/system/fvSolution"
 # The bed of huge bubble sources makes the flow chaotic within a few steps
 # (OpenFOAM's own result moves by 1e-5 at 0.02 s for a 1e-12 change of the
-# mesh), so two steps are compared.
-fd -entry endTime -set 0.01 "$c/system/controlDict"
+# mesh), so the first step is compared: at 0.01 s a 1e-13 change of T.air
+# already moves OpenFOAM's epsilon by 5e-5 in the few cells near 2e11.
+fd -entry endTime -set 0.005 "$c/system/controlDict"
 fd -entry writeInterval -set 0.005 "$c/system/controlDict"
-cases+=("bubbleColumnMixtureDense 0.01")
+cases+=("bubbleColumnMixtureDense 0.005")
 ctrlFile[bubbleColumnMixtureDense]="constant/turbulenceProperties.air"
 ctrlSed[bubbleColumnMixtureDense]='/mixtureKEpsilonCoeffs { Cp 0.5; }/d'
 
