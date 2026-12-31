@@ -16,9 +16,17 @@
 #   acmi     a cyclicACMI baffle (scale table) with its non-overlap wall
 #            patches as master2/slave2 (as the damBreakLeakage tutorial):
 #            two faces per side, the ACMI's AMI log, its fields' zero value
+#   bflip    a faceZone of internal faces and part of the "top" wall,
+#            turned round by `flip true`, internalFacesOnly false: the
+#            boundary faces go to the slave patch, a warning for the patch
+#            they leave, and no "Removing zero-sized patches" heading (no
+#            patch is left empty)
 # Every file of the case (from its FoamFile line on) and the log from
 # "Create time" on must be identical. Must-fail control: the case with one
-# vertex of "cyclic" moved by 0.01 must FAIL. MAKE_REFERENCE=1 with v2412
+# vertex of "cyclic" moved by 0.01 must FAIL; bflip with
+# VELA_CREATE_BAFFLES_BOUNDARY_MASTER=1 (boundary faces to the master patch
+# whatever the flip) and with VELA_CREATE_BAFFLES_OLD_PATCH_FILTER=1 (the
+# heading even when no patch goes) must FAIL. MAKE_REFERENCE=1 with v2412
 # sourced rewrites the reference.
 #
 # Usage: tests/utilities/create_baffles2412_validation.sh <build-dir> [work-dir]
@@ -37,7 +45,7 @@ REF="$HERE/data/createBaffles2412"
 BAFFLES=("$BUILD/vela" createBaffles)
 [ "${MAKE_REFERENCE:-}" = 1 ] && BAFFLES=(createBaffles)
 
-STEPS="pairs existing acmi"
+STEPS="pairs existing acmi bflip"
 
 dictOf() {  # step -> createBafflesDict
     echo 'FoamFile { version 2.0; format ascii; class dictionary; object createBafflesDict; }'
@@ -92,6 +100,22 @@ baffles
 }
 EOF
         ;;
+        bflip) cat << 'EOF'
+internalFacesOnly false;
+baffles
+{
+    zBnd
+    {
+        type faceZone; zoneName zBnd; flip true;
+        patches
+        {
+            master { name bndA; type wall; }
+            slave { name bndB; type wall; }
+        }
+    }
+}
+EOF
+        ;;
         existing) cat << 'EOF'
 internalFacesOnly true;
 baffles
@@ -134,6 +158,15 @@ actions
     { name zFan; type faceZoneSet; action new; source setToFaceZone; faceSet fFan; }
 );
 EOF
+    if [ "$3" = bflip ]; then
+        sed -i '$d' "$c/system/topoSetDict"
+        cat >> "$c/system/topoSetDict" << 'EOF'
+    { name fBnd; type faceSet; action new; source boxToFace; box (2.49 -1 -1) (2.51 2 2); }
+    { name fBnd; type faceSet; action add; source boxToFace; box (-1 1.49 -1) (1.2 1.51 2); }
+    { name zBnd; type faceZoneSet; action new; source setToFaceZone; faceSet fBnd; }
+);
+EOF
+    fi
     mkdir -p "$c/constant"
     printf '(\n    (0 10)\n    (1 8)\n    (2 3)\n)\n' > "$c/constant/fanCurve.dat"
     # (v2412 writes its own permeable types in their library form: refused
@@ -218,5 +251,20 @@ for v in plain include; do
     python3 "$HERE/case_bundle.py" "$c" "$WORK/inc-$v" . > /dev/null 2>&1 || true
 done
 if cmp -s <(grep -vi setting "$WORK/inc-plain" | grep -v "inc-plain" | grep -v "^$") <(grep -vi setting "$WORK/inc-include" | grep -v "inc-include" | grep -v "^$"); then echo "PASS include"; else echo "FAIL include: files differ"; fail=1; fi
+
+# bflip with the old boundary-face patch and the old patch filter.
+for ctl in VELA_CREATE_BAFFLES_BOUNDARY_MASTER VELA_CREATE_BAFFLES_OLD_PATCH_FILTER; do
+    echo "== must-fail control ($ctl=1)"
+    c=$WORK/ctl-$ctl.case
+    prepare "$WORK/cases" "$c" bflip
+    (cd "$c" && env "$ctl=1" "$BUILD/vela" createBaffles -overwrite > log.createBaffles 2>&1) || true
+    python3 "$HERE/case_bundle.py" "$c" "$WORK/ctl-$ctl" . > /dev/null 2>&1 || true
+    logBody "$c/log.createBaffles" > "$WORK/ctl-$ctl.log"
+    if cmp -s <(gunzip -c "$REF/bflip.gz") "$WORK/ctl-$ctl" && cmp -s <(gunzip -c "$REF/bflip.log.gz") "$WORK/ctl-$ctl.log"; then
+        echo "must-fail control PASSED: $ctl changes nothing"; fail=1
+    else
+        echo "PASS must-fail control"
+    fi
+done
 
 if [ "$fail" = 0 ]; then echo "== createBaffles2412 validation: PASS"; else echo "== createBaffles2412 validation: FAIL"; exit 1; fi
