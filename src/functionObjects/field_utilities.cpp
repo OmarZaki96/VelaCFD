@@ -145,6 +145,13 @@ TimeDerivative::TimeDerivative(Host& host, std::string name, const io::Dictionar
     : FunctionObject(host, std::move(name), dict), ddt2_(ddt2) {
     std::vector<std::string> fields;
     std::string pattern;
+    if (ddt2 && host.schemes().ddt("default").kind == fv::DdtScheme::Kind::steadyState) {
+        // OpenFOAM's ddt2 stops reading at a steady default ddt scheme:
+        // no fields, nothing computed or written (every version).
+        host.log() << io::foamWarningHead() << "ddt2 function object not appropriate for steady-state\n";
+        (void)dict.get<std::vector<std::string>>("fields");  // (its warning says why it is unused)
+        return;
+    }
     if (ddt2) {
         fields = dict.get<std::vector<std::string>>("fields");
         mag_ = dict.getOrDefault<bool>("mag", false);
@@ -185,6 +192,7 @@ void TimeDerivative::execute() {
         }
         return;
     }
+    if (items_.empty()) return;  // (ddt2 in a steady run)
     const fv::FvContext& ctx = host_.context();
     const fv::DdtScheme s = host_.schemes().ddt("ddt(" + items_.front().field + ")");
     for (Item& it : items_) {
@@ -272,7 +280,7 @@ void TimeDerivative::afterStep() {
 
 void TimeDerivative::write() {
     if (host_.postProcessing()) return;
-    if (ddt2_ && log_) host_.log() << "ddt2 " << name_ << " write:\n";
+    if (ddt2_ && log_ && !items_.empty()) host_.log() << "ddt2 " << name_ << " write:\n";
     for (Item& it : items_) {
         if (ddt2_) {
             if (!it.m) continue;
@@ -284,7 +292,7 @@ void TimeDerivative::write() {
             if (it.v) writeField(solvers::toFieldData(*it.v, it.dims, "calculated"));
         }
     }
-    if (ddt2_ && log_) host_.log() << "\n";
+    if (ddt2_ && log_ && !items_.empty()) host_.log() << "\n";
 }
 
 // ============================================================== zeroGradient

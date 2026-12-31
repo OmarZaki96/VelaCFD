@@ -1309,6 +1309,24 @@ for i in "${!rtcCases[@]}"; do
     fi
 done
 
+# --- pitzDaily (steady) ddt2: OpenFOAM's ddt2 stops reading at a steady
+# default ddt scheme and writes nothing; so must Vela.
+c="$WORK/pitzDailyDdt2"
+newCase "$WORK/pitzDaily" "$c"
+fd -entry endTime -set 2 "$c/system/controlDict"
+fd -entry writeInterval -set 2 "$c/system/controlDict"
+setFunctions "$c" "    d2 { type ddt2; libs (\"libfieldFunctionObjects.so\"); fields (p U); }"
+rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
+(cd "$c" && of simpleFoam > log.simpleFoam 2>&1) || { echo "pitzDailyDdt2: simpleFoam failed"; exit 1; }
+"$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1 || { echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1; }
+echo "== pitzDaily steady ddt2"
+for d in "$c" "${c}_vela"; do
+    if ls "$d/2" | grep -q "ddt"; then echo "  FAILED: $d/2 has a ddt2 field: $(ls "$d/2" | grep ddt)"; fail=1; fi
+done
+grep -q "ddt2 function object not appropriate for steady-state" "${c}_vela/log.vela" ||
+    { echo "  FAILED: no steady-state warning from Vela"; fail=1; }
+python3 "$HERE/../solvers/compare_fields.py" "${c}_vela/2" "$c/2" 1e-6 U p || fail=1
+
 # --- pitzDaily abort: the run ends when the file appears. The file is time
 # 3's U (written at time 3), so the request comes deterministically at the
 # end of step 3; the actions take effect from step 4.
