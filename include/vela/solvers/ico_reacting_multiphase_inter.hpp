@@ -44,6 +44,7 @@ protected:
     // icoReactingMultiphaseInterFoam creates rho NO_READ.
     bool readsWrittenRho() const override { return false; }
 
+public:
     void step() override;
 
     const fv::volScalarField& T() const { return *T_; }

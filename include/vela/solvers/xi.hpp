@@ -258,7 +258,11 @@ protected:
     // bXiTimedIgnition::ignited()'s reset check at the step's first
     // fvModels lookup, and XiFluid::reset() (multi-cycle runs with EGR).
     void checkReset14();
+
+public:  // (nvcc: device lambdas need a public enclosing function)
     void reset14();
+
+protected:
     // RAS: each gas's unityLewisEddyDiffusivity alphat = rho_gas nut/Prt.
     io::FieldData alphatU14Data_, alphatB14Data_;
     std::unique_ptr<fv::volScalarField> alphatU14_, alphatB14_;

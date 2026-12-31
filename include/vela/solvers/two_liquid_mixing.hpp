@@ -26,6 +26,7 @@ public:
 protected:
     bool readsWrittenRho() const override { return false; }
 
+public:
     // Building blocks. Public because nvcc does not allow device lambdas in
     // private or protected member functions.
 
