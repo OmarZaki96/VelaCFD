@@ -2428,7 +2428,7 @@ void SetFlow::execute() {
         const label nif = host_.polyMesh().nInternalFaces();
         if (mode_ == Mode::rotation) {
             f = fv::fvc::flux(U).values().toHost();
-        } else if (mode_ == Mode::vortex2D && io::v2412Dialect()) {
+        } else if (mode_ == Mode::vortex2D && io::esiSince(2106)) {
             // v2412: the field at the face centres, relative to origin on
             // the internal faces only (as vortex3D); R is not applied.
             for (std::size_t k = 0; k < f.size(); ++k) {

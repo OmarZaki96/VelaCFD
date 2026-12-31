@@ -169,6 +169,33 @@ PY
     for f in "$1"/0.02/*; do if [ -f "$f" ]; then cp "$f" "$2/0.02/"; fi; done
 }
 
+# setFlow vortex2D (-postProcess at time 0) on the same mesh with
+# zeroGradient U walls: phi from the stream function at the points before
+# v2106, U.Sf at the face centres from v2106 (origin z 0.25, so that the
+# 2-D field is not ~0 across the thin mesh).
+setUpFlow() {  # dir release
+    setUp "$1" "$2"
+    python3 - "$1/system/controlDict" "$1/0/U" <<'PY'
+import re, sys
+p = sys.argv[1]; s = open(p).read(); i = s.index('functions')
+s = s[:i] + 'functions\n{\n    sf { type setFlow; libs (fieldFunctionObjects); mode vortex2D; scale 1.5; origin (0.03 0 0.25); refDir (1 0 0); axis (0 0 1); }\n}\n'
+open(p, 'w').write(s)
+p = sys.argv[2]; s = open(p).read()
+s = s.replace('movingWall { type fixedValue; value uniform (1 0 0); }', 'movingWall { type zeroGradient; }')
+s = re.sub(r'fixedWalls \{ type [^}]*\}', 'fixedWalls { type zeroGradient; }', s)
+open(p, 'w').write(s)
+PY
+}
+if [ "${MAKE_REFERENCE#setFlow}" != "$MAKE_REFERENCE" ]; then
+    r=${MAKE_REFERENCE#setFlow}
+    setUpFlow "$WORK/refFlow$r" "$r"
+    (cd "$WORK/refFlow$r" && blockMesh > log.blockMesh 2>&1 && pisoFoam -postProcess -time 0 > log.postProcess 2>&1) ||
+        { tail -n 20 "$WORK/refFlow$r"/log.*; echo "OpenFOAM v$r failed"; exit 1; }
+    mkdir -p "$DATA"
+    gzip -9 -n -c "$WORK/refFlow$r/0/phi" > "$DATA/setFlow$r.phi.gz"
+    echo "stored $DATA/setFlow$r.phi.gz"
+    exit 0
+fi
 if [ -n "$MAKE_REFERENCE" ]; then
     r=$MAKE_REFERENCE
     setUp "$WORK/ref$r" "$r"
@@ -226,6 +253,22 @@ elif grep -q "interpolationScheme" "$WORK/noInterp2106/log.vela"; then
 else
     tail -n 5 "$WORK/noInterp2106/log.vela"; echo "FAIL v2106 sets without interpolationScheme: unclear stop"; fail=1
 fi
+
+# setFlow vortex2D: each banner against both stored releases (v2012: the
+# stream-function form, v2106: U.Sf); the other release must differ.
+for r in 2012 2106; do
+    c="$WORK/flow$r"
+    setUpFlow "$c" "$r"
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" -postProcess -time 0 > log.vela 2>&1) ||
+        { tail -n 20 "$c"/log.*; echo "FAIL Vela setFlow v$r"; exit 1; }
+    for ref in 2012 2106; do
+        mkdir -p "$c/ref$ref"; gunzip -c "$DATA/setFlow$ref.phi.gz" > "$c/ref$ref/phi"
+        if python3 "$HERE/../solvers/compare_fields.py" "$c/0" "$c/ref$ref" 1e-10 phi > "$c/cmp$ref.log" 2>&1; then same=1; else same=0; fi
+        if [ "$ref" = "$r" ] && [ $same = 1 ]; then echo "PASS setFlow vortex2D v$r = OpenFOAM v$ref"
+        elif [ "$ref" != "$r" ] && [ $same = 0 ]; then echo "PASS must-fail control setFlow v$r differs from OpenFOAM v$ref"
+        else cat "$c/cmp$ref.log"; echo "FAIL setFlow vortex2D v$r against OpenFOAM v$ref"; fail=1; fi
+    done
+done
 
 [ "$fail" = 0 ] && echo "== ESI release function-object rules validation: PASS" ||
     { echo "== ESI release function-object rules validation: FAIL"; exit 1; }
