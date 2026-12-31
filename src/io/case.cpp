@@ -295,6 +295,7 @@ ControlDict readControlDict(const std::string& caseDir) {
     }
     d.readIfPresent("timeFormat", c.timeFormat);
     d.readIfPresent("timePrecision", c.timePrecision);
+    c.dictTimePrecision = c.timePrecision;
     d.readIfPresent("runTimeModifiable", c.runTimeModifiable);
     d.readIfPresent("adjustTimeStep", c.adjustTimeStep);
     d.readIfPresent("maxCo", c.maxCo);

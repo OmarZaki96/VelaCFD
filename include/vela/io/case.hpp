@@ -38,6 +38,9 @@ struct ControlDict {
     bool writeCompression = false;
     std::string timeFormat = "general";  // general | fixed | scientific
     int timePrecision = 6;
+    // timePrecision as the controlDict gives it, before a restart raises it
+    // (OpenFOAM 13/14 keep this one for the time-name tolerance).
+    int dictTimePrecision = 6;
     bool runTimeModifiable = true;
     bool adjustTimeStep = false;
     double maxCo = 1;

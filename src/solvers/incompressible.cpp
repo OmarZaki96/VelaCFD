@@ -96,7 +96,7 @@ RunTime::RunTime(const io::ControlDict& control, double startTime, long long sta
     }
     begin_ = start_;
     initDt_ = writtenDt0_ = dt_;
-    basePrecision_ = control_.timePrecision;
+    basePrecision_ = control_.dictTimePrecision;
     name_ = io::timeName(t_ * userScale_, control_);
     fv::setRelaxationTime(t_ * userScale_);
     const std::string& sa = control_.stopAt;
