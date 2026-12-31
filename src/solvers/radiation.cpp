@@ -97,9 +97,22 @@ double solarHour(double startHour, double t) {
 // start time when the file is there (v1912's P1 since its patch release
 // 200626), so a restart's first step sees the written qr (temperature walls
 // use it before the radiation is solved again); else it starts at zero.
-std::unique_ptr<fv::volScalarField> startQr(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime) {
-    if (c.hasField("qr", startTime)) {
+//
+// viewFactorWalls (solarLoad): a greyDiffusiveRadiationViewFactor wall is a
+// fixedValue there that only the viewFactor model drives; under solarLoad
+// it keeps the value read (its qro is read and unused), as a calculated
+// patch does.
+std::unique_ptr<fv::volScalarField> startQr(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime,
+                                            bool read = true, bool viewFactorWalls = false) {
+    if (read && c.hasField("qr", startTime)) {
         io::FieldData d = c.readField("qr", startTime);
+        for (io::PatchFieldData& p : d.patches)
+            if (viewFactorWalls && (p.type == "greyDiffusiveRadiationViewFactor" || p.type == "calculated")) {
+                // (a viewFactor case's qro left on a calculated patch is
+                // ignored as well)
+                if (const io::Entry* q = p.dict.findEntry("qro")) q->markUsed();
+                p.type = "calculated";
+            }
         for (const io::PatchFieldData& p : d.patches)
             if (p.type != "calculated" && !fv::isConstraintPatchType(p.type))
                 io::refuse("radiation", startTime + "/qr, patch " + p.name + ": type " + p.type +
@@ -2707,7 +2720,7 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
     // qr is READ_IF_PRESENT in every version: a restart's walls (external
     // and coupled temperature conditions with qr) see the written flux on
     // the first step, before the load is calculated again.
-    qr_ = startQr(ctx, c, startTime, !embedded && !startTime.empty());
+    qr_ = startQr(ctx, c, startTime, !embedded && !startTime.empty(), true);
     for (std::size_t b = 0; b < spectral_.size(); ++b)
         qprimary_.push_back(
             std::make_unique<fv::volScalarField>(ctx, "qprimaryRad_" + std::to_string(b), scalar(0), "calculated"));
