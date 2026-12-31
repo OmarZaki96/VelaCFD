@@ -1060,6 +1060,28 @@ The Foundation modules' numerics differ from v1912 in places (they are a
 rewrite), so a Foundation case run by VelaCFD gives v1912's answer for its
 settings, which may differ slightly from the Foundation release's own.
 
+### Where turbulence coefficients and schemes are looked up
+
+OpenFOAM 13 builds a model's base class under the base's own name, so a
+coefficient the base reads is not taken from `<model>Coeffs`:
+
+| Coefficient | OpenFOAM 13 reads it from | OpenFOAM 14 |
+| --- | --- | --- |
+| LES `Ck`, `Ce` (`Ce` only for kEqn and WALE) | `LESCoeffs`, else `LES` | the model's own |
+| all k-omega SST coefficients | `RASCoeffs`/`LESCoeffs`, else `RAS`/`LES` | the model's own; for kOmegaSSTLM and kOmegaSSTSAS from `kOmegaSST`, `kOmegaSSTCoeffs`, else `RAS` |
+| buoyantKEpsilon's k-epsilon coefficients | `kEpsilonCoeffs`, else `RAS` | the model's own |
+| SpalartAllmarasDDES and IDDES | `SpalartAllmarasDESCoeffs`, else `LES` | `SpalartAllmarasDES`, `SpalartAllmarasDESCoeffs`, else `LES` |
+| `Prt` of nonUnityLewisEddyDiffusivity | `unityLewisEddyDiffusivityCoeffs` | the model's own |
+
+A coefficient written where the version does not read it is reported as
+ignored.
+
+Both versions interpolate the viscosity before they build the viscous term,
+so its scheme is called `laplacian(interpolate(nuEff),U)` (times rho in
+compressible modules) and the scheme's own interpolation has no effect. The
+species' is `laplacian(DEff,Yi)`, and SIMPLEC's pressure term in
+compressible modules `laplacian(rhoRAtUf,p)`.
+
 ### compressibleVoF (OpenFOAM 13)
 
 A Foundation `compressibleVoF` case (`constant/phaseProperties` with
@@ -2130,8 +2152,10 @@ overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
   walls' just-updated coefficients, as OpenFOAM's. Walls with
   `externalWallHeatFluxTemperature` take `kappaMethod
   directionalSolidThermo` (`alphaAni aniAlpha`, the conductivity along the
-  wall normal) and `h`/`q` as constant PatchFunction1s. Serial runs on a
-  static mesh without `betavSolid`; refused otherwise. The v2606
+  wall normal) and `h`/`q` as constant PatchFunction1s. Static meshes
+  without `betavSolid`; refused otherwise. Decomposed runs follow v2606's
+  own decomposed run, which takes a processor face's properties from its
+  own cell's zone (see docs/parallel.md). The v2606
   multiSolidWithAnisoConduction tutorial matches v2606 to 5e-15 with tight
   linear solves (its GAMG solves stop at slightly different points, so
   SIMPLE converges one iteration later), and gate `v2606MultiSolidAniso`

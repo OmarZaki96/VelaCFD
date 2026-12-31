@@ -59,6 +59,9 @@ struct OptionsHost {
     const volScalarField* mu = nullptr;
     // The thermophysical model (energy options); null in incompressible runs.
     const thermo::FluidThermo* thermo = nullptr;
+    // OpenFOAM 13/14 solid regions solve e where VelaCFD solves h (Cp = Cv):
+    // the name of VelaCFD's equation, which then also takes options on e.
+    std::string solidEnergyName = {};
     // Compressible solvers: the discretisation schemes and the turbulent
     // viscosity nut (null when laminar), for viscousDissipation.
     const FvSchemes* schemes = nullptr;
@@ -111,6 +114,13 @@ struct OptionsHost {
     std::string dir(const std::string& top) const {
         return region.empty() ? caseDir + "/" + top : caseDir + "/" + top + "/" + region;
     }
+    // A time directory of this rank's own case: <caseDir>/<time>[/<region>],
+    // or <caseDir>/processorN/<time>[/<region>] in a decomposed run (where
+    // OpenFOAM reads restart files such as <time>/uniform/<name>Properties).
+    std::string timeDir(const std::string& time) const;
+    // That time directory without the region (<time>/uniform is read from
+    // the time path, without the region, in every release).
+    std::string timePath(const std::string& time) const;
 };
 
 // Cells an option acts on (OpenFOAM cellSetOption).
@@ -413,6 +423,9 @@ bool bindVoFSolidificationMelting(FvOption& o, const VoFMeltingBinding& b);
 
 // Kernels and helpers shared by the option implementations.
 namespace options_detail {
+// The directory holding this rank's mesh, fields and <time>/uniform state:
+// the processor directory in decomposed runs.
+std::string processorCaseDir(const std::string& caseDir);
 // Cell containing `pt` (cells sorted by centre distance, first whose face
 // planes enclose the point), or -1 when outside the mesh.
 label findCell(const OptionsHost& host, const Vec3& pt);

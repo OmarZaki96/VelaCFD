@@ -30,6 +30,12 @@
 #     cell by cell).
 #   edc: EDC v2005 over k-epsilon, EulerImplicit, 3 steps, to 1e-9: kappa from
 #     nu = mu/rho of the thermo, the chemistry over tauStar from the old time.
+#   edcouter: the edc run with EDC v2016 (whose limits are the coefficients
+#     Ctau and Cgamma in OpenFOAM 13, fixed numbers in v1912 to v2606), its
+#     coefficients written without EDCCoeffs, 3 outer correctors (each
+#     integrates the chemistry again from the old T and Y) and the internal
+#     energy (species diffusivity kappa/Cp, div(phi,(p|rho)) with the
+#     species' scheme, Cp/Cv of the last thermo correction), to 1e-9.
 #   radiation: the EulerImplicit run with P1 radiation from OpenFOAM 13's
 #     radiation fvModel, 3 steps, to 1e-9 (G compared too).
 #   greymean14: the of14 run with P1 radiation and the gas absorption of
@@ -217,13 +223,21 @@ EOF
       fi
       echo '#include "reactions"'
     } > "$c/constant/chemistryProperties"
-    if [ "${6:-}" = edc ]; then
+    if [[ "${6:-}" = edc* ]]; then
         # EDC (v2005) over k-epsilon: kappa from nu = mu/rho of the thermo
         # and the chemistry integrated over tauStar from the old-time state.
         { header dictionary combustionProperties
           echo 'combustionModel EDC;'
           echo 'EDCCoeffs { version v2005; }'
         } > "$c/constant/combustionProperties"
+        if [ "${6:-}" = edcouter ]; then
+            { header dictionary combustionProperties
+              echo 'combustionModel EDC;'
+              echo 'version v2016; Cgamma 2;'
+            } > "$c/constant/combustionProperties"
+            sed -i 's/sensibleEnthalpy/sensibleInternalEnergy/' "$c/constant/physicalProperties"
+            sed -i 's/nOuterCorrectors 1/nOuterCorrectors 3/; s/"(U|h|Yi)/"(U|h|e|Yi)/' "$c/system/fvSolution"
+        fi
         { header dictionary momentumTransport
           echo 'simulationType RAS;'
           echo 'RAS { model kEpsilon; turbulence on; printCoeffs off; }'
@@ -239,7 +253,7 @@ EOF
             'type calculated; value uniform 0;' '[1 -1 -1 0 0 0 0]'
         sed -i 's/^    div(phi,K) Gauss linear;/&\n    div(phi,k) Gauss upwind;\n    div(phi,epsilon) Gauss upwind;/' \
             "$c/system/fvSchemes"
-        sed -i 's/"(U|h|Yi)(Final)?"/"(U|h|Yi|k|epsilon)(Final)?"/' "$c/system/fvSolution"
+        sed -i 's/"(U|h|\(e|\)\?Yi)(Final)?"/"(U|h|e|Yi|k|epsilon)(Final)?"/' "$c/system/fvSolution"
     elif [[ "${6:-}" = of14* ]]; then
         { header dictionary reactionProperties; echo 'reactionModel laminar;'; } > "$c/constant/reactionProperties"
         { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
@@ -307,7 +321,7 @@ EOF
     } > "$c/0/U"
 }
 
-RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20 dac:ode-dac:2e-05:20 tdac:ode-tdac:2e-05:20 edc:EulerImplicit:3e-06:3:edc radiation:EulerImplicit:3e-06:3:radiation dachalf:ode-dac:2e-05:20:half of14:ode14:3e-06:3:of14 greymean14:ode14:3e-06:3:of14greymean greymeanreaction14:ode14:3e-06:3:of14greymeanreaction ltsdac:ode-dac:3:3:lts"
+RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20 dac:ode-dac:2e-05:20 tdac:ode-tdac:2e-05:20 edc:EulerImplicit:3e-06:3:edc edcouter:EulerImplicit:3e-06:3:edcouter radiation:EulerImplicit:3e-06:3:radiation dachalf:ode-dac:2e-05:20:half of14:ode14:3e-06:3:of14 greymean14:ode14:3e-06:3:of14greymean greymeanreaction14:ode14:3e-06:3:of14greymeanreaction ltsdac:ode-dac:3:3:lts"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for run in $RUNS; do

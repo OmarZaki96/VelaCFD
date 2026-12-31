@@ -451,6 +451,7 @@ public:
     double deltaT0() const override { return deltaT_; }
     bool transient() const override { return transient_; }
     bool hasU() const override { return vectors_.count("U") != 0; }
+    bool hasPhi() const override { return surfaces_.count("phi") != 0; }
     const fv::volVectorField& U() const override {
         const auto it = vectors_.find("U");
         if (it == vectors_.end()) missing("U");

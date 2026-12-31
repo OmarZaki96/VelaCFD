@@ -724,7 +724,22 @@ LESEddyViscosity::LESEddyViscosity(const ModelContext& mc, const io::TurbulenceP
     : EddyViscosity(mc), model_(model) {
     const io::Dictionary& les = props.dict.subDict("LES");
     les_ = les;
-    Ce_ = coeff(props.coeffs, "Ce", Ce_);
+    // v2412 LESModel reads Ce from the LES dictionary itself (a Ce in
+    // <model>Coeffs is not read there); v1912 and OpenFOAM 13/14
+    // LESeddyViscosity read it from <model>Coeffs.
+    if (io::v2412Dialect() && !io::foundationDialect()) {
+        Ce_ = coeff(les, "Ce", Ce_);
+        // v2412 leaves a <model>Coeffs Ce unread (its tutorials keep one,
+        // at the default): accepted, and said when it differs.
+        if (const io::Entry* e = props.coeffs.findEntry("Ce", false, false, false)) {
+            e->markUsed();
+            if (props.coeffs.get<scalar>("Ce") != Ce_)
+                svc_.log() << model << ": " << model << "Coeffs/Ce is not read by v2412 (Ce = " << Ce_
+                           << " from the LES dictionary)\n";
+        }
+    } else {
+        Ce_ = coeff(props.coeffs, "Ce", Ce_);
+    }
     // OpenFOAM 13 LESModel kMin default: small (DBL_EPSILON); v1912 SMALL.
     if (foundation_ && sizeof(scalar) == 8) kMin_ = std::numeric_limits<scalar>::epsilon();
     kMin_ = coeff(les, "kMin", kMin_);

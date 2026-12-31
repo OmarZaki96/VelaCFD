@@ -6041,8 +6041,9 @@ int runSnappyParallelSerial(const std::vector<std::string>& argv) {
         // (Without the extra files the processors no longer have: an Allrun
         // that removes processor*/constant/polyMesh/pointLevel meshes
         // without it.)
-        copyRootMesh(root / "constant" / "polyMesh", merged / ("processor0") / "constant" / "polyMesh",
-                     merged / "constant" / "polyMesh");
+        copyRootMesh((root / "constant" / "polyMesh").string(),
+                     (merged / ("processor0") / "constant" / "polyMesh").string(),
+                     (merged / "constant" / "polyMesh").string());
         for (label p = 0; p < nProcs; ++p) fs::remove_all(merged / ("processor" + std::to_string(p)));
     } else {
         std::ostringstream quiet;
@@ -8906,6 +8907,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         if (of13) {
             // OpenFOAM 13: decompositionMethod::NewDistributor, then
             // refinementParameters::cellSelectionPoints.
+            if (io::foundationVersion() >= 14) std::cout << "\n";  // (OpenFOAM 14: a blank line more)
             std::cout << "Selecting distributor none\n";
             std::cout << "Cell selection insidePoints: " << locations.size();
             if (locations.size() <= 10) {
@@ -11298,9 +11300,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             cellCellRays(g, neiLevel, neiCc, cTest, cs, ce, cMin);
                             std::vector<std::vector<Vec3> > cellN(static_cast<std::size_t>(mesh.nCells));
                             std::vector<std::vector<label> > cellL(static_cast<std::size_t>(mesh.nCells));
+                            std::vector<std::vector<Vec3> > cellP(static_cast<std::size_t>(mesh.nCells));
                             for (std::size_t i = 0; i < cTest.size(); ++i) {
                                 std::vector<Vec3> fn;
                                 std::vector<label> fl;
+                                std::vector<Vec3> fp;
                                 for (std::size_t si = 0; si < surfaces.size(); ++si) {
                                     const RefSurface& rs = surfaces[si];
                                     const Shape& sh = shapes[static_cast<std::size_t>(rs.geom)];
@@ -11310,8 +11314,36 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                         if (cMin[i] >= 0 && cMin[i] < maxL) {
                                             fn.push_back(hitNormal(sh, h));
                                             fl.push_back(maxL);
+                                            fp.push_back(h.p);
                                         }
                                     }
+                                }
+                                if (fn.size() > 1) {
+                                    // OpenFOAM sorts each ray's hits (v2412 and
+                                    // later by hit location, v1912 and Foundation
+                                    // by normal) and permutes the levels with
+                                    // "pLevel = UIndirectList(pLevel, visitOrder)",
+                                    // an in-place copy that reads entries it has
+                                    // already overwritten. Do the same.
+                                    const bool byLoc = !io::foundationDialect() && io::esiVersion() >= 2412;
+                                    const std::vector<Vec3>& key = byLoc ? fp : fn;
+                                    std::vector<std::size_t> ord(fn.size());
+                                    for (std::size_t k = 0; k < ord.size(); ++k) ord[k] = k;
+                                    std::stable_sort(ord.begin(), ord.end(), [&](std::size_t x, std::size_t y) {
+                                        const Vec3& u = key[x];
+                                        const Vec3& v = key[y];
+                                        if (u.x != v.x) return u.x < v.x;
+                                        if (u.y != v.y) return u.y < v.y;
+                                        return u.z < v.z;
+                                    });
+                                    std::vector<Vec3> sn(fn.size()), sp(fp.size());
+                                    for (std::size_t k = 0; k < ord.size(); ++k) {
+                                        sn[k] = fn[ord[k]];
+                                        sp[k] = fp[ord[k]];
+                                    }
+                                    fn.swap(sn);
+                                    fp.swap(sp);
+                                    for (std::size_t k = 0; k < ord.size(); ++k) fl[k] = fl[ord[k]];
                                 }
                                 const label f = cTest[i];
                                 const label own = mesh.owner[static_cast<std::size_t>(f)];
@@ -11319,12 +11351,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     if (fl[k] > cl[static_cast<std::size_t>(own)]) {
                                         cellN[static_cast<std::size_t>(own)].push_back(fn[k]);
                                         cellL[static_cast<std::size_t>(own)].push_back(fl[k]);
+                                        cellP[static_cast<std::size_t>(own)].push_back(fp[k]);
                                     }
                                     if (f < mesh.nInternalFaces()) {
                                         const label nei = mesh.neighbour[static_cast<std::size_t>(f)];
                                         if (fl[k] > cl[static_cast<std::size_t>(nei)]) {
                                             cellN[static_cast<std::size_t>(nei)].push_back(fn[k]);
                                             cellL[static_cast<std::size_t>(nei)].push_back(fl[k]);
+                                            cellP[static_cast<std::size_t>(nei)].push_back(fp[k]);
                                         }
                                     }
                                 }
@@ -11336,12 +11370,43 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     ++nCurv;
                                 }
                             };
+                            // meshRefinement::highCurvature: with curvature
+                            // levels (v2412 curvatureLevel on any surface) also
+                            // a radius of curvature below the cell size.
+                            const bool hasCurvLevels = curvMaxLevel > 0;
+                            const double level0 = hexPtr->level0Edge();
+                            auto cellSizeAt = [&](label lev) {
+                                return hasCurvLevels ? level0 / std::pow(2.0, static_cast<double>(lev)) : 0.0;
+                            };
+                            auto normalIntersect = [](const Vec3& o, Vec3 n, const Vec3& pnt, const Vec3& dir) {
+                                // plane(o, n).normalIntersect(pnt, dir)
+                                const double mn = std::sqrt(dotV(n, n));
+                                n = Vec3{n.x / mn, n.y / mn, n.z / mn};
+                                double denom = dotV(dir, n);
+                                denom = denom >= 0 ? denom + fk::vSmall() : denom - fk::vSmall();
+                                return dotV(o - pnt, n) / denom;
+                            };
+                            auto highCurv = [&](double lengthScale, const Vec3& p0, const Vec3& n0, const Vec3& p1,
+                                                const Vec3& n1) {
+                                const double cosAngle = dotV(n0, n1);
+                                if (cosAngle < curvature) return true;
+                                if (cosAngle > 1 - 1e-6) return false;
+                                if (lengthScale > fk::small()) {
+                                    const Vec3 axis = crossV(n0, n1);
+                                    const double r1 = normalIntersect(p0, crossV(n0, axis), p1, n1);
+                                    const double r0 = normalIntersect(p1, crossV(n1, axis), p0, n0);
+                                    return 0.5 * (std::abs(r1) + std::abs(r0)) < lengthScale;
+                                }
+                                return false;
+                            };
                             for (label c = 0; c < mesh.nCells; ++c) {
                                 const auto& nn = cellN[static_cast<std::size_t>(c)];
                                 const auto& ll = cellL[static_cast<std::size_t>(c)];
+                                const auto& pp = cellP[static_cast<std::size_t>(c)];
+                                const double cs = cellSizeAt(cl[static_cast<std::size_t>(c)]);
                                 for (std::size_t i = 0; i < nn.size(); ++i)
                                     for (std::size_t j = i + 1; j < nn.size(); ++j)
-                                        if (dotV(nn[i], nn[j]) < curvature &&
+                                        if (highCurv(cs, pp[i], nn[i], pp[j], nn[j]) &&
                                             cl[static_cast<std::size_t>(c)] < std::max(ll[i], ll[j]))
                                             mark(c);
                             }
@@ -11363,9 +11428,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 const auto& on = cellN[static_cast<std::size_t>(own)];
                                 const auto& nn = cellN[static_cast<std::size_t>(nei)];
                                 if (countMatches(on, nn) == on.size() || countMatches(nn, on) == nn.size()) continue;
+                                const auto& op = cellP[static_cast<std::size_t>(own)];
+                                const auto& np = cellP[static_cast<std::size_t>(nei)];
+                                const double cs = cellSizeAt(std::min(cl[static_cast<std::size_t>(own)],
+                                                                      cl[static_cast<std::size_t>(nei)]));
                                 for (std::size_t i = 0; i < on.size(); ++i)
                                     for (std::size_t j = 0; j < nn.size(); ++j)
-                                        if (dotV(on[i], nn[j]) < curvature) {
+                                        if (highCurv(cs, op[i], on[i], np[j], nn[j])) {
                                             if (cl[static_cast<std::size_t>(own)] <
                                                 cellL[static_cast<std::size_t>(own)][i])
                                                 mark(own);
@@ -11383,10 +11452,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     if (snappy_par::patchNeighbour(mesh, pi) < 0) continue;
                                     const Patch& pt = mesh.patches[pi];
                                     for (label f = pt.start; f < pt.start + pt.size; ++f) {
-                                        const auto& on =
-                                            cellN[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+                                        const label o = mesh.owner[static_cast<std::size_t>(f)];
+                                        const auto& on = cellN[static_cast<std::size_t>(o)];
+                                        const auto& op = cellP[static_cast<std::size_t>(o)];
                                         send[pi].push_back(static_cast<double>(on.size()));
-                                        for (const Vec3& v : on) send[pi].insert(send[pi].end(), {v.x, v.y, v.z});
+                                        for (std::size_t k = 0; k < on.size(); ++k)
+                                            send[pi].insert(send[pi].end(), {on[k].x, on[k].y, on[k].z, op[k].x,
+                                                                             op[k].y, op[k].z});
                                     }
                                 }
                                 const auto recv = snappy_par::swapPatchData(mesh, send);
@@ -11396,16 +11468,22 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     std::size_t at = 0;
                                     for (label f = pt.start; f < pt.start + pt.size; ++f) {
                                         const auto n = static_cast<std::size_t>(recv[pi][at++]);
-                                        std::vector<Vec3> nn(n);
-                                        for (std::size_t k = 0; k < n; ++k, at += 3)
+                                        std::vector<Vec3> nn(n), np(n);
+                                        for (std::size_t k = 0; k < n; ++k, at += 6) {
                                             nn[k] = Vec3{recv[pi][at], recv[pi][at + 1], recv[pi][at + 2]};
+                                            np[k] = Vec3{recv[pi][at + 3], recv[pi][at + 4], recv[pi][at + 5]};
+                                        }
                                         const label own = mesh.owner[static_cast<std::size_t>(f)];
                                         const auto& on = cellN[static_cast<std::size_t>(own)];
+                                        const auto& op = cellP[static_cast<std::size_t>(own)];
                                         if (countMatches(on, nn) == on.size() || countMatches(nn, on) == nn.size())
                                             continue;
+                                        const double cs = cellSizeAt(std::min(
+                                            cl[static_cast<std::size_t>(own)],
+                                            neiLevel[static_cast<std::size_t>(f - mesh.nInternalFaces())]));
                                         for (std::size_t i = 0; i < on.size(); ++i)
                                             for (std::size_t j = 0; j < nn.size(); ++j)
-                                                if (dotV(on[i], nn[j]) < curvature &&
+                                                if (highCurv(cs, op[i], on[i], np[j], nn[j]) &&
                                                     cl[static_cast<std::size_t>(own)] <
                                                         cellL[static_cast<std::size_t>(own)][i])
                                                     mark(own);
@@ -14526,20 +14604,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 start = Vec3{start.x - sv.x, start.y - sv.y, start.z - sv.z};
                 end = Vec3{end.x + sv.x, end.y + sv.y, end.z + sv.z};
                 auto normalAt = [&](std::size_t si, const LineHit& h) {
-                    const Shape& sh = shapes[static_cast<std::size_t>(surfaces[si].geom)];
-                    if (sh.type == "triSurface") {
-                        // triFace::unitNormal
-                        const auto& f = sh.tf[static_cast<std::size_t>(h.index)];
-                        const Vec3& a = sh.tp[static_cast<std::size_t>(f[0])];
-                        const Vec3 c = crossV(sh.tp[static_cast<std::size_t>(f[1])] - a,
-                                              sh.tp[static_cast<std::size_t>(f[2])] - a);
-                        const Vec3 n{0.5 * c.x, 0.5 * c.y, 0.5 * c.z};
-                        const double m = std::sqrt(dotV(n, n));
-                        return m < fk::rootVSmall() ? Vec3{} : Vec3{n.x / m, n.y / m, n.z / m};
-                    }
-                    const Vec3 n = h.p - sh.a;
-                    const double m = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
-                    return m > 0 ? Vec3{n.x / m, n.y / m, n.z / m} : Vec3{};
+                    // searchableSurface::getNormal of the surface hit
+                    return hitNormal(shapes[static_cast<std::size_t>(surfaces[si].geom)], h);
                 };
                 LineHit h1, h2;
                 Vec3 n1{}, n2{};
@@ -15905,7 +15971,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                         if (added[li] == -1) {
                                             added[li] = nP + static_cast<label>(newPts.size());
                                             newPts.push_back(savedPoints[li]);
-                                            newLevels.push_back(savedLevel[li]);
+                                            // (OpenFOAM 14's hexRef8 no longer
+                                            // restores stored point levels: -1)
+                                            newLevels.push_back(
+                                                io::foundationDialect() && io::foundationVersion() >= 14
+                                                    ? -1
+                                                    : savedLevel[li]);
                                         }
                                         p = added[li];
                                     }
@@ -16337,8 +16408,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             wo.pointsMinPrecision = 0;
             // processorMeshes::removeFiles (the mesh's faces instance)
             for (const char* a : {"procAddressing", "pointProcAddressing", "faceProcAddressing", "cellProcAddressing",
-                                  "boundaryProcAddressing"})
+                                  "boundaryProcAddressing"}) {
                 fs::remove(outDir / a);
+                fs::remove(outDir / (std::string(a) + ".gz"));  // (compressed)
+            }
             if (!keepSets) fs::remove_all(outDir / "sets");
             fs::create_directories(outDir);
             io::writePolyMesh(mesh, outDir.string(), wo, &st.extras, location0);
@@ -20594,6 +20667,18 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     z0 == st.faceZone[static_cast<std::size_t>(pr.second)])
                     baffles.push_back(pr);
             }
+            // OpenFOAM 13 createZoneBaffles: each pair is (the face kept on
+            // the old owner side, the added one), in the order of the added
+            // faces. The mesh checks flag the first face, and a zero error
+            // reduction then grows the bad region from its owner cell.
+            auto of13BafflePairs = [&](std::vector<std::pair<label, label> >& bp) {
+                if (!of13) return;
+                for (auto& [a, b] : bp)
+                    if (mesh.owner[static_cast<std::size_t>(a)] > mesh.owner[static_cast<std::size_t>(b)])
+                        std::swap(a, b);
+                std::stable_sort(bp.begin(), bp.end(), [](const auto& x, const auto& y) { return x.second < y.second; });
+            };
+            of13BafflePairs(baffles);
             // dupNonManifoldBoundaryPoints (no faceZones of type boundary).
             if (!of13) std::cout << "Duplicating 0 points on faceZones of type boundary\n";
             // Layers on one side of a faceZone only freeze the other side.
@@ -20736,6 +20821,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         z0 == st.faceZone[static_cast<std::size_t>(pr.second)])
                         moverBaffles.push_back(pr);
                 }
+                of13BafflePairs(moverBaffles);
                 MeshEdges me = meshEdgesOf(mesh);
                 // Rotational cyclic coupling of the mesh layers are added to.
                 PointCoupling layerCpl = makeWaveCoupling();
@@ -21143,6 +21229,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             lp.sliceThickness(basePatchNLayers[i], baseThickness[i], expansionRatio[i],
                                               basePatchNLayers[i] - nAddedLayers[i] - patchNLayers[i], patchNLayers[i]);
                 // ---- the medial-axis mesh mover (adapt patches = patchIDs).
+                if (io::foundationVersion() >= 14) std::cout << "\n";  // (OpenFOAM 14: a blank line more)
                 std::cout << "Selecting externalDisplacementMeshMover " << lp.meshShrinker << "\n";
                 const std::string moverName = lp.meshShrinker;
                 std::vector<char> isAdapt(mesh.patches.size(), 0);
@@ -22344,9 +22431,27 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         std::vector<double> fr(mr.faceMap.size()), fw(mr.faceMap.size());
                         for (std::size_t c = 0; c < cn.size(); ++c)
                             cn[c] = saved.cellNLayers[static_cast<std::size_t>(mr.cellMap[c])];
-                        for (std::size_t f = 0; f < fr.size(); ++f) {
-                            fr[f] = saved.faceRealThickness[static_cast<std::size_t>(mr.faceMap[f])];
-                            fw[f] = wanted[static_cast<std::size_t>(mr.faceMap[f])];
+                        if (of13) {
+                            // OpenFOAM 13 inplaceReorder(reverseFaceMap): a
+                            // removed face's value lands on its OLD index (in
+                            // face order, so later faces overwrite).
+                            const std::size_t nOld = mr.reverseFaceMap.size();
+                            std::vector<double> r2(nOld, 0.0), w2(nOld, 0.0);
+                            for (std::size_t f = 0; f < nOld; ++f) {
+                                const label t = mr.reverseFaceMap[f];
+                                const std::size_t to = t >= 0 ? static_cast<std::size_t>(t) : f;
+                                r2[to] = saved.faceRealThickness[f];
+                                w2[to] = wanted[f];
+                            }
+                            for (std::size_t f = 0; f < fr.size(); ++f) {
+                                fr[f] = r2[f];
+                                fw[f] = w2[f];
+                            }
+                        } else {
+                            for (std::size_t f = 0; f < fr.size(); ++f) {
+                                fr[f] = saved.faceRealThickness[static_cast<std::size_t>(mr.faceMap[f])];
+                                fw[f] = wanted[static_cast<std::size_t>(mr.faceMap[f])];
+                            }
                         }
                         saved.cellNLayers = std::move(cn);
                         saved.faceRealThickness = std::move(fr);
@@ -22566,7 +22671,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 io::WriteOptions ho = o;
                 if (!of13Mode() && io::v2412Dialect()) ho.binary = wo.binary;
                 std::string s = io::fileHeader("faceSet", location0 + "/sets", "wrongFaces", ho);
-                s += labelListText(labels);
+                if (of13Mode()) {  // OpenFOAM 13 writes the labelHashSet itself
+                    s += "\n" + std::to_string(labels.size()) + "\n(\n";
+                    for (label l : labels) s += std::to_string(l) + " \n";
+                    s += ")";
+                } else {
+                    s += labelListText(labels);
+                }
                 s += io::fileFooter();
                 io::writeFileContents((outDir / "sets" / "wrongFaces").string(), s, false);
             } else {

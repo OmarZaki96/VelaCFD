@@ -1832,6 +1832,7 @@ int main(int argc, char** argv) {
         if (!apps::parseOptions(pargc, pargv, "vela", true, po)) return 1;
         if (!apps::startParallel(pargc, pargv, "vela", po)) return 2;
         io::setNonConformalAsAMI(true);
+        io::setSolverDimensionChecks(true);
         return runCase(po, std::cout);
     }
     if (argc > 1 && std::string(argv[1]) == "refinementLevel")
@@ -2244,6 +2245,9 @@ int main(int argc, char** argv) {
     if (argc > 1 && (std::string(argv[1]) == "dsmcInitialise" || std::string(argv[1]) == "mdInitialise"))
         args.insert(args.begin() + 1, solverFlag.data());
     argc = static_cast<int>(args.size());
+    // argv[argc] is a null pointer, as MPI_Init expects (it walks argv to
+    // the null when it records the command line).
+    args.push_back(nullptr);
     argv = args.data();
     apps::Options o;
     if (!apps::parseOptions(argc, argv, "vela", true, o)) return 1;
@@ -2258,5 +2262,6 @@ int main(int argc, char** argv) {
     if (!apps::startParallel(argc, argv, "vela", o)) return 2;
     io::setNonConformalAsAMI(true);
     io::setRequireStartTime(true);
+    io::setSolverDimensionChecks(true);
     return runCase(o, std::cout);
 }

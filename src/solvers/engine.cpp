@@ -107,9 +107,9 @@ void ColdEngineSolver::step() {
     moveEngineMesh();
 
     solveContinuity();
-    for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter;
+    OuterLoop loop(*this, d, nOuter);
+    while (loop.next()) {
+        const bool final = loop.final;
         storePrevIterRho();
         auto UEqn = assembleMomentumRho(final);
         if (momentumPredictor) {

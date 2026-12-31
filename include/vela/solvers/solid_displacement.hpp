@@ -17,6 +17,7 @@
 // and pressure. At write times sigma = rho sigmaD (- I rho 3K alpha T) and
 // sigmaEq = sqrt(3/2 |dev(sigma)|^2) are written.
 
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -109,6 +110,12 @@ private:
     std::unique_ptr<fv::volTensorField> sigmaD_;
     std::unique_ptr<fv::volVectorField> divSigmaExp_;
     Array<Vec3> D0_, D00_;  // old-time levels for d2dt2 Euler
+    Array<Vec3> D0b_;        // D0_'s boundary values (written as D_0)
+    // D_0 is state once D has an old-old level that is not a copy: from a
+    // run's second step, or at once when the start time has D_0 (v1912 and
+    // OpenFOAM 13 read it and make its own old level from it).
+    bool writeD0_ = false;
+    int stepsRun_ = 0;
     std::vector<Traction> tractions_;
 };
 

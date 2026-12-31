@@ -33,6 +33,7 @@ Until 1.0, this page shows what is planned to be stable.
   - `VELA_ALLOW_SYSTEM_OPERATIONS` allows `#codeStream` and coded entries ([coded.md](coded.md)).
   - `VELA_SOLVER_SELECTION` sets solver selection (`auto` or `exact`, [numerics.md](numerics.md)).
   - `VELA_PROFILE` gives timing output; the format of that output may change.
+  - `FOAM_SIGFPE`, OpenFOAM's own: `false` goes on after a NaN or an infinity instead of stopping.
   - `VELA_CUDA_AWARE_MPI` and `VELA_NCCL` cover multi-GPU transport ([parallel.md](parallel.md)).
 - **Packages.** The Ubuntu packages, container images and Windows zip
   install a `vela` command ([install.md](install.md)).
@@ -65,7 +66,7 @@ compare with a particular OpenFOAM build. Leave them unset:
 - `VELA_EMULATE_V1912_ALIASING`, `VELA_V1912_FORMS`
 - `VELA_PROCESSOR_V1912`, `VELA_SST_PROCESSOR_V1912`, `VELA_FOUNDATION_CN_V1912`
 - `VELA_PARALLEL_CELL_VALUE_CORRECTION`, `VELA_MULES_PROCESSOR_MIRROR`
-- `VELA_OVERSET_PROCESSOR_FRESH`, `VELA_PROCESSOR_HOLD`
+- `VELA_OVERSET_PROCESSOR_FRESH`, `VELA_PROCESSOR_HOLD`, `VELA_STITCH_RENUMBERS_ALWAYS`
 - `VELA_NCC_GHOST_FACTOR`, `VELA_HOST_SCOPE`
 
 ## Debug

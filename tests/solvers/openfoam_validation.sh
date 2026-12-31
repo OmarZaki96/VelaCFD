@@ -914,7 +914,8 @@ cases+=("scalarTransportPitzDailyRelaxed scalarTransportFoam vela 0.002 T U phi"
 # Debian v1912 build computes its explicit term grad(U) & grad(nu) wrongly
 # in odd cells (the result reuses grad(nu)'s storage and y reads the new x):
 # Vela matches it to 1e-12 with VELA_EMULATE_V1912_ALIASING=1, and the gate
-# also checks that the exact product differs.
+# also checks that the exact product differs. The written nu is the one the
+# step used (corrected before the momentum equation).
 cnn="$WORK/offsetCylinderNonNewtonian"
 newCase "$TUT/incompressible/nonNewtonianIcoFoam/offsetCylinder" "$cnn"
 for k in p pFinal; do
@@ -924,7 +925,7 @@ fd -entry solvers/U -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-
 fd -entry endTime -set 0.025 "$cnn/system/controlDict"
 fd -entry writeInterval -set 0.025 "$cnn/system/controlDict"
 fd -entry writePrecision -set 15 "$cnn/system/controlDict"
-cases+=("offsetCylinderNonNewtonian nonNewtonianIcoFoam vela 0.025 U p phi")
+cases+=("offsetCylinderNonNewtonian nonNewtonianIcoFoam vela 0.025 U p phi nu")
 velaEnv[offsetCylinderNonNewtonian]="VELA_EMULATE_V1912_ALIASING=1"
 # icoFoam on the same mesh (nu 0.01): the stress is laplacian(nu, U) alone,
 # and leastSquares follows OpenFOAM's weights on the skewed cells.

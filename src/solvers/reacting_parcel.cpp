@@ -106,7 +106,7 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
     if (thermo_->he().name() != "h" && thermo_->he().name() != "e")
         throw std::runtime_error(app + ": the energy must be h or e");
     const io::Dictionary& d = algorithmDict();
-    if (parcelFoam && d.getOrDefault<bool>("SIMPLErho", false))
+    if (parcelFoam && foundation_ && d.getOrDefault<bool>("SIMPLErho", false))
         io::refuse("PIMPLE", app + ": SIMPLErho is not supported yet");
     if (spray && !d.getOrDefault<bool>("solveFlow", true))
         io::refuse("PIMPLE", app + ": solveFlow false is not supported yet");
@@ -137,10 +137,22 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
         // createDpdt.H: the old level of p.
         pt0_.ensure0(pt_->internal(), pt_->boundary());
     }
-    // createRadiationModel.H.
-    radiation_ = Radiation::New(ctx, case_, schemes_, startTimeName_, *thermo_, log_);
-    if (radiation_)
+    // createRadiationModel.H. (The reacting solver's set-up may have made the
+    // OpenFOAM 13/14 radiation fvModel already and registered its qr: point
+    // the registry at the new model's qr before the old model goes.)
+    const fv::volScalarField* oldQr = radiation_ ? &radiation_->qr() : nullptr;
+    auto newRadiation = Radiation::New(ctx, case_, schemes_, startTimeName_, *thermo_, log_);
+    if (oldQr && ctx_->registry().scalarField("qr") == oldQr) {
+        if (newRadiation)
+            ctx_->registry().add("qr", newRadiation->qr());
+        else
+            ctx_->registry().remove("qr");
+    }
+    radiation_ = std::move(newRadiation);
+    if (radiation_) {
         radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
+        radiation_->setHeatRelease(&Qdot());
+    }
     if (radiation_ && foundation_) {
         // OpenFOAM 13: the radiation fvModel corrects in the energy
         // equation's source (after the species).
@@ -918,6 +930,7 @@ void ReactingParcelSolver::step() {
     PressureCorrectorOptions o;
     o.transient = true;
     o.parcelPRgh = true;
+    o.simpleRho = d.getOrDefault<bool>("SIMPLErho", false);
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     updateMassSources();
     o.Srho = SrhoAll_.size() ? SrhoAll_.data() : (cloud_->coupled() ? Srho_.data() : nullptr);
@@ -925,16 +938,16 @@ void ReactingParcelSolver::step() {
     o.rhoOptions = true;
     continuityRhoOptions_ = true;
     if (nOuter <= 1) solveContinuity();  // rhoEqn.H
-    for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter;
+    OuterLoop loop(*this, d, nOuter);
+    while (loop.next()) {
+        const bool final = loop.final;
         storePrevIterRho();
         auto UEqn = assembleMomentumRho(final);
         if (momentumPredictor) {
             solveMomentumPRgh(*UEqn, final);
             updateK();
         }
-        solveSpecies();
+        solveSpecies(true, final);
         solveEnergy(final);
         logTMinMax(true);
         heConvectionWeights_ = nullptr;
@@ -1017,16 +1030,16 @@ void ReactingParcelSolver::sprayStep() {
     updateMassSources();
     o.Srho = cloud_->coupled() ? Srho_.data() : nullptr;
     solveContinuity();  // rhoEqn.H
-    for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter;
+    OuterLoop loop(*this, d, nOuter);
+    while (loop.next()) {
+        const bool final = loop.final;
         storePrevIterRho();
         auto UEqn = assembleMomentumRho(final);
         if (momentumPredictor) {
             solveMomentum(*UEqn, final);
             updateK();
         }
-        solveSpecies();
+        solveSpecies(true, final);
         solveEnergy(final);
         logTMinMax(false);
         heConvectionWeights_ = nullptr;
@@ -1062,16 +1075,16 @@ void ReactingParcelSolver::coalStep() {
     updateMassSources();
     o.Srho = cloud_->coupled() ? Srho_.data() : nullptr;
     solveContinuity();  // rhoEqn.H
-    for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter;
+    OuterLoop loop(*this, d, nOuter);
+    while (loop.next()) {
+        const bool final = loop.final;
         storePrevIterRho();
         auto UEqn = assembleMomentumRho(final);
         if (momentumPredictor) {
             solveMomentum(*UEqn, final);
             updateK();
         }
-        solveSpecies();
+        solveSpecies(true, final);
         solveEnergy(final);
         logTMinMax(true);
         heConvectionWeights_ = nullptr;
@@ -1148,10 +1161,11 @@ void ReactingParcelSolver::foundationStep() {
     // OpenFOAM 13 stores the previous iterate at the top of the PIMPLE loop,
     // before prePredictor solves rhoEqn in the first iteration.
     storePrevIterRho();
-    solveContinuity();
-    for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter;
+    if (!foundationSimpleRho()) solveContinuity();
+    OuterLoop loop(*this, d, nOuter);
+    while (loop.next()) {
+        const label outer = loop.outer;
+        const bool final = loop.final;
         if (outer > 1) storePrevIterRho();
         if (alphatAtPredict_ && alphat_ && (outer == 1 || !d.getOrDefault<bool>("transportPredictionFirst", true)))
             updateAlphat();

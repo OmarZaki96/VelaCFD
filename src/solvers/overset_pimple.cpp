@@ -898,9 +898,9 @@ void OversetPimpleSolver::step() {
     overset_->setSolving(false);
     updateOverset();
 
-    for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter;
+    OuterLoop loop(*this, d, nOuter);
+    while (loop.next()) {
+        const bool final = loop.final;
         storePrevIter();
         auto UEqn = assembleMomentum(true, final);
         if (momentumPredictor) solveMomentumOverset(*UEqn, final);

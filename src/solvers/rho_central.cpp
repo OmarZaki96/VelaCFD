@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <limits>
 #include <ostream>
@@ -751,6 +752,10 @@ void RhoCentralSolver::step() {
         const auto solveContinuity = [&] {
             const Array<scalar> sum = fv::fvc::surfaceIntegrate(phi);
             explicitUpdateKernel<scalar>(m, rDt, rDtC, V0, rho0.data(), sum.data(), nullptr, rho.internal().data());
+            // OpenFOAM solves the density equation, which evaluates its
+            // patches: processor patches read (or mapped by a mesh change)
+            // without values stop holding their own cells' values here.
+            if (rho.ghostsHeldAtOwn() && !std::getenv("VELA_RHO_CENTRAL_HELD_RHO")) rho.thawGhosts();
             rho.updateGhosts();
             evaluateConstraintPatches(rho);
             logDiagonal("rho");

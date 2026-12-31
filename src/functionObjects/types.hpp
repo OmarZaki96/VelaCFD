@@ -202,6 +202,7 @@ public:
     const fv::volScalarField& field() const { return *s_; }
 
 private:
+    io::FieldData ddt0Data() const;
     std::string fieldName_, phiName_, schemesField_;
     io::FieldData data_;
     std::unique_ptr<fv::volScalarField> s_;
@@ -535,7 +536,8 @@ ZoneFaces zoneFvFaces(const Host& host, const io::Zone& zone, const std::string&
                       const std::string& what);
 
 // fieldMinMax: minimum and maximum of each field over the cells and the
-// boundary faces (not empty or processor patches), with their locations
+// boundary faces (not empty patches; processor patches with the neighbour
+// cells' values, as OpenFOAM), with their locations
 // (cell or face centres). `mode magnitude` (default) reports mag() of
 // vectors; `mode component` reports the vector itself, chosen as OpenFOAM
 // v1912 does (the first value whose every component is below, or above,
@@ -546,7 +548,12 @@ public:
     std::string type() const override { return "fieldMinMax"; }
     bool foundationExecuteAtStart() const override { return true; }
     bool supportsMeshChange() const override { return true; }
-    void releaseMesh() override { skipFace_ = Array<int>(); }
+    void releaseMesh() override {
+        skipFace_ = Array<int>();
+        procFace_ = Array<label>();
+        procGhost_ = Array<label>();
+        ghostOfBoundary_.clear();
+    }
     void attachMesh() override { setSkipFaces(); }
     void execute() override {}
     void write() override;
@@ -555,7 +562,10 @@ private:
     void setSkipFaces();
     std::vector<std::string> fields_;
     bool component_ = false, location_ = true;
-    Array<int> skipFace_;  // per boundary face: 1 on empty and processor patches
+    Array<int> skipFace_;  // per boundary face: 1 on empty patches
+    // Boundary faces of processor patches and their neighbour (ghost) cells.
+    Array<label> procFace_, procGhost_;
+    std::vector<label> ghostOfBoundary_;  // per boundary face: ghost index on processor patches, else -1
     bool headerWritten_ = false;
 };
 
@@ -879,6 +889,11 @@ private:
     std::string resultName_, phiName_, UName_, pName_;
     bool total_ = false, coeff_ = false, isentropic_ = false;
     double rhoInf_ = 1, pRef_ = 0, pInf_ = 0;
+    // ESI pressure hydrostaticMode: +1 add, -1 subtract (g & C - ghRef),
+    // scaled by rho or rhoInf.
+    int hydro_ = 0;
+    Vec3 hydroG_{};
+    double hydroGhRef_ = 0;
     bool rhoField_ = false;  // compressible: the dynamic pressure takes the field rho
     Vec3 UInf_{};
 };
@@ -3559,7 +3574,7 @@ private:
     std::vector<Vec3> points_;
     std::vector<double> C_, V_, Cf_, Sf_;
     std::vector<std::string> patchNames_, patchTypes_;
-    std::vector<long> patchStart_, patchSize_;
+    std::vector<long> patchStart_, patchSize_, patchFaceStart_;
     std::vector<std::string> zoneNames_;
     std::vector<long> zoneStart_, zoneCells_;
     // OpenFOAM-numbered face data: magSf, faceZones; the case path; g.

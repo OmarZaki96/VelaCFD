@@ -1865,6 +1865,9 @@ public:
     label size() const { return nInternal_; }
     scalar operator[](label f) const { return all_[f]; }
     const Field<scalar>& allFaces() const { return all_; }
+    // Function objects: the values of each patch's faces (none on empty
+    // patches), as OpenFOAM's boundaryField()[patchi].
+    std::vector<Field<scalar>> boundaryField() const;
 
 private:
     Field<scalar> all_;
@@ -2268,6 +2271,17 @@ inline VelaCodedContext& foContext(const char* what) {
     return *c;
 }
 }  // namespace detail
+inline std::vector<Field<scalar>> surfaceScalarField::boundaryField() const {
+    VelaCodedContext& c = detail::foContext("surfaceScalarField::boundaryField()");
+    if (!c.patchFaceStart) throw std::runtime_error("surfaceScalarField::boundaryField(): only in function objects");
+    std::vector<Field<scalar>> b;
+    for (int i = 0; i < c.nPatches; ++i) {
+        Field<scalar> f(static_cast<label>(c.patchSize[i]));
+        for (long k = 0; k < c.patchSize[i]; ++k) f[static_cast<label>(k)] = all_[static_cast<label>(c.patchFaceStart[i] + k)];
+        b.push_back(std::move(f));
+    }
+    return b;
+}
 
 template <class T>
 bool volField<T>::write() const {

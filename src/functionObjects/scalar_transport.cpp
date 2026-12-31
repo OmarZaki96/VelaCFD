@@ -154,6 +154,19 @@ ScalarTransport::ScalarTransport(Host& host, std::string name, const io::Diction
         dict.readIfPresent("alphaDt", alphaDt_);
     }
     nCorr_ = dict.getOrDefault<label>("nCorr", 0);
+    // OpenFOAM 13/14 solve the scalar with MULES when its solver settings
+    // have nSubCycles (MULESCorr, applyPrevCorr); Vela solves the implicit
+    // equation only.
+    if (io::foundationDialect()) {
+        bool mules = false;
+        try {
+            mules = io::solverDict(host.caseRef().fvSolution(), fieldName_).found("nSubCycles");
+        } catch (const io::ParseError&) {  // no settings: the solve reports it
+        }
+        if (mules)
+            io::refuse("functionObjects", dict.path() + ": scalarTransport solved with MULES (solvers/" + fieldName_ +
+                                              "/nSubCycles) is not supported yet");
+    }
     v2412Write_ = !io::foundationDialect() && io::v2412Dialect();
     if (v2412Write_) dict.readIfPresent("tolerance", tol_);
     if (phiName_ != host.phi().name()) {
@@ -202,7 +215,23 @@ ScalarTransport::ScalarTransport(Host& host, std::string name, const io::Diction
     }
     data_ = c.readField(fieldName_, host.startTimeName());
     s_ = std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(host.context(), data_));
+    // v1912 reads the field as a solver field (AUTO_WRITE): a restart reads
+    // its old time level s_0 too, and s_0 is written with the field (v2412
+    // writes s itself, without old levels).
+    if (!v2412Write_ && !io::foundationDialect() && c.hasField(fieldName_ + "_0", host.startTimeName()))
+        solvers::seedOldTime(*s_, c.readField(fieldName_ + "_0", host.startTimeName()));
     if (dict.getOrDefault<bool>("resetOnStartUp", false)) setZero(*s_);
+    // Crank-Nicolson: OpenFOAM's ddt0(<field>) is a registered field read at
+    // a restart (DDt0Field: full off-centring from the first step).
+    if (!io::foundationDialect() && c.hasField("ddt0(" + fieldName_ + ")", host.startTimeName())) {
+        std::vector<scalar> cv, bv;
+        solvers::readCellFieldValues<scalar>(host.context(), c.readField("ddt0(" + fieldName_ + ")", host.startTimeName()),
+                                             cv, bv);
+        Array<scalar> ca, ba;
+        ca.assign(cv);
+        ba.assign(bv);
+        s_->setCrankNicolsonRestart(std::move(ca), std::move(ba));
+    }
     publish(*s_);
     registered_ = registerTransported(host_, *s_);
 }
@@ -212,6 +241,9 @@ ScalarTransport::~ScalarTransport() {
 }
 
 void ScalarTransport::execute() {
+    // v2412: ddt0(<field>) is written with the solver's fields, before the
+    // object executes at a write time, so it holds the previous step's value.
+    if (v2412Write_ && host_.writeTime() && s_->crankNicolsonState().steps > 0) writeField(ddt0Data());
     if (log_) host_.log() << "scalarTransport execute: " << fieldName_ << "\n";
     const fv::FvContext& ctx = host_.context();
     const fv::FvSchemes& schemes = host_.schemes();
@@ -242,12 +274,12 @@ void ScalarTransport::execute() {
     fv::volScalarField& s = *s_;
     const fv::DivScheme ds = schemes.div("div(" + phiName_ + "," + schemesField_ + ")");
     const fv::GradScheme gs =
-        schemes.grad(ds.interp.gradName.empty() ? "grad(" + schemesField_ + ")" : ds.interp.gradName);
-    const double relax = fv::relaxFactor(host_.caseRef().fvSolution(), "equations", schemesField_, false);
+        schemes.grad(ds.interp.gradName.empty() ? "grad(" + fieldName_ + ")" : ds.interp.gradName);
+    const double relax = fv::relaxFactorAsNamed(host_.caseRef().fvSolution(), "equations", schemesField_);
     // Steady runs keep the time derivative unless the scheme is
     // steadyState (as v1912: Euler acts as a relaxation by deltaT).
     const bool ddt = host_.transient() ||
-                     schemes.ddt(rhoForm ? "ddt(rho," + schemesField_ + ")" : "ddt(" + schemesField_ + ")").kind !=
+                     schemes.ddt(rhoForm ? "ddt(rho," + fieldName_ + ")" : "ddt(" + fieldName_ + ")").kind !=
                          fv::DdtScheme::Kind::steadyState;
     if (ddt) s.storeOldTime();
     for (label i = 0; i <= nCorr_; ++i) {
@@ -255,11 +287,11 @@ void ScalarTransport::execute() {
         if (ddt && rhoForm) {
             host_.addRhoDdt(M, s);  // fvm::ddt(rho, s)
         } else if (ddt) {
-            M += fv::fvm::ddt(s, static_cast<scalar>(host_.deltaT()), schemes.ddt("ddt(" + schemesField_ + ")"),
+            M += fv::fvm::ddt(s, static_cast<scalar>(host_.deltaT()), schemes.ddt("ddt(" + fieldName_ + ")"),
                               static_cast<scalar>(host_.deltaT0()));
         }
         M -= fv::fvm::laplacian(D, s, schemes.laplacian("laplacian(" + D.name() + "," + schemesField_ + ")"),
-                                schemes.grad("grad(" + schemesField_ + ")"));
+                                schemes.grad("grad(" + fieldName_ + ")"));
         if (fvOptions_) {
             // == fvOptions(s), times alpha in the phase form (addSup adds
             // the sources as the right-hand side of the equation).
@@ -301,10 +333,25 @@ fv::FvOptions* ScalarTransport::foundationOptions() const {
     return io::foundationDialect() ? host_.caseOptions() : nullptr;
 }
 
+io::FieldData ScalarTransport::ddt0Data() const {
+    io::DimensionSet d = data_.dimensions;
+    d.exponents[2] -= 1;
+    const auto& cn = s_->crankNicolsonState();
+    return solvers::cellFieldData<scalar>(host_.context(), "ddt0(" + fieldName_ + ")", d, cn.ddt0.toHost(),
+                                          cn.ddt0Boundary.toHost());
+}
+
 std::vector<io::FieldData> ScalarTransport::writeData() const {
     std::vector<io::FieldData> out;
     if (v2412Write_) return out;
     out.push_back(solvers::toFieldData(*s_, data_));
+    // v1912 writes the old level of a field that keeps one (backward and
+    // Crank-Nicolson), and the Crank-Nicolson ddt0(<field>).
+    const auto kind = host_.schemes().ddt("ddt(" + fieldName_ + ")").kind;
+    if (!io::foundationDialect() && s_->nOldTimes() >= 1 &&
+        (kind == fv::DdtScheme::Kind::backward || kind == fv::DdtScheme::Kind::CrankNicolson))
+        out.push_back(solvers::toOldTimeFieldData(*s_, out.front()));
+    if (!io::foundationDialect() && s_->crankNicolsonState().steps > 0) out.push_back(ddt0Data());
     return out;
 }
 
@@ -497,7 +544,7 @@ EnergyTransport::EnergyTransport(Host& host, std::string name, const io::Diction
             io::refuse("functionObjects",
                        dict.path() + ": energyTransport with a compressible-form turbulence model (v1912 stops)");
         if (!host.transient()) io::refuse("functionObjects", dict.path() + ": energyTransport in steady-state runs");
-        if (host.schemes().ddt("ddt(" + schemesField_ + ")").kind != fv::DdtScheme::Kind::Euler)
+        if (host.schemes().ddt("ddt(rhoCp," + fieldName_ + ")").kind != fv::DdtScheme::Kind::Euler)
             io::refuse("functionObjects", dict.path() + ": multiphase energyTransport needs the Euler ddt scheme");
         if (dict.isDict("fvOptions")) {
             // Only viscousDissipation (the mixerVessel2D tutorial's).
@@ -583,7 +630,7 @@ EnergyTransport::EnergyTransport(Host& host, std::string name, const io::Diction
     // Matched to v1912 in transient runs (relaxed or not); v1912's steady
     // solve differs from scalarTransport's in a way not yet reproduced.
     if (!host.transient()) io::refuse("functionObjects", dict.path() + ": energyTransport in steady-state runs");
-    relax_ = fv::relaxFactor(host.caseRef().fvSolution(), "equations", schemesField_, false);
+    relax_ = fv::relaxFactorAsNamed(host.caseRef().fvSolution(), "equations", schemesField_);
     if (phiName_ != host.phi().name()) {
         throw std::runtime_error("function object " + name_ + ": no flux field " + phiName_);
     }
@@ -723,7 +770,7 @@ void EnergyTransport::executeMultiphase() {
     const fv::volScalarField divRhoCpPhi = fv::fvc::div(rhoCpPhi);
     const fv::DivScheme ds = schemes.div("div(phi," + schemesField_ + ")");
     const fv::GradScheme gs =
-        schemes.grad(ds.interp.gradName.empty() ? "grad(" + schemesField_ + ")" : ds.interp.gradName);
+        schemes.grad(ds.interp.gradName.empty() ? "grad(" + fieldName_ + ")" : ds.interp.gradName);
     const fv::LaplacianScheme ls = schemes.laplacian("laplacian(kappaEff," + schemesField_ + ")");
     // viscousDissipation: D = (rho (-nuEff dev(twoSymm(grad U)))) && grad U
     // (OpenFOAM's incompressible devRhoReff times rho); the equation
@@ -756,7 +803,7 @@ void EnergyTransport::executeMultiphase() {
             });
     }
     const scalar rDt = scalar(1) / static_cast<scalar>(host_.deltaT());
-    const double rf = fv::relaxFactor(host_.caseRef().fvSolution(), "equations", schemesField_, false);
+    const double rf = fv::relaxFactorAsNamed(host_.caseRef().fvSolution(), "equations", schemesField_);
     const scalar relax = rf > 0 ? static_cast<scalar>(rf) : scalar(0);
     s.storeOldTime();
     const Array<scalar> s0 = s.internal().clone();
@@ -785,7 +832,7 @@ void EnergyTransport::executeMultiphase() {
             const scalar* dv = divRhoCpPhi.internal().data();
             parallel_for(nc, VELA_LAMBDA(label c) { D[c] -= v.m.V[c] * (rDt * (r[c] - r0[c]) + dv[c]); });
         }
-        M -= fv::fvm::laplacian(kappaEff, s, ls, schemes.grad("grad(" + schemesField_ + ")"));
+        M -= fv::fvm::laplacian(kappaEff, s, ls, schemes.grad("grad(" + fieldName_ + ")"));
         if (viscousDissipation_) {
             // == fvOptions(rhoCp, s): the option matrix holds -D.
             scalar* S = M.source().data();
@@ -814,15 +861,15 @@ void EnergyTransport::execute() {
     fv::volScalarField& s = *s_;
     const fv::DivScheme ds = schemes.div("div(" + phiName_ + "," + schemesField_ + ")");
     const fv::GradScheme gs =
-        schemes.grad(ds.interp.gradName.empty() ? "grad(" + schemesField_ + ")" : ds.interp.gradName);
+        schemes.grad(ds.interp.gradName.empty() ? "grad(" + fieldName_ + ")" : ds.interp.gradName);
     s.storeOldTime();
     for (label i = 0; i <= nCorr_; ++i) {
         fv::fvScalarMatrix M = fv::fvm::div(phi, s, ds, gs);
-        M += fv::fvm::ddt(s, static_cast<scalar>(host_.deltaT()), schemes.ddt("ddt(" + schemesField_ + ")"),
+        M += fv::fvm::ddt(s, static_cast<scalar>(host_.deltaT()), schemes.ddt("ddt(rhoCp," + fieldName_ + ")"),
                           static_cast<scalar>(host_.deltaT0()));
         M.scale(rhoCp);
         M -= fv::fvm::laplacian(kappaEff, s, schemes.laplacian("laplacian(kappaEff," + schemesField_ + ")"),
-                                schemes.grad("grad(" + schemesField_ + ")"));
+                                schemes.grad("grad(" + fieldName_ + ")"));
         for (const auto& [UName, rho] : dissipation_) addViscousDissipation(M, UName, rho);
         if (relax_ > 0) M.relax(static_cast<scalar>(relax_));
         host_.logSolve(M.solve(host_.linearSolver(schemesField_)));

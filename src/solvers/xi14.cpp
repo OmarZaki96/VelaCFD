@@ -148,15 +148,58 @@ const fv::volScalarField* XiSolver::nut14() const {
     return turbulence_ ? turbulence_->findField("nut") : nullptr;
 }
 
+fv::volScalarField XiSolver::xiEq14() const {
+    // XiEqModel::XiEq(): constant XiEq, or Gulder 1 + XiEqCoeff
+    // sqrt(up/max(Su, SuMin)) Reta, up = sqrt(2/3 k), tauEta = sqrt(|mu_u/(rho_u
+    // eps)|), Reta = up/sqrt(eps tauEta); cells and boundary faces.
+    const fv::FvContext& ctx = *ctx_;
+    fv::volScalarField XiEq = calcField14(ctx, "XiEq");
+    if (xiEqModel14_ != 1) {
+        linalg::fill(XiEq.internal().span(), XiEq14_);
+        linalg::fill(XiEq.boundary().span(), XiEq14_);
+        return XiEq;
+    }
+    const fv::volScalarField& kF = *turbulence_->findField("k");
+    // momentumTransport.epsilon(): the kEpsilon family's field or
+    // kOmegaSST's betaStar k omega.
+    const fv::volScalarField eF = turbulenceEpsilon13();
+    const thermo::FluidThermo& u = *uThermo14_;
+    const scalar coeff = XiEqCoeff14_, suMin = SuMin14_;
+    for (const bool cells : {true, false}) {
+        const label N = cells ? ctx.nCells() : ctx.nBoundaryFaces();
+        const scalar* kk = cells ? kF.internal().data() : kF.boundary().data();
+        const scalar* ee = cells ? eF.internal().data() : eF.boundary().data();
+        const scalar* mu = cells ? u.mu().internal().data() : u.mu().boundary().data();
+        const scalar* rr = cells ? u.rhoField()->internal().data() : u.rhoField()->boundary().data();
+        const scalar* su = cells ? Su_->internal().data() : Su_->boundary().data();
+        scalar* o = cells ? XiEq.internal().data() : XiEq.boundary().data();
+        parallel_for(
+            N, VELA_LAMBDA(label i) {
+                const scalar eps = maxS(ee[i], kSmall14);
+                const scalar tauEta = std::sqrt(std::abs(mu[i] / (rr[i] * eps)));
+                const scalar up = std::sqrt((scalar(2) / scalar(3)) * kk[i]);
+                const scalar Reta = up / std::sqrt(eps * tauEta);
+                o[i] = 1 + (coeff * std::sqrt(up / maxS(su[i], suMin))) * Reta;
+            });
+    }
+    return XiEq;
+}
+
 void XiSolver::correctXi14() {
     // equilibrium: Xi == 1 + profile (XiEq - 1), on cells and boundary faces
     // from b; profile uniform 1, linear 1 + 2 s (0.5 - b), cubic 1 + s (2 (0.5 - b))^3.
     if (xiModel14_ != 1) return;
+    // (the Gulder XiEq needs the turbulence, not built yet when the solver
+    // is: Xi keeps its start value until the first burn, where OpenFOAM
+    // corrects it before any use)
+    if (xiEqModel14_ == 1 && !(turbulence_ && Su_ && SuMin14_ >= 0)) return;
+    const fv::volScalarField XiEq = xiEq14();
     const int prof = xiProfile14_;
-    const scalar s = xiShape14_, xeq = XiEq14_;
+    const scalar s = xiShape14_;
     for (const bool cells : {true, false}) {
         const label n = cells ? ctx_->nCells() : ctx_->nBoundaryFaces();
         const scalar* bp = cells ? b14_->internal().data() : b14_->boundary().data();
+        const scalar* xe = cells ? XiEq.internal().data() : XiEq.boundary().data();
         scalar* x = cells ? Xi_->internal().data() : Xi_->boundary().data();
         parallel_for(
             n, VELA_LAMBDA(label i) {
@@ -164,7 +207,7 @@ void XiSolver::correctXi14() {
                 const scalar pr = prof == 0 ? scalar(1)
                                   : prof == 1 ? 1 + (2 * s) * h
                                               : 1 + s * ((2 * h) * (2 * h) * (2 * h));
-                x[i] = 1 + pr * (xeq - 1);
+                x[i] = 1 + pr * (xe[i] - 1);
             });
     }
     Xi_->updateGhosts();
@@ -1334,9 +1377,10 @@ void XiSolver::step14() {
     o.consistent = d.getOrDefault<bool>("consistent", false);
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     const bool predictFirst = d.getOrDefault<bool>("transportPredictionFirst", true);
-    for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter;
+    OuterLoop loop(*this, d, nOuter);
+    while (loop.next()) {
+        const label outer = loop.outer;
+        const bool final = loop.final;
         predictTransport14_ = !predictFirst || outer == 1;
         storePrevIterRho();
         if (outer == 1 && !simpleRho) solveContinuity();

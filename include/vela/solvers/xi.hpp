@@ -132,6 +132,7 @@ public:
     void burn14(bool finalIter);
     // Public: they hold device lambdas (CUDA's extended-lambda rule).
     void correctXi14();
+    fv::volScalarField xiEq14() const;
     void correctSu14();
     void solveXi14(const fv::volVectorField& n, const fv::surfaceScalarField& phiSt, const fv::volScalarField& Db,
                    bool finalIter);

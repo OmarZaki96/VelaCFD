@@ -35,19 +35,26 @@ constexpr int nComp() {
     else
         return static_cast<int>(sizeof(T) / sizeof(scalar));
 }
+// Components by name (tensors index themselves): reading a struct through a
+// scalar* past its first member is undefined behaviour.
+inline scalar& vecComponent(Vec3& x, int c) { return c == 0 ? x.x : c == 1 ? x.y : x.z; }
 template <class T>
 scalar component(const T& x, int c) {
     if constexpr (std::is_arithmetic_v<T>)
         return static_cast<scalar>(x);
+    else if constexpr (std::is_same_v<T, Vec3>)
+        return vecComponent(const_cast<Vec3&>(x), c);
     else
-        return reinterpret_cast<const scalar*>(&x)[c];
+        return x[c];
 }
 template <class T>
 void setComponent(T& x, int c, scalar v) {
     if constexpr (std::is_arithmetic_v<T>)
         x = static_cast<T>(v);
+    else if constexpr (std::is_same_v<T, Vec3>)
+        vecComponent(x, c) = v;
     else
-        reinterpret_cast<scalar*>(&x)[c] = v;
+        x[c] = v;
 }
 
 constexpr int kProcCyclicTag = 7471;  // + 4 * ProcessorPatch::tag

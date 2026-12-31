@@ -1001,8 +1001,9 @@ void distribute(PolyMesh& m, std::vector<io::PatchInfo>& info, const std::vector
             if (sum(nLoose) > 0) {
                 static bool told = false;
                 if (!told)
+                    // (by file: the Dictionary form only notes keys it holds)
                     io::notices().approximated(
-                        io::Dictionary(), "snappyHexMesh -parallel",
+                        st.decomposeDict, "snappyHexMesh -parallel",
                         "balancing merged the copies of hanging points where processors met only along an edge "
                         "(OpenFOAM keeps such copies apart); the mesh may differ from OpenFOAM's there");
                 told = true;
