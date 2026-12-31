@@ -349,7 +349,9 @@ fv::SurfaceField<T> directed(const fv::surfaceScalarField& dir, const fv::VolFie
 RhoCentralSolver::RhoCentralSolver(const std::string& caseDir, std::ostream& log, bool movingMesh)
     : CompressibleSolver(caseDir, log, "central", false, "", true, movingMesh), faces_(std::make_unique<FaceStates>()) {
     const fv::FvContext& ctx = *ctx_;
-    writePhi_ = false;
+    // OpenFOAM 13/14 shockFluid writes its mass flux phi (AUTO_WRITE);
+    // v1912's rhoCentralFoam does not.
+    writePhi_ = io::foundationDialect();
     dynamicMesh_ = movingMesh;
     // rhoCentralDyMFoam has no correctPhi and no face momentum.
     writeDivRhoU_ = false;
@@ -886,9 +888,24 @@ void RhoCentralSolver::step() {
         if (foundation_ && !inviscid_) {
             const fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
             thermo_->updateEnergyBoundaries();
-            eVisc = std::make_unique<fv::fvScalarMatrix>(
-                fv::fvm::laplacian(alphaEff, e, schemes_.laplacian("laplacian(alphaEff," + e.name() + ")"),
-                                   schemes_.grad("grad(" + e.name() + ")")));
+            if (temperatureHeatFlux_) {
+                // eddyDiffusivity / Fourier: divq(e) = -fvc::laplacian(kappaEff, T)
+                // - fvm::laplacianCorrection(alphaEff, e), kappaEff = kappa +
+                // Cp alphat (Cp, while alphaEff = kappa/Cv + alphat): held
+                // here negated, as the laplacian below.
+                thermo_->Cp(thermoCpCells_, thermoCpBoundary_);
+                const Array<scalar> lapT = nonUnityLewisLaplacianT();
+                fv::LaplacianScheme unc;
+                unc.snGrad.kind = fv::SnGradScheme::Kind::uncorrected;
+                eVisc = std::make_unique<fv::fvScalarMatrix>(fv::fvm::laplacian(alphaEff, e, unc));
+                const Array<scalar> applied = eVisc->applyToPsi();
+                eVisc->addSource(applied, 1);
+                eVisc->addSource(lapT, -1);
+            } else {
+                eVisc = std::make_unique<fv::fvScalarMatrix>(
+                    fv::fvm::laplacian(alphaEff, e, schemes_.laplacian("laplacian(alphaEff," + e.name() + ")"),
+                                       schemes_.grad("grad(" + e.name() + ")")));
+            }
         }
         std::unique_ptr<Array<scalar>> sumSigma;
         if (!inviscid_) {

@@ -32,6 +32,12 @@
 #    Ce k^1.5/small and the stress diffusivity just nu (VelaCFD took the
 #    neighbour's epsilon: R 4e-5 off). OpenFOAM's own serial and split runs
 #    differ by 1.3e-4.
+#  - shockSST: OpenFOAM 13 shockFluid at Mach 2 over a skewed 10 degree
+#    ramp, kOmegaSST with eddyDiffusivity, serial, three steps from 8e-4 s.
+#    eddyDiffusivity's heat flux is -fvc::laplacian(kappa + Cp alphat, T)
+#    plus an implicit correction in e (alphaEff = kappa/Cv + alphat);
+#    VelaCFD took fvm::laplacian(alphaEff, e), Cv in place of Cp in the
+#    turbulent flux (T 2e-4 off by step 3). OpenFOAM 13 also writes phi.
 # Must-fail control: the sst case run serial (OpenFOAM's own serial run is
 # 1.7e-5 from its split one).
 # Skipped when mpirun is missing.
@@ -94,6 +100,8 @@ run dds of13/dds 1
 check dds of13/dds 0.03006 R nut U p
 run ddsPar of13/dds 2
 REF=refPar check ddsPar of13/dds 0.03006 R nut U p
+run shockSST of13/shockSST 1
+check shockSST of13/shockSST 0.0008012 U p T k omega nut alphat phi
 
 run control of13/sst 1
 if python3 "$FIELDS" "$WORK/control/401" "$DATA/of13/sst/ref" "$TOL" omega k nut > "$WORK/control/compare.log" 2>&1; then
