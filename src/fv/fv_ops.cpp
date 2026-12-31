@@ -1138,7 +1138,7 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
         // v2412: the result of a field function corrects its local
         // boundary conditions, and the overset patch's initEvaluate then
         // interpolates the result (GeometricField::correctLocalBoundaryConditions).
-        if (io::v2412Dialect()) {
+        if (io::esiSince(2312)) {
             const Overset* ov = ctx.overset();
             if (ov && !ov->solving() && !ov->suppressed(l.name())) {
                 // Decomposed: the processor values stay magSqr of the
@@ -2234,7 +2234,7 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
     // vectors of an uncoupled patch (the weights' patch is calculated).
     const bool lsZero = s.kind == GradScheme::Kind::leastSquares && !std::getenv("VELA_OVERSET_LS_CELL");
     Array<T> vbOverset;
-    if (io::v2412Dialect() && ctx.overset()) {
+    if (io::esiSince(2212) && ctx.overset()) {
         const auto& mp = ctx.mesh().patches();
         bool any = false;
         for (label i = 0; i < vf.nPatches(); ++i) any = any || (vf.patchField(i).size() > 0 && mp[i].type == "overset");
@@ -2463,7 +2463,7 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
     std::unique_ptr<Array<T>> snb;
     for (label i = 0; i < g.nPatches(); ++i) {
         const PatchField<T>& pf = vf.patchField(i);
-        if (pf.size() > 0 && io::v2412Dialect() && pf.type() == "overset") {
+        if (pf.size() > 0 && io::esiSince(2212) && pf.type() == "overset") {
             gradCellValuePatchKernel<T>(v, pf.start(), pf.size(), g.internal().data(), g.boundary().data());
             continue;
         }

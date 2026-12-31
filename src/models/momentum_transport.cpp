@@ -149,7 +149,7 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
         // acceptor.
         Array<Tensor> gPassed;
         const fv::Overset* ov0 = U.context().overset();
-        if (io::v2412Dialect() && ov0 && !ov0->solving()) {
+        if (io::esiSince(2312) && ov0 && !ov0->solving()) {
             gPassed = gradU.internal().clone();
             for (int pass = 0; pass < 2; ++pass) ov0->interpolate(gPassed.data());
             gi = gPassed.data();
@@ -175,7 +175,7 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
         const char* e = std::getenv("VELA_OVERSET_PROCESSOR_FRESH");  // control: neighbours' final values
         return e && std::string(e) == "1";
     }();
-    const bool pinTau = io::v2412Dialect() && parallel::active() && uctx.overset() && !uctx.overset()->solving() &&
+    const bool pinTau = io::esiSince(2312) && parallel::active() && uctx.overset() && !uctx.overset()->solving() &&
                         uctx.nProcessorGhosts() > 0 && !freshProcessor;
     if (pinTau) {
         const label nc = uctx.nCells(), np = uctx.nProcessorGhosts();
@@ -191,7 +191,7 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
         for (std::size_t i = 0; i < gh.size(); ++i) gh[i] = nuDev2T(foundation_ ? scalar(1) : nh[i], gh[i]);
         uctx.pinGhosts(tau.internal().data(), uctx.processorGhostStart(), gh);
     }
-    if (io::v2412Dialect()) {
+    if (io::esiSince(2312)) {
         const fv::Overset* ov = U.context().overset();
         if (ov && !ov->solving()) {
             ov->interpolate(tau.internal().data());
@@ -218,7 +218,7 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
     if (pinTau) uctx.unpinGhosts(tau.internal().data());
     tauField.reset();
     // v2412 overset: div(tau) is a field result too (one more pass).
-    if (io::v2412Dialect()) {
+    if (io::esiSince(2312)) {
         const fv::Overset* ov = U.context().overset();
         if (ov && !ov->solving()) ov->interpolate(divTau.internal().data());
     }

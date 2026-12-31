@@ -185,7 +185,7 @@ bool oldLevelInterpolated(const std::string& name) {
 // v2412 interpolates the registered fields in name order (csorted), so a
 // field always comes before its old level and the old level is interpolated.
 bool detail::oversetOldLevelInterpolated(const std::string& name) {
-    return io::v2412Dialect() || oldLevelInterpolated(name);
+    return io::esiSince(2212) || oldLevelInterpolated(name);
 }
 
 OverBuoyantPimpleSolver::OverBuoyantPimpleSolver(const std::string& caseDir, std::ostream& log)
@@ -198,7 +198,7 @@ OverBuoyantPimpleSolver::OverBuoyantPimpleSolver(const std::string& caseDir, std
     // grad(p).
     overset_->suppress("grad(p_rgh)");
     ctx_->setOverset(overset_);
-    pcorrOversetRows_ = !io::v2412Dialect();
+    pcorrOversetRows_ = !io::esiSince(2212);
     const label n = ctx_->nCells();
     cellMask_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n + ctx_->nGhosts()), scalar(1)));
     interpolatedCells_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n + ctx_->nGhosts()), scalar(1)));
@@ -232,7 +232,7 @@ Array<scalar> OverBuoyantPimpleSolver::faceMask(const Array<scalar>& cellMask) c
     Array<scalar> fm(ctx_->nFaces());
     detail::oversetFaceMask(ctx_->view(), cellMask.data(), fm.data());
     // v2412: localMin across the overset patches gives 0 there.
-    if (io::v2412Dialect()) {
+    if (io::esiSince(2212)) {
         // On the device (InterSolver::faceMask's form).
         scalar* f = fm.data();
         const label ni = ctx_->nInternalFaces();
@@ -326,12 +326,12 @@ void OverBuoyantPimpleSolver::updateOverset(bool correctPhi) {
             parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * uc[c]; });
             parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = rb[b] * ub[b]; });
             // v2412: the rho*U result is interpolated at the acceptors.
-            if (io::v2412Dialect()) ov.interpolate(oc);
+            if (io::esiSince(2212)) ov.interpolate(oc);
         }
         const auto ri = fv::fvc::interpolate(rhoU);
         blendRhoUfKernel(v, fmo.data(), fm.data(), ri.values().data(), Uf_.data(), phi_->values().data());
     }
-    if (io::v2412Dialect()) {
+    if (io::esiSince(2212)) {
         // v2412 correctRhoPhiFaceMask.H masks phi, then correctPhi.H adds
         // the pcorr flux unmasked (masked again at the end of pEqn); U is
         // not masked here.
@@ -417,9 +417,9 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
     rhoFromThermo();
     fv::volScalarField psip0 = scalarTemp(ctx, "psip0");
     product(psip0, psi, *pt_);
-    const bool v24 = io::v2412Dialect();
+    const bool v24 = io::esiSince(2212);
     // v2412: every field result is interpolated at the acceptors.
-    if (v24) overset_->interpolate(psip0.internal().data());
+    if (v24) overset_->interpolateResult(psip0.internal().data());
 
     // rAU = 1/A (A interpolated by its boundary evaluation), then
     // mesh.interpolate(rAU).
@@ -429,12 +429,12 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
         overset_->interpolate(A.data());
         reciprocalKernelOB(nc, A.data(), rAU.internal().data());
         rAU.evaluateBoundaries();
-        overset_->interpolate(rAU.internal().data());
+        overset_->interpolateResult(rAU.internal().data());
         rAU.correctBoundaryConditions();
     }
     fv::volScalarField rhorAU = scalarTemp(ctx, "(rho*rAU)");
     product(rhorAU, *rho_, rAU);
-    if (v24) overset_->interpolate(rhorAU.internal().data());
+    if (v24) overset_->interpolateResult(rhorAU.internal().data());
     const fv::surfaceScalarField rhorAUf = fv::fvc::interpolate(rhorAU);
 
     // HbyA = constrainHbyA(rAU*H, U, p_rgh), H interpolated.
@@ -448,7 +448,7 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
         Vec3* hb = HbyA.internal().data();
         Vec3* hbb = HbyA.boundary().data();
         parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = ri[c] * ph[c]; });
-        if (v24) overset_->interpolate(hb);
+        if (v24) overset_->interpolateResult(hb);
         parallel_for(nb, VELA_LAMBDA(label b) { hbb[b] = rb[b] * ph[mv.owner[ni + b]]; });
         const Vec3* ub = U.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
@@ -491,7 +491,7 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
         parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * hc[c]; });
         parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = rb[b] * hb[b]; });
         if (v24) {
-            overset_->interpolate(oc);
+            overset_->interpolateResult(oc);
             for (label i = 0; i < U.nPatches(); ++i) {
                 const fv::PatchField<Vec3>& pf = U.patchField(i);
                 if (pf.type() != "overset") continue;
@@ -573,11 +573,11 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
             if (v24) {
                 // cellMask*(HbyA + rAU*rec): one pass per operation.
                 parallel_for(nc, VELA_LAMBDA(label c) { ui[c] = r[c] * rc[c]; });
-                overset_->interpolate(ui);
+                overset_->interpolateResult(ui);
                 parallel_for(nc, VELA_LAMBDA(label c) { ui[c] = hb[c] + ui[c]; });
-                overset_->interpolate(ui);
+                overset_->interpolateResult(ui);
                 parallel_for(nc, VELA_LAMBDA(label c) { ui[c] = cm[c] * ui[c]; });
-                overset_->interpolate(ui);
+                overset_->interpolateResult(ui);
             }
             // The boundary values of the product that accept assignment.
             Array<Vec3> rhs(nb);
@@ -639,10 +639,10 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
         const scalar* gi = gh_->internal().data();
         const scalar* pr = pRgh.internal().data();
         parallel_for(nc, VELA_LAMBDA(label c) { tp[c] = ri[c] * gi[c]; });
-        overset_->interpolate(tp);
+        overset_->interpolateResult(tp);
         scalar* pi = pt_->internal().data();
         parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = pr[c] + tp[c]; });
-        overset_->interpolate(pi);
+        overset_->interpolateResult(pi);
     }
     if (v24 && heldAlgebra && ng > 0 && pRgh.ghostsHeldAtOwn()) heldResult(*pt_, pRgh, 1);
     solveContinuityOverset(o.finalOuter);
@@ -655,7 +655,7 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
         } else {
             fv::volScalarField psiP = scalarTemp(ctx, "(psi*p)");
             product(psiP, psi, *pt_);
-            if (v24) overset_->interpolate(psiP.internal().data());
+            if (v24) overset_->interpolateResult(psiP.internal().data());
             const scalar shift = (initialMass_ - domainIntegrate(ctx, psiP.internal().data())) / compressibility;
             shiftThermoPressure(shift);
             if (v24) shiftHeld(shift);
@@ -670,10 +670,10 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
                 const scalar* gi = gh_->internal().data();
                 const scalar* pi = pt_->internal().data();
                 parallel_for(nc, VELA_LAMBDA(label c) { tp[c] = ri[c] * gi[c]; });
-                overset_->interpolate(tp);
+                overset_->interpolateResult(tp);
                 scalar* wi = pRgh.internal().data();
                 parallel_for(nc, VELA_LAMBDA(label c) { wi[c] = pi[c] - tp[c]; });
-                overset_->interpolate(wi);
+                overset_->interpolateResult(wi);
                 if (heldAlgebra && ng > 0 && pt_->ghostsHeldAtOwn()) heldResult(pRgh, *pt_, -1);
             }
         }
@@ -683,7 +683,7 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
     rhoFromThermo();
     // v2412: the rho*U result is interpolated at the acceptors.
     correctRhoUf([this](Vec3* c) {
-        if (io::v2412Dialect()) overset_->interpolate(c);
+        if (io::esiSince(2212)) overset_->interpolateResult(c);
     });
     updateDpdt();
     const Array<scalar> fm = faceMask(cellMask_);
@@ -693,7 +693,7 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
 void OverBuoyantPimpleSolver::stepOverset() {
     clearSolverRecords();
     // divrhoU on the mesh before the move (v2412 correctPhi).
-    if (io::v2412Dialect() && algorithmDict().getOrDefault<bool>("correctPhi", true)) storeDivRhoU();
+    if (io::esiSince(2212) && algorithmDict().getOrDefault<bool>("correctPhi", true)) storeDivRhoU();
     storeOldTimesRho();
     const io::Dictionary& d = algorithmDict();
     const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
@@ -702,8 +702,8 @@ void OverBuoyantPimpleSolver::stepOverset() {
     const bool turbFinalOnly = d.getOrDefault<bool>("turbOnFinalIterOnly", true);
     const bool ddtCorr = d.getOrDefault<bool>("ddtCorr", true);
     // createDyMControls.H: correctPhi defaults to mesh.dynamic() in v2412.
-    const bool correctPhi = d.getOrDefault<bool>("correctPhi", io::v2412Dialect());
-    if (correctPhi && !io::v2412Dialect())
+    const bool correctPhi = d.getOrDefault<bool>("correctPhi", io::esiSince(2212));
+    if (correctPhi && !io::esiSince(2212))
         io::refuse("overset", "overBuoyantPimpleDyMFoam: correctPhi is not supported yet");
     if (d.getOrDefault<bool>("moveMeshOuterCorrectors", false))
         io::refuse("overset", "overBuoyantPimpleDyMFoam: moveMeshOuterCorrectors is not supported");

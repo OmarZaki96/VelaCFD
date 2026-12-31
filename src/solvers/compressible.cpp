@@ -1499,9 +1499,10 @@ void CompressibleSolver::reloadExtraFields(const std::string& t) {
 }
 
 namespace {
-// OpenFOAM v2412 overset mode (field results interpolated at the acceptors).
+// OpenFOAM v2312+ overset mode (field results interpolated at the
+// acceptors, GeometricField::correctLocalBoundaryConditions).
 bool v2412OversetCtx(const fv::FvContext& ctx) {
-    return io::v2412Dialect() && ctx.overset() && !ctx.overset()->solving();
+    return io::esiSince(2312) && ctx.overset() && !ctx.overset()->solving();
 }
 // Overset patch faces take the (interpolated) value of their cell.
 template <class T>
@@ -1676,13 +1677,13 @@ fv::fvVectorMatrix CompressibleSolver::divDevRhoReff() {
             // results interpolated at the acceptors.
             const fv::Overset& ov = *ctx.overset();
             parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = mc[c] / hc[c]; });
-            ov.interpolate(oc);
+            ov.interpolateResult(oc);
             if (tc) {
                 parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = tc[c] + oc[c]; });
-                ov.interpolate(oc);
+                ov.interpolateResult(oc);
             }
             parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * oc[c]; });
-            ov.interpolate(oc);
+            ov.interpolateResult(oc);
             oversetPatchCellValues(U, muEff.internal().data(), ob);
         }
         muEff.updateGhosts();
@@ -2054,16 +2055,16 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
             const scalar* rc = rho_->internal().data();
             scalar* oc = f.internal().data();
             parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = dot(uc[c], uc[c]); });
-            ov.interpolate(oc);
+            ov.interpolateResult(oc);
             parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = scalar(0.5) * oc[c]; });
-            ov.interpolate(oc);
+            ov.interpolateResult(oc);
             if (isE) {
                 Array<scalar> q(nc);
                 scalar* qp = q.data();
                 parallel_for(nc, VELA_LAMBDA(label c) { qp[c] = pc[c] / rc[c]; });
-                ov.interpolate(qp);
+                ov.interpolateResult(qp);
                 parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = oc[c] + qp[c]; });
-                ov.interpolate(oc);
+                ov.interpolateResult(oc);
             }
         }
         const fv::volScalarField divf = explicitConvection(*phi_, f, isE ? "div(phi,Ekp)" : "div(phi,K)");
@@ -3634,9 +3635,9 @@ void CompressibleSolver::correctThermoRho(const fv::volScalarField& psip0, bool 
         // v2412 overset: psi*p and the difference are field results, each
         // interpolated at the acceptors.
         parallel_for(nc, VELA_LAMBDA(label c) { o1[c] = sc[c] * pc[c]; });
-        ov->interpolate(o1);
+        ov->interpolateResult(o1);
         parallel_for(nc, VELA_LAMBDA(label c) { o1[c] = o1[c] - qc[c]; });
-        ov->interpolate(o1);
+        ov->interpolateResult(o1);
     } else {
         parallel_for(nc, VELA_LAMBDA(label c) { o1[c] = sc[c] * pc[c] - qc[c]; });
     }
@@ -3649,8 +3650,8 @@ void CompressibleSolver::correctThermoRho(const fv::volScalarField& psip0, bool 
     // each interpolated at the acceptors (rho += deltaRho is not).
     if (clip && ov && !ov->solving() && io::v2412Dialect() && thermo_->rhoField()) {
         fv::volScalarField& tr = *thermo_->rhoField();
-        ov->interpolate(tr.internal().data());
-        ov->interpolate(tr.internal().data());
+        ov->interpolateResult(tr.internal().data());
+        ov->interpolateResult(tr.internal().data());
     }
 }
 
@@ -4394,7 +4395,9 @@ void CompressibleSolver::correctPhiAfterMotion() {
     // zero gradient elsewhere. v2412 (overBuoyantPimpleDyMFoam) takes the
     // thermodynamic pressure for p_rgh solvers too; OpenFOAM 13
     // (isothermalFluid's moveMesh) takes p_rgh when there is buoyancy.
-    const fv::volScalarField& pt = pt_ && io::v2412Dialect() ? *pt_ : p;
+    // overBuoyantPimpleDyMFoam does so from ESI v2212 (its rewrite).
+    const bool thermoP = io::v2412Dialect() || (ctx_->overset() && io::esiSince(2212));
+    const fv::volScalarField& pt = pt_ && thermoP ? *pt_ : p;
     std::vector<fv::PatchFieldSpec<scalar>> specs(static_cast<std::size_t>(p.nPatches()));
     for (label i = 0; i < p.nPatches(); ++i) {
         specs[i].fieldName = "pcorr";

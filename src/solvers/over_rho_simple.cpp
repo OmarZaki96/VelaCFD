@@ -181,7 +181,7 @@ void OverRhoSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
     const std::string pName = p.name();
     const fv::GradScheme gradP = schemes_.grad("grad(" + pName + ")");
     const fv::volScalarField& psi = thermo_->psi();
-    const bool v24 = io::v2412Dialect();
+    const bool v24 = io::esiSince(2212);
 
     // rAU = 1/A, A interpolated by its boundary evaluation; the boundary
     // values are 1/A of the owner.
@@ -192,14 +192,14 @@ void OverRhoSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
         reciprocalKernelORS(nc, A.data(), rAU.internal().data());
         // v2412: the 1.0/A result is interpolated at the acceptors (every
         // field result is; see vela/fv/overset.hpp).
-        if (v24) overset_->interpolate(rAU.internal().data());
+        if (v24) overset_->interpolateResult(rAU.internal().data());
         rAU.evaluateBoundaries();
     }
     // rhorAUf = faceMask*interpolate(rho*rAU)
     fv::volScalarField rhorAU(ctx, "(rho*rAU)", scalar(0), "calculated");
     productKernelORS(nc, nb, rho_->internal().data(), rho_->boundary().data(), rAU.internal().data(),
                      rAU.boundary().data(), rhorAU.internal().data(), rhorAU.boundary().data());
-    if (v24) overset_->interpolate(rhorAU.internal().data());
+    if (v24) overset_->interpolateResult(rhorAU.internal().data());
     fv::surfaceScalarField rhorAUf = fv::fvc::interpolate(rhorAU);
     scaleFacesKernelORS(ctx.nFaces(), faceMask_.data(), rhorAUf.values().data());
 
@@ -219,9 +219,9 @@ void OverRhoSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
             const scalar* ri = rAU.internal().data();
             const Vec3* hp = H.data();
             parallel_for(nc, VELA_LAMBDA(label c) { tp[c] = cm[c] * ri[c]; });
-            overset_->interpolate(tp);
+            overset_->interpolateResult(tp);
             parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = tp[c] * hp[c]; });
-            overset_->interpolate(hb);
+            overset_->interpolateResult(hb);
         }
         const Vec3* ub = U.boundary().data();
         Vec3* hbb = HbyA.boundary().data();
@@ -316,11 +316,11 @@ void OverRhoSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
             const Vec3* hb = HbyA.internal().data();
             Vec3* u = U.internal().data();
             parallel_for(nc, VELA_LAMBDA(label c) { tp[c] = ri[c] * cm[c]; });
-            overset_->interpolate(tp);
+            overset_->interpolateResult(tp);
             parallel_for(nc, VELA_LAMBDA(label c) { u[c] = tp[c] * g[c]; });
-            overset_->interpolate(u);
+            overset_->interpolateResult(u);
             parallel_for(nc, VELA_LAMBDA(label c) { u[c] = hb[c] - u[c]; });
-            overset_->interpolate(u);
+            overset_->interpolateResult(u);
         }
         Vec3* ub = U.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
@@ -348,7 +348,7 @@ void OverRhoSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
     rhoFromThermo();
     // v2412: thermo.rho() (psi*p) is a field result, interpolated at the
     // acceptors.
-    if (v24) overset_->interpolate(rho_->internal().data());
+    if (v24) overset_->interpolateResult(rho_->internal().data());
     const double a = fv::relaxFactor(case_.fvSolution(), "fields", rho_->name(), false);
     if (a >= 0 && rhoPrevC_.size() == rho_->internal().size()) {
         if (v24) {
@@ -360,12 +360,12 @@ void OverRhoSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
             const scalar* rn = rhoNew.data();
             const scalar* rp = rhoPrevC_.data();
             combineKernelORS(nc, scalar(1), rn, scalar(-1), rp, d);
-            overset_->interpolate(d);
+            overset_->interpolateResult(d);
             scaleKernelORS(nc, static_cast<scalar>(a), d);
-            overset_->interpolate(d);
+            overset_->interpolateResult(d);
             scalar* r = rho_->internal().data();
             combineKernelORS(nc, scalar(1), rp, scalar(1), d, r);
-            overset_->interpolate(r);
+            overset_->interpolateResult(r);
             rho_->updateGhosts();
         } else {
             relaxField(*rho_, rhoPrevC_, rhoPrevB_, static_cast<scalar>(a));

@@ -134,28 +134,28 @@ fv::volScalarField EddyViscosity::diffusivity(const std::string& name, scalar si
     parallel_for(
         nut_.context().view().nActiveBoundaryFaces, VELA_LAMBDA(label b) { db[b] = nb[b] * rs + (vf ? vf[b] : nu); });
     const fv::Overset* ov = nut_.context().overset();
-    if (io::v2412Dialect() && ov && !ov->solving() && svc_.rho()) {
+    if (io::esiSince(2212) && ov && !ov->solving() && svc_.rho()) {
         // v2412 overset (compressible): nut/sigma, nu = mu/rho and their sum
         // are each field results, interpolated at the acceptors.
         const label nc = nut_.internal().size();
         Array<scalar> q(nc);
         scalar* qp = q.data();
         parallel_for(nc, VELA_LAMBDA(label c) { di[c] = ni[c] * rs; });
-        ov->interpolate(di);
+        ov->interpolateResult(di);
         parallel_for(nc, VELA_LAMBDA(label c) { qp[c] = vc ? vc[c] : nu; });
-        ov->interpolate(qp);
+        ov->interpolateResult(qp);
         parallel_for(nc, VELA_LAMBDA(label c) { di[c] = di[c] + qp[c]; });
-        ov->interpolate(di);
-    } else if (io::v2412Dialect() && ov && !ov->solving()) {
+        ov->interpolateResult(di);
+    } else if (io::esiSince(2212) && ov && !ov->solving()) {
         // v2412 overset (incompressible): nut/sigma and the sum with nu are
         // field results. It matters where an acceptor's donor became an
         // acceptor at this mesh update: the update's single pass left the
         // first acceptor with the donor's old value.
         const label nc = nut_.internal().size();
         parallel_for(nc, VELA_LAMBDA(label c) { di[c] = ni[c] * rs; });
-        ov->interpolate(di);
+        ov->interpolateResult(di);
         parallel_for(nc, VELA_LAMBDA(label c) { di[c] = di[c] + (vc ? vc[c] : nu); });
-        ov->interpolate(di);
+        ov->interpolateResult(di);
     }
     return D;
 }
@@ -235,7 +235,7 @@ fv::fvScalarMatrix EddyViscosity::transportMatrix(fv::volScalarField& psi, const
         parallel_for(D0.boundary().size(), VELA_LAMBDA(label b) { ob[b] = rb[b] * db[b]; });
         // v2412 overset: the rho*D result is interpolated at the acceptors.
         const fv::Overset* ov = D0.context().overset();
-        if (io::v2412Dialect() && ov && !ov->solving()) ov->interpolate(oc);
+        if (io::esiSince(2212) && ov && !ov->solving()) ov->interpolateResult(oc);
         rhoD->updateGhosts();
     }
     const fv::volScalarField& D = rho ? *rhoD : D0;
@@ -498,7 +498,7 @@ void EddyViscosity::boundOversetV2412(fv::volScalarField& psi, scalar psiMin, co
     scalar* mp = m.data();
     scalar* ap = avg.data();
     parallel_for(nc, VELA_LAMBDA(label c) { mp[c] = maxS(pi[c], psiMin); });
-    ov.interpolate(mp);
+    ov.interpolateResult(mp);
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             scalar s = 0, a = 0;
@@ -519,7 +519,7 @@ void EddyViscosity::boundOversetV2412(fv::volScalarField& psi, scalar psiMin, co
             }
             ap[c] = s / a;
         });
-    ov.interpolate(ap);
+    ov.interpolateResult(ap);
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             const scalar p = pi[c];
@@ -585,7 +585,7 @@ void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
     // psi = max(max(psi, average(max(psi, psiMin))*pos0(-psi)), psiMin), with
     // fvc::average the face-area weighted mean of the linear face values.
     const fv::Overset* ov = psi.context().overset();
-    if (io::v2412Dialect() && ov && !ov->solving()) {
+    if (io::esiSince(2212) && ov && !ov->solving()) {
         boundOversetV2412(psi, psiMin, *ov);
     } else {
         Array<scalar> out(nc);
@@ -2678,17 +2678,17 @@ void KEpsilon::correctNutPlus(const fv::volScalarField* extra) {
             v.nActiveBoundaryFaces,
             VELA_LAMBDA(label b) { nb[b] = v.boundaryActive[b] != 0 ? Cmu * (kb[b] * kb[b]) / eb[b] : scalar(0); });
         const fv::Overset* ov = nut_.context().overset();
-        if (io::v2412Dialect() && ov && !ov->solving()) {
+        if (io::esiSince(2212) && ov && !ov->solving()) {
             // v2412 overset: sqr(k), Cmu*sqr(k) and the division by epsilon
             // are each field results, interpolated at the acceptors (an
             // acceptor whose stencil holds another acceptor sees its donor's
             // interpolated value); correctBoundaryConditions adds one more.
             parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = ki[c] * ki[c]; });
-            ov->interpolate(ni);
+            ov->interpolateResult(ni);
             parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = Cmu * ni[c]; });
-            ov->interpolate(ni);
+            ov->interpolateResult(ni);
             parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = ni[c] / ei[c]; });
-            ov->interpolate(ni);
+            ov->interpolateResult(ni);
         }
     } else {
         const scalar* xi = extra->internal().data();

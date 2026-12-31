@@ -55,7 +55,7 @@ Array<int> boundaryKinds(const volScalarField& psi) {
         // their boundary copies are skipped like empty faces.
         if (pf.isEmpty() || pf.coupled()) {
             kind = kSkip;
-        } else if (pf.type() == "overset" && io::v2412Dialect()) {
+        } else if (pf.type() == "overset" && io::esiSince(2212)) {
             kind = kOverset;
         } else if (patches[i].type == "wedge") {
             kind = kWedge;

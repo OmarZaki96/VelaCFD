@@ -1090,6 +1090,93 @@ EOF
     fi
 fi
 
+# ---- Cases written by the ESI releases before v2412 (the banner says
+# which). ESI v2212 rewrote overset (the coupled overset patch, POROUS
+# cells, the over* solvers as v2412 has them); v2312 added
+# GeometricField::correctLocalBoundaryConditions, from which every field
+# result is interpolated at the acceptors (v2212-v2306 leave results as
+# computed; fvMatrix::A/H still interpolate, as they evaluate their
+# boundaries). v2206 and older keep v1912's overset. References: OpenFOAM
+# v2306 (rotatingSquareV2306) and v2212 (twoRotorsInterV2212,
+# movingBoxV2212) on these cases, written with MAKE_REFERENCE_ESI=1
+# OF2306=<v2306 etc/bashrc> OF2212=<v2212 etc/bashrc>. Must-fail controls:
+# the same cases with the next release's banner (v2312, v2206) must FAIL.
+setBanner() {
+    grep -rl "Version:  v2412" "$1" --include='*' | while read -r f; do sed -i "s/Version:  v2412/Version:  $2/" "$f"; done
+}
+esiRun() {
+    local c=$1 app=$2 rc=$3
+    if [ "${MAKE_REFERENCE_ESI:-0}" = 1 ]; then
+        [ -f "$rc" ] || { echo "MAKE_REFERENCE_ESI=1 needs OF2306 and OF2212"; exit 1; }
+        (cd "$c" && bash -c "source '$rc' >/dev/null 2>&1 && $app" > log.of 2>&1) ||
+            { echo "$app failed in $c"; tail -20 "$c/log.of"; exit 1; }
+    else
+        run "$c" "$app"
+    fi
+}
+esiCheck() {
+    if [ "${MAKE_REFERENCE_ESI:-0}" = 1 ]; then MAKE_REFERENCE=1 check "$@"; else check "$@"; fi
+}
+# esiControl case time ref fields...: a run that must differ from ref.
+esiControl() {
+    local c=$1 t=$2 ref=$3
+    shift 3
+    [ "${MAKE_REFERENCE_ESI:-0}" = 1 ] && return
+    if python3 "$COMPARE" "$c/$t" "$WORK/ref/$ref/$t" "$TOL" "$@" > /dev/null; then
+        echo "  must-fail control ($(basename "$c")): NOT detected"
+        FAILED=1
+    else
+        echo "  must-fail control ($(basename "$c")): detected (as required)"
+    fi
+}
+if [ "${MAKE_REFERENCE:-0}" != 1 ]; then
+    echo "== rotatingSquareV2306 (control: v2312 banner)"
+    for b in v2306 v2312; do
+        C="$WORK/rotatingSquare${b^^}"
+        rotatingSquare "$C" "Gauss linear" 3
+        setBanner "$C" "$b"
+        if [ "$b" = v2306 ]; then
+            esiRun "$C" overPimpleDyMFoam "${OF2306:-}"
+            esiCheck "$C" 0.06 U p cellTypes
+        else
+            [ "${MAKE_REFERENCE_ESI:-0}" = 1 ] || run "$C" overPimpleDyMFoam
+            esiControl "$C" 0.06 rotatingSquareV2306 U p
+        fi
+    done
+    echo "== twoRotorsInterV2212 and movingBoxV2212 (control: v2206 banner)"
+    for b in v2212 v2206; do
+        C="$WORK/twoRotorsInter${b^^}"
+        rm -rf "$C"
+        cp -r "$WORK/rotorsBase" "$C"
+        tighten "$C" 0.0002 5
+        sed -i 's/^simulationType.*/simulationType laminar;/' "$C/constant/turbulenceProperties"
+        setBanner "$C" "$b"
+        if [ "$b" = v2212 ]; then
+            esiRun "$C" overInterDyMFoam "${OF2212:-}"
+            esiCheck "$C" 0.001 alpha.water U p_rgh p cellTypes
+        else
+            # v1912's start-up flux correction solves pcorr through the
+            # overset solve (an asymmetric matrix): no PCG.
+            python3 - "$C/system/fvSolution" <<'EOF'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s = re.sub(r"(\n\s*pcorr\s*\{[^}]*?)solver\s+PCG;([^}]*?)preconditioner\s+DIC;",
+           r"\1solver PBiCGStab;\2preconditioner DILU;", s, count=1)
+open(p, "w").write(s)
+EOF
+            [ "${MAKE_REFERENCE_ESI:-0}" = 1 ] || run "$C" overInterDyMFoam
+            esiControl "$C" 0.001 twoRotorsInterV2212 alpha.water U p_rgh
+        fi
+    done
+    C="$WORK/movingBoxV2212"
+    rm -rf "$C"
+    cp -r "$WORK/movingBoxBase" "$C"
+    setBanner "$C" v2212
+    esiRun "$C" overBuoyantPimpleDyMFoam "${OF2212:-}"
+    esiCheck "$C" 0.005 U p_rgh T cellTypes
+fi
+
 if [ "$FAILED" != 0 ]; then
     echo "== overset v2412 validation FAILED"
     exit 1

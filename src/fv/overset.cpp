@@ -224,7 +224,7 @@ void Overset::localStencil(const PolyMesh& mesh) {
     const Decomposition& d = *dec_;
     const label n = ctx_.nCells();
     const int me = parallel::myRank(), nr = parallel::nRanks();
-    const bool fresh = !updated_ || (nUpdates_ == 1 && io::v2412Dialect());
+    const bool fresh = !updated_ || (nUpdates_ == 1 && io::esiSince(2212));
     const std::vector<label> previous = fresh ? startTypes_ : stencil_.cellTypes;
     overset::DistributedStencil D =
         settings_.method == "cellVolumeWeight"
@@ -284,7 +284,7 @@ void Overset::distributedStencil(const PolyMesh& mesh) {
     if (std::getenv("VELA_OVERSET_PART_CHECK")) checkSearchPart(mesh, gg);
     // v2412's first mesh-motion update sees every cell as calculated before
     // (as in update() for an undecomposed mesh).
-    const bool fresh = !updated_ || (nUpdates_ == 1 && io::v2412Dialect());
+    const bool fresh = !updated_ || (nUpdates_ == 1 && io::esiSince(2212));
     const std::vector<label> previous = fresh ? startTypes_ : globalTypes_;
     const overset::CellCellStencil G = settings_.method == "cellVolumeWeight"
                                            ? overset::cellVolumeWeight(g, gg, d.zoneID, previous, settings_.layerRelax)
@@ -383,7 +383,7 @@ void Overset::update(const PolyMesh& mesh, const MeshGeometry& geometry) {
         // v2412 builds no stencil at start-up (its cellCellStencil is made
         // with doUpdate false), so the first mesh-motion update sees every
         // cell as calculated before (no hole->calculated conversions).
-        const bool fresh = !updated_ || (nUpdates_ == 1 && io::v2412Dialect());
+        const bool fresh = !updated_ || (nUpdates_ == 1 && io::esiSince(2212));
         const std::vector<label> previous = fresh ? startTypes_ : stencil_.cellTypes;
         stencil_ = settings_.method == "cellVolumeWeight"
                        ? overset::cellVolumeWeight(mesh, geometry, zoneID_, previous, settings_.layerRelax)

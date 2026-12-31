@@ -76,7 +76,7 @@ void InterSolver::setupOverset() {
         io::refuse("dynamicMesh",
                    case_.control().application + " needs a dynamicOversetFvMesh (constant/dynamicMeshDict)");
     overset_ = detail::createCaseOverset(case_, *ctx_, startTimeName_);  // sets the v2412 dialect
-    v24_ = io::v2412Dialect();
+    v24_ = io::esiSince(2212);
     ctx_->setOverset(overset_);
     const label n = ctx_->nCells();
     cellMask_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n + ctx_->nGhosts()), scalar(1)));
@@ -203,7 +203,7 @@ Array<scalar> InterSolver::maskedFluxSum(bool v24Courant) const {
         const scalar* ic = interpolatedCells_.data();
         scalar* wp = w.data();
         parallel_for(n, VELA_LAMBDA(label c) { wp[c] = cm[c] + ic[c]; });
-        overset_->interpolate(wp);
+        overset_->interpolateResult(wp);
         if (ctx_->nGhosts() > 0) ctx_->fillGhosts(wp);
         fm = faceMask(w);
     } else {
@@ -211,7 +211,7 @@ Array<scalar> InterSolver::maskedFluxSum(bool v24Courant) const {
     }
     Array<scalar> sumPhi(ctx_->nCells());
     courantSumKernelIO(ctx_->view(), phi_->values().data(), fm.data(), sumPhi.data());
-    overset_->interpolate(sumPhi.data());
+    overset_->interpolateResult(sumPhi.data());
     return sumPhi;
 }
 
@@ -250,15 +250,15 @@ void InterSolver::oversetAlphaCourantNumber(scalar& meanCo, scalar& maxCo) const
         scalar* l = lo.data();
         const scalar* ai = alpha1_->internal().data();
         parallel_for(nc, VELA_LAMBDA(label c) { h[c] = scalar(0.99) - ai[c]; });
-        ov.interpolate(h);
+        ov.interpolateResult(h);
         parallel_for(nc, VELA_LAMBDA(label c) { h[c] = h[c] >= 0 ? scalar(1) : scalar(0); });
-        ov.interpolate(h);
+        ov.interpolateResult(h);
         parallel_for(nc, VELA_LAMBDA(label c) { l[c] = ai[c] - scalar(0.01); });
-        ov.interpolate(l);
+        ov.interpolateResult(l);
         parallel_for(nc, VELA_LAMBDA(label c) { l[c] = l[c] >= 0 ? scalar(1) : scalar(0); });
-        ov.interpolate(l);
+        ov.interpolateResult(l);
         parallel_for(nc, VELA_LAMBDA(label c) { h[c] = l[c] * h[c]; });
-        ov.interpolate(h);
+        ov.interpolateResult(h);
         a = hi.toHost();
     }
     const std::vector<scalar> V = ctx_->mesh().hostCellVolumes();
@@ -312,11 +312,11 @@ void InterSolver::oversetStresses(fv::fvVectorMatrix& UEqn, const fv::volTensorF
         const scalar* ni = nu_->internal().data();
         const scalar* ri = rho_->internal().data();
         parallel_for(nc, VELA_LAMBDA(label c) { ep[c] = ni[c] + ti[c]; });
-        ov.interpolate(ep);
+        ov.interpolateResult(ep);
         scalar* oi = rhoNu_->internal().data();
         parallel_for(nc, VELA_LAMBDA(label c) { oi[c] = ri[c] * ep[c]; });
     }
-    ov.interpolate(rhoNu_->internal().data());
+    ov.interpolateResult(rhoNu_->internal().data());
     {
         // The result's overset patch value is its (interpolated) cell value.
         const scalar* mi = rhoNu_->internal().data();
@@ -334,8 +334,8 @@ void InterSolver::oversetStresses(fv::fvVectorMatrix& UEqn, const fv::volTensorF
     }
     if (ctx.nGhosts() > 0) rhoNu_->updateGhosts();
     Array<Tensor> g = gradU.internal().clone();
-    ov.interpolate(g.data());
-    ov.interpolate(g.data());
+    ov.interpolateResult(g.data());
+    ov.interpolateResult(g.data());
     fv::volTensorField tau(ctx, "((rho*nuEff)*dev2(T(grad(U))))", Tensor{}, "calculated");
     {
         const scalar* mi = rhoNu_->internal().data();
@@ -346,7 +346,7 @@ void InterSolver::oversetStresses(fv::fvVectorMatrix& UEqn, const fv::volTensorF
         Tensor* tb = tau.boundary().data();
         parallel_for(nc, VELA_LAMBDA(label c) { ti[c] = muDev2TIO(mi[c], gi[c]); });
         parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = muDev2TIO(mb[b], gb[b]); });
-        ov.interpolate(ti);
+        ov.interpolateResult(ti);
         // The overset patch value is the (interpolated) cell value.
         for (label i = 0; i < U_->nPatches(); ++i) {
             const auto& pf = U_->patchField(i);
@@ -361,7 +361,7 @@ void InterSolver::oversetStresses(fv::fvVectorMatrix& UEqn, const fv::volTensorF
         if (ctx.nGhosts() > 0) tau.updateGhosts();
     }
     auto divTau = fv::fvc::div(tau);
-    ov.interpolate(divTau.internal().data());
+    ov.interpolateResult(divTau.internal().data());
     const fv::GradScheme gs = schemes_.grad("grad(" + U_->name() + ")");
     fv::fvVectorMatrix L =
         -fv::fvm::laplacian(*rhoNu_, *U_, schemes_.laplacian("laplacian((rho*nuEff)," + U_->name() + ")"), gs);
