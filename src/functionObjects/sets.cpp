@@ -762,6 +762,7 @@ void Sets::buildSets() {
                 set.cumulative = true;
             }
             std::vector<label> cells;
+            std::vector<std::pair<std::size_t, label>> leaving;  // v2412: also kept behind a processor face
             if (set.type == "uniform") {
                 // A point on a face takes the cell the line enters there (as
                 // OpenFOAM v1912's line sets): locate it a little further on.
@@ -793,6 +794,43 @@ void Sets::buildSets() {
                         const scalar dist = dot(pts[k] - geo.faceCentres[static_cast<std::size_t>(f)], Sf);
                         if (std::abs(dist) > scalar(1e-12) * mag(Sf)) cells[k] = dist > 0 ? n : o;
                         break;
+                    }
+                }
+                // The same across a processor face: the cell behind is on
+                // this processor and the cell ahead on another. A point
+                // strictly inside the cell behind belongs here; a point on
+                // the face takes the cell ahead, and v2412 (whose tracks
+                // leave one processor and enter the next) also keeps it on
+                // the processor behind (pisoCavity on 2 processors).
+                if (parallel::nRanks() > 1) {
+                    std::vector<int> mine(pts.size(), 0);
+                    for (std::size_t k = 0; k < pts.size(); ++k) {
+                        const label b = before[k];
+                        if (cells[k] >= 0 || b < 0) continue;
+                        for (const Patch& pp : mesh.patches) {
+                            if (pp.type != "processor") continue;
+                            for (label f = pp.start; f < pp.start + pp.size; ++f) {
+                                if (mesh.owner[static_cast<std::size_t>(f)] != b) continue;
+                                const Vec3 Sf = geo.faceAreas[static_cast<std::size_t>(f)];
+                                const Vec3 Cf = geo.faceCentres[static_cast<std::size_t>(f)];
+                                if (!(dot(behind[k] - Cf, Sf) < 0 && dot(ahead[k] - Cf, Sf) > 0)) continue;
+                                const scalar dist = dot(pts[k] - Cf, Sf);
+                                const scalar tol = scalar(1e-12) * mag(Sf);
+                                if (dist < -tol) {
+                                    mine[k] = 2;
+                                } else if (dist <= tol) {
+                                    mine[k] = 1;
+                                }
+                            }
+                        }
+                    }
+                    for (std::size_t k = 0; k < pts.size(); ++k) {
+                        const scalar g = parallel::max(static_cast<scalar>(mine[k]));
+                        if (g == 2) {
+                            cells[k] = mine[k] == 2 ? before[k] : (cells[k] >= 0 ? label(-1) : cells[k]);
+                        } else if (mine[k] == 1 && io::v2412Dialect() && !io::foundationDialect()) {
+                            leaving.push_back({k, before[k]});
+                        }
                     }
                 }
                 if (!io::v2412Dialect() && !io::foundationDialect() && pts.size() > 1) {
@@ -835,6 +873,9 @@ void Sets::buildSets() {
             }
             for (std::size_t k = 0; k < pts.size(); ++k) {
                 if (cells[k] >= 0) samples.push_back({static_cast<double>(k), pts[k], cells[k], 1});
+            }
+            for (const auto& [k, c] : leaving) {
+                samples.push_back({static_cast<double>(k), pts[k], c, 2});  // written before the entered side, as OpenFOAM v2412 (its distance is a little shorter)
             }
         } else if (set.type == "face" || set.type == "midPoint" || set.type == "midPointAndFace") {
             set.start = d.get<Vec3>("start");
