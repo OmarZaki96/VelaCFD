@@ -269,12 +269,17 @@ runVela "$WORK/control"
 (cd "$WORK/dym" && uncoupledKinematicParcelDyMFoam > log.of 2>&1) || { echo "OpenFOAM failed in dym"; tail "$WORK/dym/log.of"; exit 1; }
 runVela "$WORK/dym_vela"
 
+# GPU builds compare the tracks to 1e-12 instead of exactly: their parcel
+# positions are ulps off (laminar tracks 9.6e-15 relative on an RTX 4090,
+# 2026-12-30, well inside the clouds' TOL), and the tracks sample them.
+postTol=0
+grep -q "(cuda backend)" "$WORK/laminar_vela/log.vela" && postTol=1e-12
 compareCase laminar 0.05 0.1
 python3 "$HERE/compare_cloud_fn_fields.py" "$WORK/laminar" "$WORK/laminar_vela" 1e-12 6 >/dev/null ||
     { echo "laminar: the cloud function fields are missing"; fail=1; }
-python3 "$HERE/compare_post.py" "$WORK/laminar" "$WORK/laminar_vela" 0 100 || fail=1
+python3 "$HERE/compare_post.py" "$WORK/laminar" "$WORK/laminar_vela" "$postTol" 100 || fail=1
 compareCase kEpsilon 0.05 0.1
-python3 "$HERE/compare_post.py" "$WORK/kEpsilon" "$WORK/kEpsilon_vela" 0 5 || fail=1
+python3 "$HERE/compare_post.py" "$WORK/kEpsilon" "$WORK/kEpsilon_vela" "$postTol" 5 || fail=1
 compareCase kOmegaSST 0.05 0.1
 compareCase gradient 0.05 0.1
 compareCase dym 0.025 0.05
@@ -289,7 +294,7 @@ done
 runOF "$WORK/restart"
 runVela "$WORK/restart_vela"
 compareCase restart 0.1
-python3 "$HERE/compare_post.py" "$WORK/restart" "$WORK/restart_vela" 0 2 || fail=1
+python3 "$HERE/compare_post.py" "$WORK/restart" "$WORK/restart_vela" "$postTol" 2 || fail=1
 
 # Decomposed: the laminar case (all its cloud functions) plus two
 # facePostProcessing objects on faceZones (a plane the beads fall through
@@ -331,11 +336,12 @@ for t in 0.05 0.1; do
     done
     python3 "$FIELDS" "$WORK/parallel/$t" "$WORK/parallel_vela/$t" 1e-12 U T p rho phi || ok=0
 done
+# The decomposed tracks: as the serial ones (2.2e-15 relative on the GPU).
 for p in 0 1; do
-    python3 "$HERE/compare_post.py" "$WORK/parallel/processor$p" "$WORK/parallel_vela/processor$p" 0 1 || ok=0
+    python3 "$HERE/compare_post.py" "$WORK/parallel/processor$p" "$WORK/parallel_vela/processor$p" "$postTol" 1 || ok=0
 done
 # reconstructPar gathers the tracks clouds into the case too (both codes).
-python3 "$HERE/compare_post.py" "$WORK/parallel" "$WORK/parallel_vela" 0 100 || ok=0
+python3 "$HERE/compare_post.py" "$WORK/parallel" "$WORK/parallel_vela" "$postTol" 100 || ok=0
 python3 "$HERE/compare_cloud_fn_fields.py" "$WORK/parallel" "$WORK/parallel_vela" 1e-12 8 || ok=0
 for f in faces1/0/facePostProcessing_plane.dat faces1/0/facePostProcessing_split.dat \
     faces2/0/facePostProcessing_split.dat; do

@@ -150,7 +150,7 @@ damBreakCase() {
 }
 iso() { echo "solvers/\"alpha.water.*\"/$1"; }
 
-declare -A tol aliased par
+declare -A tol tolGpu aliased par
 cases=()
 
 c="$WORK/damBreak"
@@ -239,6 +239,10 @@ fd -entry 'solvers/"alpha.*"/gradAlphaNormal' -set yes "$c/system/fvSolution"
 fd -entry endTime -set 0.0075 "$c/system/controlDict"
 fd -entry writeInterval -set 0.0075 "$c/system/controlDict"
 cases+=("skewedSphereGradAlpha 0.0075 frozen U:(0.6006_0.4004_0.3003)")
+# GPU builds compare this case at 1e-6: scaling the mesh points by
+# 1+1e-13 moves OpenFOAM v1912's own alpha by 2.5e-3 at 0.0075 s, and an
+# RTX 4090 run (2026-12-30) was 4.5e-7 off. CPU builds keep 1e-9.
+tolGpu[skewedSphereGradAlpha]=1e-6
 
 # discInConstantFlowCyclicBCs: the tutorial (a disc carried by a uniform
 # frozen flow through a box with two pairs of cyclic patches) to 10 s; the
@@ -551,6 +555,7 @@ for entry in "${cases[@]}"; do
     fi
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela ($APP)" "$v/log.vela" || { echo "$name: vela did not run $APP"; fail=1; }
+    grep -q "(cuda backend)" "$v/log.vela" && t=${tolGpu[$name]:-$t}
     echo "== $name (t = $tEnd, tolerance $t)"
     python3 "$COMPARE" "$v/$tEnd" "$c/$tEnd" "$t" $fields || fail=1
     a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)

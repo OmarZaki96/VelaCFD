@@ -32,7 +32,10 @@
 #   v2412Swirl / of13Swirl: swirlFlowRateInletVelocity in its two forms
 #     (OpenFOAM.com flowRate + rpm about the face normal; Foundation
 #     volumetricFlowRate, radialVelocity, tangentialVelocity or rpm, no
-#     value entry: evaluated at construction);
+#     value entry: evaluated at construction; the Foundation form's axial
+#     velocity is along `axis`, so of13Swirl's axis is the inflow direction:
+#     about the empty direction the inlet carries no net flow and the outlet
+#     flux is round-off, whose sign picks each inletOutlet face);
 #   v1912Decomposed (v1912, 2 processors split along the channel, so each
 #     has a patch without faces): decomposePar gives uniformTotalPressure
 #     p0 at the start time (its mapping constructor) and keeps

@@ -18,7 +18,11 @@
 # Case: a 10^3 box whose bottom wall (piston) oscillates, pimpleFoam with
 # SpalartAllmaras (it uses the wall distance everywhere), displacementLaplacian
 # with `diffusivity inverseDistance (piston)` while the side walls are walls
-# too, converged linear solvers, 6 steps. Every case has
+# too, converged linear solvers, 6 steps. cellDisplacement takes at least
+# 200 PCG iterations: its residual, normalised by the piston's large
+# source, reads 1e-15 after one iteration while the interior is still 80%
+# off, so a solve stopped there depends on the preconditioner's cell order
+# (OpenFOAM's too) and the GPU's order failed the gate. Every case has
 # wallDist { method meshWave; updateInterval 3; }.
 #   shared:     the shared object alone (OpenFOAM recomputes every step);
 #   interval:   patchDist { updateInterval 3; } too;
@@ -122,7 +126,7 @@ solvers
     "pcorr.*" { $p; }
     "(U|nuTilda)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }
     "(U|nuTilda)Final" { $U; }
-    cellDisplacement { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }
+    cellDisplacement { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; minIter 200; maxIter 5000; }
     cellDisplacementFinal { $cellDisplacement; }
 }
 PIMPLE { correctPhi yes; nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }
