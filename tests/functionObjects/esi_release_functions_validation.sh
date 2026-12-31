@@ -8,6 +8,8 @@
 # (20x20), run for 4 steps with these function objects:
 #  - momentum with writeMomentum: the momentum field is written from
 #    v2112 (v2006 to v2106 write only momentum.dat).
+#  - norm (Lp, and composite with a divisor that changes in time; v2206
+#    on): the field takes the name of its expression.
 #  - wallShearStress with writeFields no: the field is written all the
 #    same before v2306, which brought writeFields.
 #  - forces on movingWall (rho rhoInf): force.dat and moment.dat in the
@@ -51,6 +53,9 @@ header() {  # class object
 setUp() {  # dir release [noInterp]
     local c=$1 r=$2 interp="interpolationScheme cellPoint;"
     [ -n "$3" ] && interp=""
+    # norm (from v2206) names its field after its expression.
+    local norm=""
+    [ "$r" -ge 2206 ] && norm="n1 { type norm; libs (fieldFunctionObjects); field U; norm Lp; p 3; } n2 { type norm; libs (fieldFunctionObjects); field p; norm composite; divisor table ((0 1) (0.01 3)); }"
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     { banner x "$r"; header dictionary blockMeshDict; cat <<'EOF'
 convertToMeters 0.1;
@@ -75,6 +80,7 @@ functions
     mom1 { type momentum; libs (fieldFunctionObjects); writeMomentum yes; writeVelocity yes; }
     f1 { type forces; libs (forces); patches (movingWall); rho rhoInf; rhoInf 1; CofR (0 0 0); }
     wss1 { type wallShearStress; libs (fieldFunctionObjects); patches (movingWall); writeFields no; }
+    $norm
     si1 { type surfaceInterpolate; libs (fieldFunctionObjects); fields ((U Uf)); }
     log1 { type log; libs (fieldFunctionObjects); field p; checkDimensions false; scale 0.123456789; offset 2.5; }
     pow1 { type pow; libs (fieldFunctionObjects); field p; n 3; checkDimensions false; scale 1e7; offset -3e-5; }

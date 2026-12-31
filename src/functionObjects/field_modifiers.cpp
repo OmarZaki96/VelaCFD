@@ -20,6 +20,7 @@
 #include <map>
 #include <ostream>
 #include <regex>
+#include <sstream>
 #include <stdexcept>
 #include <system_error>
 #include <type_traits>
@@ -587,6 +588,7 @@ namespace vela::functionObjects {
 Norm::Norm(Host& host, std::string name, const io::Dictionary& dict) : FunctionObject(host, std::move(name), dict) {
     field_ = dict.get<std::string>("field");
     norm_ = dict.get<std::string>("norm");
+    namedResult_ = dict.found("result");
     result_ = dict.getOrDefault<std::string>("result", "norm(" + field_ + ")");
     if (norm_ == "Lp") {
         p_ = dict.get<double>("p");
@@ -599,6 +601,33 @@ Norm::Norm(Host& host, std::string name, const io::Dictionary& dict) : FunctionO
         throw std::runtime_error(dict.path() + "/norm: unknown norm " + norm_ +
                                  " (L1, L2, Lp, max, composite, divisorField)");
     }
+    if (!namedResult_) result_ = defaultResult(0);
+}
+
+// OpenFOAM's norm sets no result name, so the field keeps the name of its
+// expression, numbers in the stream's default form; composite's divisor is
+// its value when first executed (every release, from v2206).
+std::string Norm::defaultResult(double t) const {
+    auto g = [](double x) {
+        std::ostringstream o;
+        o << x;
+        return o.str();
+    };
+    std::string d;
+    if (norm_ == "L1") {
+        d = "sumMag(" + field_ + ")";
+    } else if (norm_ == "L2") {
+        d = "mag(" + field_ + ")";
+    } else if (norm_ == "Lp") {
+        d = "pow(pow(mag(" + field_ + ")," + g(p_) + ")," + g(1.0 / p_) + ")";
+    } else if (norm_ == "max") {
+        d = "max(mag(" + field_ + "))";
+    } else if (norm_ == "composite") {
+        d = g(static_cast<double>(divisor_->value(static_cast<scalar>(t))));
+    } else {
+        d = divisorField_;
+    }
+    return "(" + field_ + "|stabilise(" + d + ",1e-15))";
 }
 
 namespace {
@@ -630,6 +659,9 @@ void Norm::execute() {
     for (const auto& p : ctx.patches())
         if (p.type == "empty")
             for (label i = 0; i < p.size; ++i) active[static_cast<std::size_t>(p.start - ctx.nInternalFaces() + i)] = 0;
+    // (OpenFOAM's store takes the expression's name the first time and
+    // keeps it: composite's name has the divisor of the first execution.)
+    if (!namedResult_ && norm_ == "composite" && !s_ && !v_) result_ = defaultResult(host_.time());
     std::vector<scalar> divC, divB;  // divisorField values
     if (norm_ == "divisorField") {
         const fv::volScalarField* d = scalarField(divisorField_);

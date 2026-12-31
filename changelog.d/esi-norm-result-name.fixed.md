@@ -1,0 +1,1 @@
+- The `norm` function object without a `result` entry now writes its field under OpenFOAM's name, the expression itself (for example `(U|stabilise(mag(U),1e-15))`, with a composite norm's divisor as it was at the first execution), instead of `norm(U)`.

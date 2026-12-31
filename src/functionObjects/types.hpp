@@ -2463,6 +2463,8 @@ public:
 
 private:
     std::string field_, result_, norm_, divisorField_;
+    bool namedResult_ = false;
+    std::string defaultResult(double t) const;
     double p_ = 2;
     std::unique_ptr<fv::Function1<scalar>> divisor_;
     std::unique_ptr<fv::volScalarField> s_;
