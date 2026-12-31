@@ -273,8 +273,7 @@ public:
     // compressible::alphatJayatillekeWallFunction on its patches: alphat_w
     // from the thermal law of the wall, with the heat flux lagged on the
     // previous wall alphat (alphaEffB = CpByCpv (alpha + alphat_old) on the faces).
-    void alphatJayatillekeWallFunction(const JayatillekePatch& jp, const Array<scalar>& alphaEffB,
-                                       const fv::volScalarField* nuLam);
+    void alphatJayatillekeWallFunction(const JayatillekePatch& jp, const Array<scalar>& alphaEffB);
     // An alphatFilmWallFunction patch (surface films) and its coefficients.
     struct AlphatFilmPatch {
         label patchi;

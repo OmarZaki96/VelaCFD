@@ -3470,11 +3470,7 @@ void CompressibleSolver::updateAlphat() {
     // alphat = rho*nut/Prt; alphatWallFunction faces rho_w*nut_w/Prt_w.
     parallel_for(nc, VELA_LAMBDA(label c) { ac[c] = rc[c] * tc[c] / Prt; });
     parallel_for(nb, VELA_LAMBDA(label b) { ab[b] = rb[b] * tb[b] / (wp[b] > 0 ? wp[b] : Prt); });
-    // OpenFOAM 13's laminar nu (collective: its ghost exchange needs every
-    // process, also those with no faces on a Jayatilleke patch).
-    const fv::volScalarField* nuLam13 =
-        (!jayatilleke_.empty() && foundationStress_) ? laminarViscosityField() : nullptr;
-    for (const JayatillekePatch& jp : jayatilleke_) alphatJayatillekeWallFunction(jp, alphaEffPrevB, nuLam13);
+    for (const JayatillekePatch& jp : jayatilleke_) alphatJayatillekeWallFunction(jp, alphaEffPrevB);
     for (const AlphatFilmPatch& fp : alphatFilm_) alphatFilmWallFunction(fp);
     // Calculated and wall-function patches keep these values; the others
     // are evaluated (alphat_.correctBoundaryConditions()).
@@ -3532,8 +3528,7 @@ void CompressibleSolver::alphatFilmWallFunction(const AlphatFilmPatch& fp) {
         });
 }
 
-void CompressibleSolver::alphatJayatillekeWallFunction(const JayatillekePatch& jp, const Array<scalar>& alphaEffB,
-                                                       const fv::volScalarField* nuLam) {
+void CompressibleSolver::alphatJayatillekeWallFunction(const JayatillekePatch& jp, const Array<scalar>& alphaEffB) {
     const FvMeshView m = ctx_->mesh().view();
     const Patch& p = ctx_->patches()[jp.patchi];
     // OpenFOAM 13/14 evaluate this ahead of the momentum predictor, with the
