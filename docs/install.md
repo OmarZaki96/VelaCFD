@@ -186,6 +186,36 @@ uninterrupted one)
   decomposed backward restarts with `flowRateInletVelocity massFlowRate`
   can hang when some processors have no inlet faces.
 
+**Found after 0.12.1 was released** (fixes held for 0.13)
+
+- More cases from the in-between ESI releases above, measured against those
+  releases: `chtMultiRegionFoam` v2112 to v2212 with solid relaxation or
+  non-orthogonal correctors (heater temperature 39% of its rise off);
+  `externalWallHeatFluxTemperature` with emissivity and `thicknessLayers`,
+  v2006 to v2212 (61% of the rise in v2212); coupled walls with
+  `thicknessLayers`, v2112 to v2212 (28%); `solarLoad` `sunDirTracking`,
+  v2306 to v2406, on runs longer than a day; interFoam-family runs with
+  Crank-Nicolson, v2112 to v2212 (velocity up to 20%);
+  `reactingTwoPhaseEulerFoam`, v2106 to v2212 (7%);
+  `interCondensatingEvaporatingFoam`, v2006 to v2212 (12 to 17%);
+  `twoPhaseEulerFoam` temperature, v2306 to v2406 (3e-4);
+  `icoReactingMultiphaseInterFoam` melting, `coalChemistryFoam` (species up
+  to 29%) and dense `MPPICFoam` columns (gas velocity up to 80 to 100%),
+  v2006 to v2212.
+- `surfaceFieldValue` of a flux (`phi`, `rhoPhi`, `alphaPhi0.<phase>`) on a
+  cyclic or other coupled patch writes 0, in every OpenFOAM version. Volume
+  fields on those patches are right.
+- snappyHexMesh: a distance-mode refinement region can refine one cell more
+  or less from run to run when a cell centre sits on its outer distance.
+- OpenFOAM 13/14 film cases with symmetry-plane sides (such as splashPanel)
+  slowly drift from OpenFOAM's film velocity next to the symmetry planes,
+  by about 1e-7 per step.
+- `icoReactingMultiphaseInterFoam` with v2412 and v2606 cases: interface
+  normals use phase fractions slightly outside 0 to 1, where OpenFOAM limits
+  them (about 1e-8 of the pressure).
+- Stops, not wrong: Lagrangian clouds stop on meshes with plain cyclic
+  patches, and `DPMFoam` refuses them.
+
 ## Known issues in 0.12.0
 
 0.12.1 fixes the issues in this section. Any that remain are repeated above.
