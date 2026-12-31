@@ -1709,6 +1709,19 @@ void PressureInletOutletVelocityPatchField::evaluate(const Vec3* internal, Vec3*
         });
 }
 
+void PressureInletOutletVelocityPatchField::evaluateWithoutValue(const Vec3* internal, Vec3* boundary) {
+    if (size_ == 0) return;
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_;
+    scalar* w = inflow_.data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            w[i] = dot(internal[m.owner[f]], m.Sf[f] / m.magSf[f]) < 0 ? scalar(1) : scalar(0);
+        });
+    evaluate(internal, boundary);
+}
+
 void PressureInletOutletVelocityPatchField::snGrad(const Vec3* internal, Vec3* out) const {
     const FvMeshView m = ctx_.mesh().view();
     const label start = start_;

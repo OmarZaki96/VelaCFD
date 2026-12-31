@@ -14,6 +14,11 @@
 # flow; incompressibleVoF, 3 steps of 0.05 s, to 1e-8.
 # Must-fail control: the same run with `value uniform (0 0 0)` on the
 # waveVelocity inlet, so the inlet starts at rest instead of at the cells.
+# Case "topNoValue": the open top's pressureInletOutletVelocity has no
+# `value` entry. OpenFOAM 14 then starts it from the cells, keeping only the
+# normal part on faces where the cell velocity points into the domain; the
+# top rises to 50 m at the outlet end so the mean flow enters through it,
+# and the case is kOmegaSST, whose first nut uses grad(U).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 14 sourced rewrites the stored reference.
 #
@@ -51,9 +56,11 @@ header() {
 setUp() {  # dir [control]
     local c=$1
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
+    local yr=40  # height of the top at the outlet end; topNoValue slopes it up so air flows in
+    [ "${2:-}" = topNoValue ] && yr=50
     { header dictionary blockMeshDict
-      cat <<'EOF'
-vertices ( (0 -60 -5) (400 -60 -5) (400 40 -5) (0 40 -5) (0 -60 5) (400 -60 5) (400 40 5) (0 40 5) );
+      cat <<EOF
+vertices ( (0 -60 -5) (400 -60 -5) (400 $yr -5) (0 40 -5) (0 -60 5) (400 -60 5) (400 $yr 5) (0 40 5) );
 blocks ( hex (0 1 2 3 4 5 6 7) (40 20 1) simpleGrading (1 1 1) );
 boundary
 (
@@ -83,7 +90,10 @@ divSchemes
     div(rhoPhi,U) Gauss linearUpwindV grad(U);
     div(phi,alpha) Gauss interfaceCompression vanLeer 1;
     div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear;
+    div(phi,k) Gauss upwind;
+    div(phi,omega) Gauss upwind;
 }
+wallDist { method meshWave; }
 laplacianSchemes { default Gauss linear corrected; }
 interpolationSchemes { default linear; }
 snGradSchemes { default corrected; }
@@ -101,7 +111,7 @@ solvers
     }
     "pcorr.*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
     "p_rgh.*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
-    "U.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+    "(U|k|omega).*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
 }
 PIMPLE { momentumPredictor yes; nOuterCorrectors 1; nCorrectors 3; nNonOrthogonalCorrectors 0; }
 EOF
@@ -112,7 +122,30 @@ EOF
       echo 'rho 1000;'; } > "$c/constant/physicalProperties.water"
     { header dictionary physicalProperties.air; echo 'viscosityModel constant;'; echo 'nu 1.48e-05;'
       echo 'rho 1;'; } > "$c/constant/physicalProperties.air"
-    { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
+    if [ "${2:-}" = topNoValue ]; then
+        # kOmegaSST: its first nut uses grad(U), so it sees the top's starting values
+        { header dictionary momentumTransport; echo 'simulationType RAS;'
+          echo 'RAS { model kOmegaSST; turbulence on; }'; } > "$c/constant/momentumTransport"
+        local f v
+        for f in k omega nut; do
+            case $f in k) v=1e-3;; omega) v=1e-2;; nut) v=0;; esac
+            { header volScalarField $f
+              printf 'dimensions [%s];\ninternalField uniform %s;\nboundaryField\n{\n' \
+                  "$( case $f in k) echo '0 2 -2 0 0 0 0';; omega) echo '0 0 -1 0 0 0 0';; nut) echo '0 2 -1 0 0 0 0';; esac )" "$v"
+              case $f in
+                  nut) echo '    "(left|right|top)" { type calculated; value uniform 0; }'
+                       echo '    bottom { type nutkWallFunction; value uniform 0; }';;
+                  *) echo "    \"(left|top)\" { type inletOutlet; inletValue uniform $v; value uniform $v; }"
+                     echo '    right { type zeroGradient; }'
+                     [ $f = k ] && echo "    bottom { type kqRWallFunction; value uniform $v; }" ||
+                         echo "    bottom { type omegaWallFunction; value uniform $v; }";;
+              esac
+              printf '    frontAndBack { type empty; }\n}\n'
+            } > "$c/0/$f"
+        done
+    else
+        { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
+    fi
     { header uniformDimensionedVectorField g; echo 'dimensions [acceleration];'; echo 'value (0 -9.81 0);'
     } > "$c/constant/g"
     { header dictionary waveProperties
@@ -127,6 +160,8 @@ EOF
     } > "$c/constant/waveProperties"
     local inlet='type waveVelocity; libs ("libwaves.so");'
     [ "${2:-}" = control ] && inlet="$inlet value uniform (0 0 0);"
+    local top='type pressureInletOutletVelocity; tangentialVelocity uniform (1 0 0); value uniform (1 0 0);'
+    [ "${2:-}" = topNoValue ] && top='type pressureInletOutletVelocity;'
     { header volVectorField U
       cat <<EOF
 dimensions [velocity];
@@ -135,7 +170,7 @@ boundaryField
 {
     left { $inlet }
     right { type fixedValue; value uniform (1 0 0); }
-    top { type pressureInletOutletVelocity; tangentialVelocity uniform (1 0 0); value uniform (1 0 0); }
+    top { $top }
     bottom { type noSlip; }
     frontAndBack { type empty; }
 }
@@ -175,12 +210,18 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
         { tail -n 20 "$WORK"/ref/log.*; echo "OpenFOAM failed"; exit 1; }
     for f in $NAMES; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$DATA/$f.gz"; done
+    setUp "$WORK/refTop" topNoValue; mkdir -p "$DATA/topNoValue"
+    (cd "$WORK/refTop" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+        { tail -n 20 "$WORK"/refTop/log.*; echo "OpenFOAM failed"; exit 1; }
+    for f in $NAMES; do gzip -9 -n -c "$WORK/refTop/$END/$f" > "$DATA/topNoValue/$f.gz"; done
     echo "reference written to $DATA ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
 
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
-for f in $NAMES; do [ -s "$DATA/$f.gz" ] || { echo "missing reference $DATA/$f.gz"; exit 1; }; done
+for f in $NAMES; do
+    for g in "$DATA/$f.gz" "$DATA/topNoValue/$f.gz"; do [ -s "$g" ] || { echo "missing reference $g"; exit 1; }; done
+done
 
 runVela() {  # dir
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && OMP_NUM_THREADS=1 "$BUILD/vela" -strict > log.vela 2>&1) ||
@@ -189,7 +230,8 @@ runVela() {  # dir
 
 r="$WORK/reference/$END"
 rm -rf "$WORK/reference"; mkdir -p "$r"
-for f in $NAMES; do gunzip -c "$DATA/$f.gz" > "$r/$f"; done
+rt="$WORK/reference/topNoValue/$END"; mkdir -p "$rt"
+for f in $NAMES; do gunzip -c "$DATA/$f.gz" > "$r/$f"; gunzip -c "$DATA/topNoValue/$f.gz" > "$rt/$f"; done
 
 fail=0
 setUp "$WORK/wave"
@@ -197,6 +239,11 @@ runVela "$WORK/wave"
 grep -q "OpenFOAM 14 case" "$WORK/wave/log.vela" || { echo "FAIL: not read as an OpenFOAM 14 case"; fail=1; }
 # shellcheck disable=SC2086
 if python3 "$FIELDS" "$WORK/wave/$END" "$r" "$TOL" $NAMES; then echo "PASS wave"; else echo "FAIL wave"; fail=1; fi
+
+setUp "$WORK/topNoValue" topNoValue
+runVela "$WORK/topNoValue"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/topNoValue/$END" "$rt" "$TOL" $NAMES; then echo "PASS topNoValue"; else echo "FAIL topNoValue"; fail=1; fi
 
 setUp "$WORK/control" control
 runVela "$WORK/control"
