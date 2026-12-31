@@ -151,6 +151,9 @@ std::vector<CyclicPairs> cyclicPairs(const PolyMesh& mesh, const MeshGeometry& g
             const label* vb = mesh.face(fb);
             for (label j = 0; j < na; ++j) {
                 const label a = va[j], b = vb[(na - j) % na];
+                // A point both sides share (a baffle pair from createBaffles)
+                // is one point already: nothing to swap.
+                if (a == b) continue;
                 if (seen[static_cast<sz>(a)]) continue;
                 seen[static_cast<sz>(a)] = 1;
                 if (!foundation && identity && (patchPoint[static_cast<sz>(a)] || patchPoint[static_cast<sz>(b)]))

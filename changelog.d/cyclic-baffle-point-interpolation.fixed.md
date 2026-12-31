@@ -1,0 +1,1 @@
+- Clouds with cellPoint interpolation next to cyclic baffles made by createBaffles (both sides share their points) interpolate the carrier as OpenFOAM does again. The new cyclic point coupling counted those shared points twice, so parcels near the baffles saw the wrong carrier velocity (the filter tutorial's parcels were up to 2x off).
