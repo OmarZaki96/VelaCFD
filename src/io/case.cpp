@@ -511,8 +511,19 @@ int esiBannerVersion(const std::string& caseDir) {
 }
 std::string combustionPropertiesFile(const std::string& constantDir, const std::string& suffix) {
     const std::string old = constantDir + "/combustionProperties" + suffix;
-    if (fileExists(old)) return old;
     const std::string renamed = constantDir + "/reactionProperties" + suffix;
+    if (foundationFlag() && foundation14Case()) {
+        // OpenFOAM 14 does not read OpenFOAM 13's file ("Reaction model not
+        // active: reactionProperties not found").
+        if (fileExists(renamed)) return renamed;
+        if (fileExists(old))
+            notices().ignored(old, "combustionModel",
+                              "OpenFOAM 14 reads the reaction model from reactionProperties" + suffix +
+                                  " (reactionModel), which this case does not have: no reactions, as in OpenFOAM 14. "
+                                  "Rename the file and its combustionModel entry to switch them on");
+        return std::string();
+    }
+    if (fileExists(old)) return old;
     if (foundationFlag() && fileExists(renamed)) return renamed;
     return std::string();
 }
@@ -782,6 +793,11 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                         n + "\n{\ntype " + type + ";\n" + foundationSelection(o) + foundationCopy(o, sel) +
                         (type == "meanVelocityForce" && !o.found("U") && !o.found("fields") ? "fields (U);\n" : "") +
                         "}\n";
+                } else if (type == "limitMag" && o.getOrDefault<std::string>("field", "") == "U") {
+                    r.text += n + "\n{\ntype limitVelocity;\n" + foundationSelection(o) +
+                              foundationCopy(o, {"type", "libs", "select", "selectionMode", "cellZone", "cellSet",
+                                                 "points", "field"}) +
+                              "U U;\n}\n";
                 } else if (type == "heatSource" && (o.found("q") != o.found("Q"))) {
                     // A heat source in the energy equation: q per volume or
                     // Q in total, on the region's energy field (h or e).

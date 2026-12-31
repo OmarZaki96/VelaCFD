@@ -1531,6 +1531,10 @@ TurbulentDigitalFilterInlet2412PatchField<T>::TurbulentDigitalFilterInlet2412Pat
     const PolyMesh* pm = ctx.registry().polyMesh();
     if (!pm) io::refuse(type, s.where + " with this solver");
     if (d.found("coordinateSystem")) io::refuse(type, s.where + " with a coordinateSystem");
+    if (io::esiVersion() >= 2606)
+        io::notices().add({io::NoticeKind::approximated, d.sourceName(), d.path(),
+                           "turbulentDigitalFilterInlet uses OpenFOAM v2412's random sequence: the statistics are "
+                           "those of v2606, the fluctuations are not the same ones"});
     bool nearestFace = false;
     {
         const std::string ami = d.found("AMIMethod") ? d.get<std::string>("AMIMethod") : "faceAreaWeightAMI";

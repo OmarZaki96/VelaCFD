@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 single-region `externalTemperature` walls take `emissivity` (radiation to Ta), `relaxation` and `qr`, as in multi-region cases (OpenFOAM 13 puts the layers on h plus radiation, OpenFOAM 14 adds radiation after a layered h). They were refused.

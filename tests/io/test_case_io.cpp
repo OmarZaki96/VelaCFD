@@ -7,6 +7,7 @@
 
 #include "io_test_util.hpp"
 #include "vela/io/case.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/mesh/box_mesh.hpp"
 
 using namespace vela;
@@ -300,9 +301,31 @@ static void testFoundationPrt() {
     setFoundationDialect(false);
 }
 
+// OpenFOAM 14 reads constant/reactionProperties only; 13 combustionProperties.
+static void testCombustionFile() {
+    const std::string before = notices().caseDir();
+    setFoundationDialect(true);
+    for (const std::string v : {"13", "14"}) {
+        TempDir tmp("case_io_combustion" + v);
+        writeText(tmp / "system/controlDict",
+                  "/* Website:  https://openfoam.org\n   Version:  " + v + " */\nFoamFile { class dictionary; }\n");
+        const std::string dir = tmp / "constant", old = dir + "/combustionProperties",
+                          renamed = dir + "/reactionProperties";
+        notices().setCaseDir(tmp.str());
+        writeText(old, "combustionModel PaSR;\n");
+        CHECK(combustionPropertiesFile(dir) == (v == "13" ? old : std::string()));
+        writeText(renamed, "reactionModel PaSR;\n");
+        CHECK(combustionPropertiesFile(dir) == (v == "13" ? old : renamed));
+    }
+    notices().clear();
+    notices().setCaseDir(before);
+    setFoundationDialect(false);
+}
+
 static void run() {
     testTimeNames();
     testCase();
+    testCombustionFile();
     testFoundationPrt();
 }
 

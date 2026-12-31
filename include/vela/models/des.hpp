@@ -115,6 +115,7 @@ public:
     bool epsilonBykUsesGradU() const override { return true; }
     // v2412 and v2606: LESModel::epsilon() = Ce k^1.5/delta (Ce from the LES
     // dictionary); the others betaStar k omega.
+    void deriveEpsilon(scalar* k, scalar* epsilon) override;
     scalar epsilonCe() const { return Ce_; }
     bool sigmaS2(const fv::volTensorField& gradU, fv::volScalarField& S2) const override;
     bool lesRegion(scalar* out) const override;

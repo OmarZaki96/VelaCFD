@@ -14,9 +14,10 @@
 #   - baffleOpening: the baffle threshold lowered to 3000 Pa, so it opens
 #     during the run and the cyclic and wall face areas change every step;
 #   - baffleRestart: restarted from baffleOpening's OpenFOAM output (the
-#     baffle's open fraction is read back from U) to 4 ms.
-# PDRMesh writes the mesh into the start time; the gate moves it to
-# constant/polyMesh and copies the obstacle fields next to it, where both
+#     baffle's open fraction is read back from U) to 4 ms, with the mesh and
+#     the obstacle fields in 0, where PDRMesh writes them.
+# PDRMesh writes the mesh into the start time; for the other runs the gate moves
+# it to constant/polyMesh and copies the obstacle fields next to it, where both
 # codes read them. The cases solve to 1e-14 (p, rho) and 1e-17 (the
 # transported scalars, relTol 0): at the tutorial's looser tolerances the
 # two codes' different solver paths (one more iteration or one less) leave
@@ -215,6 +216,11 @@ for name in "${cases[@]}"; do
         [ -n "$s" ] || { echo "$name: needs ${restartFrom[$name]}'s OpenFOAM output (run it too)"; exit 1; }
         rm -rf "$c" && mkdir -p "$c"
         cp -r "$src/constant" "$src/system" "$src/fuels" "$src/$s" "$c/"
+        # The mesh and the obstacle fields where PDRMesh writes them, in 0:
+        # both codes must find them there from a later start time.
+        mkdir "$c/0"
+        mv "$c/constant/polyMesh" "$c/0/"
+        for f in $OBSTACLES; do mv "$c/constant/$f" "$c/0/"; done
         fd -entry startTime -set "$s" "$c/system/controlDict"
         grep -q "openFraction *0;" "$c/$s/U" && { echo "$name: the baffle had not opened at $s"; exit 1; }
     fi

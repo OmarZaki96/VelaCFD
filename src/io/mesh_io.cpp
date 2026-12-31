@@ -841,8 +841,8 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
             "wall",      "empty",          "symmetry",  "symmetryPlane", "wedge",
             "cyclic",    "cyclicSlip",     "cyclicAMI", "cyclicACMI",    "nonuniformTransformCyclic",
             "processor", "processorCyclic"};
-        // (v2412 mappedPatch adds its own group, mappedWall "wall" then
-        // "mappedPatch", when read.)
+        // (mappedPatch adds its own group, mappedWall "wall" then
+        // "mappedPatch", when read: v1912 and v2412 alike.)
         std::vector<std::string> add;
         // (OpenFOAM 14's constraint patches are in no group when a utility
         // makes them, as decomposePar does processor patches and
@@ -853,7 +853,7 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
                              ((type == "processor" || type == "processorCyclic") && !info->dict.found("nFaces")));
         if (ownGroup.count(type) && !proc14) add.push_back(type);
         const bool esi24 = !foundationDialect() && esiVersion() >= 2412;
-        const bool readGroups = esi24 && !(info && info->constructed);
+        const bool readGroups = !foundationDialect() && !(info && info->constructed);
         if (readGroups && type == "mappedWall") add = {"wall", "mappedPatch"};
         if (readGroups && type == "mappedPatch") add = {"mappedPatch"};
         bool missing = false;

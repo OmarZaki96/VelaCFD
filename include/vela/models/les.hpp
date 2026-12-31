@@ -66,10 +66,10 @@ private:
     scalar deltaCoeff_ = 1.035, FKHmin_ = 0.1, FKHmax_ = 1, a1_ = 0.15, a2_ = 0.3, epsilon_ = 0.01, kappa_ = 0.41,
            Cd1_ = 20, Cd2_ = 3;
     bool shielding_ = true;
-    Array<label> faceOff_;     // [nCells + 1] into rel_
-    Array<Vec3> rel_;          // face centre - cell centre, per cell face
-    Array<label> nbrOff_;      // [nCells + 1] into nbr_ (SLADelta)
-    Array<label> nbr_;         // neighbour cells in face order (SLADelta)
+    Array<label> faceOff_;  // [nCells + 1] into rel_
+    Array<Vec3> rel_;       // face centre - cell centre, per cell face
+    Array<label> nbrOff_;   // [nCells + 1] into nbr_ (SLADelta)
+    Array<label> nbr_;      // neighbour cells in face order (SLADelta)
 };
 
 class VanDriestDelta {
@@ -121,6 +121,12 @@ public:
         return name == "delta" ? &delta_ : nullptr;
     }
 
+    // epsilon() = Ce k^1.5/delta; k is the k equation's, or the algebraic
+    // models' from the velocity as it is now (kNow).
+    bool derivesEpsilon() const override { return hasK_; }
+    void deriveEpsilon(scalar* k, scalar* epsilon) override;
+    virtual void kNow(scalar* k) const;
+
     // Public for nvcc. Sets nut = 0 (or the given values) on active
     // boundary faces (OpenFOAM's delta is 0 there), applies the wall
     // functions with `k` and evaluates the remaining nut boundary
@@ -131,6 +137,7 @@ protected:
     std::string model_;
     io::Dictionary les_;  // the LES dictionary (delta entries)
     scalar Ce_ = 1.048;
+    bool hasK_ = false;  // kNow() is available
     scalar kMin_ = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
     Array<scalar> delta_;  // [nCells]
     std::unique_ptr<VanDriestDelta> vanDriest_;
@@ -147,6 +154,7 @@ public:
         correctNut();
     }
     void correctNut() override;
+    void kNow(scalar* k) const override;
     const fv::volScalarField* findField(const std::string& name) const override {
         return name == "k" ? &k_ : LESEddyViscosity::findField(name);
     }
@@ -183,6 +191,7 @@ public:
         correctNut();
     }
     void correctNut() override;
+    void kNow(scalar* k) const override;
     const fv::volScalarField* findField(const std::string& name) const override {
         return name == "k" ? &k_ : LESEddyViscosity::findField(name);
     }
@@ -272,6 +281,8 @@ public:
     // lower bound, as OpenFOAM's correctNut().
     void correctNut() override;
     void storeOldTimes() override { k_.storeOldTime(); }
+    // epsilon() with the dynamic Ce of the velocity as it is now.
+    void deriveEpsilon(scalar* k, scalar* epsilon) override;
     const fv::volScalarField* findField(const std::string& name) const override {
         return name == "k" ? &k_ : LESEddyViscosity::findField(name);
     }

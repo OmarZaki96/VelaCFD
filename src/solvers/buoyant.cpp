@@ -31,6 +31,8 @@
 namespace vela::solvers {
 
 namespace {
+VELA_HD inline scalar maxS(scalar a, scalar b) { return a > b ? a : b; }
+VELA_HD inline scalar minS(scalar a, scalar b) { return a < b ? a : b; }
 
 #ifdef VELA_SINGLE_PRECISION
 constexpr scalar kSmall = 1e-6f;  // OpenFOAM SMALL (float)
@@ -94,10 +96,11 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
                              const std::string& region, bool movingMesh, bool overset, bool reacting)
     // Crank-Nicolson: validated for buoyantPimpleFoam itself (a static
     // single-region mesh, no reactions).
-    : CompressibleSolver(allowSingleRegionExternalTemperature(caseDir, region), log, algorithm,
-                         !foundationNonBuoyantRegion(caseDir, region), region, !overset, movingMesh, false, overset,
-                         false, algorithm == "PIMPLE" && region.empty() && !movingMesh && !overset && !reacting,
-                         reacting),
+    : CompressibleSolver(
+          allowSingleRegionExternalTemperature(caseDir, region), log, algorithm,
+          !foundationNonBuoyantRegion(caseDir, region), region, !overset, movingMesh, false, overset, false,
+          algorithm == "PIMPLE" && region.empty() && !movingMesh && !overset && !reacting,
+          reacting || (io::foundationDialect() && algorithm == "PIMPLE" && region.empty() && !movingMesh && !overset)),
       reacting_(reacting),
       nonBuoyant_(!buoyant_) {
     fv::setSingleRegionExternalTemperatureActive(false);
@@ -145,7 +148,8 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
             io::refuse("thermophysicalProperties",
                        "rhoReactingBuoyantFoam needs a multi-component mixture (multiComponentMixture or "
                        "reactingMixture)");
-        if (thermo_->psiThermo()) io::refuse("thermophysicalProperties", "rhoReactingBuoyantFoam uses heRhoThermo");
+        if (thermo_->psiThermo() && !io::foundationDialect())
+            io::refuse("thermophysicalProperties", "rhoReactingBuoyantFoam uses heRhoThermo");
         setupSpecies(true, false);
         // OpenFOAM 13 multicomponentFluid: unityLewisFourier /
         // unityLewisEddyDiffusivity, kappa/Cp (+ alphat); v1912 with muEff.
@@ -367,6 +371,7 @@ void CompressibleSolver::pRghFromP() {
         parallel_for(pf.size(), VELA_LAMBDA(label j) { wb[b0 + j] = pb[b0 + j] - rb[b0 + j] * gb[b0 + j] - pRef; });
     }
     (void)nb;
+    evaluateTransformPatches(*p_);
     p_->updateGhosts();
 }
 
@@ -398,6 +403,7 @@ void CompressibleSolver::thermoPressureFrom(const fv::volScalarField& pRgh, scal
         if (!pf.assignable() || pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
         pf.assign(r, pt_->boundary().data());
     }
+    evaluateTransformPatches(*pt_);
     pt_->updateGhosts();
 }
 
@@ -895,6 +901,7 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
 
     // p = p_rgh + rho*gh
     updateStaticPressure(false);
+    evaluateTransformPatches(*pt_);
     fv::volScalarField& p = *pt_;
     const auto massShift = [&]() {
         fv::volScalarField psiP = scalarTemp(ctx, "(psi*p)");
@@ -930,6 +937,16 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
         // OpenFOAM 13: p.relax() (the thermodynamic pressure's own factor).
         if (io::foundationCompressibleForms()) relaxThermoPressure(relaxFinal(o));
         rhoFromThermo();
+        // chtMultiRegionSimpleFoam limits rho to rhoMin and rhoMax;
+        // buoyantSimpleFoam only does since v2606.
+        if (!io::foundationDialect() && (!case_.region().empty() || io::esiVersion() >= 2606)) {
+            const scalar lo = rhoMin_, hi = rhoMax_;
+            scalar* r = rho_->internal().data();
+            scalar* rb = rho_->boundary().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { r[c] = minS(maxS(r[c], lo), hi); });
+            parallel_for(nb, VELA_LAMBDA(label b) { rb[b] = minS(maxS(rb[b], lo), hi); });
+            rho_->updateGhosts();
+        }
         const double a = fv::relaxFactor(case_.fvSolution(), "fields", rho_->name(), relaxFinal(o));
         if (a >= 0 && rhoPrevC_.size() == rho_->internal().size())
             relaxField(*rho_, rhoPrevC_, rhoPrevB_, static_cast<scalar>(a));
@@ -988,6 +1005,7 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
         solveContinuity();
         compressibleContinuityErrors();
         updateStaticPressure(false);
+        evaluateTransformPatches(*pt_);
         // p.relax(): the thermodynamic pressure only (p_rgh keeps its value).
         relaxThermoPressure(relaxFinal(o));
         if (foundationSimpleRho()) {
@@ -1377,7 +1395,11 @@ int BuoyantPimpleSolver::run() {
     startFunctionObjects();
     while (time_->running()) {
         if (lts_) {
-            setRDeltaTReacting(false, nullptr);
+            // (OpenFOAM 13 and 14's fluid module: rhoPimpleFoam's)
+            if (reacting_)
+                setRDeltaTReacting(false, nullptr);
+            else
+                setRDeltaT();
         } else {
             courantNumberRho(mean, co);
             log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";

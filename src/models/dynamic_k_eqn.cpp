@@ -41,6 +41,7 @@ DynamicKEqn::DynamicKEqn(const ModelContext& mc, const io::TurbulenceProperties&
       k_(readModelField(mc, "k", kData_)),
       simpleFilter_(mc.U.context(), "dynamicKEqn"),
       filter_(mc.U.context(), schemes_, props.coeffs, "dynamicKEqn") {
+    hasK_ = true;
     mc.U.context().registry().add(k_);
     bound(k_, kMin_);
 }
@@ -223,6 +224,22 @@ Array<scalar> DynamicKEqn::Ce(const Resolved& r) const {
         parallel_for(nc, VELA_LAMBDA(label c) { o[c] = posPart(a[c] / b[c]); });
     }
     return ce;
+}
+
+void DynamicKEqn::deriveEpsilon(scalar* k, scalar* epsilon) {
+    // v2412 and v2606: LESModel::epsilon() with the constant Ce.
+    if (io::v2412Dialect()) return LESEddyViscosity::deriveEpsilon(k, epsilon);
+    if (svc_.rho()) updateNuEff();
+    const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
+    const Array<scalar> ce = Ce(resolve(gradU, true, true));
+    const scalar* c = ce.data();
+    const scalar* ki = k_.internal().data();
+    const scalar* d = delta_.data();
+    parallel_for(
+        k_.context().nCells(), VELA_LAMBDA(label i) {
+            k[i] = ki[i];
+            epsilon[i] = c[i] * ki[i] * std::sqrt(ki[i]) / d[i];
+        });
 }
 
 void DynamicKEqn::correctNut(const Resolved& r) {

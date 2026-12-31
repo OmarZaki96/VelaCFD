@@ -11,6 +11,7 @@
 
 #include "vela/fv/boundary_data.hpp"
 #include "vela/fv/function1.hpp"
+#include "vela/fv/table_file.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
@@ -24,9 +25,14 @@ namespace bd = boundary_data;
 template <class T>
 struct TimeVaryingMappedPatchField<T>::State {
     std::string where, dir, fieldName;
-    std::string table, sample;  // the file name of the values, and OpenFOAM 13/14's sample sub-directory
     bool setAverage = false;
     std::unique_ptr<bd::PlanarInterpolation> mapper;
+    // The points files: <dir>/<pointsName> for every sample time; OpenFOAM 14
+    // prefers <dir>/<time>/<sample>/<pointsName> where there is one.
+    std::string pointsName, sample, mapperFile;
+    std::vector<bd::P3> Cf;
+    double perturb = 1e-5;
+    bool nearest = false, typeDirs = false, pointsPerTime = false;
     std::unique_ptr<Function1<T>> offset;
     std::vector<io::TimeDir> times;
     std::vector<double> magSf;
@@ -35,6 +41,29 @@ struct TimeVaryingMappedPatchField<T>::State {
     std::array<double, 3> startAvg{}, endAvg{};
     bool evaluated = false;
     double lastTime = 0;
+
+    // <dir>/<time>[/<sample>]
+    std::string timeDir(long idx) const {
+        const std::string t = dir + "/" + times[static_cast<std::size_t>(idx)].name;
+        return sample.empty() ? t : t + "/" + sample;
+    }
+    // Prepares the interpolation from the points of a sample time (-1: of
+    // all of them).
+    void setMapper(long idx) {
+        std::string file = dir + "/" + pointsName;
+        if (idx >= 0 && pointsPerTime) {
+            const std::string own = timeDir(idx) + "/" + std::filesystem::path(pointsName).filename().string();
+            if (std::filesystem::exists(own)) file = own;
+        }
+        if (mapper && file == mapperFile) return;
+        if (!std::filesystem::exists(file)) throw std::runtime_error(where + ": cannot open " + file);
+        try {
+            mapper = std::make_unique<bd::PlanarInterpolation>(bd::readPoints(file), Cf, perturb, nearest);
+        } catch (const std::exception& e) {
+            throw std::runtime_error(where + ": " + file + ": " + e.what());
+        }
+        mapperFile = file;
+    }
 };
 
 namespace {
@@ -66,35 +95,33 @@ TimeVaryingMappedPatchField<T>::TimeVaryingMappedPatchField(const FvContext& ctx
     const io::Dictionary& d = *spec.dict;
     if (d.found("coordinateSystem")) io::refuse(type, s.where + ": coordinateSystem (a local frame for the samples)");
     s.fieldName = spec.fieldName;
-    s.table = spec.fieldName;
-    const bool foundation = io::foundationDialect();
-    std::string dataDir;
-    if (foundation) {
-        // OpenFOAM 13/14: <dataDir>/<time>/<sample>/<fieldTable>.
-        s.table = d.getOrDefault<std::string>("fieldTable", spec.fieldName);
+    if (io::foundationDialect()) {
+        s.fieldName = d.getOrDefault<std::string>("fieldTable", s.fieldName);
         s.sample = d.getOrDefault<std::string>("sample", "");
-        dataDir = d.getOrDefault<std::string>("dataDir", "");
-    } else {
-        // v1912 and v2412 map the table named after the field: fieldTable is
-        // not read.
-        if (const io::Entry* e = d.findEntry("fieldTable")) e->markUsed();
-        if (io::v2412Dialect()) {
-            // v2412 (PatchFunction1 MappedFile): a filter of the mapped
-            // values, and samples read from a surface file.
-            const double r = d.getOrDefault<double>("filterRadius", 0.0);
-            const long sweeps = d.getOrDefault<long>("filterSweeps", 0);
-            if (r > 1e-300 && sweeps >= 1)
-                io::refuse(type, s.where + ": filterRadius/filterSweeps (a filter of the mapped values) is not supported");
-            if (d.found("sampleFormat"))
-                io::refuse(type, s.where + ": sampleFormat/sampleFile (samples from a surface file) is not supported");
-        }
+        s.typeDirs = true;
+        s.pointsPerTime = io::foundation14Case();
+    } else if (const io::Entry* e = d.findEntry("fieldTable")) {
+        // The OpenCFD condition maps the table named after its field:
+        // fieldTable is not read.
+        e->markUsed();
+    }
+    if (io::v2412Dialect() && !io::foundationDialect()) {
+        // v2412 (PatchFunction1 MappedFile): a filter of the mapped values,
+        // and samples read from a surface file.
+        const double r = d.getOrDefault<double>("filterRadius", 0.0);
+        const long sweeps = d.getOrDefault<long>("filterSweeps", 0);
+        if (r > 1e-300 && sweeps >= 1)
+            io::refuse(type, s.where + ": filterRadius/filterSweeps (a filter of the mapped values) is not supported");
+        if (d.found("sampleFormat"))
+            io::refuse(type, s.where + ": sampleFormat/sampleFile (samples from a surface file) is not supported");
     }
     s.setAverage = d.getOrDefault<bool>("setAverage", false);
-    const double perturb = d.getOrDefault<double>("perturb", 1e-5);
-    const std::string pointsName = d.getOrDefault<std::string>("points", "points");
+    s.perturb = d.getOrDefault<double>("perturb", 1e-5);
+    s.pointsName = d.getOrDefault<std::string>("points", "points");
     const std::string mapMethod = d.getOrDefault<std::string>("mapMethod", "planarInterpolation");
     if (mapMethod != "planarInterpolation" && mapMethod != "nearest")
         throw std::runtime_error(s.where + ": mapMethod should be one of 'planarInterpolation', 'nearest'");
+    s.nearest = mapMethod == "nearest";
     if (d.found("offset")) s.offset = Function1<T>::New("offset", d);
 
     // constant/boundaryData/<patch> of the case (of the undecomposed case in
@@ -104,36 +131,29 @@ TimeVaryingMappedPatchField<T>::TimeVaryingMappedPatchField(const FvContext& ctx
     s.dir = data + "/constant/boundaryData/" + p.name;
     if (!fs::exists(s.dir) && parallel::active() && fs::exists(data + "/../constant/boundaryData/" + p.name))
         s.dir = data + "/../constant/boundaryData/" + p.name;
-    if (!dataDir.empty()) {
-        // (Relative to the case directory; $FOAM_CASE expands to it.)
-        std::string dd = dataDir;
-        for (const char* v : {"$FOAM_CASE", "${FOAM_CASE}"})
-            if (dd.rfind(v, 0) == 0) dd = data + dd.substr(std::string(v).size());
-        if (dd.find('$') != std::string::npos)
-            io::refuse(type, s.where + ": dataDir " + dataDir + " (only $FOAM_CASE is expanded)");
-        s.dir = (!dd.empty() && dd[0] == '/') ? dd : data + "/" + dd;
+    if (io::foundationDialect() && d.found("dataDir")) {
+        const std::string given = d.get<std::string>("dataDir");
+        const auto in = [&](const std::string& root) {
+            const std::string e = expandCasePath(given, root);
+            return fs::path(e).is_absolute() ? e : root + "/" + e;
+        };
+        s.dir = in(data);
+        if (!fs::exists(s.dir) && parallel::active() && fs::exists(in(data + "/.."))) s.dir = in(data + "/..");
     }
 
     const label n = p.size;
     const MeshGeometry& g = ctx.mesh().hostGeometry();
-    std::vector<bd::P3> Cf(static_cast<std::size_t>(n));
+    s.Cf.resize(static_cast<std::size_t>(n));
     s.magSf.resize(static_cast<std::size_t>(n));
     for (label i = 0; i < n; ++i) {
         const auto k = static_cast<std::size_t>(p.start + i);
         const Vec3& c = g.faceCentres[k];
         const Vec3& a = g.faceAreas[k];
-        Cf[static_cast<std::size_t>(i)] = {double(c.x), double(c.y), double(c.z)};
+        s.Cf[static_cast<std::size_t>(i)] = {double(c.x), double(c.y), double(c.z)};
         s.magSf[static_cast<std::size_t>(i)] =
             std::sqrt(double(a.x) * double(a.x) + double(a.y) * double(a.y) + double(a.z) * double(a.z));
     }
-    const std::string pointsFile = s.dir + "/" + pointsName;
-    if (!fs::exists(pointsFile)) throw std::runtime_error(s.where + ": cannot open " + pointsFile);
-    try {
-        s.mapper =
-            std::make_unique<bd::PlanarInterpolation>(bd::readPoints(pointsFile), Cf, perturb, mapMethod == "nearest");
-    } catch (const std::exception& e) {
-        throw std::runtime_error(s.where + ": " + pointsFile + ": " + e.what());
-    }
+    if (!s.pointsPerTime) s.setMapper(-1);
     s.times = io::listTimes(s.dir);
 
     // Without a value entry OpenFOAM evaluates at construction.
@@ -171,8 +191,12 @@ void TimeVaryingMappedPatchField<T>::apply(double x) {
     if (lo < static_cast<long>(s.times.size()) - 1) hi = lo + 1;
 
     const auto read = [&](long idx, std::vector<double>& vals, std::array<double, 3>& avg) {
-        const std::string file = s.dir + "/" + s.times[static_cast<std::size_t>(idx)].name + "/" +
-                                 (s.sample.empty() ? "" : s.sample + "/") + s.table;
+        std::string file = s.timeDir(idx) + "/" + s.fieldName;
+        if (s.typeDirs && !std::filesystem::exists(file)) {
+            const std::string inType = s.timeDir(idx) + (NC == 1 ? "/scalarField/" : "/vectorField/") + s.fieldName;
+            if (std::filesystem::exists(inType)) file = inType;
+        }
+        if (s.pointsPerTime) s.setMapper(idx);
         if (!std::filesystem::exists(file)) throw std::runtime_error(s.where + ": cannot open " + file);
         std::vector<double> trailing;
         const std::vector<double> raw = bd::readList(file, NC, s.setAverage ? &trailing : nullptr);

@@ -81,8 +81,9 @@ public:
     // temperature) conditions are updated (coupled walls of other regions).
     void setBeforeEnergyBoundaries(std::function<void(int)> f) { beforeEnergyBoundaries_ = std::move(f); }
     // chtMultiRegionTwoPhaseEulerFoam's Courant number: 0.5 max over the
-    // cells of max(sum |phi|, sum |phi1|, sum |phi2|)/V deltaT.
-    scalar chtCourantNumber() const;
+    // cells of max(sum |phi|, sum |phi1|, sum |phi2|)/V deltaT (relative:
+    // and at least sum |phi1 - phi2|'s, v2606).
+    scalar chtCourantNumber(bool relative = false) const;
     // Per face of a patch: the phase's fraction, effective conductivity
     // Cp (alpha + alphat) and face-cell temperature (two-phase coupled walls).
     void wallPhaseData(int phase, label patch, Array<scalar>& alpha, Array<scalar>& kappaEff, Array<scalar>& Tc) const;

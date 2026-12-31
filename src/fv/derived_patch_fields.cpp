@@ -1285,32 +1285,53 @@ void externalWallKernel(const FvMeshView m, label n, label start, label bstart, 
         });
 }
 
-// OpenFOAM 13/14 externalTemperature (no emissivity, relaxation or qr
-// outside multi-region cases): sumq = Q/area + q, hEff = h in series with
-// the layers; valueFraction = hEff/(kd + hEff), refValue = Ta + sumq/(kd +
-// hEff), refGradient = sumq*deltaCoeff/(kd + hEff) (kd = kappa*deltaCoeff;
-// without h: valueFraction 0 and kd alone).
+// OpenFOAM 13/14 externalTemperature: sumq = Q/area + q + qr (qr relaxed
+// before), hEff = h with radiation to Ta (emissivity sigma (Ta^2 + Tp^2)
+// (Ta + Tp)) and the layers in series (OpenFOAM 13: layers on h + hrad;
+// OpenFOAM 14: on h alone, radiation added after); valueFraction = hEff/(kd
+// + hEff), refValue = max(hEff Ta, small kd Tc)/max(hEff, small kd) +
+// sumq/(kd + hEff), refGradient = sumq deltaCoeff/(kd + hEff) (kd = kappa
+// deltaCoeff; without h or emissivity: valueFraction 0 and kd alone); then
+// the under-relaxation towards the current wall value Tp.
 void foundationExternalWallKernel(const FvMeshView m, label n, label start, label bstart, const scalar* kappaEff,
-                                  const scalar* Tc, bool hasQ, scalar Qflux, const scalar* q, const scalar* h,
-                                  scalar Ta, scalar layerRes, scalar* refValue, scalar* refGrad, scalar* vf) {
+                                  const scalar* Tc, const scalar* Tb, bool hasQ, scalar Qflux, const scalar* q,
+                                  const scalar* qr, const scalar* h, scalar emissivity, scalar sigma, scalar Ta,
+                                  scalar layerRes, bool radAfterLayers, scalar relaxation, scalar* refValue,
+                                  scalar* refGrad, scalar* vf) {
     const scalar tiny = std::numeric_limits<scalar>::epsilon() > scalar(1e-10) ? scalar(1e-6) : scalar(1e-15);
+    const bool hasH = h != nullptr || emissivity > 0;
+    const bool anyQ = hasQ || qr != nullptr;
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const label f = start + i;
+            const scalar Tp = Tb[bstart + i];
             const scalar kd = kappaEff[bstart + i] * m.deltaCoeffs[f];
-            const scalar sumq = Qflux + (q ? q[i] : scalar(0));
+            const scalar sumq = Qflux + (q ? q[i] : scalar(0)) + (qr ? qr[i] : scalar(0));
+            const scalar hRad = emissivity > 0 ? emissivity * sigma * (Ta * Ta + Tp * Tp) * (Ta + Tp) : scalar(0);
             scalar hEff = h ? h[i] : scalar(0);
-            if (h && layerRes > 0) hEff = 1 / (1 / hEff + layerRes);
-            const scalar kps = h ? kd + hEff : kd;
+            if (radAfterLayers) {
+                if (h && layerRes > 0) hEff = 1 / (1 / hEff + layerRes);
+                hEff += hRad;
+            } else {
+                hEff += hRad;
+                if (hasH && layerRes > 0) hEff = 1 / (1 / hEff + layerRes);
+            }
+            const scalar kps = hasH ? kd + hEff : kd;
             scalar rv = 0;
-            if (h) {
+            if (hasH) {
                 const scalar a = hEff * Ta, c = Tc ? tiny * kd * Tc[m.owner[f]] : scalar(0), dd = tiny * kd;
                 rv = (a > c ? a : c) / (hEff > dd ? hEff : dd);
             }
-            if (hasQ) rv += sumq / kps;
+            if (anyQ) rv += sumq / kps;
+            scalar w = hasH ? hEff / kps : scalar(0);
+            if (relaxation != 1) {
+                const scalar f0 = w;
+                w = 1 - relaxation * (1 - f0);
+                rv = (f0 * relaxation * rv + (1 - relaxation) * Tp) / w;
+            }
             refValue[i] = rv;
-            refGrad[i] = hasQ ? sumq * m.deltaCoeffs[f] / kps : scalar(0);
-            vf[i] = h ? hEff / kps : scalar(0);
+            refGrad[i] = anyQ ? sumq * m.deltaCoeffs[f] / kps : scalar(0);
+            vf[i] = w;
         });
 }
 
@@ -1326,8 +1347,6 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
     if (km != "fluidThermo")
         io::refuse(t, where + "kappaMethod " + km + " outside multi-region cases (fluidThermo is supported)");
     qrName_ = d.getOrDefault<std::string>("qr", d.getOrDefault<std::string>("Qr", "none"));
-    if (qrName_ != "none" && io::foundationLibraries())
-        io::refuse(t, where + "qr " + qrName_ + " of OpenFOAM 13/14's externalTemperature outside multi-region cases");
     if (qrName_ != "none") {
         // The radiation model's field is looked up at the first update.
         qrRelaxation_ = static_cast<scalar>(d.getOrDefault<double>("qrRelaxation", 1));
@@ -1338,10 +1357,6 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
     }
     emissivity_ = static_cast<scalar>(d.getOrDefault<double>("emissivity", 0));
     relaxation_ = static_cast<scalar>(d.getOrDefault<double>("relaxation", 1));
-    if (io::foundationLibraries() && (emissivity_ > 0 || relaxation_ != 1))
-        io::refuse(t, where +
-                          "emissivity or relaxation of OpenFOAM 13/14's externalTemperature outside "
-                          "multi-region cases");
     // thicknessLayers/kappaLayers: hp = 1/(1/h + sum t/k).
     auto readLayers = [&](const io::Dictionary& ld) {
         const std::vector<double> th = ld.get<std::vector<double>>("thicknessLayers");
@@ -1359,7 +1374,7 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
     std::string mode;
     foundation_ = io::foundationLibraries() && !d.found("mode");
     if (foundation_)
-        mode = d.found("h") ? "coefficient" : d.found("Q") ? "power" : d.found("q") ? "flux" : "coefficient";
+        mode = d.found("h") || (!d.found("Q") && !d.found("q")) ? "coefficient" : d.found("Q") ? "power" : "flux";
     else
         mode = d.get<std::string>("mode");
     if (mode == "power") {
@@ -1386,7 +1401,9 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
         }
     } else if (mode == "coefficient") {
         mode_ = 2;
-        if (!io::foundationDialect() && isCodedFunction1Entry(d, "h")) {
+        if (foundation_ && !d.found("h")) {
+            // OpenFOAM 13/14: radiation to Ta alone (emissivity, no h).
+        } else if (!io::foundationDialect() && isCodedFunction1Entry(d, "h")) {
             const MeshGeometry& g = ctx.mesh().hostGeometry();
             std::vector<double> Cf(3 * size_), Sf(3 * size_);
             for (label i = 0; i < size_; ++i)
@@ -1434,6 +1451,10 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
         throw std::runtime_error(where + t + " mode " + mode + " (power, flux or coefficient expected)");
     }
     if (foundation_) {
+        // Radiation to Ta needs Ta in every mode.
+        if (emissivity_ > 0 && !Ta_) Ta_ = Function1<scalar>::New("Ta", d);
+        if (emissivity_ > 0 && solidRes_ > 0 && !io::foundation14Case())
+            throw std::runtime_error(where + "emissivity and thicknessLayers/kappaLayers are incompatible");
         // The fluxes the selected mode does not read itself.
         if (mode_ != 0 && d.found("Q")) {
             Q_ = Function1<scalar>::New("Q", d);
@@ -1523,13 +1544,15 @@ void ExternalWallHeatFluxTemperaturePatchField::updateCoeffs(const PatchUpdateAr
         if (qF1_) fillArray(q_, size_, qF1_->value(time));
         if (hF1_) fillArray(h_, size_, hF1_->value(time));
     }
-    if (foundation_ && qr == nullptr && emissivity_ == 0 && relaxation_ == 1) {
+    if (foundation_) {
         const bool hasQ = Q_ || !q_.empty();
-        foundationExternalWallKernel(ctx_.mesh().view(), size_, start_, bstart_, ke.data(),
-                                     static_cast<const scalar*>(args.internal), hasQ,
-                                     Q_ ? Q_->value(time) / area_ : scalar(0), q_.empty() ? nullptr : q_.data(),
-                                     mode_ == 2 ? h_.data() : nullptr, mode_ == 2 ? Ta_->value(time) : scalar(0),
-                                     solidRes_, refValue().data(), refGrad().data(), valueFraction().data());
+        const bool hasH = mode_ == 2 && !h_.empty();
+        foundationExternalWallKernel(
+            ctx_.mesh().view(), size_, start_, bstart_, ke.data(), static_cast<const scalar*>(args.internal),
+            static_cast<const scalar*>(args.boundary), hasQ, Q_ ? Q_->value(time) / area_ : scalar(0),
+            q_.empty() ? nullptr : q_.data(), qr, hasH ? h_.data() : nullptr, emissivity_, sigma,
+            Ta_ ? Ta_->value(time) : scalar(0), solidRes_, io::foundation14Case(), relaxation_, refValue().data(),
+            refGrad().data(), valueFraction().data());
         return;
     }
     externalWallKernel(ctx_.mesh().view(), size_, start_, bstart_, esi2412, mode_, ke.data(),
@@ -2276,6 +2299,7 @@ FlowRateOutletVelocityPatchField::FlowRateOutletVelocityPatchField(const FvConte
         rhoName_ = word(d, "rho", "rho");
         mass_ = rhoName_ != "none";
         rhoOutlet_ = static_cast<scalar>(d.getOrDefault<double>("rhoOutlet", -1));
+        deferred_ = mass_ && rhoOutlet_ < 0 && !ctx.registry().scalarField(rhoName_);
     } else {
         throw std::runtime_error("patch " + pn + ": flowRateOutletVelocity needs volumetricFlowRate or massFlowRate");
     }
@@ -3131,9 +3155,11 @@ FilmPyrolysisVelocityPatchField::FilmPyrolysisVelocityPatchField(const FvContext
 void FilmPyrolysisVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
     const FieldRegistry& reg = ctx_.registry();
     // As v1912: nothing before the film and pyrolysis models exist.
-    if (!reg.filmPatchData() || !reg.mappedFlux() || size_ == 0) return;
+    if (!reg.filmPatchData() || !reg.mappedFlux()) return;
+    // (collective in a decomposed run: also on processors without its faces)
     const std::vector<double> alpha = reg.filmPatchData()(patchi_, "alpha");
     const std::vector<double> Us = reg.filmPatchData()(patchi_, "Us");
+    if (size_ == 0) return;
     std::vector<double> phi = reg.mappedFlux()(patchi_, "phiGas");
     if (reg.massFlux(phiName_)) {
         const VolField<scalar>* rho = reg.scalarField(rhoName_);
@@ -3395,39 +3421,6 @@ void CylindricalInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
                            radial_->value(t), omega, refValue().data());
 }
 
-// ------------------------------------------------------ swirlInletVelocity
-SwirlInletVelocityPatchField::SwirlInletVelocityPatchField(const FvContext& ctx, label patchi,
-                                                           const PatchFieldSpec<Vec3>& spec)
-    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "swirlInletVelocity") {
-    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "swirlInletVelocity");
-    origin_ = d.get<Vec3>("origin");
-    axis_ = d.get<Vec3>("axis");
-    if (mag(axis_) == 0)
-        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": swirlInletVelocity axis is zero");
-    axial_ = Function1<scalar>::New("axialVelocity", d);
-    radial_ = Function1<scalar>::New("radialVelocity", d);
-    tangential_ = Function1<scalar>::New("tangentialVelocity", d);
-}
-
-void SwirlInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
-    if (size_ == 0) return;
-    // The functions take the radius, so they are evaluated per face on the
-    // host.
-    std::vector<Vec3> Cf(static_cast<std::size_t>(size_));
-    mem::copyBackendToHost(Cf.data(), ctx_.mesh().view().Cf + start_, sizeof(Vec3) * Cf.size());
-    const Vec3 a = axis_ / mag(axis_);
-    std::vector<Vec3> v(Cf.size());
-    for (std::size_t i = 0; i < Cf.size(); ++i) {
-        Vec3 r = Cf[i] - origin_;
-        r = r - a * dot(a, r);
-        const scalar mr = mag(r);
-        const Vec3 rHat = r / mr;
-        v[i] = a * scalar(axial_->value(mr)) + rHat * scalar(radial_->value(mr)) +
-               cross(a, rHat) * scalar(tangential_->value(mr));
-    }
-    mem::copyHostToBackend(refValue().data(), v.data(), sizeof(Vec3) * v.size());
-}
-
 // ------------------------------------------- swirlFlowRateInletVelocity
 namespace {
 // A Function2 of (time, radius) in one of its constant forms: a bare
@@ -3435,7 +3428,7 @@ namespace {
 // `type constant|uniform|zero` and `value`. Other forms are refused.
 scalar constantFunction2(const io::Dictionary& d, const char* key, const std::string& where) {
     const io::Entry* e = d.findEntry(key, false, false);
-    if (!e) throw std::runtime_error(where + ": swirlFlowRateInletVelocity needs " + key);
+    if (!e) throw std::runtime_error(where + " needs " + key);
     io::TokenList ts;
     std::string type;
     if (e->isDict()) {
@@ -3453,20 +3446,15 @@ scalar constantFunction2(const io::Dictionary& d, const char* key, const std::st
     if (type == "zero" && ts.empty()) return 0;
     if ((type == "constant" || type == "uniform") && ts.size() == 1 && ts[0].isNumber())
         return static_cast<scalar>(ts[0].number());
-    io::refuse("bc", where + ": swirlFlowRateInletVelocity " + key + " as a Function2 of type " + type +
-                         " (only its constant forms are supported)");
+    io::refuse("bc",
+               where + " " + key + " as a Function2 of type " + type + " (only its constant forms are supported)");
     return 0;
 }
-}  // namespace
 
-SwirlFlowRateInletVelocityPatchField::SwirlFlowRateInletVelocityPatchField(const FvContext& ctx, label patchi,
-                                                                           const PatchFieldSpec<Vec3>& spec)
-    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "swirlFlowRateInletVelocity") {
-    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "swirlFlowRateInletVelocity");
-    const std::string where = "patch " + patchName(ctx, patchi);
-    foundation_ = io::foundationLibraries();
-    // origin/axis defaults: the patch centroid gSum(Cf |Sf|)/gSum(|Sf|) and
-    // the inward mean normal -gSum(Sf)/gSum(|Sf|), zero for an empty patch.
+// The origin and axis of a swirl; by default the patch centroid
+// gSum(Cf |Sf|)/gSum(|Sf|) and the inward mean normal -gSum(Sf)/gSum(|Sf|),
+// zero for an empty patch.
+void swirlFrame(const FvContext& ctx, label patchi, const io::Dictionary& d, Vec3& origin, Vec3& axis) {
     const Patch& p = ctx.patches()[patchi];
     const auto& g = ctx.mesh().hostGeometry();
     Vec3 cs{}, ss{};
@@ -3482,8 +3470,18 @@ SwirlFlowRateInletVelocityPatchField::SwirlFlowRateInletVelocityPatchField(const
     const Vec3 S{parallel::sum(ss.x), parallel::sum(ss.y), parallel::sum(ss.z)};
     const scalar A = parallel::sum(a);
     const bool any = parallel::sum(static_cast<long long>(p.size)) > 0;
-    origin_ = d.found("origin") ? d.get<Vec3>("origin") : any ? C / A : Vec3{0, 0, 0};
-    axis_ = d.found("axis") ? d.get<Vec3>("axis") : any ? -S / A : Vec3{0, 0, 0};
+    origin = d.found("origin") ? d.get<Vec3>("origin") : any ? C / A : Vec3{0, 0, 0};
+    axis = d.found("axis") ? d.get<Vec3>("axis") : any ? -S / A : Vec3{0, 0, 0};
+}
+}  // namespace
+
+SwirlFlowRateInletVelocityPatchField::SwirlFlowRateInletVelocityPatchField(const FvContext& ctx, label patchi,
+                                                                           const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "swirlFlowRateInletVelocity") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "swirlFlowRateInletVelocity");
+    const std::string where = "patch " + patchName(ctx, patchi);
+    foundation_ = io::foundationLibraries();
+    swirlFrame(ctx, patchi, d, origin_, axis_);
     if (!foundation_) {
         phiName_ = word(d, "phi", "phi");
         rhoName_ = word(d, "rho", "rho");
@@ -3503,7 +3501,7 @@ SwirlFlowRateInletVelocityPatchField::SwirlFlowRateInletVelocityPatchField(const
         throw std::runtime_error(where + ": swirlFlowRateInletVelocity needs volumetricFlowRate or massFlowRate");
     }
     rhoInlet_ = static_cast<scalar>(d.getOrDefault<double>("rhoInlet", -1));
-    radial_ = constantFunction2(d, "radialVelocity", where);
+    radial_ = constantFunction2(d, "radialVelocity", where + ": swirlFlowRateInletVelocity");
     if (d.found("omega") && d.found("rpm"))
         throw std::runtime_error(where + ": swirlFlowRateInletVelocity has both omega and rpm");
     if (d.found("omega") || d.found("rpm")) {
@@ -3511,13 +3509,14 @@ SwirlFlowRateInletVelocityPatchField::SwirlFlowRateInletVelocityPatchField(const
         rpmUnits_ = !d.found("omega");
         rpm_ = Function1<scalar>::New(rpmUnits_ ? "rpm" : "omega", d);
     } else if (d.found("tangentialVelocity")) {
-        tangential_ = constantFunction2(d, "tangentialVelocity", where);
+        tangential_ = constantFunction2(d, "tangentialVelocity", where + ": swirlFlowRateInletVelocity");
     } else {
         throw std::runtime_error(where + ": swirlFlowRateInletVelocity needs omega, rpm or tangentialVelocity");
     }
     // Evaluated at construction without a value entry (decided from the
     // dictionary, so that every processor joins the sums).
     evaluateAtStart_ = !d.found("value");
+    deferred_ = mass_ && rhoInlet_ < 0 && !ctx.registry().scalarField(rhoName_);
 }
 
 void SwirlFlowRateInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
@@ -3575,6 +3574,63 @@ void SwirlFlowRateInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) 
         }
     }
     mem::copyHostToBackend(refValue().data(), v.data(), sizeof(Vec3) * n);
+}
+
+// ------------------------------------------------------ swirlInletVelocity
+SwirlInletVelocityPatchField::SwirlInletVelocityPatchField(const FvContext& ctx, label patchi,
+                                                           const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "swirlInletVelocity") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "swirlInletVelocity");
+    if (io::foundationLibraries()) {
+        const std::string where = "patch " + patchName(ctx, patchi) + ": swirlInletVelocity";
+        swirlFrame(ctx, patchi, d, origin_, axis_);
+        constant_ = true;
+        speeds_ = {constantFunction2(d, "axialVelocity", where), constantFunction2(d, "radialVelocity", where), 0};
+        if (d.found("omega") || d.found("rpm")) {
+            rpmUnits_ = !d.found("omega");
+            omega_ = Function1<scalar>::New(rpmUnits_ ? "rpm" : "omega", d);
+        } else if (d.found("tangentialVelocity")) {
+            speeds_.z = constantFunction2(d, "tangentialVelocity", where);
+        } else {
+            throw std::runtime_error(where + " needs omega, rpm or tangentialVelocity");
+        }
+        evaluateAtStart_ = !d.found("value");
+        return;
+    }
+    origin_ = d.get<Vec3>("origin");
+    axis_ = d.get<Vec3>("axis");
+    if (mag(axis_) == 0)
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": swirlInletVelocity axis is zero");
+    axial_ = Function1<scalar>::New("axialVelocity", d);
+    radial_ = Function1<scalar>::New("radialVelocity", d);
+    tangential_ = Function1<scalar>::New("tangentialVelocity", d);
+}
+
+void SwirlInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
+    if (size_ == 0) return;
+    // The functions take the radius, so they are evaluated per face on the
+    // host.
+    std::vector<Vec3> Cf(static_cast<std::size_t>(size_));
+    mem::copyBackendToHost(Cf.data(), ctx_.mesh().view().Cf + start_, sizeof(Vec3) * Cf.size());
+    const Vec3 a = axis_ / mag(axis_);
+    std::vector<Vec3> v(Cf.size());
+    const scalar omega =
+        omega_
+            ? static_cast<scalar>(omega_->value(ctx_.registry().time()) * (rpmUnits_ ? 3.14159265358979323846 / 30 : 1))
+            : scalar(0);
+    for (std::size_t i = 0; i < Cf.size(); ++i) {
+        Vec3 r = Cf[i] - origin_;
+        r = r - a * dot(a, r);
+        const scalar mr = mag(r);
+        const Vec3 rHat = r / mr;
+        if (constant_) {
+            v[i] = a * speeds_.x + rHat * speeds_.y + cross(a, rHat) * (omega_ ? omega * mr : speeds_.z);
+            continue;
+        }
+        v[i] = a * scalar(axial_->value(mr)) + rHat * scalar(radial_->value(mr)) +
+               cross(a, rHat) * scalar(tangential_->value(mr));
+    }
+    mem::copyHostToBackend(refValue().data(), v.data(), sizeof(Vec3) * v.size());
 }
 
 // -------------------------------------------- atmBoundaryLayerInlet*
@@ -5969,10 +6025,10 @@ PatchFieldSpec<T> uniformGradientSpec(const FvContext& ctx, label patchi, PatchF
     const io::Dictionary& d = *needDict(ctx, patchi, s.dict, "uniformFixedGradient");
     if (!d.found("uniformGradient"))
         throw std::runtime_error("patch " + patchName(ctx, patchi) + ": uniformFixedGradient needs uniformGradient");
-    // v1912 evaluates at construction (the gradient applied at once);
-    // v2412 keeps the `value` entry (else the cell values) with a zero
-    // gradient until the first update.
-    if (io::v2412Dialect())
+    // v1912 evaluates at construction (the gradient applied at once), and so
+    // does v2412 without a `value` entry; with one, v2412 keeps it with a
+    // zero gradient until the first update.
+    if (io::v2412Dialect() && d.found("value"))
         s.gradient = {FieldTraits<T>::uniform(0)};
     else
         s.gradient = {Function1<T>::New("uniformGradient", d)->value(ctx.registry().time())};
@@ -6238,6 +6294,7 @@ MatchedFlowRateOutletVelocityPatchField::MatchedFlowRateOutletVelocityPatchField
     else if (const io::Entry* e = d.findEntry("rho"))
         e->markUsed();
     fromFile_ = d.found("value");
+    deferred_ = !volumetric_ && !ctx.registry().scalarField(rhoName_);
 }
 
 void MatchedFlowRateOutletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {

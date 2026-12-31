@@ -46,6 +46,8 @@
 # epsilon equation's limiter and gradients see the old wall-cell values
 # across the processor patch. Must-fail control: VELA_PROCESSOR_V1912=0
 # (the new values across), 1e-2 off.
+# kOmegaSSTPoisson: kOmegaSST with wallDist { method Poisson; }; its control
+# uses meshWave.
 # Must-fail controls: kEpsilon C1 1.44 -> 1.4401, kOmegaSST beta1 0.075 ->
 # 0.0751, kOmega beta 0.072 -> 0.0721, v2f Ceps2 1.9 -> 1.9001,
 # SpalartAllmaras Cb1 0.1355 -> 0.1356, realizableKE A0 4 -> 4.0001.
@@ -92,6 +94,7 @@ field() {  # file class dims internal inlet outlet wall
 
 model() {  # variant
     local m=${1%Parallel}
+    m=${m%Poisson}
     echo "${m%Bounded}"
 }
 
@@ -142,7 +145,7 @@ setUp() {  # dir variant coefficient-entry
     # the uniform initial fields limitedLinear decides its limiter on
     # round-off (OpenFOAM against itself differs there too).
     case "$m" in LamBremhorstKE | LienCubicKE | LRR | SSG | kkLOmega | kOmega2006) tconv=upwind ;; esac
-    [ "$m" != "${2%Parallel}" ] && extra="nutMaxCoeff 10; "
+    [[ $2 == *Bounded* ]] && extra="nutMaxCoeff 10; "
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     { header dictionary blockMeshDict
       cat <<'EOF'
@@ -217,6 +220,7 @@ snGradSchemes { default corrected; }
 wallDist { method meshWave; }
 EOF
     } > "$c/system/fvSchemes"
+    if [[ $2 == *Poisson ]]; then sed -i 's/method meshWave;/method Poisson;/' "$c/system/fvSchemes"; fi
     # (kOmegaSSTParallel: upwind turbulence convection. With limitedLinear
     # the uniform start makes the limiter decide on ties beside the cut:
     # OpenFOAM 13 moves omega by 2e-3 itself under a 1e-13 m nudge.
@@ -233,7 +237,7 @@ solvers
 {
     "p(Final)?" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
     "(U|k|epsilon|omega|nuTilda|v2|R|kt|kl)(Final)?" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
-    f { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
+    "(f|yPsi)" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
 }
 relaxationFactors { equations { U 0.9; ".*" 0.9; } }
 EOF
@@ -286,7 +290,7 @@ EOF
         'type zeroGradient;' 'type fixedValue; value uniform 1e-5;'
 }
 
-MODELS=${VELA_RAS_MODELS:-"kEpsilon kOmegaSST kEpsilonBounded kOmegaSSTBounded kOmega kOmegaBounded v2fBounded SpalartAllmaras LamBremhorstKE LienCubicKE LRR SSG kkLOmega kOmega2006 realizableKE"}
+MODELS=${VELA_RAS_MODELS:-"kEpsilon kOmegaSST kEpsilonBounded kOmegaSSTBounded kOmega kOmegaBounded v2fBounded SpalartAllmaras LamBremhorstKE LienCubicKE LRR SSG kkLOmega kOmega2006 realizableKE kOmegaSSTPoisson"}
 if [ -z "${VELA_RAS_MODELS:-}" ]; then
     if command -v mpirun > /dev/null; then
         MODELS="$MODELS kEpsilonParallel kOmegaSSTParallel"
@@ -423,13 +427,17 @@ for m in $MODELS; do
     fi
 
     setUp "$WORK/control-$m" "$m" "$(coeffs "$m" 1)"
+    if [[ $m == *Poisson ]]; then
+        setUp "$WORK/control-$m" "${m%Poisson}" "$(coeffs "$m" 0)"
+    fi
     runVela "$WORK/control-$m" "$m" "$(controlEnv "$m")"
     # shellcheck disable=SC2046
     if python3 "$FIELDS" "$WORK/control-$m/$e" "$r" "$TOL" $(names "$m") > "$WORK/control-$m/compare.log" 2>&1; then
         cat "$WORK/control-$m/compare.log"
         echo "must-fail control PASSED: the comparison cannot see $(coeffs "$m" 1)$(controlEnv "$m")"; fail=1
     else
-        echo "PASS must-fail control ($m $(coeffs "$m" 1)$(controlEnv "$m"))"
+        if [[ $m == *Poisson ]]; then echo "PASS must-fail control ($m: meshWave)"; else
+            echo "PASS must-fail control ($m $(coeffs "$m" 1)$(controlEnv "$m"))"; fi
     fi
 done
 

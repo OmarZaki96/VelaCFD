@@ -37,6 +37,21 @@ scalar courantKernel(const fv::FvView v, const scalar* a, const scalar* b, const
         std::numeric_limits<scalar>::lowest());
 }
 
+// max over the cells of sum |a - b|/V.
+scalar relativeKernel(const fv::FvView v, const scalar* a, const scalar* b) {
+    return parallel_max<scalar>(
+        v.m.nCells,
+        VELA_LAMBDA(label cell) {
+            scalar s = 0;
+            for (label k = v.m.cellFaceOffsets[cell]; k < v.m.cellFaceOffsets[cell + 1]; ++k) {
+                const label f = v.m.cellFaces[k];
+                s += v.active(f) * absS(a[f] - b[f]);
+            }
+            return s / v.m.V[cell];
+        },
+        std::numeric_limits<scalar>::lowest());
+}
+
 void wallPhaseKernel(label n, label b0, label s0, const fv::FvView v, const thermo::FluidThermo::MixtureView mv,
                      const scalar* p, const scalar* T, const scalar* Tcell, const scalar* alphaTh, const scalar* alphat,
                      const scalar* alpha, scalar* oA, scalar* oK, scalar* oT) {
@@ -86,10 +101,12 @@ void TwoPhaseEulerSolver::wallPhaseData13(int i, label patch, Array<scalar>& alp
                       alpha.data(), kappaEff.data(), Tc.data());
 }
 
-scalar TwoPhaseEulerSolver::chtCourantNumber() const {
+scalar TwoPhaseEulerSolver::chtCourantNumber(bool relative) const {
     const fv::FvView v = ctx_->view();
-    const scalar mx =
+    scalar mx =
         courantKernel(v, phi_->values().data(), phases_[0].phi->values().data(), phases_[1].phi->values().data());
+    if (relative)
+        mx = std::max(mx, relativeKernel(v, phases_[0].phi->values().data(), phases_[1].phi->values().data()));
     return scalar(0.5) * parallel::max(mx) * static_cast<scalar>(time_->deltaT());
 }
 

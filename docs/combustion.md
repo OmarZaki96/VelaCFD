@@ -76,8 +76,18 @@ face mixture minus that of the cell's mixture at the face temperature).
 ## Chemistry
 
 `constant/combustionProperties`: `combustionModel laminar` (with
-`integrateReactionRate yes`, the default), `PaSR`, `EDC` or
-`diffusionMulticomponent`, or `none` / `active false` for no reactions.
+`integrateReactionRate yes`, the default), `PaSR`, `EDC`,
+`diffusionMulticomponent`, or one of the single-step models `EDM`,
+`infinitelyFastChemistry` and `diffusion`; `none` / `active false` for no
+reactions. OpenFOAM 13 and 14 have no `active` entry, and it is ignored in
+their cases.
+
+- `EDM`, `infinitelyFastChemistry`, `diffusion`: the rates of
+  [fire.md](fire.md#constantcombustionproperties), with one reaction and no
+  chemistry solver. v1912 to v2606 cases need the mixture
+  `singleStepReactingMixture` (with `fuel`); OpenFOAM 13 and 14 cases give the
+  `reaction` in `combustionProperties` (14: `reactionProperties`) and `fuel`
+  in `physicalProperties`. The species need janaf thermo.
 
 - `diffusionMulticomponent` (`diffusionMulticomponentCoeffs`: per reaction
   `fuels`, `oxidants`, `oxidantRes`, and optionally `Ci` (1), `YoxStream`
@@ -106,8 +116,10 @@ face mixture minus that of the cell's mixture at the face temperature).
   `combustionProperties`, PaSR and EDC write their `kappa` as zero and
   give no reaction rates (chokedNozzle).
 
-Both need a turbulence model with `k` and `epsilon` fields (the kEpsilon
-family) and write `kappa` as `<model><psiReactionThermo>:kappa`
+Both need `k` and `epsilon`. The kEpsilon family and the Reynolds-stress
+models solve for epsilon; with kOmega, kOmega2006 and kOmegaSST (and its
+DES forms) it is `betaStar k omega`, with the LES models Smagorinsky, WALE,
+kEqn and dynamicKEqn `Ce k^1.5/delta`. Laminar flow is refused. They write `kappa` as `<model><psiReactionThermo>:kappa`
 (`rhoReactionThermo` for rhoReactingFoam), as OpenFOAM does. `rho` in
 their formulas is the solver's density, as OpenFOAM's
 `combustionModel::rho()`. `constant/chemistryProperties`:
@@ -115,9 +127,9 @@ their formulas is the solver's density, as OpenFOAM's
 | Entry | Supported |
 |---|---|
 | `chemistry` | `on`, `off` |
-| `chemistryType` | `solver EulerImplicit` or `ode` (`method standard`) |
+| `chemistryType` | `solver EulerImplicit` or `ode` (`method standard`); not read in OpenFOAM 14 cases, which use the `ode` dictionary |
 | `EulerImplicitCoeffs` | `cTauChem`, `equilibriumRateLimiter` |
-| `odeCoeffs` | `solver seulex` or `Rosenbrock34`; `absTol`, `relTol`, `maxSteps`; Rosenbrock34 also `safeScale`, `alphaIncrease`, `alphaDecrease`, `minScale`, `maxScale` |
+| `odeCoeffs` | `solver seulex`, `Rosenbrock12`, `Rosenbrock23`, `Rosenbrock34`, `rodas23`, `rodas34`, `SIBS`, `EulerSI`, `Euler`, `Trapezoid`, `RKCK45`, `RKF45` or `RKDP45`; `absTol`, `relTol`, `maxSteps`; all but seulex and SIBS also `safeScale`, `alphaIncrease`, `alphaDecrease`, `minScale`, `maxScale` |
 | `initialChemicalTimeStep`, `maxChemicalTimeStep`, `Treact` | as OpenFOAM |
 
 Reactions come from the `foamChemistryFile` (`reactingMixture`), with
@@ -154,12 +166,25 @@ reaction rates `RR = (c - c0) W / deltaT` are the sources of the species
 equations, and `Qdot = -sum Hc RR` (`Hc` the enthalpy of formation) the
 source of the energy equation. With `solver ode`, the concentrations,
 the temperature and the pressure are integrated with OpenFOAM's seulex
-(linearly implicit Euler extrapolation) or Rosenbrock34 (adaptive
-Rosenbrock), with OpenFOAM's analytic Jacobian (the temperature column by
+(linearly implicit Euler extrapolation), SIBS (extrapolation of the
+semi-implicit mid-point rule, Bader and Deuflhard 1983) or an adaptive Rosenbrock method
+(Rosenbrock34; Rosenbrock12, the ROS2 of Verwer et al. 1999; Rosenbrock23
+and rodas23, the ROS3 and RODAS3 of Sandu et al. 1997; rodas34, the RODAS of
+Hairer and Wanner; EulerSI), with OpenFOAM's analytic Jacobian (the temperature column by
 central differences) and constant-pressure temperature equation. One GPU
 thread integrates one cell, its work arrays (two Jacobian-sized matrices
 for 53 species, about 50 kB) in a global scratch buffer, interleaved for
-coalesced access.
+coalesced access. seulex follows the OpenFOAM version of the case: OpenFOAM
+14 bounds its first error norm and its error history from below where the
+other versions bound them from above, so with loose tolerances it takes
+different steps. A cell whose integration diverges (a singular matrix or no
+finite temperature) stops the run with an error, as in OpenFOAM.
+
+The explicit solvers (`Euler`, `Trapezoid`, `RKCK45`, `RKF45`, `RKDP45`) take
+the same steps as OpenFOAM's, but chemistry is usually too stiff for them:
+they run at their stability limit, need many more steps and amplify round-off.
+`Euler` and `EulerSI` also take the whole increment as their error, so with the
+default tolerances both codes stop at `maxSteps`. seulex is the usual choice.
 
 OpenFOAM traps floating point exceptions by default, so it stops where a
 result becomes NaN or infinite. Every VelaCFD solver does the same when the
@@ -202,15 +227,51 @@ energy, face by face, and blends linear and upwind weights.
 
 ## TDAC (mechanism reduction)
 
-`chemistryType { solver ode; method TDAC; }` with `reduction { method DAC;
-automaticSIS off; }` (or reduction off) runs as in v1912: each cell
-integrates only the species and reactions the DAC search from the
-`initialSet` keeps. With reduction on, a specie without its own field file
+`chemistryType { solver ode; method TDAC; }` with `reduction { method DAC; }` or `reduction { method DRG; }`, `PFA`, `EFA` or `DRGEP` (or reduction off) runs
+as in v1912: each cell integrates only the species and reactions the search
+from the `initialSet` keeps. DAC follows the largest product of coupling
+coefficients along a path; DRG, the directed relation graph of Lu and Law
+(Proc. Combust. Inst. 30, 2005, 1333-1341), follows every direct coupling of
+at least `tolerance` (0.1 is a usual value; the default, 1e-4, keeps almost
+everything). The other three are written from their papers too:
+
+- `PFA`, path flux analysis (Sun, Chen, Gou and Ju, Combust. Flame 157,
+  2010, 1298-1307): like DRG, with the production and the consumption fluxes
+  counted separately and the paths over one specie in between added.
+- `EFA`, element flux analysis (He, Androulakis and Ierapetritou, Chem. Eng.
+  Sci. 65, 2010, 1173-1184): the largest fluxes of C, H, O and N atoms
+  between pairs of species, until they cover `1 - tolerance` of each
+  element's total. It has no `initialSet`.
+- `DRGEP`, error propagation (Pepiot-Desjardins and Pitsch, Combust. Flame
+  154, 2008, 67-81): DAC's search from the specie of the `initialSet` with
+  the largest target coefficient and the others whose coefficient reaches
+  `tolerance`.
+
+EFA and DRGEP need the `elements` of every specie. All five keep the same
+species as OpenFOAM 13 and v2412 do in every one of several hundred random gas
+states per setting. The exception is what v1912 to v2606 do next with DRGEP:
+they give each specie's reaction rate to the next specie in the list, so
+atoms are not conserved and many runs stop. VelaCFD does not copy that and
+prints a notice; its DRGEP results agree with OpenFOAM 13 and 14 only.
+
+DAC starts from the `initialSet` with `automaticSIS off`. With `automaticSIS`
+on, OpenFOAM's default, each cell picks its own starting set (`fuelSpecies`
+is then required and `initialSet` is not used). It compares the progress
+equivalence ratio, (2 C + H/2 - z C) / (O - z C), with `phiTol` (default: the
+`tolerance`). C, H and O count the atoms of all species but CO2 and H2O, and z
+is the fuel's ratio of O to C atoms. At `phiTol` or above the search starts
+from CO and HO2, below it from CO2 and H2O. NO joins above `NOxThreshold`
+(1800 K), and the fuel with `forceFuelInclusion on`. The starting set was the
+same as OpenFOAM 13's, v1912's, v2412's and v2606's in every random gas state
+compared. A fuel without carbon stops with an error; OpenFOAM divides by zero.
+OpenFOAM can also crash with `forceFuelInclusion on` and CO as the fuel;
+VelaCFD runs.
+
+With reduction on, a specie without its own field file
 in the start time starts inactive: it is neither solved in the species
 equations nor written until the reduction of some cell first uses it, and
 stays active from then on. `TabulationResults` is written at every write
-time (0 added, 1 grown, 2 retrieved). `automaticSIS on` is refused for
-now, and the `log` files under `TDAC/` are not written (a notice says so).
+time (0 added, 1 grown, 2 retrieved). The `log` files under `TDAC/` are not written (a notice says so).
 
 `tabulation { method ISAT; active on; }` (OpenFOAM 13 and 14: a
 `tabulation` dictionary with method `ISAT`) keeps an in situ adaptive table
@@ -277,22 +338,33 @@ decisions change too when its species are listed in another order (OpenFOAM
 tutorials' own schemes the results differ by as much as OpenFOAM's do when its
 start temperature is changed by 1e-12.
 
-Speed: the table is searched and filled cell by cell on one host thread, while
-the chemistry without a table, with or without reduction, is solved in one
-batch on the GPU (or on all CPU threads). The table is still faster there.
+Speed: all cells are looked up in the table at once, on the GPU or on all CPU
+threads. The first cell without an answer at each record is then integrated,
+these cells at the same time on the host's threads, and added to the table. The
+cells behind it at the same record are looked up again, and so on, so every cell
+gets the answer of a loop over the cells in order.
+Chemistry without a table, with or without reduction, is solved in one batch.
 Wall-clock seconds per time step of the whole solver on a methane
 counterflow flame (GRI-Mech species subset, 36 species, the tutorials'
-tolerance 3e-3, double precision, RTX 4090; early and late in the run):
+tolerance 3e-3, double precision, one RTX 4090 machine), over the first quarter
+of the steps; one by one is `VELA_ISAT_SERIAL=1`, where a host thread looks the
+cells up in turn:
 
-| Mesh | Steps | No table | ISAT | DAC reduction and ISAT |
-|---|---:|---:|---:|---:|
-| 64 x 64 | 40 | 0.068, 0.082 | 0.020, 0.023 | 0.016, 0.023 |
-| 200 x 200 | 16 | 0.344, 0.305 | 0.069, 0.093 | 0.066, 0.086 |
+| Mesh | Steps | Direct | ISAT, one by one | ISAT | DAC and ISAT, one by one | DAC and ISAT |
+|---|---:|---:|---:|---:|---:|---:|
+| 64 x 64 | 40 | | 0.030 | 0.022 | 0.023 | 0.017 |
+| 200 x 200 | 16 | 0.357 | 0.124 | 0.037 | 0.118 | 0.032 |
+| 400 x 400 | 8 | | 0.435 | 0.065 | | |
 
-So the table makes these steps 3.3 to 5 times shorter on this GPU, and 7 to 9
-times on four CPU cores (64 x 64, 12 steps). Reduction alone
-takes as long as no reduction there (about 0.30 seconds per step early and 0.23
-late, medians of four runs): for this mechanism it saves no time without a table.
+The lookups themselves take 1.2, 2.3 and 4.1 milliseconds per step on the GPU,
+where one host thread needs 7, 80 and 334. Steps in
+which many cells need an integration take longer, and depend on the CPU beside
+the GPU.
+
+Reduction alone takes about as long as direct chemistry at 64 x 64 (0.068 and
+0.080 seconds on another RTX 4090 machine) and less than half as long at
+200 x 200 (0.147 and 0.370). On four CPU cores the table makes the steps 7 to 9
+times shorter than direct chemistry (64 x 64, 12 steps).
 
 The table trades accuracy for that speed. At 64 x 64 the temperature after 40
 steps is up to 320 K from the run without a table, where a cell ignites at
@@ -303,11 +375,15 @@ another step; OpenFOAM 13's own table is off by the same amount. Lower
 
 Refused by name until implemented: other reaction rates (SRI fall-off,
 chemically activated, Landau-Teller, Janev, ...), the other ODE solvers
-(rodas23, Rosenbrock23, SIBS, ...), the other combustion models
-(infinitelyFastChemistry, diffusion, FSD, ...), `transonic`, `consistent`, and
-`ddt(psi,p)` schemes other than Euler.
+(EulerSI, Trapezoid, RKF45, SIBS, ...), the other combustion models
+(FSD outside fireFoam, zoneCombustion, ...), and `ddt(psi,p)` schemes other than Euler.
 
 ## Validation
+
+`tests/combustion/single_step_validation.sh` compares the single-step
+models with stored fields of OpenFOAM v1912, v2412, 13 and 14 on a small
+methane flame: explicit and semi-implicit rates, local time stepping, two
+outer correctors, both energies and buoyancy. All agree to 1e-9 or better.
 
 `tests/combustion/reacting_validation.sh` runs the reactingFoam tutorial
 counterFlowFlame2D with OpenFOAM v1912 and with `vela -strict`, and
@@ -328,8 +404,9 @@ stated):
   1e-7 (in practice about 5e-9);
 - the GRI-Mech 3.0 tutorial counterFlowFlame2D_GRI (53 species, 325
   reactions) with upwind species, 20 steps of 1e-6 s with its seulex
-  solver and 10 with Rosenbrock34 (relTol 1e-4), at 1e-9 (in practice
-  about 1e-11). Radicals that stay below about 1e-20 are not compared:
+  solver, 10 with Rosenbrock34 and 5 with each other Rosenbrock and rodas
+  solver (relTol 1e-4), 20 with DAC and 10 with DRG reduction (tolerance 0.1
+  and 0.4; the same species kept), at 1e-9 (in practice about 1e-11). Radicals that stay below about 1e-20 are not compared:
   the ODE solvers' absolute tolerance is 1e-12 kmol/m^3;
 - the upwind case with RAS kEpsilon, to 1 ms, at 1e-8;
 - that case with the chemistry and PaSR, EDC v2005 or EDC v2016, to

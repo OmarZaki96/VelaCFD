@@ -23,6 +23,7 @@
 // on the device; temperature follows from the energy by the same Newton
 // iteration as OpenFOAM's species::thermo::T (relative tolerance 1e-4).
 
+#include <array>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -769,6 +770,8 @@ struct ThermoSettings {
     // the foamChemistryFile (elements, species, reactions).
     std::vector<std::string> species;
     std::vector<ThermoProperties> speciesProps;
+    // Per specie, when its dictionary has `elements`: the C, H, O, N atoms.
+    std::vector<std::array<scalar, 4>> speciesAtoms;
     std::string inertSpecie;
     // OpenFOAM 13 coefficientWilkeMulticomponentMixture: thermodynamics
     // mixed by mass fraction, viscosity and conductivity by Wilke's
@@ -972,12 +975,17 @@ public:
     // Thermodynamic density: psi*p (hePsiThermo) or the stored rho
     // (heRhoThermo), cells and boundary faces, written into `rho`.
     void rho(fv::volScalarField& rho) const;
-    // The density at pressures pCells/pBoundary and the current T (cells
-    // and boundary faces): heRhoThermo's rho(p, T), hePsiThermo's psi*p.
-    // A restart's old density (OpenFOAM computes the thermo's old levels
-    // from p_0 when it is read).
+    // The density at pressures pCells/pBoundary and the current T, or the
+    // temperatures TCells/TBoundary (cells and boundary faces):
+    // heRhoThermo's rho(p, T), hePsiThermo's psi*p. A restart's old density
+    // (OpenFOAM computes the thermo's old levels from p_0 when it is read).
     void rhoAt(const Array<scalar>& pCells, const Array<scalar>& pBoundary, Array<scalar>& rhoCells,
                Array<scalar>& rhoBoundary) const;
+    void rhoAt(const Array<scalar>& pCells, const Array<scalar>& pBoundary, const Array<scalar>& TCells,
+               const Array<scalar>& TBoundary, Array<scalar>& rhoCells, Array<scalar>& rhoBoundary) const;
+    // The energy at these pressures and temperatures.
+    void heAt(const Array<scalar>& pCells, const Array<scalar>& pBoundary, const Array<scalar>& TCells,
+              const Array<scalar>& TBoundary, Array<scalar>& heCells, Array<scalar>& heBoundary) const;
     // heRhoThermo: rho += deltaRho, clipped to [rhoMin, rhoMax] (cells and
     // boundary faces). Nothing for hePsiThermo (OpenFOAM correctRho).
     void correctRho(const Array<scalar>& deltaRhoCells, const Array<scalar>& deltaRhoBoundary, scalar rhoMin,

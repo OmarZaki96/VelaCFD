@@ -212,6 +212,7 @@ void IncompressibleSolver::updateStaticPressure(bool setReferenceLevel) {
         scalar* wb = p_->boundary().data();
         parallel_for(nc, VELA_LAMBDA(label i) { wi[i] = pi[i] - ri[i] * gi[i] - pRef; });
         parallel_for(nb, VELA_LAMBDA(label i) { wb[i] = pb[i] - rb[i] * gb[i] - pRef; });
+        evaluateTransformPatches(*p_);
         if (ctx_->nGhosts() > 0) p_->updateGhosts();
     }
     if (ctx_->nGhosts() > 0) pStatic_->updateGhosts();

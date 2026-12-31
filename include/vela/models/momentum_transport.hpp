@@ -189,6 +189,12 @@ public:
         return name == "nuEff" ? &nuEff() : nullptr;
     }
 
+    // OpenFOAM's k() and epsilon() for the models without an epsilon
+    // equation (the omega and LES models), from the fields as they are now;
+    // cell values, read by the combustion models. False: not available.
+    virtual bool derivesEpsilon() const { return false; }
+    virtual void deriveEpsilon(scalar* /*k*/, scalar* /*epsilon*/) {}
+
     // Generalised-Newtonian viscosity (transportModel CrossPowerLaw, ...):
     // updates the nu field from the current velocity (OpenFOAM
     // laminarTransport.correct(), which the solvers call just before
@@ -252,6 +258,29 @@ protected:
     TransportServices& svc_;
     std::unique_ptr<ViscosityModel> viscosity_;
     std::unique_ptr<fv::volScalarField> nuField_;
+};
+
+// Cell values of a model's k and epsilon: its fields, or OpenFOAM's k() and
+// epsilon() where it solves no epsilon equation (deriveEpsilon).
+struct KAndEpsilon {
+    KAndEpsilon() = default;
+    explicit KAndEpsilon(IncompressibleMomentumTransport& m) {
+        const fv::volScalarField* kF = m.findField("k");
+        const fv::volScalarField* eF = m.findField("epsilon");
+        if (kF && eF) {
+            k = kF->internal().data();
+            epsilon = eF->internal().data();
+        } else if (m.derivesEpsilon()) {
+            const label nc = m.nuEff().context().nCells();
+            kStore = Array<scalar>(nc);
+            epsilonStore = Array<scalar>(nc);
+            m.deriveEpsilon(kStore.data(), epsilonStore.data());
+            k = kStore.data();
+            epsilon = epsilonStore.data();
+        }
+    }
+    Array<scalar> kStore, epsilonStore;
+    const scalar *k = nullptr, *epsilon = nullptr;
 };
 
 // simulationType laminar (laminarModel Stokes): nuEff = nu (the nu field

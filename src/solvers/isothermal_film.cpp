@@ -1713,14 +1713,17 @@ IsothermalFilmSolver::Ejected IsothermalFilmSolver::ejectedToCloud() const {
 }
 
 void IsothermalFilmSolver::addCloudPressure() {
-    // pe(): p.internalField() += VbyA (nHat & fvModels.source(alpha, rho, U) & U).
+    // pe(): p.internalField() += VbyA (nHat & fvModels.source(alpha, rho, U) & U);
+    // OpenFOAM 14 takes the explicit part only (not the ejection's) and no
+    // negative pressure.
     if (!cloudTransferred_) return;
     const scalar dt = cloudDt();
     const Vec3* cu = cloudU_.data();
     const Vec3* n = nHat_.data();
     const scalar* vb = VbyA_.data();
     // (source & U) with the ejection: Su - alpha rho rate U.
-    const scalar* er = ejRate_.size() ? ejRate_.data() : nullptr;
+    const bool of14 = io::foundation14Case();
+    const scalar* er = !of14 && ejRate_.size() ? ejRate_.data() : nullptr;
     const scalar* a = alpha_->internal().data();
     const scalar* r = rho_->internal().data();
     const Vec3* U = U_->internal().data();
@@ -1729,7 +1732,8 @@ void IsothermalFilmSolver::addCloudPressure() {
         ctx_->nCells(), VELA_LAMBDA(label c) {
             Vec3 s = cu[c] / dt;
             if (er) s = s - U[c] * (a[c] * r[c] * er[c]);
-            p[c] += vb[c] * dotV(n[c], s);
+            const scalar pn = vb[c] * dotV(n[c], s);
+            p[c] += of14 ? maxS(pn, scalar(0)) : pn;
         });
     p_->touch();
 }

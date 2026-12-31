@@ -75,13 +75,17 @@ std::vector<Vec3> readSurfaceVectorValues(const fv::FvContext& ctx, const io::Fi
 io::FieldData toFieldData(const fv::FvContext& ctx, const std::string& name, const Array<Vec3>& faceValues,
                           const io::DimensionSet& dims);
 
-// p.correctBoundaryConditions() after constrainPressure, keeping the values
-// of the fixedFluxPressure patches as they were. OpenFOAM's constrainPressure
-// only sets the gradient: the patch values stay as last evaluated (at the
-// previous solve) until the pressure solve evaluates them, and those stale
-// values enter grad(p) in the laplacian's non-orthogonal correction. Called
-// on every processor (it exchanges the processor halo).
+// After constrainPressure, which in OpenFOAM only sets the fixedFluxPressure
+// gradients: updates the conditions that set their own values and the coupled
+// patches. The others keep theirs until the pressure solve evaluates them,
+// and those stale values enter grad(p) in the laplacian's non-orthogonal
+// correction. Called on every processor (it exchanges the processor halo).
 void correctBoundaryKeepingFixedFluxValues(fv::volScalarField& p);
+
+// OpenFOAM's transform patches (symmetry, slip, wedge) evaluate themselves
+// when a field is assigned to them (operator=, not ==): called after the
+// cells and the other patches of p were assigned.
+void evaluateTransformPatches(fv::volScalarField& p);
 
 // OpenFOAM dimension sets used by the incompressible solvers.
 io::DimensionSet dimensions(double mass, double length, double time);

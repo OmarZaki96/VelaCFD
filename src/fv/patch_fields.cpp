@@ -1363,7 +1363,8 @@ std::unique_ptr<PatchField<T>> makePatchFieldImpl(const FvContext& ctx, label pa
         return std::make_unique<M>(ctx, patchi, K::fixedGradient, spec, t);
     }
     if (t == "fixedFluxPressure") {
-        if (spec.gradient.empty()) spec.gradient = {FieldTraits<T>::uniform(0)};
+        // OpenFOAM reads the gradient only together with a value entry.
+        if (spec.gradient.empty() || spec.value.empty()) spec.gradient = {FieldTraits<T>::uniform(0)};
         return std::make_unique<M>(ctx, patchi, K::fixedGradient, spec);
     }
     // interfaceTrackingFvMesh's free surface: the gradient (velocity) and

@@ -1412,6 +1412,25 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
             if (q < nPatches) {
                 patch = mesh.patches[q];
                 if (q < extras.patches.size()) info = extras.patches[q];
+                // A mapped patch's per-face offsets: this processor's faces
+                // of it, in its order (OpenFOAM's mappedPatchBase writes
+                // them with the decomposed patch).
+                if (patch.mapping.offsetMode == "nonuniform" && info.dict.found("offsets") &&
+                    patch.mapping.offsets.size() == static_cast<std::size_t>(mesh.patches[q].size)) {
+                    std::vector<Vec3> mine;
+                    std::string t = "nonuniform List<vector> \n" + std::to_string(ranges[q].second) + "\n(\n";
+                    char buf[96];
+                    for (label k = 0; k < ranges[q].second; ++k) {
+                        const label f = pm.faces[static_cast<std::size_t>(ranges[q].first + k)].orig;
+                        const Vec3 o = patch.mapping.offsets[static_cast<std::size_t>(f - mesh.patches[q].start)];
+                        mine.push_back(o);
+                        std::snprintf(buf, sizeof(buf), "(%.17g %.17g %.17g)\n", double(o.x), double(o.y), double(o.z));
+                        t += buf;
+                    }
+                    t += ")\n";
+                    info.dict.setText("offsets", t);
+                    patch.mapping.offsets = std::move(mine);
+                }
             } else {
                 const auto& np = newPatches[q - nPatches];
                 patch.name = np.name;

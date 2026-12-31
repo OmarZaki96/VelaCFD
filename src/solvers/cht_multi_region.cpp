@@ -344,6 +344,13 @@ struct ChtMultiRegionSolver::Region {
     thermo::FluidThermo* thermo = nullptr;
     const fv::volScalarField* p = nullptr;
     Array<scalar> kappaB;  // conductivity on the boundary faces (coupled conditions)
+    // OpenFOAM 13/14 anisotropic solid: walls take kappa = n & Kappa & n,
+    // and those Kappa is not aligned with get the tangential heat flux
+    // -((n & Kappa) - n (n & Kappa & n)) & grad(T) (qCorr) in their
+    // coupled and external conditions.
+    bool aniso13 = false;
+    std::vector<char> unaligned;  // per patch
+    Array<scalar> qCorrB;         // per boundary face, unaligned patches only
     // OpenFOAM 13 solids: the temperature as read, before the set-up update
     // of the coupled walls (function objects executed at the start see it).
     std::unique_ptr<fv::volScalarField> startT;
@@ -793,7 +800,8 @@ void coupledTemperatureKernel(label n, label start, const FvMeshView me, const F
                               scalar layerR = 0, scalar nbrLayerR = 0, scalar hOwn = 0, scalar hNbr = 0,
                               const scalar* hMeF = nullptr, const scalar* hNbrF = nullptr,
                               const scalar* qsF = nullptr, bool qsFirst = true, scalar qrRelax = 1,
-                              scalar* qrPrev = nullptr) {
+                              scalar* qrPrev = nullptr, const scalar* qCorrMeB = nullptr,
+                              const scalar* qCorrNbrB = nullptr) {
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label f = start + k;
@@ -831,6 +839,13 @@ void coupledTemperatureKernel(label n, label start, const FvMeshView me, const F
             if (qsF && !qsFirst) q += qsF[k];
             refGrad[k] = q / kappaMeB[b];
             valueFraction[k] = nbrKDelta / (nbrKDelta + KDelta);
+            // OpenFOAM 13/14: the anisotropic flux corrections of both sides
+            // enter the reference value, (sum kappa T/delta + qCorr)/sum
+            // kappa/delta.
+            scalar qc = 0;
+            if (qCorrMeB) qc += qCorrMeB[b];
+            if (qCorrNbrB) qc += qCorrNbrB[gb];
+            if (qCorrMeB || qCorrNbrB) refValue[k] = (nbrKDelta * refValue[k] + qc) / nbrKDelta;
         });
 }
 
@@ -842,7 +857,8 @@ void coupledTemperatureGatheredKernel(label n, label start, const FvMeshView me,
                                       scalar* refValue, scalar* refGrad, scalar* valueFraction,
                                       bool baffleLayers = false, scalar layerR = 0, scalar nbrLayerR = 0,
                                       scalar hOwn = 0, scalar hNbr = 0, const scalar* qsF = nullptr,
-                                      bool qsFirst = true, scalar qrRelax = 1, scalar* qrPrev = nullptr) {
+                                      bool qsFirst = true, scalar qrRelax = 1, scalar* qrPrev = nullptr,
+                                      const scalar* qCorrF = nullptr) {
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label f = start + k;
@@ -877,6 +893,9 @@ void coupledTemperatureGatheredKernel(label n, label start, const FvMeshView me,
             if (qsF && !qsFirst) q += qsF[k];
             refGrad[k] = q / kappaMeB[b];
             valueFraction[k] = nbrKDelta / (nbrKDelta + KDelta);
+            // Both sides' anisotropic flux corrections (per face, the
+            // neighbour's mapped).
+            if (qCorrF) refValue[k] = (nbrKDelta * refValue[k] + qCorrF[k]) / nbrKDelta;
         });
 }
 
@@ -1337,6 +1356,29 @@ void zoneHarmonicFaceTensorsKernel(const fv::FvView v, const SymmTensor* aC, con
             }
             Af[f] = aLin + (aH - dot(dot(n, aLin), n)) * nn;
             Kf[f] = kLin + (kH - dot(dot(n, kLin), n)) * nn;
+        });
+}
+
+// n & Kappa & n on the boundary faces (OpenFOAM 13/14 anisotropic kappa).
+void normalKappaKernel(const fv::FvView v, SymmTensor K, scalar* kappaB) {
+    parallel_for(
+        v.nActiveBoundaryFaces, VELA_LAMBDA(label b) {
+            const label f = v.m.nInternalFaces + b;
+            const Vec3 n = v.m.Sf[f] / v.m.magSf[f];
+            kappaB[b] = dot(dot(n, K), n);
+        });
+}
+
+// qCorr of one patch: -((n & Kappa) - n (n & Kappa & n)) & grad(T)_b.
+void anisotropicQCorrKernel(label n, label start, label b0, const FvMeshView m, SymmTensor K, const Vec3* gradTB,
+                            scalar* q) {
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const label f = start + k, b = b0 + k;
+            const Vec3 nf = m.Sf[f] / m.magSf[f];
+            const Vec3 nK = dot(nf, K);
+            const Vec3 t = nK - nf * dot(nK, nf);
+            q[b] = -dot(t, gradTB[b]);
         });
 }
 
@@ -1959,7 +2001,7 @@ void InterRegionHeatTransfer::correctHtc() {
     htcTime_ = now;
     const std::size_t n = AoV_.size();
     if (kind_ == variable) {
-        // In the neighbour fluid: Re = |U| ds rho/mut, Nu = a Re^b Pr^c,
+        // In the neighbour fluid: Re = |U| ds rho/mut (v2606: muEff), Nu = a Re^b Pr^c,
         // htc = Nu kappaEff/ds with kappaEff = Cp (alpha + alphat).
         BuoyantSolver& f = *nbr_->fluid;
         const thermo::FluidThermo& th = f.thermo();
@@ -1972,6 +2014,7 @@ void InterRegionHeatTransfer::correctHtc() {
         const std::vector<scalar> nut = nutF->internalToHost();
         const std::vector<scalar> p = th.p().internalToHost(), T = th.T().internalToHost();
         const std::vector<scalar> alpha = th.alpha().internalToHost(), alphat = f.alphat()->internalToHost();
+        const std::vector<scalar> mu = io::esiVersion() >= 2606 ? th.mu().internalToHost() : std::vector<scalar>();
         std::vector<scalar> rhoT;
         if (th.rhoField()) {
             rhoT = th.rhoField()->internalToHost();
@@ -1984,7 +2027,7 @@ void InterRegionHeatTransfer::correctHtc() {
         std::vector<double> htcNbr(U.size());
         for (std::size_t i = 0; i < U.size(); ++i) {
             const double magU = std::sqrt(double(U[i].x) * U[i].x + double(U[i].y) * U[i].y + double(U[i].z) * U[i].z);
-            const double mut = double(rhoS[i]) * nut[i];
+            const double mut = double(rhoS[i]) * nut[i] + (mu.empty() ? 0.0 : double(mu[i]));
             const double Re = magU * ds_ * rhoT[i] / mut;
             const double Nu = a_ * std::pow(Re, b_) * std::pow(Pr_, c_);
             const double kappaEff = double(tp.Cp(p[i], T[i])) * (double(alpha[i]) + alphat[i]);
@@ -2705,6 +2748,46 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                                                     ": solidDisplacement regions that move or run decomposed are "
                                                     "not supported yet");
             r.disp = std::make_unique<SolidDisplacementSolver>(caseDir, log_, r.name);
+        }
+        if (io::foundationDialect() && r.thermo->settings().anisotropic && !r.thermo->zoneMixture()) {
+            // OpenFOAM 13/14 anisotropic: the patches Kappa is not aligned
+            // with, by sum(|Sf| |t|)/sum(|Sf| |n & Kappa|) > 1e-3 with t the
+            // tangential part of n & Kappa.
+            r.aniso13 = true;
+            const SymmTensor K = r.thermo->settings().kappaTensor;
+            const auto& g = r.ctx->mesh().hostGeometry();
+            const fv::volScalarField& T = r.thermo->T();
+            r.unaligned.assign(static_cast<std::size_t>(T.nPatches()), 0);
+            for (label i = 0; i < T.nPatches(); ++i) {
+                const fv::PatchField<scalar>& pf = T.patchField(i);
+                if (pf.coupled() || pf.isEmpty() || parallel::sum(static_cast<scalar>(pf.size())) == 0) continue;
+                double st = 0, sk = 0;
+                for (label k = 0; k < pf.size(); ++k) {
+                    const Vec3 Sf = g.faceAreas[static_cast<std::size_t>(pf.start() + k)];
+                    const scalar a = mag(Sf);
+                    const Vec3 n = Sf / a;
+                    const Vec3 nK = dot(n, K);
+                    st += a * mag(nK - n * dot(nK, n));
+                    sk += a * mag(nK);
+                }
+                const double factor = parallel::sum(st) / parallel::sum(sk);
+                if (factor > 1e-3) {
+                    r.unaligned[static_cast<std::size_t>(i)] = 1;
+                    log_ << "    Kappa is not aligned with patch " << r.ctx->patches()[static_cast<std::size_t>(i)].name
+                         << " by an alignment factor of " << num(factor) << " (0=aligned, 1=unaligned)\n"
+                         << "        heat-flux correction will be applied.\n";
+                    if (parallel::active())
+                        io::refuse("thermophysicalTransport",
+                                   "region " + r.name +
+                                       ": an anisotropic solid not aligned with its walls in a "
+                                       "decomposed run");
+                    if (T.patchField(i).type() == fv::foundationExternalTemperatureType())
+                        io::refuse("thermophysicalTransport",
+                                   "region " + r.name + ", patch " +
+                                       r.ctx->patches()[static_cast<std::size_t>(i)].name +
+                                       ": externalTemperature on a wall an anisotropic Kappa is not aligned with");
+                }
+            }
         }
 
         // Finite-volume options of the region (createSolidFields.H).
@@ -3606,8 +3689,30 @@ void ChtMultiRegionSolver::updateBoundaryKappa(Region& r) {
                           r.fluid->thermoCpBoundary().data(), at ? at->boundary().data() : nullptr, r.kappaB.data());
         return;
     }
+    if (r.aniso13) {
+        normalKappaKernel(r.ctx->view(), r.thermo->settings().kappaTensor, r.kappaB.data());
+        return;
+    }
     boundaryKappaKernel(r.ctx->nBoundaryFaces(), r.thermo->mixtureView(), r.p->boundary().data(),
                         r.temperature().boundary().data(), at ? at->boundary().data() : nullptr, r.kappaB.data());
+}
+
+const scalar* ChtMultiRegionSolver::anisotropicQCorr(Region& r) {
+    if (!r.aniso13) return nullptr;
+    bool any = false;
+    for (char u : r.unaligned) any = any || u;
+    if (!any) return nullptr;
+    const fv::volScalarField& T = r.temperature();
+    const fv::volVectorField g = fv::fvc::grad(T, r.schemes->grad("grad(T)"));
+    zeroedBoundaryArray(r.qCorrB, r.ctx->nBoundaryFaces());
+    for (label i = 0; i < T.nPatches(); ++i) {
+        if (!r.unaligned[static_cast<std::size_t>(i)]) continue;
+        const fv::PatchField<scalar>& pf = T.patchField(i);
+        if (pf.size() == 0) continue;
+        anisotropicQCorrKernel(pf.size(), pf.start(), pf.boundaryStart(), r.ctx->mesh().view(),
+                               r.thermo->settings().kappaTensor, g.boundary().data(), r.qCorrB.data());
+    }
+    return r.qCorrB.data();
 }
 
 struct ChtMultiRegionSolver::FilmSurfaceLink {
@@ -4654,13 +4759,40 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
                 c.nbrQr.resize(mp.size());
                 c.nbrQr.assign(Qf);
             }
-            coupledTemperatureGatheredKernel(mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), c.contactRes,
-                                             c.layersInSeries, c.nbrT.data(), c.nbrKDelta.data(),
-                                             c.qr ? c.qr->boundary().data() : nullptr,
-                                             c.qrNbr ? c.nbrQr.data() : nullptr, mp.refValue().data(),
-                                             mp.refGrad().data(), mp.valueFraction().data(), c.baffleLayers, c.layerR,
-                                             c.nbrLayerR, c.hOwn, 0, c.qs.size() ? c.qs.data() : nullptr, c.qsFirst,
-                                             c.qrRelax, c.qrPrevious.size() ? c.qrPrevious.data() : nullptr);
+            // OpenFOAM 13/14 anisotropic solids: qCorr of this side plus the
+            // neighbour's, area-weighted onto this side's faces.
+            const scalar* qcMe = anisotropicQCorr(r);
+            const scalar* qcNbr = anisotropicQCorr(s);
+            Array<scalar> qCorrF;
+            if (qcMe || qcNbr) {
+                std::vector<scalar> own(n, scalar(0)), nb;
+                if (qcMe) {
+                    const std::vector<scalar> qb = r.qCorrB.toHost();
+                    const auto b0 = static_cast<std::size_t>(mp.start() - r.ctx->nInternalFaces());
+                    for (std::size_t k = 0; k < n; ++k) own[k] = qb[b0 + k];
+                }
+                if (qcNbr) nb = s.qCorrB.toHost();
+                const auto qb0 = static_cast<std::size_t>(q.start - s.ctx->nInternalFaces());
+                for (std::size_t k = 0; k < n && qcNbr; ++k) {
+                    double w = 0, qq = 0;
+                    for (label i = c.xOffsets[k]; i < c.xOffsets[k + 1]; ++i) {
+                        const auto j = static_cast<std::size_t>(c.xFaces[static_cast<std::size_t>(i)]);
+                        const double a = c.xAreas[static_cast<std::size_t>(i)];
+                        w += a;
+                        qq += a * nb[qb0 + j];
+                    }
+                    own[k] += static_cast<scalar>(qq / w);
+                }
+                qCorrF = Array<scalar>(mp.size());
+                qCorrF.assign(own);
+            }
+            coupledTemperatureGatheredKernel(
+                mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), c.contactRes, c.layersInSeries,
+                c.nbrT.data(), c.nbrKDelta.data(), c.qr ? c.qr->boundary().data() : nullptr,
+                c.qrNbr ? c.nbrQr.data() : nullptr, mp.refValue().data(), mp.refGrad().data(),
+                mp.valueFraction().data(), c.baffleLayers, c.layerR, c.nbrLayerR, c.hOwn, 0,
+                c.qs.size() ? c.qs.data() : nullptr, c.qsFirst, c.qrRelax,
+                c.qrPrevious.size() ? c.qrPrevious.data() : nullptr, qCorrF.size() ? qCorrF.data() : nullptr);
             continue;
         }
         if (mp.size() == 0) continue;
@@ -4675,7 +4807,8 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
                                  c.hOwn, c.hNbr, hLayers && c.hMeF.size() ? c.hMeF.data() : nullptr,
                                  hLayers && c.hNbrF.size() ? c.hNbrF.data() : nullptr,
                                  c.qs.size() ? c.qs.data() : nullptr, c.qsFirst, c.qrRelax,
-                                 c.qrPrevious.size() ? c.qrPrevious.data() : nullptr);
+                                 c.qrPrevious.size() ? c.qrPrevious.data() : nullptr, anisotropicQCorr(r),
+                                 anisotropicQCorr(s));
         if (c.thermalInertia) {
             // The wall temperature of the previous time step.
             updateWallOldTemperature(r, c, mp, T);
@@ -5442,12 +5575,35 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
         if ((solidFoam_ || io::foundationDialect()) && nonOrth > 0) th.rho(*r.rho);
         // The coupled condition and the energy coefficients are updated
         // when the equation is assembled (OpenFOAM updateCoeffs).
+        // OpenFOAM 13/14 anisotropic: the explicit laplacian of T sees the
+        // wall temperatures of their last evaluation, before this update.
+        Array<scalar> heWallsBefore;
+        if (r.aniso13) heWallsBefore = th.heFromBoundaryT();
         updateCoupledTemperature(r);
         th.updateEnergyBoundaries();
         fv::fvScalarMatrix E = [&] {
             if (th.zoneMixture()) return zoneHeatDiffusion(r);
             const auto& lap = r.schemes->laplacian("laplacian(alpha,h)");
             const auto& grad = r.schemes->grad("grad(h)");
+            if (th.settings().anisotropic && io::foundationDialect()) {
+                // OpenFOAM 13/14 anisotropic: -fvc::laplacian(Kappa, T)
+                // - fvm::laplacianCorrection((Sf & interpolate(Kappa/Cv) & Sf)
+                // /magSf^2, e). With a constant Cv (constAnisoSolid) that is
+                // laplacian(Kappa/Cv, e) with e's faces at e(Tw) of the walls
+                // as they were before this update: OpenFOAM evaluates the
+                // explicit part (tangential flux included) before the energy
+                // conditions are updated.
+                if (r.betav)
+                    io::refuse("thermophysicalTransport", "region " + r.name + ": anisotropic with betavSolid");
+                const fv::volSymmTensorField a = anisotropicAlpha(r);
+                Array<scalar> kept = h.boundary().clone();
+                h.boundary() = std::move(heWallsBefore);
+                h.updateGhosts();
+                fv::fvScalarMatrix L = fv::fvm::laplacian(a, h, lap, grad);
+                h.boundary() = std::move(kept);
+                h.updateGhosts();
+                return L;
+            }
             if (th.settings().anisotropic) {
                 fv::volSymmTensorField a = anisotropicAlpha(r);
                 if (r.betav) scaleByBetav(*r.betav, a);
@@ -5881,22 +6037,25 @@ int ChtMultiRegionSolver::run() {
     // compressibleMultiRegionCourantNo: the largest over the fluid regions.
     const auto courant = [&] {
         scalar co = 0;
+        bool twoPhase = false;
         for (const auto& rp : regions_) {
             if (rp->solid) continue;
             scalar mean = 0, mx = 0;
             if (rp->euler) {
                 // compressibleMultiRegionCourantNo.H of the two-phase solver
                 // (its relative-velocity number is lost to a shadowed
-                // variable in v1912).
-                mx = rp->euler->chtCourantNumber();
-                log_ << "Courant Number max: " << num(mx) << "\n";
-                co = std::max(co, mx);
+                // variable in v1912 and v2412, which also keep the last
+                // region's number; v2606 takes the largest of all).
+                mx = rp->euler->chtCourantNumber(io::esiVersion() >= 2606);
+                co = io::esiVersion() >= 2606 ? std::max(co, mx) : mx;
+                twoPhase = true;
                 continue;
             }
             rp->fluid->courantNumberRho(mean, mx);
             log_ << "Region: " << rp->name << " Courant Number mean: " << num(mean) << " max: " << num(mx) << "\n";
             co = std::max(co, mx);
         }
+        if (twoPhase) log_ << "Courant Number max: " << num(co) << "\n";
         return static_cast<double>(co);
     };
     // (solidFoam has no initial adjustment.)
@@ -6587,8 +6746,6 @@ FoundationExternalTemperatures::FoundationExternalTemperatures(BuoyantSolver& fl
         const Patch& p = ctx.patches()[static_cast<std::size_t>(patchi)];
         const io::Dictionary& pd = fluid.thermo().Tdata().patches[static_cast<std::size_t>(patchi)].dict;
         const std::string where = "patch " + p.name + ": externalTemperature: ";
-        if (pd.found("qr"))
-            io::refuse("externalTemperature", where + "qr on a single-region fluid (no radiative flux is coupled)");
         impl_->walls.push_back(readFoundationExternalWall(ctx, pd, patchi, where));
     }
     if (!impl_->walls.empty())
@@ -6620,11 +6777,34 @@ void FoundationExternalTemperatures::update(double t) {
         if (w.Qfn) q0 += static_cast<scalar>(w.Qfn->value(t)) / w.area;
         if (w.qfn) q0 += static_cast<scalar>(w.qfn->value(t));
         const scalar h = w.hfn ? static_cast<scalar>(w.hfn->value(t)) : scalar(0);
-        foundationExternalWallKernel(mp.size(), mp.start(), ctx.mesh().view(), impl_->kappaB.data(),
-                                     T.boundary().data(), T.internal().data(), w.Qfn || w.qfn, q0, nullptr,
-                                     w.qrRelaxation, w.qrPrevious.data(), w.hfn || w.haveEmissivity, h, w.emissivity,
-                                     static_cast<scalar>(stefanBoltzmann()), Ta, w.solidRes, w.relaxation,
-                                     mp.refValue().data(), mp.refGrad().data(), mp.valueFraction().data());
+        // qr from the fluid's radiation model (registered once it exists).
+        if (w.wantQr && !w.qr) {
+            w.qr = ctx.registry().scalarField("qr");
+            if (!w.qr)
+                io::refuse("externalTemperature", "patch " + ctx.patches()[static_cast<std::size_t>(w.patch)].name +
+                                                      ": externalTemperature: qr (no radiation model provides qr)");
+        }
+        foundationExternalWallKernel(
+            mp.size(), mp.start(), ctx.mesh().view(), impl_->kappaB.data(), T.boundary().data(), T.internal().data(),
+            w.Qfn || w.qfn, q0, w.qr ? w.qr->boundary().data() : nullptr, w.qrRelaxation, w.qrPrevious.data(),
+            w.hfn || w.haveEmissivity, h, w.emissivity, static_cast<scalar>(stefanBoltzmann()), Ta, w.solidRes,
+            w.relaxation, mp.refValue().data(), mp.refGrad().data(), mp.valueFraction().data());
+        // OpenFOAM writes the relaxed flux (qrPrevious) for a restart.
+        if (w.qr) {
+            const std::vector<scalar> v = w.qrPrevious.toHost();
+            std::ostringstream os;
+            os.precision(std::numeric_limits<scalar>::max_digits10);
+            bool same = !v.empty();
+            for (scalar x : v) same = same && x == v.front();
+            if (same) {
+                os << "uniform " << v.front();
+            } else {
+                os << "nonuniform List<scalar> " << v.size() << "(";
+                for (std::size_t k = 0; k < v.size(); ++k) os << (k ? " " : "") << v[k];
+                os << ")";
+            }
+            th.TdataMutable().patches[static_cast<std::size_t>(w.patch)].dict.setText("qrPrevious", os.str());
+        }
     }
 }
 

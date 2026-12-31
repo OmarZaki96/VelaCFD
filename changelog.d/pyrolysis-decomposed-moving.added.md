@@ -1,0 +1,1 @@
+- Decomposed fireFoam runs with a moving pyrolysis panel (`moveMesh true`, also with `qrHSource`), when each column of the panel's cells lies on one processor (split the panel region along the panel). A decomposition that cuts the columns is refused with a message that says how to split instead: OpenFOAM itself moves cut columns only in part.

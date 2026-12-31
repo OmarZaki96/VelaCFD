@@ -203,6 +203,11 @@ std::vector<scalar> cubeRootVolDelta(const PolyMesh& mesh, const MeshGeometry& g
             lo = std::min(lo, x);
             hi = std::max(hi, x);
         }
+        // (mesh.bounds() spans the whole decomposed mesh)
+        if (parallel::active()) {
+            lo = parallel::min(lo);
+            hi = parallel::max(hi);
+        }
         const scalar t = hi - lo;
         for (std::size_t c = 0; c < d.size(); ++c) d[c] = deltaCoeff * std::sqrt(geom.cellVolumes[c] / t);
     } else {
@@ -782,7 +787,28 @@ void LESEddyViscosity::finishNut(const fv::volScalarField& k, const Array<scalar
 
 Smagorinsky::Smagorinsky(const ModelContext& mc, const io::TurbulenceProperties& props)
     : LESEddyViscosity(mc, props, "Smagorinsky"), k_(mc.U.context(), "k", scalar(0), "calculated") {
+    hasK_ = true;
     Ck_ = coeff(props.coeffs, "Ck", Ck_);
+}
+
+void LESEddyViscosity::kNow(scalar* k) const {
+    const scalar* ki = findField("k")->internal().data();
+    parallel_for(nut_.context().nCells(), VELA_LAMBDA(label c) { k[c] = ki[c]; });
+}
+
+void LESEddyViscosity::deriveEpsilon(scalar* k, scalar* epsilon) {
+    kNow(k);
+    const scalar Ce = Ce_;
+    const scalar* d = delta_.data();
+    parallel_for(nut_.context().nCells(), VELA_LAMBDA(label c) { epsilon[c] = Ce * k[c] * std::sqrt(k[c]) / d[c]; });
+}
+
+void Smagorinsky::kNow(scalar* k) const {
+    const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
+    const scalar Ce = Ce_, Ck = Ck_;
+    const Tensor* g = gradU.internal().data();
+    const scalar* d = delta_.data();
+    parallel_for(k_.context().nCells(), VELA_LAMBDA(label c) { k[c] = smagorinskyK(g[c], d[c], Ce, Ck); });
 }
 
 void Smagorinsky::correctNut() {
@@ -838,8 +864,18 @@ void SmagorinskyZhang::correctNut() {
 
 WALE::WALE(const ModelContext& mc, const io::TurbulenceProperties& props)
     : LESEddyViscosity(mc, props, "WALE"), k_(mc.U.context(), "k", scalar(0), "calculated") {
+    hasK_ = true;
     Ck_ = coeff(props.coeffs, "Ck", Ck_);
     Cw_ = coeff(props.coeffs, "Cw", Cw_);
+}
+
+void WALE::kNow(scalar* k) const {
+    const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
+    const scalar Ck = Ck_, Cw = Cw_;
+    const scalar small = foundation_ && sizeof(scalar) == 8 ? std::numeric_limits<scalar>::epsilon() : detail::kSmall;
+    const Tensor* g = gradU.internal().data();
+    const scalar* d = delta_.data();
+    parallel_for(k_.context().nCells(), VELA_LAMBDA(label c) { k[c] = waleK(g[c], d[c], Ck, Cw, small); });
 }
 
 void WALE::correctNut() {
@@ -867,6 +903,7 @@ std::vector<io::FieldData> WALE::writeData() const { return {solvers::toFieldDat
 
 KEqn::KEqn(const ModelContext& mc, const io::TurbulenceProperties& props)
     : LESEddyViscosity(mc, props, "kEqn"), k_(readModelField(mc, "k", kData_)) {
+    hasK_ = true;
     mc.U.context().registry().add(k_);
     Ck_ = coeff(props.coeffs, "Ck", Ck_);
     bound(k_, kMin_);

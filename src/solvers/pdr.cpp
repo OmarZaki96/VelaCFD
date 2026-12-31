@@ -22,12 +22,14 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/io/case.hpp"
+#include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/incompressible.hpp"
+#include "vela/solvers/pimple_residual_control.hpp"
 
 namespace vela::solvers {
 
@@ -180,13 +182,12 @@ T* sideW(fv::VolField<T>& f, bool cells) {
 
 template <class T>
 std::unique_ptr<fv::VolField<T>> PDRSolver::readObstacleField(const std::string& name) {
-    // OpenFOAM reads them from the mesh's faces instance: constant/ when the
-    // mesh is there, else the time directory PDRMesh -overwrite wrote the
-    // mesh to (0 in the tutorial; still 0 on a restart from a later time,
-    // which has no obstacle fields).
+    // OpenFOAM reads them from the mesh's faces instance: constant/ or the
+    // time directory that holds the mesh (PDRMesh writes it to 0), also in a
+    // restart from a later time.
     log_ << "Reading field " << name << "\n\n";
-    const std::string dir =
-        io::meshInstanceName(case_.dir(), io::meshInstanceDir(case_.dir(), "", time_->timeName()));
+    const std::string t0 = time_->timeName(), root = case_.dataDir();
+    const std::string dir = io::meshInstanceName(root, io::meshInstanceDir(root, "", t0));
     const io::FieldData d = case_.readField(name, dir);
     return std::make_unique<fv::VolField<T>>(makeVolField<T>(*ctx_, d));
 }

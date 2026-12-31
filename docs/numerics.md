@@ -270,7 +270,10 @@ OpenFOAM v1912 unless noted:
 - `swirlInletVelocity`: `axialVelocity`, `radialVelocity` and
   `tangentialVelocity`, Function1s of the face's distance `r` from the
   axis through `origin` (not of time): `U = axial a + radial d/r +
-  tangential a x d/r`.
+  tangential a x d/r`. In Foundation cases (OpenFOAM 13, 14) the speeds are
+  constants, `omega` or `rpm` may replace `tangentialVelocity`, `origin` and
+  `axis` default to the patch centre and its inward normal, and without a
+  `value` entry the condition starts from its own values.
 - `atmBoundaryLayerInletVelocity`, `atmBoundaryLayerInletK`,
   `atmBoundaryLayerInletEpsilon`: inletOutlet conditions whose inlet value
   is the neutral atmospheric boundary layer (Hargreaves and Wright), with
@@ -363,7 +366,10 @@ OpenFOAM v1912 unless noted:
   sample. Values are interpolated linearly between the sample times around
   the current time and the last one is held after it. `setAverage` scales
   them to the area-weighted average stored after each sample list (or
-  offsets them when their average is zero); `offset` adds a Function1 of
+  offsets them when their average is zero); in Foundation cases `dataDir`,
+  `sample` (a directory below each time) and `fieldTable` (the file's name)
+  are read, and files in `vectorField/` or `scalarField/` are found;
+  `offset` adds a Function1 of
   time. As in v1912 the table is the one named after the field
   (`fieldTable` is not read). A local `coordinateSystem` is refused.
 - `turbulentDFSEMInlet` (synthetic eddies, Poletto et al.): the mean

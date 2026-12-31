@@ -1017,6 +1017,7 @@ struct SurfaceFilm::Impl {
     Array<scalar> Tw;
     std::vector<double> Ts;  // film T when the energy was last solved (cells, host)
     bool mappedT = false;    // Tf on the coupled patch is a mappedField (Primary::wallT)
+    std::vector<std::size_t> mappedTPatches;  // its patches (written back as mappedField)
     std::unique_ptr<linalg::LinearSolver> hsSolver;
     // Sources from the cloud (addSources), per coupled face, accumulated on
     // the primary faces until the film's next step.
@@ -1227,10 +1228,19 @@ struct SurfaceFilm::Impl {
         if (thermo) push(hsSpK, *hsSpF);
     }
     // transferPrimaryRegionThermoFields of the phase change: thermo:mu and
-    // the vapour mass fraction next to the wall.
+    // the vapour mass fraction at the wall.
     void transferPhaseChangeFields() {
         transfer(prim.thermo->mu(), *muP);
         transfer(prim.thermo->Y(vapId), *YvP);
+        // The mass fractions use the pushed conditions: the film cells take the
+        // wall value too (it differs from the cell's where the wall blows).
+        const FvMeshView m = view();
+        for (label pi : coupledP) {
+            const Patch& p = patch(pi);
+            if (p.size == 0) continue;
+            pushKernel(m, p.start, p.size, YvP->boundary().data() + (p.start - ctx->nInternalFaces()),
+                       YvP->internal().data(), YvP->boundary().data());
+        }
     }
     void resetSources() {
         std::fill(rhoSpH.begin(), rhoSpH.end(), 0.0);
@@ -2737,6 +2747,7 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
     im.USolver = linalg::makeSolver(fv::solverControls(io::solverDict(sol, "Uf")));
     if (im.thermo) {
         im.Tdata = im.rc->readField("Tf", startTime);
+        std::vector<std::size_t> mappedTPatches;
         for (std::size_t i = 0; i < im.Tdata.patches.size(); ++i) {
             io::PatchFieldData& pd = im.Tdata.patches[i];
             if (pd.type != "mappedField" || !im.isCoupled(static_cast<label>(i))) continue;
@@ -2754,6 +2765,7 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
             if (d.getOrDefault<bool>("setAverage", false)) io::refuse("Tf", w + "setAverage true is not supported");
             for (const io::Entry* e : d.entries()) e->markUsed();
             pd.type = "fixedValue";
+            mappedTPatches.push_back(i);
             im.mappedT = true;
         }
         // inletOutlet (on the film's phi) for T is, as any mixed condition,
@@ -2768,6 +2780,7 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
                                      " (fixedValue, zeroGradient, inletOutlet and, on the wall, a mappedField of "
                                      "the pyrolysis region's T are supported for the film temperature)");
         im.T = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, im.Tdata));
+        im.mappedTPatches = mappedTPatches;
         // hs: fixedValue where Tf fixes its value, Tf's type elsewhere.
         io::FieldData hd = im.Tdata;
         hd.name = "hf";
@@ -3027,32 +3040,25 @@ SurfaceFilm::WallData SurfaceFilm::wallData() const {
 
 std::vector<double> SurfaceFilm::primaryPatchAlpha() const {
     const Impl& im = *impl_;
-    const Patch& cp = im.patch(im.coupled);
-    const Patch& pp = im.pctx.patches()[static_cast<std::size_t>(im.primPatch)];
     const std::vector<scalar> ab = im.alpha->boundary().toHost();
-    const std::vector<label> pf = im.primFace.toHost();
-    std::vector<double> out(static_cast<std::size_t>(pp.size), 0.0);
-    for (label k = 0; k < cp.size; ++k)
-        out[static_cast<std::size_t>(pf[static_cast<std::size_t>(k)] - pp.start)] =
-            ab[static_cast<std::size_t>(cp.start + k - im.ctx->nInternalFaces())];
-    return out;
+    std::vector<double> ak(im.cFace.size());
+    for (std::size_t k = 0; k < ak.size(); ++k)
+        ak[k] = ab[static_cast<std::size_t>(im.cFace[k] - im.ctx->nInternalFaces())];
+    return im.link.primFromFilm(ak, 0.0);
 }
 
 std::vector<double> SurfaceFilm::primaryPatchUs() const {
     const Impl& im = *impl_;
-    const Patch& cp = im.patch(im.coupled);
-    const Patch& pp = im.pctx.patches()[static_cast<std::size_t>(im.primPatch)];
     const std::vector<Vec3> u = im.U->internal().toHost();
-    const std::vector<label> pf = im.primFace.toHost();
-    const std::vector<label>& own = im.hOwner;
     const scalar s2 = static_cast<scalar>(std::sqrt(2.0));
-    std::vector<double> out(3 * static_cast<std::size_t>(pp.size), 0.0);
-    for (label k = 0; k < cp.size; ++k) {
-        const Vec3 us = s2 * u[static_cast<std::size_t>(own[static_cast<std::size_t>(cp.start + k)])];
-        const std::size_t j = static_cast<std::size_t>(pf[static_cast<std::size_t>(k)] - pp.start);
-        out[3 * j] = us.x;
-        out[3 * j + 1] = us.y;
-        out[3 * j + 2] = us.z;
+    std::vector<Vec3> uk(im.cFace.size());
+    for (std::size_t k = 0; k < uk.size(); ++k)
+        uk[k] = s2 * u[static_cast<std::size_t>(im.hOwner[static_cast<std::size_t>(im.cFace[k])])];
+    std::vector<double> out;
+    for (const Vec3& us : im.link.primFromFilm(uk, Vec3{0, 0, 0})) {
+        out.push_back(us.x);
+        out.push_back(us.y);
+        out.push_back(us.z);
     }
     return out;
 }
@@ -3452,6 +3458,9 @@ void SurfaceFilm::write(double time, long long timeIndex, double deltaT) {
     io::FieldData Td, Cpd, kd;
     if (im.thermo) {
         Td = toFieldData(*im.T, im.Tdata);
+        // The wall's mappedField is written back as such (a fixedValue would
+        // freeze the wall temperature of a restart).
+        for (std::size_t i : im.mappedTPatches) Td.patches[i].type = "mappedField";
         io::DimensionSet cpDims = dimensions(0, 2, -2), kDims = dimensions(1, 1, -3);
         cpDims.exponents[3] = -1;
         kDims.exponents[3] = -1;

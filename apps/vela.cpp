@@ -778,6 +778,30 @@ bool foundationLegacyCase(const std::string& caseDir, const io::ControlDict& c) 
     return s.substr(open, close - open).find("version") == std::string::npos;
 }
 
+// The start time (of the case, or of processor0 in a decomposed one) has the
+// field. A restarted case need not keep its 0 directory.
+bool startTimeHasField(const std::string& caseDir, const std::string& field) {
+    io::ControlDict c;
+    try {
+        c = io::readControlDict(caseDir);
+    } catch (const std::exception&) {
+        return std::filesystem::exists(caseDir + "/0/" + field);
+    }
+    for (const std::string& root : {caseDir, caseDir + "/processor0"}) {
+        if (!std::filesystem::exists(root)) continue;
+        const auto times = io::listTimes(root);
+        if (times.empty()) continue;
+        const io::TimeDir* t = &times.front();
+        if (c.startFrom == "latestTime") t = &times.back();
+        if (c.startFrom == "startTime")
+            for (const auto& x : times)
+                if (std::abs(x.value - c.startTime) < std::abs(t->value - c.startTime)) t = &x;
+        const std::string path = root + "/" + t->name + "/" + field;
+        if (std::filesystem::exists(path) || std::filesystem::exists(path + ".gz")) return true;
+    }
+    return false;
+}
+
 std::string foundationApplication(const std::string& caseDir, const std::string& module) {
     bool steady = false;
     try {
@@ -874,9 +898,9 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
         } catch (const std::exception&) {
         }
         // The single-step combustion models (infinitelyFastChemistry, ...)
-        // with buoyancy (0/p_rgh, OpenFOAM 13's buoyancy::New rule) and
+        // with buoyancy (p_rgh at the start time, OpenFOAM 13's buoyancy::New rule) and
         // hePsiThermo: fireFoam's solver (FireSolver, in its Foundation form).
-        if (type == "hePsiThermo" && !steady && fs::exists(caseDir + "/0/p_rgh")) {
+        if (type == "hePsiThermo" && !steady && startTimeHasField(caseDir, "p_rgh")) {
             try {
                 const std::string f = io::combustionPropertiesFile(caseDir + "/constant");
                 const io::Dictionary cp =
@@ -886,7 +910,10 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
             } catch (const std::exception&) {
             }
         }
-        if (type != "heRhoThermo" || steady) return "reactingFoam";
+        // Any other combustion with p_rgh and hePsiThermo: OpenFOAM 13 runs
+        // the same buoyant equations whatever the thermo.
+        const bool pRgh = type == "hePsiThermo" && hasG && startTimeHasField(caseDir, "p_rgh");
+        if (steady || (type != "heRhoThermo" && !pRgh)) return "reactingFoam";
         return hasG ? "rhoReactingBuoyantFoam" : "rhoReactingFoam";
     }
     if (module == "XiFluid") {
