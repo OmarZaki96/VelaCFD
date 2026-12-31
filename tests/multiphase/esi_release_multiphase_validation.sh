@@ -27,6 +27,11 @@
 # Case condensatingVessel2212: interCondensatingEvaporatingFoam, 5 steps of
 #   1e-5, OpenFOAM v2212. The solver has its v2412 form since v2006. U,
 #   alpha.liquid and T to 1e-9. Control: a v1912 banner must FAIL (0.1 off).
+# Case depthCharge2212: compressibleInterFoam laminar depthCharge2D, 3 steps
+#   of 1e-5, OpenFOAM v2212. From v2012 the temperature equation drops the
+#   contErr/rho p term. U, T and p_rgh to 1e-9 (OpenFOAM's own 1e-12 mesh
+#   nudge moves them by 3e-13). Control: a v2006 banner must FAIL (U 5e-2
+#   off; a v2006 run matches v2006's own OpenFOAM to 1e-13).
 # Case alpha0: the damBreakCN2212 case under Euler with nAlphaSubCycles 2,
 #   2 steps: from v2012 (subCycleField keeps the old-old level) OpenFOAM
 #   writes alpha.water_0; v2006 does not (checked by running both).
@@ -109,6 +114,7 @@ check reactingBubbleColumn2106 reactingBubbleColumn2106 0.025 1e-4 v2012 T.air T
 check bubbleColumn2406 bubbleColumn2406 0.025 1e-5 v2412 T.air T.water
 check damBreakCN2212 damBreakCN2212 0.005 1e-9 v2106 U alpha.water p_rgh
 check condensatingVessel2212 condensatingVessel2212 5e-05 1e-9 v1912 U alpha.liquid T
+check depthCharge2212 depthCharge2212 3e-05 1e-9 v2006 U T p_rgh
 
 alpha0() { # dir banner -> 0 if alpha.water_0 was written
     unpack damBreakCN2212 "$1"
