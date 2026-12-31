@@ -236,6 +236,10 @@ uninterrupted one)
 - A cloud in a decomposed run whose cyclicAMI patches are split between
   processors silently loses the parcels that reach the AMI. Keep the AMI
   patches on one processor.
+- On OpenFOAM 13 and 14 cases, snappyHexMesh, collapseEdges and
+  `checkMesh -meshQuality` use `minVol` as given, while OpenFOAM scales it by
+  the cube of the mesh's smallest bounding-box span, so snapping and layer
+  moves can give a different mesh.
 - OpenFOAM 13 and 14 cases with an MRF zone and `meanVelocityForce`, split
   across processors and then restarted, are off (2% in a hydrogen flame, up
   to 72% of the pressure range in an incompressible channel). Serial runs,
