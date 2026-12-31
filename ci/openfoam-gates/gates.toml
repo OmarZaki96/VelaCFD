@@ -4412,6 +4412,8 @@ title = "surfaceFieldValue of fluxes (phi, alphaPhi0.water) and fields on a cycl
 shard = "solvers-2"
 script = "tests/functionObjects/coupled_patch_surface_value_validation.sh"
 estimate = 2
+
+[[gate]]
 name = "utilityFieldForms"
 title = "field files mesh utilities write back (renumberMesh): mixed evaluated again on reading (live v1912, stored v2412), v2412 atmBoundaryLayer inlets generic without atmosphericModels, with must-fail controls"
 shard = "heat-b"
