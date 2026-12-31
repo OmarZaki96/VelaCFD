@@ -510,7 +510,9 @@ std::string listText(const std::vector<double>& v) {
 }
 }  // namespace
 
-std::vector<std::pair<std::string, std::string>> JumpCyclicPatchField::stateEntries() const {
+// OpenFOAM 13/14 fanPressureJump and OpenFOAM v2412 with relax: the owner's
+// written state (jump, and jump0 with relax), which a restart reads back.
+std::vector<std::pair<std::string, std::string>> JumpCyclicPatchField::relaxOrFanState() const {
     if (owner_ && kind_ == Kind::fanPressureJump) {
         const std::vector<scalar> j = deviceRange(jump_.data(), nFaces_);
         return {{"jump", listText(std::vector<double>(j.begin(), j.end()))}};
@@ -667,6 +669,7 @@ bool writesOwnJump(JumpCyclicPatchField::Kind k, bool ami) {
 }  // namespace
 
 std::vector<std::pair<std::string, std::string>> JumpCyclicPatchField::stateEntries() const {
+    if (owner_ && (kind_ == Kind::fanPressureJump || relax_ > 0)) return relaxOrFanState();
     if (!owner_ || !writesOwnJump(kind_, ami_) || size_ == 0) return {};
     const std::vector<scalar> j = jump_.toHost();
     if (j.size() != static_cast<std::size_t>(size_)) return {};

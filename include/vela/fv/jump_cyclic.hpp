@@ -85,7 +85,8 @@ public:
     bool ami() const { return ami_; }
     // The written jump (OpenFOAM's fixedJump::write): the owner writes its
     // current jump, the other side none (fixedJump, uniformJump, fan,
-    // porousBafflePressure on cyclics).
+    // porousBafflePressure on cyclics; OpenFOAM 13/14 fanPressureJump; with
+    // v2412's relax also jump0).
     std::vector<std::pair<std::string, std::string>> stateEntries() const override;
     std::vector<std::string> droppedEntries() const override;
     // Each side's ghosts take their own jump (AMI pairs, prghCyclicPressure).
@@ -100,11 +101,9 @@ private:
     // density for a mass flux).
     std::vector<double> faceVelocity(const PatchUpdateArgs& args, bool& massFlux) const;
     void setJump(const std::vector<double>& j, bool clamp = true);
-public:
-    // OpenFOAM v2412 with relax: the owner writes its jump and jump0, which
-    // a restart reads back.
-    std::vector<std::pair<std::string, std::string>> stateEntries() const override;
-private:
+    // OpenFOAM 13/14 fanPressureJump and v2412 with relax: the owner writes
+    // its jump (and jump0 with relax), which a restart reads back.
+    std::vector<std::pair<std::string, std::string>> relaxOrFanState() const;
     // OpenFOAM v2412 relax (false without one): clamps and relaxes j.
     bool relaxJump(std::vector<double>& j);
     void updateV2412Fan(const PatchUpdateArgs& args);
