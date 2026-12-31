@@ -176,7 +176,12 @@ PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry&
         if (!extras) throw std::logic_error("PointInterpolation: a decomposed run needs the boundary-file entries");
         pps = parallel::processorPatches(mesh, *extras);
         // processorCyclic copies are images, added by addSeparated below.
-        shared_ = std::make_unique<parallel::SharedPoints>(mesh, pps, parallel::SharedPoints::Cyclics::skip);
+        // OpenFOAM 13/14 clouds: only baffles whose halves coincide are
+        // supported across processors; their points are joined like
+        // processor points (others are refused there).
+        shared_ = std::make_unique<parallel::SharedPoints>(
+            mesh, pps,
+            io::foundationLibraries() ? parallel::SharedPoints::Cyclics::refuse : parallel::SharedPoints::Cyclics::skip);
     }
     nPoints_ = mesh.nPoints();
     nCells_ = mesh.nCells;
@@ -246,7 +251,7 @@ PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry&
     // reduced over the processors): the cyclic sums run on the point values
     // after the processor sums, as volPointInterpolation does, instead of
     // being folded into the weights.
-    separatedRuntime_ = parallel::active() && parallel::any(anyCycPair || anyProcCyclic);
+    separatedRuntime_ = parallel::active() && parallel::any(anyCycPair || (anyProcCyclic && !io::foundationLibraries()));
     if (separatedRuntime_) {
         if (io::foundationLibraries())
             io::refuse("parallel", "cellPoint interpolation in a cloud across cyclic patches of a decomposed "
