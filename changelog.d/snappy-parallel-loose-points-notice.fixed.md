@@ -1,1 +1,0 @@
-- `snappyHexMesh -parallel` now prints its notice when the balancing merges the copies of a hanging point where processors met only along an edge (OpenFOAM keeps such copies apart, so the mesh has a few points fewer). Before, the notice was dropped and the run looked identical to OpenFOAM's.

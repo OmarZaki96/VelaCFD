@@ -1,1 +1,0 @@
-- A field with an `overset` patch is solved as an asymmetric matrix, as OpenFOAM's overset solve makes it, so `DILU`, `PBiCG` and `PBiCGStab` are accepted for its pressure and `pcorr`. Fields without an overset patch on an overset mesh, such as `cellDisplacement`, keep their own matrix kind.

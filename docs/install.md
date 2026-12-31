@@ -13,11 +13,185 @@ of them give the same `vela` as a build from source (see the
 > Please report problems on the
 > [issue tracker](https://github.com/OmarZaki96/VelaCFD/issues).
 
+## Known issues in 0.12.1
+
+These were found after the 0.12.1 fixes were closed. Each gives a wrong
+result without a warning, unless it says it stops. None of them is new in
+0.12.x: earlier releases have them too. The fixes are written, checked
+against OpenFOAM and held for 0.13.
+
+**Most likely to matter**
+
+- Cases from OpenFOAM versions between the ones VelaCFD follows run with a
+  neighbour's rules and no notice: OpenFOAM 11 and 12 use OpenFOAM 13's,
+  v2306 to v2406 use v2412's, and v2006 to v2212 (and cases with no version
+  banner) use v1912's. v2006 to v2212 cases can be far off where those
+  releases already follow v2412 (the scalarTransport function object, 100%;
+  rhoPimpleFoam angledDuct, k 12x). Workaround for v2006 to v2212:
+  `VELA_OPENFOAM_DIALECT=v2412`.
+- OpenFOAM 13/14 `coneInjection` in a steady or local-time-step cloud
+  injects no parcels (coal flame H2O up to 8% off).
+- An OpenFOAM 14 case that still has only OpenFOAM 13's
+  `combustionProperties` reacts in VelaCFD but not in OpenFOAM 14 (H2O up to
+  20% off).
+- `matchedFlowRateOutletVelocity` without a `value` entry starts from the
+  wrong flow (pressure up to 50% off in the first step). OpenFOAM 13/14
+  `swirlInletVelocity` without `value` starts from zero velocity, and
+  OpenFOAM 14 `pressureInletOutletVelocity` without `value` from the full
+  cell velocity. Workaround: give these patches a `value` entry.
+- MRF zones on a moving or refining mesh in OpenFOAM 13/14
+  incompressibleFluid, fluid and incompressibleVoF: the mesh-motion flux
+  correction leaves MRF out (U 10-70% off). OpenFOAM 13/14
+  incompressibleFluid refinement splitting cyclic faces with MRF: 22%.
+- v2412 and v2606 fires over a pyrolysis panel: the panel's fuel gas does
+  not enter the flame.
+- OpenFOAM 13/14 probes and sample points that lie just past a cell face
+  (under 1e-12 m), and line sets within about 1e-9 of a face, can read the
+  neighbouring cell (up to 21% in U). Workaround: move the point off the face,
+  or use `cellPoint`.
+- OpenFOAM 13/14 `totalPressureIncompressible`/`Compressible` (or `pressure`
+  with `calcTotal yes`) writes the static pressure. OpenFOAM 14 `flowType`
+  uses OpenFOAM 13's formula. OpenFOAM 13/14 `ddt(p)` is zero at its first
+  write.
+
+**Restarts** (a run continued from a written time differs from an
+uninterrupted one)
+
+- Multi-region cases with `backward` in fluid regions ignore `<field>_0` on
+  the first step (OpenFOAM 13 coolingCylinder2D U 14%). OpenFOAM 13/14
+  decomposed backward restarts take an Euler first step.
+- Compressible and buoyant `backward` restarts: a second restart ignores
+  `T_0` (p 14% off in a flame); rhoReactingFoam and rhoReactingBuoyantFoam
+  ignore `<specie>_0`; rhoPimpleFoam Crank-Nicolson on a moving mesh does not
+  read its pcorr state (2e-6).
+- OpenFOAM 13/14 fluid cases with mesh motion or the refiner and `dpdt`:
+  the restart starts from the written dp/dt, OpenFOAM from zero. Workaround:
+  delete `dpdt` from the restart time.
+- OpenFOAM 13/14 refiner or meshToMesh changer: after a mesh change the
+  written `beginTime` is the change time, so a restart writes at shifted
+  times. Workaround: set `beginTime` to the run's start time.
+- OpenFOAM 13/14 VoF restarted on a moving mesh with moving walls
+  (floatingObject, 1e-6); v2412 overset restarts with turbulence (2.5e-4) or
+  a floating body (1e-5); OpenFOAM 13/14 restarts from a time with moved
+  points build `zonesGenerator` zones on the original points (kivaTest phi
+  5e-2).
+- Cloud restarts in v1912/v2412/v2606 cases take an injection's
+  `volumeTotal` from the saved properties (1e-6, or the full ratio if the
+  injection was edited). OpenFOAM 13/14 cloud mass totals and wall Qdot are
+  wrong after a restart.
+- Restarts from written results recompute `fixedFluxPressure` boundary
+  values from the written gradient (1e-7 at 6-digit precision); contact-angle
+  walls with the `limit` gradient near a meniscus (1e-5 alpha).
+- Restarts of wall fires with coupled wall temperatures (wrong first-step
+  gradients), v1912 P1 with `qr` walls (G up to 38%), solarLoad (qr starts at
+  zero), and OpenFOAM 13/14 fires restarted from a time with `p_rgh` but no
+  `0/p_rgh` (run without buoyancy; keep `0/p_rgh`).
+- v2412 icoReactingMultiphaseInterFoam with file species boundary values
+  that differ from the evaluated ones (1.5e-2 vapour fraction).
+- Running a case again from the same start time leaves the old probe files
+  and writes the new ones as `p_0`, `U_0`. Delete `postProcessing` first.
+
+**Decomposed runs**
+
+- `vela decomposePar -time <t>` on a moved mesh gives each processor the
+  starting mesh. Workaround: set `startTime` to t first.
+- v1912 `vela decomposePar` flips the sign of non-oriented surface fields
+  (such as `Uf`) on processor faces.
+- `vela reconstructPar` drops OpenFOAM 13/14 `collisionRecords`.
+- Adaptive refinement with `backward` or Crank-Nicolson in v2412/v2606
+  pimpleFoam drifts after cells next to a processor boundary are coarsened
+  (p 3e-2). With a RAS model about 1e-4 remains even then (no fix yet).
+- 2-D LES split along its empty direction (nut up to 41%).
+- v2412 line-set samples on a processor face are written once, not twice.
+
+**Moving and refining meshes**
+
+- OpenFOAM 13/14 moving or refining meshes with `nOuterCorrectors 1` and
+  different `U`/`UFinal` (or `h`/`hFinal`) settings (5e-3). Workaround: same
+  settings, or two outer correctors.
+- Adaptive refinement with `meanVelocityForce` restarts its pressure
+  gradient at each mesh change; OpenFOAM 13 refiner with backward or
+  Crank-Nicolson maps new faces plainly (U 1e-3 to 2e-2).
+- v2606 cyclicAMI `cacheSize`: VelaCFD computes the weights every step and
+  matches v2606 with the cache off.
+
+**Reacting flow and fires**
+
+- OpenFOAM 13/14 local time stepping ignores `minDeltaT`; OpenFOAM 14
+  reversible reactions with very small equilibrium constants and seulex at
+  loose tolerances follow OpenFOAM 13 (species up to 0.2%, DLR_A_LTS H
+  9e-3); OpenFOAM 14 chemistry limited to a cellZone runs everywhere.
+- OpenFOAM 13/14 coal with `devolatilisationModel none` never burns its char;
+  coal rates use the ESI gas constant (5e-6 per step).
+- `subModels { radiation on; }` is ignored for one-phase reacting and spray
+  clouds. OpenFOAM 13/14 parcels at the fuel's critical temperature heat
+  differently (aachenBomb gas 4e-3).
+- OpenFOAM 14 `transonic yes`: a supersonic inlet passes a flux OpenFOAM 14
+  leaves out (0.1%).
+
+**Heat transfer, radiation and multiphase**
+
+- P1 `MarshakRadiationFixedTemperature` on non-orthogonal meshes starts from
+  `value`, not 4 sigma Trad^4 (first G up to 50% off). Workaround: set
+  `value` to that.
+- Non-orthogonal meshes with `fixedFluxPressure`: other pressure patches are
+  refreshed before the solve (3e-6, 4e-4 with `waveTransmissive`). Buoyant
+  cases with symmetry, slip or wedge patches set `p_rgh` from `p` with face
+  values (1e-4).
+- OpenFOAM 13/14 foamMultiRun with steady fluids and a transient (Euler)
+  solid solves the solid as steady (26%).
+- v2412/v2606 fireFoam pyrolysis panels with `moveMesh true` (panel T 0.7%);
+  restarts of film-covered panels (4e-6, and the film's wall temperature is
+  written as fixedValue).
+- chtMultiRegionSimpleFoam (all ESI versions) and v2606 buoyantSimpleFoam
+  ignore a fluid's `rhoMin`/`rhoMax`.
+- v2606: `variableHeatTransfer` uses nut (1e-4);
+  chtMultiRegionTwoPhaseEulerFoam leaves the relative velocity out of the
+  Courant number; `speciesSorption` writes its field as `absorbedMass<specie>`, and
+  `allowDesorption no` (written `no` rather than `false`) is reported unread; Lee mass
+  transfer with a negative coefficient (0.1 K); with `solvePrimaryRegion
+  false` a `velocityFilmShell` film never evolves.
+- v1912/v2412 icoReactingMultiphaseInterFoam with evaporation drifts up to
+  1e-4 K per step; OpenFOAM 13/14 multiphaseEuler stationary phases keep
+  pre-clip fractions on symmetry, wedge and inletOutlet patches (2.6e-4).
+
+**Schemes, boundary conditions and output**
+
+- v2606/OpenFOAM 14 `cubic` on graded meshes and v2606 `limitedCubic(V)`
+  (up to 1%); v2606 moving meshes with cached `iterativeGauss` gradients
+  (4e-4).
+- `flowRateOutletVelocity` and OpenFOAM 13/14 `swirlFlowRateInletVelocity`
+  with `massFlowRate` and no `value` use `rhoOutlet`/`rhoInlet`.
+  v2412/v2606 `uniformFixedGradient` without `value` (6e-5).
+- snappyHexMesh v2412 with an inside-out part in a refinement surface, and
+  OpenFOAM 14 blockMesh projected edges, give slightly different meshes.
+- v1912 `fieldMinMax` rows are in a different order, and line sets that
+  leave and re-enter the mesh get extra rows.
+- OpenFOAM 13/14 cases run without an OpenFOAM install skip about 60
+  `#includeFunc` functions (with a notice).
+
+**Stops** (not wrong results)
+
+- v2412 area films (`velocityFilmShell`) restarted with `backward`;
+  `vela reconstructPar` of finite-area edge fields (use OpenFOAM's).
+- OpenFOAM 13/14 `swirlInletVelocity` with `omega`/`rpm`: give
+  `tangentialVelocity`, `origin` and `axis`.
+- OpenFOAM 13/14 multi-region cases that are steady in every region and
+  have intersection-mapped walls crash at the start.
+- `vela decomposePar` with mapped patches with non-uniform offsets, and
+  `vela reconstructPar` of OpenFOAM 13/14 refiner runs (use OpenFOAM's).
+- Decomposed `manualInjection` in a steady cloud; decomposed steady cloud
+  restarts (run `reconstructPar` first); cloud restarts from parcel files
+  with subnormal numbers; PDRFoam restarts with the mesh in an earlier time;
+  decomposed backward restarts with `flowRateInletVelocity massFlowRate`
+  can hang when some processors have no inlet faces.
+
 ## Known issues in 0.12.0
 
+0.12.1 fixes the issues in this section. Any that remain are repeated above.
+
 The 0.12.0 release has no Windows zip: it failed to build (a path type that
-only Windows rejects). 0.12.1 has one; until then use 0.11.0's zip or the
-Linux packages.
+only Windows rejects). Use 0.12.1's.
 
 Each of these gives a wrong result without a warning, unless it says
 otherwise. All but the last group are also in 0.11.0 and earlier. The fixes

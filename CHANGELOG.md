@@ -7,6 +7,356 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-31
+
+### Highlights
+
+- **The 0.12.0 known issues are fixed.** These ran without a warning and
+  gave a different answer from the OpenFOAM version they are written for.
+  Rerun them with 0.12.1:
+  - A run that blows up now stops, as OpenFOAM does, instead of writing NaN
+    fields. So does chemistry that diverges.
+  - v2412/v2606 compressible and reacting solvers with MRF zones include the
+    frame's pressure work in the energy equation (100 K in a fan case).
+  - fireFoam walls with `externalWallHeatFluxTemperature` outside a
+    pyrolysis region now heat up.
+  - `select <name>;` in fvSchemes/fvSolution, `writeObjects` of vector
+    fields, and decomposed expression functions (`sum`, `average`, ...).
+  - Restarts: `fixedFluxPressure` walls, backward restarts from files
+    without old levels, MRF face momentum, Crank-Nicolson on moving meshes,
+    contact angles, fan jumps, transient solid displacement and many
+    OpenFOAM 13/14 restarts.
+  - Adaptive refinement with `backward` or Crank-Nicolson keeps both old
+    levels, also of the turbulence fields.
+  - OpenFOAM 13/14 relaxation factors, turbulence coefficients,
+    `laplacianSchemes` names, fires, EDC and solid temperature constraints.
+- **Crash fixed:** OpenFOAM 13/14 clouds with the radiation fvModel crashed
+  at the first step. This came in during the 0.12.1 work and was never
+  released.
+- **Windows:** 0.12.0 had no Windows zip; 0.12.1 has one again.
+- **Known issues:** more silent differences were found while 0.12.1 was
+  being tested. None is new in 0.12.x. They are listed, with workarounds,
+  in [docs/install.md](docs/install.md#known-issues-in-0121), and the fixes
+  go into 0.13.
+
+### Added
+
+- `externalWallHeatFluxTemperature` with `qr` now runs in single-region OpenFOAM v2412/v2606 cases (buoyantSimpleFoam, buoyantPimpleFoam with P1 or fvDOM radiation). Before, Vela refused it outside multi-region cases. `qrRelaxation` and the written `qrPrevious` are followed, so restarts match too.
+- OpenFOAM 13/14 fvModels and fvConstraints accept the earlier type names that OpenFOAM still accepts, such as `fixedTemperatureConstraint`, `fixedValueConstraint`, `explicitPorositySource`, `actuationDiskSource`, `rotorDiskSource` and `solidificationMeltingSource`.
+
+### Fixed
+
+- Adaptive refinement (`dynamicRefineFvMesh`) with a `backward` `ddt(U)`: the time step that changes the mesh now keeps both old levels of the velocity, as OpenFOAM does. It used to have only one and ran that step as the first step of a restart, so the velocity was a few percent off and different cells were refined afterwards. In decomposed runs the old level now also keeps its own values on the processor boundaries.
+- Adaptive refinement with a backward ddt now keeps the old levels of the turbulence fields (k, epsilon, ...) too when the mesh changes: they ran a first-order step there (k about 4% off).
+- When k, epsilon, omega or nuTilda goes negative and is clipped, faces of inletOutlet-type patches (inletOutlet, turbulentIntensityKineticEnergyInlet, turbulentMixingLengthDissipationRateInlet, ...) that were inflow at their last update now keep their inflow value, as in OpenFOAM v1912 and v2412. Vela clipped them too, which could change the turbulent viscosity on the inlet by several times on poor-quality meshes (TJunction on a jittered mesh with faceLimited gradients: k 18% off after three steps). OpenFOAM 13 and 14 cases are unchanged.
+- v1912/v2412 dialects: when k, epsilon, omega or nuTilda is clipped (`bounding ...`), wedge, symmetry, symmetryPlane and partialSlip patch values are now taken again from the clipped cells, as OpenFOAM's assignment to those patches does. Vela kept the clipped old values, which moved later iterations (epsilon 5% off in one cell next to a wedge on an axisymmetric pitzDaily with cellLimited leastSquares gradients).
+- `buoyantKEpsilon` reads `constant/g` in every solver, as in OpenFOAM v1912 to v2606. In solvers without a buoyancy term, such as `rhoPimpleFoam` and `reactingFoam`, its buoyancy production was silently zero.
+- Radiation in buoyant reacting cases (OpenFOAM 13 and 14 `multicomponentFluid`) and in reactingParcelFoam
+  takes the flame's heat release into the emission (`EhrrCoeff`), as OpenFOAM does. It was left out, which
+  put the incident radiation of a small methane fire with `EhrrCoeff 0.2` 24% off.
+- OpenFOAM 13 and 14 reacting cases with gravity use the heat capacity of the last thermodynamic update at
+  heated walls, as OpenFOAM does, and not that of the species just solved.
+- A run whose chemistry integration diverges in a cell now stops with an
+  error, as OpenFOAM does. It continued with wrong results before: species
+  lost, the temperature at its upper limit.
+- Clouds in OpenFOAM v2412 and later cases now read three settings that were
+  ignored before (an "unread keyword" notice only): `UrMax` of
+  `standardWallInteraction` and `localInteraction` (a parcel rebounding on a
+  moving wall slower than it is removed), `cumulative` of the `general` size
+  distribution, and `RanzMarshall`'s `a`, `b`, `m`, `n` (Nu = a + b Re^m Pr^n;
+  the coal tutorial's parcel temperatures were 7% off with other values).
+- OpenFOAM 13/14 multicomponentFluid cases with clouds and the radiation fvModel (simplifiedSiwek, for example) no longer crash at the first time step.
+- `codedFixedValue` and `codedMixed` now run their code when OpenFOAM does. OpenFOAM keeps the code in a condition of its own, so each step's momentum equation uses the values the code set at the end of the step before. Vela ran the code again for the new time, so a time-dependent coded inlet gave results up to 0.5% different from OpenFOAM's from the second step on.
+- Coded function objects can read face fields on patches with `phi.boundaryField()[patchi]`, and their `Info` output is printed with the case's `writePrecision`, as in OpenFOAM.
+- `decomposePar` in a v2412 case with a `codedFixedValue` or `codedMixed` condition no longer stops when OpenFOAM has not compiled the code in `dynamicCode/` first. It copies the condition and the solver compiles the code, as for a serial run.
+- Combustion models read their coefficients from `combustionProperties` itself
+  when there is no `<model>Coeffs` dictionary (they were ignored).
+- Compressible solvers (`rhoPimpleFoam` and its family) with `CrankNicolson` on a moving mesh now write and read the face momentum's restart state, `rhoUf_0` and `ddtCorrDdt0(rhoUf)`, as OpenFOAM v1912 and v2412 do. A restart, from Vela's output or from OpenFOAM's, used to start that state afresh and departed silently from OpenFOAM's restart (U 1.2e-2 on a rotating AMI mixer); it now matches to 1e-10. Affected 0.7.0 to 0.12.0. `VELA_CN_RHOUF_RESTART=0` restores the old behaviour.
+- OpenFOAM 13 `fluid` and `incompressibleVoF` with MRF zones restart from the written face momentum (`rhoUf`/`Uf`) and write it, as OpenFOAM 13 does: a restart was silently off by up to 3.5% in U.
+- OpenFOAM 13 `fluid` on a moving mesh: the first step after a restart leaves the mesh flux out of `fvc::div(fvc::absolute(phi))`, as OpenFOAM 13 does (it was 2e-7 off).
+- Contact angles with `limit alpha` (v1912, v2412 and OpenFOAM 13/14 VoF): a restart no longer clips the face values the condition is read with. OpenFOAM leaves them unclipped until the next evaluation, so the first restarted step was 1e-4 off without a warning.
+- interFoam-family solvers with adaptive refinement keep a contact-angle wall's mapped gradient after each refinement, as OpenFOAM does. The solver rebuilt on the refined mesh recomputed it, so velocities near the contact line were up to 1e-2 off after one step with no warning (v1912 and v2412 cases).
+- Contact-angle walls (`alphaContactAngle`, `constantAlphaContactAngle`, OpenFOAM 13/14 `contactAngle`) now take their snGrad from the stored gradient, as OpenFOAM's fixed-gradient condition does. With `limit alpha`, where the clip acts, the gradient VelaCFD wrote at the contact line was about a third too small, so a run restarted from VelaCFD's own files drifted from OpenFOAM's (2e-4 in capillaryRise) without a warning.
+- Adaptive refinement (dynamicRefineFvMesh) with a CrankNicolson ddt now matches OpenFOAM: the step that refined the mesh ran as an Euler step (velocity about 40% off), and a run restarted at a time whose first step refines lost the restart's old levels. Restarting from a refined mesh with fieldAverage also no longer stops at the next refinement.
+- Decomposed runs of v1912, OpenFOAM 13 and 14 cases: after a turbulence field
+  is bounded, the processor boundaries keep the values from before (clipped)
+  until the field's next evaluation, as in those versions, also across a
+  restart. v2412 evaluates them at once.
+- A decomposed restart of an OpenFOAM 13/14 case with moving non-conformal couples stitched the couples at `constant/polyMesh`'s points instead of the restart time's, so with `correctPhi no` the first restarted step started from wrongly mapped couple fluxes (velocity about 6e-5 off OpenFOAM's restart, 2e-3 with one outer corrector). The couples are now stitched at the start time's points, and the restart equals OpenFOAM 14's decomposed restart to round-off.
+- OpenFOAM 13 and 14 cases with `meanVelocityForce` on several processors:
+  the turbulence model, the kinetic energy and the pressure equation's
+  time-derivative correction took updated velocities across the processor
+  boundaries, where OpenFOAM keeps those of the last solve (`nut` 11% off
+  next to the boundary in a coarse channel).
+- `compressible::alphatJayatillekeWallFunction` in OpenFOAM 13 and 14 cases on
+  several processors: the run stopped with an MPI error when a processor
+  had no face on the wall.
+- Decomposed restarts (all OpenFOAM versions) read the start-time files of fvOptions/fvModels/fvConstraints from each processor's own time directory, as OpenFOAM does: `meanVelocityForce` and `directionalPressureGradientExplicitSource` restarted from their initial pressure gradient (silently), and the start-time fields of atmospheric, mass-source and energy-source options were looked up in the case root.
+- A run whose linear solve gives a residual that is not a number now stops with an error naming the field, as OpenFOAM stops with a floating-point exception. Before, a diverged run could write NaN fields and end normally (seen on a buoyantPimpleFoam hotRoom with flattened cells).
+- GPU builds of twoPhaseEulerFoam: the Lamb virtual-mass coefficient no longer moves when the bubbles are close to spheres (aspect ratio 1 - SMALL). There, both differences in the formula cancel down to round-off, and a fused multiply-add on the GPU changed the result. Each product is now rounded on its own, as on the CPU and in OpenFOAM. In bubbleColumnDragG, U.water was about 4e-3 off OpenFOAM v1912 on the GPU.
+- Expression boundary conditions, `PatchFunction1` expressions, `exprField` and expression fvOptions in decomposed runs: `sum`, `average`, `min`, `max`, `weightAverage`, `weightSum` and remote variables (`name{patch} = ...`) now reduce over every process, as OpenFOAM does. They used only each process's own faces, so OpenFOAM v1912's `TJunctionAverage` on 2 processes turned to NaN and other cases were silently wrong.
+- `pos()`, `area()`, `face()` and the `weightAverage` weights in those expressions read the wrong faces on meshes with processor or cyclic patches (VelaCFD's face numbering moves coupled faces next to the internal faces). A decomposed channel wall condition of `pos().x()` was 14 % off.
+- fieldMinMax in decomposed runs (OpenFOAM v1912 and v2412 cases): the file
+  now has OpenFOAM's `processor` column after each location and the log says
+  "on processor N"; processor patches are scanned with the neighbour cells'
+  values as OpenFOAM does, so an extreme next to a lower-numbered processor
+  is reported there, at the neighbour cell's centre; the log's cell numbers
+  were wrong next to processor patches.
+- fireFoam: walls with `externalWallHeatFluxTemperature` (or OpenFOAM 13 and
+  14's `externalTemperature`) outside a pyrolysis region were never updated
+  and kept their starting temperature. `qr` on such a wall was ignored too,
+  and is now refused.
+- fireFoam: walls with `externalWallHeatFluxTemperature` (or OpenFOAM 13 and
+  14's `externalTemperature`) outside a pyrolysis region were never updated
+  and kept their starting temperature.
+- OpenFOAM 13 and 14 fires: an adjustable time step was limited twice per
+  step, and `SIMPLErho`, density relaxation with several outer correctors
+  and the species' `Final` relaxation factors were not followed.
+- OpenFOAM 13 and 14 turbulence coefficients are read from the dictionaries
+  those versions read. OpenFOAM 13 takes `Ck` and `Ce` and all k-omega SST
+  coefficients from `LESCoeffs`/`RASCoeffs` or the `LES`/`RAS` dictionary, and
+  ignores them in `<model>Coeffs`; Vela now does the same and says so.
+- OpenFOAM 13 and 14 cases: `laplacianSchemes` entries that use those
+  versions' own names (`laplacian(interpolate(nuEff),U)`,
+  `laplacian(DEff,Yi)`, `laplacian(rhoRAtUf,p)`, ...) were not found, and the
+  default scheme was used.
+- OpenFOAM 13 and 14: dynamicKEqn and thermal wall functions used the
+  viscosity of the previous step.
+- Restarts keep the written value of `fixedFluxPressure` and `fixedFluxExtrapolatedPressure` patches, as OpenFOAM (v1912, v2412, 13) reads it back when the file gives both `value` and `gradient`. Vela recomputed it as cell + gradient/deltaCoeffs, which differs after a relaxed pressure solution: a steady restart drifted from the uninterrupted run (OpenFOAM 13 simpleRushtonMRF 3% after one step, 1% after five).
+- The `pressure` function object now reads OpenFOAM v2412's `hydrostaticMode`
+  (`none`, `add`, `subtract`, with `g` and `hRef` from the dictionary or from
+  `constant/g` and `constant/hRef`) and the older `calcTotal`/`calcCoeff`
+  switches. Before, they were ignored with an "unread keyword" notice, and the
+  result had no hydrostatic part and the wrong name.
+- OpenFOAM 13 and 14 cases that restart with `backward` time stepping from files without old time levels
+  (`U_0`, `k_0`, ...), for example after switching from Euler, take the first step as Euler for those fields,
+  as OpenFOAM does. Vela took it as backward for incompressible flow, species and turbulence, and the first
+  step was wrong by up to the size of the fields.
+- OpenFOAM 13/14 steady buoyant `fluid` cases now apply a `limitPressure` fvConstraint (p clipped after each pressure corrector, p_rgh from the clipped p), as OpenFOAM does; it was ignored without a warning. Factor limits (`minFactor`/`maxFactor`) count calculated p patches, as OpenFOAM 13/14 do.
+- OpenFOAM 13/14 transient buoyant cases with an incompressible equation of state (Boussinesq, rhoConst, ...) keep the file's p at start, as OpenFOAM does; VelaCFD shifted p to the reference value as v1912's buoyantPimpleFoam does, which put a restart with flow 1e-4 off in T.
+- OpenFOAM 13 and 14 `multicomponentFluid` cases with gravity and `heRhoThermo` diffuse the species with
+  kappa/Cp (+ alphat), as OpenFOAM's unity-Lewis transport does. They used the viscosity, which put the
+  pressure and the species of a small methane fire 4% off. `YiFinal` is used in the last outer corrector.
+- OpenFOAM 13/14 compressible cases (fluid, multicomponentFluid, XiFluid, foamMultiRun fluid regions) restarted on a moving mesh with correctPhi now continue as OpenFOAM does: the first restarted step's divrhoU uses the flux as read (OpenFOAM marks the mesh moving only once it moves), correctPhi's Crank-Nicolson `ddt0(psi,pcorr)` state is read, and `rhoUf_0` is written from OpenFOAM's step on, one step later than before. A restarted piston was 0.6-0.9 K off OpenFOAM 13 in T, and OpenFOAM restarted from Vela's early `rhoUf_0` was 0.2 off in U. Affected 0.7.0-0.12.0 (`rhoUf_0` timing: 0.12.1 batch only). Gate: foundationCnRestart piston13, control `VELA_RESTART_DIVRHOU_ABSOLUTE=1`.
+- `consistent yes` (SIMPLEC) in OpenFOAM 13 and 14 cases with gravity is applied to the p_rgh equation. It
+  was ignored without a message. `transonic yes` with gravity, also ignored before, is now refused.
+- OpenFOAM 13 and 14 cases with `meanVelocityForce`: the turbulence model
+  took updated outflow values on `pressureInletOutletVelocity` patches (and
+  updated neighbour cells across processor boundaries), where OpenFOAM keeps
+  the values of the last solve.
+- `nonUnityLewisEddyDiffusivity`: `Sct` in the model's own coefficient
+  dictionary was ignored in OpenFOAM 13 cases.
+- OpenFOAM 13/14 EDC combustion: version `v2016` limits its coefficients by
+  `Ctau` and `Cgamma` as OpenFOAM 13 does; with several outer correctors each
+  one integrates the chemistry from the temperature and species of the start of
+  the time step; `outerCorrect no` is read.
+- OpenFOAM 13/14 `externalTemperature` on a single-region fluid now combines `h`/`Ta` with `q` and `Q` as OpenFOAM does (flux Q/area + q, transfer coefficient h). VelaCFD 0.11 picked one of them and silently dropped `h` when `q` or `Q` was also given (wall T 10-20% off). Multi-region cases were not affected.
+- OpenFOAM 13/14 single-region `externalTemperature` walls read `q` (and OpenFOAM 13's `h`) as Function1s of time, the form OpenFOAM writes them in (`{type uniform; value ...;}`). A restart or a decomposed case of such a wall stopped with "expected a value, found a dictionary".
+- OpenFOAM 13 and 14 fires with `semiImplicit yes` or the `diffusion` model gave
+  wrong results. The heat release is now evaluated after the species, as in
+  OpenFOAM. In a pool fire, `k` was up to 56% off after six steps with
+  `semiImplicit yes`, and 2% with `diffusion`.
+- OpenFOAM 13 and 14 fires without `hydrostaticInitialisation` now start from
+  `p_rgh = p - rho gh - pRef`, as OpenFOAM does. The `p_rgh` file was used as it is.
+- `active no` in `combustionProperties` no longer turns the combustion off in
+  OpenFOAM 13 and 14 cases, which have no such entry and keep burning.
+- OpenFOAM 14 cases that give a combustion model's coefficients both in `<model>` and
+  in `<model>Coeffs` now use `<model>`, as OpenFOAM does.
+- OpenFOAM 13/14 solid regions: a temperature constraint (`fixedTemperature`) on a solid whose energy is `sensibleInternalEnergy` was silently not applied. The solid now keeps the constrained temperature, as OpenFOAM does.
+- OpenFOAM 13/14 cases: `fvConstraints` is read from `system/` only and `fvModels` from `constant/` only, as OpenFOAM reads them. A file in the other directory, such as `constant/fvConstraints` in OpenFOAM's own verticalChannelSteady tutorial, was applied before; it is now listed as ignored.
+- OpenFOAM 13/14 `vela decomposePar`: a Function1 in dictionary form (such as `uniformValue { type table; values ...; }`, the form OpenFOAM 13/14 write) is copied as read instead of being refused.
+- OpenFOAM 13/14 `multicomponentFluid` with `sensibleInternalEnergy`: species
+  diffusivity from Cp, pressure work with the species' convection scheme, and
+  Cp/Cv of the last thermo correction, as in OpenFOAM 13.
+- OpenFOAM 13/14 relaxation factors. Steady runs take `<name>Final`, which
+  `default` or a pattern such as `".*"` also matches, before `<name>`, as
+  OpenFOAM does (`U 0.9; ".*" 0.7;` relaxes U by 0.7). Transient runs take the
+  `pFinal`, `p_rghFinal` and `rhoFinal` factors in the last pressure corrector
+  of every outer corrector and `p`, `p_rgh` and `rho` in the others; they took
+  the Final ones throughout the last outer corrector.
+- fvOptions in OpenFOAM v2412 and later cases now read a `cellZones` list in
+  their cell selection, as OpenFOAM does: it wins over `cellZone`, and several
+  zones select the union of their cells. Before, Vela used `cellZone` only and
+  applied the source to other cells without a warning. Zone name patterns are
+  refused.
+- `select <name>;` in `fvSchemes` and `fvSolution` (OpenFOAM v1912, v2412 and 13) now uses the named sub-dictionary in place of the file's top level, as OpenFOAM does. Before this, Vela ignored `select` and silently used the top-level schemes and solver settings (pitzDaily: k up to 98% off). OpenFOAM 14 dropped the keyword, and its cases keep reading the top level.
+- Free-surface (`interfaceTrackingFvMesh`) restarts with a `backward` ddt: the `freeSurfaceVelocity` patch of `U_0` is read with a zero gradient, as OpenFOAM v1912 does. Before, a restart from Vela's own written files used `U`'s gradient there and drifted (contactAngleCavity mesh motion 9e-3 off after five steps; restarts from OpenFOAM's files were right). A restart without `U_0` no longer crashes.
+- The ISAT table with the EDC combustion model and a fixed time step, in v1912
+  and v2412 cases: each cell's reaction time is no longer a coordinate of the
+  table, as in OpenFOAM. A few cells took another table decision before
+  (species off by up to 3e-5 of their maximum).
+- v1912 and v2412 chemistry tables (`tabulation { method ISAT; }`): with
+  `adjustTimeStep yes` or local time stepping the last-listed specie of a
+  retrieved record is returned as stored, as OpenFOAM does. Results changed
+  only where that specie reacts.
+- Jump cyclics (`porousBafflePressure`, `fan`, `fixedJump`, `uniformJump`) under a relaxed pressure (`relaxationFactors/fields/p`, simpleFoam and the compressible and buoyant solvers) now keep OpenFOAM's face values: v1912 and OpenFOAM 13/14 keep the blend of the old and new values, v2412/v2606 the plain cyclic interpolation without the jump. VelaCFD evaluated them with the jump, so a `surfaceFieldValue` on a filter baffle reported twice OpenFOAM v2412's pressure in a user's duct, with no warning (the cell fields were right). The owner patch also writes its current `jump`, as OpenFOAM does, instead of echoing the file's `jump uniform 0`.
+- `limitVelocity` (fvOptions) now corrects U's boundary conditions after limiting, as OpenFOAM v1912 and v2412 do. Before, inletOutlet, flowRateInletVelocity and other faces that depend on the cells kept stale or clipped values, and the energy and turbulence equations used them. In a rhoSimpleFoam case where the limit was active, T was off by 20% of its range after 3 iterations. With OpenFOAM v2412 cases, boundary values are now limited for every cell selection, not only `selectionMode all`, and the log reports the counts as v2412 does. This affected every release since 0.3.0.
+- Face-limited gradients (`faceLimited`, `faceMDLimited`) of the energy now skip patches whose temperature condition is mixed, such as an `inletOutlet` outlet, as OpenFOAM's `mixedEnergy` condition does (it does not count as fixing the value). Vela bounded the gradient with those patch values, which moved the temperature slightly (angledDuct on a merged-cell mesh with `faceLimited` gradients: 2e-6 after three steps).
+- Two-phase solvers (interFoam family) restarted on a moving mesh with `correctPhi no`: the start-up flux correction now first sets the flux of every patch that fixes U from its evaluated value, with moving walls taking the written mesh flux, as OpenFOAM's correctUphiBCs does. The restarted run used the old wall fluxes and departed from OpenFOAM's restart (velocity by about 6% after one step on a rotating mixer); it now matches OpenFOAM v2412 to 1e-10.
+- v2412/v2606 `rhoSimpleFoam`, `rhoPimpleFoam`, `sonicFoam` and the `reactingFoam` family with MRF zones add the frame's pressure work to the energy equation, `fvc::div(MRF.phi(), p)` with the `div(phiMRF,p)` scheme, as OpenFOAM v2412 does (v1912 and OpenFOAM 13/14 have no such term). VelaCFD left it out: in a user's compressible fan the temperature was up to 100 K off, and the v2412 `rhoPimpleFoam/RAS/mixerVessel2D` tutorial 1% off after 16 steps, with no warning. A missing `div(phiMRF,p)` entry now stops the run, as in OpenFOAM.
+- `nonNewtonianIcoFoam` writes the viscosity the time step used, as OpenFOAM does (it corrects `nu` before the momentum equation). Before, the written `nu` came from the end of the step: 73% off in the offsetCylinder tutorial; the flow itself was right.
+- A nut wall function whose `U` entry names another velocity field than the turbulence model's (OpenFOAM v1912/v2412 read it) is now refused; Vela used the model's velocity with only an unread-keyword notice.
+- Decomposed OpenFOAM 13 and 14 cases with radiation can be continued from files that OpenFOAM wrote. They
+  were refused with "a non-uniform emissivity" where a processor had no face of a wall or an opening.
+- OpenFOAM 13/14 clouds: `liquidEvaporation` now reads `condensation yes`
+  (the vapour flux may go negative, so drops grow in humid gas; it was
+  always clamped at 0, leaving drops 3% too small in the gate case) and uses
+  the liquid mole fraction in the surface vapour concentration.
+  `localInteraction` entries that name a symmetry, wedge or cyclic patch now
+  leave it with its own behaviour unless they give a matching `patchType`,
+  as OpenFOAM 13/14 do (Vela applied the interaction; parcel velocities were
+  up to 0.09 m/s off). A wrong `patchType` is refused.
+- OpenFOAM 13/14 compressible cases with `consistent yes` (SIMPLEC) take the pressure laplacian's coefficient as the face field rhoRAtUf = interpolate(rho*rAtU), as OpenFOAM does: a harmonic laplacian scheme no longer applies there, and the scheme is looked up as laplacian(rhoRAtUf,p). Vela interpolated rho*rAtU harmonically (angledDuct with `default Gauss harmonic corrected` stopped on a negative temperature in the first step). v1912/v2412 are unchanged.
+- OpenFOAM 13/14 cases: `decomposePar` writes a `scale` Function1 (and the `linearRamp`, `quadraticRamp`, `halfCosineRamp`, `quarterSineRamp` and `quarterCosineRamp` ramps, and constants given with a unit such as `1.12 [m^3/min]`) the way OpenFOAM 13 does, instead of refusing it, so the `aeratedStirredTankMRF` tutorial decomposes. Its other patch conditions now come out as OpenFOAM 13 writes them too: `rotatingWallVelocity` omega as a Function1 in rad/s, `MRFslip`/`MRFnoSlip` with their value, `prghPressure` with `rho`, and `omegaWallFunction` and the other momentum transport conditions written as read when no library that defines them is loaded.
+- OpenFOAM 13/14 `fanPressureJump`: the owner reads the jump written at the restart time and Vela writes the current jump, as OpenFOAM does. Before, a restart started from the initial jump (TJunctionFan U 7% off after a restart).
+- OpenFOAM 13 and 14 multiphaseEuler: the IATE diameter model now adds the phase-change sources named in the `sources` of `kappai.<phase>` (`interfacialGrowthInterfacialCurvature` for a phase change, `nucleationInterfacialCurvature` for wall boiling). They were ignored without a notice, so cases such as the wallBoilingIATE tutorial gave wrong bubble sizes once boiling started (3e-2 after one step from a boiling state; now 2e-9, OpenFOAM's own spread). A `sources` entry of another type is refused.
+- OpenFOAM 13 and 14 cases with a `harmonic` laplacian scheme (for example `default Gauss harmonic corrected`) now give OpenFOAM's momentum equation: OpenFOAM interpolates the effective viscosity first and takes the laplacian of that face field, so the scheme's interpolation does not apply there (it is looked up as `laplacian(interpolate(nuEff),U)`). Vela applied the harmonic interpolation to the viscosity in the momentum equation, which changed results silently (pitzDailySteady: wrong by orders of magnitude on distorted meshes; cavity 0.2 %). Incompressible, compressible and VoF modules. v1912 and v2412 cases are unchanged.
+- OpenFOAM 13 moving meshes with backward time stepping: the first step no longer crashes, and a restart now follows OpenFOAM 13's own restart, which keeps no old level of the mesh flux across a restart (Vela used the flux of the step before, 2% off near moving walls after one step). New gate `foundationMovingRestart`.
+- OpenFOAM 13/14 cases with MRF zones restarted on several processors stopped with "cannot find file <time>/U": Vela read the MRF patch types from the case root instead of each processor's start time.
+- OpenFOAM 13/14 incompressibleMultiphaseVoF cases whose `div(phi,alpha)` uses `interfaceCompression` are now refused with a clear message. OpenFOAM 13/14 stop on them (the scheme needs the two-phase solver's interface normal), while VelaCFD ran them as v1912's compression flux.
+- OpenFOAM 13/14 incompressibleMultiphaseVoF restarts: the first step now takes the mixture density after the phase-fraction solve as its old-time density, as OpenFOAM 13/14 do on the first step of every run. VelaCFD used the start-of-step density, so a restarted moving flow was up to 3e-2 off OpenFOAM's restart without a warning.
+- OpenFOAM 13/14 spray clouds restart from OpenFOAM's own output: VelaCFD asked for a `user` parcel field that OpenFOAM 13/14's SprayParcel does not have, and stopped. VelaCFD no longer writes that field for those cases, and it now writes OpenFOAM 13/14's `injector` value on new parcels (the injection model's index, where it wrote 1).
+- OpenFOAM 13/14 `tractionDisplacement` reads `pressure` as a Function1 of time (for example a `table`), uniform over the patch, and reads back the dictionary form OpenFOAM writes; both were refused, so restarting any OpenFOAM 13 solidDisplacement case stopped.
+- OpenFOAM 13 cases: `createBaffles` no longer rewrites the fields when its dictionary uses the `master`/`slave` spelling (OpenFOAM 13 leaves them alone unless `fields yes`), so baffle entries written in `0/` stay.
+- OpenFOAM 13 cases: `pRefPoint` on a cell face now picks the cell OpenFOAM 13 picks (point-in-cell test), so the pressure level matches.
+- OpenFOAM 13 `incompressibleFluid` with MRF zones keeps the face velocity `Uf` as OpenFOAM 13 does (and reads and writes `Uf`, `Uf_0`): with a backward time scheme results differed from the second step.
+- A decomposed run with MRF zones no longer stops on restart with "cannot find file ./<time>/U".
+- `pMin`/`pMax`/`pMinFactor`/`pMaxFactor`/`rhoMin`/`rhoMax` in `fvSolution` of an OpenFOAM 13 case now stop with a pointer to `system/fvConstraints`, as OpenFOAM 13 does, instead of being used silently.
+- OpenFOAM 14 sixDoFRigidBodyMotion and rigidBodyMotion restarts now measure the body's point distances on the mesh of the start time, as OpenFOAM 14 does, instead of on the initial points. A restarted OpenFOAM 14 floating body was up to 2e-3 off in velocity after its first step; it now matches OpenFOAM 14's serial restart to 1e-11, serial and decomposed.
+- OpenFOAM 14 cases whose `chemistryProperties` still has OpenFOAM 13's `chemistryType` use the ODE solver
+  of the `ode` dictionary, as OpenFOAM 14 does. An `EulerImplicit` left there was used without a message.
+- OpenFOAM 14 rigid-body meshes with the refiner (for example
+  incompressibleVoF/floatingObject) no longer stop with "topoChange14: wrong
+  weights" in decomposed runs: each body's and the exterior's point weights
+  are now carried through each mesh change, and every processor takes its
+  part of each list. A 2-processor run now equals the serial run.
+- OpenFOAM 14 cases run with a legacy application (rhoPorousSimpleFoam, porousSimpleFoam, adjointShapeOptimisationFoam) now use OpenFOAM 14's thermophysical library forms (the equation of state's enthalpy term, for example with incompressiblePerfectGas) and its SMALL, as OpenFOAM 14 does. OpenFOAM 13 legacy applications now use OpenFOAM 13's SMALL too. Before, T was about 3e-5 off with incompressiblePerfectGas, without a notice.
+- OpenFOAM 14's legacy compressible applications (rhoPorousSimpleFoam) use OpenFOAM 13's RAS turbulence forms, as OpenFOAM 14's own momentum transport library does. VelaCFD used v1912's, which left k 1% off in the wall corner cells of angledDuctImplicit without any notice; it now matches OpenFOAM 14 to 1e-11.
+- OpenFOAM 14 XiFluid: the `equilibrium` flame wrinkling model with the Gulder XiEq left Xi at 1, so the flame burnt as if laminar; Xi now follows 1 + profile (XiEq - 1) with the Gulder XiEq, on cells and boundary faces, as in OpenFOAM 14.
+- v2412 `overBuoyantPimpleDyMFoam` on more than one processor: the processor values of `p_rgh` that v2412 keeps from its solve now take the closed-domain pressure shifts, as v2412's field algebra gives them, and `rho = thermo.rho()` replaces the processor values the density kept from its overset solve. Before, the pressure drifted at every processor cut through hole cells (3.6 Pa in 5 steps of the movingBox tutorial on 4 processors, U 6e-3 off v2412) and the gravity flux differed across the cut. Introduced in 0.12.0.
+- A field with an `overset` patch is solved as an asymmetric matrix, as OpenFOAM's overset solve makes it, so `DILU`, `PBiCG` and `PBiCGStab` are accepted for its pressure and `pcorr`. Fields without an overset patch on an overset mesh, such as `cellDisplacement`, keep their own matrix kind.
+- `vela ... -parallel` handed MPI_Init an argument list without the closing null pointer, so MPI read past its end when recording the command line (a crash under AddressSanitizer, undefined behaviour otherwise). Present since 0.4.0.
+- Decomposed OpenFOAM 13/14 cases on moving or refining meshes do not keep the processor values of `U` read at the start (or mapped after a refinement) past a mesh change, and held processor values are dropped when moving non-conformal couples are stitched again.
+- Decomposed restarts with `meanVelocityForce` or `directionalPressureGradientExplicitSource` (all
+  OpenFOAM versions) lost the saved pressure gradient: Vela looked for it in the case directory
+  instead of the processor directories and started from zero. The processor values of `U` (OpenFOAM
+  13/14) and of old-time fields (`U_0`, ...) are now also taken from the files.
+- `residualControl` in the `PIMPLE` dictionary (`outerCorrectorResidualControl` in OpenFOAM 13 and 14 cases) now ends the outer iterations in all transient solvers. Fire, reacting, buoyant, spray, engine, premixed and several overset solvers ran all `nOuterCorrectors` and printed only a notice.
+- reactingTwoPhaseEulerFoam/reactingMultiphaseEulerFoam (v1912, v2412,
+  v2606): a population balance restart now checks that the size groups add
+  to one after `renormalizeAtRestart`/`renormalize` and on the boundary faces
+  too, as OpenFOAM does. A restart from a developed run whose outlet has
+  backflow faces (every group 0 there) stops with OpenFOAM's message instead
+  of running a case OpenFOAM refuses.
+- Standalone `postProcess -func "grad(U)"`, `"mag(U)"` and the other field functions no longer stop with "field phi was not read" on a case without a flux file (for example the start time of a new case). OpenFOAM runs them there too.
+- Decomposed v2412, v2606, OpenFOAM 13 and 14 runs no longer stop with an MPI error while reading fields when only some processes have processor patches without written values (e.g. a process joined to the others only through non-conformal or cyclicAMI couples): holding those values until the first evaluation is now done by every process.
+- Decomposed runs where a processor has no face of the patch or zone
+  concerned could stop with an MPI error or exchange the wrong values:
+  `maxwellSlipU` with `thermalCreep` and `effectivenessHeatExchangerSource`.
+- fireFoam pyrolysis regions now write the `gradient` of their `fixedIncidentRadiation` temperature patches, as OpenFOAM does, so a restart from VelaCFD's own output goes on from the same wall temperature. Before, the restart began with a zero gradient and the panel temperature drifted (1e-4 relative in the simplePMMApanel tutorial).
+- `potentialFoam` (`-pRefCell`/`PotentialFlow` reference cell or point) picks one reference cell for the whole decomposed run, as OpenFOAM does, instead of one on each processor.
+- The solvers write the radiation conditions `greyDiffusiveRadiation`, `wideBandDiffusiveRadiation`, `MarshakRadiation` and `MarshakRadiationFixedTemperature` with the `refValue`, `refGradient` and `valueFraction` the radiation solve set (and `source` in v2412 and v2606), as OpenFOAM does. Only the value was written.
+- `compressible::alphatWallFunction` is written with `Prt` always in v1912 and only when it is not 0.85 in v2412 and v2606; `turbulentMixingLengthFrequencyInlet` and `turbulentMixingLengthDissipationRateInlet` with `phi` and `k`; `turbulentIntensityKineticEnergyInlet` without `U` or `phi` when they are the default names; and, in v1912 cases, `omegaWallFunction` with `blended` and `beta1` before its type, as OpenFOAM writes them.
+- In v1912 cases the `wallHeatFlux` field is set on every patch that is not coupled, inlets and outlets included, as OpenFOAM v1912 does (v2412 and later set the walls only). It was zero there.
+- rhoReactingBuoyantFoam (v1912 to v2606) no longer runs the model of `constant/radiationProperties` by
+  itself: OpenFOAM's has radiation only through the `radiation` fvOption, which is now supported there.
+- The `radiation` fvOption is evaluated after the energy equation has updated the wall temperatures, as in
+  OpenFOAM. With heated walls the incident radiation was up to 1.6% off in reactingFoam.
+- Restarts with the backward ddt scheme in reactingParcelFoam, coalChemistryFoam and the v1912/v2412 buoyant solvers no longer read `rho_0`: these solvers never read rho, so OpenFOAM takes the old density from the thermo. The species' `<specie>_0` files are now read and written for v1912/v2412 cases too (they were for OpenFOAM 13/14 only). Before, the first step after such a restart was wrong without a warning (reactingParcelFoam velocity 1% off in v1912, 50% in v2412).
+- `SIMPLErho` in the `PIMPLE` dictionary of v1912 to v2606 cases only acts in the solvers that read it in OpenFOAM: `rhoPimpleFoam` and its variants, `rhoReactingFoam`, `reactingParcelFoam` and, in v2412 and v2606, `buoyantPimpleFoam`. `reactingFoam`, `XiFoam`, spray, coal and engine cases took the density from the continuity equation with it. `reactingParcelFoam` refused it and now runs with it.
+- `vela reconstructPar` reassembles decomposed runs whose processor meshes were swapped by the OpenFOAM 13/14 `meshToMesh` topology changer: such time meshes carry no `boundaryProcAddressing` (OpenFOAM 13 writes none either), and reconstruction used to stop on the missing file.
+- Adaptive refinement with a backward ddt, restarted at a time whose first step refines the mesh: the old levels read from the restart (`k_0`, `epsilon_0`, ...) were lost when the mesh changed, so that step was first order for them (k about 7% off).
+- OpenFOAM 13/14 cases with the refiner topology changer and non-conformal couples on a mesh that doesn't move now follow OpenFOAM after a refinement: the face velocity `Uf` of the stitched faces is re-interpolated from `U`, as OpenFOAM's stitcher does. Before, the faces kept their values from before the change, and the run departed from OpenFOAM (about 2% in velocity on a test case) once refined cells reached a couple, in serial and decomposed runs alike. Moving meshes such as `rotatingCube` were not affected.
+- OpenFOAM 13/14 refiner with non-conformal couples and kEpsilon or kOmegaSST wall functions: after each mesh change the rebuilt model re-applied OpenFOAM's start-of-run rule for the first old level of epsilon/omega, so cells next to the couple departed from OpenFOAM (epsilon up to 55% after one change). The mapped old level is now kept, as OpenFOAM does; results match OpenFOAM 13 to 1e-11.
+- `displacementSBRStress` mesh motion restarts as OpenFOAM v1912 and 13 do: the cellMotion patches of `cellDisplacement` start from the values written at the restart time, which the first step's explicit gradient sees (Vela started them at zero). OpenFOAM 13 SnakeRiverCanyon (moveDynamicMesh) restarted with its mesh up to 39 m off after one step.
+- v1912 cases: the scalarTransport function object reads its field's old time level (`s_0`) on a restart and writes it, as OpenFOAM v1912 does. A backward restart no longer drops the old-old level (pisoFoam LES pitzDaily's `s` was 5.6e-2 off after a restart).
+- OpenFOAM 13/14 `shockFluid` on more than one processor with the `meshToMesh` topology changer: after a swap the density's processor values stayed at their own cells' values, so every later step's flux at the processor cut was off (U 6e-2, p 24 Pa in the gate case, growing). The density now takes its neighbours' values once it is solved, as in OpenFOAM. Affected 0.11.0 to 0.12. `VELA_RHO_CENTRAL_HELD_RHO=1` restores the old behaviour for the gate's control.
+- `interpolationSchemes { default skewCorrected linear; }` (or any default other than linear) is refused by the interFoam family, and skewCorrected linear by the compressible and buoyant solvers. They interpolate linearly, and on a skewed mesh OpenFOAM's skew correction moves damBreak by order one and hotRoom's velocity by 1 to 20 percent. The incompressible solvers still apply it.
+- OpenFOAM 13 and 14 cases with `interpolationSchemes { default skewCorrected linear; }` are refused by name: OpenFOAM also skew-corrects the viscous stress's interpolations there, which Vela does not (cavity on a jittered mesh: 14 % off).
+- `snappyHexMesh` curvature refinement keeps OpenFOAM's levels when a ray between two cell centres hits more than one surface. OpenFOAM sorts the hits (by position from v2412 on, by normal in v1912 and OpenFOAM 13/14) and reorders their levels in place, so a hit can take another hit's level. Vela now does the same. Before, a cell next to a surface with a lower level could be refined once more than in OpenFOAM, in serial and in parallel.
+- `snappyHexMesh` (v2412 and later) refines for curvature by radius as well as by angle when any surface has a `curvatureLevel`. Two surface hits whose radius of curvature is below the cell size now mark the cell, as OpenFOAM's `highCurvature` does. Before, only the angle test ran, so too few cells were refined (and none at `resolveFeatureAngle 180`).
+- `snappyHexMesh` tests free-standing baffles for planarity with each surface's own normal. A searchableBox, searchableCylinder or other analytic surface used to get a sphere's normal there, so baffles next to it could be merged when OpenFOAM keeps them. This affected serial and parallel runs with zoned surfaces.
+- snappyHexMesh (OpenFOAM 13/14): layers next to an internal faceZone now
+  match OpenFOAM 13. The layer shrinker took the zone's baffle pairs in the
+  wrong orientation, so after a zero error reduction it grew the bad region
+  from the wrong cell and moved other points. The printed layer thickness
+  after the baffles are merged back, and the `wrongFaces` set format, also
+  follow OpenFOAM 13 now.
+- snappyHexMesh (OpenFOAM 14): points restored after merged patch faces are
+  undone now get point level -1 in `pointLevel`, as OpenFOAM 14 writes them
+  (its hexRef8 no longer restores stored levels). The OpenFOAM 14 log also
+  has its extra blank lines before the distributor and mesh mover lines.
+- `snappyHexMesh -parallel` now prints its notice when the balancing merges the copies of a hanging point where processors met only along an edge (OpenFOAM keeps such copies apart, so the mesh has a few points fewer). Before, the notice was dropped and the run looked identical to OpenFOAM's.
+- snappyHexMesh now also removes decomposePar's compressed `*ProcAddressing.gz` files when it
+  writes a processor mesh, as OpenFOAM does; before, stale addressing was left beside the new mesh
+  in cases with `writeCompression on`.
+- solarLoad with a fixed sun direction (sunDirConstant) takes the fair-weather irradiance from the calendar at time 0, as every OpenFOAM release does; runs from a later start time used that time.
+- v2412/v2606 solarLoad with a given sunDirection: the sky and ground terms treat every face as a vertical wall, as v2412 does (its gridUp stays zero then).
+- Transient `solidDisplacementFoam` and OpenFOAM 13/14 `solidDisplacement` restarts (d2dt2 Euler) keep the velocity: `D_0` is written once D has an old-old level and read back at a restart, as OpenFOAM does. Vela wrote no `D_0` and started both old levels from D, so a restarted run was silently wrong (v1912 plateHole 42% off after four steps).
+- `solidEquilibriumDisplacementFoam` restarts start with a zero displacement correction and a zero explicit correction stress, as OpenFOAM does. Before, Vela started the correction from the restart's displacement, which is only right when starting from rest: a restarted beamEndLoad was up to 3x off in stress. Runs from rest were not affected.
+- v2412 `solidFoam` on a moving mesh restarts from the points written at the start time: the solid's mesh geometry was built from constant/polyMesh, so the first motion solve and energy equation after a restart used the wrong cells (movingCone restarted halfway was 8 K, 3.4%, off at the end).
+- Fire, reacting, buoyant and spray cases in the v1912 to v2606 formats: on the last outer iteration a specie is relaxed with its `<specie>Final` factor, or not at all without one. Its normal factor was used there.
+- Decomposed OpenFOAM 13/14 runs with moving non-conformal couples that stay inside each processor (or mapped walls, such as notchedRoller) keep the processor values that fields hold across a new stitch, as OpenFOAM does; only a stitch that changes the processor faces drops them.
+- A run now stops with an error when a solution, a Courant number or a
+  temperature becomes NaN or infinite, as OpenFOAM does. It went on to the end
+  before, and in runs with janaf thermo the upper temperature limit hid the
+  NaN. `FOAM_SIGFPE=false` keeps going, as in OpenFOAM v1912 to v2606.
+- Reacting cases now stop at input that OpenFOAM stops at, and that was
+  accepted before: no species in a cell or at an inlet, mass fraction fields with
+  units, `Tlow`, `Tcommon` and `Thigh` out of order, zero Troe temperatures,
+  zero table settings, `alphatWallFunction` with `Prt 0`, and unbalanced reactions
+  in OpenFOAM 13 and 14 cases. OpenFOAM 14 cases also stop when the mass fractions
+  at the start add up to less than 0.999 or more than 1.001.
+- OpenFOAM 13 and 14 cases that start with zero `epsilon` or `omega` raise it to
+  the limit given by `nutMaxCoeff`, as OpenFOAM does. It was replaced by an
+  average of the neighbouring cells, which is v1912's rule.
+- Tensor and symmTensor components are no longer reached by indexing past the first member (undefined behaviour). With clang at -O2 (for example a RelWithDebInfo build) this dropped writes in the symmetryPlane condition for tensor fields, so the Maxwell stress on a symmetry plane came out wrong. Default Release builds and gcc builds gave the right result and are unchanged bit for bit.
+- OpenFOAM 13/14 cases with a topology changer (the refiner, meshToMesh) and `correctPhi no` now follow OpenFOAM, which corrects the flux after every topology change anyway and keeps `rAU` and `divrhoU`. Before, Vela skipped that correction: a refined dam break took a different mesh history from the second step, and a compressible `fluid` case with meshToMesh was 0.75 K off OpenFOAM 13 after the first swap. This also covers XiFluid and `fluid` regions in foamMultiRun.
+- OpenFOAM 13/14 `timeVaryingMappedFixedValue` `dataDir`, `sample` and `fieldTable` were ignored, so Vela read the default `constant/boundaryData/<patch>/<time>/<field>` (or failed to find it). They are now honoured (`$FOAM_CASE` expanded). OpenFOAM v2412's `filterRadius`/`filterSweeps` filter and `sampleFormat` surface samples are refused instead of ignored.
+- Solvers stop, as OpenFOAM does, when U, p, p_rgh, k, epsilon, omega, nut or nuTilda is written with the wrong dimensions, or when a Newtonian `nu` has the wrong dimensions or is negative. These ran on silently before.
+- A case that has both `turbulenceProperties` and `momentumTransport` (or both `transportProperties` and `physicalProperties`) reads the file of its own OpenFOAM version, with a notice naming the file left over. Vela used to read the Foundation file in an ESI case.
+- Misspelt schemes, turbulence models, linear solvers, preconditioners and boundary condition types name the file entry and suggest the closest names, instead of listing every supported name. A patch entry that is missing names its field file and patch.
+- interFoam-family solvers warn once when a fixed time step gives an interface Courant number above 5.
+- `writeInterval` below 1 with `writeControl timeStep` stops, as in OpenFOAM (Vela wrote every step). A misspelt `writeControl`, `startFrom` or ddt scheme, and U, p, k, epsilon, omega or nut written with the wrong field class, say what to write.
+- `scalarTransport` takes its time scheme from `ddt(<field>)` (and `ddt(rho,<field>)`), and its gradient from `grad(<field>)`, as every OpenFOAM version does; it used the `schemesField`'s `ddt(U)`, so a `ddt(s) Euler` entry next to a Crank-Nicolson default was ignored (s 6e-4 off). `energyTransport` reads `ddt(rhoCp,T)`.
+- `scalarTransport` with Crank-Nicolson writes and reads `ddt0(<field>)` (v2412/v2606: written before the object executes, as OpenFOAM writes it) and, in v1912, `<field>_0`: restarts were 5e-3 away from OpenFOAM's.
+- A linear solver, preconditioner or smoother that does not suit the matrix (DILU or PBiCG for a symmetric matrix such as p, PCG, DIC or FDIC for an asymmetric one) stops with OpenFOAM's message instead of running.
+- A solution that blows up (a residual that is not a finite number) stops with a message instead of running on and writing NaN fields, where OpenFOAM stops with a floating point exception.
+- `vorticity`, `enstrophy` and `LambVector` take the gradient scheme of `curl(U)`, as `fvc::curl` does in every OpenFOAM version, instead of `grad(U)`: with a limited `grad(U)` vorticity was 1.8 times off near walls.
+- `kinematicParcelFoam` evolved its cloud as if no time step were a write time: its cloud functions (`particlePostProcessing` and the others that write at write times) wrote nothing, and the `WeberNumber` field `We` was not written.
+- v1912's `patchPostProcessing` cloud function in a v2412 or v2606 case stops, with a pointer to `particlePostProcessing`, as OpenFOAM v2412 stops ("Unknown cloudFunctionObject type"); VelaCFD used to run it.
+- A `symmetryPlane` patch that is not planar stops `blockMesh` and every solver with a message naming the patch, as in every OpenFOAM version; VelaCFD used to run on.
+- A decomposed `kOmegaSST` run in which a processor holds no face of the `omegaWallFunction` patches could stop with an MPI error (`MPI_ERR_TRUNCATE`) in its first iteration: that processor skipped an exchange of omega's processor values that the others made.
+- mixtureKEpsilon on v1912/v2412 cases reads the bubble-induced turbulence coefficient `Cp` and `Cmu` (in Ct2) from the gas phase's dictionary, as OpenFOAM does, instead of the liquid's.
+- reactingMultiphaseEulerFoam (v1912/v2412) writes the `alphas` field (the phase-index sum OpenFOAM writes).
+- mixtureKEpsilon on v1912/v2412 restarts reads the written `Ct2` back, as OpenFOAM does (it was computed afresh, 1e-3 off a step after the restart).
+- A 3D thermal baffle region (`thermalBaffle`) of a v2412 or later case now writes its heat source `Q` with its other fields and reads it back, as v2412 does, so a restart keeps the heat source. Before, the restarted baffle had none (circuitBoardCooling: baffle temperature 28% off).
+- PDRFoam reads its obstacle fields (betav, Lobs, CT, Nv, nsv) from the time directory that holds the mesh, as OpenFOAM does, so a restart from a later time runs instead of stopping.
+- Species without a field file take `Ydefault` from the start time, then constant/, then 0/ (v1912, v2412, v2606), so a TDAC restart, which writes neither the inactive species nor Ydefault, runs instead of stopping. OpenFOAM 13 and 14 still read it from the start time only.
+- v2412 and v2606 cases: the dissipation rate that `turbulenceFields`, `proudmanAcousticPower` and particle dispersion get from a k-omega or LES model follows those versions. From omega it is 0.09 k omega whatever `betaStar` is, and in LES models `Ce` comes from the `LES` dictionary, not from `<model>Coeffs`, also in the k equation of `kEqn`. `turbulenceFields` now writes epsilon and omega of `kEqn` and `dynamicKEqn`.
+- OpenFOAM v2412 Euler-Euler cases: Moraga lift clamps Re and Sr to their ranges (v1912's
+  min-then-max order pinned both to the upper bounds); twoPhaseEulerFoam and
+  reactingTwoPhaseEulerFoam with Crank-Nicolson and alpha sub-cycles keep alpha's old-old level
+  across the sub-cycles, as v2412's subCycleField does (the run drifted by 3e-2 within 4 steps);
+  reactingMultiphaseEulerFoam with alpha sub-cycles and several outer correctors starts each later
+  corrector's first sub-cycle from the solution before the phase-fraction clamp.
+- v2412/v2606 restarts with externalWallHeatFluxTemperature: the condition starts from the refValue, refGradient and valueFraction the restart time holds (v2412's relaxation blends with them; VelaCFD started as from scratch, silently), and reads the Q, q and h that OpenFOAM writes as Function1s ("constant 5"), which were refused.
+- v2412 cases: `PIMPLE/finalOnLastPimpleIterOnly` now holds in every PIMPLE solver (rhoPimpleFoam, buoyantPimpleFoam, interFoam and the other VoF solvers, the Euler solvers, ...), as in v2412's pimpleControl. Before, only pimpleFoam honoured it: the others took the pressure's Final solver settings at the end of every outer iteration, and rhoPimpleFoam with 3 outer correctors was 3e-3 off v2412, without a notice.
+- OpenFOAM v2412 jump conditions: `minJump` (the jump is clamped to at least it) and `relax` (fan and porousBafflePressure relax their jump towards the time step's first one, and write `jump` and `jump0` for a restart) were ignored. The v2412 fan `mode` (velocity, uniformVelocity, volumeFlowRate, nonDimensional with `rpm` and `dm` as functions of time) was ignored too, so v2412's nonDimensional and volumeFlowRate fans ran with v1912's per-face velocity rule. All now follow v2412; v1912 and OpenFOAM 13/14 cases are unchanged. Vector jump conditions with `minJump` are refused.
+- v2412 LES cases now take `Ce` from the `LES` dictionary, as v2412 does, instead of from `<model>Coeffs`, which v2412 does not read. Before this, a Smagorinsky case with `SmagorinskyCoeffs { Ce 1.1; }` was 2% off v2412 in nut, and an `LES { Ce ...; }` entry was ignored with a notice. v1912 and OpenFOAM 13/14 cases keep reading it from `<model>Coeffs`.
+- v2412 cases: `PIMPLE/ddtCorr false` now drops the ddtCorr flux in pimpleFoam and kinematicParcelFoam, as v2412 does (before, Vela kept it and only listed the keyword as unread; pressure was 7e-3 to 0.1 off). `frozenFlow` now holds in icoReactingMultiphaseInterFoam (only species and temperature are solved), as in v2412.
+- v2412 and v2606 cases: the y+ of `nutkWallFunction` and `nutUWallFunction` walls below the laminar limit, and of `nutLowReWallFunction` walls, follows those versions. Thermal wall functions such as `alphatJayatillekeWallFunction` use it.
+- v2412/v2606 chtMultiRegionFoam: solid regions now relax their energy equation with the factor of `h` on the final outer corrector too, as v2412 does (it relaxes before it marks the final corrector). VelaCFD left the final corrector unrelaxed, so with one outer corrector a solid's `relaxationFactors` were silently ignored (reverseBurner: solid T 1.3 K off after 5 steps).
+- v2412 SpalartAllmaras now applies the trip term when `ft2 true` (with `Ct3`, `Ct4`). Before this, Vela ignored the switch with an "unread keyword" notice, and nuTilda was about 3% off v2412 after three iterations. v1912 and OpenFOAM 13/14 have no such term.
+- In v2412 and v2606 cases the solvers write `externalWallHeatFluxTemperature` (`h` and `Ta` as `constant <value>`, wall layers as `List<scalar>`) and the `nutkWallFunction`, `nutUWallFunction`, `epsilonWallFunction` and `omegaWallFunction` conditions (with their `blending`) as OpenFOAM does, and read `constant <value>` back on a restart.
+- A compressible or buoyant run with `backward` time stepping restarted from a run of a single time step starts `dpdt` from `p_0`, as OpenFOAM's `createDpdt.H` does. It started from zero, which put the first restarted step up to 6% off OpenFOAM.
+- The `forces` function object pads its column names to the file's column width (`writePrecision` + 8), as OpenFOAM v2412 and v2606 do.
+- OpenFOAM v2606 `speciesSorption` `allowDesorption false` (the adsorption rate is kept non-negative) was ignored. Sorption conditions now write `mass` and `dfldp` as `uniform` when all faces agree, as OpenFOAM does.
+- v2606 multi-material solids (`pureZoneMixture`, solidFoam) in decomposed runs: anisotropic solids read past the end of an array on processor faces and usually stopped with a thermo error. Isotropic ones ran but gave the serial answer, which OpenFOAM v2606's own decomposed run does not: v2606 takes a processor face's properties from its own cell's material. Both now match v2606's decomposed run (4% of the temperature rise apart on the gate case).
+- multiphaseInterFoam, interIsoFoam and the other VOF solvers that keep their own field output write the Crank-Nicolson state `ddt0(rho,U)` at write times, and multiphaseInterFoam reads it back on a restart, as OpenFOAM does. A restart with a Crank-Nicolson `ddt(rho,U)` used to start the scheme again, with different results and no warning.
+- `writeObjects` skipped vector fields such as U (with a notice calling them "not a field of this run") and wrote every field it did write with `calculated` conditions; it now writes vector fields too, and a field read at the start keeps that file's boundary conditions, as OpenFOAM writes them.
+- Decomposed runs where a process has no processor patch and is joined to the others only through cyclicAMI patches (v2412's laplacianFoam implicitAMI-nonblocking on 4 processors, say) no longer stop at the first write with an MPI error ("message truncated"): writing the fields exchanges cell values with every process, and that process skipped the exchange, so the others could also receive the wrong values.
+
 ## [0.12.0] - 2026-12-30
 
 ### Highlights
@@ -6154,7 +6504,8 @@ OpenFOAM core (`docs/solvers.md`). The license is PolyForm Noncommercial
 - Builds without zlib skip the compressed-file I/O test cases instead of
   failing them, and CMake says that `*.gz` case files are unsupported (#9).
 
-[Unreleased]: https://github.com/OmarZaki96/VelaCFD/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/OmarZaki96/VelaCFD/compare/v0.12.1...HEAD
+[0.12.1]: https://github.com/OmarZaki96/VelaCFD/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/OmarZaki96/VelaCFD/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/OmarZaki96/VelaCFD/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/OmarZaki96/VelaCFD/compare/v0.9.0...v0.10.0

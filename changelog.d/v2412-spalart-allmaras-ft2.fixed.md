@@ -1,1 +1,0 @@
-- v2412 SpalartAllmaras now applies the trip term when `ft2 true` (with `Ct3`, `Ct4`). Before this, Vela ignored the switch with an "unread keyword" notice, and nuTilda was about 3% off v2412 after three iterations. v1912 and OpenFOAM 13/14 have no such term.

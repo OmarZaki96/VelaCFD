@@ -1,1 +1,0 @@
-- v2412 `solidFoam` on a moving mesh restarts from the points written at the start time: the solid's mesh geometry was built from constant/polyMesh, so the first motion solve and energy equation after a restart used the wrong cells (movingCone restarted halfway was 8 K, 3.4%, off at the end).

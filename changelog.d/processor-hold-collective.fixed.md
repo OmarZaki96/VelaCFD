@@ -1,1 +1,0 @@
-- Decomposed v2412, v2606, OpenFOAM 13 and 14 runs no longer stop with an MPI error while reading fields when only some processes have processor patches without written values (e.g. a process joined to the others only through non-conformal or cyclicAMI couples): holding those values until the first evaluation is now done by every process.

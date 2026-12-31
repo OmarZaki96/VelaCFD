@@ -1,1 +1,0 @@
-- Fire, reacting, buoyant and spray cases in the v1912 to v2606 formats: on the last outer iteration a specie is relaxed with its `<specie>Final` factor, or not at all without one. Its normal factor was used there.

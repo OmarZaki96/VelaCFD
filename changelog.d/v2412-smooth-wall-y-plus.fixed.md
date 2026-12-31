@@ -1,1 +1,0 @@
-- v2412 and v2606 cases: the y+ of `nutkWallFunction` and `nutUWallFunction` walls below the laminar limit, and of `nutLowReWallFunction` walls, follows those versions. Thermal wall functions such as `alphatJayatillekeWallFunction` use it.

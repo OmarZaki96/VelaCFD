@@ -1,1 +1,0 @@
-- Decomposed OpenFOAM 13/14 runs with moving non-conformal couples that stay inside each processor (or mapped walls, such as notchedRoller) keep the processor values that fields hold across a new stitch, as OpenFOAM does; only a stitch that changes the processor faces drops them.
