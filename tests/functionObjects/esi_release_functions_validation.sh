@@ -96,6 +96,7 @@ functions
     log1 { type log; libs (fieldFunctionObjects); field p; checkDimensions false; scale 0.123456789; offset 2.5; }
     pow1 { type pow; libs (fieldFunctionObjects); field p; n 3; checkDimensions false; scale 1e7; offset -3e-5; }
     surfB { type surfaces; libs (sampling); surfaceFormat boundaryData; fields (p); interpolationScheme cellPoint; surfaces ( wallB { type patch; patches (movingWall); interpolate false; } ); }
+    str1 { type streamLine; libs (fieldFunctionObjects); setFormat raw; U U; fields (p U); lifeTime 200; nSubCycle 3; cloud particleTracks; trackForward true; writeControl writeTime; seedSampleSet { type uniform; axis y; start (0.0512 0.0213 0.0051); end (0.0512 0.0813 0.0051); nPoints 3; } }
     surfE { type surfaces; libs (sampling); surfaceFormat ensight; formatOptions { ensight { format ascii; } } fields (p U); interpolationScheme cellPoint; surfaces ( wallE { type patch; patches (movingWall); interpolate false; } ); }
     surfR { type surfaces; libs (sampling); surfaceFormat raw; fields (p U); interpolationScheme cellPoint; surfaces ( zc { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0 0 0.005); normal (0 0 1); } interpolate false; } ); }
     sets1
@@ -163,7 +164,7 @@ keep() {  # case out
 import re, sys
 s = open(sys.argv[1]).read()
 s = s[s.index('}', s.index('FoamFile')) + 1:]
-s = re.sub(r'\n(results|cdf7e925f5746741c316f5fbcf39ad0dfca90775|sets1|surfR|surfB|surfE)\n\{\n.*?\n\}\n', '\n', s, flags=re.S)
+s = re.sub(r'\n(results|cdf7e925f5746741c316f5fbcf39ad0dfca90775|sets1|surfR|surfB|surfE|str1)\n\{\n.*?\n\}\n', '\n', s, flags=re.S)
 open(sys.argv[2], 'w').write(s)
 PY
     # (ensightWrite names its .case file after the case directory)
@@ -245,6 +246,13 @@ judge() {
         local g="$c/keep/postProcessing/surfB/${f#"$ref"/postProcessing/surfB/}"
         [ "$(grep -c '^FoamFile' "$f")" = "$(grep -c '^FoamFile' "$g" 2>/dev/null)" ] ||
             { echo "  boundaryData header differs: ${f#"$ref"/}" >> "$c/compare.log"; hdr=0; }
+    done
+    # (Streamline raw files: one <field>_track0.raw per field with a
+    # two-line header from v2206; samples at one position kept once from v2212.)
+    for f in "$ref"/postProcessing/sets/str1/*/*_track0.raw; do
+        [ -f "$f" ] || continue
+        cmp -s <(head -n 2 "$f") <(head -n 2 "$c/keep/postProcessing/sets/str1/${f#"$ref"/postProcessing/sets/str1/}" 2>/dev/null) ||
+            { echo "  streamline header differs: ${f#"$ref"/}" >> "$c/compare.log"; hdr=0; }
     done
     # (The ensight state file: its comment changed in v2206 and its types are
     # quoted from v2406; the geometry names the release.)
