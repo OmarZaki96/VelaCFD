@@ -240,6 +240,18 @@ uninterrupted one)
   cases with MRF zones add an energy term OpenFOAM only has from v2406
   (temperatures can be far off). fireFoam and the parcel solvers with MRF ask
   for a `div(phiMRF,p)` scheme they don't use.
+- Premixed flames: XiFoam (v1912 to v2606) applies an fvOptions energy source
+  with the wrong sign; in XiFoam and OpenFOAM 13 XiFluid, limitTemperature and
+  fixedTemperatureConstraint have no effect. OpenFOAM 13 XiFluid ignores a
+  heatSource model, leaves a user source of b out of the fuel equation with
+  an inhomogeneous or EGR mixture, and with backward time stepping gets the
+  first steps, late ignition and restarts wrong (Xi and Tu 1-7% off).
+  OpenFOAM 14 XiFluid ignores limitTemperature with a phase entry and sources
+  of h.u or h.b, and applies a source of b only in part.
+- OpenFOAM 13 multiphaseEuler on a deforming moving mesh (a motion solver that
+  changes cell volumes, such as displacementLaplacian) gives wrong phase
+  fractions and velocities (since 0.10.0). Rigidly moving meshes and
+  non-conformal mixers are not affected.
 - rhoReactingBuoyantFoam cases with MRF from v2406 on leave out the MRF
   pressure-work energy term, so results are slightly off.
 - ESI v2006 to v2306 cases with moving walls (`movingWallVelocity`) and
