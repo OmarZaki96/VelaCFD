@@ -825,7 +825,25 @@ void RhoCentralSolver::step() {
         // depends on that starting guess.
         const Array<Vec3> UStart = foundation_ && !inviscid_ ? U.internal().clone() : Array<Vec3>();
         const Array<Vec3> sum = fv::fvc::surfaceIntegrate(phiUp);
-        explicitUpdateKernel<Vec3>(m, rDt, rDtC, V0, rhoU0.data(), sum.data(), nullptr, rhoU_->internal().data());
+        {
+            // OpenFOAM solves the momentum matrix per valid component: the
+            // empty directions of a 2-D or 1-D mesh keep their rhoU, where
+            // the flux sum is only round-off (e.g. 1e-20 on warped cells).
+            const bool keepX = !ctx.solveDirection(0), keepY = !ctx.solveDirection(1), keepZ = !ctx.solveDirection(2);
+            Vec3* rU = rhoU_->internal().data();
+            Array<Vec3> before;
+            if (keepX || keepY || keepZ) before = rhoU_->internal().clone();
+            explicitUpdateKernel<Vec3>(m, rDt, rDtC, V0, rhoU0.data(), sum.data(), nullptr, rU);
+            if (keepX || keepY || keepZ) {
+                const Vec3* b = before.data();
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        if (keepX) rU[c].x = b[c].x;
+                        if (keepY) rU[c].y = b[c].y;
+                        if (keepZ) rU[c].z = b[c].z;
+                    });
+            }
+        }
         logDiagonal("rhoU", true);
         velocityKernel(nc, rhoU_->internal().data(), rho.internal().data(), U.internal().data());
         U.correctBoundaryConditions();
