@@ -117,6 +117,22 @@ public:
 
     // Each processor refines its own mesh (see RefinementParallel).
     void setParallel(RefinementParallel p) { par_ = std::move(p); }
+    // A step run after each refinement and unrefinement, after the
+    // processors' one (e.g. a renumbering of the boundary faces).
+    // A step run before each refinement, after the processors' one.
+    void addBeforeRefine(std::function<void(HexRefinement&, const std::vector<char>&, std::vector<Vec3>&)> f) {
+        par_.beforeRefine = [prev = std::move(par_.beforeRefine), f = std::move(f)](
+                                HexRefinement& h, const std::vector<char>& r, std::vector<Vec3>& fc) {
+            if (prev) prev(h, r, fc);
+            f(h, r, fc);
+        };
+    }
+    void addAfterChange(std::function<void(HexRefinement&, HexRefinementMap&)> f) {
+        par_.afterRefine = [prev = std::move(par_.afterRefine), f = std::move(f)](HexRefinement& h, HexRefinementMap& m) {
+            if (prev) prev(h, m);
+            f(h, m);
+        };
+    }
     // HexRefinement::restore, on all processors together when parallel.
     void restore(const PolyMesh& target, const std::vector<label>& targetPointLevel) {
         if (!parallel()) return hex_.restore(target, targetPointLevel);

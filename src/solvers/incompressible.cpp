@@ -2171,7 +2171,7 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
         // velocity Uf (corrected from the absolute flux), on every face (no
         // MRF.zeroFilter). Uf starts as interpolate(U), so the first step of
         // a run has no correction.
-        const bool foundationMrf = mrfUf_;
+        const bool foundationMrf = mrfUf_ || foundationDynamicMrf();
         if (foundationMrf) {
             phiUf0 = Array<scalar>(nf);
             const Vec3* uf0 = UfOld_.data();
@@ -2618,8 +2618,16 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         fvOptions_->correct(U);
     }
     if (meshDynamic()) {
-        // fvc::correctUf, then the flux relative to the mesh motion.
-        correctUf();
+        // fvc::correctUf, then the flux relative to the mesh motion. With
+        // OpenFOAM 13/14 MRF zones the normal part is MRF.absolute(phi).
+        if (foundationDynamicMrf()) {
+            fv::surfaceScalarField abs(*ctx_, "phiAbsolute");
+            abs.values() = phi_->values().clone();
+            mrf_->makeAbsolute(abs);
+            correctUf(&abs);
+        } else {
+            correctUf();
+        }
         makeRelative(*phi_);
     } else if (mrfUf_) {
         // fvc::correctUf(Uf, U, phi, MRF): the normal part from MRF.absolute(phi).
@@ -2628,6 +2636,11 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         mrf_->makeAbsolute(abs);
         correctUf(&abs);
     }
+}
+
+bool IncompressibleSolver::foundationDynamicMrf() const {
+    return io::foundationDialect() && meshDynamic() && mrf_ && !mrf_->empty() && !compressible_ &&
+           !setup_.twoPhase && !setup_.passive && U_ && phi_;
 }
 
 std::vector<io::FieldData> IncompressibleSolver::collectFieldData(bool snapshot) const {

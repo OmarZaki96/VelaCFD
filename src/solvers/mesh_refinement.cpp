@@ -40,6 +40,7 @@
 #include <type_traits>
 #include <unordered_map>
 
+#include "../utilities/coupled_order13.hpp"
 #include "../utilities/decomposition.hpp"
 #include "../utilities/refinement_history.hpp"
 #include "../utilities/snappy_parallel.hpp"
@@ -579,17 +580,41 @@ void foundationRemapUf(io::FieldData* U, io::FieldData* Uf, const MeshChange& ch
             for (std::size_t i = 0; 5 * i < across[pi].size(); ++i)
                 if (across[pi][5 * i + 4] != 0.0) touched[static_cast<std::size_t>(nm.patches[pi].start) + i] = 1;
     }
+    // Cyclic pairs whose faces need no rotation (the refiner's
+    // interpolate(U) on them takes the cell across the pair).
+    std::vector<label> nbrOf(nm.patches.size(), -1);
+    for (std::size_t pi = 0; pi < nm.patches.size(); ++pi) {
+        const Patch& p = nm.patches[pi];
+        if (p.type != "cyclic" || p.coupling.neighbourPatch.empty() || p.coupling.transform == "rotational") continue;
+        for (std::size_t qi = 0; qi < nm.patches.size(); ++qi)
+            if (nm.patches[qi].name == p.coupling.neighbourPatch && nm.patches[qi].size == p.size)
+                nbrOf[pi] = static_cast<label>(qi);
+    }
     for (std::size_t pi = 0; pi < nm.patches.size() && pi < Uf->patches.size() && pi < U->patches.size(); ++pi) {
         const Patch& p = nm.patches[pi];
         io::PatchFieldData& pd = Uf->patches[pi];
         if (!pd.hasValue) continue;
         std::vector<double> pv = Uf->patchValues(pi, static_cast<std::size_t>(p.size));
         const std::vector<double> up = U->patchValues(pi, static_cast<std::size_t>(p.size));
-        if (pv.empty() || up.empty()) continue;
+        // (A coupled patch's own U values are not needed: the cells
+        // either side give its face values.)
+        if (pv.empty() || (up.empty() && nbrOf[pi] < 0 && across[pi].empty())) continue;
         bool any = false;
         for (label i = 0; i < p.size; ++i) {
             if (!touched[static_cast<std::size_t>(p.start + i)]) continue;
-            if (!across[pi].empty()) {
+            if (nbrOf[pi] >= 0) {
+                // A cyclic face (no rotation): interpolate weighs the cell
+                // across by its distance to the neighbour patch's face.
+                const Patch& q = nm.patches[static_cast<std::size_t>(nbrOf[pi])];
+                const label f = p.start + i, o = nm.owner[f];
+                const label fq = q.start + i, n = nm.owner[fq];
+                const scalar dOwn = std::abs(dot(g.faceAreas[f], g.faceCentres[f] - g.cellCentres[o])) / mag(g.faceAreas[f]);
+                const scalar dNei = std::abs(dot(g.faceAreas[fq], g.faceCentres[fq] - g.cellCentres[n])) / mag(g.faceAreas[fq]);
+                const scalar w = dNei / (dOwn + dNei);
+                for (int k = 0; k < 3; ++k)
+                    pv[static_cast<std::size_t>(i) * 3 + k] =
+                        w * u[static_cast<std::size_t>(o) * 3 + k] + (1 - w) * u[static_cast<std::size_t>(n) * 3 + k];
+            } else if (!across[pi].empty()) {
                 const label f = p.start + i, o = nm.owner[f];
                 const Vec3& Sf = g.faceAreas[f];
                 const scalar dOwn = std::abs(dot(Sf, g.faceCentres[f] - g.cellCentres[o])) / mag(Sf);
@@ -608,6 +633,41 @@ void foundationRemapUf(io::FieldData* U, io::FieldData* Uf, const MeshChange& ch
         pd.valueUniform = false;
         pd.value = std::move(pv);
     }
+}
+
+// A change's map after its new faces are renumbered (oldOfNew: the face
+// each new face was before).
+void permuteMapFaces(HexRefinementMap& map, const std::vector<label>& oldOfNew) {
+    std::vector<label> newOfOld(oldOfNew.size(), -1);
+    for (std::size_t f = 0; f < oldOfNew.size(); ++f) newOfOld[static_cast<std::size_t>(oldOfNew[f])] = static_cast<label>(f);
+    const auto permute = [&](auto& v) {
+        if (v.size() != oldOfNew.size()) return;
+        auto old = v;
+        for (std::size_t f = 0; f < oldOfNew.size(); ++f) v[f] = old[static_cast<std::size_t>(oldOfNew[f])];
+    };
+    permute(map.faceKind);
+    permute(map.faceMap);
+    permute(map.faceFlip);
+    permute(map.faceSources);
+    permute(map.faceSourceFlip);
+    permute(map.newFaceMaster);
+    // New internal faces name new faces as their sources.
+    for (std::size_t f = 0; f < map.faceKind.size(); ++f)
+        if (map.faceKind[f] == HexRefinementMap::FaceKind::newInternal)
+            for (label& q : map.faceSources[f]) q = newOfOld[static_cast<std::size_t>(q)];
+}
+
+// OpenFOAM 13/14: polyTopoChange orders each cyclic pair by a walk over
+// its faces (coupledPolyPatch::order) after every refinement and
+// unrefinement.
+void orderFoundationCyclics(HexRefinement& hex, HexRefinementMap& map, const io::MeshExtras& extras) {
+    PolyMesh nm = hex.mesh();
+    const std::vector<label> oldOfNew = utilities::orderCyclics13(nm, extras);
+    if (oldOfNew.empty()) return;
+    bool moved = false;
+    for (std::size_t f = 0; f < oldOfNew.size() && !moved; ++f) moved = oldOfNew[f] != static_cast<label>(f);
+    hex.adoptFaceOrder(nm, oldOfNew);  // (rotated faces too)
+    if (moved) permuteMapFaces(map, oldOfNew);
 }
 
 // A decomposed run whose processors each refine their own mesh: the
@@ -711,27 +771,6 @@ MeshGeometry serialPolyGeometry(const PolyMesh& m, const std::vector<label>& ser
         g.cellVolumes[static_cast<std::size_t>(c)] = v * (scalar(1) / scalar(3));
     }
     return g;
-}
-
-// The face entries of a refinement's map after the faces were reordered
-// (oldOfNew: per face of the reordered mesh its face before).
-void reorderMap(HexRefinementMap& map, const std::vector<label>& oldOfNew) {
-    std::vector<label> newOfOld(oldOfNew.size(), -1);
-    for (std::size_t f = 0; f < oldOfNew.size(); ++f)
-        newOfOld[static_cast<std::size_t>(oldOfNew[f])] = static_cast<label>(f);
-    const auto permute = [&](auto& v) {
-        if (v.empty()) return;
-        auto old = v;
-        for (std::size_t f = 0; f < oldOfNew.size(); ++f) v[f] = old[static_cast<std::size_t>(oldOfNew[f])];
-    };
-    permute(map.faceKind);
-    permute(map.faceMap);
-    permute(map.faceFlip);
-    permute(map.faceSources);
-    // New internal faces name new faces as their sources.
-    for (std::size_t f = 0; f < map.faceKind.size(); ++f)
-        if (map.faceKind[f] == HexRefinementMap::FaceKind::newInternal)
-            for (label& q : map.faceSources[f]) q = newOfOld[static_cast<std::size_t>(q)];
 }
 
 // A decomposed refiner run with non-conformal couples: the serial labels of
@@ -1087,7 +1126,7 @@ RefinementParallel processorRefinement(const DynamicRefinement& engine, const Po
         for (std::size_t f = 0; f < oldOfNew.size() && !moved; ++f) moved = oldOfNew[f] != static_cast<label>(f);
         // (rotated faces too)
         hex.adoptFaceOrder(nm, oldOfNew);
-        if (moved) reorderMap(map, oldOfNew);
+        if (moved) permuteMapFaces(map, oldOfNew);
         if (serial && serial->ncc && !serial->cell.empty()) updateSerialFaces(hex, map, *serial);
     };
     par.beforeUnrefine = [](HexRefinement& hex, std::vector<label>& pointKept) {
@@ -2134,6 +2173,22 @@ void IncompressibleSolver::createRefinement() {
             const scalar eMin = parallel::min(e0 > 0 ? e0 : std::numeric_limits<scalar>::max());
             if (eMin < std::numeric_limits<scalar>::max()) r->engine->hex().setLevel0Edge(eMin);
         }
+        if (io::foundationDialect()) {
+            const io::MeshExtras& ex = globalMesh && r->dist ? r->dist->globalExtras : case_.meshExtras();
+            const PolyMesh& em = r->engine->hex().mesh();
+            bool cyclic = false;
+            for (const Patch& p : em.patches) cyclic = cyclic || (p.type == "cyclic" && p.size > 0);
+            if (cyclic && ex.patches.size() == em.patches.size()) {
+                // hexRef8 syncs the new points of coupled faces and edges;
+                // polyTopoChange then orders each cyclic pair.
+                r->engine->addBeforeRefine([ex](HexRefinement& hex, const std::vector<char>&, std::vector<Vec3>&) {
+                    utilities::setCyclicPositionSync13(hex, ex);
+                });
+                r->engine->addAfterChange([ex](HexRefinement& hex, HexRefinementMap& map) {
+                    orderFoundationCyclics(hex, map, ex);
+                });
+            }
+        }
         if (levelsOnly && io::fileExists(constMesh + "/level0Edge"))
             r->engine->hex().setLevel0Edge(io::readDictionary(constMesh + "/level0Edge").get<scalar>("value"));
     } catch (const std::runtime_error& e) {
@@ -2935,7 +2990,14 @@ void IncompressibleSolver::correctPhiTopoChange() {
     scalar* ph = phi_->values().data();
     parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { ph[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf[f]) : scalar(0); });
     U_->correctFixedValueBoundaries();
+    // OpenFOAM 13/14: correctUphiBCs evaluates U's conditions, and an
+    // MRFnoSlip patch then holds the zone's Omega x r (the rebuilt U has
+    // not had the zone's wall velocity applied yet).
+    if (foundationDynamicMrf()) mrf_->correctBoundaryVelocity(*U_);
     correctPhiAfterMotion();
+    // OpenFOAM 13/14 (motionCorrector): then the flux relative to the MRF
+    // zones (Uf is the absolute face velocity).
+    if (foundationDynamicMrf()) mrf_->makeRelative(*phi_);
 }
 
 // ---- output -------------------------------------------------------------------------

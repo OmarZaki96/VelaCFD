@@ -1106,6 +1106,10 @@ protected:
     // (constructed, corrected from the absolute flux after each pressure
     // corrector, used by ddtCorr(U, phi, Uf), read and written as Uf/Uf_0).
     bool mrfUf_ = false;
+    // OpenFOAM 13/14 incompressible with MRF zones on a moving or changing
+    // mesh: Uf corrected from MRF.absolute(phi) and ddtCorr(U, phi, Uf)
+    // on every face, as on a static mesh (mrfUf_).
+    bool foundationDynamicMrf() const;
     // OpenFOAM 13/14 with MRF zones (compressible and p_rgh solvers): Sf &
     // Uf.oldTime() (rhoUf) and its old level for ddtCorr. At the run's start
     // Uf is the file's Uf or interpolate(U); after, the absolute flux of each

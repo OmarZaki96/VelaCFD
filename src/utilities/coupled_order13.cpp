@@ -6,6 +6,8 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <memory>
+#include <unordered_map>
 #include <sstream>
 #include <stdexcept>
 
@@ -447,6 +449,130 @@ CyclicTransform13 calcTransform13(const std::string& name, const std::vector<Vec
                                  "the transformed centres " +
                                  num16(dist) + " > " + num16(lengthScale * matchTolerance) + ")");
     return t;
+}
+
+std::vector<label> orderCyclics13(PolyMesh& m, const io::MeshExtras& extras) {
+    std::vector<label> perm(static_cast<std::size_t>(m.nFaces()));
+    for (label f = 0; f < m.nFaces(); ++f) perm[static_cast<std::size_t>(f)] = f;
+    std::vector<label> rotateBy(static_cast<std::size_t>(m.nFaces()), 0);
+    bool any = false;
+    for (std::size_t p = 0; p < m.patches.size(); ++p) {
+        if (m.patches[p].type != "cyclic") continue;
+        std::size_t q = m.patches.size();
+        for (std::size_t j = 0; j < m.patches.size(); ++j)
+            if (m.patches[j].name == m.patches[p].coupling.neighbourPatch) q = j;
+        if (q == m.patches.size())
+            throw std::runtime_error("cyclic patch " + m.patches[p].name + ": no neighbourPatch");
+        if (q < p) continue;
+        const Patch& po = m.patches[p];
+        const Patch& pn = m.patches[q];
+        if (po.size != pn.size || po.size == 0) continue;
+        const auto faceList = [&](const Patch& pp) {
+            FaceVerts fl;
+            for (label f = pp.start; f < pp.start + pp.size; ++f) fl.emplace_back(m.face(f), m.face(f) + m.faceSize(f));
+            return fl;
+        };
+        const FaceVerts fo = faceList(po), fn = faceList(pn);
+        const CyclicTransform13 tN = CyclicTransform13::fromDict(extras.patches[q].dict, false);
+        std::vector<label> om, op, nm, np;
+        order13(m.points, fo, fn, om, op, nm, np, &tN);
+        for (label k = 0; k < po.size; ++k) {
+            const std::size_t K = static_cast<std::size_t>(k);
+            perm[static_cast<std::size_t>(po.start + k)] = po.start + om[K];
+            rotateBy[static_cast<std::size_t>(po.start + om[K])] = op[K];
+            perm[static_cast<std::size_t>(pn.start + k)] = pn.start + nm[K];
+            rotateBy[static_cast<std::size_t>(pn.start + nm[K])] = np[K];
+        }
+        any = true;
+    }
+    if (!any) return {};
+    std::vector<label> oldOf(static_cast<std::size_t>(m.nFaces()));
+    for (label f = 0; f < m.nFaces(); ++f) oldOf[static_cast<std::size_t>(perm[static_cast<std::size_t>(f)])] = f;
+    PolyMesh re = m;
+    re.faceVertices.resize(static_cast<std::size_t>(m.faceOffsets[static_cast<std::size_t>(m.nInternalFaces())]));
+    re.faceOffsets.resize(static_cast<std::size_t>(m.nInternalFaces()) + 1);
+    re.owner.resize(static_cast<std::size_t>(m.nInternalFaces()));
+    for (label nf = m.nInternalFaces(); nf < m.nFaces(); ++nf) {
+        const label f = oldOf[static_cast<std::size_t>(nf)];
+        const label n = m.faceSize(f);
+        const label r = rotateBy[static_cast<std::size_t>(nf)];
+        for (label k = 0; k < n; ++k) re.faceVertices.push_back(m.face(f)[(k + r) % n]);
+        re.faceOffsets.push_back(static_cast<label>(re.faceVertices.size()));
+        re.owner.push_back(m.owner[static_cast<std::size_t>(f)]);
+    }
+    m = std::move(re);
+    return oldOf;
+}
+
+
+void setCyclicPositionSync13(HexRefinement& hex, const io::MeshExtras& extras) {
+    const PolyMesh& mesh = hex.mesh();
+    struct State {
+        std::vector<CyclicTransform13> toSide;  // partner -> this side
+        std::vector<label> facePatch;
+        std::vector<char> onFirst;
+        std::unordered_map<std::uint64_t, label> edgePatch;  // a cyclic face's edge -> its patch
+    };
+    auto st = std::make_shared<State>();
+    st->toSide.resize(mesh.patches.size());
+    st->facePatch.assign(static_cast<std::size_t>(mesh.nFaces()), -1);
+    st->onFirst.assign(mesh.points.size(), 0);
+    const auto ekey = [](label a, label b) {
+        if (a > b) std::swap(a, b);
+        return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(a)) << 32) | static_cast<std::uint32_t>(b);
+    };
+    bool anyCyclic = false;
+    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+        const Patch& pa = mesh.patches[pi];
+        for (label f = pa.start; f < pa.start + pa.size; ++f) st->facePatch[static_cast<std::size_t>(f)] = static_cast<label>(pi);
+        if (pa.type != "cyclic" || pa.size == 0 || pi >= extras.patches.size()) continue;
+        std::size_t q = mesh.patches.size();
+        for (std::size_t j = 0; j < mesh.patches.size(); ++j)
+            if (mesh.patches[j].name == pa.coupling.neighbourPatch) q = j;
+        if (q == mesh.patches.size()) continue;
+        const CyclicTransform13 t = CyclicTransform13::fromDict(extras.patches[pi].dict, false);
+        const auto centre = [&](label f) {
+            return faceCentre13(mesh.points, std::vector<label>(mesh.face(f), mesh.face(f) + mesh.faceSize(f)));
+        };
+        const Vec3 ca = centre(pa.start), cb = centre(mesh.patches[q].start);
+        const CyclicTransform13 ti = t.inverse();
+        st->toSide[pi] = mag(t.transformPosition(cb) - ca) <= mag(ti.transformPosition(cb) - ca) ? t : ti;
+        anyCyclic = true;
+        for (label f = pa.start; f < pa.start + pa.size; ++f) {
+            const label* v = mesh.face(f);
+            const label n = mesh.faceSize(f);
+            for (label k = 0; k < n; ++k) {
+                st->edgePatch.emplace(ekey(v[k], v[(k + 1) % n]), static_cast<label>(pi));
+                if (q > pi) st->onFirst[static_cast<std::size_t>(v[k])] = 1;
+            }
+        }
+    }
+    if (!anyCyclic) {
+        hex.setCoupledPositionSync(nullptr, nullptr);
+        return;
+    }
+    const auto cmax = [](const Vec3& x, const Vec3& y) {
+        return Vec3{std::max(x.x, y.x), std::max(x.y, y.y), std::max(x.z, y.z)};
+    };
+    hex.setCoupledPositionSync(
+        [st, cmax, ekey](label p0, label p1, label q0, label q1, Vec3& x, Vec3& y) {
+            const bool xFirst = st->onFirst[static_cast<std::size_t>(p0)] && st->onFirst[static_cast<std::size_t>(p1)];
+            const auto ix = st->edgePatch.find(ekey(p0, p1)), iy = st->edgePatch.find(ekey(q0, q1));
+            if (ix == st->edgePatch.end() || iy == st->edgePatch.end()) return;
+            const label px = ix->second, py = iy->second;
+            Vec3& m = xFirst ? x : y;
+            Vec3& sl = xFirst ? y : x;
+            const label pm = xFirst ? px : py, ps = xFirst ? py : px;
+            m = cmax(m, st->toSide[static_cast<std::size_t>(pm)].transformPosition(sl));
+            sl = st->toSide[static_cast<std::size_t>(ps)].transformPosition(m);
+        },
+        [st, cmax](label fa, label fb, Vec3& x, Vec3& y) {
+            const label pa = st->facePatch[static_cast<std::size_t>(fa)];
+            const label pb = st->facePatch[static_cast<std::size_t>(fb)];
+            const Vec3 xb = st->toSide[static_cast<std::size_t>(pb)].transformPosition(x);
+            x = cmax(x, st->toSide[static_cast<std::size_t>(pa)].transformPosition(y));
+            y = cmax(y, xb);
+        });
 }
 
 }  // namespace vela::utilities
