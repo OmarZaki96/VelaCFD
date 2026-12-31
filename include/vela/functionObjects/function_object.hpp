@@ -418,6 +418,11 @@ public:
     bool onEnd() const { return kind_ == Kind::onEnd; }
     // OpenFOAM timeControl::timeToNextAction: adjustableRunTime only.
     double timeToNextAction(const Host& host) const;
+    // OpenFOAM 14 functionObjectList::start runs execute() and write()
+    // through the controls: a timeStep control with an interval acts at the
+    // start time only when its time index is a multiple (a restart from an
+    // odd step does not). OpenFOAM 13 always acts there.
+    bool atStartTimeStep(const Host& host) const;
     // runTime/adjustableRunTime intervals are user times (OpenFOAM's
     // userTimeToTime): converted once the host is known.
     void toTime(const Host& host) {

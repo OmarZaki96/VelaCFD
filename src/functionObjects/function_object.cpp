@@ -62,6 +62,14 @@ TimeControl::TimeControl(const io::Dictionary& dict, const std::string& prefix) 
     }
 }
 
+bool TimeControl::atStartTimeStep(const Host& host) const {
+    // (OpenFOAM 13's timeControl still acts at the start index whatever the
+    // interval: `executeAtStart() && timeIndex == startTimeIndex`.)
+    if (kind_ != Kind::timeStep || io::foundationVersion() < 14) return true;
+    const long long n = std::max<long long>(1, std::llround(interval_));
+    return n <= 1 || host.timeIndex() % n == 0;
+}
+
 bool TimeControl::check(const Host& host) {
     switch (kind_) {
         case Kind::timeStep: {
@@ -747,9 +755,11 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
     for (auto& it : items_)
         if (start && it->atStart && !host_.postProcessing() &&
             it->active(host_.time(), host_.deltaT(), host_.triggerIndex)) {
-            it->fo->execute();
-            it->fo->write();
-            it->wrote = true;
+            if (it->executeControl.atStartTimeStep(host_)) it->fo->execute();
+            if (it->writeControl.atStartTimeStep(host_)) {
+                it->fo->write();
+                it->wrote = true;
+            }
         }
 }
 
