@@ -4321,3 +4321,10 @@ title = "Function-object rules of ESI releases v2006-v2406 dated to the release 
 shard = "heat-b"
 script = "tests/functionObjects/esi_release_functions_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "esiReleaseUtilities"
+title = "Utility rules of ESI releases v2006-v2406 dated to the release that changed them (topoSet hash and zone-set order, checkMesh -writeFields, foamToEnsight) against stored OpenFOAM v2006 and v2106 output, with must-fail banners"
+shard = "heat-b"
+script = "tests/utilities/esi_release_utilities_validation.sh"
+estimate = 1
