@@ -221,6 +221,24 @@ grep -q "OpenFOAM 14 case" "$WORK/abl/log.vela" || { echo "FAIL: not read as an 
 # shellcheck disable=SC2086
 if python3 "$FIELDS" "$WORK/abl/$END" "$r" "$TOL" $NAMES; then echo "PASS abl"; else echo "FAIL abl"; fail=1; fi
 
+# The wall function given for the wall group (OpenFOAM 14's stackPlume
+# writes 0/nut as ".*" calculated plus `wall { ... }`): the same answer.
+setUp "$WORK/group"
+python3 - "$WORK/group/0/nut" <<'PY_END'
+import re, sys
+p = sys.argv[1]; s = open(p).read()
+s = re.sub(r"boundaryField\s*\{.*\}", """boundaryField
+{
+    ".*" { type calculated; value uniform 0; }
+    wall { type nutAtmosphericBoundaryLayerWallFunction; libs ("libatmosphericModels.so"); value uniform 0; }
+    frontAndBack { type empty; }
+}""", s, flags=re.S)
+open(p, "w").write(s)
+PY_END
+runVela "$WORK/group"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/group/$END" "$r" "$TOL" $NAMES; then echo "PASS group"; else echo "FAIL group"; fail=1; fi
+
 setUp "$WORK/control" control
 runVela "$WORK/control"
 # shellcheck disable=SC2086

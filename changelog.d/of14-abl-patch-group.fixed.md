@@ -1,0 +1,1 @@
+- OpenFOAM 14 atmospheric boundary layer conditions given for a patch group (stackPlume's `wall` entry in `0/nut`) are read for each patch of the group; they stopped the run before.
