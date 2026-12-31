@@ -1,0 +1,1 @@
+- OpenFOAM v2606 `speciesSorption` `allowDesorption false` (the adsorption rate is kept non-negative) was ignored. Sorption conditions now write `mass` and `dfldp` as `uniform` when all faces agree, as OpenFOAM does.

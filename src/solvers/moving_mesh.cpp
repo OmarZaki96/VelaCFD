@@ -349,6 +349,15 @@ void IncompressibleSolver::setupMeshMotion() {
     if (ctx_->backwardOnMovingMesh() && schemes_.ddt("ddt(U)").kind == fv::DdtScheme::Kind::backward &&
         case_.hasField("U_0", startTimeName_)) {
         fv::volVectorField U0 = makeVolField<Vec3>(*ctx_, case_.readField("U_0", startTimeName_));
+        // The free-surface velocity condition is read with a zero gradient
+        // (v1912 freeSurfaceVelocity: value = the cell value), whatever
+        // gradient U_0 holds: Vela's own U_0 holds U's (cellMotionU was
+        // 9e-3 off after a restart of contactAngleCavity from Vela's files).
+        for (label i = 0; i < U0.nPatches(); ++i) {
+            auto* up = dynamic_cast<fv::MixedPatchField<Vec3>*>(&U0.patchField(i));
+            if (!up || up->type() != "freeSurfaceVelocity") continue;
+            up->refGrad().assign(std::vector<Vec3>(static_cast<std::size_t>(up->size()), Vec3{}));
+        }
         U0.evaluateBoundaries();
         U_->presetOldTime(U0.internal(), U0.boundary());
         UoldB_ = U0.boundary().clone();

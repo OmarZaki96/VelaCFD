@@ -1,0 +1,2 @@
+- fireFoam pyrolysis regions now write the `gradient` of their `fixedIncidentRadiation` temperature patches, as OpenFOAM does, so a restart from VelaCFD's own output goes on from the same wall temperature. Before, the restart began with a zero gradient and the panel temperature drifted (1e-4 relative in the simplePMMApanel tutorial).
+- `potentialFoam` (`-pRefCell`/`PotentialFlow` reference cell or point) picks one reference cell for the whole decomposed run, as OpenFOAM does, instead of one on each processor.

@@ -105,10 +105,10 @@ estimate = 1450
 
 [[gate]]
 name = "restart"
-title = "Restarts with backward and Crank-Nicolson ddt (_0 and ddt0 files) against OpenFOAM"
+title = "Restarts with backward and Crank-Nicolson ddt (_0 and ddt0 files), a steady restart with relaxed p on fixed-flux walls and a displacementSBRStress mesh-motion restart, a transient solidDisplacementFoam restart (D_0), a scalarTransport function-object restart with backward ddt (s_0), a solidEquilibriumDisplacementFoam restart (zero Dcorr at start) and an interfaceTrackingFvMesh restart (U_0 free-surface gradient), against OpenFOAM"
 shard = "solvers-2"
 script = "tests/solvers/restart_validation.sh"
-estimate = 200
+estimate = 230
 
 [[gate]]
 name = "compressible-1"
@@ -269,6 +269,27 @@ script = "tests/functionObjects/v2412_function_objects_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "cloudSettingsV2412"
+title = "v2412 cloud settings (standardWallInteraction UrMax, cumulative general size distribution) against stored v2412 output"
+shard = "solvers-2"
+script = "tests/lagrangian/cloud_settings_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412FvOptionZones"
+title = "v2412 fvOption cellZones list (wins over cellZone, union of zones) against stored v2412 output"
+shard = "solvers-2"
+script = "tests/solvers/v2412_fv_option_zones_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "pressureFieldAverageV2412"
+title = "v2412 pressure hydrostaticMode/calcTotal and fieldAverage periodicRestart/restartOnOutput against stored v2412 output"
+shard = "solvers-2"
+script = "tests/functionObjects/pressure_field_average_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "cavityFOsV2412"
 title = "v2412 pisoFoam/RAS/cavity function objects and CoBlended against a stored v2412 reference"
 shard = "multiphase-a"
@@ -312,7 +333,7 @@ estimate = 1
 
 [[gate]]
 name = "v2412Sorption"
-title = "v2412 speciesSorption, enthalpySorption and patchCellsSource in rhoReactingFoam against stored v2412 output"
+title = "v2412 speciesSorption, enthalpySorption and patchCellsSource in rhoReactingFoam against stored v2412 output, and v2606 allowDesorption false against stored v2606 output"
 shard = "solvers-2"
 script = "tests/solvers/v2412_sorption_validation.sh"
 estimate = 1
@@ -753,6 +774,13 @@ name = "of14RefineMesh"
 title = "OpenFOAM 13/14 refineMesh -region with hexRef8 over successive zones (box, hemispheres; multi-level 2:1 refinement, compacted refinementHistory) and blockMesh units [mm] against stored OpenFOAM 14 output"
 shard = "utilities"
 script = "tests/utilities/of14_refine_mesh_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "fieldMinMaxParallel"
+title = "fieldMinMax in decomposed runs (processor columns, processor patches scanned with neighbour values, log cells and processors) against OpenFOAM v1912 icoFoam -parallel on a hand-made 4-processor split"
+shard = "utilities"
+script = "tests/functionObjects/field_min_max_parallel_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -1571,7 +1599,7 @@ estimate = 6
 
 [[gate]]
 name = "foundationSolidDisplacement"
-title = "OpenFOAM 13 solidDisplacement module validation"
+title = "OpenFOAM 13 solidDisplacement module validation (with a time-varying traction pressure, straight and restarted)"
 shard = "heat-a"
 script = "tests/stressAnalysis/foundation_solid_displacement_validation.sh"
 estimate = 1
@@ -1787,6 +1815,13 @@ script = "tests/heatTransfer/v2412_room_thick_ceiling_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412BaffleRestart"
+title = "OpenFOAM v2412 circuitBoardCooling restarted from VelaCFD's own output (3D thermal baffle heat source Q written and read back) against stored v2412 restart results"
+shard = "heat-a"
+script = "tests/heatTransfer/v2412_baffle_restart_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412HotRoomThermalShell"
 title = "OpenFOAM v2412 hotRoomWithThermalShell (finite-area thermal shell, faOptions heat flux sources), serial and on 2 processors, against stored v2412 results"
 shard = "heat-a"
@@ -1844,7 +1879,7 @@ estimate = 40
 
 [[gate]]
 name = "foundationInletProfile"
-title = "OpenFOAM 13 flowRateInletVelocity profile (turbulentBL, laminarBL) and meanVelocity against stored OpenFOAM 13 results, and meanVelocity decomposed on 4 processors"
+title = "OpenFOAM 13 flowRateInletVelocity profile (turbulentBL, laminarBL) and meanVelocity against stored OpenFOAM 13 results, meanVelocity decomposed on 4 processors, and timeVaryingMappedFixedValue dataDir/sample/fieldTable"
 shard = "heat-b"
 script = "tests/io/foundation_inlet_profile_validation.sh"
 estimate = 1
@@ -1974,6 +2009,20 @@ name = "foundationLegacyApps"
 title = "OpenFOAM 13 legacy applications (laplacianFoam on warped faces, rhoPorousSimpleFoam with fvConstraints, adjointShapeOptimisationFoam) against stored OpenFOAM 13 results, and rhoPorousSimpleFoam on an OpenFOAM 14 case against OpenFOAM 14"
 shard = "heat-b"
 script = "tests/io/foundation_legacy_apps_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14LegacyDuct"
+title = "OpenFOAM 14 legacy rhoPorousSimpleFoam (angledDuctImplicit) on OpenFOAM 13's RAS forms and thermo library forms: k and nut in the wall corner cells, T with incompressiblePerfectGas, against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/io/of14_legacy_duct_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412PimpleControl"
+title = "v2412 case settings: pimpleControl finalOnLastPimpleIterOnly outside pimpleFoam (rhoPimpleFoam cavity, 3 outer correctors) and ddtCorr off in pimpleFoam against stored v2412 results; fvSchemes geometry refused unless basic; fvSchemes/fvSolution select; SpalartAllmaras ft2 trip term (simpleFoam pitzDaily); LES Ce from the LES dictionary (pisoFoam LES pitzDaily); a nut wall function U naming another field refused; fan mode, relax and minJump (pimpleFoam TJunctionFan)"
+shard = "heat-b"
+script = "tests/solvers/v2412_pimple_control_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -2329,10 +2378,10 @@ estimate = 1
 
 [[gate]]
 name = "v2412SolidMovingCone"
-title = "OpenFOAM v2412 solidFoam movingCone (solid energy on a velocityComponentLaplacian moving mesh with meshFluxCorrection) against stored v2412 results"
+title = "OpenFOAM v2412 solidFoam movingCone (solid energy on a velocityComponentLaplacian moving mesh with meshFluxCorrection), straight and restarted, against stored v2412 results"
 shard = "heat-b"
 script = "tests/heatTransfer/v2412_solid_moving_cone_validation.sh"
-estimate = 1
+estimate = 2
 
 [[gate]]
 name = "v2606MultiSolidAniso"
@@ -2427,7 +2476,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationTutorialForms"
-title = "OpenFOAM 13 tutorial forms (mover dynamicMeshDict, contactAngle, Courant-number alpha sub-cycles, MRFnoSlip, zonesGenerator) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 tutorial forms (mover dynamicMeshDict, contactAngle, Courant-number alpha sub-cycles, MRFnoSlip, zonesGenerator) against stored OpenFOAM 13 results, and an MRF restart on 2 processors"
 shard = "heat-b"
 script = "tests/io/foundation_tutorial_forms_validation.sh"
 estimate = 1
@@ -3071,10 +3120,10 @@ estimate = 30
 
 [[gate]]
 name = "exprBC"
-title = "Expression boundary conditions (exprFixedValue, exprMixed) against OpenFOAM"
+title = "Expression boundary conditions (exprFixedValue, exprMixed) against OpenFOAM, also decomposed on 2 processes (global reductions, pos() with processor patches)"
 shard = "solvers-2"
 script = "tests/solvers/expr_bc_validation.sh"
-estimate = 3
+estimate = 12
 
 [[gate]]
 name = "movingSampling"
@@ -3575,7 +3624,7 @@ estimate = 2
 
 [[gate]]
 name = "foundationComfort"
-title = "OpenFOAM 13 steady buoyant fluid (hotRoomComfort physics: net-force relaxation, alphatJayatilleke) with the age and comfort function objects against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 steady buoyant fluid (hotRoomComfort physics: net-force relaxation, alphatJayatilleke) with the age and comfort function objects against stored OpenFOAM 13 results, also on 3 processors with one owning no wall faces"
 shard = "heat-b"
 script = "tests/io/foundation_comfort_validation.sh"
 estimate = 1
@@ -4082,4 +4131,11 @@ name = "kEpsilonBackwardRefine2412"
 title = "Adaptive refinement with backward ddt and kEpsilon (v2412 pimpleFoam box) against stored OpenFOAM v2412 results"
 shard = "solvers-1"
 script = "tests/solvers/kepsilon_backward_refine_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "amiIsolatedProcessor"
+title = "Decomposed laplacianFoam (v2412 implicitAMI-nonblocking, 4 processors) with a processor joined to the others only through cyclicAMI, against stored v2412 output"
+shard = "utilities"
+script = "tests/solvers/ami_isolated_processor_validation.sh"
 estimate = 1

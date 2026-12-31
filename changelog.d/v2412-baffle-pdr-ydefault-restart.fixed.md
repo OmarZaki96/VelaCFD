@@ -1,0 +1,3 @@
+- A 3D thermal baffle region (`thermalBaffle`) of a v2412 or later case now writes its heat source `Q` with its other fields and reads it back, as v2412 does, so a restart keeps the heat source. Before, the restarted baffle had none (circuitBoardCooling: baffle temperature 28% off).
+- PDRFoam reads its obstacle fields (betav, Lobs, CT, Nv, nsv) from the time directory that holds the mesh, as OpenFOAM does, so a restart from a later time runs instead of stopping.
+- Species without a field file take `Ydefault` from the start time, then constant/, then 0/ (v1912, v2412, v2606), so a TDAC restart, which writes neither the inactive species nor Ydefault, runs instead of stopping. OpenFOAM 13 and 14 still read it from the start time only.

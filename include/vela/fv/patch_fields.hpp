@@ -249,7 +249,7 @@ public:
     // OpenFOAM 13's multiphaseExternalTemperature (externalTemperature)
     // also starts from the file's value, with the file's coefficients.
     bool initialValueFromFile() const override {
-        return kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet || coeffSnGrad_;
+        return kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet || coeffSnGrad_ || fileValueAndGradient_;
     }
     void valueLoadedFromFile() const override { fromFile_ = initialValueFromFile(); }
     // v2412 inletOutlet and outletInlet without a "value" entry start from
@@ -339,6 +339,11 @@ private:
     // inletOutlet/outletInlet holding the file's value (not yet evaluated).
     mutable bool fromFile_ = false;
     bool coeffSnGrad_ = false;
+    // fixedFluxPressure/fixedFluxExtrapolatedPressure read with both "value"
+    // and "gradient" (a written time): OpenFOAM (v1912, v2412, 13) keeps
+    // the file's value until the next evaluation; after a relaxed pressure
+    // solution it is not cell + gradient/deltaCoeffs.
+    bool fileValueAndGradient_ = false;
     // updateCoeffs changed the valueFraction after the last evaluation: the
     // stored value is stale, and OpenFOAM's mixed snGrad (always from the
     // coefficients) differs from (value - cell)*deltaCoeffs, e.g. at a face

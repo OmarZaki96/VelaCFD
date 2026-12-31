@@ -1408,6 +1408,10 @@ public:
     bool crankNicolsonOnMovingMesh() const override { return typeid(*this) == typeid(PimpleSolver); }
 
 protected:
+    // nonNewtonianIcoFoam corrects the viscosity at the start of each time
+    // step (fluid.correct() before UEqn), so the written nu is the one the
+    // step used; pisoFoam/pimpleFoam correct it after the pressure.
+    bool viscosityAtStepStart_ = false;
     PimpleSolver(const std::string& caseDir, std::ostream& log, const Setup& setup);
     // SRFPimpleFoam: solves the momentum predictor whatever the dictionary says.
     bool alwaysSolveMomentum_ = false;

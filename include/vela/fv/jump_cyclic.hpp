@@ -85,7 +85,8 @@ public:
     bool ami() const { return ami_; }
     // The written jump (OpenFOAM's fixedJump::write): the owner writes its
     // current jump, the other side none (fixedJump, uniformJump, fan,
-    // porousBafflePressure on cyclics).
+    // porousBafflePressure on cyclics; OpenFOAM 13/14 fanPressureJump; with
+    // v2412's relax also jump0).
     std::vector<std::pair<std::string, std::string>> stateEntries() const override;
     std::vector<std::string> droppedEntries() const override;
     // Each side's ghosts take their own jump (AMI pairs, prghCyclicPressure).
@@ -99,7 +100,13 @@ private:
     // Per-face host values of the flux, divided by the face area (and the
     // density for a mass flux).
     std::vector<double> faceVelocity(const PatchUpdateArgs& args, bool& massFlux) const;
-    void setJump(const std::vector<double>& j);
+    void setJump(const std::vector<double>& j, bool clamp = true);
+    // OpenFOAM 13/14 fanPressureJump and v2412 with relax: the owner writes
+    // its jump (and jump0 with relax), which a restart reads back.
+    std::vector<std::pair<std::string, std::string>> relaxOrFanState() const;
+    // OpenFOAM v2412 relax (false without one): clamps and relaxes j.
+    bool relaxJump(std::vector<double>& j);
+    void updateV2412Fan(const PatchUpdateArgs& args);
     // The neighbour side's jump (AMI: interpolated from the owner's).
     void updateNeighbourJump();
 
@@ -131,6 +138,14 @@ private:
     bool uniformJump_ = false, nonDimensional_ = false;
     bool fanCurve_ = false, reverse_ = false;  // fanPressureJump
     double rpm_ = 0, dm_ = 0;
+    // OpenFOAM v2412 fan operating mode (v1912: the switches above).
+    enum class FanMode { v1912, velocity, uniformVelocity, volumeFlowRate, nonDimensional };
+    FanMode fanMode_ = FanMode::v1912;
+    std::unique_ptr<Function1<scalar>> rpmFn_, dmFn_;
+    // OpenFOAM v2412 minJump / relax (jump0, the time index it was set at).
+    double minJump_ = -1e300, relax_ = -1;
+    std::vector<double> jump0_;
+    double relaxTime_ = -1e300;  // (time-step key: the time)
 };
 
 // Vector jump cyclics: fixedJump and uniformJump on vector fields, and

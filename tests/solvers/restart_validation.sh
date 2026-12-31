@@ -32,7 +32,13 @@
 # floatingObject tutorial, rhoPimpleFoam on the rotating AMI mixer, and the twoPhaseEulerFoam, reactingTwoPhaseEulerFoam,
 # reactingMultiphaseEulerFoam and multiphaseEulerFoam bubble columns, and
 # the reactingTwoPhaseEulerFoam evaporating column). Step 5
-# also compares the two codes' uninterrupted runs. restartPrecision checks
+# also compares the two codes' uninterrupted runs. steadyFixedFlux: a
+# steady simpleFoam restart with relaxed p and fixedFluxPressure walls (the
+# written wall values are read back). sbrStressRestart: a moveDynamicMesh
+# restart with displacementSBRStress (the written cellMotion values feed the
+# first step's gradient). solidTransientRestart: solidDisplacementFoam with
+# d2dt2 Euler restarted (D_0 is written and read back as the old-old level).
+# restartPrecision checks
 # the names of the time directories written after a restart.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/solvers/restart_validation.sh <build-dir> [work-dir]
@@ -251,26 +257,36 @@ if case_on channelAdjustable; then
     done
     restart_case channelAdjustable "$WORK/channelAdjustable" pimpleFoam 0.0064416 0.00892992 1e-10 U p
 fi
-# v1912's scalarTransport function object reads and writes its field as a
-# solver field: s_0 carries the backward old-old level (v2412 writes s
-# itself, without it). The control removes only s_0.
+if case_on channelKEpsilon; then
+    channel "$WORK/channelKEpsilon" 1
+    restart_case channelKEpsilon "$WORK/channelKEpsilon" pimpleFoam 0.02 0.05 1e-10 U p k epsilon nut
+fi
+# The scalarTransport function object with a backward ddt: v1912 writes s_0
+# with s and reads it on a restart (Vela wrote none and restarted with a
+# first-order step: 5.6% off in pisoFoam LES pitzDaily). Control: s_0 removed.
 if case_on channelScalarTransport; then
     c="$WORK/channelScalarTransport"
     channel "$c" 0
-    cat >> "$c/system/controlDict" <<'EOF2'
-functions { sTransport { type scalarTransport; libs ("libsolverFunctionObjects.so"); field s; D 0.001; } }
-EOF2
-    fd -entry divSchemes/div\(phi,s\) -set "Gauss linear" "$c/system/fvSchemes"
-    fd -entry 'solvers/s' -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; }' "$c/system/fvSolution"
     echo 'FoamFile { version 2.0; format ascii; class volScalarField; object s; }
 dimensions [0 0 0 0 0 0 0]; internalField uniform 0;
 boundaryField { inlet { type fixedValue; value uniform 1; } outlet { type zeroGradient; }
   walls { type zeroGradient; } frontAndBack { type empty; } }' > "$c/0/s"
-    PAT0='s_0' restart_case channelScalarTransport "$c" pimpleFoam 0.02 0.05 1e-10 U p s
-fi
-if case_on channelKEpsilon; then
-    channel "$WORK/channelKEpsilon" 1
-    restart_case channelKEpsilon "$WORK/channelKEpsilon" pimpleFoam 0.02 0.05 1e-10 U p k epsilon nut
+    echo 'functions { s1 { type scalarTransport; libs ("libsolverFunctionObjects.so"); field s;
+  D 0.01; schemesField s; } }' >> "$c/system/controlDict"
+    fd -entry divSchemes/div\(phi,s\) -set "Gauss linear" "$c/system/fvSchemes"
+    fd -entry solvers/s -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; }" "$c/system/fvSolution"
+    # Ubuntu's v1912 build stops in dictionary::digest() when a function
+    # object is created: a stub digest (as the function-object gate).
+    shim=""
+    if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+        mkdir -p "$WORK/shim"
+        printf '%s\n' '#include <string.h>' \
+            'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+            > "$WORK/shim/digest.c"
+        cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+        shim="$WORK/shim/libdigest.so"
+    fi
+    LD_PRELOAD="$shim" PAT0=s_0 restart_case channelScalarTransport "$c" pimpleFoam 0.02 0.05 1e-10 U p s
 fi
 # Crank-Nicolson: ddt0(<field>) and ddtCorrDdt0(U|phi) carry the scheme's
 # state. Restart at step 3 or later (phi_0 is first written at step 3).
@@ -883,6 +899,240 @@ if case_on restartPrecision; then
         fail=1
     else
         echo "restartPrecision: passed"
+    fi
+fi
+
+# Steady restart with fixedFluxExtrapolatedPressure walls (the extrapolated
+# HbyA gives them a gradient) and relaxed p: the wall value
+# after p.relax() is not cell + gradient/deltaCoeffs, and OpenFOAM reads
+# the written value back (value and gradient given) until the next
+# evaluation; grad(p) in the first momentum equation sees it. Control:
+# the restart time's wall `value` entries removed (OpenFOAM then starts
+# from the cell values with a zero gradient; vela evaluates cell +
+# gradient/deltaCoeffs, as it did for every restart before).
+if case_on steadyFixedFlux; then
+    c="$WORK/steadyFixedFlux"
+    channel "$c" 1
+    sed -i 's/^application .*/application simpleFoam; startFrom startTime; startTime 0; stopAt endTime; endTime 10; deltaT 1;/' "$c/system/controlDict"
+    sed -i 's/backward/steadyState/' "$c/system/fvSchemes"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }' \
+        'solvers { p { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; }' \
+        '  "(U|k|epsilon)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; } }' \
+        'SIMPLE { nNonOrthogonalCorrectors 0; }' \
+        'relaxationFactors { fields { p 0.3; } equations { U 0.7; k 0.7; epsilon 0.7; } }' > "$c/system/fvSolution"
+    sed -i 's/walls { type zeroGradient; }/walls { type fixedFluxExtrapolatedPressure; value uniform 0; }/' "$c/0/p"
+    echo "== steadyFixedFlux (simpleFoam, restart at 5, compare at 10)"
+    (cd "$c" && simpleFoam > log.simpleFoam 2>&1) || { echo "  simpleFoam failed"; fail=1; }
+    o="${c}_ofRestart" v="${c}_velaRestart" n="${c}_velaNoValue"
+    restart_copy "$c" "$o" 5
+    (cd "$o" && simpleFoam > log.simpleFoam 2>&1) || { echo "  simpleFoam restart failed"; fail=1; }
+    restart_copy "$c" "$v" 5
+    vela_restart "$v" "$v/log.vela" || { echo "  vela restart failed"; tail "$v/log.vela"; fail=1; }
+    echo "  vela restart vs OpenFOAM restart:"
+    python3 "$COMPARE" "$o/10" "$v/10" 1e-9 U p k epsilon nut || fail=1
+    restart_copy "$c" "$n" 5
+    python3 - "$n/5/p" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s, k = re.subn(r'(\n    walls\n    \{.*?)\n        value [^;]*;', r'\1', s, flags=re.S)
+assert k == 1, "no walls value entry"
+open(p, "w").write(s)
+PY
+    vela_restart "$n" "$n/log.vela" || { echo "  control run failed"; fail=1; }
+    if python3 "$COMPARE" "$o/10" "$n/10" 1e-9 U p k epsilon nut > "$n/compare.txt"; then
+        echo "  must-fail control (walls value removed): PASSED the comparison, so the gate cannot see it"
+        fail=1
+    else
+        echo "  must-fail control (walls value removed): detected (as required)"
+    fi
+fi
+
+# moveDynamicMesh restart with displacementSBRStress: its explicit part
+# takes grad(cellDisplacement) before the cellMotion patches update, so the
+# first step after a restart sees the patch values written at the restart
+# time (OpenFOAM's fixedValue constructor reads them). Control: those
+# values zeroed in the restart time's cellDisplacement.
+if case_on sbrStressRestart; then
+    c="$WORK/sbrStressRestart"
+    rm -rf "${c:?}"
+    mkdir -p "$c/0" "$c/constant" "$c/system"
+    cat > "$c/system/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+convertToMeters 1;
+vertices ( (0 0 0) (1 0 0) (1.1 0.4 0) (0 0.35 0) (0 0 0.3) (1 0 0.3) (1.1 0.4 0.3) (0 0.35 0.3) );
+blocks ( hex (0 1 2 3 4 5 6 7) (10 6 4) simpleGrading (1.5 1 1) );
+boundary (
+ top { type wall; faces ((3 7 6 2)); }
+ fixedWalls { type wall; faces ((0 4 7 3) (1 2 6 5) (0 1 5 4) (0 3 2 1) (4 5 6 7)); }
+);
+EOF
+    cat > "$c/system/controlDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
+application moveDynamicMesh; startFrom startTime; startTime 0; stopAt endTime; endTime 6; deltaT 1;
+writeControl timeStep; writeInterval 3; purgeWrite 0; writeFormat ascii; writePrecision 17;
+writeCompression off; timeFormat general; timePrecision 6; runTimeModifiable false;
+EOF
+    cat > "$c/system/fvSchemes" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF
+    cat > "$c/system/fvSolution" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers { "cellDisplacement.*" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; } }
+EOF
+    cat > "$c/constant/dynamicMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicMotionSolverFvMesh;
+motionSolverLibs ("libfvMotionSolvers.so");
+solver displacementSBRStress;
+displacementSBRStressCoeffs { diffusivity uniform; }
+EOF
+    echo 'FoamFile { version 2.0; format ascii; class pointVectorField; object pointDisplacement; }
+dimensions [0 1 0 0 0 0 0]; internalField uniform (0 0 0);
+boundaryField { top { type oscillatingDisplacement; amplitude (0.02 0.05 0); omega 0.4; value uniform (0 0 0); }
+  fixedWalls { type fixedValue; value uniform (0 0 0); } }' > "$c/0/pointDisplacement"
+    echo "== sbrStressRestart (moveDynamicMesh, restart at 3, compare at 6)"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && moveDynamicMesh > log.moveDynamicMesh 2>&1) ||
+        { echo "  moveDynamicMesh failed"; tail "$c/log.moveDynamicMesh"; fail=1; }
+    o="${c}_ofRestart" v="${c}_velaRestart" n="${c}_velaNoValue"
+    restart_copy "$c" "$o" 3
+    (cd "$o" && moveDynamicMesh > log.moveDynamicMesh 2>&1) || { echo "  moveDynamicMesh restart failed"; fail=1; }
+    restart_copy "$c" "$v" 3
+    vela_restart "$v" "$v/log.vela" || { echo "  vela restart failed"; tail "$v/log.vela"; fail=1; }
+    echo "  vela restart vs OpenFOAM restart:"
+    python3 "$COMPARE" "$o/6" "$v/6" 1e-9 cellDisplacement pointDisplacement || fail=1
+    restart_copy "$c" "$n" 3
+    python3 - "$n/3/cellDisplacement" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s, k = re.subn(r'(\n    top\n    \{\s*type\s+cellMotion;)\s*value\s+nonuniform List<vector>\s*\d+\s*\(.*?\n\)\s*;',
+               r'\1\n        value uniform (0 0 0);', s, flags=re.S)
+assert k == 1, "no top value entry"
+open(p, "w").write(s)
+PY
+    vela_restart "$n" "$n/log.vela" || { echo "  control run failed"; fail=1; }
+    if python3 "$COMPARE" "$o/6" "$n/6" 1e-9 cellDisplacement pointDisplacement > "$n/compare.txt"; then
+        echo "  must-fail control (top cellMotion values zeroed): PASSED the comparison, so the gate cannot see them"
+        fail=1
+    else
+        echo "  must-fail control (top cellMotion values zeroed): detected (as required)"
+    fi
+fi
+
+# solidDisplacementFoam with d2dt2 Euler (plateHole, steel, deltaT 2e-6):
+# D_0 is written once D has an old-old level and, read at a restart, is the
+# first step's old-old level (the 0.11 build started both levels from D: 42%
+# off). Control: D_0 removed from the restart time.
+if case_on solidTransientRestart; then
+    c="$WORK/solidTransientRestart"
+    rm -rf "${c:?}"
+    cp -r "$TUT/stressAnalysis/solidDisplacementFoam/plateHole" "$c"
+    sed -i 's/steadyState/Euler/' "$c/system/fvSchemes"
+    sed -i 's/^endTime .*/endTime 1.6e-05;/; s/^deltaT .*/deltaT 2e-06;/; s/^writeInterval .*/writeInterval 4;/; s/^writePrecision .*/writePrecision 17;/' "$c/system/controlDict"
+    python3 - "$c/system/fvSolution" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s, k = re.subn(r'"\(D\|T\)"\s*\{[^}]*\}', '"(D|T)" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; }', s)
+assert k == 1, "no (D|T) solver entry"
+open(p, "w").write(s)
+PY
+    echo "== solidTransientRestart (solidDisplacementFoam d2dt2 Euler, restart at 8e-06, compare at 1.6e-05)"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && solidDisplacementFoam > log.run 2>&1) ||
+        { echo "  solidDisplacementFoam failed"; tail "$c/log.run"; fail=1; }
+    [ -f "$c/8e-06/D_0" ] || { echo "  OpenFOAM wrote no D_0 at 8e-06"; fail=1; }
+    o="${c}_ofRestart" v="${c}_velaRestart" n="${c}_velaNoD0"
+    restart_copy "$c" "$o" 8e-06
+    (cd "$o" && solidDisplacementFoam > log.run 2>&1) || { echo "  solidDisplacementFoam restart failed"; fail=1; }
+    restart_copy "$c" "$v" 8e-06
+    vela_restart "$v" "$v/log.vela" || { echo "  vela restart failed"; tail "$v/log.vela"; fail=1; }
+    echo "  vela restart vs OpenFOAM restart:"
+    python3 "$COMPARE" "$o/1.6e-05" "$v/1.6e-05" 1e-9 D D_0 sigma || fail=1
+    restart_copy "$c" "$n" 8e-06
+    rm -f "$n/8e-06/D_0"
+    vela_restart "$n" "$n/log.vela" || { echo "  control run failed"; fail=1; }
+    if python3 "$COMPARE" "$o/1.6e-05" "$n/1.6e-05" 1e-9 D sigma > "$n/compare.txt"; then
+        echo "  must-fail control (no D_0): PASSED the comparison, so the gate cannot see it"
+        fail=1
+    else
+        echo "  must-fail control (no D_0): detected (as required)"
+    fi
+fi
+
+# interfaceTrackingFvMesh (contactAngleCavity, backward): U_0's
+# freeSurfaceVelocity patch is read with a zero gradient (v1912: value =
+# the cell value). Vela's own U_0 holds U's gradient, which Vela applied:
+# restarting from Vela's files was 9e-3 off in cellMotionU, from
+# OpenFOAM's (gradient 0) it was right. Control: U_0 removed.
+if case_on contactAngleCavityRestart; then
+    c="$WORK/contactAngleCavityRestart"
+    rm -rf "${c:?}"
+    cp -r "$TUT/incompressible/pimpleFoam/laminar/contactAngleCavity" "$c"
+    chmod -R u+w "$c"
+    for k in p pFinal U UFinal '"cellMotionU|cellMotionUFinal"'; do
+        fd -entry "solvers/$k/tolerance" -set 1e-12 "$c/system/fvSolution"
+        fd -entry "solvers/$k/relTol" -set 0 "$c/system/fvSolution"
+        fd -entry "solvers/$k/maxIter" -set 5000 "$c/system/fvSolution"
+    done
+    fd -entry libs -remove "$c/system/controlDict"
+    fd -entry dynamicFvMeshLibs -add "(interfaceTrackingFvMesh)" "$c/constant/dynamicMeshDict"
+    fd -entry PIMPLE/pRefCell -remove "$c/system/fvSolution"
+    fd -entry PIMPLE/pRefValue -remove "$c/system/fvSolution"
+    fd -entry writeInterval -set 5 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && makeFaMesh > log.makeFaMesh 2>&1) ||
+        { echo "contactAngleCavityRestart: mesh generation failed"; fail=1; }
+    shim=""
+    if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+        mkdir -p "$WORK/shim"
+        printf '%s\n' '#include <string.h>' \
+            'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+            > "$WORK/shim/digest.c"
+        cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+        shim="$WORK/shim/libdigest.so"
+    fi
+    LD_PRELOAD="$shim" PAT0=U_0 restart_case contactAngleCavityRestart "$c" pimpleFoam 0.0005 0.001 1e-7 U p phi meshPhi cellMotionU pointMotionU
+fi
+# solidEquilibriumDisplacementFoam restarted (beamEndLoad, iteration 5 of
+# 10): OpenFOAM zeroes Dcorr at start-up (Dcorr *= 0.0) and so sigmaExp;
+# Vela kept Dcorr = D and sigmaExp from grad(D) (right only at a start from
+# rest: the restarted stress was 3x off). Control: OpenFOAM's uninterrupted
+# run differs, so the case does test the restart's start-up state.
+if case_on solidEquilibriumRestart; then
+    c="$WORK/solidEquilibriumRestart"
+    rm -rf "${c:?}"
+    cp -r "$TUT/stressAnalysis/solidEquilibriumDisplacementFoam/beamEndLoad" "$c"
+    sed -i 's/^writeInterval .*/writeInterval 5;/; s/^writePrecision .*/writePrecision 17;/' "$c/system/controlDict"
+    python3 - "$c/system/fvSolution" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s, k = re.subn(r'"\(D\|Dcorr\)"\s*\{[^}]*\}', '"(D|Dcorr)" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; }', s)
+assert k == 1, "no (D|Dcorr) solver entry"
+open(p, "w").write(s)
+PY
+    echo "== solidEquilibriumRestart (solidEquilibriumDisplacementFoam beamEndLoad, restart at 5, compare at 10)"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && solidEquilibriumDisplacementFoam > log.run 2>&1) ||
+        { echo "  solidEquilibriumDisplacementFoam failed"; tail "$c/log.run"; fail=1; }
+    o="${c}_ofRestart" v="${c}_velaRestart"
+    restart_copy "$c" "$o" 5
+    (cd "$o" && solidEquilibriumDisplacementFoam > log.run 2>&1) || { echo "  OpenFOAM restart failed"; fail=1; }
+    restart_copy "$c" "$v" 5
+    vela_restart "$v" "$v/log.vela" || { echo "  vela restart failed"; tail "$v/log.vela"; fail=1; }
+    echo "  vela restart vs OpenFOAM restart:"
+    python3 "$COMPARE" "$o/10" "$v/10" 1e-8 D sigma sigmaEq || fail=1
+    if python3 "$COMPARE" "$c/10" "$v/10" 1e-8 D sigma sigmaEq > "$v/compare_straight.txt"; then
+        echo "  control (OpenFOAM's uninterrupted run): agrees too, so the case tests no restart state"
+        fail=1
+    else
+        echo "  control (OpenFOAM's uninterrupted run): differs (as required)"
     fi
 fi
 

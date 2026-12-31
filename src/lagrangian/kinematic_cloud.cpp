@@ -668,6 +668,7 @@ struct ReactingKernel {
     int breakup = 0;
     // RanzMarshall BirdCorrection: the carrier specie of each liquid.
     bool bird = false;
+    RanzMarshallNu rm;
     int cidL[thermo::kMaxLiquids] = {};
     double Cbag = 6, Cb = 0.785, Cstrip = 0.5, Cs = 10;
     double TABComega = 8, TABCmu = 5, TABtwoWeCrit = 12;
@@ -957,7 +958,7 @@ VELA_HD inline ReactingStepResult reactingStep(const ReactingKernel& K, label ce
         }
     }
     Res = parcelRe(scalar(sv.rhos), U0, Uc, d, scalar(sv.mus));
-    const double htc = K.heatTransfer ? htcRanzMarshall(double(d), Res, sv.Pr, sv.kappas, NCpW, K.bird) : 0.0;
+    const double htc = K.heatTransfer ? htcRanzMarshall(double(d), Res, sv.Pr, sv.kappas, NCpW, K.bird, K.rm) : 0.0;
     const HeatTransferResult ht = heatTransfer(T0, double(Cp), double(d), double(rhoP), Tc, dt, htc, Sh, K.TMin, K.TMax,
                                                K.integT, K.heatTransfer);
     T = scalar(ht.T);
@@ -1338,7 +1339,7 @@ VELA_HD inline ReactingStepResult multiphaseStep(const ReactingKernel& K, label 
         }
     }
     Res = parcelRe(scalar(sv.rhos), Up, Uc, d, scalar(sv.mus));
-    const double htc = K.heatTransfer ? htcRanzMarshall(double(d), Res, sv.Pr, sv.kappas, NCpW, K.bird) : 0.0;
+    const double htc = K.heatTransfer ? htcRanzMarshall(double(d), Res, sv.Pr, sv.kappas, NCpW, K.bird, K.rm) : 0.0;
     const double Gc = K.radiation ? double(K.G[cell]) : 0.0;
     const HeatTransferResult ht = heatTransfer(T0, double(Cp), double(d), double(rhoP), Tc, dt, htc, Sh, K.TMin, K.TMax,
                                                K.integT, K.heatTransfer, K.radiation, K.epsilon0, Gc, K.sigma);
@@ -1509,7 +1510,7 @@ VELA_HD inline ReactingStepResult heterogeneousStep(const ReactingKernel& K, lab
     else
         d = scalar(std::cbrt(mass1 / double(rhoP) * 6.0 / pi));
     Res = parcelRe(scalar(sv.rhos), Up, Uc, d, scalar(sv.mus));
-    const double htc = K.heatTransfer ? htcRanzMarshall(double(d), Res, sv.Pr, sv.kappas, 0.0, K.bird) : 0.0;
+    const double htc = K.heatTransfer ? htcRanzMarshall(double(d), Res, sv.Pr, sv.kappas, 0.0, K.bird, K.rm) : 0.0;
     const double Gc = K.radiation ? double(K.G[cell]) : 0.0;
     const HeatTransferResult ht = heatTransfer(T0, double(Cp), double(d), double(rhoP), Tc, dt, htc, Sh, K.TMin, K.TMax,
                                                K.integT, K.heatTransfer, K.radiation, K.epsilon0, Gc, K.sigma);
@@ -1582,7 +1583,7 @@ VELA_HD inline ReactingStepResult thermoStep(const ReactingKernel& K, label cell
     const double mass0 = double(rhoP) * (pi / 6.0 * (double(d) * d * d));
     const SurfaceValues sv = surfaceValues(T0, Tc, rhoc, muc, K.kappac[cell], Cpc, K.TMin);
     const double Re = parcelRe(scalar(sv.rhos), Up, Uc, d, scalar(sv.mus));
-    const double htc = K.heatTransfer ? htcRanzMarshall(double(d), Re, sv.Pr, sv.kappas, 0.0, K.bird) : 0.0;
+    const double htc = K.heatTransfer ? htcRanzMarshall(double(d), Re, sv.Pr, sv.kappas, 0.0, K.bird, K.rm) : 0.0;
     const double Gc = K.radiation ? double(K.G[cell]) : 0.0;
     const HeatTransferResult ht = heatTransfer(T0, double(Cp), double(d), double(rhoP), Tc, dt, htc, 0.0, K.TMin,
                                                K.TMax, K.integT, K.heatTransfer, K.radiation, K.epsilon0, Gc, K.sigma);
@@ -3313,11 +3314,14 @@ void KinematicCloud::readProperties() {
     auto readStandardWall = [&](const io::Dictionary& cd) {
         interactionModel_ = "standardWallInteraction";
         const int kind = interactionKind(cd.get<std::string>("type"), "standardWallInteraction");
-        scalar e = 1, mu = 0;
+        scalar e = 1, mu = 0, urMax = 0;
         if (kind == 2) {
             e = static_cast<scalar>(cd.getOrDefault<double>("e", 1.0));
             mu = static_cast<scalar>(cd.getOrDefault<double>("mu", 0.0));
         }
+        // OpenFOAM v2412 and later (and OpenFOAM 13/14 do not have it).
+        if (!io::foundationDialect() && io::esiVersion() >= 2412)
+            urMax = static_cast<scalar>(cd.getOrDefault<double>("UrMax", 0.0));
         // Statistics for every patch but the processor patches (which come
         // last); only walls are handled.
         for (std::size_t i = 0; i < np; ++i) {
@@ -3330,6 +3334,7 @@ void KinematicCloud::readProperties() {
             r.kind = kind;
             r.e = e;
             r.mu = mu;
+            r.urMax = urMax;
         }
     };
     if (pim == "standardWallInteraction") {
@@ -3419,6 +3424,9 @@ void KinematicCloud::readProperties() {
         if (a == std::string::npos || b == std::string::npos || b < a)
             throw std::runtime_error(rel + ": localInteractionCoeffs patches ( <patch> { type ...; } ... ) expected");
         const io::Dictionary list = io::parseDictionary(text.substr(a + 1, b - a - 1), cd.path() + "/patches");
+        const scalar urMaxL = !io::foundationDialect() && io::esiVersion() >= 2412
+                                  ? static_cast<scalar>(cd.getOrDefault<double>("UrMax", 0.0))
+                                  : scalar(0);
         // patchInteractionDataList: one entry per item, in order; a patch
         // takes the first item that names it.
         for (const io::Entry* e : list.entries()) {
@@ -3436,10 +3444,21 @@ void KinematicCloud::readProperties() {
                 any = true;
                 PatchRule& r = rulesHost_[i];
                 if (r.handled) continue;
+                if (io::foundationDialect() && r.constraint) {
+                    // OpenFOAM 13/14 LocalInteraction: a constraint patch
+                    // keeps its own behaviour unless the entry names its
+                    // type in patchType (any other type is an error).
+                    const std::string pt = d.getOrDefault<std::string>("patchType", "");
+                    if (pt.empty()) continue;
+                    if (pt != pm.patches[i].type)
+                        refuse("patchType", rel + ": localInteraction patchType " + pt + " for patch " +
+                                                pm.patches[i].name + " does not match its type " + pm.patches[i].type);
+                }
                 r.handled = 1;
                 r.kind = kind;
                 r.e = ev;
                 r.mu = muv;
+                r.urMax = urMaxL;
                 r.group = group;
             }
             if (!any)
@@ -3616,6 +3635,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         RK.nL = r.idLiquid >= 0 ? static_cast<int>(r.phases[static_cast<std::size_t>(r.idLiquid)].names.size()) : 0;
         RK.spray = r.spray;
         RK.bird = r.heatTransfer && r.bird;
+        RK.rm = r.ranzMarshall;
         if (RK.bird && r.idLiquid >= 0) {
             const CompositionPhase& lp = r.phases[static_cast<std::size_t>(r.idLiquid)];
             for (std::size_t k = 0; k < lp.names.size(); ++k) {
@@ -5001,11 +5021,20 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                 // StandardWallInteraction rebound, relative to
                                 // the wall.
                                 Vec3 Ut = Up - Uw;
-                                const scalar Un = dotOF(Ut, nw);
-                                const Vec3 Utan = Ut - Un * nw;
-                                if (Un > 0) Ut = Ut - (scalar(1) + r.e) * Un * nw;
-                                Ut = Ut - r.mu * Utan;
-                                Up = Ut + Uw;
+                                // v2412: a parcel moving with the (moving)
+                                // wall, slower than UrMax relative to it, is
+                                // removed.
+                                if (r.urMax > 0 && dotOF(Uw, Uw) > 0 && sqrt(dotOF(Ut, Ut)) < r.urMax) {
+                                    keepP = false;
+                                    isActive = false;
+                                    Up = Vec3{};
+                                } else {
+                                    const scalar Un = dotOF(Ut, nw);
+                                    const Vec3 Utan = Ut - Un * nw;
+                                    if (Un > 0) Ut = Ut - (scalar(1) + r.e) * Un * nw;
+                                    Ut = Ut - r.mu * Utan;
+                                    Up = Ut + Uw;
+                                }
                             }
                         }
                     }
@@ -6851,6 +6880,20 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
         std::vector<double>& x = in.generalX;
         std::vector<double>& y = in.generalY;
         std::vector<double>& I = in.generalIntegral;
+        // OpenFOAM v2412: `cumulative yes` gives P(x) in the second column
+        // (from 0, non-decreasing), sampled by inverting it linearly.
+        in.generalCumulative = !io::foundationDialect() && io::esiVersion() >= 2412 &&
+                               gd.getOrDefault<bool>("cumulative", false);
+        if (in.generalCumulative) {
+            if (y.front() != 0)
+                throw std::runtime_error(rel + ": " + key +
+                                         ": a cumulative general distribution must start from zero");
+            for (std::size_t i = 1; i < n; ++i)
+                if (y[i] < y[i - 1] || x[i] <= x[i - 1])
+                    throw std::runtime_error(rel + ": " + key +
+                                             ": a cumulative general distribution must be non-decreasing in "
+                                             "ascending x");
+        }
         I.assign(n, 0.0);
         for (std::size_t i = 1; i < n; ++i) {
             const double k = (y[i] - y[i - 1]) / (x[i] - x[i - 1] + eps);
@@ -6858,7 +6901,7 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
             const double y1 = x[i] * (0.5 * k * x[i] + dd);
             const double y0 = x[i - 1] * (0.5 * k * x[i - 1] + dd);
             const double area = y1 - y0;
-            I[i] = area + I[i - 1];
+            I[i] = in.generalCumulative ? y[i] : area + I[i - 1];
         }
         const double sumArea = I.back();
         for (std::size_t i = 0; i < n; ++i) {
@@ -7223,6 +7266,7 @@ double KinematicCloud::sampleSize(const Injector& in) {
         while (I[n] <= y) ++n;  // as OpenFOAM: no bound check
         const double k = (yv[n] - yv[n - 1]) / (x[n] - x[n - 1]);
         const double dd = yv[n - 1] - k * x[n - 1];
+        if (in.generalCumulative) return (y - dd) / k;
         const double alpha = y + x[n - 1] * (0.5 * k * x[n - 1] + dd) - I[n - 1];
         if (std::abs(k) > 1e-15) {
             const double p = 2.0 * dd / k;
@@ -8936,7 +8980,10 @@ void KinematicCloud::thermoNumbers() {
         const Vec3 dU = U[k] - tdUc_;
         const double Re = sv.rhos * std::sqrt(double(dotOF(dU, dU))) * double(d[k]) / std::max(sv.mus, rootVSmall);
         reField_[k] = static_cast<scalar>(Re);
-        const double Nu = r.heatTransfer ? 2.0 + 0.6 * std::pow(Re, 0.5) * std::pow(sv.Pr, 1.0 / 3.0) : 0.0;
+        // (the function objects' v2412 form: pow, also for v1912 cases)
+        RanzMarshallNu rm = r.ranzMarshall;
+        rm.general = true;
+        const double Nu = r.heatTransfer ? rm(Re, sv.Pr) : 0.0;
         nuField_[k] = static_cast<scalar>(Nu);
         htcField_[k] = static_cast<scalar>(Nu * sv.kappas / double(d[k]));
     }

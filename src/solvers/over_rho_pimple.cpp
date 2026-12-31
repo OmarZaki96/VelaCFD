@@ -461,7 +461,8 @@ void OverRhoPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, const
                 });
         }
         pEqn -= fv::fvm::laplacian(rhorAUf, p, lapS, gradP);
-        const bool finalInner = o.finalOuter && o.finalCorrector && finalNonOrth;
+        const bool finalInner =
+            o.finalOuter && o.finalCorrector && (o.finalOuter || !io::finalOnLastPimpleIterOnly()) && finalNonOrth;
         profileMark("pressure assembly");
         logSolve(pEqn.solve(linearSolver(finalInner ? pName + "Final" : pName)));
         profileMark("pressure solve");

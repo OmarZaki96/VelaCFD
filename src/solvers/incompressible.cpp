@@ -2050,6 +2050,18 @@ const scalar* IncompressibleSolver::ddtCorrGhostMask() {
     return ddtCorrGhostMask_.empty() ? nullptr : ddtCorrGhostMask_.data();
 }
 
+namespace {
+// v2412 pimpleControl's PIMPLE/ddtCorr (default on): v2412's pimpleFoam and
+// kinematicParcelFoam add the ddtCorr flux only when it is on (v1912 always).
+bool pimpleDdtCorr(const io::Case& c) {
+    if (!io::v2412Dialect() || io::foundationDialect()) return true;
+    const std::string& app = c.control().application;
+    if (app != "pimpleFoam" && app != "kinematicParcelFoam") return true;
+    const io::Dictionary* d = c.fvSolution().findDict("PIMPLE");
+    return !d || d->getOrDefault<bool>("ddtCorr", true);
+}
+}  // namespace
+
 void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv::volScalarField& rAU, bool transient) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
@@ -2111,10 +2123,12 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
             const Vec3* uf0 = UfOld_.data();
             scalar* p0 = phiUf0.data();
             parallel_for(nf, VELA_LAMBDA(label f) { p0[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf0[f]) : scalar(0); });
-            if (backward && nOldUf_ >= 2) {
+            if (backward && nOldUf_ >= 2 && UfOldOld_.size() == nf) {
                 // backward: Uf's level before, through the current faces too
                 // (OpenFOAM 13 runs backward from the first step, before Uf
-                // has an old-old level)
+                // has an old-old level; after a restart without Uf_0 there is
+                // none yet: the old level is used, as OpenFOAM's oldTime() of
+                // a field with one level)
                 phiUf00 = Array<scalar>(nf);
                 const Vec3* uf00 = UfOldOld_.data();
                 scalar* p00 = phiUf00.data();
@@ -2314,7 +2328,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
 
     // phiHbyA = flux(HbyA) (+ interpolate(rAU)*ddtCorr(U, phi) when transient).
     fv::surfaceScalarField phiHbyA = fv::fvc::flux(HbyA);
-    addDdtCorr(phiHbyA, rAU, o.transient);
+    if (pimpleDdtCorr(case_)) addDdtCorr(phiHbyA, rAU, o.transient);
     if (!mrf_->empty()) mrf_->makeRelative(phiHbyA);
 
     // adjustPhi: make the boundary flux balance when p has no fixed level
@@ -2473,7 +2487,8 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         }
         if (p.needReference() && pRefCell_ >= 0) pEqn.setReference(pRefCell_, pRefValue_);
         // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
-        const bool finalInner = o.transient && o.finalCorrector && finalNonOrth;
+        const bool finalInner =
+            o.transient && o.finalCorrector && (o.finalOuter || !io::finalOnLastPimpleIterOnly()) && finalNonOrth;
         profileMark("pressure assembly");
         logSolve(pEqn.solve(linearSolver(finalInner ? pName + "Final" : pName)));
         profileMark("pressure solve");

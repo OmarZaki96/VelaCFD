@@ -1,0 +1,1 @@
+- `solidEquilibriumDisplacementFoam` restarts start with a zero displacement correction and a zero explicit correction stress, as OpenFOAM does. Before, Vela started the correction from the restart's displacement, which is only right when starting from rest: a restarted beamEndLoad was up to 3x off in stress. Runs from rest were not affected.

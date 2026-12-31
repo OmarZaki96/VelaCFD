@@ -49,6 +49,7 @@ namespace vela::lagrangian {
 struct PatchRule {
     int kind = 3;
     scalar e = 1, mu = 0;
+    scalar urMax = 0;    // v2412 UrMax: a rebound slower than it, relative to a moving wall, removes the parcel
     int wall = 0;        // wallPolyPatch
     int constraint = 0;  // symmetry, wedge, cyclic
     int symmetry = 0;    // symmetry, symmetryPlane: particle::hitSymmetryPatch
@@ -790,6 +791,7 @@ private:
         // (the standard deviation, as OpenFOAM uses it), min, max), 3 RosinRammler (min, max, d, n)
         int sizeDist = 0;  // 4 general (generalXY, generalIntegral)
         std::vector<double> generalX, generalY, generalIntegral;
+        bool generalCumulative = false;  // v2412 general `cumulative`: the table is P(x)
         double dValue = 0, expectation = 0, variance = 0, minValue = 0, maxValue = 0, rrD = 0, rrN = 0;
         bool rrV2412 = false;  // RosinRammler: v2412's lambda form
         // coneNozzleInjection: injectionMethod point (0) or disc (1), flowType

@@ -818,7 +818,8 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
             if (pRefCell_ >= 0) pEqn->setReference(pRefCell_, ref);
         }
         // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
-        const bool finalInner = tr && o.finalCorrector && finalNonOrth;
+        const bool finalInner =
+            tr && o.finalCorrector && (o.finalOuter || !io::finalOnLastPimpleIterOnly()) && finalNonOrth;
         profileMark("pressure assembly");
         logSolve(pEqn->solve(linearSolver(finalInner ? pName + "Final" : pName)));
         profileMark("pressure solve");

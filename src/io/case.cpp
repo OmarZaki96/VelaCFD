@@ -570,6 +570,11 @@ CaseLocal<bool> v2412FlagValue(false);  // per case (vela ensemble)
 bool& v2412Flag() { return v2412FlagValue.get(); }
 }  // namespace
 void setV2412Dialect(bool on) { v2412Flag() = on; }
+namespace {
+CaseLocal<bool> finalOnLastOuterValue(false);  // per case (vela ensemble)
+}  // namespace
+void setFinalOnLastPimpleIterOnly(bool on) { finalOnLastOuterValue.get() = on; }
+bool finalOnLastPimpleIterOnly() { return finalOnLastOuterValue.get() && v2412Dialect(); }
 bool v2412Dialect() { return v2412Flag() || (!foundationFlag() && esiVersionFlag() >= 2412); }
 namespace {
 CaseLocal<bool> libraryOnlyFlagValue(false);  // per case (vela ensemble)
@@ -598,6 +603,11 @@ int bannerVersion(const std::string& path) {
 bool foundationCompressibleForms() {
     static const bool v1912 = std::getenv("VELA_V1912_FORMS") != nullptr;
     return foundationFlag() && !v1912 && !libraryOnlyFlag();
+}
+
+bool foundationLibraryForms() {
+    static const bool v1912 = std::getenv("VELA_V1912_FORMS") != nullptr;
+    return (foundationFlag() || foundationLegacyFlag()) && !v1912;
 }
 
 namespace {
@@ -1487,6 +1497,25 @@ Case::Case(std::string caseDir, std::string region) : dir_(std::move(caseDir)), 
     reloadSystem();
 }
 
+namespace {
+// fvSchemes and fvSolution `select <name>;` (OpenFOAM v1912, v2412, 13):
+// the named sub-dictionary is used in place of the file's top level.
+// OpenFOAM 14 dropped the keyword (its solvers read the top level).
+void selectSubDictionary(Dictionary& dict, const std::string& file) {
+    const Entry* e = dict.findEntry("select");
+    if (!e || e->isDict()) return;
+    if (foundationVersion() >= 14) return;
+    e->markUsed();
+    const std::string name = dict.get<std::string>("select");
+    const Dictionary* sub = dict.findDict(name);
+    if (!sub) refuse("fvSchemes", file + ": select " + name + ": no sub-dictionary " + name);
+    Dictionary chosen = *sub;
+    // Its entries take the top level's paths (unread-keyword rules).
+    chosen.setName(dict.name());
+    dict = std::move(chosen);
+}
+}  // namespace
+
 void Case::reloadSystem() {
     control_ = readControlDict(dir_);
     fs::path sys = fs::path(dir_) / "system";
@@ -1494,10 +1523,14 @@ void Case::reloadSystem() {
     const std::string schemes = (sys / "fvSchemes").string();
     const std::string solution = (sys / "fvSolution").string();
     fvSchemes_ = fileExists(schemes) ? readDictionary(schemes, parse_) : Dictionary();
+    selectSubDictionary(fvSchemes_, schemes);
     // fvSchemes geometry (OpenFOAM v2006 and later: fvGeometryScheme)
     // changes the face and cell centres; only basic is OpenFOAM's
     // geometry. (v1912 and the Foundation releases have no such entry.)
     if (const Dictionary* g = fvSchemes_.findDict("geometry"); g && !foundationDialect() && esiVersion() >= 2006) {
+        // OpenFOAM reads the section's other entries (minAspect, ...) only for
+        // the methods Vela refuses, so they are not reported as unread.
+        for (const Entry* e : g->entries()) e->markUsed();
         const std::string type = g->getOrDefault<std::string>("type", "basic");
         if (type != "basic") refuse("fvSchemes", "geometry type " + type + " (fvGeometryScheme)");
     }
@@ -1517,7 +1550,13 @@ void Case::reloadSystem() {
         }
     }
     fvSolution_ = fileExists(solution) ? readDictionary(solution, parse_) : Dictionary();
+    selectSubDictionary(fvSolution_, solution);
     upgradeSolverEntries(fvSolution_, solution);
+    // v2412 pimpleControl's finalOnLastPimpleIterOnly holds for every PIMPLE
+    // solver (io::finalOnLastPimpleIterOnly).
+    if (v2412Dialect() && !foundationDialect() && region_.empty())
+        if (const Dictionary* pimple = fvSolution_.findDict("PIMPLE"))
+            setFinalOnLastPimpleIterOnly(pimple->getOrDefault<bool>("finalOnLastPimpleIterOnly", false));
     // OpenFOAM Foundation's solver modules read PIMPLE for steady runs too;
     // the SIMPLE applications they map to read it as SIMPLE.
     if (foundationDialect() && !fvSolution_.findDict("SIMPLE")) {

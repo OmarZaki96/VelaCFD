@@ -2559,7 +2559,8 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
             pEqn->setReference(pRefCell_, pRefValue_);
         if (pConstrained) fvOptions_->constrainPressure(*pEqn);  // == fvConstraints().constrain(pEqn)
         // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
-        const bool finalInner = transient_ && o.finalCorrector && finalNonOrth;
+        const bool finalInner =
+            transient_ && o.finalCorrector && (o.finalOuter || !io::finalOnLastPimpleIterOnly()) && finalNonOrth;
         profileMark("pressure assembly");
         logSolve(pEqn->solve(linearSolver(finalInner ? pName + "Final" : pName)));
         profileMark("pressure solve");
@@ -4951,7 +4952,8 @@ void SonicSolver::correctPressureSonic(fv::fvVectorMatrix& UEqn, const PressureC
                 });
         }
         pEqn -= fv::fvm::laplacian(rhorAUf, p, lapS, gradP);
-        const bool finalInner = o.finalOuter && o.finalCorrector && finalNonOrth;
+        const bool finalInner =
+            o.finalOuter && o.finalCorrector && (o.finalOuter || !io::finalOnLastPimpleIterOnly()) && finalNonOrth;
         profileMark("pressure assembly");
         logSolve(pEqn.solve(linearSolver(finalInner ? pName + "Final" : pName)));
         profileMark("pressure solve");
@@ -5522,7 +5524,7 @@ void RhoPimpleAdiabaticSolver::correctPressureAdiabatic(fv::fvVectorMatrix& UEqn
         pEqn -= fv::fvm::laplacian(rhorAUf, p, lapS, gradP);
         // pimpleControl::finalInnerIter: the last corrector and
         // non-orthogonal corrector of every outer iteration.
-        const bool finalInner = o.finalCorrector && finalNonOrth;
+        const bool finalInner = o.finalCorrector && (o.finalOuter || !io::finalOnLastPimpleIterOnly()) && finalNonOrth;
         profileMark("pressure assembly");
         logSolve(pEqn.solve(linearSolver(finalInner ? pName + "Final" : pName)));
         profileMark("pressure solve");

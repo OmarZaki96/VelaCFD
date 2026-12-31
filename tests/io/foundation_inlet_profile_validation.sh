@@ -291,4 +291,33 @@ else
     fi
 fi
 
+# OpenFOAM 13/14 timeVaryingMappedFixedValue dataDir, sample and fieldTable
+# (pitzDailySteadyExperimentalInlet with its U profile moved to
+# $FOAM_CASE/myData/0/s1/Uexp; a 0.8-scaled decoy sits in the default
+# constant/boundaryData/inlet/0/U), 2 iterations against stored OpenFOAM 13
+# results. Must-fail control: without the three entries (the decoy is read).
+tvm() {  # name keepEntries
+    rm -rf "${WORK:?}/$1"
+    mkdir -p "$WORK/$1"
+    tar -xzf "$REF/tvmPaths/case.tar.gz" -C "$WORK/$1"
+    [ "$2" = yes ] || sed -i '/dataDir\|sample s1\|fieldTable Uexp/d' "$WORK/$1/case/0/U"
+    (cd "$WORK/$1/case" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+        OMP_NUM_THREADS=1 VELA_NATURAL_DIC=1 VELA_SOLVER_SELECTION=exact "$BUILD/vela" -strict > log.vela 2>&1) ||
+        { tail -20 "$WORK/$1/case/log.vela"; exit 1; }
+}
+mkdir -p "$WORK/ref/tvm/2"
+for f in U p k epsilon; do gunzip -c "$REF/tvmPaths/$f.gz" > "$WORK/ref/tvm/2/$f"; done
+tvm tvmPaths yes
+if python3 "$FIELDS" "$WORK/tvmPaths/case/2" "$WORK/ref/tvm/2" 1e-6 U p k epsilon; then
+    echo "PASS timeVaryingMappedFixedValue dataDir/sample/fieldTable"
+else
+    echo "FAIL timeVaryingMappedFixedValue dataDir/sample/fieldTable"; fail=1
+fi
+tvm tvmDecoy no
+if python3 "$FIELDS" "$WORK/tvmDecoy/case/2" "$WORK/ref/tvm/2" 1e-6 U p k epsilon > "$WORK/tvmDecoy/compare.log" 2>&1; then
+    echo "must-fail control (no dataDir/sample/fieldTable) PASSED"; fail=1
+else
+    echo "PASS must-fail control (no dataDir/sample/fieldTable: the decoy profile)"
+fi
+
 [ "$fail" = 0 ] && echo "== foundation inlet profile validation: PASS" || { echo "== foundation inlet profile validation: FAIL"; exit 1; }

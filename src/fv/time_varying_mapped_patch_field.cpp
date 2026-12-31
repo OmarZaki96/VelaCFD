@@ -24,6 +24,7 @@ namespace bd = boundary_data;
 template <class T>
 struct TimeVaryingMappedPatchField<T>::State {
     std::string where, dir, fieldName;
+    std::string table, sample;  // the file name of the values, and OpenFOAM 13/14's sample sub-directory
     bool setAverage = false;
     std::unique_ptr<bd::PlanarInterpolation> mapper;
     std::unique_ptr<Function1<T>> offset;
@@ -64,10 +65,30 @@ TimeVaryingMappedPatchField<T>::TimeVaryingMappedPatchField(const FvContext& ctx
     if (!spec.dict) throw std::runtime_error(s.where + " needs its dictionary entries");
     const io::Dictionary& d = *spec.dict;
     if (d.found("coordinateSystem")) io::refuse(type, s.where + ": coordinateSystem (a local frame for the samples)");
-    // v1912's condition maps the table named after its field: fieldTable is
-    // not read.
-    if (const io::Entry* e = d.findEntry("fieldTable")) e->markUsed();
     s.fieldName = spec.fieldName;
+    s.table = spec.fieldName;
+    const bool foundation = io::foundationDialect();
+    std::string dataDir;
+    if (foundation) {
+        // OpenFOAM 13/14: <dataDir>/<time>/<sample>/<fieldTable>.
+        s.table = d.getOrDefault<std::string>("fieldTable", spec.fieldName);
+        s.sample = d.getOrDefault<std::string>("sample", "");
+        dataDir = d.getOrDefault<std::string>("dataDir", "");
+    } else {
+        // v1912 and v2412 map the table named after the field: fieldTable is
+        // not read.
+        if (const io::Entry* e = d.findEntry("fieldTable")) e->markUsed();
+        if (io::v2412Dialect()) {
+            // v2412 (PatchFunction1 MappedFile): a filter of the mapped
+            // values, and samples read from a surface file.
+            const double r = d.getOrDefault<double>("filterRadius", 0.0);
+            const long sweeps = d.getOrDefault<long>("filterSweeps", 0);
+            if (r > 1e-300 && sweeps >= 1)
+                io::refuse(type, s.where + ": filterRadius/filterSweeps (a filter of the mapped values) is not supported");
+            if (d.found("sampleFormat"))
+                io::refuse(type, s.where + ": sampleFormat/sampleFile (samples from a surface file) is not supported");
+        }
+    }
     s.setAverage = d.getOrDefault<bool>("setAverage", false);
     const double perturb = d.getOrDefault<double>("perturb", 1e-5);
     const std::string pointsName = d.getOrDefault<std::string>("points", "points");
@@ -83,6 +104,15 @@ TimeVaryingMappedPatchField<T>::TimeVaryingMappedPatchField(const FvContext& ctx
     s.dir = data + "/constant/boundaryData/" + p.name;
     if (!fs::exists(s.dir) && parallel::active() && fs::exists(data + "/../constant/boundaryData/" + p.name))
         s.dir = data + "/../constant/boundaryData/" + p.name;
+    if (!dataDir.empty()) {
+        // (Relative to the case directory; $FOAM_CASE expands to it.)
+        std::string dd = dataDir;
+        for (const char* v : {"$FOAM_CASE", "${FOAM_CASE}"})
+            if (dd.rfind(v, 0) == 0) dd = data + dd.substr(std::string(v).size());
+        if (dd.find('$') != std::string::npos)
+            io::refuse(type, s.where + ": dataDir " + dataDir + " (only $FOAM_CASE is expanded)");
+        s.dir = (!dd.empty() && dd[0] == '/') ? dd : data + "/" + dd;
+    }
 
     const label n = p.size;
     const MeshGeometry& g = ctx.mesh().hostGeometry();
@@ -141,7 +171,8 @@ void TimeVaryingMappedPatchField<T>::apply(double x) {
     if (lo < static_cast<long>(s.times.size()) - 1) hi = lo + 1;
 
     const auto read = [&](long idx, std::vector<double>& vals, std::array<double, 3>& avg) {
-        const std::string file = s.dir + "/" + s.times[static_cast<std::size_t>(idx)].name + "/" + s.fieldName;
+        const std::string file = s.dir + "/" + s.times[static_cast<std::size_t>(idx)].name + "/" +
+                                 (s.sample.empty() ? "" : s.sample + "/") + s.table;
         if (!std::filesystem::exists(file)) throw std::runtime_error(s.where + ": cannot open " + file);
         std::vector<double> trailing;
         const std::vector<double> raw = bd::readList(file, NC, s.setAverage ? &trailing : nullptr);

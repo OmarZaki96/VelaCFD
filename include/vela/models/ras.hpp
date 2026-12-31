@@ -1348,6 +1348,10 @@ public:
 
     struct Coeffs {
         scalar sigmaNut, kappa, Cb1, Cb2, Cw1, Cw2, Cw3, Cv1, Cs;
+        // v2412's trip term ft2 = Ct3 exp(-Ct4 chi^2) (switch ft2, off by
+        // default; v1912 and OpenFOAM 13/14 have none).
+        scalar Ct3 = scalar(1.2), Ct4 = scalar(0.5);
+        bool ft2 = false;
     };
     const Coeffs& coeffs() const { return c_; }
 

@@ -169,7 +169,10 @@ std::vector<T> writtenBoundary(const fv::VolField<T>& field) {
     const auto& patches = ctx.patches();
     bool processor = false;
     for (const Patch& p : patches) processor = processor || p.type == "processor" || p.type == "processorCyclic";
-    if (!processor) return b;
+    // fillGhosts is collective (cyclicAMI halos reach other processes too):
+    // every process takes part when any has processor patches, also one that
+    // is joined to the others only through a cyclicAMI.
+    if (parallel::max(processor ? scalar(1) : scalar(0)) == 0) return b;
     std::vector<T> x = field.internalToHost();
     x.resize(static_cast<std::size_t>(ctx.nCellsWithGhosts()));
     Array<T> a;
@@ -610,7 +613,8 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
         if (pd.type == "fixedFluxPressure" || pd.type == "fixedGradient" ||
             pd.type == "fixedFluxExtrapolatedPressure" || pd.type == "constantAlphaContactAngle" ||
             pd.type == "timeVaryingAlphaContactAngle" || pd.type == "dynamicAlphaContactAngle" ||
-            pd.type == "freeSurfaceVelocity" || (pd.type == "contactAngle" && io::foundationDialect())) {
+            pd.type == "freeSurfaceVelocity" || (pd.type == "contactAngle" && io::foundationDialect()) ||
+            pd.type == "fixedIncidentRadiation") {
             if (const auto* m = dynamic_cast<const fv::MixedPatchField<T>*>(&pf)) {
                 const auto g = m->refGrad().toHost();
                 std::vector<double> gd;
@@ -638,6 +642,19 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
                     text += ")";
                 }
                 pd.dict.setText("gradient", text);
+                // fixedIncidentRadiation (a pyrolysis region's T): written as
+                // OpenFOAM writes it, the gradient right after the type; a
+                // restart reads it back (without it the wall temperature
+                // restarts at the cell's: pyrolysis T 1e-4 off).
+                if (pd.type == "fixedIncidentRadiation") {
+                    std::vector<std::pair<std::string, io::TokenList>> rest;
+                    for (const io::Entry* e : pd.dict.entries())
+                        if (e->isStream() && e->keyword() != "type" && e->keyword() != "gradient" &&
+                            e->keyword() != "value")
+                            rest.emplace_back(e->keyword(), e->stream());
+                    for (const auto& [k, t] : rest) pd.dict.remove(k);
+                    for (auto& [k, t] : rest) pd.dict.set(k, std::move(t));
+                }
             }
         }
     }

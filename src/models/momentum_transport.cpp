@@ -56,8 +56,9 @@ IncompressibleMomentumTransport::IncompressibleMomentumTransport(const ModelCont
     // VELA_V1912_FORMS asks for v1912's, see io::foundationCompressibleForms).
     // Legacy incompressible applications on OpenFOAM 13 cases run on the
     // same OpenFOAM 13 momentum transport library.
+    // (So do OpenFOAM 14's legacy applications, compressible ones included.)
     foundation_ = (io::foundationDialect() && (svc_.rho() == nullptr || io::foundationCompressibleForms())) ||
-                  io::foundationLegacy();
+                  io::foundationLegacy() || io::foundationLibraryOnly();
     nutMaxCoeff13_ = pendingNutMaxCoeff();
     if (mc.transport && ViscosityModel::isGeneralisedNewtonian(mc.transport->model)) {
         viscosity_ = std::make_unique<ViscosityModel>(*mc.transport);
