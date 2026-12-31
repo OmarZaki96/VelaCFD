@@ -1383,12 +1383,19 @@ std::string expandConfigFile(const std::string& rest, const std::string& fileDir
             if (!item.empty()) fieldArgs.push_back(item);
         }
     }
+    const auto has = [&](const std::string& key) {
+        return std::any_of(st.begin(), st.end(), [&](const Statement& x) { return x.key == key; }) ||
+               raw.find("$" + key) != std::string::npos;
+    };
     if (fieldArgs.size() == 1) set("field", fieldArgs[0]);
     if (!fieldArgs.empty()) {
         std::string list = "(";
         for (const auto& f : fieldArgs) list += " " + f;
-        set("fields", list + " )");
-        set("objects", list + " )");
+        // OpenFOAM sets all three and each function reads the one it needs; where the function's
+        // text names some of them, only those are set (Vela reports the others as unread).
+        const bool named = has("field") || has("fields") || has("objects");
+        if (!named || has("fields")) set("fields", list + " )");
+        if (!named || has("objects")) set("objects", list + " )");
     }
     std::string entryName;
     for (const auto& [k, v] : named) {

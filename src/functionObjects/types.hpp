@@ -940,7 +940,8 @@ public:
         derivedFields,
         cylindrical,
         log,
-        pow
+        pow,
+        scale
     };
     FieldOperation(Host& host, std::string name, const io::Dictionary& dict, Kind kind);
     std::string type() const override { return type_; }

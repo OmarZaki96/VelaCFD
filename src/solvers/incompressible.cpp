@@ -1190,6 +1190,9 @@ bool IncompressibleSolver::OuterLoop::next() {
 
 bool IncompressibleSolver::keepsOldTime(const std::string& name) const {
     if (name == U_->name()) return true;
+    // OpenFOAM 13/14's incompressibleFluid keeps p's old time from the start (a ddt of p at the first
+    // write is the change over the last step; v1912 and v2412 make it on the first request).
+    if (io::foundationDialect() && p_ && name == p_->name()) return true;
     // Transported turbulence fields (not the eddy viscosity).
     return name != "nut" && turbulence_ && turbulence_->findField(name) != nullptr;
 }

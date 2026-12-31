@@ -572,8 +572,18 @@ void RelativeVelocity::write() {
 
 SurfaceInterpolate::SurfaceInterpolate(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    // fields ((p pf) (U Uf)): source and result names.
-    for (const auto& pair : dict.get<std::vector<std::vector<std::string>>>("fields")) {
+    // fields ((p pf) (U Uf)): source and result names (v1912, v2412). OpenFOAM 13/14's
+    // surfaceInterpolate is a field expression: one `field`, result surfaceInterpolate(<field>)
+    // unless `result` names it.
+    std::vector<std::vector<std::string>> pairs;
+    if (dict.found("field")) {
+        const auto field = dict.get<std::string>("field");
+        pairs.push_back({field, dict.found("result") ? dict.get<std::string>("result")
+                                                   : "surfaceInterpolate(" + field + ")"});
+    } else {
+        pairs = dict.get<std::vector<std::vector<std::string>>>("fields");
+    }
+    for (const auto& pair : pairs) {
         if (pair.size() != 2) throw std::runtime_error(dict.path() + ": fields entries are (field result) pairs");
         Result r;
         r.field = pair[0];

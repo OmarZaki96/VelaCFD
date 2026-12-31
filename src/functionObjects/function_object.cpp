@@ -974,6 +974,7 @@ std::vector<std::string> availableTypes() {
                                   "setFlow",
                                   "setTimeStep",
                                   "setTimeStepFaRegion",
+                                  "scale (OpenFOAM 13)",
                                   "sets",
                                   "sixDoFRigidBodyState",
                                   "stopAtTimeStep (OpenFOAM 13)",
@@ -1179,6 +1180,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "cylindrical") return std::make_unique<FieldOperation>(host, name, dict, FO::cylindrical);
     if (type == "log") return std::make_unique<FieldOperation>(host, name, dict, FO::log);
     if (type == "pow") return std::make_unique<FieldOperation>(host, name, dict, FO::pow);
+    if (type == "scale" && io::foundationDialect()) return std::make_unique<FieldOperation>(host, name, dict, FO::scale);
     if (type == "magSqr") return std::make_unique<FieldOperation>(host, name, dict, FO::magSqr);
     if (type == "log" && !io::foundationDialect() && io::esiVersion() >= 2412)
         return std::make_unique<FieldOperation>(host, name, dict, FO::log);

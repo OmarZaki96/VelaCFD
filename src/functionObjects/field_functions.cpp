@@ -3311,13 +3311,22 @@ DerivedField::DerivedField(Host& host, std::string name, const io::Dictionary& d
         resultName_ = dict.getOrDefault<std::string>("result", "enstrophy");
         if (dict.found("field")) UName_ = dict.get<std::string>("field");
     } else {
-        pName_ = dict.getOrDefault<std::string>("p", "p");
-        // ESI: without a mode, the 1812 switches calcTotal and calcCoeff.
+        // OpenFOAM 13/14: a field expression of `field` (default p), and calcTotal and calcCoeff
+        // are required switches (no mode). ESI: p, and without a mode the 1812 switches.
         std::string mode = "static";
-        if (const io::Entry* e = dict.findEntry("mode")) {
+        if (io::foundationDialect()) {
+            pName_ = dict.getOrDefault<std::string>("field", "p");
+            for (const char* k : {"calcTotal", "calcCoeff"})
+                if (!dict.found(k)) throw std::runtime_error(dict.path() + ": " + k + " is required (OpenFOAM 13/14)");
+            const bool tot = dict.get<bool>("calcTotal");
+            const bool cof = dict.get<bool>("calcCoeff");
+            mode = std::string(tot ? "total" : "static") + (cof ? "Coeff" : "");
+        } else if (const io::Entry* e = dict.findEntry("mode")) {
+            pName_ = dict.getOrDefault<std::string>("p", "p");
             mode = dict.get<std::string>("mode");
             (void)e;
-        } else if (!io::foundationDialect()) {
+        } else {
+            pName_ = dict.getOrDefault<std::string>("p", "p");
             const bool tot = dict.getOrDefault<bool>("calcTotal", false);
             const bool cof = dict.getOrDefault<bool>("calcCoeff", false);
             mode = std::string(tot ? "total" : "static") + (cof ? "Coeff" : "");
