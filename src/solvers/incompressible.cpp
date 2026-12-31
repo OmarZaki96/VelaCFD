@@ -5,6 +5,7 @@
 // momentum assembly, and the Rhie-Chow pressure corrector (simpleFoam and
 // pimpleFoam pEqn.H). Every field operation is a device kernel.
 #include "vela/solvers/incompressible.hpp"
+#include "vela/fv/jump_cyclic.hpp"
 
 #include <cfloat>
 #include <cmath>
@@ -37,6 +38,7 @@
 #include "vela/solvers/engine_motion.hpp"
 #include "vela/solvers/interface_tracking.hpp"
 #include "vela/solvers/laplacian_motion.hpp"
+#include "vela/solvers/pimple_residual_control.hpp"
 
 namespace vela::solvers {
 
@@ -181,7 +183,8 @@ void RunTime::increment() {
             writeTimeIndex_ = wIndex;
         }
     } else {
-        throw std::runtime_error("controlDict: writeControl " + wc + " is not supported");
+        throw std::runtime_error("system/controlDict: writeControl " + wc +
+                                 " is not supported (timeStep, runTime and adjustableRunTime are)");
     }
     // OpenFOAM Time::operator++: controlDict stopAt other than endTime ends
     // the run at this step (writeNow also writes it; nextWrite at the next
@@ -272,12 +275,24 @@ public:
         s_.addRhoDdt(eqn, psi);
     }
     const fv::volScalarField* laminarNu() const override { return s_.laminarViscosityField(); }
-    Vec3 gravity() const override { return s_.g_; }
+    Vec3 gravity() const override {
+        // The solvers without a buoyancy term read constant/g only for the
+        // model (v1912 to v2606: meshObjects::gravity).
+        if (!s_.gravityRead_ && !g_ && !io::foundationDialect()) {
+            const std::string file = s_.case_.dir() + "/constant/g";
+            if (!io::fileExists(file)) throw std::runtime_error("the turbulence model needs " + file);
+            io::ParseOptions po;
+            po.caseDir = s_.case_.dir();
+            g_ = std::make_unique<Vec3>(io::readDictionary(file, po).get<Vec3>("value"));
+        }
+        return g_ ? *g_ : s_.g_;
+    }
     const scalar* meshPhi() const override { return s_.motion_ ? s_.ddtMeshPhi().data() : nullptr; }
     const fv::surfaceScalarField* volumetricFlux() const override { return s_.turbulenceVolumetricFlux(); }
 
 private:
     IncompressibleSolver& s_;
+    mutable std::unique_ptr<Vec3> g_;
 };
 
 // What function objects read from the solver.
@@ -684,8 +699,25 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // add OpenFOAM's skewness correction (other entries: see below).
     if (const io::Dictionary* is = case_.fvSchemes().findDict("interpolationSchemes")) {
         if (const io::Entry* e = is->findEntry("default", false, false);
-            e && e->isStream() && io::toString(e->stream()) == "skewCorrected linear" && algorithm_ != "central")
+            e && e->isStream() && io::toString(e->stream()) == "skewCorrected linear" && algorithm_ != "central") {
+            // The compressible and buoyant solvers interpolate rho, rhorAU,
+            // ... linearly: on a skewed mesh OpenFOAM's skew correction of
+            // those moves hotRoom's velocity by 1 to 20 percent.
+            if (setup_.compressible && !setup_.pressureReference)
+                io::refuse("interpolationSchemes", case_.fvSchemes().sourceName() +
+                                                       ": interpolationSchemes default skewCorrected linear in " +
+                                                       case_.control().application +
+                                                       " (its face interpolation is linear)");
+            // OpenFOAM 13/14 also skew-correct the viscous stress's
+            // interpolate(nuEff) and dotInterpolate(Sf, dev2(T(grad(U)))),
+            // which Vela does not.
+            if (io::foundationDialect())
+                io::refuse("interpolationSchemes", case_.fvSchemes().sourceName() +
+                                                       ": interpolationSchemes default skewCorrected linear in an "
+                                                       "OpenFOAM 13/14 case (the viscous stress's interpolations "
+                                                       "are not skew-corrected)");
             ctx_->setSkewCorrectedInterpolation(true);
+        }
     }
     ctx_->setFaceZones(&case_.meshExtras().faceZones);
     if (!procPatches.empty()) {
@@ -801,9 +833,41 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
                     break;
                 }
             }
+            // OpenFOAM 13 (findRefCell): the nearest cell if the point is on
+            // the inner side of all its face planes, else the first cell in
+            // order that has it so (a point on a face can fail its nearest
+            // cell by rounding). Decomposed: when exactly one processor finds
+            // such a cell; otherwise the nearest-centre rule below.
+            bool foundByPlanes = false;
+            if (io::foundationDialect() && polyMesh_) {
+                const PolyMesh& pm = *polyMesh_;
+                const MeshGeometry g = computeGeometry(pm);
+                std::vector<char> outside(static_cast<std::size_t>(pm.nCells), 0);
+                for (label f = 0; f < pm.nFaces(); ++f) {
+                    const Vec3 proj = pt - g.faceCentres[static_cast<std::size_t>(f)];
+                    const scalar d = dot(g.faceAreas[static_cast<std::size_t>(f)], proj);
+                    if (d > 0) outside[static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(f)])] = 1;
+                    if (f < pm.nInternalFaces() && -d > 0)
+                        outside[static_cast<std::size_t>(pm.neighbour[static_cast<std::size_t>(f)])] = 1;
+                }
+                label c13 = -1;
+                if (pRefCell_ >= 0 && !outside[static_cast<std::size_t>(pRefCell_)]) c13 = pRefCell_;
+                for (label c = 0; c13 < 0 && c < pm.nCells; ++c)
+                    if (!outside[static_cast<std::size_t>(c)]) c13 = c;
+                long long nFound = c13 >= 0 ? 1 : 0;
+                if (parallel::active()) {
+                    long long sum = 0;
+                    for (long long v : parallel::allGather(nFound)) sum += v;
+                    nFound = sum;
+                }
+                if (nFound == 1) {
+                    foundByPlanes = true;
+                    pRefCell_ = c13;
+                }
+            }
             // Decomposed runs: the processor with the nearest centre keeps
             // it (the lowest rank on a tie).
-            if (parallel::active()) {
+            if (parallel::active() && !foundByPlanes) {
                 const scalar globalBest = parallel::min(best);
                 const long long mine = best == globalBest ? parallel::myRank() : parallel::nRanks();
                 long long owner = parallel::nRanks();
@@ -1093,6 +1157,35 @@ bool IncompressibleSolver::outerCorrectorConverged(const io::Dictionary* control
     if (converged)
         log_ << algorithm_ << ": Converged \n" << std::string(algorithm_.size(), ' ') << "  Doing final iteration\n";
     return converged;
+}
+
+IncompressibleSolver::OuterLoop::OuterLoop(IncompressibleSolver& solver, const io::Dictionary& pimple, label nOuter,
+                                           bool logFirst)
+    : s_(solver), nOuter_(nOuter), logFirst_(logFirst) {
+    if (io::foundationDialect())
+        control_ = pimple.findDict("outerCorrectorResidualControl");
+    else
+        rc_ = std::make_unique<PimpleResidualControl>(pimple, nOuter);
+}
+
+IncompressibleSolver::OuterLoop::~OuterLoop() = default;
+
+bool IncompressibleSolver::OuterLoop::next() {
+    ++outer;
+    if (outer == nOuter_ + 1) {
+        if (rc_ && rc_->active() && nOuter_ != 1)
+            s_.log_ << "PIMPLE: not converged within " << nOuter_ << " iterations\n";
+        return false;
+    }
+    if (converged_) {
+        s_.log_ << "PIMPLE: converged in " << outer - 1 << " iterations\n";
+        return false;
+    }
+    if (rc_) converged_ = rc_->satisfied(outer, s_.solverPerformance());
+    if (outer > 1 && s_.outerCorrectorConverged(control_, solveIndex_)) converged_ = true;
+    if (outer > 1 || logFirst_) s_.log_ << "PIMPLE: iteration " << outer << "\n";
+    final = converged_ || outer == nOuter_;
+    return true;
 }
 
 bool IncompressibleSolver::keepsOldTime(const std::string& name) const {
@@ -1410,6 +1503,26 @@ void IncompressibleSolver::readRestartOldTimes() {
     }
     readCrankNicolsonRestart();
     readExtraRestartOldTimes();
+    if (io::foundationDialect() && mrf_ && !mrf_->empty() && !meshDynamic() && !staticUf_ && !compressible_ &&
+        !setup_.twoPhase && !setup_.passive && U_ && phi_) {
+        mrfUf_ = true;
+        Uf_ = Array<Vec3>(ctx_->nFaces());
+        if (case_.hasField("Uf", startTimeName_)) {
+            Uf_.assign(readSurfaceVectorValues(*ctx_, case_.readField("Uf", startTimeName_)));
+        } else {
+            const fv::FvView v = ctx_->view();
+            const auto Ui = fv::fvc::interpolateDefault(*U_);
+            const Vec3* ui = Ui.values().data();
+            Vec3* uf = Uf_.data();
+            parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { uf[f] = v.active(f) != 0 ? ui[f] : Vec3{}; });
+        }
+        UfOld_ = Uf_.clone();
+        nOldUf_ = 0;
+        if (ddtBackward(U_->name()) && case_.hasField("Uf_0", startTimeName_)) {
+            UfOld_.assign(readSurfaceVectorValues(*ctx_, case_.readField("Uf_0", startTimeName_)));
+            nOldUf_ = 1;
+        }
+    }
 }
 
 namespace {
@@ -1635,10 +1748,19 @@ void IncompressibleSolver::appendOldTimeData(std::vector<io::FieldData>& data) c
     for (std::size_t i = 0; i < n; ++i) {
         const std::string name = data[i].name;
         if (!ddtBackward(name)) continue;
-        if (const auto* f = reg.scalarField(name); f && f->name() == name && f->nOldTimes() >= 1) {
-            data.push_back(toOldTimeFieldData(*f, data[i]));
-        } else if (const auto* v = reg.vectorField(name); v && v->name() == name && v->nOldTimes() >= 1) {
-            data.push_back(toOldTimeFieldData(*v, data[i]));
+        // (A refinement snapshot right after a restart, before the first
+        // step stores old levels: the old level is the one read from
+        // <name>_0, still pending.)
+        const auto put = [&](const auto& g) {
+            if (g.nOldTimes() >= 1)
+                data.push_back(toOldTimeFieldData(g, data[i]));
+            else if (snapshotOldLevels_ && g.hasRestartOldTime())
+                data.push_back(toOldTimeFieldData(g, data[i], g.restartOldTime(), g.restartOldTimeBoundary()));
+        };
+        if (const auto* f = reg.scalarField(name); f && f->name() == name) {
+            put(*f);
+        } else if (const auto* v = reg.vectorField(name); v && v->name() == name) {
+            put(*v);
         }
     }
     // ddtCorr keeps two old fluxes with a backward ddt(U); with
@@ -1663,7 +1785,7 @@ void IncompressibleSolver::appendOldTimeData(std::vector<io::FieldData>& data) c
 
 void IncompressibleSolver::storeOldTimes() {
     U_->storeOldTime();
-    if (meshDynamic() || staticUf_) {
+    if (meshDynamic() || staticUf_ || mrfUf_) {
         if (nOldUf_ >= 1) UfOldOld_ = std::move(UfOld_);
         UfOld_ = Uf_.clone();
         nOldUf_ = std::min(nOldUf_ + 1, 2);
@@ -1945,6 +2067,18 @@ const scalar* IncompressibleSolver::ddtCorrGhostMask() {
     return ddtCorrGhostMask_.empty() ? nullptr : ddtCorrGhostMask_.data();
 }
 
+namespace {
+// v2412 pimpleControl's PIMPLE/ddtCorr (default on): v2412's pimpleFoam and
+// kinematicParcelFoam add the ddtCorr flux only when it is on (v1912 always).
+bool pimpleDdtCorr(const io::Case& c) {
+    if (!io::v2412Dialect() || io::foundationDialect()) return true;
+    const std::string& app = c.control().application;
+    if (app != "pimpleFoam" && app != "kinematicParcelFoam") return true;
+    const io::Dictionary* d = c.fvSolution().findDict("PIMPLE");
+    return !d || d->getOrDefault<bool>("ddtCorr", true);
+}
+}  // namespace
+
 void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv::volScalarField& rAU, bool transient) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
@@ -2006,8 +2140,12 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
             const Vec3* uf0 = UfOld_.data();
             scalar* p0 = phiUf0.data();
             parallel_for(nf, VELA_LAMBDA(label f) { p0[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf0[f]) : scalar(0); });
-            if (backward) {
+            if (backward && nOldUf_ >= 2 && UfOldOld_.size() == nf) {
                 // backward: Uf's level before, through the current faces too
+                // (OpenFOAM 13 runs backward from the first step, before Uf
+                // has an old-old level; after a restart without Uf_0 there is
+                // none yet: the old level is used, as OpenFOAM's oldTime() of
+                // a field with one level)
                 phiUf00 = Array<scalar>(nf);
                 const Vec3* uf00 = UfOldOld_.data();
                 scalar* p00 = phiUf00.data();
@@ -2015,25 +2153,28 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
                     nf, VELA_LAMBDA(label f) { p00[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf00[f]) : scalar(0); });
             }
         }
-        // OpenFOAM 13 with MRF zones: ddtCorr(U, phi, Uf) with the face
-        // velocity Uf, whose flux is the absolute flux (fvc::correctUf), on
-        // every face (no MRF.zeroFilter). Uf starts as interpolate(U), so the
-        // first step of a run has no correction.
-        const bool foundationMrf = io::foundationDialect() && !mrf_->empty() && !meshDynamic();
+        // OpenFOAM 13 with MRF zones: ddtCorr(U, phi, Uf) with the kept face
+        // velocity Uf (corrected from the absolute flux), on every face (no
+        // MRF.zeroFilter). Uf starts as interpolate(U), so the first step of
+        // a run has no correction.
+        const bool foundationMrf = mrfUf_;
         if (foundationMrf) {
-            if (mrfUfStart_ < 0) mrfUfStart_ = time_->timeIndex();
-            if (time_->timeIndex() == mrfUfStart_) return;
-            phiUf0 = phiOld_.clone();
-            mrf_->makeAbsolute(phiUf0);
-            if (backward && nOldPhi_ >= 2) {
-                phiUf00 = phiOldOld_.clone();
-                mrf_->makeAbsolute(phiUf00);
+            phiUf0 = Array<scalar>(nf);
+            const Vec3* uf0 = UfOld_.data();
+            scalar* p0 = phiUf0.data();
+            parallel_for(nf, VELA_LAMBDA(label f) { p0[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf0[f]) : scalar(0); });
+            if (backward && nOldUf_ >= 2) {
+                phiUf00 = Array<scalar>(nf);
+                const Vec3* uf00 = UfOldOld_.data();
+                scalar* p00 = phiUf00.data();
+                parallel_for(
+                    nf, VELA_LAMBDA(label f) { p00[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf00[f]) : scalar(0); });
             }
         }
         const scalar* po = meshDynamic() || foundationMrf ? phiUf0.data() : phiOld_.data();
         const scalar* poo = !backward       ? po
                             : meshDynamic() ? (nOldUf_ >= 2 ? phiUf00.data() : po)
-                            : foundationMrf ? (nOldPhi_ >= 2 ? phiUf00.data() : po)
+                            : foundationMrf ? (nOldUf_ >= 2 ? phiUf00.data() : po)
                             : nOldPhi_ >= 2 ? phiOldOld_.data()
                                             : po;
         const scalar* ri = rAU.internal().data();
@@ -2204,7 +2345,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
 
     // phiHbyA = flux(HbyA) (+ interpolate(rAU)*ddtCorr(U, phi) when transient).
     fv::surfaceScalarField phiHbyA = fv::fvc::flux(HbyA);
-    addDdtCorr(phiHbyA, rAU, o.transient);
+    if (pimpleDdtCorr(case_)) addDdtCorr(phiHbyA, rAU, o.transient);
     if (!mrf_->empty()) mrf_->makeRelative(phiHbyA);
 
     // adjustPhi: make the boundary flux balance when p has no fixed level
@@ -2363,7 +2504,8 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         }
         if (p.needReference() && pRefCell_ >= 0) pEqn.setReference(pRefCell_, pRefValue_);
         // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
-        const bool finalInner = o.transient && o.finalCorrector && finalNonOrth;
+        const bool finalInner =
+            o.transient && o.finalCorrector && (o.finalOuter || !io::finalOnLastPimpleIterOnly()) && finalNonOrth;
         profileMark("pressure assembly");
         logSolve(pEqn.solve(linearSolver(finalInner ? pName + "Final" : pName)));
         profileMark("pressure solve");
@@ -2411,7 +2553,9 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             relaxValues(p.internal(), pPrevIter_, a);
             if (pPrevIterBoundary_.size() == p.boundary().size()) {
                 relaxValues(p.boundary(), pPrevIterBoundary_, a);
+                const std::vector<scalar> jumpValues = fv::saveJumpCyclicValues(p);
                 p.evaluateCoupled();
+                fv::restoreJumpCyclicValues(p, jumpValues, io::v2412Dialect() && !io::foundationDialect());
             } else {
                 p.correctBoundaryConditions();
             }
@@ -2463,6 +2607,12 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         // fvc::correctUf, then the flux relative to the mesh motion.
         correctUf();
         makeRelative(*phi_);
+    } else if (mrfUf_) {
+        // fvc::correctUf(Uf, U, phi, MRF): the normal part from MRF.absolute(phi).
+        fv::surfaceScalarField abs(*ctx_, "phiAbsolute");
+        abs.values() = phi_->values().clone();
+        mrf_->makeAbsolute(abs);
+        correctUf(&abs);
     }
 }
 
@@ -2472,6 +2622,41 @@ std::vector<io::FieldData> IncompressibleSolver::collectFieldData(bool snapshot)
     if (hasPressure()) data.push_back(toFieldData(*p_, pdata_));
     if (setup_.readU && setup_.writePhi) data.push_back(toFieldData(*phi_, dimensions(0, 3, -1)));
     appendMeshMotionData(data);
+    if (!mrfUf_ && mrfPIndex_ >= 0) {
+        // OpenFOAM 13/14 p_rgh solvers with MRF zones: Uf as
+        // fvc::correctUf leaves it, the normal part from the absolute flux.
+        const label nf = ctx_->nFaces();
+        const fv::FvView v = ctx_->view();
+        auto faceVelocity = [&](const fv::volVectorField& u, const scalar* flux) {
+            const auto ui = fv::fvc::interpolate(u);
+            const Vec3* r = ui.values().data();
+            Array<Vec3> out(nf);
+            Vec3* o = out.data();
+            parallel_for(
+                nf, VELA_LAMBDA(label f) {
+                    if (v.active(f) == 0) {
+                        o[f] = Vec3{};
+                        return;
+                    }
+                    const scalar m = v.m.magSf[f];
+                    const Vec3 n = v.m.Sf[f] / m;
+                    o[f] = r[f] + n * (flux[f] / m - dot(n, r[f]));
+                });
+            return out;
+        };
+        Array<scalar> abs = phi_->values().clone();
+        mrf_->makeAbsolute(abs);
+        data.push_back(toFieldData(*ctx_, "Uf", faceVelocity(*U_, abs.data()), dimensions(0, 1, -1)));
+        // (Only Uf_0's normal part is read back: its tangential part is the
+        // current one.)
+        if (ddtBackward(U_->name()) && mrfP0_.size() == nf)
+            data.push_back(toFieldData(*ctx_, "Uf_0", faceVelocity(*U_, mrfP0_.data()), dimensions(0, 1, -1)));
+    }
+    if (mrfUf_) {
+        data.push_back(toFieldData(*ctx_, "Uf", Uf_, dimensions(0, 1, -1)));
+        if (ddtBackward(U_->name()) && nOldUf_ >= 1)
+            data.push_back(toFieldData(*ctx_, "Uf_0", UfOld_, dimensions(0, 1, -1)));
+    }
     if (!setup_.passive)
         for (auto& d : turbulence_->writeData()) data.push_back(std::move(d));
     // v1912 singlePhaseTransportModel: a non-Newtonian nu is AUTO_WRITE.
@@ -2488,6 +2673,47 @@ std::vector<io::FieldData> IncompressibleSolver::collectFieldData(bool snapshot)
     }
     if (snapshot) {
         snapshotExtraData(data);
+        // A backward ddt keeps two old levels, both mapped with the fields
+        // (OpenFOAM maps every stored old time): the rebuilt solver takes
+        // the current old level from <field>_0 as a restart does, and this
+        // step's storeOldTimes() makes it the old-old level. (Without it the
+        // step that changes the mesh had only one old level.)
+        if (U_ && (ddtBackward(U_->name()) || ddtCrankNicolson(U_->name()))) {
+            snapshotOldLevels_ = true;
+            appendOldTimeData(data);
+            snapshotOldLevels_ = false;
+            // Crank-Nicolson's ddt0 advance needs the old-old level too.
+            const fv::FieldRegistry& reg = ctx_->registry();
+            const std::size_t n = data.size();
+            const auto have = [&](const std::string& name) {
+                for (const io::FieldData& d : data)
+                    if (d.name == name) return true;
+                return false;
+            };
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::string name = data[i].name;
+                if (!ddtCrankNicolson(name) || have(name + "_0")) continue;
+                // (Right after a restart, before the first step stores old
+                // levels, the old level is the one read from <name>_0.)
+                const auto put = [&](const auto& g) {
+                    if (g.nOldTimes() >= 1)
+                        data.push_back(toOldTimeFieldData(g, data[i]));
+                    else if (g.hasRestartOldTime())
+                        data.push_back(toOldTimeFieldData(g, data[i], g.restartOldTime(), g.restartOldTimeBoundary()));
+                };
+                if (const auto* f = reg.scalarField(name); f && f->name() == name) {
+                    put(*f);
+                } else if (const auto* v = reg.vectorField(name); v && v->name() == name) {
+                    put(*v);
+                }
+            }
+            // Uf's old level, which a written time carries only from the
+            // step after Uf keeps an old-old one: the rebuilt solver needs
+            // it whenever the replaced one had it (a restart's first step).
+            if (crankNicolsonMeshPhi() && writeFaceVelocity_ && setup_.writeUf && !momentumUf_ && nOldUf_ >= 1 &&
+                !have(setup_.ufName + "_0") && UfOld_.size() == ctx_->nFaces())
+                data.push_back(toFieldData(*ctx_, setup_.ufName + "_0", UfOld_, dimensions(0, 1, -1)));
+        }
     } else {
         appendOldTimeData(data);
         if (functionObjects_)

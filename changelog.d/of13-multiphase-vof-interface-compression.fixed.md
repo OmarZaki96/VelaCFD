@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 incompressibleMultiphaseVoF cases whose `div(phi,alpha)` uses `interfaceCompression` are now refused with a clear message. OpenFOAM 13/14 stop on them (the scheme needs the two-phase solver's interface normal), while VelaCFD ran them as v1912's compression flux.

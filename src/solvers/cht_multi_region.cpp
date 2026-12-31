@@ -362,6 +362,9 @@ struct ChtMultiRegionSolver::Region {
     std::unique_ptr<fv::MeshMotion> motion;
     std::unique_ptr<LaplacianMotion> lapMotion;
     std::unique_ptr<PolyMesh> moved;
+    // A restart of a moving solid: moved holds the start time's points,
+    // and the region's mesh geometry was built from them.
+    bool movedFromRestart = false;
     Array<scalar> meshPhi;
     bool meshFluxCorr = false;
     std::vector<Vec3> stepStartPoints;
@@ -2641,11 +2644,25 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         // cells filled from the neighbouring processors.
         const std::vector<parallel::ProcessorPatch> procPatches = parallel::processorPatches(pm, r.cs->meshExtras());
         label haloOffset = 0;
+        // A restarted moving solid (v2412 solidFoam): OpenFOAM's mesh, and so
+        // the first motion solve and energy equation, is at the points
+        // written at the start time, not constant/polyMesh's.
+        if (solidFoam_ && r.motion && t0.value != 0 && !snap && procPatches.empty() && !parallel::active()) {
+            const std::string f = r.cs->dataDir() + "/" + t0.name + "/polyMesh/points";
+            if (io::fileExists(f)) {
+                r.moved = std::make_unique<PolyMesh>(pm);
+                r.moved->points = io::readPoints(f);
+                if (r.moved->points.size() != pm.points.size())
+                    throw std::runtime_error(f + ": " + std::to_string(r.moved->points.size()) +
+                                             " points, the mesh has " + std::to_string(pm.points.size()));
+                r.movedFromRestart = true;
+            }
+        }
         // (decomposed: every process takes the coupled path, whose set-up has
         // collectives, also for a mesh, e.g. a region, with no processor patch)
         if (procPatches.empty() && !parallel::active()) {
             // (a rebuilt moving solid: stitched at its current points)
-            r.mesh = std::make_unique<FvMesh>(snap && r.moved ? *r.moved : pm);
+            r.mesh = std::make_unique<FvMesh>((snap || r.movedFromRestart) && r.moved ? *r.moved : pm);
         } else {
             const MeshGeometry g = computeGeometry(pm);
             Couplings cp = buildCouplings(pm, g, std::vector<char>(pm.patches.size(), 0));
@@ -5343,8 +5360,8 @@ void ChtMultiRegionSolver::setUpSolidMotion(Region& r, const std::string& startT
                                       " (a single motion solver or solid-body motion is supported)");
     if (r.betav) io::refuse("dynamicMesh", "solidFoam on a moving mesh with betavSolid");
     const PolyMesh& pm = r.cs->readMesh();
-    r.moved = std::make_unique<PolyMesh>(pm);
-    if (t0 != 0) {
+    if (!r.movedFromRestart) r.moved = std::make_unique<PolyMesh>(pm);
+    if (t0 != 0 && !r.movedFromRestart) {
         const std::string f = r.cs->dataDir() + "/" + startTime + "/polyMesh/points";
         if (!io::fileExists(f)) io::refuse("dynamicMesh", "restarting a solidFoam mesh-motion run needs " + f);
         r.moved->points = io::readPoints(f);
@@ -5503,8 +5520,13 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
             scalar* S = E.source().data();
             parallel_for(r.ctx->nCells(), VELA_LAMBDA(label c) { S[c] += m.V[c] * dv[c]; });
         }
+        // v2412/v2606 chtMultiRegionFoam relaxes the solid's equation before
+        // it marks the final outer iteration (solveSolid.H), so the solid
+        // takes "h", never "hFinal". v1912 marks it first, and solidFoam's
+        // PIMPLE loop marks it itself.
+        const bool relaxFinal = r.finalIter && !(io::v2412Dialect() && !io::foundationDialect() && !solidFoam_);
         const auto relaxOf = [&](const std::string& n) {
-            return finalPass ? fv::relaxFactor(r.cs->fvSolution(), "equations", n, r.finalIter)
+            return finalPass ? fv::relaxFactor(r.cs->fvSolution(), "equations", n, relaxFinal)
                              : fv::relaxFactorAsNamed(r.cs->fvSolution(), "equations", n);
         };
         // OpenFOAM 13 solids solve the internal energy e (VelaCFD: h with

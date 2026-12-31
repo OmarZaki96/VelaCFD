@@ -396,6 +396,8 @@ void KOmegaSST::correctNut(const fv::volScalarField& S2, const fv::volScalarFiel
     updateNuEff();
 }
 
+scalar KOmegaSST::epsilonCoeff() const { return io::v2412Dialect() ? scalar(0.09) : betaStar_; }
+
 void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
     // Decomposed runs (v1912, OpenFOAM 13 and 14): omega's processor values
     // stay those of its last evaluation while the wall function changes the
@@ -420,6 +422,9 @@ void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
         for (label p = 0; p < first; ++p)
             if (omega_.patchField(p).type() == "mapped") omega_.patchField(p).update(args);
     }
+    // (Only now: the freeze above exchanges the processor values, so every
+    // process takes part, also one whose share of the wall patches is empty.)
+    if (wall_.nWallCells == 0) return;
     if (foundation_) {
         foundationOmegaWallFunction(G);
         lazyWallOldTime(omega_);

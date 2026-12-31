@@ -15,6 +15,10 @@ of them give the same `vela` as a build from source (see the
 
 ## Known issues in 0.12.0
 
+The 0.12.0 release has no Windows zip: it failed to build (a path type that
+only Windows rejects). 0.12.1 has one; until then use 0.11.0's zip or the
+Linux packages.
+
 Each of these gives a wrong result without a warning, unless it says
 otherwise. All but the last group are also in 0.11.0 and earlier. The fixes
 are written and checked against OpenFOAM, and go into 0.12.1.
@@ -145,8 +149,36 @@ uninterrupted one; workaround: don't restart, or restart from time 0)
 - snappyHexMesh merges free-standing zone baffles next to analytic surfaces
   (searchableBox, cylinder, ...) that OpenFOAM keeps.
 
+- v2412/v2606 chtMultiRegionFoam ignored a solid region's energy
+  relaxationFactors with one outer corrector (solid T about 1 K off).
+
+- OpenFOAM 13/14 multiphaseEuler with IATE ignored kappai's `sources`
+  (phase-change growth, wall-boiling nucleation): about 3e-2 off.
+
+- v2412 overBuoyantPimpleDyMFoam (closed domains, overset) on more than one
+  processor: pressure drifts at processor cuts through hole cells (U about
+  6e-3 off). New in 0.12.0.
+
 **Mesh changes (OpenFOAM 13/14)**
 
+- Adaptive refinement with `backward` time stepping (all versions, serial
+  and decomposed) is about 5% off in U on every refining step. Workaround:
+  Euler.
+- Adaptive refinement with `CrankNicolson`: the step that refines runs as
+  an Euler step (U up to 40% off).
+- Adaptive refinement with `backward` and a turbulence model: k and epsilon
+  take a first-order step at each mesh change (k about 4% off).
+- A run restarted from a refined mesh with fieldAverage stops at the next
+  refinement.
+- Adaptive refinement with `backward`, restarted at a time whose first step
+  refines: turbulence fields lose their restart old levels (k about 7% off).
+- Compressible solvers with `CrankNicolson` on a moving mesh lose part of
+  their time-scheme state on a restart (U about 1e-2 off OpenFOAM's restart).
+- OpenFOAM 13/14 compressible cases (fluid, multicomponentFluid, XiFluid,
+  foamMultiRun fluid regions) restarted on a moving mesh with correctPhi:
+  T up to about 1 K and U up to 15% off OpenFOAM's restart.
+- Adaptive refinement with a contact-angle wall (interFoam family): U about
+  1e-2 off near the contact line after each refinement.
 - OpenFOAM 13 shockFluid with the meshToMesh topology changer, decomposed,
   departs near processor boundaries after a swap (p 2.3 Pa, U 6e-3).
   Workaround: run it serially. (No fix yet.)

@@ -667,7 +667,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
 
     const auto readSpecie = [&](const io::Dictionary& mix) {
         ThermoProperties p;
-        p.foundationEosH = io::foundationCompressibleForms();
+        p.foundationEosH = io::foundationLibraryForms();
         // `elements` (atom counts) serve element balances only; the solvers
         // do not read them.
         if (const io::Entry* el = mix.findEntry("elements"); el && el->isDict()) {
@@ -1027,7 +1027,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                                ": coefficientWilkeMulticomponentMixture needs const, sutherland or polynomial "
                                "transport");
     }
-    if (io::foundationCompressibleForms()) {
+    if (io::foundationLibraryForms()) {
         s.props.foundationEosH = true;
         for (auto& sp : s.speciesProps) sp.foundationEosH = true;
     }
@@ -1130,21 +1130,24 @@ FluidThermo::FluidThermo(const fv::FvContext& ctx, const io::Case& c, const std:
 
 std::vector<io::FieldData> FluidThermo::readMassFractions(const io::Case& c, const std::string& startTime,
                                                           const ThermoSettings& s) {
-    // Each specie's file, else Ydefault (OpenFOAM basicMultiComponentMixture):
-    // from the start time, else constant, else 0 (a restart time holds only
-    // the species OpenFOAM wrote).
+    // Each specie's file, else Ydefault (OpenFOAM basicSpecieMixture). ESI
+    // looks for Ydefault in the start time, then constant/, then 0/, so a
+    // restart finds it although TDAC leaves inactive species and Ydefault
+    // unwritten; OpenFOAM 13/14 look in the start time only (and write
+    // Ydefault when it was used).
     std::vector<io::FieldData> Y;
-    std::string ydefTime;
-    for (const char* t : {startTime.c_str(), "constant", "0"})
-        if (ydefTime.empty() && c.hasField("Ydefault", t)) ydefTime = t;
+    std::string ydir;
+    for (const std::string& d : io::foundationDialect() ? std::vector<std::string>{startTime}
+                                                        : std::vector<std::string>{startTime, "constant", "0"})
+        if (ydir.empty() && c.hasField("Ydefault", d)) ydir = d;
     for (const std::string& n : s.species) {
         if (c.hasField(n, startTime)) {
             Y.push_back(c.readField(n, startTime));
         } else {
-            if (ydefTime.empty())
+            if (ydir.empty())
                 throw std::runtime_error("specie " + n + ": no field file " + startTime + "/" + n +
                                          " and no Ydefault to take it from");
-            io::FieldData d = c.readField("Ydefault", ydefTime);
+            io::FieldData d = c.readField("Ydefault", ydir);
             d.name = n;
             Y.push_back(std::move(d));
         }
@@ -1316,6 +1319,10 @@ FluidThermo::FluidThermo(const fv::FvContext& ctx, ThermoSettings settings, io::
     }
     he_ = std::make_unique<fv::volScalarField>(ctx, energyName(settings_.props), std::vector<scalar>(nc, scalar(0)),
                                                specs);
+    // OpenFOAM's mixedEnergy does not count as fixing the value.
+    for (label i = 0; i < he_->nPatches(); ++i)
+        if (heKind_[i] == heMixed)
+            if (auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&he_->patchField(i))) mp->setNotFixing();
     initEnergy();
     if (unburnt()) {
         // heheuPsiThermo: Tu, and heu ("hau") with conditions derived from

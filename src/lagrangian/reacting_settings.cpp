@@ -282,7 +282,15 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
     const std::string ht = sm.getOrDefault<std::string>("heatTransferModel", "none");
     if (ht == "RanzMarshall") {
         s.heatTransfer = true;
-        s.bird = sm.subDict("RanzMarshallCoeffs").get<bool>("BirdCorrection");
+        const io::Dictionary& rc = sm.subDict("RanzMarshallCoeffs");
+        s.bird = rc.get<bool>("BirdCorrection");
+        if (!io::foundationDialect() && io::esiVersion() >= 2412) {
+            s.ranzMarshall.general = true;
+            s.ranzMarshall.a = rc.getOrDefault<double>("a", 2.0);
+            s.ranzMarshall.b = rc.getOrDefault<double>("b", 0.6);
+            s.ranzMarshall.m = rc.getOrDefault<double>("m", 0.5);
+            s.ranzMarshall.n = rc.getOrDefault<double>("n", 1.0 / 3.0);
+        }
     } else if (ht != "none") {
         refuse("heatTransferModel", rel + ": heat transfer model " + ht + " (none, RanzMarshall)");
     }
@@ -434,6 +442,10 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
         PhaseChangeSettings& p = s.phaseChange;
         p.model = pcm == "liquidEvaporation" ? 1 : 2;
         const io::Dictionary& c = sm.subDict(pcm + "Coeffs");
+        if (p.model == 1 && io::foundationDialect()) {
+            p.raoult = true;
+            p.condensation = c.getOrDefault<bool>("condensation", false);
+        }
         const std::string et = c.get<std::string>("enthalpyTransfer");
         if (et == "latentHeat")
             p.enthalpyTransfer = 0;

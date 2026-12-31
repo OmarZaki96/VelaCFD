@@ -234,6 +234,7 @@ void PimpleSolver::step() {
         io::foundationDialect() && algorithm_ == "PIMPLE" ? d.findDict("outerCorrectorResidualControl") : nullptr;
     std::map<std::string, std::size_t> solveIndex;
     bool converged = false;
+    if (viscosityAtStepStart_) turbulence_->correctViscosity();
     for (label outer = 1; outer <= nOuter; ++outer) {
         if (outer > 1 && outerCorrectorConverged(outerControl, solveIndex)) converged = true;
         if (algorithm_ == "PIMPLE" && outer > 1) log_ << "PIMPLE: iteration " << outer << "\n";
@@ -272,7 +273,7 @@ void PimpleSolver::step() {
         if (trackFirst) reg.setFirstIteration(outer == 1 || (turbFinalOnly && final));
         updateDerivedVelocity();
         if (!turbFinalOnly || final) {
-            turbulence_->correctViscosity();
+            if (!viscosityAtStepStart_) turbulence_->correctViscosity();
             if (!turbulence_->frozen()) turbulence_->correct(finalU);
         }
         profileMark("turbulence");

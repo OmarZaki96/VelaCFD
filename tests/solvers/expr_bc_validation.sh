@@ -17,6 +17,12 @@
 #                     outlet pressure (value, gradient and a fraction
 #                     expression of pos() and the patch flux phi); a scalar
 #                     exprMixed on a transported scalar wall
+#   channelParallel   the channel decomposed into 2 processes along the flow
+#                     (inlet on one, outlet on the other): average(),
+#                     weightAverage() and remote variables reduce over every
+#                     process (OpenFOAM's gAverage/gSum), also where a
+#                     process has no faces of the patch. Both runs are
+#                     decomposed and reconstructed by OpenFOAM
 #
 # The fields of the last time are compared: the largest difference below
 # 1e-8 times the largest value of the reference. Must-fail control: a
@@ -35,6 +41,8 @@ WORK=$(cd "$WORK" && pwd)
 command -v rhoPimpleFoam >/dev/null || { echo "OpenFOAM is not sourced (rhoPimpleFoam not found)"; exit 1; }
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 COMPARE="$HERE/compare_fields.py"
+MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+[ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
 
 TUT=""
 for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
@@ -180,6 +188,15 @@ boundaryField {
 EOF
 cases+=("channel|pimpleFoam|0.1|0/U|s/0.05\*pos/0.05005*pos/|U p phi s")
 
+# --- the channel on 2 processes ---------------------------------------------------------
+c="$WORK/channelParallel"
+rm -rf "$c" && cp -r "$WORK/channel" "$c"
+cat > "$c/system/decomposeParDict" <<EOF
+$H
+numberOfSubdomains 2; method simple; simpleCoeffs { n (2 1 1); delta 0.001; }
+EOF
+cases+=("channelParallel|pimpleFoam|0.1|0/U|s/0.05\*pos/0.05005*pos/|U p phi s")
+
 # --- run and compare -------------------------------------------------------------------
 fail=0
 for entry in "${cases[@]}"; do
@@ -191,13 +208,22 @@ for entry in "${cases[@]}"; do
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    (cd "$c" && LD_PRELOAD="$PRELOAD" $app > "log.$app" 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
-    "$BUILD/vela" -strict -case "$v" > "$v/log.vela" 2>&1 || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
+    if [ -f "$c/system/decomposeParDict" ]; then
+        for d in "$c" "$v" "${v}_control"; do (cd "$d" && decomposePar > log.decomposePar 2>&1) || { echo "$name: decomposePar failed"; exit 1; }; done
+        (cd "$c" && LD_PRELOAD="$PRELOAD" $MPIRUN -np 2 $app -parallel > "log.$app" 2>&1 && reconstructPar -latestTime > log.reconstructPar 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
+        velaRun() { (cd "$1" && $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null && reconstructPar -latestTime > log.reconstructPar 2>&1); }
+    else
+        (cd "$c" && LD_PRELOAD="$PRELOAD" $app > "log.$app" 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
+        velaRun() { "$BUILD/vela" -strict -case "$1" > "$1/log.vela" 2>&1; }
+    fi
+    velaRun "$v" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     echo "== $name ($app, t = $t)"
     python3 "$COMPARE" "$v/$t" "$c/$t" 1e-8 $fields || fail=1
-    sed -i "$ctlSed" "${v}_control/$ctlFile"
-    if cmp -s "${v}_control/$ctlFile" "$c/$ctlFile"; then echo "  control edit did not apply: $ctlSed"; fail=1; fi
-    "$BUILD/vela" -strict -case "${v}_control" > "${v}_control/log.vela" 2>&1 || { echo "$name: control run failed"; fail=1; continue; }
+    ctl="${v}_control/$ctlFile"
+    [ -f "${v}_control/system/decomposeParDict" ] && ctl="${v}_control/processor0/$ctlFile ${v}_control/processor1/$ctlFile"
+    for f in $ctl; do sed -i "$ctlSed" "$f"; done
+    if cmp -s "${ctl%% *}" "$c/$ctlFile"; then echo "  control edit did not apply: $ctlSed"; fail=1; fi
+    velaRun "${v}_control" || { echo "$name: control run failed"; fail=1; continue; }
     if python3 "$COMPARE" "${v}_control/$t" "$c/$t" 1e-8 $fields > "${v}_control/compare.txt"; then
         echo "  must-fail control: PASSED the comparison, so the gate cannot see the change"
         cat "${v}_control/compare.txt"; fail=1

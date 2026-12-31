@@ -115,6 +115,8 @@ public:
     void logPhaseFraction(bool maxMinusOne = false);
     // Fields of the start-up (createFields.H, createAlphaFluxes.H).
     void initFields();
+    // Crank-Nicolson ddt(rho,U): ddt0(rho,U) read on a restart.
+    void readRhoUDdt0();
 
     // Phase-fraction sources (compressibleInterFoam's alphaSuSp.H): fills
     // Sp, Su and divU (per cell) for the current alpha1 and the transport

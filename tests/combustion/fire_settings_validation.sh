@@ -27,6 +27,17 @@
 # backward_after_restart (the flame and the lid-driven cavity) goes on with
 # backward from files that Euler steps wrote, so without old time levels.
 #
+# The -settings cases are the ones v2412 (and v2606) treats differently from
+# v1912: the dissipation rate behind the combustion model, taken from omega or
+# from LES models, and the y+ of smooth walls below the laminar limit; and two
+# for both: residualControl, and relaxation of one specie on the last outer
+# iteration.
+#
+# The -jet, -rhojet, -room and -channel cases are SIMPLErho in reactingFoam
+# (which ignores it), rhoReactingFoam, buoyantPimpleFoam and
+# reactingParcelFoam (which read it), and
+# buoyantKEpsilon with constant/g in a solver without a buoyancy term.
+#
 # Must-fail control: another heat transfer coefficient must change the fields.
 #
 # Usage: tests/combustion/fire_settings_validation.sh <build-dir> [work-dir]

@@ -92,6 +92,8 @@ struct DdtCoeffs {
 
 class CompressibleSolver : public IncompressibleSolver {
 public:
+    // rhoPimpleFoam: U's levels live in U0_ (fvm::ddt(rho,U) makes the old-old one).
+    bool velocityHasOldOld() const override { return U0_.has00; }
     // buoyant: the p_rgh solvers (vela/solvers/buoyant.hpp), which solve for
     // p_rgh and keep the thermodynamic pressure p in pStatic_.
     // rhoIO false: the density is neither read nor written (reactingFoam).
@@ -391,6 +393,7 @@ public:
     void setupMeshMotionRho();
     // divrhoU = div(absolute(phi)) on the mesh before the move (the source
     // of the compressible CorrectPhi).
+    bool foundationRestartNotMovingYet() const;
     void storeDivRhoU();
     // OpenFOAM 13's mesh-motion pressure work (isothermalFluid::pressureWork
     // on a moving mesh): div(interpolate(rho)*meshPhi(rho, U), p/rho).
@@ -429,6 +432,9 @@ protected:
     void restoreOldTimeLevels(const std::vector<std::string>& names) override;
 
 public:  // nvcc does not allow device lambdas in non-public members
+    // rhoUf as fvc::correctRhoUf leaves it: interpolate(rho*U) with its
+    // normal part from the face mass flux (for writing).
+    Array<Vec3> mrfRhoUf(const scalar* rc, const scalar* rb, const Vec3* uc, const Vec3* ub, const scalar* flux) const;
     void readExtraRestartOldTimes() override;
 
 protected:
@@ -467,6 +473,8 @@ protected:
     std::unique_ptr<fv::volScalarField> rDeltaTField_;
     // Decomposed local time stepping: the processor patches for fvc::smooth.
     std::vector<parallel::ProcessorPatch> ltsProcs_;
+    bool rhoUfOldOldAsked_ = false;  // rhoUf.oldTime().oldTime() asked for (Crank-Nicolson)
+    bool rhoUfOldWrite_ = false;     // rhoUf_0 written (its old-old kept at a store)
     long long startTimeIndex_ = 0;
     std::unique_ptr<thermo::FluidThermo> thermo_;
     // OpenFOAM 14 XiFluid (ubRhoThermo): the unburnt and burnt gas thermos

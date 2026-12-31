@@ -1,0 +1,1 @@
+- A nut wall function whose `U` entry names another velocity field than the turbulence model's (OpenFOAM v1912/v2412 read it) is now refused; Vela used the model's velocity with only an unread-keyword notice.

@@ -564,6 +564,7 @@ KOmegaSSTDES::KOmegaSSTDES(const ModelContext& mc, const io::TurbulencePropertie
     if (io::v2412Dialect()) {
         useSigma_ = c.getOrDefault<bool>("useSigma", false);
         Ctrans_ = coeff(c, "Ctrans", Ctrans_);
+        Ce_ = coeff(props.dict.subDict("LES"), "Ce", Ce_);
         if (useSigma_ && mode == DesMode::IDDES)
             io::refuse("LESModel", "kOmegaSSTIDDES: useSigma (the sigma strain) is not implemented");
     }

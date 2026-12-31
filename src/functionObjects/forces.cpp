@@ -914,9 +914,11 @@ void Forces::writeForces2412() {
             f.header(k == 0 ? "Force" : "Moment");
             f.headerValue("CofR", f.fmt(CofR_));
             f.os() << "#\n";
-            f.os() << "# " << std::string("Time") + std::string(static_cast<std::size_t>(f.width() - 6), ' ')
-                   << "\ttotal_x total_y total_z\tpressure_x pressure_y pressure_z\tviscous_x viscous_y viscous_z";
-            if (porosity_) f.os() << "\tporous_x porous_y porous_z";
+            // writeFile::writeTabbed: each column name padded to charWidth().
+            f.os() << "# " << std::string("Time") + std::string(static_cast<std::size_t>(f.width() - 6), ' ');
+            f.tabbed("total_x total_y total_z").tabbed("pressure_x pressure_y pressure_z");
+            f.tabbed("viscous_x viscous_y viscous_z");
+            if (porosity_) f.tabbed("porous_x porous_y porous_z");
             f.os() << "\n";
             headerWritten_[k] = true;
         }

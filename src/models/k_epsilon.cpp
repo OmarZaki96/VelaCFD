@@ -639,7 +639,17 @@ void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
                 pb[b] = maxS(f <= 0 ? maxS(f, pi[fc[b]]) : f, psiMin);
             });
     } else {
-        parallel_for(nb, VELA_LAMBDA(label b) { pb[b] = maxS(pb[b], psiMin); });
+        Array<scalar> clip(nb);
+        scalar* cl = clip.data();
+        parallel_for(nb, VELA_LAMBDA(label b) { cl[b] = maxS(pb[b], psiMin); });
+        parallel_for(nb, VELA_LAMBDA(label b) { pb[b] = cl[b]; });
+        // v1912/v2412 assign the clipped values (=): an inletOutlet-type patch
+        // keeps refValue on the faces its last update made inflow
+        // (inletOutletFvPatchField::operator=), so those faces are not clipped.
+        for (label i = 0; i < psi.nPatches(); ++i) {
+            auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&psi.patchField(i));
+            if (mp && mp->kind() == fv::MixedPatchField<scalar>::Kind::inletOutlet) mp->assign(cl, pb);
+        }
     }
     // OpenFOAM assigns the clipped boundary values, which fixed-value patches
     // ignore (their assignment operators are disabled): those keep their value.
@@ -651,6 +661,16 @@ void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
             parallel_for(mp->size(), VELA_LAMBDA(label j) { b[j] = rv[j]; });
         } else {
             fixPatchValues(psi, i);
+        }
+    }
+    // v1912/v2412: assigning to a transform patch (wedge, symmetry,
+    // symmetryPlane, partialSlip) re-evaluates it from the bounded cells
+    // instead of taking the clipped value (OpenFOAM 13 forces the value).
+    if (!io::foundationDialect()) {
+        for (label i = 0; i < psi.nPatches(); ++i) {
+            const std::string t = psi.patchField(i).type();
+            if (t == "wedge" || t == "symmetry" || t == "symmetryPlane" || t == "partialSlip")
+                psi.patchField(i).evaluate(pi, pb);
         }
     }
 }
@@ -927,6 +947,14 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
         c.Cmu = static_cast<scalar>(d.getOrDefault<double>("Cmu", 0.09));
         c.kappa = static_cast<scalar>(d.getOrDefault<double>("kappa", 0.41));
         c.E = static_cast<scalar>(d.getOrDefault<double>("E", 9.8));
+        // OpenFOAM (ESI) nut wall functions name their velocity field with U
+        // (default: the model's); Vela uses the model's velocity only.
+        if (!io::foundationDialect() && d.found("U")) {
+            const std::string u = d.get<std::string>("U");
+            if (u != mc_.U.name())
+                io::refuse(model, "nut wall function on patch " + patches[i].name + ": U " + u +
+                                      " is not the model's velocity field " + mc_.U.name());
+        }
         if (!nutCoeffsSet) {
             wf_ = c;
             nutCoeffsSet = true;
@@ -1411,6 +1439,9 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
         if (!other) return false;
         mode = kU;
     }
+    // v2412 and v2606: below the laminar limit nutk's (and nutU's) y+ is the
+    // viscous one, y sqrt(nuEff |dU/dn|)/nu; nutLowRe's has nuEff too.
+    const bool v24 = io::v2412Dialect();
     if (mode == kU) {
         // y+ of the U-based laws: the iterated smooth or rough law, or
         // Re_y/u+ of the table.
@@ -1439,6 +1470,8 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
         const scalar x0 = tp ? tp->x0 : 0, dx = tp ? tp->dx : 1;
         const bool lg = tp && tp->log10, bound = tp && tp->bound;
         const scalar xMax = x0 + static_cast<scalar>(n - 1) * dx;
+        const bool viscous = v24 && !rough && !tp;
+        const scalar* nb = nut_.boundary().data();
         parallel_for(
             p.size, VELA_LAMBDA(label i) {
                 const label f = start + i, b = bstart + i, c = m.owner[f];
@@ -1458,6 +1491,7 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
                 out[b] = fdn13 ? uWallYPlus13(magUp, y[b], nu, kappa, E, ypl)
                                : uWallYPlus(magUp, y[b], nu, kappa, E, ypl, useRough, r.height, r.constant, r.factor,
                                             r.tolerance, r.maxIter, vSmall);
+                if (viscous && ypl > out[b]) out[b] = y[b] * std::sqrt((nb[b] + nu) * magUp * m.deltaCoeffs[f]) / nu;
             });
         return true;
     }
@@ -1468,7 +1502,7 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
     const label start = p.start, bstart = p.start - m.nInternalFaces;
     const scalar nu0 = nu_, kappa = wf_.kappa, E = wf_.E;
     const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25));
-    const scalar logFloor = io::v2412Dialect() ? scalar(1 + 1e-4) : scalar(0);
+    const scalar logFloor = v24 ? scalar(1 + 1e-4) : scalar(0), ypl = wf_.yPlusLam();
     const scalar* vf = nuFaces();
     const scalar* y = wall_.y.data();
     const scalar* bn = nutBlendN_.data();
@@ -1482,13 +1516,14 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
         p.size, VELA_LAMBDA(label i) {
             const label f = start + i, b = bstart + i, c = m.owner[f];
             const scalar nu = vf ? vf[b] : nu0;
+            const scalar magGradU = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
             if (mode == kNutk) {
                 out[b] = Cmu25 * y[b] * std::sqrt(ki[c]) / nu;
+                if (v24 && ypl > out[b]) out[b] = y[b] * std::sqrt((nb[b] + nu) * magGradU) / nu;
                 return;
             }
-            const scalar magGradU = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
             if (mode == kLowRe) {
-                out[b] = y[b] * std::sqrt(nu * magGradU) / nu;
+                out[b] = y[b] * std::sqrt((v24 ? nb[b] + nu : nu) * magGradU) / nu;
             } else if (mode == kBlended) {
                 const Vec3 n = m.Sf[f] / m.magSf[f];
                 Vec3 Up = Ui[c] - Ub[b];
@@ -1840,7 +1875,7 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
     // (incompressible Foundation cases, as the OpenFOAM 13 RAS forms).
     const bool of13 =
         (io::foundationDialect() && (mc.services.rho() == nullptr || io::foundationCompressibleForms())) ||
-        io::foundationLegacy();
+        io::foundationLegacy() || io::foundationLibraryOnly();
     label nCorrectors13 = of13 ? 2 : -1;
     scalar minFaceFraction = 0.1;
     const io::Dictionary* adCoeffs = nullptr;
@@ -2498,8 +2533,8 @@ BuoyantKEpsilon::BuoyantKEpsilon(const ModelContext& mc, const io::Dictionary& c
 }
 
 Array<scalar> KEpsilon::buoyancyCoeff(bool epsilonEqn) const {
-    const Vec3 g = svc_.gravity();
     const fv::volScalarField* rho = svc_.rho();
+    const Vec3 g = buoyant_ && rho ? svc_.gravity() : Vec3{};
     // OpenFOAM SMALL.
     constexpr scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
     if (!buoyant_ || !rho || !(std::sqrt(dot(g, g)) > small)) return Array<scalar>();

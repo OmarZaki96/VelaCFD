@@ -6362,7 +6362,21 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 pr->cellAddr = io::readSetLabels(inst + "/cellProcAddressing");
                 pr->faceAddr = io::readSetLabels(inst + "/faceProcAddressing");
                 pr->pointAddr = io::readSetLabels(inst + "/pointProcAddressing");
-                pr->patchAddr = io::readSetLabels(inst + "/boundaryProcAddressing");
+                if (fs::exists(inst + "/boundaryProcAddressing")) {
+                    pr->patchAddr = io::readSetLabels(inst + "/boundaryProcAddressing");
+                } else {
+                    // OpenFOAM 13 writes no boundaryProcAddressing (a mesh it
+                    // swapped in with meshToMesh): the original patches come
+                    // first, in their order.
+                    for (std::size_t q = 0; q < pr->mesh.patches.size(); ++q) {
+                        const std::string& t = pr->mesh.patches[q].type;
+                        const std::string& pt = pr->extras.patches[q].type;
+                        pr->patchAddr.push_back(t == "processor" || t == "processorCyclic" ||
+                                                        pt == "nonConformalProcessorCyclic"
+                                                    ? -1
+                                                    : static_cast<label>(q));
+                    }
+                }
                 it = instances.emplace(inst, std::move(pr)).first;
             }
             return *it->second;

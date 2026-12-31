@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 `timeVaryingMappedFixedValue` `dataDir`, `sample` and `fieldTable` were ignored, so Vela read the default `constant/boundaryData/<patch>/<time>/<field>` (or failed to find it). They are now honoured (`$FOAM_CASE` expanded). OpenFOAM v2412's `filterRadius`/`filterSweeps` filter and `sampleFormat` surface samples are refused instead of ignored.

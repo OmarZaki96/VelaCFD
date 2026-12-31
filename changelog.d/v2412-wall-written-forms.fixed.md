@@ -1,0 +1,3 @@
+- In v2412 and v2606 cases the solvers write `externalWallHeatFluxTemperature` (`h` and `Ta` as `constant <value>`, wall layers as `List<scalar>`) and the `nutkWallFunction`, `nutUWallFunction`, `epsilonWallFunction` and `omegaWallFunction` conditions (with their `blending`) as OpenFOAM does, and read `constant <value>` back on a restart.
+- A compressible or buoyant run with `backward` time stepping restarted from a run of a single time step starts `dpdt` from `p_0`, as OpenFOAM's `createDpdt.H` does. It started from zero, which put the first restarted step up to 6% off OpenFOAM.
+- The `forces` function object pads its column names to the file's column width (`writePrecision` + 8), as OpenFOAM v2412 and v2606 do.

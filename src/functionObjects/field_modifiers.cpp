@@ -35,6 +35,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
@@ -1059,12 +1060,12 @@ namespace {
 // betaStar k omega.
 void proudman(label n, scalar alphaEps, const scalar* rho, scalar rhoInf, bool compressible,
               thermo::ThermoProperties props, const scalar* p, const scalar* T, const scalar* psi, scalar aRef,
-              const scalar* k, const scalar* eps, const scalar* omega, scalar* PA, scalar* LP) {
+              const scalar* k, const scalar* eps, const scalar* omega, scalar betaStar, scalar* PA, scalar* LP) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const scalar a = compressible ? sqrt(props.gamma(p[i], T[i]) / psi[i]) : aRef;
             const scalar r = rho ? rho[i] : rhoInf;
-            const scalar e = eps ? eps[i] : scalar(0.09) * k[i] * omega[i];
+            const scalar e = eps ? eps[i] : betaStar * k[i] * omega[i];
             const scalar Mt = sqrt(scalar(2) * k[i]) / a;
             const scalar P = alphaEps * r * e * Mt * Mt * Mt * Mt * Mt;
             PA[i] = P;
@@ -1099,6 +1100,9 @@ void ProudmanAcousticPower::execute() {
     const fv::volScalarField* rho = th ? host_.rho() : nullptr;
     if (th && !rho) rho = host_.findScalarField("rho");
     const thermo::ThermoProperties props = th ? th->properties() : thermo::ThermoProperties{};
+    // The model's epsilon().
+    const auto* kOmega = dynamic_cast<const models::KOmegaSST*>(&host_.turbulence());
+    const scalar betaStar = kOmega ? kOmega->epsilonCoeff() : scalar(0.09);
     const auto run = [&](bool boundary) {
         auto d = [&](const fv::volScalarField* f) -> const scalar* {
             return f ? (boundary ? f->boundary().data() : f->internal().data()) : nullptr;
@@ -1106,7 +1110,7 @@ void ProudmanAcousticPower::execute() {
         const label n = boundary ? PA_->boundary().size() : PA_->internal().size();
         proudman(n, static_cast<scalar>(alphaEps_), d(rho), static_cast<scalar>(rhoInf_), th != nullptr, props,
                  th ? d(&th->p()) : nullptr, th ? d(&th->T()) : nullptr, th ? d(&th->psi()) : nullptr,
-                 static_cast<scalar>(aRef_), d(&k), d(eps), d(omega),
+                 static_cast<scalar>(aRef_), d(&k), d(eps), d(omega), betaStar,
                  boundary ? PA_->boundary().data() : PA_->internal().data(),
                  boundary ? LP_->boundary().data() : LP_->internal().data());
     };

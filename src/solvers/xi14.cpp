@@ -1377,9 +1377,10 @@ void XiSolver::step14() {
     o.consistent = d.getOrDefault<bool>("consistent", false);
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     const bool predictFirst = d.getOrDefault<bool>("transportPredictionFirst", true);
-    for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter;
+    OuterLoop loop(*this, d, nOuter);
+    while (loop.next()) {
+        const label outer = loop.outer;
+        const bool final = loop.final;
         predictTransport14_ = !predictFirst || outer == 1;
         storePrevIterRho();
         if (outer == 1 && !simpleRho) solveContinuity();

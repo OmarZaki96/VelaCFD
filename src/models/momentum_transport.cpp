@@ -56,8 +56,9 @@ IncompressibleMomentumTransport::IncompressibleMomentumTransport(const ModelCont
     // VELA_V1912_FORMS asks for v1912's, see io::foundationCompressibleForms).
     // Legacy incompressible applications on OpenFOAM 13 cases run on the
     // same OpenFOAM 13 momentum transport library.
+    // (So do OpenFOAM 14's legacy applications, compressible ones included.)
     foundation_ = (io::foundationDialect() && (svc_.rho() == nullptr || io::foundationCompressibleForms())) ||
-                  io::foundationLegacy();
+                  io::foundationLegacy() || io::foundationLibraryOnly();
     nutMaxCoeff13_ = pendingNutMaxCoeff();
     if (mc.transport && ViscosityModel::isGeneralisedNewtonian(mc.transport->model)) {
         viscosity_ = std::make_unique<ViscosityModel>(*mc.transport);
@@ -460,10 +461,16 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
         (props.model == "kOmegaSSTDES" || props.model == "kOmegaSSTDDES" || props.model == "kOmegaSSTIDDES")) {
         return std::make_unique<KOmegaSSTDES>(mc, props, desMode(props.model));
     }
+    // The models of the same simulationType, and the closest names first.
+    std::vector<std::string> same;
+    for (const auto& m : availableMomentumTransportModels())
+        if (m.rfind(props.simulationType + " ", 0) == 0) same.push_back(m.substr(props.simulationType.size() + 1));
+    const std::string near = io::closestNames(props.model, same);
     std::string list;
-    for (const auto& m : availableMomentumTransportModels()) list += " " + m;
-    throw std::runtime_error("momentum transport: simulationType " + props.simulationType + " model '" + props.model +
-                             "' is not implemented (available:" + list + ")");
+    for (const auto& m : same) list += (list.empty() ? "" : ", ") + m;
+    throw std::runtime_error(props.file + ": " + props.simulationType + " model '" + props.model +
+                             "' is not implemented" + (near.empty() ? std::string() : "; did you mean " + near + "?") +
+                             " (" + props.simulationType + " models: " + (list.empty() ? "none" : list) + ")");
 }
 
 }  // namespace

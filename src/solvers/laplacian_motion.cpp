@@ -1466,6 +1466,18 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         }
         const std::vector<double> v = cd.internalValues(cells.size());
         for (std::size_t i = 0; i < cells.size(); ++i) cells[i] = fromDoubles<T>(v, i);
+        // The cellMotion patches start from the file's values (OpenFOAM's
+        // fixedValue dictionary constructor): until their first update,
+        // which v1912 and OpenFOAM 13 make after displacementSBRStress
+        // takes grad(cellDisplacement), they are the written ones.
+        for (std::size_t i = 0; i < pointPatches_.size() && i < cd.patches.size(); ++i) {
+            const auto n = static_cast<std::size_t>(ctx.patches()[i].size);
+            if (!pointPatches_[i].fixed() || n == 0 || !cd.patches[i].hasValue) continue;
+            const std::vector<double> pv = cd.patchValues(i, n);
+            if (pv.size() != n * static_cast<std::size_t>(kVector ? 3 : 1)) continue;
+            specs[i].value.resize(n);
+            for (std::size_t k = 0; k < n; ++k) specs[i].value[k] = fromDoubles<T>(pv, k);
+        }
         // OpenFOAM's fv fixedNormalSlip writes a fixedValue entry (zero) and
         // reads it back on a restart.
         for (const io::PatchFieldData& pd : cd.patches)

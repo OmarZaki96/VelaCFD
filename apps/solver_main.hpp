@@ -29,6 +29,7 @@
 #include "vela/core/memory.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/io/case.hpp"
+#include "vela/io/field_io.hpp"
 #include "vela/io/file_handler.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
@@ -401,6 +402,7 @@ int solverMain(int argc, char** argv, const char* name, const char* description)
         return 0;
     }
     if (!startParallel(argc, argv, name, o)) return 2;
+    io::setSolverDimensionChecks(true);
     printBanner(std::cout, name, o.caseDir);
     return runSolver<Solver>(o, name);
 }

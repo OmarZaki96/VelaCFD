@@ -380,24 +380,65 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
             parallel_for(nf, VELA_LAMBDA(label f) { p0[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf0[f]) : scalar(0); });
         }
         // OpenFOAM 13 with MRF zones: ddtCorr(U, phi, Uf), Uf's flux being
-        // the absolute flux, on every face (no MRF.zeroFilter); none on the
-        // run's first step (Uf starts as interpolate(U)).
+        // the absolute flux, on every face (no MRF.zeroFilter). On a run's
+        // first step Uf is the file's Uf (a restart) or interpolate(U), and
+        // its old-old level the file's Uf_0 or a copy of the old one.
         const bool foundationMrf = io::foundationDialect() && !mrf_->empty() && !meshDynamic();
         Array<scalar> phiUf00;
-        scalar firstStep = 1;
         if (foundationMrf) {
-            if (mrfUfStart_ < 0) mrfUfStart_ = time_->timeIndex();
-            if (time_->timeIndex() == mrfUfStart_) firstStep = 0;
-            phiUf0 = phiOld_.clone();
-            mrf_->makeAbsolute(phiUf0);
-            if (backward && nOldPhi_ >= 2) {
-                phiUf00 = phiOldOld_.clone();
-                mrf_->makeAbsolute(phiUf00);
+            if (time_->timeIndex() != mrfPIndex_) {
+                Array<scalar> np0;
+                const std::string ufName = "Uf";
+                auto fileFlux = [&](const std::string& name) {
+                    Array<Vec3> uf(nf);
+                    uf.assign(readSurfaceVectorValues(*ctx_, case_.readField(name, startTimeName_)));
+                    Array<scalar> out(nf);
+                    const Vec3* r = uf.data();
+                    scalar* o = out.data();
+                    parallel_for(nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? dot(v.m.Sf[f], r[f]) : scalar(0); });
+                    return out;
+                };
+                if (mrfPIndex_ < 0) {
+                    if (case_.hasField(ufName, startTimeName_)) {
+                        np0 = fileFlux(ufName);
+                    } else {
+                        np0 = Array<scalar>(nf);
+                        scalar* o = np0.data();
+                        parallel_for(
+                            nf, VELA_LAMBDA(label f) {
+                                if (v.active(f) == 0) {
+                                    o[f] = 0;
+                                    return;
+                                }
+                                Vec3 u0f;
+                                if (f < v.m.nInternalFaces) {
+                                    const scalar w = v.m.weights[f];
+                                    u0f = w * (uo[v.m.owner[f]] - uo[v.m.neighbour[f]]) + uo[v.m.neighbour[f]];
+                                } else {
+                                    u0f = uob[f - v.m.nInternalFaces];
+                                }
+                                o[f] = dot(v.m.Sf[f], u0f);
+                            });
+                    }
+                    mrfP00_ = np0.clone();
+                    if (ddtU.kind == fv::DdtScheme::Kind::backward && case_.hasField(ufName, startTimeName_) &&
+                        case_.hasField(ufName + "_0", startTimeName_))
+                        mrfP00_ = fileFlux(ufName + "_0");
+                } else {
+                    np0 = phiOld_.clone();
+                    mrf_->makeAbsolute(np0);
+                    mrfP00_ = std::move(mrfP0_);
+                }
+                mrfP0_ = std::move(np0);
+                mrfPIndex_ = time_->timeIndex();
             }
+            phiUf0 = mrfP0_.clone();
+            phiUf00 = mrfP00_.clone();
         }
         const scalar* po = ufForm || foundationMrf ? phiUf0.data() : phiOld_.data();
-        const scalar* poo =
-            backward && nOldPhi_ >= 2 && !meshDynamic() ? (foundationMrf ? phiUf00.data() : phiOldOld_.data()) : po;
+        const scalar* poo = backward && foundationMrf                     ? phiUf00.data()
+                            : backward && nOldPhi_ >= 2 && !meshDynamic() ? phiOldOld_.data()
+                                                                          : po;
         const scalar* rf = rhoRAUf.values().data();
         const scalar* fm = fixMask.data();
         // cyclicAMI faces get no correction either (ddtCouplingCoeff).
@@ -464,7 +505,7 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
                     }
                     corr += cnOff * (pd0[f] - dot(Sf, d0f));
                 }
-                ph[f] += firstStep * (rf[f] * (coeff * corr));
+                ph[f] += rf[f] * (coeff * corr);
             });
         if (ddtCorr) {
             mrf_->zeroFilter(*ddtCorr);
@@ -569,7 +610,8 @@ void IncompressibleSolver::correctPRgh(fv::fvVectorMatrix& UEqn, const PressureC
             if (pRefCell_ >= 0) pEqn.setReference(pRefCell_, ref);
         }
         // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
-        const bool finalInner = o.transient && o.finalCorrector && finalNonOrth;
+        const bool finalInner =
+            o.transient && o.finalCorrector && (o.finalOuter || !io::finalOnLastPimpleIterOnly()) && finalNonOrth;
         profileMark("pressure assembly");
         logSolve(pEqn.solve(linearSolver(finalInner ? pName + "Final" : pName)));
         profileMark("pressure solve");

@@ -1,0 +1,1 @@
+- OpenFOAM 14's legacy compressible applications (rhoPorousSimpleFoam) use OpenFOAM 13's RAS turbulence forms, as OpenFOAM 14's own momentum transport library does. VelaCFD used v1912's, which left k 1% off in the wall corner cells of angledDuctImplicit without any notice; it now matches OpenFOAM 14 to 1e-11.

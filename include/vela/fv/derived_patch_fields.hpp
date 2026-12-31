@@ -407,6 +407,7 @@ public:
 private:
     std::string fieldName_, pName_ = "p";
     scalar kabs_ = 1, kl_ = 0, max_ = 1, rhoS_ = 0;
+    bool allowDesorption_ = true;  // OpenFOAM v2606
     Array<scalar> thickness_;
     Array<label> cells_;
     mutable Array<scalar> dfldp_, mass_;
@@ -724,6 +725,10 @@ public:
     enum class Model { constant, timeVarying, dynamic };
     AlphaContactAnglePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
     void evaluate(const scalar* internal, scalar* boundary) const override;
+    // OpenFOAM's fixedGradient snGrad: the stored gradient, not the face
+    // value's. They differ where the alpha limit clipped the face value, and
+    // the gradient's wall value (so the next stored gradient) follows it.
+    bool snGradFromValue() const override { return false; }
     Model model() const { return model_; }
     // The angle in degrees at time t for the constant and time-varying
     // models (the dynamic model's static angle theta0).
@@ -744,6 +749,10 @@ private:
     // constructor (the fixed-gradient value of the cells), not the
     // (unset) boundary storage.
     mutable bool faceValueSet_ = false;
+
+public:
+    // A mesh change's mapped gradient (OpenFOAM's autoMap of gradient_).
+    void restoreGradient(const std::vector<scalar>& g) { refGrad().assign(g); }
 };
 
 // variableHeightFlowRate (phase fraction): where the flux enters
@@ -1810,10 +1819,24 @@ public:
     // codedFixedValue starts from `value`; codedMixed, like mixed, from its
     // refValue, refGradient and valueFraction entries.
     bool initialValueFromFile() const override { return !mixed_; }
+    // codedFixedValue's code sets the face values (operator==) when the
+    // condition updates, as fixedValue-derived conditions do; codedMixed's
+    // sets the mixed parameters, evaluated later.
+    bool valueSetOnUpdate() const override { return !mixed_; }
+    // OpenFOAM runs the code in a separate "redirect" condition with its
+    // own updated flag: updateCoeffs() runs it only if that flag is clear
+    // (else copies what it set last), and evaluate() first evaluates the
+    // redirect condition (the code if not updated, then the flag cleared).
+    // So the momentum predictor of every step after the first sees the
+    // values the code set at the last evaluation of the step before.
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    void initEvaluate(const PatchUpdateArgs& args) override;
 
 private:
+    void runCode(const PatchUpdateArgs& args);
+    void uploadCoded();
     bool mixed_;
+    bool redirectUpdated_ = false;
     void* entry_ = nullptr;  // coded::EntryFunction
     std::string name_, fieldName_;
     std::vector<double> Cf_, Sf_, magSf_, deltaCoeffs_, internal_, values_, refValue_, refGrad_, valueFraction_;

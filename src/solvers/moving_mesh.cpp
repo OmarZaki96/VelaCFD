@@ -349,6 +349,15 @@ void IncompressibleSolver::setupMeshMotion() {
     if (ctx_->backwardOnMovingMesh() && schemes_.ddt("ddt(U)").kind == fv::DdtScheme::Kind::backward &&
         case_.hasField("U_0", startTimeName_)) {
         fv::volVectorField U0 = makeVolField<Vec3>(*ctx_, case_.readField("U_0", startTimeName_));
+        // The free-surface velocity condition is read with a zero gradient
+        // (v1912 freeSurfaceVelocity: value = the cell value), whatever
+        // gradient U_0 holds: Vela's own U_0 holds U's (cellMotionU was
+        // 9e-3 off after a restart of contactAngleCavity from Vela's files).
+        for (label i = 0; i < U0.nPatches(); ++i) {
+            auto* up = dynamic_cast<fv::MixedPatchField<Vec3>*>(&U0.patchField(i));
+            if (!up || up->type() != "freeSurfaceVelocity") continue;
+            up->refGrad().assign(std::vector<Vec3>(static_cast<std::size_t>(up->size()), Vec3{}));
+        }
         U0.evaluateBoundaries();
         U_->presetOldTime(U0.internal(), U0.boundary());
         UoldB_ = U0.boundary().clone();
@@ -366,6 +375,8 @@ void IncompressibleSolver::setupMeshMotion() {
         }
     }
 }
+
+bool IncompressibleSolver::velocityHasOldOld() const { return U_->nOldTimes() >= 2; }
 
 const Array<scalar>& IncompressibleSolver::ddtMeshPhi(long long timeIndex) {
     // backward: (1 + c) meshPhi - c meshPhi.oldTime() from the second step
@@ -700,6 +711,7 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         stepStartPoints_ = movedMesh_->points;
         motionTimeIndex_ = time_->timeIndex();
         meshPhiPrev_ = meshPhi_.clone();
+        ++movesThisRun_;
     }
     const std::vector<Vec3> oldPoints = ctx_->overset() ? movedMesh_->points : std::vector<Vec3>{};
     MotionSolveServices services = motionServices(true);
@@ -855,13 +867,19 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
                 ddtUBackward_ = false;
             }
         }
-        meshPhiBackward_ = ddtUBackward_ && U_->nOldTimes() >= 2 && meshPhiPrev_.size() == meshPhi_.size();
+        meshPhiBackward_ = ddtUBackward_ && velocityHasOldOld() && meshPhiPrev_.size() == meshPhi_.size();
         if (meshPhiBackward_) {
             const double dt0 = time_->deltaT0();
             const scalar c = static_cast<scalar>(1.0 + dt / (dt + dt0));
-            const scalar c00 = static_cast<scalar>(dt * dt / (dt0 * (dt + dt0)));
+            // (backwardDdtScheme::meshPhi: coefft0_00 = dt/(dt + dt0))
+            const scalar c00 = static_cast<scalar>(dt / (dt + dt0));
             if (meshPhiDdt_.size() != meshPhi_.size()) meshPhiDdt_ = Array<scalar>(ctx_->nFaces());
-            const scalar* m0 = meshPhiPrev_.data();
+            // OpenFOAM 13/14 keep no old level of the mesh flux across a
+            // restart (fvMesh::movePoints only shifts levels that exist):
+            // the first step of a run takes the moved mesh's own flux as
+            // the old one. v1912 takes the old level before each move.
+            const bool lazyOld = io::foundationDialect() && movesThisRun_ < 2;
+            const scalar* m0 = lazyOld ? m : meshPhiPrev_.data();
             scalar* md = meshPhiDdt_.data();
             parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { md[f] = c * m[f] - c00 * m0[f]; });
         }
@@ -1181,8 +1199,11 @@ void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data
         m0.values() = meshPhiCN0_.clone();
         data.push_back(toFieldData(m0, dimensions(0, 3, -1)));
     }
-    if (writeFaceVelocity_ && momentumUf_)
+    if (writeFaceVelocity_ && momentumUf_) {
         data.push_back(toFieldData(*ctx_, "rhoUf", Uf_, dimensions(1, -2, -1)));
+        if (ddtU == fv::DdtScheme::Kind::backward && nOldUf_ >= 1)
+            data.push_back(toFieldData(*ctx_, "rhoUf_0", UfOld_, dimensions(1, -2, -1)));
+    }
     else if (writeFaceVelocity_ && setup_.writeUf) {
         data.push_back(toFieldData(*ctx_, setup_.ufName, Uf_, dimensions(0, 1, -1)));
         // Uf_0 once Uf keeps an old-old level: backward from the first

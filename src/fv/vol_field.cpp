@@ -365,6 +365,7 @@ void VolField<T>::correctBoundaryConditions() {
             if (nRun == maxMixedBatch) flush();
         } else {
             flush();
+            p->initEvaluate(args);
             p->update(args);
             p->evaluate(internal_.data(), boundary_.data());
         }
@@ -381,6 +382,7 @@ void VolField<T>::correctFixedValueBoundaries() {
     args.boundary = boundary_.data();
     for (auto& p : patches_) {
         if (!p->fixesValue()) continue;
+        p->initEvaluate(args);
         p->update(args);
         p->evaluate(internal_.data(), boundary_.data());
         p->clearUpdated();

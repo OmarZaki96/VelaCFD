@@ -1,0 +1,1 @@
+- Adaptive refinement (dynamicRefineFvMesh) with a CrankNicolson ddt now matches OpenFOAM: the step that refined the mesh ran as an Euler step (velocity about 40% off), and a run restarted at a time whose first step refines lost the restart's old levels. Restarting from a refined mesh with fieldAverage also no longer stops at the next refinement.

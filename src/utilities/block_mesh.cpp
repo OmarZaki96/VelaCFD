@@ -4492,6 +4492,9 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                                     (v.isScalar() ? v.scalarValue : static_cast<double>(v.labelValue)) * scale);
                         pe.dict.set(k, std::move(t));
                     }
+        // OpenFOAM's blockMesh stops building the mesh on a symmetryPlane
+        // patch that is not planar (nothing is written).
+        mesh.checkSymmetryPlanes(io::v2412Dialect());
         io::writePolyMesh(mesh, outDir.string(), mwo, &extras, location);
         if (ordered && !of13) {
             // The topology change writes every zone file.

@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 cases with MRF zones restarted on several processors stopped with "cannot find file <time>/U": Vela read the MRF patch types from the case root instead of each processor's start time.
