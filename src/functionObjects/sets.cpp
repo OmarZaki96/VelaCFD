@@ -795,6 +795,41 @@ void Sets::buildSets() {
                         break;
                     }
                 }
+                if (!io::v2412Dialect() && !io::foundationDialect() && pts.size() > 1) {
+                    // OpenFOAM v1912 samples only the first piece of the line
+                    // inside the mesh: after the line leaves it, uniformSet
+                    // restarts tracking from the first boundary hit again (it
+                    // never updates bPoint), so the samples where the line
+                    // comes back in are lost. v2412 fixed this. TJunction:
+                    // a line from the inlet leg into the upper leg.
+                    const Vec3 dir = d.get<Vec3>("end") - set.start;
+                    const double small = 1e-3 / static_cast<double>(pts.size() - 1);
+                    std::vector<double> hits;
+                    for (const Patch& pp : mesh.patches) {
+                        if (pp.type == "processor" || pp.type == "processorCyclic" ||
+                            pp.type.rfind("cyclic", 0) == 0)
+                            continue;
+                        for (label f = pp.start; f < pp.start + pp.size; ++f) {
+                            double t = 0;
+                            if (intersectFace(mesh, geo, f, set.start, dir, t) && t <= 1 + small) hits.push_back(t);
+                        }
+                    }
+                    const bool startInside = findCells(host, std::vector<Vec3>{set.start})[0] != -2;
+                    double tIn = 0;
+                    if (!startInside) {
+                        double m = 1e300;
+                        for (double t : hits) m = std::min(m, t);
+                        tIn = static_cast<double>(parallel::min(static_cast<scalar>(m)));
+                    }
+                    double m = 1e300;
+                    for (double t : hits)
+                        if (t > tIn + small) m = std::min(m, t);
+                    const double tOut = static_cast<double>(parallel::min(static_cast<scalar>(m)));
+                    for (std::size_t k = 0; k < pts.size(); ++k) {
+                        const double t = static_cast<double>(k) / static_cast<double>(pts.size() - 1);
+                        if (t > tOut + small) cells[k] = -1;
+                    }
+                }
             } else {
                 cells = findCells(host, pts);
             }
