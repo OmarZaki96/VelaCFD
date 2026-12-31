@@ -10276,7 +10276,7 @@ void header(std::ostream& os, const std::string& cls, const std::string& loc, co
           "  VelaCFD                                                                    \n"
           "\\*---------------------------------------------------------------------------*/\n"
           "FoamFile\n{\n    version     2.0;\n    format      ascii;\n"
-       << (io::v2412Dialect() ? "    arch        \"LSB;label=32;scalar=64\";\n" : "") << "    class       " << cls
+       << (io::esiSince(2106) ? "    arch        \"LSB;label=32;scalar=64\";\n" : "") << "    class       " << cls
        << ";\n    location    \"" << loc << "\";\n    object      " << obj
        << ";\n}\n// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //\n\n";
 }

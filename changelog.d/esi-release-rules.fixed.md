@@ -26,3 +26,4 @@
   reactingMultiphaseEulerFoam wallBoiling1D_2phase, simpleReactingParcelFoam
   verticalChannel, reactingHeterogenousParcelFoam rectangularDuct and
   sphereSurfactantFoam sphereTransport.
+- ESI v2106 to v2411 cases: file headers now carry the `arch` entry (and a note before the class), and zone files the `meta` names list, as those releases write them; zone entries use the v2112 layout from v2112 on.
