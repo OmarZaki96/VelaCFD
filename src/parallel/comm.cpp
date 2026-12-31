@@ -1,5 +1,6 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/core/env.hpp"
 #include "vela/parallel/comm.hpp"
 
 #include <algorithm>
@@ -67,7 +68,7 @@ MPI_Comm comm() { return state().comm; }
 MPI_Datatype scalarType() { return sizeof(scalar) == sizeof(double) ? MPI_DOUBLE : MPI_FLOAT; }
 
 bool detectCudaAware() {
-    if (const char* e = std::getenv("VELA_CUDA_AWARE_MPI")) return std::strcmp(e, "0") != 0;
+    if (const auto f = env::flag("VELA_CUDA_AWARE_MPI")) return *f;
 #if defined(MPIX_CUDA_AWARE_SUPPORT) && MPIX_CUDA_AWARE_SUPPORT
     return MPIX_Query_cuda_support() == 1;
 #else

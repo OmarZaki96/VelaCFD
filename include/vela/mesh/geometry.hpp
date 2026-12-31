@@ -26,6 +26,12 @@ struct MeshGeometry {
     // stitched faces of the couples; the face geometry above is already
     // the stitched one. Null without such patches.
     std::shared_ptr<const ncc::StitchResult> stitch;
+    // Optional backend copies of cellCentres and faceCentres (equal bit for
+    // bit, e.g. DeviceGeometry::toHost's source), so a device consumer need
+    // not upload them again. Null when absent; set only by the code that
+    // owns both copies, for the lifetime of that geometry.
+    const Vec3* deviceCellCentres = nullptr;
+    const Vec3* deviceFaceCentres = nullptr;
 };
 
 // Computes face and cell geometry with the same decomposition OpenFOAM uses

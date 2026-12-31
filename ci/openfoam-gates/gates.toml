@@ -297,6 +297,13 @@ script = "tests/functionObjects/v2412_function_objects_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "exprPointBC"
+title = "exprValue point condition on rigid-body mesh motion against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/expr_point_bc_validation.sh"
+estimate = 4
+
+[[gate]]
 name = "cloudSettingsV2412"
 title = "v2412 cloud settings (standardWallInteraction UrMax, cumulative general size distribution) against stored v2412 output"
 shard = "solvers-2"
@@ -392,6 +399,13 @@ name = "wallDistInterval"
 title = "Wall distance on a moving mesh: fvSchemes updateInterval and the distance the inverseDistance motion diffusivity shares with the turbulence model, v1912 live and stored v2412"
 shard = "solvers-2"
 script = "tests/solvers/wall_dist_interval_validation.sh"
+estimate = 60
+
+[[gate]]
+name = "wallWaveDevice"
+title = "Device wall-distance wave: byte-identical to the host wave (moving box with SA and with the vanDriest LES delta, v1912 and v2412)"
+shard = "solvers-2"
+script = "tests/solvers/wall_wave_device_validation.sh"
 estimate = 60
 
 [[gate]]
@@ -631,6 +645,13 @@ title = "Cylindrical momentum and coordinate-transform function objects validati
 shard = "solvers-2"
 script = "tests/functionObjects/cylindrical_validation.sh"
 estimate = 5
+
+[[gate]]
+name = "of13CylindricalMean"
+title = "OpenFOAM 13 cylindrical function object of a fieldAverage mean (mixerVessel2D functions; waits for the mean at the start) against stored OpenFOAM 13 fields"
+shard = "solvers-2"
+script = "tests/functionObjects/of13_cylindrical_mean_validation.sh"
+estimate = 1
 
 [[gate]]
 name = "includeFunc"
@@ -949,6 +970,13 @@ name = "foundationParRegions"
 title = "decomposePar/reconstructPar -allRegions and -region on a multi-region OpenFOAM 13 case against stored OpenFOAM 13 output"
 shard = "utilities"
 script = "tests/utilities/foundation_par_regions_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationRegionClouds"
+title = "reconstructPar -allRegions of a decomposed OpenFOAM 14 case with a cloud and uniform files in a region against stored OpenFOAM 14 output"
+shard = "utilities"
+script = "tests/utilities/foundation_region_clouds_validation.sh"
 estimate = 1
 
 [[gate]]

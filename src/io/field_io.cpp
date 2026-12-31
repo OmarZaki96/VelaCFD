@@ -396,6 +396,34 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
     // (neither changes in time: a coded function with update code is
     // refused), and the patch is read as fixedValue.
     if (foundationDialect()) {
+        // Those conditions below that are evaluated on a patch's faces, given
+        // for a patch group (stackPlume's 0/nut `wall`): one entry for each
+        // patch of the group without an entry of its own (a patch's own
+        // name comes before its groups).
+        if (patches) {
+            for (const std::string& k : f.boundaryField.keys()) {
+                const Dictionary* pd = f.boundaryField.findDict(k);
+                if (!pd || !pd->found("type")) continue;
+                const std::string pType = pd->get<std::string>("type");
+                if (pType != "nutAtmosphericBoundaryLayerWallFunction" && pType != "atmosphericBoundaryLayerVelocity" &&
+                    pType != "atmosphericBoundaryLayerTurbulentKineticEnergy" &&
+                    pType != "atmosphericBoundaryLayerTurbulentEpsilon")
+                    continue;
+                if (std::any_of(patches->begin(), patches->end(), [&](const PatchInfo& p) { return p.name == k; }))
+                    continue;
+                // (an exact entry only: patterns such as ".*" come after groups)
+                const std::vector<std::string> keys = f.boundaryField.keys();
+                std::vector<std::string> members;
+                for (const PatchInfo& p : *patches)
+                    if (std::find(p.groups.begin(), p.groups.end(), k) != p.groups.end() &&
+                        std::find(keys.begin(), keys.end(), p.name) == keys.end())
+                        members.push_back(p.name);
+                if (members.empty()) continue;
+                const Dictionary group = *pd;
+                f.boundaryField.remove(k);
+                for (const std::string& m : members) f.boundaryField.set(m, group);
+            }
+        }
         for (const std::string& k : f.boundaryField.keys()) {
             Dictionary* pd = f.boundaryField.findDict(k);
             if (!pd || !pd->found("type")) continue;
@@ -675,8 +703,11 @@ static std::string padFunction1Keywords13(const std::string& text) {
         const std::string line = text.substr(at, eol - at);
         const std::size_t ind = line.find_first_not_of(' ');
         bool pad = false;
+        // (filmContactAngle's contactAngle is a model, not a Function1: its
+        // keyword is not padded.)
         if (ind != std::string::npos && ind >= 8 && line.find(' ', ind) == std::string::npos &&
-            line.find(';') == std::string::npos && eol < text.size()) {
+            line.find(';') == std::string::npos && eol < text.size() &&
+            line.compare(ind, std::string::npos, "contactAngle") != 0) {
             const std::string open =
                 std::string(ind, ' ') + "{\n" + std::string(ind + 4, ' ') + "type ";
             pad = text.compare(eol + 1, open.size(), open) == 0;
@@ -787,8 +818,10 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
                 // written with a padded keyword (OpenFOAM 14's `h`).
                 if (foundationDialect())
                     for (const Entry* e : p.trailing.entries()) {
+                        // (filmContactAngle's contactAngle is a model, not a
+                        // Function1: written as a plain dictionary.)
                         if (!e->isDict() || e->dict().entries().empty() ||
-                            e->dict().entries().front()->keyword() != "type")
+                            e->dict().entries().front()->keyword() != "type" || e->keyword() == "contactAngle")
                             continue;
                         const std::string& kw = e->keyword();
                         const std::string from = "        " + kw + "\n        {\n";

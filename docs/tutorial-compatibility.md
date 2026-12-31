@@ -11,7 +11,7 @@ Counts include the cases in each release's tutorial tree, one row per case folde
 | OpenFOAM v1912 | 345 | 0 | 0 | 0 | 48 | 393 |
 | OpenFOAM v2412 | 386 | 72 | 1 | 59 | 41 | 559 |
 | OpenFOAM 13 (Foundation) | 220 | 8 | 3 | 22 | 12 | 265 |
-| OpenFOAM 14 (Foundation, early support) | 140 | 17 | 3 | 98 | 22 | 280 |
+| OpenFOAM 14 (Foundation, early support) | 150 | 20 | 3 | 88 | 19 | 280 |
 | OpenFOAM v2606 (ESI, early support) | 74 | 8 | 4 | 8 | 53 | 147 |
 
 ## OpenFOAM v1912
@@ -656,17 +656,17 @@ Early support. VelaCFD reads OpenFOAM 14's case syntax but runs these cases with
 
 | Status | Tutorials |
 |---|---:|
-| Matches OpenFOAM | 140 |
-| Coming: matches OpenFOAM once changes in review are released | 98 |
-| Runs; differences explained | 16 |
+| Matches OpenFOAM | 150 |
+| Coming: matches OpenFOAM once changes in review are released | 88 |
+| Runs; differences explained | 19 |
 | Runs; differences not yet explained | 1 |
 | Mesh-only tutorial (the mesh is compared, no solver runs) | 14 |
 | OpenFOAM itself cannot run it | 1 |
 | Not a case on its own | 1 |
 | Refused (VelaCFD stops with a message) | 3 |
-| Not checked | 6 |
+| Not checked | 3 |
 
-### Matches OpenFOAM (140)
+### Matches OpenFOAM (150)
 
 <details><summary>Show the list</summary>
 
@@ -679,10 +679,10 @@ Early support. VelaCFD reads OpenFOAM 14's case syntax but runs these cases with
 | fluid/helmholtzResonance | modelled, resolved |
 | incompressibleDenseParticleFluid | Goldschmidt, GoldschmidtMPPIC, column, cyclone, injectionChannel |
 | incompressibleDriftFlux | dahl, mixerVessel2DMRF, tank3D |
-| incompressibleFluid | TJunctionFan, airFoil2D, blockedChannel, boxTurb16, cavity, cavityCoupledU, channel395, cylinder, ductSecondaryFlow, elipsekkLOmega, flowWithOpenBoundary, mixerSRF, mixerVessel2DMRF, motorBikeSteady, offsetCylinder, pipeCyclic, pitzDaily, pitzDailyLES, pitzDailyLESDevelopedInlet, pitzDailyLTS, pitzDailyPulse, pitzDailyScalarTransport, pitzDailySteady, pitzDailySteadyMappedToPart, pitzDailySteadyMappedToRefined, planarCouette, planarPoiseuille, porousBlockage, roomResidenceTime, rotor2DSRF, rotorDisk, simpleRushtonMRF, venturiTube, windAroundBuildings |
+| incompressibleFluid | TJunctionFan, airFoil2D, blockedChannel, boxTurb16, cavity, cavityCoupledU, channel395, cylinder, ductSecondaryFlow, elipsekkLOmega, flowWithOpenBoundary, mixerSRF, mixerVessel2DMRF, motorBikeSteady, offsetCylinder, pipeCyclic, pitzDaily, pitzDailyLES, pitzDailyLESDevelopedInlet, pitzDailyLTS, pitzDailyPulse, pitzDailyScalarTransport, pitzDailySteady, pitzDailySteadyMappedToPart, pitzDailySteadyMappedToRefined, planarCouette, planarPoiseuille, porousBlockage, propeller, roomResidenceTime, rotor2DSRF, rotorDisk, simpleRushtonMRF, venturiTube, windAroundBuildings |
 | incompressibleFluid/hopperParticles | hopperEmptying |
 | incompressibleMultiphaseVoF | damBreak4phase, damBreak4phaseFineLaminar, damBreak4phaseLaminar |
-| incompressibleVoF | DTCHull, angledDuct, capillaryRise, climbingRod, containerDischarge2D, damBreak, damBreak3D, damBreakFine, damBreakLaminar, damBreakLaminarFine, damBreakPorousBaffle, forcedUpstreamWave, mixerVessel2DMRF, nozzleFlow2D, parshallFlume, trayedPipe, wave, weirOverflow |
+| incompressibleVoF | DTCHull, angledDuct, capillaryRise, climbingRod, containerDischarge2D, damBreak, damBreak3D, damBreakFine, damBreakLaminar, damBreakLaminarFine, damBreakPorousBaffle, forcedUpstreamWave, mixerVessel, mixerVessel2DMRF, nozzleFlow2D, parshallFlume, propeller, trayedPipe, wave, weirOverflow |
 | legacy/basic | financialFoam/europeanCall, laplacianFoam/flange |
 | legacy/electromagnetics | electrostaticFoam/chargedWire, mhdFoam/hartmann |
 | legacy/incompressible | adjointShapeOptimisationFoam/pitzDaily, icoFoam/elbow, porousSimpleFoam/angledDuctExplicit, porousSimpleFoam/angledDuctImplicit, shallowWaterFoam/squareBump |
@@ -690,12 +690,13 @@ Early support. VelaCFD reads OpenFOAM 14's case syntax but runs these cases with
 | multiRegion/CHT | VoFcoolingCylinder2D, circuitBoardCooling, coolingCylinder2D, heatExchanger, heatedDuct, hotWire, misalignedDuct, shellAndTubeHeatExchanger |
 | multiRegion/film | cylinderVoF, hotBoxes |
 | multicomponentFluid | DLR_A_LTS, counterFlowFlame2D, counterFlowFlame2DLTS, counterFlowFlame2DLTS_GRI_TDAC, counterFlowFlame2D_GRI, filter, nc7h16, verticalChannel, verticalChannelLTS, verticalChannelSteady |
+| multiphaseEuler | LBend, bubbleColumnIATE, bubbleColumnLES, bubbleColumnLaminar, damBreak4phase, fluidisedBed, fluidisedBedLaminar |
 | shockFluid | LadenburgJet60psi, biconic25-55Run35, diffuserIntake, forwardStep, obliqueShock, shockTube, wedge15Ma5 |
 | solidDisplacement | beamEndLoad, plateHole |
 
 </details>
 
-### Coming: matches OpenFOAM once changes in review are released (98)
+### Coming: matches OpenFOAM once changes in review are released (88)
 
 | Tutorial | Reason |
 |---|---|
@@ -703,8 +704,6 @@ Early support. VelaCFD reads OpenFOAM 14's case syntax but runs these cases with
 | XiFluid/1Dlaminar | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | XiFluid/engine2Valve2D | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | XiFluid/kivaTest | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
-| XiFluid/moriyoshiHomogeneous/moriyoshiHomogeneous | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
-| XiFluid/moriyoshiHomogeneous/moriyoshiHomogeneousHydrogen | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | XiFluid/stratified | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | compressibleVoF/damBreakInjection | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | fluid/aerofoilNACA0012Steady | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
@@ -768,21 +767,13 @@ Early support. VelaCFD reads OpenFOAM 14's case syntax but runs these cases with
 | multicomponentFluid/smallPoolFire2D | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | multicomponentFluid/smallPoolFire3D | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | multiphaseEuler/Grossetete | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
-| multiphaseEuler/LBend | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | multiphaseEuler/aeratedStirredTankMRF | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | multiphaseEuler/bed | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | multiphaseEuler/boilingBed | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
-| multiphaseEuler/bubbleColumn | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | multiphaseEuler/bubbleColumnEvaporating | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | multiphaseEuler/bubbleColumnEvaporatingDissolving | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
-| multiphaseEuler/bubbleColumnIATE | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
-| multiphaseEuler/bubbleColumnLES | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
-| multiphaseEuler/bubbleColumnLaminar | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | multiphaseEuler/bubblePipe | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | multiphaseEuler/condenser | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
-| multiphaseEuler/damBreak4phase | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
-| multiphaseEuler/fluidisedBed | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
-| multiphaseEuler/fluidisedBedLaminar | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | multiphaseEuler/hydrofoil | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | multiphaseEuler/injection | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | multiphaseEuler/mixerVessel2D | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
@@ -798,10 +789,12 @@ Early support. VelaCFD reads OpenFOAM 14's case syntax but runs these cases with
 | potentialFoam/cylinder | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 | potentialFoam/pitzDaily | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
 
-### Runs; differences explained (16)
+### Runs; differences explained (19)
 
 | Tutorial | Reason |
 |---|---|
+| XiFluid/moriyoshiHomogeneous/moriyoshiHomogeneous | Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed. |
+| XiFluid/moriyoshiHomogeneous/moriyoshiHomogeneousHydrogen | Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed. |
 | compressibleVoF/ballValve | Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed. |
 | compressibleVoF/depthCharge2D | Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed. |
 | compressibleVoF/depthCharge3D | Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed. |
@@ -818,6 +811,7 @@ Early support. VelaCFD reads OpenFOAM 14's case syntax but runs these cases with
 | multiRegion/CHT/notchedRoller | Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed. |
 | multiRegion/film/VoFToFilm | Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed. |
 | multicomponentFluid/counterFlowFlame2D_GRI_TDAC | Runs; the ISAT table takes the same decisions as OpenFOAM 14's until the chemistry's minor species drift. |
+| multiphaseEuler/bubbleColumn | Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed. |
 
 ### Runs; differences not yet explained (1)
 
@@ -864,16 +858,13 @@ Early support. VelaCFD reads OpenFOAM 14's case syntax but runs these cases with
 | multiphaseEuler/bubbleColumnEvaporatingReacting | Not supported yet. |
 | shockFluid/movingCone | Not supported yet: this kind of moving or changing mesh. |
 
-### Not checked (6)
+### Not checked (3)
 
 | Tutorial | Reason |
 |---|---|
 | fluid/externalCoupledCavity | Runs, but the first steps write nothing to compare. |
 | incompressibleFluid/drivaerFastback | Too large to compare on the test machine. |
-| incompressibleFluid/propeller | Runs, but the first steps write nothing to compare. |
-| incompressibleVoF/mixerVessel | Runs, but the first steps write nothing to compare. |
 | incompressibleVoF/planingHullW3 | Runs, but the first steps write nothing to compare. |
-| incompressibleVoF/propeller | Runs, but the first steps write nothing to compare. |
 
 ## OpenFOAM v2606 (ESI, early support)
 

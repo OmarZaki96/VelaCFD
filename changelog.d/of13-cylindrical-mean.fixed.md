@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 cases: a `cylindrical` function object of a field that does not exist yet (such as a `fieldAverage` mean, in `incompressibleFluid/mixerVessel2D`) now warns and tries again at the next step, as OpenFOAM does, instead of stopping the run. `-strict` no longer reports the `field`/`objects` entries that `#includeFunc` arguments set beside `fields` as unread.

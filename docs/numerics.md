@@ -306,6 +306,20 @@ OpenFOAM v1912 unless noted:
   condition without a `value` entry. VelaCFD writes the mixed
   coefficients it read, while OpenFOAM writes the current ones, so right
   after a restart the boundary values can differ until the first update.
+- `exprValue` (point fields, `pointDisplacement` of `sixDoFRigidBodyMotion`
+  and `rigidBodyMotion`): a point-patch expression evaluated each time the
+  body moves the mesh, after the body has set the displacement, in patch
+  order with the `fixedValue` patches. Point values come from `pts()` (the
+  patch points before the move), `point(value)` (a number, `Zero`, `pi()`,
+  `degToRad()`, `radToDeg()`, `time()`, `true` or `false`) and
+  `pointDisplacement`, whose values on the condition's own points are its
+  previous values (v1912 puts them back before the update); numbers and
+  face values do not combine with point values, `weightAverage` and
+  `weightSum` of point values are unweighted. `faceToPoint` and
+  `pointToFace` stop, as they do in v1912 (which interpolates the wrong way
+  in both). v1912's Laplacian motion solvers stop on an `exprValue` patch
+  (their cell motion field would get the finite-volume type `exprValue`),
+  and so does VelaCFD.
 - `phaseHydrostaticPressure`: mixed with value fraction = the face's
   `phaseFraction` (default alpha) bounded to [0, 1] and reference value
   `pRefValue + rho g.(Cf - pRefPoint)`; the file's `value` at the start.
@@ -814,7 +828,7 @@ These change iteration counts slightly but not the converged solution:
    OpenFOAM's; the squareBend tutorial's loosely solved epsilon went
    negative and the run stopped). `faceAreaWeights magnitude` in a GAMG
    solver dictionary (a VelaCFD extension; `VELA_GAMG_FACE_WEIGHTS=magnitude`
-   for every GAMG solve) uses the plain areas |Sf| instead, as VelaCFD did
+   for every GAMG entry that doesn't set it) uses the plain areas |Sf| instead, as VelaCFD did
    before. With the Gauss-Seidel smoother used on GPUs it needs 5-7% fewer
    p V-cycles on pitzDaily refined 3x and 9x (110k and 990k cells), but
    3.7x fewer at 20x (4.9M cells: 90/61/39/34/37 V-cycles in the first five
@@ -886,7 +900,7 @@ These change iteration counts slightly but not the converged solution:
    smoothed by DIC alone keep no colour-ordered copy of their
    coefficients, which only Gauss-Seidel sweeps read.
    `krylovAcceleration yes;` in a GAMG solver entry (or
-   `VELA_KRYLOV_ACCELERATION=1` for every GAMG entry) is a VelaCFD
+   `VELA_KRYLOV_ACCELERATION=1` for every GAMG entry that doesn't set it) is a VelaCFD
    extension that solves symmetric matrices with PCG preconditioned by
    GAMG instead of with GAMG alone (asymmetric matrices keep GAMG). The CG
    iteration around the V-cycles cuts their number several-fold when the

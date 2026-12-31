@@ -30,6 +30,9 @@ public:
              bool pdr = false);
     int run() override;
     void step();
+    // OpenFOAM 14 bSource/bXiQdot fields after the b solve (public: CUDA
+    // device lambdas need a public enclosing function).
+    void storeBSource14(const Array<scalar>* bSource);
 
     // constant/combustionProperties: ignite/ignitionSites (OpenFOAM's
     // ignition and ignitionSite).
@@ -237,6 +240,10 @@ protected:
     std::unique_ptr<fv::surfaceScalarField> alphaPhiu14_, alphaPhib14_;
     Array<scalar> alphau14_, alphab14_;  // cells
     TimeLevels<scalar> b0_14_, hu0_14_, hb0_14_;
+    // The b-equation source (OpenFOAM 14's registered bSource) and the heat
+    // release rate bSource (hf_b - hf_u) that the bXiQdot function object
+    // writes, both of the last corrector.
+    std::unique_ptr<fv::volScalarField> bSource14_, bXiQdot14_;
     TimeLevels<scalar> Yu0_14_, Yb0_14_;  // fu.u, ft.b (inhomogeneous gases)
 };
 

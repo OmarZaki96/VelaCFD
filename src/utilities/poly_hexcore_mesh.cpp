@@ -18,6 +18,7 @@
 // Cells not connected to locationInMesh are dropped. Wall faces take the
 // patch of the nearest surface region (<surface>_<region>, or the surface
 // name for a single region); the box faces are patches xMin ... zMax.
+#include "vela/core/env.hpp"
 #include "vela/utilities/poly_hexcore_mesh.hpp"
 
 #if __has_include(<malloc.h>)
@@ -1201,7 +1202,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                      double minVolumeFraction, int wallFanPoints, const std::set<mesher::Lattice>& noSnap,
                      CutStats& stats, std::vector<double>& cellSize, double featureAngle,
                      const std::set<long>& noCornerSplit) {
-    static const bool timing = std::getenv("VELA_PHC_TIMING") != nullptr;
+    static const bool timing = env::flag("VELA_PHC_TIMING", false);
     auto tPrev = std::chrono::steady_clock::now();
     // Patches of zone surfaces: their walls are joined in pairs at the end,
     // so no pass may change one side alone.

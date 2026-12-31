@@ -672,6 +672,18 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
                                       "docs/function-objects.md lists the implemented types)");
             continue;
         }
+        // OpenFOAM Foundation #includeFunc arguments set "field" (one
+        // field), "fields" and "objects" together, whichever the function
+        // reads (see io/parser.cpp); OpenFOAM ignores the others. Do not
+        // report those as unread when the call set them (fields and
+        // objects the same list).
+        if (io::foundationDialect()) {
+            const io::Entry* fs = d.findEntry("fields", false, false, false);
+            const io::Entry* os = d.findEntry("objects", false, false, false);
+            if (fs && os && fs->isStream() && os->isStream() && io::toString(fs->stream()) == io::toString(os->stream()))
+                for (const char* k : {"field", "fields", "objects"})
+                    if (const io::Entry* e = d.findEntry(k, false, false, false)) e->markUsed();
+        }
         auto item = std::make_unique<Item>();
         item->fo = std::move(fo);
         item->executeControl = TimeControl(d, "execute");
@@ -881,6 +893,7 @@ std::vector<std::string> availableTypes() {
                                   "adjustTimeStepToChemistry",
                                   "age (OpenFOAM 13)",
                                   "bXiProgress (OpenFOAM 13)",
+                                  "bXiQdot (OpenFOAM 14)",
                                   "blendingFactor",
                                   "cloudInfo",
                                   "checkMesh (OpenFOAM 13)",
@@ -1083,6 +1096,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "multiply")
         return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::multiply);
     if (type == "bXiProgress") return std::make_unique<BXiProgress13>(host, name, dict);
+    if (type == "bXiQdot") return std::make_unique<BXiQdot14>(host, name, dict);
     if (type == "heatFlux" && io::foundationDialect()) return std::make_unique<HeatFlux13>(host, name, dict);
     if (type == "specieFlux" || type == "specieAdvectiveFlux" || type == "specieDiffusiveFlux")
         return std::make_unique<SpecieFlux13>(host, name, dict, type);

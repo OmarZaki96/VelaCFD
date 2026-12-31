@@ -433,11 +433,18 @@ std::string listText(const ListFile& f, const std::string& location, const io::W
     }
     std::string s = io::fileHeader(cls, location, f.object, h);
     const bool cloudForm = f.kind == ListFile::Kind::coordinates || f.kind == ListFile::Kind::positions;
+    const bool uniformList = f.uniformForm && !o.binary && f.kind == ListFile::Kind::plain && f.size() > 1 &&
+                             std::equal(f.s.begin(), f.s.end() - f.nScalar, f.s.begin() + f.nScalar) &&
+                             std::equal(f.l.begin(), f.l.end() - f.nLabel, f.l.begin() + f.nLabel);
+    // OpenFOAM 13/14: positions and a uniform list follow the header after
+    // one blank line (v1912 two), and a uniform list is followed by one
+    // (v1912 two).
+    const bool foundation = io::foundationDialect() && (cloudForm || uniformList);
     // v2412's binary cloud files: no blank line before the particles, and
     // IOFields as writeElements says.
     const bool esi = o.binary && !io::foundationDialect() && io::esiVersion() >= 2412;
     // (OpenFOAM 13's IOPosition: no blank line either)
-    if (!(esi && cloudForm) && !(cloudForm && io::foundationDialect() && !o.binary)) s += '\n';
+    if (!foundation && !(esi && cloudForm)) s += '\n';
     if (f.kind == ListFile::Kind::compact && !o.binary) {
         const std::size_t n = f.size();
         s += std::to_string(n) + "\n(\n";
@@ -458,12 +465,11 @@ std::string listText(const ListFile& f, const std::string& location, const io::W
         writeElements(s, off, 0, off.l.size(), o.binary, false, o.precision, esi);
         if (esi) s += '\n';
         writeElements(s, f, 0, elements(f), o.binary, false, o.precision, esi);
-    } else if (f.uniformForm && !o.binary && f.kind == ListFile::Kind::plain && f.size() > 1 &&
-               std::equal(f.s.begin(), f.s.end() - f.nScalar, f.s.begin() + f.nScalar) &&
-               std::equal(f.l.begin(), f.l.end() - f.nLabel, f.l.begin() + f.nLabel)) {
+    } else if (uniformList) {
         std::string one;
         appendAscii(one, f, 0, false, o.precision);
         s += std::to_string(f.size()) + "{" + one + "}\n";
+        if (foundation) return s + io::fileFooter().substr(1);
     } else if (f.uniformForm && !o.binary && f.kind == ListFile::Kind::plain && f.size() <= 10) {
         // (UList's ASCII form: up to 10 contiguous elements on one line,
         // without the blank line and the newline the long form has)

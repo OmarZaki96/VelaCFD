@@ -1,0 +1,1 @@
+- Laplacian mesh motion with an `inverseDistance` or `inverseFaceDistance` diffusivity no longer copies the whole mesh on every move for its wall-distance wave. The retyped mesh is kept between moves, and only its points are refreshed. Results are unchanged.

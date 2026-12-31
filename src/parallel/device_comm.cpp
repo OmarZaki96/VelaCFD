@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "vela/core/env.hpp"
 #include "vela/core/distributed.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/core/memory.hpp"
@@ -191,7 +192,7 @@ std::string initDeviceComm() {
     char reason[256] = {0};
     if (myRank() == 0) {
         std::string why;
-        if (const char* e = std::getenv("VELA_NCCL"); e && std::strcmp(e, "0") == 0) {
+        if (!env::flag("VELA_NCCL", true)) {
             why = "off (VELA_NCCL=0)";
         } else {
             why = loadNccl();

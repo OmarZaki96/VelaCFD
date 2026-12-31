@@ -103,6 +103,10 @@ struct KinematicThinFilm::Impl {
     // Turbulence (laminar)
     enum class Friction { quadraticProfile, linearProfile, DarcyWeisbach, ManningStrickler } friction{};
     double Cf = 0, manningN = 0, darcyWeisbach = 0;
+    // v2606 DarcyWeisbachField: a per-face friction factor read from the
+    // time directory (MUST_READ, AUTO_WRITE) in place of DarcyWeisbach.
+    std::string dwfName;
+    AreaField<double> dwf;
     // Forces (contact angle)
     bool contactAngle = false;
     double Ccf = 0, hCrit = 1e300;
@@ -326,6 +330,7 @@ KinematicThinFilm::KinematicThinFilm(const std::string& dataDir, const std::stri
         s.Tf = readAreaField<double>(dataDir, fdir, TfName, m, lookup);
     else
         s.Tf = s.calculated(TfName, dimsOf({0, 0, 0, 1}));
+    if (!s.dwfName.empty()) s.dwf = readAreaField<double>(dataDir, fdir, s.dwfName, m, lookup);
     if (const io::Entry* e = dict.findEntry("T0")) {
         const double T0 = dict.get<double>("T0");
         e->markUsed();
@@ -435,11 +440,13 @@ void KinematicThinFilm::Impl::readModel(const io::Dictionary& dict) {
     else if (fr == "linearProfile")
         friction = Friction::linearProfile;
     else if (fr == "DarcyWeisbach") {
-        // v2606 takes a per-face coefficient field when DarcyWeisbachField
-        // names one (and then ignores DarcyWeisbach).
+        friction = Friction::DarcyWeisbach;
+        // v2606 reads DarcyWeisbachField when it is given (v2412 does not
+        // know it and reads DarcyWeisbach).
         if (io::esiVersion() >= 2606 && tc.found("DarcyWeisbachField"))
-            io::refuse(kApp, where + ": film friction DarcyWeisbach with a DarcyWeisbachField");
-        friction = Friction::DarcyWeisbach, darcyWeisbach = tc.get<double>("DarcyWeisbach");
+            dwfName = tc.get<std::string>("DarcyWeisbachField");
+        else
+            darcyWeisbach = tc.get<double>("DarcyWeisbach");
     } else if (fr == "ManningStrickler")
         friction = Friction::ManningStrickler, manningN = tc.get<double>("n");
     else
@@ -618,7 +625,8 @@ std::vector<double> KinematicThinFilm::Impl::Cw() const {
                 c[i] = 2 * mu.internal[i] / ((h.internal[i] + h0) * rho.internal[i]);
                 break;
             case Friction::DarcyWeisbach:
-                c[i] = darcyWeisbach * mag(g) * mag(Uf.internal[i]) / rho.internal[i];
+                c[i] = (dwfName.empty() ? darcyWeisbach : dwf.internal[i]) * mag(g) * mag(Uf.internal[i]) /
+                       rho.internal[i];
                 break;
             case Friction::ManningStrickler:
                 c[i] = (manningN * manningN) * mag(g) * mag(Uf.internal[i]) / std::cbrt(h.internal[i] + h0);
@@ -966,6 +974,7 @@ void KinematicThinFilm::write(const std::string& timeDir, const std::string& tim
     put(areaFieldData(s.pf));
     put(areaFieldData(s.Tf));
     put(areaFieldData(s.rho));
+    if (!s.dwfName.empty()) put(areaFieldData(s.dwf));
     put(edgeFieldData(m, "phif_" + s.region, dimsOf({0, 2, -1}), s.phif));
     put(edgeFieldData(m, "phi2s_" + s.region, dimsOf({0, 3, -1}), s.phi2s));
     if (s.ibm) {

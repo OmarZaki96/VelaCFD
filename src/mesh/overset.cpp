@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -409,12 +410,37 @@ std::vector<label> waveDonors(const PolyMesh& m, const Topology& t, const MeshGe
     std::array<label, 3> nBins{1, 1, 1};
     Vec3 binSize{1, 1, 1};
     std::vector<label> binOff, binCells;
+    const std::vector<label>* binOffP = nullptr;
+    const std::vector<label>* binCellsP = nullptr;
     auto binOf = [&](const Vec3& p, int d) {
         const scalar x = (cmpt(p, d) - cmpt(tbb.min, d)) / cmpt(binSize, d);
         const label i = x > 0 ? static_cast<label>(x) : 0;
         return i < nBins[d] ? i : nBins[d] - 1;
     };
+    // The bins depend only on the tgt cells and their boxes, which stay the
+    // same between updates for a zone that does not move (a background
+    // mesh): kept per zone and reused when both are equal bit for bit.
+    struct BinCache {
+        std::vector<label> cells;
+        std::vector<Box> boxes;
+        std::array<label, 3> nBins;
+        Vec3 binSize;
+        std::vector<label> binOff, binCells;
+    };
+    thread_local std::vector<BinCache> binCaches;
+    auto sameBoxes = [&](const std::vector<Box>& a) {
+        return a.size() == boxes.size() &&
+               (a.empty() || std::memcmp(a.data(), boxes.data(), a.size() * sizeof(Box)) == 0);
+    };
     auto buildBins = [&] {
+        for (const BinCache& bc : binCaches)
+            if (bc.cells == tgt.cells && sameBoxes(bc.boxes)) {
+                nBins = bc.nBins;
+                binSize = bc.binSize;
+                binOffP = &bc.binOff;
+                binCellsP = &bc.binCells;
+                return;
+            }
         const Vec3 span = tbb.span();
         const scalar big = std::max(span.x, std::max(span.y, span.z));
         int nd = 0;
@@ -463,12 +489,30 @@ std::vector<label> waveDonors(const PolyMesh& m, const Topology& t, const MeshGe
                         binCells[static_cast<std::size_t>(
                             fill[static_cast<std::size_t>((z * nBins[1] + y) * nBins[0] + x)]++)] = i;
         }
+        BinCache* bc = nullptr;
+        for (BinCache& c : binCaches)
+            if (c.cells == tgt.cells) bc = &c;
+        if (!bc) {
+            if (binCaches.size() >= 8) binCaches.erase(binCaches.begin());
+            binCaches.emplace_back();
+            bc = &binCaches.back();
+            bc->cells = tgt.cells;
+        }
+        bc->boxes = boxes;
+        bc->nBins = nBins;
+        bc->binSize = binSize;
+        bc->binOff = std::move(binOff);
+        bc->binCells = std::move(binCells);
+        binOffP = &bc->binOff;
+        binCellsP = &bc->binCells;
     };
     auto findTgt = [&](const Vec3& p) -> label {
-        if (binOff.empty()) buildBins();
+        if (!binOffP) buildBins();
         const label k = (binOf(p, 2) * nBins[1] + binOf(p, 1)) * nBins[0] + binOf(p, 0);
-        for (label j = binOff[static_cast<std::size_t>(k)]; j < binOff[static_cast<std::size_t>(k) + 1]; ++j) {
-            const label c = tgt.cells[static_cast<std::size_t>(binCells[static_cast<std::size_t>(j)])];
+        const std::vector<label>& bo = *binOffP;
+        const std::vector<label>& bcl = *binCellsP;
+        for (label j = bo[static_cast<std::size_t>(k)]; j < bo[static_cast<std::size_t>(k) + 1]; ++j) {
+            const label c = tgt.cells[static_cast<std::size_t>(bcl[static_cast<std::size_t>(j)])];
             if (pointInCell(m, t, g, basePts, c, p)) return c;
         }
         return -1;

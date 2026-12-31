@@ -7,7 +7,8 @@
 # `foamPostProcess -func ioFields` runs system/ioFields, whose codeWrite
 # writes vectorIOField er (the unit radial direction of the cell centres,
 # made with tensor::I), vectorIOField ez (all equal: OpenFOAM's N{value}
-# form) and scalarIOField r, each as <time>/<name>.
+# form), scalarIOField r and scalarIOField held (a vol field times the cell
+# volumes, neg(|C| - 2)*|C|*V), each as <time>/<name>.
 #
 # Case: a 3x2x2 box of 12 cells off the axis. The three files from their
 # FoamFile line on must equal the stored OpenFOAM 13 ones. Must-fail
@@ -88,12 +89,20 @@ codeWrite
         axial/mag(axial) - axial/mag(axial) + vector(0, 0, 1)
     ).write();
     scalarIOField(IOobject("r", mesh().time().name(), mesh()), r).write();
+    // A vol field times the cell volumes (scalarField), as the
+    // aeratedStirredTankMRF gasHoldup function does.
+    const volScalarField magC(mag(mesh().C())/dimensionedScalar(dimLength, 1));
+    scalarIOField
+    (
+        IOobject("held", mesh().time().name(), mesh()),
+        neg(magC - $2*2.0)*magC*mesh().V()
+    ).write();
 #};
 X
     } > "$d/system/ioFields"
 }
 
-FILES="er ez r"
+FILES="er ez r held"
 body() { sed -n '/^FoamFile/,$p' "$1"; }
 run() {  # <dir> <vela|openfoam>
     if [ "$2" = openfoam ]; then
@@ -130,7 +139,7 @@ compare() {  # <dir> -> 0 when every file matches
 fail=0
 makeCase "$WORK/case" 1
 if run "$WORK/case" vela && compare "$WORK/case"; then
-    echo "PASS IOFields er, ez, r"
+    echo "PASS IOFields er, ez, r, held"
 else
     echo "FAIL IOFields"; tail -20 "$WORK/case/log.post" || true; fail=1
 fi

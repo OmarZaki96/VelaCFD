@@ -49,6 +49,8 @@ public:
     // bodies on patches): their number, each one's patches and the point
     // its moment is taken about, and the step under each one's force and
     // moment. One body by default: the calls above.
+    // The time of the step being solved (exprValue point conditions).
+    virtual void setTime(double /*t*/) {}
     virtual std::size_t nForceBodies() const { return 1; }
     virtual std::vector<std::string> forcePatches(std::size_t) const { return patches(); }
     virtual Vec3 forceMomentPoint(std::size_t) const { return momentPoint(); }
