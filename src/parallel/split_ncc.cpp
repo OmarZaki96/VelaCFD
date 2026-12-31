@@ -858,47 +858,77 @@ std::shared_ptr<DecomposedNcc> makeDecomposedNcc(const PolyMesh& local, const st
         std::vector<std::string> dirs;
         for (int p = 0; p < nRanks(); ++p)
             dirs.push_back(m.prefix().str() + "/processor" + std::to_string(p) + "/" + m.suffix().str());
-        std::ostringstream quiet;
-        utilities::ReconstructedMesh R = utilities::reconstructProcessorMeshes13(dirs, quiet, "");
-        // The merged patches take their couplings as a boundary file gives
-        // them (originalPatch, neighbourPatch, transforms, ...).
-        {
-            std::string b = io::fileHeader("polyBoundaryMesh", "constant/polyMesh", "boundary", io::WriteOptions{});
-            b += std::to_string(R.mesh.patches.size()) + "\n(\n";
-            // (every processor holds every patch of the complete mesh, with
-            // the same entries: take them as this processor has them; every
-            // processor reads its own, since reading a processor's boundary
-            // there is collective)
-            std::map<std::string, io::Dictionary> first;
-            for (io::PatchInfo& pi : io::readBoundary(dirs[static_cast<std::size_t>(myRank())]))
-                first[pi.name] = std::move(pi.dict);
-            for (std::size_t i = 0; i < R.mesh.patches.size(); ++i) {
-                const auto it = first.find(R.mesh.patches[i].name);
-                io::Dictionary d = it != first.end() ? it->second : R.extras.patches[i].dict;
-                d.setText("type", R.mesh.patches[i].type);
-                d.setText("nFaces", std::to_string(R.mesh.patches[i].size));
-                d.setText("startFace", std::to_string(R.mesh.patches[i].start));
-                b += R.mesh.patches[i].name + "\n{\n" + d.toString() + "}\n";
+        // The master alone merges them (the others would each hold the
+        // whole mesh for it); each processor then gets its own addressing
+        // and the merged mesh's boundary file.
+        std::string boundaryText;
+        std::vector<std::vector<label>> cellAddrs, faceAddrs, pointAddrs;
+        if (master())
+            runAlone([&] {
+                std::ostringstream quiet;
+                utilities::ReconstructedMesh R = utilities::reconstructProcessorMeshes13(dirs, quiet, "");
+                // The merged patches take their couplings as a boundary
+                // file gives them (originalPatch, neighbourPatch,
+                // transforms, ...). Every processor holds every patch of
+                // the complete mesh, with the same entries: take them as
+                // the first processor has them.
+                std::string b = io::fileHeader("polyBoundaryMesh", "constant/polyMesh", "boundary", io::WriteOptions{});
+                b += std::to_string(R.mesh.patches.size()) + "\n(\n";
+                std::map<std::string, io::Dictionary> first;
+                for (io::PatchInfo& pi : io::readBoundary(dirs.front())) first[pi.name] = std::move(pi.dict);
+                for (std::size_t i = 0; i < R.mesh.patches.size(); ++i) {
+                    const auto it = first.find(R.mesh.patches[i].name);
+                    io::Dictionary d = it != first.end() ? it->second : R.extras.patches[i].dict;
+                    d.setText("type", R.mesh.patches[i].type);
+                    d.setText("nFaces", std::to_string(R.mesh.patches[i].size));
+                    d.setText("startFace", std::to_string(R.mesh.patches[i].start));
+                    b += R.mesh.patches[i].name + "\n{\n" + d.toString() + "}\n";
+                }
+                b += ")\n";
+                boundaryText = std::move(b);
+                cellAddrs = std::move(R.cellAddr);
+                faceAddrs = std::move(R.faceAddr);
+                pointAddrs = std::move(R.pointAddr);
+                return 0;
+            });
+        broadcast(boundaryText);
+        std::vector<label> cellA, pointA, faceSigned;
+        if (master()) {
+            for (int p = 1; p < nRanks(); ++p) {
+                const auto up = static_cast<std::size_t>(p);
+                swap(p, 9101, cellAddrs[up], 0);
+                swap(p, 9102, pointAddrs[up], 0);
+                swap(p, 9103, faceAddrs[up], 0);
+                std::vector<label>().swap(cellAddrs[up]);
+                std::vector<label>().swap(pointAddrs[up]);
+                std::vector<label>().swap(faceAddrs[up]);
             }
-            b += ")\n";
+            cellA = std::move(cellAddrs.front());
+            pointA = std::move(pointAddrs.front());
+            faceSigned = std::move(faceAddrs.front());
+        } else {
+            cellA = swap(0, 9101, std::vector<label>{}, static_cast<std::size_t>(local.nCells));
+            pointA = swap(0, 9102, std::vector<label>{}, local.points.size());
+            faceSigned = swap(0, 9103, std::vector<label>{}, static_cast<std::size_t>(local.nFaces()));
+        }
+        PolyMesh merged;
+        {
             const fs::path tmp =
                 fs::temp_directory_path() / ("vela-ncc-" + std::to_string(::getpid()) + "-" + std::to_string(myRank()));
             fs::create_directories(tmp);
-            io::writeFileContents((tmp / "boundary").string(), b, false);
-            R.mesh.patches.clear();
-            io::readBoundary(tmp.string(), &R.mesh.patches);
+            io::writeFileContents((tmp / "boundary").string(), boundaryText, false);
+            io::readBoundary(tmp.string(), &merged.patches);
             std::error_code ec;
             fs::remove_all(tmp, ec);
         }
-        const auto me = static_cast<std::size_t>(myRank());
         std::vector<label> faceAddr;
         std::vector<char> faceFlip;
-        for (label v : R.faceAddr[me]) {
+        for (label v : faceSigned) {
             faceAddr.push_back((v < 0 ? -v : v) - 1);
             faceFlip.push_back(v < 0 ? 1 : 0);
         }
-        auto ctx = makeDecomposedNcc(local, std::move(R.mesh), std::move(R.cellAddr[me]), std::move(R.pointAddr[me]),
-                                     std::move(faceAddr), std::move(faceFlip), localPolyMeshDir);
+        auto ctx = makeDecomposedNcc(local, std::move(merged), std::move(cellA), std::move(pointA), std::move(faceAddr),
+                                     std::move(faceFlip), localPolyMeshDir);
         ctx->globalDir = globalPolyMeshDir;
         ctx->localDir = localPolyMeshDir;
         return ctx;
