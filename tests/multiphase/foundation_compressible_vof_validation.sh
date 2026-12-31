@@ -57,6 +57,19 @@
 #                 setFields (it would write the updated value), 2 steps
 #                 (k, epsilon too; from the third step the outflow through
 #                 the open patch turns round-off into 1e-6)
+# Refiner (3-D, as OpenFOAM 13 refines only 3-D meshes): perfectFluid in a
+# 10 x 20 x 5 box with the refiner on alpha.water (maxRefinement 2), 26
+# steps (20 refinements, then the first unrefinement), compared on the
+# refined mesh (compare_refined.py) with the refinement history. OpenFOAM
+# 13's rules: the moving-mesh forms (Uf), divU0 formed before each change
+# and mapped, the flux of the mapped Uf made to that divergence after it,
+# and the mapped rAU, phase densities, mixture density and kinetic energy
+# K (an unrefined cell's K is the mean of its parts', not 0.5 |U|^2).
+# OpenFOAM 13 against itself with its points moved by 1e-12 of their size
+# differs there by up to 1.4e-6 of the largest value (REFINER_TOL 2e-6);
+# VelaCFD by 1.2e-7. Must-fail control: the phases' densities formed from
+# the mapped p and T after each change (VELA_CVOF_REFINER_RHO=recomputed,
+# U 5e-6).
 # Must-fail controls: the porosity d 1e5 -> 1.01e5, the damping delta 1e-3 -> 1.1e-3, `bound` compared with the perfectFluid run at the same
 # time, the liquid with a constant sigma 0.07 against the liquid reference
 # and the moving tank rocking 1% further against the moving reference must
@@ -82,6 +95,8 @@ TOL=${VELA_CVOF_TOL:-1e-9}
 # changed from 1e-14 to 1e-15 differs by 1.2e-9 in U after this one step.
 LIQUID_TOL=${VELA_CVOF_LIQUID_TOL:-5e-9}
 MOVING_TOL=${VELA_CVOF_MOVING_TOL:-5e-9}
+REFINER_TOL=${VELA_CVOF_REFINER_TOL:-2e-6}
+REFINED="$HERE/../solvers/compare_refined.py"
 COMPARED="T U p_rgh alpha.water rho"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
@@ -539,10 +554,55 @@ setUp() {  # name -> $WORK/<name>
     return 1
 }
 
+# refinerCase dir: perfectFluid as a 3-D box with the refiner
+refinerCase() {
+    local c=$1
+    rm -rf "$c"
+    makeCase "$c" perfectFluid 10 20 0.0026 26 no
+    python3 - "$c" <<'PY'
+import sys, re
+c = sys.argv[1]
+p = c + "/system/blockMeshDict"; s = open(p).read()
+s = s.replace("-0.1)", "-0.25)").replace("0.1)", "0.25)").replace("(10 20 1)", "(10 20 5)")
+s = s.replace("walls { type wall; faces ((3 7 6 2) (0 4 7 3) (2 6 5 1) (1 5 4 0)); }\n    frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); }",
+              "walls { type wall; faces ((3 7 6 2) (0 4 7 3) (2 6 5 1) (1 5 4 0) (0 3 2 1) (4 5 6 7)); }")
+assert "frontAndBack" not in s and "(10 20 5)" in s
+open(p, "w").write(s)
+for f in ("alpha.water", "T", "U", "p", "p_rgh"):
+    p = c + "/0/" + f; s = open(p).read()
+    s2 = re.sub(r" *frontAndBack \{ type empty; \}", "", s)
+    assert s2 != s
+    open(p, "w").write(s2)
+PY
+    { header dictionary dynamicMeshDict
+      cat <<'EOF'
+topoChanger
+{
+    type refiner; libs ("libfvMeshTopoChangers.so");
+    refineInterval 1; field alpha.water; lowerRefineLevel 0.001; upperRefineLevel 0.999;
+    nBufferLayers 1; maxRefinement 2; maxCells 200000; dumpLevel false;
+}
+EOF
+    } > "$c/constant/dynamicMeshDict"
+}
+REFINER_MESH="points faces owner neighbour boundary"
+
 deltaTs() {  # log -> the deltaT values, one per line
     sed -n 's/^deltaT = //p' "$1"
 }
 
+if [ "${MAKE_REFERENCE:-}" = refiner ]; then
+    c=$WORK/refiner
+    refinerCase "$c"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && setFields > log.setFields 2>&1 && foamRun > log.foamRun 2>&1) ||
+        { echo "OpenFOAM failed for refiner"; exit 1; }
+    rm -rf "${REF:?}/refiner"; mkdir -p "$REF/refiner/polyMesh"
+    for f in $COMPARED; do gzip -9 -n -c "$c/0.0026/$f" > "$REF/refiner/$f.gz"; done
+    for f in $REFINER_MESH; do gzip -9 -n -c "$c/0.0026/polyMesh/$f" > "$REF/refiner/polyMesh/$f.gz"; done
+    grep -E "^(Refined|Unrefined) " "$c/log.foamRun" > "$REF/refiner/changes.txt"
+    echo "refiner reference written to $REF/refiner ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     if [ -z "${REF_CASES:-}" ]; then rm -rf "${REF:?}"; fi
     mkdir -p "$REF"
@@ -701,5 +761,42 @@ elif grep -q "T.water differs from T" "$WORK/phaseT/log.vela"; then
 else
     tail -3 "$WORK/phaseT/log.vela"; echo "FAIL T.water different from T: stopped for another reason"; fail=1
 fi
+
+# Refiner (see the header).
+r=$WORK/ref/refiner
+rm -rf "$r"; mkdir -p "$r/constant" "$r/0.0026/polyMesh"
+for f in $COMPARED; do gunzip -c "$REF/refiner/$f.gz" > "$r/0.0026/$f"; done
+for f in $REFINER_MESH; do gunzip -c "$REF/refiner/polyMesh/$f.gz" > "$r/0.0026/polyMesh/$f"; done
+for v in "" control; do
+    d=$WORK/refiner${v:+-$v}
+    refinerCase "$d"
+    (cd "$d" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" setFields > log.setFields 2>&1) ||
+        { echo "vela failed to prepare $d"; exit 1; }
+    if [ -z "$v" ]; then
+        (cd "$d" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for refiner"; tail -20 "$d/log.vela"; exit 1; }
+        grep -E "^(Refined|Unrefined) " "$d/log.vela" > "$d/changes.txt" || true
+        if ! cmp -s "$REF/refiner/changes.txt" "$d/changes.txt"; then
+            echo "FAIL refiner: refinement history differs from OpenFOAM 13's"
+            diff "$REF/refiner/changes.txt" "$d/changes.txt" | head
+            fail=1
+        fi
+        grep -q Unrefined "$REF/refiner/changes.txt" || { echo "FAIL refiner: the reference has no unrefinement"; fail=1; }
+        # shellcheck disable=SC2086
+        if python3 "$REFINED" "$r" 0.0026 "$d" 0.0026 "$REFINER_TOL" $COMPARED; then
+            echo "PASS refiner ($(wc -l < "$REF/refiner/changes.txt") mesh changes)"
+        else
+            echo "FAIL refiner"; fail=1
+        fi
+    else
+        (cd "$d" && VELA_CVOF_REFINER_RHO=recomputed "$BUILD/vela" -strict > log.vela 2>&1) ||
+            { echo "vela failed for refiner control"; exit 1; }
+        # shellcheck disable=SC2086
+        if python3 "$REFINED" "$r" 0.0026 "$d" 0.0026 "$REFINER_TOL" $COMPARED > "$d/compare.log" 2>&1; then
+            cat "$d/compare.log"; echo "must-fail control PASSED: the comparison cannot see the mapped phase densities"; fail=1
+        else
+            echo "PASS must-fail control (phase densities formed from p and T after each change)"
+        fi
+    fi
+done
 
 [ $fail = 0 ] && echo "foundationCompressibleVoF: all cases passed" || { echo "foundationCompressibleVoF: FAILED"; exit 1; }

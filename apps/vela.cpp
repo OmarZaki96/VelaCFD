@@ -846,7 +846,10 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
         bool moving = false;
         try {
             if (fs::exists(caseDir + "/constant/dynamicMeshDict"))
-                moving = io::readDictionary(caseDir + "/constant/dynamicMeshDict").found("mover");
+                // or a topoChanger (OpenFOAM's mesh.dynamic(): Uf and the
+                // moving-mesh forms with the refiner too)
+                moving = io::readDictionary(caseDir + "/constant/dynamicMeshDict").found("mover") ||
+                         io::readDictionary(caseDir + "/constant/dynamicMeshDict").found("topoChanger");
         } catch (const std::exception&) {
         }
         return moving ? "compressibleInterDyMFoam" : "compressibleInterFoam";

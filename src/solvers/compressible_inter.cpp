@@ -138,6 +138,9 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
                       // compressibleInterFoam's UEqn has no MRF.correctBoundaryVelocity.
                       d.mrf = MRFUse::noBoundaryVelocity;
                       d.layerChanges = movingMesh;
+                      // OpenFOAM 13/14 compressibleVoF with the refiner
+                      // (v1912/v2412 dynamicRefineFvMesh is not validated).
+                      d.refiningMesh = !overset && io::foundationDialect();
                       // OpenFOAM 13 compressibleVoF: fvMeshStitcher at each move.
                       d.stitchMovingCouples = movingMesh;
                       return d;
@@ -375,9 +378,19 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
         restartMovingWalls();
     }
     if (dym_ || fdym_) {
-        if (!meshMoving())
+        if (!meshDynamic())
             io::refuse("dynamicMesh", "compressibleInterDyMFoam needs a moving mesh (constant/dynamicMeshDict with a "
                                       "motion solver)");
+        if (fdym_ && refinement_) {
+            const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
+            // Without correctPhi OpenFOAM 13/14 form divU0 on the refined
+            // mesh from the mapped flux, whose values on the new faces
+            // follow hexRef8's master faces (not reproduced yet).
+            if (pd && !pd->getOrDefault<bool>("correctPhi", true))
+                io::refuse("dynamicMesh",
+                           "compressibleVoF with the refiner and correctPhi no is not supported yet (use correctPhi "
+                           "yes, the default)");
+        }
         // createUf.H.
         setupMeshMotion();
         correctPhiDivU_ = &divU0_;
@@ -389,6 +402,13 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
             readCellFieldValues(*ctx_, case_.readField("divUp", startTimeName_), cells, boundary);
             divUp0_ = Array<scalar>(cells);
             mappedDivergences_ = true;
+        } else if (fdym_ && refinement_ && io::caseOverlay() && case_.hasField("divU0", startTimeName_)) {
+            // OpenFOAM 13 VoFSolver::preSolve forms divU0 (with correctPhi)
+            // before the refiner changes the mesh, which maps it.
+            std::vector<scalar> cells, boundary;
+            readCellFieldValues(*ctx_, case_.readField("divU0", startTimeName_), cells, boundary);
+            divU0_ = Array<scalar>(cells);
+            mappedDivergences_ = true;
         }
         if (dym_) {
             // CorrectPhi(U, phi, p, rAUf = 1, divU): pcorr is fixed where p
@@ -397,7 +417,12 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
         } else {
             // OpenFOAM 13 VoFSolver: rAU of the last pressure corrector,
             // 1 before the first.
-            motionRAU_ = std::make_unique<fv::volScalarField>(*ctx_, "rAU", scalar(1), "calculated");
+            if (refinement_ && io::caseOverlay() && case_.hasField("rAU", startTimeName_))
+                // A solver rebuilt on a refined mesh: the mapped rAU.
+                motionRAU_ = std::make_unique<fv::volScalarField>(
+                    makeVolField<scalar>(*ctx_, case_.readField("rAU", startTimeName_)));
+            else
+                motionRAU_ = std::make_unique<fv::volScalarField>(*ctx_, "rAU", scalar(1), "calculated");
         }
     }
     reportNotices(false);
@@ -551,8 +576,12 @@ void CompressibleInterSolver::initCompressibleFields() {
 
     // Rebuilt on a changed mesh: the phases' densities as mapped. v1912 and
     // v2412 update them by psi (p_rgh - p_rgh_0) in the pressure corrector,
-    // so they are not rho(p, T) of the mapped p and T.
-    if (!foundation_ && io::caseOverlay()) {
+    // so they are not rho(p, T) of the mapped p and T. OpenFOAM 13/14's
+    // refiner maps them too.
+    // Control (gate): VELA_CVOF_REFINER_RHO=recomputed forms the phases'
+    // densities from the mapped p and T after a refinement.
+    const bool keepMappedRho = !foundation_ || std::getenv("VELA_CVOF_REFINER_RHO") == nullptr;
+    if ((!foundation_ || refinement_) && keepMappedRho && io::caseOverlay()) {
         for (const auto& [t, phase] :
              {std::make_pair(thermo1_.get(), phase1_), std::make_pair(thermo2_.get(), phase2_)}) {
             fv::volScalarField* r = t->rhoField();
@@ -581,6 +610,17 @@ void CompressibleInterSolver::initCompressibleFields() {
     }
     rho_ = std::make_unique<fv::volScalarField>(calculated(ctx, "rho"));
     updateRho();
+    if (foundation_ && refinement_ && io::caseOverlay() && case_.hasField("rho", startTimeName_)) {
+        // OpenFOAM 13/14's refiner maps the mixture density too (an
+        // unrefined cell takes the volume average, not alpha1 rho1 +
+        // alpha2 rho2 of the averaged fields).
+        std::vector<scalar> cells, boundary;
+        readCellFieldValues(ctx, case_.readField("rho", startTimeName_), cells, boundary);
+        if (static_cast<label>(cells.size()) == nc) {
+            rho_->internal().assign(cells);
+            if (ctx.nGhosts() > 0) rho_->updateGhosts();
+        }
+    }
     ctx_->registry().add(*rho_);
     rho0_ = rho_->internal().clone();
     nu_ = std::make_unique<fv::volScalarField>(calculated(ctx, "nu"));
@@ -641,6 +681,16 @@ void CompressibleInterSolver::initCompressibleFields() {
 
     KE_ = std::make_unique<fv::volScalarField>(calculated(ctx, "K"));
     updateKineticEnergy();
+    if (foundation_ && refinement_ && io::caseOverlay() && case_.hasField("K", startTimeName_)) {
+        // OpenFOAM 13/14's refiner maps K: an unrefined cell takes the
+        // volume average of its parts' K, not 0.5 |U|^2 of the averaged U.
+        std::vector<scalar> cells, boundary;
+        readCellFieldValues(ctx, case_.readField("K", startTimeName_), cells, boundary);
+        if (static_cast<label>(cells.size()) == nc) {
+            KE_->internal().assign(cells);
+            if (ctx.nGhosts() > 0) KE_->updateGhosts();
+        }
+    }
 }
 
 const fv::volScalarField* CompressibleInterSolver::findExtraScalarField(const std::string& name) const {
@@ -943,7 +993,8 @@ void CompressibleInterSolver::dyMDivergences(Array<scalar>& divU, Array<scalar>&
         scalar* o = abs.values().data();
         const scalar* a = phi_->values().data();
         const scalar* m = meshPhi_.data();
-        parallel_for(ctx_->nFaces(), VELA_LAMBDA(label f) { o[f] = a[f] + m[f]; });
+        const bool hasMeshPhi = meshPhi_.size() == ctx_->nFaces();
+        parallel_for(ctx_->nFaces(), VELA_LAMBDA(label f) { o[f] = a[f] + (hasMeshPhi ? m[f] : scalar(0)); });
     }
     divU = fv::fvc::div(abs).internal().clone();
     if (!dym_) return;
@@ -955,7 +1006,7 @@ void CompressibleInterSolver::snapshotExtraData(std::vector<io::FieldData>& data
     InterSolver::snapshotExtraData(data);
     if (!foundation_ && dgdt_.size() > 0)
         data.push_back(cellFieldData<scalar>(*ctx_, "dgdt", dimensions(0, 0, -1), dgdt_.toHost(), {}));
-    if (!foundation_)
+    if (!foundation_ || refinement_)
         for (const auto& [t, phase] :
              {std::make_pair(thermo1_.get(), phase1_), std::make_pair(thermo2_.get(), phase2_)})
             if (const fv::volScalarField* r = t->rhoField()) {
@@ -972,6 +1023,16 @@ void CompressibleInterSolver::snapshotExtraData(std::vector<io::FieldData>& data
                 }
                 data.push_back(cellFieldData<scalar>(*ctx_, "thermo:rho." + phase, dimensions(1, -3, 0), in, b));
             }
+    if (foundation_ && refinement_)
+        data.push_back(cellFieldData<scalar>(*ctx_, "K", dimensions(0, 2, -2), KE_->internal().toHost(), {}));
+    if (fdym_ && refinement_) {
+        // OpenFOAM 13 VoFSolver::preSolve: with correctPhi (which the
+        // refiner requires here), divU0 of the step's start flux, formed
+        // before the refiner changes the mesh, then mapped.
+        Array<scalar> du, dup;
+        dyMDivergences(du, dup);
+        data.push_back(cellFieldData<scalar>(*ctx_, "divU0", dimensions(0, 0, -1), du.toHost(), {}));
+    }
     if (!dym_) return;
     // compressibleInterDyMFoam forms divU0 and divUp at the top of the time
     // loop, before mesh.update(): a topology change maps them (new cells
@@ -1907,6 +1968,7 @@ void CompressibleInterSolver::step() {
         pressureCorrectorStage(final);
         transportCorrectorStage(final);
     }
+    topoChanged_ = false;
 }
 
 void CompressibleInterSolver::refuseInMultiRun(const std::string& region) const {
@@ -1930,7 +1992,10 @@ void CompressibleInterSolver::beginStepStage() {
     // continues a run: v1912's and v2412's old-time fields exist and were
     // mapped (OpenFOAM Foundation rebuilds are not validated and keep the
     // run's-first-step forms).
-    const bool first = stepCount_ == 1 && (foundation_ || nIterations_ == 0);
+    // OpenFOAM 13/14 after a refinement: the old-time fields exist and
+    // were mapped, so the rebuilt solver does not use the first forms.
+    const bool rebuiltRefined = foundation_ && refinement_ && io::caseOverlay();
+    const bool first = stepCount_ == 1 && ((foundation_ && !rebuiltRefined) || nIterations_ == 0);
     stepFirst_ = first;
     if (dym_ || fdym_) storeDyMDivergences();
     alphaOld_ = alpha1_->internal().clone();
@@ -2011,6 +2076,14 @@ void CompressibleInterSolver::prePredictorStage(label outer, bool final) {
         moveMesh(stepCorrectPhi_, final);
         makeGh(false);
         if (stepCorrectPhi_ || fdym_) correctMixture();
+        profileMark("mesh motion");
+    } else if (fdym_ && topoChanged_ && (outer == 1 || stepMoveMeshOuter_)) {
+        // OpenFOAM 13 VoFSolver::motionCorrector after a refinement
+        // (correctPhi || mesh.topoChanged()): phi = Sf & Uf (mapped),
+        // the compressible CorrectPhi with the mapped divU0, the interface.
+        makeGh(false);
+        correctPhiTopoChange();
+        correctMixture();
         profileMark("mesh motion");
     }
     storePrevIter();
