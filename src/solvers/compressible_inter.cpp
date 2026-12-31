@@ -1105,9 +1105,9 @@ void CompressibleInterSolver::solveTemperature(bool finalIter) {
         scalar* S = M.source().data();
         const scalar* du = divUp.data();
         const bool moving = meshMoving();
-        // v2412 drops - contErr/rho p (every compressibleInterFoam variant
-        // shares its TEqn.H).
-        const bool noContErrP = isoAdv_ != nullptr || overset_ != nullptr || io::v2412Dialect();
+        // From v2012 compressibleInterFoam's TEqn.H drops - contErr/rho p
+        // (every compressibleInterFoam variant shares it).
+        const bool noContErrP = isoAdv_ != nullptr || overset_ != nullptr || io::esiSince(2012);
         const scalar* ce = contErr_.data();
         const scalar* r = rho_->internal().data();
         const scalar* r0 = rho0_.data();

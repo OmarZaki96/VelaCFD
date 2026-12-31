@@ -213,9 +213,9 @@ PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry&
                 else
                     it->second += l.coeff * wq;
             }
-        // v2412 (volPointInterpolation::interpolateOne): the boundary
+        // From v2012 (volPointInterpolation::interpolateOne): the boundary
         // points' values are scaled by the inverse of the interpolated one.
-        if (io::v2412Dialect())
+        if (io::esiSince(2012))
             for (label p = 0; p < nPoints_; ++p) {
                 auto& e = eff[static_cast<sz>(p)];
                 double one = 0;

@@ -88,7 +88,10 @@ InterCondensatingEvaporatingSolver::InterCondensatingEvaporatingSolver(const std
     // is corrected after the start-up: v1912 calls neither
     // incompressibleTwoPhaseMixture::correct() nor interface.correct().
     mixtureEnabled_ = false;
-    v2412_ = !io::foundationDialect() && io::v2412Dialect();
+    // The solver's v2006 rewrite (interCondensatingEvaporatingFoam.C, TEqn.H,
+    // twoPhaseMixtureEThermo and constant are unchanged in their maths up to
+    // v2412).
+    v2412_ = io::esiSince(2006);
     const fv::FvContext& ctx = *ctx_;
 
     // rho: read if present, else alpha1 rho1 + alpha2 rho2 (initFields).
@@ -202,7 +205,15 @@ void InterCondensatingEvaporatingSolver::readThermo() {
     readCaseDict(pcFile, case_.dir(), pc);
     const io::Dictionary& pcd = pc;
     const std::string type = pcd.get<std::string>("phaseChangeTwoPhaseModel");
-    const bool v2412 = !io::foundationDialect() && io::v2412Dialect();
+    const bool v2412 = io::esiSince(2006);
+    // interfaceHeatResistance (from v2006) changed its mass rates in v2112
+    // (max(T - TSat, T0), no wall interface area) and v2206 (|L|, no
+    // condensation limit): Vela has v2206's form.
+    if (type == "interfaceHeatResistance" && v2412 && !io::esiSince(2206))
+        io::refuse("phaseChangeTwoPhaseModel",
+                   pcFile +
+                       ": interfaceHeatResistance of OpenFOAM releases before v2206 (other mass-rate limits) "
+                       "is not implemented; Vela has the form of v2206 and later");
     if (type == "interfaceHeatResistance" && v2412) {
         // v2412: R and spread from interfaceHeatResistanceCoeffs if present,
         // else from the top level (optionalSubDict).
