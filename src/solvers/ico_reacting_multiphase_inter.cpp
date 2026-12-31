@@ -1918,10 +1918,12 @@ Array<scalar> IcoReactingMultiphaseInterSolver::heatTransferV2412(Array<scalar>&
                 } else {
                     // Lee: coeff = C from rho_from pos(from - alphaMin);
                     // KSp = coeff/Tact pos(T - Tact), KSu = -coeff pos(T - Tact);
-                    // C < 0: -coeff/Tact pos(Tact - T), -coeff pos(Tact - T).
+                    // C < 0: -coeff/Tact pos(Tact - T), -coeff pos(Tact - T)
+                    // (v2606: KSp +coeff/Tact pos(Tact - T)).
                     const scalar* a = phases_[static_cast<std::size_t>(m.from)].alpha->internal().data();
                     const scalar* r = states_[static_cast<std::size_t>(m.from)].rho->internal().data();
                     const scalar aMin = m.alphaMin;
+                    const scalar negSp = io::esiVersion() >= 2606 ? scalar(1) : scalar(-1);
                     parallel_for(
                         nc, VELA_LAMBDA(label c) {
                             const scalar from = clamp01(a[c]);
@@ -1932,7 +1934,7 @@ Array<scalar> IcoReactingMultiphaseInterSolver::heatTransferV2412(Array<scalar>&
                                 pSu[c] -= coeff * on;
                             } else {
                                 const scalar on = posS(Ta - T[c]);
-                                pSp[c] -= coeff / Ta * on;
+                                pSp[c] += negSp * coeff / Ta * on;
                                 pSu[c] -= coeff * on;
                             }
                         });

@@ -29,6 +29,13 @@
 #   composition before this step's species solve. Vela evaluated kappa at
 #   the current composition (T 4e-5 K off per step in the evaporating gas).
 #
+# Case "negC" (OpenFOAM v2606): the same pool from rest with a negative Lee
+# coefficient (C -40, Tactivate 373.5, the left wall zeroGradient), 3 steps
+# of 1 ms, against stored v2606 results (ref2606/). v2606 changed the sign
+# of Lee's implicit heat coefficient for C < 0 (KSp = +coeff/Tact
+# pos(Tact - T); v2412: -coeff/Tact); Vela used v2412's (T 0.1 off).
+# Must-fail control: the case's banner v2606 -> v2412.
+#
 # T, U, p_rgh, alpha.liquid, vapour.gas and dmdt.liquidToGas must agree
 # within 1e-10 of their largest reference value (Vela: T 6e-14, U 3e-11,
 # vapour 2e-11; OpenFOAM against itself on a mesh scaled by 1 + 1e-12:
@@ -38,6 +45,7 @@
 # Determinism: a second run writes identical bytes.
 #
 # The left wall's coded h is compiled and run: VELA_ALLOW_SYSTEM_OPERATIONS=1.
+# MAKE_REFERENCE_2606=1 with OpenFOAM v2606 sourced rewrites ref2606/.
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced (as a user other than root:
 # v2412 refuses to compile coded entries as root) rewrites ref/ from the
 # stored start; MAKE_START=1 also reruns v2412 from rest to 1 s first.
@@ -114,6 +122,52 @@ EOF
     restartControls "$d"
 }
 
+NEGEND=0.003
+# negc dir tool: the pool from rest with C -40, Tactivate 373.5, the left
+# wall zeroGradient and a v2606 banner, meshed and set with the given runner
+negc() {
+    local d=$1 tool=$2
+    evaporating "$d"
+    python3 - "$d" "$NEGEND" << 'EOF'
+import glob, os, re, sys
+d, end = sys.argv[1:3]
+p = d + "/constant/phaseProperties"
+s = open(p).read()
+s = s.replace("C           40;", "C           -40;").replace("Tactivate   372;", "Tactivate   373.5;")
+open(p, "w").write(s)
+p = d + "/0.orig/T"
+s = open(p).read()
+i = s.index("\n    left\n")
+j = s.index("\n    {", i)
+k = s.index("\n    right\n", j)
+s = s[:j] + "\n    {\n        type            zeroGradient;\n    }" + s[k:]
+open(p, "w").write(s)
+p = d + "/system/controlDict"
+s = open(p).read()
+for k, v in [("endTime", end), ("writeInterval", "3")]:
+    s, n = re.subn(r"\n%s\s+[^;]*;" % k, "\n%s %s;" % (k, v), s)
+    assert n == 1, k
+s = re.sub(r"\nfunctions\s*\{.*", "\n", s, flags=re.S)
+open(p, "w").write(s)
+for f in glob.glob(d + "/*/*"):
+    if os.path.isfile(f):
+        s = open(f).read()
+        open(f, "w").write(s.replace("Version:  v2412", "Version:  v2606"))
+EOF
+    (cd "$d" && $tool blockMesh > log.blockMesh 2>&1 && cp -r 0.orig 0 && $tool setFields > log.setFields 2>&1)
+}
+
+if [ "${MAKE_REFERENCE_2606:-}" = 1 ]; then
+    c="$WORK/reference2606"
+    negc "$c" ""
+    (cd "$c" && icoReactingMultiphaseInterFoam > log.run 2>&1)
+    rm -rf "${DATA:?}/ref2606"
+    mkdir -p "$DATA/ref2606"
+    for f in $REFFIELDS; do gzip -9nc "$c/$NEGEND/$f" > "$DATA/ref2606/$f.gz"; done
+    echo "reference written to $DATA/ref2606"
+    exit 0
+fi
+
 if [ "${MAKE_START:-}" = 1 ]; then
     c="$WORK/develop"
     evaporating "$c"
@@ -141,6 +195,8 @@ ref="$WORK/ref"
 rm -rf "${ref:?}"
 mkdir -p "$ref/$END"
 for f in $REFFIELDS; do gunzip -c "$DATA/ref/$f.gz" > "$ref/$END/$f"; done
+mkdir -p "$ref/neg/$NEGEND"
+for f in $REFFIELDS; do gunzip -c "$DATA/ref2606/$f.gz" > "$ref/neg/$NEGEND/$f"; done
 
 run() {
     (cd "$1" && "$VELA" -strict > log.vela 2>&1) || { tail -20 "$1/log.vela"; return 1; }
@@ -190,6 +246,28 @@ control() {
 echo "== must-fail controls"
 control "stored top vapour value 0.404" 's/value           uniform 0.4;/value           uniform 0.404;/' "$START/vapour.gas"
 control "Lee C 40.4" 's/C           40;/C           40.4;/' constant/phaseProperties
+
+comparen() {  # case-dir
+    local ok=0 f
+    for f in $REFFIELDS; do python3 "$FIELDS" "$1/$NEGEND" "$ref/neg/$NEGEND" 1e-10 "$f" || ok=1; done
+    return $ok
+}
+echo "== negC: a negative Lee coefficient (OpenFOAM v2606), 3 steps, against stored v2606 results"
+c="$WORK/negC"
+negc "$c" "$VELA"
+run "$c"
+comparen "$c" || { echo "FAILED"; fail=1; }
+ctl="$WORK/negC_control"
+negc "$ctl" "$VELA"
+for f in "$ctl"/*/*; do [ -f "$f" ] && sed -i 's/Version:  v2606/Version:  v2412/' "$f"; done
+run "$ctl"
+if comparen "$ctl" > "$ctl/compare.log" 2>&1; then
+    cat "$ctl/compare.log"
+    echo "must-fail control (negC, banner v2412) PASSED: the comparison cannot see it"
+    fail=1
+else
+    echo "  must-fail control (negC, banner v2412): fails as required"
+fi
 
 if [ $fail = 0 ]; then
     echo "== v2412 pool evaporation restart validation: PASS"
