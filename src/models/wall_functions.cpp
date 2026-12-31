@@ -407,6 +407,10 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
     // face on the other side (leaving relative to the one face centre and
     // entering relative to the other).
     std::vector<label> xOwner, xPartner, xPatch, xPoly;
+    struct NccProc {
+        label patch, first, size;  // patch, its first stitched face (after nF), count
+    };
+    std::vector<NccProc> nccProcs;
     // VELA_WALLDIST_NCC_ORDER=changed: the stitched faces last in each
     // cell's list and handed across in the order they changed (validation
     // only; OpenFOAM 13 orders both as its fv patches do).
@@ -449,6 +453,26 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
             const auto it = sided.find({keys[k].second, keys[k].first});
             if (keys[k].second >= 0 && it != sided.end()) xPartner[k] = nF + it->second;
         }
+        // Decomposed runs: the stitched faces of the couples' processor
+        // parts (nonConformalProcessorCyclic, processorCyclic patches) are
+        // fv faces too, whose changes go to the neighbouring processor
+        // (handleProcPatches below); face i there is face i here.
+        if (!couplings->stitchedPatchSize.empty())
+            for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                const Patch& p = mesh.patches[pi];
+                const label g0 = couplings->patchGhostStart[pi];
+                if (p.type != "nonConformalProcessorCyclic" || g0 < 0) continue;
+                const label n = couplings->stitchedPatchSize[pi];
+                nccProcs.push_back({label(pi), static_cast<label>(xOwner.size()), n});
+                for (label i = 0; i < n; ++i) {
+                    const std::size_t gi = static_cast<std::size_t>(g0 + i);
+                    xOwner.push_back(mesh.owner[couplings->ghostFace[gi]]);
+                    xPatch.push_back(label(pi));
+                    xPoly.push_back(couplings->ghostFace[gi]);
+                    xPartner.push_back(-1);
+                    CfOwn.push_back(couplings->ghostCf[gi]);
+                }
+            }
     }
     const label nX = static_cast<label>(xOwner.size());
     const label nT = nF + nX;
@@ -748,6 +772,31 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
             slot += pp.size;
             procs.push_back(pp);
         }
+    }
+    // The couples' processor parts, after the processor patches: one message
+    // per couple and processor pair (the couple's owner patch in the tag,
+    // alike on both sides). The wall point leaves relative to the face
+    // centre there and enters relative to the face centre here.
+    for (const NccProc& x : nccProcs) {
+        const Patch& p = mesh.patches[static_cast<std::size_t>(x.patch)];
+        label a = -1, b = -1;
+        for (std::size_t q = 0; q < mesh.patches.size(); ++q)
+            if (mesh.patches[q].name == p.coupling.referPatch) a = static_cast<label>(q);
+        if (a >= 0)
+            for (std::size_t q = 0; q < mesh.patches.size(); ++q)
+                if (mesh.patches[q].name == mesh.patches[static_cast<std::size_t>(a)].coupling.neighbourPatch)
+                    b = static_cast<label>(q);
+        if (a < 0 || b < 0)
+            throw std::runtime_error("wall distance: patch " + p.name + ": no couple patch " + p.coupling.referPatch);
+        parallel::ProcessorPatch pp;
+        pp.patchi = x.patch;
+        pp.neighbProcNo = p.coupling.neighbProcNo;
+        pp.start = nF + x.first;
+        pp.size = x.size;
+        label slot = procs.empty() ? 0 : procs.back().ghostStart + procs.back().size;
+        pp.ghostStart = slot;
+        pp.tag = 5000 + std::min(a, b);
+        procs.push_back(pp);
     }
     // Wall points from across a processorCyclic face move as for an
     // in-process cyclic: they leave relative to the neighbour's face centre,
@@ -1303,6 +1352,7 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
     // info of the faces changed on one side to the matching face on the
     // other side, where it must again beat the face's own info.
     std::vector<label> xOwner, xPartner;
+    std::vector<std::pair<label, label>> nccProcFirst;  // couple processor patch, its first stitched face (after nF)
     if (ncc && !ncc->ghostOwnGeometry.empty()) {
         std::map<std::pair<label, label>, label> sided;
         std::vector<std::pair<label, label>> keys;
@@ -1326,6 +1376,22 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
             const auto it = sided.find({keys[k].second, keys[k].first});
             if (keys[k].second >= 0 && it != sided.end()) xPartner[k] = nF + it->second;
         }
+        // Decomposed runs: the stitched faces of the couples' processor parts
+        // (nonConformalProcessorCyclic), handed to the neighbouring processor
+        // below as processor faces (face i there is face i here).
+        if (!ncc->stitchedPatchSize.empty())
+            for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                const label g0 = ncc->patchGhostStart[pi];
+                if (mesh.patches[pi].type != "nonConformalProcessorCyclic" || g0 < 0) continue;
+                const label n = ncc->stitchedPatchSize[pi];
+                nccProcFirst.push_back({label(pi), static_cast<label>(xOwner.size())});
+                for (label i = 0; i < n; ++i) {
+                    const std::size_t gi = static_cast<std::size_t>(g0 + i);
+                    xOwner.push_back(mesh.owner[ncc->ghostFace[gi]]);
+                    xPartner.push_back(-1);
+                    Cf.push_back(ncc->ghostCf[gi]);
+                }
+            }
     }
     const label nX = static_cast<label>(xOwner.size());
     const label nT = nF + nX;
@@ -1362,8 +1428,29 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
             fanCf[static_cast<std::size_t>(extraSeeds->changedFace[i])] = extraSeeds->polyCentre[i];
     }
     const std::vector<Vec3>& fanC = fanCf.empty() ? Cf : fanCf;
+    // Wall faces of other processors (decomposed runs: FaceCellWave's
+    // handleProcPatches carries the wall polygon across, wallFace's points),
+    // numbered nT.. here, one per (processor, face).
+    struct RemoteWall {
+        std::vector<Vec3> pts;
+        Vec3 ctr, area;
+        int rank;
+        label face;
+    };
+    std::vector<RemoteWall> remote;
+    std::map<std::pair<int, label>, label> remoteId;
+    const auto wallDistanceTo = [&](label wall, const Vec3& pt) {
+        if (wall < nT) return faceDistance(mesh, wall, fanC[wall], pt);
+        const RemoteWall& r = remote[static_cast<std::size_t>(wall - nT)];
+        const std::size_t n = r.pts.size();
+        if (n == 3) return mag(pt - closestPointOnTriangle(pt, r.pts[0], r.pts[1], r.pts[2]));
+        scalar best = 1e300;
+        for (std::size_t i = 0; i < n; ++i)
+            best = std::min(best, mag(pt - closestPointOnTriangle(pt, r.pts[i], r.pts[(i + 1) % n], r.ctr)));
+        return best;
+    };
     auto update = [&](Info& x, const Vec3& pt, const Info& w) {
-        const scalar dd = faceDistance(mesh, w.wall, fanC[w.wall], pt);
+        const scalar dd = wallDistanceTo(w.wall, pt);
         const scalar dist2 = dd * dd;
         if (x.valid()) {
             const scalar diff = x.distSqr - dist2;
@@ -1371,7 +1458,8 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
             if (diff < kSmall || (x.distSqr > kSmall && diff / x.distSqr < scalar(0.01))) return false;
         }
         // WallLocationYPlus::update: no change where y/y* reaches the cut-off.
-        if (wallData && yPlusCutOff > 0 && dd / (*wallData)[static_cast<std::size_t>(w.wall - nIn)] >= yPlusCutOff)
+        if (wallData && yPlusCutOff > 0 && w.wall < nF &&
+            dd / (*wallData)[static_cast<std::size_t>(w.wall - nIn)] >= yPlusCutOff)
             return false;
         x.distSqr = dist2;
         x.wall = w.wall;
@@ -1395,6 +1483,187 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
             faceChanged[f] = 1;
             changedFaces.push_back(f);
         }
+    // Processor faces (decomposed runs): the processor patches' faces and
+    // the couples' processor parts' stitched faces, face i of a patch being
+    // face i of its partner on the neighbouring processor.
+    struct ProcFaces {
+        int nbrRank, tag;
+        std::vector<label> faces;   // wave faces
+        const Tensor* R = nullptr;  // processorCyclic rotation (neighbour -> here)
+        bool shift = false;         // points move with the face centres
+        std::vector<Vec3> nbrCf;
+    };
+    std::vector<ProcFaces> procs;
+    if (ncc && !ncc->patchNeighbProc.empty())
+        for (std::size_t pi = 0; pi < mesh.patches.size() && pi < ncc->patchNeighbProc.size(); ++pi) {
+            if (ncc->patchNeighbProc[pi] < 0) continue;
+            const Patch& p = mesh.patches[pi];
+            ProcFaces q;
+            q.nbrRank = ncc->patchNeighbProc[pi];
+            q.tag = ncc->patchProcTag.empty() ? 0 : ncc->patchProcTag[pi];
+            for (label i = 0; i < p.size; ++i) q.faces.push_back(p.start + i);
+            if (q.tag != 0 && p.size > 0) {
+                q.shift = true;
+                const label t = ncc->ghostTransform[static_cast<std::size_t>(ncc->patchGhostStart[pi])];
+                if (t >= 0) q.R = &ncc->transforms[static_cast<std::size_t>(t)];
+            }
+            procs.push_back(std::move(q));
+        }
+    for (const auto& [pi, first] : nccProcFirst) {
+        const Patch& p = mesh.patches[static_cast<std::size_t>(pi)];
+        label a = -1, b = -1;
+        for (std::size_t q = 0; q < mesh.patches.size(); ++q)
+            if (mesh.patches[q].name == p.coupling.referPatch) a = static_cast<label>(q);
+        if (a >= 0)
+            for (std::size_t q = 0; q < mesh.patches.size(); ++q)
+                if (mesh.patches[q].name == mesh.patches[static_cast<std::size_t>(a)].coupling.neighbourPatch)
+                    b = static_cast<label>(q);
+        if (a < 0 || b < 0)
+            throw std::runtime_error("wall distance: patch " + p.name + ": no couple patch " + p.coupling.referPatch);
+        ProcFaces q;
+        q.nbrRank = p.coupling.neighbProcNo;
+        q.tag = 1000 + std::min(a, b);
+        const label n = ncc->stitchedPatchSize[static_cast<std::size_t>(pi)];
+        for (label i = 0; i < n; ++i) q.faces.push_back(nF + first + i);
+        q.shift = true;
+        if (n > 0) {
+            const label t =
+                ncc->ghostTransform[static_cast<std::size_t>(ncc->patchGhostStart[static_cast<std::size_t>(pi)])];
+            if (t >= 0) q.R = &ncc->transforms[static_cast<std::size_t>(t)];
+        }
+        procs.push_back(std::move(q));
+    }
+    const bool distributed = !procs.empty() || parallel::nRanks() > 1;
+    constexpr int kTagBase = 26000;
+    if (!procs.empty()) {
+        parallel::Exchange ex;
+        std::vector<std::vector<Vec3>> mine(procs.size());
+        for (std::size_t k = 0; k < procs.size(); ++k) {
+            ProcFaces& q = procs[k];
+            if (q.faces.empty()) continue;
+            for (label f : q.faces) mine[k].push_back(Cf[static_cast<std::size_t>(f)]);
+            q.nbrCf.resize(q.faces.size());
+            ex.receive(q.nbrRank, kTagBase + 2 * q.tag, q.nbrCf.data(), sizeof(Vec3) * q.faces.size());
+            ex.send(q.nbrRank, kTagBase + 2 * q.tag, mine[k].data(), sizeof(Vec3) * q.faces.size());
+        }
+        ex.waitAll();
+    }
+    const int me = parallel::myRank();
+    // FaceCellWave::handleProcPatches: the changed faces' wall polygons go
+    // to the neighbouring processor, where each face takes the nearer one.
+    // VELA_WALLDIST_PROCESSOR_WALLS=0: no wall polygons from other processors
+    // (validation only).
+    const bool procWalls = [] {
+        const char* e = std::getenv("VELA_WALLDIST_PROCESSOR_WALLS");
+        return !(e && std::string(e) == "0");
+    }();
+    auto handleProcessors = [&]() {
+        if (procs.empty() || !procWalls) return;
+        struct Head {
+            label changed, rank, face, nPts;
+            scalar distSqr;
+        };
+        std::vector<std::vector<Head>> sendH(procs.size()), recvH(procs.size());
+        std::vector<std::vector<Vec3>> sendP(procs.size()), recvP(procs.size());
+        for (std::size_t k = 0; k < procs.size(); ++k) {
+            const ProcFaces& q = procs[k];
+            for (label f : q.faces) {
+                const Info& x = faceInfo[static_cast<std::size_t>(f)];
+                Head h{0, -1, -1, 0, x.distSqr};
+                if (faceChanged[static_cast<std::size_t>(f)] && x.valid()) {
+                    h.changed = 1;
+                    if (x.wall < nT) {
+                        h.rank = me;
+                        h.face = x.wall;
+                        const label n = mesh.faceSize(x.wall);
+                        const label* fv = mesh.face(x.wall);
+                        h.nPts = n + 1;
+                        sendP[k].push_back(fanC[static_cast<std::size_t>(x.wall)]);
+                        for (label j = 0; j < n; ++j) sendP[k].push_back(mesh.points[fv[j]]);
+                    } else {
+                        const RemoteWall& r = remote[static_cast<std::size_t>(x.wall - nT)];
+                        h.rank = r.rank;
+                        h.face = r.face;
+                        h.nPts = static_cast<label>(r.pts.size()) + 1;
+                        sendP[k].push_back(r.ctr);
+                        for (const Vec3& v : r.pts) sendP[k].push_back(v);
+                    }
+                }
+                sendH[k].push_back(h);
+            }
+        }
+        {
+            parallel::Exchange ex;
+            for (std::size_t k = 0; k < procs.size(); ++k) {
+                const ProcFaces& q = procs[k];
+                if (q.faces.empty()) continue;
+                recvH[k].resize(q.faces.size());
+                ex.receive(q.nbrRank, kTagBase + 2 * q.tag, recvH[k].data(), sizeof(Head) * q.faces.size());
+                ex.send(q.nbrRank, kTagBase + 2 * q.tag, sendH[k].data(), sizeof(Head) * q.faces.size());
+            }
+            ex.waitAll();
+        }
+        {
+            parallel::Exchange ex;
+            for (std::size_t k = 0; k < procs.size(); ++k) {
+                const ProcFaces& q = procs[k];
+                if (q.faces.empty()) continue;
+                std::size_t n = 0;
+                for (const Head& h : recvH[k]) n += h.changed ? static_cast<std::size_t>(h.nPts) : 0;
+                recvP[k].resize(n);
+                if (n > 0) ex.receive(q.nbrRank, kTagBase + 2 * q.tag + 1, recvP[k].data(), sizeof(Vec3) * n);
+                if (!sendP[k].empty())
+                    ex.send(q.nbrRank, kTagBase + 2 * q.tag + 1, sendP[k].data(), sizeof(Vec3) * sendP[k].size());
+            }
+            ex.waitAll();
+        }
+        for (std::size_t k = 0; k < procs.size(); ++k) {
+            const ProcFaces& q = procs[k];
+            std::size_t at = 0;
+            for (std::size_t i = 0; i < q.faces.size(); ++i) {
+                const Head& h = recvH[k][i];
+                if (!h.changed) continue;
+                const std::size_t n = static_cast<std::size_t>(h.nPts);
+                const label f = q.faces[i];
+                // leaveDomain/enterDomain: relative to the face centre there,
+                // rotated, relative to the face centre here.
+                const auto moved = [&](const Vec3& v) {
+                    if (!q.shift) return v;
+                    const Vec3 r = v - q.nbrCf[i];
+                    return Cf[static_cast<std::size_t>(f)] + (q.R ? dot(*q.R, r) : r);
+                };
+                label id;
+                if (h.rank == me && !q.shift) {
+                    id = h.face;
+                } else {
+                    const auto it = remoteId.find({h.rank, h.face});
+                    if (it != remoteId.end()) {
+                        id = it->second;
+                    } else {
+                        RemoteWall r;
+                        r.rank = h.rank;
+                        r.face = h.face;
+                        r.ctr = moved(recvP[k][at]);
+                        for (std::size_t j = 1; j < n; ++j) r.pts.push_back(moved(recvP[k][at + j]));
+                        r.area = Vec3{0, 0, 0};
+                        for (std::size_t j = 0; j < r.pts.size(); ++j)
+                            r.area += scalar(0.5) * cross(r.pts[j] - r.ctr, r.pts[(j + 1) % r.pts.size()] - r.ctr);
+                        id = nT + static_cast<label>(remote.size());
+                        remoteId[{h.rank, h.face}] = id;
+                        remote.push_back(std::move(r));
+                    }
+                }
+                at += n;
+                const Info w{id, h.distSqr};
+                if (faceInfo[static_cast<std::size_t>(f)].wall == id) continue;
+                if (update(faceInfo[static_cast<std::size_t>(f)], Cf[static_cast<std::size_t>(f)], w) &&
+                    !faceChanged[static_cast<std::size_t>(f)]) {
+                    faceChanged[static_cast<std::size_t>(f)] = 1;
+                    changedFaces.push_back(f);
+                }
+            }
+        }
+    };
     auto faceToCell = [&]() {
         for (label f : changedFaces) {
             const Info info = faceInfo[f];
@@ -1409,7 +1678,7 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
             faceChanged[f] = 0;
         }
         changedFaces.clear();
-        return !changedCells.empty();
+        return distributed ? parallel::any(!changedCells.empty()) : !changedCells.empty();
     };
     auto cellToFace = [&]() {
         for (label c : changedCells) {
@@ -1438,7 +1707,8 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
                 }
             }
         }
-        return !changedFaces.empty();
+        handleProcessors();
+        return distributed ? parallel::any(!changedFaces.empty()) : !changedFaces.empty();
     };
     // iterate(nCorrections - 1), then faceToCell.
     for (label iter = 0; iter < nCorrections - 1;) {
@@ -1455,6 +1725,9 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
         for (label c = 0; c < nC; ++c)
             if (cellInfo[c].valid() && cellInfo[c].wall < nF) {
                 const Vec3& a = geom.faceAreas[static_cast<std::size_t>(cellInfo[c].wall)];
+                d.normals[c] = a / mag(a);
+            } else if (cellInfo[c].valid() && cellInfo[c].wall >= nT) {
+                const Vec3& a = remote[static_cast<std::size_t>(cellInfo[c].wall - nT)].area;
                 d.normals[c] = a / mag(a);
             }
     if (wallData && d.data.size() == static_cast<std::size_t>(nC))

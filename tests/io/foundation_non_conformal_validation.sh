@@ -936,6 +936,27 @@ s = s.replace("nOuterCorrectors 2;", "nOuterCorrectors 1;")
 open(p, "w").write(s)
 PY
 }
+# The sliding kEpsilon and kOmegaSST cases on 3 processors, the couple
+# split between them: OpenFOAM 13's own decomposed runs (its processor
+# patches, those of the couple included, keep stale values and their own
+# diffusivity forms, so they differ from the serial runs by about 1e-2).
+# MAKE_REFERENCE_TURBPAR=1 with OpenFOAM 13 sourced rewrites them.
+if [ "${MAKE_REFERENCE_TURBPAR:-}" = 1 ]; then
+    rm -rf "${REF:?}/slideParallel" "${REF:?}/sstParallel"; mkdir -p "$REF/slideParallel" "$REF/sstParallel"
+    slideCase "$WORK/refslidepar" 0.25
+    sstCase "$WORK/refsstpar" 0.25
+    for c in refslidepar refsstpar; do
+        decomposeDict "$WORK/$c" 3 "(3 1 1)"
+        (cd "$WORK/$c" && blockMesh > log.blockMesh 2>&1 &&
+            createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+            mpirun -np 3 foamRun -parallel > log.foamRun 2>&1 && reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+            { echo "OpenFOAM failed for $c"; exit 1; }
+    done
+    for f in $SLIDEFIELDS; do gzip -9 -n -c "$WORK/refslidepar/$FANEND/$f" > "$REF/slideParallel/$f.gz"; done
+    for f in $SSTFIELDS; do gzip -9 -n -c "$WORK/refsstpar/$FANEND/$f" > "$REF/sstParallel/$f.gz"; done
+    echo "decomposed turbulence references written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
 if [ "${MAKE_REFERENCE_FLUIDMRF:-}" = 1 ]; then
     rm -rf "${REF:?}/fluidMrf"; mkdir -p "$REF/fluidMrf"
     fluidMrfCase "$WORK/reffluidmrf" -20
@@ -1065,6 +1086,12 @@ for f in $SLIDEFIELDS; do gunzip -c "$REF/slide/$f.gz" > "$rl/$f"; done
 rt="$WORK/reference/sst/$FANEND"
 mkdir -p "$rt"
 for f in $SSTFIELDS; do gunzip -c "$REF/sst/$f.gz" > "$rt/$f"; done
+rlp="$WORK/reference/slideParallel/$FANEND"
+mkdir -p "$rlp"
+for f in $SLIDEFIELDS; do gunzip -c "$REF/slideParallel/$f.gz" > "$rlp/$f"; done
+rtp="$WORK/reference/sstParallel/$FANEND"
+mkdir -p "$rtp"
+for f in $SSTFIELDS; do gunzip -c "$REF/sstParallel/$f.gz" > "$rtp/$f"; done
 rc="$WORK/reference/fluid/$ROTEND"
 mkdir -p "$rc"
 for f in $FLUIDFIELDS; do gunzip -c "$REF/fluid/$f.gz" > "$rc/$f"; done
@@ -1449,6 +1476,49 @@ if command -v mpirun > /dev/null; then
         echo "PASS fluid with an MRF zone on 3 processors"
     else
         echo "FAIL fluid with an MRF zone on 3 processors"; fail=1
+    fi
+    # Turbulence with walls on a sliding couple split over 3 processors,
+    # against OpenFOAM 13's decomposed runs: the couple's faces across
+    # processors carry the processor rules (values held until evaluated,
+    # kOmegaSST's processor diffusivities) and the near-wall distance
+    # correction takes wall faces from the other processors.
+    slideCase "$WORK/slideparallel" 0.25
+    runVelaParallel "$WORK/slideparallel" 3 "(3 1 1)"
+    # shellcheck disable=SC2086
+    if python3 "$FIELDS" "$WORK/slideparallel/$FANEND" "$rlp" "$TOL" $SLIDEFIELDS; then
+        echo "PASS kEpsilon with walls on a sliding non-conformal couple on 3 processors"
+    else
+        echo "FAIL kEpsilon with walls on a sliding non-conformal couple on 3 processors"; fail=1
+    fi
+    sstCase "$WORK/sstparallel" 0.25
+    runVelaParallel "$WORK/sstparallel" 3 "(3 1 1)"
+    # shellcheck disable=SC2086
+    if python3 "$FIELDS" "$WORK/sstparallel/$FANEND" "$rtp" "$TOL" $SSTFIELDS; then
+        echo "PASS kOmegaSST with walls on a sliding non-conformal couple on 3 processors"
+    else
+        echo "FAIL kOmegaSST with walls on a sliding non-conformal couple on 3 processors"; fail=1
+    fi
+    # Must-fail controls: the couple's processor faces without the
+    # processor rules; the wall distance without other processors' walls.
+    slideCase "$WORK/slideparallelcontrol" 0.25
+    (export VELA_NCC_PROCESSOR_FORMS=0; runVelaParallel "$WORK/slideparallelcontrol" 3 "(3 1 1)")
+    # shellcheck disable=SC2086
+    if python3 "$FIELDS" "$WORK/slideparallelcontrol/$FANEND" "$rlp" "$TOL" $SLIDEFIELDS \
+        > "$WORK/slideparallelcontrol/compare.log" 2>&1; then
+        cat "$WORK/slideparallelcontrol/compare.log"
+        echo "must-fail control PASSED: the comparison cannot see the couple's processor rules"; fail=1
+    else
+        echo "PASS must-fail control (VELA_NCC_PROCESSOR_FORMS=0)"
+    fi
+    sstCase "$WORK/sstparallelcontrol" 0.25
+    (export VELA_WALLDIST_PROCESSOR_WALLS=0; runVelaParallel "$WORK/sstparallelcontrol" 3 "(3 1 1)")
+    # shellcheck disable=SC2086
+    if python3 "$FIELDS" "$WORK/sstparallelcontrol/$FANEND" "$rtp" "$TOL" $SSTFIELDS \
+        > "$WORK/sstparallelcontrol/compare.log" 2>&1; then
+        cat "$WORK/sstparallelcontrol/compare.log"
+        echo "must-fail control PASSED: the comparison cannot see other processors' walls"; fail=1
+    else
+        echo "PASS must-fail control (VELA_WALLDIST_PROCESSOR_WALLS=0)"
     fi
     rotorCase "$WORK/rotorparallel" 1
     runVelaParallel "$WORK/rotorparallel" 3 "(3 1 1)"

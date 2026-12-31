@@ -902,6 +902,23 @@ void holdReadProcessorValues(fv::VolField<T>& f, const io::FieldData& data) {
             values.push_back(v[static_cast<std::size_t>(i)]);
         }
     }
+    // OpenFOAM 13/14 non-conformal couples across processors
+    // (nonConformalProcessorCyclic): processor patches too, with the values
+    // of their stitched faces (VELA_NCC_PROCESSOR_FORMS=0: not, validation
+    // only).
+    const char* nccForms = std::getenv("VELA_NCC_PROCESSOR_FORMS");
+    if (!cp.stitchedPatchSize.empty() && !(nccForms && std::string(nccForms) == "0"))
+        for (std::size_t p = 0; p < fm.patches().size() && p < data.patches.size(); ++p) {
+            if (fm.patches()[p].type != "nonConformalProcessorCyclic" || cp.patchGhostStart[p] < 0 ||
+                !data.patches[p].hasValue)
+                continue;
+            const label n = cp.stitchedPatchSize[p];
+            const std::vector<T> v = toValues<T>(data.patchValues(p, static_cast<std::size_t>(n)));
+            for (label i = 0; i < n; ++i) {
+                faces.push_back(fm.coupledFace(static_cast<label>(p), i));
+                values.push_back(v[static_cast<std::size_t>(i)]);
+            }
+        }
     if (parallel::max(faces.empty() ? scalar(0) : scalar(1)) > 0) f.holdGhostsUntilEvaluated(Array<label>(faces), values);
 }
 

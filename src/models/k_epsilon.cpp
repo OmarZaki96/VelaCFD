@@ -11,6 +11,7 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <typeinfo>
 #include <unordered_map>
 #include <utility>
@@ -469,6 +470,16 @@ Array<label> EddyViscosity::processorGhostSlots(Array<label>* owners) const {
         const label n = polyMesh_.patches[p].size;
         for (label i = 0; i < n; ++i) faces.push_back(fm.coupledFace(static_cast<label>(p), i));
     }
+    // OpenFOAM 13/14 non-conformal couples across processors
+    // (nonConformalProcessorCyclic) are processor patches too
+    // (VELA_NCC_PROCESSOR_FORMS=0: not, validation only).
+    const char* nccForms = std::getenv("VELA_NCC_PROCESSOR_FORMS");
+    if (!cp.stitchedPatchSize.empty() && !(nccForms && std::string(nccForms) == "0"))
+        for (std::size_t p = 0; p < polyMesh_.patches.size(); ++p) {
+            if (polyMesh_.patches[p].type != "nonConformalProcessorCyclic" || cp.patchGhostStart[p] < 0) continue;
+            for (label i = 0; i < cp.stitchedPatchSize[p]; ++i)
+                faces.push_back(fm.coupledFace(static_cast<label>(p), i));
+        }
     Array<label> slots(static_cast<label>(faces.size()));
     if (faces.empty()) return slots;
     const Array<label> fD(faces);

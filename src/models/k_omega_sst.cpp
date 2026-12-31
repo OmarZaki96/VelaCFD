@@ -179,6 +179,17 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
 
 void KOmegaSST::meshMoved() {
     EddyViscosity::meshMoved();
+    if (yCells_.size() > 0 && !wallDistMoveDue(mc_) && foundation_ &&
+        !k_.context().mesh().couplings().stitchedPatchSize.empty()) {
+        // The couple's faces across processors are stitched again at each
+        // move: their processor forms follow, with the distances as they
+        // are.
+        WallDistance wd;
+        wd.cells = yCells_.toHost();
+        wd.boundary = yBoundary_.toHost();
+        setProcessorWallDistance(wd);
+        return;
+    }
     if (yCells_.size() == 0 || !wallDistMoveDue(mc_)) return;
     const WallDistance wd = caseWallDistance(mc_, type(), false, nullptr, wall_.of13 ? movedPolyMesh() : nullptr);
     yCells_.assign(wd.cells);
@@ -207,13 +218,26 @@ void KOmegaSST::setProcessorWallDistance(const WallDistance& wd) {
             y.push_back(wd.boundary[static_cast<std::size_t>(pp.start + i - polyMesh_.nInternalFaces())]);
         }
     }
+    // OpenFOAM 13/14 non-conformal couples across processors
+    // (nonConformalProcessorCyclic, a processorCyclic) have the processor
+    // forms too (their distance is set below, from the neighbour cell).
+    const bool foundationProcessorY = foundation_ && forced != "1";
+    const char* nccForms = std::getenv("VELA_NCC_PROCESSOR_FORMS");  // =0: not (validation only)
+    if (foundationProcessorY && !cp.stitchedPatchSize.empty() && !(nccForms && std::string(nccForms) == "0"))
+        for (std::size_t p = 0; p < polyMesh_.patches.size(); ++p) {
+            if (polyMesh_.patches[p].type != "nonConformalProcessorCyclic" || cp.patchGhostStart[p] < 0) continue;
+            for (label i = 0; i < cp.stitchedPatchSize[p]; ++i) {
+                faces.push_back(fm.coupledFace(static_cast<label>(p), i));
+                y.push_back(0);
+            }
+        }
     procFaces_.assign(faces);
     procY_.assign(y);
     // OpenFOAM 13/14 correct y's boundary after the wave
     // (y.correctBoundaryConditions()), so a processor face carries the
     // neighbour cell's distance (a processor patch's value), not its own
     // wall distance.
-    if (foundation_ && forced != "1" && !faces.empty()) {
+    if (foundationProcessorY && !faces.empty()) {
         fv::volScalarField yF(k_.context(), "yProcessor", scalar(0), "calculated");
         const label nC = yCells_.size();
         const scalar* yc = yCells_.data();
