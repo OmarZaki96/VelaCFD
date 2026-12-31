@@ -414,3 +414,35 @@ void TwoPhaseEulerSolver::of13CorrectPhi(const Array<scalar>& divU0, bool finalI
 }
 
 }  // namespace vela::solvers
+
+namespace vela::solvers {
+
+// OpenFOAM 13 motionCorrector after a topology change (mesh.topoChanged()):
+// buoyancy.moveMesh (gh and ghf of the new mesh, made at construction),
+// fluid.meshUpdate (no MRF here) and phaseSystem::correctPhi from the phases'
+// face velocities, which the refiner re-interpolated from the mapped U on
+// the faces it touched, to the divergence preSolve formed before the change.
+void TwoPhaseEulerSolver::of13TopoCorrectPhi(bool finalIter) {
+    if (of13MappedDivU0_.size() != ctx_->nCells())
+        throw std::runtime_error("OpenFOAM 13 multiphaseEuler refiner: no mapped divU0 for the rebuilt mesh");
+    of13CorrectPhi(of13MappedDivU0_, finalIter);
+}
+
+// preSolve (correctPhi || mesh.topoChanging()): divU0 =
+// div(fvc::absolute(phi, U)) before the refiner, registered so that the
+// change maps it.
+void TwoPhaseEulerSolver::snapshotExtraData(std::vector<io::FieldData>& data) const {
+    IncompressibleSolver::snapshotExtraData(data);
+    if (!of13_ || !refinement_) return;
+    const fv::volScalarField d = fv::fvc::div(of13Absolute(*phi_));
+    data.push_back(cellFieldData<scalar>(*ctx_, "divU0", dimensions(0, 0, -1), d.internal().toHost(),
+                                         d.boundary().toHost()));
+    // The phases' divU (registered fields of OpenFOAM's phase models).
+    for (const Phase& ph : phases_)
+        if (ph.divU.size() == ctx_->nCells())
+            data.push_back(cellFieldData<scalar>(*ctx_, "divU." + ph.name, dimensions(0, 0, -1), ph.divU.toHost(),
+                                                 std::vector<scalar>(static_cast<std::size_t>(ctx_->nBoundaryFaces()),
+                                                                     scalar(0))));
+}
+
+}  // namespace vela::solvers

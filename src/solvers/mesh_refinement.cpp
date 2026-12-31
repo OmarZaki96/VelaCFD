@@ -2530,6 +2530,13 @@ bool IncompressibleSolver::refineMesh() {
             for (io::FieldData& f : data) mapField(f, ch, oldVolumes[i], &newGeometry[i]);
             foundationRemapUf(data, ch, newGeometry[i]);
             foundationRemapUf(data, ch, newGeometry[i], "rhoU", "rhoUf");
+            // OpenFOAM 13's refiner: every Uf.<group> from U.<group> (the
+            // multiphaseEuler phases' face velocities).
+            std::vector<std::string> groups;
+            for (const io::FieldData& f : data)
+                if (f.className == "surfaceVectorField" && f.name.rfind("Uf.", 0) == 0) groups.push_back(f.name.substr(3));
+            for (const std::string& gr : groups)
+                foundationRemapUf(data, ch, newGeometry[i], ("U." + gr).c_str(), ("Uf." + gr).c_str());
         }
     } else {
         for (io::FieldData& f : data) map(f);

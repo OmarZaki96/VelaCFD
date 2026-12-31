@@ -655,6 +655,12 @@ public:
     void of13InitMrfUf();
     void of13MoveMesh(bool finalIter);
     void of13CorrectPhi(const Array<scalar>& divU0, bool finalIter);
+    // OpenFOAM 13 multiphaseEuler after the refiner changed the mesh
+    // (motionCorrector with mesh.topoChanged()): the phase fluxes of the
+    // mapped Uf.<phase>, phaseSystem::correctPhi to the mapped divU0.
+    void of13TopoCorrectPhi(bool finalIter);
+    // divU0 formed in preSolve before the refiner (mapped with the fields).
+    Array<scalar> of13MappedDivU0_;
     void of13CorrectUf(int i);
     // phi + meshPhi (fvc::absolute; phi itself on a static mesh).
     fv::surfaceScalarField of13Absolute(const fv::surfaceScalarField& phi) const;
@@ -1081,6 +1087,7 @@ public:
     void appendOldTimeData(std::vector<io::FieldData>& data) const override;
     void readExtraRestartOldTimes() override;
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+    void snapshotExtraData(std::vector<io::FieldData>& data) const override;
     bool populationBalanceView(const std::string& name, functionObjects::PopulationBalanceView& out) const override;
     bool phaseForceFields(const std::string& phase, std::vector<io::FieldData>& out) override;
     // phaseForces of an N-phase (reactingMultiphaseEulerFoam) case.

@@ -98,6 +98,8 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
           // otherwise), its non-conformal couples stitched again.
           s.movingMesh = region.empty();
           s.stitchMovingCouples = region.empty();
+          // OpenFOAM 13 multiphaseEuler with the refiner topology changer.
+          s.refiningMesh = region.empty() && io::foundationDialect();
           // (the phases write their own Uf.<phase>)
           s.writeUf = false;
           return s;
@@ -246,7 +248,7 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
                                ": nonConformalProcessorCyclic patches run on OpenFOAM 13's multiphaseEuler steps "
                                "only" +
                                (of13Why.empty() ? std::string() : ", which this case cannot use (" + of13Why + ")"));
-    if (meshMoving()) {
+    if (meshDynamic()) {
         std::string why;
         if (!of13_)
             io::refuse("dynamicMesh",
@@ -255,6 +257,33 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
                            (of13Why.empty() ? std::string() : ", which this case cannot use (" + of13Why + ")"));
         if (!of13MovingSupported(why))
             io::refuse("dynamicMesh", "OpenFOAM 13 multiphaseEuler: " + why + " is not supported yet");
+        if (refinement_) {
+            if (meshMoving())
+                io::refuse("dynamicMesh",
+                           "OpenFOAM 13 multiphaseEuler: a mesh mover together with the refiner is not supported yet");
+            const io::Dictionary* pd = of13Pimple();
+            if (pd && !pd->getOrDefault<bool>("correctPhi", true))
+                io::refuse("dynamicMesh", "OpenFOAM 13 multiphaseEuler: the refiner with correctPhi no is not "
+                                          "supported yet (use correctPhi yes, the default)");
+            if (io::caseOverlay() && case_.hasField("divU0", startTimeName_)) {
+                // A solver rebuilt on a refined mesh: preSolve's divU0, mapped.
+                std::vector<scalar> cells, boundary;
+                readCellFieldValues(*ctx_, case_.readField("divU0", startTimeName_), cells, boundary);
+                of13MappedDivU0_ = Array<scalar>(cells);
+            }
+            // MovingPhaseModel::divU (divU.<phase>, registered once the
+            // pressure corrector sets it): mapped with the fields; the alpha
+            // equations' dilatation of the next solve.
+            // (Control: VELA_EULER_REFINER_DIVU=dropped leaves them unset.)
+            if (io::caseOverlay() && std::getenv("VELA_EULER_REFINER_DIVU") == nullptr)
+                for (Phase& ph : phases_)
+                    if (case_.hasField("divU." + ph.name, startTimeName_)) {
+                        std::vector<scalar> cells, boundary;
+                        readCellFieldValues(*ctx_, case_.readField("divU." + ph.name, startTimeName_), cells,
+                                            boundary);
+                        ph.divU = Array<scalar>(cells);
+                    }
+        }
         setupMeshMotion();
         of13InitUf();
     } else if (of13_ && !mrf_->empty()) {
@@ -4952,8 +4981,10 @@ void TwoPhaseEulerSolver::step() {
         log_ << "PIMPLE: iteration " << outer << "\n";
         // OpenFOAM 13 moveMesh and motionCorrector: the first outer corrector.
         if (outer == 1 && of13_ && meshMoving()) of13MoveMesh(outer == nOuter);
+        if (outer == 1 && of13_ && refinement_ && topoChanged_ && !meshMoving()) of13TopoCorrectPhi(outer == nOuter);
         outerCorrector(outer == nOuter);
     }
+    if (refinement_) topoChanged_ = false;
 }
 
 void TwoPhaseEulerSolver::outerCorrector(bool finalIter) {
@@ -5419,13 +5450,19 @@ void TwoPhaseEulerSolver::setRDeltaT() {
 
 int TwoPhaseEulerSolver::run() {
     scalar mean = 0, co = 0;
-    if (!lts_) {
-        courant(mean, co);
-        setDeltaT(true, co);
+    if (!resuming_) {
+        if (!lts_) {
+            courant(mean, co);
+            setDeltaT(true, co);
+        }
+        log_ << "\nStarting time loop\n\n" << std::flush;
+        startFunctionObjects();
     }
-    log_ << "\nStarting time loop\n\n" << std::flush;
-    startFunctionObjects();
-    while (time_->running()) {
+    while (resuming_ || time_->running()) {
+        if (resuming_) {
+            // A solver rebuilt on a refined mesh continues this time step.
+            resuming_ = false;
+        } else {
         if (lts_) {
             setRDeltaT();
         } else {
@@ -5436,10 +5473,14 @@ int TwoPhaseEulerSolver::run() {
                 nAlphaSubCycles_ = static_cast<label>(std::ceil(of13NSubCycles_->value(static_cast<double>(co))));
             setDeltaT(false, co);
         }
-        time_->increment();
-        ctx_->registry().setTime(time_->value());
-        ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
-        log_ << "Time = " << time_->timeName() << "\n\n";
+            time_->increment();
+            ctx_->registry().setTime(time_->value());
+            ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+            log_ << "Time = " << time_->timeName() << "\n\n";
+            // OpenFOAM 13 multiphaseEuler::preSolve: the refiner changes the
+            // mesh before the step.
+            if (refinement_ && refineMesh()) return 0;  // rebuilt on the new mesh
+        }
         mem::orderFreeBlocks();
         profileMark("other (logging, time control)");
         step();

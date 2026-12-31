@@ -2591,15 +2591,20 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
             scalar* o = ddtC[I(i)].data();
             scalar* op = plain[I(i)].data();
             // With MRF zones (Uf valid): Sf . Uf0 for phi0 (fvcDdtUfCorr);
-            // on a moving mesh with the moved faces' Sf.
+            // on a moving mesh with the moved faces' Sf, and on a refined
+            // mesh (mesh.dynamic(): the phase's Uf exists) with the old
+            // face velocity the refiner re-interpolated on the faces it
+            // touched. (Control: VELA_EULER_REFINER_DDTCORR_PHI0=1.)
+            static const bool phi0Control = std::getenv("VELA_EULER_REFINER_DDTCORR_PHI0") != nullptr;
+            const bool ufForm = meshMoving() || (refinement_ && ph.of13Uf0.size() == nf && !phi0Control);
             Array<scalar> sfUf0;
-            if (meshMoving()) {
+            if (ufForm) {
                 sfUf0 = Array<scalar>(nf);
                 scalar* o2 = sfUf0.data();
                 const Vec3* u0f = ph.of13Uf0.data();
                 parallel_for(nf, VELA_LAMBDA(label f) { o2[f] = dot(v.m.Sf[f], u0f[f]); });
             }
-            const scalar* p0 = meshMoving() ? sfUf0.data() : mrf_->empty() ? ph.phi0.data() : ph.of13PhiUf0.data();
+            const scalar* p0 = ufForm ? sfUf0.data() : mrf_->empty() ? ph.phi0.data() : ph.of13PhiUf0.data();
             const scalar* fu = flU0.values().data();
             const scalar* wf = ar0f.values().data();
             const scalar* fa = flAr.values().data();

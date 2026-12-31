@@ -1557,7 +1557,13 @@ static tank with sub-cycled alpha and an MRF annulus):
   heated room matches OpenFOAM 13 to 3e-11 over 12 mesh changes, gate
   `foundationFluidRefiner`): every field is mapped, p_rgh and the buoyancy
   force too, rhoUf is re-interpolated from the mapped rho*U, then the
-  compressible correctPhi; multiphaseEuler with the refiner is refused. In
+  compressible correctPhi. multiphaseEuler takes the refiner too, with
+  the phases its moving meshes cover (isothermal, laminar, no mesh mover
+  at the same time, correctPhi yes): each phase's Uf.<phase> is
+  re-interpolated from the mapped U.<phase>, the phases' divU is mapped,
+  phaseSystem::correctPhi corrects to the mapped divU0, and the ddtCorr's
+  old flux is Sf . Uf0 on every step of a refining mesh (a bubble column
+  matches OpenFOAM 13 to 1e-10, gate `of13EulerRefiner`). In
   every module, OpenFOAM 13's correctPhi leaves the PIMPLE iteration
   non-final, so the predictors right after a mesh motion or change take
   the non-Final solver settings (it matters with one outer corrector and
