@@ -99,9 +99,9 @@ double SolverInfo::storedDigits(double x) const {
     return std::strtod(buf, nullptr);
 }
 
-// v1912 and OpenFOAM 13 write the table row at the write times; v2412
-// writes it at every execution.
-bool SolverInfo::rowsAtExecute() const { return io::v2412Dialect() && !io::foundationDialect(); }
+// OpenFOAM v1912 and every ESI release write the table row at every
+// execution; OpenFOAM 13 at the write times.
+bool SolverInfo::rowsAtExecute() const { return !io::foundationDialect(); }
 
 void SolverInfo::write() {
     if (!rowsAtExecute()) writeRow();

@@ -1327,6 +1327,24 @@ grep -q "ddt2 function object not appropriate for steady-state" "${c}_vela/log.v
     { echo "  FAILED: no steady-state warning from Vela"; fail=1; }
 python3 "$HERE/../solvers/compare_fields.py" "${c}_vela/2" "$c/2" 1e-6 U p || fail=1
 
+# --- pitzDaily solverInfo executing every step, writing at write times: the
+# table row comes from execute, so OpenFOAM writes one per step (VelaCFD
+# wrote them at the write times before 0.13).
+c="$WORK/pitzDailySolverInfoRows"
+newCase "$WORK/pitzDaily" "$c"
+fd -entry endTime -set 6 "$c/system/controlDict"
+fd -entry writeInterval -set 3 "$c/system/controlDict"
+setFunctions "$c" "    si { type solverInfo; libs (\"libutilityFunctionObjects.so\"); fields (U p); executeControl timeStep; executeInterval 1; writeControl writeTime; }"
+rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
+(cd "$c" && of simpleFoam > log.simpleFoam 2>&1) || { echo "pitzDailySolverInfoRows: simpleFoam failed"; exit 1; }
+"$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1 || { echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1; }
+echo "== pitzDaily solverInfo rows at every execution"
+nOf=$(grep -vc '^#' "$c/postProcessing/si/0/solverInfo.dat")
+nVela=$(grep -vc '^#' "${c}_vela/postProcessing/si/0/solverInfo.dat" || true)
+[ "$nOf" = 6 ] || { echo "  FAILED: OpenFOAM wrote $nOf rows, not 6"; fail=1; }
+[ "$nVela" = "$nOf" ] || { echo "  FAILED: VelaCFD wrote $nVela rows, OpenFOAM $nOf"; fail=1; }
+python3 "$HERE/compare_postprocessing.py" "${c}_vela" "$c" 1e-6 || fail=1
+
 # --- pitzDaily abort: the run ends when the file appears. The file is time
 # 3's U (written at time 3), so the request comes deterministically at the
 # end of step 3; the actions take effect from step 4.
