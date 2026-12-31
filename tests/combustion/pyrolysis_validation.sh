@@ -818,7 +818,8 @@ PY
 fi
 
 # simplePMMApanelPar: simplePMMApanel (moveMesh true, qrHSource on) to
-# 1000 s, its panel and gas decomposed simple (2 1 1), run on 2 processes
+# 1000 s, its panel and gas decomposed simple (1 2 1: along the panel, so
+# that every cell column lies on one processor), run on 2 processes
 # by both codes: every processor's panel fields and moved points at 500
 # and 1000 s, and the log's pyrolysis lines, at 1e-9. Must-fail control: A
 # changed by 0.1%, decomposed.
@@ -832,7 +833,7 @@ if [ -n "${VELA_CASES:-}" ] && [[ $name =~ $VELA_CASES ]]; then
 FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
 numberOfSubdomains 2;
 method simple;
-simpleCoeffs { n (2 1 1); delta 0.001; }
+simpleCoeffs { n (1 2 1); delta 0.001; }
 EOF
     done
     (cd "$c" && decomposePar -force > log.decomposePar 2>&1 &&
@@ -849,7 +850,7 @@ EOF
         for t in 500 1000; do
             echo "  t = $t (both processors)"
             # shellcheck disable=SC2086
-            NPROCS=2 parFields "$1" "$2" "$t" panelRegion 1e-9 $PMMA || rc=1
+            NPROC=2 parFields "$1" "$2" "$t" panelRegion 1e-9 $PMMA || rc=1
             for p in 0 1; do
                 pointsDiff "$1/processor$p/$t/panelRegion/polyMesh/points" \
                     "$2/processor$p/$t/panelRegion/polyMesh/points" 1e-9 || rc=1
