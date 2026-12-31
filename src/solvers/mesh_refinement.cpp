@@ -468,7 +468,7 @@ void foundationRemapUf(io::FieldData* U, io::FieldData* Uf, const MeshChange& ch
 void foundationRemapUf(std::vector<io::FieldData>& data, const MeshChange& ch, const MeshGeometry& g,
                        const char* volName = "U", const char* faceName = "Uf") {
     const std::string vn = volName, fn = faceName;
-    for (const auto& [un, ufn] : {std::pair<std::string, std::string>{vn, fn}, {vn + "_0", fn + "_0"}}) {
+    for (const auto& [un, ufn] : {std::pair<std::string, std::string>{vn, fn}, std::pair<std::string, std::string>{vn + "_0", fn + "_0"}}) {
         io::FieldData* U = nullptr;
         io::FieldData* Uf = nullptr;
         for (io::FieldData& f : data) {

@@ -33,12 +33,6 @@ namespace vela::solvers {
 
 namespace {
 
-#ifdef VELA_SINGLE_PRECISION
-constexpr scalar kSmall = 1e-6f;
-#else
-constexpr scalar kSmall = 1e-15;  // OpenFOAM SMALL
-#endif
-
 fv::volScalarField scalarTemp(const fv::FvContext& ctx, const std::string& name) {
     return fv::volScalarField(ctx, name, scalar(0), "calculated");
 }

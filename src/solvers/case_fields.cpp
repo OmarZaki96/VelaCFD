@@ -502,7 +502,8 @@ void writeEsiDerivedForms(io::PatchFieldData& pd, const fv::PatchField<scalar>& 
         copyTo(out, "type");
         copyTo(out, "patchType");
         copyTo(out, "U");
-        for (const auto& [k, d] : {std::pair<const char*, double>{"Cmu", 0.09}, {"kappa", 0.41}, {"E", 9.8}}) {
+        const std::pair<const char*, double> coeffs[] = {{"Cmu", 0.09}, {"kappa", 0.41}, {"E", 9.8}};
+        for (const auto& [k, d] : coeffs) {
             const io::Entry* e = in.findEntry(k, false, false, false);
             out.set(k, io::TokenList{io::Token::makeScalar(e && e->isStream() ? in.get<double>(k) : d)});
         }
