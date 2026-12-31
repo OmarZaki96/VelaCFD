@@ -644,7 +644,10 @@ void P1::calculate(bool finalIter) {
                   // boundary, so a processor face interpolates this side's
                   // gammaRad with 1/(3 aCont + sigmaEff + a0) (the patch
                   // value), not with the neighbour cell's.
-                  fv::surfaceScalarField gf = fv::fvc::interpolate(*gammaField_);
+                  const fv::LaplacianScheme ls = schemes.laplacian("laplacian(gammaRad,G)");
+                  const bool harmonic = ls.harmonic;
+                  fv::surfaceScalarField gf =
+                      harmonic ? fv::fvc::interpolateHarmonic(*gammaField_) : fv::fvc::interpolate(*gammaField_);
                   const FvMeshView mv = ctx_.mesh().view();
                   const label* pf = procFaces_.data();
                   const scalar* g = gammaField_->internal().data();
@@ -654,10 +657,11 @@ void P1::calculate(bool finalIter) {
                       procFaces_.size(), VELA_LAMBDA(label k) {
                           const label fi = pf[k];
                           const scalar w = mv.weights[fi];
-                          v[fi] = w * g[mv.owner[fi]] + (scalar(1) - w) * gc;
+                          const scalar gp = g[mv.owner[fi]];
+                          v[fi] = harmonic ? 1 / ((scalar(1) - w) * (1 / gp) + w * (1 / gc))
+                                           : w * gp + (scalar(1) - w) * gc;
                       });
-                  return fv::fvm::laplacian(gf, *G_, schemes.laplacian("laplacian(gammaRad,G)"),
-                                            schemes.grad("grad(G)"));
+                  return fv::fvm::laplacian(gf, *G_, ls, schemes.grad("grad(G)"));
               }()
             : fv::fvm::laplacian(*gammaField_, *G_, schemes.laplacian("laplacian(gammaRad,G)"), schemes.grad("grad(G)"));
     GEqn.negate();

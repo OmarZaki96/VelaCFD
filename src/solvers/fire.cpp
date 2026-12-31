@@ -14,6 +14,7 @@
 #include <optional>
 #include <stdexcept>
 
+#include "euler_cn.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
@@ -64,6 +65,24 @@ void addCellSource(fv::fvScalarMatrix& E, const scalar* rate) {
     const FvMeshView m = E.context().mesh().view();
     scalar* S = E.source().data();
     parallel_for(E.context().nCells(), VELA_LAMBDA(label c) { S[c] += m.V[c] * rate[c]; });
+}
+
+// The clouds of constant/fvModels' clouds model (OpenFOAM 13/14 `clouds (a
+// b);`, default the single cloud "cloud"); none without one.
+std::vector<std::string> foundationCloudNames(const io::Case& c) {
+    const std::string f = c.constantDir() + "/fvModels";
+    if (!io::foundationDialect() || !io::fileExists(f)) return {};
+    const io::Dictionary d = io::readDictionary(f, c.parseOptions());
+    std::vector<std::string> names;
+    for (const io::Entry* e : d.entries()) {
+        if (!e->isDict() || e->dict().getOrDefault<std::string>("type", "") != "clouds") continue;
+        if (e->dict().found("clouds"))
+            names = e->dict().get<std::vector<std::string>>("clouds");
+        else
+            names = {"cloud"};
+    }
+    if (names.size() > 1) io::refuse("fvModels", f + ": more than one cloud in a fire is not supported yet");
+    return names;
 }
 
 const io::Dictionary* readConstantDict(const io::Case& c, const std::string& name,
@@ -328,8 +347,10 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
         }
         coupleFilmVelocity();
     }
-    if (lts_ && (pyrolysis_ || film_))
-        io::refuse("ddtSchemes", "local time stepping (localEuler) with a pyrolysis or film region is not supported");
+    for (const std::string& name : foundationCloudNames(case_)) setUpFoundationCloud(name);
+    if (lts_ && (pyrolysis_ || film_ || foundationCloud()))
+        io::refuse("ddtSchemes",
+                   "local time stepping (localEuler) with a cloud, a pyrolysis or a film region is not supported");
     // turbulence->validate() runs after createFields (and so after the
     // hydrostatic initialisation changed rho): alphat = rho nut/Prt.
     if (alphat_) updateAlphat();
@@ -896,23 +917,31 @@ void FireSolver::correctFSD() {
 }
 
 void FireSolver::addSpecieReactionRate(fv::fvScalarMatrix& eqn, label specie) {
+    addFoundationCloudSpecie(eqn, specie);  // == fvModels.source(rho, Yi)
     // == surfaceFilm.Srho(i) + combustion->R(Yi)
     if (film_ && filmSrho_.size() && specie == film_->vapourSpecie()) addFilmSource(eqn, filmSrho_);
     combustion_->addRate(eqn, specie);
+}
+
+void FireSolver::updateSemiImplicitQdot() {
+    if (combustion_->semiImplicit) combustion_->Qdot(Qdot());
 }
 
 void FireSolver::addEnergySource(fv::fvScalarMatrix& E) {
     if (io::foundationDialect()) {
         // OpenFOAM 13/14 evaluate Qdot here, with the new fuel mass fraction;
         // its matrix updates the fuel's conditions (see addQdot).
-        if (combustion_->semiImplicit) combustion_->Qdot(Qdot());
+        updateSemiImplicitQdot();
         thermo_->Y(combustion_->reaction.fuel).updateCoeffs();
     }
     // == Qdot (+ surfaceFilm.Sh())
     addCellSource(E, Qdot().internal().data());
     if (filmSh_.size()) addFilmSource(E, filmSh_);
     // OpenFOAM 13's multicomponentFluid with buoyancy: + rho*(U & g).
-    if (io::foundationDialect()) addBuoyancyEnergySource(E);
+    if (foundationCloudCoupled())
+        addFoundationCloudEnergy(E);  // rho (U.g) + the cloud's Sh(he)
+    else if (io::foundationDialect())
+        addBuoyancyEnergySource(E);
 }
 
 void FireSolver::correctPressureFire(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
@@ -1005,13 +1034,28 @@ void FireSolver::correctPressureFire(fv::fvVectorMatrix& UEqn, const PressureCor
     legacyPressureDdt(unused, ddtDiag, ddtSource);
     // fvc::ddt(psi, rho) and fvc::ddt(psi): Euler, or backward
     // rDt*(c*x - c0*x0 + c00*x00) with x00 the levels' old-old values.
-    const DdtCoeffs kPr = ddtCoeffs("ddt(psi,rho)");
-    const DdtCoeffs kP = ddtCoeffs("ddt(psi)");
+    const std::string psiRho = psiName() + "," + rho_->name();
+    const DdtCoeffs kPr = ddtCoeffs("ddt(" + psiRho + ")");
+    const DdtCoeffs kP = ddtCoeffs("ddt(" + psiName() + ")");
+    const bool cnPr = crankNicolson("ddt(" + psiRho + ")"), cnP = crankNicolson("ddt(" + psiName() + ")");
     rho0_.ensure0(rho_->internal(), rho_->boundary());
-    if (kPr.backward || kP.backward) {
+    if (kPr.backward || kP.backward || cnPr || cnP) {
         psi0_.ensure00();
         rho0_.ensure00();
     }
+    // Crank-Nicolson: rDtCoef*(x - x0) - oc*ddt0(x), as fvcDdt has it (static mesh).
+    CnStep stPr, stP;
+    const scalar *dPr = nullptr, *dP = nullptr;
+    const auto advance = [&](const std::string& name, CnStep& st, const scalar* r0, const scalar* r00) {
+        CnDdt0<scalar>& z = cnScalar("ddt0(" + name + ")", 0);
+        st = cnStep("ddt(" + name + ")", z);
+        if (st.evaluate)
+            euler::cnAdvanceProduct<scalar>(z.c, nc, st.rDtCoef0, st.oc, nullptr, r0, psi0_.c0.data(), nullptr, r00,
+                                            psi0_.c00.data());
+        return z.c.data();
+    };
+    if (cnPr) dPr = advance(psiRho, stPr, rho0_.c0.data(), rho0_.c00.data());
+    if (cnP) dP = advance(psiName(), stP, nullptr, nullptr);
     const bool bwPr = kPr.backward, bwP = kP.backward;
 
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
@@ -1035,10 +1079,12 @@ void FireSolver::correctPressureFire(fv::fvVectorMatrix& UEqn, const PressureCor
                 nc, VELA_LAMBDA(label c) {
                     const scalar V = mv.V[c];
                     const scalar ddtPsiRho =
-                        bwPr ? kPr.rDt * (kPr.c * ps[c] * r[c] - kPr.c0 * ps0[c] * r0[c] + kPr.c00 * ps00[c] * r00[c])
-                             : kPr.rDt * (ps[c] * r[c] - ps0[c] * r0[c]);
-                    const scalar ddtPsi = bwP ? kP.rDt * (kP.c * ps[c] - kP.c0 * ps0[c] + kP.c00 * ps00[c])
-                                              : kP.rDt * (ps[c] - ps0[c]);
+                        dPr    ? stPr.rDtCoef * (ps[c] * r[c] - ps0[c] * r0[c]) - stPr.oc * dPr[c]
+                        : bwPr ? kPr.rDt * (kPr.c * ps[c] * r[c] - kPr.c0 * ps0[c] * r0[c] + kPr.c00 * ps00[c] * r00[c])
+                               : kPr.rDt * (ps[c] * r[c] - ps0[c] * r0[c]);
+                    const scalar ddtPsi = dP    ? stP.rDtCoef * (ps[c] - ps0[c]) - stP.oc * dP[c]
+                                          : bwP ? kP.rDt * (kP.c * ps[c] - kP.c0 * ps0[c] + kP.c00 * ps00[c])
+                                                : kP.rDt * (ps[c] - ps0[c]);
                     scalar s = cs[c] - V * (ddtPsiRho * gh[c]);
                     s = s - V * (ddtPsi * pRef);
                     s = s - V * dv[c];
@@ -1102,6 +1148,7 @@ void FireSolver::step() {
     o.transient = true;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     o.consistent = io::foundationDialect() && d.getOrDefault<bool>("consistent", false);
+    o.Smass = foundationCloudRhoSource();  // fvModels.source(psi, p_rgh, rho)
     // OpenFOAM 13 stores the previous iterate at the top of the PIMPLE loop,
     // before prePredictor solves rhoEqn (not with SIMPLErho).
     const bool foundationPrev = io::foundationCompressibleForms();
@@ -1205,12 +1252,14 @@ int FireSolver::run() {
             pyrolysis_->setTime(time_->value());
             pyrolysis_->evolve(time_->deltaT());
         }
+        evolveFoundationCloud();
         if (solvePrimary_) step();
         ++nIterations_;
         if (time_->writeTime()) {
             writeFieldsRho();
             if (pyrolysis_) pyrolysis_->write(time_->value(), time_->timeIndex(), time_->deltaT());
             if (film_) film_->write(time_->value(), time_->timeIndex(), time_->deltaT());
+            writeFoundationCloud(case_.dataDir() + "/" + time_->timeName());
         }
         logExecutionTime();
         executeFunctionObjects();
@@ -1218,6 +1267,7 @@ int FireSolver::run() {
                 writeFieldsRho();
                 if (pyrolysis_) pyrolysis_->write(time_->value(), time_->timeIndex(), time_->deltaT());
                 if (film_) film_->write(time_->value(), time_->timeIndex(), time_->deltaT());
+                writeFoundationCloud(case_.dataDir() + "/" + time_->timeName());
             }))
             break;
         if (nIterations_ == 1) reportNotices(true);

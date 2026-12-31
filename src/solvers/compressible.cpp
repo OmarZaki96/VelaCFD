@@ -1263,6 +1263,7 @@ io::DimensionSet cnDimensions(const std::string& key, const std::vector<io::Fiel
         if (name == "phi") return dimensions(1, 0, -1);
         if (name == "U") return dimensions(0, 1, -1);
         if (name == "p") return dimensions(1, -1, -2);
+        if (name == "thermo:psi" || name == "psi") return dimensions(0, -2, 2);
         return io::DimensionSet{};
     };
     io::DimensionSet out;
@@ -1322,9 +1323,12 @@ void CompressibleSolver::readCrankNicolsonMaps() {
                                         "ddt0(rho,h)", "ddt0(rho,e)", "ddtCorrDdt0(phi)"};
     // correctPhi's ddt(psi,pcorr): zero values, but read it is no longer a
     // first Crank-Nicolson step (its coefficient is 1 + ocCoeff).
-    scalars.push_back("ddt0(" + pcorrPsiName() + ",pcorr)");
+    scalars.push_back("ddt0(" + psiName() + ",pcorr)");
     // fvm::ddt(psi, p) of reactingFoam/fireFoam/PDRFoam.
     scalars.push_back("ddt0(" + thermo_->psi().name() + "," + p_->name() + ")");
+    // fireFoam's fvc::ddt(psi, rho) and fvc::ddt(psi).
+    scalars.push_back("ddt0(" + psiName() + "," + rho_->name() + ")");
+    scalars.push_back("ddt0(" + psiName() + ")");
     if (p_->name() != "p") scalars.push_back("ddt0(" + p_->name() + ")");
     for (const auto& [name, f] : ctx_->registry().scalarFields())
         if (f && f->name() == name) scalars.push_back("ddt0(rho," + name + ")");
@@ -1780,7 +1784,10 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     thermo_->updateEnergyBoundaries();
     const bool nonUnityLewis = energyDiffusion_ && ((alphat_ && Sct_ > 0) || temperatureHeatFlux_);
     const Array<scalar> lapKappaEffT = nonUnityLewis ? nonUnityLewisLaplacianT() : Array<scalar>();
-    if (radiation_ && radiationInEnergy_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
+    if (radiation_ && radiationInEnergy_) {
+        if (io::foundationDialect()) updateSemiImplicitQdot();
+        radiation_->correct(time_->timeIndex(), transient_ && finalIter);
+    }
     fv::volScalarField& he = thermo_->he();
     const std::string hn = he.name();
     const bool isE = hn == "e";
@@ -2912,6 +2919,13 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
     }
 }
 
+std::string CompressibleSolver::psiName() const {
+    // thermo.psi() is "thermo:psi" in the ESI versions and "psi" in
+    // OpenFOAM 13/14: the name that ddtSchemes entries match and that
+    // Crank-Nicolson's ddt0 fields carry.
+    return io::foundationDialect() ? "psi" : "thermo:psi";
+}
+
 void CompressibleSolver::legacyPressureDdt(Array<scalar>& ddtRho, Array<scalar>& diag, Array<scalar>& source) {
     // fvm::ddt(psi, p) (reactingFoam, fireFoam, PDRFoam), with psi's old
     // level created at its first use (OpenFOAM oldTime()):
@@ -2925,18 +2939,16 @@ void CompressibleSolver::legacyPressureDdt(Array<scalar>& ddtRho, Array<scalar>&
     const fv::volScalarField& psi = thermo_->psi();
     psi0_.ensure0(psi.internal(), psi.boundary());
     p0_.ensure0(p_->internal(), p_->boundary());
-    const std::string term = "ddt(psi," + p_->name() + ")";
+    const std::string term = "ddt(" + psiName() + "," + p_->name() + ")";
     const DdtCoeffs k = ddtCoeffs(term);
     const bool cn = crankNicolson(term);
     // Backward and Crank-Nicolson are checked against OpenFOAM for
-    // reactingFoam only. fireFoam's explicit fvc::ddt(psi, rho)*gh and
-    // fvc::ddt(psi)*pRef, PDRFoam's and the cloud solvers' other terms are
-    // Euler forms, so those still stop.
-    const bool fireBackward = typeid(*this) == typeid(FireSolver) && !cn && !crankNicolson("ddt(psi,rho)") &&
-                              !crankNicolson("ddt(psi)");
-    if ((k.backward || cn) && typeid(*this) != typeid(ReactingSolver) && !fireBackward)
+    // reactingFoam and fireFoam. PDRFoam's and the cloud solvers' other terms
+    // are Euler forms, so those still stop.
+    if ((k.backward || cn) && typeid(*this) != typeid(ReactingSolver) && typeid(*this) != typeid(FireSolver))
         io::refuse("ddtSchemes", "only the Euler and localEuler schemes are supported for " + term +
-                                     " in this solver yet (reactingFoam also takes backward and CrankNicolson)");
+                                     " in this solver yet (reactingFoam and fireFoam also take backward and "
+                                     "CrankNicolson)");
     if (k.backward || cn) {
         psi0_.ensure00();
         p0_.ensure00();
@@ -4161,13 +4173,6 @@ Array<Vec3> CompressibleSolver::mrfRhoUf(const scalar* rc, const scalar* rb, con
     return out;
 }
 
-std::string CompressibleSolver::pcorrPsiName() const {
-    // The compressibility in correctPhi's fvm::ddt(psi, pcorr), which names
-    // its ddt scheme and Crank-Nicolson's ddt0 field: v1912/v2412 pass
-    // thermo.psi() ("thermo:psi"), OpenFOAM 13/14 a field named psi.
-    return io::foundationDialect() ? std::string("psi") : thermo_->psi().name();
-}
-
 bool CompressibleSolver::foundationRestartNotMovingYet() const {
     // OpenFOAM 13/14: fvMesh marks itself moving only when its points first
     // move (reading meshPhi at a restart does not), so fvc::absolute is the
@@ -4299,7 +4304,7 @@ void CompressibleSolver::correctPhiAfterMotion() {
     const fv::LaplacianScheme lapS =
         schemes_.laplacian(io::foundationDialect() ? "laplacian(rAU,pcorr)" : "laplacian(rAUf,pcorr)");
     const fv::GradScheme gradS = schemes_.grad("grad(pcorr)");
-    const std::string ddtKey = "ddt(" + pcorrPsiName() + ",pcorr)";
+    const std::string ddtKey = "ddt(" + psiName() + ",pcorr)";
     (void)schemes_.ddt(ddtKey);
     const label nNonOrth = algorithmDict().getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
@@ -4307,7 +4312,7 @@ void CompressibleSolver::correctPhiAfterMotion() {
         // ddt0(psi,pcorr) stays zero (pcorr and its old levels are zero);
         // only the coefficient, 1 + ocCoeff after the step that created it,
         // remains.
-        const CnDdt0<scalar>& z = cnScalar("ddt0(" + pcorrPsiName() + ",pcorr)", 0);
+        const CnDdt0<scalar>& z = cnScalar("ddt0(" + psiName() + ",pcorr)", 0);
         rDt = cnStep(ddtKey, z, false).rDtCoef;
     }
     // backward (v1912/v2412: deltaT0_(vf) goes by the time index, so from the
@@ -5029,10 +5034,10 @@ SonicSolver::SonicSolver(const std::string& caseDir, std::ostream& log, bool mov
     if (tp.energy != thermo::ThermoProperties::sensibleInternalEnergy)
         io::refuse("thermophysicalProperties",
                    "sonicFoam solves for the internal energy: give energy sensibleInternalEnergy");
-    for (const char* term : {"ddt(rho)", "ddt(rho,U)", "ddt(rho,e)", "ddt(rho,K)", "ddt(psi,p)"}) {
+    for (const std::string& term :
+         std::vector<std::string>{"ddt(rho)", "ddt(rho,U)", "ddt(rho,e)", "ddt(rho,K)", "ddt(" + psiName() + ",p)"}) {
         if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler)
-            io::refuse("ddtSchemes",
-                       std::string("sonicFoam cases support the Euler time derivative only (") + term + ")");
+            io::refuse("ddtSchemes", "sonicFoam cases support the Euler time derivative only (" + term + ")");
     }
     if (!mrf_->empty()) io::refuse("MRF", "MRF zones in sonicFoam cases are not supported yet");
     for (const auto& o : fvOptions_->options()) {
@@ -5133,7 +5138,7 @@ void SonicSolver::correctPressureSonic(fv::fvVectorMatrix& UEqn, const PressureC
     // fvm::ddt(psi, p) (Euler): psi's old level is created by this first use.
     psi0_.ensure0(psi.internal(), psi.boundary());
     p0_.ensure0(p.internal(), p.boundary());
-    const DdtCoeffs k = ddtCoeffs("ddt(psi,p)");
+    const DdtCoeffs k = ddtCoeffs("ddt(" + psiName() + ",p)");
     const fv::DivScheme phidS = schemes_.div("div(phid," + pName + ")");
     const fv::GradScheme phidG =
         schemes_.grad(phidS.interp.gradName.empty() ? "grad(" + pName + ")" : phidS.interp.gradName);
@@ -5300,7 +5305,7 @@ RhoPimpleAdiabaticSolver::RhoPimpleAdiabaticSolver(const std::string& caseDir, s
         io::refuse("PIMPLE", "transonic: not available for rhoPimpleAdiabaticFoam (as OpenFOAM)");
     if (lts_) io::refuse("ddtSchemes", "rhoPimpleAdiabaticFoam has no local time stepping (localEuler)");
     for (const std::string& term :
-         std::vector<std::string>{"ddt(rho)", "ddt(rho,U)", "ddt(psi,p)", "ddt(" + U_->name() + ")"}) {
+         std::vector<std::string>{"ddt(rho)", "ddt(rho,U)", "ddt(" + psiName() + ",p)", "ddt(" + U_->name() + ")"}) {
         const auto k = schemes_.ddt(term).kind;
         if (k != fv::DdtScheme::Kind::Euler && k != fv::DdtScheme::Kind::backward)
             io::refuse("ddtSchemes", "rhoPimpleAdiabaticFoam cases support Euler and backward only (" + term + ")");
@@ -5699,7 +5704,7 @@ void RhoPimpleAdiabaticSolver::correctPressureAdiabatic(fv::fvVectorMatrix& UEqn
 
     // fvm::ddt(psi, p) + fvc::div(phiHbyA) - fvm::laplacian(rhorAUf, p) = 0
     p0_.ensure0(p.internal(), p.boundary());
-    const DdtCoeffs k = ddtCoeffs("ddt(psi," + pName + ")");
+    const DdtCoeffs k = ddtCoeffs("ddt(" + psiName() + "," + pName + ")");
     if (k.backward) p0_.ensure00();
     const fv::LaplacianScheme lapS = schemes_.laplacian("laplacian(rhorAUf," + pName + ")");
     const fv::volScalarField divPhiHbyA = fv::fvc::div(phiHbyA);

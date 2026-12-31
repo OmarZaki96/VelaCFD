@@ -592,8 +592,8 @@ void BuoyantSolver::addEnergySource(fv::fvScalarMatrix& E) {
         addQdot(E);
         return;
     }
-    if (regionCloudCoupled())
-        addCloudEnergySource(E);  // rho (U.g) + the cloud's Sh(he)
+    if (foundationCloudCoupled())
+        addFoundationCloudEnergy(E);  // rho (U.g) + the cloud's Sh(he)
     else
         addBuoyancyEnergySource(E);
     addQdot(E);  // == Qdot (fluid regions with a combustion model)
@@ -1257,7 +1257,7 @@ void BuoyantPimpleSolver::outerCorrectorPressure(bool final, bool turbulence) {
     o.reactingBuoyant = reacting_ && !io::foundationCompressibleForms();
     if (io::foundationCompressibleForms()) o.consistent = d.getOrDefault<bool>("consistent", false);
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
-    o.Smass = regionCloudRhoSource();  // fvModels.source(psi, p_rgh, rho)
+    o.Smass = foundationCloudRhoSource();  // fvModels.source(psi, p_rgh, rho)
     o.finalOuter = final;
     for (label corr = 1; corr <= nCorr; ++corr) {
         o.finalCorrector = corr == nCorr;
@@ -1322,7 +1322,7 @@ void BuoyantSolver::foundationPressure(bool final, bool turbulence) {
     o.transient = transient_;
     o.reactingBuoyant = reacting_;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
-    o.Smass = regionCloudRhoSource();  // fvModels.source(psi, p_rgh, rho)
+    o.Smass = foundationCloudRhoSource();  // fvModels.source(psi, p_rgh, rho)
     o.finalOuter = final;
     if (nonBuoyant_ || io::foundationCompressibleForms()) o.consistent = d.getOrDefault<bool>("consistent", false);
     // Steady: OpenFOAM 13's SIMPLE mode runs the nCorrectors correctors

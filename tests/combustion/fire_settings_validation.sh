@@ -30,7 +30,14 @@
 # backward_adjustTimeStep runs OpenFOAM 13 and 14 with backward and an
 # adjustable step: their first step already counts the deltaT of the
 # controlDict as the step before it. The -backward case restarts v2412's fire
-# from files with old levels (p_0, U_0, <specie>_0, ...).
+# from files with old levels (p_0, U_0, <specie>_0, ...), once more with
+# another scheme for the compressibility alone (ddt(thermo:psi,p_rgh)), and
+# with CrankNicolson from its ddt0(...) files.
+#
+# waterSpray adds droplets that evaporate in the fire (OpenFOAM 13; in 14 with
+# P1 radiation, restarted with the droplets in flight).
+# semiImplicit_EhrrCoeff has a semi-implicit reaction whose heat release
+# radiates, and kOmegaSST_harmonic runs harmonic diffusion on two processors.
 #
 # The -settings cases are the ones v2412 (and v2606) treats differently from
 # v1912: the dissipation rate behind the combustion model, taken from omega or

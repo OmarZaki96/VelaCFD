@@ -1178,29 +1178,8 @@ Array<scalar> gammaMagSfFace(const surfaceScalarField& g) {
     return out;
 }
 
-// harmonic: 1/(reverse-linear interpolate of 1/gamma), with OpenFOAM's
-// arithmetic (the reciprocals are taken of the boundary values too).
-surfaceScalarField harmonicInterpolate(const volScalarField& g) {
-    g.updateGhosts();
-    const FvView v = g.context().view();
-    surfaceScalarField out(g.context(), "harmonic(" + g.name() + ")");
-    const scalar* gi = g.internal().data();
-    const scalar* gb = g.boundary().data();
-    scalar* o = out.values().data();
-    parallel_for(
-        v.nActiveFaces, VELA_LAMBDA(label f) {
-            if (f < v.m.nInternalFaces) {
-                const scalar lambda = 1 - v.m.weights[f];
-                const scalar iP = 1 / gi[v.m.owner[f]], iN = 1 / gi[v.m.neighbour[f]];
-                o[f] = 1 / (lambda * (iP - iN) + iN);
-            } else {
-                o[f] = 1 / (1 / gb[f - v.m.nInternalFaces]);
-            }
-        });
-    return out;
-}
 Array<scalar> gammaMagSfVol(const volScalarField& g, bool harmonic = false) {
-    return gammaMagSfFace(harmonic ? harmonicInterpolate(g) : fvc::interpolate(g));
+    return gammaMagSfFace(harmonic ? fvc::interpolateHarmonic(g) : fvc::interpolate(g));
 }
 
 // OpenFOAM v2412 relaxedSnGrad::correction: relax*corr + (1 - relax)*old,
@@ -1731,6 +1710,28 @@ template <class T>
 SurfaceField<T> interpolateDefault(const VolField<T>& vf) {
     auto out = interpolate(vf);
     if (vf.context().skewCorrectedInterpolation()) addSkewCorrection(vf, out.values().data());
+    return out;
+}
+
+// harmonic: 1/(reverse-linear interpolate of 1/gamma), with OpenFOAM's
+// arithmetic (the reciprocals are taken of the boundary values too).
+surfaceScalarField interpolateHarmonic(const volScalarField& g) {
+    g.updateGhosts();
+    const FvView v = g.context().view();
+    surfaceScalarField out(g.context(), "harmonic(" + g.name() + ")");
+    const scalar* gi = g.internal().data();
+    const scalar* gb = g.boundary().data();
+    scalar* o = out.values().data();
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            if (f < v.m.nInternalFaces) {
+                const scalar lambda = 1 - v.m.weights[f];
+                const scalar iP = 1 / gi[v.m.owner[f]], iN = 1 / gi[v.m.neighbour[f]];
+                o[f] = 1 / (lambda * (iP - iN) + iN);
+            } else {
+                o[f] = 1 / (1 / gb[f - v.m.nInternalFaces]);
+            }
+        });
     return out;
 }
 

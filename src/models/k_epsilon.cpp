@@ -263,8 +263,10 @@ fv::fvScalarMatrix EddyViscosity::transportMatrix(fv::volScalarField& psi, const
     const fv::LaplacianScheme ls = schemes_.laplacian("laplacian(" + D.name() + "," + n + ")");
     if (procFaces && procD && procFaces->size() > 0) {
         // The face value w D_P + (1 - w) D_patch on the processor faces
-        // (rho: times the neighbour cell's density, its patch value).
-        fv::surfaceScalarField gf = fv::fvc::interpolate(D);
+        // (rho: times the neighbour cell's density, its patch value), or
+        // with Gauss harmonic 1/((1 - w)/D_P + w/D_patch).
+        const bool harmonic = ls.harmonic;
+        fv::surfaceScalarField gf = harmonic ? fv::fvc::interpolateHarmonic(D) : fv::fvc::interpolate(D);
         if (rho) const_cast<fv::volScalarField*>(rho)->updateGhosts();
         const FvMeshView mv = D.context().mesh().view();
         const label* pf = procFaces->data();
@@ -277,7 +279,8 @@ fv::fvScalarMatrix EddyViscosity::transportMatrix(fv::volScalarField& psi, const
                 const label fi = pf[k];
                 const scalar w = mv.weights[fi];
                 const scalar dn = rc ? rc[mv.neighbour[fi]] * pd[k] : pd[k];
-                v[fi] = w * dc[mv.owner[fi]] + (scalar(1) - w) * dn;
+                const scalar dp = dc[mv.owner[fi]];
+                v[fi] = harmonic ? 1 / ((scalar(1) - w) * (1 / dp) + w * (1 / dn)) : w * dp + (scalar(1) - w) * dn;
             });
         M -= fv::fvm::laplacian(gf, psi, ls, schemes_.grad("grad(" + n + ")"));
         return M;

@@ -6,7 +6,9 @@
 // pRef, a singleStepReactingMixture and its combustion models (EDM,
 // infinitelyFastChemistry), radiation (fvDOM, P1) before the energy
 // equation, and the optional hydrostatic initialisation of p_rgh. The
-// Lagrangian clouds must be inactive; a pyrolysis region (pyrolysis.hpp)
+// clouds fvModel of OpenFOAM 13/14 (water sprays) enters through
+// CompressibleSolver's foundation cloud (v1912 to v2606's reactingCloud1
+// must be inactive); a pyrolysis region (pyrolysis.hpp)
 // and a thermal surface film over it (surface_film.hpp, coupled through
 // filmPyrolysisRadiativeCoupledMixed) evolve before the gas.
 #pragma once
@@ -42,6 +44,9 @@ public:
     void correctCombustion() override;
     // == combustion->R(Yi).
     void addSpecieReactionRate(fv::fvScalarMatrix& eqn, label specie) override;
+    void updateSemiImplicitQdot() override;
+    // OpenFOAM 13/14 clouds fvModel (water sprays): SU(U).
+    void addMomentumSource(fv::fvVectorMatrix& UEqn) override { addFoundationCloudMomentum(UEqn); }
     // EEqn == Qdot.
     void addEnergySource(fv::fvScalarMatrix& E) override;
     // fireFoam's pEqn.H.

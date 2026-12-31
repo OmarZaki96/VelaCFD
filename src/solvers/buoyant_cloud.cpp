@@ -1,9 +1,9 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
-// OpenFOAM 13's clouds fvModel in a multicomponentFluid region of a
-// foamMultiRun case: the Lagrangian cloud evolves in clouds::correct (once
-// per time step) on the region's carrier fields. A coupled cloud's sources
+// OpenFOAM 13's clouds fvModel in a multicomponentFluid with p_rgh (a region
+// of a foamMultiRun case, or a single-region fire): the Lagrangian cloud evolves in clouds::correct (once
+// per time step) on the carrier fields. A coupled cloud's sources
 // (explicit schemes) enter the carrier's continuity, p_rgh, momentum,
 // species and energy equations.
 #include <memory>
@@ -23,7 +23,7 @@
 
 namespace vela::solvers {
 
-struct BuoyantSolver::RegionCloud {
+struct CompressibleSolver::FoundationCloud {
     MeshGeometry geometry;
     std::unique_ptr<lagrangian::TrackMesh> trackMesh;
     std::unique_ptr<lagrangian::KinematicCloud> cloud;
@@ -34,33 +34,37 @@ struct BuoyantSolver::RegionCloud {
     Array<scalar> rhoSrc;
 };
 
-void BuoyantSolver::setUpFoundationCloud() {
-    const std::string where = "region " + case_.region() + ": the clouds fvModel";
-    if (regionCloud_) return;
-    if (!foundationMulticomponent_) io::refuse("clouds", where + " outside a multicomponentFluid region");
-    const std::string props = case_.constantDir() + "/cloudProperties";
+void CompressibleSolver::setUpFoundationCloud(const std::string& name) {
+    const std::string where = (case_.region().empty() ? "" : "region " + case_.region() + ": ") + "the clouds fvModel";
+    if (foundationCloud_) return;
+    if (!hasSpecies()) io::refuse("clouds", where + " outside a multicomponentFluid solver");
+    const std::string props = case_.constantDir() + "/" + name + "Properties";
     if (!io::fileExists(props)) throw std::runtime_error(where + ": " + props + " not found");
     std::string type;
     {
         const io::Dictionary d = io::readDictionary(props, case_.parseOptions());
         type = d.getOrDefault<std::string>("type", "reactingMultiphaseCloud");
     }
-    if (type != "reactingCloud")
-        io::refuse("cloudType", where + ": cloud type " + type + " is not supported yet in a region (reactingCloud)");
-    auto rc = std::make_shared<RegionCloud>();
+    const bool spray = type == "sprayCloud";
+    if (type != "reactingCloud" && type != "reactingMultiphaseCloud" && !spray)
+        io::refuse("cloudType", where + ": cloud type " + type +
+                                    " is not supported yet here (reactingCloud, reactingMultiphaseCloud, sprayCloud)");
+    auto rc = std::make_shared<FoundationCloud>();
     rc->geometry = computeGeometry(*polyMesh_);
     rc->trackMesh = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, rc->geometry, nullptr, &case_.meshExtras());
     setAmiCrossing(*polyMesh_, *mesh_, *rc->trackMesh, false);
-    rc->cloud = std::make_unique<lagrangian::KinematicCloud>("cloud", case_, *rc->trackMesh, g_, log_, "", false,
-                                                             lagrangian::CloudKind::reacting, false);
+    rc->cloud = std::make_unique<lagrangian::KinematicCloud>(
+        name, case_, *rc->trackMesh, g_, log_, "", false,
+        type == "reactingMultiphaseCloud" ? lagrangian::CloudKind::reactingMultiphase : lagrangian::CloudKind::reacting,
+        spray);
     lagrangian::KinematicCloud& c = *rc->cloud;
     if (c.coupled() &&
         (c.semiImplicitU() || c.semiImplicitH() || c.semiImplicitRho() || c.semiImplicitYi()))
-        io::refuse("sourceTerms", where + ": semiImplicit cloud source terms in a region are not supported yet "
-                                          "(explicit)");
-    if (c.dispersion()) io::refuse("clouds", where + ": cloud dispersion models in a region are not supported yet");
-    if (c.reactingSettings().radiation)
-        io::refuse("clouds", where + ": cloud radiation in a region is not supported yet");
+        io::refuse("sourceTerms", where +
+                                      ": semiImplicit cloud source terms are not supported yet "
+                                      "(explicit)");
+    if (c.dispersion()) io::refuse("clouds", where + ": cloud dispersion models are not supported yet");
+    if (c.reactingSettings().radiation) io::refuse("clouds", where + ": cloud radiation is not supported yet");
     if (c.active() && !c.transient())
         io::refuse("clouds", where + ": steady-state cloud tracking is not supported yet");
     c.readRestart(case_.dataDir() + "/" + startTimeName_ + (case_.region().empty() ? "" : "/" + case_.region()));
@@ -82,21 +86,21 @@ void BuoyantSolver::setUpFoundationCloud() {
                        "cellPoint interpolation of U on a mesh with symmetry or wedge patches (point constraints) "
                        "is not supported yet");
     }
-    regionCloud_ = std::move(rc);
+    foundationCloud_ = std::move(rc);
 }
 
-lagrangian::KinematicCloud* BuoyantSolver::foundationCloud() {
-    return regionCloud_ ? regionCloud_->cloud.get() : nullptr;
+lagrangian::KinematicCloud* CompressibleSolver::foundationCloud() {
+    return foundationCloud_ ? foundationCloud_->cloud.get() : nullptr;
 }
 
-std::vector<const lagrangian::KinematicCloud*> BuoyantSolver::lagrangianClouds() const {
-    if (!regionCloud_) return {};
-    return {regionCloud_->cloud.get()};
+std::vector<const lagrangian::KinematicCloud*> CompressibleSolver::lagrangianClouds() const {
+    if (!foundationCloud_) return {};
+    return {foundationCloud_->cloud.get()};
 }
 
-void BuoyantSolver::evolveFoundationCloud() {
-    if (!regionCloud_) return;
-    RegionCloud& rc = *regionCloud_;
+void CompressibleSolver::evolveFoundationCloud() {
+    if (!foundationCloud_) return;
+    FoundationCloud& rc = *foundationCloud_;
     lagrangian::KinematicCloud& c = *rc.cloud;
     {
         std::vector<const Array<scalar>*> Y;
@@ -143,10 +147,12 @@ void BuoyantSolver::evolveFoundationCloud() {
     continuitySource_ = rc.rhoSrc.data();
 }
 
-bool BuoyantSolver::regionCloudCoupled() const { return regionCloud_ && regionCloud_->cloud->coupled(); }
+bool CompressibleSolver::foundationCloudCoupled() const {
+    return foundationCloud_ && foundationCloud_->cloud->coupled();
+}
 
-const scalar* BuoyantSolver::regionCloudRhoSource() const {
-    return regionCloudCoupled() && regionCloud_->rhoSrc.size() ? regionCloud_->rhoSrc.data() : nullptr;
+const scalar* CompressibleSolver::foundationCloudRhoSource() const {
+    return foundationCloudCoupled() && foundationCloud_->rhoSrc.size() ? foundationCloud_->rhoSrc.data() : nullptr;
 }
 
 struct BuoyantSolver::ParcelCloud {
@@ -204,21 +210,29 @@ void BuoyantSolver::addMomentumSource(fv::fvVectorMatrix& UEqn) {
         Vec3* S = UEqn.source().data();
         parallel_for(ctx_->nCells(), VELA_LAMBDA(label i) { S[i] = S[i] - (Vec3{} - su[i] / dt); });
     }
+    addFoundationCloudMomentum(UEqn);
+}
+
+void BuoyantSolver::addSpecieReactionRate(fv::fvScalarMatrix& eqn, label specie) {
+    addFoundationCloudSpecie(eqn, specie);
+}
+
+void CompressibleSolver::addFoundationCloudMomentum(fv::fvVectorMatrix& UEqn) {
     // == fvModels.source(rho, U): MomentumCloud::SU(U), explicit:
     // source += UTrans/dt.
-    if (!regionCloudCoupled()) return;
-    const lagrangian::KinematicCloud& c = *regionCloud_->cloud;
+    if (!foundationCloudCoupled()) return;
+    const lagrangian::KinematicCloud& c = *foundationCloud_->cloud;
     const scalar dt = static_cast<scalar>(time_->deltaT());
     const Vec3* ut = c.UTrans().data();
     Vec3* S = UEqn.source().data();
     parallel_for(ctx_->nCells(), VELA_LAMBDA(label i) { S[i] = S[i] - (Vec3{} - ut[i] / dt); });
 }
 
-void BuoyantSolver::addSpecieReactionRate(fv::fvScalarMatrix& eqn, label specie) {
+void CompressibleSolver::addFoundationCloudSpecie(fv::fvScalarMatrix& eqn, label specie) {
     // == fvModels.source(rho, Yi): ReactingCloud::SYi(i, Yi), explicit:
     // source += rhoTrans_i/dt.
-    if (!regionCloudCoupled()) return;
-    const lagrangian::KinematicCloud& c = *regionCloud_->cloud;
+    if (!foundationCloudCoupled()) return;
+    const lagrangian::KinematicCloud& c = *foundationCloud_->cloud;
     const label nc = ctx_->nCells();
     const scalar dt = static_cast<scalar>(time_->deltaT());
     const scalar* rt = c.rhoTrans().data() + static_cast<std::size_t>(specie) * nc;
@@ -226,10 +240,10 @@ void BuoyantSolver::addSpecieReactionRate(fv::fvScalarMatrix& eqn, label specie)
     parallel_for(nc, VELA_LAMBDA(label i) { S[i] -= -rt[i] / dt; });
 }
 
-void BuoyantSolver::addCloudEnergySource(fv::fvScalarMatrix& E) {
+void CompressibleSolver::addFoundationCloudEnergy(fv::fvScalarMatrix& E) {
     // == rho*(U & g) + fvModels.source(rho, he): the field is moved into the
     // cloud's Sh(he) matrix (explicit: source -hsTrans/dt), then subtracted.
-    const lagrangian::KinematicCloud& c = *regionCloud_->cloud;
+    const lagrangian::KinematicCloud& c = *foundationCloud_->cloud;
     const FvMeshView m = ctx_->mesh().view();
     const scalar dt = static_cast<scalar>(time_->deltaT());
     const scalar* hs = c.hsTrans().data();
@@ -245,8 +259,8 @@ void BuoyantSolver::addCloudEnergySource(fv::fvScalarMatrix& E) {
         });
 }
 
-void BuoyantSolver::writeFoundationCloud(const std::string& regionTimeDir) const {
-    if (regionCloud_) regionCloud_->cloud->write(regionTimeDir, case_.control().writePrecision);
+void CompressibleSolver::writeFoundationCloud(const std::string& regionTimeDir) const {
+    if (foundationCloud_) foundationCloud_->cloud->write(regionTimeDir, case_.control().writePrecision);
 }
 
 }  // namespace vela::solvers

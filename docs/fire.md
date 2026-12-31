@@ -223,10 +223,21 @@ supported: every coupled panel-side condition of v1912 requires the gas
 temperature on the patch to be of its own type, so a gas temperature of
 that type cannot be coupled to a solved panel.
 
+## Water sprays
+
+An OpenFOAM 13 or 14 fire (`multicomponentFluid` with `p_rgh`, `hePsiThermo`
+and a single-step combustion model) may carry a particle cloud: the `clouds`
+model of `constant/fvModels` with one `reactingCloud` or `sprayCloud`. The
+droplets move once per time step on the gas of the step before; their mass,
+momentum, vapour and heat enter the gas equations (`explicit` source schemes).
+Cloud dispersion, cloud radiation, `semiImplicit` sources, more than one cloud
+and local time stepping are refused. Other solvers without a cloud of their
+own stop at a `clouds` model instead of running without it.
+
 ## Not yet supported
 
-Refused with an `unsupported [...]` error: active Lagrangian clouds
-(`reactingCloud1Properties`), a surface film with the gas frozen
+Refused with an `unsupported [...]` error: active Lagrangian clouds of v1912
+to v2606 cases (`reactingCloud1Properties`), a surface film with the gas frozen
 (`solvePrimaryRegion false`), other ODE solvers than `seulex` (with `useChemistrySolvers true`), solid
 reactions with several left-hand-side species (with `useChemistrySolvers
 true`), more than one pyrolysis zone, `sensibleInternalEnergy`, other combustion models,
