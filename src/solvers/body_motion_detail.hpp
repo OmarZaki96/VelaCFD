@@ -309,11 +309,26 @@ struct BodyPoints {
     std::vector<Vec3> points;  // current
     std::vector<label> patchIds;
     struct PatchCondition {
-        bool symmetry = false;  // else fixedValue
+        bool symmetry = false;  // else fixedValue (or exprValue)
         Vec3 n{};               // symmetryPlane: mean unit face normal
         std::vector<label> pts;
+        // exprValue: the patch, its expression, and its last values (the
+        // start state: the values read).
+        bool expr = false;
+        label patch = -1;
+        std::string valueExpr;
+        std::vector<std::string> variables;
+        mutable std::vector<Vec3> values;
     };
     std::vector<PatchCondition> conditions;  // patch order
+    // exprValue patches: the mesh, the time of the step being solved, and
+    // whether constrain() evaluates the expressions (false at the start
+    // state: the values read); lastPoints are the mesh points before the
+    // current move (pts()).
+    const PolyMesh* polyMesh = nullptr;
+    double time = 0;
+    bool evaluateExpr = false;
+    mutable std::vector<Vec3> lastPoints;
     std::vector<label> cornerPts;
     std::vector<Tensor> cornerT;
     // Decomposed runs: the processor-shared points (their displacement is
@@ -332,9 +347,11 @@ struct BodyPoints {
     // With symmetryPlane patches: the pointDisplacement conditions after the
     // body motion, as OpenFOAM v1912's constrainDisplacement (each patch in
     // order: fixedValue sets its value, symmetryPlane takes the mean of the
-    // displacement and its mirror image; then points on the edges of
-    // constraint patches get their combined constraint).
+    // displacement and its mirror image, exprValue puts its previous values
+    // and then its expression; then points on the edges of constraint
+    // patches get their combined constraint).
     void constrain(std::vector<Vec3>& points) const;
+    void evaluateExpression(const PatchCondition& pc, std::vector<Vec3>& points) const;
     std::size_t nMoving() const;
 };
 

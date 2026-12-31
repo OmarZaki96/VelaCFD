@@ -42,6 +42,7 @@ public:
     std::vector<Vec3> newPoints(double deltaT, double deltaT0, const Vec3& fluidForce, const Vec3& fluidMoment,
                                 bool firstIter) override;
     io::FieldData writeData() const override;
+    void setTime(double t) override;
     // Writes <timeDir>/uniform/sixDoFRigidBodyMotionState.
     void writeState(const std::string& timeDir, const std::string& location) const override;
     std::string description() const override;
