@@ -1544,7 +1544,7 @@ struct RefSurface {
 // 8), new entries at the head of their bucket, doubled once size/capacity
 // exceeds 0.8 (rehashing walks the old buckets head first). `foundation`:
 // OpenFOAM 13's canonical size (any power of two, no minimum of 8).
-std::vector<label> labelHashSetOrder(const std::vector<label>& inserted, label requested, bool foundation = false) {
+std::vector<label> labelHashSetOrder(const std::vector<label>& inserted, label requested, bool foundation = io::foundationDialect()) {
     auto canonical = [foundation](label n) -> std::size_t {
         if (n < 1) return 0;
         std::size_t c = foundation ? 1 : 8;
@@ -16116,7 +16116,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             }
                         }
                         const auto recv = snappy_par::swapPatchData(mesh, send);
-                        std::vector<char> restoreV;
+                        // (the neighbour's flags per saved face, combined in
+                        // saved-face order as OpenFOAM does: the order the
+                        // points enter the hash set decides the order they
+                        // are restored in)
+                        std::vector<std::vector<char> > nbrRestore(savedFaceLabels.size());
                         for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
                             if (snappy_par::patchNeighbour(mesh, pi) < 0) continue;
                             const Patch& pt = mesh.patches[pi];
@@ -16129,18 +16133,25 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 if (si >= 0) {
                                     const auto& sf = savedFaces[static_cast<std::size_t>(si)];
                                     if (sf.size() != nv) fatal("-parallel: saved processor faces of different sizes");
-                                    for (std::size_t fp = 0; fp < nv; ++fp) {
-                                        if (r[at + (nv - fp) % nv] == 0.0) continue;
-                                        const label q = sf[fp];
-                                        if (q >= 0)
-                                            fatal("-parallel: the neighbour restores a vertex not removed here");
-                                        if (!inSet[static_cast<std::size_t>(-q - 1)]) {
-                                            inSet[static_cast<std::size_t>(-q - 1)] = 1;
-                                            ins.push_back(-q - 1);
-                                        }
-                                    }
+                                    auto& nr = nbrRestore[static_cast<std::size_t>(si)];
+                                    nr.assign(nv, 0);
+                                    for (std::size_t fp = 0; fp < nv; ++fp)
+                                        nr[fp] = r[at + (nv - fp) % nv] != 0.0 ? 1 : 0;
                                 }
                                 at += nv;
+                            }
+                        }
+                        for (std::size_t si = 0; si < savedFaceLabels.size(); ++si) {
+                            const auto& nr = nbrRestore[si];
+                            const auto& sf = savedFaces[si];
+                            for (std::size_t fp = 0; fp < nr.size(); ++fp) {
+                                if (!nr[fp]) continue;
+                                const label q = sf[fp];
+                                if (q >= 0) fatal("-parallel: the neighbour restores a vertex not removed here");
+                                if (!inSet[static_cast<std::size_t>(-q - 1)]) {
+                                    inSet[static_cast<std::size_t>(-q - 1)] = 1;
+                                    ins.push_back(-q - 1);
+                                }
                             }
                         }
                     }
