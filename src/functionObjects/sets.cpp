@@ -626,7 +626,11 @@ Sets::Sets(Host& host, std::string name, const io::Dictionary& dict) : FunctionO
     std::sort(fields_.begin(), fields_.end());
     fields_.erase(std::unique(fields_.begin(), fields_.end()), fields_.end());
     const std::string format = dict.get<std::string>("setFormat");
-    const std::string interp = dict.getOrDefault<std::string>("interpolationScheme", "cell");
+    // (sampledSets: interpolationScheme required before v2206, cellPoint by default since)
+    const bool interpRequired = !io::foundationDialect() && !io::esiSince(2206);
+    const std::string interp = interpRequired ? dict.get<std::string>("interpolationScheme")
+                                              : dict.getOrDefault<std::string>("interpolationScheme",
+                                                                               io::esiSince(2206) ? "cellPoint" : "cell");
     if (format == "vtk") {
         vtk_ = true;
     } else if (format == "csv" && !io::foundationDialect()) {
@@ -637,7 +641,8 @@ Sets::Sets(Host& host, std::string name, const io::Dictionary& dict) : FunctionO
                                                             "not written");
         disabled_ = true;
     }
-    if (!vtk_ && io::v2412Dialect() && !io::foundationDialect()) {
+    // (coordSetWriter formatOptions, since v2206)
+    if (!vtk_ && io::esiSince(2206)) {
         const io::Dictionary* fo = dict.findDict("formatOptions");
         const io::Dictionary* raw = fo ? fo->findDict("raw") : nullptr;
         if (raw && raw->found("buffer") && !raw->get<bool>("buffer"))
@@ -941,7 +946,7 @@ void Sets::buildSets() {
     // OpenFOAM v1912 (sampledSets::read) lists the sets once, and writes
     // nothing per sample.
     // v2412 (sampledSets::read): "Sampled set:" with each set's writer.
-    if (!sets_.empty() && io::v2412Dialect() && !io::foundationDialect()) {
+    if (!sets_.empty() && io::esiSince(2206)) {  // (since v2206)
         host.log() << "Sampled set:\n";
         for (const auto& s : sets_) host.log() << "    " << s.name << " -> " << (vtk_ ? "vtk" : "raw") << "\n";
         host.log() << "\n";
@@ -1687,7 +1692,7 @@ Surfaces::Format Surfaces::readFormat(const io::Dictionary& d, const std::string
             if (fo)
                 if (const io::Dictionary* x = fo->findDict(sub)) opts.merge(*x, io::Dictionary::MergeMode::Overwrite);
     };
-    if (io::v2412Dialect()) mergeLevel("default");
+    if (io::esiSince(2212)) mergeLevel("default");  // (fileFormats::getFormatOptions, since v2212)
     mergeLevel(format);
     for (const io::Entry* y : opts.entries()) y->markUsed();
     Format f;
@@ -1700,7 +1705,7 @@ Surfaces::Format Surfaces::readFormat(const io::Dictionary& d, const std::string
                                            "points on processor boundaries repeated");
         }
     };
-    if (io::v2412Dialect()) {
+    if (io::esiSince(2206)) {  // (surfaceWriter scale/transform, since v2206)
         opts.readIfPresent("scale", f.scale);
         if (const io::Dictionary* t = opts.findDict("transform")) {
             Vec3 e1, e2, e3;
@@ -1721,7 +1726,7 @@ Surfaces::Format Surfaces::readFormat(const io::Dictionary& d, const std::string
     }
     // (v2412 also selects its vtk writer as "vtp", which reads its
     // formatOptions from the vtp sub-dictionary.)
-    if (format == "vtk" || (format == "vtp" && !io::foundationDialect() && io::esiVersion() >= 2412)) {
+    if (format == "vtk" || (format == "vtp" && io::esiSince(2006))) {
         f.kind = Format::Vtk;
         const std::string fmt = opts.getOrDefault<std::string>("format", "binary");
         if (fmt != "ascii" && fmt != "binary")
@@ -1744,7 +1749,7 @@ Surfaces::Format Surfaces::readFormat(const io::Dictionary& d, const std::string
         // (<surface>/<surface>.case, data/<index>/geometry and fields).
         f.kind = Format::Ensight;
         // v2412's writer is binary by default (v1912: ascii).
-        const std::string fmt = opts.getOrDefault<std::string>("format", io::v2412Dialect() ? "binary" : "ascii");
+        const std::string fmt = opts.getOrDefault<std::string>("format", io::esiSince(2312) ? "binary" : "ascii");  // (since v2312)
         if (fmt != "ascii" && fmt != "binary") {
             throw std::runtime_error(where + ": ensight format " + fmt + " (ascii or binary)");
         }
@@ -2035,7 +2040,7 @@ void Surfaces::build() {
             Vec3 normal = pn.get<Vec3>("normal");
             normal = normal / mag(normal);
             Vec3 point = pn.get<Vec3>("point");
-            if (io::v2412Dialect()) {
+            if (io::esiSince(2206)) {  // (sampledCuttingPlane::definePlane, since v2206)
                 // v2412 sampledCuttingPlane::definePlane: the plane is given
                 // in a cartesian `coordinateSystem` (or `transform`).
                 const io::Dictionary* cs = d.findDict("coordinateSystem");
@@ -2056,7 +2061,7 @@ void Surfaces::build() {
             Surface s;
             s.name = e->keyword();
             s.onCells = true;
-            if (type == "cuttingPlane" && io::v2412Dialect()) {
+            if (type == "cuttingPlane" && io::esiSince(2012)) {  // (isoSurfaceParams, since v2012)
                 // v2412 sampledCuttingPlane: isoMethod (or isoAlgorithm)
                 // topo by default, regularise diagcell.
                 std::string method = "topo";
@@ -2076,8 +2081,8 @@ void Surfaces::build() {
             if (type == "cuttingPlane") {
                 // v1912 sampledCuttingPlane: isoSurface (point algorithm) of
                 // the signed distance, regularised by default.
-                if (io::v2412Dialect()) {
-                    // OpenFOAM v2412 cuts with isoMethod topo by default (one
+                if (io::esiSince(2012)) {
+                    // OpenFOAM v2412 (since v2012) cuts with isoMethod topo by default (one
                     // polygon per cell, merged points).
                     const std::string method = d.getOrDefault<std::string>("isoMethod", "topo");
                     if (method != "point") {
@@ -2268,7 +2273,7 @@ void Surfaces::build() {
             // v2412 renamed it meshedSurface (sampledMeshedSurface) and
             // added maxDistance/defaultValue and boundary patches.
             if (d.found("patches")) io::refuse("functionObjects", d.path() + "/patches: " + type + " patches");
-            if (!io::v2412Dialect())
+            if (!io::esiSince(2012))  // (sampledMeshedSurface, since v2012)
                 for (const char* k : {"maxDistance", "defaultValue"})
                     if (d.found(k)) io::refuse("functionObjects", d.path() + "/" + k + ": " + type + " " + k);
             d.findEntry("keepIds");  // face ids kept or not: the sampled values are the same
@@ -2349,7 +2354,7 @@ void Surfaces::build() {
             surfaces_.push_back(std::move(s));
             continue;
         }
-        if ((type == "isoSurface" || type == "isoSurfaceTopo") && io::v2412Dialect()) {
+        if ((type == "isoSurface" || type == "isoSurfaceTopo") && io::esiSince(2012)) {
             std::string method = type == "isoSurfaceTopo" ? "topo" : "default";
             for (const char* k : {"isoMethod", "isoAlgorithm"})
                 if (type == "isoSurface" && d.found(k)) method = d.get<std::string>(k);
@@ -3258,7 +3263,7 @@ void Surfaces::buildDistanceSurface(const std::string& name, const io::Dictionar
     }
     // v2412: isoMethod (isoAlgorithm) topo by default.
     bool topo = false;
-    if (io::v2412Dialect() && !d.found("cell")) {
+    if (io::esiSince(2012) && !d.found("cell")) {
         std::string m = "topo";
         for (const char* k : {"isoMethod", "isoAlgorithm"})
             if (d.found(k)) m = d.get<std::string>(k);
@@ -3277,7 +3282,7 @@ void Surfaces::buildDistanceSurface(const std::string& name, const io::Dictionar
     } else if (d.findEntry("cell")) {
         algo = d.get<bool>("cell") ? "cell" : "point";
     }
-    if (io::v2412Dialect() && !d.found("isoAlgorithm") && !d.found("cell")) {
+    if (io::esiSince(2012) && !d.found("isoAlgorithm") && !d.found("cell")) {
         const std::string m = d.getOrDefault<std::string>("isoMethod", "topo");
         if (m != "cell")
             io::notices().approximated(d, "isoMethod",

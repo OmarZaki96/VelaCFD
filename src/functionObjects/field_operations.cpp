@@ -710,7 +710,8 @@ void FieldOperation::execute() {
         case Kind::Lambda2: {
             const fv::volVectorField& U = host_.U();
             const auto G = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
-            const bool v2412 = io::v2412Dialect() && !io::foundationDialect();
+            // (Lambda2::calc: the sign of the second eigenvalue flipped in v2312)
+            const bool v2412 = io::esiSince(2312);
             lambda2(G.internal().size(), G.internal().data(), v2412, results_[0].s->internal().data());
             lambda2(G.boundary().size(), G.boundary().data(), v2412, results_[0].s->boundary().data());
             break;
@@ -1393,10 +1394,10 @@ void VolFieldValue::writeRegionFields() const {
 
 void VolFieldValue::write() {
     if (writeFields_) writeRegionFields();
-    // v1912 and OpenFOAM 13 write nothing for operation none; v2412 writes
-    // the header and a row of times without values.
+    // v1912 and OpenFOAM 13 write nothing for operation none; v2006 and
+    // later write the header and a row of times without values.
     const bool none = operation_ == "none";
-    if (none && (!io::v2412Dialect() || io::foundationDialect())) return;
+    if (none && !io::esiSince(2006)) return;
     // The Foundation's writeFile makes the file at the first write, in that
     // time's directory; a write that finds none of the fields (say, at the
     // start time, before the solver makes them) writes nothing.

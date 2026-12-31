@@ -1528,8 +1528,8 @@ void FieldExtents::write() {
 Histogram::Histogram(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     field_ = dict.get<std::string>("field");
-    if (io::v2412Dialect()) {
-        // v2412: histogram models, one histogram.dat table.
+    if (io::esiSince(2212)) {
+        // Since v2212: histogram models (histogramModel), one histogram.dat table.
         model_ = dict.get<std::string>("model");
         if (model_ == "equalBinWidth") {
             nBins_ = static_cast<int>(dict.get<double>("nBins"));  // read as a scalar, kept as a label

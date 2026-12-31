@@ -770,7 +770,8 @@ void Probes::writeEsiHeader(const std::string& f, std::ostream& os) {
     if (headerWritten_[f]) return;
     const int P = host_.caseRef().control().writePrecision;
     const int w = P + 7;
-    const bool esiLeft = io::v2412Dialect();
+    // (probes::writeHeader: left-aligned columns and "# Time" since v2312)
+    const bool esiLeft = io::esiSince(2312);
     const std::size_t n = points_.size();
     // Locations at writePrecision as OpenFOAM, but with no more digits
     // than single precision holds (0.52 would print as 0.51999998).
@@ -895,8 +896,10 @@ void Probes::write() {
         const int mode = rowMode(f, vals);
         // v2412 opens every probe file under the start time; v1912 opens a
         // field created after the first write under the time it appears.
-        const bool esiLeft = io::v2412Dialect();
-        DatFile& file = this->file(f, "", laterFields_.count(f) && !esiLeft ? host_.timeName() : std::string());
+        // (probes::createProbeFiles, since v2206; left-aligned values since v2312)
+        const bool startFiles = io::esiSince(2206);
+        const bool esiLeft = io::esiSince(2312);
+        DatFile& file = this->file(f, "", laterFields_.count(f) && !startFiles ? host_.timeName() : std::string());
         std::ostream& os = file.os();
         if (!parallel::master()) continue;
         if (io::foundationDialect()) {
@@ -1385,7 +1388,7 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
             foundationWeights_ = dict.get<std::vector<std::string>>("weightFields");
         else
             foundationWeights_ = {dict.get<std::string>("weightField")};
-    } else if (operation_.rfind("weighted", 0) == 0 && io::v2412Dialect() && dict.found("weightFields")) {
+    } else if (operation_.rfind("weighted", 0) == 0 && io::esiSince(2012) && dict.found("weightFields")) {
         // v2412 (since v2012): weightFields, the product of the scalar
         // fields and at most one vector field ("none" entries dropped),
         // in place of weightField.
@@ -1483,8 +1486,8 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
                                        "(interpolate true is not implemented)");
         }
         std::string method = "point";
-        if (io::v2412Dialect()) {
-            // v2412: isoMethod (isoAlgorithm) topo by default.
+        if (io::esiSince(2012)) {
+            // Since v2012 (isoSurfaceParams): isoMethod (isoAlgorithm) topo by default.
             method = "topo";
             for (const char* k : {"isoMethod", "isoAlgorithm"})
                 if (sd.found(k)) method = sd.get<std::string>(k);
@@ -2109,9 +2112,9 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
     // there too.
     dict.findEntry("resetOnStartUp");
     dict.findEntry("resetOnOutput");
-    // v2412: useNamePrefix puts "<name>:" before the mean field names.
+    // v2412: useNamePrefix (since v2112) puts "<name>:" before the mean field names.
     const bool v2412 = io::v2412Dialect();
-    const bool usePrefix = v2412 && dict.getOrDefault<bool>("useNamePrefix", false);
+    const bool usePrefix = io::esiSince(2112) && dict.getOrDefault<bool>("useNamePrefix", false);
     for (const io::Entry* e : fields.entries()) {
         if (!e->isDict()) continue;
         const io::Dictionary& d = e->dict();
@@ -2155,9 +2158,10 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
             }
         } else if (d.found("window")) {
             const std::string where = "functions/" + name_ + "/fields/" + it.field;
-            if (!v2412)
+            // (fieldAverageItem reads window/windowType so since v2006)
+            if (!io::esiSince(2006))
                 io::refuse("fieldAverageWindow",
-                           where + ": windowed averages are implemented in the OpenFOAM v2412 form");
+                           where + ": windowed averages are implemented in the OpenFOAM v2006-v2412 form");
             it.window = d.get<double>("window");
             if (it.window > 0) {
                 const std::string wt = d.get<std::string>("windowType");
@@ -2474,7 +2478,7 @@ void FieldAverage::execute() {
             } else {
                 // v1912: past the period end; v2412: by half a step.
                 const double end = restartPeriod_ * static_cast<double>(periodIndex_) +
-                                   (io::v2412Dialect() ? 0.5 * dt : 0.0);
+                                   (io::esiSince(2006) ? 0.5 * dt : 0.0);
                 if (t > end) {
                     doRestart = true;
                     ++periodIndex_;
@@ -2793,9 +2797,9 @@ void FieldAverage::restartAverages() {
 
 VelocityGradientField::VelocityGradientField(Host& host, std::string name, const io::Dictionary& dict, bool Q)
     : FunctionObject(host, std::move(name), dict), Q_(Q) {
-    // Q: v1912 names the velocity `U`, v2412 (a fieldExpression there)
-    // `field`.
-    UName_ = dict.getOrDefault<std::string>(Q && !io::v2412Dialect() ? "U" : "field", host.U().name());
+    // Q is a fieldExpression in every OpenFOAM (v1912 included): the
+    // velocity is `field`, default U.
+    UName_ = dict.getOrDefault<std::string>("field", host.U().name());
     if (!Q && dict.found("U")) UName_ = dict.get<std::string>("U");
     resultName_ = dict.getOrDefault<std::string>("result", Q ? "Q" : "vorticity");
     if (UName_ != host.U().name()) {

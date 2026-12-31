@@ -198,12 +198,11 @@ WallFunctionObject::WallFunctionObject(Host& host, std::string name, const io::D
     makeFields();
     if (kind_ == Kind::yPlus) {
         host.log() << "yPlus " << name_ << ":\n    processing all wall patches\n\n";
-        if (io::v2412Dialect()) {
-            // v2412 yPlus: writeFields (default true) and useWallFunction.
-            writeFields_ = dict.getOrDefault<bool>("writeFields", true);
-            if (!dict.getOrDefault<bool>("useWallFunction", true))
-                io::refuse("functionObjects", "yPlus " + name_ + ": useWallFunction false is not implemented");
-        }
+        // v2412 yPlus: writeFields (default true, since v2306) and
+        // useWallFunction (since v2112).
+        if (io::esiSince(2306)) writeFields_ = dict.getOrDefault<bool>("writeFields", true);
+        if (io::esiSince(2112) && !dict.getOrDefault<bool>("useWallFunction", true))
+            io::refuse("functionObjects", "yPlus " + name_ + ": useWallFunction false is not implemented");
     } else if (kind_ == Kind::wallHeatFlux) {
         host.log() << "wallHeatFlux " << name_ << ":\n";
         if (io::v2412Dialect()) {

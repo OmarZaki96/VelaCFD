@@ -429,7 +429,8 @@ void FunctionObject::selectVolFields(const std::vector<std::string>& selection, 
 }
 
 std::string FunctionObject::scopedName(const std::string& n) const {
-    if (io::v2412Dialect() && !dict_.getOrDefault<bool>("useNamePrefix", false)) return n;
+    // (functionObject::scopedName: useNamePrefix, default false, since v2112)
+    if (io::esiSince(2112) && !dict_.getOrDefault<bool>("useNamePrefix", false)) return n;
     return name_ + ":" + n;
 }
 
