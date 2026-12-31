@@ -75,9 +75,16 @@ private:
     struct CyclicLink {
         int neighbour = 0, tag = 0;
         std::vector<label> sendPoints, receivePoints;  // reversed / natural patch point order
+        bool rotated = false;
+        Tensor forwardT{};  // turns received vectors into this side's frame
+    };
+    struct CyclicPairList {
+        std::vector<std::pair<label, label>> pairs;
+        bool rotated = false;
+        Tensor forwardT{}, reverseT{};
     };
     bool separatedRuntime_ = false;
-    std::vector<std::vector<std::pair<label, label>>> cyclicPairs_;  // per cyclic patch, kept on this processor
+    std::vector<CyclicPairList> cyclicPairs_;  // per cyclic patch kept on this processor
     std::vector<CyclicLink> cyclicLinks_;                           // processorCyclic patches, patch order
     std::vector<label> normPoints_;                                 // boundary points and their normalisation
     std::vector<double> norm_;

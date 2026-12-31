@@ -184,8 +184,12 @@ each point's cyclic images, whether the cyclic stays on one processor or
 is split between two (`processorCyclic`, every patch point), and from
 v2012 scales the boundary points by the inverse of the interpolation of
 one, as `volPointInterpolation` does (`syncUntransformedData`,
-`addSeparated`, the normalisation, `pushUntransformedData`). Rotational
-cyclics in decomposed runs are refused with cellPoint interpolation. The cloud summary and the
+`addSeparated`, the normalisation, `pushUntransformedData`). On rotational
+cyclics the images of vectors are turned by the cyclic's transform; a
+`processorCyclic` patch takes it, as `processorCyclicPolyPatch` does, from
+its refer patch's rotation axis and centre and the face furthest from the
+axis on each side of the split. A processorCyclic that rotates without the
+`rotational` transform keyword is refused. The cloud summary and the
 spray penetration are those of the whole cloud. `facePostProcessing`
 surfaces are merged on the master as v1912 does: the points processors
 share become one, kept by the lowest-numbered processor, and the faces

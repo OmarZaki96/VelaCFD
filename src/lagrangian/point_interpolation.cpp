@@ -252,14 +252,42 @@ PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry&
             io::refuse("parallel", "cellPoint interpolation in a cloud across cyclic patches of a decomposed "
                                    "OpenFOAM 13/14 case is not supported yet (use cell interpolation, or run it on one "
                                    "processor)");
-        bool rotated = false;
-        for (const auto& cp : allCycPairs) rotated = rotated || (cp.rotated && !cp.pairs.empty());
-        if (parallel::rotationalProcessorCyclics(pps, geometry) || parallel::any(rotated))
-            io::refuse("parallel", "cellPoint interpolation in a cloud across rotational cyclic patches of a "
-                                   "decomposed case is not supported yet (use cell interpolation, or run it on one "
-                                   "processor)");
         for (const auto& cp : allCycPairs)
-            if (!cp.pairs.empty()) cyclicPairs_.push_back(cp.pairs);
+            if (!cp.pairs.empty()) cyclicPairs_.push_back({cp.pairs, cp.rotated, cp.forwardT, cp.reverseT});
+        // processorCyclic transforms (processorCyclicPolyPatch::calcGeometry:
+        // the refer patch's cyclicPolyPatch::calcTransforms with this
+        // patch's face centres as half 0 and the neighbour's as half 1).
+        // A rotation without the rotational keyword is refused.
+        std::vector<std::vector<Vec3>> nbrCentres(pps.size());
+        std::vector<Vec3> nbrNormal0(pps.size(), Vec3{0, 0, 0}), ownNormal0(pps.size(), Vec3{0, 0, 0});
+        {
+            std::vector<std::vector<Vec3>> ownCentres(pps.size());
+            parallel::Exchange ex;
+            for (sz i = 0; i < pps.size(); ++i) {
+                const parallel::ProcessorPatch& pp = pps[i];
+                if (pp.tag == 0) continue;
+                for (label f = pp.start; f < pp.start + pp.size; ++f)
+                    ownCentres[i].push_back(geometry.faceCentres[static_cast<sz>(f)]);
+                if (pp.size > 0) {
+                    const Vec3 S = geometry.faceAreas[static_cast<sz>(pp.start)];
+                    ownNormal0[i] = S / mag(S);
+                }
+                ownCentres[i].push_back(ownNormal0[i]);
+                nbrCentres[i].resize(ownCentres[i].size());
+                ex.receive(pp.neighbProcNo, 7950 + pp.tag, nbrCentres[i].data(), nbrCentres[i].size() * sizeof(Vec3));
+            }
+            for (sz i = 0; i < pps.size(); ++i)
+                if (pps[i].tag != 0)
+                    ex.send(pps[i].neighbProcNo, 7950 + pps[i].tag, ownCentres[i].data(),
+                            ownCentres[i].size() * sizeof(Vec3));
+            ex.waitAll();
+            for (sz i = 0; i < pps.size(); ++i)
+                if (pps[i].tag != 0) {
+                    nbrNormal0[i] = nbrCentres[i].back();
+                    nbrCentres[i].pop_back();
+                }
+        }
+        bool unsupportedRotation = false;
         // processorCyclicPointPatchField: the neighbour sends its patch
         // points in the order of its reversed faces (reverseMeshPoints),
         // which is this side's patch point order; all points are added.
@@ -284,8 +312,52 @@ PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry&
                     }
                 }
             }
+            const PatchCoupling& c = mesh.patches[static_cast<sz>(pp.referPatch)].coupling;
+            const sz i = static_cast<sz>(&pp - pps.data());
+            if (c.transform == "rotational" && pp.size > 0) {
+                const Vec3 axis = c.rotationAxis / mag(c.rotationAxis);
+                auto maxRadius = [&](const std::vector<Vec3>& ctrs) {
+                    Vec3 best{0, 0, 0};
+                    scalar bestR = -1;
+                    for (const Vec3& x : ctrs) {
+                        const Vec3 n = cross(x - c.rotationCentre, axis);
+                        if (magSqr(n) > bestR) {
+                            bestR = magSqr(n);
+                            best = n;
+                        }
+                    }
+                    return best;
+                };
+                std::vector<Vec3> own;
+                for (label f = pp.start; f < pp.start + pp.size; ++f)
+                    own.push_back(geometry.faceCentres[static_cast<sz>(f)]);
+                Vec3 n0 = maxRadius(own), n1 = -maxRadius(nbrCentres[i]);
+                n0 = n0 / mag(n0);
+                n1 = n1 / mag(n1);
+                const Vec3 m1 = -n1, b0 = cross(n0, axis), b1 = cross(m1, axis);
+                // E0 = (axis, n0 ^ axis, n0), E1 = (axis, -n1 ^ axis, -n1) as rows;
+                // revT = E1^T & E0, forwardT = revT^T.
+                const Tensor e0{axis.x, axis.y, axis.z, b0.x, b0.y, b0.z, n0.x, n0.y, n0.z};
+                const Tensor e1{axis.x, axis.y, axis.z, b1.x, b1.y, b1.z, m1.x, m1.y, m1.z};
+                const Tensor t1 = transpose(e1);
+                Tensor revT{};
+                for (int a = 0; a < 3; ++a)
+                    for (int b = 0; b < 3; ++b) {
+                        scalar s = 0;
+                        for (int k = 0; k < 3; ++k) s += t1[3 * a + k] * e0[3 * k + b];
+                        revT[3 * a + b] = s;
+                    }
+                l.rotated = true;
+                l.forwardT = transpose(revT);
+            } else if (pp.size > 0 && mag(ownNormal0[i] + nbrNormal0[i]) > scalar(1e-6)) {
+                unsupportedRotation = true;
+            }
             cyclicLinks_.push_back(std::move(l));
         }
+        if (parallel::any(unsupportedRotation))
+            io::refuse("parallel", "cellPoint interpolation in a cloud across a processorCyclic patch that rotates "
+                                   "without the rotational transform keyword is not supported yet (use cell "
+                                   "interpolation, or run it on one processor)");
         addSeparated(sums, 1);
         shared_->first(sums, 1);
     }
@@ -686,24 +758,45 @@ void PointInterpolation::addSeparated(std::vector<double>& v, int nComp) const {
     }
     for (sz i = 0; i < cyclicLinks_.size(); ++i)
         ex.send(cyclicLinks_[i].neighbour, cyclicLinks_[i].tag, send[i].data(), send[i].size() * sizeof(double));
-    for (const auto& pairs : cyclicPairs_) {
+    auto turn = [nc](const Tensor& R, double* x) {
+        if (nc != 3) return;
+        const double v0 = x[0], v1 = x[1], v2 = x[2];
+        x[0] = static_cast<double>(R.xx * v0 + R.xy * v1 + R.xz * v2);
+        x[1] = static_cast<double>(R.yx * v0 + R.yy * v1 + R.yz * v2);
+        x[2] = static_cast<double>(R.zx * v0 + R.zy * v1 + R.zz * v2);
+    };
+    for (const CyclicPairList& cl : cyclicPairs_) {
+        const auto& pairs = cl.pairs;
         std::vector<double> a(pairs.size() * nc), b(pairs.size() * nc);
         for (sz i = 0; i < pairs.size(); ++i)
             for (sz c = 0; c < nc; ++c) {
                 a[i * nc + c] = v[static_cast<sz>(pairs[i].first) * nc + c];
                 b[i * nc + c] = v[static_cast<sz>(pairs[i].second) * nc + c];
             }
-        for (sz i = 0; i < pairs.size(); ++i)
+        for (sz i = 0; i < pairs.size(); ++i) {
+            // pf[a] = transform(forwardT, nbr[b]), nbrPf[b] = transform(reverseT, own[a])
+            double ta[3] = {0, 0, 0}, tb[3] = {0, 0, 0};
             for (sz c = 0; c < nc; ++c) {
-                v[static_cast<sz>(pairs[i].first) * nc + c] = a[i * nc + c] + b[i * nc + c];
-                v[static_cast<sz>(pairs[i].second) * nc + c] = b[i * nc + c] + a[i * nc + c];
+                ta[c] = a[i * nc + c];
+                tb[c] = b[i * nc + c];
             }
+            if (cl.rotated) {
+                turn(cl.forwardT, tb);
+                turn(cl.reverseT, ta);
+            }
+            for (sz c = 0; c < nc; ++c) {
+                v[static_cast<sz>(pairs[i].first) * nc + c] = a[i * nc + c] + tb[c];
+                v[static_cast<sz>(pairs[i].second) * nc + c] = b[i * nc + c] + ta[c];
+            }
+        }
     }
     ex.waitAll();
     for (sz i = 0; i < cyclicLinks_.size(); ++i) {
         const CyclicLink& l = cyclicLinks_[i];
-        for (sz j = 0; j < l.receivePoints.size(); ++j)
+        for (sz j = 0; j < l.receivePoints.size(); ++j) {
+            if (l.rotated) turn(l.forwardT, &recv[i][j * nc]);
             for (sz c = 0; c < nc; ++c) v[static_cast<sz>(l.receivePoints[j]) * nc + c] += recv[i][j * nc + c];
+        }
     }
 }
 
