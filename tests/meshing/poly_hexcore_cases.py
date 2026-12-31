@@ -161,7 +161,7 @@ elif sys.argv[1] == 'slanted':
     # axis (a sharp edge cut across).
     d = os.path.join(sys.argv[2], 'constant', 'polyMesh')
     pts = [tuple(map(float, x.split())) for x in re.findall(r'\(([-\d.eE+ ]+)\)', body(d + '/points'))]
-    faces = [list(map(int, x.split())) for x in re.findall(r'\d+\(([\d ]+)\)', body(d + '/faces'))]
+    faces = [list(map(int, x.split())) for x in re.findall(r'\d+\s*\(([\d\s]+)\)', body(d + '/faces'))]
     bnd = re.findall(r'\n\s*(\S+)\s*\{[^}]*?nFaces\s+(\d+);\s*startFace\s+(\d+);', open(d + '/boundary').read())
     for name, nf, st in bnd:
         if name != sys.argv[3]:
@@ -216,7 +216,7 @@ elif sys.argv[1] == 'sheet':
 elif sys.argv[1] == 'areas':
     d = os.path.join(sys.argv[2], 'constant', 'polyMesh')
     pts = [tuple(map(float, x.split())) for x in re.findall(r'\(([-\d.eE+ ]+)\)', body(d + '/points'))]
-    faces = [list(map(int, x.split())) for x in re.findall(r'\d+\(([\d ]+)\)', body(d + '/faces'))]
+    faces = [list(map(int, x.split())) for x in re.findall(r'\d+\s*\(([\d\s]+)\)', body(d + '/faces'))]
     bnd = re.findall(r'\n\s*(\S+)\s*\{[^}]*?nFaces\s+(\d+);\s*startFace\s+(\d+);', open(d + '/boundary').read())
     for name, n, s in bnd:
         total, vec = 0.0, [0.0, 0.0, 0.0]
@@ -252,7 +252,7 @@ elif sys.argv[1] == 'axisAreas':
     d = os.path.join(sys.argv[2], 'constant', 'polyMesh')
     k = int(sys.argv[3])
     pts = [tuple(map(float, x.split())) for x in re.findall(r'\(([-\d.eE+ ]+)\)', body(d + '/points'))]
-    faces = [list(map(int, x.split())) for x in re.findall(r'\d+\(([\d ]+)\)', body(d + '/faces'))]
+    faces = [list(map(int, x.split())) for x in re.findall(r'\d+\s*\(([\d\s]+)\)', body(d + '/faces'))]
     bnd = re.findall(r'\n\s*(\S+)\s*\{[^}]*?nFaces\s+(\d+);\s*startFace\s+(\d+);', open(d + '/boundary').read())
     for name, nf, st in bnd:
         total = along = 0.0
@@ -275,7 +275,7 @@ elif sys.argv[1] == 'zone':
     # zone's orientation points out of it), and the face zone's area.
     d = os.path.join(sys.argv[2], 'constant', 'polyMesh')
     pts = [tuple(map(float, x.split())) for x in re.findall(r'\(([-\d.eE+ ]+)\)', body(d + '/points'))]
-    faces = [list(map(int, x.split())) for x in re.findall(r'\d+\(([\d ]+)\)', body(d + '/faces'))]
+    faces = [list(map(int, x.split())) for x in re.findall(r'\d+\s*\(([\d\s]+)\)', body(d + '/faces'))]
     own = list(map(int, re.findall(r'-?\d+', body(d + '/owner'))))[1:]
     nei = list(map(int, re.findall(r'-?\d+', body(d + '/neighbour'))))[1:]
 
@@ -321,7 +321,7 @@ elif sys.argv[1] == 'cellSizes':
     x0 = tuple(float(v) for v in sys.argv[3:6])
     rmin, rmax = float(sys.argv[6]), float(sys.argv[7])
     pts = [tuple(map(float, x.split())) for x in re.findall(r'\(([-\d.eE+ ]+)\)', body(d + '/points'))]
-    faces = [list(map(int, x.split())) for x in re.findall(r'\d+\(([\d ]+)\)', body(d + '/faces'))]
+    faces = [list(map(int, x.split())) for x in re.findall(r'\d+\s*\(([\d\s]+)\)', body(d + '/faces'))]
     own = list(map(int, re.findall(r'-?\d+', body(d + '/owner'))))[1:]
     nei = list(map(int, re.findall(r'-?\d+', body(d + '/neighbour'))))[1:]
     nc = max(max(own), max(nei, default=-1)) + 1
@@ -345,7 +345,7 @@ elif sys.argv[1] == 'zoneRadius':
     # of the other cells'.
     d = os.path.join(sys.argv[2], 'constant', 'polyMesh')
     pts = [tuple(map(float, x.split())) for x in re.findall(r'\(([-\d.eE+ ]+)\)', body(d + '/points'))]
-    faces = [list(map(int, x.split())) for x in re.findall(r'\d+\(([\d ]+)\)', body(d + '/faces'))]
+    faces = [list(map(int, x.split())) for x in re.findall(r'\d+\s*\(([\d\s]+)\)', body(d + '/faces'))]
     own = list(map(int, re.findall(r'-?\d+', body(d + '/owner'))))[1:]
     nei = list(map(int, re.findall(r'-?\d+', body(d + '/neighbour'))))[1:]
     nc = max(max(own), max(nei, default=-1)) + 1
@@ -371,7 +371,7 @@ elif sys.argv[1] == 'zoneRadius':
 elif sys.argv[1] == 'volume':
     d = os.path.join(sys.argv[2], 'constant', 'polyMesh')
     pts = [tuple(map(float, x.split())) for x in re.findall(r'\(([-\d.eE+ ]+)\)', body(d + '/points'))]
-    faces = [list(map(int, x.split())) for x in re.findall(r'\d+\(([\d ]+)\)', body(d + '/faces'))]
+    faces = [list(map(int, x.split())) for x in re.findall(r'\d+\s*\(([\d\s]+)\)', body(d + '/faces'))]
     own = list(map(int, re.findall(r'-?\d+', body(d + '/owner'))))[1:]
     nei = list(map(int, re.findall(r'-?\d+', body(d + '/neighbour'))))[1:]
     bnd = re.findall(r'\n\s*(\S+)\s*\{[^}]*?nFaces\s+(\d+);\s*startFace\s+(\d+);', open(d + '/boundary').read())
