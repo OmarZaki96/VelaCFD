@@ -433,8 +433,12 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     // rho, also on a restart, where it is the density the last step ended
     // with, not the thermo's of the written p and T).
     // (OpenFOAM 13/14 XiFluid is an isothermalFluid too.)
+    // v1912 to v2606 rhoCentralFoam never read it either (NO_READ: thermo.rho()
+    // of the read p and T), though they write it.
     const bool foundationRho = io::foundationCompressibleForms() && !engineMesh;
-    if (((!buoyant_ && !premixed && !engineMesh && rhoIO_) || foundationRho) && case_.hasField("rho", startTimeName_)) {
+    const bool esiCentral = algorithm == "central" && !io::foundationDialect();
+    if (((!buoyant_ && !premixed && !engineMesh && rhoIO_ && !esiCentral) || foundationRho) &&
+        case_.hasField("rho", startTimeName_)) {
         rhoData_ = case_.readField("rho", startTimeName_);
         rho_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, rhoData_));
         rhoFromFile_ = true;
@@ -2651,11 +2655,13 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         pressureDdtTerms(ddtRho, corrDiag, corrSource);
     }
 
-    // OpenFOAM 13/14 (isothermalFluid correctPressure) build fvm::div(phid, p)
-    // once, in pDDtEqn before the non-orthogonal loop, so a limited scheme's
-    // weights come from the p at the start of the corrector.
+    // OpenFOAM 13/14 (isothermalFluid correctPressure) and v1912 to v2606
+    // rhoPimpleFoam (also rhoReactingFoam's) build fvm::div(phid, p) once, in
+    // pDDtEqn before the non-orthogonal loop, so a limited scheme's weights
+    // come from the p at the start of the corrector. rhoSimpleFoam,
+    // reactingFoam and the other psi-thermo solvers build it in each pass.
     std::unique_ptr<fv::fvScalarMatrix> divPhidOnce;
-    if (transonic && io::foundationDialect() && o.nNonOrthCorr > 0)
+    if (transonic && o.nNonOrthCorr > 0 && (io::foundationDialect() || (transient_ && !legacyPressure_)))
         divPhidOnce = std::make_unique<fv::fvScalarMatrix>(fv::fvm::div(*phid, p, phidS, phidG));
     const bool pConstrained = fvOptions_->hasPressureConstraints();
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {

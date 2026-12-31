@@ -2118,7 +2118,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationSplitTurbulence"
-title = "OpenFOAM 13/14 turbulence split, restarted and on skewed meshes (kOmegaSST, LRR, v2f, DeardorffDiffStress, shockFluid kOmegaSST and supersonicFreestream, transonic fluid) against stored OpenFOAM results"
+title = "OpenFOAM 13/14 turbulence split, restarted and on skewed meshes (kOmegaSST, LRR, v2f, DeardorffDiffStress, shockFluid kOmegaSST and supersonicFreestream, transonic fluid; v2412 rhoCentralFoam and transonic rhoPimpleFoam) against stored OpenFOAM results"
 shard = "heat-a"
 script = "tests/models/foundation_split_turbulence_validation.sh"
 estimate = 1

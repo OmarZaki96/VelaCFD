@@ -49,6 +49,11 @@
 #    OpenFOAM 13/14 build fvm::div(phid, p) (limitedLinear) once per
 #    pressure corrector; VelaCFD rebuilt it in each non-orthogonal pass
 #    (phi 1e-8 off at step 1).
+#  - central2412, transonic2412: the shockSST and transonic fields run with
+#    v2412's rhoCentralFoam and rhoPimpleFoam. v1912 to v2606 rhoCentralFoam
+#    never read rho (thermo.rho() of the read p and T); VelaCFD read the
+#    file (p 3e-7 off at step 1 from OpenFOAM 13 fields). rhoPimpleFoam
+#    builds fvm::div(phid, p) once per corrector, as OpenFOAM 13 (phi 1e-8).
 # Must-fail control: the sst case run serial (OpenFOAM's own serial run is
 # 1.7e-5 from its split one).
 # Skipped when mpirun is missing.
@@ -117,6 +122,29 @@ run shockFar of13/shockFar 1
 check shockFar of13/shockFar 0.0008012 U p T phi
 run transonic of13/transonic 1
 check transonic of13/transonic 0.003003 U p T phi nut
+
+# v2412 forms of two of the OpenFOAM 13 cases above (the same developed
+# fields): rhoCentralFoam and transonic rhoPimpleFoam.
+to2412() {  # dir application
+    local c=$1
+    sed -i "s/^solver [a-zA-Z]*;/application $2;/" "$c/system/controlDict"
+    mv "$c/constant/physicalProperties" "$c/constant/thermophysicalProperties"
+    sed -i 's/object physicalProperties/object thermophysicalProperties/' "$c/constant/thermophysicalProperties"
+    mv "$c/constant/momentumTransport" "$c/constant/turbulenceProperties"
+    sed -i 's/object momentumTransport/object turbulenceProperties/' "$c/constant/turbulenceProperties"
+    rm -f "$c/constant/thermophysicalTransport"
+    sed -i 's/divSchemes { default none;/divSchemes { default none; div(tauMC) Gauss linear;/' "$c/system/fvSchemes"
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { tail -n 20 "$c/log.blockMesh"; exit 1; }
+    (cd "$c" && VELA_OPENFOAM_DIALECT=v2412 "$BUILD/vela" > log.vela 2>&1 < /dev/null) ||
+        { tail -n 20 "$c/log.vela"; echo "FAIL: $c: VelaCFD did not run"; exit 1; }
+}
+rm -rf "${WORK:?}/central2412" "${WORK:?}/transonic2412"
+cp -r "$DATA/of13/shockSST/case" "$WORK/central2412"
+to2412 "$WORK/central2412" rhoCentralFoam
+REF=../../v2412/central check central2412 of13/shockSST 0.0008004 U p T rho
+cp -r "$DATA/of13/transonic/case" "$WORK/transonic2412"
+to2412 "$WORK/transonic2412" rhoPimpleFoam
+REF=../../v2412/transonic check transonic2412 of13/transonic 0.003003 U p T phi nut
 
 run control of13/sst 1
 if python3 "$FIELDS" "$WORK/control/401" "$DATA/of13/sst/ref" "$TOL" omega k nut > "$WORK/control/compare.log" 2>&1; then
