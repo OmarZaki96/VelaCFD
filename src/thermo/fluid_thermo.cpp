@@ -781,7 +781,8 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             readPoly(td, "CpCoeffs", p.CpC);
             p.hC[0] = 0;
             for (int i = 0; i < ThermoProperties::kPoly; ++i) p.hC[i + 1] = p.CpC[i] / static_cast<scalar>(i + 1);
-            if (io::v2412Dialect()) {
+            // hPolynomialThermo takes Tref/Href/Sref/Pref from v2112.
+            if (io::esiSince(2112)) {
                 const scalar Tref = static_cast<scalar>(td.getOrDefault<double>("Tref", kTstd));
                 const scalar Href = static_cast<scalar>(td.getOrDefault<double>("Href", 0.0));
                 (void)td.getOrDefault<double>("Sref", 0.0);  // entropy only
@@ -1183,12 +1184,13 @@ void FluidThermo::normaliseMassFractions() {
         for (std::size_t c = 0; c < nc; ++c) tc[c] += hc.back()[c];
         for (std::size_t f = 0; f < nb; ++f) tb[f] += hb.back()[f];
     }
-    // OpenFOAM stops when the sum is zero in a cell and, except v1912, on a
+    // OpenFOAM stops when the sum is zero in a cell and, from v2106
+    // (multiComponentMixture checks min(Yt), boundary included), on a
     // boundary face (an inlet that no specie enters).
     bool none = false;
     for (scalar t : tc) none = none || std::abs(t) < scalar(1e-150);
     std::string where = none ? "a cell" : "";
-    if (io::v2412Dialect() || io::foundationDialect())
+    if (io::esiSince(2106) || io::foundationDialect())
         for (label pi = 0; pi < Y_[0]->nPatches() && !none; ++pi) {
             const auto& pt = ctx_.patches()[static_cast<std::size_t>(pi)];
             if (pt.type == "empty" || Y_[0]->patchField(pi).coupled()) continue;
