@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 split runs with non-conformal couples now write the couple's processor patches with their values, as OpenFOAM does. A restart, in Vela or in OpenFOAM, then continues from the held values; before, a kEpsilon split restart from Vela's own files was up to 4e-7 (relative) off OpenFOAM's split restart.

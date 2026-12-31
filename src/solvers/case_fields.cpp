@@ -162,13 +162,23 @@ fv::VolField<T> makeVolField(const fv::FvContext& ctx, const io::FieldData& data
 // The boundary values as written: on processor patches the values of the
 // cells across them (OpenFOAM writes patchNeighbourField there), else the
 // face values. Collective in decomposed runs.
+// `ncc` (when given) receives, per patch, the values OpenFOAM 13/14 write
+// on a non-conformal couple's processor patches (nonConformalProcessorCyclic):
+// those of the cells across its stitched faces, as held since the field's
+// last evaluation; empty for other patches.
 template <class T>
-std::vector<T> writtenBoundary(const fv::VolField<T>& field) {
+std::vector<T> writtenBoundary(const fv::VolField<T>& field, std::vector<std::vector<T>>* ncc = nullptr) {
     std::vector<T> b = field.boundaryToHost();
     const fv::FvContext& ctx = field.context();
     const auto& patches = ctx.patches();
+    const auto& cpl = ctx.mesh().couplings();
+    const char* nccForms = std::getenv("VELA_NCC_PROCESSOR_FORMS");
+    const bool nccWrite = ncc && !cpl.stitchedPatchSize.empty() && !(nccForms && std::string(nccForms) == "0");
+    if (ncc) ncc->assign(patches.size(), {});
     bool processor = false;
-    for (const Patch& p : patches) processor = processor || p.type == "processor" || p.type == "processorCyclic";
+    for (std::size_t i = 0; i < patches.size(); ++i)
+        processor = processor || patches[i].type == "processor" || patches[i].type == "processorCyclic" ||
+                    (nccWrite && patches[i].type == "nonConformalProcessorCyclic" && cpl.patchGhostStart[i] >= 0);
     // fillGhosts is collective (cyclicAMI halos reach other processes too):
     // every process takes part when any has processor patches, also one that
     // is joined to the others only through a cyclicAMI.
@@ -189,6 +199,13 @@ std::vector<T> writtenBoundary(const fv::VolField<T>& field) {
         for (label f = 0; f < patches[i].size; ++f)
             b[static_cast<std::size_t>(patches[i].start - nInt + f)] = x[g0 + static_cast<std::size_t>(f)];
     }
+    if (nccWrite)
+        for (std::size_t i = 0; i < patches.size(); ++i) {
+            if (patches[i].type != "nonConformalProcessorCyclic" || ghostStart[i] < 0) continue;
+            const std::size_t g0 = static_cast<std::size_t>(ctx.nCells() + ghostStart[i]);
+            for (label f = 0; f < cpl.stitchedPatchSize[i]; ++f)
+                (*ncc)[i].push_back(x[g0 + static_cast<std::size_t>(f)]);
+        }
     return b;
 }
 
@@ -584,7 +601,8 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
     out.internalUniform = false;
     out.internal.clear();
     for (const T& v : field.internalToHost()) appendDoubles(out.internal, v);
-    const std::vector<T> b = writtenBoundary(field);
+    std::vector<std::vector<T>> ncc;
+    const std::vector<T> b = writtenBoundary(field, &ncc);
     const auto& patches = field.context().patches();
     const label nInt = field.context().nInternalFaces();
     for (std::size_t i = 0; i < patches.size() && i < out.patches.size(); ++i) {
@@ -604,6 +622,11 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
         if (pd.hasValue) {
             for (label f = 0; f < volWrittenSize(field.context(), i); ++f)
                 appendDoubles(pd.value, b[patches[i].start - nInt + f]);
+        } else if (pd.type == "nonConformalProcessorCyclic" && patches[i].type == pd.type &&
+                   field.context().mesh().couplings().patchGhostStart.size() > i &&
+                   field.context().mesh().couplings().patchGhostStart[i] >= 0 && i < ncc.size()) {
+            pd.hasValue = true;
+            for (const T& v : ncc[i]) appendDoubles(pd.value, v);
         }
         // The plenum state of plenumPressure (v1912 writes it back).
         if constexpr (std::is_same_v<T, scalar>) {
@@ -747,7 +770,8 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::DimensionSet& 
     out.dimensions = dims;
     out.internalUniform = false;
     for (const T& v : field.internalToHost()) appendDoubles(out.internal, v);
-    const std::vector<T> b = writtenBoundary(field);
+    std::vector<std::vector<T>> ncc;
+    const std::vector<T> b = writtenBoundary(field, &ncc);
     const auto& patches = field.context().patches();
     const label nInt = field.context().nInternalFaces();
     for (std::size_t i = 0; i < patches.size(); ++i) {
@@ -763,6 +787,11 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::DimensionSet& 
         if (pd.hasValue) {
             for (label f = 0; f < volWrittenSize(field.context(), i); ++f)
                 appendDoubles(pd.value, b[patches[i].start - nInt + f]);
+        } else if (pd.type == "nonConformalProcessorCyclic" && i < ncc.size() &&
+                   field.context().mesh().couplings().patchGhostStart.size() > i &&
+                   field.context().mesh().couplings().patchGhostStart[i] >= 0) {
+            pd.hasValue = true;
+            for (const T& v : ncc[i]) appendDoubles(pd.value, v);
         }
         out.patches.push_back(std::move(pd));
     }

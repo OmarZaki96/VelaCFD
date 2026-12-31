@@ -952,6 +952,19 @@ if [ "${MAKE_REFERENCE_TURBPAR:-}" = 1 ]; then
             mpirun -np 3 foamRun -parallel > log.foamRun 2>&1 && reconstructPar -latestTime > log.reconstructPar 2>&1) ||
             { echo "OpenFOAM failed for $c"; exit 1; }
     done
+    # OpenFOAM 13's split restart from its own files halfway (the couple's
+    # processor patches restart from their written, held values).
+    rm -rf "${REF:?}/slideParallelRestart"; mkdir -p "$REF/slideParallelRestart"
+    slideCase "$WORK/refslideparrst" 0.25
+    sed -i 's/writeInterval [^;]*;/writeInterval 5;/' "$WORK/refslideparrst/system/controlDict"
+    decomposeDict "$WORK/refslideparrst" 3 "(3 1 1)"
+    (cd "$WORK/refslideparrst" && blockMesh > log.blockMesh 2>&1 &&
+        createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+        mpirun -np 3 foamRun -parallel > log.foamRun 2>&1 && rm -rf processor*/"$FANEND" &&
+        sed -i 's/startFrom [^;]*;/startFrom latestTime;/' system/controlDict &&
+        mpirun -np 3 foamRun -parallel > log.foamRun2 2>&1 && reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+        { echo "OpenFOAM failed for refslideparrst"; exit 1; }
+    for f in $SLIDEFIELDS; do gzip -9 -n -c "$WORK/refslideparrst/$FANEND/$f" > "$REF/slideParallelRestart/$f.gz"; done
     for f in $SLIDEFIELDS; do gzip -9 -n -c "$WORK/refslidepar/$FANEND/$f" > "$REF/slideParallel/$f.gz"; done
     for f in $SSTFIELDS; do gzip -9 -n -c "$WORK/refsstpar/$FANEND/$f" > "$REF/sstParallel/$f.gz"; done
     echo "decomposed turbulence references written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
@@ -1089,6 +1102,9 @@ for f in $SSTFIELDS; do gunzip -c "$REF/sst/$f.gz" > "$rt/$f"; done
 rlp="$WORK/reference/slideParallel/$FANEND"
 mkdir -p "$rlp"
 for f in $SLIDEFIELDS; do gunzip -c "$REF/slideParallel/$f.gz" > "$rlp/$f"; done
+rlr="$WORK/reference/slideParallelRestart/$FANEND"
+mkdir -p "$rlr"
+for f in $SLIDEFIELDS; do gunzip -c "$REF/slideParallelRestart/$f.gz" > "$rlr/$f"; done
 rtp="$WORK/reference/sstParallel/$FANEND"
 mkdir -p "$rtp"
 for f in $SSTFIELDS; do gunzip -c "$REF/sstParallel/$f.gz" > "$rtp/$f"; done
@@ -1489,6 +1505,23 @@ if command -v mpirun > /dev/null; then
         echo "PASS kEpsilon with walls on a sliding non-conformal couple on 3 processors"
     else
         echo "FAIL kEpsilon with walls on a sliding non-conformal couple on 3 processors"; fail=1
+    fi
+    # Restarted halfway from its own files: the couple's processor patches
+    # are written with their held values, which the restart holds again
+    # (as OpenFOAM 13 does).
+    slideCase "$WORK/slideparallelrst" 0.25
+    sed -i 's/writeInterval [^;]*;/writeInterval 5;/' "$WORK/slideparallelrst/system/controlDict"
+    runVelaParallel "$WORK/slideparallelrst" 3 "(3 1 1)"
+    rm -rf "$WORK"/slideparallelrst/processor*/"$FANEND" "${WORK:?}/slideparallelrst/$FANEND"
+    sed -i 's/startFrom [^;]*;/startFrom latestTime;/' "$WORK/slideparallelrst/system/controlDict"
+    (cd "$WORK/slideparallelrst" && env -u FOAM_ETC -u WM_PROJECT_DIR OMP_NUM_THREADS=1 $MPIRUN -np 3 "$BUILD/vela" -parallel -strict \
+        > log.vela2 2>&1 < /dev/null && env -u FOAM_ETC -u WM_PROJECT_DIR "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar2 2>&1) ||
+        { echo "restarted decomposed vela run failed"; tail -20 "$WORK/slideparallelrst/log.vela2"; exit 1; }
+    # shellcheck disable=SC2086
+    if python3 "$FIELDS" "$WORK/slideparallelrst/$FANEND" "$rlr" "$TOL" $SLIDEFIELDS; then
+        echo "PASS kEpsilon on a sliding non-conformal couple on 3 processors, restarted halfway"
+    else
+        echo "FAIL kEpsilon on a sliding non-conformal couple on 3 processors, restarted halfway"; fail=1
     fi
     sstCase "$WORK/sstparallel" 0.25
     runVelaParallel "$WORK/sstparallel" 3 "(3 1 1)"
