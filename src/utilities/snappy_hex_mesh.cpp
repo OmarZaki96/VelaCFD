@@ -18384,7 +18384,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         sum += magDisp[i];
                         ++nMaster;
                     }
-                    if (snappy_par::on()) {
+                    // (only when some processor has patch points)
+                    if (snappy_par::on() && lsum(static_cast<label>(nPP)) > 0) {
                         // (meshRefinement::gAverage, gMinMax)
                         const std::vector<double> t = parallel::treeSum({sum, static_cast<double>(nMaster)});
                         double lo = fk::great(), hi = -fk::great();
@@ -18395,7 +18396,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         std::cout << "Wanted displacement : average:" << out.num(t[1] > 0 ? t[0] / t[1] : 0.0)
                                   << " min:" << out.num(snappy_par::minD(lo))
                                   << " max:" << out.num(snappy_par::maxD(hi)) << "\n";
-                    } else if (nPP > 0)
+                    } else if (!snappy_par::on() && nPP > 0)
                         std::cout << "Wanted displacement : average:" << out.num(sum / static_cast<double>(nMaster))
                                   << " min:" << out.num(*std::min_element(magDisp.begin(), magDisp.end()))
                                   << " max:" << out.num(*std::max_element(magDisp.begin(), magDisp.end())) << "\n";
@@ -18507,8 +18508,27 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         if (override && isMasterPt[i]) ++nOverride;
                     };
                     for (std::size_t i = 0; i < nPP; ++i) gapTest(i, unzonedSurfaces);
-                    for (const label si : zonedSurfaces)
-                        for (const label i : zonePoints(si)) gapTest(static_cast<std::size_t>(i), {si});
+                    // (v2006 on: once per region's faceZone name, the points of
+                    // that zone, each pass counted; v1912 and OpenFOAM 13 once)
+                    for (const label si : zonedSurfaces) {
+                        const RefSurface& zs = surfaces[static_cast<std::size_t>(si)];
+                        if (of13 || io::esiVersion() < 2006 || zs.faceZoneIDs.empty()) {
+                            for (const label i : zonePoints(si)) gapTest(static_cast<std::size_t>(i), {si});
+                            continue;
+                        }
+                        for (const label z : zs.faceZoneIDs) {
+                            std::vector<char> on(nPP, 0);
+                            for (label f = 0; f < mesh.nFaces(); ++f) {
+                                if (st.faceZone[static_cast<std::size_t>(f)] != z) continue;
+                                for (label k = 0; k < mesh.faceSize(f); ++k) {
+                                    const label q = pp.pointMap[static_cast<std::size_t>(mesh.face(f)[k])];
+                                    if (q != -1) on[static_cast<std::size_t>(q)] = 1;
+                                }
+                            }
+                            for (std::size_t i = 0; i < nPP; ++i)
+                                if (on[i]) gapTest(i, {si});
+                        }
+                    }
                     std::cout << "Overriding nearest with intersection of close gaps at " << gsum(nOverride)
                               << " out of " << gsum(static_cast<label>(nPP)) << " points.\n";
                 }
@@ -20798,14 +20818,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             // the old owner side, the added one), in the order of the added
             // faces. The mesh checks flag the first face, and a zero error
             // reduction then grows the bad region from its owner cell.
-            auto of13BafflePairs = [&](std::vector<std::pair<label, label> >& bp) {
-                if (!of13) return;
+            // (v2412/v2606 createZoneBaffles gives the same pairs; their
+            // mover then takes findDuplicateFacePairs instead.)
+            auto of13BafflePairs = [&](std::vector<std::pair<label, label> >& bp, bool esiToo = false) {
+                static const bool dupOrder = std::getenv("VELA_SNAPPY_LAYER_BAFFLES_DUP_ORDER") != nullptr;
+                if (!of13 && (!esiToo || dupOrder)) return;
                 for (auto& [a, b] : bp)
                     if (mesh.owner[static_cast<std::size_t>(a)] > mesh.owner[static_cast<std::size_t>(b)])
                         std::swap(a, b);
                 std::stable_sort(bp.begin(), bp.end(), [](const auto& x, const auto& y) { return x.second < y.second; });
             };
-            of13BafflePairs(baffles);
+            of13BafflePairs(baffles, true);
             // dupNonManifoldBoundaryPoints (no faceZones of type boundary).
             if (!of13) std::cout << "Duplicating 0 points on faceZones of type boundary\n";
             // Layers on one side of a faceZone only freeze the other side.
