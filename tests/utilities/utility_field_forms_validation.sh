@@ -18,11 +18,14 @@
 #   - fixedProfile is evaluated on reading (v); inletOutletTotalTemperature
 #     writes psi and no inletValue (T);
 #   - setFields writes every patch in that form too, with uniformFixedValue
-#     keeping its read value (g) (Vela wrote patches as read).
-# Case: pitzDaily, renumberMesh -overwrite, and setFields (setFieldsDict
-# below). Against live OpenFOAM v1912 and
+#     keeping its read value (g) (Vela wrote patches as read);
+#   - createBaffles' patchFields likewise (uniformFixedValue keeps its read
+#     value), and on a baffle without faces every entry is an empty list
+#     with a constant uniformValue kept from v2112 (zero before).
+# Case: pitzDaily, renumberMesh -overwrite, setFields and createBaffles
+# -overwrite (dictionaries below). Against live OpenFOAM v1912 and
 # stored OpenFOAM v2106/v2412 output (data/utilityFieldForms/<rel>.<f>.gz,
-# <rel>.setFields.<f>.gz).
+# <rel>.setFields.<f>.gz, <rel>.createBaffles.<f>.gz).
 # Must-fail controls: Vela's field against the field as read (it must have
 # been evaluated), and the v2412 k against the profile Vela writes with
 # atmosphericModels loaded.
@@ -96,6 +99,25 @@ rv = sv.replace('1.5', '2.5').replace('(0.1 0 0)', '(0.2 0.1 0)').replace('310',
 open(case + '/system/setFieldsDict', 'w').write(
     'FoamFile { version 2.0; format ascii; class dictionary; object setFieldsDict; }\n'
     'defaultFieldValues (%s);\nregions ( boxToCell { box (-30 -1 -1) (0 30 1); fieldValues (%s); } );\n' % (sv, rv))
+# createBaffles: one baffle across the channel and one outside the mesh
+# (no faces); their patchFields in the dictionary form.
+os.makedirs(case + '/constant/triSurface', exist_ok=True)
+for n, x in (('plate', 0.1), ('outside', 1.0)):
+    open(case + '/constant/triSurface/%s.stl' % n, 'w').write(
+        'solid %s\n' % n + ''.join('facet normal 1 0 0\n outer loop\n' + ''.join(
+            '  vertex %g %g %g\n' % (x, y, z) for y, z in tri) + ' endloop\nendfacet\n' for tri in
+            (((-0.03, -0.001), (0.03, -0.001), (0.03, 0.001)), ((-0.03, -0.001), (0.03, 0.001), (-0.03, 0.001))))
+        + 'endsolid %s\n' % n)
+pf = ('w { type partialSlip; valueFraction uniform 0.5; } '
+      'v { type fixedProfile; profile constant (7 0 0); direction (0 1 0); origin 0; value uniform (1 0 0); } '
+      'f1 { type mixed; refValue uniform 1; refGradient uniform 0; valueFraction uniform 0.5; value uniform 3; } '
+      'g { type uniformFixedValue; uniformValue constant 5; value uniform 0; }')
+open(case + '/system/createBafflesDict', 'w').write(
+    'FoamFile { version 2.0; format ascii; class dictionary; object createBafflesDict; }\n'
+    'internalFacesOnly true;\nbaffles\n{\n' + ''.join(
+        '    %s { type searchableSurface; surface triSurfaceMesh; name %s.stl; '
+        'patchPairs { type wall; patchFields { %s } } }\n' % (b, n, pf) for b, n in (('b1', 'plate'), ('b2', 'outside')))
+    + '}\n')
 if rel != '1912':
     field('U', 'volVectorField', '[0 1 -1 0 0 0 0]', 'uniform (10 0 0)',
           'type turbulentDFSEMInlet; delta 0.05; nCellPerEddy 1; U uniform (10 0 0); R uniform (1 0 0 1 0 1); '
@@ -118,6 +140,7 @@ PY
 }
 
 SETF="f1 w v T g"
+BAFF="f1 w v g"
 if [ -n "${MAKE_REFERENCE:-}" ]; then
     c="$WORK/ref$MAKE_REFERENCE"
     setUp "$c" "$MAKE_REFERENCE"
@@ -131,6 +154,11 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
     (cd "$c" && setFields > log.setFields 2>&1) || { tail -n 20 "$c/log.setFields"; echo "OpenFOAM setFields failed"; exit 1; }
     for f in $SETF; do gzip -9 -n -c "$c/0/$f" > "$DATA/$MAKE_REFERENCE.setFields.$f.gz"; done
     echo "stored $DATA/$MAKE_REFERENCE.setFields.*.gz"
+    c="$WORK/refB$MAKE_REFERENCE"
+    setUp "$c" "$MAKE_REFERENCE"
+    (cd "$c" && createBaffles -overwrite > log.createBaffles 2>&1) || { tail -n 20 "$c/log.createBaffles"; echo "OpenFOAM createBaffles failed"; exit 1; }
+    for f in $BAFF; do gzip -9 -n -c "$c/0/$f" > "$DATA/$MAKE_REFERENCE.createBaffles.$f.gz"; done
+    echo "stored $DATA/$MAKE_REFERENCE.createBaffles.*.gz"
     exit 0
 fi
 
@@ -170,6 +198,32 @@ done
 setUp "$WORK/sin2412" 2412
 s=0; same "$WORK/sin2412/0/w" "$DATA/2412.setFields.w.gz" || s=$?
 check "v2412 setFields w differs from the field as read" "$s" fail
+# createBaffles: live v1912, stored v2106/v2412.
+if command -v createBaffles > /dev/null 2>&1; then
+    setUp "$WORK/bof1912" 1912
+    cp -r "$WORK/bof1912" "$WORK/bve1912"
+    (cd "$WORK/bof1912" && createBaffles -overwrite > log.createBaffles 2>&1) ||
+        { tail -n 20 "$WORK/bof1912/log.createBaffles"; echo "FAIL OpenFOAM v1912 createBaffles"; exit 1; }
+    (cd "$WORK/bve1912" && "$BUILD/vela" createBaffles -overwrite > log.createBaffles 2>&1) ||
+        { tail -n 20 "$WORK/bve1912/log.createBaffles"; echo "FAIL Vela createBaffles v1912"; exit 1; }
+    for f in $BAFF; do
+        s=0; same "$WORK/bve1912/0/$f" "$WORK/bof1912/0/$f" || s=$?
+        check "v1912 createBaffles $f = OpenFOAM v1912" "$s" pass
+    done
+else
+    echo "FAIL OpenFOAM v1912 (createBaffles) not found"; exit 1
+fi
+for r in 2106 2412; do
+    setUp "$WORK/bve$r" $r
+    (cd "$WORK/bve$r" && "$BUILD/vela" createBaffles -overwrite > log.createBaffles 2>&1) ||
+        { tail -n 20 "$WORK/bve$r/log.createBaffles"; echo "FAIL Vela createBaffles v$r"; fail=1; continue; }
+    for f in $BAFF; do
+        s=0; same "$WORK/bve$r/0/$f" "$DATA/$r.createBaffles.$f.gz" || s=$?
+        check "v$r createBaffles $f = OpenFOAM v$r" "$s" pass
+    done
+done
+s=0; same "$DATA/2106.createBaffles.g.gz" "$DATA/2412.createBaffles.g.gz" || s=$?
+check "v2106 createBaffles g (zero on the empty baffle) differs from v2412's" "$s" fail
 # v1912: live OpenFOAM.
 if command -v renumberMesh > /dev/null 2>&1; then
     setUp "$WORK/of1912" 1912

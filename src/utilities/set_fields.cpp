@@ -471,7 +471,7 @@ public:
                 const bool had = pd.hasValue && (!keepValueTypes().count(pd.type) || extrapolates(p, fv.name));
                 const std::vector<double> v = pd.value;
                 writtenForm(pd, pi, nc, patch.size, true, case_.control().writeOptions(),
-                            path + ": patch " + pd.name, "setFields", fv.name);
+                            path + ": patch " + pd.name, "setFields", fv.name, nullptr, true);
                 if (had) {
                     pd.value = v;
                     pd.hasValue = true;

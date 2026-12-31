@@ -1183,7 +1183,8 @@ void writePatchFunction1Esi2412(const io::Dictionary& d, const std::string& key,
         if (!ts[0].isWord() || ts[0].isWord("constant") || ts[0].isWord("uniform")) {
             std::vector<double> c = constantOf(ts, nc);
             if (c.empty()) io::refuse(tool, at + ": PatchFunction1 value other than one uniform value");
-            if (size == 0) c.assign(static_cast<std::size_t>(nc), 0.0);
+            // (Zero on a patch without faces before v2112: nothing read.)
+            if (size == 0 && !io::esiSince(2112)) c.assign(static_cast<std::size_t>(nc), 0.0);
             out.setText(key, "constant " + numbersText(c, nc == 1, precision));
             return;
         }
@@ -1264,7 +1265,8 @@ const std::string& writtenFormMeshName() { return meshNameSlot(); }
 
 void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, label size, bool cyclicOwner,
                  const io::WriteOptions& wo, const std::string& where, const char* tool, const std::string& fieldName,
-                 const std::vector<double>* deltaCoeffs) {
+                 const std::vector<double>* deltaCoeffs,
+                 bool dictionaryOnly) {
     if (finiteVolumeTypes().count(pd.type)) dropTrailingTokens(pd, nc);
     io::Dictionary& d = pd.dict;
     if (io::foundationDialect()) {
@@ -1542,13 +1544,14 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                 (!e->stream()[0].isWord() || e->stream()[0].isWord("constant") || e->stream()[0].isWord("uniform") ||
                  e->stream()[0].isWord("nonuniform"))) {
                 // A PatchFunction1 ConstantField: written `constant X`; read on a
-                // patch without faces it is Zero (nothing is read).
+                // patch without faces it is Zero (nothing is read) before
+                // v2112 (from v2112 the uniform value is read whatever the size).
                 const io::TokenList& ts = e->stream();
                 if (ts[0].isWord("nonuniform")) io::refuse(tool, where + ": uniformValue nonuniform");
                 const std::size_t from = ts[0].isWord() ? 1 : 0;
                 io::TokenList c{io::Token::makeWord("constant")};
                 std::vector<double> v;
-                if (size == 0) {
+                if (size == 0 && !io::esiSince(2112)) {
                     v.assign(static_cast<std::size_t>(nc), 0.0);
                 } else {
                     if (!(nc == 1 ? ts.size() == from + 1 && ts[from].isNumber()
@@ -1646,8 +1649,7 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         // constant uniformValue. (The dictionary constructor with a constant
         // is still re-evaluated here.)
         const std::string tl = tool;
-        // (setFields: the dictionary constructor alone, no autoMap.)
-        const bool mappingTool = tl == "decomposePar" || tl == "redistributePar" || tl == "setFields";
+        const bool mappingTool = tl == "decomposePar" || tl == "redistributePar" || dictionaryOnly;
         const bool evaluated =
             !has("value") || (t == "uniformFixedValue" && (io::foundationDialect() || (f1Constant && !mappingTool)));
         if (!f1Value.empty() && evaluated)
@@ -3412,27 +3414,29 @@ void rewritePatchesAsRead(io::FieldData& f, const std::vector<double>& original,
                     dc.empty() ? nullptr : &dc);
         if (pd.type != "cyclicAMI" && pd.type != "cyclicACMI" && noValuePatchTypes().count(pd.type))
             pd.hasValue = false;
-        if (size == 0) {
-            static const char* names[10] = {"", "scalar", "", "vector", "", "", "symmTensor", "", "", "tensor"};
-            const std::string empty = emptyListText(names[nc], wo.binary);
-            std::vector<std::string> keys;
-            for (const io::Entry* e : pd.dict.entries())
-                if (e->isStream() && !e->stream().empty() &&
-                    (e->stream()[0].isWord("uniform") || e->stream()[0].isWord("nonuniform")))
-                    keys.push_back(e->keyword());
-            for (const std::string& k : keys) {
-                // (valueFraction is a scalar list whatever the field type.)
-                if (k == "valueFraction")
-                    pd.dict.setText(k, emptyListText("scalar", wo.binary));
-                else
-                    pd.dict.setText(k, empty);
-            }
-            if (pd.hasValue) {
-                pd.valueInPlace = true;
-                pd.value.clear();
-                pd.dict.setText("value", empty);
-            }
-        }
+        if (size == 0) emptyPatchEntries(pd, nc, wo);
+    }
+}
+
+void emptyPatchEntries(io::PatchFieldData& pd, int nc, const io::WriteOptions& wo) {
+    static const char* names[10] = {"", "scalar", "", "vector", "", "", "symmTensor", "", "", "tensor"};
+    const std::string empty = emptyListText(names[nc], wo.binary);
+    std::vector<std::string> keys;
+    for (const io::Entry* e : pd.dict.entries())
+        if (e->isStream() && !e->stream().empty() &&
+            (e->stream()[0].isWord("uniform") || e->stream()[0].isWord("nonuniform")))
+            keys.push_back(e->keyword());
+    for (const std::string& k : keys) {
+        // (valueFraction is a scalar list whatever the field type.)
+        if (k == "valueFraction")
+            pd.dict.setText(k, emptyListText("scalar", wo.binary));
+        else
+            pd.dict.setText(k, empty);
+    }
+    if (pd.hasValue) {
+        pd.valueInPlace = true;
+        pd.value.clear();
+        pd.dict.setText("value", empty);
     }
 }
 
