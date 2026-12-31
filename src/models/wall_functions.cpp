@@ -315,7 +315,7 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
         std::vector<std::pair<label, label>> keys;
         for (label g = 0; g < couplings->nGhosts; ++g) {
             const std::size_t gi = static_cast<std::size_t>(g);
-            if (!couplings->ghostOwnGeometry[gi] ||
+            if (gi >= couplings->ghostOwnGeometry.size() || !couplings->ghostOwnGeometry[gi] ||
                 (!couplings->ghostPlaceholder.empty() && couplings->ghostPlaceholder[gi]))
                 continue;
             if (couplings->donorOffsets[gi + 1] - couplings->donorOffsets[gi] != 1) continue;
@@ -851,6 +851,10 @@ void EddyViscosity::meshMoved() {
     if (wall_.faceWeight.size() > 0) updateAcmiWallWeights(wall_, polyMesh_);
 }
 
+namespace {
+bool mappedWallFunctions(const WallData& w, const FvMesh& fvMesh);
+}  // namespace
+
 void EddyViscosity::updateNearWallDistance() {
     if (!nearWallStale_) return;
     nearWallStale_ = false;
@@ -892,7 +896,10 @@ void EddyViscosity::updateNearWallDistance() {
     if (wall_.faceWeight.size() > 0) updateAcmiWallWeights(wall_, polyMesh_);
     // OpenFOAM 13 non-conformal couples: the wall cells' stitched wall area
     // fractions of the new stitch.
-    if (wall_.of13 && !wall_.cellFraction.empty())
+    // (Also where no wall cell had stitched wall faces yet: a processor's
+    // part of a couple between regions can gain its first faces with the
+    // move; the distances then cover the new stitch's wall faces too.)
+    if (wall_.of13 && (!wall_.cellFraction.empty() || mappedWallFunctions(wall_, fm)))
         setFoundationWallFractions(wall_, polyMesh_, U_.context().mesh(), false);
 }
 
@@ -1109,7 +1116,11 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
         std::vector<std::pair<label, label>> keys;
         for (label g = 0; g < ncc->nGhosts; ++g) {
             const std::size_t gi = static_cast<std::size_t>(g);
-            if (!ncc->ghostOwnGeometry[gi] || (!ncc->ghostPlaceholder.empty() && ncc->ghostPlaceholder[gi])) continue;
+            // (The ghosts after the stitched ones, such as other processors'
+            // cells of a split couple, have no entry.)
+            if (gi >= ncc->ghostOwnGeometry.size() || !ncc->ghostOwnGeometry[gi] ||
+                (!ncc->ghostPlaceholder.empty() && ncc->ghostPlaceholder[gi]))
+                continue;
             if (ncc->donorOffsets[gi + 1] - ncc->donorOffsets[gi] != 1) continue;
             const label df =
                 ncc->donorFaces.empty() ? label(-1) : ncc->donorFaces[static_cast<std::size_t>(ncc->donorOffsets[gi])];

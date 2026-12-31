@@ -361,7 +361,9 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         std::cout.rdbuf(coutBuf);
         // OpenFOAM 13's dictionary: owner/neighbour patches (directly in the
         // baffle or in `patches`), `type surface`, `fields` (default off).
-        bool foundation = false;
+        // An OpenFOAM 13 case is read the OpenFOAM 13 way whatever spelling
+        // its dictionary uses (OpenFOAM 13 still takes master/slave).
+        bool foundation = io::isFoundationCase(caseDir);
         if (const io::Dictionary* bs = dict.findDict("baffles"))
             for (const io::Entry* be : bs->entries()) {
                 if (!be->isDict()) continue;
@@ -1388,7 +1390,8 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
             io::writeZones({}, (outDir / "faceZones").string(), "regIOobject", "faceLabels", wo, location);
         if (!foundation && ox.pointZones.empty())
             io::writeZones({}, (outDir / "pointZones").string(), "regIOobject", "pointLabels", wo, location);
-        if (overwrite) fs::remove_all(fs::path(pmDir) / "sets", ec);
+        // (OpenFOAM 13/14 leave polyMesh/sets as they are.)
+        if (overwrite && !io::foundationDialect()) fs::remove_all(fs::path(pmDir) / "sets", ec);
         const fs::path fdir = root / timeName / regionPath;
         fs::create_directories(fdir, ec);
         for (auto& [name, f] : fields) {

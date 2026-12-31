@@ -1,0 +1,28 @@
+boundaryField
+{
+    floor
+    {
+        type            omegaWallFunction;
+        blending        binomial;
+        n               2;
+        value           nonuniform List<scalar> 
+;
+    }
+    ceiling
+    {
+        type            omegaWallFunction;
+        blending        binomial;
+        n               2;
+        value           nonuniform List<scalar> 
+;
+    }
+    fixedWalls
+    {
+        type            omegaWallFunction;
+        blending        binomial;
+        n               2;
+        value           nonuniform List<scalar> 
+;
+    }
+}
+// ************************************************************************* //

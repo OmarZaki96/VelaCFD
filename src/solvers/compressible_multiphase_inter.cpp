@@ -719,7 +719,7 @@ void CompressibleMultiphaseInterSolver::correctPressure(fv::fvVectorMatrix& UEqn
                 });
         }
         // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
-        const bool finalInner = o.finalCorrector && finalNonOrth;
+        const bool finalInner = o.finalCorrector && (o.finalOuter || !io::finalOnLastPimpleIterOnly()) && finalNonOrth;
         profileMark("pressure assembly");
         logSolve(M.solve(linearSolver(finalInner ? pName + "Final" : pName)));
         profileMark("pressure solve");

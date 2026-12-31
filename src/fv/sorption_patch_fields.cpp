@@ -58,8 +58,13 @@ std::vector<scalar> lazyList(const io::Dictionary& d, const char* key, label n) 
 }
 
 std::string listEntry(const std::vector<scalar>& v) {
-    std::string s = "nonuniform List<scalar> " + std::to_string(v.size()) + "(";
     char buf[40];
+    // (OpenFOAM writes a field of equal values as uniform.)
+    if (!v.empty() && std::all_of(v.begin(), v.end(), [&](scalar x) { return x == v[0]; })) {
+        std::snprintf(buf, sizeof buf, "uniform %.17g", static_cast<double>(v[0]));
+        return buf;
+    }
+    std::string s = "nonuniform List<scalar> " + std::to_string(v.size()) + "(";
     for (std::size_t i = 0; i < v.size(); ++i) {
         std::snprintf(buf, sizeof buf, "%s%.17g", i ? " " : "", static_cast<double>(v[i]));
         s += buf;
@@ -139,6 +144,9 @@ SpeciesSorptionPatchField::SpeciesSorptionPatchField(const FvContext& ctx, label
     max_ = nonNegative(d, "max");
     rhoS_ = static_cast<scalar>(d.get<double>("rhoS"));
     pName_ = word(d, "p", "p");
+    // OpenFOAM v2606: allowDesorption false keeps the rate non-negative.
+    if (io::esiVersion() >= 2606 && !io::foundationDialect())
+        allowDesorption_ = d.getOrDefault<bool>("allowDesorption", true);
     dfldp_.assign(lazyList(d, "dfldp", size_));
     mass_.assign(lazyList(d, "mass", size_));
     cells_ = Array<label>(static_cast<std::size_t>(size_));
@@ -177,6 +185,7 @@ void SpeciesSorptionPatchField::update(const scalar* internal) const {
     scalar* dfl = dfldp_.data();
     scalar* ms = mass_.data();
     const scalar kl = kl_, mx = max_, kabs = kabs_, dt = static_cast<scalar>(ctx_.registry().deltaT());
+    const bool desorb = allowDesorption_;
     parallel_for(
         size_, VELA_LAMBDA(label i) {
             // X = W Y_i/W_i at the face cell (OpenFOAM: W*Y[i]/Wi).
@@ -184,6 +193,7 @@ void SpeciesSorptionPatchField::update(const scalar* internal) const {
             const scalar a = kl * X * pb[i];
             const scalar cEq = mx * (a / (1 + a));
             dfl[i] = kabs * (cEq - ms[i]);
+            if (!desorb && dfl[i] < 0) dfl[i] = 0;
             const scalar m = ms[i] + dfl[i] * dt;
             ms[i] = m > 0 ? m : scalar(0);
         });

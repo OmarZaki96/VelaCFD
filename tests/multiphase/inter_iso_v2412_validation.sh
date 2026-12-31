@@ -350,6 +350,14 @@ makePar() {  # source-case dir
     } > "$c/constant/cellDecomposition"
 }
 makePar "$WORK/porousDisc" "$WORK/porousDiscPar"
+# isoSloshPar: isoSlosh on 4 processors (simple 2 x 2), against isoSlosh's
+# serial reference: the interface crosses the processor patches, and the
+# bounding passes must stop on every processor together (v2412's gMax/gMin).
+rm -rf "${WORK:?}/isoSloshPar"; mkdir -p "$WORK/isoSloshPar"
+cp -r "$WORK/isoSlosh/0" "$WORK/isoSlosh/constant" "$WORK/isoSlosh/system" "$WORK/isoSloshPar/"
+{ header dictionary decomposeParDict
+  echo 'numberOfSubdomains 4; method simple; coeffs { n (2 2 1); }'
+} > "$WORK/isoSloshPar/system/decomposeParDict"
 MPIRUN=${MPIRUN:-mpirun --oversubscribe}
 
 fieldsOf() {  # scheme writeFields
@@ -415,6 +423,15 @@ if velaPar "$WORK/porousDiscPar"; then
 else
     fail=1
 fi
+# shellcheck disable=SC2046
+# (A hang, the passes disagreeing between processors, ends at the timeout.)
+if (cd "$WORK/isoSloshPar" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+    timeout 600 $MPIRUN -np 4 "$BUILD/vela" -strict -parallel > log.vela 2>&1 &&
+    "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1); then
+    compare isoSloshPar "$WORK/isoSloshPar/0.004" "$REF/isoSlosh" $(fieldsOf isoAlpha true) || fail=1
+else
+    echo "isoSloshPar: decomposed vela failed or hung"; fail=1
+fi
 ctl=$WORK/porousDiscPar_control
 makePar "$WORK/porousDisc" "$ctl"
 sed -i 's/clip true;/clip true; iterations 1;/' "$ctl/system/fvSolution"
@@ -454,6 +471,8 @@ control rdfSlosh 's/nu 1e-06; rho 1000;/nu 1.01e-06; rho 1000;/' constant/transp
 control rdfDisc 's/clip true;/clip true; iterations 1;/' system/fvSolution "plicRDF 1 iteration" 0.008 plicRDF false
 control porousSlosh 's/gamma_p 0.34;/gamma_p 0.3434;/' constant/porosityProperties "gamma_p x 1.01" \
     0.004 isoAlpha false
+control porousDisc 's/porosityEnabled true;/porosityEnabled false;/' constant/porosityProperties "porosity off" \
+    0.008 isoAlpha false
 
 # The isoAdvector step on the device (static serial meshes) gives the host
 # version's results exactly: isoSlosh again with VELA_ISO_HOST=1.

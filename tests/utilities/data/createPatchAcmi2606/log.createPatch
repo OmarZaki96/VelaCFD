@@ -1,0 +1,74 @@
+Create mesh for time = 0
+Reading "system/createPatchDict"
+--> FOAM Warning : 
+    From Foam::labelHashSet Foam::polyBoundaryMesh::patchSet(const Foam::UList<Foam::wordRe>&, bool, bool) const
+    in file meshes/polyMesh/polyBoundaryMesh/polyBoundaryMesh.C at line 1152
+    Cannot find any patch or group names matching noSuchPatch
+Adding patches to mesh region0
+Adding new patch aCouple from 
+{
+    type            cyclicACMI;
+    nonOverlapPatch aBlockage;
+    neighbourPatch  bCouple;
+    nFaces          0;
+    startFace       0;
+}
+Adding new patch aBlockage from 
+{
+    type            wall;
+    nFaces          0;
+    startFace       0;
+}
+Adding new patch bCouple from 
+{
+    type            cyclicACMI;
+    nonOverlapPatch bBlockage;
+    neighbourPatch  aCouple;
+    nFaces          0;
+    startFace       0;
+}
+Adding new patch bBlockage from 
+{
+    type            wall;
+    nFaces          0;
+    startFace       0;
+}
+Adding new patch spare from 
+{
+    type            patch;
+    nFaces          0;
+    startFace       0;
+}
+Repatching mesh region0
+Moving faces from patch aSide to patch 2
+Moving faces from patch aSide to patch 3
+--> FOAM Warning : 
+    From void changePatchID(const Foam::fvMesh&, const Foam::labelList&, Foam::label, Foam::bitSet&, Foam::polyTopoChange&)
+    in file createPatch.C at line 435
+    Face 177 at (1 0.083333333 0.05) marked for patch 3 name aBlockage is already marked for patch 2 name aCouple. Creating duplicate face. Suppressing further warnings
+Moving faces from patch bSide to patch 4
+Moving faces from patch bSide to patch 5
+--> FOAM Warning : 
+    From Foam::labelHashSet Foam::polyBoundaryMesh::patchSet(const Foam::UList<Foam::wordRe>&, bool, bool) const
+    in file meshes/polyMesh/polyBoundaryMesh/polyBoundaryMesh.C at line 1152
+    Cannot find any patch or group names matching noSuchPatch
+Doing topology modification to order faces.
+AMI: Creating AMI for source:aCouple and target:bCouple
+AMI: Patch source faces: 6
+AMI: Patch target faces: 3
+AMI: Patch source sum(weights) min:0 max:1 average:0.4
+AMI: Patch target sum(weights) min:1 max:1 average:1
+ACMI: Patch source uncovered/blended/covered = 3, 2, 1
+ACMI: Patch target uncovered/blended/covered = 0, 0, 3
+AMI: Creating AMI for source:aCouple and target:bCouple
+AMI: Patch source faces: 6
+AMI: Patch target faces: 3
+AMI: Patch source sum(weights) min:0 max:1 average:0.4
+AMI: Patch target sum(weights) min:1 max:1 average:1
+ACMI: Patch source uncovered/blended/covered = 3, 2, 1
+ACMI: Patch target uncovered/blended/covered = 0, 0, 3
+Not synchronising points.
+Removing patches with no faces in them.
+Removed zero-sized patch aSide type wall at position 8
+Removed zero-sized patch bSide type wall at position 9
+Writing repatched mesh region0 to 0

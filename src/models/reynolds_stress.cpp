@@ -795,6 +795,8 @@ DeardorffDiffStress::DeardorffDiffStress(const ModelContext& mc, const io::Turbu
     Ck_ = coeff(props.coeffs, "Ck", Ck_);
     Cm_ = coeff(props.coeffs, "Cm", Cm_);
     Ce_ = coeff(props.coeffs, "Ce", Ce_);
+    // v2412 and v2606: epsilon() is LESModel's, with its own Ce (default 1.048).
+    CeEpsilon_ = io::v2412Dialect() ? coeff(les, "Ce", scalar(1.048)) : Ce_;
     Cs_ = coeff(props.coeffs, "Cs", Cs_);
     // OpenFOAM 13 LESModel: kMin defaults to small (DBL_EPSILON).
     if (io::foundationDialect() && sizeof(scalar) == 8) kMin_ = std::numeric_limits<double>::epsilon();
@@ -819,7 +821,7 @@ DeardorffDiffStress::~DeardorffDiffStress() = default;
 
 void DeardorffDiffStress::updateEpsilon() {
     const fv::FvView v = k_.context().view();
-    const scalar Ce = Ce_, small = kSmall;
+    const scalar Ce = CeEpsilon_, small = kSmall;
     const scalar* d = delta_.data();
     const scalar* ki = k_.internal().data();
     const scalar* kb = k_.boundary().data();

@@ -28,7 +28,10 @@
 # Must-fail controls: VoF side transferRateCoeff 0.1 -> 0.11, film side
 # transferRateCoeff 0.1 -> 0.11.
 # Decomposed runs (mpirun -parallel; MPIRUN overrides the launcher) against
-# the same stored serial results and tolerances: 2 processors (method
+# OpenFOAM 13's own decomposed runs (stored in parallel-<n>; they differ
+# from its serial run: the film pressure's processor values are sent before
+# the VoF pressure is mapped into the film, so they lag one evaluation),
+# same tolerances: 2 processors (method
 # simple, n (1 2 1): the processor boundary crosses the interface and the
 # film) and 4 (n (2 2 1) for the VoF region, (1 4 1) for the film, so that
 # film surface faces and their VoF faces are on different processors).
@@ -305,6 +308,27 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for r in VoF film; do
         for f in $MESH; do gzip -9 -n -c "$WORK/ref/constant/$r/polyMesh/$f" > "$REF/mesh/$r/$f.gz"; done
     done
+    # Decomposed runs: OpenFOAM 13's decomposePar takes system/decomposeParDict
+    # for every region, so each region is decomposed with its own in turn.
+    for e in $PAR_CASES; do
+        IFS=: read -r np nv nf <<< "$e"
+        c="$WORK/ref-$np"
+        rm -rf "$c"; cp -r "$WORK/ref" "$c"; rm -rf "$c"/0.0* "$c"/processor*
+        mkdir -p "$REF/parallel-$np/film" "$REF/parallel-$np/VoF"
+        for r in VoF film; do
+            n=$nv; [ $r = film ] && n=$nf
+            { printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\n'
+              printf 'numberOfSubdomains %s;\nmethod simple;\nsimpleCoeffs { n (%s); }\n' "$np" "${n//_/ }"
+            } > "$c/system/decomposeParDict"
+            (cd "$c" && decomposePar -region $r > log.decomposePar.$r 2>&1) ||
+                { tail -20 "$c/log.decomposePar.$r"; echo "OpenFOAM failed"; exit 1; }
+        done
+        (cd "$c" && $MPIRUN -np "$np" foamMultiRun -parallel > log.foamMultiRun 2>&1 < /dev/null &&
+            reconstructPar -allRegions -latestTime > log.reconstructPar 2>&1) ||
+            { tail -20 "$c"/log.*; echo "OpenFOAM failed"; exit 1; }
+        for f in $FILM_NAMES; do gzip -9 -n -c "$c/$END/film/$f" > "$REF/parallel-$np/film/$f.gz"; done
+        for f in $VOF_NAMES; do gzip -9 -n -c "$c/$END/VoF/$f" > "$REF/parallel-$np/VoF/$f.gz"; done
+    done
     echo "reference written to $REF (OpenFOAM $WM_PROJECT_VERSION)"
     exit 0
 fi
@@ -320,16 +344,24 @@ runVela() {  # dir
         { tail -n 20 "$1/log.vela"; exit 1; }
 }
 
-compare() {  # dir
+compare() {  # dir [reference dir]
+    local ref=${2:-$WORK/reference}
     # shellcheck disable=SC2086
-    python3 "$FIELDS" "$1/$END/film" "$WORK/reference/film" "$TOL_FILM" $FILM_NAMES &&
-        python3 "$FIELDS" "$1/$END/VoF" "$WORK/reference/VoF" "$TOL_VOF" $VOF_NAMES
+    python3 "$FIELDS" "$1/$END/film" "$ref/film" "$TOL_FILM" $FILM_NAMES &&
+        python3 "$FIELDS" "$1/$END/VoF" "$ref/VoF" "$TOL_VOF" $VOF_NAMES
 }
 
 rm -rf "$WORK/reference"
 for r in VoF film; do mkdir -p "$WORK/reference/$r"; done
 for f in $FILM_NAMES; do gunzip -c "$REF/film/$f.gz" > "$WORK/reference/film/$f"; done
 for f in $VOF_NAMES; do gunzip -c "$REF/VoF/$f.gz" > "$WORK/reference/VoF/$f"; done
+for e in $PAR_CASES; do
+    np=${e%%:*}
+    d="$WORK/reference-$np"
+    rm -rf "$d"; for r in VoF film; do mkdir -p "$d/$r"; done
+    for f in $FILM_NAMES; do gunzip -c "$REF/parallel-$np/film/$f.gz" > "$d/film/$f"; done
+    for f in $VOF_NAMES; do gunzip -c "$REF/parallel-$np/VoF/$f.gz" > "$d/VoF/$f"; done
+done
 fail=0
 setUp "$WORK/case"
 runVela "$WORK/case"
@@ -379,7 +411,7 @@ for e in $PAR_CASES; do
             { tail -n 20 "$t/log.reconstructPar"; echo "FAIL VoF film on $np processors: reconstructPar $r"; exit 1; }
         mkdir -p "$c/$END"; rm -rf "${c:?}/$END/$r"; mv "$t/$END" "$c/$END/$r"
     done
-    if compare "$c"; then
+    if compare "$c" "$WORK/reference-$np"; then
         echo "PASS VoF film transfer on $np processors (VoF $nv, film $nf)"
     else
         echo "FAIL VoF film transfer on $np processors"; fail=1

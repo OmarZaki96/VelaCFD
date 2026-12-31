@@ -93,6 +93,27 @@ def cmd_catalog(out=sys.stdout):
     print("catalog: " + json.dumps(r)[:4000], file=out)
 
 
+def cmd_available(gpus, wait="0"):
+    """Print the first of gpus ('|'-separated ids) the catalog lists with
+    Secure Cloud availability, polling every 2 minutes for up to wait
+    seconds; exit 1 when none frees up. Rents nothing."""
+    want = [g.strip() for g in gpus.split("|") if g.strip()]
+    end = time.time() + float(wait)
+    while True:
+        try:
+            r = api("GET", "/catalog/gpus?include=AVAILABILITY&product=POD")
+            for g in r.get("gpus", []):
+                if g.get("id") in want and g.get("secure") and g.get("availability") not in (None, "NONE"):
+                    print(f"{g['id']} {g.get('availability')} ${(g.get('price') or {}).get('secure')}/h")
+                    return
+            print(f"{time.strftime('%H:%M:%S')}: none of {want} free", file=sys.stderr)
+        except SystemExit as e:
+            print(f"catalog: {e}", file=sys.stderr)
+        if time.time() >= end:
+            sys.exit(1)
+        time.sleep(120)
+
+
 def live_by_name(name):
     return [p for p in pods() if p.get("name") == name and p.get("status") not in DEAD]
 

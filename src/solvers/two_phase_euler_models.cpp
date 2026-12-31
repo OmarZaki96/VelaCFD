@@ -855,7 +855,11 @@ void TwoPhaseEulerSolver::mixtureCt2(fv::volScalarField& out) {
     } else {
         dragCoefficient(Kd);
     }
-    const scalar coef = scalar(6) * ml.Cmu() / (scalar(4) * std::sqrt(scalar(3.0) / scalar(2.0)));
+    // The coefficients of the phase whose model solves the mixture: the gas
+    // on v1912 (mixtureKEpsilon::correct returns for the liquid), the
+    // liquid on OpenFOAM 13.
+    const models::MixtureKEpsilon& mc = of13_ ? ml : mixtureModel(phases_[0].turbulence);
+    const scalar coef = scalar(6) * mc.Cmu() / (scalar(4) * std::sqrt(scalar(3.0) / scalar(2.0)));
     const SP K = rd(Kd);
     const SP rl = rd(*phases_[1].thermo->rhoField());
     const SP rg = rd(*phases_[0].thermo->rhoField());
@@ -902,7 +906,8 @@ void TwoPhaseEulerSolver::mixtureBubbleG(Array<scalar>& out) const {
     const scalar* rl = pl.thermo->rhoField()->internal().data();
     const Vec3* Ul = pl.U->internal().data();
     const Vec3* Ug = pg.U->internal().data();
-    const scalar Cp = ml.Cp();
+    // Cp of the model that solves the mixture (see mixtureCt2).
+    const scalar Cp = (of13_ ? ml : mixtureModel(pg.turbulence)).Cp();
     // OpenFOAM 13: times pos(alphap - alpha_g).
     const bool f13 = of13_;
     const scalar alphap = ml.alphap();
@@ -996,6 +1001,15 @@ void TwoPhaseEulerSolver::correctMixtureKEpsilon(bool finalIter) {
         mx.initialised = true;
         mx.Ct2 = std::make_unique<fv::volScalarField>(calculated(ctx, "Ct2"));
         mixtureCt2(*mx.Ct2);
+        // v1912 constructs Ct2 READ_IF_PRESENT at the start time: a restart
+        // takes the written Ct2 (the last step's) instead of a fresh one.
+        if (!f13 && case_.hasField("Ct2", startTimeName_)) {
+            const fv::volScalarField g = makeVolField<scalar>(ctx, case_.readField("Ct2", startTimeName_));
+            // Calculated everywhere: the written values, boundary included.
+            mx.Ct2->internal() = g.internal().clone();
+            mx.Ct2->boundary() = g.boundary().clone();
+            mx.Ct2->updateGhosts();
+        }
         mx.rhom = std::make_unique<fv::volScalarField>(calculated(ctx, "rhom"));
         computeRhom(*mx.rhom);
         // km and epsilonm with the inletOutlet values of the liquid's k and
@@ -1353,6 +1367,8 @@ void TwoPhaseEulerSolver::dragOrCdRe(int disp, int cont, const DragModel& dm, co
     const Phase& pc = phases_[static_cast<std::size_t>(cont)];
     const int type = dm.type;
     fv::volScalarField d = calculated(ctx, "d");
+    // OpenFOAM 14 adds 1.86e-15 Re^5.756 to Lain's middle range.
+    const bool lain14 = of13_ && io::foundationVersion() >= 14;
     fv::volScalarField nuc = calculated(ctx, "nu");
     phaseDiameter(disp, d);
     phaseNu(cont, nuc);
@@ -1460,8 +1476,9 @@ void TwoPhaseEulerSolver::dragOrCdRe(int disp, int cont, const DragModel& dm, co
                 // Lain
                 CdRe = step(Re - scalar(1.5) < 0) * scalar(16.0) +
                        step(Re - scalar(1.5) >= 0) * step(Re - scalar(80) < 0) * scalar(14.9) * powS(Re, scalar(0.22)) +
-                       step(Re - scalar(80) >= 0) * step(Re - scalar(1500) < 0) * scalar(48) *
-                           (scalar(1) - scalar(2.21) / sqrtS(maxS(Re, kSmallValue))) +
+                       step(Re - scalar(80) >= 0) * step(Re - scalar(1500) < 0) *
+                           (scalar(48) * (scalar(1) - scalar(2.21) / sqrtS(maxS(Re, kSmallValue))) +
+                            (lain14 ? scalar(1.86e-15) * powS(Re, scalar(5.756)) : scalar(0))) +
                        step(Re - scalar(1500) >= 0) * scalar(2.61) * Re;
             } else if (type == 8) {
                 // SyamlalOBrien
@@ -1586,6 +1603,9 @@ void TwoPhaseEulerSolver::attouFerschneiderK(const DragModel& dm, int a, int b, 
     const VP Ul = rd(*pl.U);
     const scalar rag = pg.residualAlpha, ral = pl.residualAlpha, ras = ps.residualAlpha;
     const scalar E1 = dm.E1, E2 = dm.E2;
+    // Gas-liquid viscous term: E2 in v1912/v2412 (and in OpenFOAM 13 up to
+    // the 20260212 package), E1 in OpenFOAM 13 from 20260407 and in 14.
+    const scalar Egl = io::foundationDialect() ? E1 : E2;
     const SW o = wr(K);
     cellsAndFaces(
         ctx, VELA_LAMBDA(label k, bool bf) {
@@ -1598,7 +1618,7 @@ void TwoPhaseEulerSolver::attouFerschneiderK(const DragModel& dm, int a, int b, 
             const scalar oms = maxS(scalar(1) - aG, kind == 0 ? ral : ras);
             const scalar R = cbrtS(maxS(aS, ras) / oms);
             const scalar mag = kind == 0 ? magV(Ug(k, bf) - Ul(k, bf)) : magV(Ug(k, bf));
-            o(k, bf) = (kind == 0 ? E2 : E1) * mug(k, bf) * sqrS(oms / d) * sqrS(R) / maxS(aG, rag) +
+            o(k, bf) = (kind == 0 ? Egl : E1) * mug(k, bf) * sqrS(oms / d) * sqrS(R) / maxS(aG, rag) +
                        E2 * rg(k, bf) * mag * (scalar(1) - aG) / d * R;
         });
 }
@@ -1658,6 +1678,20 @@ void TwoPhaseEulerSolver::aspectRatio(const AspectModel& am, int disp, int cont,
         });
 }
 
+namespace {
+// a * b rounded on its own (see virtualMassCvm).
+VELA_HD inline scalar lambMulRn(scalar a, scalar b) {
+#if defined(__CUDA_ARCH__)
+    if constexpr (sizeof(scalar) == sizeof(double))
+        return __dmul_rn(a, b);
+    else
+        return __fmul_rn(a, b);
+#else
+    return a * b;
+#endif
+}
+}  // namespace
+
 void TwoPhaseEulerSolver::virtualMassCvm(bool lamb, scalar Cvm, int disp, int cont, const AspectModel& am, scalar sigma,
                                          fv::volScalarField& out) const {
     const SW o = wr(out);
@@ -1672,9 +1706,15 @@ void TwoPhaseEulerSolver::virtualMassCvm(bool lamb, scalar Cvm, int disp, int co
     const SP e = rd(E);
     cellsAndFaces(
         *ctx_, VELA_LAMBDA(label k, bool b) {
+            // Near a sphere (E = 1 - SMALL) both differences cancel to
+            // round-off, so the result is OpenFOAM's only if every product is
+            // rounded on its own: never fused into a multiply-add (nvcc
+            // contracts a * b + c by default; host builds do not).
             const scalar Em = minS(maxS(e(k, b), kSmallValue), scalar(1) - kSmallValue);
-            const scalar rt = sqrtS(scalar(1) - sqrS(Em));
-            o(k, b) = (rt - Em * std::acos(Em)) / (Em * std::acos(Em) - sqrS(Em) * rt);
+            const scalar Em2 = lambMulRn(Em, Em);
+            const scalar rt = sqrtS(scalar(1) - Em2);
+            const scalar ea = lambMulRn(Em, std::acos(Em));
+            o(k, b) = (rt - ea) / (ea - lambMulRn(Em2, rt));
         });
 }
 
@@ -2100,15 +2140,22 @@ void TwoPhaseEulerSolver::liftCoefficient(const ForceModel& m, int t, int disp, 
             });
         return;
     }
+    const bool clampRange = io::v2412Dialect() && !io::foundationLibraries();
     cellsAndFaces(
         ctx, VELA_LAMBDA(label kk, bool b) {
             const Tensor& G = b ? gb[kk] : gi[kk];
             scalar Re = magV(Ud(kk, b) - Uc(kk, b)) * dd(kk, b) / nu(kk, b);
             scalar sqrSr = sqrS(dd(kk, b)) / nu(kk, b) * std::sqrt(magSqrT(G));
-            // v1912 clamps with Re.min(1200) then Re.max(18800), i.e.
-            // max(min(Re, 1200), 18800) = 18800 (and sqrSr = 0.04).
-            Re = maxS(minS(Re, scalar(1200.0)), scalar(18800.0));
-            sqrSr = maxS(minS(sqrSr, scalar(0.0016)), scalar(0.04));
+            if (clampRange) {
+                // v2412 clamps to the range [1200, 18800] and [0.0016, 0.04].
+                Re = minS(maxS(Re, scalar(1200.0)), scalar(18800.0));
+                sqrSr = minS(maxS(sqrSr, scalar(0.0016)), scalar(0.04));
+            } else {
+                // v1912 clamps with Re.min(1200) then Re.max(18800), i.e.
+                // max(min(Re, 1200), 18800) = 18800 (and sqrSr = 0.04).
+                Re = maxS(minS(Re, scalar(1200.0)), scalar(18800.0));
+                sqrSr = maxS(minS(sqrSr, scalar(0.0016)), scalar(0.04));
+            }
             w(kk, b) = scalar(0.2) * std::exp((-Re) * sqrSr / scalar(3.6e5) - scalar(0.12)) *
                        std::exp(Re * sqrSr / scalar(3.0e7));
         });
