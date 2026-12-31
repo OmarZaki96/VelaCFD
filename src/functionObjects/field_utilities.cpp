@@ -105,7 +105,7 @@ io::FieldData surfaceVectorData(const fv::surfaceVectorField& f, const io::Dimen
     const auto& patches = ctx.patches();
     for (std::size_t i = 0; i < patches.size(); ++i) {
         io::PatchFieldData pd = layout.patches[i];
-        if (pd.hasValue) {
+        if (pd.hasValue && patches[i].type != "empty") {  // (an empty patch's value is "0()")
             const label pi = static_cast<label>(i);
             const label s0 = ctx.coupledPatch(pi) ? ctx.mesh().coupledFace(pi, 0) : patches[i].start;
             pd.value.clear();
