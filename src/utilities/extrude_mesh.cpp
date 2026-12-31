@@ -46,6 +46,25 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// dictionary::startLineNumber / endLineNumber: the first token of the first
+// entry, the last token of the last entry.
+int extrudeDictStartLine(const io::Dictionary& d) {
+    for (const io::Entry* e : d.entries()) {
+        if (e->isDict()) return extrudeDictStartLine(e->dict());
+        const io::TokenList& t = e->stream();
+        return t.empty() ? -1 : t.front().line;
+    }
+    return -1;
+}
+int extrudeDictEndLine(const io::Dictionary& d) {
+    const io::Entry* last = nullptr;
+    for (const io::Entry* e : d.entries()) last = e;
+    if (!last) return -1;
+    if (last->isDict()) return extrudeDictEndLine(last->dict());
+    const io::TokenList& t = last->stream();
+    return t.empty() ? -1 : t.back().line;
+}
+
 constexpr const char* kTool = "extrudeMesh";
 
 struct D3 {
@@ -1530,8 +1549,10 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
         std::cout << "Create time\n\n";
         if (of13) {
             printTimeDefaults(caseDir);
-            std::cout << "Reading \"" << shownDict << "\"\n\nSelecting extrudeModel " << model << "\nExtruding from "
-                      << (meshMode ? "mesh" : "patch") << " using model " << model << "\n";
+            // (OpenFOAM 14: a blank line more before the selection)
+            std::cout << "Reading \"" << shownDict << "\"\n\n"
+                      << (io::foundationVersion() >= 14 ? "\n" : "") << "Selecting extrudeModel " << model
+                      << "\nExtruding from " << (meshMode ? "mesh" : "patch") << " using model " << model << "\n";
             if (flip) std::cout << "Flipping normals before extruding\n";
             if (mergeTol > 0)
                 std::cout << "Collapsing edges < " << num(mergeTol) << " of bounding box\n";
@@ -1553,8 +1574,20 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
                 io::writeDictionary(t, shown, 4, caseWo);
                 std::cout << "Selected extrudeModel for " << (model == "wedge" ? std::string("sector") : model)
                           << " using coeffs \n{\n"
-                          << t << "}\n\nExtruding from " << (meshMode ? "mesh" : "patch") << " using model " << model
-                          << "\n";
+                          << t << "}\n\n";
+                // (wedge: nLayers other than 1 is reset, with a warning)
+                if (model == "wedge" && dict.found("nLayers") && dict.get<label>("nLayers") != 1) {
+                    const int a = extrudeDictStartLine(dict), b = extrudeDictEndLine(dict);
+                    std::cout << "--> FOAM Warning : \n    From Foam::extrudeModels::wedge::wedge(const "
+                                 "Foam::dictionary&)\n    in file wedge/wedge.C at line 53\n    Reading \""
+                              << (shownDict == "extrudeMeshDict" ? std::string("system/extrudeMeshDict") : shownDict)
+                              << "\""
+                              << (a < 0   ? std::string()
+                                  : a < b ? " at line " + std::to_string(a) + " to " + std::to_string(b)
+                                          : " at line " + std::to_string(a))
+                              << "\n    Expected nLayers (if specified) to be 1\n";
+                }
+                std::cout << "Extruding from " << (meshMode ? "mesh" : "patch") << " using model " << model << "\n";
                 if (flip) std::cout << "Flipping normals before extruding\n";
                 if (mergeTol > 0)
                     std::cout << "Collapsing edges < " << num(mergeTol) << " of bounding box\n";
@@ -1778,18 +1811,19 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
                 return r;
             };
         } else if (model == "wedge" && !meshMode) {
-            // Points first lose their normal component, then turn about the
-            // axis by -angle/2 (layer 0) and angle/2 (layer 1).
+            // Points turn about the axis by -angle/2 (layer 0) and angle/2
+            // (layer 1).
             const Vec3 o = coeffs.get<Vec3>("point"), ax = coeffs.get<Vec3>("axis");
             const D3 origin{o.x, o.y, o.z}, axis = unit({ax.x, ax.y, ax.z});
             const double angle = coeffs.get<double>("angle") * M_PI / 180.0;
             for (const D3& n : normals)
                 if (std::abs(n.x * axis.x + n.y * axis.y + n.z * axis.z) > 1e-6)
                     io::refuse(kTool, "a wedge whose patch is not parallel to the axis");
+            static const bool projectWedge = std::getenv("VELA_EXTRUDE_WEDGE_PROJECT") != nullptr;
             layerPoint = [&, origin, axis, angle](const D3& p, const D3& n, label k) {
-                // (The normal component is taken about the global origin, not
-                // about `point`.)
-                D3 d = p - (p.x * n.x + p.y * n.y + p.z * n.z) * n - origin;
+                // (Before 0.13 the point first lost its normal component about
+                // the global origin, which moved patches off that plane.)
+                D3 d = projectWedge ? p - (p.x * n.x + p.y * n.y + p.z * n.z) * n - origin : p - origin;
                 const double th = -0.5 * angle + angle * sumThickness(k);
                 // Rodrigues rotation of d about axis by th.
                 const double c = std::cos(th), sn = std::sin(th);
