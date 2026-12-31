@@ -1555,8 +1555,14 @@ void Case::reloadSystem() {
     // v2412 pimpleControl's finalOnLastPimpleIterOnly holds for every PIMPLE
     // solver (io::finalOnLastPimpleIterOnly).
     if (v2412Dialect() && !foundationDialect() && region_.empty())
-        if (const Dictionary* pimple = fvSolution_.findDict("PIMPLE"))
-            setFinalOnLastPimpleIterOnly(pimple->getOrDefault<bool>("finalOnLastPimpleIterOnly", false));
+        // (Looked up without marking: a solver that reads no PIMPLE, such as
+        // rhoCentralDyMFoam, must not have its other entries reported unread.)
+        if (const Entry* pe = fvSolution_.findEntry("PIMPLE", false, true, false); pe && pe->isDict())
+            if (const Entry* fe = pe->dict().findEntry("finalOnLastPimpleIterOnly", false, true, false)) {
+                pe->markUsed();
+                fe->markUsed();
+                setFinalOnLastPimpleIterOnly(pe->dict().get<bool>("finalOnLastPimpleIterOnly"));
+            }
     // OpenFOAM Foundation's solver modules read PIMPLE for steady runs too;
     // the SIMPLE applications they map to read it as SIMPLE.
     if (foundationDialect() && !fvSolution_.findDict("SIMPLE")) {
