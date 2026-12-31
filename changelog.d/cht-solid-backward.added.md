@@ -1,0 +1,1 @@
+- Solid regions of chtMultiRegionFoam and OpenFOAM 13/14 foamMultiRun cases accept `ddt backward` (static meshes; solidFoam and moving solids keep Euler). Matches OpenFOAM v2412, v2606, 13 and 14 from the start, on restarts and on two processors.

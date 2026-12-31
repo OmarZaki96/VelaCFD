@@ -393,6 +393,7 @@ struct ChtMultiRegionSolver::Region {
     std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>> performance;
     bool finalIter = false;  // final outer corrector of a transient step (the *Final solvers)
     bool steadyDdt = false;  // solid with ddt steadyState in a transient run: no ddt term
+    fv::DdtScheme::Kind solidDdt = fv::DdtScheme::Kind::Euler;  // chtMultiRegionFoam solid ddt(rho,h) scheme
     // OpenFOAM 13/14 foamMultiRun: a solid with a time derivative in a case
     // whose fluids are steady (each module takes its own ddtSchemes).
     bool transientSolid = false;
@@ -2856,8 +2857,15 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                     r.steadyDdt = true;
                     continue;
                 }
+                // backward: chtMultiRegionFoam solids only (solidFoam and
+                // moving solids keep Euler).
+                if (kind == fv::DdtScheme::Kind::backward && r.solid && !solidFoam_ && !r.ctx->mesh().moving()) {
+                    r.solidDdt = fv::DdtScheme::Kind::backward;
+                    continue;
+                }
                 if (kind != fv::DdtScheme::Kind::Euler)
-                    io::refuse("ddtSchemes", "region " + r.name + ": only the Euler time scheme is supported (" +
+                    io::refuse("ddtSchemes", "region " + r.name +
+                                                 ": only the Euler and backward time schemes are supported (" +
                                                  std::string(term) + ")");
             }
         }
@@ -5673,8 +5681,27 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
                     r.ctx->nCells(), VELA_LAMBDA(label c) { br[c] = b[c] * br[c]; });
                 rho = betavRho.data();
             }
-            solidDdtKernel(m, scalar(1) / static_cast<scalar>(time_->deltaT()), rho, h.oldTime().data(),
-                           E.ldu().diag().data(), E.source().data(), solidFoam_ && r.moved != nullptr);
+            if (r.solidDdt == fv::DdtScheme::Kind::backward) {
+                // fvm::ddt(betav*rho, h) with backward weights: the product
+                // has no stored old levels, so each level takes its current
+                // value (OpenFOAM's tmp product).
+                fv::DdtScheme sch;
+                sch.kind = fv::DdtScheme::Kind::backward;
+                auto D =
+                    fv::fvm::ddt(h, static_cast<scalar>(time_->deltaT()), sch, static_cast<scalar>(time_->deltaT0()));
+                const scalar* dd = D.ldu().diag().data();
+                const scalar* ds = D.source().data();
+                scalar* ed = E.ldu().diag().data();
+                scalar* es = E.source().data();
+                parallel_for(
+                    m.nCells, VELA_LAMBDA(label c) {
+                        ed[c] += rho[c] * dd[c];
+                        es[c] += rho[c] * ds[c];
+                    });
+            } else {
+                solidDdtKernel(m, scalar(1) / static_cast<scalar>(time_->deltaT()), rho, h.oldTime().data(),
+                               E.ldu().diag().data(), E.source().data(), solidFoam_ && r.moved != nullptr);
+            }
         }
         r.options->addSup(E);  // == fvOptions(rho, h)
         if (solidFoam_ && r.moved && r.meshFluxCorr) {
@@ -6116,6 +6143,14 @@ int ChtMultiRegionSolver::run() {
                 if (rp->fluid) rp->fluid->storePrevIterRho();
         }
         time_->increment();
+        // The solids' time step data (the backward ddt reads the time
+        // index: v2412 takes backward from the second step of a run, a
+        // restart's first step included).
+        for (auto& rp : regions_)
+            if (rp->solid)
+                rp->ctx->registry().setTimeStep(static_cast<double>(time_->deltaT()),
+                                                static_cast<double>(time_->deltaT0()), time_->timeIndex(),
+                                                time_->timeName());
         for (auto& rp : regions_)
             if (rp->fluid) rp->fluid->regionIncrementTime(time_->deltaT());
         for (auto& rp : regions_)

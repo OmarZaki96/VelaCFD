@@ -77,6 +77,42 @@ solidRelax() {
     done
 }
 
+# Stage solidBwd: the solids with ddt backward (fluids Euler, flow solved).
+solidBwd() {  # <dir>
+    fresh "$1" smrhFrozen
+    sed -i '/frozenFlow/d' "$1/system/bottomAir/fvSolution"
+    local r
+    for r in heater leftSolid rightSolid; do
+        sed -i 's/default *Euler;/default         backward;/' "$1/system/$r/fvSchemes"
+        grep -q "default         backward;" "$1/system/$r/fvSchemes"
+    done
+    sed -i 's/^writeInterval .*/writeInterval   25;/' "$1/system/controlDict"
+}
+
+if [ "${MAKE_REFERENCE:-}" = 1 ] && [ "${SOLID_BWD_ONLY:-}" = 1 ]; then
+    b="$WORK/ref-solidBwd"
+    solidBwd "$b"
+    (cd "$b" && chtMultiRegionFoam > log.run 2>&1)
+    br="$WORK/ref-solidBwdRestart"
+    solidBwd "$br"
+    rm -rf "${br:?}/0"
+    cp -r "$b/0.025" "$br/"
+    cp -r "$b/0" "$br/0"
+    sed -i 's/^startFrom .*/startFrom       latestTime;/' "$br/system/controlDict"
+    (cd "$br" && chtMultiRegionFoam > log.run 2>&1)
+    rm -rf "${DATA:?}/ref/solidBwd" "${DATA:?}/ref/solidBwdRestart"
+    for r in $REGIONS; do
+        mkdir -p "$DATA/ref/solidBwd/$r" "$DATA/ref/solidBwdRestart/$r"
+        for f in T U p_rgh; do
+            [ -f "$b/0.05/$r/$f" ] && gzip -9nc "$b/0.05/$r/$f" > "$DATA/ref/solidBwd/$r/$f.gz"
+            [ -f "$br/0.05/$r/$f" ] && gzip -9nc "$br/0.05/$r/$f" > "$DATA/ref/solidBwdRestart/$r/$f.gz"
+        done
+    done
+    (cd "$b" && tar czf "$DATA/solidBwd0.025.tar.gz" 0.025)
+    echo "reference written to $DATA/ref/solidBwd*"
+    exit 0
+fi
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     c="$WORK/ref-smrhFrozen"
     fresh "$c" smrhFrozen
@@ -155,6 +191,33 @@ s="$WORK/shell"
 fresh "$s" shell
 run "$s"
 compareShell "$s" || { echo "FAILED"; fail=1; }
+
+echo "== snappyMultiRegionHeater with backward solids, from 0 and restarted at 0.025, against stored OpenFOAM v2412 results"
+sb="$WORK/solidBwd"
+solidBwd "$sb"
+if run "$sb"; then compareFrozen "$sb" solidBwd "--abs 1e-12" || { echo "FAILED"; fail=1; }; else echo "FAILED (run)"; fail=1; fi
+sbRestart() {  # <dir>
+    solidBwd "$1"
+    tar xzf "$DATA/solidBwd0.025.tar.gz" -C "$1"
+    sed -i 's/^startFrom .*/startFrom       latestTime;/' "$1/system/controlDict"
+}
+sr="$WORK/solidBwdRestart"
+sbRestart "$sr"
+if run "$sr"; then compareFrozen "$sr" solidBwdRestart "--abs 1e-12" || { echo "FAILED"; fail=1; }; else echo "FAILED (run)"; fail=1; fi
+src="$WORK/solidBwdRestartControl"
+sbRestart "$src"
+for r in heater leftSolid rightSolid; do
+    sed -i 's/default *backward;/default         Euler;/' "$src/system/$r/fvSchemes"
+done
+if run "$src"; then
+    if compareFrozen "$src" solidBwdRestart "--abs 1e-12" > "$src/compare.log" 2>&1; then
+        cat "$src/compare.log"; echo "must-fail control (Euler solids) PASSED: the comparison cannot see it"; fail=1
+    else
+        echo "  must-fail control (restart with Euler solids): fails as required"
+    fi
+else
+    echo "must-fail control (Euler solids): the run failed"; fail=1
+fi
 
 echo "== determinism"
 same=1
