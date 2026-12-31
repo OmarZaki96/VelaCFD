@@ -424,7 +424,7 @@ const Array<scalar>& IncompressibleSolver::ddtMeshPhi(long long timeIndex) {
         // meshPhiCN_0 = coef0 meshPhi.oldTime() - ocCoeff meshPhiCN_0;
         // OpenFOAM 13 and v2412 once per step (the assignment, or v2412's
         // evaluate(), updates the field's time index), v1912 at every call.
-        if (io::foundationDialect() || io::v2412Dialect()) meshPhiCNHold_ = ti;
+        if (io::foundationDialect() || io::esiSince(2012)) meshPhiCNHold_ = ti;
         const scalar c0 = ti > meshPhiCNStart_ + 1 ? 1 + oc : scalar(1);
         scalar* m0 = meshPhiCN0_.data();
         // OpenFOAM 13 keeps meshPhi's old level only once it has been asked

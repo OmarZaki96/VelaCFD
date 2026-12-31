@@ -1855,7 +1855,7 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
                 // OpenFOAM 13 and v2412: once per step (the assignment, or
                 // v2412's evaluate(), updates ddt0's time index); v1912: at
                 // every assembly.
-                if (io::foundationDialect() || io::v2412Dialect()) rhoUCnIndex_ = ti;
+                if (io::foundationDialect() || io::esiSince(2012)) rhoUCnIndex_ = ti;
                 const scalar c = (ti > rhoUCnStart_ + 1 ? 1 + psi : scalar(1)) / dt0, k = psi;
                 Vec3* d = ddt0RhoU_.data();
                 const scalar* r0 = rho0_.data();

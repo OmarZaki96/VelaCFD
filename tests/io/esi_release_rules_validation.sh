@@ -35,6 +35,12 @@
 # normals use the face dual method; since v2212 the skew correction is
 # always kept. Cs to 1e-12; control: a v2106 banner must FAIL (2e-5).
 #
+# Case crankNicolson: v2212's icoFoam cavity with CrankNicolson 0.9, 4
+# steps (tests/io/data/esiCrankNicolson). Since v2012 the scheme advances
+# ddt0 once per time step (evaluate() stamps the time index); before, at
+# every pressure corrector. U and p to 1e-12; control: a v2006 banner must
+# FAIL (p 7e-3).
+#
 # Usage: tests/io/esi_release_rules_validation.sh <build-dir> [work-dir]
 set -eo pipefail
 trap 'echo "esi_release_rules_validation.sh: failed at line $LINENO" >&2' ERR
@@ -162,6 +168,22 @@ unpack "$REF" "$X"
 banner "$X" v2106
 run "$X"
 mustfail sphereTransport2106 compare "$REF/v2212-0.2" "$X/0.2" 1e-12 Cs
+
+REF="$HERE/data/esiCrankNicolson"
+echo "== VelaCFD runs a v2212 CrankNicolson cavity, compared at 0.02"
+C="$WORK/crankNicolson"
+unpack "$REF" "$C"
+if run "$C" blockMesh && run "$C" && compare "$REF/v2212-0.02" "$C/0.02" 1e-12 U p; then
+    echo "   PASS"
+else
+    echo "   FAILED"; FAILED="$FAILED crankNicolson"
+fi
+X="$WORK/crankNicolson2006"
+unpack "$REF" "$X"
+banner "$X" v2006
+run "$X" blockMesh
+run "$X"
+mustfail crankNicolson2006 compare "$REF/v2212-0.02" "$X/0.02" 1e-12 U p
 
 if [ -n "$FAILED" ]; then
     echo "esi_release_rules_validation.sh: FAILED:$FAILED"

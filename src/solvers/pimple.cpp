@@ -214,9 +214,9 @@ void PimpleSolver::step() {
         io::refuse("PIMPLE",
                    "PIMPLE/transportPredictionFirst off (transport prediction in every outer corrector) "
                    "is not implemented");
-    // v2412 pimpleControl: with finalOnLastPimpleIterOnly the pressure takes
+    // ESI since v2006 pimpleControl: with finalOnLastPimpleIterOnly the pressure takes
     // its Final settings in the last outer iteration only.
-    const bool finalOnLastOnly = io::v2412Dialect() && d.getOrDefault<bool>("finalOnLastPimpleIterOnly", false);
+    const bool finalOnLastOnly = io::esiSince(2006) && d.getOrDefault<bool>("finalOnLastPimpleIterOnly", false);
     PressureCorrectorOptions o;
     o.transient = true;
     o.consistent = d.getOrDefault<bool>("consistent", false);
