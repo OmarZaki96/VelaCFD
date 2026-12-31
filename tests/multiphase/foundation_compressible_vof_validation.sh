@@ -69,7 +69,7 @@
 # differs there by up to 1.4e-6 of the largest value (REFINER_TOL 2e-6);
 # VelaCFD by 1.2e-7. Must-fail control: the phases' densities formed from
 # the mapped p and T after each change (VELA_CVOF_REFINER_RHO=recomputed,
-# U 5e-6).
+# U 5e-6). The same on 2 processors against the serial reference.
 # Must-fail controls: the porosity d 1e5 -> 1.01e5, the damping delta 1e-3 -> 1.1e-3, `bound` compared with the perfectFluid run at the same
 # time, the liquid with a constant sigma 0.07 against the liquid reference
 # and the moving tank rocking 1% further against the moving reference must
@@ -798,5 +798,32 @@ for v in "" control; do
         fi
     fi
 done
+
+# The refiner on 2 processors (where mpirun is present): each processor's
+# fields against the serial reference (the decomposed refiner follows the
+# serial run's order). It once read the mapped density past its owned cells.
+if command -v mpirun > /dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    d=$WORK/refiner-split
+    refinerCase "$d"
+    (cd "$d" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" setFields > log.setFields 2>&1) ||
+        { echo "vela failed to prepare $d"; exit 1; }
+    { header dictionary decomposeParDict
+      echo "numberOfSubdomains 2; method simple; simpleCoeffs { n (1 2 1); }"; } > "$d/system/decomposeParDict"
+    (cd "$d" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1) || { echo "vela decomposePar failed"; exit 1; }
+    # shellcheck disable=SC2086
+    (cd "$d" && $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1) ||
+        { echo "FAIL refiner on 2 processors: vela failed"; tail -20 "$d/log.vela"; fail=1; }
+    if [ -d "$d/processor1/0.0026" ]; then
+        grep -E "^(Refined|Unrefined) " "$d/log.vela" > "$d/changes.txt" || true
+        ok=0
+        cmp -s "$REF/refiner/changes.txt" "$d/changes.txt" || { echo "  refinement history differs"; ok=1; }
+        for q in 0 1; do
+            # shellcheck disable=SC2086
+            python3 "$REFINED" --part "$d/processor$q" 0.0026 "$r" 0.0026 "$REFINER_TOL" $COMPARED || ok=1
+        done
+        [ $ok = 0 ] && echo "PASS refiner on 2 processors" || { echo "FAIL refiner on 2 processors"; fail=1; }
+    fi
+fi
 
 [ $fail = 0 ] && echo "foundationCompressibleVoF: all cases passed" || { echo "foundationCompressibleVoF: FAILED"; exit 1; }

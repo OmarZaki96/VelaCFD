@@ -617,7 +617,7 @@ void CompressibleInterSolver::initCompressibleFields() {
         std::vector<scalar> cells, boundary;
         readCellFieldValues(ctx, case_.readField("rho", startTimeName_), cells, boundary);
         if (static_cast<label>(cells.size()) == nc) {
-            rho_->internal().assign(cells);
+            rho_->setInternal(cells);
             if (ctx.nGhosts() > 0) rho_->updateGhosts();
         }
     }
@@ -687,7 +687,7 @@ void CompressibleInterSolver::initCompressibleFields() {
         std::vector<scalar> cells, boundary;
         readCellFieldValues(ctx, case_.readField("K", startTimeName_), cells, boundary);
         if (static_cast<label>(cells.size()) == nc) {
-            KE_->internal().assign(cells);
+            KE_->setInternal(cells);
             if (ctx.nGhosts() > 0) KE_->updateGhosts();
         }
     }
