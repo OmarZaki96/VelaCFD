@@ -681,7 +681,7 @@ makeMovingReference() {
     (cd "$WORK/refMoving" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
         { tail -n 20 "$WORK"/refMoving/log.*; echo "OpenFOAM failed (moving)"; exit 1; }
     rm -rf "${DATA:?}/moving"; mkdir -p "$DATA/moving"
-    for f in $KNAMES; do gzip -9 -n -c "$WORK/refMoving/$MEND/$f" > "$DATA/moving/$f.gz"; done
+    for f in $KNAMES rhoUf; do gzip -9 -n -c "$WORK/refMoving/$MEND/$f" > "$DATA/moving/$f.gz"; done
 }
 
 makeEgrReference() {
@@ -825,6 +825,24 @@ setUpMoving "$WORK/moving"
 runVela "$WORK/moving"
 # shellcheck disable=SC2086
 if python3 "$FIELDS" "$WORK/moving/$MEND" "$rm" "$TOL" $KNAMES; then echo "PASS moving"; else echo "FAIL moving"; fail=1; fi
+# rhoUf on the piston: postSolve's correctRhoUf from thermo.rho() (the
+# pressure corrector's rhoUf has the continuity equation's density there).
+gunzip -c "$DATA/moving/rhoUf.gz" > "$rm/rhoUf"
+if python3 - "$WORK/moving/$MEND/rhoUf" "$rm/rhoUf" "$TOL" <<'PY'
+import re, sys
+def piston(p):
+    s = open(p).read()
+    s = s[s.index("boundaryField"):]
+    b = re.search(r"\n    piston\s*\{(.*?)\n    \}", s, re.S)[1]
+    v = re.search(r"value\s+nonuniform\s+List<vector>\s*\d+\s*\((.*)\)\s*;", b, re.S)[1]
+    return [float(x) for x in re.findall(r"[-+0-9.eE]+", v)]
+a, r = piston(sys.argv[1]), piston(sys.argv[2])
+m = max(map(abs, r))
+d = max(abs(x - y) for x, y in zip(a, r)) / m if len(a) == len(r) else 1
+print(f"  rhoUf on the piston: rel {d:.2e}")
+sys.exit(0 if d <= float(sys.argv[3]) else 1)
+PY
+then echo "PASS moving rhoUf"; else echo "FAIL moving rhoUf"; fail=1; fi
 
 echo "== exhaust gas (uInhomogeneousEGR, outlet with meanInletOutlet, kOmegaSST, viscous heating, limitTemperature, repeated ignition with the EGR reset)"
 re=$WORK/refEgrData; rm -rf "$re"; mkdir -p "$re"

@@ -1759,7 +1759,11 @@ void XiSolver::step14() {
         if (!turbFinalOnly || final) correctTurbulence(final);
         profileMark("turbulence");
     }
+    // isothermalFluid::postSolve: rho = thermo.rho(), then rhoUf from it
+    // (fvc::correctRhoUf) on a moving mesh; the pressure corrector's rhoUf
+    // had the continuity equation's rho (on moving walls, its boundary).
     rhoFromThermo();
+    if (meshDynamic()) correctRhoUf();
     topoChanged_ = false;  // the mapped divrhoU served this step only
 }
 
