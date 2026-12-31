@@ -386,17 +386,17 @@ fi
 if command -v mpirun > /dev/null; then
     MPIRUN=${MPIRUN:-mpirun --oversubscribe}
     [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
-    rsqParallel() {
-        local d=$1 name=$2
+    rsqParallel() {  # dir name [env...]; RSQ_NP processors (2)
+        local d=$1 name=$2 np=${RSQ_NP:-2}
         shift 2
         (cd "$d" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1) ||
             { echo "decomposePar failed in $d"; tail -20 "$d/log.decomposePar"; exit 1; }
         if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
-            (cd "$d" && bash -c "source '$OF2412' >/dev/null 2>&1 && $MPIRUN -np 2 overPimpleDyMFoam -parallel &&
+            (cd "$d" && bash -c "source '$OF2412' >/dev/null 2>&1 && $MPIRUN -np $np overPimpleDyMFoam -parallel &&
                 reconstructPar -latestTime" > log.of 2>&1 < /dev/null) ||
                 { echo "v2412 failed in $d"; tail -20 "$d/log.of"; exit 1; }
         else
-            (cd "$d" && env "$@" OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+            (cd "$d" && env "$@" OMP_NUM_THREADS=1 $MPIRUN -np $np "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
                 "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
                 { echo "decomposed vela failed in $d"; tail -20 "$d"/log.*; exit 1; }
         fi
@@ -411,6 +411,15 @@ if command -v mpirun > /dev/null; then
             'numberOfSubdomains 2;' 'method simple;' 'coeffs { n (2 1 1); }' > "$D/system/decomposeParDict"
         rsqParallel "$D" "rotatingSquareParallel-$variant"
     done
+    # On 3 processors (three slabs in x, so the square's donors and
+    # acceptors meet across two cuts and the middle processor searches for
+    # donors on both neighbours), against v2412's own 3-processor run.
+    D="$WORK/rotatingSquareParallel3"
+    echo "== rotatingSquareParallel3 (3 processors)"
+    rotatingSquare "$D" "Gauss linear" 3
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+        'numberOfSubdomains 3;' 'method simple;' 'coeffs { n (3 1 1); }' > "$D/system/decomposeParDict"
+    RSQ_NP=3 rsqParallel "$D" rotatingSquareParallel3
     if [ "${MAKE_REFERENCE:-0}" != 1 ]; then
         D="$WORK/rotatingSquareParallel-control"
         echo "== rotatingSquareParallel control (fresh processor values, must fail)"
