@@ -29,7 +29,10 @@
 # refinement) and stopped at the refinement (MRF patch scan of a missing
 # time directory). Compared at 0.03 and 0.1 (U, p, and the refined mesh
 # points/faces/owner byte for byte), restarted at 0.05 against OpenFOAM
-# 13's own restart.
+# 13's own restart. The same MRF channel on a mesh in solid-body motion
+# (no refiner): the motion's flux correction lacked the walls' Omega x r
+# and the relative flux (U 22% off from step 1); at 0.05, and restarted
+# at 0.02 against OpenFOAM 13's own restart (1e-3 off its straight run).
 # Must-fail control: the stored U at 0.03 with one value changed.
 #
 # Usage: tests/io/foundation_refine_backward_validation.sh <build-dir> [work-dir]
@@ -112,6 +115,36 @@ if (cd "$WORK/mrf/restart" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
     if "$PY" "$COMPARE" "$WORK/mrf/rref/0.1" "$WORK/mrf/restart/0.1" 1e-10 U p; then echo "PASS: MRF restarted 0.1"
     else echo "FAIL: MRF restarted 0.1"; fail=1; fi
 else echo "FAIL: MRF restarted run stopped"; tail -n 5 "$WORK"/mrf/restart/log.run*; fail=1; fi
+# The MRF channel on a mesh in oscillating solid-body motion instead.
+movCase() {
+    mrfCase "$1" "$2"
+    cat > "$WORK/mrf/$1/constant/dynamicMeshDict" <<'DICT'
+FoamFile { format ascii; class dictionary; object dynamicMeshDict; }
+mover
+{
+    type            motionSolver;
+    libs            ("libfvMotionSolvers.so");
+    motionSolver    solidBody;
+    cellZone        all;
+    solidBodyMotionFunction oscillatingLinearMotion;
+    amplitude       (0.02 0.01 0);
+    omega           20;
+}
+DICT
+}
+movCase moving 0.05
+if (cd "$WORK/mrf/moving" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+    "$BUILD/vela" createZones > log.createZones 2>&1 && "$BUILD/vela" > log.run 2>&1); then
+    if "$PY" "$COMPARE" "$WORK/mrf/mov/0.05" "$WORK/mrf/moving/0.05" 1e-10 U p; then echo "PASS: MRF moving 0.05"
+    else echo "FAIL: MRF moving 0.05"; fail=1; fi
+else echo "FAIL: MRF moving run stopped"; tail -n 5 "$WORK"/mrf/moving/log.run; fail=1; fi
+movCase movingRestart 0.02
+if (cd "$WORK/mrf/movingRestart" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+    "$BUILD/vela" createZones > log.createZones 2>&1 && "$BUILD/vela" > log.run1 2>&1 && setEnd . 0.05 &&
+    "$BUILD/vela" > log.run2 2>&1); then
+    if "$PY" "$COMPARE" "$WORK/mrf/movr/0.05" "$WORK/mrf/movingRestart/0.05" 1e-10 U p; then echo "PASS: MRF moving restarted 0.05"
+    else echo "FAIL: MRF moving restarted 0.05"; fail=1; fi
+else echo "FAIL: MRF moving restarted run stopped"; tail -n 5 "$WORK"/mrf/movingRestart/log.run*; fail=1; fi
 mkdir -p "$WORK/bad" && cp "$WORK/ref/0.03/"* "$WORK/bad/"
 "$PY" - "$WORK/bad/U" <<'PYEOF'
 import sys
