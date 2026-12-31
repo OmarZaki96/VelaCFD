@@ -1,0 +1,1 @@
+- twoPhaseEulerFoam with Crank-Nicolson and alpha sub-cycles keeps the old-old phase fraction through the sub-cycle for v2012 and later cases, as OpenFOAM does from v2012 (it was applied only from v2306).
