@@ -329,6 +329,7 @@ public:
         const std::size_t nC = static_cast<std::size_t>(mesh_.nCells);
         f.internal = f.internalValues(nC);
         f.internalUniform = false;
+        const std::vector<double> original = f.internal;  // the cell values as read
         for (std::size_t p = 0; p < f.patches.size(); ++p) onRead(f, p);
 
         if (!faces) {
@@ -447,6 +448,36 @@ public:
                     if (!d.found("gradient")) d.set("gradient", io::tokenize("uniform 0"));
                     pd.dict = d;
                 }
+        // OpenFOAM v1912 and the ESI releases write every patch field
+        // back in its written form (defaulted entries, value constructed
+        // where the file had none); the values are setFields'.
+        if (!io::foundationDialect() && !setVolFields_ && fv.className.rfind("vol", 0) == 0) {
+            if (!libNamesRead_) {
+                libNamesRead_ = true;
+                const fs::path root(case_.dir());
+                if (controlDictLibs(root, case_.dir())) libNames_ = controlDictLibNames(root, case_.dir());
+            }
+            for (std::size_t p = 0; p < f.patches.size(); ++p) {
+                io::PatchFieldData& pd = f.patches[p];
+                const Patch& patch = mesh_.patches[p];
+                if (patch.type == "empty" || (esi2412_ && pd.type == "totalPressure")) continue;
+                if (libraryPatchType(fv.className, pd.type, libNames_) != LibraryPatchType::builtIn) continue;
+                if (patch.type != "patch" && patch.type != "wall") continue;
+                std::vector<double> pi;
+                for (label i = 0; i < patch.size; ++i)
+                    for (int k = 0; k < nc; ++k) pi.push_back(original[mesh_.owner[patch.start + i] * nc + k]);
+                // (Values the constructor sets, from the cells as read, stay:
+                // keep-value types ignore setFields' assignment.)
+                const bool had = pd.hasValue && (!keepValueTypes().count(pd.type) || extrapolates(p, fv.name));
+                const std::vector<double> v = pd.value;
+                writtenForm(pd, pi, nc, patch.size, true, case_.control().writeOptions(),
+                            path + ": patch " + pd.name, "setFields", fv.name);
+                if (had) {
+                    pd.value = v;
+                    pd.hasValue = true;
+                }
+            }
+        }
         // totalPressure (v2412) writes rho, psi and gamma with their
         // defaults, ahead of p0 (the value is setFields').
         if (esi2412_)

@@ -16,9 +16,13 @@
 #     ("( 1 0 0 )"), in v1912 and every ESI release;
 #   - partialSlip writes its refValue (zero unless given) (w);
 #   - fixedProfile is evaluated on reading (v); inletOutletTotalTemperature
-#     writes psi and no inletValue (T).
-# Case: pitzDaily, renumberMesh -overwrite. Against live OpenFOAM v1912 and
-# stored OpenFOAM v2106/v2412 output (data/utilityFieldForms/<rel>.<f>.gz).
+#     writes psi and no inletValue (T);
+#   - setFields writes every patch in that form too, with uniformFixedValue
+#     keeping its read value (g) (Vela wrote patches as read).
+# Case: pitzDaily, renumberMesh -overwrite, and setFields (setFieldsDict
+# below). Against live OpenFOAM v1912 and
+# stored OpenFOAM v2106/v2412 output (data/utilityFieldForms/<rel>.<f>.gz,
+# <rel>.setFields.<f>.gz).
 # Must-fail controls: Vela's field against the field as read (it must have
 # been evaluated), and the v2412 k against the profile Vela writes with
 # atmosphericModels loaded.
@@ -84,6 +88,14 @@ field('v', 'volVectorField', '[0 1 -1 0 0 0 0]', 'uniform (1 0 0)',
 field('T', 'volScalarField', '[0 0 0 1 0 0 0]', 'uniform 300', 'type fixedValue; value uniform 300;',
       'type inletOutletTotalTemperature; gamma 1.4; T0 uniform 305; inletValue uniform 300; value uniform 300;',
       'type zeroGradient;')
+field('g', 'volScalarField', '[0 0 0 0 0 0 0]', 'uniform 0.5', 'type uniformFixedValue; uniformValue constant 5; value uniform 0;',
+      'type zeroGradient;', 'type zeroGradient;')
+sv = ' '.join('vol%sFieldValue %s %s' % (c, n, v) for n, c, v in
+              (('f1', 'Scalar', 1.5), ('w', 'Vector', '(0.1 0 0)'), ('v', 'Vector', '(0.1 0 0)'), ('T', 'Scalar', 310), ('g', 'Scalar', 1.5)))
+rv = sv.replace('1.5', '2.5').replace('(0.1 0 0)', '(0.2 0.1 0)').replace('310', '320')
+open(case + '/system/setFieldsDict', 'w').write(
+    'FoamFile { version 2.0; format ascii; class dictionary; object setFieldsDict; }\n'
+    'defaultFieldValues (%s);\nregions ( boxToCell { box (-30 -1 -1) (0 30 1); fieldValues (%s); } );\n' % (sv, rv))
 if rel != '1912':
     field('U', 'volVectorField', '[0 1 -1 0 0 0 0]', 'uniform (10 0 0)',
           'type turbulentDFSEMInlet; delta 0.05; nCellPerEddy 1; U uniform (10 0 0); R uniform (1 0 0 1 0 1); '
@@ -105,6 +117,7 @@ sys.exit(0 if toks(read(sys.argv[1])) == toks(read(sys.argv[2])) else 1)
 PY
 }
 
+SETF="f1 w v T g"
 if [ -n "${MAKE_REFERENCE:-}" ]; then
     c="$WORK/ref$MAKE_REFERENCE"
     setUp "$c" "$MAKE_REFERENCE"
@@ -113,6 +126,11 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
     mkdir -p "$DATA"
     for f in f1 k U w v T; do gzip -9 -n -c "$c/0/$f" > "$DATA/$MAKE_REFERENCE.$f.gz"; done
     echo "stored $DATA/$MAKE_REFERENCE.{f1,k,U,w,v,T}.gz"
+    c="$WORK/refS$MAKE_REFERENCE"
+    setUp "$c" "$MAKE_REFERENCE"
+    (cd "$c" && setFields > log.setFields 2>&1) || { tail -n 20 "$c/log.setFields"; echo "OpenFOAM setFields failed"; exit 1; }
+    for f in $SETF; do gzip -9 -n -c "$c/0/$f" > "$DATA/$MAKE_REFERENCE.setFields.$f.gz"; done
+    echo "stored $DATA/$MAKE_REFERENCE.setFields.*.gz"
     exit 0
 fi
 
@@ -125,6 +143,33 @@ check() {  # message status(0 = same) want(pass|fail)
     fi
 }
 
+# setFields: live v1912, stored v2106/v2412; control: the fields as read.
+if command -v setFields > /dev/null 2>&1; then
+    setUp "$WORK/sof1912" 1912
+    cp -r "$WORK/sof1912" "$WORK/sve1912"
+    (cd "$WORK/sof1912" && setFields > log.setFields 2>&1) ||
+        { tail -n 20 "$WORK/sof1912/log.setFields"; echo "FAIL OpenFOAM v1912 setFields"; exit 1; }
+    (cd "$WORK/sve1912" && "$BUILD/vela" setFields > log.setFields 2>&1) ||
+        { tail -n 20 "$WORK/sve1912/log.setFields"; echo "FAIL Vela setFields v1912"; exit 1; }
+    for f in $SETF; do
+        s=0; same "$WORK/sve1912/0/$f" "$WORK/sof1912/0/$f" || s=$?
+        check "v1912 setFields $f = OpenFOAM v1912" "$s" pass
+    done
+else
+    echo "FAIL OpenFOAM v1912 (setFields) not found"; exit 1
+fi
+for r in 2106 2412; do
+    setUp "$WORK/sve$r" $r
+    (cd "$WORK/sve$r" && "$BUILD/vela" setFields > log.setFields 2>&1) ||
+        { tail -n 20 "$WORK/sve$r/log.setFields"; echo "FAIL Vela setFields v$r"; fail=1; continue; }
+    for f in $SETF; do
+        s=0; same "$WORK/sve$r/0/$f" "$DATA/$r.setFields.$f.gz" || s=$?
+        check "v$r setFields $f = OpenFOAM v$r" "$s" pass
+    done
+done
+setUp "$WORK/sin2412" 2412
+s=0; same "$WORK/sin2412/0/w" "$DATA/2412.setFields.w.gz" || s=$?
+check "v2412 setFields w differs from the field as read" "$s" fail
 # v1912: live OpenFOAM.
 if command -v renumberMesh > /dev/null 2>&1; then
     setUp "$WORK/of1912" 1912
