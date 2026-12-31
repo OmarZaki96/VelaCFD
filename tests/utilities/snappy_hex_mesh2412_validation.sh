@@ -32,8 +32,14 @@
 # layers skip, so an exposed face takes the nearest patch) and "track"
 # (explicit feature edges on mesh faces: v2412's particle tracking) and
 # "curv" (a cylinder with curvatureLevel: curvature-based levels) and
+# "curvr" (the same at levels 1-2: curvature refinement by radius) and
 # "split" (a rotated box snapped to its edges with face splitting) and
-# "sym" (the foil between two tilted symmetryPlanes).
+# "sym" (the foil between two tilted symmetryPlanes) and "fzn" (the rotated
+# box with three surface regions as a zoned surface with faceZoneNaming
+# region: a faceZone and master/slave patches per region, one cellZone)
+# and "geo" (the main case with useTopologicalSnapDetection false) and
+# "dist" ("split" with a distributedTriSurfaceMesh and its decomposition
+# entries).
 #
 # The log from "Create time" on (timings masked, and smoother residuals
 # below 1e-12: the uniform layer thickness smooths to round-off, and so
@@ -41,6 +47,15 @@
 # and level field (from the FoamFile line) must be identical.
 # Must-fail control: the ball's radius 0.43 instead of 0.42 must FAIL.
 # MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
+#
+# SNAPPY_V2606=1 (snappy_hex_mesh2606_validation.sh): the "lap" case as an
+# OpenFOAM v2606 case (refs in tests/utilities/data/snappyHexMesh2606, from
+# v2606), with a region key of the ball that matches no region: v2606's
+# inverseDistance diffusivity takes the cells' distances on every patch,
+# and v2606 warns about the unused region key; and "har" (fvSchemes geometry
+# highAspectRatio, see make_case). Must-fail controls: "lap" with a v2412
+# banner and "har" with geometry basic must FAIL against the v2606
+# reference.
 #
 # Usage: tests/utilities/snappy_hex_mesh2412_validation.sh <build-dir> [work-dir]
 
@@ -53,6 +68,9 @@ WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/snappyHexMesh2412"
+V2606=${SNAPPY_V2606:-}
+CASES="case zone feat foil strict buf shrink lap gap inpts leak hole track curv curvr sint split sym fzn geo dist"
+[ -n "$V2606" ] && REF="$HERE/data/snappyHexMesh2606" CASES="lap har"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 export VELA_SOLVER_SELECTION=exact
 
@@ -63,6 +81,8 @@ BANNER='/*--------------------------------*- C++ -*-----------------------------
 |   \\  /    A nd           | Website:  www.openfoam.com                      |
 |    \\/     M anipulation  |                                                 |
 \*---------------------------------------------------------------------------*/'
+
+[ -n "$V2606" ] && BANNER=${BANNER/Version:  v2412 /Version:  v2606 }
 
 header() {  # object
     printf '%s\nFoamFile\n{\n    version 2.0;\n    format ascii;\n    class dictionary;\n    object %s;\n}\n' \
@@ -78,7 +98,7 @@ addLayers true;' grow='' free=true plate=''
     local lkey=ball relaxed=''
     local snapFeat='implicitFeatureSnap false;' fmt=ascii loc=0.57 nfs=10 nz=12 zmax=0.8 sides='' layers='nSurfaceLayers 2; } }
     expansionRatio 1.2; finalLayerThickness 0.4;' shrink='' extra='' solvers=''
-    local leaky=false feats='' keep='' sint='' expl=false top=''
+    local leaky=false feats='' keep='' sint='' expl=false top='' geometry=''
     if [ "$zone" = leak ] || [ "$zone" = hole ]; then
         # "leak": a box surface with a hole (side 0.1) in its +x face; the
         # mesh is kept inside it, so the outside point leaks in through the
@@ -97,7 +117,7 @@ snap true;
 addLayers false;'
         loc=0.01 extra='locationsOutsideMesh ((0.61 0.63 0.57)); useLeakClosure true;'
         nfs=3
-    elif [ "$zone" = split ]; then
+    elif [ "$zone" = split ] || [ "$zone" = dist ]; then
         # "split": a rotated box STL whose edges (an edgeMesh) are snapped
         # to explicitly, with face splitting every second feature-snap
         # iteration (v2412 nFaceSplitInterval: faces across an attracted
@@ -114,6 +134,30 @@ snap true;
 addLayers false;'
         snapFeat='implicitFeatureSnap false; nFaceSplitInterval 2;' expl=true nfs=5
         top='mergePatchFaces false;'  # (keeps the split faces in the mesh)
+        # "dist": "split" with the surface a distributedTriSurfaceMesh and
+        # its decomposition entries (a serial run queries it as a
+        # triSurfaceMesh).
+        [ "$zone" = dist ] && ball='ball { type distributedTriSurfaceMesh; file "rotbox.stl";
+    numberOfSubdomains 2; method hierarchical; n (2 1 1); decomposeUsingBbs false;
+    distributionType independent; }'
+    elif [ "$zone" = geo ]; then
+        # "geo": the main case with v2412's geometric snap-problem
+        # detection (useTopologicalSnapDetection false: a trial snap, then
+        # baffles on the internal faces of the cells it squashes).
+        extra='useTopologicalSnapDetection false;'
+    elif [ "$zone" = fzn ]; then
+        # "fzn": the rotated box, three solids (regions), zoned per region
+        # (faceZoneNaming region; side1 renamed in the geometry), its
+        # inside a cellZone, snapped without layers.
+        ball='ball { type triSurfaceMesh; file "rotbox.stl"; regions { side1 { name myside; } } }'
+        mkdir -p "$d/constant/triSurface"
+        header featureEdgeMesh | python3 "$HERE/make_snappy2412_rotbox.py" \
+            "$d/constant/triSurface/rotbox.stl" "$d/constant/triSurface/rotbox.eMesh" regions
+        surf='ball { level (1 1); faceZoneNaming region; cellZone boxCells; cellZoneInside inside; }'
+        steps='castellatedMesh true;
+snap true;
+addLayers false;'
+        nfs=3 free=false
     elif [ "$zone" = sint ]; then
         # "sint": the main case snapped without layers, the points between
         # refinement levels smoothed in the first patch smoothing
@@ -132,7 +176,7 @@ addLayers false;'
 snap false;
 addLayers false;'
         free=false
-    elif [ "$zone" = curv ]; then
+    elif [ "$zone" = curv ] || [ "$zone" = curvr ]; then
         # "curv": castellation only; a cylinder STL with curvatureLevel:
         # v2412 sets each triangle's level from the measured surface
         # curvature (zeroed around the sharp rims) and refines the cells
@@ -141,6 +185,11 @@ addLayers false;'
         mkdir -p "$d/constant/triSurface"
         python3 "$HERE/make_snappy2412_cylinder.py" "$d/constant/triSurface/cyl.stl"
         surf='ball { level (0 0); curvatureLevel (10 0 3 -1); }'
+        # "curvr": levels 1-2, so the cells are also refined for curvature
+        # where two hits' radius of curvature is below the cell size
+        # (highCurvature with a length scale, as any surface has a
+        # curvatureLevel).
+        [ "$zone" = curvr ] && surf='ball { level (1 2); curvatureLevel (10 0 3 -1); }'
         steps='castellatedMesh true;
 snap false;
 addLayers false;'
@@ -187,9 +236,20 @@ addLayers false;'
               coll { type collection; mergeSubRegions true;
                      cube { surface box1; scale (1 1 1); transform { origin (-0.5 -0.5 -0.45); rotation none; } } }"
         surf='ball { level (2 2); patchInfo { type wall; } } coll { level (1 1); patchInfo { type wall; } }'
+        [ -n "$V2606" ] && surf='ball { level (2 2); patchInfo { type wall; } regions { "none.*" { level (2 2); } } }
+              coll { level (1 1); patchInfo { type wall; } }'
         shrink='meshShrinker displacementMotionSolver; solver displacementLaplacian;
     displacementLaplacianCoeffs { diffusivity quadratic inverseDistance (ball); }'
         solvers='solvers { cellDisplacement { solver PCG; preconditioner DIC; tolerance 1e-08; relTol 0; } }'
+    elif [ "$zone" = har ] || [ "$zone" = harbasic ]; then
+        # "har" (v2606 run): the main case with four thin layers and fvSchemes
+        # geometry highAspectRatio (minAspect 1.5, maxAspect 4): every check
+        # of the castellation, snap and layers takes the blended centres;
+        # "harbasic" (its control) the same with geometry basic.
+        layers='nSurfaceLayers 4; } }
+    expansionRatio 1.0; finalLayerThickness 0.15;'
+        geometry=highAspectRatio
+        [ "$zone" = harbasic ] && geometry=basic
     elif [ "$zone" = shrink ]; then
         # "shrink": the main case with the layer shrinker
         # displacementMotionSolver moving the mesh by laplacian point
@@ -297,6 +357,7 @@ addLayers false;'
       printf '%s\n' 'ddtSchemes { default Euler; }' 'gradSchemes { default Gauss linear; }' \
           'divSchemes { default none; }' 'laplacianSchemes { default Gauss linear corrected; }' \
           'interpolationSchemes { default linear; }' 'snGradSchemes { default corrected; }'
+      [ -n "$geometry" ] && echo "geometry { type $geometry; minAspect 1.5; maxAspect 4; }"
     } > "$d/system/fvSchemes"
     { header fvSolution; echo "$solvers"; } > "$d/system/fvSolution"
     { header snappyHexMeshDict
@@ -326,7 +387,8 @@ addLayers false;'
 logpart() {  # log -> from "Create time", timings and the case path masked
     local dir
     dir=$(cd "$(dirname "$1")" && pwd)
-    sed -n '/^Create time/,$p' "$1" | sed "s|$dir|CASE|g" |
+    # (v2606 prints "Memory per-node = (<kB>)", which Vela leaves out)
+    sed -n '/^Create time/,$p' "$1" | sed "s|$dir|CASE|g" | grep -v '^Memory per-node = ' |
         sed -E 's/ in = [0-9.e+-]+ s(\.?)$/ in = T s\1/; s/^(ExecutionTime|ClockTime|TotalTime) = .*/\1 = T/' |
         sed -E 's/residual -?[0-9.]+e-(1[3-9]|[2-9][0-9])$/residual ~0/; s/Final residual = [0-9.]+e-(1[3-9]|[2-9][0-9]),/Final residual = ~0,/'
 }
@@ -340,9 +402,15 @@ run() {  # command, case dir
     (cd "$2" && $1 -overwrite > log.snappyHexMesh 2>&1)
 }
 
-rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/lap" "$WORK/gap" "$WORK/inpts" "$WORK/leak" "$WORK/hole" "$WORK/track" "$WORK/curv" "$WORK/sint" "$WORK/split" "$WORK/sym"
+rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/lap" "$WORK/gap" "$WORK/inpts" "$WORK/leak" "$WORK/hole" "$WORK/track" "$WORK/curv" "$WORK/curvr" "$WORK/sint" "$WORK/split" "$WORK/sym" "$WORK/fzn" "$WORK/geo" "$WORK/dist" "$WORK/har" "$WORK/harbasic"
 make_case "$WORK/case" 0.42
-make_case "$WORK/control" 0.43
+if [ -n "$V2606" ]; then
+    # (the v2606 lap case as a v2412 case)
+    make_case "$WORK/control" 0.42 lap
+    sed -i 's/Version:  v2606 /Version:  v2412 /' "$WORK/control"/system/*
+else
+    make_case "$WORK/control" 0.43
+fi
 make_case "$WORK/zone" 0.42 zone
 make_case "$WORK/feat" 0.42 feat
 make_case "$WORK/foil" 0.42 foil
@@ -351,22 +419,31 @@ make_case "$WORK/sym" 0.42 sym
 make_case "$WORK/buf" 0.42 buf
 make_case "$WORK/shrink" 0.42 shrink
 make_case "$WORK/lap" 0.42 lap
+make_case "$WORK/har" 0.42 har
+make_case "$WORK/harbasic" 0.42 harbasic
 make_case "$WORK/track" 0.42 track
 make_case "$WORK/curv" 0.42 curv
+make_case "$WORK/curvr" 0.42 curvr
 make_case "$WORK/sint" 0.42 sint
 make_case "$WORK/split" 0.42 split
 make_case "$WORK/gap" 0.42 gap
 make_case "$WORK/inpts" 0.42 inpts
 make_case "$WORK/leak" 0.42 leak
 make_case "$WORK/hole" 0.42 hole
+make_case "$WORK/fzn" 0.42 fzn
+make_case "$WORK/geo" 0.42 geo
+make_case "$WORK/dist" 0.42 dist
 
 # Case dir -> its reference (the main case at the top, "zone" below it).
-refdir() { case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | lap | gap | inpts | leak | hole | track | curv | sint | split | sym) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
+refdir() {
+    [ -n "$V2606" ] && { case "$(basename "$1")" in har | harbasic) echo "$REF/har" ;; *) echo "$REF/lap" ;; esac; return; }
+    case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | lap | gap | inpts | leak | hole | track | curv | curvr | sint | split | sym | fzn | geo | dist) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac
+}
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    command -v snappyHexMesh > /dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
+    command -v snappyHexMesh > /dev/null || { echo "OpenFOAM v2412 (v2606 with SNAPPY_V2606) is not sourced"; exit 1; }
     rm -rf "$REF" && mkdir -p "$REF"
-    for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv sint split sym; do
+    for c in $CASES; do
         d="$WORK/$c"
         R=$(refdir "$d")
         mkdir -p "$R"
@@ -396,16 +473,25 @@ compare() {  # case dir
 }
 
 fail=0
-for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv sint split sym; do
+for c in $CASES; do
     if run "$BUILD/vela snappyHexMesh" "$WORK/$c" && compare "$WORK/$c"; then
         echo "PASS $c"
     else
         echo "FAIL $c"; tail -3 "$WORK/$c/log.snappyHexMesh"; fail=1
     fi
 done
-if run "$BUILD/vela snappyHexMesh" "$WORK/control" && compare "$WORK/control" > /dev/null; then
-    echo "FAIL control (radius 0.43) matched"; fail=1
-else
-    echo "control (radius 0.43) FAILED as expected"
+if [ -n "$V2606" ]; then
+    if run "$BUILD/vela snappyHexMesh" "$WORK/harbasic" && compare "$WORK/harbasic" > /dev/null; then
+        echo "FAIL control (har with geometry basic) matched"; fail=1
+    else
+        echo "control (har with geometry basic) FAILED as expected"
+    fi
 fi
-[ $fail = 0 ] && echo "snappyHexMesh2412 validation PASSED" || { echo "snappyHexMesh2412 validation FAILED"; exit 1; }
+if run "$BUILD/vela snappyHexMesh" "$WORK/control" && compare "$WORK/control" > /dev/null; then
+    echo "FAIL control matched"; fail=1
+else
+    echo "control ($([ -n "$V2606" ] && echo "v2412 banner" || echo "radius 0.43")) FAILED as expected"
+fi
+name=snappyHexMesh2412
+[ -n "$V2606" ] && name=snappyHexMesh2606
+[ $fail = 0 ] && echo "$name validation PASSED" || { echo "$name validation FAILED"; exit 1; }

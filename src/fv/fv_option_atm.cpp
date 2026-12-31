@@ -193,7 +193,7 @@ namespace {
 using namespace atm_detail;
 
 io::FieldData readCaseField(const OptionsHost& host, const std::string& name, const std::string& who) {
-    const std::string file = host.dir(host.startTime) + "/" + name;
+    const std::string file = host.timeDir(host.startTime) + "/" + name;
     if (!fs::exists(file) && !fs::exists(file + ".gz"))
         throw std::runtime_error(who + ": cannot find the field file " + file);
     io::ParseOptions po;

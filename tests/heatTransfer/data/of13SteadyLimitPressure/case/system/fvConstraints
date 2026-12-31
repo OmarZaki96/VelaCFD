@@ -1,0 +1,8 @@
+FoamFile { format ascii; class dictionary; object fvConstraints; }
+
+limp
+{
+    type limitPressure;
+    min 99999;
+    max 100001;
+}

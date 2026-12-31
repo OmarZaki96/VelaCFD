@@ -326,6 +326,7 @@ void MultiphaseInterSolver::initMultiphaseFields() {
     pStatic_ = std::make_unique<fv::volScalarField>(calculated(ctx, "p"));
     updateStaticPressure(true);
     ctx_->registry().add(*pStatic_);
+    readRhoUDdt0();
 }
 
 const fv::volScalarField* MultiphaseInterSolver::findExtraScalarField(const std::string& name) const {
@@ -923,6 +924,13 @@ void MultiphaseInterSolver::step() {
         for (std::size_t k = 0; k < phases_.size(); ++k) phases_[k].old = stepOld[k].clone();
         solveMixture();
         updateRho();
+        // OpenFOAM 13/14 (incompressibleMultiphaseVoFMixture) request the
+        // mixture density's old time first in ddt(rho,U), after the first
+        // phase-fraction solve of a run has already reassigned rho, so the
+        // first step of every run (a restart's too) takes that rho as its
+        // old-time value. v1912/v2412 keep the start-of-step density.
+        if (io::foundationDialect() && time_->timeIndex() == startTimeIndex_ + 1 && outer == 1)
+            rho0_ = rho_->internal().clone();
         auto UEqn = assembleUEqn(final);
         if (momentumPredictor) solveMomentumPRgh(*UEqn, final);
         o.finalOuter = final;

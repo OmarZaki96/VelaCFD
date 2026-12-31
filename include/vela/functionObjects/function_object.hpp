@@ -105,6 +105,9 @@ public:
     virtual const std::string& fileStartTimeName() const { return startTimeName(); }
     virtual double startTime() const = 0;
     virtual bool writeTime() const = 0;
+    // A run writes uniform/functionObjects at its write times; standalone
+    // post-processing (OpenFOAM's postProcess) writes no time directory.
+    virtual bool writesState() const { return true; }
     virtual double deltaT() const = 0;
     virtual double deltaT0() const = 0;
     virtual bool transient() const = 0;
@@ -114,6 +117,9 @@ public:
     // False when the host has no velocity field (standalone postProcess
     // without U read): U() must not be called then.
     virtual bool hasU() const { return true; }
+    // False when the host has no flux (standalone postProcess without phi
+    // read): phi() must not be called then.
+    virtual bool hasPhi() const { return hasU(); }
     // OpenFOAM 13 functions module: the solver evolves the cloud of a
     // `type fvModel` function object with an fvModel of type clouds (the
     // function object list leaves that entry to it).
@@ -143,6 +149,10 @@ public:
     virtual const thermo::Chemistry* chemistry() const { return nullptr; }
     // The specie diffusivity DEff of a multi-component solver (null without).
     virtual std::unique_ptr<fv::volScalarField> speciesDiffusivity() const { return nullptr; }
+    // The diffusive energy flux through each face, q magSf, of a compressible
+    // solver's thermophysical transport model (OpenFOAM 13/14 heatFlux), or
+    // null.
+    virtual std::unique_ptr<fv::surfaceScalarField> heatFlux() const { return nullptr; }
     // The Lagrangian clouds of particle solvers (cloudInfo, vtkCloud, ...).
     // Includes the clouds of function objects (icoUncoupledKinematicCloud).
     virtual std::vector<const lagrangian::KinematicCloud*> clouds() const { return functionObjectClouds; }
@@ -501,6 +511,10 @@ public:
     // setResult): "    <name>\n    {\n        scalar ..." entries, which
     // the list gathers under the one hashed "results" key; empty if none.
     virtual std::string resultsEntry() const { return {}; }
+    // True when the object's state dictionary exists from its construction
+    // (v2412 valueAverage::readState): it then comes before the results,
+    // which appear at the first execution, and the state written later.
+    virtual bool stateAtConstruction() const { return false; }
     // Adaptive refinement rebuilds the solver on each new mesh and carries
     // the function objects over (their files, counters and averages):
     // releaseMesh() drops what was built on the old mesh, while the old

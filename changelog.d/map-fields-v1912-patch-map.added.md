@@ -1,1 +1,0 @@
-- `vela mapFields` without `-consistent` on v1912 cases: system/mapFieldsDict `patchMap` and `cuttingPatches` as OpenFOAM's meshToMesh0 (the icoFoam cavity tutorial's cavityClipped step now runs). The v1912 log is OpenFOAM's for both forms.

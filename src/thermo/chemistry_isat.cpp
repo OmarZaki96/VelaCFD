@@ -227,7 +227,8 @@ bool Table::retrieve(const double* phi, double* R) {
     if (!inside(l, phi)) return false;
     for (int i = 0; i < n_; ++i) {
         double r = l.R0[i];
-        for (int j = 0; j < n_; ++j) r += l.A[i * n_ + j] * (phi[j] - l.phi0[j]);
+        if (i != s_.heldDim)
+            for (int j = 0; j < n_; ++j) r += l.A[i * n_ + j] * (phi[j] - l.phi0[j]);
         // (OpenFOAM returns no negative mass fractions: measured)
         R[i] = i < s_.errorDims ? std::max(r, 0.0) : r;
     }

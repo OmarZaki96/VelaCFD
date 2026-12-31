@@ -3,11 +3,13 @@
 #include "vela/io/notices.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <functional>
 #include <iostream>
 #include <ostream>
 #include <set>
+#include <sstream>
 
 #include "vela/io/case.hpp"
 #include "vela/io/file_handler.hpp"
@@ -140,6 +142,11 @@ void carryUsed(const Dictionary& from, const Dictionary& to) {
     for (const Entry* e : from.entries()) {
         if (!e->used()) continue;
         const Entry* t = to.findEntry(e->keyword(), false, false, false);
+        // Quoted (pattern) keywords such as "volIntegrate(...)" are kept as
+        // patterns: find them by their text.
+        if (!t)
+            for (const Entry* c : to.entries())
+                if (c->keyword() == e->keyword()) t = c;
         if (!t) continue;
         // A "$name;"-only entry stays so in the re-read copy.
         if (e->referencedOnly())
@@ -155,12 +162,13 @@ void Notices::watch(const Dictionary& d, const std::string& file, std::vector<Un
     for (auto& w : watched_) {
         if (w.file == file) {
             carryUsed(w.dict, d);
+            w.earlier.push_back(w.dict);
             w.dict = d;
             w.rules = std::move(rules);
             return;
         }
     }
-    watched_.push_back({file, d, std::move(rules)});
+    watched_.push_back({file, d, std::move(rules), {}});
 }
 
 void Notices::scan(const Dictionary& d, const std::string& prefix, const Watched& w, UnreadLevel floor) {
@@ -211,14 +219,36 @@ std::size_t editDistance(const std::string& a, const std::string& b) {
     }
     return row[b.size()];
 }
+std::string lowerCase(std::string x) {
+    for (char& ch : x) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return x;
+}
 std::string parentOf(const std::string& path) {
     const std::size_t s = path.rfind('/');
     return s == std::string::npos ? std::string() : path.substr(0, s);
 }
 }  // namespace
 
+std::string closestNames(const std::string& name, const std::vector<std::string>& candidates, std::size_t max) {
+    const std::string ln = lowerCase(name);
+    std::vector<std::pair<std::size_t, std::string>> near;
+    for (const auto& c : candidates) {
+        const std::string lc = lowerCase(c);
+        if (lc == ln) continue;
+        if (ln.size() >= 3 && lc.find(ln) != std::string::npos)
+            near.emplace_back(0, c);
+        else if (const std::size_t d = editDistance(ln, lc); d <= std::max<std::size_t>(2, name.size() / 3))
+            near.emplace_back(d, c);
+    }
+    std::stable_sort(near.begin(), near.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+    std::string out;
+    for (std::size_t k = 0; k < near.size() && k < max; ++k) out += (k ? ", " : "") + near[k].second;
+    return out;
+}
+
 void Notices::scanUnread() {
     for (const auto& w : watched_) {
+        for (const Dictionary& e : w.earlier) carryUsed(e, w.dict);
         // The dictionary's own path is the prefix of its entries' paths
         // ("boundaryField" for field files), so rules see full paths.
         scan(w.dict, w.dict.path(), w, UnreadLevel::loud);
@@ -240,13 +270,20 @@ void Notices::scanUnread() {
 
 // ---- output -------------------------------------------------------------------------------
 
-std::size_t Notices::print(std::ostream& os, bool all) {
+std::size_t Notices::print(std::ostream& os, bool all, bool countHidden) {
     std::size_t n = 0, hiddenDefaults = 0, hiddenQuiet = 0;
     // Decomposed runs: rank 0 reports (the ranks read the same dictionaries).
     if (parallel::active() && !parallel::master()) {
         printed_ = notices_.size();
         return 0;
     }
+    // Each line goes out in one write: std::cerr is unbuffered, and under
+    // mpirun a line written in pieces can be split by another rank's output.
+    std::ostringstream line;
+    const auto emit = [&] {
+        os << line.str() << std::flush;
+        line.str("");
+    };
     for (; printed_ < notices_.size(); ++printed_) {
         const Notice& x = notices_[printed_];
         const bool hidden = !all && (x.kind == NoticeKind::defaulted || x.quiet);
@@ -254,16 +291,17 @@ std::size_t Notices::print(std::ostream& os, bool all) {
             (x.kind == NoticeKind::defaulted ? hiddenDefaults : hiddenQuiet)++;
             continue;
         }
-        os << "--> VelaCFD notice [" << noticeKindName(x.kind) << "] " << x.file << (x.file.empty() ? "" : ": ")
-           << x.key << ": " << x.message << "\n";
+        line << "--> VelaCFD notice [" << noticeKindName(x.kind) << "] " << x.file << (x.file.empty() ? "" : ": ")
+             << x.key << (x.key.empty() ? "" : ": ") << x.message << "\n";
+        emit();
         ++n;
     }
-    if (hiddenDefaults + hiddenQuiet > 0) {
-        os << "--> VelaCFD notice: " << hiddenDefaults << " defaulted keyword(s) and " << hiddenQuiet << " unused entr"
-           << (hiddenQuiet == 1 ? "y" : "ies")
-           << " for fields or algorithms this run does not use; list them with -notices all\n";
+    if (countHidden && hiddenDefaults + hiddenQuiet > 0) {
+        line << "--> VelaCFD notice: " << hiddenDefaults << " defaulted keyword(s) and " << hiddenQuiet
+             << " unused entr" << (hiddenQuiet == 1 ? "y" : "ies")
+             << " for fields or algorithms this run does not use; list them with -notices all\n";
+        emit();
     }
-    if (n + hiddenDefaults + hiddenQuiet > 0) os << std::flush;
     return n;
 }
 
@@ -278,13 +316,18 @@ void Notices::report(std::ostream& log) {
                                              "-strict turns these into errors");
 }
 
-void Notices::printSummary(std::ostream& os) const {
+void Notices::printSummary(std::ostream& os) {
+    // Notices raised later in the run (a solve repeated with another
+    // solver, say) would otherwise only be counted.
+    if (printed_ < notices_.size()) {
+        os << std::flush;
+        print(std::cerr, showAll_, false);
+    }
     std::size_t c[4] = {0, 0, 0, 0};
     for (const auto& x : notices_)
         if (!x.quiet) ++c[static_cast<int>(x.kind)];
     if (c[0] + c[1] + c[3] == 0) return;
-    os << "Notices: " << c[0] << " ignored, " << c[1] << " approximated, " << c[3]
-       << " unread (listed above, after setup and after the first iteration)\n";
+    os << "Notices: " << c[0] << " ignored, " << c[1] << " approximated, " << c[3] << " unread (listed above)\n";
 }
 
 std::size_t Notices::strictCount() const {

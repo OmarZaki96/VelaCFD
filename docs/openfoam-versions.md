@@ -31,6 +31,13 @@ the volumetric B-spline product order of adjoint shape optimisation;
 particle tracking (a new particle is located from its cell's centre
 starting in the tet a trial track goes furthest in, tet faces are hit only
 below `-detA*SMALL`, and a particle that tracks backwards through 10 tets
+stops; on a moving mesh the tet moves with the mesh's own cell centres,
+not each cell's, and the hit cubic is solved as v2412's `cubicEqn` does,
+fused multiply-adds included; a particle that hits a cyclicAMI face is
+moved to where a ray along the whole step's displacement meets the faces
+the AMI weights name, then on by the patch's `fraction` of that
+displacement, untracked, and the AMI's point values enter the cell-point
+interpolation, gate `dpmAmi`); MPPIC damping and packing corrections applied inside each tracking
 stops); `manualInjection` ending at SOI + SMALL (v1912: ROOTVSMALL), which
 spreads the parcels' injection times over 1e-15 s, and the pair-collision
 interaction lists in the order of a hash set first sized for
@@ -76,6 +83,11 @@ wall-distance and wall-function details listed with the adjoint and
 the volumetric B-spline product order of adjoint shape optimisation; and
 `regionSizeDistribution`'s files (v2412's set writers, raw `.xy` or
 gnuplot `.gplt`, one file per field) and its droplet volume pi d^3/6; and
+and the interface curvature corrected once per outer iteration, after the
+phase fraction (and its `interfaceHeatResistance` model, see
+[multiphase.md](multiphase.md#intercondensatingevaporatingfoam-cases));
+`OptimisationSwitches { useCombinedWallPatch 0; }` in the controlDict keeps
+the per-patch near-wall distance; and
 the wall-distance and wall-function details listed with the adjoint and
 interIsoFoam sections below; the meshWave wall distance on patches that
 are not walls is their cell's distance (v2412 ends with
@@ -159,9 +171,9 @@ cases (the atmFlatTerrain kL setups) only match where T varies.
 | Entries OpenFOAM itself never reads that v2412 tutorials carry: probes `name`, scalarTransport `write`, `enabled` in a function object's fvOptions (fv options read `active`), `fixedLocations` in `sets`, alpha controls left in `PIMPLE` | listed with `-notices all` only, so `-strict` accepts them. |
 | `step` and `expression` Function1 types (`expression #{ (arg() < 60) ? 273 : 308 #}`) | read; expressions take arithmetic, the usual functions, comparisons, `&&`, `\|\|`, `!` and `?:`, with `arg()` and `time()` both the argument. `variables` and `functions` in an expression are refused. |
 | `compressible::thermalBaffle` with `internal false` | a one-sided baffle: the solid region is extruded from an outside wall and its `top` is an ordinary patch with its own condition (roomWithThickCeiling matches v2412 to 1e-7). |
-| `cuttingPlane` surfaces (and surfaceFieldValue `sampledSurface` cuttingPlanes) with `isoMethod topo`, v2412's default | cut as v2412: marching tetrahedra over the face-triangle/cell-centre decomposition (tet cells as they are), cut points snapped to an edge end within 1% of the edge (`snap`, default true), and with `regularise` (default diagcell) each cell's triangles merged into the polygons of their outer loops (diagcell also drops the points on face diagonals; `cell`, `partial` and `full` keep them; `clean` also erodes open edges; `none` keeps the triangles); `offsets`, `bounds` (cells whose centre is outside are not cut). Point values (`interpolate`) are cellPoint in the cell of the point's first face. In decomposed runs cuttingPlanes are cut on each processor as v2412 does (cell values; refused with `interpolate true`, `regularise clean` or a processor face whose tet base point is not its first vertex); decomposed isoSurfaces, coupled patches, `zones` and `average` are refused; `isoMethod cell` is cut with the point algorithm (approximated). |
-| `cuttingPlane` and `isoSurface` surfaces (and surfaceFieldValue `sampledSurface` cuttingPlanes, and `isoSurfaceTopo`) with `isoMethod topo`, v2412's default | cut as v2412: marching tetrahedra over the face-triangle/cell-centre decomposition (tet cells as they are), cut points snapped to an edge end within 1% of the edge (`snap`, default true), and with `regularise` (default diagcell) each cell's triangles merged into the polygons of their outer loops (diagcell also drops the points on face diagonals; `cell`, `partial` and `full` keep them; `clean` also erodes open edges; `none` keeps the triangles); `offsets` (cuttingPlane) or `isoValues` (isoSurface, cut from the field and its volPointInterpolation point values), `bounds` (cells whose centre is outside are not cut). Point values (`interpolate`) are cellPoint in the cell of the point's first face. In decomposed runs cuttingPlanes are cut on each processor as v2412 does (cell values; refused with `interpolate true`, `regularise clean` or a processor face whose tet base point is not its first vertex); decomposed isoSurfaces, coupled patches, `zones`, `average` and isoSurface `triangulate true` are refused; `isoMethod cell` is cut with the point algorithm (approximated). |
-| `cuttingPlane`, `isoSurface` and `distanceSurface` surfaces (and surfaceFieldValue `sampledSurface` cuttingPlanes, and `isoSurfaceTopo`) with `isoMethod topo`, v2412's default | cut as v2412: marching tetrahedra over the face-triangle/cell-centre decomposition (tet cells as they are), cut points snapped to an edge end within 1% of the edge (`snap`, default true), and with `regularise` (default diagcell) each cell's triangles merged into the polygons of their outer loops (diagcell also drops the points on face diagonals; `cell`, `partial` and `full` keep them; `clean` also erodes open edges; `none` keeps the triangles); `offsets` (cuttingPlane) or `isoValues` (isoSurface, cut from the field and its volPointInterpolation point values), distanceSurface's `distance` (default 0) and `signed` (default true; at distance 0 the cells whose bounding box grown by a tenth of its diagonal misses their nearest surface point are not cut; `topology` other than none is refused), `bounds` (cells whose centre is outside are not cut). Point values (`interpolate`) are cellPoint in the cell of the point's first face. In decomposed runs cuttingPlanes are cut on each processor as v2412 does (cell values; refused with `interpolate true`, `regularise clean` or a processor face whose tet base point is not its first vertex); decomposed isoSurfaces, coupled patches, `zones`, `average` and isoSurface `triangulate true` are refused; `isoMethod cell` is cut with the point algorithm (approximated). |
+| `cuttingPlane` surfaces (and surfaceFieldValue `sampledSurface` cuttingPlanes) with `isoMethod topo`, v2412's default | cut as v2412: marching tetrahedra over the face-triangle/cell-centre decomposition (tet cells as they are), cut points snapped to an edge end within 1% of the edge (`snap`, default true), and with `regularise` (default diagcell) each cell's triangles merged into the polygons of their outer loops (diagcell also drops the points on face diagonals; `cell`, `partial` and `full` keep them; `clean` also erodes open edges; `none` keeps the triangles); `offsets`, `bounds` (cells whose centre is outside are not cut). Point values (`interpolate`) are cellPoint in the cell of the point's first face (v2412's cellPointWeight: the first of the cell's tets, fanned from the faces' tet base points, holding the point, else the nearest tet). In decomposed runs cuttingPlanes and isoSurfaces are cut on each processor as v2412 does (processor faces with v2412's tet base points, picked by the lower processor with both cells' centres; point values with cellPoint across the processor boundaries, the processors' surfaces merged as v2412's writers merge them; refused with `regularise clean`); coupled patches, `zones` and `average` are refused; `isoMethod cell` is cut with the point algorithm (approximated). |
+| `cuttingPlane` and `isoSurface` surfaces (and surfaceFieldValue `sampledSurface` cuttingPlanes, and `isoSurfaceTopo`) with `isoMethod topo`, v2412's default | cut as v2412: marching tetrahedra over the face-triangle/cell-centre decomposition (tet cells as they are), cut points snapped to an edge end within 1% of the edge (`snap`, default true), and with `regularise` (default diagcell) each cell's triangles merged into the polygons of their outer loops (diagcell also drops the points on face diagonals; `cell`, `partial` and `full` keep them; `clean` also erodes open edges; `none` keeps the triangles); `offsets` (cuttingPlane) or `isoValues` (isoSurface, cut from the field and its volPointInterpolation point values), `bounds` (cells whose centre is outside are not cut). Point values (`interpolate`) are cellPoint in the cell of the point's first face (v2412's cellPointWeight: the first of the cell's tets, fanned from the faces' tet base points, holding the point, else the nearest tet). In decomposed runs cuttingPlanes and isoSurfaces are cut on each processor as v2412 does (processor faces with v2412's tet base points, picked by the lower processor with both cells' centres; point values with cellPoint across the processor boundaries, the processors' surfaces merged as v2412's writers merge them; refused with `regularise clean`); coupled patches, `zones`, `average` and isoSurface `triangulate true` are refused; `isoMethod cell` is cut with the point algorithm (approximated). |
+| `cuttingPlane`, `isoSurface` and `distanceSurface` surfaces (and surfaceFieldValue `sampledSurface` cuttingPlanes, and `isoSurfaceTopo`) with `isoMethod topo`, v2412's default | cut as v2412: marching tetrahedra over the face-triangle/cell-centre decomposition (tet cells as they are), cut points snapped to an edge end within 1% of the edge (`snap`, default true), and with `regularise` (default diagcell) each cell's triangles merged into the polygons of their outer loops (diagcell also drops the points on face diagonals; `cell`, `partial` and `full` keep them; `clean` also erodes open edges; `none` keeps the triangles); `offsets` (cuttingPlane) or `isoValues` (isoSurface, cut from the field and its volPointInterpolation point values), distanceSurface's `distance` (default 0) and `signed` (default true; at distance 0 the cells whose bounding box grown by a tenth of its diagonal misses their nearest surface point are not cut; `topology` other than none is refused), `bounds` (cells whose centre is outside are not cut). Point values (`interpolate`) are cellPoint in the cell of the point's first face (v2412's cellPointWeight: the first of the cell's tets, fanned from the faces' tet base points, holding the point, else the nearest tet). In decomposed runs cuttingPlanes and isoSurfaces are cut on each processor as v2412 does (processor faces with v2412's tet base points, picked by the lower processor with both cells' centres; point values with cellPoint across the processor boundaries, the processors' surfaces merged as v2412's writers merge them; refused with `regularise clean`); coupled patches, `zones`, `average` and isoSurface `triangulate true` are refused; `isoMethod cell` is cut with the point algorithm (approximated). |
 | Coordinate systems with `rotation axisAngle;` (and `axis`, `angle`, `degrees`) in the system itself; fluxSummary `mode cellZoneAndDirection`; a surface's own `surfaceFormat` and `formatOptions`, the writers' `scale` and `transform` (with `rotationCentre`), the cuttingPlane `transform` (or `coordinateSystem`) | as v2412: the axisAngle rotation is the quaternion's (identity for a zero angle or axis); fluxSummary takes the faces between the cellZone and the rest whose normal is within `tolerance` of the direction (or its opposite, flipped) and splits them into connected regions `<zone>:faceZone<i>` (decomposed runs and coupled patches are refused); formatOptions are merged as v2412 (every `default`, then every format entry, the surface's last), points are rotated about `rotationCentre`, moved by `origin` and scaled, vector fields rotated; the ensight writer is binary by default and writes v2412's `fieldsDict` state file. A surface format other than vtk or ensight under a vtk or ensight function object is written in the function object's format (ignored notice). |
 | SpalartAllmarasDES/DDES/IDDES and the `vanDriest` delta | run as v2412: the `ft2` term is a switch, off by default (v1912 always has it), and `lowReCorrection false` leaves psi at 0, as v2412; vanDriest takes the y* of every cell's nearest wall face and treats y+ above 500 as undamped (v1912 stops its wave there). `useSigma true` and DDES `shielding` other than standard are refused. |
 | `SpalartAllmaras` with `nutkWallFunction`, `nutkRoughWallFunction` or `nutkAtmRoughWallFunction` walls | runs as v2412: the wall functions take v2412's k estimate, cbrt(fv1) nuTilda sqrt(2/0.09) \|symm(grad(U))\| (v1912 and OpenFOAM 13 have k = 0 there). |
@@ -195,6 +207,15 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   than 95% are walked again from the nearest target of each of their
   vertices, keeping the overlaps already found. The `AMIWeights` sums of
   the rotatingFanInRoom tutorial are identical to v2412's.
+  A pair split between processors is v2412's distributed AMI: each
+  processor walks its own source faces, in its order, against the target
+  faces whose bounding boxes overlap the leaf boxes of an AABB tree of its
+  source faces (its own processor's first, then the others in processor
+  order); a target face's overlaps are its own processor's walk's first,
+  then the others' in processor order. Where the walk depends on the face
+  order (warped faces) these weights differ from the serial ones, as
+  v2412's; the decomposed `AMIWeights` files of the propeller tutorial are
+  identical to v2606's. (v1912 forms keep one walk over the gathered pair.)
 - **Implicit cyclicAMI** (`useImplicit true` on a scalar field's cyclicAMI
   pair): the field's matrices couple the two sides as v2412's assembled
   matrix does. Each overlap of an owner-side face (the patch with the
@@ -231,9 +252,21 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
 - **nutUSpaldingWallFunction `tolerance`** other than 0.01, and
   **`wallDist { method exactDistance; }`** (the exact distance to the wall
   faces' triangles), which v1912 does not have.
+- **Coupled patch values after field functions** (v2306+'s
+  `localConsistency`): the cyclic and cyclicAMI patch values of the field
+  function objects (`Q`, `vorticity`, `enstrophy`, `mag`, `magSqr`, `add`,
+  `subtract`, `Lambda2`, `flowType`, `lambVector`, `MachNo`, `log`, `pow`,
+  `derivedFields`) are evaluated again from their cell values (the
+  weighted average of both sides), not computed from the gradient's patch
+  values as v1912 does; processor patches keep the latter, as v2412.
 - **AMIWeights `writeFields true`**: the weight sums of each face of both
   sides as `<patch>_src.vtp` / `<patch>_tgt.vtp` in
-  `postProcessing/<name>/<time>/` (serial runs), as v2412.
+  `postProcessing/<name>/<time>/`, as v2412; decomposed runs write the
+  whole patch on the master, the processors' points merged as v2412's
+  `PatchTools::gatherAndMerge` merges them (a point shared by processors
+  kept once, on its lowest processor's copy when that copy is on the
+  patch). v2606's binary files break the line after a base64 block only
+  when it ends with padding.
 - **propellerInfo** function object (v2412 only): the forces of the
   propeller patches as J, KT, 10 KQ and eta0 in `propellerPerformance.dat`
   each execution, and at write times the velocity on a sample disk
@@ -336,6 +369,23 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   cyclicACMI or periodic AMI, `lowWeightCorrection` and faces that
   overlap nothing are refused. Gate `amiTopology2412` (a 2-D annulus, 5
   steps, 1e-13; the same case without the split fails it).
+- **Crank-Nicolson `ddt0`** (every field, ddtCorr's U and phi,
+  ddt(rho,U), the mesh flux): advanced at the first call of a time step
+  only; v1912 advances it again on every call (every outer corrector).
+- **VoF `alphaEqn.H`** (interFoam, compressibleInterFoam and the others
+  that share it, not MPPICInterFoam): with Crank-Nicolson the high-order
+  alpha flux is `flux(phi, alpha1)`, not v1912's `phiCN` and alpha blend.
+- **rigidBodyMotion `accelerationRelaxation`**: a Function1 of the motion
+  state's (new) time; v1912 reads a number. floatingObject matches v2412
+  to 1e-8 over 10 steps once the body moves. Gate `floatingObjectV2412`.
+- **movingWallVelocity old face centres**: `face::centre` of the old
+  points, whose rounding differs from the mesh face centres, so a wall at
+  rest gets a round-off velocity; at an open `pressureInletOutletVelocity`
+  atmosphere the sign of the resulting first-step flux picks inflow or
+  outflow. v1912 computes the same, but Vela keeps the mesh face centres
+  there: on a closed domain the round-off wall flux passes adjustPhi in
+  OpenFOAM only together with the round-off point motion of its rigid-body
+  transform, which Vela does not reproduce bit for bit.
 
 Gate `ami2412` (stored v2412 results of an annular-sector case with a
 curved non-conformal AMI and corner wall cells) checks the first two; the
@@ -456,6 +506,52 @@ coded entries and evaluated once, on the cells or, as the value of
 `functionalFixedValue`, on the patch faces; one with `update` code is
 refused. `$name` in coded code is expanded from the dictionary, as
 OpenFOAM does. Gates `of14Wave` and `of14CodedField`.
+
+A `fluid` case with PIMPLE `flow off` (OpenFOAM 13/14) solves only the
+energy equation on the fluid at rest, like thermoFoam, with the radiation
+fvModel corrected first. OpenFOAM 13/14 fvDOM grey diffusive walls take
+their incident flux from the rays' `qin` as each ray last set it. A missing
+`system/controlDict` is read from `controlDict.orig` when that file has an
+OpenFOAM Foundation banner. Gate `of14FlowOffRadiation`.
+
+The `phaseScalarTransport` function object (OpenFOAM 13/14) solves a tracer
+within one phase of an incompressibleVoF case, ddt(alpha, s) +
+div(alphaPhi, s) - laplacian(alpha_f D_f, s) = 0, with OpenFOAM's
+`residualAlpha` stabilisation. It carries the tracer with the phase flux
+`alphaPhi.<phase>`; the second phase's flux is `phi - alphaPhi.<phase1>` at
+the alpha solve. `diffusivity` is `none`, `constant` (`D`) or `viscosity`
+(`alphal` times the mixture viscosity plus `alphat` times nut), and the
+product `alpha<Field>` is written beside the tracer. `solveAlphaPhi` and
+compressible VoF are refused, and so are case fvModels acting on the tracer.
+
+A `volumeSource` fvModel with `phase` (OpenFOAM 14 incompressibleVoF) injects
+that phase: S = V_i/V_zone times `volumetricFlowRate` per cell is a source
+of the phase fraction (so the flow is divergent, as with VoFCavitation), of
+the p_rgh equation's continuity, of the turbulence equations (their
+`sources` entries) and, times the phase's `rho` from
+`physicalProperties.<phase>`, of the momentum equation with the `sources`
+entry of U. Gate `of14PhaseScalarTransport`.
+
+OpenFOAM 14 `massSource` fvModels with a `phase` in compressibleVoF cases
+inject that phase: S_i = V_i/V_zone massFlowRate enters the phase's
+continuity error, the alpha equation (alpha2/rho1 S/V), the p_rgh equation
+(S/rho_i) and the energy equation (S times the phase's internal energy at
+the T `sources` value and the cell pressure, with the work of the injected
+velocity under totalInternalEnergy); the mixture momentum, k and epsilon
+equations take the fields' `sources` values. T's condition must be
+explicit (uniformFixedValue). Gate `of14CompressibleVoFMassSource`.
+
+OpenFOAM 14's `propellerDisk` fvModel (the DTCHullProp tutorial) is an
+actuator disk over a cell zone: the thrust and torque follow the
+`propellerCurve` table of Kt and Kq at the advance ratio of the zone's
+mean normal velocity, corrected once for the disk's induced velocity, and
+spread over the cells outside the hub with the radial distribution
+r* sqrt(1 - r*). With `adjustment` the rotation speed n follows, after
+`startTime`, the balance of the `forces` resistance, `sfc` and the thrust
+(limited to `nFraction` of n per step); n is written as `propellerDisk:n`
+and read back on a restart, and the force density as
+`propellerDisk:force`. The curve must be a `table` (linear, clamped); a
+`phase` entry is refused. Gate `of14PropellerDisk`.
 
 The `atmosphericBoundaryLayer` field functions (`internalField` of U, k and
 epsilon), the `atmosphericBoundaryLayerVelocity`, `...TurbulentKineticEnergy`
@@ -964,6 +1060,28 @@ The Foundation modules' numerics differ from v1912 in places (they are a
 rewrite), so a Foundation case run by VelaCFD gives v1912's answer for its
 settings, which may differ slightly from the Foundation release's own.
 
+### Where turbulence coefficients and schemes are looked up
+
+OpenFOAM 13 builds a model's base class under the base's own name, so a
+coefficient the base reads is not taken from `<model>Coeffs`:
+
+| Coefficient | OpenFOAM 13 reads it from | OpenFOAM 14 |
+| --- | --- | --- |
+| LES `Ck`, `Ce` (`Ce` only for kEqn and WALE) | `LESCoeffs`, else `LES` | the model's own |
+| all k-omega SST coefficients | `RASCoeffs`/`LESCoeffs`, else `RAS`/`LES` | the model's own; for kOmegaSSTLM and kOmegaSSTSAS from `kOmegaSST`, `kOmegaSSTCoeffs`, else `RAS` |
+| buoyantKEpsilon's k-epsilon coefficients | `kEpsilonCoeffs`, else `RAS` | the model's own |
+| SpalartAllmarasDDES and IDDES | `SpalartAllmarasDESCoeffs`, else `LES` | `SpalartAllmarasDES`, `SpalartAllmarasDESCoeffs`, else `LES` |
+| `Prt` of nonUnityLewisEddyDiffusivity | `unityLewisEddyDiffusivityCoeffs` | the model's own |
+
+A coefficient written where the version does not read it is reported as
+ignored.
+
+Both versions interpolate the viscosity before they build the viscous term,
+so its scheme is called `laplacian(interpolate(nuEff),U)` (times rho in
+compressible modules) and the scheme's own interpolation has no effect. The
+species' is `laplacian(DEff,Yi)`, and SIMPLEC's pressure term in
+compressible modules `laplacian(rhoRAtUf,p)`.
+
 ### compressibleVoF (OpenFOAM 13)
 
 A Foundation `compressibleVoF` case (`constant/phaseProperties` with
@@ -1235,8 +1353,21 @@ area, both as OpenFOAM 14. The heat of formation that moves with the b
 source is each gas's ha - hs at standard conditions (janaf keeps it in its
 polynomial).
 
+Stratified gases: `uInhomogeneous` (species `fu`, the field `fu.u`; the
+mixture is the oxidant below fu = 1e-4, else fu fuel + (1 - fu) oxidant) and
+`bInhomogeneous` (species `ft`, `ft.b`; fuel, oxidant and products of the
+fully burnt mixture of ft, OpenFOAM's `stoichiometricAirFuelMassRatio`).
+Each gas's species is solved before its energy, as ddt(b rho fu) +
+div(alphaPhi.u, fu) + the bMin stabilisation - laplacian(alpha.u (kappa/Cp
++ alphat), fu) = Sp(bSource, fu), and the burnt gas's ft.b with the source
+-bSource fu.u (the prompt mass fraction); at ignition ft.b = fu.u. The heat
+of formation and the flame speed's equivalence ratio Phi = stoic fu/max(1 -
+fu, small) are those of each cell's and face's mixture. A
+`constant/reactionProperties.u` or `.b` with a reaction model other than
+`none` is refused.
+
 Supported so far: laminar flow and RAS models (turbulence on or off),
-uHomogeneous/bHomogeneous gases, the `unstrained` laminar flame speed with
+uHomogeneous/bHomogeneous and uInhomogeneous/bInhomogeneous gases, the `unstrained` laminar flame speed with
 the `constant`, `Gulder` and `RaviPetersen` models, `uniformConstant`, `equilibrium` and
 `transport` Xi (constant or Gulder XiEq, KTS generation), `bXiIgnited`,
 `constantbXiIgnition` and `bXiKernelCorr` ignition, Euler time stepping,
@@ -1250,11 +1381,18 @@ near-uniform temperatures amplify round-off, in OpenFOAM 14 too), and
 moriyoshiHomogeneous to 2e-7 over 20 steps with OpenFOAM's sequential DILU
 order (`VELA_NATURAL_DIC=1`), below OpenFOAM 14's own spread after one step
 (1.7e-6 with the pressure perturbed by 1e-12; the hydrogen case 1e-6, equal
-to OpenFOAM 14's own spread over the same 20 steps). Gate `of14XiFluid` (a
+to OpenFOAM 14's own spread over the same 20 steps). The stratified tutorial
+matches to 1e-12 over 10 steps with linear convection of h, fu and ft and
+tight tolerances; with its limitedLinear schemes the first step is 3e-4 off
+in T.u, twice OpenFOAM 14's own spread with the pressure perturbed by 1e-12
+(the limiter on the near-uniform h.u of the first outer iteration amplifies
+round-off), and fu.u is 1.7e-6 off after 10 steps (OpenFOAM's own spread
+6e-7). Gate `of14XiFluid` (a
 laminar flame, a RAS flame with turbulence off, and a turbulent kernel in a
 closed 2-D box with LaunderSharmaKE, transported Gulder/KTS Xi, the Gulder
 or RaviPetersen flame speed, janaf gases, timed ignition and the kernel
-correction).
+correction, and the kernel with stratified uInhomogeneous/bInhomogeneous
+gases).
 
 ### XiFluid (OpenFOAM 13)
 
@@ -2014,8 +2152,10 @@ overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
   walls' just-updated coefficients, as OpenFOAM's. Walls with
   `externalWallHeatFluxTemperature` take `kappaMethod
   directionalSolidThermo` (`alphaAni aniAlpha`, the conductivity along the
-  wall normal) and `h`/`q` as constant PatchFunction1s. Serial runs on a
-  static mesh without `betavSolid`; refused otherwise. The v2606
+  wall normal) and `h`/`q` as constant PatchFunction1s. Static meshes
+  without `betavSolid`; refused otherwise. Decomposed runs follow v2606's
+  own decomposed run, which takes a processor face's properties from its
+  own cell's zone (see docs/parallel.md). The v2606
   multiSolidWithAnisoConduction tutorial matches v2606 to 5e-15 with tight
   linear solves (its GAMG solves stop at slightly different points, so
   SIMPLE converges one iteration later), and gate `v2606MultiSolidAniso`
@@ -2209,7 +2349,11 @@ overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
   interpolation and interpolated in time, once per time index. Writes
   `ws_`, `as_` and `h_<region>` under `<time>/finite-area/`. Refused:
   boundaryData samples, `setAverage`, `offset`, other finite-area options,
-  restarts from `ws_<region>_0`, decomposed runs.
+  restarts from `ws_<region>_0`, decomposed runs. In a v2412 case the plate's
+  Laplacian applies the non-orthogonal correction on every mesh (v2412 has
+  no 0.1 degree cut-off), keeps the skew correction vectors however small,
+  and takes the `lnGradCorr(<field>)` gradient from `gradSchemes`
+  (`Gauss linear` or `leastSquares`).
 
 - **velocityFilmShell** (a gas wall patch carrying a v2412
   `kinematicThinFilm` on its finite-area mesh, as the inclinedPlaneFilm and
@@ -2222,7 +2366,10 @@ overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
   and `T0`, gravity, surface tension, `Cf` gas friction, the
   ManningStrickler/quadraticProfile/linearProfile/DarcyWeisbach wall
   friction and the `dynamicContactAngle` force (`Utheta` or `Ttheta`, a
-  normal distribution from OpenFOAM's `Random(0)` sequence). Written as
+  normal distribution from OpenFOAM's `Random(0)` sequence; v2606 keeps
+  the angle as the field `dynamicContactAngle:theta`, read if present and
+  written with the film, so without `Utheta` and `Ttheta` each step adds a
+  sample to the last angle). Written as
   v2412 does under `<time>/finite-area/`. `makeFaMesh` reads
   `system/finite-area/faMeshDefinition` and writes
   `constant/finite-area/faMesh`; finite-area `limited` lnGrad schemes and
@@ -2255,7 +2402,12 @@ overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
   numbers before each parcel; the v2412 cloud does the same. Refused:
   turbulent films, the `BrunDrippingInjection` and `curvatureSeparation`
   injection models, `splashBai` and `parcelTypes` on area films, the plain
-  `contactAngle` force, film pressure input `p` and decomposed runs. The
+  `contactAngle` force, film pressure input `p`, and cloud films
+  (`kinematicSurfaceFilm`, `thermoSurfaceFilm`) in decomposed runs.
+  Decomposed runs of the film alone work: each processor evolves its part
+  of the area mesh across the processor edges, with its own `Random(0)`
+  sequence as v2412 (gate `filmShell` case manningPar; filmPanel0 on 4
+  processors gives v2606's film fields to 1e-13). The
   tutorials match v2412 to round-off (filmPanel0's inletOutlet side patch
   picks its branch from the sign of v2412's round-off noise in `h`, so
   `pf` differs there by up to 6e-4). Finite-area convection of a vector
@@ -2304,8 +2456,15 @@ overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
   first 500 steps, and gate `filmIbmV2606` (two bodies, sine and constant
   rotation, both stencil weightings, rain absorbed by the film) to 5e-11.
   `makeFaMesh` matches `polyMeshPatches` against patch groups too, as
-  OpenFOAM does (the tutorial lists the group `wall`). Refused: decomposed
-  runs, surfaces with line elements and paths not under the case.
+  OpenFOAM does (the tutorial lists the group `wall`). Decomposed runs
+  follow v2606: the stencil radius comes from the forcing faces of every
+  processor, donors are searched on every processor and ordered as v2606's
+  mapDistribute orders them (the forcing face's own processor first), and
+  faces are typed from internal edges only, so a decomposed run differs
+  from the serial one next to processor edges as v2606's does (windshield
+  on 2 processors matches v2606's 2-processor run to 1e-11; gate
+  `filmIbmV2606` has a 2-processor stage). Refused: surfaces with line
+  elements and paths not under the case.
 
 ## Where newer releases compute something else
 

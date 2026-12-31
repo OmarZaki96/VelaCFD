@@ -26,6 +26,10 @@ FoamFile
 def w(path, cls, obj, body):
     p = os.path.join(d, path); os.makedirs(os.path.dirname(p), exist_ok=True)
     open(p, 'w').write(H % (cls, obj) + body)
+# H: B's settings on a skewed box (a trapezoidal plate, non-orthogonal
+# finite-area edges: the corrected laplacians with leastSquares lnGradCorr).
+skew = var == 'H'
+if skew: var = 'B'
 nsub, f0, f1, f2, nno = {'A': (2, 0.04, 0, 0, 0), 'B': (1, 0.04, 50, 1e-6, 1), 'C': (3, 0, 0, 0, 0)}[var]
 if len(sys.argv) > 3: f0 = float(sys.argv[3])
 w('system/controlDict', 'dictionary', 'controlDict', """application acousticFoam;
@@ -34,7 +38,7 @@ writeControl timeStep; writeInterval 10; purgeWrite 0; writeFormat ascii; writeP
 writeCompression off; timeFormat general; timePrecision 12; runTimeModifiable false;
 """)
 w('system/blockMeshDict', 'dictionary', 'blockMeshDict', """scale 1;
-vertices ((0 0 0) (0.1 0 0) (0.1 0.08 0) (0 0.08 0) (0 0 0.05) (0.1 0 0.05) (0.1 0.08 0.05) (0 0.08 0.05));
+vertices ((0 0 0) (0.1 0 0) (%g 0.08 0) (0 0.08 0) (0 0 0.05) (0.1 0 0.05) (%g 0.08 0.05) (0 0.08 0.05));
 blocks (hex (0 1 2 3 4 5 6 7) (10 8 5) simpleGrading (1 1 1));
 boundary
 (
@@ -42,7 +46,7 @@ boundary
     box { type patch; faces ((4 5 6 7)); }
     wall { type wall; faces ((0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2)); }
 );
-""")
+""" % ((0.125, 0.125) if skew else (0.1, 0.1)))
 w('system/fvSchemes', 'dictionary', 'fvSchemes', """ddtSchemes { default Euler; }
 d2dt2Schemes { default Euler; }
 gradSchemes { default leastSquares; }

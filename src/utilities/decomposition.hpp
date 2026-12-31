@@ -20,9 +20,23 @@ namespace vela::utilities {
 // hierarchical splits as a parallel run makes them (redistributePar).
 // `region`: the mesh region, whose constant/<region> holds a manual
 // dataFile.
+// v2412: the time of the mesh being decomposed ("constant", or the time of
+// a mesh written there such as 0 by PDRMesh), as refinementHistory names it.
+void setDecomposeMeshInstance2412(const std::string& instance);
+
 std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string& caseDir, const PolyMesh& mesh,
                                   const MeshGeometry& geo, int nProcs, std::string& methodName, bool parallel = false,
                                   const io::MeshExtras* extras = nullptr, const std::string& region = "");
+
+// The levels of a multiLevel decomposeParDict (multiLevelCoeffs, its
+// sub-dictionaries in order): each level's dictionary, method and domains.
+// simple and hierarchical levels are split; others are refused.
+struct MultiLevelLevel {
+    const io::Dictionary* dict = nullptr;
+    std::string method;
+    label nDomains = 0;
+};
+std::vector<MultiLevelLevel> multiLevelLevels(const io::Dictionary& dict);
 
 // Where a face of a processor mesh comes from.
 struct ProcFace {

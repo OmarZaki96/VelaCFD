@@ -45,6 +45,7 @@
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/foam_hash.hpp"
 #include "vela/utilities/renumber_mesh.hpp"
 
@@ -336,6 +337,11 @@ const std::map<std::string, LibForm>& libraryFormsFoundation() {
         {"nutUWallFunction", nut},
         {"nutLowReWallFunction", nut},
         {"nutkAtmRoughWallFunction", {T, sc("Cmu", "0.09"), sc("kappa", "0.41"), sc("E", "9.8"), {"z0"}, V}},
+        // OpenFOAM 14's atmospheric boundary layer conditions.
+        {"nutAtmosphericBoundaryLayerWallFunction", nut},
+        {"atmosphericBoundaryLayerVelocity", {T, {"phi", "phi", false, false, true}, V}},
+        {"atmosphericBoundaryLayerTurbulentKineticEnergy", {T, {"phi", "phi", false, false, true}, V}},
+        {"atmosphericBoundaryLayerTurbulentEpsilon", {T, {"phi", "phi", false, false, true}, V}},
         {"epsilonWallFunction", {T, V}},
         {"kqRWallFunction", {T, V}},
         {"compressible::alphatWallFunction", {T, sc("Prt", "0.85"), V}},
@@ -451,6 +457,11 @@ void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<d
         const std::string b = pd.dict.getOrDefault<std::string>("blending", "stepwise");
         if (b != "stepwise" && b != "max" && b != "exponential" && b != "tanh")
             io::refuse(tool, where + ": " + pd.type + " blending " + b);
+    }
+    if (esi24 && pd.type == "turbulentDigitalFilterInlet") {
+        // (v2412 constructs it for scalars and vectors: field_files.cpp's form.)
+        writtenForm(pd, {}, nc, size, false, wo, where, tool, "", nullptr);
+        return;
     }
     std::string formName = pd.type;
     if (pd.type.rfind("compressible::thermalBaffle1D", 0) == 0) {
@@ -1022,15 +1033,16 @@ void copyRelocated(const fs::path& from, const fs::path& to, const std::string& 
 int uncollateProcessors(const fs::path& root, const char* tool);  // (par.cpp)
 
 void collateProcessors2412(const fs::path& root, int nProcs);  // par.cpp
+void releaseUncollated();                                      // par.cpp
 
 int redistributeCounts(const fs::path& root, const std::string& dictFile, bool latest, const std::string& time,
-                       bool cellDist, const std::string& region, bool overwrite);
+                       bool cellDist, const std::string& region, bool overwrite, bool area);
 
 int redistributeParWork(const std::vector<std::string>& argv) {
     try {
         std::string caseDir = ".", time, dictFile, region;
         bool decompose = false, reconstruct = false, latest = false, cellDist = false, noZero = false, withZero = false,
-             newTimes = false, overwrite = false;
+             newTimes = false, overwrite = false, noFiniteArea = false;
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
             auto value = [&]() -> std::string {
@@ -1059,6 +1071,8 @@ int redistributeParWork(const std::vector<std::string>& argv) {
                 newTimes = true;
             else if (s == "-cellDist")
                 cellDist = true;
+            else if (s == "-no-finite-area" && !io::foundationDialect() && io::esiVersion() >= 2412)
+                noFiniteArea = true;  // v2412+: the finite-area mesh and fields are left alone
             else if (s == "-decomposeParDict")
                 dictFile = value();
             else if (s == "-mergeTol")
@@ -1083,8 +1097,76 @@ int redistributeParWork(const std::vector<std::string>& argv) {
         const fs::path root(caseDir);
         std::error_code ec;
         const bool haveProcs = fs::is_directory(root / "processor0", ec);
+        bool area = false;
+        if (!decompose && !reconstruct && !noFiniteArea) {
+            // (v2412+ redistributes the area mesh and fields with the mesh:
+            // faMeshDistributor.)
+            area = fs::is_directory(root / "processor0" / "constant" / "finite-area", ec);
+            for (const auto& e : fs::directory_iterator(root, ec)) {
+                const std::string n = e.path().filename().string();
+                if (n.rfind("processors", 0) == 0 && fs::is_directory(e.path() / "constant" / "finite-area", ec))
+                    area = true;
+            }
+            if (area && !region.empty()) io::refuse(kTool, "redistributing a decomposed finite-area mesh with -region");
+            if (area && !fs::exists(root / "constant/finite-area/faMesh/faBoundary", ec))
+                io::refuse(kTool,
+                           "redistributing a decomposed finite-area mesh without the undecomposed area mesh "
+                           "(constant/finite-area, as makeFaMesh writes it)");
+            if (area && !overwrite)
+                io::refuse(kTool, "redistributing a decomposed finite-area mesh into a new time (without -overwrite)");
+        }
         if (!decompose && !reconstruct && haveProcs)
-            return redistributeCounts(root, dictFile, latest, time, cellDist, region, overwrite);
+            return redistributeCounts(root, dictFile, latest, time, cellDist, region, overwrite, area);
+        if (!decompose && !reconstruct && !haveProcs && region.empty()) {
+            // A collated case (processors<N>): redistributed through
+            // uncollated processor directories, the result gathered into
+            // processors<new count> (processors<N> stays, as v2412 leaves
+            // it).
+            const int nCol = uncollateProcessors(root, kTool);
+            if (nCol > 0) {
+                const fs::path dp = dictFile.empty()           ? root / "system/decomposeParDict"
+                                    : fs::exists(dictFile, ec) ? fs::path(dictFile)
+                                                               : root / dictFile;
+                const int nNew = io::readDictionary(dp.string()).get<int>("numberOfSubdomains");
+                if (nNew < nCol) io::refuse(kTool, "redistributing a collated case to fewer processors");
+                if (fs::exists(root / ("processors" + std::to_string(nNew)), ec))
+                    io::refuse(kTool,
+                               "redistributing a collated case over an existing processors" + std::to_string(nNew));
+                // (The reconstruction inside would remove the uncollated
+                // directories when it ends: they are this run's.)
+                releaseUncollated();
+                struct Uncollated {
+                    fs::path root;
+                    int n;
+                    bool keep = false;
+                    ~Uncollated() {
+                        std::error_code e;
+                        if (!keep)
+                            for (int p = 0; p < n; ++p) fs::remove_all(root / ("processor" + std::to_string(p)), e);
+                    }
+                } uncollated{root, std::max(nCol, nNew)};
+                // (Its steps write processor directories: gathered below.)
+                io::fileHandler::Settings& fh = io::fileHandler::settings();
+                const io::fileHandler::Kind kind = fh.kind;
+                fh.kind = io::fileHandler::Kind::uncollated;
+                const int rc = redistributeCounts(root, dictFile, latest, time, cellDist, region, overwrite, area);
+                fh.kind = kind;
+                if (rc == 0) {
+                    // v2412 writes procAddressing as the old-to-new
+                    // mapDistributePolyMesh; Vela's processors keep their
+                    // addressing to the undecomposed mesh
+                    // (cellProcAddressing etc.) and no procAddressing.
+                    for (int p = 0; p < nNew; ++p) {
+                        const fs::path pd = root / ("processor" + std::to_string(p)) / "constant";
+                        fs::remove(pd / "polyMesh/procAddressing", ec);
+                        fs::remove(pd / "finite-area/faMesh/procAddressing", ec);
+                    }
+                    collateProcessors2412(root, nNew);
+                    uncollated.keep = true;
+                }
+                return rc;
+            }
+        }
         // A region's mesh and fields: constant/<region>/polyMesh, <time>/<region>.
         const fs::path meshRel =
             region.empty() ? fs::path("constant/polyMesh") : fs::path("constant") / region / "polyMesh";
@@ -1195,6 +1277,7 @@ int redistributeParWork(const std::vector<std::string>& argv) {
             if (cellDist) args.push_back("-cellDist");
             std::cout << "Decomposing case (like decomposePar)\n\n";
             if (!fs::is_directory(root / t, ec)) args = {"-case", caseDir, "-noSets", "-time", "-1e300:-1e299"};
+            if (noFiniteArea) args.push_back("-no-finite-area");
             if (esiPlain) {
                 // v2412 writes what its decomposePar writes (the patch
                 // field forms, processorCyclic patches, precision), plus
@@ -1272,16 +1355,21 @@ int runRedistributePar(const std::vector<std::string>& argv) {
         char** argv0 = nullptr;
         if (parallel::init(argc0, argv0, true) && parallel::nRanks() > 1) {
             int rc = 0;
-            if (parallel::myRank() == 0) rc = parallel::runAlone([&] { return redistributeParWork(argv); });
+            if (parallel::myRank() == 0) {
+                rc = parallel::runAlone([&] { return redistributeParWork(argv); });
+                io::notices().print(std::cerr, false);
+            }
             parallel::barrier();
             return rc;
         }
     }
-    return redistributeParWork(argv);
+    const int rc = redistributeParWork(argv);
+    io::notices().print(std::cerr, false);
+    return rc;
 }
 
 int redistributeCounts(const fs::path& root, const std::string& dictFile, bool latest, const std::string& time,
-                       bool cellDist, const std::string& region, bool overwrite) {
+                       bool cellDist, const std::string& region, bool overwrite, bool area) {
     std::error_code ec;
     // A region's mesh and fields: constant/<region>/polyMesh, <time>/<region>.
     const fs::path meshRel =
@@ -1373,13 +1461,19 @@ int redistributeCounts(const fs::path& root, const std::string& dictFile, bool l
     std::cout.rdbuf(quiet.rdbuf());
     std::vector<std::string> rargs = {"-case", tmp.string(), "-time", t};
     rargs.insert(rargs.end(), regionArgs.begin(), regionArgs.end());
+    setAreaFaceAddressingFromVolume(area);
     int rc = runReconstructParWith(rargs, nullptr);
+    setAreaFaceAddressingFromVolume(false);
     for (int p = 0; p < nOld; ++p) fs::remove(tmp / ("processor" + std::to_string(p)), ec);
     io::writeFileContents((tmp / "system/controlDict").string(), controlText, false);
     if (rc == 0) {
         if (region.empty()) {
-            rc = redistributeParWork(
-                {"-case", tmp.string(), "-decompose", "-time", t, "-decomposeParDict", dictPath.string(), "-cellDist"});
+            // (The area mesh follows once the cells are in their final
+            // order, below.)
+            std::vector<std::string> dargs = {"-case", tmp.string(),        "-decompose",      "-time",
+                                              t,       "-decomposeParDict", dictPath.string(), "-cellDist"};
+            if (!io::foundationDialect() && io::esiVersion() >= 2412) dargs.push_back("-no-finite-area");
+            rc = redistributeParWork(dargs);
         } else {
             // A region: decomposed as decomposePar -region does (the other
             // regions stay out of the scratch case).
@@ -1452,6 +1546,21 @@ int redistributeCounts(const fs::path& root, const std::string& dictFile, bool l
         }
     }
 
+    if (area) {
+        // v2412+ faMeshDistributor moves the area faces with their mesh
+        // faces; Vela decomposes the undecomposed area mesh and the
+        // reconstructed area fields onto the new processor meshes as
+        // decomposePar does (the same faces; their order within a
+        // processor and the area addressing files may differ).
+        io::notices().approximated(dictPath.string(), "numberOfSubdomains",
+                                   "the finite-area mesh when redistributing a decomposed case: decomposed onto the "
+                                   "new processors as decomposePar does (same area faces per processor), not moved "
+                                   "as OpenFOAM's faMeshDistributor does");
+        io::WriteOptions fo = wo;
+        fo.precision = std::max(wo.precision, 10);
+        redistributeAreaMesh2412(tmp.string(), nNew, t, fo, fo.precision, kTool);
+    }
+
     io::MeshExtras baseExtras;
     const PolyMesh base = io::readPolyMesh((tmp / meshRel).string(), &baseExtras, false);
     if (overwrite) {
@@ -1471,6 +1580,17 @@ int redistributeCounts(const fs::path& root, const std::string& dictFile, bool l
                 for (const Patch& q : oldMesh.patches) oldSizes.push_back(q.size);
             }
             fs::remove_all(to, ec);
+            if (area) {
+                fs::remove_all(root / pn / "constant/finite-area", ec);
+                fs::remove_all(root / pn / t / "finite-area", ec);
+                if (n < nNew) {
+                    copyRelocated(tmp / pn / "constant/finite-area/faMesh", root / pn / "constant/finite-area/faMesh",
+                                  "constant/finite-area/faMesh");
+                    if (fs::is_directory(tmp / pn / t / "finite-area", ec))
+                        copyRelocated(tmp / pn / t / "finite-area", root / pn / t / "finite-area",
+                                      (fs::path(t) / "finite-area").generic_string());
+                }
+            }
             if (n < nNew) {
                 copyRelocated(tmp / pn / meshRel, to, meshLoc);
             } else {

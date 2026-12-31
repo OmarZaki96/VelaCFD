@@ -914,7 +914,8 @@ cases+=("scalarTransportPitzDailyRelaxed scalarTransportFoam vela 0.002 T U phi"
 # Debian v1912 build computes its explicit term grad(U) & grad(nu) wrongly
 # in odd cells (the result reuses grad(nu)'s storage and y reads the new x):
 # Vela matches it to 1e-12 with VELA_EMULATE_V1912_ALIASING=1, and the gate
-# also checks that the exact product differs.
+# also checks that the exact product differs. The written nu is the one the
+# step used (corrected before the momentum equation).
 cnn="$WORK/offsetCylinderNonNewtonian"
 newCase "$TUT/incompressible/nonNewtonianIcoFoam/offsetCylinder" "$cnn"
 for k in p pFinal; do
@@ -924,7 +925,7 @@ fd -entry solvers/U -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-
 fd -entry endTime -set 0.025 "$cnn/system/controlDict"
 fd -entry writeInterval -set 0.025 "$cnn/system/controlDict"
 fd -entry writePrecision -set 15 "$cnn/system/controlDict"
-cases+=("offsetCylinderNonNewtonian nonNewtonianIcoFoam vela 0.025 U p phi")
+cases+=("offsetCylinderNonNewtonian nonNewtonianIcoFoam vela 0.025 U p phi nu")
 velaEnv[offsetCylinderNonNewtonian]="VELA_EMULATE_V1912_ALIASING=1"
 # icoFoam on the same mesh (nu 0.01): the stress is laplacian(nu, U) alone,
 # and leastSquares follows OpenFOAM's weights on the skewed cells.
@@ -2033,6 +2034,13 @@ fd -entry writeInterval -set 20 "$c/system/controlDict"
 fd -entry writeFormat -set ascii "$c/system/controlDict"
 cases+=("movingCone pimpleFoam velaPimple 0.0001 U p phi meshPhi cellMotionUx pointMotionUx")
 tolerance[movingCone]=1e-8
+# The same with Gauss pointLinear gradients: the point interpolation
+# weights follow the moved points.
+c=$WORK/movingConePointLinear
+newCase "$WORK/movingCone" "$c"
+fd -entry gradSchemes/default -set "Gauss pointLinear" "$c/system/fvSchemes"
+cases+=("movingConePointLinear pimpleFoam velaPimple 0.0001 U p phi")
+tolerance[movingConePointLinear]=1e-8
 # The same with backward ddt, 3 steps: movingWallVelocity's normal
 # velocity is fvc::meshPhi(U), backward's (1 + c) meshPhi - c meshPhi_0
 # from the second step.
@@ -2043,6 +2051,13 @@ fd -entry endTime -set 1.5e-5 "$c/system/controlDict"
 fd -entry writeInterval -set 3 "$c/system/controlDict"
 cases+=("movingConeBackward pimpleFoam velaPimple 1.5e-05 U p phi meshPhi cellMotionUx pointMotionUx")
 tolerance[movingConeBackward]=1e-8
+# The same with Gauss pointLinear gradients: the point interpolation
+# weights follow the moved points.
+c=$WORK/movingConePointLinear
+newCase "$WORK/movingCone" "$c"
+fd -entry gradSchemes/default -set "Gauss pointLinear" "$c/system/fvSchemes"
+cases+=("movingConePointLinear pimpleFoam velaPimple 0.0001 U p phi")
+tolerance[movingConePointLinear]=1e-8
 # moveDynamicMesh (the mesh motion alone, no flow) on the same case: the
 # motion solver's non-Final settings, meshPhi, the points. (Its must-fail
 # control scales the directional diffusivity.)

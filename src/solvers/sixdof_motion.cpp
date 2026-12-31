@@ -27,6 +27,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <stdexcept>
 
@@ -74,6 +75,10 @@ struct SixDoFMotion::Impl {
     V x{}, v{}, a{}, pi{}, tau{};
     M Q = eye();
     int nSolves = 0;
+    // VELA_SIXDOF_RESTART_RELAX=1 (a gate's control): a restart relaxes its
+    // first solve against the stored accelerations, as the uninterrupted
+    // run does. OpenFOAM's restarts, serial and decomposed, do not.
+    bool relaxFirst = false;
 
     // Mesh.
     BodyPoints mesh;
@@ -179,7 +184,7 @@ struct SixDoFMotion::Impl {
         restraintForces(Fr, Tr);
         const V aNew = vadd(vscale(1 / mass, fExt), vscale(1 / mass, Fr));
         const V tauNew = vadd(mv(mT(Q), tExt), mv(mT(Q), Tr));
-        if (nSolves == 0) {
+        if (nSolves == 0 && !relaxFirst) {
             a = aNew;
             tau = tauNew;
         } else {
@@ -462,6 +467,7 @@ SixDoFMotion::SixDoFMotion(const io::Dictionary& c, const PolyMesh& mesh, const 
         d.a = readV(s, "acceleration", d.a);
         d.pi = readV(s, "angularMomentum", d.pi);
         d.tau = readV(s, "torque", d.tau);
+        d.relaxFirst = std::getenv("VELA_SIXDOF_RESTART_RELAX") != nullptr;
     }
 
     d.of14 = io::foundationBannerVersion(cs.dir()) >= 14;

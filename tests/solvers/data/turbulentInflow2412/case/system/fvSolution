@@ -45,6 +45,14 @@ solvers
         relTol 0;
     }
 
+    T
+    {
+        solver          PBiCGStab;
+        preconditioner  DILU;
+        tolerance 1e-15;
+        relTol 0;
+    }
+
     UFinal
     {
         $U;

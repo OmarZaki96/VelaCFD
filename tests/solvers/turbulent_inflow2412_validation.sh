@@ -9,7 +9,9 @@
 #     Gaussian kernels, fsm), with mean and R as mappedFile PatchFunction1s;
 #   - turbulentDFSEMInlet in its v2412 form (PatchFunction1 U/R/L, v2412
 #     eddy scaling and support, barycentric draw order);
-#   - the v2412 vanDriest delta (nearest wall face, no y+ cut-off wave).
+#   - the v2412 vanDriest delta (nearest wall face, no y+ cut-off wave);
+#   - turbulentDigitalFilterInlet on a scalar T carried by scalarTransport
+#     (DFM: Gaussian, constant R; FSM: exponential, R as a mappedFile).
 # OpenFOAM v1912, which CI installs, has none of these, so the results are
 # compared with what OpenFOAM v2412 computed for the same cases, stored in
 # tests/solvers/data/turbulentInflow2412/ref (17 digits).
@@ -19,10 +21,11 @@
 # codes seed their generators from time(0), so both run with a small
 # LD_PRELOAD shim that fixes time() (built here with cc). Vela runs with
 # VELA_NATURAL_DIC=1 so that its smoothing order is OpenFOAM's.
-# U, p and nut at the last step must agree within 1e-8 of their largest
+# U, p, nut and T at the last step must agree within 1e-8 of their largest
 # reference value.
-# Must-fail control: the DFM case with a v1912 banner (the v1912 digital
-# filter reads mean/R as plain values and refuses the mappedFile form).
+# Must-fail controls: the DFM case with a v1912 banner (the v1912 digital
+# filter reads mean/R as plain values and refuses the mappedFile form), and
+# the DFM case with the scalar inlet's R changed (T only).
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
 #
@@ -41,7 +44,7 @@ REF="$DATA/ref"
 FIELDS="$HERE/compare_fields.py"
 TOL=1e-8
 T=0.006
-VARS="U p nut"
+VARS="U p nut T"
 SETUPS="DFM FSM DFSEM"
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-2}
 export FIXED_TIME=1700000000
@@ -65,7 +68,8 @@ makeCase() {
     rm -rf "$1"
     cp -r "$DATA/case" "$1"
     mv "$1/0/U.$2" "$1/0/U"
-    rm -f "$1"/0/U.*
+    mv "$1/0/T.$2" "$1/0/T"
+    rm -f "$1"/0/U.* "$1"/0/T.*
     if [ "$3" = v1912 ]; then
         find "$1/0" "$1/system" "$1/constant" -maxdepth 1 -type f -exec sed -i 's/Version:  v2412/Version:  v1912/' {} +
     fi
@@ -114,4 +118,14 @@ if run dfm1912 DFM v1912 && compare dfm1912 DFM; then
     echo "FAIL: the must-fail control (v1912 forms) passed"
     exit 1
 fi
-echo "PASS: turbulentInflow2412 (and its must-fail control failed as it should)"
+echo "== DFM, scalar R 0.36 in place of 0.25 (T must FAIL)"
+makeCase "$WORK/dfmR" DFM v2412
+sed -i 's/R               0.25;/R               0.36;/' "$WORK/dfmR/0/T"
+(cd "$WORK/dfmR" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+    LD_PRELOAD="$SHIM" VELA_NATURAL_DIC=1 "$BUILD/vela" -case . > log.vela 2>&1) ||
+    { tail -30 "$WORK/dfmR/log.vela"; echo "FAIL: the scalar control did not run"; exit 1; }
+if VARS=T compare dfmR DFM; then
+    echo "FAIL: the must-fail control (scalar R) passed"
+    exit 1
+fi
+echo "PASS: turbulentInflow2412 (and its must-fail controls failed as they should)"

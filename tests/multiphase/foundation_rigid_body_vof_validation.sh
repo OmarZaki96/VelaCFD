@@ -204,7 +204,9 @@ mover
             centreOfMass (0.02 0 0);
             mass $mass;
             inertia (0.05 0 0 0.05 0 0.05);
-            transform (1 0 0 0 1 0 0 0 1) (1 0.05 0.5);
+            // Tilted, with the rounded rotation of the planingHullW3 tutorial
+            // (not orthogonal by 3e-11): OpenFOAM moves points by its quaternion.
+            transform (0.9981507467 0 0.06078722637 0 1 0 -0.06078722637 0 0.9981507467) (1 0.05 0.5);
             joint { type composite; joints ({ type Pz; } { type Ry; }); }
             patches (hull);
             innerDistance 0.1;

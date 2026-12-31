@@ -12,6 +12,11 @@
 #     columns shrink as PMMA turns into gas), 3000 steps of 1 s;
 #   - simplePMMApanelRestart: VelaCFD restarted from OpenFOAM's 1000 s
 #     (moved points, PMMA0) to 3000 s;
+#   - simplePMMApanelSelfRestart: VelaCFD restarted from its own 1000 s
+#     (what it wrote in simplePMMApanel) to 3000 s, against OpenFOAM's
+#     uninterrupted run: the written state must be enough to go on (the
+#     fixedIncidentRadiation gradient: without it the wall temperature
+#     restarts at the cell's). The control drops that gradient;
 #   - oppositeBurningPanels: the tutorial's two wood/char panels coupled
 #     to the solved gas (a propane burner between them, LES kEqn,
 #     infinitelyFastChemistry, fvDOM radiation) on a coarser block mesh
@@ -322,6 +327,37 @@ for entry in "${cases[@]}"; do
         echo "  must-fail control: detected (as required)"
     fi
 done
+
+# simplePMMApanelSelfRestart: from VelaCFD's own written 1000 s.
+if [ -z "${VELA_CASES:-}" ] || [[ simplePMMApanelSelfRestart =~ $VELA_CASES ]]; then
+    src="$WORK/simplePMMApanel_vela" o="$WORK/simplePMMApanel" v="$WORK/simplePMMApanelSelfRestart_vela"
+    if [ -f "$src/1000/panelRegion/T" ] && [ -f "$o/3000/panelRegion/T" ]; then
+        echo "== simplePMMApanelSelfRestart"
+        for d in "$v" "${v}_control"; do
+            rm -rf "$d" && mkdir -p "$d"
+            cp -r "$src/0" "$src/1000" "$src/constant" "$src/system" "$d/"
+            sed -i 's/^startTime .*/startTime 1000;/' "$d/system/controlDict"
+        done
+        grep -q "^ *gradient " "$v/1000/panelRegion/T" || { echo "  VelaCFD wrote no fixedIncidentRadiation gradient"; fail=1; }
+        sed -i '/^ *gradient /d' "${v}_control/1000/panelRegion/T"
+        if vela "$v" "$v/log.vela"; then
+            # shellcheck disable=SC2086
+            python3 "$COMPARE" "$v/3000/panelRegion" "$o/3000/panelRegion" 1e-9 $PMMA || fail=1
+            pointsDiff "$v/3000/panelRegion/polyMesh/points" "$o/3000/panelRegion/polyMesh/points" 1e-9 || fail=1
+        else
+            echo "  vela failed"; tail "$v/log.vela"; fail=1
+        fi
+        echo "  control: the restart without the written gradient"
+        if vela "${v}_control" "${v}_control/log.vela" &&
+            python3 "$COMPARE" "${v}_control/3000/panelRegion" "$o/3000/panelRegion" 1e-9 $PMMA > "${v}_control/compare.txt"; then
+            echo "  must-fail control: PASSED the comparison, so the gate cannot see the change"; fail=1
+        else
+            echo "  must-fail control: detected (as required)"
+        fi
+    else
+        echo "simplePMMApanelSelfRestart: needs simplePMMApanel's runs"; fail=1
+    fi
+fi
 
 # The gas-coupled case.
 perturbKappa() {  # case factor: the wood's conductivity
