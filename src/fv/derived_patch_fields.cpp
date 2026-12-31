@@ -1569,16 +1569,6 @@ void contactAngleLimitKernel(const FvMeshView m, label n, label start, const sca
         });
 }
 
-// The fixed-gradient face value: the cell value plus gradient / deltaCoeff.
-void fixedGradientValueKernel(const FvMeshView m, label n, label start, const scalar* internal, const scalar* g,
-                              scalar* b) {
-    parallel_for(
-        n, VELA_LAMBDA(label i) {
-            const label f = start + i;
-            b[i] = internal[m.owner[f]] + g[i] / m.deltaCoeffs[f];
-        });
-}
-
 void clipKernel(label n, scalar* b) {
     parallel_for(n, VELA_LAMBDA(label i) { b[i] = maxS(minS(b[i], scalar(1)), scalar(0)); });
 }
@@ -1631,28 +1621,26 @@ scalar AlphaContactAnglePatchField::theta0(double t) const {
 }
 
 void AlphaContactAnglePatchField::evaluate(const scalar* internal, scalar* boundary) const {
+    // The first evaluation is the field's construction. OpenFOAM's
+    // constructor sets the plain fixed-gradient value of the gradient it
+    // read (zero gradient without one), with no limit; a restart's stored
+    // gradient so sets the face value that the first limited evaluation
+    // measures from.
+    if (!faceValueSet_) {
+        MixedPatchField<scalar>::evaluate(internal, boundary);
+        faceValueSet_ = true;
+        return;
+    }
     // As OpenFOAM, the gradient and zeroGradient limits act on the stored
-    // gradient itself each time the condition is evaluated.
+    // gradient itself each time the condition is evaluated, the gradient
+    // limit measuring from the current face value.
     if (size_ > 0 && (limit_ == Limit::gradient || limit_ == Limit::zeroGradient)) {
         auto& self = const_cast<AlphaContactAnglePatchField&>(*this);
-        // The gradient limit measures from the current face value. Before
-        // the first evaluation that is OpenFOAM's constructed value (the
-        // patch-internal value with a zero gradient, or the fixed-gradient
-        // value of a stored gradient); the boundary storage is not set yet.
-        if (!faceValueSet_)
-            fixedGradientValueKernel(ctx_.mesh().view(), size_, start_, internal, self.refGrad().data(),
-                                     boundary + bstart_);
         contactAngleLimitKernel(ctx_.mesh().view(), size_, start_, boundary + bstart_, self.refGrad().data(),
                                 limit_ == Limit::zeroGradient);
     }
     MixedPatchField<scalar>::evaluate(internal, boundary);
-    // The alpha limit clips the face values after each evaluation, but not
-    // the constructed ones: OpenFOAM's dictionary constructor sets the
-    // fixed-gradient value of a stored gradient (or the cell value) without
-    // the clip, so a restart's first step sees them unclipped.
-    const bool constructed = !faceValueSet_;
-    faceValueSet_ = true;
-    if (size_ > 0 && limit_ == Limit::alpha && !constructed) clipKernel(size_, boundary + bstart_);
+    if (size_ > 0 && limit_ == Limit::alpha) clipKernel(size_, boundary + bstart_);
 }
 
 // ------------------------------------------ pressureInletOutletVelocity

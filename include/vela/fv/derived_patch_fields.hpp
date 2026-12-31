@@ -745,9 +745,8 @@ private:
     scalar t0_ = 0, thetaT0_ = 0, te_ = 0, thetaTe_ = 0;
     scalar uTheta_ = 0, thetaA_ = 0, thetaR_ = 0;
     Limit limit_ = Limit::none;
-    // The face values before the first evaluation are those of OpenFOAM's
-    // constructor (the fixed-gradient value of the cells), not the
-    // (unset) boundary storage.
+    // The first evaluation (when the field is read) is OpenFOAM's
+    // constructor: the fixed-gradient value of the gradient read, unlimited.
     mutable bool faceValueSet_ = false;
 
 public:
