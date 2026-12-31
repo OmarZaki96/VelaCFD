@@ -1552,7 +1552,16 @@ static tank with sub-cycled alpha and an MRF annulus):
   non-conformal couples, the stationary part refined on alpha.water)
   matches OpenFOAM 13 to 7e-12 over 40 steps with 14 unrefinements on the
   tutorial mesh with tight pressure tolerances (gate
-  `foundationRotatingCube`, on a coarse copy of the mesh). Decomposed runs
+  `foundationRotatingCube`, on a coarse copy of the mesh). The refiner also
+  works in the `compressibleVoF` and `fluid` modules (a buoyant `fluid`
+  heated room matches OpenFOAM 13 to 3e-11 over 12 mesh changes, gate
+  `foundationFluidRefiner`): every field is mapped, p_rgh and the buoyancy
+  force too, rhoUf is re-interpolated from the mapped rho*U, then the
+  compressible correctPhi; multiphaseEuler with the refiner is refused. In
+  every module, OpenFOAM 13's correctPhi leaves the PIMPLE iteration
+  non-final, so the predictors right after a mesh motion or change take
+  the non-Final solver settings (it matters with one outer corrector and
+  separate `U`/`UFinal` settings). Decomposed runs
   with a mover and the refiner work on the whole mesh at its moved points
   (each processor takes its part of the mover's initial points and
   weights); OpenFOAM 13 evaluates the processor patches after a change.

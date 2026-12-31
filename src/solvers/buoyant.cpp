@@ -196,7 +196,10 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
     }
     // OpenFOAM 13 fluid: hydrostaticInitialisation, else force p_rgh to be
     // consistent with p.
-    if (!nonBuoyant_ && !foundationHydrostaticInitialisation()) pRghFromP();
+    // (A solver rebuilt after a refinement keeps the mapped p_rgh: a refined
+    // child takes its parent's p_rgh, not p - rho gh at its own centre.)
+    const bool rebuiltRefined = io::caseOverlay() && refinement_ && io::foundationDialect();
+    if (!nonBuoyant_ && !rebuiltRefined && !foundationHydrostaticInitialisation()) pRghFromP();
     // buoyantPimpleFoam: p takes the reference level when p_rgh has no
     // fixed level (p_rgh keeps its values). A fluid region of v1912/v2412
     // chtMultiRegionFoam does not (createFluidFields.H only sets the
@@ -219,8 +222,17 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
         pt0_.ensure0(pt_->internal(), pt_->boundary());
     // OpenFOAM 13 isothermalFluid: netForce from the initial fields (steady
     // runs too).
-    if (io::foundationCompressibleForms() && !nonBuoyant_)
+    if (io::foundationCompressibleForms() && !nonBuoyant_) {
         netForce_ = std::make_unique<fv::volVectorField>(pRghForce());
+        // (Rebuilt after a refinement: the mapped netForce.)
+        // Control: VELA_FLUID_REFINER_NETFORCE=recomputed forms it again.
+        if (io::caseOverlay() && refinement_ && case_.hasField("netForce", startTimeName_) &&
+            std::getenv("VELA_FLUID_REFINER_NETFORCE") == nullptr) {
+            const auto m = makeVolField<Vec3>(*ctx_, case_.readField("netForce", startTimeName_));
+            netForce_->internal().assign(m.internalToHost());
+            netForce_->boundary().assign(m.boundaryToHost());
+        }
+    }
     setUpWaveZeta();
     reportNotices(false);
     mem::synchronize();
@@ -1134,7 +1146,13 @@ bool foundationMover(const std::string& caseDir, const std::string& region) {
     if (!region.empty() || !io::foundationDialect()) return false;
     const std::string dm = caseDir + "/constant/dynamicMeshDict";
     try {
-        return io::fileExists(dm) && io::readDictionary(dm).found("mover");
+        if (!io::fileExists(dm)) return false;
+        const io::Dictionary d = io::readDictionary(dm);
+        if (d.found("mover")) return true;
+        // (The refiner topology changer: fluid refines meshes too.)
+        std::string topo;
+        if (const io::Dictionary* t = d.findDict("topoChanger")) t->readIfPresent("type", topo);
+        return topo == "refiner";
     } catch (const std::exception&) {
         return false;
     }
@@ -1331,11 +1349,26 @@ void BuoyantPimpleSolver::step() {
     // off moves once per time step).
     // OpenFOAM 13 moveMesh() on the first PIMPLE iteration, before
     // fvModels().correct() and the predictors.
+    // (The predictors after a flux correction: foundationPredictorsFinal.)
+    bool predictorsNonFinal = false;
     if (singleRegionMotion_) {
         if (moving) log_ << "PIMPLE: iteration 1\n";
+        predictorsNonFinal = meshMoving() && (d.getOrDefault<bool>("correctPhi", true) || topoChanged_);
         foundationMoveMesh(nOuter == 1);
         profileMark("mesh motion");
     }
+    // The refiner changed the mesh before this step (a solver rebuilt on it):
+    // motionCorrector's buoyancy.moveMesh() and, as mesh.topoChanged(), phi
+    // from the mapped rhoUf made to the mapped divrhoU (CorrectPhi).
+    const bool topoStep = topoChanged_ && !moving && refinement_;
+    if (topoStep) {
+        log_ << "PIMPLE: iteration 1\n";
+        makeGh(false);
+        correctPhiTopoChange();
+        predictorsNonFinal = true;
+        profileMark("mesh motion");
+    }
+    predictorsNonFinal = !foundationPredictorsFinal(predictorsNonFinal);
     evolveParcelCloud();
     // OpenFOAM 13 stores the previous iterates at the top of the PIMPLE
     // loop, before prePredictor's rhoEqn: rho's is the thermo's density.
@@ -1345,7 +1378,7 @@ void BuoyantPimpleSolver::step() {
     const bool skipRhoEqn =
         foundationSimpleRho() || (io::v2412Dialect() && !reacting_ && d.getOrDefault<bool>("SIMPLErho", false));
     if (!skipRhoEqn) solveContinuity();  // rhoEqn.H
-    OuterLoop loop(*this, d, nOuter, !moving);
+    OuterLoop loop(*this, d, nOuter, !moving && !topoStep);
     while (loop.next()) {
         const label outer = loop.outer;
         const bool final = loop.final;
@@ -1356,11 +1389,18 @@ void BuoyantPimpleSolver::step() {
         // iteration, so the first iteration's source stays for all of them.
         if (outer == 2 && io::foundationVersion() < 14) clearParcelCloudSource();
         foundationTransportPredict(outer == 1);
-        outerCorrector(final, !turbFinalOnly || final);
+        if (outer == 1 && predictorsNonFinal) {
+            outerCorrectorBeforePressure(false);
+            outerCorrectorPressure(final, !turbFinalOnly || final);
+        } else {
+            outerCorrector(final, !turbFinalOnly || final);
+        }
     }
+    if (topoStep) topoChanged_ = false;
     rhoFromThermo();
-    // postSolve: rhoUf from the updated density.
-    if (moving) correctRhoUf();
+    // postSolve: rhoUf from the updated density (whenever rhoUf exists: a
+    // mesh that moves or changes topology).
+    if (moving || (refinement_ && momentumUf_ && io::foundationDialect())) correctRhoUf();
     syncWaveZeta();
 }
 
@@ -1368,25 +1408,35 @@ int BuoyantPimpleSolver::run() {
     scalar mean = 0, co = 0;
     // rhoReactingBuoyantFoam with local time stepping: reactingFoam's
     // setRDeltaT.H each iteration, no Courant number or time-step control.
-    if (!lts_) {
-        courantNumberRho(mean, co);
-        log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-        adjustDeltaT(true, co);
-    }
-    log_ << "\nStarting time loop\n\n" << std::flush;
-    startFunctionObjects();
-    while (time_->running()) {
-        if (lts_) {
-            setRDeltaTReacting(false, nullptr);
-        } else {
+    if (!resuming_) {
+        if (!lts_) {
             courantNumberRho(mean, co);
             log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-            adjustDeltaT(false, co);
+            adjustDeltaT(true, co);
         }
-        time_->increment();
-        ctx_->registry().setTime(time_->value());
-        ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
-        log_ << "Time = " << time_->timeName() << "\n\n";
+        log_ << "\nStarting time loop\n\n" << std::flush;
+        startFunctionObjects();
+    }
+    while (resuming_ || time_->running()) {
+        if (resuming_) {
+            // A solver rebuilt on a refined mesh continues this time step.
+            resuming_ = false;
+        } else {
+            if (lts_) {
+                setRDeltaTReacting(false, nullptr);
+            } else {
+                courantNumberRho(mean, co);
+                log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+                adjustDeltaT(false, co);
+            }
+            time_->increment();
+            ctx_->registry().setTime(time_->value());
+            ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+            log_ << "Time = " << time_->timeName() << "\n\n";
+            // OpenFOAM 13/14 fluid: the refiner changes the mesh before the
+            // step (isothermalFluid::preSolve).
+            if (refinement_ && refineMesh()) return 0;  // rebuilt on the new mesh
+        }
         profileMark("other (logging, time control)");
         mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
         step();

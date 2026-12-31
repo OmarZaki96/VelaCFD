@@ -763,6 +763,13 @@ public:
     // CorrectPhi after a topology change: phi from the mapped Uf, made
     // divergence free.
     void correctPhiTopoChange();
+    // OpenFOAM 13/14: CorrectPhi steps the PIMPLE control's non-orthogonal
+    // loop with finalIter false, which leaves the solution control non-final
+    // until the pressure correctors start, so the predictors after a flux
+    // correction take their non-Final solver settings and relaxation factors
+    // (v1912/v2412 restore it). False when the flux was corrected in a
+    // Foundation case. Control: VELA_CORRECTPHI_FINAL_PREDICTORS=1.
+    static bool foundationPredictorsFinal(bool correctedPhi);
 
     // ---- layer addition/removal (dynamicMotionSolverTopoFvMesh) ----
     // Reads constant/polyMesh/meshModifiers (a rebuilt solver continues the

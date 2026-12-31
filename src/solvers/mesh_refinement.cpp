@@ -449,12 +449,14 @@ void mapField(io::FieldData& f, const MeshChange& ch, const std::vector<scalar>&
 // the new faces inside refined cells and their master faces; an
 // unrefinement the faces that used a removed point next (along an edge) to
 // a removed split point.
-void foundationRemapUf(std::vector<io::FieldData>& data, const MeshChange& ch, const MeshGeometry& g) {
+// (A compressible solver's rhoUf: the interpolate of the mapped rhoU.)
+void foundationRemapUf(std::vector<io::FieldData>& data, const MeshChange& ch, const MeshGeometry& g,
+                       const char* volName = "U", const char* faceName = "Uf") {
     io::FieldData* U = nullptr;
     io::FieldData* Uf = nullptr;
     for (io::FieldData& f : data) {
-        if (f.name == "U" && f.className == "volVectorField") U = &f;
-        if (f.name == "Uf" && f.className == "surfaceVectorField") Uf = &f;
+        if (f.name == volName && f.className == "volVectorField") U = &f;
+        if (f.name == faceName && f.className == "surfaceVectorField") Uf = &f;
     }
     if (!U || !Uf) return;
     const PolyMesh& om = *ch.oldMesh;
@@ -2527,6 +2529,7 @@ bool IncompressibleSolver::refineMesh() {
             const MeshChange ch{meshes[i].get(), meshes[i + 1].get(), &maps[i]};
             for (io::FieldData& f : data) mapField(f, ch, oldVolumes[i], &newGeometry[i]);
             foundationRemapUf(data, ch, newGeometry[i]);
+            foundationRemapUf(data, ch, newGeometry[i], "rhoU", "rhoUf");
         }
     } else {
         for (io::FieldData& f : data) map(f);
@@ -2821,6 +2824,10 @@ void IncompressibleSolver::resume(std::unique_ptr<ResumeState> st) {
         amiTopo_->V0.clear();
         amiTopo_->V00.clear();
     }
+}
+
+bool IncompressibleSolver::foundationPredictorsFinal(bool correctedPhi) {
+    return !correctedPhi || !io::foundationDialect() || std::getenv("VELA_CORRECTPHI_FINAL_PREDICTORS") != nullptr;
 }
 
 void IncompressibleSolver::correctPhiTopoChange() {

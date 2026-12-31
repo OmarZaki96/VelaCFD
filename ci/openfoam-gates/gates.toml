@@ -2069,6 +2069,13 @@ script = "tests/io/foundation_vof_damping_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationFluidRefiner"
+title = "OpenFOAM 13 refiner topology changer in the fluid module (buoyant heated room, kEpsilon, refinement and unrefinement) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_fluid_refiner_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationRefiner"
 title = "OpenFOAM 13 refiner topology changer, alone, with a solidBody mover and with a floating rigid body (incompressibleVoF dam break, refinement and unrefinement) against stored OpenFOAM 13 results"
 shard = "heat-b"

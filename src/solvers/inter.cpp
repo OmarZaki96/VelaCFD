@@ -2249,7 +2249,9 @@ void InterSolver::step() {
         // With refinement the first line comes before the mesh update (run).
         if (outer > 1 || !refinement_) log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
+        bool correctedPhi = false;
         if (meshMoving() && (outer == 1 || moveMeshOuter)) {
+            correctedPhi = correctPhi;
             // mesh.update(); gh and ghf on the moved mesh; with correctPhi
             // the corrected flux of Uf made relative, then the mixture.
             // OpenFOAM 13 VoFSolver::moveMesh: a divergent flow (VoFCavitation)
@@ -2284,12 +2286,16 @@ void InterSolver::step() {
             if (correctPhi) {
                 correctPhiTopoChange();
                 correctMixture();
+                correctedPhi = true;
             }
             profileMark("mesh motion");
         }
+        // OpenFOAM 13/14: the predictors after a flux correction take their
+        // non-Final settings (foundationPredictorsFinal).
+        const bool finalPredict = final && foundationPredictorsFinal(correctedPhi);
         storePrevIter();
         correctVoFSources();
-        solveAlpha(final);
+        solveAlpha(finalPredict);
         if (!phaseTransport13_.empty()) phaseTransport13Fluxes();
         if (io::foundationDialect() && typeid(*this) == typeid(InterSolver)) {
             // OpenFOAM Foundation's twoPhaseSolver::prePredictor: the
@@ -2307,8 +2313,8 @@ void InterSolver::step() {
             correctMixture();
         }
         if (frozenFlow) continue;
-        auto UEqn = assembleUEqn(final);
-        if (momentumPredictor) solveMomentumPRgh(*UEqn, final);
+        auto UEqn = assembleUEqn(finalPredict);
+        if (momentumPredictor) solveMomentumPRgh(*UEqn, finalPredict);
         o.finalOuter = final;
         for (label corr = 1; corr <= nCorr; ++corr) {
             o.finalCorrector = corr == nCorr;

@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 `fluid` cases (buoyant, with p_rgh) now run with the `refiner` topology changer instead of being refused. Results match OpenFOAM 13 to round-off through refinement and unrefinement. Validated by the new `foundationFluidRefiner` gate.

@@ -1,0 +1,12 @@
+Refined from 1920 to 2200 cells.
+Refined from 2200 to 2900 cells.
+Refined from 2900 to 15094 cells.
+Refined from 15094 to 15178 cells.
+Unrefined from 15178 to 14786 cells.
+Refined from 14786 to 14821 cells.
+Unrefined from 14821 to 14583 cells.
+Refined from 14583 to 14730 cells.
+Unrefined from 14730 to 14723 cells.
+Refined from 14723 to 14968 cells.
+Refined from 14968 to 15164 cells.
+Refined from 15164 to 15220 cells.
