@@ -4352,10 +4352,10 @@ estimate = 1
 
 [[gate]]
 name = "esiReleaseYPlus"
-title = "yPlus with nutkWallFunction walls: the viscous-sublayer branch from ESI v2112 (pisoFoam RAS cavity) against stored OpenFOAM v2106 and v2212 fields, with must-fail cross checks"
+title = "yPlus with nutkWallFunction walls: the viscous-sublayer branch from ESI v2112 (pisoFoam RAS cavity) against stored OpenFOAM v2106 and v2212 fields, with must-fail cross checks; LES epsilon and omega in turbulenceFields from v2112 (kEqn cavity, stored v2212 fields)"
 shard = "heat-b"
 script = "tests/functionObjects/esi_release_yplus_validation.sh"
-estimate = 1
+estimate = 2
 
 [[gate]]
 name = "esiReleaseUtilities"

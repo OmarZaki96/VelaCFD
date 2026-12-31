@@ -1,0 +1,1 @@
+- `turbulenceFields` computes epsilon and omega of LES models (kEqn, dynamicKEqn, kOmegaSSTDES) for ESI cases from v2112, as OpenFOAM's LESModel does; v2112–v2306 cases ignored them before.
