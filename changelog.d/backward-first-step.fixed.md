@@ -1,0 +1,2 @@
+- `fireFoam` runs of OpenFOAM v1912, v2412 and v2606 that restart with `backward` time stepping start from the old level of the compressibility that OpenFOAM uses. Before, the pressure was several times off after such a restart, and the flux by up to half.
+- OpenFOAM 13 and 14 runs with `backward` and an adjustable time step take the `deltaT` of the `controlDict` as the step before the first one, as OpenFOAM does. Before, the first steps of a small fire were about 6% off in pressure and 2% in velocity.

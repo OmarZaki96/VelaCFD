@@ -27,6 +27,11 @@
 # backward_after_restart (the flame and the lid-driven cavity) goes on with
 # backward from files that Euler steps wrote, so without old time levels.
 #
+# backward_adjustTimeStep runs OpenFOAM 13 and 14 with backward and an
+# adjustable step: their first step already counts the deltaT of the
+# controlDict as the step before it. The -backward case restarts v2412's fire
+# from files with old levels (p_0, U_0, <specie>_0, ...).
+#
 # The -settings cases are the ones v2412 (and v2606) treats differently from
 # v1912: the dissipation rate behind the combustion model, taken from omega or
 # from LES models, and the y+ of smooth walls below the laminar limit; and two

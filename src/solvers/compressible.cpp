@@ -860,9 +860,9 @@ DdtCoeffs CompressibleSolver::ddtCoeffs(const std::string& term, const void* vf,
         k.c0 = k.c + k.c00;
     } else if (ti < 2 && (fieldSeen || std::find(bwSeen13_.begin(), bwSeen13_.end(), vf) != bwSeen13_.end())) {
         // The field has its old-old level (a copy of the old one): backward
-        // with Time's deltaT0, the step's deltaT on the first step.
+        // with Time's deltaT0, controlDict's deltaT on the first step.
         const scalar dt = static_cast<scalar>(time_->deltaT());
-        const scalar dt0 = dt;
+        const scalar dt0 = static_cast<scalar>(time_->deltaT0());
         k.c = 1 + dt / (dt + dt0);
         k.c00 = dt * dt / (dt0 * (dt + dt0));
         k.c0 = k.c + k.c00;
@@ -1173,8 +1173,10 @@ void CompressibleSolver::readExtraRestartOldTimes() {
     // before the step's energy solve. Without the _0 files the old level is
     // created at that first use, after it. (psi of the old p and T: equal to
     // psi for a perfect gas.)
-    if (!io::foundationDialect() && !thermo_->rhoField() && legacyPressure_ &&
-        (hasP0 || case_.hasField(thermo_->T().name() + "_0", t)))
+    // (fireFoam solves for p_rgh: its thermodynamic pressure's p_0 counts, not
+    // p_rgh_0.)
+    if (!io::foundationDialect() && !thermo_->rhoField() && (legacyPressure_ || buoyant_) &&
+        (hasPt0 || case_.hasField(thermo_->T().name() + "_0", t)))
         psi0_.seed(thermo_->psi().internal(), thermo_->psi().boundary());
     // The thermo computes its old levels from p_0 and T_0 when p_0 is read
     // (heThermo::init, heRhoThermo::calculate); without T_0, T's old level

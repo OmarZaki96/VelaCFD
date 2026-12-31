@@ -165,11 +165,13 @@ void RunTime::adjustDeltaTForWrite() {
 void RunTime::increment() {
     if (stepStartDt_ && index_ > startIndex_) setDeltaT(stepStartDt_(t_));
     // OpenFOAM's Time::operator++: deltaT0 = the step saved at the previous
-    // increment (in the first step, the start's time step). A run from
-    // index 0 has no use for it in its first step (backward is Euler
-    // there); a restart's backward ddt uses the written step.
+    // increment (in the first step, the start's time step, before any
+    // adjustment). An ESI run from index 0 has no use for it in its first
+    // step (backward is Euler there); a restart's backward ddt uses the
+    // written step, and OpenFOAM 13 and 14 use controlDict's in the first
+    // step too, for the fields that already have two old levels.
     writtenDt0_ = index_ > startIndex_ ? lastDt_ : initDt_;
-    dt0_ = index_ > startIndex_ ? lastDt_ : startIndex_ > 0 ? initDt_ : dt_;
+    dt0_ = index_ > startIndex_ ? lastDt_ : startIndex_ > 0 || io::foundationDialect() ? initDt_ : dt_;
     lastDt_ = dt_;
     const double oldT = t_;
     t_ += dt_;
