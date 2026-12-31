@@ -46,11 +46,16 @@ public:
     const std::vector<label>& areaPatchFaces();
     // Whether this patch's film is the registered one (see above).
     bool registeredFilm();
+    // Evolves the film once in this time step without touching the patch
+    // (OpenFOAM v2606 with PIMPLE solvePrimaryRegion false evolves the
+    // finite-area models directly; no boundary condition is updated).
+    void evolveFilm(const Vec3* internal);
 
     struct State;
 
 private:
     void construct();
+    void evolveFilmOnce(const Vec3* internal);
     std::shared_ptr<State> s_;
 };
 

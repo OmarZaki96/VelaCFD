@@ -1,0 +1,2 @@
+- OpenFOAM v2606 kinematicParcelFoam and reactingParcelFoam with PIMPLE `solvePrimaryRegion false` now evolve the finite-area films, as v2606 does; before, the film stayed as it started (v2412 behaviour, still used for v2412 cases).
+- OpenFOAM v2606 film friction `DarcyWeisbach` with a `DarcyWeisbachField` is now refused instead of silently using the constant coefficient.

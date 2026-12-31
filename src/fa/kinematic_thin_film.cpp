@@ -434,9 +434,13 @@ void KinematicThinFilm::Impl::readModel(const io::Dictionary& dict) {
         friction = Friction::quadraticProfile;
     else if (fr == "linearProfile")
         friction = Friction::linearProfile;
-    else if (fr == "DarcyWeisbach")
+    else if (fr == "DarcyWeisbach") {
+        // v2606 takes a per-face coefficient field when DarcyWeisbachField
+        // names one (and then ignores DarcyWeisbach).
+        if (io::esiVersion() >= 2606 && tc.found("DarcyWeisbachField"))
+            io::refuse(kApp, where + ": film friction DarcyWeisbach with a DarcyWeisbachField");
         friction = Friction::DarcyWeisbach, darcyWeisbach = tc.get<double>("DarcyWeisbach");
-    else if (fr == "ManningStrickler")
+    } else if (fr == "ManningStrickler")
         friction = Friction::ManningStrickler, manningN = tc.get<double>("n");
     else
         io::refuse(kApp, where + ": film friction " + fr);

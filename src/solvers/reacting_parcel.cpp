@@ -920,7 +920,15 @@ void ReactingParcelSolver::step() {
         profileMark("surface film");
     }
     const io::Dictionary& d = algorithmDict();
-    if (!d.getOrDefault<bool>("solvePrimaryRegion", true)) return;
+    if (!d.getOrDefault<bool>("solvePrimaryRegion", true)) {
+        // v2606 evolves the finite-area models when the primary region is
+        // not solved (v2412: only through their boundary conditions).
+        if (io::esiVersion() >= 2606)
+            for (label p = 0; p < U_->nPatches(); ++p)
+                if (auto* shell = dynamic_cast<fv::VelocityFilmShellPatchField*>(&U_->patchField(p)))
+                    shell->evolveFilm(U_->internal().data());
+        return;
+    }
     storeOldTimesRho();
     for (label i = 0; i < thermo_->nSpecies(); ++i) thermo_->Y(i).storeOldTime();
     const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));

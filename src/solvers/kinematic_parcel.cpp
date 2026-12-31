@@ -170,7 +170,17 @@ void KinematicParcelSolver::step() {
     cloud_->evolve(time_->value(), time_->deltaT(), -1, time_->writeTime());
     if (filmPatch_ >= 0) filmAfterEvolve();
     profileMark("cloud");
-    if (solvePrimary_) PimpleSolver::step();
+    if (solvePrimary_) {
+        PimpleSolver::step();
+    } else if (io::esiVersion() >= 2606) {
+        // v2606 evolves the finite-area models when the primary region is
+        // not solved (v2412: only through their boundary conditions, so not
+        // at all).
+        for (label p = 0; p < U_->nPatches(); ++p)
+            if (auto* shell = dynamic_cast<fv::VelocityFilmShellPatchField*>(&U_->patchField(p)))
+                shell->evolveFilm(U_->internal().data());
+        profileMark("finite-area films");
+    }
 }
 
 // SurfaceFilmModel::inject (cacheFilmFields of an area film): the film's

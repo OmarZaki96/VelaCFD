@@ -145,12 +145,16 @@ bool VelocityFilmShellPatchField::registeredFilm() {
     return s_->registered;
 }
 
-void VelocityFilmShellPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+void VelocityFilmShellPatchField::evolveFilm(const Vec3* internal) {
     const FieldRegistry& reg = ctx_.registry();
     if (s_->curTimeIndex == reg.timeIndex()) return;
-    if (!args.internal || !args.boundary) return;
     if (!s_->film) construct();
-    const std::size_t n = static_cast<std::size_t>(size_);
+    evolveFilmOnce(internal);
+    s_->curTimeIndex = reg.timeIndex();
+}
+
+void VelocityFilmShellPatchField::evolveFilmOnce(const Vec3* internal) {
+    const FieldRegistry& reg = ctx_.registry();
     // -snGrad(U) on the area mesh's patches from their current
     // coefficients (liquidFilmBase::Up).
     const std::size_t na = s_->local.size();
@@ -168,7 +172,7 @@ void VelocityFilmShellPatchField::updateCoeffs(const PatchUpdateArgs& args) {
                     throw std::logic_error(s_->where + ": the film's patch " + std::to_string(pi) + " has gone");
                 const Patch& pp = ctx_.patches()[static_cast<std::size_t>(pi)];
                 std::vector<Vec3> v(static_cast<std::size_t>(pp.size));
-                g->second->snGrad(static_cast<const Vec3*>(args.internal), out.data());
+                g->second->snGrad(internal, out.data());
                 const label b = pp.start - ctx_.nInternalFaces();
                 if (pp.size) mem::copyBackendToHost(v.data(), out.data() + b, v.size() * sizeof(Vec3));
                 it = sn.emplace(pi, std::move(v)).first;
@@ -178,11 +182,21 @@ void VelocityFilmShellPatchField::updateCoeffs(const PatchUpdateArgs& args) {
         }
     }
     s_->film->evolve(up, reg.deltaT(), reg.time());
+}
+
+void VelocityFilmShellPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    const FieldRegistry& reg = ctx_.registry();
+    if (s_->curTimeIndex == reg.timeIndex()) return;
+    if (!args.internal || !args.boundary) return;
+    if (!s_->film) construct();
+    const std::size_t n = static_cast<std::size_t>(size_);
+    evolveFilmOnce(static_cast<const Vec3*>(args.internal));
     // Patch values = film surface velocity (other faces keep theirs).
     Vec3* boundary = const_cast<Vec3*>(static_cast<const Vec3*>(args.boundary)) + bstart_;
     std::vector<Vec3> pv(n);
     if (n) mem::copyBackendToHost(pv.data(), boundary, n * sizeof(Vec3));
     const std::vector<fa::P3> us = s_->film->Us();
+    const std::size_t na = s_->local.size();
     for (std::size_t i = 0; i < na; ++i)
         if (s_->local[i] >= 0)
             pv[static_cast<std::size_t>(s_->local[i])] = Vec3{scalar(us[i][0]), scalar(us[i][1]), scalar(us[i][2])};
