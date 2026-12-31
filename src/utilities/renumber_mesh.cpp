@@ -1186,7 +1186,7 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                     f.patches.push_back(std::move(pd));
                 }
                 io::writeField((root / outTime / regionPath / name).string(), f,
-                               (fs::path(outTime) / regionPath).string(), wo);
+                               regionPath.empty() ? std::string(outTime) : (fs::path(outTime) / regionPath).string(), wo);
             }
             std::cout << "\nWritten current cellID and origCellID as volScalarField for use in postprocessing.\n\n";
             std::vector<label> faceMap(static_cast<std::size_t>(mesh.nFaces())),

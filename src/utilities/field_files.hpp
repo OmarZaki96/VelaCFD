@@ -127,7 +127,15 @@ std::vector<double> evaluateFunction1(const io::Dictionary& d, const std::string
 
 void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, label size, bool cyclicOwner,
                  const io::WriteOptions& wo, const std::string& where, const char* tool,
-                 const std::string& fieldName = "", const std::vector<double>* deltaCoeffs = nullptr);
+                 const std::string& fieldName = "", const std::vector<double>* deltaCoeffs = nullptr,
+                 bool dictionaryOnly = false);
+// (dictionaryOnly: the patch field is constructed from its dictionary and
+// not mapped (setFields, createBaffles' patchFields): uniformFixedValue
+// keeps a value it reads.)
+
+// A patch field on a patch without faces as OpenFOAM writes it: every
+// uniform/nonuniform entry (value too) an empty list.
+void emptyPatchEntries(io::PatchFieldData& pd, int nc, const io::WriteOptions& wo);
 
 // Refuses a non-empty top-level controlDict `libs` list: patch types from
 // libraries are written in their own form.

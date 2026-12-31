@@ -1074,6 +1074,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                         for (int k = 0; k < nc; ++k) pi.push_back(internal[static_cast<std::size_t>(c * nc + k)]);
                     }
                     io::PatchFieldData pd;
+                    bool fromDict = false;  // (from the baffle's patchFields)
                     pd.name = np.name;
                     if (p < mesh.patches.size()) {
                         pd = f.patches[p];
@@ -1136,6 +1137,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                     } else {
                         const NewPatch& nw = newPatches[p - mesh.patches.size()];
                         if (nw.patchFields.isDict(name)) {
+                            fromDict = true;
                             pd.dict = nw.patchFields.subDict(name);
                             pd.type = pd.dict.get<std::string>("type");
                             if (nw.fieldGroup && !finiteVolumeTypes().count(pd.type) &&
@@ -1188,7 +1190,12 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                             for (std::size_t q = 0; q < patchNames.size(); ++q)
                                 if (patchNames[q] == e->stream()[0].text) owner = p < q;
                     if (!(isThermalBaffle1D(pd.type) || isThermalBaffle3D(pd.type)))
-                        writtenForm(pd, pi, nc, np.size, owner, wo, path + ": patch " + np.name, kTool);
+                    {
+                        writtenForm(pd, pi, nc, np.size, owner, wo, path + ": patch " + np.name, kTool, "", nullptr,
+                                    fromDict);
+                        // (A baffle without faces: its entries as empty lists.)
+                        if (fromDict && np.size == 0) emptyPatchEntries(pd, nc, wo);
+                    }
                     o.patches.push_back(std::move(pd));
                 }
                 if (!libNames.empty()) {

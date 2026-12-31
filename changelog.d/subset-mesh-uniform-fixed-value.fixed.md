@@ -1,0 +1,1 @@
+- `vela subsetMesh` (v1912 and ESI) keeps a `uniformFixedValue` patch's value, which OpenFOAM maps; Vela evaluated the uniformValue.

@@ -63,9 +63,16 @@ std::string header(const std::string& cls, const std::string& note, const std::s
         "\\*---------------------------------------------------------------------------*/\n"
         "FoamFile\n{\n    version     2.0;\n";
     h += binary ? "    format      binary;\n" : "    format      ascii;\n";
-    h += "    class       " + cls + ";\n";
-    if (binary) h += "    arch        \"LSB;label=32;scalar=64\";\n";
-    if (!note.empty()) h += "    note        \"" + note + "\";\n";
+    const std::string arch = "    arch        \"LSB;label=32;scalar=64\";\n";
+    const std::string noteLine = note.empty() ? std::string() : "    note        \"" + note + "\";\n";
+    if (io::esiSince(2106)) {
+        // (From v2106: arch whatever the format, then note, then class.)
+        h += arch + noteLine + "    class       " + cls + ";\n";
+    } else {
+        h += "    class       " + cls + ";\n";
+        if (binary) h += arch;
+        h += noteLine;
+    }
     if (!location.empty()) h += "    location    \"" + location + "\";\n";
     h += "    object      " + object + ";\n}\n";
     h += "// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //\n";
