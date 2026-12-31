@@ -133,6 +133,15 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
     d.readIfPresent("lowWeightCorrection", c.lowWeightCorrection);
     d.readIfPresent("fraction", c.fraction);
     d.readIfPresent("requireMatch", c.AMIRequireMatch);
+    // v2606 AMI weight cache: Vela computes the AMI at every step instead.
+    // v2606 rc2's restored steps are not conservative across the interface
+    // (mixerVesselAMI2D: net owner-side flux 2e-6 per step, fields 5e-2 off
+    // the uncached run after one revolution), so they are not reproduced.
+    if (label n = 0; d.readIfPresent("cacheSize", n) && n > 0)
+        notices().approximated(d, "cacheSize",
+                               "AMI weight cache not used: Vela computes the AMI at every step, which matches "
+                               "OpenFOAM v2606 with cacheSize 0. v2606's cached steps differ after the rotor "
+                               "passes an angle already stored");
     d.readIfPresent("nonOverlapPatch", c.nonOverlapPatch);
     c.hasScale = d.found("scale");
     if (c.hasScale) c.scaleOwner = std::make_shared<Dictionary>(d);

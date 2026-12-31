@@ -1,0 +1,1 @@
+- A v2606 `cyclicAMI` patch with `cacheSize` above 0 now gets a notice: VelaCFD computes the AMI at every step, which matches v2606 with the cache off. v2606's cached steps differ once the rotor passes an angle it has stored (see docs/openfoam-versions.md).

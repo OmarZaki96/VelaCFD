@@ -2494,6 +2494,17 @@ v1912 on each:
 - **Radiation**: the incident radiation `G` of fireFoam's smallPoolFire2D
   differs completely.
 - **rhoCentralFoam**: forwardStep takes different time steps.
+- **AMI weight cache (v2606)**: a `cyclicAMI` patch with `cacheSize`
+  above 0 makes v2606 store the AMI weights per rotation angle and, once
+  the rotor reaches an angle it has stored, blend two stored sets instead
+  of computing the AMI. VelaCFD computes the AMI at every step, as v2606
+  does with `cacheSize 0`, and says so in a notice. The cached steps of
+  v2606 (2606 rc2) are not conservative across the interface: in
+  `mixerVesselAMI2D` the owner side carries a net flux of about 2e-6 per
+  step (1e-10 without the cache), and the first cached step moves U by
+  5e-2 from the uncached run. Blending the same stored sets in VelaCFD
+  gives the uncached answer (1e-5), so the v2606 difference is not in
+  the blend itself.
 
 Some tutorials differ by a few per cent between VelaCFD and both OpenFOAM
 releases after a handful of steps at their own (loose) solver tolerances:
