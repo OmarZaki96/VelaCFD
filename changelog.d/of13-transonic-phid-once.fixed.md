@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 transonic `fluid`: `fvm::div(phid, p)` is built once per pressure corrector, before the non-orthogonal passes, as OpenFOAM does; with a limited scheme VelaCFD's per-pass rebuild moved the flux by 1e-8.

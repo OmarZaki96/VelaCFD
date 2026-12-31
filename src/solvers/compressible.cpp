@@ -2651,6 +2651,12 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         pressureDdtTerms(ddtRho, corrDiag, corrSource);
     }
 
+    // OpenFOAM 13/14 (isothermalFluid correctPressure) build fvm::div(phid, p)
+    // once, in pDDtEqn before the non-orthogonal loop, so a limited scheme's
+    // weights come from the p at the start of the corrector.
+    std::unique_ptr<fv::fvScalarMatrix> divPhidOnce;
+    if (transonic && io::foundationDialect() && o.nNonOrthCorr > 0)
+        divPhidOnce = std::make_unique<fv::fvScalarMatrix>(fv::fvm::div(*phid, p, phidS, phidG));
     const bool pConstrained = fvOptions_->hasPressureConstraints();
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
         const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
@@ -2660,7 +2666,10 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         // OpenFOAM's order: [transient part] + fvc::div(phiHbyA)
         // [+ fvm::div(phid, p)] - fvm::laplacian(rho*rAU, p).
         std::unique_ptr<fv::fvScalarMatrix> pEqn;
-        if (transonic) {
+        if (divPhidOnce) {
+            pEqn = std::make_unique<fv::fvScalarMatrix>(p);
+            *pEqn += *divPhidOnce;
+        } else if (transonic) {
             pEqn = std::make_unique<fv::fvScalarMatrix>(fv::fvm::div(*phid, p, phidS, phidG));
         } else {
             pEqn = std::make_unique<fv::fvScalarMatrix>(p);

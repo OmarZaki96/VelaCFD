@@ -43,6 +43,12 @@
 #    when the momentum matrix is built, from the U and p at the start of the
 #    step, and the solve keeps those coefficients; VelaCFD updated the far
 #    field again from the new U (U 1e-4 off on the top patch at step 1).
+#  - transonic: OpenFOAM 13 fluid, transonic PIMPLE with a non-orthogonal
+#    corrector on the ramp, totalPressure/totalTemperature inlet,
+#    waveTransmissive outlet, kOmegaSST, three steps from 3 ms.
+#    OpenFOAM 13/14 build fvm::div(phid, p) (limitedLinear) once per
+#    pressure corrector; VelaCFD rebuilt it in each non-orthogonal pass
+#    (phi 1e-8 off at step 1).
 # Must-fail control: the sst case run serial (OpenFOAM's own serial run is
 # 1.7e-5 from its split one).
 # Skipped when mpirun is missing.
@@ -109,6 +115,8 @@ run shockSST of13/shockSST 1
 check shockSST of13/shockSST 0.0008012 U p T k omega nut alphat phi
 run shockFar of13/shockFar 1
 check shockFar of13/shockFar 0.0008012 U p T phi
+run transonic of13/transonic 1
+check transonic of13/transonic 0.003003 U p T phi nut
 
 run control of13/sst 1
 if python3 "$FIELDS" "$WORK/control/401" "$DATA/of13/sst/ref" "$TOL" omega k nut > "$WORK/control/compare.log" 2>&1; then
