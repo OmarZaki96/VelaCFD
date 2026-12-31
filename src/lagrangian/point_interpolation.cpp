@@ -171,9 +171,12 @@ std::vector<CyclicPairs> cyclicPairs(const PolyMesh& mesh, const MeshGeometry& g
 PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry& geometry,
                                        const io::MeshExtras* extras) {
     using sz = std::size_t;
+    std::vector<parallel::ProcessorPatch> pps;
     if (parallel::active()) {
         if (!extras) throw std::logic_error("PointInterpolation: a decomposed run needs the boundary-file entries");
-        shared_ = std::make_unique<parallel::SharedPoints>(mesh, parallel::processorPatches(mesh, *extras));
+        pps = parallel::processorPatches(mesh, *extras);
+        // processorCyclic copies are images, added by addSeparated below.
+        shared_ = std::make_unique<parallel::SharedPoints>(mesh, pps, parallel::SharedPoints::Cyclics::skip);
     }
     nPoints_ = mesh.nPoints();
     nCells_ = mesh.nCells;
@@ -234,12 +237,60 @@ PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry&
     }
     if (shared_) shared_->sum(sums, 1);
     // Translational cyclics: the weight sums, then (below) the weights.
-    const auto cycPairs = cyclicPairs(mesh, geometry, patchPoint);
+    const auto allCycPairs = cyclicPairs(mesh, geometry, patchPoint);
     bool anyCycPair = false;
-    for (const auto& cp : cycPairs) anyCycPair = anyCycPair || !cp.pairs.empty();
-    if (anyCycPair && parallel::active())
-        io::refuse("parallel", "cellPoint interpolation in a cloud across cyclic patches of a decomposed case is not "
-                               "supported yet (use cell interpolation, or run it on one processor)");
+    for (const auto& cp : allCycPairs) anyCycPair = anyCycPair || !cp.pairs.empty();
+    bool anyProcCyclic = false;
+    for (const parallel::ProcessorPatch& pp : pps) anyProcCyclic = anyProcCyclic || pp.tag != 0;
+    // Decomposed with separated coupled patches anywhere (hasSeparated is
+    // reduced over the processors): the cyclic sums run on the point values
+    // after the processor sums, as volPointInterpolation does, instead of
+    // being folded into the weights.
+    separatedRuntime_ = parallel::active() && parallel::any(anyCycPair || anyProcCyclic);
+    if (separatedRuntime_) {
+        if (io::foundationLibraries())
+            io::refuse("parallel", "cellPoint interpolation in a cloud across cyclic patches of a decomposed "
+                                   "OpenFOAM 13/14 case is not supported yet (use cell interpolation, or run it on one "
+                                   "processor)");
+        bool rotated = false;
+        for (const auto& cp : allCycPairs) rotated = rotated || (cp.rotated && !cp.pairs.empty());
+        if (parallel::rotationalProcessorCyclics(pps, geometry) || parallel::any(rotated))
+            io::refuse("parallel", "cellPoint interpolation in a cloud across rotational cyclic patches of a "
+                                   "decomposed case is not supported yet (use cell interpolation, or run it on one "
+                                   "processor)");
+        for (const auto& cp : allCycPairs)
+            if (!cp.pairs.empty()) cyclicPairs_.push_back(cp.pairs);
+        // processorCyclicPointPatchField: the neighbour sends its patch
+        // points in the order of its reversed faces (reverseMeshPoints),
+        // which is this side's patch point order; all points are added.
+        for (const parallel::ProcessorPatch& pp : pps) {
+            if (pp.tag == 0) continue;
+            CyclicLink l;
+            l.neighbour = pp.neighbProcNo;
+            l.tag = 7900 + pp.tag;
+            std::vector<char> seenS(static_cast<sz>(nPoints_), 0), seenR(static_cast<sz>(nPoints_), 0);
+            for (label f = pp.start; f < pp.start + pp.size; ++f) {
+                const label n = mesh.faceSize(f);
+                const label* v = mesh.face(f);
+                for (label j = 0; j < n; ++j) {
+                    const label r = v[j], s = v[j == 0 ? 0 : n - j];
+                    if (!seenR[static_cast<sz>(r)]) {
+                        seenR[static_cast<sz>(r)] = 1;
+                        l.receivePoints.push_back(r);
+                    }
+                    if (!seenS[static_cast<sz>(s)]) {
+                        seenS[static_cast<sz>(s)] = 1;
+                        l.sendPoints.push_back(s);
+                    }
+                }
+            }
+            cyclicLinks_.push_back(std::move(l));
+        }
+        addSeparated(sums, 1);
+        shared_->first(sums, 1);
+    }
+    static const std::vector<CyclicPairs> noPairs;
+    const std::vector<CyclicPairs>& cycPairs = separatedRuntime_ ? noPairs : allCycPairs;
     for (const auto& cp : cycPairs) {
         const auto& pairs = cp.pairs;
         std::vector<double> a(pairs.size()), b(pairs.size());
@@ -331,7 +382,26 @@ PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry&
     // From v2012 (volPointInterpolation::makeWeights/interpolateOne): with
     // separated coupled patches, every boundary point's value is divided by
     // the interpolation of one there.
-    if (io::esiSince(2012) && (!links.empty() || anyCycPair)) {
+    if (separatedRuntime_ && io::esiSince(2012)) {
+        // The interpolation of one at the boundary points, through the
+        // same sums; its inverse scales them (volPointInterpolation::
+        // makeWeights, interpolateOne).
+        std::vector<double> one(static_cast<sz>(nPoints_), 0.0);
+        for (label p = 0; p < nPoints_; ++p)
+            for (const Entry& x : eff[static_cast<sz>(p)]) one[static_cast<sz>(p)] += x.w;
+        shared_->sum(one, 1);
+        addSeparated(one, 1);
+        std::vector<char> boundaryPoint(static_cast<sz>(nPoints_), 0);
+        for (label f = ni; f < nf; ++f)
+            for (label k = mesh.faceOffsets[static_cast<sz>(f)]; k < mesh.faceOffsets[static_cast<sz>(f) + 1]; ++k)
+                boundaryPoint[static_cast<sz>(mesh.faceVertices[static_cast<sz>(k)])] = 1;
+        for (label p = 0; p < nPoints_; ++p)
+            if (boundaryPoint[static_cast<sz>(p)]) {
+                normPoints_.push_back(p);
+                norm_.push_back(1.0 / one[static_cast<sz>(p)]);
+            }
+    }
+    if (!separatedRuntime_ && io::esiSince(2012) && (!links.empty() || anyCycPair)) {
         std::vector<char> boundaryPoint(static_cast<sz>(nPoints_), 0);
         for (label f = ni; f < nf; ++f)
             for (label k = mesh.faceOffsets[static_cast<sz>(f)]; k < mesh.faceOffsets[static_cast<sz>(f) + 1]; ++k)
@@ -598,10 +668,73 @@ void PointInterpolation::syncShared(Array<T>& out, bool largest) const {
     out.assign(h);
 }
 
+void PointInterpolation::addSeparated(std::vector<double>& v, int nComp) const {
+    // volPointInterpolation::addSeparated: every coupled point patch's
+    // initSwapAddSeparated (the processorCyclic sends, taken before any
+    // addition), then in patch order the cyclic swaps (each side gets the
+    // other's value added) and the processorCyclic additions.
+    using sz = std::size_t;
+    const sz nc = static_cast<sz>(nComp);
+    std::vector<std::vector<double>> send(cyclicLinks_.size()), recv(cyclicLinks_.size());
+    parallel::Exchange ex;
+    for (sz i = 0; i < cyclicLinks_.size(); ++i) {
+        const CyclicLink& l = cyclicLinks_[i];
+        for (label p : l.sendPoints)
+            for (sz c = 0; c < nc; ++c) send[i].push_back(v[static_cast<sz>(p) * nc + c]);
+        recv[i].resize(l.receivePoints.size() * nc);
+        ex.receive(l.neighbour, l.tag, recv[i].data(), recv[i].size() * sizeof(double));
+    }
+    for (sz i = 0; i < cyclicLinks_.size(); ++i)
+        ex.send(cyclicLinks_[i].neighbour, cyclicLinks_[i].tag, send[i].data(), send[i].size() * sizeof(double));
+    for (const auto& pairs : cyclicPairs_) {
+        std::vector<double> a(pairs.size() * nc), b(pairs.size() * nc);
+        for (sz i = 0; i < pairs.size(); ++i)
+            for (sz c = 0; c < nc; ++c) {
+                a[i * nc + c] = v[static_cast<sz>(pairs[i].first) * nc + c];
+                b[i * nc + c] = v[static_cast<sz>(pairs[i].second) * nc + c];
+            }
+        for (sz i = 0; i < pairs.size(); ++i)
+            for (sz c = 0; c < nc; ++c) {
+                v[static_cast<sz>(pairs[i].first) * nc + c] = a[i * nc + c] + b[i * nc + c];
+                v[static_cast<sz>(pairs[i].second) * nc + c] = b[i * nc + c] + a[i * nc + c];
+            }
+    }
+    ex.waitAll();
+    for (sz i = 0; i < cyclicLinks_.size(); ++i) {
+        const CyclicLink& l = cyclicLinks_[i];
+        for (sz j = 0; j < l.receivePoints.size(); ++j)
+            for (sz c = 0; c < nc; ++c) v[static_cast<sz>(l.receivePoints[j]) * nc + c] += recv[i][j * nc + c];
+    }
+}
+
+template <class T>
+void PointInterpolation::syncSeparated(Array<T>& out) const {
+    // interpolateBoundaryField: syncUntransformedData (plus), addSeparated,
+    // the normalisation, pushUntransformedData.
+    using sz = std::size_t;
+    constexpr int nc = sizeof(T) / sizeof(scalar);
+    std::vector<T> h = out.toHost();
+    std::vector<double> v(h.size() * nc);
+    for (sz p = 0; p < h.size(); ++p)
+        for (int c = 0; c < nc; ++c) v[p * nc + static_cast<sz>(c)] = reinterpret_cast<const scalar*>(&h[p])[c];
+    shared_->sum(v, nc);
+    addSeparated(v, nc);
+    for (sz k = 0; k < normPoints_.size(); ++k)
+        for (int c = 0; c < nc; ++c) v[static_cast<sz>(normPoints_[k]) * nc + static_cast<sz>(c)] *= norm_[k];
+    shared_->first(v, nc);
+    for (sz p = 0; p < h.size(); ++p)
+        for (int c = 0; c < nc; ++c)
+            reinterpret_cast<scalar*>(&h[p])[c] = static_cast<scalar>(v[p * nc + static_cast<sz>(c)]);
+    out.assign(h);
+}
+
 void PointInterpolation::interpolate(const Array<scalar>& in, const Array<scalar>& b, Array<scalar>& out) const {
     if (out.size() != nPoints_) out.resize(nPoints_);
     interp(nPoints_, nCells_, offsets_.data(), sources_.data(), weights_.data(), in.data(), b.data(), out.data());
-    syncShared(out);
+    if (separatedRuntime_)
+        syncSeparated(out);
+    else
+        syncShared(out);
 }
 
 void PointInterpolation::interpolate(const Array<Vec3>& in, const Array<Vec3>& b, Array<Vec3>& out) const {
@@ -632,7 +765,10 @@ void PointInterpolation::interpolate(const Array<Vec3>& in, const Array<Vec3>& b
                 o[rpp[i]] += d;
             });
     }
-    syncShared(out);
+    if (separatedRuntime_)
+        syncSeparated(out);
+    else
+        syncShared(out);
     // pointConstraints::constrain: the symmetry patch fields' evaluate (in
     // patch order), then constrainCorners.
     Vec3* o = out.data();

@@ -179,7 +179,13 @@ its processor number), and the draws OpenFOAM makes on the master (cone
 directions, patch injection areas, the injection-count draw) are shared.
 A parcel injected at a point belongs to the highest-numbered processor
 that finds its cell. `cellPoint` interpolation adds the contributions of
-every processor to the points they share. The cloud summary and the
+every processor to the points they share. With cyclic patches it then adds
+each point's cyclic images, whether the cyclic stays on one processor or
+is split between two (`processorCyclic`, every patch point), and from
+v2012 scales the boundary points by the inverse of the interpolation of
+one, as `volPointInterpolation` does (`syncUntransformedData`,
+`addSeparated`, the normalisation, `pushUntransformedData`). Rotational
+cyclics in decomposed runs are refused with cellPoint interpolation. The cloud summary and the
 spray penetration are those of the whole cloud. `facePostProcessing`
 surfaces are merged on the master as v1912 does: the points processors
 share become one, kept by the lowest-numbered processor, and the faces

@@ -19,6 +19,18 @@ constexpr int kTag = 7411;
 SharedPoints::SharedPoints(const PolyMesh& mesh, const std::vector<ProcessorPatch>& patches)
     : SharedPoints(mesh, patches, false) {}
 
+namespace {
+std::vector<ProcessorPatch> withoutCyclics(const std::vector<ProcessorPatch>& patches) {
+    std::vector<ProcessorPatch> out;
+    for (const ProcessorPatch& pp : patches)
+        if (pp.tag == 0) out.push_back(pp);
+    return out;
+}
+}  // namespace
+
+SharedPoints::SharedPoints(const PolyMesh& mesh, const std::vector<ProcessorPatch>& patches, Cyclics cyclics)
+    : SharedPoints(mesh, cyclics == Cyclics::skip ? withoutCyclics(patches) : patches, cyclics == Cyclics::join) {}
+
 SharedPoints::SharedPoints(const PolyMesh& mesh, const std::vector<ProcessorPatch>& patches,
                            bool translationalCyclics) {
     const label np = mesh.nPoints();
@@ -88,11 +100,13 @@ bool SharedPoints::shared(label point) const {
     return point >= 0 && static_cast<sz>(point) < isShared_.size() && isShared_[static_cast<sz>(point)];
 }
 
-void SharedPoints::sum(std::vector<double>& values, int nComp) const { combine(values, nComp, false); }
+void SharedPoints::sum(std::vector<double>& values, int nComp) const { combine(values, nComp, 0); }
 
-void SharedPoints::maxMagSqr(std::vector<double>& values, int nComp) const { combine(values, nComp, true); }
+void SharedPoints::maxMagSqr(std::vector<double>& values, int nComp) const { combine(values, nComp, 1); }
 
-void SharedPoints::combine(std::vector<double>& values, int nComp, bool largest) const {
+void SharedPoints::first(std::vector<double>& values, int nComp) const { combine(values, nComp, 2); }
+
+void SharedPoints::combine(std::vector<double>& values, int nComp, int mode) const {
     if (!active()) return;
     const sz nc = static_cast<sz>(nComp);
     std::vector<long long> ids(gid_);
@@ -110,7 +124,12 @@ void SharedPoints::combine(std::vector<double>& values, int nComp, bool largest)
     for (sz k = 0; k < points_.size(); ++k) {
         const auto lo = std::lower_bound(sortedIds.begin(), sortedIds.end(), gid_[k]) - sortedIds.begin();
         const auto hi = std::upper_bound(sortedIds.begin(), sortedIds.end(), gid_[k]) - sortedIds.begin();
-        if (largest) {
+        if (mode == 2) {
+            const sz src = order[static_cast<sz>(lo)];
+            for (sz c = 0; c < nc; ++c) values[static_cast<sz>(points_[k]) * nc + c] = allVals[src * nc + c];
+            continue;
+        }
+        if (mode == 1) {
             // The copy of largest magnitude, the first in rank order on ties
             // (OpenFOAM's maxMagSqrEqOp keeps the value it has unless the
             // other is strictly larger).

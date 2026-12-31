@@ -72,8 +72,15 @@
 #     v2412's processor files.
 # Must-fail control: the channel with cell interpolation differs from the
 # cellPoint reference (the comparison sees the interpolation).
-# Refused, with a message: cellPoint interpolation across cyclics in a
-# decomposed run.
+# - channelCellPointSplitX, channelCellPointSplitY: the channel with
+#   cellPoint interpolation on 2 processors across x (processorCyclic) and
+#   along y (the cyclics stay whole on each processor, their points shared
+#   by the processors), restarted at 0.5: volPointInterpolation's sums over
+#   the processors, then the cyclic images (addSeparated), the
+#   normalisation and pushUntransformedData; against v2412's processor
+#   files.
+# Refused, with a message: cellPoint interpolation across rotational
+# cyclics in a decomposed run.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
 #
@@ -143,6 +150,11 @@ channelCell() {
     sed -i 's/U cellPoint;/U cell;/' "$c/constant/kinematicCloudProperties"
     mesh "$c"; run "$c" log.run
 }
+channelCellPointSplit() {  # channelCellPointSplit <name> <n>
+    local c; c=$(fresh "$1" channel)
+    sed -i "s/n (2 1 1);/n ($2);/" "$c/system/decomposeParDict"
+    mesh "$c"; decompose "$c"; endAt "$c" 0.5; run "$c" log.run1 par; endAt "$c" 1; run "$c" log.run2 par
+}
 sectorCellPoint() {
     local c; c=$(fresh sectorCellPoint sector)
     mesh "$c"; endAt "$c" 0.3; run "$c" log.run1; endAt "$c" 0.6; run "$c" log.run2
@@ -198,9 +210,15 @@ store() {  # store <time dir> <reference name>
 if [ -n "${MAKE_REFERENCE:-}" ]; then
     rm -rf "${REF:?}"
     channelCellPoint; channelSplit; sectorCellPoint; sectorSplit; dpm
+    channelCellPointSplit channelCellPointSplitX "2 1 1"; channelCellPointSplit channelCellPointSplitY "1 2 1"
     for t in 0.5 1; do
         store "$WORK/channelCellPoint/channel/$t" "channelCellPoint/$t"
-        for p in 0 1; do store "$WORK/channelSplit/channel/processor$p/$t" "channelSplit/processor$p/$t"; done
+        for p in 0 1; do
+            store "$WORK/channelSplit/channel/processor$p/$t" "channelSplit/processor$p/$t"
+            for n in channelCellPointSplitX channelCellPointSplitY; do
+                store "$WORK/$n/channel/processor$p/$t" "$n/processor$p/$t"
+            done
+        done
         store "$WORK/dpm/dpm/$t" "dpm/$t"
     done
     for f in U.air p; do
@@ -422,12 +440,21 @@ if command -v mpirun > /dev/null; then
 fi
 
 if command -v mpirun > /dev/null; then
-    echo "== refused: cellPoint across cyclics in a decomposed run"
-    c=$(fresh splitCellPoint channel)
+    for n in channelCellPointSplitX:"2 1 1" channelCellPointSplitY:"1 2 1"; do
+        echo "== channel, cellPoint, 2 processors (${n#*:}), restarted at 0.5"
+        channelCellPointSplit "${n%%:*}" "${n#*:}"
+        for t in 0.5 1; do
+            for p in 0 1; do
+                check "  t = $t processor$p" "$WORK/${n%%:*}/channel/processor$p/$t" "$REF/${n%%:*}/processor$p/$t"
+            done
+        done
+    done
+    echo "== refused: cellPoint across rotational cyclics in a decomposed run"
+    c=$(fresh splitCellPoint sector)
     mesh "$c"; decompose "$c"
     if (cd "$c" && $MPIRUN -np 2 "$BUILD/vela" -parallel > log.run 2>&1 < /dev/null); then
         echo "    FAIL: ran"; fail=1
-    elif grep -q "point data across processorCyclic\|cellPoint interpolation in a cloud across cyclic" "$c/log.run"; then
+    elif grep -q "cellPoint interpolation in a cloud across rotational cyclic" "$c/log.run"; then
         echo "    PASS (refused)"
     else
         tail -5 "$c/log.run"; echo "    FAIL: other error"; fail=1

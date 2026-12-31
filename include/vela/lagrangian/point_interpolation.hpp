@@ -18,6 +18,8 @@
 
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "vela/core/memory.hpp"
 #include "vela/core/tensor.hpp"
@@ -63,6 +65,22 @@ public:
 private:
     template <class T>
     void syncShared(Array<T>& out, bool largest = false) const;
+    // Decomposed runs with separated coupled patches (translational cyclics
+    // kept on a processor, processorCyclic patches): OpenFOAM's
+    // syncUntransformedData, addSeparated, normalisation and
+    // pushUntransformedData on the point values, at run time.
+    template <class T>
+    void syncSeparated(Array<T>& out) const;
+    void addSeparated(std::vector<double>& v, int nComp) const;
+    struct CyclicLink {
+        int neighbour = 0, tag = 0;
+        std::vector<label> sendPoints, receivePoints;  // reversed / natural patch point order
+    };
+    bool separatedRuntime_ = false;
+    std::vector<std::vector<std::pair<label, label>>> cyclicPairs_;  // per cyclic patch, kept on this processor
+    std::vector<CyclicLink> cyclicLinks_;                           // processorCyclic patches, patch order
+    std::vector<label> normPoints_;                                 // boundary points and their normalisation
+    std::vector<double> norm_;
     std::unique_ptr<parallel::SharedPoints> shared_;
     bool symmetryAnywhere_ = false;  // on any processor
     label nPoints_ = 0, nCells_ = 0;
