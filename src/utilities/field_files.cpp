@@ -1957,6 +1957,23 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         pd.valueInPlace = true;
         return;
     }
+    if (t == "partialSlip" && !io::foundationDialect()) {
+        // partialSlipFvPatchField::write (v1912, ESI): refValue (zero unless
+        // given), valueFraction; v2106+ writeValue adds the value.
+        if (d.getOrDefault<bool>("writeValue", false)) io::refuse(tool, where + ": partialSlip with writeValue");
+        const std::vector<double> ref =
+            has("refValue") ? entryValues("refValue")
+                            : std::vector<double>(static_cast<std::size_t>(size) * static_cast<std::size_t>(nc), 0.0);
+        io::Dictionary out;
+        out.setText("type", t);
+        if (const io::Entry* e = d.findEntry("patchType", false, false); e && e->isStream())
+            out.set("patchType", e->stream());
+        setFieldEntry(out, "refValue", ref, nc, ltype, wo, size > 0);
+        out.set("valueFraction", d.lookupStream("valueFraction"));
+        d = std::move(out);
+        pd.hasValue = false;
+        return;
+    }
     if (t == "surfaceNormalFixedValue" && !io::foundationDialect() && io::esiVersion() >= 2412) {
         // v2412 writes refValue, then ramp (a Function1) when given, never a
         // value.

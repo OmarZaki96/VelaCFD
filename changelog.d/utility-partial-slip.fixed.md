@@ -1,0 +1,1 @@
+- `partialSlip` is written with its `refValue` (zero unless given) before `valueFraction` by the mesh utilities that write fields back (`renumberMesh`, `transformPoints`, ...), as OpenFOAM v1912 and every ESI release do.
