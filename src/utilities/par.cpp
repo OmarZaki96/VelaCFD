@@ -270,7 +270,8 @@ io::Dictionary sixDoFPointForm(const io::Dictionary& d, int prec, const std::str
 // The top-level entries a GeometricField writes besides its values.
 io::Dictionary orientedOnly(const io::Dictionary& extra) {
     io::Dictionary d;
-    if (const io::Entry* e = extra.findEntry("oriented", false, false); e && e->isStream())
+    // (OpenFOAM 13/14 have no oriented entry: a file's is dropped.)
+    if (const io::Entry* e = extra.findEntry("oriented", false, false); e && e->isStream() && !io::foundationDialect())
         d.set("oriented", e->stream());
     // OpenFOAM 13 fields keep their `sources` (fvFieldSources: the values
     // of fluid added by fvModels), which the solver needs. They are written
@@ -4733,7 +4734,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             // A moving mesh's points at a later selected time: each processor
             // gets its own points there (v2412 decomposePar -time writes
             // processorN/<time>/polyMesh/points from the mesh at that time).
-            if ((esi24 || of13) && t != "constant" && t != pointsInstance && t != facesInstance &&
+            if (t != "constant" && t != pointsInstance && t != facesInstance &&
                 fs::exists(tdir / "polyMesh" / "points", ec) && !fs::exists(tdir / "polyMesh" / "faces", ec)) {
                 const std::vector<Vec3> moved = io::readPoints((tdir / "polyMesh" / "points").string());
                 if (moved.size() != mesh.points.size())
@@ -5093,10 +5094,11 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                             io::refuse(tool, path + ": point field with per-point patch values");
                 }
                 // Surface values seen from the neighbour side are negated only
-                // for oriented fields (OpenFOAM 13: fluxes, m3/s or kg/s); v1912
-                // negates every surface field.
-                bool flipFlux = kind == FieldKind::surface && !io::foundationDialect() && io::esiVersion() < 2412;
-                if (kind == FieldKind::surface && !flipFlux) {
+                // for oriented fields (OpenFOAM 13: fluxes, m3/s or kg/s;
+                // v1912 and v2412: the file's `oriented oriented;`, so a
+                // face velocity Uf keeps its sign).
+                bool flipFlux = false;
+                if (kind == FieldKind::surface) {
                     if (io::foundationDialect()) {
                         const std::array<double, 7> vol{0, 3, -1, 0, 0, 0, 0}, mass{1, 0, -1, 0, 0, 0, 0};
                         flipFlux = nc == 1 && (f.dimensions.exponents == vol || f.dimensions.exponents == mass);
@@ -5595,10 +5597,23 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     }
                 }
             }
-            if (fs::is_directory(tdir / "uniform", ec))
-                for (int p = 0; p < nProcs; ++p)
-                    copyDir(tdir / "uniform", root / ("processor" + std::to_string(p)) / t / "uniform");
-            for (int p = 0; p < nProcs; ++p) std::cout << "Processor " << p << ": field transfer\n";
+            // v1912 decomposeUniform, per processor after its field transfer:
+            // copied with -copyUniform or a distributed case, else linked
+            // as ../../<time>/uniform.
+            const bool copyU = a.copyUniform || dict.getOrDefault<bool>("distributed", false);
+            for (int p = 0; p < nProcs; ++p) {
+                std::cout << "Processor " << p << ": field transfer\n";
+                if (!fs::is_directory(tdir / "uniform", ec)) continue;
+                std::cout << "Detected additional non-decomposed files in \""
+                          << (fs::absolute(root).lexically_normal() / t / "uniform").string() << "\"\n";
+                const fs::path pt = root / ("processor" + std::to_string(p)) / t;
+                fs::create_directories(pt, ec);
+                if (fs::exists(pt / "uniform", ec) || fs::is_symlink(pt / "uniform", ec)) continue;
+                if (copyU)
+                    copyDir(tdir / "uniform", pt / "uniform");
+                else
+                    fs::create_directory_symlink(fs::path("../..") / t / "uniform", pt / "uniform", ec);
+            }
         }
         if (io::fileHandler::settings().kind == io::fileHandler::Kind::collated) {
             // -fileHandler collated: processors<n>/ (one file per object)
@@ -6707,7 +6722,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             // The complete mesh's points at this time when it moved (for the
             // clouds' positions).
             std::vector<Vec3> movedPoints;
-            if ((of13 || esi24r) && t != "constant") {
+            if (t != "constant") {
                 // A moving mesh: the processors' points at this time
                 // (domainDecomposition::reconstructPoints, writeComplete).
                 bool moved = true;
@@ -6758,11 +6773,12 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     if (esi24r) po.pointsMinPrecision = 0;
                     io::writePoints(pts, (tdir / "polyMesh").string(), t + rsuf + "/polyMesh", po);
                     movedPoints = std::move(pts);
-                    // v2412: moving the complete mesh (fvMesh::movePoints in
+                    // v2412, v1912: moving the complete mesh (fvMesh::movePoints in
                     // readUpdate) creates its meshPhi, written uniform 0 at
                     // this time unless the processors have one (reconstructed
                     // over it).
-                    if (esi24r && !io::fileExists((pt / "meshPhi").string()) &&
+                    // (v1912 too.)
+                    if (!of13 && !io::fileExists((pt / "meshPhi").string()) &&
                         !io::fileExists((pt / "meshPhi.gz").string())) {
                         static const std::set<std::string> constraint = {
                             "cyclic",   "cyclicAMI",     "cyclicACMI", "cyclicSlip", "nonuniformTransformCyclic",
@@ -7237,8 +7253,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     // (v2412: the patch field writes as its processor
                     // fields did, the value where they had it; point patch
                     // fields keep the first processor's value entry.)
-                    if ((esi24r || io::foundationDialect()) && kind == FieldKind::point &&
-                        pds[q].dict.findEntry("value", false, false) &&
+                    if (kind == FieldKind::point && pds[q].dict.findEntry("value", false, false) &&
                         pds[q].dict.entries().back()->keyword() != "value")
                         pds[q].valueInPlace = true;
                     // (genericFvPatchField::write puts the value last.)

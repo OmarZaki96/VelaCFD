@@ -46,9 +46,18 @@
 # its original patches stay static patches of the valve (6e-2 m apart
 # otherwise). Must-fail control: rpm 500 -> 505.
 #
+# Case "restart" (movingMesh): the piston also carries a point zone of
+# constant/zonesGenerator (box, the points below z 0.15) as a movingZone. The
+# case runs 60 to 65 CAD, then restarts from 65 to 70: OpenFOAM 13 generates
+# the zones on the mesh it starts from (the moved points of 65 CAD), so the
+# zone and the points at 70 differ from the uninterrupted run's (Vela took
+# constant/polyMesh's points until 0.13). Must-fail control: the
+# uninterrupted run against the restart's reference.
+#
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference;
 # MAKE_REFERENCE14=1 with OpenFOAM 14 sourced the of14 cases' (data/
-# foundationMultiValveEngine/of14).
+# foundationMultiValveEngine/of14); MAKE_REFERENCE_RESTART=1 with OpenFOAM
+# 13 sourced the restart case's (data/foundationMultiValveEngine/restart).
 #
 # Usage: tests/io/foundation_multi_valve_engine_validation.sh <build-dir> [work-dir]
 
@@ -406,6 +415,37 @@ EOF
     done
 }
 
+# The restart case: engineCase as a mover with a moving box zone.
+restartCase() {  # dir
+    moverCase "$1" engineCase 500
+    sed -i 's/^        cosineScale 0.5;$/&\n        movingZones (bowl);/' "$1/constant/dynamicMeshDict"
+    grep -q "movingZones (bowl)" "$1/constant/dynamicMeshDict" || { echo "restartCase: no movingZones"; exit 1; }
+    { header dictionary zonesGenerator
+      echo "bowl { type box; zoneType point; box (-1 -1 -1) (2 2 0.15); }"; } > "$1/constant/zonesGenerator"
+}
+# runTo dir end [vela]: (re)start from the latest time and run to end.
+runTo() {
+    sed -i "s/^endTime .*/endTime $2;/; s/^writeInterval .*/writeInterval 1;/" "$1/system/controlDict"
+    grep -q "^startFrom" "$1/system/controlDict" && sed -i 's/^startFrom .*/startFrom latestTime;/' "$1/system/controlDict" ||
+        sed -i '1a startFrom latestTime;' "$1/system/controlDict"
+    if [ -n "${3:-}" ]; then
+        (cd "$1" && "$BUILD/vela" -strict > "log.vela.$2" 2>&1) || { echo "vela failed for $1 to $2"; tail -20 "$1/log.vela.$2"; exit 1; }
+    else
+        (cd "$1" && foamRun > "log.foamRun.$2" 2>&1) || { echo "OpenFOAM failed ($1 to $2)"; exit 1; }
+    fi
+}
+
+if [ "${MAKE_REFERENCE_RESTART:-}" = 1 ]; then
+    rm -rf "${REF:?}/restart"; mkdir -p "$REF/restart"
+    restartCase "$WORK/refrestart"
+    (cd "$WORK/refrestart" && blockMesh > log.blockMesh 2>&1) || { echo "OpenFOAM blockMesh failed"; exit 1; }
+    runTo "$WORK/refrestart" 65
+    runTo "$WORK/refrestart" 70
+    gzip -9 -n -c "$WORK/refrestart/$END/polyMesh/points" > "$REF/restart/points.gz"
+    echo "reference written to $REF/restart ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
+
 if [ "${MAKE_REFERENCE14:-}" = 1 ]; then
     rm -rf "${REF:?}/of14"; mkdir -p "$REF/of14/head"
     moverCase "$WORK/ref14" engineCase 500 of14
@@ -618,6 +658,27 @@ moverCheck of14control "$WORK/of14control" "$WORK/reference/of14/points" "OpenFO
 moverCheck couple "$WORK/couple" "$WORK/reference/couple/points" \
     "multiValveEngine with a static non-conformal couple run as cyclicAMI (movingMesh)" 0
 moverCheck coupleControl "$WORK/coupleControl" "$WORK/reference/couple/points" "couple rpm 500 -> 505" 1
+
+mkdir -p "$WORK/reference/restart"
+gunzip -c "$REF/restart/points.gz" > "$WORK/reference/restart/points"
+restartCase "$WORK/restart"
+(cd "$WORK/restart" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (restart)"; exit 1; }
+cp -a "$WORK/restart" "$WORK/restartControl"
+runTo "$WORK/restart" 65 vela
+runTo "$WORK/restart" 70 vela
+runTo "$WORK/restartControl" 70 vela
+if comparePoints "$WORK/restart/$END/polyMesh/points" "$WORK/reference/restart/points" "$TOL"; then
+    echo "PASS multiValveEngine restart: zones generated on the restart time's moved points"
+else
+    echo "FAIL multiValveEngine restart: zones generated on the restart time's moved points"
+    fail=1
+fi
+if comparePoints "$WORK/restartControl/$END/polyMesh/points" "$WORK/reference/restart/points" "$TOL" > /dev/null; then
+    echo "FAIL must-fail control (uninterrupted run matches the restart's reference)"
+    fail=1
+else
+    echo "PASS must-fail control (restart: uninterrupted run)"
+fi
 
 [ $fail = 0 ] && echo "== foundation multiValveEngine validation: PASS" || echo "== foundation multiValveEngine validation: FAIL"
 exit $fail

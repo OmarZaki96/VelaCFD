@@ -1766,7 +1766,24 @@ const PolyMesh& Case::readMesh(bool validate) {
             if (fs::exists(zg)) {
                 ParseOptions po;
                 po.caseDir = dataDir_;
+                // OpenFOAM generates them on the mesh it starts from: the
+                // points of the start time when it holds moved points (a
+                // moving-mesh restart), not constant/polyMesh's.
+                std::vector<Vec3> faceInstancePoints;
+                if (!start.empty()) {
+                    fs::path sp = fs::path(dataDir_) / start;
+                    if (!region_.empty()) sp /= region_;
+                    sp = sp / "polyMesh" / "points";
+                    if (fs::exists(sp) && fs::path(meshDir_) != sp.parent_path()) {
+                        std::vector<Vec3> moved = readPoints(sp.string());
+                        if (moved.size() == mesh_.points.size()) {
+                            faceInstancePoints.swap(mesh_.points);
+                            mesh_.points.swap(moved);
+                        }
+                    }
+                }
                 utilities::applyZoneGenerators(mesh_, extras_, readDictionary(zg.string(), po), dataDir_, zg.string());
+                if (!faceInstancePoints.empty()) mesh_.points.swap(faceInstancePoints);
             }
         }
     }

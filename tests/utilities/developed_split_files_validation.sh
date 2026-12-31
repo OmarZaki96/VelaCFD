@@ -4,16 +4,17 @@
 #
 # decomposePar and reconstructPar on a developed moving-mesh state (time
 # 0.1 with polyMesh/points moved, a point field with a uniformFixedValue
-# wall, OpenFOAM 13: fvFieldSources and a cloud with collision records),
-# against the files OpenFOAM v2412 and 13 wrote for the same cases
+# wall, a face velocity Uf that is not oriented and an oriented flux phi,
+# OpenFOAM 13: fvFieldSources and a cloud with collision records),
+# against the files OpenFOAM v1912, v2412 and 13 wrote for the same cases
 # (stored gzipped in tests/utilities/data/developedSplitFiles; CI has
-# neither). Cases from make_developed_split_cases.py. v2412 runs
+# only v1912, and the stored output keeps the gate quick). Cases from make_developed_split_cases.py. v2412 runs
 # decomposePar -allRegions with no regionProperties (the default region).
 # Steps: blockMesh, decomposePar -time 0.1, then the serial 0.1 removed
 # and reconstructPar -time 0.1. The processors' and the reconstructed
 # files (from their FoamFile line on) must be identical.
 # Must-fail control: the moved points not written to processor1 must FAIL.
-# MAKE_REFERENCE=2412 or 13, with that OpenFOAM sourced, rewrites that
+# MAKE_REFERENCE=1912, 2412 or 13, with that OpenFOAM sourced, rewrites that
 # tree's reference.
 #
 # Usage: tests/utilities/developed_split_files_validation.sh <build-dir> [work-dir]
@@ -60,10 +61,13 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
     exit 0
 fi
 
+# (v1912: the words and numbers, as tests/utilities/openfoam_validation.sh
+# compares v1912's decomposed trees; v2412 and 13: byte for byte.)
+words() { if [ "$1" = 1912 ]; then sed 's/[();]/ & /g' | tr -s ' \n\t' '\n\n\n' | sed '/^$/d'; else cat; fi; }
 compare() {  # tree, out dir -> 0 when every step matches
     local r=0 s
     for s in $STEPS; do
-        if cmp -s <(gunzip -c "$REF/$1/$s.gz") "$2/$s"; then
+        if cmp -s <(gunzip -c "$REF/$1/$s.gz" | words "$1") <(words "$1" < "$2/$s"); then
             echo "  $s identical"
         else
             echo "  $s differs from OpenFOAM $1's"; r=1
@@ -73,7 +77,7 @@ compare() {  # tree, out dir -> 0 when every step matches
 }
 
 fail=0
-for tr in 2412 13; do
+for tr in 1912 2412 13; do
     echo "== OpenFOAM $tr"
     rm -rf "${WORK:?}/case-$tr"
     python3 "$HERE/make_developed_split_cases.py" case "$WORK/case-$tr" "$tr"

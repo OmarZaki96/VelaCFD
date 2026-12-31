@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
-"""make_developed_split_cases.py case <dir> <2412|13> | state <dir> <2412|13>
+"""make_developed_split_cases.py case|state <dir> <1912|2412|13>
 
 case: a 4x3x2 box (blockMeshDict, controlDict, decomposeParDict for 2
-processors) for OpenFOAM v2412 or 13. state (after blockMesh): a later
-time 0.1 as a moving-mesh run leaves it: polyMesh/points moved,
-U, T (OpenFOAM 13: with fvFieldSources), pointDisplacement with a
+processors) for OpenFOAM v1912, v2412 or 13. state (after blockMesh): a
+later time 0.1 as a moving-mesh run leaves it: polyMesh/points moved,
+U, T (OpenFOAM 13: with fvFieldSources), the face velocity Uf (not
+oriented) and the flux phi (oriented), pointDisplacement with a
 uniformFixedValue wall (value written), and for OpenFOAM 13 a cloud
 (positions, d, origId and collision-record field fields), one particle at
 the centroid of a tet of every third cell.
@@ -15,7 +16,7 @@ import os
 import re
 import sys
 
-BANNER = {"2412": "v2412", "13": "13"}
+BANNER = {"1912": "v1912", "2412": "v2412", "13": "13"}
 
 
 def write(path, cls, loc, obj, text, tree):
@@ -23,8 +24,9 @@ def write(path, cls, loc, obj, text, tree):
     with open(path, "w") as f:
         f.write("/*--------------------------------*- C++ -*----------------------------------*\\\n"
                 "| Version:  %s |\n\\*---------------------------------------------------------------------------*/\n"
-                "FoamFile\n{\n    format      ascii;\n    class       %s;\n    location    \"%s\";\n"
-                "    object      %s;\n}\n\n%s\n" % (BANNER[tree], cls, loc, obj, text))
+                "FoamFile\n{\n%s    format      ascii;\n    class       %s;\n    location    \"%s\";\n"
+                "    object      %s;\n}\n\n%s\n" % (BANNER[tree], "    version     2.0;\n" if tree == "1912" else "",
+                                               cls, loc, obj, text))
 
 
 def case(root, tree):
@@ -112,6 +114,20 @@ def state(root, tree):
           "        value           uniform (0.001 0 0);\n        uniformValue    constant (0.001 0 0);\n    }\n"
           "    outlet\n    {\n        type            fixedValue;\n        value           uniform (0 0 0);\n    }\n"
           "    walls\n    {\n        type            slip;\n    }\n}\n" % (len(pts), disp), tree)
+    nInternal = len(readLabels(f"{pm}/neighbour"))
+    bnames = re.findall(r"\n\s*(\w+)\s*\n\s*\{\s*\n\s*type", tokens(f"{pm}/boundary"))
+    def surf(cls, obj, dims, vals, zero, oriented):
+        pf = "".join("    %s\n    {\n        type            calculated;\n        value           uniform %s;\n"
+                     "    }\n" % (n, zero) for n in bnames)
+        write(f"{root}/{t}/{obj}", cls, t, obj,
+              "dimensions      %s;\n\n%sinternalField   nonuniform List<%s> %d\n(\n%s\n)\n;\n\n"
+              "boundaryField\n{\n%s}\n" % (dims, "oriented        oriented;\n\n" if oriented else "",
+                                            "vector" if cls == "surfaceVectorField" else "scalar", nInternal,
+                                            "\n".join(vals), pf), tree)
+    surf("surfaceVectorField", "Uf", "[0 1 -1 0 0 0 0]",
+         ["(%s %s 0)" % (g(0.5 + 0.01 * i), g(-0.02 * (i % 7))) for i in range(nInternal)], "(0 0 0)", False)
+    surf("surfaceScalarField", "phi", "[0 3 -1 0 0 0 0]",
+         [g(0.001 * (i + 1) * (-1) ** i) for i in range(nInternal)], "0", True)
     write(f"{root}/{t}/uniform/time", "dictionary", f"{t}/uniform", "time",
           "value           0.1;\nname            \"0.1\";\nindex           1;\ndeltaT          0.1;\n"
           "deltaT0         0.1;\n", tree)
