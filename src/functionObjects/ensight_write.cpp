@@ -102,8 +102,8 @@ EnsightWrite::EnsightWrite(Host& host, std::string name, const io::Dictionary& d
         io::refuse("functionObjects", dict.path() + ": ensightWrite collateTimes false");
     // Names or regular expressions (OpenFOAM wordRes).
     fields_ = dict.get<std::vector<std::string>>("fields");
-    // v1912: the case's writeFormat; v2412: binary unless given.
-    std::string format = io::v2412Dialect() ? std::string("binary") : host.caseRef().control().writeFormat;
+    // The case's writeFormat; binary unless given from v2312.
+    std::string format = io::esiSince(2312) ? std::string("binary") : host.caseRef().control().writeFormat;
     dict.readIfPresent("format", format);
     if (format != "ascii" && format != "binary") {
         throw std::runtime_error(dict.path() + ": ensightWrite format " + format + " (ascii or binary)");
