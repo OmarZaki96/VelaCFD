@@ -4198,9 +4198,9 @@ LayerParameters readLayerParameters(const io::Dictionary& dict, const std::vecto
     lp.maxFaceThicknessRatio = dict.get<double>("maxFaceThicknessRatio");
     lp.nBufferCellsNoExtrude = dict.get<label>("nBufferCellsNoExtrude");
     lp.nLayerIter = dict.get<label>("nLayerIter");
-    // v2412 adds the layers in nOuterIter passes (read as a scalar, kept
-    // as a label); -1 selects its test-only single pass.
-    if (io::v2412Dialect()) {
+    // v2206 on adds the layers in nOuterIter passes (read as a scalar,
+    // kept as a label); -1 selects its test-only single pass.
+    if (io::esiSince(2206) && !io::foundationDialect()) {
         lp.nOuterIter = static_cast<label>(dict.getOrDefault<double>("nOuterIter", 1));
         if (lp.nOuterIter < 1) io::refuse(kTool, "addLayersControls nOuterIter below 1");
     }
@@ -4229,27 +4229,27 @@ LayerParameters readLayerParameters(const io::Dictionary& dict, const std::vecto
     }
     if (haveFirst && haveTotal) {
         lp.spec = LayerSpec::firstAndTotal;
-        std::cout << (io::v2412Dialect() ? "Layer specification as\n- first layer thickness ('firstLayerThickness')\n- "
+        std::cout << (io::esiSince(2112) && !io::foundationDialect() ? "Layer specification as\n- first layer thickness ('firstLayerThickness')\n- "
                                            "overall thickness ('thickness')\n"
                                          : "Layer thickness specified as first layer and overall thickness.\n");
     } else if (haveFirst && haveExp) {
         lp.spec = LayerSpec::firstAndExpansion;
-        std::cout << (io::v2412Dialect() ? "Layer specification as\n- first layer thickness ('firstLayerThickness')\n- "
+        std::cout << (io::esiSince(2112) && !io::foundationDialect() ? "Layer specification as\n- first layer thickness ('firstLayerThickness')\n- "
                                            "expansion ratio ('expansionRatio')\n"
                                          : "Layer thickness specified as first layer and expansion ratio.\n");
     } else if (haveFinal && haveTotal) {
         lp.spec = LayerSpec::finalAndTotal;
-        std::cout << (io::v2412Dialect() ? "Layer specification as\n- final layer thickness ('finalLayerThickness')\n- "
+        std::cout << (io::esiSince(2112) && !io::foundationDialect() ? "Layer specification as\n- final layer thickness ('finalLayerThickness')\n- "
                                            "overall thickness ('thickness')\n"
                                          : "Layer thickness specified as final layer and overall thickness.\n");
     } else if (haveFinal && haveExp) {
         lp.spec = LayerSpec::finalAndExpansion;
-        std::cout << (io::v2412Dialect() ? "Layer specification as\n- final layer thickness ('finalLayerThickness')\n- "
+        std::cout << (io::esiSince(2112) && !io::foundationDialect() ? "Layer specification as\n- final layer thickness ('finalLayerThickness')\n- "
                                            "expansion ratio ('expansionRatio')\n"
                                          : "Layer thickness specified as final layer and expansion ratio.\n");
     } else if (haveTotal && haveExp) {
         lp.spec = LayerSpec::totalAndExpansion;
-        std::cout << (io::v2412Dialect() ? "Layer specification as\n- overall thickness ('thickness')\n- expansion "
+        std::cout << (io::esiSince(2112) && !io::foundationDialect() ? "Layer specification as\n- overall thickness ('thickness')\n- expansion "
                                            "ratio ('expansionRatio')\n"
                                          : "Layer thickness specified as overall thickness and expansion ratio.\n");
     }
@@ -6974,10 +6974,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     "cellZoneInside", "insidePoint", "zoneInside",        "faceType", "gapLevel",
                     "gapMode",        "blockLevel",  "gapLevelIncrement", "inGroups"};  // inGroups: not read by v1912
                 const bool esiBuffer = !of13 && io::esiVersion() >= 2412;
+                // (curvatureLevel: v2212 on, unchanged to v2412.)
+                const bool esiCurv = !of13 && io::esiSince(2212);
                 for (const io::Entry* k : d.entries())
                     if (!kSurfKeys.count(k->keyword()) && !(of13 && k->keyword() == "mode") &&
-                        !(esiBuffer && (k->keyword() == "addBufferLayers" || k->keyword() == "insidePoints" ||
-                                        k->keyword() == "curvatureLevel" || k->keyword() == "faceZoneNaming")))
+                        !(esiBuffer && k->keyword() == "addBufferLayers") &&
+                        !(!of13 && io::esiSince(2406) && k->keyword() == "insidePoints") &&
+                        !(!of13 && io::esiSince(2006) && k->keyword() == "faceZoneNaming") &&
+                        !(esiCurv && k->keyword() == "curvatureLevel"))
                         io::refuse(kTool, "refinementSurfaces entries with " + k->keyword());
 
                 RefSurface rs;
@@ -7020,13 +7024,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 };
                 RefRegion base;
                 readLevel(d, rs.name, base);
-                if (esiBuffer) readCurv(d, rs.name, base);
+                if (esiCurv) readCurv(d, rs.name, base);
                 readPatchInfo(d, base);
                 readGap(d, rs.name, base);
                 if (d.found("blockLevel")) base.blockLevel = d.get<label>("blockLevel");
                 if (esiBuffer) base.addBufferLayers = d.getOrDefault<bool>("addBufferLayers", true);
                 // surfaceZonesInfo(surface, dict)
-                if (esiBuffer && d.found("faceZoneNaming")) {
+                if (!of13 && io::esiSince(2006) && d.found("faceZoneNaming")) {
                     if (d.found("faceZone")) fatal("Cannot provide both \"faceZone\" and \"faceZoneNaming\"");
                     const std::string m = d.get<std::string>("faceZoneNaming");
                     if (m == "region")
@@ -7056,7 +7060,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         else
                             fatal(m + " is not in enumeration: 4 ( inside outside insidePoint none )");
                         if (rs.zoneInside == ZoneInside::InsidePoint) {
-                            if (esiBuffer && d.found("insidePoints")) {
+                            if (!of13 && io::esiSince(2406) && d.found("insidePoints")) {
                                 // v2412 surfaceZonesInfo: a list of inside points.
                                 if (d.found("insidePoint"))
                                     fatal("Cannot supply both 'insidePoint' and 'insidePoints' in " + d.path());
@@ -7128,12 +7132,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             if (k->keyword() != "level" && k->keyword() != "patchInfo" && k->keyword() != "gapLevel" &&
                                 k->keyword() != "gapMode" && k->keyword() != "blockLevel" &&
                                 k->keyword() != "gapLevelIncrement" && k->keyword() != "status" &&  // not read by v1912
-                                !(esiBuffer && (k->keyword() == "addBufferLayers" || k->keyword() == "curvatureLevel")))
+                                !(esiBuffer && k->keyword() == "addBufferLayers") &&
+                                !(esiCurv && k->keyword() == "curvatureLevel"))
                                 io::refuse(kTool, "refinementSurfaces region entries with " + k->keyword());
                         if (rd.found("level")) readLevel(rd, rs.name + " " + rname, rr);
                         readPatchInfo(rd, rr);
                         readGap(rd, rs.name + " " + rname, rr);
-                        if (esiBuffer) readCurv(rd, rs.name, rr);
+                        if (esiCurv) readCurv(rd, rs.name, rr);
                         if (esiBuffer && rd.found("addBufferLayers"))
                             rr.addBufferLayers = rd.get<bool>("addBufferLayers");
                         if (rd.found("blockLevel")) rr.blockLevel = rd.get<label>("blockLevel");
@@ -7175,14 +7180,19 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             if (!unused.empty()) {
                 // v2412 warns about them (refinementSurfaces.C line 523).
-                if (of13 || !io::v2412Dialect() || !dictPath.empty())
+                // (Every ESI release warns; the line moves.)
+                if (of13 || !io::esiSince(2006) || !dictPath.empty())
                     io::refuse(kTool, "refinementSurfaces entries that name no geometry");
                 const int a = dictStartLine(*sd), b = dictEndLine(*sd);
                 std::cout << io::foamWarningHead() << "\n";
                 std::cout << "    From Foam::refinementSurfaces::refinementSurfaces(const Foam::searchableSurfaces&, "
                              "const Foam::dictionary&, Foam::label, bool)\n    in file "
                              "refinementSurfaces/refinementSurfaces.C at line "
-                          << (!of13 && io::esiVersion() >= 2606 ? "538" : "523")
+                          << (io::esiVersion() >= 2606   ? "538"
+                              : io::esiSince(2412) ? "523"
+                              : io::esiSince(2212) ? "511"
+                              : io::esiSince(2206) ? "474"
+                                                   : "467")
                           << "\n    Reading "
                              "\"system/snappyHexMeshDict/castellatedMeshControls/refinementSurfaces\""
                           << (a < 0   ? std::string()
@@ -8643,7 +8653,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // within the max level; curvature measured per point
         // (triSurfaceTools::curvatures), zeroed around sharp edges and where
         // above the ignore level's size, max over the triangle's points.
-        if (io::v2412Dialect()) {
+        if (io::esiSince(2212) && !io::foundationDialect()) {  // (v2212 on)
             std::cout << "Setting refinement level of surface to be consistent with curvature.\n";
             const double featAngleC = refineDict.get<double>("resolveFeatureAngle");
             const double cosAngle = featAngleC < 0 || featAngleC > 180
@@ -11669,7 +11679,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             // v2412 adds the hole-closure points (only found with
             // locationsOutsideMesh) to a "frozenPoints" pointZone, created
             // empty otherwise.
-            const bool v2412Zoning = io::esiVersion() >= 2412 && !io::foundationDialect();
+            // (holeToFace closure and the frozenPoints zone: v2206 on.)
+            const bool v2412Zoning = io::esiSince(2206) && !io::foundationDialect();
             if (v2412Zoning) {
                 if (findZone(st.extras.pointZones, "frozenPoints") < 0) {
                     io::Zone nz;
@@ -12762,7 +12773,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                              const std::vector<label>& neiPatch) {
             const label nInt = mesh.nInternalFaces();
             const auto cells = quality::cellFaces(mesh);
-            const bool esi24 = io::v2412Dialect();
+            // (meshRefinement::splitMesh in its v2206 form: nearest-face
+            // patches, frozen points.)
+            const bool esi24 = io::esiSince(2206) && !io::foundationDialect();
             // v2412: the nearest start face's patch as a fall-back for the
             // exposed faces (meshRefinement::nearestFace: a topological
             // FaceCellWave from the faces with a patch, nLayers + 4 sweeps).
@@ -12821,7 +12834,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                          "const Foam::bitSet&, Foam::autoPtr<Foam::mapDistribute>&, "
                                          "Foam::labelList&, Foam::label) const\n    in file "
                                          "meshRefinement/meshRefinement.C at line "
-                                      << (io::esiVersion() >= 2606 ? 526 : 527)
+                                      << (io::esiVersion() >= 2606 ? 526
+                                          : io::esiSince(2412)     ? 527
+                                          : io::esiSince(2212)     ? 515
+                                                                   : 517)
                                       << "\n    Did not visit some "
                                          "faces, e.g. face "
                                       << f << " at " << out.vec(g.faceCentres[static_cast<std::size_t>(f)]) << "\n";
@@ -12913,7 +12929,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 if (np == -1) np = std::max(defaultPatch, ownPatch[static_cast<std::size_t>(f)]);
                                 markFace(f, np);
                             }
-                        } else if (ownR != -1) {
+                        } else if (ownR != -1 && io::esiSince(2212)) {
+                            // (v2206 leaves the faces of other patches alone.)
                             markFace(f, std::max(defaultPatch, ownPatch[static_cast<std::size_t>(f)]));
                         }
                     }
@@ -13619,9 +13636,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         if (wantRefine) {
             // snappyRefineDriver::removeInsideCells.
             auto removeInsideCells = [&](label nBuffer) {
-                // (v2412: nothing without limit shells and buffer layers, and
-                // the limit-shell pass only with limit shells.)
-                const bool esi24 = io::v2412Dialect();
+                // (v2206 on: nothing without limit shells and buffer layers,
+                // and the limit-shell pass only with limit shells.)
+                const bool esi24 = io::esiSince(2206) && !io::foundationDialect();
                 if (esi24 && limitShells.empty() && nBuffer == 0) return;
                 std::cout
                     << "\nRemoving mesh beyond surface intersections\n------------------------------------------\n\n";
@@ -13878,7 +13895,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 // and another surface-hit face pointing the opposite way (outward
                 // normals more than 135 degrees apart).
                 const double oppositeCos = std::cos(135.0 * 3.14159265358979323846 / 180.0);
-                const bool esi24Interface = io::v2412Dialect();
+                const bool esi24Interface = io::esiSince(2212) && !io::foundationDialect();  // (v2212 on)
                 for (label iter = 0; iter < 100; ++iter) {
                     std::cout << "\nRefinement transition refinement iteration " << iter
                               << "\n--------------------------------------------\n\n";
@@ -13927,7 +13944,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             const Vec3 n = outward(c, f);
                             for (label f2 : cF) {
                                 if (f2 == f || surfaceIndex[static_cast<std::size_t>(f2)] == -1) continue;
-                                // (v2412: the opposite face finer too.)
+                                // (v2212 on: the opposite face finer too.)
                                 if (esi24Interface && faceLevel(f2) <= cLevel) continue;
                                 const Vec3 n2 = outward(c, f2);
                                 if (n.x * n2.x + n.y * n2.y + n.z * n2.z < oppositeCos) {
@@ -14257,10 +14274,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             std::cout << "    From function Foam::labelList Foam::meshRefinement::nearestPatch(const "
                                          "Foam::labelList&) const\n    in file "
                                          "meshRefinement/meshRefinementProblemCells.C at line 432\n";
-                        else if (io::esiVersion() >= 2412 && !io::foundationDialect())
+                        else if (io::esiSince(2206) && !io::foundationDialect())
                             std::cout << "    From void Foam::meshRefinement::nearestPatch(const Foam::labelList&, "
                                          "Foam::labelList&, Foam::labelList&) const\n    in file "
-                                         "meshRefinement/meshRefinement.C at line 632\n";
+                                         "meshRefinement/meshRefinement.C at line "
+                                      << (io::esiSince(2412) ? 632 : io::esiSince(2212) ? 620 : 622) << "\n";
                         std::cout << "    Did not visit some faces, e.g. face " << f << " at "
                                   << out.vec(g.faceCentres[f])
                                   << (of13Mode() ? "\nAssigning  these cells to patch "
@@ -16575,8 +16593,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             // (v2412 snapParameters: smooth the points between refinement
             // levels in the first nSmoothInternal patch smoothing iterations.)
             const label nSmoothInternal = snapDict.getOrDefault<label>("nSmoothInternal", 0);
-            if (nSmoothInternal > 0 && (of13Mode() || !io::v2412Dialect()))
-                io::refuse(kTool, "nSmoothInternal (OpenFOAM v2412 only)");
+            // (The same smoothing in every ESI release from v2006 on.)
+            if (nSmoothInternal > 0 && (of13Mode() || !io::esiSince(2006)))
+                io::refuse(kTool, "nSmoothInternal (before OpenFOAM v2006)");
             // Feature snapping: only the iteration scheme without attraction
             // (implicit, explicit and multi-region feature snapping off).
             const label nFeatureSnap = snapDict.getOrDefault<label>("nFeatureSnapIter", -1);
@@ -16612,7 +16631,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             const bool detectNear = snapDict.getOrDefault<bool>("detectNearSurfacesSnap", true);
             const bool strictRegionSnap = snapDict.getOrDefault<bool>("strictRegionSnap", false);
-            if (strictRegionSnap && (of13 || !io::v2412Dialect())) io::refuse(kTool, "strictRegionSnap");
+            if (strictRegionSnap && (of13 || !io::esiSince(2006))) io::refuse(kTool, "strictRegionSnap");
             const double featAngle = refineDict.get<double>("resolveFeatureAngle");
             const double featureCos = (featAngle < 0 || featAngle > 180)
                                           ? -fk::great()
@@ -19774,9 +19793,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         }
                     }
                 }
-                // v2412 freezeExposedPoints: no motion of the "frozenPoints"
-                // pointZone (hole-closure points).
-                if (io::esiVersion() >= 2412 && !io::foundationDialect()) {
+                // freezeExposedPoints (v2206 on): no motion of the
+                // "frozenPoints" pointZone (hole-closure points).
+                if (io::esiSince(2206) && !io::foundationDialect()) {
                     if (findZone(st.extras.faceZones, "frozenFaces") >= 0)
                         io::refuse(kTool, "a faceZone frozenFaces (v2412 frozen snap points)");
                     const label fz = findZone(st.extras.pointZones, "frozenPoints");
@@ -20022,12 +20041,18 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                      "const Foam::dictionary&, Foam::scalar, Foam::scalar, const "
                                      "Foam::snapParameters&)\n    in file snappyHexMeshDriver/snappySnapDriver.C at "
                                      "line 2729\n";
-                    else if (io::v2412Dialect())
+                    else if (io::esiSince(2006) && !io::foundationDialect())
                         std::cout << "    From void Foam::snappySnapDriver::doSnap(const Foam::dictionary&, const "
                                      "Foam::dictionary&, Foam::meshRefinement::FaceMergeType, Foam::scalar, "
                                      "Foam::scalar, const Foam::snapParameters&)\n    in file "
                                      "snappyHexMeshDriver/snappySnapDriver.C at line "
-                                  << (io::esiVersion() >= 2606 ? 3440 : 3446) << "\n";
+                                  << (io::esiVersion() >= 2606 ? 3440
+                                      : io::esiSince(2412)     ? 3446
+                                      : io::esiSince(2212)     ? 2906
+                                      : io::esiSince(2206)     ? 2912
+                                      : io::esiSince(2112)     ? 2833
+                                                               : 2862)
+                                  << "\n";
                     std::cout << "    Did not successfully snap mesh. Continuing to snap to resolve easy\n"
                                  "    surfaces but the resulting mesh will not satisfy your quality constraints\n\n";
                 }
@@ -20769,8 +20794,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     os << v;
                     return os.str();
                 };
-                if (io::v2412Dialect()) {
-                    // v2412: the mesh sizes, then the target layers too.
+                if (io::esiSince(2312) && !io::foundationDialect()) {
+                    // v2312 on: the mesh sizes, then the target layers too.
                     if (snappy_par::on()) {
                         const label nTotalCells = gsum(mesh.nCells);
                         const double ideal = double(nTotalCells) / snappy_par::state().nProcs;
@@ -20815,7 +20840,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         avgFraction = sumFraction / double(sumSize);
                     }
                     std::cout << padL(pt.name, maxLen) << " " << padL(std::to_string(sumSize), 8) << " ";
-                    if (io::v2412Dialect())
+                    if (io::esiSince(2312) && !io::foundationDialect())
                         std::cout << padL(std::to_string(numLayers[static_cast<std::size_t>(pi)]), 8) << " ";
                     std::cout << padL(num3(avgLayers), 8) << " " << padL(num3(avgReal), 8) << "  "
                               << padL(num3(100 * avgFraction), 8) << "\n";
@@ -21052,11 +21077,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     for (std::size_t e = 0; e < pp.edges.size(); ++e)
                         if (pp.edgeFaces[e].size() == 1 && edgePatchID[e] == -1)
                             io::refuse(kTool, "a layer patch edge without a side patch");
-                    if (io::v2412Dialect()) v2412EdgeZones(mesh, pp, st.faceZone, st.faceFlip, edgeZoneID, edgeFlip);
+                    if (io::esiSince(2206) && !io::foundationDialect())
+                        v2412EdgeZones(mesh, pp, st.faceZone, st.faceFlip, edgeZoneID, edgeFlip);
                 }
-                // (v2412: under the first outer iteration, after the layer
+                // (v2206 on: under the first outer iteration, after the layer
                 // thickness table.)
-                if (!io::v2412Dialect())
+                if (!(io::esiSince(2206) && !io::foundationDialect()))
                     std::cout << "\nAdding in total 0 inter-processor patches to handle extrusion of non-manifold "
                                  "processor boundaries.\n";
 
@@ -21219,7 +21245,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     remap(deltaNLayers, label(0));
                     remap(nAddedLayers, label(0));
                 }
-                if (io::v2412Dialect()) {
+                if (io::esiSince(2206) && !io::foundationDialect()) {
                     std::cout << "\nOuter iteration : " << layeri << "\n-------------------\n";
                     label nToAdd = 0;
                     for (label n : deltaNLayers) nToAdd += n;
@@ -21232,9 +21258,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 patchNLayers = deltaNLayers;
                 status = baseStatus;
                 thickness = baseThickness;
-                // The thickness of this pass's slice (v2412; one pass: all the
-                // layers, which still changes the last bit).
-                if (io::v2412Dialect())
+                // The thickness of this pass's slice (v2206 on; one pass: all
+                // the layers, which still changes the last bit).
+                if (io::esiSince(2206) && !io::foundationDialect())
                     for (std::size_t i = 0; i < nPP; ++i)
                         thickness[i] =
                             lp.sliceThickness(basePatchNLayers[i], baseThickness[i], expansionRatio[i],
@@ -21266,7 +21292,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     } else {
                         std::cout << "Selecting motion solver: displacementLaplacian\n";
                         // (v2412 zoneMotion's line; v1912 prints the solid-body one)
-                        std::cout << (!of13 && io::esiVersion() >= 2412
+                        std::cout << (!of13 && io::esiSince(2206)
                                           ? "Applying motion to entire mesh\n"
                                           : "Applying solid body motion to entire mesh\n");
                         for (const std::string& w : diffusionTypes) {
