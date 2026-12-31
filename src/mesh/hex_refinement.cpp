@@ -1274,16 +1274,42 @@ void HexRefinement::consistentRefinement(std::vector<char>& refine) const {
 // starts at a face middle: the completing face's when the edge came after
 // the anchor and that face is the cell's own (or before and not), else the
 // other one.
+std::pair<label, label> HexRefinement::serialFaceKey(label f) const {
+    const PolyMesh& m = mesh_;
+    const auto sc = [&](label c) { return serialCell_[static_cast<std::size_t>(c)]; };
+    if (f < m.nInternalFaces()) return {sc(m.owner[f]), sc(m.neighbour[f])};
+    const label a = serialAcross_[static_cast<std::size_t>(f - m.nInternalFaces())];
+    if (a < 0) return {std::numeric_limits<label>::max(), f};
+    const label o = sc(m.owner[f]);
+    return {std::min(o, a), std::max(o, a)};
+}
+
 std::vector<label> HexRefinement::internalFaceMasters(const std::vector<label>& cells,
                                                       std::vector<InternalFaceStart>* starts) const {
     const PolyMesh& m = mesh_;
     std::unordered_map<label, std::size_t> slot;
     for (std::size_t i = 0; i < cells.size(); ++i) slot[cells[i]] = i;
     std::vector<std::vector<label>> own(cells.size()), nbr(cells.size());
+    const bool serial = !serialCell_.empty();
+    const label nInt = m.nInternalFaces();
+    // A processor face seen from the serial neighbour (setSerialOrder).
+    const auto serialNbr = [&](label f) {
+        if (!serial || f < nInt) return false;
+        const label a = serialAcross_[static_cast<std::size_t>(f - nInt)];
+        return a >= 0 && a < serialCell_[static_cast<std::size_t>(m.owner[f])];
+    };
     for (label f = 0; f < m.nFaces(); ++f) {
-        if (auto it = slot.find(m.owner[f]); it != slot.end()) own[it->second].push_back(f);
-        if (f < m.nInternalFaces())
+        if (auto it = slot.find(m.owner[f]); it != slot.end()) (serialNbr(f) ? nbr : own)[it->second].push_back(f);
+        if (f < nInt)
             if (auto it = slot.find(m.neighbour[f]); it != slot.end()) nbr[it->second].push_back(f);
+    }
+    if (serial) {
+        const auto byKey = [&](label a, label b) {
+            const auto ka = serialFaceKey(a), kb = serialFaceKey(b);
+            return ka != kb ? ka < kb : a < b;
+        };
+        for (auto& l : own) std::sort(l.begin(), l.end(), byKey);
+        for (auto& l : nbr) std::sort(l.begin(), l.end(), byKey);
     }
     std::vector<label> masters;
     // Keys: an unsplit parent edge (its two anchors) or an existing edge
@@ -1302,9 +1328,18 @@ std::vector<label> HexRefinement::internalFaceMasters(const std::vector<label>& 
         std::vector<label> cFaces = own[i];
         cFaces.insert(cFaces.end(), nbr[i].begin(), nbr[i].end());
         std::unordered_map<Key, std::array<label, 2>, KeyHash> anchorsOf, midsOf;
+        std::vector<label> reversed;
         for (label f : cFaces) {
             const label n = m.faceSize(f);
             const label* v = m.face(f);
+            // The cell's own face in the serial mesh (a processor face from
+            // the serial neighbour has its points reversed there).
+            const bool ownFace = f < nInt ? m.owner[f] == c : !serialNbr(f);
+            if (!ownFace && f >= nInt) {
+                reversed.assign(v, v + n);
+                std::reverse(reversed.begin() + 1, reversed.end());
+                v = reversed.data();
+            }
             const auto lev = [&](label fp) { return pointLevel_[v[((fp % n) + n) % n]]; };
             const auto at = [&](label fp) { return v[((fp % n) + n) % n]; };
             label nAnchors = 0, anchorFp = -1;
@@ -1348,11 +1383,12 @@ std::vector<label> HexRefinement::internalFaceMasters(const std::vector<label>& 
                     twoMids = a[0] != -1 && a[1] != -1;
                 }
                 if (changed && twoAnchors && twoMids) {
-                    if (f < m.nInternalFaces()) masters.push_back(f);
+                    if (f < nInt || (serial && serialAcross_[static_cast<std::size_t>(f - nInt)] >= 0))
+                        masters.push_back(f);
                     if (starts) {
                         const auto& mids = midsOf.at(e);
                         const label other = mids[0] == fm ? mids[1] : mids[0];
-                        const bool first = after == (m.owner[f] == c);
+                        const bool first = after == ownFace;
                         starts->push_back({c, e, first ? fm : other, first ? other : fm});
                     }
                 }
@@ -1407,6 +1443,28 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
     for (label f = nOldFaces - 1; f >= 0; --f) {
         firstOwned[static_cast<std::size_t>(mesh_.owner[f])] = f;
         if (f < nOldInternal) firstOther[static_cast<std::size_t>(mesh_.neighbour[f])] = f;
+    }
+    if (!serialCell_.empty()) {
+        // In the serial mesh's face order, with processor faces internal.
+        std::fill(firstOwned.begin(), firstOwned.end(), -1);
+        std::fill(firstOther.begin(), firstOther.end(), -1);
+        const auto better = [&](label cur, label f) {
+            return cur < 0 || serialFaceKey(f) < serialFaceKey(cur) ||
+                   (serialFaceKey(f) == serialFaceKey(cur) && f < cur);
+        };
+        for (label f = 0; f < nOldFaces; ++f) {
+            const auto o = static_cast<std::size_t>(mesh_.owner[f]);
+            const label a = f < nOldInternal ? -1 : serialAcross_[static_cast<std::size_t>(f - nOldInternal)];
+            if (a >= 0 && a < serialCell_[o]) {
+                if (better(firstOther[o], f)) firstOther[o] = f;
+            } else if (better(firstOwned[o], f)) {
+                firstOwned[o] = f;
+            }
+            if (f < nOldInternal) {
+                const auto nb = static_cast<std::size_t>(mesh_.neighbour[f]);
+                if (better(firstOther[nb], f)) firstOther[nb] = f;
+            }
+        }
     }
     // New points, numbered as OpenFOAM v1912 numbers them: cell centres
     // (by cell), then edge midpoints (in OpenFOAM's edge order, below),
@@ -1600,7 +1658,20 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
         const label lo = std::get<1>(e), hi = std::get<2>(e);
         edgeMid_[edgeKey(lo, hi)] = addPoint(edgePos.at(edgeKey(lo, hi)), level, lo);
     }
-    for (const auto& [f, kl] : newFaces) faceMid_[kl.first] = addPoint(facePos.at(f), kl.second, mesh_.face(f)[0]);
+    {
+        // Face centres by face, in the serial mesh's face order when asked.
+        std::vector<label> order;
+        for (const auto& [f, kl] : newFaces) order.push_back(f);
+        if (!serialCell_.empty())
+            std::stable_sort(order.begin(), order.end(),
+                             [&](label a, label b) { return serialFaceKey(a) < serialFaceKey(b); });
+        for (label f : order) {
+            const auto& kl = newFaces.at(f);
+            faceMid_[kl.first] = addPoint(facePos.at(f), kl.second, mesh_.face(f)[0]);
+        }
+    }
+    serialCell_.clear();
+    serialAcross_.clear();
     // Link the edge midpoints and face centres of the two sides.
     for (const auto& e : coupledEdges) linkPoints(edgeMid_.at(edgeKey(e[0], e[1])), edgeMid_.at(edgeKey(e[2], e[3])));
     for (const auto& [k, pk] : coupledSplit) linkPoints(faceMid_.at(k), faceMid_.at(pk));
@@ -2150,6 +2221,30 @@ void HexRefinement::restore(const PolyMesh& target, const std::vector<label>& ta
 
 void HexRefinement::restore(const PolyMesh& target, const std::vector<label>& targetPointLevel,
                             const ReplaySync& sync) {
+    // A moving mesh's replay (a tolerance above the default): points added
+    // while it moved sit off their parents' midpoints by an amount that
+    // grows with the motion, so looser matches are tried in turn. A match is
+    // taken only when every cell and face matches the mesh by its points.
+    if (replayTolerance_ > scalar(0.01) && !replayRetrying_ && !sync.any) {
+        const HexRefinement start = *this;
+        std::string why;
+        for (const scalar tol : {start.replayTolerance_, scalar(0.1), scalar(0.2), scalar(0.3)}) {
+            if (tol < start.replayTolerance_) continue;
+            *this = start;
+            replayTolerance_ = tol;
+            replayRetrying_ = true;
+            try {
+                restore(target, targetPointLevel, sync);
+                replayRetrying_ = false;
+                replayTolerance_ = start.replayTolerance_;
+                return;
+            } catch (const std::runtime_error& e) {
+                if (why.empty()) why = e.what();
+            }
+        }
+        *this = start;
+        throw std::runtime_error(why);
+    }
     usersValid_ = false;  // cells or points renumbered
     const auto fail = [](const std::string& why) {
         throw std::runtime_error("the refined mesh does not match the starting mesh refined by hexRef8: " + why);
@@ -2164,7 +2259,7 @@ void HexRefinement::restore(const PolyMesh& target, const std::vector<label>& ta
             minEdge = std::min(minEdge, mag(target.points[v[k]] - target.points[v[(k + 1) % n]]));
     }
     if (!(minEdge > 0)) fail("zero-length edge");
-    const scalar h = minEdge / 10, tol = minEdge / 100;
+    const scalar tol = minEdge * replayTolerance_, h = std::max(minEdge / 10, tol);
     const auto cellOf = [&](const Vec3& x) {
         return std::array<long long, 3>{static_cast<long long>(std::floor(x.x / h)),
                                         static_cast<long long>(std::floor(x.y / h)),

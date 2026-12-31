@@ -365,6 +365,18 @@ phase stresses must be `Gauss linear`; the stress convection scheme
 `div(alphaRhoPhi.<phase>,sigma.<phase>)` can be any supported one.
 Turbulent phase models (RAS/LES per phase) are refused.
 
+Adaptive refinement in compressibleInterDyMFoam (`dynamicRefineFvMesh`)
+works for OpenFOAM v2412 cases (and in OpenFOAM 13/14 compressibleVoF with
+the refiner). The mesh only refines and never moves, but v2412 still treats
+it as changing: after each refinement or unrefinement it sets the flux from
+the mapped `Uf`, corrects it with CorrectPhi (`correctPhi` defaults to on)
+and updates the mixture before the first predictor. `K` is mapped like any
+registered field, so a merged cell takes the mean of its children's `K`.
+`tests/multiphase/compressible_refine_v2412_validation.sh` checks one
+refining and one coarsening step on depthCharge2D (20x40) against stored
+v2412 results (1e-10). v1912 cases with `dynamicRefineFvMesh` in
+compressibleInterFoam are still refused.
+
 Refused: `transonic yes`, fvOptions (other than the stabilisation above),
 local time stepping, and any ddt scheme other than Euler.
 

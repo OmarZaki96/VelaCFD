@@ -368,6 +368,11 @@ BeginTime& beginTimeState() {
 
 void setFoundationBeginTime(double t) { beginTimeState() = {t, true}; }
 void clearFoundationBeginTime() { beginTimeState() = {}; }
+bool foundationBeginTime(double& t) {
+    if (!beginTimeState().set) return false;
+    t = beginTimeState().value;
+    return true;
+}
 
 namespace {
 std::string& startTimeOverride() {

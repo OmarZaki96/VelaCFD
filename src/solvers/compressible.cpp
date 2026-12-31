@@ -48,6 +48,13 @@
 namespace vela::solvers {
 
 namespace {
+// VELA_FOUNDATION_READ_DPDT=1 (a gate's control): an OpenFOAM 13/14 case
+// writes and reads dpdt on a moving mesh as v1912/v2412 do (Vela up to
+// 0.12.1).
+bool foundationReadDpdt() {
+    const char* v = std::getenv("VELA_FOUNDATION_READ_DPDT");
+    return v && std::string(v) == "1";
+}
 
 // Boundary arrays for OpenFOAM 13's specieTransfer conditions (kernels kept
 // out of the constructor: nvcc's extended lambdas need an addressable parent).
@@ -242,7 +249,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
           // the transient p_rgh equation gets no reference cell.
           s.noPressureReference = buoyant && !rhoIO && !overset;
           // rhoPimpleFoam refines meshes too (dynamicRefineFvMesh).
-          s.refiningMesh = movingMesh && !engineMesh && !buoyant && !premixed && algorithm == "PIMPLE";
+          s.refiningMesh = movingMesh && !engineMesh && !premixed && algorithm == "PIMPLE" &&
+                           (!buoyant || (io::foundationDialect() && !overset && !region.size()));
           // OpenFOAM 13 shockFluid (rhoCentralDyMFoam), fluid and XiFluid
           // (PIMPLE) swap meshes with the meshToMesh topology changer.
           s.meshToMesh = movingMesh && (algorithm == "central" || (algorithm == "PIMPLE" && io::foundationDialect() &&
@@ -493,8 +501,11 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         dpdt_ = std::make_unique<fv::volScalarField>(scalarTemp(ctx, "dpdt"));
         // createDpdt.H: on a dynamic mesh read when present (written with the
         // fields, so a restart continues with the previous step's dp/dt); on
-        // a static mesh never read nor written.
-        if (meshDynamic() && thermo_->dpdt() && case_.hasField("dpdt", startTimeName_)) {
+        // a static mesh never read nor written. OpenFOAM 13/14 fluid modules
+        // never read nor write it (a restart starts with dp/dt = 0); only a
+        // topology change maps it (the rebuilt solver's overlay).
+        if (meshDynamic() && thermo_->dpdt() && case_.hasField("dpdt", startTimeName_) &&
+            (!io::foundationCompressibleForms() || io::caseOverlay() || foundationReadDpdt())) {
             const auto r = makeVolField<scalar>(ctx, case_.readField("dpdt", startTimeName_));
             dpdt_->setInternal(r.internalToHost());
             dpdt_->boundary().assign(r.boundaryToHost());
@@ -988,6 +999,16 @@ void CompressibleSolver::snapshotExtraData(std::vector<io::FieldData>& data) con
         data.push_back(toFieldData(copy, dimensions(0, 0, 0)));
     }
     if (rhoIO_) data.push_back(toFieldData(*rho_, dimensions(1, -3, 0)));
+    // (p_rgh solvers: p is mapped as it is, not re-formed from p_rgh.)
+    if (buoyant_ && refinement_) data.push_back(toFieldData(thermo_->p(), dimensions(1, -1, -2)));
+    // OpenFOAM 13 isothermalFluid's netForce is a registered field: mapped
+    // with the others (a refined child keeps its parent's force).
+    if (buoyant_ && refinement_ && netForce_ && io::foundationDialect()) {
+        fv::volVectorField nf(*ctx_, "netForce", Vec3{}, "calculated");
+        nf.internal().assign(netForce_->internal().toHost());
+        nf.boundary().assign(netForce_->boundary().toHost());
+        data.push_back(toFieldData(nf, dimensions(1, -2, -2)));
+    }
     data.push_back(toFieldData(*K_, dimensions(0, 2, -2)));
     if (dpdt_) data.push_back(toFieldData(*dpdt_, dimensions(1, -1, -3)));
     if (alphat_) data.push_back(toFieldData(*alphat_, alphatData_));
@@ -995,7 +1016,10 @@ void CompressibleSolver::snapshotExtraData(std::vector<io::FieldData>& data) con
         if (!chemistry_ || chemistry_->reducedActive(i)) data.push_back(toFieldData(thermo_->Y(i), thermo_->Ydata(i)));
     // OpenFOAM 13 meshToMesh: isothermalFluid::preSolve stores rhoU = rho*U,
     // mapped with the fields; the new rhoUf is interpolate(mapped rhoU).
-    if (meshToMesh_ && momentumUf_) {
+    // (The refiner too: preSolve stores rhoU whenever the mesh can change
+    // topology; refineUfs/unrefineUfs interpolate it on the faces they
+    // touch.)
+    if ((meshToMesh_ || (refinement_ && io::foundationDialect())) && momentumUf_) {
         fv::volVectorField rhoU(*ctx_, "rhoU", Vec3{}, "calculated");
         rhoTimesU(*ctx_, *rho_, *U_, rhoU);
         data.push_back(toFieldData(rhoU, dimensions(1, -2, -1)));
@@ -3840,7 +3864,8 @@ void CompressibleSolver::writeFieldsRho() {
     for (auto& f : turbulence_->writeData()) data.push_back(std::move(f));
     if (alphat_) data.push_back(toFieldData(*alphat_, alphatData_));
     if (lts_) data.push_back(toFieldData(*rDeltaTField_, dimensions(0, 0, -1)));
-    if (dpdt_ && thermo_->dpdt() && meshDynamic()) data.push_back(toFieldData(*dpdt_, dimensions(1, -1, -3)));
+    if (dpdt_ && thermo_->dpdt() && meshDynamic() && (!io::foundationCompressibleForms() || foundationReadDpdt()))
+        data.push_back(toFieldData(*dpdt_, dimensions(1, -1, -3)));
     // Mass fractions of a multi-component mixture.
     for (label i = 0; i < thermo_->nSpecies(); ++i)
         if (!chemistry_ || chemistry_->reducedActive(i)) data.push_back(toFieldData(thermo_->Y(i), thermo_->Ydata(i)));
@@ -4456,10 +4481,13 @@ void RhoPimpleSolver::step() {
         // With refinement the first line comes before the mesh update (run).
         if (outer > 1 || !refinement_) log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = converged || outer == nOuter;
+        bool correctedPhi = false;
         if (meshMoving() && (outer == 1 || moveMeshOuter)) {
             moveMesh(correctPhi, final);
+            correctedPhi = correctPhi;
             profileMark("mesh motion");
         } else if (topoChanged_ && correctPhi && (outer == 1 || topoOuter)) {
+            correctedPhi = true;
             // OpenFOAM 13 (motionCorrector) repeats this in every outer
             // corrector that moves the mesh (moveMeshOuterCorrectors), from
             // the Uf of the previous corrector; v1912/v2412 only once.
@@ -4472,12 +4500,15 @@ void RhoPimpleSolver::step() {
         // OpenFOAM 13 pimple.predictTransport(): only on the first outer
         // iteration unless transportPredictionFirst is off.
         if (alphatAtPredict_ && alphat_ && (outer == 1 || !predictFirst)) updateAlphat();
-        auto UEqn = assembleMomentumRho(final);
+        // (OpenFOAM 13/14: the predictors after a flux correction take their
+        // non-Final settings, foundationPredictorsFinal.)
+        const bool finalPredict = final && foundationPredictorsFinal(correctedPhi);
+        auto UEqn = assembleMomentumRho(finalPredict);
         if (momentumPredictor) {
-            solveMomentum(*UEqn, final);
+            solveMomentum(*UEqn, finalPredict);
             updateK();
         }
-        solveEnergy(final);
+        solveEnergy(finalPredict);
         o.finalOuter = final;
         for (label corr = 1; corr <= nCorr; ++corr) {
             o.finalCorrector = corr == nCorr;

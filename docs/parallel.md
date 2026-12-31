@@ -303,6 +303,21 @@ exchanges go through MPI. The log's `Exchanges:` line says which is used.
   case serially, or with `correctMeshPhi no`, where the decomposed run
   matches Vela's serial run to round-off), and couples together with split
   `cyclicAMI` pairs.
+- A decomposed OpenFOAM 13/14 refiner run keeps the whole refined mesh on
+  every process, since that refiner picks faces by their order in the
+  whole mesh. At each write every process puts its part of that order
+  beside its mesh (`velaCellAddressing`, `velaPointAddressing`,
+  `velaFaceAddressing` in `processorN/<time>/polyMesh`), so that a restart
+  rebuilds the same whole mesh and continues as a serial restart does.
+  Without those files (an older run, or a new `decomposePar`), the restart
+  rebuilds its own order and says so in a notice: it may then refine
+  differently next to the processor boundaries.
+- Overset in v2412 cases: v2412's own hole cutting depends on the
+  decomposition (inverseDistance on the v2412 floatingBody tutorial cuts
+  10852 holes on 2 processors against 8696 serially, so its decomposed run
+  departs from its serial run from the first step). Vela cuts the same
+  holes as a serial run on any decomposition and so matches v2412's
+  serial run, not its decomposed one.
 - Wall distance (meshWave, for k-omega SST, Spalart-Allmaras, LES/DES)
   crosses processor patches like OpenFOAM's FaceCellWave, iterating until
   no process has changes left.
@@ -395,9 +410,15 @@ reproduces v1912's decomposed forms, so the k-epsilon and SST cases
 With an epsilonWallFunction, epsilon's processor values stay those of its
 last solve while the wall function changes the wall cells, so the epsilon
 equation's convection limiter and gradients see the old ones (VelaCFD
-keeps those ghost values, VolField::freezeGhosts, until the solve; the
-k-epsilon family of v1912 models, not the OpenFOAM 13 ones);
-`VELA_PROCESSOR_V1912=0` keeps the fresh values. OpenFOAM's pitzDaily
+keeps those ghost values, VolField::freezeGhosts, until the solve). This
+holds for the k-epsilon family in v1912, OpenFOAM 13 and OpenFOAM 14 cases,
+not in v2412, which evaluates its coupled patches after the wall function.
+So a decomposed k-epsilon or SST run with wall functions on walls that
+touch the processor cut follows OpenFOAM's decomposed run, not the serial
+one (the OpenFOAM 14 impeller on 2 processors: 4e-7 in epsilon after one
+step; a sheared step on 2 processors: 1e-2). Set `VELA_PROCESSOR_V1912=0`
+to keep the fresh values, which gives the serial run's results to
+round-off on any decomposition. OpenFOAM's pitzDaily
 k-epsilon on 4 processors ends 1e-3 in k from its serial run, VelaCFD's
 decomposed run 2e-9 from OpenFOAM's. In v1912 F1's value on
 a processor patch takes the processor face's own wall distance (meshWave's

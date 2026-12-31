@@ -50,7 +50,7 @@ name = "newerFormats"
 title = "Newer OpenFOAM case formats (v2412, Foundation)"
 shard = "heat-a"
 script = "tests/io/newer_openfoam_validation.sh"
-estimate = 420
+estimate = 450
 
 [[gate]]
 name = "foundationMultiRun"
@@ -676,7 +676,7 @@ name = "meshConversion"
 title = "Mesh converter and field pre-processing (boxTurb, applyBoundaryLayer, engineSwirl, wallFunctionTable, foamUpgradeCyclics, setExprFields, setExprBoundaryFields, mapFieldsPar, PDRsetFields) validation against OpenFOAM (gmsh, Fluent 2-D/3-D, I-DEAS, Netgen, TetGen, Adventure, PLOT3D, GAMBIT, CFX-4, STAR-CD, VTK, AVL/FIRE, ANSYS, KIVA, dat, foamMeshToFluent, foamToFireMesh, foamToStarMesh, writeMeshObj)"
 shard = "utilities"
 script = "tests/utilities/mesh_conversion_validation.sh"
-estimate = 420
+estimate = 450
 
 [[gate]]
 name = "thermoUtilities"
@@ -1470,8 +1470,15 @@ script = "tests/multiphase/of13_euler_restart_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of13EulerRefiner"
+title = "OpenFOAM 13 multiphaseEuler with the refiner topology changer (3-D bubble column, refinement and unrefinement) against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_refiner_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of13EulerMovingMesh"
-title = "OpenFOAM 13 multiphaseEuler on a moving mesh (mixerVessel2D: phase face velocities, correctPhi, phase fluxes across restitched non-conformal couples, gh from the moved mesh, the reference phase in coupled ghost cells) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 multiphaseEuler on a moving mesh (mixerVessel2D: phase face velocities, correctPhi, phase fluxes across restitched non-conformal couples, gh from the moved mesh, the reference phase in coupled ghost cells, kOmegaSST water with its wall distance following the mesh, thermal phases) against stored OpenFOAM 13 results"
 shard = "compressible-1"
 script = "tests/multiphase/of13_euler_moving_mesh_validation.sh"
 estimate = 1
@@ -2102,6 +2109,13 @@ name = "foundationVoFDamping"
 title = "OpenFOAM 13 VoFTurbulenceDamping fvModel (kEpsilon, kOmegaSST) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_vof_damping_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationFluidRefiner"
+title = "OpenFOAM 13 refiner topology changer in the fluid module (buoyant heated room, kEpsilon, refinement and unrefinement) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_fluid_refiner_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -2872,7 +2886,7 @@ name = "oversetV2412"
 title = "OpenFOAM v2412 overset solvers (overLaplacian, overPimple incl. linearUpwind and cellLimited leastSquares, overInter, overInterPhaseChange, overCompressibleInter, overRho, overBuoyant) against stored v2412 results"
 shard = "multiphase-b"
 script = "tests/solvers/overset_v2412_validation.sh"
-estimate = 435
+estimate = 450
 
 [[gate]]
 name = "sphereDropV2412"
@@ -2880,6 +2894,13 @@ title = "OpenFOAM v2412 compressibleInterDyMFoam sphereDrop (sixDoF gravity from
 shard = "multiphase-b"
 script = "tests/multiphase/sphere_drop_v2412_validation.sh"
 estimate = 240
+
+[[gate]]
+name = "compressibleRefineV2412"
+title = "OpenFOAM v2412 compressibleInterDyMFoam with dynamicRefineFvMesh (flux corrected after each mesh change, mapped K in merged cells) against stored v2412 results"
+shard = "multiphase-b"
+script = "tests/multiphase/compressible_refine_v2412_validation.sh"
+estimate = 60
 
 [[gate]]
 name = "finiteArea"
@@ -2998,7 +3019,7 @@ name = "interIso"
 title = "Geometric VOF (interIsoFoam)"
 shard = "multiphase-b"
 script = "tests/multiphase/inter_iso_openfoam_validation.sh"
-estimate = 420
+estimate = 450
 
 [[gate]]
 name = "compressibleInterIso"
@@ -3180,7 +3201,7 @@ name = "vofFunctionObjects"
 title = "Function objects on rhoPhi and interFoam forces in the VOF solvers validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/multiphase/vof_function_objects_openfoam_validation.sh"
-estimate = 420
+estimate = 450
 
 [[gate]]
 name = "porosityForces"
@@ -3229,7 +3250,7 @@ name = "propellerAMI"
 title = "cyclicAMI on a snapped mesh (pimpleFoam/RAS/propeller: AMIWeights, rotating steps) against OpenFOAM"
 shard = "compressible-2"
 script = "tests/solvers/propeller_ami_validation.sh"
-estimate = 420
+estimate = 450
 
 [[gate]]
 name = "internalValueBC"

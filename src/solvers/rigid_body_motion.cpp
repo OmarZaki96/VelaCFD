@@ -26,10 +26,12 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <string>
 
 #include "body_motion_detail.hpp"
 #include "vela/fv/function1.hpp"
@@ -755,6 +757,20 @@ RigidBodyMotion::RigidBodyMotion(const io::Dictionary& dict, const io::Dictionar
                                           "distances) is not supported yet");
         }
     }
+    // OpenFOAM 13 with one body leaves the displacement of points of zero
+    // weight as it was: on a restart, the pointDisplacement read. Points
+    // added by a refinement while they moved keep their mapped displacement,
+    // which is not zero although their weight now is.
+    if (io::foundationDialect() && !of14_ && forceBodies_.size() == 1 && heldDisplacement_.empty() &&
+        !(std::getenv("VELA_RIGID_BODY_HOLD_READ") && std::string(std::getenv("VELA_RIGID_BODY_HOLD_READ")) == "0")) {
+        const BodyPoints& m = bodies_[forceBodies_.front()].mesh;
+        const io::FieldData& pd = m.pointData;
+        if (!m.valuesFromMapped && !pd.internalUniform && pd.internal.size() == 3 * points0.size()) {
+            heldDisplacement_.resize(points0.size());
+            for (std::size_t i = 0; i < points0.size(); ++i)
+                heldDisplacement_[i] = Vec3{pd.internal[3 * i], pd.internal[3 * i + 1], pd.internal[3 * i + 2]};
+        }
+    }
     updatePoints();
 }
 
@@ -835,7 +851,8 @@ void RigidBodyMotion::updatePoints() {
         const auto qr = of13 ? quaternionOfOf13(Rrel) : quaternionOf(Rrel);
         for (std::size_t i = 0; i < points0.size(); ++i) {
             if (m.fixedPoint[i]) {
-                points[i] = points0[i] + m.fixedValue[i];
+                points[i] = points0[i] +
+                            (m.valuesFromMapped && !heldDisplacement_.empty() ? heldDisplacement_[i] : m.fixedValue[i]);
                 done[i] = 1;
                 continue;
             }

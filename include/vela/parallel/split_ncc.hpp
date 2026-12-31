@@ -29,8 +29,7 @@
 namespace vela::parallel {
 
 struct DecomposedNcc {
-    // The undecomposed mesh's patches (start and size in its numbering);
-    // with couples between regions (mapped) the whole mesh.
+    // The undecomposed mesh's patches (start and size in its numbering).
     PolyMesh global;
     label globalInternalFaces = 0;
     // This processor's addressing (decomposePar's): local face -> global
@@ -38,12 +37,6 @@ struct DecomposedNcc {
     // cell and point -> global.
     std::vector<label> faceAddr, cellAddr, pointAddr;
     std::vector<char> faceFlip;
-    // Couples between regions only (whole-mesh tables): every processor's
-    // cells, global cell -> (processor, local cell), and global face ->
-    // this processor's face (-1 where it has none).
-    std::vector<int> cellRank;
-    std::vector<label> cellLocal;
-    std::vector<label> localFace;
     // A face of the couple region (the stitched faces, the original faces,
     // the faces of the cells next to them), by its whole-mesh number: this
     // processor's face (-1: none), the processor of its owner cell and the
@@ -56,15 +49,14 @@ struct DecomposedNcc {
     // gathered from every processor's own faces: its points are gathered
     // after each move and only it is stitched, so the cost per move and the
     // memory follow the couples' size, not the mesh's.
-    // (Couples between regions, nonConformalMappedWall, stitch the whole
-    // mesh with the other regions instead: globalGeometry.)
+    // (Couples between regions, nonConformalMappedWall: the region holds
+    // their original faces too, and is stitched with the other regions'.)
     struct CoupleRegion;
     std::shared_ptr<CoupleRegion> couples;
-    MeshGeometry globalGeometry;
     bool geometryValid = false;
     // A foamMultiRun region's context: its name, and the whole mesh's
-    // points before its last move (the wall velocity of moving couples
-    // between regions).
+    // couple region's points before its last move (the wall velocity of
+    // moving couples between regions).
     std::string region;
     std::vector<Vec3> previousPoints;
     // Whether the mesh has couples to other regions (nonConformalMappedWall):
@@ -81,7 +73,6 @@ struct DecomposedNcc {
 // The couple region as a mesh of its own (faces in whole-mesh order, the
 // whole mesh's patches over them, owners numbered in the region), and the
 // whole-mesh number of a region face and back (-1: not in the region).
-// Not for couples between regions.
 const PolyMesh& decomposedRegionMesh(const DecomposedNcc& ctx);
 label decomposedRegionFace(const DecomposedNcc& ctx, label globalFace);
 label decomposedGlobalFace(const DecomposedNcc& ctx, label regionFace);
@@ -91,7 +82,7 @@ label decomposedGlobalFace(const DecomposedNcc& ctx, label regionFace);
 bool hasNonConformalCouples(const PolyMesh& mesh);
 
 // foamMultiRun regions: each region's context, by region name (the
-// neighbour regions' whole meshes for the stitch of couples between
+// neighbour regions' couple regions for the stitch of couples between
 // regions).
 void registerRegionDecomposedNcc(std::shared_ptr<DecomposedNcc> ctx);
 std::shared_ptr<DecomposedNcc> regionDecomposedNcc(const std::string& region);

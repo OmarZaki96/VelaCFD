@@ -20,6 +20,10 @@
 # Must-fail control: box3d streamlinesBoth with 8 seeds instead of 7 must
 # FAIL against the reference.
 #
+# Per-processor tracking: box3d on 4 scotch processors, its tracks and log
+# equal to the undecomposed-mesh tracking's, without reading the
+# undecomposed mesh.
+#
 # Decomposed run: box3d as a 3-processor incompressibleFluid run
 # (make_streamlines_parallel.py, needs mpirun), its start-time tracks
 # identical to OpenFOAM 13's decomposed ones; a serial run must differ. MAKE_REFERENCE=1 with OpenFOAM 13 sourced
@@ -165,6 +169,39 @@ if cmp -s <(gunzip -c "$REF/par/tracks.vtk.gz") "$WORK/parSerial/postProcessing/
     echo "must-fail control PASSED: the serial tracks equal the decomposed ones"; fail=1
 else
     echo "PASS must-fail control (serial tracks)"
+fi
+
+echo "== decomposed run tracked per processor (box3d, 4 scotch processors, stuck fixed-length tracks)"
+# Each processor tracks on its own cells and the cells around their
+# points, laid out as the undecomposed mesh, and hands a particle on to
+# the processor of the cell it enters. Its tracks and log (with the
+# "Track got stuck" warnings, in the order a single tracking writes them)
+# must equal the undecomposed-mesh tracking's (VELA_STREAMLINES_WHOLE_MESH=1)
+# byte for byte. The per-processor run has no undecomposed
+# constant/polyMesh/faces, so it cannot have read the whole mesh.
+P4="$WORK/par4"
+rm -rf "$P4"
+mkdir -p "$P4"
+cp -r "$PAR/0" "$PAR/constant" "$PAR/system" "$P4/"
+sed -e 's/object      streamlinesLength;/object      streamlinesPar;/' -e 's/nPoints 5;/nPoints 9;/' \
+    -e 's/start   (0.5 0.2 0.43);/start   (0.1 0.1 0.43);/' -e 's/end     (1.5 0.8 0.43);/end     (1.9 0.9 0.43);/' \
+    "$WORK/cases/box3d/system/streamlinesLength" > "$P4/system/streamlinesPar"
+printf 'FoamFile { format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 4;\nmethod scotch;\n' \
+    > "$P4/system/decomposeParDict"
+logTracks() { grep -av 'ExecutionTime\|^Timing\|VelaCFD notice' "$1"; }
+(cd "$P4" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+    VELA_STREAMLINES_WHOLE_MESH=1 OMP_NUM_THREADS=1 $MPIRUN -np 4 -x VELA_STREAMLINES_WHOLE_MESH "$BUILD/vela" -parallel \
+        > log.whole 2>&1 && mv postProcessing whole &&
+    mv constant/polyMesh/faces constant/polyMesh/faces.away &&
+    OMP_NUM_THREADS=1 $MPIRUN -np 4 "$BUILD/vela" -parallel > log.parts 2>&1) ||
+    { echo "FAIL per-processor run"; tail -3 "$P4/log.parts" 2>/dev/null; fail=1; }
+nStuck=$(grep -c 'Track got stuck' "$P4/log.parts" || true)
+if [ "$nStuck" -gt 0 ] && cmp -s "$P4/whole/streamlinesPar/0/tracks.vtk" "$P4/postProcessing/streamlinesPar/0/tracks.vtk" &&
+    cmp -s "$P4/whole/streamlinesPar/1/tracks.vtk" "$P4/postProcessing/streamlinesPar/1/tracks.vtk" &&
+    cmp -s <(logTracks "$P4/log.whole") <(logTracks "$P4/log.parts"); then
+    echo "PASS per-processor tracking ($nStuck stuck warnings)"
+else
+    echo "FAIL per-processor tracking: tracks or log differ from the undecomposed-mesh tracking"; fail=1
 fi
 
 [ "$fail" = 0 ] && echo "== OpenFOAM 13 streamlines validation: PASS" || { echo "== OpenFOAM 13 streamlines validation: FAIL"; exit 1; }

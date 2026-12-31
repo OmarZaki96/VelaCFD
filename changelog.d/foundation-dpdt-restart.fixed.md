@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 fluid cases with mesh motion (a mover or the refiner) no longer write `dpdt` or read it on a restart, as in OpenFOAM 13/14, which restart with dp/dt = 0. A restart from Vela's own files was up to 1.9 Pa and 6e-3 K off OpenFOAM's restart in a closed heated room. A topology change still maps it.

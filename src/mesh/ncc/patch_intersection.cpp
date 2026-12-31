@@ -482,10 +482,11 @@ NccPatch NccPatch::build(const std::vector<std::vector<int>>& meshFaces, const s
 // way along the point normals.
 PatchIntersection::Box PatchIntersection::srcFaceBox(const std::vector<int>& f, const std::vector<D3>& ps,
                                                      const std::vector<D3>& ns) {
-    std::vector<D3> fps;
+    thread_local std::vector<D3> fps, sw;
+    fps.clear();
     for (int pi : f) fps.push_back(ps[static_cast<std::size_t>(pi)]);
     const double l = std::sqrt(mag(polygonArea(fps)));
-    std::vector<D3> sw;
+    sw.clear();
     for (int pi : f) {
         const D3& p = ps[static_cast<std::size_t>(pi)];
         const D3& n = ns[static_cast<std::size_t>(pi)];
@@ -525,8 +526,10 @@ void PatchIntersection::update(const NccPatch& src, const std::vector<D3>& ns, c
     BBox sb{}, tb{};
     {
         bool first = true;
+        srcFaceBoxes_.resize(static_cast<std::size_t>(src.size()));
         for (int f = 0; f < src.size(); ++f) {
-            const Box b = srcFaceBox(src.faces[static_cast<std::size_t>(f)], src.points, ns);
+            const Box b = srcFaceBoxes_[static_cast<std::size_t>(f)] =
+                srcFaceBox(src.faces[static_cast<std::size_t>(f)], src.points, ns);
             if (first) {
                 sb = {b.min, b.max};
                 first = false;
@@ -562,7 +565,7 @@ void PatchIntersection::intersectPatches(const NccPatch& src, const std::vector<
     int srcFacei = 0;
     while (srcFacei < src.size() && srcFacei != -1) {
         srcFaceComplete[static_cast<std::size_t>(srcFacei)] = 2;
-        const Box b = srcFaceBox(src.faces[static_cast<std::size_t>(srcFacei)], src.points, ns);
+        const Box& b = srcFaceBoxes_[static_cast<std::size_t>(srcFacei)];
         const std::vector<int> seeds = tgtTree.findBox(BBox{b.min, b.max});
         if (!seeds.empty()) {
             std::vector<std::array<int, 2>> srcQueue, tgtQueue;
@@ -602,11 +605,15 @@ int PatchIntersection::intersectPatchQueue(const NccPatch& src, const std::vecto
     int nFaceComplete = 0;
     for (const auto& q : queue) {
         const int facei = q[0], otherFacei = q[1];
-        std::vector<int> current{otherFacei}, visited{otherFacei};
+        std::vector<int>& current = frontCurrent_;
+        std::vector<int>& visited = frontVisited_;
+        std::vector<int>& next = frontNext_;
+        current.assign(1, otherFacei);
+        visited.assign(1, otherFacei);
         otherFaceVisited[static_cast<std::size_t>(otherFacei)] = 1;
         bool perimeterReached = false;
         while (!current.empty()) {
-            std::vector<int> next;
+            next.clear();
             for (int otherFacej : current) {
                 if (!findOrIntersectFaces(src, ns, tgt, isSrc ? facei : otherFacej, isSrc ? otherFacej : facei))
                     continue;
@@ -651,7 +658,7 @@ bool PatchIntersection::intersectFaces(const NccPatch& src, const std::vector<D3
                                        int srcFacei, int tgtFacei) {
     const auto& srcFace = src.faces[static_cast<std::size_t>(srcFacei)];
     const auto& tgtFace = tgt.faces[static_cast<std::size_t>(tgtFacei)];
-    const Box sbox = srcFaceBox(srcFace, src.points, ns);
+    const Box& sbox = srcFaceBoxes_[static_cast<std::size_t>(srcFacei)];
     if (!overlaps(BBox{sbox.min, sbox.max}, boxOf(tgt.points, tgtFace))) return false;
     if (rays_) {
         // rays::intersectFaces: the boxes' overlap is the pair.

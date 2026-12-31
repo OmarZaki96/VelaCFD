@@ -2412,7 +2412,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         // (decomposed: the region's whole mesh, at its current points)
         if (parallel::nRanks() > 1) {
             if (const auto ctx = parallel::regionDecomposedNcc(region))
-                return std::shared_ptr<const PolyMesh>(ctx, &ctx->global);
+                if (ctx->couples) return std::shared_ptr<const PolyMesh>(ctx, &parallel::decomposedRegionMesh(*ctx));
             return std::make_shared<const PolyMesh>(io::readPolyMesh(io::polyMeshDir(caseDir, region)));
         }
         for (const auto& rp : regions_) {
@@ -2557,13 +2557,18 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                     if (rp->name != region) continue;
                     if (!rp->moved) return false;
                     if (parallel::nRanks() > 1) {
-                        // (decomposed: the faces of the region's whole mesh)
+                        // (decomposed: the faces of the region's whole mesh,
+                        // in its couple region)
                         const auto ctx = parallel::regionDecomposedNcc(region);
-                        if (!ctx || ctx->previousPoints.size() != ctx->global.points.size()) return false;
-                        const PolyMesh& m = ctx->global;
+                        if (!ctx || !ctx->couples) return false;
+                        const PolyMesh& m = parallel::decomposedRegionMesh(*ctx);
+                        if (ctx->previousPoints.size() != m.points.size()) return false;
                         Up.resize(faces.size());
                         for (std::size_t k = 0; k < faces.size(); ++k) {
-                            const label f = faces[k];
+                            const label f = parallel::decomposedRegionFace(*ctx, faces[k]);
+                            if (f < 0)
+                                throw std::logic_error("movingMappedWallVelocity: a face outside region " + region +
+                                                       "'s couple region");
                             Vec3 c, c0, a;
                             geom::faceCentreAndArea(m.face(f), m.faceSize(f), m.points.data(), foundationGeometry(),
                                                     c, a);

@@ -5,6 +5,7 @@
 // the steps (the relative fluxes, fvc::absolute in the convection and the
 // alpha sources, the mesh dilatation in the pressure equation).
 #include <cstddef>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
@@ -31,7 +32,8 @@ bool movingWallType(const fv::PatchField<Vec3>& pf) {
 }  // namespace
 
 // What the moving-mesh steps have been validated with (mixerVessel2D:
-// isothermal laminar phases, solid-body motion, non-conformal couples).
+// isothermal or thermal phases, laminar or with phase turbulence models,
+// solid-body motion, non-conformal couples).
 bool TwoPhaseEulerSolver::of13MovingSupported(std::string& why) const {
     auto no = [&why](const std::string& w) {
         why = "a moving mesh with " + w;
@@ -48,8 +50,6 @@ bool TwoPhaseEulerSolver::of13MovingSupported(std::string& why) const {
     }
     for (const Phase& ph : phases_) {
         if (ph.stationary) return no("stationary phases");
-        if (ph.turbProps && ph.turbProps->simulationType != "laminar") return no("phase turbulence models");
-        if (!ph.isothermalPhase) return no("phase energy equations");
         if (ph.iate || ph.velocityGroup) return no("IATE or velocity-group diameters");
     }
     for (const MPair& pr : mpairs_)
@@ -205,6 +205,15 @@ void TwoPhaseEulerSolver::of13MoveMesh(bool finalIter) {
     // mesh_.move(): the points, the geometry, the mesh flux, the re-stitched
     // couples (the phases' fluxes and face velocities mapped across).
     moveMesh(false, finalIter);
+    // The phases' wall distances (wallDist, nearWallDist) follow the moved
+    // mesh, as the single-phase model's do.
+    // (Control: VELA_EULER_STATIC_WALLDIST=1 keeps the start's distances.)
+    if (std::getenv("VELA_EULER_STATIC_WALLDIST") == nullptr)
+        for (Phase& ph : phases_)
+            if (ph.turbulence) {
+                ph.turbulence->setMovedPolyMesh(movedMesh_.get());
+                ph.turbulence->meshMoved();
+            }
     // motionCorrector: buoyancy.moveMesh (gh, ghf from the moved centres).
     makeGh(false);
     const fv::FvView v = ctx.view();
@@ -411,6 +420,38 @@ void TwoPhaseEulerSolver::of13CorrectPhi(const Array<scalar>& divU0, bool finalI
     }
     restoreFixed();
     (void)ni;
+}
+
+}  // namespace vela::solvers
+
+namespace vela::solvers {
+
+// OpenFOAM 13 motionCorrector after a topology change (mesh.topoChanged()):
+// buoyancy.moveMesh (gh and ghf of the new mesh, made at construction),
+// fluid.meshUpdate (no MRF here) and phaseSystem::correctPhi from the phases'
+// face velocities, which the refiner re-interpolated from the mapped U on
+// the faces it touched, to the divergence preSolve formed before the change.
+void TwoPhaseEulerSolver::of13TopoCorrectPhi(bool finalIter) {
+    if (of13MappedDivU0_.size() != ctx_->nCells())
+        throw std::runtime_error("OpenFOAM 13 multiphaseEuler refiner: no mapped divU0 for the rebuilt mesh");
+    of13CorrectPhi(of13MappedDivU0_, finalIter);
+}
+
+// preSolve (correctPhi || mesh.topoChanging()): divU0 =
+// div(fvc::absolute(phi, U)) before the refiner, registered so that the
+// change maps it.
+void TwoPhaseEulerSolver::snapshotExtraData(std::vector<io::FieldData>& data) const {
+    IncompressibleSolver::snapshotExtraData(data);
+    if (!of13_ || !refinement_) return;
+    const fv::volScalarField d = fv::fvc::div(of13Absolute(*phi_));
+    data.push_back(cellFieldData<scalar>(*ctx_, "divU0", dimensions(0, 0, -1), d.internal().toHost(),
+                                         d.boundary().toHost()));
+    // The phases' divU (registered fields of OpenFOAM's phase models).
+    for (const Phase& ph : phases_)
+        if (ph.divU.size() == ctx_->nCells())
+            data.push_back(cellFieldData<scalar>(*ctx_, "divU." + ph.name, dimensions(0, 0, -1), ph.divU.toHost(),
+                                                 std::vector<scalar>(static_cast<std::size_t>(ctx_->nBoundaryFaces()),
+                                                                     scalar(0))));
 }
 
 }  // namespace vela::solvers

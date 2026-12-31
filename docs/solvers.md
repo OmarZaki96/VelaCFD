@@ -911,15 +911,37 @@ are split between the processors as `decomposePar` splits them.
 Each processor refines its own part of the mesh (as OpenFOAM's hexRef8
 does), so host memory per processor follows its part: a 262k-cell cavity
 refined to 2M cells on 4 processors needs about 2 GB per processor.
-OpenFOAM 13/14 `refiner` cases (also with a mover or non-conformal
-couples) instead refine the whole mesh on every processor, so that a
-decomposed run matches the serial one: OpenFOAM's refinement can take a
-processor face, an internal face of the whole mesh, as the master of a
-refined cell's new faces, which only the whole mesh knows. That needs
-about 2.8 kB of host memory per cell of the whole mesh on every
-processor; Vela warns once when that comes near the node's memory shared
-by its processors. `VELA_LOCAL_REFINER=0` selects the whole-mesh path
-for every case.
+OpenFOAM 13/14 `refiner` cases follow the serial run instead: OpenFOAM's
+refinement can take a processor face, an internal face of the whole
+mesh, as the master of a refined cell's new faces, and it orders faces
+and new points by the whole mesh's labels. So the face velocities
+(`Uf`, `rhoUf`, `Uf.<phase>`) that the refiner re-interpolates on faces
+made from a master face are those of the serial run. OpenFOAM's own
+decomposed run picks the masters in each processor's face order, which
+moves its velocity from its serial run's by 2.3e-4 m/s (0.1% of the
+largest) in a heated-room fluid case with converged solvers; Vela's
+decomposed run stays within 1.4e-5 m/s of the serial run there (the rest is
+OpenFOAM's wall-function behaviour at the processor cut, which Vela
+follows). Each processor keeps the
+whole-mesh labels of its own cells (updated from the cells all
+processors refine or remove) and refines in that order, so it still
+holds only its own part, and the result is byte for byte the same as
+refining the whole mesh, also with a mover (solid body, sixDoF or
+rigid-body motion). Each processor writes its cells' whole-mesh labels
+(`velaCellAddressing`) beside its mesh, so that a restart refines per
+processor in the same order; a restart from processor meshes without
+them (written by OpenFOAM, or by a run with `VELA_LOCAL_REFINER=0`)
+refines the whole mesh. With non-conformal couples each processor also
+numbers its faces and points as the whole mesh's refinement does (the
+couples' stitch follows the whole mesh's face order), so a decomposed
+rotatingCube refines per processor too (at 392k cells on 4 processors,
+about 680 MB per processor instead of 1.1 GB). A restart with couples,
+couples between regions (`nonConformalMappedWall`) and
+`VELA_REFINER_SERIAL_ORDER=0` still refine the whole mesh on every
+processor, which needs about 2.8 kB of host memory per cell of the whole
+mesh on every processor; Vela warns once when that comes near the node's
+memory shared by its processors. `VELA_LOCAL_REFINER=0` selects the
+whole-mesh path for every case.
 Once the topology has changed in a run, the whole mesh, empty zone files
 and the hexRef8 data are written at every write time, on every processor
 (v1912 and v2412), with OpenFOAM's list forms and `refinementHistory` (a
@@ -1955,11 +1977,18 @@ face-cell walk order picks the donor; every processor replays that walk
 from a small summary of the candidate cells, so the choice is the same.
 Peak memory per processor is close to its share of the serial run (a
 460k-cell cylinder on 4 processors: 0.66 to 0.72 GB each, against 1.1 GB
-with the whole-mesh search). cellVolumeWeight cases, and any case with
-`VELA_OVERSET_WHOLE_MESH=1`, still read the undecomposed mesh next to the
-processor directories (`constant/polyMesh`) and decomposePar's
-`*ProcAddressing` files on every processor, gather the moved points and
-build the stencil on the whole mesh. Donors on other
+with the whole-mesh search). With cellVolumeWeight each processor cuts its
+own cells into the zone meshes, copies in the cells of the other zones
+(from any processor) whose boxes touch its own, and computes its own
+cells' overlap volumes; the order in which OpenFOAM's overlap walk lists a
+cell's donors sets the round-off of its weights, so every processor
+replays that walk from a summary of the overlapping cell pairs. The
+stencils are the whole-mesh search's to the bit (the same 460k-cell
+cylinder: 0.22 to 1.17 GB per processor, against 0.68 to 1.43 GB). With
+`VELA_OVERSET_WHOLE_MESH=1` every processor reads the undecomposed mesh
+next to the processor directories (`constant/polyMesh`) and decomposePar's
+`*ProcAddressing` files, gathers the moved points and builds the stencil
+on the whole mesh. Donors on other
 processors are exchanged before each interpolation, and they couple the
 matrix rows of their acceptors as one-sided processor interfaces (as
 OpenFOAM's stencil interfaces): a decomposed run matches the serial run to

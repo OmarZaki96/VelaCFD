@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 cases on moving or refining meshes (incompressibleFluid, fluid, incompressibleVoF, compressibleVoF): after the flux correction, the momentum and energy predictors now use the non-Final solver settings, as OpenFOAM does. With one outer corrector and separate `U`/`UFinal` settings, results used to differ from OpenFOAM's by more than its own round-off spread.

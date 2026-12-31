@@ -158,6 +158,11 @@ public:
         std::function<void(HexRefinement&, HexRefinementMap&)> after;
     };
     void restore(const PolyMesh& target, const std::vector<label>& targetPointLevel, const ReplaySync& sync);
+    // How far (a fraction of the smallest edge) a replayed point may lie
+    // from target's: 0.01; a mover's initial points of points added while
+    // it moved come from its weighted motion and are not exactly where the
+    // refinement of the initial mesh puts them.
+    void setReplayTolerance(scalar f) { replayTolerance_ = f; }
     // Takes over the vertex order (start point) of each face of `m`, the
     // current mesh with its faces rotated, so later refinements keep it.
     // Throws std::runtime_error if `m` has other faces.
@@ -209,6 +214,18 @@ public:
     // merged cells keep those faces in their parts. Used by the next
     // unrefine() only.
     void setExternalKeep(std::vector<label> points) { extKeep_ = std::move(points); }
+    // A processor mesh refined as the undecomposed (serial) mesh is: per
+    // cell its label in the undecomposed mesh, per boundary face (face -
+    // nInternalFaces) the undecomposed label of the cell across a
+    // processor face (-1 elsewhere). The next refine() then visits a cell's
+    // faces, takes master faces and numbers the face centres in the serial
+    // mesh's face order, where a processor face is an internal face (owned
+    // by the lower-labelled cell, its points reversed on the other side).
+    // Used by the next refine() only.
+    void setSerialOrder(std::vector<label> cellLabel, std::vector<label> acrossLabel) {
+        serialCell_ = std::move(cellLabel);
+        serialAcross_ = std::move(acrossLabel);
+    }
     // Takes over the face order of `m`, the current mesh with boundary
     // faces permuted within their patches (oldOfNew: per face of m its
     // face here) and rotated (processorPolyPatch::order on the neighbour
@@ -283,8 +300,14 @@ private:
     std::vector<label> internalFaceMasters(const std::vector<label>& cells,
                                            std::vector<InternalFaceStart>* starts = nullptr) const;
 
+    std::vector<label> serialCell_, serialAcross_;  // setSerialOrder
+    // Serial order of face f (setSerialOrder): (owner, neighbour) labels of
+    // the undecomposed mesh, a non-processor boundary face after them.
+    std::pair<label, label> serialFaceKey(label f) const;
     std::vector<label> cellLevel_;
     std::vector<label> pointLevel_;
+    scalar replayTolerance_ = scalar(0.01);
+    bool replayRetrying_ = false;   // restore: inside one of its tolerance tries
     std::vector<label> cellSplit_;  // per cell: its split entry (leaf node)
     std::vector<Split> splits_;
     std::vector<label> freeSplits_;

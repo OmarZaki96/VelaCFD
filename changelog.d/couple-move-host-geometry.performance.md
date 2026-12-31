@@ -1,0 +1,1 @@
+- Moving non-conformal couples (OpenFOAM 13/14) no longer copy the whole mesh geometry from the GPU at every move: the mesh-flux correction reads only the cell volumes, and the wall-function fractions only the cell centres and the wall faces' areas. On an 83k-cell rotating mixer this cuts the copies to the host from 67 MB to 41 MB per time step, with identical results.

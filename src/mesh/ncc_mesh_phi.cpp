@@ -618,7 +618,7 @@ void correctNonConformalMeshPhi(const NonConformalMeshPhiCorrection& C, const No
     const label nIF = pm.nInternalFaces(), nF = pm.nFaces(), nB = nF - nIF;
     const scalar dt = static_cast<scalar>(C.deltaT);
     std::vector<scalar> m = meshFlux.toHost();
-    const std::vector<scalar>& V = mesh.hostGeometry().cellVolumes;
+    const std::vector<scalar> V = mesh.hostCellVolumes();  // only the volumes: no whole host geometry per move
     const std::vector<scalar> V0 = mesh.V0().toHost();
     std::vector<label> bFacePatch(static_cast<std::size_t>(nB), -1);
     for (std::size_t pi = 0; pi < pm.patches.size(); ++pi)

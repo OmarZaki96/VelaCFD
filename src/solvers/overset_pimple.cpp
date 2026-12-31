@@ -480,11 +480,12 @@ OversetPimpleSolver::OversetPimpleSolver(const std::string& caseDir, std::ostrea
     interpolatedCells_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n + ctx_->nGhosts()), scalar(1)));
     refuseOversetTurbulence("overPimpleDyMFoam", turbulence_->type());
     if (turbulence_->type() != "Stokes") {
-        // OpenFOAM builds the stencil of the initial mesh on first use:
+        // v1912 builds the stencil of the initial mesh on first use:
         // turbulence->validate()'s nut.correctBoundaryConditions() already
-        // interpolates nut in the interpolated cells.
+        // interpolates nut in the interpolated cells. v2412 does not (see
+        // validateOnUnbuiltStencil).
         overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
-        turbulence_->validate();
+        detail::validateOnUnbuiltStencil(*ctx_, overset_, [&] { turbulence_->validate(); });
     }
     if (io::v2412Dialect()) {
         // v2412 creates cellMask and interpolatedCells from the initial

@@ -98,6 +98,11 @@
 # times epsilon/k or omega/k). U, p, phi, k, nut and epsilon or omega.
 # Must-fail control: kOmega with the slide velocity 0.25 -> 0.2525.
 #
+# Rotor through a full turn: the rotor case run on to 6.4 s (320 steps, the
+# inner ring turned once past every stator face, 1.02 turns) against stored
+# OpenFOAM 13 results at the end. OpenFOAM 13 against itself with the points
+# moved by 1e-12 of their size differs there by about 1e-12 (see
+# ROTFULLTOL). MAKE_REFERENCE_FULL=1 with OpenFOAM 13 sourced rewrites it.
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference;
 # MAKE_REFERENCE=models rewrites only the models case's.
 #
@@ -139,6 +144,7 @@ CLOUD="$HERE/../lagrangian/compare_cloud.py"
 # p of the rotor case is small (1e-3, against a dynamic pressure of 1e-2):
 # the pressure solver's tolerance shows at 1e-10 of it.
 ROTTOL=${VELA_NON_CONFORMAL_ROTOR_TOL:-1e-9}
+ROTFULLTOL=${VELA_NON_CONFORMAL_ROTOR_FULL_TOL:-1e-9}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 header() {
@@ -867,6 +873,43 @@ open(path, "w").write(s)
 PY
 }
 
+ROTFULL=6.4
+rotorFull() {  # dir: the rotor case run on through a full turn, written only at the end
+    rotorCase "$1" 1
+    sed -i "s/endTime $ROTEND;/endTime $ROTFULL;/; s/writeInterval 10;/writeInterval 320;/" "$1/system/controlDict"
+    grep -q "endTime $ROTFULL;" "$1/system/controlDict" || { echo "FAIL: full-turn endTime edit"; exit 1; }
+}
+rotorRelTol() {  # dir: one outer corrector, U to relTol 0.1 and UFinal to 0 (separate settings)
+    rotorCase "$1" 1
+    python3 - "$1/system/fvSolution" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+old = '"U.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }'
+assert s.count(old) == 1 and s.count("nOuterCorrectors 2;") == 1
+s = s.replace(old, 'U { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0.1; maxIter 5000; }\n'
+                   '    UFinal { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }')
+s = s.replace("nOuterCorrectors 2;", "nOuterCorrectors 1;")
+open(p, "w").write(s)
+PY
+}
+if [ "${MAKE_REFERENCE_RELTOL:-}" = 1 ]; then
+    rm -rf "${REF:?}/rotorRelTol"; mkdir -p "$REF/rotorRelTol"
+    rotorRelTol "$WORK/refrotorreltol"
+    (cd "$WORK/refrotorreltol" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 &&
+        foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for refrotorreltol"; exit 1; }
+    for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refrotorreltol/$ROTEND/$f" > "$REF/rotorRelTol/$f.gz"; done
+    echo "relTol reference written to $REF/rotorRelTol ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
+if [ "${MAKE_REFERENCE_FULL:-}" = 1 ]; then
+    rm -rf "${REF:?}/rotorFull"; mkdir -p "$REF/rotorFull"
+    rotorFull "$WORK/refrotorfull"
+    (cd "$WORK/refrotorfull" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 &&
+        foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for refrotorfull"; exit 1; }
+    for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refrotorfull/$ROTFULL/$f" > "$REF/rotorFull/$f.gz"; done
+    echo "full-turn reference written to $REF/rotorFull ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
 if [ "${MAKE_REFERENCE:-}" = models ]; then
     for m in $MODELS; do
         rm -rf "${REF:?}/models/$m"; mkdir -p "$REF/models/$m"
@@ -1082,6 +1125,43 @@ if python3 "$FIELDS" "$WORK/rotor/$ROTEND" "$rr" "$ROTTOL" $ROTFIELDS &&
     echo "PASS rotating non-conformal couple"
 else
     echo "FAIL rotating non-conformal couple"; fail=1
+fi
+
+rrf="$WORK/reference/rotorFull/$ROTFULL"
+mkdir -p "$rrf"
+for f in $ROTFIELDS; do gunzip -c "$REF/rotorFull/$f.gz" > "$rrf/$f"; done
+rotorFull "$WORK/rotorfull"
+runVela "$WORK/rotorfull"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/rotorfull/$ROTFULL" "$rrf" "$ROTFULLTOL" $ROTFIELDS; then
+    echo "PASS rotating non-conformal couple through a full turn (6.4 s)"
+else
+    echo "FAIL rotating non-conformal couple through a full turn"; fail=1
+fi
+
+# OpenFOAM 13's CorrectPhi leaves the PIMPLE control in a non-final
+# iteration, so with one outer corrector the momentum predictor after the
+# mesh motion takes U's settings, not UFinal's. Must-fail control:
+# VELA_CORRECTPHI_FINAL_PREDICTORS=1 (UFinal's).
+rrt="$WORK/reference/rotorRelTol/$ROTEND"
+mkdir -p "$rrt"
+for f in $ROTFIELDS; do gunzip -c "$REF/rotorRelTol/$f.gz" > "$rrt/$f"; done
+rotorRelTol "$WORK/rotorreltol"
+runVela "$WORK/rotorreltol"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/rotorreltol/$ROTEND" "$rrt" "$ROTTOL" $ROTFIELDS; then
+    echo "PASS rotating non-conformal couple, one outer corrector with separate U and UFinal settings"
+else
+    echo "FAIL rotating non-conformal couple, one outer corrector with separate U and UFinal settings"; fail=1
+fi
+rotorRelTol "$WORK/rotorreltolcontrol"
+VELA_CORRECTPHI_FINAL_PREDICTORS=1 runVela "$WORK/rotorreltolcontrol"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/rotorreltolcontrol/$ROTEND" "$rrt" "$ROTTOL" $ROTFIELDS > "$WORK/rotorreltolcontrol/compare.log" 2>&1; then
+    cat "$WORK/rotorreltolcontrol/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the predictor settings"; fail=1
+else
+    echo "PASS must-fail control (UFinal settings after the mesh motion)"
 fi
 
 rotorCase "$WORK/rotorcontrol" 1.001

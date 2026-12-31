@@ -113,8 +113,7 @@ Overset::Overset(const FvContext& ctx, std::vector<label> zoneID, overset::Inver
     }
 }
 
-bool Overset::wholeMeshSearch(const overset::InverseDistanceSettings& s) {
-    if (s.method == "cellVolumeWeight") return true;
+bool Overset::wholeMeshSearch(const overset::InverseDistanceSettings& /*settings*/) {
     const char* v = std::getenv("VELA_OVERSET_WHOLE_MESH");
     return v && std::string(v) == "1";
 }
@@ -191,7 +190,9 @@ void Overset::checkDistributedStencil(const PolyMesh& mesh, const overset::CellC
     if (static_cast<label>(previous.size()) == d.global.nCells)
         for (label c = 0; c < n; ++c) prevOwn.push_back(previous[static_cast<std::size_t>(d.cellAddr[c])]);
     const overset::DistributedStencil D =
-        overset::inverseDistanceDistributed(mesh, d.addr, zoneID_, prevOwn, settings_);
+        settings_.method == "cellVolumeWeight"
+            ? overset::cellVolumeWeightDistributed(mesh, d.addr, zoneID_, prevOwn, settings_.layerRelax)
+            : overset::inverseDistanceDistributed(mesh, d.addr, zoneID_, prevOwn, settings_);
     long long badType = 0, badWeight = 0, badStencil = 0, badGhost = 0, nInterp = 0;
     for (label c = 0; c < n; ++c) {
         const label gc = d.cellAddr[c];
@@ -225,7 +226,10 @@ void Overset::localStencil(const PolyMesh& mesh) {
     const int me = parallel::myRank(), nr = parallel::nRanks();
     const bool fresh = !updated_ || (nUpdates_ == 1 && io::v2412Dialect());
     const std::vector<label> previous = fresh ? startTypes_ : stencil_.cellTypes;
-    overset::DistributedStencil D = overset::inverseDistanceDistributed(mesh, d.addr, zoneID_, previous, settings_);
+    overset::DistributedStencil D =
+        settings_.method == "cellVolumeWeight"
+            ? overset::cellVolumeWeightDistributed(mesh, d.addr, zoneID_, previous, settings_.layerRelax)
+            : overset::inverseDistanceDistributed(mesh, d.addr, zoneID_, previous, settings_);
     std::vector<label> recvCount(static_cast<std::size_t>(nr), 0);
     for (const auto& sl : D.remoteSlots) ++recvCount[static_cast<std::size_t>(sl.first)];
     remote_ = std::make_shared<parallel::RemoteCells>(std::move(D.sendCells), std::move(recvCount), n, 7451);
@@ -369,8 +373,7 @@ void Overset::distributedStencil(const PolyMesh& mesh) {
         const label other = g.owner[gf] == gc ? g.neighbour[gf] : g.owner[gf];
         ghostTypes_[static_cast<std::size_t>(i)] = G.cellTypes[other];
     }
-    if (std::getenv("VELA_OVERSET_PART_CHECK") && settings_.method != "cellVolumeWeight")
-        checkDistributedStencil(mesh, G, previous);
+    if (std::getenv("VELA_OVERSET_PART_CHECK")) checkDistributedStencil(mesh, G, previous);
 }
 
 void Overset::update(const PolyMesh& mesh, const MeshGeometry& geometry) {

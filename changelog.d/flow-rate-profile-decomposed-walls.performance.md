@@ -1,0 +1,1 @@
+- OpenFOAM 13 `flowRateInletVelocity` with a `profile` in decomposed runs: each processor now gathers only the wall faces that touch the inlet patch, not every wall face of the mesh, for the patch's wall-distance wave. The profiles are unchanged.

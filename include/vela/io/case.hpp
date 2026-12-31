@@ -146,6 +146,8 @@ bool keepOf14PatchForms();
 // start time directory's value.
 void setFoundationBeginTime(double t);
 void clearFoundationBeginTime();
+// The begin time set by the last solver of this run, if any.
+bool foundationBeginTime(double& t);
 // hexRef8's level0Edge file class: OpenFOAM 14 keeps it as a
 // localUniformDimensionedScalarField, earlier releases (and ESI) as a
 // uniformDimensionedScalarField.

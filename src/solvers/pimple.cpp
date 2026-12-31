@@ -238,10 +238,12 @@ void PimpleSolver::step() {
     for (label outer = 1; outer <= nOuter; ++outer) {
         if (outer > 1 && outerCorrectorConverged(outerControl, solveIndex)) converged = true;
         if (algorithm_ == "PIMPLE" && outer > 1) log_ << "PIMPLE: iteration " << outer << "\n";
+        bool correctedPhi = false;
         if (meshMoving() && (outer == 1 || moveMeshOuter)) {
             // The motion solver's equations take their Final settings when
             // the move falls in the final outer corrector.
             moveMesh(correctPhi, outer == nOuter || converged);
+            correctedPhi = correctPhi;
             profileMark("mesh motion");
         } else if (topoChanged_ && correctPhi && (outer == 1 || topoOuter)) {
             // OpenFOAM 13 (motionCorrector) repeats this in every outer
@@ -249,11 +251,15 @@ void PimpleSolver::step() {
             // the Uf of the previous corrector; v1912/v2412 only once.
             // The mesh was refined: phi from the mapped Uf, CorrectPhi.
             correctPhiTopoChange();
+            correctedPhi = true;
             profileMark("mesh motion");
         }
         const bool final = outer == nOuter || converged;
         // PISO cases (pisoFoam/icoFoam) never select "Final" settings for U.
-        const bool finalU = final && algorithm_ == "PIMPLE";
+        // OpenFOAM 13/14: CorrectPhi leaves the solution control non-final,
+        // so the momentum predictor after a flux correction takes U's
+        // non-Final settings (foundationPredictorsFinal).
+        const bool finalU = final && algorithm_ == "PIMPLE" && foundationPredictorsFinal(correctedPhi);
         storePrevIter();
         // v2412 pimpleControl firstIteration flag (solverInfo residual
         // fields): set in the first outer iteration, and in its first PISO

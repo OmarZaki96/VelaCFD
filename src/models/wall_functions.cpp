@@ -1035,18 +1035,26 @@ void addMappedWallFaces(WallData& w, const PolyMesh& mesh, const FvMesh& fvMesh)
 }  // namespace
 
 void setFoundationWallFractions(WallData& w, const PolyMesh& mesh, const FvMesh& fvMesh, bool wallDistance) {
-    const MeshGeometry& g = fvMesh.hostGeometry();
-    if (!g.stitch) return;
-    if (wallDistance) w.y.assign(foundationNearWallDistance(mesh, g.cellCentres, &fvMesh.couplings()));
+    // Only what is read (the stitch, the cell centres, the wall faces'
+    // areas): a moved mesh's whole geometry stays on the device.
+    const ncc::StitchResult* stitch = fvMesh.stitchResult();
+    if (!stitch) return;
+    if (wallDistance) w.y.assign(foundationNearWallDistance(mesh, fvMesh.cellCentresHost(), &fvMesh.couplings()));
     if (mappedWallFunctions(w, fvMesh)) addMappedWallFaces(w, mesh, fvMesh);
     if (w.nWallCells == 0) return;
     // OpenFOAM 13's wallCellWallFunctionFvPatchScalarField: the wall cells'
     // fv wall area (stitched faces) over their poly wall area.
     std::unordered_map<label, double> polyArea;
-    for (std::size_t i = 0; i < g.stitch->changedFaces.size(); ++i)
-        polyArea[g.stitch->changedFaces[i]] = g.stitch->changedPolyMagArea[i];
+    for (std::size_t i = 0; i < stitch->changedFaces.size(); ++i)
+        polyArea[stitch->changedFaces[i]] = stitch->changedPolyMagArea[i];
     const std::vector<label> cells = w.wallCells.toHost(), offsets = w.wallOffsets.toHost(),
                              faces = w.wallFaces.toHost();
+    label bLo = 0, bHi = 0;  // the wall faces' boundary range
+    if (!faces.empty()) {
+        bLo = *std::min_element(faces.begin(), faces.end());
+        bHi = *std::max_element(faces.begin(), faces.end()) + 1;
+    }
+    const std::vector<Vec3> wallSf = fvMesh.faceAreasAt(fvMesh.nInternalFaces() + bLo, bHi - bLo);
     constexpr double tol = 0.1;
     std::vector<scalar> frac(cells.size());
     std::vector<scalar> mask(static_cast<std::size_t>(mesh.nCells), 0);
@@ -1059,7 +1067,7 @@ void setFoundationWallFractions(WallData& w, const PolyMesh& mesh, const FvMesh&
         for (label k = offsets[i]; k < offsets[i + 1]; ++k) {
             const label b = faces[static_cast<std::size_t>(k)];
             const label f = fvMesh.nInternalFaces() + b;
-            const double a = double(mag(g.faceAreas[static_cast<std::size_t>(f)]));
+            const double a = double(mag(wallSf[static_cast<std::size_t>(b - bLo)]));
             sw += a;
             // The poly wall area counts each poly face once (a face of a
             // couple between regions is part of its original face).

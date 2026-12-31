@@ -22,7 +22,8 @@
 #   twoRotorsInter   overInterDyMFoam twoSimpleRotors (laminar), 5 steps
 #   twoRotorsCavit   overInterPhaseChangeDyMFoam: the same mesh with water
 #                    and vapour (SchnerrSauer), kEpsilon, rotors at 2000
-#                    rad/s, 10 steps of 1e-5 s
+#                    rad/s, 10 steps of 1e-5 s (twoRotorsCavitRestart:
+#                    5 steps, then 5 restarted from them)
 #   twoRotorsRho     overRhoPimpleDyMFoam twoSimpleRotors, 5 steps
 #   twoRotorsComp    overCompressibleInterDyMFoam: the twoSimpleRotors mesh
 #                    with the v2412 tutorial's water and air thermo (as in
@@ -386,17 +387,17 @@ fi
 if command -v mpirun > /dev/null; then
     MPIRUN=${MPIRUN:-mpirun --oversubscribe}
     [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
-    rsqParallel() {
-        local d=$1 name=$2
+    rsqParallel() {  # dir name [env...]; RSQ_NP processors (2)
+        local d=$1 name=$2 np=${RSQ_NP:-2}
         shift 2
         (cd "$d" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1) ||
             { echo "decomposePar failed in $d"; tail -20 "$d/log.decomposePar"; exit 1; }
         if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
-            (cd "$d" && bash -c "source '$OF2412' >/dev/null 2>&1 && $MPIRUN -np 2 overPimpleDyMFoam -parallel &&
+            (cd "$d" && bash -c "source '$OF2412' >/dev/null 2>&1 && $MPIRUN -np $np overPimpleDyMFoam -parallel &&
                 reconstructPar -latestTime" > log.of 2>&1 < /dev/null) ||
                 { echo "v2412 failed in $d"; tail -20 "$d/log.of"; exit 1; }
         else
-            (cd "$d" && env "$@" OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+            (cd "$d" && env "$@" OMP_NUM_THREADS=1 $MPIRUN -np $np "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
                 "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
                 { echo "decomposed vela failed in $d"; tail -20 "$d"/log.*; exit 1; }
         fi
@@ -411,6 +412,15 @@ if command -v mpirun > /dev/null; then
             'numberOfSubdomains 2;' 'method simple;' 'coeffs { n (2 1 1); }' > "$D/system/decomposeParDict"
         rsqParallel "$D" "rotatingSquareParallel-$variant"
     done
+    # On 3 processors (three slabs in x, so the square's donors and
+    # acceptors meet across two cuts and the middle processor searches for
+    # donors on both neighbours), against v2412's own 3-processor run.
+    D="$WORK/rotatingSquareParallel3"
+    echo "== rotatingSquareParallel3 (3 processors)"
+    rotatingSquare "$D" "Gauss linear" 3
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+        'numberOfSubdomains 3;' 'method simple;' 'coeffs { n (3 1 1); }' > "$D/system/decomposeParDict"
+    RSQ_NP=3 rsqParallel "$D" rotatingSquareParallel3
     if [ "${MAKE_REFERENCE:-0}" != 1 ]; then
         D="$WORK/rotatingSquareParallel-control"
         echo "== rotatingSquareParallel control (fresh processor values, must fail)"
@@ -772,6 +782,55 @@ EOF
     else
         echo "  control: fails as it should"
     fi
+    # The same case with cellVolumeWeight: each processor computes its own
+    # cells' overlaps (with the other zones' cells copied in from any
+    # processor) and replays the overlap walk, whose order sets each cell's
+    # donor order and so the round-off of its weights. The whole-mesh run
+    # checks every update's stencil against the per-processor one
+    # (VELA_OVERSET_PART_CHECK); the control takes the donors in cell order.
+    echo "== twoSquaresCellVolumeWeight (per-processor search = whole-mesh search)"
+    rm -rf "$WORK/searchBaseCvw"
+    cp -r "$WORK/searchBase" "$WORK/searchBaseCvw"
+    python3 - "$WORK/searchBaseCvw/system/fvSchemes" << 'EOF2'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s = re.sub(r"^oversetInterpolation .*$", "oversetInterpolation { method cellVolumeWeight; }", s, flags=re.M)
+open(p, "w").write(s)
+EOF2
+    grep -q "method cellVolumeWeight;" "$WORK/searchBaseCvw/system/fvSchemes" || { echo "  FAIL: no cellVolumeWeight"; exit 1; }
+    cvwRun() {
+        local d=$1
+        shift
+        rm -rf "$d"
+        cp -r "$WORK/searchBaseCvw" "$d"
+        (cd "$d" && env "$@" OMP_NUM_THREADS=1 $MPIRUN -np 3 "$BUILD/vela" -parallel -strict > log.vela 2> log.vela.err < /dev/null) ||
+            { echo "decomposed vela failed in $d"; tail -20 "$d"/log.vela*; exit 1; }
+    }
+    stencilChecks() {  # dir: "checks differing"
+        grep 'overset stencil check' "$1/log.vela.err" | awk '{n++; if ($6 + $8 + $10 + $12 > 0) b++} END {print n + 0, b + 0}'
+    }
+    cvwRun "$WORK/twoSquaresCvw-local" VELA_OVERSET_WHOLE_MESH=0
+    cvwRun "$WORK/twoSquaresCvw-whole" VELA_OVERSET_WHOLE_MESH=1 VELA_OVERSET_PART_CHECK=1
+    read -r nChk nBad <<< "$(stencilChecks "$WORK/twoSquaresCvw-whole")"
+    nInterp=$(grep 'overset stencil check' "$WORK/twoSquaresCvw-whole/log.vela.err" | awk '{gsub("\\(", "", $16); s += $16} END {print s + 0}')
+    echo "  $nChk stencil checks, $nBad differ ($nInterp interpolated cells over all checks)"
+    if sameFields "$WORK/twoSquaresCvw-local" "$WORK/twoSquaresCvw-whole" && [ "$nChk" -gt 0 ] && [ "$nBad" = 0 ] &&
+        [ "$nInterp" -gt 0 ]; then
+        echo "  PASS"
+    else
+        echo "  FAIL"
+        FAILED=1
+    fi
+    echo "== twoSquaresCellVolumeWeight control (donors in cell order, must differ)"
+    cvwRun "$WORK/twoSquaresCvw-sorted" VELA_OVERSET_WHOLE_MESH=1 VELA_OVERSET_PART_CHECK=1 VELA_OVERSET_CVW_SORTED=1
+    read -r nChk nBad <<< "$(stencilChecks "$WORK/twoSquaresCvw-sorted")"
+    if [ "$nBad" -gt 0 ]; then
+        echo "  control: fails as it should ($nBad of $nChk stencil checks differ)"
+    else
+        echo "  control: PASSED BUT SHOULD FAIL"
+        FAILED=1
+    fi
 fi
 
 C="$WORK/twoRotorsCavit"
@@ -825,6 +884,38 @@ run "$C" overInterPhaseChangeDyMFoam
 # sign of that round-off decides the MULES outflow test on the wall faces,
 # so the two codes stay ~1e-7 apart here (not growing over the 10 steps).
 CASE_TOL=1e-6 check "$C" 0.0001 alpha.water U p_rgh p k epsilon
+
+# The same restarted after 5 steps. v2412's transient overset solvers load
+# the stencil without updating it at start-up, so the turbulence model's
+# validation evaluates nut with no donors: former acceptors keep Cmu k^2/eps,
+# not the interpolated nut that was written. Must-fail control: Vela
+# interpolating there (VELA_V2412_VALIDATE_INTERPOLATES=1).
+C="$WORK/twoRotorsCavitRestart"
+echo "== twoRotorsCavitRestart"
+rm -rf "$C"
+cp -r "$WORK/twoRotorsCavit" "$C"
+find "$C" -maxdepth 1 -name "0.0*" -exec rm -rf {} +
+sed -i 's/^endTime .*/endTime 5e-05;/; s/^writeInterval .*/writeInterval 5;/' "$C/system/controlDict"
+run "$C" overInterPhaseChangeDyMFoam
+sed -i 's/^startFrom .*/startFrom latestTime;/; s/^endTime .*/endTime 0.0001;/' "$C/system/controlDict"
+if [ "${MAKE_REFERENCE:-0}" != 1 ]; then
+    rm -rf "$WORK/twoRotorsCavitRestartInterp"
+    cp -r "$C" "$WORK/twoRotorsCavitRestartInterp"
+fi
+run "$C" overInterPhaseChangeDyMFoam
+CASE_TOL=1e-6 check "$C" 0.0001 alpha.water U p_rgh p k epsilon nut
+if [ "${MAKE_REFERENCE:-0}" != 1 ]; then
+    D="$WORK/twoRotorsCavitRestartInterp"
+    (cd "$D" && VELA_V2412_VALIDATE_INTERPOLATES=1 "$BUILD/vela" -strict > log.vela 2>&1) ||
+        { echo "vela failed in $D"; tail -20 "$D/log.vela"; exit 1; }
+    if python3 "$COMPARE" "$D/0.0001" "$WORK/ref/twoRotorsCavitRestart/0.0001" 1e-6 U k nut > "$D/compare.txt"; then
+        echo "  must-fail control (nut interpolated at start-up): PASSED, so the gate cannot see it"
+        cat "$D/compare.txt"
+        FAILED=1
+    else
+        echo "  must-fail control (nut interpolated at start-up): detected (as required)"
+    fi
+fi
 
 # ---- overCompressibleInterDyMFoam (v2412's compressibleTwoSimpleRotors set-up
 # on the overInterDyMFoam tutorial's mesh, which it shares)

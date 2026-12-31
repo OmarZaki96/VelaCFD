@@ -1,0 +1,1 @@
+- Decomposed OpenFOAM 13 runs with the `refiner` now also write `level0Edge` in the case's own time directory, as OpenFOAM 13 does (it keeps it as a global object), so OpenFOAM 13 can restart or reconstruct from them. OpenFOAM 14 keeps it per processor, which is unchanged.

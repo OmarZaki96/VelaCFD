@@ -114,6 +114,22 @@ std::vector<T> allGathervOf(const std::vector<T>& local, std::vector<int>* count
     }
     return all;
 }
+// Every rank's bytes concatenated in rank order on the master only (the
+// other ranks get nothing); byteCounts, if given, the same on the master.
+std::vector<unsigned char> gathervBytes(const void* local, std::size_t bytes,
+                                        std::vector<long long>* byteCounts = nullptr);
+template <class T>
+std::vector<T> gathervOf(const std::vector<T>& local, std::vector<int>* counts = nullptr) {
+    std::vector<long long> bc;
+    const std::vector<unsigned char> b = gathervBytes(local.data(), local.size() * sizeof(T), &bc);
+    std::vector<T> all(b.size() / sizeof(T));
+    if (!b.empty()) std::memcpy(all.data(), b.data(), b.size());
+    if (counts) {
+        counts->clear();
+        for (long long c : bc) counts->push_back(static_cast<int>(c / static_cast<long long>(sizeof(T))));
+    }
+    return all;
+}
 // OpenFOAM's gSum of each entry over the ranks, in the order of its tree
 // reduction (rank p adds what rank p + 2^j holds, j = 0, 1, ...): every
 // rank gets rank 0's result. Serial runs return `mine`.
