@@ -910,14 +910,14 @@ private:
 
 public:
     void valueInternalCoeffs(T* out) const override {
-        if (io::v2412Dialect()) {
+        if (io::esiSince(2212)) {
             zeroPatch(this->bstart_, this->size_, out);
         } else {
             MixedPatchField<T>::valueInternalCoeffs(out);
         }
     }
     void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override {
-        if (io::v2412Dialect()) {
+        if (io::esiSince(2212)) {
             zeroPatch(this->bstart_, this->size_, out);
         } else {
             MixedPatchField<T>::valueBoundaryCoeffs(internal, boundary, out);
@@ -926,7 +926,7 @@ public:
     // v2412 laplacian: coupledFvPatchField's -deltaCoeffs on the diagonal,
     // with the (zero) neighbour value as the boundary side.
     void gradientInternalCoeffs(T* out) const override {
-        if (!io::v2412Dialect()) {
+        if (!io::esiSince(2212)) {
             MixedPatchField<T>::gradientInternalCoeffs(out);
             return;
         }
@@ -936,7 +936,7 @@ public:
         parallel_for(this->size_, VELA_LAMBDA(label i) { o[i] = FieldTraits<T>::uniform(-m.deltaCoeffs[start + i]); });
     }
     void gradientBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override {
-        if (io::v2412Dialect()) {
+        if (io::esiSince(2212)) {
             zeroPatch(this->bstart_, this->size_, out);
         } else {
             MixedPatchField<T>::gradientBoundaryCoeffs(internal, boundary, out);

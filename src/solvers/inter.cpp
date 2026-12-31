@@ -202,10 +202,10 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
         // phi and never reads turbulenceProperties' `density` (interFoam's
         // incompressibleInterPhaseTransportModel does): its tutorials carry
         // `density variable` with no effect.
-        if (io::v2412Dialect()) (void)turbulenceProps_->dict.getOrDefault<std::string>("density", "uniform");
+        if (io::esiSince(2212)) (void)turbulenceProps_->dict.getOrDefault<std::string>("density", "uniform");
         createTurbulence(nullptr, false);
         // realizableKE is validated in v2412 (rigidBodyHull).
-        if (!(io::v2412Dialect() && turbulence_->type() == "realizableKE"))
+        if (!(io::esiSince(2212) && turbulence_->type() == "realizableKE"))
             detail::refuseOversetTurbulence("overInterDyMFoam", turbulence_->type());
         if (turbulence_->type() != "Stokes") {
             // The stencil exists before turbulence->validate() (which
@@ -1773,7 +1773,7 @@ fv::surfaceScalarField InterSolver::pRghFaceForce() const {
         }
     }
     // v2412 overset: sigma*K is a field result, interpolated at the acceptors.
-    if (overset_ && io::v2412Dialect() && !overset_->solving()) overset_->interpolate(sigmaK.internal().data());
+    if (overset_ && io::esiSince(2212) && !overset_->solving()) overset_->interpolateResult(sigmaK.internal().data());
     const auto sigmaKf = fv::fvc::interpolate(sigmaK);
     const std::string aName = alpha1_->name();
     const auto snA =

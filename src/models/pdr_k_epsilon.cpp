@@ -57,6 +57,7 @@ void PDRkEpsilon::correct(bool finalIter) {
         parallel_for(nc, VELA_LAMBDA(label c) { g[c] = (rho[c] * ni[c]) * devTwoSymmDdot(gu[c]); });
     }
     epsilonWallFunction(G);
+    detail::evaluateCoupledAfterWallUpdate(epsilon_);
     const Array<scalar> GR = pdr_.Gk();
 
     const scalar* dU = divU.internal().data();

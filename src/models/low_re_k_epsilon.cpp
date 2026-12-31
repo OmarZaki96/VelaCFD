@@ -220,6 +220,7 @@ void LowReKEpsilon::correct(bool finalIter) {
             });
     }
     epsilonWallFunction(G);
+    detail::evaluateCoupledAfterWallUpdate(epsilon_);
 
     // OpenFOAM 13/14 LamBremhorstKE: nut takes the fMu of the start of the
     // step (after the epsilon wall update).

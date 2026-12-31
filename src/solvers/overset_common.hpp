@@ -46,7 +46,7 @@ void assignHbyAThroughU(const fv::volVectorField& U, fv::volVectorField& HbyA);
 // Control: VELA_V2412_VALIDATE_INTERPOLATES=1.
 template <class Validate>
 void validateOnUnbuiltStencil(fv::FvContext& ctx, const std::shared_ptr<fv::Overset>& ov, Validate&& validate) {
-    const bool skip = io::v2412Dialect() && ov && std::getenv("VELA_V2412_VALIDATE_INTERPOLATES") == nullptr;
+    const bool skip = io::esiSince(2212) && ov && std::getenv("VELA_V2412_VALIDATE_INTERPOLATES") == nullptr;
     if (skip) ctx.setOverset(nullptr);
     validate();
     if (skip) ctx.setOverset(ov);

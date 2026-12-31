@@ -95,8 +95,29 @@ std::vector<Zone> readZones(const std::string& path, const char* labelsKey) {
             z.labels = toLabels(raw, lx);
         }
         if (d.found("flipMap") && !emptyList(d, "flipMap")) {
-            std::vector<std::int64_t> flips = d.get<std::vector<std::int64_t>>("flipMap");
-            z.flipMap.assign(flips.begin(), flips.end());
+            // OpenFOAM 14 writes a List<bool> as words (false/true);
+            // earlier versions as 0/1.
+            const TokenList& ft = d.lookupStream("flipMap");
+            const bool words = std::any_of(ft.begin(), ft.end(), [](const Token& t) { return t.isWord(); });
+            if (words) {
+                for (const Token& t : ft) {
+                    if (t.isWord()) {
+                        if (t.text.compare(0, 5, "List<") == 0) continue;
+                        bool b = false;
+                        if (!parseSwitch(t.text, b))
+                            throw std::runtime_error("faceZones: " + name + "/flipMap: expected a bool, found '" +
+                                                     t.text + "'");
+                        z.flipMap.push_back(b);
+                    } else if (t.isLabel() && z.flipMap.empty() && !ft.empty() && &t == &ft[0]) {
+                        continue;  // the list size
+                    } else if (t.isLabel()) {
+                        z.flipMap.push_back(t.labelValue != 0);
+                    }
+                }
+            } else {
+                std::vector<std::int64_t> flips = d.get<std::vector<std::int64_t>>("flipMap");
+                z.flipMap.assign(flips.begin(), flips.end());
+            }
         }
         // OpenFOAM 13 writes no `type`, and no flipMap for a face zone
         // without orientation.

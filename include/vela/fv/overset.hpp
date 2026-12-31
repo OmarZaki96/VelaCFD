@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "vela/core/memory.hpp"
+#include "vela/io/case.hpp"
 #include "vela/linalg/ldu_addressing.hpp"
 #include "vela/mesh/overset.hpp"
 #include "vela/mesh/poly_mesh.hpp"
@@ -88,6 +89,17 @@ public:
     // In-place interpolation of the interpolated cells (T: scalar, Vec3, Tensor).
     template <class T>
     void interpolate(T* psi) const;
+    // A field result's acceptor pass. From ESI v2312 every field function
+    // and operator evaluates its result's coupled patches
+    // (GeometricField::correctLocalBoundaryConditions, localConsistency),
+    // and an overset patch then interpolates the result at the acceptors.
+    // v2212-v2306 (the same overset solvers otherwise) leave the result as
+    // computed. Only ESI v2212-v2306 cases skip the pass, so v1912-rule
+    // and Foundation paths calling this keep their interpolation.
+    template <class T>
+    void interpolateResult(T* psi) const {
+        if (io::esiSince(2312) || !io::esiSince(2212)) interpolate(psi);
+    }
 
     // While a field is solved for, its boundary evaluation does not
     // interpolate (OpenFOAM: the mesh's extended addressing is active).

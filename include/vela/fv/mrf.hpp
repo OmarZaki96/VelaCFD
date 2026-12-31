@@ -32,6 +32,9 @@ public:
     bool empty() const { return zones_.empty(); }
     // True if a zone has rotating-wall boundary faces.
     bool hasRotatingWalls() const;
+    // The FvMesh's patch starts moved (a non-conformal couple stitched
+    // again): renumbers the zones' boundary faces.
+    void patchStartsChanged();
 
     // Rotating-wall velocity on the zone's moving boundary faces.
     void correctBoundaryVelocity(volVectorField& U);

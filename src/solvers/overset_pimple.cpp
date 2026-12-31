@@ -285,7 +285,7 @@ std::shared_ptr<fv::Overset> createCaseOverset(const io::Case& c, fv::FvContext&
         io::bannerVersion(c.dir() + "/system/controlDict") >= 2412) {
         io::setV2412Dialect(true);
     }
-    settings.porousDonors = io::v2412Dialect();
+    settings.porousDonors = io::esiSince(2212);
     const io::FieldData z = c.readField("zoneID", startTime);
     const std::vector<double> zv = z.internalValues(static_cast<std::size_t>(ctx.nCells()));
     std::vector<label> zoneID(zv.size());
@@ -487,7 +487,7 @@ OversetPimpleSolver::OversetPimpleSolver(const std::string& caseDir, std::ostrea
         overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
         detail::validateOnUnbuiltStencil(*ctx_, overset_, [&] { turbulence_->validate(); });
     }
-    if (io::v2412Dialect()) {
+    if (io::esiSince(2212)) {
         // v2412 creates cellMask and interpolatedCells from the initial
         // stencil, so the Courant number before the first step already has
         // its mask (see updateOverset). The maximum matches v2412; the
@@ -534,7 +534,7 @@ Array<scalar> OversetPimpleSolver::faceMask(const Array<scalar>& cellMask) const
     faceMaskKernel(v, cellMask.data(), fm.data());
     // v2412: localMin across the overset patches gives 0 there (the
     // absolute flux through them is zero).
-    if (io::v2412Dialect()) {
+    if (io::esiSince(2212)) {
         // On the device (InterSolver::faceMask's form).
         scalar* f = fm.data();
         const label ni = v.m.nInternalFaces;
@@ -567,7 +567,7 @@ void OversetPimpleSolver::updateOverset() {
     // (not their boundaries), U a second time, U_0 and p once.
     // Decomposed (v2412): U's and p's processor values stay as they are
     // now until their next evaluation.
-    if (io::v2412Dialect() && parallel::active() && !freshProcessorValues()) {
+    if (io::esiSince(2212) && parallel::active() && !freshProcessorValues()) {
         U_->holdProcessorGhostsUntilEvaluated();
         p_->holdProcessorGhostsUntilEvaluated();
     }
@@ -576,7 +576,7 @@ void OversetPimpleSolver::updateOverset() {
     // v2412: the other registered vector fields too: U's old-old level and
     // Crank-Nicolson's ddt0(U). ddt0(U) appears at the first momentum
     // equation (a restart reads it only then), so not in the first step.
-    if (io::v2412Dialect()) {
+    if (io::esiSince(2212)) {
         if (U_->oldOldTimeRef().size() >= nc) overset_->interpolate(U_->oldOldTimeRef().data());
         auto& cn = U_->crankNicolsonState();
         if (!oldMaskIsNew_ && cn.steps > 0 && cn.ddt0.size() >= nc) overset_->interpolate(cn.ddt0.data());
@@ -584,7 +584,7 @@ void OversetPimpleSolver::updateOverset() {
     // v2412, first step of a run without a stored U_0: U has no old time
     // until the momentum equation asks for it, after this update, so U_0 is
     // the updated U (former holes keep their hole value).
-    if (io::v2412Dialect() && oldMaskIsNew_ && !case_.hasField(U_->name() + "_0", startTimeName_)) {
+    if (io::esiSince(2212) && oldMaskIsNew_ && !case_.hasField(U_->name() + "_0", startTimeName_)) {
         U_->oldTimeRef() = U_->internal().clone();
     }
     overset_->interpolate(p_->internal().data());
@@ -603,7 +603,7 @@ void OversetPimpleSolver::updateOverset() {
     const Array<scalar> fmo = faceMask(cellMaskOld_);
     const Array<scalar> fm = faceMask(cellMask_);
     courantMask_ = fm.clone();
-    if (io::v2412Dialect()) courantMask_ = courantMaskV2412(cellMask_, interpolatedCells_);
+    if (io::esiSince(2212)) courantMask_ = courantMaskV2412(cellMask_, interpolatedCells_);
     courantStencilLive_ = true;
     const auto Ui = fv::fvc::interpolate(*U_);
     blendUfKernel(v, fmo.data(), fm.data(), Ui.values().data(), Uf_.data(), phi_->values().data());
@@ -633,7 +633,7 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
     // v2412 decomposed: the processor values of rAU and HbyA are those of
     // 1/A and (1/A) H, from before the passes over their acceptors (see
     // freshProcessorValues).
-    const bool pinProcessor = io::v2412Dialect() && parallel::active() && !freshProcessorValues();
+    const bool pinProcessor = io::esiSince(2312) && parallel::active() && !freshProcessorValues();
     Array<scalar> rAUPre(pinProcessor ? ctx.nCellsWithGhosts() : 0);
     // rAU keeps them for the whole corrector.
     const GhostPinGuard rAUPin{ctx, pinProcessor ? rAU.internal().data() : nullptr};
@@ -649,11 +649,11 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
             linalg::copy(rAUPre.span(), rAU.internal().cspan());
             pinProcessorGhosts(ctx, rAUPre.data(), rAU.internal().data());
         }
-        if (io::v2412Dialect()) overset_->interpolate(rAU.internal().data());
+        if (io::esiSince(2312)) overset_->interpolate(rAU.internal().data());
         rAU.evaluateBoundaries();
         // v1912 mesh.interpolate(rAU): interpolate, then correctBoundaryConditions
         // (which interpolates again, rAU having overset patches).
-        if (!io::v2412Dialect()) {
+        if (!io::esiSince(2212)) {
             overset_->interpolate(rAU.internal().data());
             rAU.correctBoundaryConditions();
         }
@@ -678,14 +678,14 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
             pinProcessorGhosts(ctx, pre.data(), HbyA.internal().data());
         }
         // v2412: HbyA is not suppressed, so the acceptors take donor values.
-        if (io::v2412Dialect()) overset_->interpolate(HbyA.internal().data());
+        if (io::esiSince(2312)) overset_->interpolate(HbyA.internal().data());
         const Vec3* ub = U.boundary().data();
         Vec3* hbb = HbyA.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
             // v2412: flux(HbyA) on an overset patch is the cell's
             // (interpolated) value (coupled, unit weights, zero neighbour).
-            if (io::v2412Dialect() && pf.type() == "overset") {
+            if (io::esiSince(2212) && pf.type() == "overset") {
                 patchInternalKernel(v, pf.start(), pf.size(), HbyA.internal().data(), hbb);
                 continue;
             }
@@ -706,7 +706,7 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
         lastHbyA_->boundary().assign(HbyA.boundary().toHost());
     }
     // v2412's overPimpleDyMFoam has no ddtCorr term.
-    if (ddtCorr && !io::v2412Dialect()) {
+    if (ddtCorr && !io::esiSince(2212)) {
         const fv::DdtScheme ddtU = schemes_.ddt("ddt(" + U.name() + ")");
         if (ddtU.kind != fv::DdtScheme::Kind::Euler) {
             io::refuse("overset", "overPimpleDyMFoam: ddtCorr is implemented for ddt(U) Euler only");
@@ -729,7 +729,7 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
     }
 
     // v2412's overPimpleDyMFoam pEqn has no adjustPhi.
-    if (p.needReference() && !io::v2412Dialect()) {
+    if (p.needReference() && !io::esiSince(2212)) {
         makeRelative(phiHbyA);
         adjustPhi(phiHbyA);
         makeRelative(phiHbyA, -1);
@@ -758,7 +758,7 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
         if (finalNonOrth) {
             const auto fl = pEqn.flux();
             phiMinusKernel(nf, phiHbyA.values().data(), fl.values().data(), phi_->values().data());
-            if (io::v2412Dialect()) pFlux = fl.values().clone();
+            if (io::esiSince(2212)) pFlux = fl.values().clone();
         }
     }
 
@@ -798,7 +798,7 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
     {
         // v1912: grad(p); v2412: reconstruct(pEqn.flux()/rAUf), rAUf the
         // linear interpolate of rAU.
-        auto gp = io::v2412Dialect() ? reconstructPressureFlux(rAU, pFlux) : fv::fvc::grad(p, gradS);
+        auto gp = io::esiSince(2212) ? reconstructPressureFlux(rAU, pFlux) : fv::fvc::grad(p, gradS);
         // v2412 evaluates the coupled (overset) patches of every field
         // operation's result (GeometricField correctLocalBoundaryConditions),
         // so each intermediate is interpolated at the acceptors: an acceptor
@@ -809,7 +809,7 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
         correctUKernel(v, cellMask_.data(), HbyA.internal().data(), rAU.internal().data(), gp.internal().data(),
                        U.internal().data(), HbyA.boundary().data(), rAU.boundary().data(), gp.boundary().data(),
                        rhs.data());
-        if (io::v2412Dialect()) {
+        if (io::esiSince(2312)) {
             // cellMask*(HbyA - rAU*g): one pass per operation.
             Array<Vec3> z(nc);
             Vec3* zp = z.data();
@@ -844,7 +844,7 @@ void OversetPimpleSolver::courantNumber(scalar& meanCo, scalar& maxCo) const {
     const fv::FvView v = ctx_->view();
     const label nc = ctx_->nCells();
     const scalar* phi = phi_->values().data();
-    const scalar* fm = masksSet_ || (io::v2412Dialect() && courantMask_.size() > 0) ? courantMask_.data() : nullptr;
+    const scalar* fm = masksSet_ || (io::esiSince(2212) && courantMask_.size() > 0) ? courantMask_.data() : nullptr;
     Array<scalar> sumPhi(nc);
     courantSumKernel(v, phi, fm, sumPhi.data());
     if (courantStencilLive_) overset_->interpolate(sumPhi.data());
@@ -1051,7 +1051,7 @@ void OversetSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
     // v2412 decomposed: the processor values of rAU and HbyA are computed
     // patch by patch from those of 1/A and H (as in overPimpleDyMFoam),
     // so they miss the later passes over the interpolated cells.
-    const bool pinProcessor = io::v2412Dialect() && parallel::active() && !freshProcessorValues();
+    const bool pinProcessor = io::esiSince(2312) && parallel::active() && !freshProcessorValues();
     Array<scalar> rAUPre(pinProcessor ? ctx.nCellsWithGhosts() : 0);
     const GhostPinGuard rAUPin{ctx, pinProcessor ? rAU.internal().data() : nullptr};
     {
@@ -1063,7 +1063,7 @@ void OversetSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
             pinProcessorGhosts(ctx, rAUPre.data(), rAU.internal().data());
         }
         // v2412: rAU itself takes donor values in the interpolated cells.
-        if (io::v2412Dialect()) overset_->interpolate(rAU.internal().data());
+        if (io::esiSince(2312)) overset_->interpolate(rAU.internal().data());
         rAU.evaluateBoundaries();
     }
     fv::surfaceScalarField rAUf(ctx, "rAUf");
@@ -1083,7 +1083,7 @@ void OversetSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
         maskedHbyAKernel(v, cellMask_.data(), rAU.internal().data(), rAU.boundary().data(), H.data(),
                          HbyA.internal().data(), HbyA.boundary().data());
         // v2412: HbyA is interpolated too (as in its overPimpleDyMFoam).
-        if (io::v2412Dialect()) overset_->interpolate(HbyA.internal().data());
+        if (io::esiSince(2312)) overset_->interpolate(HbyA.internal().data());
         const Vec3* ub = U.boundary().data();
         Vec3* hbb = HbyA.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {

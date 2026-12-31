@@ -1345,6 +1345,7 @@ void IncompressibleSolver::remapStitchedFaceFields(const NonConformalStitchLayou
     for (Array<scalar>* a : {&phi_->values(), &phiOld_, &phiOldOld_})
         if (a->size() == nf) remapNonConformalFlux(before, final, *a);
     remapSolverStitchedFaceFields(before, final);
+    mrf_->patchStartsChanged();
 }
 
 // What the moving non-conformal couples have been validated with
@@ -1363,7 +1364,8 @@ void IncompressibleSolver::checkMovingNonConformalCouples() const {
     }
     if (schemes_.ddt("ddt(" + U_->name() + ")").kind != fv::DdtScheme::Kind::Euler)
         refuse("a ddt(U) scheme other than Euler");
-    if (!mrf_->empty()) refuse("MRF");
+    // (MRF zones on the couple are refused where the zone's faces are
+    // built; zones away from it are supported in every module.)
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const Patch& p = patches[i];
         if (p.type != "nonConformalCyclic" || !p.coupling.stitchMoving) continue;

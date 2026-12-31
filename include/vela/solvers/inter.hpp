@@ -139,7 +139,7 @@ public:
     // at the interpolated cells); none elsewhere.
     bool acceptorPasses() const { return v24_ && overset_ && !overset_->solving(); }
     void acceptorPass(scalar* x) const {
-        if (acceptorPasses()) overset_->interpolate(x);
+        if (acceptorPasses()) overset_->interpolateResult(x);
     }
     // Overset members (inter_overset.cpp). setupOverset: the stencil
     // interpolation and the masks (all 1 until the first update).

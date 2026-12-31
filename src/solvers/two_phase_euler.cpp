@@ -1883,7 +1883,9 @@ void TwoPhaseEulerSolver::ensureWallDistance() {
     PhaseServices svc(*this, 0);
     models::ModelContext mc{*phases_[0].U, *phases_[0].alphaRhoPhi, scalar(0), schemes_, svc,
                             case_,         startTimeName_,          *polyMesh_};
-    const models::WallDistance w = models::caseWallDistance(mc, "wallLubrication", true);
+    // (On a moving mesh: from the mesh at the current points, as the phases'
+    // turbulence models do.)
+    const models::WallDistance w = models::caseWallDistance(mc, "wallLubrication", true, nullptr, movedMesh_.get());
     yWall_ = std::make_unique<fv::volScalarField>(calculated(ctx, "yWall"));
     nWall_ = std::make_unique<fv::volVectorField>(calculatedV(ctx, "nWall"));
     yWall_->setInternal(w.cells);

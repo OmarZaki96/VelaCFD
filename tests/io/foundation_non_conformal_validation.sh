@@ -629,6 +629,50 @@ EOF
     sed 's/object p;/object T;/; s/dimensions \[1 -1 -2 0 0 0 0\];/dimensions [0 0 0 1 0 0 0];/; s/internalField uniform 1e5;/internalField uniform 300;/; s/rotor { type zeroGradient; }/rotor { type fixedValue; value uniform 310; }/' "$c/0/p" > "$c/0/T"
 }
 
+# A cellZone "outer" of the stator-side cells away from the couple: every
+# cell with no face point inside 0.8 of the outer radius (64 of 224 cells).
+addOuterZone() {  # polyMesh dir
+    python3 - "$1" <<'PY'
+import math, re, sys
+d = sys.argv[1]
+def body(name):
+    s = open(d + "/" + name).read()
+    s = s[s.index("}", s.index("FoamFile")) + 1:]
+    m = re.search(r"(\d+)\s*\(", s)
+    return int(m.group(1)), s[m.end():]
+n, t = body("points")
+pts = [tuple(map(float, x.split())) for x in re.findall(r"\(([^()]*)\)", t)[:n]]
+R = 0.8 * max(math.hypot(p[0], p[1]) for p in pts)
+n, t = body("faces")
+faces = [list(map(int, x.split())) for x in re.findall(r"\d+\(([^()]*)\)", t)[:n]]
+own = list(map(int, body("owner")[1].split(")")[0].split()))
+nei = list(map(int, body("neighbour")[1].split(")")[0].split()))
+inside = [False] * (max(own) + 1)
+for f, fp in enumerate(faces):
+    near = any(math.hypot(pts[q][0], pts[q][1]) <= R for q in fp)
+    for c in [own[f]] + ([nei[f]] if f < len(nei) else []):
+        inside[c] = inside[c] or near
+outer = [c for c in range(len(inside)) if not inside[c]]
+s = open(d + "/cellZones").read()
+k = s.rindex(")")
+s = s[:k] + "outer\n{\n    type cellZone;\ncellLabels List<label> %d\n(\n%s\n)\n;\n}\n" % (len(outer), "\n".join(map(str, outer))) + s[k:]
+m = re.search(r"\n(\d+)\n\(\n", s)
+s = s[:m.start()] + "\n%d\n(\n" % (int(m.group(1)) + 1) + s[m.end():]
+open(d + "/cellZones", "w").write(s)
+PY
+}
+
+# The fluid case with an MRF zone on the static stator side (away from the
+# couple; OpenFOAM 13 needs MRFnoSlip on the walls inside the zone).
+fluidMrfCase() {  # dir rpm
+    local c=$1
+    fluidCase "$c" 1
+    sed -i 's/stator { type noSlip; }/stator { type MRFnoSlip; value uniform (0 0 0); }/' "$c/0/U"
+    { header dictionary MRFProperties
+      echo "MRF { cellZone outer; origin (0 0 0); axis (0 0 1); omega $2 [rpm]; }"
+    } > "$c/constant/MRFProperties"
+}
+
 # The rotor case with incompressibleVoF: water below y = -0.2, air above,
 # the interface crossing the rotating couple (MULES sub-cycles set by the
 # interface Courant number of the step's start, with the
@@ -892,6 +936,49 @@ s = s.replace("nOuterCorrectors 2;", "nOuterCorrectors 1;")
 open(p, "w").write(s)
 PY
 }
+# The sliding kEpsilon and kOmegaSST cases on 3 processors, the couple
+# split between them: OpenFOAM 13's own decomposed runs (its processor
+# patches, those of the couple included, keep stale values and their own
+# diffusivity forms, so they differ from the serial runs by about 1e-2).
+# MAKE_REFERENCE_TURBPAR=1 with OpenFOAM 13 sourced rewrites them.
+if [ "${MAKE_REFERENCE_TURBPAR:-}" = 1 ]; then
+    rm -rf "${REF:?}/slideParallel" "${REF:?}/sstParallel"; mkdir -p "$REF/slideParallel" "$REF/sstParallel"
+    slideCase "$WORK/refslidepar" 0.25
+    sstCase "$WORK/refsstpar" 0.25
+    for c in refslidepar refsstpar; do
+        decomposeDict "$WORK/$c" 3 "(3 1 1)"
+        (cd "$WORK/$c" && blockMesh > log.blockMesh 2>&1 &&
+            createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+            mpirun -np 3 foamRun -parallel > log.foamRun 2>&1 && reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+            { echo "OpenFOAM failed for $c"; exit 1; }
+    done
+    # OpenFOAM 13's split restart from its own files halfway (the couple's
+    # processor patches restart from their written, held values).
+    rm -rf "${REF:?}/slideParallelRestart"; mkdir -p "$REF/slideParallelRestart"
+    slideCase "$WORK/refslideparrst" 0.25
+    sed -i 's/writeInterval [^;]*;/writeInterval 5;/' "$WORK/refslideparrst/system/controlDict"
+    decomposeDict "$WORK/refslideparrst" 3 "(3 1 1)"
+    (cd "$WORK/refslideparrst" && blockMesh > log.blockMesh 2>&1 &&
+        createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+        mpirun -np 3 foamRun -parallel > log.foamRun 2>&1 && rm -rf processor*/"$FANEND" &&
+        sed -i 's/startFrom [^;]*;/startFrom latestTime;/' system/controlDict &&
+        mpirun -np 3 foamRun -parallel > log.foamRun2 2>&1 && reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+        { echo "OpenFOAM failed for refslideparrst"; exit 1; }
+    for f in $SLIDEFIELDS; do gzip -9 -n -c "$WORK/refslideparrst/$FANEND/$f" > "$REF/slideParallelRestart/$f.gz"; done
+    for f in $SLIDEFIELDS; do gzip -9 -n -c "$WORK/refslidepar/$FANEND/$f" > "$REF/slideParallel/$f.gz"; done
+    for f in $SSTFIELDS; do gzip -9 -n -c "$WORK/refsstpar/$FANEND/$f" > "$REF/sstParallel/$f.gz"; done
+    echo "decomposed turbulence references written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
+if [ "${MAKE_REFERENCE_FLUIDMRF:-}" = 1 ]; then
+    rm -rf "${REF:?}/fluidMrf"; mkdir -p "$REF/fluidMrf"
+    fluidMrfCase "$WORK/reffluidmrf" -20
+    (cd "$WORK/reffluidmrf" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 &&
+        addOuterZone constant/polyMesh && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for reffluidmrf"; exit 1; }
+    for f in $FLUIDFIELDS; do gzip -9 -n -c "$WORK/reffluidmrf/$ROTEND/$f" > "$REF/fluidMrf/$f.gz"; done
+    echo "fluid MRF reference written to $REF/fluidMrf ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
 if [ "${MAKE_REFERENCE_RELTOL:-}" = 1 ]; then
     rm -rf "${REF:?}/rotorRelTol"; mkdir -p "$REF/rotorRelTol"
     rotorRelTol "$WORK/refrotorreltol"
@@ -1012,6 +1099,15 @@ for f in $SLIDEFIELDS; do gunzip -c "$REF/slide/$f.gz" > "$rl/$f"; done
 rt="$WORK/reference/sst/$FANEND"
 mkdir -p "$rt"
 for f in $SSTFIELDS; do gunzip -c "$REF/sst/$f.gz" > "$rt/$f"; done
+rlp="$WORK/reference/slideParallel/$FANEND"
+mkdir -p "$rlp"
+for f in $SLIDEFIELDS; do gunzip -c "$REF/slideParallel/$f.gz" > "$rlp/$f"; done
+rlr="$WORK/reference/slideParallelRestart/$FANEND"
+mkdir -p "$rlr"
+for f in $SLIDEFIELDS; do gunzip -c "$REF/slideParallelRestart/$f.gz" > "$rlr/$f"; done
+rtp="$WORK/reference/sstParallel/$FANEND"
+mkdir -p "$rtp"
+for f in $SSTFIELDS; do gunzip -c "$REF/sstParallel/$f.gz" > "$rtp/$f"; done
 rc="$WORK/reference/fluid/$ROTEND"
 mkdir -p "$rc"
 for f in $FLUIDFIELDS; do gunzip -c "$REF/fluid/$f.gz" > "$rc/$f"; done
@@ -1030,6 +1126,7 @@ done
 runVela() {  # dir [sector]
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed for $1"; exit 1; }
     if [ "${2:-}" = sector ]; then addSectorPatches "$1"; else addCouplePatches "$1"; fi
+    if [ -f "$1/constant/MRFProperties" ]; then addOuterZone "$1/constant/polyMesh"; fi
     if [ -f "$1/system/setFieldsDict" ]; then
         (cd "$1" && env -u FOAM_ETC -u WM_PROJECT_DIR "$BUILD/vela" setFields > log.setFields 2>&1) ||
             { echo "vela setFields failed for $1"; tail -20 "$1/log.setFields"; exit 1; }
@@ -1272,6 +1369,29 @@ else
     echo "PASS must-fail control (fluid omega 1 -> 1.001)"
 fi
 
+# MRF in the fluid module on a moving couple: OpenFOAM 13 and 14 agree to
+# 1.2e-11 in U there; VelaCFD is 1.5e-11 from each.
+rcm="$WORK/reference/fluidMrf/$ROTEND"
+mkdir -p "$rcm"
+for f in $FLUIDFIELDS; do gunzip -c "$REF/fluidMrf/$f.gz" > "$rcm/$f"; done
+fluidMrfCase "$WORK/fluidmrf" -20
+runVela "$WORK/fluidmrf"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/fluidmrf/$ROTEND" "$rcm" "$ROTTOL" $FLUIDFIELDS; then
+    echo "PASS fluid with an MRF zone on a rotating non-conformal couple"
+else
+    echo "FAIL fluid with an MRF zone on a rotating non-conformal couple"; fail=1
+fi
+fluidMrfCase "$WORK/fluidmrfcontrol" -20.02
+runVela "$WORK/fluidmrfcontrol"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/fluidmrfcontrol/$ROTEND" "$rcm" "$ROTTOL" $FLUIDFIELDS > "$WORK/fluidmrfcontrol/compare.log" 2>&1; then
+    cat "$WORK/fluidmrfcontrol/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the MRF zone"; fail=1
+else
+    echo "PASS must-fail control (MRF -20 -> -20.02 rpm)"
+fi
+
 vofCase "$WORK/vof" 2
 runVela "$WORK/vof"
 # shellcheck disable=SC2086
@@ -1335,6 +1455,7 @@ runVelaParallel() {  # dir nProcs "(nx ny nz)" [unaddressed]
         > "$1/system/createNonConformalCouplesDict"
     (cd "$1" && "$BUILD/vela" createNonConformalCouples -overwrite > log.createNonConformalCouples 2>&1) ||
         { echo "vela createNonConformalCouples failed for $1"; exit 1; }
+    if [ -f "$1/constant/MRFProperties" ]; then addOuterZone "$1/constant/polyMesh"; fi
     decomposeDict "$1" "$2" "$3"
     (cd "$1" && env -u FOAM_ETC -u WM_PROJECT_DIR "$BUILD/vela" decomposePar > log.decomposePar 2>&1) ||
         { echo "vela decomposePar failed for $1"; exit 1; }
@@ -1361,6 +1482,76 @@ if command -v mpirun > /dev/null; then
         echo "PASS non-conformal couple on 2 processors"
     else
         echo "FAIL non-conformal couple on 2 processors"; fail=1
+    fi
+    # MRF away from the couple, the zone split over 3 processors, against
+    # OpenFOAM 13's serial run.
+    fluidMrfCase "$WORK/fluidmrfparallel" -20
+    runVelaParallel "$WORK/fluidmrfparallel" 3 "(3 1 1)"
+    # shellcheck disable=SC2086
+    if python3 "$FIELDS" "$WORK/fluidmrfparallel/$ROTEND" "$rcm" "$ROTTOL" $FLUIDFIELDS; then
+        echo "PASS fluid with an MRF zone on 3 processors"
+    else
+        echo "FAIL fluid with an MRF zone on 3 processors"; fail=1
+    fi
+    # Turbulence with walls on a sliding couple split over 3 processors,
+    # against OpenFOAM 13's decomposed runs: the couple's faces across
+    # processors carry the processor rules (values held until evaluated,
+    # kOmegaSST's processor diffusivities) and the near-wall distance
+    # correction takes wall faces from the other processors.
+    slideCase "$WORK/slideparallel" 0.25
+    runVelaParallel "$WORK/slideparallel" 3 "(3 1 1)"
+    # shellcheck disable=SC2086
+    if python3 "$FIELDS" "$WORK/slideparallel/$FANEND" "$rlp" "$TOL" $SLIDEFIELDS; then
+        echo "PASS kEpsilon with walls on a sliding non-conformal couple on 3 processors"
+    else
+        echo "FAIL kEpsilon with walls on a sliding non-conformal couple on 3 processors"; fail=1
+    fi
+    # Restarted halfway from its own files: the couple's processor patches
+    # are written with their held values, which the restart holds again
+    # (as OpenFOAM 13 does).
+    slideCase "$WORK/slideparallelrst" 0.25
+    sed -i 's/writeInterval [^;]*;/writeInterval 5;/' "$WORK/slideparallelrst/system/controlDict"
+    runVelaParallel "$WORK/slideparallelrst" 3 "(3 1 1)"
+    rm -rf "$WORK"/slideparallelrst/processor*/"$FANEND" "${WORK:?}/slideparallelrst/$FANEND"
+    sed -i 's/startFrom [^;]*;/startFrom latestTime;/' "$WORK/slideparallelrst/system/controlDict"
+    (cd "$WORK/slideparallelrst" && env -u FOAM_ETC -u WM_PROJECT_DIR OMP_NUM_THREADS=1 $MPIRUN -np 3 "$BUILD/vela" -parallel -strict \
+        > log.vela2 2>&1 < /dev/null && env -u FOAM_ETC -u WM_PROJECT_DIR "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar2 2>&1) ||
+        { echo "restarted decomposed vela run failed"; tail -20 "$WORK/slideparallelrst/log.vela2"; exit 1; }
+    # shellcheck disable=SC2086
+    if python3 "$FIELDS" "$WORK/slideparallelrst/$FANEND" "$rlr" "$TOL" $SLIDEFIELDS; then
+        echo "PASS kEpsilon on a sliding non-conformal couple on 3 processors, restarted halfway"
+    else
+        echo "FAIL kEpsilon on a sliding non-conformal couple on 3 processors, restarted halfway"; fail=1
+    fi
+    sstCase "$WORK/sstparallel" 0.25
+    runVelaParallel "$WORK/sstparallel" 3 "(3 1 1)"
+    # shellcheck disable=SC2086
+    if python3 "$FIELDS" "$WORK/sstparallel/$FANEND" "$rtp" "$TOL" $SSTFIELDS; then
+        echo "PASS kOmegaSST with walls on a sliding non-conformal couple on 3 processors"
+    else
+        echo "FAIL kOmegaSST with walls on a sliding non-conformal couple on 3 processors"; fail=1
+    fi
+    # Must-fail controls: the couple's processor faces without the
+    # processor rules; the wall distance without other processors' walls.
+    slideCase "$WORK/slideparallelcontrol" 0.25
+    (export VELA_NCC_PROCESSOR_FORMS=0; runVelaParallel "$WORK/slideparallelcontrol" 3 "(3 1 1)")
+    # shellcheck disable=SC2086
+    if python3 "$FIELDS" "$WORK/slideparallelcontrol/$FANEND" "$rlp" "$TOL" $SLIDEFIELDS \
+        > "$WORK/slideparallelcontrol/compare.log" 2>&1; then
+        cat "$WORK/slideparallelcontrol/compare.log"
+        echo "must-fail control PASSED: the comparison cannot see the couple's processor rules"; fail=1
+    else
+        echo "PASS must-fail control (VELA_NCC_PROCESSOR_FORMS=0)"
+    fi
+    sstCase "$WORK/sstparallelcontrol" 0.25
+    (export VELA_WALLDIST_PROCESSOR_WALLS=0; runVelaParallel "$WORK/sstparallelcontrol" 3 "(3 1 1)")
+    # shellcheck disable=SC2086
+    if python3 "$FIELDS" "$WORK/sstparallelcontrol/$FANEND" "$rtp" "$TOL" $SSTFIELDS \
+        > "$WORK/sstparallelcontrol/compare.log" 2>&1; then
+        cat "$WORK/sstparallelcontrol/compare.log"
+        echo "must-fail control PASSED: the comparison cannot see other processors' walls"; fail=1
+    else
+        echo "PASS must-fail control (VELA_WALLDIST_PROCESSOR_WALLS=0)"
     fi
     rotorCase "$WORK/rotorparallel" 1
     runVelaParallel "$WORK/rotorparallel" 3 "(3 1 1)"

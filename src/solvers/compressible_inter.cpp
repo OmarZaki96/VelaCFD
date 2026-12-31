@@ -759,11 +759,11 @@ void CompressibleInterSolver::updateRho() {
         Array<scalar> t(nc);
         scalar* tp = t.data();
         parallel_for(nc, VELA_LAMBDA(label i) { tp[i] = a2[i] * r2i[i]; });
-        overset_->interpolate(tp);
+        overset_->interpolateResult(tp);
         parallel_for(nc, VELA_LAMBDA(label i) { ri[i] = a1[i] * r1i[i]; });
-        overset_->interpolate(ri);
+        overset_->interpolateResult(ri);
         parallel_for(nc, VELA_LAMBDA(label i) { ri[i] = ri[i] + tp[i]; });
-        overset_->interpolate(ri);
+        overset_->interpolateResult(ri);
     } else {
         parallel_for(nc, VELA_LAMBDA(label i) { ri[i] = a1[i] * r1i[i] + a2[i] * r2i[i]; });
     }
@@ -823,9 +823,9 @@ void CompressibleInterSolver::updateKineticEnergy() {
     if (acceptorPasses()) {
         // magSqr(U) and 0.5*that: one pass each.
         parallel_for(nc, VELA_LAMBDA(label i) { ki[i] = dot(ui[i], ui[i]); });
-        overset_->interpolate(ki);
+        overset_->interpolateResult(ki);
         parallel_for(nc, VELA_LAMBDA(label i) { ki[i] = scalar(0.5) * ki[i]; });
-        overset_->interpolate(ki);
+        overset_->interpolateResult(ki);
     } else {
         parallel_for(nc, VELA_LAMBDA(label i) { ki[i] = scalar(0.5) * dot(ui[i], ui[i]); });
     }
@@ -1520,16 +1520,16 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
                 if (acceptorPasses()) {
                     // M&p_rgh, the products and the difference: one pass each.
                     const fv::Overset& ov = *overset_;
-                    ov.interpolate(m1.data());
-                    ov.interpolate(m2.data());
+                    ov.interpolateResult(m1.data());
+                    ov.interpolateResult(m2.data());
                     Array<scalar> t(nc);
                     scalar* tp = t.data();
                     parallel_for(nc, VELA_LAMBDA(label c) { tp[c] = a2[c] * x1[c]; });
-                    ov.interpolate(tp);
+                    ov.interpolateResult(tp);
                     parallel_for(nc, VELA_LAMBDA(label c) { g[c] = a1[c] * x2[c]; });
-                    ov.interpolate(g);
+                    ov.interpolateResult(g);
                     parallel_for(nc, VELA_LAMBDA(label c) { g[c] = g[c] - tp[c]; });
-                    ov.interpolate(g);
+                    ov.interpolateResult(g);
                 } else {
                     parallel_for(nc, VELA_LAMBDA(label c) { g[c] = a1[c] * x2[c] - a2[c] * x1[c]; });
                 }
@@ -1676,9 +1676,9 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
         if (acceptorPasses()) {
             // (p_rgh - p_rgh_0) and psi*that: one pass each.
             parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = pi[c] - qi[c]; });
-            overset_->interpolate(oc);
+            overset_->interpolateResult(oc);
             parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = psc[c] * oc[c]; });
-            overset_->interpolate(oc);
+            overset_->interpolateResult(oc);
         } else {
             parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = psc[c] * (pi[c] - qi[c]); });
         }
@@ -1729,9 +1729,9 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
             Array<scalar> t(nc);
             scalar* tp = t.data();
             parallel_for(nc, VELA_LAMBDA(label c) { tp[c] = ri[c] * gi[c]; });
-            overset_->interpolate(tp);
+            overset_->interpolateResult(tp);
             parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = si[c] - tp[c]; });
-            overset_->interpolate(pi);
+            overset_->interpolateResult(pi);
             parallel_for(
                 nb, VELA_LAMBDA(label b) {
                     if (am[b] != 0) pb[b] = sb[b] - rb[b] * gb[b];
@@ -1762,13 +1762,13 @@ void CompressibleInterSolver::mixtureRhoGhV24(Array<scalar>& out) const {
     const scalar* r2 = thermo2_->rhoField()->internal().data();
     const scalar* gi = gh_->internal().data();
     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = a1[c] * r1[c]; });
-    ov.interpolate(o);
+    ov.interpolateResult(o);
     parallel_for(nc, VELA_LAMBDA(label c) { tp[c] = a2[c] * r2[c]; });
-    ov.interpolate(tp);
+    ov.interpolateResult(tp);
     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = o[c] + tp[c]; });
-    ov.interpolate(o);
+    ov.interpolateResult(o);
     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = o[c] * gi[c]; });
-    ov.interpolate(o);
+    ov.interpolateResult(o);
 }
 
 void CompressibleInterSolver::mixtureStaticPressureV24() {
@@ -1784,13 +1784,13 @@ void CompressibleInterSolver::mixtureStaticPressureV24() {
     mixtureRhoGhV24(rgh);
     const scalar* g = rgh.data();
     parallel_for(nc, VELA_LAMBDA(label c) { si[c] = pi[c] + g[c]; });
-    ov.interpolate(si);
+    ov.interpolateResult(si);
     parallel_for(nc, VELA_LAMBDA(label c) { si[c] = maxS(si[c], pMin); });
-    ov.interpolate(si);
+    ov.interpolateResult(si);
     mixtureRhoGhV24(rgh);
     const scalar* g2 = rgh.data();
     parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = si[c] - g2[c]; });
-    ov.interpolate(pi);
+    ov.interpolateResult(pi);
 }
 
 void CompressibleInterSolver::correctVelocityOverset(const fv::volVectorField& HbyA, const fv::volScalarField& rAU,
@@ -1809,11 +1809,11 @@ void CompressibleInterSolver::correctVelocityOverset(const fv::volVectorField& H
     Array<Vec3> z(nc);
     Vec3* zp = z.data();
     parallel_for(nc, VELA_LAMBDA(label c) { zp[c] = ra[c] * rc[c]; });
-    overset_->interpolate(zp);
+    overset_->interpolateResult(zp);
     parallel_for(nc, VELA_LAMBDA(label c) { zp[c] = hb[c] + zp[c]; });
-    overset_->interpolate(zp);
+    overset_->interpolateResult(zp);
     parallel_for(nc, VELA_LAMBDA(label c) { u[c] = cm[c] * zp[c]; });
-    overset_->interpolate(u);
+    overset_->interpolateResult(u);
 }
 
 PRghFluxes CompressibleInterSolver::oversetPRghFluxes(fv::fvVectorMatrix& UEqn) {
@@ -1833,7 +1833,7 @@ PRghFluxes CompressibleInterSolver::oversetPRghFluxes(fv::fvVectorMatrix& UEqn) 
         const scalar* pa = A.data();
         scalar* r = rAU.internal().data();
         parallel_for(nc, VELA_LAMBDA(label c) { r[c] = scalar(1) / pa[c]; });
-        if (passes) overset_->interpolate(r);
+        if (passes) overset_->interpolateResult(r);
         rAU.evaluateBoundaries();
     }
     out.rAUf = std::make_unique<fv::surfaceScalarField>(fv::fvc::interpolate(rAU));
@@ -1853,7 +1853,7 @@ PRghFluxes CompressibleInterSolver::oversetPRghFluxes(fv::fvVectorMatrix& UEqn) 
         parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = ri[c] * ph[c]; });
         const label ni = v.m.nInternalFaces;
         parallel_for(nf - ni, VELA_LAMBDA(label b) { hbb[b] = rb[b] * ph[v.m.owner[ni + b]]; });
-        if (passes) overset_->interpolate(hb);
+        if (passes) overset_->interpolateResult(hb);
         const Vec3* ub = U.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
