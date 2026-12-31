@@ -33,7 +33,8 @@
 # Also with kOmegaSST in the water (stored in ref-kOmegaSST, TURB=kOmegaSST
 # MAKE_REFERENCE=1): the phase's wall distance follows the moved mesh; and
 # with thermal phases (ref-heat, HEAT=1 MAKE_REFERENCE=1), and with lift and
-# wall lubrication (ref-forces, FORCES=1 MAKE_REFERENCE=1).
+# wall lubrication (ref-forces, FORCES=1 MAKE_REFERENCE=1), and with an MRF
+# zone away from the couple (ref-mrf, MRF=1 MAKE_REFERENCE=1).
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored mesh and
 # reference from $FOAM_TUTORIALS.
 # Usage: tests/multiphase/of13_euler_moving_mesh_validation.sh <build-dir> [work-dir]
@@ -60,6 +61,9 @@ TURB=${TURB:-laminar}
 HEAT=${HEAT:-0}
 # FORCES=1: lift and wall lubrication on the bubbles (the reference in ref-forces).
 FORCES=${FORCES:-0}
+# MRF=1: an MRF zone (-20 rpm) on the cells beyond r = 0.08, away from the
+# couple, with MRFnoSlip on the stator (the reference in ref-mrf).
+MRF=${MRF:-0}
 TURBFIELDS="k.water omega.water nut.water"
 [ "${MAKE_REFERENCE:-}" = 1 ] || [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
@@ -88,6 +92,11 @@ writeCompression off; timeFormat general; timePrecision 6; adjustTimeStep no;
 runTimeModifiable no;
 EOF
     } > "$c/system/controlDict"
+    if [ "$MRF" = 1 ]; then
+        { header dictionary MRFProperties
+          echo "MRF { cellZone outer; origin (0 0 0); axis (0 0 1); omega -20 [rpm]; }"
+        } > "$c/constant/MRFProperties"
+    fi
     { header dictionary fvSchemes
       cat <<'EOF'
 ddtSchemes { default Euler; }
@@ -281,7 +290,8 @@ print("nonuniform List<scalar> 3072 (" + " ".join("%.6g" % (0.1 + 0.02*math.sin(
         { header volVectorField "U.$ph"
           echo "dimensions [0 1 -1 0 0 0 0]; internalField uniform (0.2 0.1 0); boundaryField {"; constraints
           echo "rotor { type movingWallVelocity; value uniform (0 0 0); }"
-          echo "stator { type noSlip; }"
+          if [ "$MRF" = 1 ]; then echo "stator { type MRFnoSlip; value uniform (0 0 0); }"
+          else echo "stator { type noSlip; }"; fi
           echo "nonCouple { type movingWallSlipVelocity; value uniform (0 0 0); } }"
         } > "$c/0/U.$ph"
         local T0=300
@@ -301,16 +311,49 @@ print("nonuniform List<scalar> 3072 (" + " ".join("%.6g" % (0.1 + 0.02*math.sin(
     } > "$c/0/p_rgh"
 }
 
+# The cells beyond r = 0.08 (every point outside it) as cellZone "outer".
+outerZone() {  # polyMesh dir
+    python3 - "$1" <<'PYEOF'
+import math, re, sys
+d = sys.argv[1]
+def body(name):
+    s = open(d + "/" + name).read()
+    s = s[s.index("}", s.index("FoamFile")) + 1:]
+    m = re.search(r"(\d+)\s*\(", s)
+    return int(m.group(1)), s[m.end():]
+n, t = body("points")
+pts = [tuple(map(float, x.split())) for x in re.findall(r"\(([^()]*)\)", t)[:n]]
+n, t = body("faces")
+faces = [list(map(int, x.split())) for x in re.findall(r"\d+\(([^()]*)\)", t)[:n]]
+own = list(map(int, body("owner")[1].split(")")[0].split()))
+nei = list(map(int, body("neighbour")[1].split(")")[0].split()))
+nc = max(own) + 1
+inside = [False] * nc
+for f, fp in enumerate(faces):
+    near = any(math.hypot(pts[p][0], pts[p][1]) <= 0.08 for p in fp)
+    for c in ([own[f]] + ([nei[f]] if f < len(nei) else [])):
+        inside[c] = inside[c] or near
+outer = [c for c in range(nc) if not inside[c]]
+s = open(d + "/cellZones").read()
+k = s.rindex(")")
+s = s[:k] + "outer\n{\n    type cellZone;\ncellLabels List<label> %d\n(\n%s\n)\n;\n}\n" % (len(outer), "\n".join(map(str, outer))) + s[k:]
+m = re.search(r"\n(\d+)\n\(\n", s)
+s = s[:m.start()] + "\n%d\n(\n" % (int(m.group(1)) + 1) + s[m.end():]
+open(d + "/cellZones", "w").write(s)
+PYEOF
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     T=${FOAM_TUTORIALS:?source OpenFOAM 13 first}
-    if [ "$TURB" != laminar ] || [ "$HEAT" = 1 ] || [ "$FORCES" = 1 ]; then  # the stored mesh kept
-        VAR=$TURB; [ "$HEAT" = 1 ] && VAR=heat; [ "$FORCES" = 1 ] && VAR=forces
+    if [ "$TURB" != laminar ] || [ "$HEAT" = 1 ] || [ "$FORCES" = 1 ] || [ "$MRF" = 1 ]; then  # the stored mesh kept
+        VAR=$TURB; [ "$HEAT" = 1 ] && VAR=heat; [ "$FORCES" = 1 ] && VAR=forces; [ "$MRF" = 1 ] && VAR=mrf
         c=$WORK/ref-$VAR
         rm -rf "$c"; mkdir -p "$c/constant/polyMesh"
         dicts "$c" "$OMEGA" yes
         for f in $MESH; do gunzip -c "$DATA/mesh/$f.gz" > "$c/constant/polyMesh/$f"; done
+        if [ "$MRF" = 1 ]; then outerZone "$c/constant/polyMesh"; fi
         (cd "$c" && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for the run"; exit 1; }
-        EXTRA=$TURBFIELDS; [ "$HEAT" = 1 ] && EXTRA="T.air T.water"; [ "$FORCES" = 1 ] && EXTRA=""
+        EXTRA=$TURBFIELDS; [ "$HEAT" = 1 ] && EXTRA="T.air T.water"; [ "$FORCES" = 1 ] || [ "$MRF" = 1 ] && EXTRA=""
         rm -rf "${DATA:?}/ref-$VAR"; mkdir -p "$DATA/ref-$VAR"
         for f in $STORED $EXTRA; do gzip -9 -n -c "$c/$END/$f" > "$DATA/ref-$VAR/$f.gz"; done
         echo "reference written to $DATA/ref-$VAR"
@@ -343,6 +386,7 @@ setUp() {  # dir omega correctPhi
     rm -rf "$c"; mkdir -p "$c/constant/polyMesh"
     dicts "$c" "$2" "$3"
     for f in $MESH; do gunzip -c "$DATA/mesh/$f.gz" > "$c/constant/polyMesh/$f"; done
+    if [ "$MRF" = 1 ]; then outerZone "$c/constant/polyMesh"; fi
 }
 
 runVela() {  # dir
@@ -461,6 +505,32 @@ else
     echo "PASS must-fail control (lift/wall lubrication, wave order across the couple)"
 fi
 FORCES=0
+
+# An MRF zone away from the couple (beyond r = 0.08, MRFnoSlip stator): the
+# zone's boundary faces renumbered after each stitch, and correctPhi's phase
+# and mixture fluxes made relative in the frame too. Must-fail control: the
+# fluxes of correctPhi left absolute (VELA_EULER_CORRECTPHI_MRF=absolute).
+MRF=1
+rm=$WORK/reference-mrf
+rm -rf "$rm"; mkdir -p "$rm"
+for f in $STORED; do gunzip -c "$DATA/ref-mrf/$f.gz" > "$rm/$f"; done
+c=$WORK/case-mrf
+setUp "$c" "$OMEGA" yes
+runVela "$c"
+if python3 "$FIELDS" "$c/$END" "$rm" "$TOL" $COMPARED; then
+    echo "PASS mixer with an MRF zone away from the couple"
+else
+    echo "FAIL mixer with an MRF zone away from the couple"; fail=1
+fi
+c=$WORK/control-mrf-absolute
+setUp "$c" "$OMEGA" yes
+(cd "$c" && VELA_EULER_CORRECTPHI_MRF=absolute "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for $c"; exit 1; }
+if python3 "$FIELDS" "$c/$END" "$rm" "$TOL" $COMPARED > "$c/compare.log" 2>&1; then
+    cat "$c/compare.log"; echo "FAIL must-fail control (MRF, correctPhi fluxes absolute) passed"; fail=1
+else
+    echo "PASS must-fail control (MRF, correctPhi fluxes absolute)"
+fi
+MRF=0
 
 # Thermal phases (air at 350 K in water at 300 K, RanzMarshall, internal
 # energy): the energy equation's old parts in the old volumes and the

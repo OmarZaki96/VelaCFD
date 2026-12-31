@@ -33,13 +33,13 @@ bool movingWallType(const fv::PatchField<Vec3>& pf) {
 
 // What the moving-mesh steps have been validated with (mixerVessel2D:
 // isothermal or thermal phases, laminar or with phase turbulence models,
-// lift and wall lubrication, solid-body motion, non-conformal couples).
+// lift and wall lubrication, MRF zones away from the couples, solid-body
+// motion, non-conformal couples).
 bool TwoPhaseEulerSolver::of13MovingSupported(std::string& why) const {
     auto no = [&why](const std::string& w) {
         why = "a moving mesh with " + w;
         return false;
     };
-    if (!mrf_->empty()) return no("MRF zones");
     if (faceMomentum_) return no("faceMomentum");
     if (pb13_.on || popBal_.on) return no("population balances");
     if (lts_ || cn_) return no("ddtSchemes other than Euler");
@@ -297,8 +297,17 @@ void TwoPhaseEulerSolver::of13CorrectPhi(const Array<scalar>& divU0, bool finalI
         scalar* o = ph.phi->values().data();
         const Vec3* uf = ph.of13Uf.data();
         parallel_for(nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf[f]) : scalar(0); });
-        makeRelative(*ph.phi);
     }
+    restoreFixed();
+    // MRF.makeRelative writes face by face, so it also changes the fixed
+    // patches; fvc::makeRelative's -= does not.
+    // (Control: VELA_EULER_CORRECTPHI_MRF=absolute leaves the fluxes absolute
+    // in the frame.)
+    const bool mrfRel = !mrf_->empty() && std::getenv("VELA_EULER_CORRECTPHI_MRF") == nullptr;
+    if (mrfRel)
+        for (Phase& ph : phases_) mrf_->makeRelative(*ph.phi);
+    keepFixed();
+    for (Phase& ph : phases_) makeRelative(*ph.phi);
     restoreFixed();
     for (Phase& ph : phases_) {
         fv::volVectorField& U = *ph.U;
@@ -319,13 +328,21 @@ void TwoPhaseEulerSolver::of13CorrectPhi(const Array<scalar>& divU0, bool finalI
         scalar* o = ph.phi->values().data();
         const scalar* fx = ph.phiFixed.data();
         const Vec3* ub = U.boundary().data();
+        // MRF.relative(Sf & U_b)
+        Array<scalar> rel(ctx.nBoundaryFaces());
+        {
+            scalar* r = rel.data();
+            parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { r[b] = dot(v.m.Sf[ni + b], ub[b]); });
+            if (mrfRel) mrf_->makeRelativeBoundary(rel);
+        }
+        const scalar* r = rel.data();
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
             if (pf.size() == 0 || movingWallType(pf)) continue;
             const label s0 = pf.start(), b0 = pf.boundaryStart();
             parallel_for(
                 pf.size(), VELA_LAMBDA(label k) {
-                    if (fx[b0 + k] != 0) o[s0 + k] = dot(v.m.Sf[s0 + k], ub[b0 + k]);
+                    if (fx[b0 + k] != 0) o[s0 + k] = r[b0 + k];
                 });
         }
     }
@@ -407,6 +424,7 @@ void TwoPhaseEulerSolver::of13CorrectPhi(const Array<scalar>& divU0, bool finalI
             parallel_for(nf, VELA_LAMBDA(label f) { ph[f] += b[f]; });
         }
     }
+    if (mrfRel) mrf_->makeRelative(*phi_);
     makeRelative(*phi_);
     // setMixturePhi: phi_i += phi - sum_j alphaf_j phi_j
     Array<scalar> dphi = phi_->values().clone();
