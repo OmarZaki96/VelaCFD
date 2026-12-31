@@ -103,7 +103,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ] && [ "${SOLID_BWD_ONLY:-}" = 1 ]; then
     rm -rf "${DATA:?}/ref/solidBwd" "${DATA:?}/ref/solidBwdRestart"
     for r in $REGIONS; do
         mkdir -p "$DATA/ref/solidBwd/$r" "$DATA/ref/solidBwdRestart/$r"
-        for f in T U p_rgh; do
+        for f in T U p_rgh rho; do
             [ -f "$b/0.05/$r/$f" ] && gzip -9nc "$b/0.05/$r/$f" > "$DATA/ref/solidBwd/$r/$f.gz"
             [ -f "$br/0.05/$r/$f" ] && gzip -9nc "$br/0.05/$r/$f" > "$DATA/ref/solidBwdRestart/$r/$f.gz"
         done
@@ -157,7 +157,10 @@ compareFrozen() {  # <dir> [stage] [extra compare_fields options]
     local ok=0 r st=${2:-smrhFrozen}
     for r in $REGIONS; do
         echo "  $r:"
-        if [ -f "$WORK/ref/$st/$r/U" ]; then
+        if [ -f "$WORK/ref/$st/$r/rho" ]; then
+            # chtMultiRegionFoam writes each fluid region's rho
+            python3 "$FIELDS" ${3:-} "$1/0.05/$r" "$WORK/ref/$st/$r" 1e-7 T@300 U p_rgh rho || ok=1
+        elif [ -f "$WORK/ref/$st/$r/U" ]; then
             python3 "$FIELDS" ${3:-} "$1/0.05/$r" "$WORK/ref/$st/$r" 1e-7 T@300 U p_rgh || ok=1
         else
             python3 "$FIELDS" ${3:-} "$1/0.05/$r" "$WORK/ref/$st/$r" 1e-7 T@300 || ok=1
