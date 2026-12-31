@@ -98,7 +98,15 @@ if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
 fi
-CASES="nb bal h4 s3 local fsb gap blk zone fsz snap sfeat szb feat fsnap layers ltrunc lpart lout leak sc4 scl hitlv fsbx"
+# topo: useTopologicalSnapDetection false, so a trial snap decides the
+# problem cells; its checks count across processors, processor faces are
+# marked too, and a processor point moved on one side only is synced
+# (topocontrol: the per-processor form, must not match). mwalk: layers
+# with nMedialAxisIter 2; the walk's points are synced after its last
+# step (mwcontrol without that sync). rgap: a region entry without
+# gapLevel keeps the surface's gapLevel and gapMode, as from v2212
+# (rgcontrol resets it, as v1912-v2206).
+CASES="nb bal h4 s3 local fsb gap blk zone fsz snap sfeat szb feat fsnap layers ltrunc lpart lout leak sc4 scl hitlv fsbx topo mwalk rgap"
 # v2606 cases (v2606 headers; their references from OpenFOAM v2606 with
 # MAKE_REFERENCE=2606): l26 is ltrunc, where v2606 combines the processor
 # copies of the displacement differently (setDisplacement's GREAT and
@@ -258,6 +266,22 @@ setup() {  # case -> its directory, made
         bal | control) make_case "$d" 2 hierarchical "2 1 1" "$LIMITS maxLoadUnbalance 0.10;" ;;
         h4) make_case "$d" 4 hierarchical "2 2 1" "$LIMITS" ;;
         sc4 | sccontrol) make_case "$d" 4 scotch "2 2 1" "$LIMITS" ;;
+        topo | topocontrol)  # useTopologicalSnapDetection false: a trial snap, checked across processors
+            SNAP=true make_case "$d" 4 hierarchical "2 2 1" "$LIMITS"
+            sed -i -e 's/allowFreeStandingZoneFaces true;/allowFreeStandingZoneFaces true; useTopologicalSnapDetection false;/' \
+                -e 's/minDeterminant 0.001;/minDeterminant 0.6;/' "$d/system/snappyHexMeshDict"
+            ;;
+        mwalk | mwcontrol)  # layers with the medial-axis walk limited (nMedialAxisIter)
+            SNAP=true make_case "$d" 4 hierarchical "2 2 1" "$LIMITS"
+            sed -i -e 's/addLayers false;/addLayers true;/' \
+                -e 's/layers { }/layers { ball { nSurfaceLayers 2; } }/' \
+                -e 's/minMedialAxisAngle 90;/minMedialAxisAngle 90; nMedialAxisIter 2;/' "$d/system/snappyHexMeshDict"
+            ;;
+        rgap | rgcontrol)  # a region entry without gapLevel keeps the surface's (v2212+)
+            make_case "$d" 4 hierarchical "2 2 1" "$LIMITS"
+            sed -i 's/ball { level (2 2); }/ball { level (2 2); gapLevel (4 0 3); gapMode outside; regions { region0 { level (2 2); } } }/' \
+                "$d/system/snappyHexMeshDict"
+            ;;
         scl)
             SNAP=true make_case "$d" 4 scotch "2 2 1" "$LIMITS"
             sed -i -e 's/addLayers false;/addLayers true;/' \
@@ -537,6 +561,24 @@ if VELA_SNAPPY_PARALLEL_SERIAL=1 run "$V" "$WORK/lcontrol" && compare "$WORK/lco
     echo "FAIL lcontrol (the serial approximation, with layers) matched"; fail=1
 else
     echo "lcontrol (the serial approximation, with layers) FAILED as expected"
+fi
+setup topocontrol
+if VELA_SNAPPY_GEOMETRIC_LOCAL=1 run "$V" "$WORK/topocontrol" && compare "$WORK/topocontrol" topo > /dev/null; then
+    echo "FAIL topocontrol (the trial snap checked per processor) matched"; fail=1
+else
+    echo "topocontrol (the trial snap checked per processor) FAILED as expected"
+fi
+setup mwcontrol
+if VELA_SNAPPY_WAVE_NO_FINAL_SYNC=1 run "$V" "$WORK/mwcontrol" && compare "$WORK/mwcontrol" mwalk > /dev/null; then
+    echo "FAIL mwcontrol (no point sync after the last walk step) matched"; fail=1
+else
+    echo "mwcontrol (no point sync after the last walk step) FAILED as expected"
+fi
+setup rgcontrol
+if VELA_SNAPPY_REGION_GAP_RESET=1 run "$V" "$WORK/rgcontrol" && compare "$WORK/rgcontrol" rgap > /dev/null; then
+    echo "FAIL rgcontrol (region entries without the surface's gapLevel) matched"; fail=1
+else
+    echo "rgcontrol (region entries without the surface's gapLevel) FAILED as expected"
 fi
 # (v2412's combination of the copies, the ltrunc run, is not v2606's)
 if compare "$WORK/ltrunc" l26 > /dev/null; then

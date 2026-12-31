@@ -5336,48 +5336,52 @@ label pointEdgeWave(const PolyMesh& m, const MeshEdges& me, const std::vector<la
         handleProc();
     }
     handleCyclic();
-    for (label iter = 0; iter < maxIter; ++iter) {
-        for (label q : changedP) {
-            const PointDataInfo<D> info = pInfo[static_cast<std::size_t>(q)];
-            for (label e : me.pointEdges[static_cast<std::size_t>(q)]) {
-                PointDataInfo<D>& ei = eInfo[static_cast<std::size_t>(e)];
-                if (ei.same(info)) continue;
+    // PointEdgeWave::iterate: inner sweeps until nothing changes or maxIter;
+    // then handleCollocatedPoints (also when maxIter is reached), and on
+    // again (same iteration count) if it changed points.
+    label iter = 0;
+    while (iter < maxIter) {
+        while (iter < maxIter) {
+            for (label q : changedP) {
+                const PointDataInfo<D> info = pInfo[static_cast<std::size_t>(q)];
+                for (label e : me.pointEdges[static_cast<std::size_t>(q)]) {
+                    PointDataInfo<D>& ei = eInfo[static_cast<std::size_t>(e)];
+                    if (ei.same(info)) continue;
+                    const auto [a, b] = me.edges[static_cast<std::size_t>(e)];
+                    const Vec3 c =
+                        0.5 * (m.points[static_cast<std::size_t>(a)] + m.points[static_cast<std::size_t>(b)]);
+                    if (ei.update(c, info) && !chE[static_cast<std::size_t>(e)]) {
+                        chE[static_cast<std::size_t>(e)] = 1;
+                        changedE.push_back(e);
+                    }
+                }
+                chP[static_cast<std::size_t>(q)] = 0;
+            }
+            changedP.clear();
+            if (parW ? !snappy_par::any(!changedE.empty()) : changedE.empty()) break;
+            for (label e : changedE) {
+                const PointDataInfo<D> info = eInfo[static_cast<std::size_t>(e)];
                 const auto [a, b] = me.edges[static_cast<std::size_t>(e)];
-                const Vec3 c = 0.5 * (m.points[static_cast<std::size_t>(a)] + m.points[static_cast<std::size_t>(b)]);
-                if (ei.update(c, info) && !chE[static_cast<std::size_t>(e)]) {
-                    chE[static_cast<std::size_t>(e)] = 1;
-                    changedE.push_back(e);
+                for (label q : {a, b}) {
+                    PointDataInfo<D>& pi = pInfo[static_cast<std::size_t>(q)];
+                    if (pi.same(info)) continue;
+                    const bool wasValid = pi.valid();
+                    if (pi.update(m.points[static_cast<std::size_t>(q)], info) && !chP[static_cast<std::size_t>(q)]) {
+                        chP[static_cast<std::size_t>(q)] = 1;
+                        changedP.push_back(q);
+                    }
+                    if (!wasValid && pi.valid()) --nUnvisited;
                 }
+                chE[static_cast<std::size_t>(e)] = 0;
             }
-            chP[static_cast<std::size_t>(q)] = 0;
+            changedE.clear();
+            handleCyclic();
+            if (parW) handleProc();
+            if (parW ? !snappy_par::any(!changedP.empty()) : changedP.empty()) break;
+            ++iter;
         }
-        changedP.clear();
-        if (parW ? !snappy_par::any(!changedE.empty()) : changedE.empty()) {
-            if (parW && handleCollocated() != 0) continue;
-            break;
-        }
-        for (label e : changedE) {
-            const PointDataInfo<D> info = eInfo[static_cast<std::size_t>(e)];
-            const auto [a, b] = me.edges[static_cast<std::size_t>(e)];
-            for (label q : {a, b}) {
-                PointDataInfo<D>& pi = pInfo[static_cast<std::size_t>(q)];
-                if (pi.same(info)) continue;
-                const bool wasValid = pi.valid();
-                if (pi.update(m.points[static_cast<std::size_t>(q)], info) && !chP[static_cast<std::size_t>(q)]) {
-                    chP[static_cast<std::size_t>(q)] = 1;
-                    changedP.push_back(q);
-                }
-                if (!wasValid && pi.valid()) --nUnvisited;
-            }
-            chE[static_cast<std::size_t>(e)] = 0;
-        }
-        changedE.clear();
-        handleCyclic();
-        if (parW) handleProc();
-        if (parW ? !snappy_par::any(!changedP.empty()) : changedP.empty()) {
-            if (parW && handleCollocated() != 0) continue;
-            break;
-        }
+        static const bool noFinalSync = std::getenv("VELA_SNAPPY_WAVE_NO_FINAL_SYNC") != nullptr;
+        if (!parW || (noFinalSync && iter >= maxIter) || handleCollocated() == 0) break;
     }
     return nUnvisited;
 }
@@ -5534,11 +5538,13 @@ MedialAxis medialAxisUpdate(const PolyMesh& m, const MeshEdges& me, const LayerP
             wallInfo[i].d2 = 0.0;
             wallInfo[i].data = pointNormals[i];
         }
-        const label nUnvisit = pointEdgeWave(m, me, pp.meshPoints, wallInfo, pointWallDist, nMedialAxisIter);
+        // returnReduce(getUnsetPoints(), sumOp) out of globalData().nTotalPoints()
+        const label nUnvisit = lsum(pointEdgeWave(m, me, pp.meshPoints, wallInfo, pointWallDist, nMedialAxisIter));
         if (nUnvisit > 0) {
             if (nMedialAxisIter > 0)
+                // (nTotalPoints: not compensated for points shared between processors)
                 std::cout << tn << " : Limited walk to " << nMedialAxisIter << " steps. Not visited " << nUnvisit
-                          << " out of " << nP << " points\n";
+                          << " out of " << lsum(static_cast<label>(nP)) << " points\n";
             else
                 io::refuse(kTool, "layers where the medial-axis walk does not visit all points");
         }
@@ -5657,6 +5663,8 @@ MedialAxis medialAxisUpdate(const PolyMesh& m, const MeshEdges& me, const LayerP
         std::vector<char> isFixed(nP, 0);
         for (label q : pp.meshPoints) isFixed[static_cast<std::size_t>(q)] = 1;
         if (me.coupled()) me.cpl->sync(isFixed, [](char& x, char y) { x = std::max(x, y); });
+        // (syncPointList(maxEqOp): processor copies of patch points too)
+        if (g_layerPar) g_layerPar->procSync(isFixed, nullptr, [](char& x, char y) { x = std::max(x, y); }, char(0));
         std::vector<label> ident(nP);
         std::iota(ident.begin(), ident.end(), 0);
         smoothNormalsOn(m, ident, asEdgeArray(me), nSmoothNormals, &isFixed, ma.dispVec, out, meshEdgeSum(me));
@@ -7004,14 +7012,19 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     r.patchInfo = pi;
                 };
                 // gapLevel/gapMode (refinementSurfaces: extendedGapLevel).
-                auto readGap = [&](const io::Dictionary& gd, const std::string& what, RefRegion& r) {
-                    r.gap = {0, 0, 0};
+                // A region entry starts from the surface's gapLevel and gapMode
+                // from v2212 (before: (0 0 0) and mixed).
+                auto readGap = [&](const io::Dictionary& gd, const std::string& what, RefRegion& r,
+                                   const RefRegion* surf = nullptr) {
+                    const bool inherit =
+                        surf && !of13 && io::esiSince(2212) && !std::getenv("VELA_SNAPPY_REGION_GAP_RESET");
+                    r.gap = inherit ? surf->gap : GapInfo{0, 0, 0};
                     if (gd.found("gapLevel")) {
                         const std::vector<double> gl = gd.get<std::vector<double> >("gapLevel");
                         if (gl.size() != 3) fatal("gapLevel of refinement surface " + what + " should be (n min max)");
                         r.gap = {static_cast<label>(gl[0]), static_cast<label>(gl[1]), static_cast<label>(gl[2])};
                     }
-                    r.gapMode = readGapMode(gd);
+                    r.gapMode = inherit && !gd.found("gapMode") ? surf->gapMode : readGapMode(gd);
                     if (r.gapMode == GAP_UNKNOWN || r.gap[0] < 0 || r.gap[1] < 0 || r.gap[2] < 0 || r.gap[1] > r.gap[2])
                         fatal("Illegal gapLevel specification for surface " + what);
                     if (gd.getOrDefault<label>("gapLevelIncrement", 0) != 0)
@@ -7141,7 +7154,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 io::refuse(kTool, "refinementSurfaces region entries with " + k->keyword());
                         if (rd.found("level")) readLevel(rd, rs.name + " " + rname, rr);
                         readPatchInfo(rd, rr);
-                        readGap(rd, rs.name + " " + rname, rr);
+                        readGap(rd, rs.name + " " + rname, rr, &base);
                         if (esiCurv) readCurv(rd, rs.name, rr);
                         if (esiBuffer && rd.found("addBufferLayers"))
                             rr.addBufferLayers = rd.get<bool>("addBufferLayers");
@@ -14508,6 +14521,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             c.minFaceFlatness = -1;
             c.minArea = qc.minArea;
             c.minDet = qc.minDet;
+            static const bool localCounts = std::getenv("VELA_SNAPPY_GEOMETRIC_LOCAL") != nullptr;
+            if (snappy_par::on() && !localCounts) c.sum = &snappy_par::sum, c.gmax = &snappy_par::maxD;
             std::vector<label> allFaces(static_cast<std::size_t>(mesh.nFaces()));
             std::iota(allFaces.begin(), allFaces.end(), 0);
             std::vector<char> wrong;
@@ -14516,15 +14531,26 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const MeshGeometry& g = *gP_;
             quality::checkMesh(mesh, g, quality::cellFaces(mesh), c, allFaces, {}, wrong, log);
             std::cout << log.substr(log.find('\n') + 1);  // without "Checking faces in error :"
+            // Internal and processor faces (each side counted), then
+            // syncFaceList(maxEqOp).
+            std::vector<char> procFace(static_cast<std::size_t>(mesh.nFaces()), 0);
+            for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi)
+                if (snappy_par::patchNeighbour(mesh, pi) >= 0)
+                    for (label i = 0; i < mesh.patches[pi].size; ++i)
+                        procFace[static_cast<std::size_t>(mesh.patches[pi].start + i)] = 1;
+            auto isProcFace = [&](label f) { return procFace[static_cast<std::size_t>(f)] != 0; };
             label nBaffle = 0;
-            for (label f = 0; f < mesh.nInternalFaces(); ++f)
-                if (wrong[static_cast<std::size_t>(f)]) {
+            for (label f = 0; f < mesh.nFaces(); ++f)
+                if (wrong[static_cast<std::size_t>(f)] &&
+                    (f < mesh.nInternalFaces() || (!localCounts && isProcFace(f)))) {
                     facePatch[static_cast<std::size_t>(f)] = nearest[static_cast<std::size_t>(f)];
                     ++nBaffle;
                 }
             mesh.points = oldPoints;
-            std::cout << "markFacesOnProblemCellsGeometric : marked " << nBaffle
+            std::cout << "markFacesOnProblemCellsGeometric : marked " << gsum(nBaffle)
                       << " additional internal and coupled faces to be converted into baffles.\n";
+            if (snappy_par::on() && !localCounts)
+                snappy_par::syncFaceList(mesh, facePatch, [](label& x, label y) { x = std::max(x, y); });
             return facePatch;
         };
         auto problemCells = [&]() {
@@ -18388,6 +18414,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     // The whole nearest-surface displacement, unchecked.
                     for (std::size_t i = 0; i < nPP; ++i)
                         mesh.points[static_cast<std::size_t>(pp.meshPoints[i])] += patchDisp[i];
+                    // syncPointPositions(minMagSqrEqOp): a processor point moved
+                    // on one side only takes the position nearer the origin.
+                    if (!std::getenv("VELA_SNAPPY_GEOMETRIC_LOCAL"))
+                        cpl.procSync(mesh.points, nullptr, minMagSqrEq, Vec3{1e300, 1e300, 1e300});
                     return false;
                 }
                 if (detectNear) {
