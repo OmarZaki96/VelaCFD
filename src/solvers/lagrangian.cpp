@@ -521,9 +521,10 @@ void UncoupledKinematicParcelSolver::readTurbulenceFields(const io::Dictionary& 
         epsilon_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, epsilonData_));
         return;
     }
-    // kOmegaSST::epsilon() = betaStar k omega.
+    // kOmegaSST::epsilon() = betaStar k omega (v2412, v2606: 0.09 k omega).
     scalar bs = scalar(0.09);
-    if (const io::Dictionary* c = ras.findDict("kOmegaSSTCoeffs"))
+    if (io::v2412Dialect()) {
+    } else if (const io::Dictionary* c = ras.findDict("kOmegaSSTCoeffs"))
         bs = static_cast<scalar>(c->getOrDefault<double>("betaStar", 0.09));
     const io::FieldData od = case_.readField("omega", startTimeName_);
     markPatches(od);

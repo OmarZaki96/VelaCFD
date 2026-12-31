@@ -498,6 +498,50 @@ void writeFunction1Of13(const io::Dictionary& d, const std::string& key, int nc,
             out.set(key, csvTableOf13(*C, at, tool));
             return;
         }
+        const bool ramp = type == "linearRamp" || type == "quadraticRamp" || type == "halfCosineRamp" ||
+                          type == "quarterSineRamp" || type == "quarterCosineRamp";
+        if (type == "scale" || ramp) {
+            io::Dictionary o;
+            o.setText("type", type);
+            if (ramp) {
+                // Ramp::write: start then duration (start defaults to 0).
+                for (const std::string& k : C->keys())
+                    if (k != "type" && k != "start" && k != "duration")
+                        io::refuse(tool, at + ": the " + k + " entry of a " + type + " Function1");
+                if (!C->found("duration")) io::refuse(tool, at + ": a " + type + " without a duration");
+                for (const char* k : {"start", "duration"}) {
+                    double v = 0;
+                    if (C->found(k)) {
+                        const io::TokenList& t = C->lookupStream(k);
+                        if (t.size() != 1 || !t[0].isNumber())
+                            io::refuse(tool, at + ": a " + type + " " + k + " other than a number");
+                        v = t[0].number();
+                    }
+                    o.setText(k, num(v));
+                }
+            } else {
+                // Scale::write: scale and xScale (Function1s of x, xScale
+                // constant 1 when not given), then value, each in its
+                // dictionary written form.
+                for (const std::string& k : C->keys())
+                    if (k != "type" && k != "scale" && k != "xScale" && k != "value")
+                        io::refuse(tool, at + ": the " + k + " entry of a scale Function1");
+                if (!C->found("scale") || !C->found("value"))
+                    io::refuse(tool, at + ": a scale Function1 without scale or value");
+                writeFunction1Of13(*C, "scale", 1, o, wo, tool, at);
+                if (C->found("xScale")) {
+                    writeFunction1Of13(*C, "xScale", 1, o, wo, tool, at);
+                } else {
+                    io::Dictionary one;
+                    one.setText("type", "constant");
+                    one.setText("value", "1");
+                    o.set("xScale", one);
+                }
+                writeFunction1Of13(*C, "value", nc, o, wo, tool, at);
+            }
+            out.set(key, o);
+            return;
+        }
         for (const std::string& k : C->keys())
             if (k != "type" && k != "values" && k != "value" && k != "coeffs" && k != "outOfBounds" &&
                 k != "interpolationScheme" && !(k == "units" && type == "table"))
@@ -528,6 +572,28 @@ void writeFunction1Of13(const io::Dictionary& d, const std::string& key, int nc,
         if (!body.empty()) io::refuse(tool, at + ": " + type + " with arguments");
     } else if (type == "constant" || type == "uniform") {
         // (uniform: OpenFOAM 13's other name of constant, written as read.)
+        // A value may carry its unit ("1.12 [m^3/min]"): OpenFOAM 13 reads
+        // it into SI and writes it without the unit.
+        if (!body.empty() && body.back().isPunct(']')) {
+            std::size_t b = body.size() - 1;
+            while (b > 0 && !body[b].isPunct('[')) --b;
+            if (!body[b].isPunct('[')) io::refuse(tool, at + ": " + type + " value unit");
+            std::string text;
+            for (std::size_t k = b + 1; k + 1 < body.size(); ++k) {
+                if (body[k].isWord())
+                    text += body[k].text;
+                else if (body[k].isNumber()) {
+                    char nb[32];
+                    std::snprintf(nb, sizeof nb, "%.17g", body[k].number());
+                    text += nb;
+                } else if (body[k].isPunct())
+                    text += body[k].punct;
+            }
+            double f = 1;
+            if (!io::unitFactor(text, f)) io::refuse(tool, at + ": the unit [" + text + "] of a " + type + " value");
+            yScale = f;
+            body.resize(b);
+        }
         std::size_t i = 0;
         std::string v;
         if (!value(body, i, v) || i != body.size()) io::refuse(tool, at + ": " + type + " value of the wrong size");
@@ -1486,6 +1552,11 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                 writeFunction1Of13(d, k.key, 3, out, wo, tool, where);
                 continue;
             }
+            if (io::foundationDialect() && t == "rotatingWallVelocity" && std::string(k.key) == "omega") {
+                // (OpenFOAM 13: Function1s::omega, its dictionary form.)
+                writeFunction1Of13(d, k.key, 1, out, wo, tool, where);
+                continue;
+            }
             if (io::foundationDialect() && std::string(k.key) == "UnMean") {
                 // OpenFOAM 13 writes this Function1 with its units: the
                 // dictionary form.
@@ -1701,12 +1772,21 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
     }
     if (io::foundationDialect() && nc == 1 &&
         (t == "turbulentMixingLengthFrequencyInlet" || t == "turbulentMixingLengthDissipationRateInlet" ||
-         t == "turbulentOmega" || t == "turbulentEpsilon")) {
+         t == "turbulentOmega" || t == "turbulentEpsilon") &&
+        foundationLibraryLoaded(where)) {
         // OpenFOAM 13/14 write: mixingLength, phi and k (always, defaults
         // phi and k), value; Cmu is read but not written.
         if (!has("phi")) d.setText("phi", "phi");
         if (!has("k")) d.setText("k", "k");
         reorder({"mixingLength", "phi", "k"}, {"value"}, {"Cmu"});
+        return;
+    }
+    if (io::foundationDialect() && nc == 3 && (t == "MRFslip" || t == "MRFnoSlip")) {
+        // OpenFOAM 13/14 MRFslip and MRFnoSlip (finiteVolume): the value
+        // as read, zero without one; written type, MRFZoneName when given,
+        // value.
+        if (!has("value")) setValue(std::vector<double>(static_cast<std::size_t>(size * nc), 0.0));
+        reorder({"type", "MRFZoneName"}, {"value"}, {});
         return;
     }
     if (io::foundationDialect() && nc == 1 &&
@@ -2098,6 +2178,15 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         reorder({"type", "U", "phi", "rho", "psi", "gamma", "p0", "value"}, last, {"readerType", "hasHeaderLine"});
     } else if (t == "prghPressure" || t == "prghTotalPressure") {
         if (!has("value")) setValue(entryValues(t == "prghPressure" ? "p" : "p0"));
+        if (io::foundationDialect() && t == "prghPressure") {
+            // OpenFOAM 13/14 PrghPressure::write: p, value, then rho
+            // (always; default rho).
+            // (after the value: the patch's trailing entries)
+            const io::TokenList rho = has("rho") ? d.lookupStream("rho") : io::TokenList{io::Token::makeWord("rho")};
+            reorder({"type", "p"}, {}, {"rho"});
+            pd.trailing = io::Dictionary();
+            pd.trailing.set("rho", rho);
+        }
     } else if (t == "fixedFluxPressure" || t == "fixedFluxExtrapolatedPressure") {
         // OpenFOAM's dictionary constructor reads gradient and value when
         // both are given (a written time, as a restart reads it); without

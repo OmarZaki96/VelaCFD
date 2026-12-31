@@ -825,6 +825,9 @@ public:
     const fv::volScalarField& k() const { return k_; }
     const fv::volScalarField& omega() const { return omega_; }
     scalar betaStar() const { return betaStar_; }
+    // epsilon() = betaStar k omega; v2412 and v2606 (RASModel::epsilon) have
+    // 0.09 there whatever betaStar is.
+    scalar epsilonCoeff() const;
     const fv::volScalarField* findField(const std::string& name) const override {
         if (name == "k") return &k_;
         if (name == "omega") return &omega_;

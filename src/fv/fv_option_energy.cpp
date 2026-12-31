@@ -466,7 +466,7 @@ public:
 
         const label nc = host.ctx.nCells();
         std::vector<scalar> a(static_cast<std::size_t>(nc), scalar(0));
-        const fs::path af = fs::path(host.dir(host.startTime)) / (name_ + ":alpha1");
+        const fs::path af = fs::path(host.timeDir(host.startTime)) / (name_ + ":alpha1");
         if (fs::exists(af)) {
             io::ParseOptions fo;
             fo.caseDir = host.caseDir;
@@ -615,7 +615,7 @@ public:
         fieldName_ = b_.alpha1->name() + ".solid";
         const label nc = host_.ctx.nCells();
         std::vector<scalar> a(static_cast<std::size_t>(nc), scalar(0));
-        const fs::path af = fs::path(host_.dir(host_.startTime)) / fieldName_;
+        const fs::path af = fs::path(host_.timeDir(host_.startTime)) / fieldName_;
         if (fs::exists(af)) {
             io::ParseOptions fo;
             fo.caseDir = host_.caseDir;

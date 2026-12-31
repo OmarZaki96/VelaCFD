@@ -858,6 +858,7 @@ public:
     void correctIATEReacting(int i, bool finalIter);
     // OpenFOAM 13 IATE (multiphaseEuler).
     void correctIATEOf13(int i, bool finalIter);
+    void of13IateFieldSources(int i, const scalar* aav, scalar* rdA, scalar* rsA);
     void iateDsm(int i, fv::volScalarField& d) const;
     void iateSource(int i, Array<scalar>& R) const;
     // reactingTwoPhaseEulerFoam's population balance (velocityGroup

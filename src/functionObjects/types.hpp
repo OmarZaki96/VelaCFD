@@ -202,6 +202,7 @@ public:
     const fv::volScalarField& field() const { return *s_; }
 
 private:
+    io::FieldData ddt0Data() const;
     std::string fieldName_, phiName_, schemesField_;
     io::FieldData data_;
     std::unique_ptr<fv::volScalarField> s_;
@@ -3559,7 +3560,7 @@ private:
     std::vector<Vec3> points_;
     std::vector<double> C_, V_, Cf_, Sf_;
     std::vector<std::string> patchNames_, patchTypes_;
-    std::vector<long> patchStart_, patchSize_;
+    std::vector<long> patchStart_, patchSize_, patchFaceStart_;
     std::vector<std::string> zoneNames_;
     std::vector<long> zoneStart_, zoneCells_;
     // OpenFOAM-numbered face data: magSf, faceZones; the case path; g.

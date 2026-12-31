@@ -21,14 +21,15 @@
 #      reproduces its uninterrupted run exactly, VelaCFD's must reproduce
 #      its own bit for bit.
 #
-# Cases: a laminar channel and the same channel with kEpsilon (pimpleFoam),
+# Cases: a laminar channel, the same channel with kEpsilon (pimpleFoam) and
+# with a scalarTransport function object (s_0, PAT0),
 # rhoPimpleFoam sineWaveDamping, buoyantPimpleFoam and
 # buoyantBoussinesqPimpleFoam hotRoom (backward everywhere). The *CN cases
 # (KIND=cn) use CrankNicolson (0.9, floatingObject 0.5) everywhere: there the
 # scheme's state is in the ddt0(...)/ddtCorrDdt0(...) fields, which step 4
 # removes instead (channel, channelKEpsilon, sineWaveDamping, hotRoom buoyant
 # and Boussinesq, interFoam damBreak, damBreak on a stretching mesh, the
-# floatingObject tutorial, and the twoPhaseEulerFoam, reactingTwoPhaseEulerFoam,
+# floatingObject tutorial, rhoPimpleFoam on the rotating AMI mixer, and the twoPhaseEulerFoam, reactingTwoPhaseEulerFoam,
 # reactingMultiphaseEulerFoam and multiphaseEulerFoam bubble columns, and
 # the reactingTwoPhaseEulerFoam evaporating column). Step 5
 # also compares the two codes' uninterrupted runs. restartPrecision checks
@@ -250,6 +251,23 @@ if case_on channelAdjustable; then
     done
     restart_case channelAdjustable "$WORK/channelAdjustable" pimpleFoam 0.0064416 0.00892992 1e-10 U p
 fi
+# v1912's scalarTransport function object reads and writes its field as a
+# solver field: s_0 carries the backward old-old level (v2412 writes s
+# itself, without it). The control removes only s_0.
+if case_on channelScalarTransport; then
+    c="$WORK/channelScalarTransport"
+    channel "$c" 0
+    cat >> "$c/system/controlDict" <<'EOF2'
+functions { sTransport { type scalarTransport; libs ("libsolverFunctionObjects.so"); field s; D 0.001; } }
+EOF2
+    fd -entry divSchemes/div\(phi,s\) -set "Gauss linear" "$c/system/fvSchemes"
+    fd -entry 'solvers/s' -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; }' "$c/system/fvSolution"
+    echo 'FoamFile { version 2.0; format ascii; class volScalarField; object s; }
+dimensions [0 0 0 0 0 0 0]; internalField uniform 0;
+boundaryField { inlet { type fixedValue; value uniform 1; } outlet { type zeroGradient; }
+  walls { type zeroGradient; } frontAndBack { type empty; } }' > "$c/0/s"
+    PAT0='s_0' restart_case channelScalarTransport "$c" pimpleFoam 0.02 0.05 1e-10 U p s
+fi
 if case_on channelKEpsilon; then
     channel "$WORK/channelKEpsilon" 1
     restart_case channelKEpsilon "$WORK/channelKEpsilon" pimpleFoam 0.02 0.05 1e-10 U p k epsilon nut
@@ -301,6 +319,77 @@ if case_on sineWaveDampingCN; then
     sine_wave "$WORK/sineWaveDampingCN"
     cn "$WORK/sineWaveDampingCN"
     KIND=cn restart_case sineWaveDampingCN "$WORK/sineWaveDampingCN" rhoPimpleFoam 0.0005 0.00052 1e-9 U p T rho
+fi
+
+# ------------------------------- rhoPimpleFoam on a rotating AMI mixer, CN
+# The mixerVesselAMI2D tutorial as a laminar gas with a heated rotor
+# (rhoPimpleFoam, helmholtzResonance's thermo): Crank-Nicolson on a
+# moving mesh keeps the face momentum's state in rhoUf_0 and
+# ddtCorrDdt0(rhoUf) (fvcDdtUfCorr), which the control removes (a restart
+# without them: U 1.2e-2 off; Vela read neither before 0.12.1).
+rho_mixer() { # dir
+    local c=$1
+    rm -rf "${c:?}"
+    cp -r "$TUT/incompressible/pimpleFoam/laminar/mixerVesselAMI2D" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.* "$c/constant/polyMesh" "$c"/[1-9]* "$c"/0.[0-9]* "$c/0"/{k,epsilon,nut}
+    rm -f "$c/constant/transportProperties"
+    cp "$TUT/compressible/rhoPimpleFoam/laminar/helmholtzResonance/constant/thermophysicalProperties" "$c/constant/"
+    fd -entry simulationType -set laminar "$c/constant/turbulenceProperties"
+    fd -entry RAS -remove "$c/constant/turbulenceProperties" || true
+    fd -entry dimensions -set "[1 -1 -2 0 0 0 0]" "$c/0/p"
+    fd -entry internalField -set "uniform 100000" "$c/0/p"
+    cp "$c/0/p" "$c/0/T"
+    sed -i 's/object  *p;/object      T;/' "$c/0/T"
+    fd -entry dimensions -set "[0 0 0 1 0 0 0]" "$c/0/T"
+    fd -entry internalField -set "uniform 300" "$c/0/T"
+    fd -entry boundaryField/rotor -set "{ type fixedValue; value uniform 320; }" "$c/0/T"
+    for f in p T; do  # (the AMI patches' values: the new internal field)
+        for a in AMI1 AMI2; do fd -entry boundaryField/$a/value -set "$(foamDictionary -entry internalField -value "$c/0/$f")" "$c/0/$f"; done
+    done
+    fd -entry application -set rhoPimpleFoam "$c/system/controlDict"
+    fd -entry deltaT -set 1e-3 "$c/system/controlDict"
+    fd -entry adjustTimeStep -set no "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set 10 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry writeFormat -set ascii "$c/system/controlDict"
+    fd -entry functions -remove "$c/system/controlDict" || true
+    cat > "$c/system/fvSchemes" <<'X'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }
+ddtSchemes { default CrankNicolson 0.9; }
+gradSchemes { default Gauss linear; }
+divSchemes
+{
+    default none;
+    div(phi,U) Gauss linearUpwind grad(U);
+    div(phi,e) Gauss linearUpwind grad(e);
+    div(phi,K) Gauss linear;
+    div(phiv,p) Gauss linear;
+    div(meshPhi,p) Gauss linear;
+    div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+X
+    cat > "$c/system/fvSolution" <<'X'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers
+{
+    "(rho|rhoFinal)" { solver diagonal; }
+    "(p|pFinal|pcorr|pcorrFinal)" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }
+    "(U|e|UFinal|eFinal)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }
+}
+PIMPLE { correctPhi yes; nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; momentumPredictor yes; }
+X
+    (cd "$c" && m4 system/blockMeshDict.m4 > system/blockMeshDict && blockMesh > log.blockMesh 2>&1 &&
+        topoSet > log.topoSet 2>&1) || { echo "mixer mesh failed"; exit 1; }
+}
+# 10 steps to the restart, 10 after it.
+if case_on rhoMixerCN; then
+    rho_mixer "$WORK/rhoMixerCN"
+    PAT0='rhoUf_0 ddtCorrDdt0(rhoUf)' restart_case rhoMixerCN "$WORK/rhoMixerCN" rhoPimpleFoam 0.01 0.02 1e-8 U p T rho
 fi
 
 # ------------------------------- pimpleFoam movingCone, decomposed

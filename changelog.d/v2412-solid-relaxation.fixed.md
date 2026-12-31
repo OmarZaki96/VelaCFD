@@ -1,0 +1,1 @@
+- v2412/v2606 chtMultiRegionFoam: solid regions now relax their energy equation with the factor of `h` on the final outer corrector too, as v2412 does (it relaxes before it marks the final corrector). VelaCFD left the final corrector unrelaxed, so with one outer corrector a solid's `relaxationFactors` were silently ignored (reverseBurner: solid T 1.3 K off after 5 steps).

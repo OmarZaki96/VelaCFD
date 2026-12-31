@@ -25,6 +25,8 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/mesh/poly_mesh.hpp"
+#include "vela/models/des.hpp"
+#include "vela/models/les.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -39,6 +41,13 @@ inline double foundationProtectedDivide(double a, double b) {
     return (a >= 0 ? 1.0 : -1.0) * (b >= 0 ? 1.0 : -1.0) * vGreat;
 }
 
+
+namespace {
+
+// The field is the host's flux (a standalone postProcess may have none).
+bool isFlux(const Host& host, const std::string& name) { return host.hasPhi() && name == host.phi().name(); }
+
+}  // namespace
 
 namespace {
 
@@ -372,7 +381,7 @@ FieldOperation::FieldOperation(Host& host, std::string name, const io::Dictionar
                 "result", std::string(toCartesian_ ? "cartesian" : "cylindrical") + "(" + fields_[0] + ")");
             break;
     }
-    if (kind == Kind::div && fields_[0] != host.phi().name()) {
+    if (kind == Kind::div && !isFlux(host, fields_[0])) {
         // v1912 div: the flux, or a volVectorField with the divSchemes entry
         // div(<field>) (Gauss linear: Sf & the linear face values). The
         // field may come from an earlier function object, so it is looked
@@ -462,7 +471,7 @@ void FieldOperation::execute() {
             case Kind::grad:
                 if (scalarField(fields_[0])) {
                     vectorResult(resultName_, perLength(dimensionsOf(fields_[0]), 1), "extrapolatedCalculated");
-                } else if (fields_[0] == host_.phi().name() || host_.findSurfaceField(fields_[0])) {
+                } else if (isFlux(host_, fields_[0]) || host_.findSurfaceField(fields_[0])) {
                     // A face field (v2412 grad: fvc::grad of a
                     // surfaceScalarField), such as the flux.
                     vectorResult(resultName_, perLength(dimensionsOf(fields_[0]), 1), "extrapolatedCalculated");
@@ -630,7 +639,7 @@ void FieldOperation::execute() {
         case Kind::grad: {
             if (gradOfFace_) {
                 const fv::surfaceScalarField* sf =
-                    fields_[0] == host_.phi().name() ? &host_.phi() : host_.findSurfaceField(fields_[0]);
+                    isFlux(host_, fields_[0]) ? &host_.phi() : host_.findSurfaceField(fields_[0]);
                 if (!sf)
                     throw std::runtime_error("function object " + name_ + ": face field " + fields_[0] + " not found");
                 fv::volVectorField& r = *results_[0].v;
@@ -650,10 +659,10 @@ void FieldOperation::execute() {
             break;
         }
         case Kind::div: {
-            const fv::volVectorField* vf = fields_[0] == host_.phi().name() ? nullptr : vectorField(fields_[0]);
-            if (fields_[0] != host_.phi().name() && !vf) {
+            const fv::volVectorField* vf = isFlux(host_, fields_[0]) ? nullptr : vectorField(fields_[0]);
+            if (!isFlux(host_, fields_[0]) && !vf) {
                 throw std::runtime_error("function object " + name_ + ": div of " + fields_[0] + " (the flux " +
-                                         host_.phi().name() + " and vector fields only here)");
+                                         (host_.hasPhi() ? host_.phi().name() : std::string("phi")) + " and vector fields only here)");
             }
             const auto d = vf ? fv::fvc::div(fv::fvc::flux(*vf)) : fv::fvc::div(host_.phi());
             fv::volScalarField& r = *results_[0].s;
@@ -672,7 +681,10 @@ void FieldOperation::execute() {
         case Kind::flowType:
         case Kind::lambVector: {
             const fv::volVectorField& U = host_.U();
-            const auto G = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
+            // flowType is fvc::grad(U); LambVector is fvc::curl(U)^U, whose
+            // gradient takes the "curl(U)" scheme.
+            const auto G = fv::fvc::grad(
+                U, host_.schemes().grad((kind_ == Kind::flowType ? "grad(" : "curl(") + U.name() + ")"));
             if (kind_ == Kind::flowType) {
                 flowType(G.internal().size(), G.internal().data(), results_[0].s->internal().data());
                 flowType(G.boundary().size(), G.boundary().data(), results_[0].s->boundary().data());
@@ -790,6 +802,25 @@ void FieldOperation::write() {
 
 // ============================================================== turbulenceFields
 
+namespace {
+// The constant and the filter width of epsilon() = Ce k^1.5/delta in the LES
+// models of v2412 and v2606 that have a k field (LESModel::epsilon()).
+struct LesEpsilon {
+    explicit LesEpsilon(const models::IncompressibleMomentumTransport& m) {
+        if (!io::v2412Dialect()) return;
+        if (const auto* des = dynamic_cast<const models::KOmegaSSTDES*>(&m))
+            Ce = static_cast<double>(des->epsilonCe());
+        else if (dynamic_cast<const models::KEqn*>(&m) || dynamic_cast<const models::DynamicKEqn*>(&m))
+            Ce = static_cast<double>(static_cast<const models::LESEddyViscosity&>(m).epsilonCe());
+        else
+            return;
+        delta = m.lesDeltaField("delta");
+    }
+    double Ce = 0;
+    const Array<scalar>* delta = nullptr;
+};
+}  // namespace
+
 TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     static const std::map<std::string, std::array<double, 3>> dims = {
@@ -802,6 +833,7 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
     const bool sa = dynamic_cast<const models::SpalartAllmaras*>(&model) != nullptr;
     const bool saEstimates = io::v2412Dialect() && sa;
     const bool hasK = sa || model.findField("k") != nullptr;
+    const bool les = LesEpsilon(model).delta != nullptr;
     const bool hasEps = model.findField("epsilon") != nullptr, hasOmega = model.findField("omega") != nullptr;
     // OpenFOAM reads a single `field` before `fields` (v1912 and v2412).
     const std::vector<std::string> names = dict.found("field")
@@ -834,7 +866,7 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
             continue;
         }
         if ((needsK && !hasK) ||
-            ((f == "epsilon" || f == "omega" || f == "nuTilda" || f == "L") && !hasEps && !hasOmega && !sa)) {
+            ((f == "epsilon" || f == "omega" || f == "nuTilda" || f == "L") && !hasEps && !hasOmega && !sa && !les)) {
             io::notices().ignored(dict.sourceName(), "functions/" + name_ + "/fields/" + f,
                                   "turbulenceFields: " + f + " needs a k-epsilon or k-omega model");
             continue;
@@ -850,6 +882,8 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
             // Calculated fields, as the model's estimates (R takes k's types).
         } else if (f == "k" || f == "nut" || (f == "epsilon" && hasEps) || (f == "omega" && hasOmega)) {
             it.typesOf = f;
+        } else if (les && f != "R") {
+            // calculated
         } else if (f == "omega" || f == "nuTilda") {
             it.typesOf = hasEps ? "epsilon" : "omega";
         } else if (f == "epsilon") {
@@ -882,6 +916,20 @@ void TurbulenceFields::execute() {
     values(model.findField("omega"), omega[0], omega[1]);
     values(model.findField("nut"), nut[0], nut[1]);
     values(&model.nuEff(), nuEff[0], nuEff[1]);
+    if (const LesEpsilon les(model); les.delta) {
+        // epsilon() from the filter width, which is SMALL on boundary faces;
+        // omega() is the model's own or epsilon()/(betaStar (k + SMALL)).
+        constexpr double small = 1e-15;
+        const std::vector<scalar> d = les.delta->toHost();
+        for (int w = 0; w < 2; ++w) {
+            const std::size_t n = k[w].size();
+            eps[w].resize(n);
+            for (std::size_t i = 0; i < n; ++i)
+                eps[w][i] = les.Ce * std::pow(k[w][i], 1.5) / (w == 0 ? static_cast<double>(d[i]) : small);
+            if (omega[w].empty())
+                for (std::size_t i = 0; i < n; ++i) omega[w].push_back(eps[w][i] / (Cmu * (k[w][i] + small)));
+        }
+    }
     // Fields a model does not have are zero, as OpenFOAM's (laminar
     // models' nut; the other fields of models without them are refused or
     // ignored above).
@@ -944,9 +992,15 @@ void TurbulenceFields::execute() {
             eps[w].assign(nut[w].size(), 0.0);
         }
     }
+    // The model's epsilon(): betaStar (or Cmu) k omega. v1912 takes omega back
+    // from it with 0.09.
+    const auto* kOmega = dynamic_cast<const models::KOmegaSST*>(&model);
+    const double betaStar = kOmega ? static_cast<double>(kOmega->epsilonCoeff()) : Cmu;
     for (int w = 0; w < 2; ++w) {
         if (eps[w].empty() && !omega[w].empty()) {
-            for (std::size_t i = 0; i < omega[w].size(); ++i) eps[w].push_back(Cmu * k[w][i] * omega[w][i]);
+            for (std::size_t i = 0; i < omega[w].size(); ++i) eps[w].push_back(betaStar * k[w][i] * omega[w][i]);
+            if (betaStar != Cmu && !io::foundationDialect())
+                for (std::size_t i = 0; i < omega[w].size(); ++i) omega[w][i] = div(eps[w][i], Cmu * k[w][i]);
         }
         if (omega[w].empty() && !eps[w].empty()) {
             for (std::size_t i = 0; i < eps[w].size(); ++i) omega[w].push_back(div(eps[w][i], Cmu * k[w][i]));
@@ -1612,7 +1666,7 @@ void FieldExpression13::execute() {
         }
         case Kind::reconstruct: {
             const std::string& f = fields_[0];
-            const fv::surfaceScalarField* sf = f == host_.phi().name() ? &host_.phi() : host_.findSurfaceField(f);
+            const fv::surfaceScalarField* sf = isFlux(host_, f) ? &host_.phi() : host_.findSurfaceField(f);
             if (!sf)
                 throw std::runtime_error("function object " + name_ + ": " + f + " is not a face field of this run");
             fv::volVectorField r = fv::fvc::reconstruct(*sf);

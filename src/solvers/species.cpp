@@ -442,7 +442,7 @@ void CompressibleSolver::solveSpecies(bool heMultivariate, bool finalIter) {
         fvOptions_->constrain(eqn);
         // OpenFOAM 13: YiEqn.solve("Yi") takes YiFinal in the final outer
         // corrector; v1912 always "Yi".
-        logSolve(eqn.solve(linearSolver(finalIter && io::foundationDialect() ? "YiFinal" : "Yi")));
+        logSolve(eqn.solve(linearSolver(finalIter && io::foundationCompressibleForms() ? "YiFinal" : "Yi")));
         fvOptions_->correct(Yi);
         // Yi.max(0); Yt += Yi
         scalar* yc = Yi.internal().data();

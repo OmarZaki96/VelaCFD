@@ -1,0 +1,1 @@
+- Standalone `postProcess -func "grad(U)"`, `"mag(U)"` and the other field functions no longer stop with "field phi was not read" on a case without a flux file (for example the start time of a new case). OpenFOAM runs them there too.

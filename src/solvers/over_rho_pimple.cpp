@@ -535,9 +535,10 @@ void OverRhoPimpleSolver::stepOverset() {
     PressureCorrectorOptions o;
     o.transient = true;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
-    for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter;
+    OuterLoop loop(*this, d, nOuter);
+    while (loop.next()) {
+        const label outer = loop.outer;
+        const bool final = loop.final;
         if (outer == 1) {
             overset_->setSolving(true);
             moveMesh(false, final);

@@ -29,12 +29,22 @@
 #include "vela/io/writer.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/mesh/overset.hpp"
+#include "vela/io/file_handler.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/utilities/topo_sources.hpp"
 
 namespace fs = std::filesystem;
 
 namespace vela::fv {
+
+std::string OptionsHost::timePath(const std::string& time) const {
+    return parallel::active() ? io::fileHandler::processorDir(caseDir, parallel::myRank()) + "/" + time
+                              : caseDir + "/" + time;
+}
+
+std::string OptionsHost::timeDir(const std::string& time) const {
+    return region.empty() ? timePath(time) : timePath(time) + "/" + region;
+}
 
 namespace {
 
@@ -1006,8 +1016,7 @@ public:
         // OpenFOAM reads <time>/uniform/<name>Properties from the time path,
         // without the region: a region case writes it under <time>/<region>/uniform
         // and so starts a restart from the initial gradient (all releases).
-        const fs::path props = fs::path(options_detail::processorCaseDir(host.caseDir)) / host.startTime / "uniform" /
-                               (name_ + "Properties");
+        const fs::path props = fs::path(host.timePath(host.startTime)) / "uniform" / (name_ + "Properties");
         if (fs::exists(props)) {
             io::ParseOptions po;
             po.caseDir = host.caseDir;

@@ -116,6 +116,7 @@ public:
     // nut from the model, then the nut wall functions; updates nuEff.
     virtual void correctNut() = 0;
     const Array<scalar>& delta() const { return delta_; }
+    scalar epsilonCe() const { return Ce_; }  // epsilon() = Ce k^1.5/delta
     const Array<scalar>* lesDeltaField(const std::string& name) const override {
         return name == "delta" ? &delta_ : nullptr;
     }
@@ -364,6 +365,7 @@ public:
 
 private:
     scalar Ck_ = 0.094, Cm_ = 4.13, Ce_ = 1.05, Cs_ = 0.25;
+    scalar CeEpsilon_ = 1.05;  // epsilon()'s Ce
     io::Dictionary les_;  // the LES dictionary (delta entries)
     Array<scalar> delta_;
     std::unique_ptr<VanDriestDelta> vanDriest_;

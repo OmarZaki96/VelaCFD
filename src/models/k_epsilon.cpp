@@ -1411,6 +1411,9 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
         if (!other) return false;
         mode = kU;
     }
+    // v2412 and v2606: below the laminar limit nutk's (and nutU's) y+ is the
+    // viscous one, y sqrt(nuEff |dU/dn|)/nu; nutLowRe's has nuEff too.
+    const bool v24 = io::v2412Dialect();
     if (mode == kU) {
         // y+ of the U-based laws: the iterated smooth or rough law, or
         // Re_y/u+ of the table.
@@ -1439,6 +1442,8 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
         const scalar x0 = tp ? tp->x0 : 0, dx = tp ? tp->dx : 1;
         const bool lg = tp && tp->log10, bound = tp && tp->bound;
         const scalar xMax = x0 + static_cast<scalar>(n - 1) * dx;
+        const bool viscous = v24 && !rough && !tp;
+        const scalar* nb = nut_.boundary().data();
         parallel_for(
             p.size, VELA_LAMBDA(label i) {
                 const label f = start + i, b = bstart + i, c = m.owner[f];
@@ -1458,6 +1463,7 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
                 out[b] = fdn13 ? uWallYPlus13(magUp, y[b], nu, kappa, E, ypl)
                                : uWallYPlus(magUp, y[b], nu, kappa, E, ypl, useRough, r.height, r.constant, r.factor,
                                             r.tolerance, r.maxIter, vSmall);
+                if (viscous && ypl > out[b]) out[b] = y[b] * std::sqrt((nb[b] + nu) * magUp * m.deltaCoeffs[f]) / nu;
             });
         return true;
     }
@@ -1468,7 +1474,7 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
     const label start = p.start, bstart = p.start - m.nInternalFaces;
     const scalar nu0 = nu_, kappa = wf_.kappa, E = wf_.E;
     const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25));
-    const scalar logFloor = io::v2412Dialect() ? scalar(1 + 1e-4) : scalar(0);
+    const scalar logFloor = v24 ? scalar(1 + 1e-4) : scalar(0), ypl = wf_.yPlusLam();
     const scalar* vf = nuFaces();
     const scalar* y = wall_.y.data();
     const scalar* bn = nutBlendN_.data();
@@ -1482,13 +1488,14 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
         p.size, VELA_LAMBDA(label i) {
             const label f = start + i, b = bstart + i, c = m.owner[f];
             const scalar nu = vf ? vf[b] : nu0;
+            const scalar magGradU = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
             if (mode == kNutk) {
                 out[b] = Cmu25 * y[b] * std::sqrt(ki[c]) / nu;
+                if (v24 && ypl > out[b]) out[b] = y[b] * std::sqrt((nb[b] + nu) * magGradU) / nu;
                 return;
             }
-            const scalar magGradU = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
             if (mode == kLowRe) {
-                out[b] = y[b] * std::sqrt(nu * magGradU) / nu;
+                out[b] = y[b] * std::sqrt((v24 ? nb[b] + nu : nu) * magGradU) / nu;
             } else if (mode == kBlended) {
                 const Vec3 n = m.Sf[f] / m.magSf[f];
                 Vec3 Up = Ui[c] - Ub[b];
@@ -2498,8 +2505,8 @@ BuoyantKEpsilon::BuoyantKEpsilon(const ModelContext& mc, const io::Dictionary& c
 }
 
 Array<scalar> KEpsilon::buoyancyCoeff(bool epsilonEqn) const {
-    const Vec3 g = svc_.gravity();
     const fv::volScalarField* rho = svc_.rho();
+    const Vec3 g = buoyant_ && rho ? svc_.gravity() : Vec3{};
     // OpenFOAM SMALL.
     constexpr scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
     if (!buoyant_ || !rho || !(std::sqrt(dot(g, g)) > small)) return Array<scalar>();

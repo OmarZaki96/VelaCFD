@@ -203,6 +203,14 @@ struct PolyMesh {
     // of the first problem found.
     void validate() const;
 
+    // OpenFOAM's symmetryPlane rule: every face normal of a symmetryPlane
+    // patch must equal the patch's mean normal (to |difference|^2 <= 1e-15),
+    // else OpenFOAM stops when it builds the mesh. The mean is the average
+    // of the unit face normals, or with areaWeighted (v2412 and later) the
+    // normalised sum of the face area vectors, zero-area faces skipped.
+    // Throws std::runtime_error naming the patch and the first bad face.
+    void checkSymmetryPlanes(bool areaWeighted) const;
+
     // Index of the patch containing boundary face f, or -1 for internal faces.
     label whichPatch(label f) const;
 };

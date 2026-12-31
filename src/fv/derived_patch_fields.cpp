@@ -51,7 +51,11 @@ VELA_HD inline void setCmpt(SymmTensorGrad& v, int d, scalar x) { FieldTraits<Sy
 template <class T>
 std::vector<T> readPatchValues(const io::Dictionary& dict, const std::string& key, label n) {
     constexpr int nc = FieldTraits<T>::nComponents;
-    const io::TokenList& toks = dict.lookupStream(key);
+    const io::TokenList& all = dict.lookupStream(key);
+    // "constant <value>": a PatchFunction1's uniform ConstantField, as
+    // OpenFOAM writes it back (read like a plain value).
+    const bool constant = all.size() > 1 && all.front().isWord("constant");
+    const io::TokenList toks = constant ? io::TokenList(all.begin() + 1, all.end()) : all;
     std::vector<double> d;
     if (!toks.empty() && (toks.front().isNumber() || toks.front().isPunct('('))) {
         // Plain value without "uniform".
@@ -1642,8 +1646,13 @@ void AlphaContactAnglePatchField::evaluate(const scalar* internal, scalar* bound
                                 limit_ == Limit::zeroGradient);
     }
     MixedPatchField<scalar>::evaluate(internal, boundary);
+    // The alpha limit clips the face values after each evaluation, but not
+    // the constructed ones: OpenFOAM's dictionary constructor sets the
+    // fixed-gradient value of a stored gradient (or the cell value) without
+    // the clip, so a restart's first step sees them unclipped.
+    const bool constructed = !faceValueSet_;
     faceValueSet_ = true;
-    if (size_ > 0 && limit_ == Limit::alpha) clipKernel(size_, boundary + bstart_);
+    if (size_ > 0 && limit_ == Limit::alpha && !constructed) clipKernel(size_, boundary + bstart_);
 }
 
 // ------------------------------------------ pressureInletOutletVelocity

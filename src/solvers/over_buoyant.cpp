@@ -22,6 +22,7 @@
 // the mesh-flux term and phi masked by the face mask at its end.
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <ostream>
 #include <stdexcept>
 #include <string>
@@ -596,6 +597,37 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
         updateK();
     }
 
+    // v2412 decomposed: p_rgh keeps the processor values of its solve (the
+    // hole copy is not exchanged), and OpenFOAM's field algebra computes a
+    // result's processor values from its operands' processor values, so p,
+    // its closed-domain shift and p_rgh = p - rho*gh carry them along. They
+    // stay until p_rgh's next evaluation: without them the processor values
+    // miss the level shifts and grad(p_rgh) jumps at the cut.
+    static const bool heldAlgebra = [] {
+        const char* e = std::getenv("VELA_OVERSET_HELD_PRESSURE");  // "0": gate control, exchange instead
+        return !(e && std::string(e) == "0");
+    }();
+    const label g0 = nc + ctx.processorGhostStart(), ng = ctx.nProcessorGhosts();
+    const auto heldResult = [&](fv::volScalarField& out, const fv::volScalarField& a, scalar sign) {
+        // out = a + sign*rho*gh on the processor values, kept as computed.
+        scalar* o = out.internal().data();
+        const scalar* x = a.internal().data();
+        const scalar* r = rho_->internal().data();
+        const scalar* g = gh_->internal().data();
+        parallel_for(ng, VELA_LAMBDA(label k) {
+            const label j = g0 + k;
+            o[j] = sign > 0 ? x[j] + r[j] * g[j] : x[j] - r[j] * g[j];
+        });
+        out.holdProcessorGhostsAsComputed();
+    };
+    const auto shiftHeld = [&](scalar shift) {
+        // p += shift: the kept processor values shift too.
+        if (!heldAlgebra || !pt_->ghostsHeldAtOwn()) return;
+        scalar* o = pt_->internal().data();
+        parallel_for(ng, VELA_LAMBDA(label k) { o[g0 + k] += shift; });
+        pt_->holdProcessorGhostsAsComputed();
+    };
+
     // p = p_rgh + rho*gh
     updateStaticPressure(false);
     if (v24) {
@@ -611,16 +643,21 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
         parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = pr[c] + tp[c]; });
         overset_->interpolate(pi);
     }
+    if (v24 && heldAlgebra && ng > 0 && pRgh.ghostsHeldAtOwn()) heldResult(*pt_, pRgh, 1);
     solveContinuityOverset(o.finalOuter);
     compressibleContinuityErrors();
     if (pRgh.needReference()) {
         if (!compressible) {
-            shiftThermoPressure(pRefValue_ - cellValue(*pt_, pRefCell_));
+            const scalar shift = pRefValue_ - cellValue(*pt_, pRefCell_);
+            shiftThermoPressure(shift);
+            if (v24) shiftHeld(shift);
         } else {
             fv::volScalarField psiP = scalarTemp(ctx, "(psi*p)");
             product(psiP, psi, *pt_);
             if (v24) overset_->interpolate(psiP.internal().data());
-            shiftThermoPressure((initialMass_ - domainIntegrate(ctx, psiP.internal().data())) / compressibility);
+            const scalar shift = (initialMass_ - domainIntegrate(ctx, psiP.internal().data())) / compressibility;
+            shiftThermoPressure(shift);
+            if (v24) shiftHeld(shift);
             correctThermoRho(psip0, false);  // thermo.correctRho(psi*p - psip0): no limits
             rhoFromThermo();
             pRghFromP();
@@ -636,6 +673,7 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
                 scalar* wi = pRgh.internal().data();
                 parallel_for(nc, VELA_LAMBDA(label c) { wi[c] = pi[c] - tp[c]; });
                 overset_->interpolate(wi);
+                if (heldAlgebra && ng > 0 && pt_->ghostsHeldAtOwn()) heldResult(pRgh, *pt_, -1);
             }
         }
     } else {
@@ -672,9 +710,10 @@ void OverBuoyantPimpleSolver::stepOverset() {
     PressureCorrectorOptions o;
     o.transient = true;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
-    for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter;
+    OuterLoop loop(*this, d, nOuter);
+    while (loop.next()) {
+        const label outer = loop.outer;
+        const bool final = loop.final;
         if (outer == 1) {
             overset_->setSolving(true);
             moveMesh(false, final);

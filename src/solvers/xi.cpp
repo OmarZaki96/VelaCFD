@@ -1193,9 +1193,9 @@ void XiSolver::step() {
     }
     solveContinuity();
     const bool ign = ignited();
-    for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter;
+    OuterLoop loop(*this, d, nOuter);
+    while (loop.next()) {
+        const bool final = loop.final;
         storePrevIterRho();
         auto UEqn = assembleMomentumRho(final);
         if (momentumPredictor) {
@@ -2533,9 +2533,10 @@ void XiSolver::step13() {
     o.transient = true;
     o.consistent = d.getOrDefault<bool>("consistent", false);
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
-    for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter;
+    OuterLoop loop(*this, d, nOuter);
+    while (loop.next()) {
+        const label outer = loop.outer;
+        const bool final = loop.final;
         if (meshMoving() && (outer == 1 || moveMeshOuter)) {
             moveMesh(correctPhi, final);
             profileMark("mesh motion");

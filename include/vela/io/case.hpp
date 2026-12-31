@@ -373,6 +373,9 @@ public:
 
     // Read <time>/<name>; the mesh must have been read first.
     FieldData readField(const std::string& name, const std::string& time) const;
+    // A field file's dimensions alone: no check against the current mesh,
+    // whose size a refined run has changed since the file was written.
+    DimensionSet readFieldDimensions(const std::string& name, const std::string& time) const;
     bool hasField(const std::string& name, const std::string& time) const;
 
     // Write fields into <case>/<timeName>/ plus uniform/time, using the

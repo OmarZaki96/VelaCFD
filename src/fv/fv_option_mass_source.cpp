@@ -268,7 +268,7 @@ private:
     }
 
     void readSources(const OptionsHost& host) {
-        const fs::path dir = fs::path(host.dir(host.startTime));
+        const fs::path dir = fs::path(host.timeDir(host.startTime));
         std::error_code ec;
         for (const auto& de : fs::directory_iterator(dir, ec)) {
             if (!de.is_regular_file()) continue;

@@ -15,6 +15,7 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/functionObjects/function_object.hpp"
+#include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
@@ -613,7 +614,7 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
     // Transient: rho = thermo.rho(); psip0 = psi*p before the solution.
     std::unique_ptr<fv::volScalarField> psip0;
     if (tr) {
-        rhoFromThermo();
+        if (!o.simpleRho) rhoFromThermo();
         // OpenFOAM 13 isothermalFluid::correctBuoyantPressure: rho =
         // thermo.rho(); rho.relax(), transient too.
         if (io::foundationCompressibleForms()) relaxRhoField(relaxFinal(o));
@@ -840,7 +841,9 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
         if (!netForce_ && alpha >= 0 && pPrevIter_.size() == pRgh.internal().size() &&
             pPrevB_.size() == pRgh.boundary().size()) {
             relaxField(pRgh, pPrevIter_, pPrevB_, static_cast<scalar>(alpha));
+            const std::vector<scalar> jumpValues = fv::saveJumpCyclicValues(pRgh);
             pRgh.evaluateCoupled();
+            fv::restoreJumpCyclicValues(pRgh, jumpValues, io::v2412Dialect() && !io::foundationDialect());
             fl = pEqn->flux();
         }
         // U = HbyA + rAU*reconstruct((phig -+ flux)/rhorAUf)
@@ -965,6 +968,8 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
             p.correctBoundaryConditions();
             rhoFromThermo();
             pRghFromP();
+        } else if (o.simpleRho) {
+            rhoFromThermo();
         }
         updateDpdt();
         return;
@@ -1196,7 +1201,7 @@ void BuoyantPimpleSolver::outerCorrectorBeforePressure(bool final) {
     // YEqn.H: one multivariate scheme for the species and the energy, and
     // the species solver settings "Yi" in every outer corrector).
     if (reacting_)
-        solveSpecies(true, io::foundationCompressibleForms() && final);  // OpenFOAM 13: YiFinal
+        solveSpecies(true, final);
     else if (hasSpecies())
         // OpenFOAM 13 multicomponentFluid: one multivariate scheme
         // (div(phi,Yi_h)) for the species and the energy.
@@ -1263,7 +1268,7 @@ void BuoyantSolver::foundationMomentum(bool final) {
 
 void BuoyantSolver::foundationEnergy(bool final) {
     if (reacting_)
-        solveSpecies(true, io::foundationCompressibleForms() && final);  // OpenFOAM 13: YiFinal
+        solveSpecies(true, final);
     else if (hasSpecies())
         // OpenFOAM 13 multicomponentFluid: one multivariate scheme
         // (div(phi,Yi_h)) for the species and the energy.
@@ -1335,10 +1340,14 @@ void BuoyantPimpleSolver::step() {
     // loop, before prePredictor's rhoEqn: rho's is the thermo's density.
     prevIterStored_ = io::foundationCompressibleForms();
     if (prevIterStored_) storePrevIterRho();
-    if (!foundationSimpleRho()) solveContinuity();  // rhoEqn.H
-    for (label outer = 1; outer <= nOuter; ++outer) {
-        if (!moving || outer > 1) log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter;
+    // (v2412 and v2606 buoyantPimpleFoam skip it with SIMPLErho.)
+    const bool skipRhoEqn =
+        foundationSimpleRho() || (io::v2412Dialect() && !reacting_ && d.getOrDefault<bool>("SIMPLErho", false));
+    if (!skipRhoEqn) solveContinuity();  // rhoEqn.H
+    OuterLoop loop(*this, d, nOuter, !moving);
+    while (loop.next()) {
+        const label outer = loop.outer;
+        const bool final = loop.final;
         // OpenFOAM 13 parcel::solve clears the carrier equations before
         // cloud::solve, which returns at once after the first iteration
         // (outerCorrectors off): the later iterations have no cloud source.

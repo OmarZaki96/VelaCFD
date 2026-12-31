@@ -114,6 +114,13 @@ struct OptionsHost {
     std::string dir(const std::string& top) const {
         return region.empty() ? caseDir + "/" + top : caseDir + "/" + top + "/" + region;
     }
+    // A time directory of this rank's own case: <caseDir>/<time>[/<region>],
+    // or <caseDir>/processorN/<time>[/<region>] in a decomposed run (where
+    // OpenFOAM reads restart files such as <time>/uniform/<name>Properties).
+    std::string timeDir(const std::string& time) const;
+    // That time directory without the region (<time>/uniform is read from
+    // the time path, without the region, in every release).
+    std::string timePath(const std::string& time) const;
 };
 
 // Cells an option acts on (OpenFOAM cellSetOption).

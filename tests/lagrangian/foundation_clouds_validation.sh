@@ -49,6 +49,10 @@
 # 13's Sp(neg(S) S/psi, psi) + pos0(S) S mass source in the continuity and
 # pressure equations, and the enthalpy source with thermo.Cp() as the last
 # thermo.correct() left it (before the species solve).
+# Case sprayRestart: the spray case restarted from OpenFOAM 13's own output
+# at 10 ms (stored as written, fields and parcels): OpenFOAM 13's
+# SprayParcel files (no user field) and the injector index OpenFOAM 13 gives
+# each new parcel (checkParcelProperties: the injection model's index).
 # Decomposed cases (mpirun -parallel; MPIRUN overrides the launcher):
 # patchPar, the patch case on 2 processors (1 2 1), the inlet patch split
 # between them, and sprayPar, the spray case on 4 (2 2 1). OpenFOAM 13
@@ -526,6 +530,20 @@ sources() {  # file massIn-condition massOut-condition
 GAS="T U p H2O rho"
 # name:base-case:processors:simple n
 PAR_CASES=${VELA_FCLOUD_PAR_CASES:-patchPar:patch:2:1_2_1 sprayPar:spray:4:2_2_1}
+# name:base-case: OpenFOAM 13 runs the case to $HALF and stores that output
+# (fields and parcels as OpenFOAM 13 writes them); OpenFOAM 13 and VelaCFD
+# both restart from it and run to $END.
+RESTART_CASES=${VELA_FCLOUD_RESTART_CASES:-sprayRestart:spray}
+HALF=0.01
+# Restart-only parcel fields: OpenFOAM 13/14's SprayParcel writes the
+# injection model's index (no user field).
+RESTART_FIELDS="injector,d0"
+setHalf() {  # dir: stop at $HALF
+    sed -i "s/endTime $END;/endTime $HALF;/; s/writeInterval 20;/writeInterval 10;/" "$1/system/controlDict"
+}
+setRestart() {  # dir: continue from the latest time to $END
+    sed -i "s/endTime $HALF;/endTime $END;/; s/startFrom startTime;/startFrom latestTime;/; s/writeInterval 20;/writeInterval 10;/" "$1/system/controlDict"
+}
 if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
@@ -597,6 +615,22 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
             for f in positions $(echo "$CLOUD_FIELDS" | tr , ' ') origId origProcId; do
                 gzip -9 -c "$c/$f" > "$REF/$k/$(basename "$pd")/$f.gz"
             done
+        done
+    done
+    for e in $RESTART_CASES; do
+        IFS=: read -r k base <<< "$e"
+        rm -rf "${REF:?}/$k"
+        setUp "$WORK/$k" 350 "$base"
+        setHalf "$WORK/$k"
+        (cd "$WORK/$k" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun.half 2>&1) ||
+            { echo "OpenFOAM failed for $k (first half)"; exit 1; }
+        mkdir -p "$REF/$k/lagrangian/cloud"
+        (cd "$WORK/$k" && tar -cf - --sort=name --owner=0 --group=0 --mtime=@0 "$HALF") | gzip -9 -n > "$REF/$k/half.tar.gz"
+        setRestart "$WORK/$k"
+        (cd "$WORK/$k" && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for $k (restart)"; exit 1; }
+        for f in $GAS; do gzip -9 -c "$WORK/$k/$END/$f" > "$REF/$k/$f.gz"; done
+        for f in positions $(echo "$CLOUD_FIELDS,$RESTART_FIELDS" | tr , ' ') origId; do
+            gzip -9 -c "$WORK/$k/$END/lagrangian/cloud/$f" > "$REF/$k/lagrangian/cloud/$f.gz"
         done
     done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
@@ -749,6 +783,24 @@ for e in $PAR_CASES; do
             echo "-- $pn"
             cloudFields "$ref/$pn" "$pd/$END/lagrangian/cloud" || ok=1
         done
+    } > "$WORK/$k/compare.log" 2>&1
+    cat "$WORK/$k/compare.log"
+    if [ "$ok" = 0 ]; then echo "PASS $k"; else echo "FAIL $k"; fail=1; fi
+done
+
+for e in $RESTART_CASES; do
+    IFS=: read -r k base <<< "$e"
+    setUp "$WORK/$k" 350 "$base"
+    (cd "$WORK/$k" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && tar -xzf "$REF/$k/half.tar.gz") ||
+        { echo "set-up failed for $k"; exit 1; }
+    setRestart "$WORK/$k"
+    (cd "$WORK/$k" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for $k"; tail -20 "$WORK/$k/log.vela"; exit 1; }
+    ok=0
+    {
+        compare "$k" "$WORK/$k/$END" || ok=1
+        ref=$WORK/reference/$k/$END
+        python3 "$CLOUD" "$ref/lagrangian/cloud" "$WORK/$k/$END/lagrangian/cloud" "$CLOUD_TOL" "$RESTART_FIELDS" || ok=1
+        [ ! -e "$WORK/$k/$END/lagrangian/cloud/user" ] || { echo "user: a parcel field OpenFOAM 13 does not write"; ok=1; }
     } > "$WORK/$k/compare.log" 2>&1
     cat "$WORK/$k/compare.log"
     if [ "$ok" = 0 ]; then echo "PASS $k"; else echo "FAIL $k"; fail=1; fi

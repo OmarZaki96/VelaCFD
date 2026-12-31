@@ -44,6 +44,7 @@
 #include "../utilities/refinement_history.hpp"
 #include "../utilities/snappy_parallel.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -1871,6 +1872,7 @@ bool IncompressibleSolver::refineMesh() {
     st->lastMark = lastMark_;
     carryFunctionObjects(*st, map);
     oldTimeLevelNames(st->oldTimeLevels);
+    carryCrankNicolson(*st);
     resumeOut_ = std::move(st);
     return true;
 }
@@ -1898,7 +1900,7 @@ namespace {
 // mapped values (a zeroGradient face of a merged cell keeps the mean of
 // its parts' values, not the merged cell's value).
 template <class T>
-void restoreBoundaryValues(fv::VolField<T>& f, const io::FieldData& d) {
+void restoreBoundaryValues(fv::VolField<T>& f, const io::FieldData& d, const io::FieldData* d0 = nullptr) {
     std::vector<T> b = f.boundary().toHost();
     bool any = false;
     for (label i = 0; i < f.nPatches() && static_cast<std::size_t>(i) < d.patches.size(); ++i) {
@@ -1919,6 +1921,21 @@ void restoreBoundaryValues(fv::VolField<T>& f, const io::FieldData& d) {
         }
         pf.valueMapped();
         any = true;
+        // A contact-angle wall keeps its mapped gradient too: OpenFOAM maps
+        // the gradient and recomputes it only at the next interface
+        // correction, while the rebuilt solver's set-up corrected it on the
+        // new mesh (which the gradient limit and snGrad then see).
+        if constexpr (std::is_same_v<T, scalar>) {
+            const auto* ca = dynamic_cast<const fv::AlphaContactAnglePatchField*>(&pf);
+            if (ca && d.patches[i].dict.found("gradient")) {
+                const std::vector<double> g =
+                    io::readPatchEntry(d.patches[i].dict, "gradient", 1, static_cast<std::size_t>(pf.size()));
+                if (g.size() == static_cast<std::size_t>(pf.size())) {
+                    std::vector<scalar> gs(g.begin(), g.end());
+                    const_cast<fv::AlphaContactAnglePatchField*>(ca)->restoreGradient(gs);
+                }
+            }
+        }
     }
     if (any) f.boundary().assign(b);
     // A decomposed run: OpenFOAM's processor patches keep their mapped
@@ -1967,15 +1984,86 @@ void restoreBoundaryValues(fv::VolField<T>& f, const io::FieldData& d) {
         // The old-time level is the mapped field too: OpenFOAM's
         // interpolate(U.oldTime()) in ddtCorr sees the same mapped
         // processor values.
+        // With a backward ddt the snapshot carries the old level too
+        // (<field>_0): its own mapped processor values, not the current ones.
         if (f.nOldTimes() >= 1 && f.oldTime().size() == ctx.nCellsWithGhosts()) {
             std::vector<T> o = f.oldTime().toHost();
             std::copy(x.begin() + ctx.nCells() + first, x.begin() + ctx.nCells() + last,
                       o.begin() + ctx.nCells() + first);
+            for (std::size_t i = 0; d0 && i < ctx.patches().size() && i < d0->patches.size(); ++i) {
+                const Patch& p = ctx.patches()[i];
+                if (p.type != "processor" || !d0->patches[i].hasValue || p.size == 0) continue;
+                const std::vector<double> v = d0->patchValues(i, static_cast<std::size_t>(p.size));
+                const std::size_t g0 = static_cast<std::size_t>(ctx.nCells() + ghostStart[i]);
+                for (label k = 0; k < p.size; ++k) {
+                    if constexpr (std::is_same_v<T, scalar>) {
+                        o[g0 + k] = static_cast<scalar>(v[k]);
+                    } else {
+                        o[g0 + k] = Vec3{static_cast<scalar>(v[3 * k]), static_cast<scalar>(v[3 * k + 1]),
+                                         static_cast<scalar>(v[3 * k + 2])};
+                    }
+                }
+            }
             f.oldTimeRef().assign(o);
         }
     }
 }
 }  // namespace
+
+void IncompressibleSolver::carryCrankNicolson(ResumeState& st) const {
+    const fv::FieldRegistry& reg = ctx_->registry();
+    const auto take = [&](const std::string& name, const auto& cn) {
+        if (cn.steps <= 0) return;
+        ResumeState::CnCounters c;
+        c.coef = cn.coef;
+        c.offCentre = cn.offCentre;
+        c.index = cn.index;
+        c.steps = cn.steps;
+        c.evaluated = cn.evaluated;
+        c.evaluatedOnce = cn.evaluatedOnce;
+        c.restarted = cn.restarted;
+        st.cnFields[name] = c;
+    };
+    for (const auto& [name, f] : reg.scalarFields())
+        if (f && f->name() == name) take(name, f->crankNicolsonState());
+    for (const auto& [name, f] : reg.vectorFields())
+        if (f && f->name() == name) take(name, f->crankNicolsonState());
+    st.cnCorrCarried = cnCorrSteps_ > 0;
+    st.cnCorrIndex = cnCorrIndex_;
+    st.cnCorrSteps = cnCorrSteps_;
+    st.cnCorrFirstAdvance = cnCorrFirstAdvance_;
+    st.cnCorrEvaluated = cnCorrEvaluated_;
+    st.cnCorrRestarted = cnCorrRestarted_;
+}
+
+void IncompressibleSolver::adoptCrankNicolson(const ResumeState& st) {
+    const fv::FieldRegistry& reg = ctx_->registry();
+    const auto put = [&](auto& cn, const ResumeState::CnCounters& c) {
+        cn.coef = c.coef;
+        cn.offCentre = c.offCentre;
+        // The rebuilt fields count time indices afresh: the step being
+        // started advances ddt0 at its first use, as in the replaced solver.
+        cn.index = -1;
+        cn.steps = c.steps;
+        cn.evaluated = -1;
+        cn.evaluatedOnce = c.evaluatedOnce;
+        cn.restarted = c.restarted;
+    };
+    for (const auto& [name, c] : st.cnFields) {
+        if (const fv::volScalarField* f = reg.scalarField(name); f && f->crankNicolsonState().ddt0.size() > 0) {
+            put(const_cast<fv::volScalarField&>(*f).crankNicolsonState(), c);
+        } else if (const fv::volVectorField* v = reg.vectorField(name); v && v->crankNicolsonState().ddt0.size() > 0) {
+            put(const_cast<fv::volVectorField&>(*v).crankNicolsonState(), c);
+        }
+    }
+    if (st.cnCorrCarried && cnCorrSteps_ > 0) {
+        cnCorrIndex_ = -1;
+        cnCorrSteps_ = st.cnCorrSteps;
+        cnCorrFirstAdvance_ = st.cnCorrFirstAdvance;
+        cnCorrEvaluated_ = -1;
+        cnCorrRestarted_ = st.cnCorrRestarted;
+    }
+}
 
 void IncompressibleSolver::resume(std::unique_ptr<ResumeState> st) {
     time_ = std::move(st->time);
@@ -1997,13 +2085,25 @@ void IncompressibleSolver::resume(std::unique_ptr<ResumeState> st) {
         const std::string name = e.path().filename().string();
         const fv::FieldRegistry& reg = ctx_->registry();
         if (const fv::volScalarField* f = reg.scalarField(name)) {
-            restoreBoundaryValues(const_cast<fv::volScalarField&>(*f), case_.readField(name, time_->timeName()));
+            const bool old = case_.hasField(name + "_0", time_->timeName());
+            const io::FieldData d0 = old ? case_.readField(name + "_0", time_->timeName()) : io::FieldData();
+            restoreBoundaryValues(const_cast<fv::volScalarField&>(*f), case_.readField(name, time_->timeName()),
+                                  old ? &d0 : nullptr);
         } else if (const fv::volVectorField* v = reg.vectorField(name)) {
-            restoreBoundaryValues(const_cast<fv::volVectorField&>(*v), case_.readField(name, time_->timeName()));
+            const bool old = case_.hasField(name + "_0", time_->timeName());
+            const io::FieldData d0 = old ? case_.readField(name + "_0", time_->timeName()) : io::FieldData();
+            restoreBoundaryValues(const_cast<fv::volVectorField&>(*v), case_.readField(name, time_->timeName()),
+                                  old ? &d0 : nullptr);
         }
     }
     restoreMappedWallValues(st->mappedWalls);
     restoreOldTimeLevels(st->oldTimeLevels);
+    // The rebuilt solver starts no function objects, so read the mapped
+    // old levels (<field>_0 of every field with a backward ddt, the
+    // turbulence fields too) and Crank-Nicolson ddt0 values here, as a
+    // restart does; then keep the replaced solver's counters.
+    readRestartOldTimes();
+    adoptCrankNicolson(*st);
     // (A compressible solver made rhoUf from the mapped rhoU.)
     if (st->meshToMesh && !compressible_ && Uf_.size() == ctx_->view().m.nFaces) {
         // OpenFOAM 13's meshToMesh: Uf is the interpolate of the mapped U
@@ -2346,6 +2446,7 @@ bool IncompressibleSolver::changeLayerTopology() {
     st->lastMark = lastMark_;
     carryFunctionObjects(*st, map);
     oldTimeLevelNames(st->oldTimeLevels);
+    carryCrankNicolson(*st);
     resumeOut_ = std::move(st);
     return true;
 }
@@ -2794,6 +2895,7 @@ bool IncompressibleSolver::changeAmiTopology() {
     st->lastMark = lastMark_;
     carryFunctionObjects(*st, mapOne);
     oldTimeLevelNames(st->oldTimeLevels);
+    carryCrankNicolson(*st);
     resumeOut_ = std::move(st);
     return true;
 }

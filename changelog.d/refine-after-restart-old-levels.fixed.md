@@ -1,0 +1,1 @@
+- Adaptive refinement with a backward ddt, restarted at a time whose first step refines the mesh: the old levels read from the restart (`k_0`, `epsilon_0`, ...) were lost when the mesh changed, so that step was first order for them (k about 7% off).

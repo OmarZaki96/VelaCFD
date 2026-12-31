@@ -1,0 +1,2 @@
+- OpenFOAM 13 `fluid` and `incompressibleVoF` with MRF zones restart from the written face momentum (`rhoUf`/`Uf`) and write it, as OpenFOAM 13 does: a restart was silently off by up to 3.5% in U.
+- OpenFOAM 13 `fluid` on a moving mesh: the first step after a restart leaves the mesh flux out of `fvc::div(fvc::absolute(phi))`, as OpenFOAM 13 does (it was 2e-7 off).

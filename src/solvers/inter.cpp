@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <iostream>
 #include <optional>
 #include <ostream>
 #include <sstream>
@@ -714,12 +715,16 @@ void InterSolver::initFields() {
     }
     alphaPhiCorr0_ = std::make_unique<fv::surfaceScalarField>(ctx, "alphaPhi1Corr0", scalar(0));
 
+    readRhoUDdt0();
+}
+
+void InterSolver::readRhoUDdt0() {
     // Crank-Nicolson ddt0(rho,U) read on a restart: off-centred from the
     // first step, advanced in it.
     const fv::DdtScheme ddtRhoU = schemes_.ddt("ddt(rho,U)");
     if (ddtRhoU.kind == fv::DdtScheme::Kind::CrankNicolson && case_.hasField("ddt0(rho,U)", startTimeName_)) {
         std::vector<Vec3> c, b;
-        readCellFieldValues<Vec3>(ctx, case_.readField("ddt0(rho,U)", startTimeName_), c, b);
+        readCellFieldValues<Vec3>(*ctx_, case_.readField("ddt0(rho,U)", startTimeName_), c, b);
         ddt0RhoU_.assign(c);
         rhoUCnSteps_ = 1;
         rhoUCnStart_ = -2;
@@ -753,10 +758,6 @@ void InterSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     // OpenFOAM 13/14 incompressibleVoF writes the mixture density
     // (incompressibleTwoPhaseVoFMixture's rho is AUTO_WRITE).
     if (foundationVoF_ && rho_) data.push_back(toFieldData(*rho_, dimensions(1, -3, 0), "calculated"));
-    // Crank-Nicolson ddt(rho,U): its DDt0Field (boundary values untracked:
-    // written as zero, not read back).
-    if (rhoUCnSteps_ > 0)
-        data.push_back(cellFieldData<Vec3>(*ctx_, "ddt0(rho,U)", dimensions(1, -2, -2), ddt0RhoU_.toHost(), {}));
     // initCorrectPhi.H: rAU is written (and read on a restart, or after a
     // refinement, mapped).
     if (motionRAU_) data.push_back(toFieldData(*motionRAU_, dimensions(-1, 3, 1), "calculated"));
@@ -2168,6 +2169,11 @@ void InterSolver::setRDeltaT() {
 
 void InterSolver::appendOldTimeData(std::vector<io::FieldData>& data) const {
     IncompressibleSolver::appendOldTimeData(data);
+    // Crank-Nicolson ddt(rho,U): its DDt0Field (boundary values untracked:
+    // written as zero, not read back). Here rather than in extraWriteData,
+    // which the VOF solvers built on this one replace.
+    if (rhoUCnSteps_ > 0)
+        data.push_back(cellFieldData<Vec3>(*ctx_, "ddt0(rho,U)", dimensions(1, -2, -2), ddt0RhoU_.toHost(), {}));
     if (!writeAlpha0_) return;
     for (std::size_t i = 0; i < data.size(); ++i)
         if (data[i].name == alpha1_->name()) {
@@ -2365,6 +2371,19 @@ int InterSolver::run() {
             alphaCourantNumber(am, ac);
             log_ << "Interface Courant Number mean: " << num(am) << " max: " << num(ac) << "\n";
             logAlphaCourantExtras();
+            // OpenFOAM runs on at any interface Courant number; say once when
+            // a fixed time step makes it far larger than the explicit
+            // interface advection is meant for (results do not change).
+            static bool warned = false;
+            if (!warned && ac > 5 && !case_.control().dict.getOrDefault<bool>("adjustTimeStep", false) &&
+                parallel::master()) {
+                warned = true;
+                std::cerr << "--> VelaCFD warning: the interface Courant number is " << num(ac)
+                          << " with a fixed time step (system/controlDict: adjustTimeStep no); the interface "
+                             "advection is explicit and meant for about 1 or less, so the interface may smear or "
+                             "the volume fraction go unbounded. Use adjustTimeStep yes with maxAlphaCo 1, or a "
+                             "smaller deltaT\n";
+            }
         }
         setDeltaT(false, co, ac);
         time_->increment();

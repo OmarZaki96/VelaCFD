@@ -220,13 +220,40 @@ void writeV2412ExternalWall(io::PatchFieldData& pd, const fv::MixedPatchField<sc
                : in.findEntry("q", false, false, false) ? "flux"
                                                         : "coefficient";
     out.setText("mode", mode);
-    for (const char* k : {"kappaMethod", "kappa", "alphaAni", "alpha", "kappaValue", "alphaValue", "Q", "q", "h", "Ta"})
-        copy(k);
+    for (const char* k : {"kappaMethod", "kappa", "alphaAni", "alpha", "kappaValue", "alphaValue"}) copy(k);
+    // Q and Ta are Function1s, q and h PatchFunction1s, written by their
+    // writeData(): a plain number is a Constant ("constant x"); a
+    // PatchFunction1's "uniform x" is a uniform ConstantField, written
+    // "constant x" too. Other forms are copied.
+    for (const char* k : {"Q", "q", "h", "Ta"}) {
+        const io::Entry* e = in.findEntry(k, false, false, false);
+        if (!e) continue;
+        const io::TokenList& t = e->stream();
+        const bool patchFunction = k[0] == 'q' || k[0] == 'h';
+        if (e->isStream() && t.size() == 1 && t[0].isNumber())
+            out.setText(k, "constant " + t[0].toString());
+        else if (e->isStream() && patchFunction && t.size() == 2 && t[0].isWord("uniform") && t[1].isNumber())
+            out.setText(k, "constant " + t[1].toString());
+        else
+            copy(k);
+    }
+    // Lists by List::writeEntry: "List<scalar> N(...)".
+    const auto list = [&](const char* key) {
+        const io::Entry* e = in.findEntry(key, false, false, false);
+        if (!e) return;
+        const std::vector<double> v = in.get<std::vector<double>>(key);
+        io::TokenList t{io::Token::makeWord("List<scalar>"), io::Token::makeLabel(static_cast<std::int64_t>(v.size()))};
+        t.push_back(io::Token::makePunct('('));
+        t.back().glued = true;
+        for (double x : v) t.push_back(io::Token::makeScalar(x));
+        t.push_back(io::Token::makePunct(')'));
+        out.set(key, t);
+    };
     if (mode == "coefficient") {
         if (number("relaxation", 1) < 1) copy("relaxation");
         if (number("emissivity", 0) > 0) copy("emissivity");
-        copy("thicknessLayers");
-        copy("kappaLayers");
+        list("thicknessLayers");
+        list("kappaLayers");
     }
     std::string qr = "none";
     if (const io::Entry* e = in.findEntry("qr", false, false, false); e && e->isStream())
@@ -339,6 +366,182 @@ void writeCoupledTemperatureEntries(io::PatchFieldData& pd, const fv::MixedPatch
 }
 }  // namespace
 
+// v2412/v2606 write() of the common wall functions: type (patchType),
+// then nutWallFunction's U and the coefficients that differ from 0.09,
+// 0.41 and 9.8 and wallFunctionBlenders' blending (n with binomial) for
+// nutk/nutU; blending, lowReCorrection (if true) or beta1 (if not
+// 0.075) and the coefficients for epsilon/omega. The blending defaults are
+// those of each condition (omega binomial with n 2, nut stepwise with n 4,
+// epsilon stepwise with n 2). Other entries are left out.
+bool writeV2412WallFunction(io::PatchFieldData& pd) {
+    const bool nut = pd.type == "nutkWallFunction" || pd.type == "nutUWallFunction";
+    const bool eps = pd.type == "epsilonWallFunction", omega = pd.type == "omegaWallFunction";
+    if (!nut && !eps && !omega) return false;
+    const io::Dictionary& in = pd.dict;
+    io::Dictionary out;
+    const auto copy = [&](const char* key) {
+        const io::Entry* e = in.findEntry(key, false, false, false);
+        if (!e || e->isDict()) return false;
+        out.set(key, e->stream());
+        return true;
+    };
+    const auto differs = [&](const char* key, double deflt) {
+        const io::Entry* e = in.findEntry(key, false, false, false);
+        if (e && e->isStream() && in.get<double>(key) != deflt) out.set(key, e->stream());
+    };
+    const auto coeffs = [&] {
+        differs("Cmu", 0.09);
+        differs("kappa", 0.41);
+        differs("E", 9.8);
+    };
+    const auto blenders = [&](const char* deflt, double nDeflt) {
+        std::string b = deflt;
+        if (const io::Entry* e = in.findEntry("blending", false, false, false); e && e->isStream())
+            b = in.get<std::string>("blending");
+        out.setText("blending", b);
+        if (b == "binomial") {
+            if (!copy("n")) {
+                char buf[32];
+                std::snprintf(buf, sizeof(buf), "%g", nDeflt);
+                out.setText("n", buf);
+            }
+        }
+    };
+    copy("type");
+    copy("patchType");
+    if (nut) {
+        copy("U");
+        coeffs();
+        blenders("stepwise", 4);
+    } else if (eps) {
+        blenders("stepwise", 2);
+        if (const io::Entry* e = in.findEntry("lowReCorrection", false, false, false);
+            e && e->isStream() && in.get<bool>("lowReCorrection"))
+            out.set("lowReCorrection", e->stream());
+        coeffs();
+    } else {
+        blenders("binomial", 2);
+        differs("beta1", 0.075);
+        coeffs();
+    }
+    pd.dict = std::move(out);
+    return true;
+}
+
+// v1912/v2412/v2606 write() of conditions whose written entries differ
+// from what the case gave: alphatWallFunction's Prt (v1912 always; v2412
+// only if not 0.85), the mixing-length inlets' mixingLength, phi and k,
+// the intensity inlet's U and phi (only if not the default names), and the
+// radiation mixed conditions (greyDiffusiveRadiation, wideBand...,
+// Marshak...): their solver-set refValue, refGradient, valueFraction (and
+// v2412's source 0), then the value and T if not "T" (Trad for the
+// fixed-temperature Marshak). OpenFOAM 13/14 are not handled here.
+void writeEsiDerivedForms(io::PatchFieldData& pd, const fv::PatchField<scalar>& pf) {
+    const io::Dictionary& in = pd.dict;
+    const auto copyTo = [&](io::Dictionary& out, const char* key) {
+        const io::Entry* e = in.findEntry(key, false, false, false);
+        if (!e) return false;
+        if (e->isDict())
+            out.set(key, e->dict());
+        else
+            out.set(key, e->stream());
+        return true;
+    };
+    const auto word = [&](const char* key, const char* deflt) {
+        const io::Entry* e = in.findEntry(key, false, false, false);
+        return e && e->isStream() ? in.get<std::string>(key) : std::string(deflt);
+    };
+    const bool v2412 = io::esiVersion() >= 2412;
+    const std::string& t = pd.type;
+    if (t == "compressible::alphatWallFunction" || t == "alphatWallFunction") {
+        const io::Entry* e = in.findEntry("Prt", false, false, false);
+        const double prt = e && e->isStream() ? in.get<double>("Prt") : 0.85;
+        io::Dictionary out;
+        copyTo(out, "type");
+        copyTo(out, "patchType");
+        if (!v2412 || prt != 0.85) {
+            if (e && e->isStream())
+                out.set("Prt", e->stream());
+            else
+                out.setText("Prt", "0.85");
+        }
+        pd.dict = std::move(out);
+        return;
+    }
+    if (t == "turbulentMixingLengthFrequencyInlet" || t == "turbulentMixingLengthDissipationRateInlet") {
+        io::Dictionary out;
+        copyTo(out, "type");
+        copyTo(out, "patchType");
+        copyTo(out, "mixingLength");
+        out.setText("phi", word("phi", "phi"));
+        out.setText("k", word("k", "k"));
+        pd.dict = std::move(out);
+        return;
+    }
+    if (t == "turbulentIntensityKineticEnergyInlet") {
+        io::Dictionary out;
+        copyTo(out, "type");
+        copyTo(out, "patchType");
+        copyTo(out, "intensity");
+        if (word("U", "U") != "U") copyTo(out, "U");
+        if (word("phi", "phi") != "phi") copyTo(out, "phi");
+        pd.dict = std::move(out);
+        return;
+    }
+    // v1912 omegaWallFunction: blended (default true) and beta1 (default
+    // 0.075) before the fixedValue entries (type, value); nothing else.
+    if (t == "omegaWallFunction" && !v2412) {
+        io::Dictionary out;
+        const io::Entry* be = in.findEntry("blended", false, false, false);
+        const bool blended = be && be->isStream() ? in.get<bool>("blended") : true;
+        out.set("blended", io::TokenList{io::Token::makeLabel(blended ? 1 : 0)});
+        const io::Entry* b1 = in.findEntry("beta1", false, false, false);
+        out.set("beta1", io::TokenList{io::Token::makeScalar(b1 && b1->isStream() ? in.get<double>("beta1") : 0.075)});
+        copyTo(out, "type");
+        copyTo(out, "patchType");
+        pd.dict = std::move(out);
+        pd.typeInPlace = true;
+        return;
+    }
+    const bool grey = t == "greyDiffusiveRadiation" || t == "wideBandDiffusiveRadiation";
+    const bool marshak = t == "MarshakRadiation" || t == "MarshakRadiationFixedTemperature";
+    if (!grey && !marshak) return;
+    const auto* m = dynamic_cast<const fv::MixedPatchField<scalar>*>(&pf);
+    if (!m) return;
+    io::Dictionary out;
+    copyTo(out, "type");
+    copyTo(out, "patchType");
+    const std::size_t n = static_cast<std::size_t>(pf.size());
+    const auto vals = [&](const std::vector<scalar>& v) {
+        std::vector<double> d(v.begin(), v.end());
+        if (d.size() == 1 && n != 1) d.assign(n, d[0]);
+        return d;
+    };
+    pd.fieldEntries.clear();
+    pd.fieldEntries.emplace_back("refValue", vals(m->refValue().toHost()));
+    pd.fieldEntries.emplace_back("refGradient", vals(m->refGrad().toHost()));
+    pd.fieldEntries.emplace_back("valueFraction", vals(m->valueFraction().toHost()));
+    if (v2412) pd.fieldEntries.emplace_back("source", std::vector<double>(n, 0.0));
+    io::Dictionary after;
+    if (t == "MarshakRadiationFixedTemperature") {
+        copyTo(after, "Trad");
+    } else if (word("T", "T") != "T") {
+        copyTo(after, "T");
+    }
+    if (grey && v2412) {
+        for (const char* k : {"qRadExt", "qRadExtDir"}) {
+            const io::Entry* e = in.findEntry(k, false, false, false);
+            if (!e || !e->isStream()) continue;
+            bool zero = true;
+            for (const io::Token& tk : e->stream())
+                if (tk.isNumber() && tk.number() != 0) zero = false;
+            if (!zero) after.set(k, e->stream());
+        }
+    }
+    pd.dict = std::move(out);
+    pd.trailing = std::move(after);
+}
+
 template <class T>
 io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& original) {
     io::FieldData out = original;
@@ -387,6 +590,8 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
             if (pd.type == "externalWallHeatFluxTemperature" && io::v2412Dialect() && !io::foundationDialect())
                 if (const auto* m = dynamic_cast<const fv::MixedPatchField<scalar>*>(&pf))
                     writeV2412ExternalWall(pd, *m);
+            if (io::v2412Dialect() && !io::foundationDialect()) writeV2412WallFunction(pd);
+            if (!io::foundationDialect()) writeEsiDerivedForms(pd, pf);
         }
         // OpenFOAM 13/14 coupledTemperature writes its mixed coefficients
         // and value first (mixedFvPatchField::write), then its own entries.

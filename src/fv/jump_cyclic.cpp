@@ -499,6 +499,40 @@ void JumpCyclicPatchField::updateCoeffs(const PatchUpdateArgs& args) {
     }
 }
 
+namespace {
+bool writesOwnJump(JumpCyclicPatchField::Kind k, bool ami) {
+    using K = JumpCyclicPatchField::Kind;
+    return !ami && (k == K::fixedJump || k == K::uniformJump || k == K::fan || k == K::porousBafflePressure);
+}
+}  // namespace
+
+std::vector<std::pair<std::string, std::string>> JumpCyclicPatchField::stateEntries() const {
+    if (!owner_ || !writesOwnJump(kind_, ami_) || size_ == 0) return {};
+    const std::vector<scalar> j = jump_.toHost();
+    if (j.size() != static_cast<std::size_t>(size_)) return {};
+    char buf[64];
+    bool same = true;
+    for (scalar v : j) same = same && v == j[0];
+    std::string text;
+    if (same) {
+        std::snprintf(buf, sizeof(buf), "uniform %.17g", static_cast<double>(j[0]));
+        text = buf;
+    } else {
+        text = "nonuniform List<scalar> " + std::to_string(j.size()) + "(";
+        for (std::size_t k = 0; k < j.size(); ++k) {
+            std::snprintf(buf, sizeof(buf), k ? " %.17g" : "%.17g", static_cast<double>(j[k]));
+            text += buf;
+        }
+        text += ")";
+    }
+    return {{"jump", text}};
+}
+
+std::vector<std::string> JumpCyclicPatchField::droppedEntries() const {
+    if (owner_ || !writesOwnJump(kind_, ami_)) return {};
+    return {"jump"};
+}
+
 void JumpCyclicPatchField::applyToGhosts(scalar* internal) const {
     if (!owner_) return;
     const FvMeshView m = ctx_.mesh().view();
@@ -746,6 +780,56 @@ std::vector<label> jumpCyclicOwners(const std::vector<std::unique_ptr<PatchField
 
 template std::vector<label> jumpCyclicOwners(const std::vector<std::unique_ptr<PatchField<scalar>>>&, bool);
 template std::vector<label> jumpCyclicOwners(const std::vector<std::unique_ptr<PatchField<Vec3>>>&, bool);
+
+namespace {
+const JumpCyclicPatchField* scalarJumpPatch(const PatchField<scalar>& pf) {
+    const auto* jp = dynamic_cast<const JumpCyclicPatchField*>(&pf);
+    return jp && !jp->perSide() && jp->size() > 0 ? jp : nullptr;
+}
+}  // namespace
+
+std::vector<scalar> saveJumpCyclicValues(const VolField<scalar>& f) {
+    std::vector<scalar> out;
+    const std::vector<scalar> b = f.boundary().toHost();
+    for (label i = 0; i < f.nPatches(); ++i) {
+        const JumpCyclicPatchField* jp = scalarJumpPatch(f.patchField(i));
+        if (!jp) continue;
+        out.insert(out.end(), b.begin() + jp->boundaryStart(), b.begin() + jp->boundaryStart() + jp->size());
+    }
+    return out;
+}
+
+void restoreJumpCyclicValues(VolField<scalar>& f, const std::vector<scalar>& saved, bool plain) {
+    if (saved.empty()) return;
+    if (plain) {
+        const FvMeshView m = f.context().mesh().view();
+        scalar* bd = f.boundary().data();
+        for (label i = 0; i < f.nPatches(); ++i) {
+            const JumpCyclicPatchField* jp = scalarJumpPatch(f.patchField(i));
+            if (!jp) continue;
+            // Seen from the owner the neighbour value was psi_nbr - jump,
+            // from the other side psi_nbr + jump (jump: the owner's).
+            const auto& own =
+                jp->owner() ? *jp : static_cast<const JumpCyclicPatchField&>(f.patchField(jp->neighbourPatch()));
+            const scalar* jd = own.jump().data();
+            const scalar sign = jp->owner() ? 1 : -1;
+            const label bs = jp->boundaryStart(), cs = jp->coupledStart();
+            parallel_for(
+                jp->size(), VELA_LAMBDA(label q) { bd[bs + q] += (scalar(1) - m.weights[cs + q]) * sign * jd[q]; });
+        }
+        return;
+    }
+    std::vector<scalar> b = f.boundary().toHost();
+    std::size_t k = 0;
+    for (label i = 0; i < f.nPatches(); ++i) {
+        const JumpCyclicPatchField* jp = scalarJumpPatch(f.patchField(i));
+        if (!jp) continue;
+        for (label q = 0; q < jp->size(); ++q)
+            b[static_cast<std::size_t>(jp->boundaryStart() + q)] = saved[k + static_cast<std::size_t>(q)];
+        k += static_cast<std::size_t>(jp->size());
+    }
+    f.boundary().assign(b);
+}
 template std::vector<label> jumpCyclicOwners(const std::vector<std::unique_ptr<PatchField<Tensor>>>&, bool);
 template std::vector<label> jumpCyclicOwners(const std::vector<std::unique_ptr<PatchField<SymmTensor>>>&, bool);
 template std::vector<label> jumpCyclicOwners(const std::vector<std::unique_ptr<PatchField<SymmTensorGrad>>>&, bool);

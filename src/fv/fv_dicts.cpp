@@ -43,9 +43,27 @@ std::string FvSchemes::entry(const std::string& section, const std::string& term
     return e;
 }
 
-GradScheme FvSchemes::grad(const std::string& term) const { return parseGradScheme(entry("gradSchemes", term)); }
+namespace {
+// A scheme that cannot be read: say which entry of which file it is.
+template <class F>
+auto inEntry(const io::Dictionary& d, const std::string& section, const std::string& term, F&& f) {
+    try {
+        return f();
+    } catch (const io::UnsupportedError&) {
+        throw;
+    } catch (const std::runtime_error& e) {
+        const std::string what = e.what();
+        if (what.find("fvSchemes") != std::string::npos) throw;
+        throw std::runtime_error(d.sourceName() + ": " + section + "/" + term + ": " + what);
+    }
+}
+}  // namespace
+
+GradScheme FvSchemes::grad(const std::string& term) const {
+    return inEntry(*dict_, "gradSchemes", term, [&] { return parseGradScheme(entry("gradSchemes", term)); });
+}
 DivScheme FvSchemes::div(const std::string& term) const {
-    DivScheme s = parseDivScheme(entry("divSchemes", term));
+    DivScheme s = inEntry(*dict_, "divSchemes", term, [&] { return parseDivScheme(entry("divSchemes", term)); });
     // v2412 DEShybrid reads its optional nutLim with readScalarOrDefault,
     // which takes the token's scalar value: a whole number written without
     // a decimal point (a label token, e.g. `10`) gives 0, which turns the
@@ -66,7 +84,8 @@ DivScheme FvSchemes::div(const std::string& term) const {
     return s;
 }
 LaplacianScheme FvSchemes::laplacian(const std::string& term) const {
-    return parseLaplacianScheme(entry("laplacianSchemes", term));
+    return inEntry(*dict_, "laplacianSchemes", term,
+                   [&] { return parseLaplacianScheme(entry("laplacianSchemes", term)); });
 }
 LaplacianScheme FvSchemes::viscousLaplacian(const std::string& gamma, const std::string& U) const {
     // OpenFOAM 13 and 14 interpolate the viscosity themselves
@@ -81,11 +100,11 @@ LaplacianScheme FvSchemes::viscousLaplacian(const std::string& gamma, const std:
 SnGradScheme FvSchemes::snGrad(const std::string& term) const {
     // OpenFOAM 13 fvSchemes: no snGradSchemes reads as { default corrected; }.
     if (io::foundationDialect() && !dict_->findDict("snGradSchemes")) return parseSnGradScheme("corrected");
-    return parseSnGradScheme(entry("snGradSchemes", term));
+    return inEntry(*dict_, "snGradSchemes", term, [&] { return parseSnGradScheme(entry("snGradSchemes", term)); });
 }
 DdtScheme FvSchemes::ddt(const std::string& term) const {
     const std::string e = entry("ddtSchemes", term);
-    DdtScheme d = parseDdtScheme(e);
+    DdtScheme d = inEntry(*dict_, "ddtSchemes", term, [&] { return parseDdtScheme(e); });
     if (!d.ocCoeffDict.empty()) {
         if (!time_)
             io::refuse("ddtSchemes",
@@ -138,6 +157,7 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
         c.distributedPreconditioner = c.preconditioner;
         c.preconditioner = base;
     }
+    c.dictPreconditioner = c.preconditioner;
     std::string type = "segregated";
     d.readIfPresent("type", type);
     if (type == "coupled") {
@@ -330,6 +350,7 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
             throw std::runtime_error(d.path() + "/smoother: unknown smoother '" + c.smoother +
                                      "' (GaussSeidel, symGaussSeidel, nonBlockingGaussSeidel, DIC, DILU, FDIC, "
                                      "DICGaussSeidel, DILUGaussSeidel)");
+        c.dictSmoother = c.smoother;
         // smoothSolver: the incomplete-factorisation smoothers do not match
         // OpenFOAM sweep for sweep, so a loose tolerance or relTol stops at
         // a different point (the converged answer is the same).

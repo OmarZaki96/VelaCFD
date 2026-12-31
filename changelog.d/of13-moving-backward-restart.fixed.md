@@ -1,0 +1,1 @@
+- OpenFOAM 13 moving meshes with backward time stepping: the first step no longer crashes, and a restart now follows OpenFOAM 13's own restart, which keeps no old level of the mesh flux across a restart (Vela used the flux of the step before, 2% off near moving walls after one step). New gate `foundationMovingRestart`.

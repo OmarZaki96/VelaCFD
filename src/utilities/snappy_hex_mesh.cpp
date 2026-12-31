@@ -6041,8 +6041,9 @@ int runSnappyParallelSerial(const std::vector<std::string>& argv) {
         // (Without the extra files the processors no longer have: an Allrun
         // that removes processor*/constant/polyMesh/pointLevel meshes
         // without it.)
-        copyRootMesh(root / "constant" / "polyMesh", merged / ("processor0") / "constant" / "polyMesh",
-                     merged / "constant" / "polyMesh");
+        copyRootMesh((root / "constant" / "polyMesh").string(),
+                     (merged / ("processor0") / "constant" / "polyMesh").string(),
+                     (merged / "constant" / "polyMesh").string());
         for (label p = 0; p < nProcs; ++p) fs::remove_all(merged / ("processor" + std::to_string(p)));
     } else {
         std::ostringstream quiet;

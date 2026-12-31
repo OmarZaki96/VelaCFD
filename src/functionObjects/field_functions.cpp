@@ -1155,7 +1155,7 @@ namespace {
 
 // The flux (where the host has one) or another registered surface field.
 const fv::surfaceScalarField* namedSurfaceField(const Host& host, const std::string& field) {
-    if (host.hasU() && field == host.phi().name()) return &host.phi();
+    if (host.hasPhi() && field == host.phi().name()) return &host.phi();
     return host.context().registry().surfaceScalar(field);
 }
 
@@ -2722,7 +2722,9 @@ VelocityGradientField::VelocityGradientField(Host& host, std::string name, const
 
 void VelocityGradientField::execute() {
     const fv::volVectorField& U = host_.U();
-    const auto G = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
+    // Q is fvc::grad(U); vorticity is fvc::curl(U), whose gradient takes the
+    // "curl(U)" scheme (in every OpenFOAM version).
+    const auto G = fv::fvc::grad(U, host_.schemes().grad((Q_ ? "grad(" : "curl(") + U.name() + ")"));
     if (Q_) {
         if (!q_) {
             q_ = std::make_unique<fv::volScalarField>(host_.context(), resultName_, scalar(0), "calculated");
@@ -3257,7 +3259,8 @@ void DerivedField::execute() {
     }
     const fv::volVectorField& U = host_.U();
     if (kind_ == Kind::enstrophy) {
-        const auto G = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
+        // 0.5 magSqr(fvc::curl(U)): the "curl(U)" gradient scheme.
+        const auto G = fv::fvc::grad(U, host_.schemes().grad("curl(" + U.name() + ")"));
         fv::volVectorField c(host_.context(), "curl", Vec3{}, "calculated");
         curlOrQ(G.internal().size(), G.internal().data(), c.internal().data(), nullptr);
         curlOrQ(G.boundary().size(), G.boundary().data(), c.boundary().data(), nullptr);

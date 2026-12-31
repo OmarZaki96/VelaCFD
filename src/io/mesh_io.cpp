@@ -644,6 +644,11 @@ PolyMesh readPolyMesh(const std::string& dir, MeshExtras* extras, bool validate)
         } catch (const std::exception& e) {
             throw ParseError(dir + ": invalid mesh: " + e.what());
         }
+        try {
+            mesh.checkSymmetryPlanes(io::v2412Dialect());
+        } catch (const std::exception& e) {
+            throw ParseError(dir + ": " + e.what());
+        }
     }
     return mesh;
 }

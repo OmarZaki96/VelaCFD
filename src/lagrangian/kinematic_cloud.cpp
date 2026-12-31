@@ -2996,6 +2996,13 @@ void KinematicCloud::readProperties() {
             if (type == "particleTrap" || removes)
                 refuse("cloudFunctions", rel + ": cloud function " + type + (removes ? " with removeCollected" : "") +
                                              " changes the parcels and is not supported yet");
+            // OpenFOAM v2412 has no patchPostProcessing (it stops: Unknown
+            // cloudFunctionObject type); its particlePostProcessing replaces it.
+            if (type == "patchPostProcessing" && io::v2412Dialect() && !foundation_)
+                throw std::runtime_error(rel + ": cloudFunctions/" + name +
+                                         ": Unknown cloudFunctionObject type patchPostProcessing (OpenFOAM v2412 "
+                                         "and later stop here). Use type particlePostProcessing, which v2412 "
+                                         "has in its place.");
             if (type == "patchPostProcessing" || type == "particlePostProcessing") {
                 const bool v2412 = type == "particlePostProcessing";
                 // v2412's ParticleCollector-style selection: patches only.
@@ -8082,6 +8089,10 @@ void KinematicCloud::inject(double time, double deltaT) {
                     sp[spY] = static_cast<scalar>(reacting_.y0);
                     sp[spYDot] = static_cast<scalar>(reacting_.yDot0);
                     sp[spLiquidCore] = reacting_.atomization != 0 ? 1 : 0;  // initLiquidCore
+                    // OpenFOAM 13/14 checkParcelProperties: injector = the
+                    // injection model's index (v1912/v2412 keep the 1 of
+                    // the SprayParcel constructor).
+                    if (foundation_) sp[spInjector] = static_cast<scalar>(ii);
                     sp[spPos0x] = p.x;
                     sp[spPos0y] = p.y;
                     sp[spPos0z] = p.z;
@@ -8420,6 +8431,7 @@ void KinematicCloud::injectSteady(double time) {
                 sp[spY] = static_cast<scalar>(reacting_.y0);
                 sp[spYDot] = static_cast<scalar>(reacting_.yDot0);
                 sp[spLiquidCore] = reacting_.atomization != 0 ? 1 : 0;  // initLiquidCore
+                if (foundation_) sp[spInjector] = static_cast<scalar>(&in - injectors_.data());
                 sp[spPos0x] = p.x;
                 sp[spPos0y] = p.y;
                 sp[spPos0z] = p.z;
@@ -12150,7 +12162,11 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                                                     {"ms", spMs},           {"injector", spInjector},
                                                     {"tMom", spTMom},       {"user", spUser},
                                                     {"sigma", spSigma},     {"mu", spMu}};
-        for (const auto& [n, j] : cols) writeList(out + "/" + n, "scalarField", loc, n, column(j), sc);
+        for (const auto& [n, j] : cols) {
+            // OpenFOAM 13/14's SprayParcel has no user field.
+            if (j == spUser && io::foundationDialect()) continue;
+            writeList(out + "/" + n, "scalarField", loc, n, column(j), sc);
+        }
         std::vector<Vec3> p0(np);
         for (std::size_t k = 0; k < np; ++k)
             p0[k] =
@@ -12809,6 +12825,8 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
                                                     {"tMom", spTMom},       {"user", spUser},
                                                     {"sigma", spSigma},     {"mu", spMu}};
         for (const auto& [f, j] : cols) {
+            // OpenFOAM 13/14's SprayParcel has no user field (it stays 0).
+            if (j == spUser && io::foundationDialect()) continue;
             const auto v = need(f);
             for (std::size_t k = 0; k < v.size(); ++k) h.spray[k * kSprayFields + static_cast<std::size_t>(j)] = v[k];
         }

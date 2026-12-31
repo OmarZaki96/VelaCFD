@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 incompressibleMultiphaseVoF restarts: the first step now takes the mixture density after the phase-fraction solve as its old-time density, as OpenFOAM 13/14 do on the first step of every run. VelaCFD used the start-of-step density, so a restarted moving flow was up to 3e-2 off OpenFOAM's restart without a warning.

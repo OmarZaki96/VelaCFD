@@ -28,6 +28,9 @@ class LduMatrix;
 
 namespace vela::fv {
 
+template <class T>
+class VolField;
+
 class JumpCyclicPatchField : public CoupledPatchField<scalar> {
 public:
     // fanPressureJump: OpenFOAM Foundation's fan, the jump a function of the
@@ -80,13 +83,18 @@ public:
     // neighbour side's interpolated jump (AMI pairs; nothing on cyclics).
     void refreshNeighbourJump() { updateNeighbourJump(); }
     bool ami() const { return ami_; }
+    // The written jump (OpenFOAM's fixedJump::write): the owner writes its
+    // current jump, the other side none (fixedJump, uniformJump, fan,
+    // porousBafflePressure on cyclics).
+    std::vector<std::pair<std::string, std::string>> stateEntries() const override;
+    std::vector<std::string> droppedEntries() const override;
+    // Each side's ghosts take their own jump (AMI pairs, prghCyclicPressure).
+    bool perSide() const { return ami_ || kind_ == Kind::prghCyclicPressure; }
     // prghCyclicPressure: the owner takes over the neighbour side's jump
     // read from its file (`jump`), once both conditions exist.
     void adoptNeighbourJump(const JumpCyclicPatchField& nbr);
 
 private:
-    // Each side's ghosts take their own jump (AMI pairs, prghCyclicPressure).
-    bool perSide() const { return ami_ || kind_ == Kind::prghCyclicPressure; }
     void updatePrghJump();
     // Per-face host values of the flux, divided by the face area (and the
     // density for a mass flux).
@@ -170,5 +178,19 @@ private:
 // same type (OpenFOAM fails otherwise).
 template <class T>
 std::vector<label> jumpCyclicOwners(const std::vector<std::unique_ptr<PatchField<T>>>& patches, bool validate);
+
+// Explicit field relaxation of a field with jump cyclics (p.relax()). OpenFOAM
+// blends the boundary values too, and a coupled patch is then not evaluated
+// again before the values are used or written. v1912 and the Foundation
+// releases keep the blend of the two jump cyclic values; v2412 re-evaluates
+// the coupled patches of the blended field as plain cyclics (the arithmetic's
+// result has cyclic, not jump cyclic, patches), so the values are the cyclic
+// interpolation of the relaxed cells without the jump.
+//   saveJumpCyclicValues: before VolField::evaluateCoupled(), the blended
+//   values of the jump cyclic patches; restoreJumpCyclicValues puts back
+//   either those (v1912, Foundation) or, plain, the evaluated values with
+//   the jump taken out (v2412).
+std::vector<scalar> saveJumpCyclicValues(const VolField<scalar>& f);
+void restoreJumpCyclicValues(VolField<scalar>& f, const std::vector<scalar>& saved, bool plain);
 
 }  // namespace vela::fv

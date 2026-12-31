@@ -1,0 +1,22 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Version:  v2412
+    \\  /    A nd           | Website:  www.openfoam.com
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
+
+application simpleFoam;
+startFrom latestTime; startTime 0; stopAt endTime; endTime 20; deltaT 1;
+writeControl timeStep; writeInterval 20; purgeWrite 0; writeFormat ascii; writePrecision 17;
+writeCompression off; timeFormat general; timePrecision 6; runTimeModifiable yes;
+functions
+{
+  dp { type surfaceFieldValue; libs (fieldFunctionObjects); regionType patch; name inlet; operation areaAverage; fields (p); writeFields false; }
+  fw { type forces; libs (forces); patches (walls); rho rhoInf; rhoInf 1.2; CofR (0 0 0); }
+  vort { type vorticity; libs (fieldFunctionObjects); writeControl writeTime; }
+  ens { type enstrophy; libs (fieldFunctionObjects); writeControl writeTime; }
+  lamb { type LambVector; libs (fieldFunctionObjects); writeControl writeTime; }
+  qq { type Q; libs (fieldFunctionObjects); writeControl writeTime; }
+}

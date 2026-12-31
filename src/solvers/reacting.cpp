@@ -245,15 +245,18 @@ void ReactingSolver::step() {
     PressureCorrectorOptions o;
     o.transient = true;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    // rhoReactingFoam's corrector is rhoPimpleFoam's, which reads it.
+    o.simpleRho = !legacyPressure_ && d.getOrDefault<bool>("SIMPLErho", false);
     // OpenFOAM 13 stores the previous iterate at the top of the PIMPLE loop,
     // before prePredictor solves rhoEqn in the first iteration.
     const bool foundationPrev = io::foundationCompressibleForms();
     if (foundationPrev) storePrevIterRho();
     // rhoEqn.H before the PIMPLE loop (OpenFOAM 13: not with SIMPLErho).
     if (!foundationSimpleRho()) solveContinuity();
-    for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter;
+    OuterLoop loop(*this, d, nOuter);
+    while (loop.next()) {
+        const label outer = loop.outer;
+        const bool final = loop.final;
         if (alphatAtPredict_ && alphat_ && (outer == 1 || !d.getOrDefault<bool>("transportPredictionFirst", true)))
             updateAlphat();
         if (!foundationPrev || outer > 1) storePrevIterRho();
@@ -262,7 +265,7 @@ void ReactingSolver::step() {
             solveMomentum(*UEqn, final);
             updateK();
         }
-        solveSpecies(true, io::foundationDialect() && final);  // OpenFOAM 13: YiFinal
+        solveSpecies(true, final);
         solveEnergy(final);
         heConvectionWeights_ = nullptr;
         heConvectionScheme_ = nullptr;

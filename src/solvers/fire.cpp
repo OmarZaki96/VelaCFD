@@ -1363,9 +1363,10 @@ void FireSolver::step() {
     const bool foundationPrev = io::foundationCompressibleForms();
     if (foundationPrev) storePrevIterRho();
     if (!foundationSimpleRho()) solveContinuity();  // rhoEqn.H
-    for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter;
+    OuterLoop loop(*this, d, nOuter);
+    while (loop.next()) {
+        const label outer = loop.outer;
+        const bool final = loop.final;
         if (alphatAtPredict_ && alphat_ && (outer == 1 || !d.getOrDefault<bool>("transportPredictionFirst", true)))
             updateAlphat();
         if (!foundationPrev || outer > 1) storePrevIterRho();
@@ -1375,7 +1376,7 @@ void FireSolver::step() {
             updateK();
         }
         fsdFinal_ = final;
-        solveSpecies(true, io::foundationDialect() && final);  // YEEqn.H: combustion, species ...
+        solveSpecies(true, final);                             // YEEqn.H: combustion, species ...
         solveEnergy(final);                                    // ... radiation and the energy
         {
             const std::vector<scalar> T = thermo_->T().internal().toHost();

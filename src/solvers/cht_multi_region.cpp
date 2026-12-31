@@ -5503,8 +5503,13 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
             scalar* S = E.source().data();
             parallel_for(r.ctx->nCells(), VELA_LAMBDA(label c) { S[c] += m.V[c] * dv[c]; });
         }
+        // v2412/v2606 chtMultiRegionFoam relaxes the solid's equation before
+        // it marks the final outer iteration (solveSolid.H), so the solid
+        // takes "h", never "hFinal". v1912 marks it first, and solidFoam's
+        // PIMPLE loop marks it itself.
+        const bool relaxFinal = r.finalIter && !(io::v2412Dialect() && !io::foundationDialect() && !solidFoam_);
         const auto relaxOf = [&](const std::string& n) {
-            return finalPass ? fv::relaxFactor(r.cs->fvSolution(), "equations", n, r.finalIter)
+            return finalPass ? fv::relaxFactor(r.cs->fvSolution(), "equations", n, relaxFinal)
                              : fv::relaxFactorAsNamed(r.cs->fvSolution(), "equations", n);
         };
         // OpenFOAM 13 solids solve the internal energy e (VelaCFD: h with

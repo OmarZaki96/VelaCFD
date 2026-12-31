@@ -724,7 +724,9 @@ LESEddyViscosity::LESEddyViscosity(const ModelContext& mc, const io::TurbulenceP
     : EddyViscosity(mc), model_(model) {
     const io::Dictionary& les = props.dict.subDict("LES");
     les_ = les;
-    Ce_ = coeff(props.coeffs, "Ce", Ce_);
+    // v2412 and v2606 keep Ce in LESModel: from the LES dictionary, never from
+    // <model>Coeffs.
+    Ce_ = coeff(io::v2412Dialect() ? les : props.coeffs, "Ce", Ce_);
     // OpenFOAM 13 LESModel kMin default: small (DBL_EPSILON); v1912 SMALL.
     if (foundation_ && sizeof(scalar) == 8) kMin_ = std::numeric_limits<scalar>::epsilon();
     kMin_ = coeff(les, "kMin", kMin_);

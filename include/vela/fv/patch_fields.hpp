@@ -106,6 +106,10 @@ public:
         updateCoeffs(args);
     }
     bool updated() const { return updated_; }
+    // Called by VolField before update() and evaluate() when the field's
+    // boundary conditions are corrected (OpenFOAM's evaluate() steps that
+    // come before the condition's own updateCoeffs()).
+    virtual void initEvaluate(const PatchUpdateArgs&) {}
     // Called after evaluate(): the next use updates the coefficients again.
     void clearUpdated() { updated_ = false; }
     // True for conditions whose initial face values are the "value" entry
@@ -269,8 +273,8 @@ public:
     // A fixed-gradient patch's snGrad is its gradient (OpenFOAM
     // fixedGradientFvPatchField::snGrad), even when its values were blended
     // by a field relaxation rather than evaluated. Only the plain class:
-    // derived conditions (the alpha contact angles) set their values in
-    // evaluate without keeping refGrad.
+    // derived conditions choose for themselves (the alpha contact angles
+    // keep refGrad and answer false).
     // inletOutlet and outletInlet keep the file's value until their first
     // evaluation; between their first update with a flux and that
     // evaluation their snGrad comes from the coefficients
