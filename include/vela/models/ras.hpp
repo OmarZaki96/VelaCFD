@@ -1435,6 +1435,8 @@ public:
     // R = max(R, (kMin, -GREAT, -GREAT, kMin, -GREAT, kMin)) on cells and
     // boundary faces (OpenFOAM boundNormalStress).
     void boundNormalStress();
+    // Appends R_0 (backward/Crank-Nicolson ddt) after out[rIndex], R's data.
+    void appendROldTime(std::vector<io::FieldData>& out, std::size_t rIndex) const;
     // R on the wall faces = -2 nut_w dev(symm(n snGrad(U))) (OpenFOAM
     // correctWallShearStress); kept until R's next boundary update.
     void correctWallShearStress();

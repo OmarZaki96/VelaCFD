@@ -24,6 +24,14 @@
 #    is the machine epsilon (2.2e-16); VelaCFD used ESI's 1e-15, so in the
 #    recirculation corner where k sits at its floor v2 was raised and f was
 #    2.4e-3 off by iteration 3.
+#  - dds, ddsPar: OpenFOAM 13, LES DeardorffDiffStress (cubeRootVol) on the
+#    skewed mesh, three backward steps from 0.03 s, serial and on 2
+#    processors. The restart reads R_0 (VelaCFD started R's backward ddt
+#    without it: R 6e-5 off), and OpenFOAM 13/14's LES deltas keep their
+#    construction value small on the processor faces, so epsilon there is
+#    Ce k^1.5/small and the stress diffusivity just nu (VelaCFD took the
+#    neighbour's epsilon: R 4e-5 off). OpenFOAM's own serial and split runs
+#    differ by 1.3e-4.
 # Must-fail control: the sst case run serial (OpenFOAM's own serial run is
 # 1.7e-5 from its split one).
 # Skipped when mpirun is missing.
@@ -66,10 +74,10 @@ run() {  # name source np
 }
 
 fail=0
-check() {  # name source time fields...
+check() {  # name source time fields... (REF: the reference directory, default ref)
     local n=$1 s=$2 t=$3
     shift 3
-    if python3 "$FIELDS" "$WORK/$n/$t" "$DATA/$s/ref" "$TOL" "$@"; then
+    if python3 "$FIELDS" "$WORK/$n/$t" "$DATA/$s/${REF:-ref}" "$TOL" "$@"; then
         echo "PASS: $n ($s)"
     else
         echo "FAIL: $n ($s)"; fail=1
@@ -82,6 +90,10 @@ run lrr of14/lrr 2
 check lrr of14/lrr 403 nut epsilon R k U p
 run v2f of13/v2f 1
 check v2f of13/v2f 403 f v2 nut k epsilon U p
+run dds of13/dds 1
+check dds of13/dds 0.03006 R nut U p
+run ddsPar of13/dds 2
+REF=refPar check ddsPar of13/dds 0.03006 R nut U p
 
 run control of13/sst 1
 if python3 "$FIELDS" "$WORK/control/401" "$DATA/of13/sst/ref" "$TOL" omega k nut > "$WORK/control/compare.log" 2>&1; then
