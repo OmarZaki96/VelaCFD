@@ -861,10 +861,10 @@ script = "tests/utilities/block_mesh_esi_validation.sh"
 estimate = 1
 
 [[gate]]
-name = "extrudeEsi"
-title = "extrudeMesh (surface extrusion) and extrudeToRegionMesh (uniform mapped-wall offsets) on OpenFOAM v2212 and v2406 cases against stored v2212/v2406 output"
+name = "mesherEsi"
+title = "extrudeMesh (surface extrusion), extrudeToRegionMesh (uniform mapped-wall offsets) and PDRblockMesh (outer regions) on OpenFOAM v2212 and v2406 cases against stored v2212/v2406 output"
 shard = "utilities"
-script = "tests/utilities/extrude_esi_validation.sh"
+script = "tests/utilities/mesher_esi_validation.sh"
 estimate = 1
 
 [[gate]]
