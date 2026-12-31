@@ -3864,7 +3864,14 @@ void writeEnsightGeometry(const fs::path& file, const std::string& partName, boo
     ensight::File os(file, binary);
     if (binary) os.str("C Binary");
     os.str("Ensight Geometry File");
-    os.str("Written by VelaCFD");
+    if (io::foundationDialect()) {
+        os.str("=====================");  // (Foundation ensightGeoFile)
+    } else {
+        // (ESI ensightGeoFile: the release's API number)
+        int r = io::esiVersion();
+        if (r < 1912) r = io::v2412Dialect() ? 2412 : 1912;
+        os.str("Written by OpenFOAM " + std::to_string(r));
+    }
     os.str("node id assign");
     os.str("element id assign");
     os.str("part");
@@ -4044,18 +4051,25 @@ void writeEnsightSurface(const fs::path& foDir, const std::string& surface, cons
                 ++nMeshes;
                 geomIds.push_back(k);
             }
+        // ESI's writer cache (from v2012): times before geometry, a name
+        // only when it differs; "surface writer" in the comment until
+        // v2112, times at 16 digits from v2312, quoted types from v2406.
+        // A Foundation or v1912 caller passing v2412 (Curle) gets the newest form.
+        const bool esiNewest = !io::esiSince(2012);
         if (v2412) {
-            // v2412 ensightOutput::writerCaching: times (16 digits) before
-            // geometry, quoted types, a name only when it differs.
             std::ofstream fd(base / "fieldsDict");
-            fd << "// State file for writer output\n\ntimes           " << series.times.size() << " (";
-            for (double t : series.times) fd << ' ' << fmtG(t, 16);
+            fd << ((esiNewest || io::esiSince(2206)) ? "// State file for writer output\n\ntimes           "
+                                                     : "// State file for surface writer output\n\ntimes           ")
+               << series.times.size() << " (";
+            const int tp = (esiNewest || io::esiSince(2312)) ? 16 : P;
+            for (double t : series.times) fd << ' ' << fmtG(t, tp);
             fd << " );\n\ngeometry        " << geomIds.size() << " (";
             for (std::size_t g : geomIds) fd << ' ' << g;
             fd << " );\n\nfields\n{\n";
             for (const auto& [name, nc] : series.fields) {
-                fd << "    " << name << "\n    {\n        type            \"" << (nc == 1 ? "scalar" : "vector")
-                   << "\";\n";
+                const char* q = (esiNewest || io::esiSince(2406)) ? "\"" : "";
+                fd << "    " << name << "\n    {\n        type            " << q << (nc == 1 ? "scalar" : "vector")
+                   << q << ";\n";
                 if (ensightVarName(name) != name) fd << "        name            " << ensightVarName(name) << ";\n";
                 fd << "    }\n";
             }
@@ -4981,7 +4995,7 @@ void Surfaces::write() {
                 const fs::path foDir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_;
                 writeEnsightSurface(foDir, s.name, host_.timeName(), host_.time(), P, s.fmt.ensightBinary,
                                     s.fmt.ensightCollate, s.interpolate, meshChanged, series, points, conn, offsets,
-                                    arrays, io::v2412Dialect());
+                                    arrays, io::esiSince(2012) || io::v2412Dialect());
                 if (log_) host_.log() << "    writing " << (foDir / s.name).string() << "\n";
                 continue;
             }

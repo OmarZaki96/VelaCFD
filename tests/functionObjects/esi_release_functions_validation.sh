@@ -96,6 +96,7 @@ functions
     log1 { type log; libs (fieldFunctionObjects); field p; checkDimensions false; scale 0.123456789; offset 2.5; }
     pow1 { type pow; libs (fieldFunctionObjects); field p; n 3; checkDimensions false; scale 1e7; offset -3e-5; }
     surfB { type surfaces; libs (sampling); surfaceFormat boundaryData; fields (p); interpolationScheme cellPoint; surfaces ( wallB { type patch; patches (movingWall); interpolate false; } ); }
+    surfE { type surfaces; libs (sampling); surfaceFormat ensight; formatOptions { ensight { format ascii; } } fields (p U); interpolationScheme cellPoint; surfaces ( wallE { type patch; patches (movingWall); interpolate false; } ); }
     surfR { type surfaces; libs (sampling); surfaceFormat raw; fields (p U); interpolationScheme cellPoint; surfaces ( zc { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0 0 0.005); normal (0 0 1); } interpolate false; } ); }
     sets1
     {
@@ -162,7 +163,7 @@ keep() {  # case out
 import re, sys
 s = open(sys.argv[1]).read()
 s = s[s.index('}', s.index('FoamFile')) + 1:]
-s = re.sub(r'\n(results|cdf7e925f5746741c316f5fbcf39ad0dfca90775|sets1|surfR|surfB)\n\{\n.*?\n\}\n', '\n', s, flags=re.S)
+s = re.sub(r'\n(results|cdf7e925f5746741c316f5fbcf39ad0dfca90775|sets1|surfR|surfB|surfE)\n\{\n.*?\n\}\n', '\n', s, flags=re.S)
 open(sys.argv[2], 'w').write(s)
 PY
     # (ensightWrite names its .case file after the case directory)
@@ -244,6 +245,13 @@ judge() {
         local g="$c/keep/postProcessing/surfB/${f#"$ref"/postProcessing/surfB/}"
         [ "$(grep -c '^FoamFile' "$f")" = "$(grep -c '^FoamFile' "$g" 2>/dev/null)" ] ||
             { echo "  boundaryData header differs: ${f#"$ref"/}" >> "$c/compare.log"; hdr=0; }
+    done
+    # (The ensight state file: its comment changed in v2206 and its types are
+    # quoted from v2406; the geometry names the release.)
+    for f in "$ref"/postProcessing/surfE/wallE/fieldsDict "$ref"/postProcessing/surfE/wallE/data/*/geometry; do
+        [ -f "$f" ] || continue
+        cmp -s "$f" "$c/keep/postProcessing/surfE/${f#"$ref"/postProcessing/surfE/}" ||
+            { echo "  ensight text differs: ${f#"$ref"/}" >> "$c/compare.log"; hdr=0; }
     done
     if [ $hdr = 1 ] && SHAPE_ONLY="$shape" python3 "$HERE/compare_release_tree.py" "$c/keep" "$ref" "$TOL" >> "$c/compare.log" 2>&1; then
         if [ "$3" = pass ]; then echo "PASS $1 = OpenFOAM v$2"; else
