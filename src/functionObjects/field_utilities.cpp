@@ -2036,9 +2036,9 @@ RegionSizeDistribution::RegionSizeDistribution(Host& host, std::string name, con
             io::refuse("functionObjects", dict.path() + ": field pattern " + f + " (list the fields by name)");
     }
     format_ = dict.get<std::string>("setFormat");
-    if (format_ != "raw" && !(format_ == "gnuplot" && io::v2412Dialect())) {
+    if (format_ != "raw" && !(format_ == "gnuplot" && (io::v2412Dialect() || io::esiSince(2206)))) {
         io::refuse("functionObjects",
-                   dict.path() + ": setFormat " + format_ + " (raw is supported, and gnuplot in OpenFOAM v2412 cases)");
+                   dict.path() + ": setFormat " + format_ + " (raw is supported, and gnuplot in OpenFOAM v2206 and later cases)");
     }
     bool iso = false;
     dict.readIfPresent("isoPlanes", iso);
@@ -2271,10 +2271,10 @@ void RegionSizeDistribution::write() {
     std::vector<std::size_t> drops;
     for (std::size_t r = 0; r < nR; ++r)
         if (kind[r] == droplet) drops.push_back(r);
-    // OpenFOAM v2412 writes the bins (all zero) also when there are no
-    // droplets; v1912 writes nothing.
-    const bool v2412 = io::v2412Dialect();
-    if (drops.empty() && !v2412) {
+    // With no droplets nothing is written (every version). From v2206 the
+    // files take the coordSetWriter layout and the fields go in name order.
+    const bool v2412 = io::v2412Dialect() || io::esiSince(2206);
+    if (drops.empty()) {
         if (log_) log << "\n";
         return;
     }
@@ -2305,7 +2305,7 @@ void RegionSizeDistribution::write() {
         for (int b = 0; b < nBins_; ++b) f.os() << g((b + 0.5) * delta) << " \t" << g(v[sz(b)]) << "\n";
         f.os() << std::flush;
     };
-    // OpenFOAM v2412 coordSetWriter layout: one file per graph, named
+    // The coordSetWriter layout (v2206 on): one file per graph, named
     // diameter_<columns>.xy (raw: x and the columns, " \t" between) or
     // .gplt (gnuplot: a plot script with one inline data block per column).
     const auto writeGraph = [&](const std::string& file, const std::vector<std::string>& names,

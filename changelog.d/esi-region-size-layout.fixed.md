@@ -1,0 +1,1 @@
+- `regionSizeDistribution` writes OpenFOAM's combined `diameter_<f>_sum_<f>_avg_<f>_dev` files and takes fields in name order from ESI v2206 (v2206 to v2212 cases wrote one file per value), and accepts `setFormat gnuplot` there. With no droplets it writes no distribution files in any version (v2412 cases wrote all-zero bins, which OpenFOAM never does).
