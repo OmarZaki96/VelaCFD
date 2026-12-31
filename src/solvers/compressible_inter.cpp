@@ -610,6 +610,19 @@ void CompressibleInterSolver::initCompressibleFields() {
     }
     rho_ = std::make_unique<fv::volScalarField>(calculated(ctx, "rho"));
     updateRho();
+    // OpenFOAM's (ESI) compressibleInterFoam reads rho when the start time
+    // has it (READ_IF_PRESENT), before alpha1 rho1 + alpha2 rho2 is first
+    // recomputed: a restart's first step sees the written density wherever
+    // the old density is taken before the phase fraction is solved (with a
+    // turbulence model, for example).
+    if (!foundation_ && case_.hasField("rho", startTimeName_)) {
+        std::vector<scalar> cells, boundary;
+        readCellFieldValues(ctx, case_.readField("rho", startTimeName_), cells, boundary);
+        if (static_cast<label>(cells.size()) == nc) {
+            rho_->setInternal(cells);
+            if (ctx.nGhosts() > 0) rho_->updateGhosts();
+        }
+    }
     if (foundation_ && refinement_ && io::caseOverlay() && case_.hasField("rho", startTimeName_)) {
         // OpenFOAM 13/14's refiner maps the mixture density too (an
         // unrefined cell takes the volume average, not alpha1 rho1 +

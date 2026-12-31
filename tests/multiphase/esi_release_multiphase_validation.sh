@@ -35,6 +35,12 @@
 # Case alpha0: the damBreakCN2212 case under Euler with nAlphaSubCycles 2,
 #   2 steps: from v2012 (subCycleField keeps the old-old level) OpenFOAM
 #   writes alpha.water_0; v2006 does not (checked by running both).
+# restartRho2412: depthCharge2D (40x80) with kOmegaSST restarted at 3e-5
+#   from a written state whose rho is 1.001 times alpha1 rho1 + alpha2 rho2.
+#   Every ESI release reads rho when the start time has it (READ_IF_PRESENT)
+#   and the first step's old density comes from it; one step, U, T, p_rgh
+#   and k to 1e-9 (Vela 3e-16). Control: the same start without the rho
+#   file must FAIL (1e-7 off).
 #
 # Usage: tests/multiphase/esi_release_multiphase_validation.sh <build-dir> [work-dir]
 set -eo pipefail
@@ -115,6 +121,26 @@ check bubbleColumn2406 bubbleColumn2406 0.025 1e-5 v2412 T.air T.water
 check damBreakCN2212 damBreakCN2212 0.005 1e-9 v2106 U alpha.water p_rgh
 check condensatingVessel2212 condensatingVessel2212 5e-05 1e-9 v1912 U alpha.liquid T
 check depthCharge2212 depthCharge2212 3e-05 1e-9 v2006 U T p_rgh
+
+echo "== case restartRho2412: a restart takes the written rho"
+unpack restartRho2412 "$WORK/restartRho"
+if run "$WORK/restartRho" && compare restartRho2412 "$WORK/restartRho/4e-05" 1e-9 U T p_rgh k; then
+    echo "   PASS"
+else
+    echo "   FAIL"
+    fail=1
+fi
+echo "== control restartRho2412 without the rho file (must FAIL)"
+unpack restartRho2412 "$WORK/restartRho-control"
+rm -f "$WORK/restartRho-control/3e-05/rho"
+if run "$WORK/restartRho-control" && compare restartRho2412 "$WORK/restartRho-control/4e-05" 1e-9 U T p_rgh k > "$WORK/restartRho-control.txt"; then
+    cat "$WORK/restartRho-control.txt"
+    echo "   control PASSED (the written rho is not used)"
+    fail=1
+else
+    cat "$WORK/restartRho-control.txt" 2>/dev/null || true
+    echo "   control failed as it must"
+fi
 
 alpha0() { # dir banner -> 0 if alpha.water_0 was written
     unpack damBreakCN2212 "$1"
