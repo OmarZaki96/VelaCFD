@@ -1,1 +1,0 @@
-- A run whose linear solve gives a residual that is not a number now stops with an error naming the field, as OpenFOAM stops with a floating-point exception. Before, a diverged run could write NaN fields and end normally (seen on a buoyantPimpleFoam hotRoom with flattened cells).

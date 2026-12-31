@@ -1,1 +1,0 @@
-- `buoyantKEpsilon` reads `constant/g` in every solver, as in OpenFOAM v1912 to v2606. In solvers without a buoyancy term, such as `rhoPimpleFoam` and `reactingFoam`, its buoyancy production was silently zero.

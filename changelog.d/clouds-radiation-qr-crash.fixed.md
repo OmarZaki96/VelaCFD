@@ -1,1 +1,0 @@
-- OpenFOAM 13/14 multicomponentFluid cases with clouds and the radiation fvModel (simplifiedSiwek, for example) no longer crash at the first time step.

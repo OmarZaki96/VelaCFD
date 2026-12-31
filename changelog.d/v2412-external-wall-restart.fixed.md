@@ -1,1 +1,0 @@
-- v2412/v2606 restarts with externalWallHeatFluxTemperature: the condition starts from the refValue, refGradient and valueFraction the restart time holds (v2412's relaxation blends with them; VelaCFD started as from scratch, silently), and reads the Q, q and h that OpenFOAM writes as Function1s ("constant 5"), which were refused.

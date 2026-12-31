@@ -1,1 +1,0 @@
-- `residualControl` in the `PIMPLE` dictionary (`outerCorrectorResidualControl` in OpenFOAM 13 and 14 cases) now ends the outer iterations in all transient solvers. Fire, reacting, buoyant, spray, engine, premixed and several overset solvers ran all `nOuterCorrectors` and printed only a notice.

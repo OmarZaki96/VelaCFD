@@ -1,1 +1,0 @@
-- OpenFOAM 13/14 fvModels and fvConstraints accept the earlier type names that OpenFOAM still accepts, such as `fixedTemperatureConstraint`, `fixedValueConstraint`, `explicitPorositySource`, `actuationDiskSource`, `rotorDiskSource` and `solidificationMeltingSource`.
