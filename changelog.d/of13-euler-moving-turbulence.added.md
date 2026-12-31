@@ -1,0 +1,1 @@
+- OpenFOAM 13 multiphaseEuler on moving and refining meshes now takes phase turbulence models (it refused them before). Each phase's wall distance follows the moved mesh: water with kOmegaSST in the mixerVessel2D mesh matches OpenFOAM 13 to 2e-13 (gate `of13EulerMovingMesh`).

@@ -1457,7 +1457,7 @@ estimate = 1
 
 [[gate]]
 name = "of13EulerMovingMesh"
-title = "OpenFOAM 13 multiphaseEuler on a moving mesh (mixerVessel2D: phase face velocities, correctPhi, phase fluxes across restitched non-conformal couples, gh from the moved mesh, the reference phase in coupled ghost cells) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 multiphaseEuler on a moving mesh (mixerVessel2D: phase face velocities, correctPhi, phase fluxes across restitched non-conformal couples, gh from the moved mesh, the reference phase in coupled ghost cells, kOmegaSST water with its wall distance following the mesh) against stored OpenFOAM 13 results"
 shard = "compressible-1"
 script = "tests/multiphase/of13_euler_moving_mesh_validation.sh"
 estimate = 1

@@ -30,6 +30,8 @@
 #     couple too.
 # 3 steps of 0.1 ms with every solver to 1e-14; VelaCFD matches to 3e-14.
 # Must-fail controls: the rotor turning 1% faster; correctPhi off.
+# Also with kOmegaSST in the water (stored in ref-kOmegaSST, TURB=kOmegaSST
+# MAKE_REFERENCE=1): the phase's wall distance follows the moved mesh.
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored mesh and
 # reference from $FOAM_TUTORIALS.
 # Usage: tests/multiphase/of13_euler_moving_mesh_validation.sh <build-dir> [work-dir]
@@ -50,6 +52,9 @@ END=0.0003
 COMPARED="alpha.air U.air U.water p_rgh p"
 STORED="alpha.air U.air U.water p_rgh p"
 MESH="boundary cellZones faceZones faces neighbour owner points"
+# TURB=kOmegaSST: water turbulent (the reference in ref-kOmegaSST).
+TURB=${TURB:-laminar}
+TURBFIELDS="k.water omega.water nut.water"
 [ "${MAKE_REFERENCE:-}" = 1 ] || [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 header() {  # class object
@@ -91,7 +96,10 @@ divSchemes
     div(alphaRhoPhi,K) Gauss upwind;
     div(alphaRhoPhi,(p|rho)) Gauss upwind;
     div((((alpha*rho)*nuEff)*dev2(T(grad(U))))) Gauss linear;
+    div(alphaRhoPhi.water,k.water) Gauss upwind;
+    div(alphaRhoPhi.water,omega.water) Gauss upwind;
 }
+wallDist { method meshWave; }
 laplacianSchemes { default Gauss linear uncorrected; }
 interpolationSchemes { default linear; }
 snGradSchemes { default uncorrected; }
@@ -106,6 +114,7 @@ solvers
     p_rghFinal { \$p_rgh; }
     "pcorr.*" { \$p_rgh; }
     "U.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; }
+    "(k|omega).*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; minIter 1; }
     // Unread by OpenFOAM with isothermal phases (the tutorial keeps it).
     "(h|e).*" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-8; relTol 0; minIter 1; maxIter 10; }
 }
@@ -182,6 +191,23 @@ EOF
     for ph in air water; do
         { header dictionary "momentumTransport.$ph"; echo "simulationType laminar;"; } > "$c/constant/momentumTransport.$ph"
     done
+    if [ "$TURB" = kOmegaSST ]; then
+        { header dictionary momentumTransport.water
+          echo "simulationType RAS; RAS { model kOmegaSST; turbulence on; printCoeffs off; }"
+        } > "$c/constant/momentumTransport.water"
+        local f dims val wf
+        for f in k omega nut; do
+            case $f in
+                k) dims="[0 2 -2 0 0 0 0]"; val=1e-3; wf=kqRWallFunction ;;
+                omega) dims="[0 0 -1 0 0 0 0]"; val=10; wf=omegaWallFunction ;;
+                nut) dims="[0 2 -1 0 0 0 0]"; val=0; wf=nutkWallFunction ;;
+            esac
+            { header volScalarField "$f.water"
+              echo "dimensions $dims; internalField uniform $val; boundaryField {"; constraints
+              echo "wall { type $wf; value uniform $val; } nonCouple { type zeroGradient; } }"
+            } > "$c/0/$f.water"
+        done
+    fi
     { header dictionary physicalProperties.air
       cat <<'EOF'
 thermoType
@@ -253,6 +279,17 @@ print("nonuniform List<scalar> 3072 (" + " ".join("%.6g" % (0.1 + 0.02*math.sin(
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     T=${FOAM_TUTORIALS:?source OpenFOAM 13 first}
+    if [ "$TURB" != laminar ]; then  # the stored mesh kept
+        c=$WORK/ref-$TURB
+        rm -rf "$c"; mkdir -p "$c/constant/polyMesh"
+        dicts "$c" "$OMEGA" yes
+        for f in $MESH; do gunzip -c "$DATA/mesh/$f.gz" > "$c/constant/polyMesh/$f"; done
+        (cd "$c" && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for the run"; exit 1; }
+        rm -rf "${DATA:?}/ref-$TURB"; mkdir -p "$DATA/ref-$TURB"
+        for f in $STORED $TURBFIELDS; do gzip -9 -n -c "$c/$END/$f" > "$DATA/ref-$TURB/$f.gz"; done
+        echo "reference written to $DATA/ref-$TURB"
+        exit 0
+    fi
     m=$WORK/mesh
     rm -rf "${WORK:?}/mesh"; mkdir -p "$m/system"
     cp "$T/multiphaseEuler/mixerVessel2D/system/controlDict" "$T/multiphaseEuler/mixerVessel2D/system/createBafflesDict" \
@@ -337,6 +374,30 @@ control() {  # name omega correctPhi
 }
 control "rotor 1% faster" "60.6 [rpm]" yes
 control "correctPhi off" "$OMEGA" no
+
+# Water with kOmegaSST: the phase's wall distance (and the near-wall
+# distances of its wall functions) follow the moved mesh. Must-fail control:
+# the distances kept from the start (VELA_EULER_STATIC_WALLDIST=1).
+TURB=kOmegaSST
+rt=$WORK/reference-$TURB
+rm -rf "$rt"; mkdir -p "$rt"
+for f in $STORED $TURBFIELDS; do gunzip -c "$DATA/ref-$TURB/$f.gz" > "$rt/$f"; done
+c=$WORK/case-$TURB
+setUp "$c" "$OMEGA" yes
+runVela "$c"
+if python3 "$FIELDS" "$c/$END" "$rt" "$TOL" $COMPARED $TURBFIELDS; then
+    echo "PASS mixer with kOmegaSST water"
+else
+    echo "FAIL mixer with kOmegaSST water"; fail=1
+fi
+c=$WORK/control-static-walldist
+setUp "$c" "$OMEGA" yes
+(cd "$c" && VELA_EULER_STATIC_WALLDIST=1 "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for $c"; exit 1; }
+if python3 "$FIELDS" "$c/$END" "$rt" "$TOL" $COMPARED $TURBFIELDS > "$c/compare.log" 2>&1; then
+    cat "$c/compare.log"; echo "FAIL must-fail control (static wall distance) passed"; fail=1
+else
+    echo "PASS must-fail control (static wall distance)"
+fi
 
 [ "$fail" = 0 ] && echo "of13EulerMovingMesh: all cases passed"
 exit "$fail"
