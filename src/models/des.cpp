@@ -353,7 +353,7 @@ void SpalartAllmarasDES::zdesFd(const fv::volTensorField& gradU, scalar* out, sc
 
 void SpalartAllmarasDES::meshMoved() {
     SpalartAllmaras::meshMoved();
-    if (d_.zdes) updateWallNormals();
+    if (d_.zdes && wallDistMoveDue(mc_)) updateWallNormals();
     desDeltas(mc_, les_, mode_, type(), delta_, hmax_);
     if (vanDriest_) vanDriest_ = std::make_unique<VanDriestDelta>(mc_, les_, type());
     if (vortDelta_) {
@@ -564,6 +564,7 @@ KOmegaSSTDES::KOmegaSSTDES(const ModelContext& mc, const io::TurbulencePropertie
     if (io::v2412Dialect()) {
         useSigma_ = c.getOrDefault<bool>("useSigma", false);
         Ctrans_ = coeff(c, "Ctrans", Ctrans_);
+        Ce_ = coeff(props.dict.subDict("LES"), "Ce", Ce_);
         if (useSigma_ && mode == DesMode::IDDES)
             io::refuse("LESModel", "kOmegaSSTIDDES: useSigma (the sigma strain) is not implemented");
     }
@@ -743,9 +744,9 @@ bool KOmegaSSTDES::lesRegionBoundary(scalar* boundary) const {
     return true;
 }
 
-void KOmegaSSTDES::epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const {
+void KOmegaSSTDES::epsilonByk(const fv::volScalarField& F1, const fv::volTensorField* gradU, Array<scalar>& out) const {
     if (!foundationDes_) {
-        dTildaCells(F1, gradU, out, false);
+        dTildaCells(F1, *gradU, out, false);
         return;
     }
     // OpenFOAM 13/14: betaStar omega max(Lt (1 - F)/(CDES delta), 1).

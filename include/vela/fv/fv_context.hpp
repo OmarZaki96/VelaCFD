@@ -233,6 +233,14 @@ public:
     // scheme (advective, waveTransmissive). Null until a solver sets it.
     void setSchemes(const FvSchemes* s) { schemes_ = s; }
     const FvSchemes* schemes() const { return schemes_; }
+    // The case's fvSolution, for the v2412 relaxed snGrad scheme (its factor
+    // is relaxationFactors/fields/snGrad(<field>)). Null until a solver sets
+    // it; the relaxed scheme is refused without it.
+    void setFvSolution(const io::Dictionary* d) { fvSolution_ = d; }
+    const io::Dictionary* fvSolution() const { return fvSolution_; }
+    // The relaxed snGrad scheme's previous unrelaxed correction per field
+    // (OpenFOAM's registered surface field <field>_0), as Array<T>.
+    std::map<std::string, std::shared_ptr<void>>& snGradRelaxOld() { return snGradRelaxOld_; }
     // Cell values of the turbulence model's LES deltas by OpenFOAM field
     // name ("delta", "hmax"), which the DEShybrid scheme looks up. Set by
     // the model; null for a name the model does not have.
@@ -434,6 +442,8 @@ private:
     double ghRef_ = 0;
     bool hasGravity_ = false;
     const FvSchemes* schemes_ = nullptr;
+    const io::Dictionary* fvSolution_ = nullptr;
+    std::map<std::string, std::shared_ptr<void>> snGradRelaxOld_;
     LesDeltaFn lesDelta_;
     bool firstIterationTracked_ = false;
     bool firstIteration_ = true;
@@ -486,6 +496,10 @@ public:
     // ghost ghostOffset), used by fillGhosts and by the matrices' row
     // products (LduAddressing halo).
     void setProcessorHalo(std::shared_ptr<const parallel::ProcessorHalo> halo, label ghostOffset);
+    // The processor halo (null outside decomposed runs) and its first ghost
+    // slot after nCells.
+    const parallel::ProcessorHalo* processorHalo() const { return halo_.get(); }
+    label processorHaloOffset() const { return haloOffset_; }
     // Decomposed runs: the processor faces' ghost slots [first, first + n)
     // (first counted after nCells), and the exchange of one scalar per
     // processor face: recv[s] = the value the neighbouring process sent
@@ -530,6 +544,11 @@ public:
     // correction vectors and the least-squares data. Decomposed runs keep
     // their halos; split AMI patches pass the halo of their new weights.
     void meshMoved(std::shared_ptr<const parallel::AmiHalo> amiHalo = nullptr);
+    // The ghost slots stand for other faces from here on (moving
+    // non-conformal couples stitched again): fields drop the ghost values
+    // they hold by slot.
+    void ghostsRenumbered() { ++ghostNumbering_; }
+    long ghostNumbering() const { return ghostNumbering_; }
     // Counts the mesh moves, for objects that cache geometry (wedge
     // transforms).
     long meshMoves() const { return meshMoves_; }
@@ -566,6 +585,7 @@ private:
     std::uint64_t lduFacesVersion_ = ~std::uint64_t(0);
     std::shared_ptr<const parallel::ProcessorHalo> halo_;
     label haloOffset_ = 0;
+    long ghostNumbering_ = 0;
     mutable std::shared_ptr<const parallel::ProcessorHalo> faceHalo_;
     std::shared_ptr<const parallel::AmiHalo> amiHalo_;
     void setLduHalo();

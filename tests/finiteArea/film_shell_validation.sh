@@ -24,11 +24,23 @@
 #   quadratic  quadraticProfile wall friction, Cf 0.2, dynamicContactAngle
 #              Utheta table, deltaWet 5e-5, upwind convection,
 #              limited 0.33 lnGrad/laplacian
+#   manningPar the manning case decomposed (simple 2 2 1, decomposePar with
+#              the area mesh), run on 4 processors: the film's processor
+#              edges, each processor's own Random(0) sequence
+#   manning2606 manning in a v2606 case without Ttheta: v2606 keeps the
+#              contact angle as the field dynamicContactAngle:theta (also
+#              compared), each step adding a sample to the last
+#   manningRedist the manning case decomposed onto 2 processors collated
+#              (redistributePar -decompose -no-finite-area), its area mesh
+#              made there (makeFaMesh -parallel), redistributed onto 4
+#              (redistributePar -overwrite, simple 2 2 1, the area mesh
+#              with it) and run there
 # 10 time steps; U, p and the film fields hf, Uf, pf, phif, phi2s and the
 # contact force must agree within 1e-8 of their largest reference value
-# (they agree to ~1e-13).
-# Must-fail controls: manning with Cf 0.909 and quadratic with Ccf 0.404
-# must FAIL against the references.
+# (they agree to ~1e-13; manningPar's and manningRedist's gas fields to
+# ~1e-11 and their film to ~1e-9).
+# Must-fail controls: manning with Cf 0.909, quadratic with Ccf 0.404 and
+# manning2606 run as a v2412 case must FAIL against the references.
 #
 # Decomposed: manning with the whole box sheared in x along y (the film faces
 # parallelograms, so v2412's non-orthogonal processor-edge geometry counts),
@@ -39,7 +51,8 @@
 # by ~10%: v2412 applies no contact force on processor edges and draws the
 # contact-angle perturbation per processor). Must-fail control: Cf 0.909.
 #
-# MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
+# MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference
+# (manning2606's: MAKE_REFERENCE=2606 with OpenFOAM v2606 sourced).
 #
 # Usage: tests/finiteArea/film_shell_validation.sh <build-dir> [work-dir]
 
@@ -273,8 +286,94 @@ EOF
 
 FILM_FIELDS="hf_film Uf_film pf_film phif_film phi2s_film contactAngle:contactForce"
 GAS_FIELDS="U p"
+THETA="dynamicContactAngle:theta"
 CASES="manning quadratic"
+NPAR=4
+MPIRUN="mpirun"
+if [ "$(id -u)" = 0 ]; then MPIRUN="mpirun --allow-run-as-root"; fi
+MPIRUN="$MPIRUN --oversubscribe"
 
+# The decomposed case: manning with a decomposeParDict.
+makeParCase() {
+    makeCase "$1" manning
+    # (an ESI v2412 banner: decomposePar decomposes the area mesh of v2412
+    # cases only)
+    { printf '%s\n' '/*---------------------------------------------------------------------------*\' \
+        '|   \\  /    A nd           | Version:  v2412                                 |' \
+        '\*---------------------------------------------------------------------------*/'
+      cat "$1/system/controlDict"; } > "$1/system/controlDict.new"
+    mv "$1/system/controlDict.new" "$1/system/controlDict"
+    cat > "$1/system/decomposeParDict" <<EOF
+FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains $NPAR;
+method simple;
+coeffs { n (2 2 1); }
+EOF
+}
+
+# The v2606 case: manning in a v2606 case without Ttheta. v2606 keeps the
+# contact angle as the field dynamicContactAngle:theta, so each step adds a
+# new sample to the last one (v2412 starts from 0 each step).
+makeV2606Case() {
+    makeCase "$1" manning
+    { printf '%s\n' '/*---------------------------------------------------------------------------*\' \
+        '|   \\  /    A nd           | Version:  v2606                                 |' \
+        '\*---------------------------------------------------------------------------*/'
+      cat "$1/system/controlDict"; } > "$1/system/controlDict.new"
+    mv "$1/system/controlDict.new" "$1/system/controlDict"
+    sed -i '/Ttheta constant 45;/d' "$1/0/U"
+}
+
+# The redistributed case: manningPar's case decomposed onto 2 processors,
+# collated (redistributePar -decompose -no-finite-area, simple 2 1 1), its
+# area mesh made there (makeFaMesh -parallel), then redistributed onto the 4
+# processors of decomposeParDict (redistributePar -overwrite) and run there.
+makeRedistCase() {
+    makeParCase "$1"
+    cat > "$1/system/decomposeParDict.2" <<EOF
+FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains 2;
+method simple;
+coeffs { n (2 1 1); }
+EOF
+}
+
+# runRedist dir solver-command [app-prefix...]: the redistributed case's
+# steps.
+runRedist() {
+    local d=$1 solver=$2
+    shift 2
+    (cd "$d" && "$@" blockMesh > log.blockMesh 2>&1 &&
+        $MPIRUN -np 2 "$@" redistributePar -decompose -no-finite-area -fileHandler collated \
+            -decomposeParDict system/decomposeParDict.2 -parallel > log.decompose 2>&1 &&
+        $MPIRUN -np 2 "$@" makeFaMesh -fileHandler collated -decomposeParDict system/decomposeParDict.2 \
+            -parallel > log.makeFaMesh 2>&1 &&
+        $MPIRUN -np $NPAR "$@" redistributePar -overwrite -fileHandler collated -parallel > log.redistribute 2>&1 &&
+        $MPIRUN -np $NPAR $solver -fileHandler collated -parallel > log.run 2>&1)
+}
+
+# splitCollated dir: the fields of processors<NPAR>/<END> written out as
+# processor<p>/<END>/<field> (split_collated.py).
+splitCollated() {
+    local rels=() f
+    for f in $GAS_FIELDS; do rels+=("$END/$f"); done
+    for f in $FILM_FIELDS; do rels+=("$END/finite-area/$f"); done
+    python3 "$HERE/split_collated.py" "$1/processors$NPAR" "$1" "${rels[@]}"
+}
+
+if [ "${MAKE_REFERENCE:-}" = 2606 ]; then
+    # (OpenFOAM v2606 sourced: the v2606 case only.)
+    of=$WORK/manning2606_of
+    makeV2606Case "$of"
+    (cd "$of" && blockMesh > log.blockMesh 2>&1 && makeFaMesh > log.makeFaMesh 2>&1 &&
+        pimpleFoam > log.run 2>&1) || { echo "manning2606: OpenFOAM v2606 failed (see $of)"; exit 1; }
+    rm -rf "${REF:?}/manning2606"
+    mkdir -p "$REF/manning2606/finite-area"
+    for f in $GAS_FIELDS; do cp "$of/$END/$f" "$REF/manning2606/"; done
+    for f in $FILM_FIELDS $THETA; do cp "$of/$END/finite-area/$f" "$REF/manning2606/finite-area/"; done
+    echo "references written to $REF/manning2606"
+    exit 0
+fi
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for name in $CASES; do
         of=$WORK/${name}_of
@@ -285,6 +384,29 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         mkdir -p "$REF/$name/finite-area"
         for f in $GAS_FIELDS; do cp "$of/$END/$f" "$REF/$name/"; done
         for f in $FILM_FIELDS; do cp "$of/$END/finite-area/$f" "$REF/$name/finite-area/"; done
+    done
+    of=$WORK/manningPar_of
+    makeParCase "$of"
+    (cd "$of" && blockMesh > log.blockMesh 2>&1 && makeFaMesh > log.makeFaMesh 2>&1 &&
+        decomposePar > log.decomposePar 2>&1 && $MPIRUN -np $NPAR pimpleFoam -parallel > log.run 2>&1) ||
+        { echo "manningPar: OpenFOAM v2412 failed (see $of)"; exit 1; }
+    rm -rf "${REF:?}/manningPar"
+    for ((p = 0; p < NPAR; p++)); do
+        mkdir -p "$REF/manningPar/processor$p/finite-area"
+        for f in $GAS_FIELDS; do cp "$of/processor$p/$END/$f" "$REF/manningPar/processor$p/"; done
+        for f in $FILM_FIELDS; do cp "$of/processor$p/$END/finite-area/$f" "$REF/manningPar/processor$p/finite-area/"; done
+    done
+    of=$WORK/manningRedist_of
+    makeRedistCase "$of"
+    runRedist "$of" pimpleFoam || { echo "manningRedist: OpenFOAM v2412 failed (see $of)"; exit 1; }
+    splitCollated "$of"
+    rm -rf "${REF:?}/manningRedist"
+    for ((p = 0; p < NPAR; p++)); do
+        mkdir -p "$REF/manningRedist/processor$p/finite-area"
+        for f in $GAS_FIELDS; do cp "$of/processor$p/$END/$f" "$REF/manningRedist/processor$p/"; done
+        for f in $FILM_FIELDS; do
+            cp "$of/processor$p/$END/finite-area/$f" "$REF/manningRedist/processor$p/finite-area/"
+        done
     done
     echo "references written to $REF"
     exit 0
@@ -315,6 +437,45 @@ for name in $CASES; do
     compareCase "$name" "$WORK/$name" "$name" || fail=1
 done
 
+d=$WORK/manning2606
+makeV2606Case "$d"
+if runCase "$d" -strict; then
+    FILM_FIELDS="$FILM_FIELDS $THETA" compareCase manning2606 "$d" manning2606 || fail=1
+else
+    fail=1
+fi
+
+# The decomposed case (skipped without mpirun).
+if command -v mpirun > /dev/null; then
+    d=$WORK/manningPar
+    makeParCase "$d"
+    if (cd "$d" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" makeFaMesh > log.makeFaMesh 2>&1 &&
+        "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np $NPAR "$BUILD/vela" -case . -parallel -strict > log.run 2>&1); then
+        ok=0
+        for ((p = 0; p < NPAR; p++)); do
+            compareCase "manningPar processor$p" "$d/processor$p" "manningPar/processor$p" || ok=1
+        done
+        [ $ok = 0 ] || fail=1
+    else
+        echo "vela failed in $d"; tail -20 "$d/log.run"; fail=1
+    fi
+    d=$WORK/manningRedist
+    makeRedistCase "$d"
+    if runRedist "$d" "$BUILD/vela -case . -strict" "$BUILD/vela"; then
+        splitCollated "$d"
+        ok=0
+        for ((p = 0; p < NPAR; p++)); do
+            compareCase "manningRedist processor$p" "$d/processor$p" "manningRedist/processor$p" || ok=1
+        done
+        [ $ok = 0 ] || fail=1
+    else
+        echo "vela failed in $d"; tail -n 20 "$d"/log.*; fail=1
+    fi
+else
+    echo "manningPar, manningRedist: SKIPPED (mpirun not found)"
+fi
+
 # must-fail controls: name sed-expression-on-0/U label
 control() {
     local name=$1 expr=$2 label=$3
@@ -335,6 +496,21 @@ control() {
 }
 control manning 's/ Cf 0.9; / Cf 0.909; /' "gas friction Cf 0.9 -> 0.909"
 control quadratic 's/Ccf 0.4;/Ccf 0.404;/' "contact angle Ccf 0.4 -> 0.404"
+# (manning2606 run as a v2412 case: theta starts from 0 each step.)
+ctl=$WORK/manning2606_control
+makeV2606Case "$ctl"
+sed -i 's/Version:  v2606/Version:  v2412/' "$ctl/system/controlDict"
+if ! grep -q 'Version:  v2412' "$ctl/system/controlDict"; then
+    echo "must-fail control (manning2606 as v2412): the perturbation did not apply"; fail=1
+elif ! runCase "$ctl"; then
+    fail=1
+elif FILM_FIELDS="$FILM_FIELDS" compareCase "control (manning2606 as v2412)" "$ctl" manning2606 \
+    > "$ctl/compare.log" 2>&1; then
+    cat "$ctl/compare.log"; echo "must-fail control (manning2606 as v2412) PASSED: the comparison cannot see it"
+    fail=1
+else
+    echo "must-fail control (manning2606 as v2412): FAIL as required"
+fi
 
 if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"

@@ -12,6 +12,7 @@
 #include "vela/io/case.hpp"
 #include "vela/models/les_filter.hpp"
 #include "vela/models/ras.hpp"
+#include "vela/parallel/processor_patches.hpp"
 
 namespace vela::models {
 
@@ -32,7 +33,7 @@ IDDESDeltaFields iddesDelta(const ModelContext& mc, const io::Dictionary& lesDic
 
 // smooth: the geometric delta raised so that neighbouring cells differ by at
 // most maxDeltaRatio (OpenFOAM smoothDelta's face-cell wave).
-std::vector<scalar> smoothDelta(const PolyMesh& mesh, bool coupled, const std::vector<scalar>& geometric,
+std::vector<scalar> smoothDelta(const PolyMesh& mesh, const Couplings* couplings, const std::vector<scalar>& geometric,
                                 scalar maxDeltaRatio, const std::string& model);
 
 // vanDriest (OpenFOAM vanDriestDelta): min(geometric delta, kappa/Cdelta
@@ -115,6 +116,7 @@ public:
     // nut from the model, then the nut wall functions; updates nuEff.
     virtual void correctNut() = 0;
     const Array<scalar>& delta() const { return delta_; }
+    scalar epsilonCe() const { return Ce_; }  // epsilon() = Ce k^1.5/delta
     const Array<scalar>* lesDeltaField(const std::string& name) const override {
         return name == "delta" ? &delta_ : nullptr;
     }
@@ -363,6 +365,7 @@ public:
 
 private:
     scalar Ck_ = 0.094, Cm_ = 4.13, Ce_ = 1.05, Cs_ = 0.25;
+    scalar CeEpsilon_ = 1.05;  // epsilon()'s Ce
     io::Dictionary les_;  // the LES dictionary (delta entries)
     Array<scalar> delta_;
     std::unique_ptr<VanDriestDelta> vanDriest_;

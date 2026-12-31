@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <limits>
 #include <stdexcept>
+#include <set>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -21,6 +22,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::fv {
 
@@ -112,6 +114,49 @@ void scaleMatrix(const FvMatrixArrays<T> y, scalar a, bool zero) {
         });
 }
 }  // namespace detail
+
+namespace {
+// OpenFOAM selects the linear solver by the matrix kind (lduMatrix::solver::
+// New): a matrix with off-diagonal coefficients that is symmetric only takes
+// the symmetric table (no DILU, no PBiCG), an asymmetric one the asymmetric
+// table. Checked once per field and kind.
+// OpenFOAM solves a field with an overset patch through
+// oversetFvMeshBase::solveOverset, whose addInterpolation makes the matrix
+// asymmetric (other fields of an overset mesh, such as cellDisplacement,
+// are solved as they are).
+template <class T>
+bool hasOversetPatch(const VolField<T>& psi) {
+    // (pcorr: OpenFOAM's overset solvers give it overset patches where p
+    // has them; Vela's pcorr is zero-gradient there.)
+    const bool pcorr = psi.name().rfind("pcorr", 0) == 0;
+    for (label i = 0; i < static_cast<label>(psi.context().patches().size()); ++i)
+        if (psi.context().patches()[i].type == "overset" && (pcorr || psi.patchField(i).type() == "overset"))
+            return true;
+    return false;
+}
+
+// On an overset mesh OpenFOAM solves through oversetFvMeshBase::solveOverset,
+// whose addInterpolation makes every matrix asymmetric.
+void checkSolverKind(const linalg::SolverControls& c, const linalg::LduMatrix& A, const std::string& field,
+                     bool overset) {
+    // Once per field and solver entry. The key holds nothing a process
+    // knows on its own (a decomposed matrix can be asymmetric on one
+    // process only), so that every process makes the same reductions.
+    static std::set<std::string> done;
+    const std::string key =
+        field + "/" + c.solver + "/" + c.dictSolver + "/" + c.dictPreconditioner + "/" + c.dictSmoother;
+    if (!done.insert(key).second) return;
+    const Span<const scalar> u = A.upper();
+    const Span<const scalar> l = A.lower();
+    const scalar* pu = u.data();
+    const scalar* pl = l.data();
+    const scalar any = parallel_sum_global<scalar>(
+        A.nFaces(), VELA_LAMBDA(label f) { return (pu[f] != 0 || pl[f] != 0) ? scalar(1) : scalar(0); });
+    const bool asymmetric = overset || parallel::max(A.asymmetric() ? scalar(1) : scalar(0)) > 0;
+    if (any == 0 && !overset) return;  // OpenFOAM's diagonal matrix: diagonalSolver
+    linalg::checkMatrixKind(c, asymmetric, field);
+}
+}  // namespace
 
 namespace {
 
@@ -554,6 +599,15 @@ detail::FvMatrixArrays<T> FvMatrix<T>::arrays() {
     return m;
 }
 
+namespace {
+thread_local bool noFaceFluxCorrection = false;
+}
+NoFaceFluxCorrection::NoFaceFluxCorrection() noexcept : previous_(noFaceFluxCorrection) {
+    noFaceFluxCorrection = true;
+}
+NoFaceFluxCorrection::~NoFaceFluxCorrection() { noFaceFluxCorrection = previous_; }
+bool NoFaceFluxCorrection::active() noexcept { return noFaceFluxCorrection; }
+
 template <class T>
 Array<T>& FvMatrix<T>::faceFluxCorrection() {
     if (!faceFluxCorrection_) {
@@ -810,35 +864,62 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solve(const linalg::SolverCo
     return solve(*solver);
 }
 
+namespace {
+// A residual that is not a number means the solution has diverged: OpenFOAM
+// stops there (FOAM_SIGFPE traps the first invalid operation). Carrying on
+// writes NaN fields from a run that ends normally, so stop as well.
+std::vector<linalg::SolverPerformance> stopIfNotFinite(std::vector<linalg::SolverPerformance> perfs) {
+    for (const auto& p : perfs) {
+        if (std::isfinite(static_cast<double>(p.initialResidual)) && std::isfinite(static_cast<double>(p.finalResidual)))
+            continue;
+        throw std::runtime_error(p.str(6) +
+                                 ": the residual is not a number, so the solution has diverged (OpenFOAM stops here "
+                                 "too, with a floating-point exception)");
+    }
+    return perfs;
+}
+}  // namespace
+
 template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solve(linalg::LinearSolver& solver) {
-    return solveImpl(solver, nullptr);
+    return stopIfNotFinite(solveImpl(solver, nullptr));
 }
 
 template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solve(linalg::LinearSolver& solver, const Array<T>& su) {
-    return solveImpl(solver, &su);
+    return stopIfNotFinite(solveImpl(solver, &su));
 }
 
 // v1912 lduMatrix::setResidualField(initial = true): GAMG and PBiCGStab
 // hand b - A x of their start vector to "initialResidual:<field>" while the
 // solution control's firstIteration flag is set (the other solvers pass
-// initial = false, which a mesh with solution data never stores).
+// initial = false, which a mesh with solution data never stores). In v2412
+// smoothSolver, PCG and PBiCG pass initial = true as well.
 template <class T>
 void FvMatrix<T>::storeInitialResidual(const linalg::LinearSolver& solver, const Array<scalar>& x,
-                                       const Array<scalar>& b) const {
+                                       const Array<scalar>& b, const std::string& name, const scalar* diag) const {
     FieldRegistry& reg = context().registry();
     if (!reg.hasResidualFields()) return;
-    std::vector<scalar>* out = reg.residualField("initialResidual:" + psi_->name());
+    std::vector<scalar>* out = reg.residualField("initialResidual:" + (name.empty() ? psi_->name() : name));
     if (!out) return;
     const std::string& s = solver.controls().dictSolver;
-    if ((s != "GAMG" && s != "PBiCGStab") || !reg.firstIteration()) return;
+    const bool v2412 = io::esiVersion() >= 2412 && !io::foundationDialect();
+    const bool sets = s == "GAMG" || s == "PBiCGStab" ||
+                      (v2412 && (s == "smoothSolver" || s == "PCG" || s == "PBiCG" || s == "FPCG"));
+    if (!sets || !reg.firstIteration()) return;
     const label n = context().nCells();
     Array<scalar> ax(n);
     A_.Amul(ax.span(), x.cspan());
     scalar* pa = ax.data();
     const scalar* pb = b.data();
-    parallel_for(n, VELA_LAMBDA(label c) { pa[c] = pb[c] - pa[c]; });
+    const scalar* px = x.data();
+    const scalar* d0 = std::as_const(A_).diag().data();
+    if (diag) {
+        // A_ holds another diagonal: swap in the component's.
+        parallel_for(n, VELA_LAMBDA(label c) { pa[c] = pb[c] - (pa[c] + (diag[c] - d0[c]) * px[c]); });
+    } else {
+        parallel_for(n, VELA_LAMBDA(label c) { pa[c] = pb[c] - pa[c]; });
+    }
     *out = ax.toHost();
 }
 
@@ -1029,6 +1110,7 @@ std::vector<linalg::SolverPerformance> solveImplicitAmi(FvMatrix<scalar>& M, lin
     auto own = linalg::makeSolver(controls);
     linalg::SolverPerformance perf = own->solve(A, x.span(), bD.cspan());
     perf.fieldName = M.psi().name();
+    perf.requireFinite();
     insertComponent(M.psi().internal().data(), x.data(), n, 0);
     M.psi().correctBoundaryConditions();
     return {perf};
@@ -1038,6 +1120,7 @@ std::vector<linalg::SolverPerformance> solveImplicitAmi(FvMatrix<scalar>& M, lin
 
 template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolver& solver, const Array<T>* su) {
+    const mem::MemOwner memOwner_("solve work arrays");
     // OpenFOAM fvMatrix::solveSegregatedOrCoupled: maxIter 0 skips the
     // solution altogether (the field, its boundary values included, stays
     // as it is, and nothing is logged).
@@ -1098,13 +1181,16 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
         }
         A_.setNormShift(shift.size() ? shift.data() : nullptr);
         storeInitialResidual(solver, x, b);
+        checkSolverKind(solver.controls(), A_, psi_->name(), hasOversetPatch(*psi_));
         linalg::SolverPerformance perf = solver.solve(A_, x.span(), b.cspan());
         A_.setNormShift(nullptr);
         perf.fieldName = psi_->name();
         insertComponent(psi_->internal().data(), x.data(), n, 0);
         perfs.push_back(perf);
+        perfs.back().requireFinite();
     } else {
-        if (context().registry().hasResidualFields()) {
+        const bool componentResiduals = io::esiVersion() >= 2412 && !io::foundationDialect();
+        if (context().registry().hasResidualFields() && !componentResiduals) {
             for (int d = 0; d < nc; ++d) {
                 const std::string r = "initialResidual:" + psi_->name() + names[d];
                 if (context().registry().residualField(r))
@@ -1175,7 +1261,13 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
         }
         std::vector<linalg::SolverPerformance> res;
         const FvMesh& mesh = ctx.mesh();
+        if (componentResiduals && context().registry().hasResidualFields() && !coupledSolve) {
+            // v2412: each component's solve stores its b - A x.
+            for (std::size_t k = 0; k < dirs.size(); ++k)
+                storeInitialResidual(solver, xs[k], bs[k], psi_->name() + names[dirs[k]], ds[k].data());
+        }
         if (mesh.couplings().transforms.empty()) {
+            checkSolverKind(solver.controls(), A_, psi_->name(), hasOversetPatch(*psi_));
             res = solver.solveComponents(A_, dsp, xsp, bsp);
         } else {
             // Rotated couplings: the components see different coupling
@@ -1208,6 +1300,7 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
             res[k].fieldName = psi_->name() + names[dirs[k]];
             insertComponent(psi_->internal().data(), xs[k].data(), n, dirs[k]);
             perfs.push_back(res[k]);
+            perfs.back().requireFinite();
         }
     }
     linalg::copy(A_.diag(), diag0.cspan());
@@ -1384,10 +1477,12 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
                                    ov.factor().data());
         }
         linalg::copy(M.diag(), dd.cspan());
+        checkSolverKind(solver.controls(), M, psi_->name(), hasOversetPatch(*psi_));
         linalg::SolverPerformance perf = solver.solve(M, x.span(), b.cspan());
         perf.fieldName = nc == 1 ? psi_->name() : psi_->name() + names3[d % 3];
         insertComponent(psi_->internal().data(), x.data(), n, d);
         perfs.push_back(perf);
+        perfs.back().requireFinite();
     }
     ov.setSolving(true);
     psi_->correctBoundaryConditions();

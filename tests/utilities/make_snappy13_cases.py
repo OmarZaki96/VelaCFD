@@ -393,6 +393,53 @@ def zoned_layers_case(root):
           "writeFlags\n(\n    layerSets\n    layerFields\n);\n\nmergeTolerance 1e-6;\n")
 
 
+SIDE_ZONES_PY = """import re
+
+def body(name):
+    s = open("constant/polyMesh/" + name).read()
+    s = s[s.index("}", s.index("FoamFile")) + 1:]
+    n = int(re.search(r"\\d+", s).group(0))
+    return s, n
+
+pts_s, _ = body("points")
+pts = [tuple(map(float, m.groups())) for m in re.finditer(r"\\(([-+0-9.eE]+) ([-+0-9.eE]+) ([-+0-9.eE]+)\\)", pts_s)]
+fs, _ = body("faces")
+faces = [list(map(int, m.group(1).split())) for m in re.finditer(r"\\d+\\(([\\d\\s]+)\\)", fs)]
+nInternal = int(re.search(r"nInternalFaces:\\s*(\\d+)", open("constant/polyMesh/owner").read()).group(1))
+cx = lambda f, k: sum(pts[i][k] for i in f) / len(f)
+def normalAxis(f):
+    a, b, c = pts[f[0]], pts[f[1]], pts[f[2]]
+    u = [b[k] - a[k] for k in range(3)]; v = [c[k] - a[k] for k in range(3)]
+    n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+    return max(range(3), key=lambda k: abs(n[k]))
+xs = sorted({round(cx(faces[i], 0), 9) for i in range(nInternal) if normalAxis(faces[i]) == 0})
+ys = sorted({round(cx(faces[i], 1), 9) for i in range(nInternal) if normalAxis(faces[i]) == 1})
+X = xs[len(xs) // 2]
+Y = ys[len(ys) // 3]
+planeX = [i for i in range(nInternal) if normalAxis(faces[i]) == 0 and abs(cx(faces[i], 0) - X) < 1e-9]
+planeY = [i for i in range(nInternal) if normalAxis(faces[i]) == 1 and abs(cx(faces[i], 1) - Y) < 1e-9]
+flips = ["1" if cx(faces[i], 1) > 0 else "0" for i in planeX]
+body = ("planeX\\n{\\n    type faceZone;\\n    faceLabels List<label> %d(%s);\\n    flipMap List<bool> %d(%s);\\n}\\n"
+        % (len(planeX), " ".join(map(str, planeX)), len(planeX), " ".join(flips)))
+body += ("planeY\\n{\\n    type faceZone;\\n    faceLabels List<label> %d(%s);\\n}\\n"
+         % (len(planeY), " ".join(map(str, planeY))))
+open("constant/polyMesh/faceZones", "w").write(
+    "FoamFile\\n{\\n    format      ascii;\\n    class       faceZoneList;\\n"
+    "    location    \\"constant/polyMesh\\";\\n    object      faceZones;\\n}\\n\\n2\\n(\\n" + body + ")\\n")
+"""
+
+
+def side_zone_layers_case(root):
+    """zonedLayers' layers on the ends next to internal faceZones that meet
+    them (sideZones.py): an oriented one across x (flip by the sign of y)
+    and an unoriented one across y. OpenFOAM 13 puts the side faces of the
+    layers next to the oriented zone's faces into that zone."""
+    zoned_layers_case(root)
+    os.remove(f"{root}/addZones.py")
+    with open(f"{root}/addZones.py", "w") as f:
+        f.write(SIDE_ZONES_PY)
+
+
 def poly_background_case(root):
     """A background mesh refined in two directions inside a box by
     refineMesh (the cells around the box get split faces, so they are not
@@ -422,6 +469,75 @@ def poly_background_case(root):
           "writeFlags\n(\n    scalarLevels\n);\n\nmergeTolerance 1e-6;\n")
 
 
+def ball_zone_layers_case(root):
+    """A sphere carrying an internal faceZone, with layers on the box walls
+    only. The layer shrinker checks across the zone's baffles, and with a
+    zero error reduction grows the bad region from the owner cell of each
+    pair's first face, which OpenFOAM 13 takes as the face kept on the old
+    owner side. After the baffles are merged back, OpenFOAM 13 reorders the
+    layer thicknesses with inplaceReorder, so the printed thickness takes
+    the values of the removed faces at their old indices."""
+    common(root, (-1, -1, -1), (1, 1, 1), (11, 11, 11))
+    v = [(-1, -1, -1), (1, -1, -1), (1, 1, -1), (-1, 1, -1), (-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1)]
+    write(f"{root}/system/blockMeshDict",
+          "vertices\n(\n" + "".join("    (%g %g %g)\n" % q for q in v) + ");\n\n"
+          "blocks\n(\n    hex (0 1 2 3 4 5 6 7) (11 11 11) simpleGrading (1 1 1)\n);\n\n"
+          "boundary\n(\n    walls\n    {\n        type wall;\n        faces\n        (\n"
+          "            (0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2) (0 3 2 1) (4 5 6 7)\n        );\n    }\n);\n")
+    write(f"{root}/system/snappyHexMeshDict",
+          "castellatedMesh true;\nsnap            true;\naddLayers       true;\n\n"
+          "geometry\n{\n    body\n    {\n        type sphere;\n        centre (0.13 0.07 0.05);\n"
+          "        radius 0.55;\n    }\n}\n\n"
+          "castellatedMeshControls\n{\n    maxLocalCells 100000;\n    maxGlobalCells 2000000;\n"
+          "    minRefinementCells 0;\n    nCellsBetweenLevels 2;\n    features ();\n"
+          "    refinementSurfaces\n    {\n        body\n        {\n            level (1 1);\n"
+          "            faceZone bz;\n        }\n    }\n    resolveFeatureAngle 180;\n"
+          "    refinementRegions\n    {\n    }\n    insidePoint (0.91 0.93 0.97);\n"
+          "    allowFreeStandingZoneFaces true;\n}\n\n"
+          "snapControls\n{\n    nSmoothPatch 3;\n    tolerance 2.0;\n    nSolveIter 30;\n    nRelaxIter 5;\n}\n\n"
+          "addLayersControls\n{\n    relativeSizes true;\n    finalLayerThickness 0.3;\n    minThickness 0.1;\n"
+          "    layers\n    {\n        walls\n        {\n            nSurfaceLayers 2;\n        }\n    }\n"
+          "    expansionRatio 1.1;\n    nGrow 0;\n    featureAngle 60;\n    nRelaxIter 3;\n"
+          "    nSmoothSurfaceNormals 1;\n    nSmoothNormals 3;\n    nSmoothThickness 10;\n"
+          "    maxFaceThicknessRatio 0.5;\n    maxThicknessToMedialRatio 0.3;\n    minMedialAxisAngle 90;\n"
+          "    nBufferCellsNoExtrude 0;\n    nLayerIter 50;\n}\n\n"
+          "meshQualityControls\n{\n    maxNonOrtho 65;\n    maxBoundarySkewness 20;\n    maxInternalSkewness 4;\n"
+          "    maxConcave 80;\n    minVol 1e-13;\n    minTetQuality 1e-30;\n    minArea -1;\n    minTwist 0.02;\n"
+          "    minDeterminant 0.001;\n    minFaceWeight 0.02;\n    minVolRatio 0.01;\n    minTriangleTwist -1;\n"
+          "    nSmoothScale 4;\n    errorReduction 0.75;\n}\n\nmergeTolerance 1e-6;\n")
+
+
+def restore14_case(root):
+    """An OpenFOAM 14 case (banner Version 14): a cylinder carrying a faceZone
+    of type boundary, snapped. Snapping merges patch faces and restores some
+    of them; OpenFOAM 14's hexRef8 no longer restores the point levels it
+    stored, so the restored points get point level -1."""
+    ball_zone_layers_case(root)
+    write(f"{root}/system/snappyHexMeshDict",
+          "castellatedMesh true;\nsnap            true;\naddLayers       false;\n\n"
+          "geometry\n{\n    body\n    {\n        type cylinder;\n        point1 (-0.6 0.05 0.02);\n"
+          "        point2 (0.6 0.11 0.07);\n        radius 0.4;\n    }\n}\n\n"
+          "castellatedMeshControls\n{\n    maxLocalCells 100000;\n    maxGlobalCells 2000000;\n"
+          "    minRefinementCells 0;\n    nCellsBetweenLevels 1;\n    features ();\n"
+          "    refinementSurfaces\n    {\n        body\n        {\n            level (1 1);\n"
+          "            faceZone bz;\n            faceType boundary;\n        }\n    }\n"
+          "    resolveFeatureAngle 180;\n    refinementRegions\n    {\n    }\n"
+          "    insidePoint (0.91 0.93 0.97);\n    allowFreeStandingZoneFaces true;\n}\n\n"
+          "snapControls\n{\n    nSmoothPatch 3;\n    tolerance 2.0;\n    nSolveIter 30;\n    nRelaxIter 5;\n}\n\n"
+          "addLayersControls\n{\n    layers\n    {\n    }\n    relativeSizes true;\n    expansionRatio 1.1;\n"
+          "    finalLayerThickness 0.3;\n    minThickness 0.1;\n}\n\n"
+          "meshQualityControls\n{\n    maxNonOrtho 65;\n    maxBoundarySkewness 20;\n    maxInternalSkewness 4;\n"
+          "    maxConcave 80;\n    minVol 1e-13;\n    minTetQuality 1e-30;\n    minArea -1;\n    minTwist 0.02;\n"
+          "    minDeterminant 0.001;\n    minFaceWeight 0.02;\n    minVolRatio 0.01;\n    minTriangleTwist -1;\n"
+          "    nSmoothScale 4;\n    errorReduction 0.75;\n}\n\nmergeTolerance 1e-6;\n")
+    for name in os.listdir(f"{root}/system"):
+        path = f"{root}/system/{name}"
+        with open(path) as f:
+            text = f.read()
+        with open(path, "w") as f:
+            f.write(text.replace("Version:  13", "Version:  14"))
+
+
 def main():
     out = sys.argv[1]
     control = len(sys.argv) > 2 and sys.argv[2] == "control"
@@ -441,7 +557,10 @@ def main():
         baffles_case(os.path.join(out, "baffles"))
         baffles_case(os.path.join(out, "boundaryPlate"), "boundary")
         zoned_layers_case(os.path.join(out, "zonedLayers"))
+        side_zone_layers_case(os.path.join(out, "sideZoneLayers"))
         poly_background_case(os.path.join(out, "polyBackground"))
+        ball_zone_layers_case(os.path.join(out, "ballZoneLayers"))
+        restore14_case(os.path.join(out, "restore14"))
 
 
 if __name__ == "__main__":

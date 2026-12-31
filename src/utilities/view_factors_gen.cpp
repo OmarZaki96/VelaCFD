@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -39,6 +40,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/lagrangian/random.hpp"
 #include "vela/utilities/per_processor.hpp"
 
 namespace vela::utilities {
@@ -399,6 +401,7 @@ struct VfPart {
     std::vector<std::vector<PPoint>> polyPts;
     std::vector<Tri> tris;                         // triangulated viewFactorWall patches
     std::vector<std::vector<label>> visibleCache;  // visible faces (global) per coarse face
+    std::vector<label> rayEnds;                    // (v1912) visible ray targets (global), in ray order
     std::vector<std::vector<label>> c2fOf(std::size_t p) const {
         const label nAgg = *std::max_element(finalAgglom[p].begin(), finalAgglom[p].end()) + 1;
         std::vector<std::vector<label>> c2f(static_cast<std::size_t>(nAgg));
@@ -424,7 +427,8 @@ void buildPart(VfPart& part, bool v24, bool parallel) {
             finalAgglom.push_back(std::move(id));
         }
     } else {
-        if (parallel) io::refuse(kTool, "-parallel with a finalAgglom (faceAgglomerate) in the processor directories");
+        if (parallel && v24)
+            io::refuse(kTool, "-parallel with a finalAgglom (faceAgglomerate) in the processor directories");
         finalAgglom = readLabelListListFile((part.constDir / "finalAgglom").string());
     }
     if (finalAgglom.size() != nPatches) throw std::runtime_error("finalAgglom: wrong number of patches");
@@ -570,6 +574,74 @@ void buildPart(VfPart& part, bool v24, bool parallel) {
     }
 }
 
+// A processor's search box in OpenFOAM v1912's distributed wall surface.
+struct ProcBox {
+    PPoint lo{0, 0, 0}, hi{0, 0, 0};
+    bool contains(const PPoint& p) const {
+        for (std::size_t k = 0; k < 3; ++k)
+            if (!(lo[k] <= p[k] && p[k] <= hi[k])) return false;
+        return true;
+    }
+    int posBits(const PPoint& p) const {
+        int b = 0;
+        for (std::size_t k = 0; k < 3; ++k) {
+            if (p[k] < lo[k])
+                b |= 1 << (2 * k);
+            else if (p[k] > hi[k])
+                b |= 2 << (2 * k);
+        }
+        return b;
+    }
+    // Whether the segment st..en meets the box, by OpenFOAM's clipping
+    // walk (at most four clips against the box planes, left/right, then
+    // bottom/top, then back/front; a direction too small to divide by snaps
+    // the coordinate, and the bottom plane snaps x to the box's minimum y,
+    // as v1912 does).
+    bool crosses(const PPoint& st, const PPoint& en, PPoint* clip = nullptr) const {
+        const PPoint vec = sub(en, st);
+        const int endBits = posBits(en);
+        PPoint pt = st;
+        const double vsmall = 1e-300;
+        for (int i = 0; i < 4; ++i) {
+            const int b = posBits(pt);
+            if (clip) *clip = pt;
+            if (b == 0) return true;
+            if (b & endBits) return false;
+            for (std::size_t k = 0; k < 3; ++k) {
+                const int lowBit = 1 << (2 * k), highBit = 2 << (2 * k);
+                if (!(b & (lowBit | highBit))) continue;
+                const double plane = (b & lowBit) ? lo[k] : hi[k];
+                if (std::abs(vec[k]) > vsmall) {
+                    const double t = (plane - st[k]) / vec[k];
+                    for (std::size_t m = 0; m < 3; ++m) pt[m] = m == k ? plane : st[m] + vec[m] * t;
+                } else if (k == 1 && (b & lowBit)) {
+                    pt[0] = lo[1];
+                } else {
+                    pt[k] = plane;
+                }
+                break;
+            }
+        }
+        if (clip) *clip = pt;
+        return true;
+    }
+    // OpenFOAM's treeBoundBox::extend(Random(seed), s): the span (at least
+    // s |span| in every direction) widened by s times random fractions.
+    void extend(std::uint32_t seed, double s) {
+        PPoint span = sub(hi, lo);
+        const double minSpan = s * mag(span);
+        for (std::size_t c = 0; c < 3; ++c) span[c] = std::max(span[c], minSpan);
+        lagrangian::CloudRandom rnd(seed);
+        PPoint r1, r2;
+        for (std::size_t c = 0; c < 3; ++c) r1[c] = rnd.sample01();
+        for (std::size_t c = 0; c < 3; ++c) r2[c] = rnd.sample01();
+        for (std::size_t c = 0; c < 3; ++c) {
+            lo[c] -= (s * r1[c]) * span[c];
+            hi[c] += (s * r2[c]) * span[c];
+        }
+    }
+};
+
 // OpenFOAM's HashTable<label> iteration order (identity hash, capacity a
 // power of two from reserve(2 n), newest first within a bucket) of keys
 // given in insertion order.
@@ -631,7 +703,6 @@ int runViewFactorsGen(const std::vector<std::string>& argv) {
         // face without a finalAgglom, rays are blocked by any wall triangle,
         // and close pairs use the two-line-integral (2LI) view factors.
         const bool v24 = io::v2412Dialect();
-        if (parallel && !v24) io::refuse(kTool, "-parallel in the OpenFOAM v1912 forms");
         if (parallel && dumpRays) io::refuse(kTool, "-parallel with dumpRays");
         const label maxDynListLength = dict.getOrDefault<label>("maxDynListLength", v24 ? 1000000000 : 100000);
         const double intTol = dict.getOrDefault<double>("intTol", 1e-2);
@@ -665,6 +736,88 @@ int runViewFactorsGen(const std::vector<std::string>& argv) {
         std::vector<label> offset(nParts + 1, 0);
         for (std::size_t q = 0; q < nParts; ++q) offset[q + 1] = offset[q] + parts[q].nCoarse;
         std::cout << "\nTotal number of coarse faces: " << offset[nParts] << "\n";
+
+        // OpenFOAM v1912's distributed wall surface (decomposed runs): each
+        // processor keeps its own triangles and the bounding box of its
+        // boundary points, widened at random (Random(653213), 1e-3 of the
+        // span, the same on every processor). A segment inside the asking
+        // processor's box is tested there alone; else one inside another
+        // processor's box goes to that processor alone; else every processor
+        // whose box it crosses tests it and the nearest hit wins (the lower
+        // processor on ties).
+        std::vector<ProcBox> procBb(nParts), treeBb(nParts);
+        if (parallel && !v24)
+            for (std::size_t q = 0; q < nParts; ++q) {
+                const PolyMesh& m = parts[q].mesh;
+                bool first = true;
+                ProcBox& bb = procBb[q];
+                for (const Patch& pt : m.patches)
+                    for (label f = pt.start; f < pt.start + pt.size; ++f) {
+                        const label* v = m.face(f);
+                        for (label k = 0; k < m.faceSize(f); ++k) {
+                            const PPoint& x = parts[q].pts[static_cast<std::size_t>(v[k])];
+                            if (first) {
+                                bb.lo = bb.hi = x;
+                                first = false;
+                            }
+                            for (std::size_t c = 0; c < 3; ++c) {
+                                bb.lo[c] = std::min(bb.lo[c], x[c]);
+                                bb.hi[c] = std::max(bb.hi[c], x[c]);
+                            }
+                        }
+                    }
+                bb.extend(653213, 1e-3);
+                // The octree over its triangles: their points' box, widened
+                // (Random(65431), 1e-4 of the span, plus ROOTVSMALL).
+                ProcBox& tb = treeBb[q];
+                first = true;
+                for (const Tri& t : parts[q].tris)
+                    for (const PPoint* x : {&t.a, &t.b, &t.c}) {
+                        if (first) {
+                            tb.lo = tb.hi = *x;
+                            first = false;
+                        }
+                        for (std::size_t c = 0; c < 3; ++c) {
+                            tb.lo[c] = std::min(tb.lo[c], (*x)[c]);
+                            tb.hi[c] = std::max(tb.hi[c], (*x)[c]);
+                        }
+                    }
+                if (!first) {
+                    tb.extend(65431, 1e-4);
+                    for (std::size_t c = 0; c < 3; ++c) {
+                        tb.lo[c] -= 1e-150;
+                        tb.hi[c] += 1e-150;
+                    }
+                }
+            }
+        // (a processor's search first trims the segment to its octree's box)
+        auto localHit = [&](std::size_t q, const PPoint& st, const PPoint& en) {
+            Hit h;
+            if (parts[q].tris.empty()) return h;
+            const ProcBox& tb = treeBb[q];
+            const int sb = tb.posBits(st), eb = tb.posBits(en);
+            if (sb & eb) return h;
+            PPoint ts = st, te = en;
+            if (sb != 0 && !tb.crosses(st, en, &ts)) return h;
+            if (eb != 0 && !tb.crosses(en, ts, &te)) return h;
+            h = findLine(parts[q].tris, ts, te);
+            if (h.hit) h.agg += offset[q];
+            return h;
+        };
+        auto distHit = [&](std::size_t me, const PPoint& st, const PPoint& en) -> Hit {
+            if (procBb[me].contains(st) && procBb[me].contains(en)) return localHit(me, st, en);
+            for (std::size_t q = 0; q < nParts; ++q)
+                if (q != me && procBb[q].contains(st) && procBb[q].contains(en)) return localHit(q, st, en);
+            Hit best;
+            for (std::size_t q = 0; q < nParts; ++q) {
+                if (!procBb[q].crosses(st, en)) continue;
+                const Hit h = localHit(q, st, en);
+                if (!h.hit) continue;
+                const PPoint dh = sub(h.point, st), db = sub(best.point, st);
+                if (!best.hit || dot(dh, dh) < dot(db, db)) best = h;
+            }
+            return best;
+        };
 
         // Solution directions: empty patches remove theirs.
         PPoint emptyDirVec{0, 0, 0};
@@ -755,56 +908,67 @@ int runViewFactorsGen(const std::vector<std::string>& argv) {
             // indices (serial: global = local).
             std::vector<std::vector<label>> visible(static_cast<std::size_t>(nCoarse));
             if (!v24) {
-                // Rays.
+                // Rays, processor by processor (serial: the one), local face i
+                // to the processor's face j. OpenFOAM v1912 labels a ray's
+                // start agglomeration with the TARGET processor's offset, so
+                // in a decomposed run its "hit itself" test compares with
+                // another processor's numbering (kept).
                 struct Ray {
                     PPoint start, end;
                     label from, to, fromAgg, toAgg;
                 };
-                std::vector<Ray> rays;
-                for (label i = 0; i < nCoarse; ++i)
-                    for (label j = 0; j < nCoarse; ++j) {
-                        if (i == j) continue;
-                        const auto si = static_cast<std::size_t>(i), sj = static_cast<std::size_t>(j);
-                        const PPoint d = sub(Cf[sj], Cf[si]);
-                        if (dot(d, Sf[si]) < 0. && dot(d, Sf[sj]) > 0) {
-                            rays.push_back({add(Cf[si], scale(0.001, d)), add(Cf[si], scale(0.999, d)), i, j, aggId[si],
-                                            aggId[sj]});
-                            if (static_cast<label>(rays.size()) > maxDynListLength)
-                                throw std::runtime_error(
-                                    "Dynamic list need from capacity.Actual size maxDynListLength : " +
-                                    std::to_string(maxDynListLength));
-                        }
-                    }
                 std::vector<label> rayStart, rayEnd;
-                std::vector<std::size_t> redo;
-                std::vector<Hit> hits(rays.size());
-                for (std::size_t r = 0; r < rays.size(); ++r) {
-                    hits[r] = findLine(tris, rays[r].start, rays[r].end);
-                    if (!hits[r].hit) {
-                        rayStart.push_back(rays[r].from);
-                        rayEnd.push_back(rays[r].to);
-                    } else if (hits[r].agg == rays[r].fromAgg) {
-                        redo.push_back(r);
-                    }
-                }
-                for (int iter = 0; iter < 10 && !redo.empty(); ++iter) {
-                    std::vector<std::size_t> next;
-                    for (std::size_t r : redo) {
-                        const Hit& h = hits[r];
-                        if (!h.hit) continue;
-                        if (h.agg == rays[r].fromAgg) {
-                            const PPoint d = sub(rays[r].end, h.point);
-                            next.push_back(r);
-                            hits[r] = findLine(tris, add(h.point, scale(0.01, d)), add(h.point, scale(1.01, d)));
-                        } else if (h.agg == rays[r].toAgg) {
+                for (std::size_t q = 0; q < nParts; ++q) {
+                    const VfPart& rem = parts[q];
+                    std::vector<Ray> rays;
+                    for (label i = 0; i < nCoarse; ++i)
+                        for (label j = 0; j < rem.nCoarse; ++j) {
+                            if (q == me && i == j) continue;
+                            const auto si = static_cast<std::size_t>(i), sj = static_cast<std::size_t>(j);
+                            const PPoint d = sub(rem.Cf[sj], Cf[si]);
+                            if (dot(d, Sf[si]) < 0. && dot(d, rem.Sf[sj]) > 0) {
+                                rays.push_back({add(Cf[si], scale(0.001, d)), add(Cf[si], scale(0.999, d)), i,
+                                                offset[q] + j, offset[q] + aggId[si], offset[q] + rem.aggId[sj]});
+                                if (static_cast<label>(rays.size()) > maxDynListLength)
+                                    throw std::runtime_error(
+                                        "Dynamic list need from capacity.Actual size maxDynListLength : " +
+                                        std::to_string(maxDynListLength));
+                            }
+                        }
+                    auto shoot = [&](const PPoint& st, const PPoint& en) {
+                        return parallel ? distHit(me, st, en) : findLine(tris, st, en);
+                    };
+                    std::vector<std::size_t> redo;
+                    std::vector<Hit> hits(rays.size());
+                    for (std::size_t r = 0; r < rays.size(); ++r) {
+                        hits[r] = shoot(rays[r].start, rays[r].end);
+                        if (!hits[r].hit) {
                             rayStart.push_back(rays[r].from);
                             rayEnd.push_back(rays[r].to);
+                        } else if (hits[r].agg == rays[r].fromAgg) {
+                            redo.push_back(r);
                         }
                     }
-                    redo = std::move(next);
+                    for (int iter = 0; iter < 10 && !redo.empty(); ++iter) {
+                        std::vector<std::size_t> next;
+                        for (std::size_t r : redo) {
+                            const Hit& h = hits[r];
+                            if (!h.hit) continue;
+                            if (h.agg == rays[r].fromAgg) {
+                                const PPoint d = sub(rays[r].end, h.point);
+                                next.push_back(r);
+                                hits[r] = shoot(add(h.point, scale(0.01, d)), add(h.point, scale(1.01, d)));
+                            } else if (h.agg == rays[r].toAgg) {
+                                rayStart.push_back(rays[r].from);
+                                rayEnd.push_back(rays[r].to);
+                            }
+                        }
+                        redo = std::move(next);
+                    }
                 }
                 for (std::size_t k = 0; k < rayStart.size(); ++k)
                     visible[static_cast<std::size_t>(rayStart[k])].push_back(rayEnd[k]);
+                part.rayEnds = std::move(rayEnd);
             } else {
                 // v2412 with CGAL: a ray from ci + intTol d to ci + (1 - intTol) d
                 // is blocked by any wall triangle it meets (bounding box, then
@@ -948,13 +1112,14 @@ int runViewFactorsGen(const std::vector<std::string>& argv) {
                     for (const PPoint& a : part.fineSf[i])
                         for (std::size_t k = 0; k < 3; ++k) Ai[k] += a[k];
                     const double magAi = std::sqrt(Ai[0] * Ai[0] + Ai[1] * Ai[1] + Ai[2] * Ai[2]);
-                    for (label j : visible[i]) {
-                        const auto sj = static_cast<std::size_t>(j);
+                    for (label jg : visible[i]) {
+                        const auto [q, sj] = partOf(jg);
+                        const VfPart& rem = parts[q];
                         double Fij = 0;
                         for (std::size_t a = 0; a < part.fineSf[i].size(); ++a)
-                            for (std::size_t b = 0; b < part.fineSf[sj].size(); ++b)
-                                Fij += viewFactorFij(part.fineCf[i][a], part.fineCf[sj][b], part.fineSf[i][a],
-                                                     part.fineSf[sj][b]);
+                            for (std::size_t b = 0; b < rem.fineSf[sj].size(); ++b)
+                                Fij += viewFactorFij(part.fineCf[i][a], rem.fineCf[sj][b], part.fineSf[i][a],
+                                                     rem.fineSf[sj][b]);
                         F[i].push_back(Fij / magAi);
                     }
                 }
@@ -985,12 +1150,8 @@ int runViewFactorsGen(const std::vector<std::string>& argv) {
             auto outerList = [&](auto&& appendOne) {
                 std::string body = "\n" + std::to_string(nCoarse) + "\n(\n";
                 for (std::size_t i = 0; i < static_cast<std::size_t>(nCoarse); ++i) {
-                    if (!v24) {
-                        appendOne(body, i);
-                        continue;
-                    }
-                    // v2412 writes a multi-line inner list with a newline before
-                    // it and one more after it.
+                    // OpenFOAM writes a multi-line inner list with a newline
+                    // before it and one more after it.
                     std::string one;
                     appendOne(one, i);
                     if (one.find('\n') + 1 < one.size())
@@ -1062,90 +1223,112 @@ int runViewFactorsGen(const std::vector<std::string>& argv) {
                 outerList([&](std::string& b, std::size_t i) { appendInnerList(b, visible[i]); });
             io::writeFileContents((part.constDir / "globalFaceFaces").string(),
                                   listListFile("labelListList", loc, "globalFaceFaces", wo, ffBody), false);
-            if (!v24)
-                io::writeFileContents((part.constDir / "visibleFaceFaces").string(),
-                                      listListFile("labelListList", loc, "visibleFaceFaces", wo, ffBody), false);
+            // The compact numbering of the faces a processor sees (OpenFOAM's
+            // mapDistribute from the ray targets): its own faces first, then
+            // each other processor's by first appearance in ray order
+            // (processor, then local face, then its face); the sub and
+            // construct maps list them in the order of OpenFOAM's hash map of
+            // them. Serial: the identity.
+            std::vector<std::vector<label>> firstSeen(nParts);
+            std::vector<label> nRaysTo(nParts, 0);
+            std::vector<std::vector<label>> rankOf(nParts);
             {
+                for (std::size_t q = 0; q < nParts; ++q)
+                    if (q != me) rankOf[q].assign(static_cast<std::size_t>(parts[q].nCoarse), -1);
+                // (v2412 numbers in ray order, processor by processor; v1912
+                // in the order of the visible lists)
+                auto see = [&](label jg) {
+                    const std::size_t q = partOf(jg).first;
+                    if (q == me) return;
+                    ++nRaysTo[q];
+                    const label k = jg - offset[q];
+                    label& r = rankOf[q][static_cast<std::size_t>(k)];
+                    if (r < 0) {
+                        r = static_cast<label>(firstSeen[q].size());
+                        firstSeen[q].push_back(k);
+                    }
+                };
+                if (v24) {
+                    for (std::size_t q = 0; q < nParts; ++q)
+                        for (const auto& vis : visible)
+                            for (label jg : vis)
+                                if (partOf(jg).first == q) see(jg);
+                } else {
+                    for (label jg : part.rayEnds) see(jg);
+                }
+            }
+            std::vector<label> compactStart(nParts, 0);
+            label constructSize = nCoarse;
+            for (std::size_t q = 0; q < nParts; ++q)
+                if (q != me) {
+                    compactStart[q] = constructSize;
+                    constructSize += static_cast<label>(firstSeen[q].size());
+                }
+            if (!v24) {
+                std::string body = "\n" + std::to_string(nCoarse) + "\n(\n";
+                for (std::size_t i = 0; i < visible.size(); ++i) {
+                    std::vector<label> c;
+                    for (label jg : visible[i]) {
+                        const auto [q, k] = partOf(jg);
+                        c.push_back(q == me ? static_cast<label>(k) : compactStart[q] + rankOf[q][k]);
+                    }
+                    std::string one;
+                    appendInnerList(one, c);
+                    body += one.find('\n') + 1 < one.size() ? "\n" + one + "\n" : one;
+                }
+                io::writeFileContents((part.constDir / "visibleFaceFaces").string(),
+                                      listListFile("labelListList", loc, "visibleFaceFaces", wo, body + ")\n"), false);
+            }
+            {
+                // The maps: own faces as the identity; from each other
+                // processor q the faces I see there (construct map), and to q
+                // the faces of mine q sees (sub map), each in the order of
+                // the hash map that built them.
+                std::vector<label> ident(static_cast<std::size_t>(nCoarse));
+                for (std::size_t i = 0; i < ident.size(); ++i) ident[i] = static_cast<label>(i);
+                std::vector<std::vector<label>> subMaps(nParts), constructMaps(nParts);
+                for (std::size_t q = 0; q < nParts; ++q) {
+                    if (q == me) {
+                        subMaps[q] = constructMaps[q] = ident;
+                        continue;
+                    }
+                    for (label k : hashOrder(firstSeen[q], nRaysTo[q]))
+                        constructMaps[q].push_back(compactStart[q] + rankOf[q][static_cast<std::size_t>(k)]);
+                    // What q wants from me: q's own hash map of my faces (its
+                    // ray order).
+                    std::vector<label> wanted;
+                    std::vector<char> seen(static_cast<std::size_t>(nCoarse), 0);
+                    label n = 0;
+                    auto want = [&](label jg) {
+                        if (jg < offset[me] || jg >= offset[me + 1]) return;
+                        ++n;
+                        const label k = jg - offset[me];
+                        if (!seen[static_cast<std::size_t>(k)]) {
+                            seen[static_cast<std::size_t>(k)] = 1;
+                            wanted.push_back(k);
+                        }
+                    };
+                    if (v24) {
+                        for (const auto& vis : parts[q].visibleCache)
+                            for (label jg : vis) want(jg);
+                    } else {
+                        for (label jg : parts[q].rayEnds) want(jg);
+                    }
+                    subMaps[q] = hashOrder(wanted, n);
+                }
                 std::string body;
                 if (v24) {
-                    // v2412's mapDistribute (built from the visible faces in
-                    // ray order): own faces first, then each other
-                    // processor's wanted faces by first appearance; the sub
-                    // and construct maps list them in the order of
-                    // OpenFOAM's hash map of them.
-                    std::vector<std::vector<label>> firstSeen(nParts);
-                    std::vector<label> nRaysTo(nParts, 0);
-                    {
-                        std::vector<std::vector<char>> seen(nParts);
-                        for (std::size_t q = 0; q < nParts; ++q)
-                            if (q != me) seen[q].assign(static_cast<std::size_t>(parts[q].nCoarse), 0);
-                        // (ray order: processor, then local face, then its face)
-                        for (std::size_t q = 0; q < nParts; ++q) {
-                            if (q == me) continue;
-                            for (const auto& vis : visible)
-                                for (label jg : vis) {
-                                    if (jg < offset[q] || jg >= offset[q + 1]) continue;
-                                    ++nRaysTo[q];
-                                    const label k = jg - offset[q];
-                                    if (!seen[q][static_cast<std::size_t>(k)]) {
-                                        seen[q][static_cast<std::size_t>(k)] = 1;
-                                        firstSeen[q].push_back(k);
-                                    }
-                                }
-                        }
-                    }
                     auto oneLine = [](const std::vector<label>& v) {
                         std::string s = std::to_string(v.size()) + "(";
                         for (std::size_t i = 0; i < v.size(); ++i) s += (i ? " " : "") + std::to_string(v[i]);
                         return s + ")";
                     };
-                    std::vector<label> ident(static_cast<std::size_t>(nCoarse));
-                    for (std::size_t i = 0; i < ident.size(); ++i) ident[i] = static_cast<label>(i);
-                    label constructSize = nCoarse;
-                    std::vector<label> compactStart(nParts, 0);
-                    for (std::size_t q = 0; q < nParts; ++q)
-                        if (q != me) {
-                            compactStart[q] = constructSize;
-                            constructSize += static_cast<label>(firstSeen[q].size());
-                        }
-                    std::vector<std::string> subMaps(nParts), constructMaps(nParts);
-                    for (std::size_t q = 0; q < nParts; ++q) {
-                        if (q == me) {
-                            subMaps[q] = constructMaps[q] = oneLine(ident);
-                            continue;
-                        }
-                        // What I receive from q.
-                        std::vector<label> rank(static_cast<std::size_t>(parts[q].nCoarse), -1);
-                        for (std::size_t n = 0; n < firstSeen[q].size(); ++n)
-                            rank[static_cast<std::size_t>(firstSeen[q][n])] = static_cast<label>(n);
-                        std::vector<label> cm;
-                        for (label k : hashOrder(firstSeen[q], nRaysTo[q]))
-                            cm.push_back(compactStart[q] + rank[static_cast<std::size_t>(k)]);
-                        constructMaps[q] = oneLine(cm);
-                        // What q wants from me: q's own hash map of my faces.
-                        std::vector<label> wanted, nTo;
-                        {
-                            std::vector<char> seen(static_cast<std::size_t>(nCoarse), 0);
-                            label n = 0;
-                            for (const auto& vis : parts[q].visibleCache)
-                                for (label jg : vis) {
-                                    if (jg < offset[me] || jg >= offset[me + 1]) continue;
-                                    ++n;
-                                    const label k = jg - offset[me];
-                                    if (!seen[static_cast<std::size_t>(k)]) {
-                                        seen[static_cast<std::size_t>(k)] = 1;
-                                        wanted.push_back(k);
-                                    }
-                                }
-                            subMaps[q] = oneLine(hashOrder(wanted, n));
-                        }
-                    }
                     const bool v26 = io::esiVersion() >= 2606;
                     const std::string gap = v26 ? "\n" : "\n\n";
                     std::string sub = std::to_string(nParts) + "\n(\n", con = sub;
                     for (std::size_t q = 0; q < nParts; ++q) {
-                        sub += subMaps[q] + "\n";
-                        con += constructMaps[q] + "\n";
+                        sub += oneLine(subMaps[q]) + "\n";
+                        con += oneLine(constructMaps[q]) + "\n";
                     }
                     sub += ")";
                     con += ")";
@@ -1154,13 +1337,22 @@ int runViewFactorsGen(const std::vector<std::string>& argv) {
                     body = std::to_string(constructSize) + gap + sub + gap + con + "\n" + (v26 ? "n n 0" : "0 0 0") +
                            "\n\n0()\n0()";
                 } else {
-                    std::vector<label> ident(static_cast<std::size_t>(nCoarse));
-                    for (std::size_t i = 0; i < ident.size(); ++i) ident[i] = static_cast<label>(i);
-                    body = "\n" + std::to_string(nCoarse) + "\n1(";
-                    appendInnerList(body, ident);
-                    body += ")\n1(";
-                    appendInnerList(body, ident);
-                    body += ")\n0 0\n\n0()\n0()\n";
+                    // v1912: labelListLists in OpenFOAM's list layout (one
+                    // processor: the outer list on one line).
+                    auto inner = [](const std::vector<label>& v) {
+                        std::string one;
+                        appendInnerList(one, v, true);
+                        one.pop_back();  // (the outer list's newline)
+                        return one;
+                    };
+                    auto maps = [&](const std::vector<std::vector<label>>& m) {
+                        if (nParts == 1) return "1(" + inner(m[0]) + ")";
+                        std::string t = "\n" + std::to_string(nParts) + "\n(\n";
+                        for (const auto& v : m) t += inner(v) + "\n";
+                        return t + ")\n";
+                    };
+                    body = std::to_string(constructSize) + "\n" + maps(subMaps) + "\n" + maps(constructMaps) +
+                           "\n0 0\n\n0()\n0()";
                 }
                 io::writeFileContents((part.constDir / "mapDist").string(),
                                       listListFile("mapDistribute", loc, "mapDist", wo, body), false);

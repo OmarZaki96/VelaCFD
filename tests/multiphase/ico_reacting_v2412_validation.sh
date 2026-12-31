@@ -29,6 +29,16 @@
 # Must-fail controls: the evaporation coefficient C 0.1 -> 0.11, and
 # nAlphaSubCycles 3 -> 1, must FAIL against the references.
 #
+# Case "mixerPar": the same case with the rotor at rest on 4 processors
+# (vela decomposePar, simple 2 2 1: the AMI pair split, the liquid-gas
+# interface on processor faces; a decomposed run; vela reconstructPar)
+# against v2412's decomposed run: the cut cells' point values across
+# processors and the split AMI (v2412 keeps the lowest processor's copy of
+# a shared point; the two coincident sides of the AMI stay apart). With the
+# rotor turning, v2412's decomposed run leaves its serial results at the
+# fourth step (U 17% off), so the gate stops at three steps, at rest.
+# Must-fail controls: the evaporation coefficient C 0.1 -> 0.11, and
+# nAlphaSubCycles 3 -> 1, must FAIL against the references.
 # Case "gn": the same mixer, its mesh at rest, with the laminar generalizedNewtonian model
 # (powerLaw: nu = max(nuMin, min(nuMax, nu pow(max(strain rate, SMALL),
 # n - 1)))), as inertMultiphaseMultiComponent uses it: the momentum
@@ -279,6 +289,23 @@ EOF
 
 makeCase "$WORK/mixer"
 makeCase "$WORK/gn" gn
+# Case "mixerPar": the same case with the rotor at rest (omega 0, so the
+# two sides of the AMI coincide) on 4 processors (simple 2 2 1: the AMI pair
+# is split, and the liquid-gas interface along x = 0 lies on processor
+# faces, where the cut cells take the point values of both sides).
+makePar() {  # dir
+    local c=$1
+    rm -rf "${c:?}"; mkdir -p "$c"
+    cp -r "$WORK/mixer/0" "$WORK/mixer/constant" "$WORK/mixer/system" "$c/"
+    sed -i 's/^omega 1.2832;/omega 0;/' "$c/constant/dynamicMeshDict"
+    grep -q '^omega 0;' "$c/constant/dynamicMeshDict" || { echo "$c: omega not set"; exit 1; }
+    { header dictionary decomposeParDict
+      echo 'numberOfSubdomains 4; method simple; coeffs { n (2 2 1); }'
+    } > "$c/system/decomposeParDict"
+}
+makePar "$WORK/mixerPar"
+MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v icoReactingMultiphaseInterFoam >/dev/null || { echo "source OpenFOAM v2412 first"; exit 1; }
@@ -290,11 +317,18 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         mkdir -p "$REF/$k"
         for f in $FIELDLIST; do gzip -c "$of/$TEND/$f" > "$REF/$k/$f.gz"; done
     done
+    of="$WORK/mixerPar_v2412"
+    rm -rf "${of:?}"; cp -r "$WORK/mixerPar" "$of"
+    (cd "$of" && decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np 4 icoReactingMultiphaseInterFoam -parallel > log.icoReactingMultiphaseInterFoam 2>&1 &&
+        reconstructPar > log.reconstructPar 2>&1) || { echo "$of: OpenFOAM failed"; exit 1; }
+    mkdir -p "$REF/mixerPar"
+    for f in $FIELDLIST; do gzip -c "$of/$TEND/$f" > "$REF/mixerPar/$f.gz"; done
     echo "reference written to $REF ($WM_PROJECT_VERSION)"
     exit 0
 fi
 
-for k in mixer gn; do
+for k in mixer gn mixerPar; do
     rm -rf "${WORK:?}/ref_$k"; mkdir -p "$WORK/ref_$k"
     for f in $FIELDLIST; do gunzip -c "$REF/$k/$f.gz" > "$WORK/ref_$k/$f"; done
 done
@@ -306,10 +340,10 @@ vela() {  # case-dir
     grep -q "^VelaCFD .* vela (icoReactingMultiphaseInterFoam)" "$1/log.vela" ||
         { echo "$1: vela did not run icoReactingMultiphaseInterFoam"; return 1; }
 }
-compare() {  # label time-dir
+compare() {  # label time-dir [reference-dir]
     echo "-- $1"
     # shellcheck disable=SC2086
-    if python3 "$FIELDS" "$2" "$ref" "$TOL" $FIELDLIST; then echo "$1: PASS"; else echo "$1: FAIL"; return 1; fi
+    if python3 "$FIELDS" "$2" "${3:-$ref}" "$TOL" $FIELDLIST; then echo "$1: PASS"; else echo "$1: FAIL"; return 1; fi
 }
 
 if vela "$WORK/mixer"; then
@@ -325,6 +359,28 @@ print("mixer: evaporation present")
 PY
 else
     fail=1
+fi
+
+# mixerPar: decomposed with vela decomposePar, run on 4 processes,
+# reconstructed with vela reconstructPar.
+runPar() {  # dir
+    (cd "$1" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np 4 "$BUILD/vela" -case . -parallel -strict > log.vela 2>&1 &&
+        "$BUILD/vela" reconstructPar > log.reconstructPar 2>&1) || { echo "$1: vela failed"; tail -20 "$1"/log.*; return 1; }
+}
+if runPar "$WORK/mixerPar"; then
+    compare mixerPar "$WORK/mixerPar/$TEND" "$WORK/ref_mixerPar" || fail=1
+else
+    fail=1
+fi
+# Must-fail control of the decomposed case: C 0.1 -> 0.11.
+ctlPar=$WORK/mixerPar_control
+makePar "$ctlPar"
+sed -i 's/C 0.1;/C 0.11;/' "$ctlPar/constant/phaseProperties"
+if runPar "$ctlPar" && compare "control (mixerPar, C x 1.1)" "$ctlPar/$TEND" "$WORK/ref_mixerPar" > "$ctlPar/compare.log" 2>&1; then
+    cat "$ctlPar/compare.log"; echo "must-fail control (mixerPar, C x 1.1) PASSED: the comparison cannot see it"; fail=1
+else
+    echo "must-fail control (mixerPar, C x 1.1): FAIL as required"
 fi
 
 control() {  # sed-expression file label [case]

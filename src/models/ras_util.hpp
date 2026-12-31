@@ -24,7 +24,10 @@ inline fv::volScalarField readModelField(const ModelContext& mc, const std::stri
     // OpenFOAM names the field after its file, whatever the header says
     // (the LES bubbleColumn's k.air reads "object k;").
     data.name = own;
-    return solvers::makeVolField<scalar>(mc.U.context(), data);
+    const fv::FvContext& ctx = mc.U.context();
+    fv::volScalarField f = solvers::makeVolField<scalar>(ctx, data);
+    solvers::holdReadProcessorValues(f, data);
+    return f;
 }
 
 inline scalar coeff(const io::Dictionary& d, const char* key, scalar def) {

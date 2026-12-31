@@ -106,6 +106,10 @@ public:
         updateCoeffs(args);
     }
     bool updated() const { return updated_; }
+    // Called by VolField before update() and evaluate() when the field's
+    // boundary conditions are corrected (OpenFOAM's evaluate() steps that
+    // come before the condition's own updateCoeffs()).
+    virtual void initEvaluate(const PatchUpdateArgs&) {}
     // Called after evaluate(): the next use updates the coefficients again.
     void clearUpdated() { updated_ = false; }
     // True for conditions whose initial face values are the "value" entry
@@ -245,7 +249,7 @@ public:
     // OpenFOAM 13's multiphaseExternalTemperature (externalTemperature)
     // also starts from the file's value, with the file's coefficients.
     bool initialValueFromFile() const override {
-        return kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet || coeffSnGrad_;
+        return kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet || coeffSnGrad_ || fileValueAndGradient_;
     }
     void valueLoadedFromFile() const override { fromFile_ = initialValueFromFile(); }
     // v2412 inletOutlet and outletInlet without a "value" entry start from
@@ -269,8 +273,8 @@ public:
     // A fixed-gradient patch's snGrad is its gradient (OpenFOAM
     // fixedGradientFvPatchField::snGrad), even when its values were blended
     // by a field relaxation rather than evaluated. Only the plain class:
-    // derived conditions (the alpha contact angles) set their values in
-    // evaluate without keeping refGrad.
+    // derived conditions choose for themselves (the alpha contact angles
+    // keep refGrad and answer false).
     // inletOutlet and outletInlet keep the file's value until their first
     // evaluation; between their first update with a flux and that
     // evaluation their snGrad comes from the coefficients
@@ -315,6 +319,9 @@ public:
     // assigned (OpenFOAM 13 multiphaseEuler's reference phase fraction,
     // static pressure and mixture density).
     void setFreeCalculated() { freeCalculated_ = kind_ == Kind::calculated; }
+    // OpenFOAM's mixedEnergy (every release) does not count as fixing the
+    // value (fixesValue false): face-limited gradients skip the patch.
+    void setNotFixing() { notFixing_ = true; }
     // Name of the flux field for flux-dependent kinds ("phi" keyword).
     const std::string& phiName() const { return phiName_; }
 
@@ -335,6 +342,11 @@ private:
     // inletOutlet/outletInlet holding the file's value (not yet evaluated).
     mutable bool fromFile_ = false;
     bool coeffSnGrad_ = false;
+    // fixedFluxPressure/fixedFluxExtrapolatedPressure read with both "value"
+    // and "gradient" (a written time): OpenFOAM (v1912, v2412, 13) keeps
+    // the file's value until the next evaluation; after a relaxed pressure
+    // solution it is not cell + gradient/deltaCoeffs.
+    bool fileValueAndGradient_ = false;
     // updateCoeffs changed the valueFraction after the last evaluation: the
     // stored value is stale, and OpenFOAM's mixed snGrad (always from the
     // coefficients) differs from (value - cell)*deltaCoeffs, e.g. at a face
@@ -357,6 +369,7 @@ private:
     mutable Array<T> refValue_, refGrad_;
     mutable Array<scalar> valueFraction_;
     bool freeCalculated_ = false;
+    bool notFixing_ = false;
 };
 
 // empty: faces dropped from the discretisation (2D/1D directions).
@@ -448,7 +461,11 @@ bool isConstraintPatchType(const std::string& patchType);
 // case (compressible::turbulentTemperatureCoupledBaffleMixed) is a mixed
 // condition whose coefficients the multi-region solver sets; other solvers
 // refuse it. The multi-region solver turns this on before reading fields.
-void setRegionCouplingActive(bool active);
+// solverWalls: the solver also sets the coefficients of the external wall
+// conditions (externalWallHeatFluxTemperature, externalTemperature,
+// lumpedMassWallTemperature); false for the fire solver, whose gas is a
+// single region with a pyrolysis region beside it.
+void setRegionCouplingActive(bool active, bool solverWalls = true);
 // OpenFOAM 13's externalTemperature on a single-region fluid case: the
 // buoyant solver turns this on while it reads its fields and then sets the
 // coefficients itself (FoundationExternalTemperatures).

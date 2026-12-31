@@ -49,6 +49,10 @@
 # 13's Sp(neg(S) S/psi, psi) + pos0(S) S mass source in the continuity and
 # pressure equations, and the enthalpy source with thermo.Cp() as the last
 # thermo.correct() left it (before the species solve).
+# Case sprayRestart: the spray case restarted from OpenFOAM 13's own output
+# at 10 ms (stored as written, fields and parcels): OpenFOAM 13's
+# SprayParcel files (no user field) and the injector index OpenFOAM 13 gives
+# each new parcel (checkParcelProperties: the injection model's index).
 # Decomposed cases (mpirun -parallel; MPIRUN overrides the launcher):
 # patchPar, the patch case on 2 processors (1 2 1), the inlet patch split
 # between them, and sprayPar, the spray case on 4 (2 2 1). OpenFOAM 13
@@ -88,6 +92,11 @@
 # postProcessing files must be identical. particleTracks (every 2nd face
 # hit of each parcel): OpenFOAM 13's cloudTracks samples of a reacting
 # cloud (barycentric positions, no mass0), in the same order.
+# Case rad: the drops case with the radiation fvModel (P1, a grey gas with
+# absorptivity and emissivity 0.5, Marshak walls; the cloud's radiation
+# off): the reacting solver's set-up and the parcel solver both make the
+# radiation model, and the parcel solver's must replace the first's qr in
+# the field registry (Vela crashed at the first time step before).
 # Must-fail control: the drops case with the droplets' T0 350 -> 350.1.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
@@ -205,6 +214,10 @@ setUp() {  # dir T0 [kind: drops|patch]
     if [ "$kind" = steady ]; then kind=patch; steady=1; fi
     if [ "$kind" = steadyState ]; then kind=patch; steady=2; fi
     if [ "$kind" = two ]; then kind=drops; two=1; fi
+    local condense=0 local=0 rad=0
+    if [ "$kind" = condense ]; then kind=drops; condense=1; fi
+    if [ "$kind" = local ]; then kind=spray; local=1; fi
+    if [ "$kind" = rad ]; then kind=drops; rad=1; fi
     local lookup=0
     if [ "$kind" = lookup ]; then kind=patch; lookup=1; fi
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
@@ -391,8 +404,32 @@ EOF
     [ "$steady" != 0 ] && steadyCase "$c"
     [ "$steady" = 2 ] && steadyStateCase "$c"
     [ "$two" = 1 ] && twoCase "$c"
+    [ "$rad" = 1 ] && radCase "$c"
     [ "$lookup" = 1 ] && lookupCase "$c"
+    [ "$condense" = 1 ] && condenseCase "$c"
+    [ "$local" = 1 ] && localCase "$c"
     return 0
+}
+
+localCase() {  # dir (after setUp spray): localInteraction naming the symmetry planes
+    # (OpenFOAM 13/14: a constraint patch keeps its own reflection unless
+    # the entry gives its patchType; front gives it, back does not).
+    sed -i 's/patchInteractionModel standardWallInteraction;/patchInteractionModel localInteraction;/; s/standardWallInteractionCoeffs { type rebound; }/localInteractionCoeffs { patches ( walls { type rebound; e 0.7; mu 0.2; } back { type rebound; e 0.5; } front { type stick; patchType symmetryPlane; } ); }/' \
+        "$1/constant/cloudProperties"
+    # Aim the disc at back and the point injector at front.
+    sed -i 's/position (0.0512 0.0731 0.0043); direction (0.1 -1 0.05);/position (0.0512 0.0731 0.0004); direction (0.1 -0.5 -1);/; s/position (0.0271 0.0623 0.0041); direction (0 -1 0);/position (0.0271 0.0623 0.0096); direction (0 -0.3 1);/' \
+        "$1/constant/cloudProperties"
+}
+
+condenseCase() {  # dir: humid gas over cool drops with `condensation yes`
+    # (OpenFOAM 13/14 lets the liquidEvaporation flux go negative; without
+    # the switch it is clamped at 0 as in v1912/v2412).
+    local c=$1
+    sed -i 's/activeLiquids (H2O); }/activeLiquids (H2O); condensation yes; }/; s/T0 [0-9.]*;/T0 290;/' \
+        "$c/constant/cloudProperties"
+    sed -i 's/^internalField uniform 0.01;/internalField uniform 0.2;/' "$c/0/H2O"
+    sed -i 's/^internalField uniform 0.99;/internalField uniform 0.8;/' "$c/0/air"
+    sed -i 's/^internalField uniform 473;/internalField uniform 330;/' "$c/0/T"
 }
 
 lookupCase() {  # dir (after setUp patch): lookup-table injection and the patch/face cloud functions
@@ -455,6 +492,25 @@ steadyStateCase() {  # dir (after steadyCase): steadyState time derivatives
     # pressure level of 1e5 Pa leaves 1e-10 in U), which reorders the
     # random draws of every later parcel (the steady case covers it).
     sed -i 's/dispersionModel stochasticDispersionRAS;/dispersionModel none;/' "$c/constant/cloudProperties"
+}
+
+radCase() {  # dir (after setUp drops): the radiation fvModel, P1 with a grey gas
+    local c=$1
+    cat >> "$c/constant/fvModels" <<'EOF'
+radiation { type radiation; libs ("libradiationModels.so"); }
+EOF
+    { header dictionary radiationProperties
+      cat <<'EOF'
+solverFreq 1;
+radiationModel P1;
+absorptionEmissionModel constant;
+constantCoeffs { absorptivity 0.5; emissivity 0.5; E 0; }
+scatterModel none;
+sootModel none;
+EOF
+    } > "$c/constant/radiationProperties"
+    field "$c/0/G" volScalarField '[1 0 -3 0 0 0 0]' 0 'type MarshakRadiation; emissivityMode lookup; emissivity uniform 1; value uniform 0;'
+    sed -i 's/"(Yi|H2O|h).\*" {/"G.*" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }\n    &/' "$c/system/fvSolution"
 }
 
 twoCase() {  # dir: 2-D, kEpsilon with stochastic dispersion, a second (thermo) cloud
@@ -526,6 +582,20 @@ sources() {  # file massIn-condition massOut-condition
 GAS="T U p H2O rho"
 # name:base-case:processors:simple n
 PAR_CASES=${VELA_FCLOUD_PAR_CASES:-patchPar:patch:2:1_2_1 sprayPar:spray:4:2_2_1}
+# name:base-case: OpenFOAM 13 runs the case to $HALF and stores that output
+# (fields and parcels as OpenFOAM 13 writes them); OpenFOAM 13 and VelaCFD
+# both restart from it and run to $END.
+RESTART_CASES=${VELA_FCLOUD_RESTART_CASES:-sprayRestart:spray}
+HALF=0.01
+# Restart-only parcel fields: OpenFOAM 13/14's SprayParcel writes the
+# injection model's index (no user field).
+RESTART_FIELDS="injector,d0"
+setHalf() {  # dir: stop at $HALF
+    sed -i "s/endTime $END;/endTime $HALF;/; s/writeInterval 20;/writeInterval 10;/" "$1/system/controlDict"
+}
+setRestart() {  # dir: continue from the latest time to $END
+    sed -i "s/endTime $HALF;/endTime $END;/; s/startFrom startTime;/startFrom latestTime;/; s/writeInterval 20;/writeInterval 10;/" "$1/system/controlDict"
+}
 if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
@@ -537,7 +607,7 @@ decompDict() {  # dir processors n
     } > "$1/system/decomposeParDict"
 }
 # VELA_FCLOUD_CASES picks cases (MAKE_REFERENCE then rewrites only those).
-CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi steady steadyState two lookup}
+CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi steady steadyState two lookup condense local rad}
 CLOUD_FIELDS="U,d,T,Cp,nParticle,age"
 cloudFields() {  # reference-cloud vela-cloud: CLOUD_FIELDS at CLOUD_TOL, Cp at CP_TOL
     python3 "$CLOUD" "$1" "$2" "$CLOUD_TOL" "${CLOUD_FIELDS/,Cp/}" && python3 "$CLOUD" "$1" "$2" "$CP_TOL" Cp
@@ -597,6 +667,22 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
             for f in positions $(echo "$CLOUD_FIELDS" | tr , ' ') origId origProcId; do
                 gzip -9 -c "$c/$f" > "$REF/$k/$(basename "$pd")/$f.gz"
             done
+        done
+    done
+    for e in $RESTART_CASES; do
+        IFS=: read -r k base <<< "$e"
+        rm -rf "${REF:?}/$k"
+        setUp "$WORK/$k" 350 "$base"
+        setHalf "$WORK/$k"
+        (cd "$WORK/$k" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun.half 2>&1) ||
+            { echo "OpenFOAM failed for $k (first half)"; exit 1; }
+        mkdir -p "$REF/$k/lagrangian/cloud"
+        (cd "$WORK/$k" && tar -cf - --sort=name --owner=0 --group=0 --mtime=@0 "$HALF") | gzip -9 -n > "$REF/$k/half.tar.gz"
+        setRestart "$WORK/$k"
+        (cd "$WORK/$k" && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for $k (restart)"; exit 1; }
+        for f in $GAS; do gzip -9 -c "$WORK/$k/$END/$f" > "$REF/$k/$f.gz"; done
+        for f in positions $(echo "$CLOUD_FIELDS,$RESTART_FIELDS" | tr , ' ') origId; do
+            gzip -9 -c "$WORK/$k/$END/lagrangian/cloud/$f" > "$REF/$k/lagrangian/cloud/$f.gz"
         done
     done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
@@ -749,6 +835,24 @@ for e in $PAR_CASES; do
             echo "-- $pn"
             cloudFields "$ref/$pn" "$pd/$END/lagrangian/cloud" || ok=1
         done
+    } > "$WORK/$k/compare.log" 2>&1
+    cat "$WORK/$k/compare.log"
+    if [ "$ok" = 0 ]; then echo "PASS $k"; else echo "FAIL $k"; fail=1; fi
+done
+
+for e in $RESTART_CASES; do
+    IFS=: read -r k base <<< "$e"
+    setUp "$WORK/$k" 350 "$base"
+    (cd "$WORK/$k" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && tar -xzf "$REF/$k/half.tar.gz") ||
+        { echo "set-up failed for $k"; exit 1; }
+    setRestart "$WORK/$k"
+    (cd "$WORK/$k" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for $k"; tail -20 "$WORK/$k/log.vela"; exit 1; }
+    ok=0
+    {
+        compare "$k" "$WORK/$k/$END" || ok=1
+        ref=$WORK/reference/$k/$END
+        python3 "$CLOUD" "$ref/lagrangian/cloud" "$WORK/$k/$END/lagrangian/cloud" "$CLOUD_TOL" "$RESTART_FIELDS" || ok=1
+        [ ! -e "$WORK/$k/$END/lagrangian/cloud/user" ] || { echo "user: a parcel field OpenFOAM 13 does not write"; ok=1; }
     } > "$WORK/$k/compare.log" 2>&1
     cat "$WORK/$k/compare.log"
     if [ "$ok" = 0 ]; then echo "PASS $k"; else echo "FAIL $k"; fail=1; fi

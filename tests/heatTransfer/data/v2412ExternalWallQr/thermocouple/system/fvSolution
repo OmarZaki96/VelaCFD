@@ -1,0 +1,78 @@
+
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      fvSolution;
+}
+
+
+solvers
+{
+    "rho.*"
+    { solver PCG; preconditioner DIC; maxIter 5000;
+        
+        
+        tolerance       1e-15;
+        relTol          0;
+    }
+
+    p_rgh
+    { solver PCG; preconditioner DIC; maxIter 5000;
+        
+        
+        tolerance       1e-15;
+        relTol          0;
+    }
+
+    p_rghFinal
+    {
+        $p_rgh;
+        relTol          0;
+    }
+
+    "(U|h|e|k|epsilon|R)"
+    { solver PBiCGStab; preconditioner DILU; maxIter 5000;
+        
+        
+        tolerance       1e-15;
+        relTol          0;
+        
+    }
+
+    "(U|h|e|k|epsilon|R)Final"
+    {
+        $U;
+        relTol          0;
+        maxIter         0;
+    }
+
+    Ii
+    { solver PBiCGStab; preconditioner DILU; maxIter 5000;
+        
+        tolerance           1e-15;
+        relTol              0;
+        
+        
+        
+        
+        
+        
+        
+        
+    }
+}
+
+PIMPLE
+{
+    momentumPredictor no;
+    nOuterCorrectors 1;
+    nCorrectors     2;
+    nNonOrthogonalCorrectors 0;
+    pRefCell        0;
+    pRefValue       1e5;
+}
+
+
+

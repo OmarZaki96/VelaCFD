@@ -1,0 +1,9 @@
+
+
+--> FOAM FATAL ERROR:
+Block size N = 4096 is larger than total number of data points = 11
+
+    From Foam::label Foam::windowModel::validate(Foam::label)
+    in file windowModels/windowModel/windowModel.C at line 90.
+
+

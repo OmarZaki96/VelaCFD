@@ -758,12 +758,14 @@ struct FilmLink {
 };
 
 // Decomposed mappedFixedInternalValue: the primary values next to each
-// sample patch face (cell, face), gathered for the film.
+// sample patch face (cell, face), gathered for the film; faces lists the
+// FvMesh faces (the sample faces of every coupled patch, j order).
 template <class T>
-void packPrimaryKernel(const FvMeshView m, label start, label n, const T* primIn, const T* primBnd, T* cellJ, T* bndJ) {
+void packPrimaryFacesKernel(const FvMeshView m, label n, const label* faces, const T* primIn, const T* primBnd,
+                            T* cellJ, T* bndJ) {
     parallel_for(
         n, VELA_LAMBDA(label j) {
-            const label f = start + j;
+            const label f = faces[j];
             cellJ[j] = primIn[m.owner[f]];
             bndJ[j] = primBnd[f - m.nInternalFaces];
         });
@@ -848,6 +850,21 @@ struct SurfaceFilm::Impl {
     bool inletUUpdated = false;
     std::unique_ptr<fv::volVectorField> U, Up, rhoGTan, URho, contactForce;
     std::unique_ptr<fv::volScalarField> delta, alpha, rho, mu, sigma, deltaRho, pP, rhoP, pp, pu, dRUA;
+    // Decomposed: the processor patch values of pPrimary and pSp. Their
+    // correctBoundaryConditions sends each processor's cell values before
+    // the mapped patch pushes the new ones (initEvaluate comes first), so
+    // a processor patch holds the values across from before this step's
+    // push; pu = pPrimary - pSp - laplacian(sigma, delta) takes them.
+    std::vector<scalar> pPStale, pSpStale;
+    void captureStaleGhosts(const fv::volScalarField& f, std::vector<scalar>& out) const {
+        const label npg = ctx->nProcessorGhosts();
+        if (npg == 0) return;
+        f.updateGhosts();
+        const std::vector<scalar> v = f.internal().toHost();
+        const auto b = static_cast<std::size_t>(ctx->nCells() + ctx->processorGhostOffset());
+        out.assign(v.begin() + static_cast<std::ptrdiff_t>(b),
+                   v.begin() + static_cast<std::ptrdiff_t>(b + static_cast<std::size_t>(npg)));
+    }
     std::unique_ptr<fv::volScalarField> magSfField;  // magSf (film area per cell), for function objects
     std::unique_ptr<fv::surfaceScalarField> phi;
     std::unique_ptr<linalg::LinearSolver> USolver, deltaSolver;
@@ -868,9 +885,9 @@ struct SurfaceFilm::Impl {
     void forCoupled(F&& f) const {
         for (std::size_t s = 0; s < coupledP.size(); ++s) f(patch(coupledP[s]), kOff[s]);
     }
-    Array<Vec3> nHat, nHatB;          // cells, boundary faces (zeroGradient)
-    Array<scalar> magSfC;             // film area per cell
-    Array<scalar> rhoB0;              // rho old time (cells)
+    Array<Vec3> nHat, nHatB;  // cells, boundary faces (zeroGradient)
+    Array<scalar> magSfC;     // film area per cell
+    Array<scalar> rhoB0;      // rho old time (cells)
     Array<Vec3> U0, Uw;
     Array<scalar> delta0, dR0;
     // PISO controls.
@@ -921,7 +938,14 @@ struct SurfaceFilm::Impl {
     const void* regionPatchValues(label patchi, const std::string& field) {
         std::size_t s = 0;
         while (s < primP.size() && primP[s] != patchi) ++s;
-        if (s == primP.size() || link.par) return nullptr;
+        if (s == primP.size()) return nullptr;
+        if (link.par) {
+            // Decomposed: the values refreshParPatchValues gathered at the
+            // film's last step (collective there, not here).
+            if (field == "Tsf" && thermo) return TsJ.data() + jOff[s];
+            if (field == "Usf") return UsJ.data() + jOff[s];
+            return nullptr;
+        }
         const std::size_t nk = cFace.size();
         if (field == "Tsf" && thermo) {
             std::vector<double> k(nk);
@@ -956,6 +980,34 @@ struct SurfaceFilm::Impl {
         }
         return nullptr;
     }
+    // Decomposed runs: Tsf and Usf of every sample face j from the film
+    // faces (on whichever processor), as regionPatchValues gives them in
+    // serial. Collective: after the film is built and after each step.
+    void refreshParPatchValues() {
+        if (!link.par) return;
+        const std::size_t nk = cFace.size();
+        if (thermo) {
+            std::vector<double> k(nk);
+            for (std::size_t i = 0; i < nk; ++i)
+                k[i] = evolved && !Ts.empty() ? Ts[static_cast<std::size_t>(hOwner[static_cast<std::size_t>(cFace[i])])]
+                                              : TsInitK[i];
+            const std::vector<double> j = link.primFromFilm(k, 0.0);
+            TsJ.assign(std::vector<scalar>(j.begin(), j.end()));
+        }
+        std::vector<Vec3> k(nk);
+        if (evolved) {
+            const std::vector<Vec3> u = U->internal().toHost();
+            const double r2 = std::sqrt(2.0);
+            for (std::size_t i = 0; i < nk; ++i) {
+                const Vec3& v = u[static_cast<std::size_t>(hOwner[static_cast<std::size_t>(cFace[i])])];
+                k[i] = Vec3{static_cast<scalar>(r2 * double(v.x)), static_cast<scalar>(r2 * double(v.y)),
+                            static_cast<scalar>(r2 * double(v.z))};
+            }
+        } else {
+            k = UsInitK;
+        }
+        UsJ.assign(link.primFromFilm(k, Vec3{}));
+    }
     const io::Case* pcase = nullptr;
     io::FieldData htcData;
     std::vector<double> htcL;
@@ -972,6 +1024,7 @@ struct SurfaceFilm::Impl {
     // them in that order: jOff, primFaceJ the FvMesh face of each j).
     label primPatch = -1;
     std::vector<label> primP, jOff, primFaceJ;
+    Array<label> primFaceJDev;                      // primFaceJ on the device (decomposed transfer)
     std::vector<label> primOwnerJ;                  // primary patch faces' cells
     std::vector<double> primMagSf;                  // primary patch faces' areas
     std::vector<double> rhoSpH, pSpH, hsSpH, USpH;  // per primary patch face; USpH: 3 per face
@@ -989,7 +1042,7 @@ struct SurfaceFilm::Impl {
     label vapId = -1;
     std::unique_ptr<fv::volScalarField> muP, YvP;
     Array<scalar> availMass, pmt, pet, zeroC;
-    double pcLatest = 0, pcSince = 0, pcStored = 0;      // phase change mass
+    double pcLatest = 0, pcSince = 0, pcStored = 0;           // phase change mass
     std::vector<double> transferredSince, transferredStored;  // transferModelList massTransferred, per coupled patch
     // VoFPatchTransfer (compressibleInterFilmFoam): film <-> VOF liquid on
     // the coupled patch.
@@ -1096,23 +1149,33 @@ struct SurfaceFilm::Impl {
     template <class T>
     void transfer(const fv::VolField<T>& src, fv::VolField<T>& dst) {
         const FvMeshView m = view();
+        // Decomposed runs: the primary values of every sample patch face
+        // (j over all of them), fetched once for all coupled patches
+        // (collective, also on a processor without coupled faces).
+        Array<T> cellS, bndS;
+        if (link.par) {
+            const label nJ = link.nJ;
+            if (primFaceJDev.size() != nJ) primFaceJDev.assign(primFaceJ);
+            Array<T> cellJ(std::max<label>(nJ, 1)), bndJ(std::max<label>(nJ, 1));
+            packPrimaryFacesKernel(pctx.mesh().view(), nJ, primFaceJDev.data(), src.internal().data(),
+                                   src.boundary().data(), cellJ.data(), bndJ.data());
+            const label ns = link.toFilm->nSlots();
+            cellS = Array<T>(std::max<label>(ns, 1));
+            bndS = Array<T>(std::max<label>(ns, 1));
+            link.toFilm->fetch(cellJ.data(), cellS.data());
+            link.toFilm->fetch(bndJ.data(), bndS.data());
+        }
         for (label i = 0; i < static_cast<label>(ctx->patches().size()); ++i) {
             const Patch& p = patch(i);
             if (p.size == 0) continue;
-            if (i == coupled && link.par) {
-                const Patch& pp = pctx.patches()[static_cast<std::size_t>(primPatch)];
-                Array<T> cellJ(std::max<label>(pp.size, 1)), bndJ(std::max<label>(pp.size, 1));
-                packPrimaryKernel(pctx.mesh().view(), pp.start, pp.size, src.internal().data(), src.boundary().data(),
-                                  cellJ.data(), bndJ.data());
-                const label ns = link.toFilm->nSlots();
-                Array<T> cellS(std::max<label>(ns, 1)), bndS(std::max<label>(ns, 1));
-                link.toFilm->fetch(cellJ.data(), cellS.data());
-                link.toFilm->fetch(bndJ.data(), bndS.data());
-                unpackPrimaryKernel(m, p.start, p.size, link.slotOfKDev.data(), cellS.data(), bndS.data(),
+            if (link.par && isCoupled(i)) {
+                const label o =
+                    kOff[static_cast<std::size_t>(std::find(coupledP.begin(), coupledP.end(), i) - coupledP.begin())];
+                unpackPrimaryKernel(m, p.start, p.size, link.slotOfKDev.data() + o, cellS.data(), bndS.data(),
                                     dst.internal().data(), dst.boundary().data());
             } else if (isCoupled(i)) {
-                const label o = kOff[static_cast<std::size_t>(
-                    std::find(coupledP.begin(), coupledP.end(), i) - coupledP.begin())];
+                const label o =
+                    kOff[static_cast<std::size_t>(std::find(coupledP.begin(), coupledP.end(), i) - coupledP.begin())];
                 mapPrimaryKernel(m, p.start, p.size, primFace.data() + o, primCell.data() + o, pctx.nInternalFaces(),
                                  src.internal().data(), src.boundary().data(), dst.internal().data(),
                                  dst.boundary().data());
@@ -1131,8 +1194,8 @@ struct SurfaceFilm::Impl {
             if (p.size == 0) continue;
             if (isCoupled(i))
                 pushKernel(m, p.start, p.size,
-                           vals.data() + kOff[static_cast<std::size_t>(
-                                             std::find(coupledP.begin(), coupledP.end(), i) - coupledP.begin())],
+                           vals.data() + kOff[static_cast<std::size_t>(std::find(coupledP.begin(), coupledP.end(), i) -
+                                                                       coupledP.begin())],
                            dst.internal().data(), dst.boundary().data());
             else
                 faceCellValuesKernel(m, p.start, p.size, dst.internal().data(), dst.boundary().data());
@@ -1159,6 +1222,7 @@ struct SurfaceFilm::Impl {
         USpK.assign(link.filmFromPrim(u));
         push(rhoSpK, *rhoSp);
         push(USpK, *USp);
+        captureStaleGhosts(*pSp, pSpStale);
         push(pSpK, *pSp);
         if (thermo) push(hsSpK, *hsSpF);
     }
@@ -1476,7 +1540,6 @@ struct SurfaceFilm::Impl {
     // in OpenFOAM's order, the dripping model drawing its diameters).
     void correctInjection(bool writeTime) {
         const label nc = ctx->nCells();
-        const label nIn = ctx->nInternalFaces();
         const std::size_t n = static_cast<std::size_t>(nc);
         std::vector<scalar> av = availMass.toHost();
         const std::vector<scalar> dl = delta->internal().toHost();
@@ -1524,7 +1587,11 @@ struct SurfaceFilm::Impl {
                                  nz = sgn * (double(S.z) / m);
                     return -gx * nx + -gy * ny + -gz * nz;
                 };
-                for (label f = 0; f < nIn; ++f) {
+                // Decomposed: the faces past nPolyInternalFaces are processor
+                // faces (to ghost cells); OpenFOAM visits them with their
+                // processor patch, after the other patches.
+                const label npif = rmesh->nPolyInternalFaces();
+                for (label f = 0; f < npif; ++f) {
                     const auto o = static_cast<std::size_t>(hOwner[static_cast<std::size_t>(f)]);
                     const auto nb = static_cast<std::size_t>(hNeighbour[static_cast<std::size_t>(f)]);
                     const double pf = ph[static_cast<std::size_t>(f)];
@@ -1540,8 +1607,9 @@ struct SurfaceFilm::Impl {
                 for (label i = 0; i < static_cast<label>(ctx->patches().size()); ++i) {
                     const Patch& pp = patch(i);
                     if (pp.type == "empty") continue;
+                    const bool proc = rmesh->coupledPatch(i);
                     for (label k = 0; k < pp.size; ++k) {
-                        const label f = pp.start + k;
+                        const label f = proc ? rmesh->coupledFace(i, k) : pp.start + k;
                         const auto c = static_cast<std::size_t>(hOwner[static_cast<std::size_t>(f)]);
                         const double pf = ph[static_cast<std::size_t>(f)];
                         if (pf > phiMax[c]) {
@@ -1769,7 +1837,8 @@ struct SurfaceFilm::Impl {
             const std::vector<Vec3> u = U->internal().toHost();
             const double r2 = std::sqrt(2.0);
             for (label k = 0; k < nK(); ++k) {
-                const Vec3& v = u[static_cast<std::size_t>(hOwner[static_cast<std::size_t>(cFace[static_cast<std::size_t>(k)])])];
+                const Vec3& v =
+                    u[static_cast<std::size_t>(hOwner[static_cast<std::size_t>(cFace[static_cast<std::size_t>(k)])])];
                 UsK[static_cast<std::size_t>(k)] =
                     Vec3{static_cast<scalar>(r2 * double(v.x)), static_cast<scalar>(r2 * double(v.y)),
                          static_cast<scalar>(r2 * double(v.z))};
@@ -1995,11 +2064,6 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
                                  ": the film mesh has no mapped patch coupled to the primary region");
     im.coupled = im.coupledP.front();
     const bool par = parallel::active();
-    if (im.coupledP.size() > 1 && par)
-        io::refuse("surfaceFilmProperties", where + "a film with more than one coupled patch (" +
-                                                rpm.patches[static_cast<std::size_t>(im.coupledP[0])].name + ", " +
-                                                rpm.patches[static_cast<std::size_t>(im.coupledP[1])].name +
-                                                ") in a decomposed run is not supported yet; run the case serially");
     // Per coupled patch: its sample patch, the film faces (k) and the
     // primary faces (j) numbered on from the previous patches'.
     std::vector<int> partnerRank;
@@ -2059,6 +2123,10 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
             primC[static_cast<std::size_t>(j)] = Cp[static_cast<std::size_t>(prim.start + j)];
         std::vector<int> primCounts{static_cast<int>(prim.size)};
         const std::vector<Vec3> allC = par ? parallel::allGathervOf(primC, &primCounts) : primC;
+        // Each processor numbers its primary faces (j) on from its own
+        // previous patches: this patch's first j on every processor.
+        const std::vector<long long> jStart =
+            par ? parallel::allGather(static_cast<long long>(nJ)) : std::vector<long long>{static_cast<long long>(nJ)};
         std::vector<int> allRank(allC.size(), 0);
         std::vector<label> allJ(allC.size(), 0);
         {
@@ -2098,7 +2166,7 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
             if (best == allC.size())
                 throw std::runtime_error("region " + im.region + ": no primary face for film patch " + cp.name);
             partnerRank.push_back(allRank[best]);
-            partnerJ.push_back(nJ + allJ[best]);
+            partnerJ.push_back(static_cast<label>(jStart[static_cast<std::size_t>(allRank[best])]) + allJ[best]);
         }
         // Primary owner cells and areas of the sample patch faces.
         for (label j = 0; j < prim.size; ++j) {
@@ -2443,10 +2511,6 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
                            where + "injection model " + name +
                                " is not supported yet (curvatureSeparation, drippingInjection)");
             }
-            if (parallel::active())
-                io::refuse("surfaceFilmProperties", where + "film injection models (" + name +
-                                                        ") in decomposed runs are not supported yet; run the case "
-                                                        "serially");
             im.injModels.push_back(std::move(md));
         }
     }
@@ -2651,8 +2715,7 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
             if (const io::Dictionary* il = op.findDict("injectionModelList")) {
                 if (il->found("massInjected")) {
                     const std::vector<double> m = il->get<std::vector<double>>("massInjected");
-                    for (std::size_t i = 0; i < std::min(m.size(), im.injStored.size()); ++i)
-                        im.injStored[i] = m[i];
+                    for (std::size_t i = 0; i < std::min(m.size(), im.injStored.size()); ++i) im.injStored[i] = m[i];
                 }
             }
             if (const io::Dictionary* tm = op.findDict("transferModelList")) {
@@ -2794,6 +2857,7 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
             [ip, region](label patchi, const std::string& r, const std::string& field) -> const void* {
                 return r == region ? ip->regionPatchValues(patchi, field) : nullptr;
             });
+        im.refreshParPatchValues();
     }
     mem::synchronize();
 }
@@ -2878,7 +2942,8 @@ void SurfaceFilm::addPrimarySources(double deltaT, std::vector<double>& srho, st
     const std::vector<scalar> e = im.pet.toHost();
     std::vector<scalar> mk(im.cFace.size()), ek(im.cFace.size());
     for (label k = 0; k < im.nK(); ++k) {
-        const auto fc = static_cast<std::size_t>(im.hOwner[static_cast<std::size_t>(im.cFace[static_cast<std::size_t>(k)])]);
+        const auto fc =
+            static_cast<std::size_t>(im.hOwner[static_cast<std::size_t>(im.cFace[static_cast<std::size_t>(k)])]);
         mk[static_cast<std::size_t>(k)] = m[fc];
         ek[static_cast<std::size_t>(k)] = e[fc];
     }
@@ -3012,27 +3077,30 @@ SurfaceFilm::Ejection SurfaceFilm::primaryPatchEjection() const {
     const std::vector<scalar> m = im.cmt.toHost(), d = im.cdt.toHost();
     const std::vector<scalar> rb = im.rho->boundary().toHost(), cb = im.Cp->boundary().toHost();
     const std::vector<scalar> T = im.T->internal().toHost();
-    const std::size_t n = static_cast<std::size_t>(im.link.nJ);
-    Ejection e;
-    e.mass.assign(n, 0.0);
-    e.diameter.assign(n, 0.0);
-    e.rho.assign(n, 0.0);
-    e.T.assign(n, 0.0);
-    e.Cp.assign(n, 0.0);
-    e.U.assign(n, Vec3{});
+    // Per coupled film face k, then onto the primary faces j (through the
+    // processors in decomposed runs).
+    const std::size_t nk = static_cast<std::size_t>(im.nK());
+    std::vector<double> mk(nk), dk(nk), rk(nk), tk(nk), ck(nk);
+    std::vector<Vec3> uk(nk);
     const label nIn = im.ctx->nInternalFaces();
-    for (label k = 0; k < im.nK(); ++k) {
-        const auto j = static_cast<std::size_t>(im.link.jOfK[static_cast<std::size_t>(k)]);
-        const label f = im.cFace[static_cast<std::size_t>(k)];
+    for (std::size_t k = 0; k < nk; ++k) {
+        const label f = im.cFace[k];
         const auto c = static_cast<std::size_t>(im.hOwner[static_cast<std::size_t>(f)]);
         const auto b = static_cast<std::size_t>(f - nIn);
-        e.mass[j] = double(m[c]);
-        e.diameter[j] = double(d[c]);
-        e.U[j] = im.UsK.empty() ? Vec3{} : im.UsK[static_cast<std::size_t>(k)];
-        e.rho[j] = double(rb[b]);
-        e.T[j] = double(im.Ts.empty() ? T[c] : scalar(im.Ts[c]));
-        e.Cp[j] = double(cb[b]);
+        mk[k] = double(m[c]);
+        dk[k] = double(d[c]);
+        uk[k] = im.UsK.empty() ? Vec3{} : im.UsK[k];
+        rk[k] = double(rb[b]);
+        tk[k] = double(im.Ts.empty() ? T[c] : scalar(im.Ts[c]));
+        ck[k] = double(cb[b]);
     }
+    Ejection e;
+    e.mass = im.link.primFromFilm(mk, 0.0);
+    e.diameter = im.link.primFromFilm(dk, 0.0);
+    e.rho = im.link.primFromFilm(rk, 0.0);
+    e.T = im.link.primFromFilm(tk, 0.0);
+    e.Cp = im.link.primFromFilm(ck, 0.0);
+    e.U = im.link.primFromFilm(uk, Vec3{});
     return e;
 }
 
@@ -3058,6 +3126,7 @@ void SurfaceFilm::evolve(double deltaT, bool writeTime) {
 
     // preEvolveRegion.
     im.transfer(*im.prim.U, *im.Up);
+    im.captureStaleGhosts(*im.pP, im.pPStale);
     im.transfer(*im.prim.p, *im.pP);
     im.transfer(*im.prim.rho, *im.rhoP);
     if (im.thermo) {
@@ -3126,6 +3195,20 @@ void SurfaceFilm::evolve(double deltaT, bool writeTime) {
             puKernel(m, nb, im.pP->internal().data(), im.pP->boundary().data(), im.pSp->internal().data(),
                      im.pSp->boundary().data(), lap.internal().data(), im.pu->internal().data(),
                      im.pu->boundary().data());
+            if (const label npg = ctx.nProcessorGhosts(); npg > 0) {
+                // pu on the processor patches (see pPStale).
+                lap.updateGhosts();
+                const std::vector<scalar> lv = lap.internal().toHost();
+                const auto b = static_cast<std::size_t>(nc + ctx.processorGhostOffset());
+                std::vector<scalar> g(static_cast<std::size_t>(npg));
+                for (std::size_t k = 0; k < g.size(); ++k) {
+                    const scalar pPk = im.pPStale.empty() ? scalar(0) : im.pPStale[k];
+                    const scalar pSk = im.pSpStale.empty() ? scalar(0) : im.pSpStale[k];
+                    g[k] = (pPk - pSk) - lv[b + k];
+                }
+                if (ctx.ghostsPinned(im.pu->internal().data())) ctx.unpinGhosts(im.pu->internal().data());
+                ctx.pinGhosts(im.pu->internal().data(), ctx.processorGhostOffset(), g);
+            }
         }
         // solveMomentum.
         im.contactForceValues();
@@ -3348,6 +3431,7 @@ void SurfaceFilm::evolve(double deltaT, bool writeTime) {
     }
     // postEvolveRegion: resetPrimaryRegionSourceTerms.
     im.resetSources();
+    im.refreshParPatchValues();
     mem::synchronize();
 }
 

@@ -147,6 +147,17 @@ public:
     // cell, face and point numbering and its point positions. Throws
     // std::runtime_error if the meshes do not match.
     void restore(const PolyMesh& target, const std::vector<label>& targetPointLevel);
+    // The same on a processor mesh of a decomposed run: every level of the
+    // replay is refined on all processors together (`any`: whether any
+    // processor has cells left), with the other side's splits of the
+    // processor faces (`before`) and the owner side's face order (`after`),
+    // as RefinementParallel's hooks.
+    struct ReplaySync {
+        std::function<bool(bool)> any;
+        std::function<void(HexRefinement&, const std::vector<char>&, std::vector<Vec3>&)> before;
+        std::function<void(HexRefinement&, HexRefinementMap&)> after;
+    };
+    void restore(const PolyMesh& target, const std::vector<label>& targetPointLevel, const ReplaySync& sync);
     // Takes over the vertex order (start point) of each face of `m`, the
     // current mesh with its faces rotated, so later refinements keep it.
     // Throws std::runtime_error if `m` has other faces.
@@ -181,6 +192,28 @@ public:
         edgeSync_ = std::move(e);
         faceSync_ = std::move(f);
     }
+
+    // Processor patches (snappyHexMesh -parallel): the other side of a
+    // face is on another rank. Before a refine(), the caller names the
+    // boundary faces and the edges (point pairs) of the current mesh that
+    // the other side splits (hexRef8 syncs them across coupled patches);
+    // they are split as well, the faces of unrefined cells emitted in
+    // their parts. Used by the next refine() only.
+    void setExternalPatches(std::vector<char> isExternal) { externalPatch_ = std::move(isExternal); }
+    void setExternalSplits(std::vector<label> faces, std::vector<std::pair<label, label>> edges) {
+        extFaces_ = std::move(faces);
+        extEdges_ = std::move(edges);
+    }
+    // Before an unrefine(): the points of processor faces the other side
+    // still uses (it keeps those faces split), so that they stay and the
+    // merged cells keep those faces in their parts. Used by the next
+    // unrefine() only.
+    void setExternalKeep(std::vector<label> points) { extKeep_ = std::move(points); }
+    // Takes over the face order of `m`, the current mesh with boundary
+    // faces permuted within their patches (oldOfNew: per face of m its
+    // face here) and rotated (processorPolyPatch::order on the neighbour
+    // side), so later refinements number from it.
+    void adoptFaceOrder(const PolyMesh& m, const std::vector<label>& oldOfNew);
 
     // Cells on the two sides of each coupled (cyclic) face pair of the
     // current mesh.
@@ -266,7 +299,9 @@ private:
     // The first corner of each face's point list (OpenFOAM keeps a face's
     // start; a part of a split face starts at its corner of the old face).
     KeyMap<label> firstCorner_;
-    void rankBoundaryFaces(const KeyMap<label>& oldFace, label nOldInternal, label nOldFaces);
+    // merged: faces of an unrefinement (split faces whose parts were faces
+    // of the old mesh become faces again).
+    void rankBoundaryFaces(const KeyMap<label>& oldFace, label nOldInternal, label nOldFaces, bool merged = true);
     KeyMap<label> meshFace_;  // current mesh face of a key
     // The (cell, local face) users of each face key, kept between
     // buildMesh calls: refine() updates only the refined cells' entries
@@ -298,6 +333,13 @@ private:
     // coupling.
     EdgeSync edgeSync_;
     FaceSync faceSync_;
+    std::vector<char> externalPatch_;
+    std::vector<label> extFaces_;
+    std::vector<std::pair<label, label>> extEdges_;
+    std::vector<label> extKeep_;
+    // During unrefine(): the points that stay (a processor face of a merged
+    // cell stays split only where its face middle does).
+    std::vector<char> unrefineUsed_;
     std::vector<std::pair<label, label>> couples_;
     std::vector<label> couplePartnerPatch_;          // per patch: its partner (-1)
     std::unordered_map<label, label> pointPartner_;  // coupled points, both ways

@@ -23,11 +23,13 @@
 #include "vela/fv/mesh_motion.hpp"
 #include "vela/fv/overset.hpp"
 #include "vela/io/case.hpp"
+#include "vela/io/file_handler.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/mesh/overset.hpp"
+#include "vela/io/file_handler.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/utilities/topo_sources.hpp"
 
@@ -35,13 +37,14 @@ namespace fs = std::filesystem;
 
 namespace vela::fv {
 
-namespace {
-// The directory holding this rank's mesh and fields: <case>/processorN in
-// decomposed runs.
-std::string processorCaseDir(const std::string& caseDir) {
-    return parallel::active() ? caseDir + "/processor" + std::to_string(parallel::myRank()) : caseDir;
+std::string OptionsHost::timePath(const std::string& time) const {
+    return parallel::active() ? io::fileHandler::processorDir(caseDir, parallel::myRank()) + "/" + time
+                              : caseDir + "/" + time;
 }
-}  // namespace
+
+std::string OptionsHost::timeDir(const std::string& time) const {
+    return region.empty() ? timePath(time) : timePath(time) + "/" + region;
+}
 
 namespace {
 
@@ -52,6 +55,10 @@ std::string fmtNum(const OptionsHost& h, double x) { return h.num ? h.num(x) : s
 // ============================================================== helpers
 
 namespace options_detail {
+
+std::string processorCaseDir(const std::string& caseDir) {
+    return parallel::active() ? io::fileHandler::processorDir(caseDir, parallel::myRank()) : caseDir;
+}
 
 label findCell(const OptionsHost& host, const Vec3& pt) {
     // polyMesh::findCell (CELL_TETS: the octree's findInside), as the
@@ -212,6 +219,32 @@ void CellSelection::read(const io::Dictionary& dict, const OptionsHost& host) {
         host.log << "    - selecting all cells\n";
         cells.resize(nc);
         std::iota(cells.begin(), cells.end(), 0);
+    } else if (mode == "cellZone" && !io::foundationDialect() && io::esiVersion() >= 2412 &&
+               dict.found("cellZones") && !dict.get<std::vector<std::string>>("cellZones").empty()) {
+        // OpenFOAM v2412: a cellZones list wins over cellZone; several zones
+        // give the sorted union of their cells, one zone its own order.
+        if (const io::Entry* e = dict.findEntry("cellZone")) e->markUsed();
+        const auto names = dict.get<std::vector<std::string>>("cellZones");
+        std::vector<const io::Zone*> zs;
+        for (const std::string& zn : names) {
+            if (zn.find_first_of("\"*.()|[]^$") != std::string::npos)
+                io::refuse("fvOptions", dict.path() + "/cellZones: zone name pattern " + zn);
+            const io::Zone* z = nullptr;
+            for (const auto& cz : host.extras.cellZones)
+                if (cz.name == zn) z = &cz;
+            if (!z) throw std::runtime_error(dict.path() + ": cannot find cellZone " + zn);
+            if (std::find(zs.begin(), zs.end(), z) == zs.end()) zs.push_back(z);
+        }
+        host.log << "    - selecting cells using cellZones (";
+        for (std::size_t i = 0; i < names.size(); ++i) host.log << (i ? " " : "") << names[i];
+        host.log << ")\n";
+        if (zs.size() == 1) {
+            cells = zs[0]->labels;
+        } else {
+            for (const io::Zone* z : zs) cells.insert(cells.end(), z->labels.begin(), z->labels.end());
+            std::sort(cells.begin(), cells.end());
+            cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+        }
     } else if (mode == "cellZone") {
         const std::string zn = dict.get<std::string>("cellZone");
         host.log << "    - selecting cells using cellZone " << zn << "\n";
@@ -224,7 +257,8 @@ void CellSelection::read(const io::Dictionary& dict, const OptionsHost& host) {
         const std::string sn = dict.get<std::string>("cellSet");
         host.log << "    - selecting cells using cellSet " << sn << "\n";
         const fs::path p =
-            fs::path(io::meshInstanceDir(processorCaseDir(host.caseDir), host.region, host.startTime)) / "sets" / sn;
+            fs::path(io::meshInstanceDir(options_detail::processorCaseDir(host.caseDir), host.region, host.startTime)) /
+            "sets" / sn;
         if (!fs::exists(p) && !fs::exists(p.string() + ".gz"))
             throw std::runtime_error(dict.path() + ": cellSet file " + p.string() + " not found");
         cells = io::readSetLabels(p.string());
@@ -316,7 +350,7 @@ void CellSelection::selectGeometric(const OptionsHost& host) {
     tc.extras = &host.extras;
     tc.geometry = &g.geometry;
     // (decomposed runs: the processor's mesh and fields)
-    const std::string pdir = processorCaseDir(host.caseDir);
+    const std::string pdir = options_detail::processorCaseDir(host.caseDir);
     tc.polyMeshDir = io::meshInstanceDir(pdir, host.region, host.startTime);
     tc.timeDir = host.region.empty() ? pdir + "/" + host.startTime : pdir + "/" + host.startTime + "/" + host.region;
     const double t = host.time ? host.time() : 0.0;
@@ -441,6 +475,9 @@ void RadiationOption::addSup(fvScalarMatrix& /*eqn*/, label /*fieldi*/) {
 label FvOption::applyToField(const std::string& field) const {
     for (std::size_t i = 0; i < fieldNames_.size(); ++i)
         if (fieldNames_[i] == field) return static_cast<label>(i);
+    if (!host_.solidEnergyName.empty() && field == host_.solidEnergyName)
+        for (std::size_t i = 0; i < fieldNames_.size(); ++i)
+            if (fieldNames_[i] == "e") return static_cast<label>(i);
     return -1;
 }
 
@@ -519,21 +556,34 @@ void fillMaskKernel(Array<scalar>& mask, Array<T>& value, const CellSelection& s
     parallel_for(sel.size(), VELA_LAMBDA(label i) { m[cells[i]] = 1; });
 }
 
-void limitCellsKernel(Vec3* u, const label* cells, label n, scalar maxSqr) {
+// Both return how many values they limited (this processor's).
+label limitCellsKernel(Vec3* u, const label* cells, label n, scalar maxSqr) {
+    if (n == 0) return 0;
+    Array<scalar> flag(n);
+    scalar* fl = flag.data();
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const label c = cells[i];
             const scalar m2 = magSqr(u[c]);
+            fl[i] = m2 > maxSqr ? scalar(1) : scalar(0);
             if (m2 > maxSqr) u[c] *= std::sqrt(maxSqr / m2);
         });
+    const scalar* cf = flag.data();
+    return static_cast<label>(parallel_sum<scalar>(n, VELA_LAMBDA(label i) { return cf[i]; }));
 }
 
-void limitFacesKernel(Vec3* ub, label b0, label n, scalar maxSqr) {
+label limitFacesKernel(Vec3* ub, label b0, label n, scalar maxSqr) {
+    if (n == 0) return 0;
+    Array<scalar> flag(n);
+    scalar* fl = flag.data();
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const scalar m2 = magSqr(ub[b0 + k]);
+            fl[k] = m2 > maxSqr ? scalar(1) : scalar(0);
             if (m2 > maxSqr) ub[b0 + k] *= std::sqrt(maxSqr / m2);
         });
+    const scalar* cf = flag.data();
+    return static_cast<label>(parallel_sum<scalar>(n, VELA_LAMBDA(label i) { return cf[i]; }));
 }
 
 label dampKernel(fvVectorMatrix& eqn, const CellSelection& sel, scalar UMax, scalar C) {
@@ -799,12 +849,15 @@ private:
     std::vector<scalar> evaluate(const Expr& e, double t) {
         const PolyMesh& pm = host_.polyMesh;
         const MeshGeometry& g = host_.ctx.mesh().hostGeometry();
+        std::vector<label> starts;  // FvMesh numbering, as hostGeometry (pm's skip the coupled faces)
+        for (const Patch& p : host_.ctx.patches()) starts.push_back(p.start);
         if (faceCentres_.empty())
-            for (const Patch& p : pm.patches) {
+            for (std::size_t pi = 0; pi < pm.patches.size(); ++pi) {
+                const Patch& p = pm.patches[pi];
                 std::vector<double> c;
                 if (p.type != "empty")
                     for (label i = 0; i < p.size; ++i) {
-                        const Vec3& x = g.faceCentres[static_cast<std::size_t>(p.start + i)];
+                        const Vec3& x = g.faceCentres[static_cast<std::size_t>(starts[pi] + i)];
                         c.insert(c.end(), {x.x, x.y, x.z});
                     }
                 faceCentres_.push_back(std::move(c));
@@ -814,6 +867,7 @@ private:
         ec.geom = &g;
         ec.time = t;
         ec.faceCentres = &faceCentres_;
+        ec.geomPatchStarts = &starts;
         ec.tool = "fvOptions";
         for (const auto& [n, f] : e.functions) {
             const Function1<scalar>* fp = f.get();
@@ -892,16 +946,44 @@ public:
         setFieldNames({coeffs().getOrDefault<std::string>("U", "U")});
         max_ = coeffs().get<scalar>("max");
     }
+    // OpenFOAM (v1912 and v2412) limits the selected cells, the boundary
+    // values of the patches that do not fix U (v1912: selectionMode all
+    // only; v2412: every selection), then corrects U's boundary conditions
+    // (v1912 always, v2412 when something was limited).
     void correct(volVectorField& U) override {
         const scalar maxSqr = max_ * max_;
-        limitCellsKernel(U.internal().data(), sel_.dev.data(), sel_.size(), maxSqr);
-        if (sel_.mode == "all") {
+        const bool esi2412 = io::v2412Dialect();
+        scalar nCells =
+            static_cast<scalar>(limitCellsKernel(U.internal().data(), sel_.dev.data(), sel_.size(), maxSqr));
+        scalar nFaces = 0, nTotFaces = 0;
+        if (esi2412 || sel_.mode == "all") {
             for (label i = 0; i < U.nPatches(); ++i) {
                 const PatchField<Vec3>& pf = U.patchField(i);
                 if (pf.fixesValue() || pf.isEmpty() || pf.size() == 0) continue;
-                limitFacesKernel(U.boundary().data(), pf.boundaryStart(), pf.size(), maxSqr);
+                nTotFaces += static_cast<scalar>(pf.size());
+                nFaces +=
+                    static_cast<scalar>(limitFacesKernel(U.boundary().data(), pf.boundaryStart(), pf.size(), maxSqr));
             }
         }
+        if (!esi2412) {
+            U.correctBoundaryConditions();
+            return;
+        }
+        scalar nTotCells = static_cast<scalar>(sel_.size());
+        globalSumInPlace(&nCells);
+        globalSumInPlace(&nFaces);
+        globalSumInPlace(&nTotFaces);
+        globalSumInPlace(&nTotCells);
+        const auto percent = [](scalar num, scalar den) {
+            return den > 0 ? 1e-2 * std::round(1e4 * double(num) / den) : 0.0;
+        };
+        host_.log << type_ << ' ' << name_ << " Limited " << static_cast<long long>(nCells) << " ("
+                  << fmtNum(host_, percent(nCells, nTotCells)) << "%) of cells";
+        if (nTotFaces > 0)
+            host_.log << ", " << static_cast<long long>(nFaces) << " (" << fmtNum(host_, percent(nFaces, nTotFaces))
+                      << "%) of faces";
+        host_.log << ", with max limit " << fmtNum(host_, max_) << "\n";
+        if (nCells > 0 || nFaces > 0) U.correctBoundaryConditions();
     }
 
 private:
@@ -964,7 +1046,7 @@ public:
         // OpenFOAM reads <time>/uniform/<name>Properties from the time path,
         // without the region: a region case writes it under <time>/<region>/uniform
         // and so starts a restart from the initial gradient (all releases).
-        const fs::path props = fs::path(host.caseDir) / host.startTime / "uniform" / (name_ + "Properties");
+        const fs::path props = fs::path(host.timePath(host.startTime)) / "uniform" / (name_ + "Properties");
         if (fs::exists(props)) {
             io::ParseOptions po;
             po.caseDir = host.caseDir;
@@ -996,36 +1078,20 @@ public:
         }
         const scalar rAUave = sumR / sel_.V;
         dGradP_ = relaxation_ * (mag(Ubar_) - magUbarAve) / rAUave;
+        const bool foundation = io::foundationDialect();
+        if (foundation) U.holdProcessorGhostsUntilEvaluated();
         meanVelocityCorrectKernel(sel_, U.internal().data(), rAU_.data(), flowDir_, dGradP_);
         // v1912/v2412 re-evaluate the boundary values; OpenFOAM 13's
-        // meanVelocityForce::constrain(U) does not, so they keep the values
-        // of the solve (or pressure correction) before it until U is next
-        // evaluated (a symmetryPlane's tangential velocity, seen by
-        // fvc::grad(U) in the turbulence model and the next momentum
-        // assembly). Coupled patches read the cells on the fly in OpenFOAM.
-        if (io::foundationDialect()) {
-            // Evaluate (so coupled and fixed patches stay consistent), then
-            // put back the old values of the patches that follow the cells.
-            const label nb = U.boundary().size();
-            Array<Vec3> old(nb);
-            {
-                const Vec3* ub = U.boundary().data();
-                Vec3* o = old.data();
-                parallel_for(nb, VELA_LAMBDA(label b) { o[b] = ub[b]; });
-            }
+        // meanVelocityForce::constrain(U) does not, so every patch keeps the
+        // values of the solve (or pressure correction) before it until U is
+        // next evaluated: a symmetryPlane's tangential velocity, the outflow
+        // values of a pressureInletOutletVelocity patch and the neighbours'
+        // cells across a processor patch, all seen by fvc::grad(U) in the
+        // turbulence model and by the next momentum assembly.
+        if (foundation)
+            U.cellsChanged();
+        else
             U.correctBoundaryConditions();
-            const label nIn = host_.ctx.view().m.nInternalFaces;
-            for (label i = 0; i < U.nPatches(); ++i) {
-                const fv::PatchField<Vec3>& pf = U.patchField(i);
-                if (pf.coupled() || pf.fixesValue() || pf.size() == 0) continue;
-                const label b0 = pf.start() - nIn;
-                Vec3* ub = U.boundary().data();
-                const Vec3* o = old.data();
-                parallel_for(pf.size(), VELA_LAMBDA(label k) { ub[b0 + k] = o[b0 + k]; });
-            }
-        } else {
-            U.correctBoundaryConditions();
-        }
         const scalar gradP = gradP0_ + dGradP_;
         host_.log << "Pressure gradient source: uncorrected Ubar = " << fmtNum(host_, magUbarAve)
                   << ", pressure gradient = " << fmtNum(host_, gradP) << "\n";
@@ -1213,6 +1279,7 @@ void FvOptions::build(const io::Dictionary& options, const std::string& where) {
             o = makeEnergyOption(n, type, d, host_);
             if (!o) o = makeSourceOption(n, type, d, host_);
             if (!o) o = makeMassSourceOption(n, type, d, host_);
+            if (!o) o = makePropellerDiskOption(n, type, d, host_);
             if (!o) o = makeVolumeBlockageOption(n, type, d, host_);
             if (!o) o = makeOUForceOption(n, type, d, host_);
             if (!o) o = makeWaveDampingOption(n, type, d, host_);

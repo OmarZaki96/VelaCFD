@@ -20,6 +20,8 @@
 # (T relative to its largest change from 300 K); they agree to ~1e-13.
 # Must-fail controls: meshFluxCorrection false and the solid's Cp 454.5
 # instead of 450. Determinism: a second run writes identical bytes.
+# Restart: the run restarted from its own time 1e-4 reaches the same result
+# (within 1e-7; the 0.11 build was 5e-3 off in T).
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
 #
@@ -106,6 +108,24 @@ runVela "$c2" || { echo "second Vela run failed"; exit 1; }
 for f in $OUT polyMesh/points; do
     cmp -s "$c/$END/$f" "$c2/$END/$f" || { echo "determinism: $f differs between runs"; fail=1; }
 done
+
+# Restart: Vela runs to step 20 (1e-4), restarts from its own written time
+# and must reach the stored v2412 result within RTOL (OpenFOAM v2412's own
+# restart is ~5e-9 off its uninterrupted run in meshPhi). The restarted
+# mesh, motion solve and energy equation start from the written points
+# (Vela built the solid's geometry from constant/polyMesh: T 5e-3 off).
+RTOL=${VELA_MC_RESTART_TOL:-1e-7}
+cr="$WORK/restart"
+fresh "$cr"
+sed -i 's/^writeInterval .*/writeInterval   20;/' "$cr/system/controlDict"
+(cd "$cr" && "$VELA" blockMesh > log.blockMesh 2>&1 && sed -i 's/^endTime .*/endTime         0.0001;/' system/controlDict &&
+    "$VELA" -strict > log.vela1 2>&1 && sed -i 's/^endTime .*/endTime         0.0002;/; s/^startFrom .*/startFrom       latestTime;/' system/controlDict &&
+    "$VELA" -strict > log.vela2 2>&1) || { echo "restart runs failed"; tail -20 "$cr"/log.vela*; exit 1; }
+echo "== movingCone restarted at 1e-4, time $END"
+TOL_SAVE=$TOL
+TOL=$RTOL
+compareRun "$cr" || fail=1
+TOL=$TOL_SAVE
 
 # control label sed-expression file: must FAIL against the reference
 control() {

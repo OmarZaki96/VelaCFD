@@ -1112,6 +1112,14 @@ void XiSolver::solveB(bool finalIter) {
 const fv::volScalarField* XiSolver::findExtraScalarField(const std::string& name) const {
     if (name == "Xi" && Xi_) return Xi_.get();
     if (name == "Su" && Su_) return Su_.get();
+    if (uThermo14_) {
+        // OpenFOAM 14 XiFluid: each gas's energy and density.
+        for (const thermo::FluidThermo* t : {uThermo14_.get(), bThermo14_.get()}) {
+            const std::string g = t == uThermo14_.get() ? ".u" : ".b";
+            if (name == "h" + g) return &t->he();
+            if (name == "rho" + g) return t->rhoField();
+        }
+    }
     return CompressibleSolver::findExtraScalarField(name);
 }
 
@@ -1185,9 +1193,9 @@ void XiSolver::step() {
     }
     solveContinuity();
     const bool ign = ignited();
-    for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter;
+    OuterLoop loop(*this, d, nOuter);
+    while (loop.next()) {
+        const bool final = loop.final;
         storePrevIterRho();
         auto UEqn = assembleMomentumRho(final);
         if (momentumPredictor) {
@@ -2495,9 +2503,14 @@ void XiSolver::step13() {
     // OpenFOAM 13 isothermalFluid::preSolve: divrhoU on the mesh before the
     // move; the mesh moves at the first outer iteration (moveMesh, then
     // motionCorrector's correctPhi), as fluid's.
-    const bool correctPhi = meshDynamic() && d.getOrDefault<bool>("correctPhi", true);
+    // motionCorrector corrects the flux when correctPhi is on or the topology
+    // changed (correctPhi || topoChanged()); preSolve stores divrhoU when
+    // correctPhi is on or the mesh has a topology changer.
+    const bool correctPhiOn = d.getOrDefault<bool>("correctPhi", true);
+    const bool correctPhi = meshDynamic() && (correctPhiOn || topoChanged_);
     const bool moveMeshOuter = meshMoving() && d.getOrDefault<bool>("moveMeshOuterCorrectors", false);
-    if (correctPhi && !(topoChanged_ && divRhoUMapped_)) storeDivRhoU();
+    if (meshDynamic() && (correctPhiOn || foundationTopoChanging()) && !(topoChanged_ && divRhoUMapped_))
+        storeDivRhoU();
     if (meshDynamic()) d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
     storeOldTimesRho();
     for (label i = 0; i < thermo_->nSpecies(); ++i) thermo_->Y(i).storeOldTime();
@@ -2520,9 +2533,10 @@ void XiSolver::step13() {
     o.transient = true;
     o.consistent = d.getOrDefault<bool>("consistent", false);
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
-    for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter;
+    OuterLoop loop(*this, d, nOuter);
+    while (loop.next()) {
+        const label outer = loop.outer;
+        const bool final = loop.final;
         if (meshMoving() && (outer == 1 || moveMeshOuter)) {
             moveMesh(correctPhi, final);
             profileMark("mesh motion");

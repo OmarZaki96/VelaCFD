@@ -113,6 +113,9 @@ SurfaceField<T> snGrad(const VolField<T>& vf, const SnGradScheme& scheme = {}, c
 volVectorField reconstruct(const surfaceScalarField& ssf, bool v1912Aliasing = false, bool envAliasing = true);
 
 volScalarField div(const surfaceScalarField& phi);
+// div(phi vf) with given face weights (a multivariate scheme's, see
+// fvm::multivariateWeights).
+volScalarField div(const surfaceScalarField& phi, const volScalarField& vf, const Array<scalar>& weights);
 // sum_f(phi_f * vf_f) / V with the given convection scheme.
 template <class T>
 VolField<T> div(const surfaceScalarField& phi, const VolField<T>& vf, const DivScheme& scheme,

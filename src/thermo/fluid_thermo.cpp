@@ -6,6 +6,7 @@
 // constant/thermophysicalProperties.
 #include "vela/thermo/fluid_thermo.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <cmath>
@@ -144,6 +145,10 @@ const std::vector<io::UnreadRule> thermoRules = {
     {"stoichiometricAirFuelMassRatio", L::quiet},
     {"*/transport/As", L::quiet},
     {"*/transport/Ts", L::quiet},
+    // An equationOfState dictionary kept for another equation of state
+    // (the chtMultiRegionTwoPhaseEulerFoam tutorials: rho beside
+    // perfectGas), which OpenFOAM does not read either.
+    {"mixture/equationOfState", L::quiet},
 };
 
 std::string word(const io::Dictionary& d, const char* key) { return d.get<std::string>(key); }
@@ -243,10 +248,21 @@ namespace {
 // eConst form and internal energy stay.
 std::optional<io::Dictionary> foundationSolidThermo(const io::Dictionary& d, const std::string& file, bool keepEnergy) {
     const io::Entry* te = d.findEntry("thermoType");
-    if (!te) return std::nullopt;
+    // A solidDisplacement region's solidDisplacementThermo (no thermoType):
+    // uniform rho, Cv and kappa as constSolidThermo's, with the elastic
+    // properties the displacement solver reads.
+    const bool displacement = !te && d.findDict("E") && d.findDict("Cv") && d.findDict("kappa");
+    if (!te && !displacement) return std::nullopt;
+    if (displacement)
+        for (const char* k : {"E", "nu", "alphav", "planeStress", "thermalStress"})
+            if (const io::Entry* e = d.findEntry(k)) {
+                e->markUsed();
+                if (e->isDict())
+                    for (const io::Entry* x : e->dict().entries()) x->markUsed();
+            }
     std::string rho, cv, kappa, hf = "0";
-    if (te->isStream()) {
-        if (d.get<std::string>("thermoType") != "constSolidThermo") return std::nullopt;
+    if (displacement || te->isStream()) {
+        if (!displacement && d.get<std::string>("thermoType") != "constSolidThermo") return std::nullopt;
         const auto uniform = [&](const char* key) {
             const io::Dictionary* pd = d.findDict(key);
             if (!pd)
@@ -269,8 +285,38 @@ std::optional<io::Dictionary> foundationSolidThermo(const io::Dictionary& d, con
             return std::nullopt;
         for (const char* k : {"mixture", "equationOfState", "specie"})
             if (const io::Entry* e = tt.findEntry(k)) e->markUsed();
-        if (tt.get<std::string>("mixture") != "pureMixture" || tt.get<std::string>("equationOfState") != "rhoConst")
+        const std::string mixture = tt.get<std::string>("mixture");
+        if ((mixture != "pureMixture" && mixture != "zonalMixture") ||
+            tt.get<std::string>("equationOfState") != "rhoConst")
             return std::nullopt;
+        if (mixture == "zonalMixture") {
+            // OpenFOAM 14 zonalMixture: one sub-dictionary per name of the
+            // `zones` list, each a cellZone; the zones must not overlap and
+            // must cover the mesh (VelaCFD: pureZoneMixture entries with
+            // OpenFOAM 14's zone rules).
+            const std::vector<std::string> zones = d.get<std::vector<std::string>>("zones");
+            if (zones.empty()) throw std::runtime_error(file + ": zonalMixture has an empty zones list");
+            std::string entries;
+            for (const std::string& z : zones) {
+                const io::Dictionary& m = d.subDict(z);
+                std::string zhf = "0";
+                const io::Dictionary& th = m.subDict("thermodynamics");
+                if (th.found("hf")) zhf = io::toString(th.lookupStream("hf"));
+                if (th.found("Hf")) zhf = io::toString(th.lookupStream("Hf"));
+                if (const io::Dictionary* sp = m.findDict("specie"))
+                    for (const io::Entry* e : sp->entries()) e->markUsed();
+                entries += z + " { specie { molWeight 1; } equationOfState { rho " +
+                           io::toString(m.subDict("equationOfState").lookupStream("rho")) + "; } thermodynamics { Cp " +
+                           io::toString(th.lookupStream("Cv")) + "; Hf " + zhf + "; } transport { kappa " +
+                           io::toString(m.subDict("transport").lookupStream("kappa")) + "; } }\n";
+            }
+            return io::parseDictionary(
+                "thermoType { type heSolidThermo; mixture pureZoneMixture; transport constIso; "
+                "thermo hConst; equationOfState rhoConst; specie specie; "
+                "energy sensibleEnthalpy; }\nzonalZones yes;\nmixture {\n" +
+                    entries + "}\n",
+                file);
+        }
         const io::Dictionary& m = d.subDict("mixture");
         rho = io::toString(m.subDict("equationOfState").lookupStream("rho"));
         const io::Dictionary& th = m.subDict("thermodynamics");
@@ -621,7 +667,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
 
     const auto readSpecie = [&](const io::Dictionary& mix) {
         ThermoProperties p;
-        p.foundationEosH = io::foundationCompressibleForms();
+        p.foundationEosH = io::foundationLibraryForms();
         // `elements` (atom counts) serve element balances only; the solvers
         // do not read them.
         if (const io::Entry* el = mix.findEntry("elements"); el && el->isDict()) {
@@ -684,6 +730,14 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             p.Tlow = static_cast<scalar>(td.get<double>("Tlow"));
             p.Thigh = static_cast<scalar>(td.get<double>("Thigh"));
             p.Tcommon = static_cast<scalar>(td.get<double>("Tcommon"));
+            const auto range = [&](const char* a, scalar x, const char* op, const char* b, scalar y) {
+                char buf[160];
+                std::snprintf(buf, sizeof buf, ": janaf %s (%g) %s %s (%g)", a, double(x), op, b, double(y));
+                throw std::runtime_error(td.sourceName() + buf);
+            };
+            if (p.Tlow >= p.Thigh) range("Tlow", p.Tlow, ">=", "Thigh", p.Thigh);
+            if (p.Tcommon <= p.Tlow) range("Tcommon", p.Tcommon, "<=", "Tlow", p.Tlow);
+            if (p.Tcommon > p.Thigh) range("Tcommon", p.Tcommon, ">", "Thigh", p.Thigh);
             const auto hiC = td.get<std::vector<double>>("highCpCoeffs");
             const auto loC = td.get<std::vector<double>>("lowCpCoeffs");
             if (hiC.size() != 7 || loC.size() != 7)
@@ -800,7 +854,16 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         } else if (transport == "const") {
             p.transport = ThermoProperties::constTransport;
             p.mu0 = static_cast<scalar>(tr.get<double>("mu"));
-            p.rPr = static_cast<scalar>(1.0 / tr.get<double>("Pr"));
+            // OpenFOAM 14: either Pr or a constant kappa (not both).
+            if (io::foundationVersion() >= 14 && tr.findEntry("kappa")) {
+                if (tr.findEntry("Pr"))
+                    throw io::ParseError(s.file + ": " + tr.path() +
+                                         ": either Pr or kappa must be specified, but not both");
+                p.constKappa = true;
+                p.kappa0 = static_cast<scalar>(tr.get<double>("kappa"));
+            } else {
+                p.rPr = static_cast<scalar>(1.0 / tr.get<double>("Pr"));
+            }
         } else if (transport == "WLF") {
             p.transport = ThermoProperties::WLF;
             p.mu0 = static_cast<scalar>(tr.get<double>("mu0"));
@@ -862,11 +925,13 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         const io::Dictionary& md = s.dict.subDict("mixture");
         for (const io::Entry* e : md.entries()) {
             if (!e->isDict()) continue;
+            e->markUsed();
             s.zoneNames.push_back(e->keyword());
             s.zoneProps.push_back(readSpecie(e->dict()));
             s.zoneKappaTensor.push_back(s.kappaTensor);
         }
         if (s.zoneProps.empty()) throw std::runtime_error(s.file + ": pureZoneMixture has no zone entries");
+        s.zonalZones = s.dict.getOrDefault<bool>("zonalZones", false);
         s.props = s.zoneProps.front();
     } else if (!multi) {
         s.props = readSpecie(s.dict.subDict("mixture"));
@@ -962,7 +1027,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                                ": coefficientWilkeMulticomponentMixture needs const, sutherland or polynomial "
                                "transport");
     }
-    if (io::foundationCompressibleForms()) {
+    if (io::foundationLibraryForms()) {
         s.props.foundationEosH = true;
         for (auto& sp : s.speciesProps) sp.foundationEosH = true;
     }
@@ -1019,8 +1084,28 @@ ThermoSettings withZoneCells(const ThermoSettings& s, const io::Case& c, label n
             if (z.zoneNames[i] == name) return static_cast<int>(i);
         return -1;
     };
-    const int none = index("none");
     z.zoneOfCell.assign(static_cast<std::size_t>(nCells), -1);
+    if (s.zonalZones) {
+        // OpenFOAM 14 zonalThermoZones: each listed zone a cellZone; the
+        // zones must not overlap and must span the mesh (other cellZones
+        // are ignored).
+        const auto& czs = c.meshExtras().cellZones;
+        for (std::size_t k = 0; k < z.zoneNames.size(); ++k) {
+            const auto it =
+                std::find_if(czs.begin(), czs.end(), [&](const io::Zone& cz) { return cz.name == z.zoneNames[k]; });
+            if (it == czs.end())
+                throw std::runtime_error(s.file + ": zonalMixture zone " + z.zoneNames[k] + " is not a cellZone");
+            for (label l : it->labels) {
+                int& zc = z.zoneOfCell[static_cast<std::size_t>(l)];
+                if (zc != -1) throw std::runtime_error(s.file + ": zonalMixture: cell zones must not overlap");
+                zc = static_cast<int>(k);
+            }
+        }
+        for (const int zc : z.zoneOfCell)
+            if (zc == -1) throw std::runtime_error(s.file + ": zonalMixture: cell zones must span the entire mesh");
+        return z;
+    }
+    const int none = index("none");
     for (const io::Zone& cz : c.meshExtras().cellZones) {
         const int k = index(cz.name);
         if (k < 0) throw std::runtime_error(s.file + ": pureZoneMixture has no entry for cellZone " + cz.name);
@@ -1045,19 +1130,30 @@ FluidThermo::FluidThermo(const fv::FvContext& ctx, const io::Case& c, const std:
 
 std::vector<io::FieldData> FluidThermo::readMassFractions(const io::Case& c, const std::string& startTime,
                                                           const ThermoSettings& s) {
-    // Each specie's file, else Ydefault (OpenFOAM basicSpecieMixture).
+    // Each specie's file, else Ydefault (OpenFOAM basicSpecieMixture). ESI
+    // looks for Ydefault in the start time, then constant/, then 0/, so a
+    // restart finds it although TDAC leaves inactive species and Ydefault
+    // unwritten; OpenFOAM 13/14 look in the start time only (and write
+    // Ydefault when it was used).
     std::vector<io::FieldData> Y;
+    std::string ydir;
+    for (const std::string& d : io::foundationDialect() ? std::vector<std::string>{startTime}
+                                                        : std::vector<std::string>{startTime, "constant", "0"})
+        if (ydir.empty() && c.hasField("Ydefault", d)) ydir = d;
     for (const std::string& n : s.species) {
         if (c.hasField(n, startTime)) {
             Y.push_back(c.readField(n, startTime));
         } else {
-            if (!c.hasField("Ydefault", startTime))
+            if (ydir.empty())
                 throw std::runtime_error("specie " + n + ": no field file " + startTime + "/" + n +
                                          " and no Ydefault to take it from");
-            io::FieldData d = c.readField("Ydefault", startTime);
+            io::FieldData d = c.readField("Ydefault", ydir);
             d.name = n;
             Y.push_back(std::move(d));
         }
+        if (!Y.back().dimensions.dimensionless())
+            throw std::runtime_error("specie " + n + ": the mass fraction field in " + startTime +
+                                     " has the dimensions " + Y.back().dimensions.toString() + ", not [0 0 0 0 0 0 0]");
     }
     return Y;
 }
@@ -1086,9 +1182,41 @@ void FluidThermo::normaliseMassFractions() {
         for (std::size_t c = 0; c < nc; ++c) tc[c] += hc.back()[c];
         for (std::size_t f = 0; f < nb; ++f) tb[f] += hb.back()[f];
     }
-    scalar mx = 0;
-    for (scalar t : tc) mx = std::max(mx, std::abs(t));
-    if (parallel::max(mx) < 1e-300) throw std::runtime_error("thermo: the sum of the mass fractions is zero");
+    // OpenFOAM stops when the sum is zero in a cell and, except v1912, on a
+    // boundary face (an inlet that no specie enters).
+    bool none = false;
+    for (scalar t : tc) none = none || std::abs(t) < scalar(1e-150);
+    std::string where = none ? "a cell" : "";
+    if (io::v2412Dialect() || io::foundationDialect())
+        for (label pi = 0; pi < Y_[0]->nPatches() && !none; ++pi) {
+            const auto& pt = ctx_.patches()[static_cast<std::size_t>(pi)];
+            if (pt.type == "empty" || Y_[0]->patchField(pi).coupled()) continue;
+            const std::size_t s = static_cast<std::size_t>(Y_[0]->patchField(pi).boundaryStart());
+            for (std::size_t f = s; f < s + static_cast<std::size_t>(Y_[0]->patchField(pi).size()); ++f)
+                none = none || std::abs(tb[f]) < scalar(1e-150);
+            if (none) where = "patch " + pt.name;
+        }
+    if (parallel::max(none ? scalar(1) : scalar(0)) > 0)
+        throw std::runtime_error("thermo: the sum of the mass fractions is zero" +
+                                 (where.empty() ? std::string(" on another processor") : " in " + where));
+    // OpenFOAM 14 wants sums between 0.999 and 1.001, cells and boundary faces.
+    if (io::foundation14Case()) {
+        scalar lo = 1, hi = 1;
+        for (scalar t : tc) lo = std::min(lo, t), hi = std::max(hi, t);
+        for (label pi = 0; pi < Y_[0]->nPatches(); ++pi) {
+            const auto& pf = Y_[0]->patchField(pi);
+            if (ctx_.patches()[static_cast<std::size_t>(pi)].type == "empty" || pf.coupled()) continue;
+            const std::size_t s = static_cast<std::size_t>(pf.boundaryStart());
+            for (std::size_t f = s; f < s + static_cast<std::size_t>(pf.size()); ++f)
+                lo = std::min(lo, tb[f]), hi = std::max(hi, tb[f]);
+        }
+        lo = parallel::min(lo);
+        hi = parallel::max(hi);
+        if (lo < scalar(0.999) || hi > scalar(1.001))
+            throw std::runtime_error("thermo: the mass fractions of the start fields add up to " +
+                                     std::to_string(lo < scalar(0.999) ? lo : hi) +
+                                     " somewhere, cells and boundary faces; OpenFOAM 14 needs 0.999 to 1.001");
+    }
     for (std::size_t i = 0; i < Y_.size(); ++i) {
         fv::volScalarField& y = *Y_[i];
         for (std::size_t c = 0; c < nc; ++c) hc[i][c] /= tc[c];
@@ -1191,6 +1319,10 @@ FluidThermo::FluidThermo(const fv::FvContext& ctx, ThermoSettings settings, io::
     }
     he_ = std::make_unique<fv::volScalarField>(ctx, energyName(settings_.props), std::vector<scalar>(nc, scalar(0)),
                                                specs);
+    // OpenFOAM's mixedEnergy does not count as fixing the value.
+    for (label i = 0; i < he_->nPatches(); ++i)
+        if (heKind_[i] == heMixed)
+            if (auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&he_->patchField(i))) mp->setNotFixing();
     initEnergy();
     if (unburnt()) {
         // heheuPsiThermo: Tu, and heu ("hau") with conditions derived from
@@ -1449,16 +1581,32 @@ void FluidThermo::calculate(bool updateCellT) {
     (void)nb;
     if (failed.toHost()[0])
         throw std::runtime_error(
-            "thermo: temperature iteration did not converge (negative temperature or more than 100 Newton "
+            "thermo: temperature iteration did not converge (negative temperature, NaN, or more than 100 Newton "
             "iterations); the energy field is unphysical");
     T_->updateGhosts();
     if (Tu_) Tu_->updateGhosts();
+    if (io::foundationDialect() && he_->name() == "e" && (cellT || storedCpByCpvCells_.empty())) storeCpByCpv();
     if (cellT && io::foundationDialect()) {
         if (static_cast<label>(storedCpv_.size()) != nc) storedCpv_ = Array<scalar>(nc);
         scalar* o = storedCpv_.data();
         forThermoCells(mv, nc, VELA_LAMBDA(label c, const ThermoProperties& tp) { o[c] = tp.Cpv(pc[c], Tc[c]); });
         if (multiComponent() || storeCpKappa_) storeCpKappa();
     }
+}
+
+void FluidThermo::storeCpByCpv() {
+    const MixtureView mv = mixtureView();
+    const label nc = ctx_.nCells(), nb = ctx_.nBoundaryFaces();
+    if (storedCpByCpvCells_.size() != nc) storedCpByCpvCells_ = Array<scalar>(nc);
+    if (storedCpByCpvBoundary_.size() != nb) storedCpByCpvBoundary_ = Array<scalar>(nb);
+    const scalar* pc = p_.internal().data();
+    const scalar* pb = p_.boundary().data();
+    const scalar* Tc = T_->internal().data();
+    const scalar* Tb = T_->boundary().data();
+    scalar* oc = storedCpByCpvCells_.data();
+    scalar* ob = storedCpByCpvBoundary_.data();
+    forThermoCells(mv, nc, VELA_LAMBDA(label c, const ThermoProperties& tp) { oc[c] = tp.CpByCpv(pc[c], Tc[c]); });
+    forThermoFaces(mv, 0, nb, VELA_LAMBDA(label b, const ThermoProperties& tp) { ob[b] = tp.CpByCpv(pb[b], Tb[b]); });
 }
 
 void FluidThermo::setStoreCpKappa(bool on) {
@@ -1506,14 +1654,12 @@ struct UbSide {
 void FluidThermo::mixUb() {
     const label nc = ctx_.nCells(), nb = ctx_.nBoundaryFaces();
     const auto side = [&](bool cells) {
-        const auto P = [&](const fv::volScalarField& f) {
-            return cells ? f.internal().data() : f.boundary().data();
-        };
+        const auto P = [&](const fv::volScalarField& f) { return cells ? f.internal().data() : f.boundary().data(); };
         const auto Q = [&](fv::volScalarField& f) { return cells ? f.internal().data() : f.boundary().data(); };
-        return UbSide{P(*ubb_),        P(*ubU_->rhoField()), P(*ubB_->rhoField()), P(ubU_->psi()),
-                    P(ubB_->psi()),  P(ubU_->mu()),        P(ubB_->mu()),        P(ubU_->alpha()),
-                    P(ubB_->alpha()), Q(*rho_),            Q(*psi_),             Q(*mu_),
-                    Q(*alpha_)};
+        return UbSide{
+            P(*ubb_),      P(*ubU_->rhoField()), P(*ubB_->rhoField()), P(ubU_->psi()), P(ubB_->psi()), P(ubU_->mu()),
+            P(ubB_->mu()), P(ubU_->alpha()),     P(ubB_->alpha()),     Q(*rho_),       Q(*psi_),       Q(*mu_),
+            Q(*alpha_)};
     };
     if (!ubU_->rhoField() || !ubB_->rhoField())
         throw std::runtime_error("ubRhoThermo: the unburnt and burnt thermos must store rho");
@@ -1977,6 +2123,14 @@ fv::volScalarField FluidThermo::alphahe() const {
     const scalar* ab = alpha_->boundary().data();
     scalar* oc = a.internal().data();
     scalar* ob = a.boundary().data();
+    if (!storedCpByCpvCells_.empty()) {
+        const scalar* rc = storedCpByCpvCells_.data();
+        const scalar* rb = storedCpByCpvBoundary_.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * ac[c]; });
+        parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = rb[b] * ab[b]; });
+        a.updateGhosts();
+        return a;
+    }
     forThermoCells(
         mv, nc, VELA_LAMBDA(label c, const ThermoProperties& tp) { oc[c] = tp.CpByCpv(pc[c], Tc[c]) * ac[c]; });
     forThermoFaces(
@@ -1999,7 +2153,12 @@ fv::volScalarField FluidThermo::alphaEff(const fv::volScalarField& alphat) const
     const scalar* tb = alphat.boundary().data();
     scalar* oc = a.internal().data();
     scalar* ob = a.boundary().data();
-    if (unscaledAlphat_) {
+    if (unscaledAlphat_ && !storedCpByCpvCells_.empty()) {
+        const scalar* rc = storedCpByCpvCells_.data();
+        const scalar* rb = storedCpByCpvBoundary_.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * ac[c] + tc[c]; });
+        parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = rb[b] * ab[b] + tb[b]; });
+    } else if (unscaledAlphat_) {
         forThermoCells(
             mv, nc,
             VELA_LAMBDA(label c, const ThermoProperties& tp) { oc[c] = tp.CpByCpv(pc[c], Tc[c]) * ac[c] + tc[c]; });

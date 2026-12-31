@@ -1,0 +1,86 @@
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# VelaCFD's OpenFOAM run environment: lets OpenFOAM tutorial scripts
+# (Allrun, Allclean, ...) run unchanged with VelaCFD and no OpenFOAM
+# installation. Source it in bash or zsh:
+#
+#     source <prefix>/share/velacfd/openfoam-env/etc/bashrc
+#
+# It sets WM_PROJECT_DIR to this environment (whose bin/tools/RunFunctions
+# and CleanFunctions the scripts source), and puts on PATH
+#   - this environment's bin/ (foamRunTutorials, foamCleanTutorials,
+#     foamLog, foamSequenceVTKFiles, foamMergeCase, paraFoam, ...), and
+#   - one command per OpenFOAM application and utility VelaCFD runs
+#     (icoFoam runs `vela -solver icoFoam`, blockMesh `vela blockMesh`),
+#     made from `vela -listCommands` in a cache directory.
+#
+# Settings (environment variables read here):
+#   VELA_BIN          the vela executable (default: <prefix>/bin/vela, else
+#                     the vela on PATH)
+#   VELA_SHIM_DIR     where the commands are made (default
+#                     ${XDG_CACHE_HOME:-~/.cache}/velacfd/openfoam-env/<version>)
+#   FOAM_TUTORIALS    kept when set: some tutorials copy files from other
+#                     tutorials (VelaCFD ships no tutorials)
+# See docs/openfoam-env.md.
+
+if [ -n "${BASH_SOURCE:-}" ]; then
+    _vela_env_rc=${BASH_SOURCE[0]}
+elif [ -n "${ZSH_VERSION:-}" ]; then
+    _vela_env_rc=${(%):-%x}
+else
+    _vela_env_rc=${VELA_OPENFOAM_ENV:-}/etc/bashrc
+fi
+_vela_env_dir=$(cd "$(dirname "$_vela_env_rc")/.." 2>/dev/null && pwd)
+
+if [ -z "$_vela_env_dir" ] || [ ! -f "$_vela_env_dir/bin/tools/RunFunctions" ]; then
+    echo "VelaCFD OpenFOAM environment: cannot find its directory (source this file by its path, or set VELA_OPENFOAM_ENV)" 1>&2
+else
+    # The vela executable
+    _vela_bin=${VELA_BIN:-}
+    if [ -z "$_vela_bin" ] && [ -x "$_vela_env_dir/../../../bin/vela" ]; then
+        _vela_bin=$(cd "$_vela_env_dir/../../../bin" && pwd)/vela
+    fi
+    [ -n "$_vela_bin" ] || _vela_bin=$(command -v vela 2>/dev/null)
+
+    if [ -z "$_vela_bin" ] || [ ! -x "$_vela_bin" ]; then
+        echo "VelaCFD OpenFOAM environment: vela not found (set VELA_BIN)" 1>&2
+    else
+        _vela_version=$("$_vela_bin" -version 2>/dev/null | awk '{print $2}')
+        _vela_shims=${VELA_SHIM_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/velacfd/openfoam-env/${_vela_version:-unknown}}
+        # (Re)made when missing or made for another vela executable
+        if [ ! -f "$_vela_shims/.vela" ] || [ "$(cat "$_vela_shims/.vela" 2>/dev/null)" != "$_vela_bin" ]; then
+            if mkdir -p "$_vela_shims" 2>/dev/null; then
+                "$_vela_bin" -listCommands | while read -r _vela_kind _vela_name; do
+                    [ -e "$_vela_env_dir/bin/$_vela_name" ] && continue  # this environment's own script
+                    if [ "$_vela_kind" = solver ]; then
+                        printf '#!/bin/sh\nexec "%s" -solver %s "$@"\n' "$_vela_bin" "$_vela_name"
+                    else
+                        printf '#!/bin/sh\nexec "%s" %s "$@"\n' "$_vela_bin" "$_vela_name"
+                    fi > "$_vela_shims/$_vela_name"
+                    chmod +x "$_vela_shims/$_vela_name"
+                done
+                # OpenFOAM Foundation: foamRun and foamMultiRun run the case's solver
+                for _vela_name in foamRun foamMultiRun; do
+                    printf '#!/bin/sh\nexec "%s" "$@"\n' "$_vela_bin" > "$_vela_shims/$_vela_name"
+                    chmod +x "$_vela_shims/$_vela_name"
+                done
+                printf '%s\n' "$_vela_bin" > "$_vela_shims/.vela"
+            else
+                echo "VelaCFD OpenFOAM environment: cannot write $_vela_shims (set VELA_SHIM_DIR)" 1>&2
+            fi
+        fi
+
+        export WM_PROJECT=OpenFOAM
+        export WM_PROJECT_DIR=$_vela_env_dir
+        export FOAM_ETC=$_vela_env_dir/etc
+        export VELA_OPENFOAM_ENV=$_vela_env_dir
+        export VELA_BIN=$_vela_bin
+        case ":$PATH:" in
+        *":$_vela_env_dir/bin:"*) ;;
+        *) export PATH=$_vela_env_dir/bin:$_vela_shims:$PATH ;;
+        esac
+    fi
+    unset _vela_bin _vela_version _vela_shims _vela_kind _vela_name
+fi
+unset _vela_env_rc _vela_env_dir

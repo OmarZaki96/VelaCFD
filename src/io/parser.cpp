@@ -203,6 +203,24 @@ debug 0;
 mergeTolerance 1e-6;
 )";
     }
+    if (name == "caseDicts/setConstraintTypes" && !foundation && v2412Dialect()) {
+        // OpenFOAM v2412's copy: cyclicAMI evaluates from its value (else
+        // the AMI interpolation), processor patches carry no value.
+        return R"(
+cyclic { type cyclic; }
+cyclicAMI { type cyclicAMI; value $internalField; }
+cyclicACMI { type cyclicACMI; value $internalField; }
+cyclicSlip { type cyclicSlip; }
+empty { type empty; }
+nonuniformTransformCyclic { type nonuniformTransformCyclic; }
+processor { type processor; }
+processorCyclic { type processorCyclic; }
+symmetryPlane { type symmetryPlane; }
+symmetry { type symmetry; }
+wedge { type wedge; }
+overset { type overset; }
+)";
+    }
     if (name == "caseDicts/setConstraintTypes") {
         // OpenFOAM 14 gives the coupled constraint types no value (the
         // internal field may be a field function).
@@ -338,6 +356,107 @@ meshQualityControls
 }
 debug 0;
 mergeTolerance 1e-6;
+)";
+    }
+    if (!foundation && name == "caseDicts/foamyHexMeshDict") {
+        return R"(
+surfaceConformation
+{
+    pointPairDistanceCoeff 0.1;
+    mixedFeaturePointPPDistanceCoeff 5.0;
+    featurePointExclusionDistanceCoeff 0.65;
+    featureEdgeExclusionDistanceCoeff 0.65;
+    surfaceSearchDistanceCoeff 5;
+    maxSurfaceProtrusionCoeff 0.1;
+    maxQuadAngle 125;
+    surfaceConformationRebuildFrequency 10;
+    featurePointControls
+    {
+        specialiseFeaturePoints on;
+        edgeAiming on;
+        guardFeaturePoints off;
+        snapFeaturePoints off;
+        circulateEdges off;
+    }
+    conformationControls
+    {
+        edgeSearchDistCoeff 5;
+        surfacePtReplaceDistCoeff 0.5;
+        surfacePtExclusionDistanceCoeff 0.5;
+        maxIterations 15;
+        iterationToInitialHitRatioLimit 0.001;
+    }
+    additionalFeatures {}
+}
+initialPoints
+{
+    minimumSurfaceDistanceCoeff 0.55;
+    fixInitialPoints false;
+    initialPointsMethod autoDensity;
+    autoDensityCoeffs
+    {
+        minLevels 4;
+        maxSizeRatio 5.0;
+        sampleResolution 5;
+        surfaceSampleResolution 5;
+    }
+}
+motionControl
+{
+    maxSmoothingIterations 100;
+    maxRefinementIterations 0;
+    cellAspectRatioControl
+    {
+        aspectRatio 1.0;
+        aspectRatioDirection (1 0 0);
+    }
+    relaxationModel adaptiveLinear;
+    adaptiveLinearCoeffs
+    {
+        relaxationStart 1.0;
+        relaxationEnd 0.0;
+    }
+    objOutput no;
+    timeChecks no;
+    printVertexInfo off;
+    maxLoadUnbalance 0.2;
+    alignmentAcceptanceAngle 48;
+    pointInsertionCriteria
+    {
+        cellCentreDistCoeff 1.75;
+        faceAreaRatioCoeff 0.0025;
+        acceptanceAngle 21.5;
+    }
+    pointRemovalCriteria
+    {
+        cellCentreDistCoeff 0.65;
+    }
+    faceAreaWeightModel piecewiseLinearRamp;
+    piecewiseLinearRampCoeffs
+    {
+        lowerAreaFraction 0.5;
+        upperAreaFraction 1.0;
+    }
+}
+polyMeshFiltering
+{
+    filterEdges on;
+    filterFaces off;
+    writeTetDualMesh false;
+    writeCellShapeControlMesh false;
+    writeBackgroundMeshDecomposition false;
+}
+backgroundMeshDecomposition
+{
+    minLevels 1;
+    sampleResolution 4;
+    spanScale 20;
+    maxCellWeightCoeff 20;
+}
+meshQualityControls
+{
+    #includeEtc "caseDicts/meshQualityDict"
+}
 )";
     }
     if (!foundation && name == "caseDicts/postProcessing/numerical/solverInfo.cfg") {
@@ -530,7 +649,14 @@ bool readHeader(Lexer& lexer, FileHeader& header) {
     header.format = d.getOrDefault<std::string>("format", "ascii");
     header.className = d.getOrDefault<std::string>("class", "");
     header.object = d.getOrDefault<std::string>("object", "");
-    header.location = d.getOrDefault<std::string>("location", "");
+    // OpenFOAM never reads the location entry, so any tokens are accepted
+    // there (hotBoxes' Allrun.pre rewrites "wallFilm" inside it, leaving
+    // "0/region0_to_"(region0_to.*)"Region_masterRegion").
+    try {
+        header.location = d.getOrDefault<std::string>("location", "");
+    } catch (const ParseError&) {
+        header.location.clear();
+    }
     header.arch = d.getOrDefault<std::string>("arch", "");
     header.note = d.getOrDefault<std::string>("note", "");
 
@@ -640,6 +766,14 @@ void Parser::parseEntries(Lexer& lx, Dictionary& dict, const std::string& fileDi
                 parseKeywordEntry(lx, dict, tok.toString(), false, false, tok.line, fileDir);
                 break;
             case Token::Type::Variable: {
+                if (opts_.keepVariableEntries) {
+                    Token semi;
+                    if (lx.next(semi) && !semi.isPunct(';')) lx.putBack(std::move(semi));
+                    auto entry = std::make_unique<Entry>("$" + tok.text, false, TokenList{});
+                    entry->setLine(tok.line);
+                    dict.add(std::move(entry), mode_);
+                    break;
+                }
                 // "$name;" at keyword position merges a dictionary's entries.
                 // "${...$other...}": the inner variables are expanded first
                 // (OpenFOAM's recursive substitution, e.g. "${/$LESModel}",
@@ -829,8 +963,8 @@ std::string expandIncludeTemplate(const std::string& directive, const std::strin
         return entryName + "\n{\ntype clouds;\nlibs (\"liblagrangianParcel.so\");\n" + text + "}\n";
     }
     if (directive == "includeModel" && positional.empty() &&
-        (name == "parcelCloud" || name == "kinematicParcelCloud" || name == "particleCloud" ||
-         name == "kinematicParticleCloud")) {
+        (name == "parcelCloud" || name == "dynamicParcelCloud" || name == "kinematicParcelCloud" ||
+         name == "particleCloud" || name == "kinematicParticleCloud")) {
         // OpenFOAM 13 etc/caseDicts/fvModels/Lagrangian/<name>: the cloud
         // fvModel, named by the `name` argument (else the file's name).
         std::string entry = name;
@@ -1034,6 +1168,15 @@ const char* builtinFoundationFunctionInline(const std::string& name) {
     static const std::string patchIntegrate =
         "patch <patchName>;\nfields (<fieldNames>);\noperation areaIntegrate;\n" + surfaceValue;
     static const std::string patchFlowRate = "patch <patchName>;\nfields (phi);\noperation sum;\n" + surfaceValue;
+    // OpenFOAM 14's flux functions and their patch sums.
+    static const std::string patchFlux = "patch <patchName>;\nfields (<fieldNames>);\noperation sum;\n" + surfaceValue;
+    if (name == "heatFlux")
+        return "type heatFlux;\nlibs (\"libfieldFunctionObjects.so\");\nexecuteControl writeTime;\n"
+               "writeControl writeTime;\n";
+    if (name == "specieFlux")
+        return "type specieFlux;\nlibs (\"libfieldFunctionObjects.so\");\nfield <specieName>;\n"
+               "executeControl writeTime;\nwriteControl writeTime;\n";
+    if (name == "patchFlux") return patchFlux.c_str();
     if (name == "patchAverage") return patchAverage.c_str();
     if (name == "patchIntegrate") return patchIntegrate.c_str();
     if (name == "patchFlowRate") return patchFlowRate.c_str();
@@ -1661,9 +1804,8 @@ TokenList Parser::calcDirective(Lexer& lx, const Token& at, const Dictionary& ct
     const bool foundation = foundationDialect();
     if (foundation)
         std::cout << "Expanding #calc at line " << at.line << " in file \""
-                  << (lx.sourceName().empty()
-                          ? std::string()
-                          : std::filesystem::absolute(lx.sourceName()).lexically_normal().string())
+                  << (lx.sourceName().empty() ? std::string()
+                                              : std::filesystem::absolute(lx.sourceName()).lexically_normal().string())
                   << "\"\n";
     std::string expr;
     const int passes = foundation && raw.find('!') != std::string::npos ? 2 : 1;
@@ -2351,6 +2493,11 @@ bool Parser::ifCondition(Lexer& lx, const Dictionary& dict) {
     TokenList toks;
     readPrimitive(line, dict, toks);
     if (toks.empty()) lx.error("#if: a condition expected");
+    // OpenFOAM Foundation: "#if (<switch>)".
+    if (toks.size() >= 3 && toks.front().isPunct('(') && toks.back().isPunct(')')) {
+        toks.erase(toks.begin());
+        toks.pop_back();
+    }
     const Token& t = toks.front();
     // Switch: a scalar is true above 0.5 in magnitude, a label when not 0.
     if (t.type == Token::Type::Scalar) return std::abs(t.scalarValue) > 0.5;
@@ -2370,7 +2517,22 @@ bool Parser::ifeqCondition(Lexer& lx, const Dictionary& dict) {
         if (v.empty()) lx.error("#ifeq: $" + t.text + " is empty");
         return v.front();
     };
+    // OpenFOAM Foundation: "#ifeq (<a> <b>)" (readArgList: the pair in
+    // parentheses); OpenFOAM.com: "#ifeq <a> <b>".
+    bool parenthesised = false;
+    {
+        Token t;
+        if (!lx.next(t)) lx.error("#ifeq: two values expected");
+        if (t.isPunct('('))
+            parenthesised = true;
+        else
+            lx.putBack(std::move(t));
+    }
     const Token a = operand(), b = operand();
+    if (parenthesised) {
+        Token t;
+        if (!lx.next(t) || !t.isPunct(')')) lx.error("#ifeq: ')' expected after the two values");
+    }
     if (a.isNumber() && b.isNumber()) return a.number() == b.number();
     if (a.isStringOrWord() && b.isStringOrWord()) {
         if (a.isWord() && b.isWord()) return a.text == b.text;
@@ -2917,6 +3079,18 @@ void foundationRadiationNames(Dictionary& d, bool of14 = false) {
             d.set(full + "Coeffs", Dictionary(*c));
         d.setText(key, full);
     };
+    // Foundation greyMean has no reaction heat term (greyMeanCombustion and
+    // greyMeanReaction do); v1912's model reads EhrrCoeff.
+    if (const Entry* e = d.findEntry("absorptionEmissionModel");
+        e && e->isStream() && e->stream().size() == 1 && e->stream()[0].text == "greyMean") {
+        if (const Dictionary* c = d.findDict("greyMeanCoeffs")) {
+            Dictionary copy(*c);
+            copy.setText("EhrrCoeff", "0");
+            d.set("greyMeanCoeffs", std::move(copy));
+        } else {
+            d.setText("EhrrCoeff", "0");
+        }
+    }
     rename("absorptionEmissionModel", "AbsorptionEmission",
            {"constant", "greyMean", "greyMeanSolid", "wideBand", "multiBand", "binary", "cloud"});
     rename("scatterModel", "Scatter", {"constant", "cloud"});

@@ -35,7 +35,6 @@ void CompressibleSolver::setupSpecies(bool rhoThermo, bool fire) {
     if (chem.on) chemistry_ = std::make_unique<thermo::Chemistry>(*ctx_, *thermo_, chem);
     // v1912 TDAC tabulation: the time step is a composition variable with
     // adjustTimeStep or local time stepping.
-    if (chemistry_) chemistry_->setVariableTimeStep(case_.control().adjustTimeStep || lts_);
     if (chemistry_ && chemistry_->tdac()) {
         for (label i = 0; i < thermo_->nSpecies(); ++i)
             if (case_.hasField(thermo_->Y(i).name(), startTimeName_)) chemistry_->setActive(i);
@@ -138,19 +137,23 @@ fv::volScalarField CompressibleSolver::muEff() const {
 }
 
 fv::volScalarField CompressibleSolver::speciesDiffusivity() const {
-    if (!(Sct_ > 0) || !alphat_) return alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
-    // nonUnityLewisEddyDiffusivity::DEff: kappa/Cp + (Prt/Sct) alphat.
+    // v1912/v2412 fireFoam: turbulence->alphaEff().
+    if (!io::foundationDialect() && !(Sct_ > 0 && alphat_))
+        return alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
+    // OpenFOAM 13 DEff = kappa/Cp + alphat (unityLewis models), kappa/Cp +
+    // (Prt/Sct) alphat (nonUnityLewis): over Cp whatever the energy solved
+    // for, unlike the heat flux' kappa/Cpv.
     const fv::FvContext& ctx = *ctx_;
     fv::volScalarField d(ctx, "DEff", scalar(0), "calculated");
-    const scalar r = Prt_ / Sct_;
+    const scalar r = Sct_ > 0 ? Prt_ / Sct_ : scalar(1);
     const scalar* ac = thermo_->alpha().internal().data();
     const scalar* ab = thermo_->alpha().boundary().data();
-    const scalar* tc = alphat_->internal().data();
-    const scalar* tb = alphat_->boundary().data();
+    const scalar* tc = alphat_ ? alphat_->internal().data() : nullptr;
+    const scalar* tb = alphat_ ? alphat_->boundary().data() : nullptr;
     scalar* oc = d.internal().data();
     scalar* ob = d.boundary().data();
-    parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { oc[c] = ac[c] + r * tc[c]; });
-    parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = ab[b] + r * tb[b]; });
+    parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { oc[c] = tc ? ac[c] + r * tc[c] : ac[c]; });
+    parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = tb ? ab[b] + r * tb[b] : ab[b]; });
     d.updateGhosts();
     return d;
 }
@@ -175,33 +178,20 @@ Array<scalar> CompressibleSolver::nonUnityLewisLaplacianT() const {
     parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = cb[b] * (ab[b] + (tb ? tb[b] : scalar(0))); });
     kEff.updateGhosts();
     const fv::volScalarField lapT =
-        fv::fvc::laplacian(kEff, T, schemes_.laplacian("laplacian(kappaEff,T)"), schemes_.grad("grad(T)"));
+        fv::fvc::laplacian(kEff, T,
+                           schemes_.laplacian(!io::foundationDialect() ? "laplacian(kappaEff,T)"
+                                              : alphat_                ? "laplacian((kappa+(Cp*alphat)),T)"
+                                                                       : "laplacian(kappa,T)"),
+                           schemes_.grad("grad(T)"));
     return lapT.internal().clone();
 }
 
-void CompressibleSolver::addNonUnityLewisHeatFlux(fv::fvScalarMatrix& E, const Array<scalar>& lapKappaEffT) {
+// sum_i interpolate(hs_i) snGrad(Y_i) on every face (nonUnityLewisEddyDiffusivity).
+Array<scalar> CompressibleSolver::hsGradY() const {
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces(), nf = ctx.nFaces();
-    const fv::FvView v = ctx.view();
-    fv::volScalarField& he = thermo_->he();
     const fv::volScalarField& T = thermo_->T();
-    // Su(-fvc::laplacian(kappaEff, T)).
-    E.addSource(lapKappaEffT, 1);
-    // - fvm::laplacianCorrection(alphaEff, he): the uncorrected Gauss
-    // laplacian, implicit, less itself applied to the current he.
-    {
-        const fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
-        fv::LaplacianScheme unc;
-        unc.snGrad.kind = fv::SnGradScheme::Kind::uncorrected;
-        const fv::fvScalarMatrix L = fv::fvm::laplacian(alphaEff, he, unc);
-        const Array<scalar> applied = L.applyToPsi();
-        E -= L;
-        E.addSource(applied, -1);
-    }
-    // - fvc::div(interpolate(DEff) hGradY magSf).
     const label n = thermo_->nSpecies();
-    if (n == 0 || !(Sct_ > 0) || !alphat_) return;
-    const FvMeshView& mv = v.m;
     Array<scalar> hGradY(nf);
     {
         scalar* g = hGradY.data();
@@ -232,6 +222,86 @@ void CompressibleSolver::addNonUnityLewisHeatFlux(fv::fvScalarMatrix& E, const A
         scalar* g = hGradY.data();
         parallel_for(nf, VELA_LAMBDA(label f) { g[f] += a[f] * b[f]; });
     }
+    return hGradY;
+}
+
+// OpenFOAM 13/14 heatFlux: q magSf of the thermophysical transport model, in
+// the forms the energy equation uses. nonUnityLewisEddyDiffusivity and the
+// temperature-gradient models: q = -interpolate(kappaEff) snGrad(T)
+// - interpolate(kappa/Cp + (Prt/Sct) alphat) hGradY; the unity-Lewis models:
+// q = -interpolate(alphaEff) snGrad(he).
+std::unique_ptr<fv::surfaceScalarField> CompressibleSolver::heatFluxField() const {
+    if (!thermo_ || !energyDiffusion_) return nullptr;
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces(), nf = ctx.nFaces();
+    const FvMeshView mv = ctx.mesh().view();
+    auto q = std::make_unique<fv::surfaceScalarField>(ctx, "heatFlux", scalar(0));
+    scalar* o = q->values().data();
+    const bool nonUnityLewis = (alphat_ && Sct_ > 0) || temperatureHeatFlux_;
+    if (nonUnityLewis) {
+        const fv::volScalarField& T = thermo_->T();
+        fv::volScalarField kEff(ctx, "kappaEff", scalar(0), "calculated");
+        const scalar* cc = thermoCpCells_.data();
+        const scalar* cb = thermoCpBoundary_.data();
+        const scalar* ac = thermo_->alpha().internal().data();
+        const scalar* ab = thermo_->alpha().boundary().data();
+        const scalar* tc = alphat_ ? alphat_->internal().data() : nullptr;
+        const scalar* tb = alphat_ ? alphat_->boundary().data() : nullptr;
+        scalar* kc = kEff.internal().data();
+        scalar* kb = kEff.boundary().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { kc[c] = cc[c] * (ac[c] + (tc ? tc[c] : scalar(0))); });
+        parallel_for(nb, VELA_LAMBDA(label b) { kb[b] = cb[b] * (ab[b] + (tb ? tb[b] : scalar(0))); });
+        kEff.updateGhosts();
+        const fv::surfaceScalarField kf = fv::fvc::interpolate(kEff);
+        const fv::surfaceScalarField sg = fv::fvc::snGrad(T, schemes_.snGrad("snGrad(T)"), schemes_.grad("grad(T)"));
+        const scalar* k = kf.values().data();
+        const scalar* g = sg.values().data();
+        parallel_for(nf, VELA_LAMBDA(label f) { o[f] = -k[f] * g[f]; });
+        if (thermo_->nSpecies() > 0 && Sct_ > 0 && alphat_) {
+            const Array<scalar> hg = hsGradY();
+            const fv::surfaceScalarField Df = fv::fvc::interpolate(speciesDiffusivity());
+            const scalar* d = Df.values().data();
+            const scalar* h = hg.data();
+            parallel_for(nf, VELA_LAMBDA(label f) { o[f] -= d[f] * h[f]; });
+        }
+    } else {
+        const fv::volScalarField& he = thermo_->he();
+        const fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
+        const fv::surfaceScalarField af = fv::fvc::interpolate(alphaEff);
+        const fv::surfaceScalarField sg =
+            fv::fvc::snGrad(he, schemes_.snGrad("snGrad(" + he.name() + ")"), schemes_.grad("grad(" + he.name() + ")"));
+        const scalar* a = af.values().data();
+        const scalar* g = sg.values().data();
+        parallel_for(nf, VELA_LAMBDA(label f) { o[f] = -a[f] * g[f]; });
+    }
+    const scalar* a = mv.magSf;
+    parallel_for(nf, VELA_LAMBDA(label f) { o[f] *= a[f]; });
+    return q;
+}
+
+void CompressibleSolver::addNonUnityLewisHeatFlux(fv::fvScalarMatrix& E, const Array<scalar>& lapKappaEffT) {
+    const fv::FvContext& ctx = *ctx_;
+    const label nf = ctx.nFaces();
+    const fv::FvView v = ctx.view();
+    fv::volScalarField& he = thermo_->he();
+    // Su(-fvc::laplacian(kappaEff, T)).
+    E.addSource(lapKappaEffT, 1);
+    // - fvm::laplacianCorrection(alphaEff, he): the uncorrected Gauss
+    // laplacian, implicit, less itself applied to the current he.
+    {
+        const fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
+        fv::LaplacianScheme unc;
+        unc.snGrad.kind = fv::SnGradScheme::Kind::uncorrected;
+        const fv::fvScalarMatrix L = fv::fvm::laplacian(alphaEff, he, unc);
+        const Array<scalar> applied = L.applyToPsi();
+        E -= L;
+        E.addSource(applied, -1);
+    }
+    // - fvc::div(interpolate(DEff) hGradY magSf).
+    const label n = thermo_->nSpecies();
+    if (n == 0 || !(Sct_ > 0) || !alphat_) return;
+    const FvMeshView& mv = v.m;
+    const Array<scalar> hGradY = hsGradY();
     const fv::volScalarField DEff = speciesDiffusivity();
     const fv::surfaceScalarField Df = fv::fvc::interpolate(DEff);
     fv::surfaceScalarField flux(ctx, "hGradYFlux", scalar(0));
@@ -334,7 +404,7 @@ void CompressibleSolver::solveSpecies(bool heMultivariate, bool finalIter) {
     correctCombustion();
     // reactingFoam: muEff; fireFoam: turbulence->alphaEff().
     const fv::volScalarField mu = alphaEffDiffusion_ ? speciesDiffusivity() : muEff();
-    const std::string dn = alphaEffDiffusion_ ? "alphaEff" : "muEff";
+    const std::string dn = io::foundationDialect() ? "DEff" : alphaEffDiffusion_ ? "alphaEff" : "muEff";
     Array<scalar> sumC(nc), sumB(nb);
     {
         scalar* sc = sumC.data();
@@ -372,7 +442,7 @@ void CompressibleSolver::solveSpecies(bool heMultivariate, bool finalIter) {
         fvOptions_->constrain(eqn);
         // OpenFOAM 13: YiEqn.solve("Yi") takes YiFinal in the final outer
         // corrector; v1912 always "Yi".
-        logSolve(eqn.solve(linearSolver(finalIter && io::foundationDialect() ? "YiFinal" : "Yi")));
+        logSolve(eqn.solve(linearSolver(finalIter && io::foundationCompressibleForms() ? "YiFinal" : "Yi")));
         fvOptions_->correct(Yi);
         // Yi.max(0); Yt += Yi
         scalar* yc = Yi.internal().data();
@@ -395,6 +465,20 @@ void CompressibleSolver::solveSpecies(bool heMultivariate, bool finalIter) {
     profileMark("species");
 }
 
+namespace {
+// Exchanges the values in place (the kernels hold pointers to the fields).
+void swapValues(Array<scalar>& a, Array<scalar>& b) {
+    scalar* pa = a.data();
+    scalar* pb = b.data();
+    parallel_for(
+        static_cast<label>(a.size()), VELA_LAMBDA(label i) {
+            const scalar t = pa[i];
+            pa[i] = pb[i];
+            pb[i] = t;
+        });
+}
+}  // namespace
+
 void CompressibleSolver::correctReaction() {
     const label nc = ctx_->nCells();
     const scalar small = scalar(1e-15);  // OpenFOAM SMALL
@@ -407,6 +491,9 @@ void CompressibleSolver::correctReaction() {
     if (model == "diffusionMulticomponent") {
         correctDiffusionMulticomponent();
     } else if (model == "EDC") {
+        // OpenFOAM 13/14 outerCorrect no: once per time step.
+        const bool newStep = chemistryTimeIndex_ != time_->timeIndex();
+        if (chem_.of13 && !chem_.outerCorrect && !newStep) return;
         // EDC::correct: kappa and the fine-structure residence time tauStar,
         // then the chemistry over tauStar.
         const scalar* kc = turbulence_->findField("k")->internal().data();
@@ -424,6 +511,10 @@ void CompressibleSolver::correctReaction() {
         const scalar* ptc = tc.data();
         scalar* ts = tauStar.data();
         const scalar C1 = chem_.C1, C2 = chem_.C2, Cg = chem_.Cgamma, Ct = chem_.Ctau, e1 = chem_.exp1, e2 = chem_.exp2;
+        // v2016's limits: v1912 to v2606 fixed numbers (the default Cgamma and
+        // Ctau, exchanged), OpenFOAM 13/14 the coefficients Ctau and Cgamma.
+        const bool of13 = io::foundationCompressibleForms();
+        const scalar CtauMax = of13 ? Ct : scalar(2.1377), CgammaMin = of13 ? Cg : scalar(0.4082);
         parallel_for(
             nc, VELA_LAMBDA(label i) {
                 const scalar rho = rhoS[i];
@@ -436,10 +527,10 @@ void CompressibleSolver::correctReaction() {
                     Da = Da > scalar(1e-10) ? Da : scalar(1e-10);
                     const scalar ReT = k2 / (nu * eps[i] + small);
                     scalar CtauI = C1 / (Da * std::sqrt(ReT + 1));
-                    CtauI = CtauI < scalar(2.1377) ? CtauI : scalar(2.1377);
+                    CtauI = CtauI < CtauMax ? CtauI : CtauMax;
                     scalar CgammaI = C2 * std::sqrt(Da * (ReT + 1));
                     CgammaI = CgammaI < 5 ? CgammaI : scalar(5);
-                    CgammaI = CgammaI > scalar(0.4082) ? CgammaI : scalar(0.4082);
+                    CgammaI = CgammaI > CgammaMin ? CgammaI : CgammaMin;
                     gammaL = CgammaI * std::sqrt(std::sqrt(nu * eps[i] / (k2 + small)));
                     ts[i] = CtauI * std::sqrt(nu / (eps[i] + small));
                 } else {
@@ -461,7 +552,24 @@ void CompressibleSolver::correctReaction() {
             const fv::volScalarField& pf = buoyant_ ? *pt_ : *p_;
             TimeLevels<scalar>& pl = ptLevels();
             pl.ensure0(pf.internal(), pf.boundary());
+            // T and Y are at their old levels in the first outer iteration;
+            // the later ones start from those again.
+            fv::volScalarField& T = thermo_->T();
+            const auto swapOld = [&]() {
+                swapValues(T.internal(), edcT0_);
+                for (label i = 0; i < thermo_->nSpecies(); ++i)
+                    swapValues(thermo_->Y(i).internal(), edcY0_[static_cast<std::size_t>(i)]);
+            };
+            chemistryTimeIndex_ = time_->timeIndex();
+            if (newStep) {
+                edcT0_ = T.internal().clone();
+                edcY0_.clear();
+                for (label i = 0; i < thermo_->nSpecies(); ++i) edcY0_.push_back(thermo_->Y(i).internal().clone());
+            } else {
+                swapOld();
+            }
             chemistry_->solveFoundation(0, tauStar.data(), rho0_.c0.data(), pl.c0.data());
+            if (!newStep) swapOld();
         } else if (chemistry_) {
             chemistry_->solve(tauStar.data());
         }

@@ -13,9 +13,9 @@
 # (17 digits).
 #
 # 5 SIMPLE iterations; the lower-wall nut must agree within 1e-8 of its
-# largest reference value, and U, p, k, epsilon and nut within 1e-6 (nut
-# agrees to 1.4e-7 in the slow cells near the inlet top, with OpenFOAM
-# v1912 too; the rest to 1e-9).
+# largest reference value, and U, p, k, epsilon and nut within 1e-10 (they
+# agree to about 4e-14 with the stored v2412 reference; the 1.4e-7 in nut
+# near the inlet top is only against OpenFOAM v1912).
 # Checks: the log names the v2412 forms; the same case with a v1912 banner,
 # and with VELA_OPENFOAM_DIALECT=v1912, must give a lower-wall nut that
 # FAILS against the reference (it is 99% off) and agree with each other.
@@ -34,7 +34,7 @@ mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/v2412WallFunctions"
 FIELDS="$HERE/compare_fields.py"
-TOL=1e-6
+TOL=1e-10
 WALLTOL=1e-8
 END=5
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }

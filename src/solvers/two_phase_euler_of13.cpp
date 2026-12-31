@@ -1162,6 +1162,9 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
             cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = o(k, b) - a(k, b); });
         }
     }
+    // Coupled faces are internal faces with a ghost neighbour (the upwind
+    // value of phiMoving below).
+    alphaVoid.updateGhosts();
     fv::surfaceScalarField phiMovingF(ctx, "phiMoving", scalar(0));
     if (anyStill) {
         scalar* o = phiMovingF.values().data();
@@ -1635,6 +1638,11 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
             const SW a = wr(*ph.alpha);
             const scalar mx = ph.alphaMax;
             cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { a(k, b) = minS(maxS(a(k, b), scalar(0)), mx); });
+            // alpha = min(alpha, alphaVoid) with stationary phases.
+            if (anyStill) {
+                const SP av = rd(alphaVoid);
+                cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { a(k, b) = minS(a(k, b), av(k, b)); });
+            }
         }
     }
     if (of13Reference_ >= 0) {
@@ -1875,7 +1883,7 @@ void TwoPhaseEulerSolver::of13Energy(bool finalIter) {
             // (unityLewisEddyDiffusivity).
             fv::volScalarField kap = calculated(ctx, "kappa");
             phaseKappa(i, kap);
-            fv::volScalarField gam = calculated(ctx, "(" + ph.alpha->name() + "*alphahe)");
+            fv::volScalarField gam = calculated(ctx, "(" + ph.alpha->name() + (ph.alphat ? "*alphaEff)" : "*alphahe)"));
             {
                 const SP a = rd(*ph.alpha);
                 const SP kk = rd(kap);
@@ -2403,8 +2411,15 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
         for (label pk = 0; pk < static_cast<label>(ctx.patches().size()) && of13Debug(); ++pk) {
             const label st = ctx.patches()[pk].start, sz = ctx.patches()[pk].size;
             of13Dbg(log_, "rhoB" + std::to_string(pk), rho_->boundary().data() + (st - ctx.nInternalFaces()), sz);
-            std::vector<scalar> t(static_cast<std::size_t>(sz));
-            for (label q = 0; q < sz; ++q) t[static_cast<std::size_t>(q)] = ghf_->values().data()[st + q] * snGradRho.values().data()[st + q] * ctx.mesh().view().magSf[st + q];
+            // (A kernel: the fields are device memory on GPU builds.)
+            Array<scalar> t(sz);
+            {
+                scalar* o = t.data();
+                const scalar* gh = ghf_->values().data();
+                const scalar* sg = snGradRho.values().data();
+                const scalar* ms = ctx.mesh().view().magSf;
+                if (sz > 0) parallel_for(sz, VELA_LAMBDA(label q) { o[q] = gh[st + q] * sg[st + q] * ms[st + q]; });
+            }
             of13Dbg(log_, "ghSB" + std::to_string(pk), t.data(), sz);
             for (int i = 0; i < n; ++i)
                 of13Dbg(log_, "rhoiB" + std::to_string(i) + std::to_string(pk),

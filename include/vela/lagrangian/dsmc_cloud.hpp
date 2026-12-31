@@ -90,7 +90,8 @@ private:
     DsmcField makeField(const std::string& field, int nc, const io::DimensionSet& dims, double value,
                         const std::string& patchType) const;
     io::FieldData toFieldData(const DsmcField& f) const;
-    void evaluateBoundaries(DsmcField& f) const;
+    // coupled: processor patches take the neighbouring cells (correctBoundaryConditions).
+    void evaluateBoundaries(DsmcField& f, bool coupled = true) const;
     void readParcels(const std::string& timeDir);
 
     double gaussNormal();
@@ -105,11 +106,6 @@ private:
 
     void inflow(double deltaT);
     void move(double deltaT);
-    // The rest of a parcel's step; transfer: it stopped on a processor face.
-    void track(DsmcParcel& p, double deltaT, bool& keep, bool& transfer);
-    void transferParcels(std::vector<DsmcParcel>& onProcessorFaces, double deltaT);
-    // Processor patch values: the neighbouring processor's cell values.
-    void swapProcessorValues(DsmcField& f) const;
     void hitWallPatch(DsmcParcel& p, double deltaT);
     void wallInteraction(DsmcParcel& p, label patch, label patchFace);
     void collisions(double deltaT);
@@ -141,6 +137,8 @@ private:
     bool hasGauss_ = false;
     double gauss_ = 0;
     std::vector<DsmcParcel> parcels_;
+    // Decomposed runs: this processor's processor patches.
+    std::vector<parallel::ProcessorPatch> procPatches_;
     label nextOrigId_ = 0;
     bool initialiseOnly_ = false;
     int precision_ = 6;
@@ -167,8 +165,6 @@ private:
     // arrives on the patch is rotated by it)
     std::vector<Tensor> cyclicForwardT_;
     std::vector<char> cyclicRotational_;
-    // Decomposed runs: the processor patches.
-    std::vector<parallel::ProcessorPatch> procPatches_;
 };
 
 }  // namespace vela::lagrangian
