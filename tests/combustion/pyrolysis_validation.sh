@@ -12,6 +12,9 @@
 #     columns shrink as PMMA turns into gas), 3000 steps of 1 s;
 #   - simplePMMApanelRestart: VelaCFD restarted from OpenFOAM's 1000 s
 #     (moved points, PMMA0) to 3000 s;
+#   - flameSpreadWaterSuppressionPanelSelfRestart: VelaCFD restarted from
+#     its own 0.25 s against OpenFOAM restarted from its own (the panel's
+#     written mixed coefficients);
 #   - simplePMMApanelSelfRestart: VelaCFD restarted from its own 1000 s
 #     (what it wrote in simplePMMApanel) to 3000 s, against OpenFOAM's
 #     uninterrupted run: the written state must be enough to go on (the
@@ -728,6 +731,67 @@ for name in oppositeBurningPanelsPar oppositeBurningPanelsThermoPar; do
         echo "$name: vela -parallel failed"; tail "$v/log.vela"; fail=1
     fi
 done
+
+# flameSpreadWaterSuppressionPanelSelfRestart: VelaCFD restarted from its
+# own 0.25 s of flameSpreadWaterSuppressionPanel to 0.5 s, against OpenFOAM
+# restarted from its own 0.25 s. The panel's filmPyrolysisRadiativeCoupledMixed
+# writes refValue, refGradient and valueFraction, and the first step after
+# the restart takes the energy equation's explicit fvc::laplacian(kappa, T)
+# from them (mixed snGrad, before the condition updates). The control
+# drops those entries from VelaCFD's written panel T (the condition then
+# starts as fixedValue).
+name=flameSpreadWaterSuppressionPanelSelfRestart
+if [ -d "$FS" ] && { [ -z "${VELA_CASES:-}" ] || [[ $name =~ $VELA_CASES ]]; }; then
+    src="$WORK/flameSpreadWaterSuppressionPanel_vela" o="$WORK/flameSpreadWaterSuppressionPanel"
+    if [ -d "$src/0.25" ] && [ -d "$o/0.25" ]; then
+        echo "== $name"
+        orr="$WORK/${name}_of" v="$WORK/${name}_vela"
+        rm -rf "$orr" "$v" "${v}_control"
+        for d in "$orr:$o" "$v:$src" "${v}_control:$src"; do
+            dst=${d%%:*} from=${d#*:}
+            mkdir -p "$dst"
+            cp -r "$from/0" "$from/constant" "$from/system" "$from/0.25" "$dst/"
+            fd -entry startFrom -set latestTime "$dst/system/controlDict"
+            fd -entry endTime -set 0.5 "$dst/system/controlDict"
+        done
+        python3 - "${v}_control/0.25/pyrolysisRegion/T" <<'PY'
+import re, sys
+p = sys.argv[1]; s = open(p).read()
+i = s.index("\n    region0_to_pyrolysisRegion_coupledWall\n"); j = s.index("\n    }", i)
+b = re.sub(r"\n\s+(refValue|refGradient|valueFraction)\s[^;]*;", "", s[i:j])
+open(p, "w").write(s[:i] + b + s[j:])
+PY
+        (cd "$orr" && fireFoam > log.fireFoam 2>&1) ||
+            { echo "$name: fireFoam restart failed"; tail "$orr/log.fireFoam"; exit 1; }
+        restartCmp() {  # vela-case
+            local rc=0
+            # shellcheck disable=SC2086
+            python3 "$COMPARE" "$1/0.5" "$orr/0.5" 1e-9 $GASFS || rc=1
+            # shellcheck disable=SC2086
+            python3 "$COMPARE" "$1/0.5/pyrolysisRegion" "$orr/0.5/pyrolysisRegion" 1e-9 $PANEL || rc=1
+            python3 "$COMPARE" "$1/0.5/filmRegion" "$orr/0.5/filmRegion" 1e-9 deltaf Uf Tf@298 || rc=1
+            patchDiff "$1/0.5/pyrolysisRegion/T" "$orr/0.5/pyrolysisRegion/T" \
+                region0_to_pyrolysisRegion_coupledWall 1e-9 || rc=1
+            return $rc
+        }
+        if vela "$v" "$v/log.vela"; then
+            restartCmp "$v" || fail=1
+            echo "  control: refValue, refGradient and valueFraction dropped from the panel's written T"
+            if ! vela "${v}_control" "${v}_control/log.vela"; then
+                echo "$name: control run failed"; fail=1
+            elif restartCmp "${v}_control" > "${v}_control/compare.txt"; then
+                echo "  must-fail control: PASSED the comparison, so the gate cannot see the change"
+                cat "${v}_control/compare.txt"; fail=1
+            else
+                echo "  must-fail control: detected (as required)"
+            fi
+        else
+            echo "$name: vela failed"; tail "$v/log.vela"; fail=1
+        fi
+    else
+        echo "$name: needs flameSpreadWaterSuppressionPanel's runs"; fail=1
+    fi
+fi
 
 # flameSpreadWaterSuppressionPanelPar: the film-covered panel above
 # decomposed in 2 along the panel's height (simple (1 1 2) for the gas, the

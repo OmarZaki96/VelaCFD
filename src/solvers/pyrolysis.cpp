@@ -634,6 +634,10 @@ struct Pyrolysis::Impl {
         bool on = false;
         double dry = 0, wet = 0, scaling = 1;
         std::vector<double> refGrad;
+        // A restart's written refValue and valueFraction: OpenFOAM's first
+        // fvc::laplacian(kappa, T) takes the snGrad from them (mixed snGrad),
+        // before the condition updates; the written value is THE(h) instead.
+        std::vector<double> fileRefValue, fileValueFraction;
     };
     std::vector<FilmBC> filmBC;  // per patch
     std::string filmRegion;
@@ -1585,7 +1589,32 @@ void Pyrolysis::Impl::solveEnergy(double deltaT, const std::vector<double>& rho0
     // left): they see the wall gradients of the previous step, and only
     // fvm::laplacian's matrix construction updates h's conditions (and
     // through them T's).
+    // Right after a restart the film-coupled walls' snGrad comes from the
+    // written coefficients (see FilmBC): their faces take
+    // vf refValue + (1 - vf)(cell + refGrad/deltaCoeffs) for this term only.
+    std::vector<double> TBkeep;
+    for (label i = 0; i < static_cast<label>(filmBC.size()); ++i) {
+        FilmBC& fb = filmBC[static_cast<std::size_t>(i)];
+        if (!fb.on || fb.fileRefValue.empty()) continue;
+        if (TBkeep.empty()) TBkeep = TB;
+        const Patch& pp = patch(i);
+        for (label k = 0; k < pp.size; ++k) {
+            const std::size_t kk = static_cast<std::size_t>(k);
+            const label b = pp.start - ni() + k;
+            const double dc = deltaCoeffs[static_cast<std::size_t>(pp.start + k)];
+            const double vf = fb.fileValueFraction[kk];
+            TB[static_cast<std::size_t>(b)] =
+                vf * fb.fileRefValue[kk] + (1.0 - vf) * (TC[static_cast<std::size_t>(faceCell(b))] + fb.refGrad[kk] / dc);
+        }
+        fb.fileRefValue.clear();
+        fb.fileValueFraction.clear();
+    }
+    if (!TBkeep.empty()) pushT();
     const fv::volScalarField lapT = fv::fvc::laplacian(kappaf, *T, lapKappa);
+    if (!TBkeep.empty()) {
+        TB = std::move(TBkeep);
+        pushT();
+    }
     const fv::volScalarField lapH = fv::fvc::laplacian(alphaf, *h, lapAlpha);
     energyBoundaries();
     fv::fvScalarMatrix E = fv::fvm::laplacian(alphaf, *h, lapAlpha);
@@ -1992,6 +2021,10 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
             fb.scaling = d.getOrDefault<double>("convectiveScaling", 1.0);
             const std::size_t n = static_cast<std::size_t>(ctx.patches()[ik].size);
             fb.refGrad = d.found("refValue") ? io::readPatchEntry(d, "refGradient", 1, n) : std::vector<double>(n, 0.0);
+            if (d.found("refValue") && d.found("valueFraction")) {
+                fb.fileRefValue = io::readPatchEntry(d, "refValue", 1, n);
+                fb.fileValueFraction = io::readPatchEntry(d, "valueFraction", 1, n);
+            }
             const std::string fr = d.getOrDefault<std::string>("filmRegion", "surfaceFilmProperties");
             if (!im.filmRegion.empty() && im.filmRegion != fr)
                 io::refuse("T", where + "filmRegion " + fr + " (one film region is supported)");

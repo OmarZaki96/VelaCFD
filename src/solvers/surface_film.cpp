@@ -1017,6 +1017,7 @@ struct SurfaceFilm::Impl {
     Array<scalar> Tw;
     std::vector<double> Ts;  // film T when the energy was last solved (cells, host)
     bool mappedT = false;    // Tf on the coupled patch is a mappedField (Primary::wallT)
+    std::vector<std::size_t> mappedTPatches;  // its patches (written back as mappedField)
     std::unique_ptr<linalg::LinearSolver> hsSolver;
     // Sources from the cloud (addSources), per coupled face, accumulated on
     // the primary faces until the film's next step.
@@ -2737,6 +2738,7 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
     im.USolver = linalg::makeSolver(fv::solverControls(io::solverDict(sol, "Uf")));
     if (im.thermo) {
         im.Tdata = im.rc->readField("Tf", startTime);
+        std::vector<std::size_t> mappedTPatches;
         for (std::size_t i = 0; i < im.Tdata.patches.size(); ++i) {
             io::PatchFieldData& pd = im.Tdata.patches[i];
             if (pd.type != "mappedField" || !im.isCoupled(static_cast<label>(i))) continue;
@@ -2754,6 +2756,7 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
             if (d.getOrDefault<bool>("setAverage", false)) io::refuse("Tf", w + "setAverage true is not supported");
             for (const io::Entry* e : d.entries()) e->markUsed();
             pd.type = "fixedValue";
+            mappedTPatches.push_back(i);
             im.mappedT = true;
         }
         // inletOutlet (on the film's phi) for T is, as any mixed condition,
@@ -2768,6 +2771,7 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
                                      " (fixedValue, zeroGradient, inletOutlet and, on the wall, a mappedField of "
                                      "the pyrolysis region's T are supported for the film temperature)");
         im.T = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, im.Tdata));
+        im.mappedTPatches = mappedTPatches;
         // hs: fixedValue where Tf fixes its value, Tf's type elsewhere.
         io::FieldData hd = im.Tdata;
         hd.name = "hf";
@@ -3452,6 +3456,9 @@ void SurfaceFilm::write(double time, long long timeIndex, double deltaT) {
     io::FieldData Td, Cpd, kd;
     if (im.thermo) {
         Td = toFieldData(*im.T, im.Tdata);
+        // The wall's mappedField is written back as such (a fixedValue would
+        // freeze the wall temperature of a restart).
+        for (std::size_t i : im.mappedTPatches) Td.patches[i].type = "mappedField";
         io::DimensionSet cpDims = dimensions(0, 2, -2), kDims = dimensions(1, 1, -3);
         cpDims.exponents[3] = -1;
         kDims.exponents[3] = -1;

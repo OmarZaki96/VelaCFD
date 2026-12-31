@@ -606,6 +606,10 @@ void FireSolver::coupleToPyrolysis() {
         GasCoupling g;
         g.patch = i;
         if (filmType) {
+            // A restart's written coefficients: the gas side's condition is
+            // updated before any term reads them.
+            for (const char* k : {"refValue", "refGradient", "valueFraction"})
+                if (const io::Entry* e = d.findEntry(k)) e->markUsed();
             // qr: the gas's own radiative flux on the dry part; qrNbr is not
             // read by this condition.
             const std::string q = d.get<std::string>("qr");

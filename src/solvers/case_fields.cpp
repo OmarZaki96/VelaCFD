@@ -608,6 +608,30 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
                     writeCoupledTemperatureEntries(pd, *m);
             }
         }
+        // filmPyrolysisRadiativeCoupledMixed writes its mixed coefficients
+        // (mixedFvPatchField::write); a restart's first energy step reads
+        // its snGrad from them.
+        if constexpr (std::is_same_v<T, scalar>) {
+            if (pd.type == "filmPyrolysisRadiativeCoupledMixed") {
+                if (const auto* m = dynamic_cast<const fv::MixedPatchField<scalar>*>(&pf)) {
+                    io::Dictionary out;
+                    if (const io::Entry* e = pd.dict.findEntry("type", false, false, false); e && e->isStream())
+                        out.set("type", e->stream());
+                    out.setText("refValue", scalarListText(m->refValue().toHost()));
+                    out.setText("refGradient", scalarListText(m->refGrad().toHost()));
+                    out.setText("valueFraction", scalarListText(m->valueFraction().toHost()));
+                    for (const io::Entry* e : pd.dict.entries()) {
+                        const std::string& k = e->keyword();
+                        if (k == "type" || k == "value" || k == "refValue" || k == "refGradient" || k == "valueFraction") continue;
+                        if (e->isDict())
+                            out.set(k, e->dict());
+                        else
+                            out.set(k, e->stream());
+                    }
+                    pd.dict = std::move(out);
+                }
+            }
+        }
         // Gradient set by the solver (fixedFluxPressure; fixedGradient set by
         // humidityTemperatureCoupledMixed) is written back.
         if (pd.type == "fixedFluxPressure" || pd.type == "fixedGradient" ||
