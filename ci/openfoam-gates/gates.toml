@@ -3894,3 +3894,10 @@ title = "OpenFOAM 13/14 Spalart-Allmaras nut update (fv1 of the nuTilda before i
 shard = "heat-b"
 script = "tests/solvers/of14_spalart_allmaras_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "foundationRestartTimeNames"
+title = "OpenFOAM 13/14 time directory names after a restart from a time named with more digits than timePrecision, against the names OpenFOAM 13 wrote"
+shard = "heat-b"
+script = "tests/io/foundation_restart_time_names_validation.sh"
+estimate = 1
