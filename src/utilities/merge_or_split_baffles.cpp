@@ -356,6 +356,7 @@ int runMergeOrSplitBaffles(const std::vector<std::string>& argv) {
                         for (std::size_t q = 0; q < mesh.patches.size(); ++q)
                             if (mesh.patches[q].name == e->stream()[0].text) owner = p < q;
                 writtenForm(pd, pi, nc, op.size, owner, wo, path + ": patch " + op.name, kTool, name);
+                spaceIfGeneric(pd, f.className, {}, wo);
                 const auto& keep = keptFaces[p];
                 if (static_cast<label>(keep.size()) == op.size) continue;
                 // A patch that lost faces: its per-face entries keep the

@@ -2611,6 +2611,12 @@ void spaceGenericEntries(io::PatchFieldData& pd, const io::WriteOptions& opts) {
     spaceDictEntries(pd.dict, opts, true);
 }
 
+void spaceIfGeneric(io::PatchFieldData& pd, const std::string& cls, const std::vector<std::string>& libNames,
+                    const io::WriteOptions& opts) {
+    if (io::foundationDialect() || pd.type.empty()) return;
+    if (libraryPatchType(cls, pd.type, libNames) == LibraryPatchType::generic) spaceGenericEntries(pd, opts);
+}
+
 std::vector<double> patchValueOnRead(const io::FieldData& f, std::size_t q, const Patch& mp,
                                      const std::vector<label>& owner, const std::vector<double>& cells, bool libs,
                                      const io::WriteOptions& wo, const std::string& where, const char* tool,

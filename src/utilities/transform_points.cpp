@@ -188,6 +188,7 @@ io::FieldData rotatedField(const std::string& path, const std::string& name, Fie
             } catch (const std::exception& e) {
                 io::refuse(kTool, std::string("cannot read the field as OpenFOAM does: ") + e.what());
             }
+            spaceIfGeneric(pd, f.className, libNames, wo);
         }
         // Types OpenFOAM writes without a value; an empty
         // patch's value is written "nonuniform 0()".
