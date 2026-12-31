@@ -1914,8 +1914,7 @@ estimate = 10
 
 [[gate]]
 name = "foundationInletProfile"
-title = "OpenFOAM 13 flowRateInletVelocity profile (turbulentBL, laminarBL) and meanVelocity against stored OpenFOAM 13 results, meanVelocity decomposed on 4 processors, and timeVaryingMappedFixedValue dataDir/sample/fieldTable"
-title = "OpenFOAM 13 flowRateInletVelocity profile (turbulentBL, laminarBL) and meanVelocity against stored OpenFOAM 13 results, meanVelocity decomposed on 4 processors, and PIMPLE flow off refused"
+title = "OpenFOAM 13 flowRateInletVelocity profile (turbulentBL, laminarBL) and meanVelocity against stored OpenFOAM 13 results, meanVelocity decomposed on 4 processors, timeVaryingMappedFixedValue dataDir/sample/fieldTable, and PIMPLE flow off refused"
 shard = "heat-b"
 script = "tests/io/foundation_inlet_profile_validation.sh"
 estimate = 1
@@ -4230,6 +4229,9 @@ name = "esiReleaseRules"
 title = "Cases from ESI releases v2006-v2406 get each v2412 rule from the release that introduced it (v2212 angledDuct: blockMesh transform, hConst Tref; scalarTransport write v2206, tolerance v2412; v2212 sphereTransport: finite-area point normals; v2212 CrankNicolson cavity)"
 shard = "heat-b"
 script = "tests/io/esi_release_rules_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "meanVelocityForceRefine2412"
 title = "Adaptive refinement with a meanVelocityForce fvOption (own v2412 periodic pimpleFoam channel) against stored OpenFOAM v2412 results"
 shard = "solvers-1"
