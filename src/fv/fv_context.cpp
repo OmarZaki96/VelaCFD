@@ -141,10 +141,21 @@ void FvContext::buildAddressing() {
         // coarse corrections; squareBend's epsilon went negative).
         // (faceAreaWeights magnitude: the plain areas, as VelaCFD used
         // before; fewer V-cycles on some meshes, e.g. pitzDaily.) Computed
-        // on the device, where a moving mesh's geometry is.
-        Array<scalar> a(v.nInternalFaces), am(v.nInternalFaces);
-        if (v.nInternalFaces > 0) gamgFaceAreaWeights(v.Sf, v.nInternalFaces, a.data(), am.data());
-        ldu_->setFaceAreas(std::move(a), std::move(am));
+        // on the device, where a moving mesh's geometry is, from the
+        // geometry of this addressing (every move builds it again), and
+        // only when GAMG agglomerates: kept, the two would take two scalars
+        // per face for the whole run.
+        const std::weak_ptr<const int> alive = alive_;
+        const FvMesh* m = &mesh;
+        ldu_->setFaceAreaSource([alive, m](bool magnitude) {
+            if (alive.expired()) return std::vector<scalar>{};
+            const FvMeshView mv = m->view();
+            Array<scalar> w(mv.nInternalFaces);
+            if (mv.nInternalFaces > 0)
+                gamgFaceAreaWeights(mv.Sf, mv.nInternalFaces, magnitude ? nullptr : w.data(),
+                                    magnitude ? w.data() : nullptr);
+            return w.toHost();
+        });
     }
 }
 

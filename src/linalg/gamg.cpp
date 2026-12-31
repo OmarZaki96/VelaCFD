@@ -1584,6 +1584,7 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
                 lev->A = LduMatrix(*maps->addr);
                 levels_.push_back(std::move(lev));
             }
+            fineAddr_->releaseFaceAreas();
             finishLevels();
             return;
         }
@@ -1846,6 +1847,8 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
         sharedLevels_ = shared;
         agglomerationCache().insert(key, std::move(shared));
     }
+    // The face areas are made again for the next agglomeration (if any).
+    fineAddr_->releaseFaceAreas();
     finishLevels();
 }
 

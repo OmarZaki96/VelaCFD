@@ -128,6 +128,7 @@ void GatheredSystem::build(const LduMatrix& A) {
             }
         }
     }
+    ad.releaseFaceAreas();  // made again when needed
     // Coupled entries are not mirrored exactly: AMI sides interpolate with
     // different weights, and even a conformal cyclic's two sides compute
     // their coefficient from their own geometry. So with couplings the

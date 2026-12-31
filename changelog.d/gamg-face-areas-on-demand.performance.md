@@ -1,0 +1,1 @@
+- GAMG's face-area agglomeration weights are now computed only while a hierarchy agglomerates and dropped afterwards, instead of being kept for the whole run (two scalars per internal face, about 47 bytes per cell on a hex mesh; 16 MB of device memory on a 343k-cell mesh). Results are unchanged.
