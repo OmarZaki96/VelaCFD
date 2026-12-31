@@ -26,7 +26,9 @@ std::string SolverPerformance::str(int precision) const {
     // A residual that is not a number: the solution has diverged. OpenFOAM
     // stops at the first such operation (floating point exception); going on
     // would write NaN fields.
-    if (!std::isfinite(static_cast<double>(initialResidual)) || !std::isfinite(static_cast<double>(finalResidual)))
+    // FOAM_SIGFPE=false turns OpenFOAM's trap off, and this stop with it.
+    if (trapsFloatingPoint() &&
+        (!std::isfinite(static_cast<double>(initialResidual)) || !std::isfinite(static_cast<double>(finalResidual))))
         throw std::runtime_error("solution diverged: the " + solverName + " solve of " +
                                  (fieldName.empty() ? std::string("x") : fieldName) +
                                  " has a residual that is not a finite number. OpenFOAM stops here with a "
