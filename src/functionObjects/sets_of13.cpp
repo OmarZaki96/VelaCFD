@@ -1297,6 +1297,13 @@ struct CellPointFaceWeight {
     double phi[4] = {0, 0, 0, 0};
 };
 
+// SMALL and VSMALL of the release whose interpolationCellPointFace is
+// matched: OpenFOAM 13/14 use the machine epsilon and the smallest normal
+// double, v1912/v2412 1e-15 and 1e-300. (A sample 4e-16 m outside a tet
+// face is inside it for v2412 and not for OpenFOAM 13.)
+double cpfSmall() { return io::foundationDialect() ? kSmall : 1.0e-15; }
+double cpfVSmall() { return io::foundationDialect() ? kVSmall : 1.0e-300; }
+
 // findTet on face nFace (interpolationCellPointFace::findTet).
 bool cpfFindTet(const SampleMesh& sm, const Vec3& x, label nFace, Vec3 tp[4], label cand[2], label lab[2],
                 double phi[4], double phiCand[4], label& closestFace, double& minDistance) {
@@ -1317,10 +1324,10 @@ bool cpfFindTet(const SampleMesh& sm, const Vec3& x, label nFace, Vec3 tp[4], la
             Vec3 nrm = lg::crossOF(tp[p3] - tp[p1], tp[p2] - tp[p1]);
             nrm /= std::sqrt(lg::dotOF(nrm, nrm));
             if (lg::dotOF(tp[k] - ref, nrm) < 0) nrm = -nrm;
-            const Vec3 v1 = x - ref + kSmall * nrm;
+            const Vec3 v1 = x - ref + cpfSmall() * nrm;
             inside = inside && lg::dotOF(v1, nrm) >= 0;
             const double len = lg::dotOF(x - ref, nrm);
-            const double maxLen = std::max(kVSmall, static_cast<double>(lg::dotOF(tp[k] - ref, nrm)));
+            const double maxLen = std::max(cpfVSmall(), static_cast<double>(lg::dotOF(tp[k] - ref, nrm)));
             phi[k] = len / maxLen;
             dist += phi[k];
         }
@@ -1351,20 +1358,20 @@ CellPointFaceWeight cellPointFaceWeight(const SampleMesh& sm, const Vec3& x, lab
             tp[0] = sm.mesh.points[static_cast<std::size_t>(a)];
             tp[1] = sm.mesh.points[static_cast<std::size_t>(b)];
             const Vec3 fc = (tp[0] + tp[1] + tp[2]) / scalar(3.0);
-            const Vec3 newPos = x + kSmall * (fc - x);
+            const Vec3 newPos = x + cpfSmall() * (fc - x);
             Vec3 edge[3], nrm[3];
             for (int i = 0; i < 3; ++i) edge[i] = tp[(i + 2) % 3] - tp[(i + 1) % 3];
             const Vec3 triN = lg::crossOF(edge[1], edge[2]);
             for (int i = 0; i < 3; ++i) {
                 nrm[i] = lg::crossOF(triN, edge[i]);
-                nrm[i] /= std::sqrt(lg::dotOF(nrm[i], nrm[i])) + kVSmall;
+                nrm[i] /= std::sqrt(lg::dotOF(nrm[i], nrm[i])) + cpfVSmall();
             }
             bool inside = true;
             for (int i = 0; i < 3; ++i) inside = inside && lg::dotOF(newPos - tp[(i + 1) % 3], edge[i]) >= 0;
             if (inside) {
                 for (int i = 0; i < 3; ++i) {
                     const int ip = (i + 1) % 3;
-                    const double phiMax = std::max(kVSmall, static_cast<double>(lg::dotOF(nrm[i], edge[ip])));
+                    const double phiMax = std::max(cpfVSmall(), static_cast<double>(lg::dotOF(nrm[i], edge[ip])));
                     w.phi[i] = lg::dotOF(x - tp[ip], nrm[i]) / phiMax;
                 }
                 w.mode = 1;
@@ -1393,7 +1400,7 @@ CellPointFaceWeight cellPointFaceWeight(const SampleMesh& sm, const Vec3& x, lab
         nrm /= std::sqrt(lg::dotOF(nrm, nrm));
         const double num = lg::dotOF(sm.geo.faceCentres[static_cast<std::size_t>(f)] - cc, nrm);
         const double den = lg::dotOF(proj, nrm);
-        if (std::abs(den) > kSmall) {
+        if (std::abs(den) > cpfSmall()) {
             const Vec3 ip = cc + static_cast<scalar>(num / den) * proj;
             const double d = std::sqrt(lg::dotOF(x - ip, x - ip));
             if (d < minDistance) {

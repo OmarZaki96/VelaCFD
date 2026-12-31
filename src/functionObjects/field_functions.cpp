@@ -567,7 +567,7 @@ std::vector<label> findCells(const Host& host, const std::vector<Vec3>& points) 
     // test (v1912/v2412 polyMesh::findCell CELL_TETS, OpenFOAM 13/14
     // meshSearch with pointInCellShapes::tets): the cell is split into tets
     // (cell centre, the face's base point, a face edge) and a tet holds the
-    // point unless it is more than SMALL (1e-15) outside one of its planes.
+    // point unless it is more than SMALL outside one of its planes.
     // So a warped cell holds what its tets hold, and a point 3e-13 m past a
     // face is already in the next cell. A point on a face shared by two
     // cells goes to the lower cell index.
@@ -576,6 +576,8 @@ std::vector<label> findCells(const Host& host, const std::vector<Vec3>& points) 
     // faces).
     const MeshGeometry geo = computeGeometry(mesh);
     const label nCells = mesh.nCells;
+    // SMALL: 1e-15 in v1912/v2412, the machine epsilon in OpenFOAM 13/14.
+    const double small = io::foundationDialect() ? 2.220446049250313e-16 : 1e-15;
     const std::vector<std::vector<label>> cellFaces = utilities::quality::cellFaces(mesh);
     const std::vector<label> basePts = utilities::quality::faceBasePoints(mesh, geo);
     std::vector<Vec3> lo(static_cast<std::size_t>(nCells), Vec3{kBig, kBig, kBig});
@@ -599,7 +601,7 @@ std::vector<label> findCells(const Host& host, const std::vector<Vec3>& points) 
             const scalar e = scalar(1e-9) * std::max({h.x - l.x, h.y - l.y, h.z - l.z});
             if (x.x < l.x - e || x.y < l.y - e || x.z < l.z - e || x.x > h.x + e || x.y > h.y + e || x.z > h.z + e)
                 continue;
-            if (utilities::quality::pointInCellTets(mesh, geo, cellFaces, basePts, c, x)) {
+            if (utilities::quality::pointInCellTets(mesh, geo, cellFaces, basePts, c, x, small)) {
                 cells[k] = c;
                 break;
             }

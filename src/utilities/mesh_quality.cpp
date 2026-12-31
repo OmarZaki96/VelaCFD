@@ -551,13 +551,13 @@ bool pointInCell(const PolyMesh& m, const std::vector<std::vector<label>>& cells
 }
 
 bool pointInCellTets(const PolyMesh& m, const MeshGeometry& g, const std::vector<std::vector<label>>& cells,
-                     const std::vector<label>& basePts, label cell, const Vec3& p0) {
+                     const std::vector<label>& basePts, label cell, const Vec3& p0, double small) {
     const V pt = v3(p0);
     const V a = v3(g.cellCentres[static_cast<std::size_t>(cell)]);
     auto outside = [&](const V& base, const V& x, const V& y, const V& z) {
         V n = triAreaNormal(x, y, z);
         n = n / (std::sqrt(dot(n, n)) + 1e-300);
-        return dot(pt - base, n) > 1e-15;
+        return dot(pt - base, n) > small;
     };
     for (label f : cells[static_cast<std::size_t>(cell)]) {
         const label n = m.faceSize(f);

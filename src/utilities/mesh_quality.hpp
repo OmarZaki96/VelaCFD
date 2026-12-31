@@ -69,8 +69,10 @@ std::vector<label> faceBasePoints(const PolyMesh& mesh, const MeshGeometry& geo,
 double tetQualityOf(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d);
 
 // polyMesh::pointInCell(p, cell, CELL_TETS) (tetrahedron::inside, SMALL).
+// small: the tolerance on the unit normals (v2412 SMALL; OpenFOAM 13/14 use
+// the machine epsilon).
 bool pointInCellTets(const PolyMesh& mesh, const MeshGeometry& geo, const std::vector<std::vector<label>>& cells,
-                     const std::vector<label>& basePts, label cell, const Vec3& p);
+                     const std::vector<label>& basePts, label cell, const Vec3& p, double small = 1e-15);
 
 // polyMesh::pointInCell(p, cell, FACE_DIAG_TRIS).
 bool pointInCell(const PolyMesh& mesh, const std::vector<std::vector<label>>& cells, const std::vector<label>& basePts,
