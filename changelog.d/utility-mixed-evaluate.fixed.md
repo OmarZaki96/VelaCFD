@@ -1,0 +1,2 @@
+- Mesh utilities that write fields back (`renumberMesh`, `transformPoints`, `subsetMesh`, `setFields`, `createBaffles` and others) now evaluate a `mixed` condition without a refGradient again, as OpenFOAM does on reading (every version; the value was kept as read). With a refGradient and no deltaCoeffs the value is kept and a notice says so.
+- v2412: `atmBoundaryLayerInlet*` profiles are only evaluated by these utilities when the controlDict loads atmosphericModels; otherwise the conditions are written as read, as OpenFOAM does.

@@ -2235,13 +2235,20 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
     } else if (t == "variableHeightFlowRate" || t == "overset") {
         if (!has("value")) setValue(pi);
     } else if (t == "mixed") {
-        // With deltaCoeffs (the field as read on its own mesh): re-evaluated
-        // as on reading, whatever the file's value:
-        // f*refValue + (1 - f)*(internal + refGradient/deltaCoeffs).
-        if (deltaCoeffs || !has("value")) {
-            const auto ref = entryValues("refValue"), grad = entryValues("refGradient");
+        // Re-evaluated as on reading (mixedFvPatchField's dictionary
+        // constructor, every version), whatever the file's value:
+        // f*refValue + (1 - f)*(internal + refGradient/deltaCoeffs); the
+        // deltaCoeffs (the field as read on its own mesh) only matter with a
+        // refGradient.
+        const auto grad = entryValues("refGradient");
+        const bool anyGrad = std::any_of(grad.begin(), grad.end(), [](double g) { return g != 0; });
+        if (anyGrad && !deltaCoeffs && has("value"))
+            io::notices().approximated(where, "value",
+                                       "mixed with a refGradient: value kept as read (OpenFOAM evaluates it again "
+                                       "with the patch's deltaCoeffs)");
+        if (deltaCoeffs || !has("value") || !anyGrad) {
+            const auto ref = entryValues("refValue");
             const auto f = io::readPatchEntry(d, "valueFraction", 1, static_cast<std::size_t>(size));
-            const bool anyGrad = std::any_of(grad.begin(), grad.end(), [](double g) { return g != 0; });
             if (anyGrad && !deltaCoeffs) io::refuse(tool, where + ": mixed without a value and with a refGradient");
             std::vector<double> v(pi.size());
             for (std::size_t i = 0; i < v.size(); ++i) {
@@ -2895,6 +2902,25 @@ int foundationFileVersion(const std::string& path) {
 }
 }  // namespace
 
+namespace {
+// Whether the case's controlDict loads atmosphericModels (its patch types
+// are constructed; without it they are generic, kept as read). The case is
+// the first directory above the field file holding system/controlDict.
+bool atmosphericModelsLoaded(const std::string& fieldPath) {
+    std::filesystem::path d = std::filesystem::path(fieldPath).parent_path();
+    for (int i = 0; i < 5 && !d.empty(); ++i, d = d.parent_path()) {
+        if (!io::fileExists((d / "system" / "controlDict").string())) continue;
+        for (std::string l : controlDictLibNames(d, d.string())) {
+            if (l.rfind("lib", 0) == 0) l = l.substr(3);
+            if (l.size() > 3 && l.compare(l.size() - 3, 3, ".so") == 0) l.resize(l.size() - 3);
+            if (l == "atmosphericModels") return true;
+        }
+        return false;
+    }
+    return true;  // (no controlDict found: as before)
+}
+}  // namespace
+
 void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
                               const io::WriteOptions& wo, const std::string& path, const char* tool,
                               const char* onlyType, const std::vector<const std::vector<label>*>* fvFaces) {
@@ -3014,7 +3040,8 @@ void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& origi
         }
         if (!io::foundationDialect() && io::esiVersion() >= 2412 &&
             (pd.type == "atmBoundaryLayerInletVelocity" || pd.type == "atmBoundaryLayerInletK" ||
-             pd.type == "atmBoundaryLayerInletEpsilon" || pd.type == "atmBoundaryLayerInletOmega")) {
+             pd.type == "atmBoundaryLayerInletEpsilon" || pd.type == "atmBoundaryLayerInletOmega") &&
+            atmosphericModelsLoaded(path)) {
             // v2412 atmBoundaryLayer: with initABL (default on) the constructor
             // sets the value to the profile at the face centres (and initABL
             // off); otherwise the value must be in the file.
