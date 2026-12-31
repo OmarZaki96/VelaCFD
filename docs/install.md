@@ -236,6 +236,13 @@ uninterrupted one)
 - A cloud in a decomposed run whose cyclicAMI patches are split between
   processors silently loses the parcels that reach the AMI. Keep the AMI
   patches on one processor.
+- OpenFOAM 13 and 14 cases with an MRF zone and `meanVelocityForce`, split
+  across processors and then restarted, are off (2% in a hydrogen flame, up
+  to 72% of the pressure range in an incompressible channel). Serial runs,
+  and split runs that are not restarted, match.
+- A restarted OpenFOAM 13 or 14 case with `MRFnoSlip` walls and a WALE LES
+  model starts with a slightly wrong eddy viscosity next to those walls
+  (about 3e-5 relative).
 - Decomposed kOmegaSST runs with a `Gauss harmonic` diffusion scheme: k and
   nut can be up to 0.5% off next to the processor boundaries.
 - OpenFOAM v1912 to v2606 cases that give a time scheme for the
