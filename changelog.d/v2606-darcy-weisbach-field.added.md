@@ -1,0 +1,1 @@
+- v2606 liquid films (kinematicThinFilm, velocityFilmShell) take the `DarcyWeisbach` friction factor from a field when `DarcyWeisbachField` names one (an area field read from the start time and written at each output time), as v2606 does. VelaCFD stopped on such a case before. v2412 cases keep the single `DarcyWeisbach` value.
