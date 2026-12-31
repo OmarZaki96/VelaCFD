@@ -1947,8 +1947,8 @@ struct MeshIndex {
 MeshIndex classifyMesh(const PolyMesh& mesh, const Block& blk, double relTol, int prec) {
     std::cout << "Mesh\n  nPoints:" << mesh.nPoints() << "  nCells:" << mesh.nCells << "  nFaces:" << mesh.nFaces()
               << "\nPDRblock\n";
-    if (io::v2412Dialect()) {
-        // (v2412: the block's sizes too)
+    if (io::esiSince(2012)) {
+        // (ESI: the block's sizes too)
         const label nx = blk.size(0), ny = blk.size(1), nz = blk.size(2);
         std::cout << "  nPoints:" << (nx + 1) * (ny + 1) * (nz + 1) << "  nCells:" << nx * ny * nz
                   << "  nFaces:" << nx * ny * (nz + 1) + nx * (ny + 1) * nz + (nx + 1) * ny * nz
@@ -2766,7 +2766,8 @@ Params readParams(const io::Dictionary& d, const std::string& caseDir) {
     d.readIfPresent("noIntersectN", p.noIntersectN);
     d.readIfPresent("blockedFacesWallFn", p.blockedFacesWallFn);
     p.outerOrthog = d.found("outer_orthog");
-    p.v2412 = io::v2412Dialect();
+    // (PDRsetFields is ESI's from v2012: these forms from its first release)
+    p.v2412 = io::esiSince(2012);
     if (p.v2412) {
         p.groundName = "ground";
         if (const io::Dictionary* n = d.findDict("patchNames")) {

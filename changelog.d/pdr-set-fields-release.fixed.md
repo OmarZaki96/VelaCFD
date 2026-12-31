@@ -1,0 +1,1 @@
+- PDRsetFields uses ESI's forms (ground/outer patch names, U and nut, the block sizes in the log) in every ESI release from v2012, where OpenFOAM introduced them; v2012-v2406 cases got v1912's (seaGround, Ubet, mut), with every field different from OpenFOAM's.
