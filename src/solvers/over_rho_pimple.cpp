@@ -156,9 +156,10 @@ OverRhoPimpleSolver::OverRhoPimpleSolver(const std::string& caseDir, std::ostrea
         linalg::copy(dpdt_->boundary().span(), f.boundary().cspan());
     }
     if (turbulence_->type() != "Stokes") {
-        // The stencil exists before turbulence->validate().
+        // The stencil exists before turbulence->validate(), unbuilt in
+        // v2412 (see validateOnUnbuiltStencil).
         overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
-        turbulence_->validate();
+        detail::validateOnUnbuiltStencil(*ctx_, overset_, [&] { turbulence_->validate(); });
     }
 }
 

@@ -275,10 +275,10 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
         createTurbulence(nullptr, false);
         detail::refuseOversetTurbulence("overCompressibleInterDyMFoam", turbulence_->type());
         if (turbulence_->type() != "Stokes") {
-            // The stencil exists before turbulence->validate() (which
-            // interpolates nut in the interpolated cells).
+            // The stencil is computed here, but v2412's validate() runs
+            // on an unbuilt one (see validateOnUnbuiltStencil).
             overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
-            turbulence_->validate();
+            detail::validateOnUnbuiltStencil(*ctx_, overset_, [&] { turbulence_->validate(); });
         }
     } else {
         createTurbulence();

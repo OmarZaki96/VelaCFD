@@ -2128,6 +2128,15 @@ overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
   surface tension the results stay about 2e-7 from v2412's: the interface
   curvature magnifies round-off in alpha in nearly uniform cells (without
   surface tension they agree to 1e-9).
+- Restarts (transient v2412 overset solvers): the stencil is loaded at
+  start-up without being updated, so the turbulence model's start-up
+  evaluation interpolates nothing, and former acceptors start from the
+  model's own nut (Cmu k^2/epsilon with kEpsilon), not the interpolated nut
+  that was written. `overInterDyMFoam`, `overInterPhaseChangeDyMFoam` and
+  `interPhaseChangeDyMFoam` (v2412) do no start-up flux correction, so moving
+  walls keep the velocities read from the start time; the first step's body
+  forces (sixDoF and rigid-body motion) see them. v1912 cases keep v1912's
+  start-up rules.
 - Open: when cells change type (a new acceptor, or a hole that opens), the
   first step after it can differ by about 1e-8 (simpleRotor, rotatingSquare).
 - Gate: `tests/solvers/overset_v2412_validation.sh` compares against stored

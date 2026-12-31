@@ -3,6 +3,7 @@
 #pragma once
 // Pieces shared by the overset solvers (src/solvers/overset_pimple.cpp,
 // src/solvers/over_buoyant.cpp, src/solvers/over_rho_pimple.cpp).
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
@@ -35,5 +36,20 @@ bool oversetOldLevelInterpolated(const std::string& name);
 // which removes the normal component. Non-assignable, empty and coupled
 // patches are left as they are.
 void assignHbyAThroughU(const fv::volVectorField& U, fv::volVectorField& HbyA);
+// The start-up turbulence->validate() of a transient v2412 overset solver.
+// v2412's oversetFvMeshBase loads the stencil without computing it (the
+// cell types read, no donors) and createDynamicFvMesh does not update the
+// mesh, so validate()'s nut.correctBoundaryConditions() interpolates
+// nothing: the interpolated cells keep the model's own nut (Cmu k^2/epsilon)
+// until the first mesh update, not the interpolated nut a restart reads.
+// Steady overset solvers (createUpdatedDynamicFvMesh) and v1912 interpolate.
+// Control: VELA_V2412_VALIDATE_INTERPOLATES=1.
+template <class Validate>
+void validateOnUnbuiltStencil(fv::FvContext& ctx, const std::shared_ptr<fv::Overset>& ov, Validate&& validate) {
+    const bool skip = io::v2412Dialect() && ov && std::getenv("VELA_V2412_VALIDATE_INTERPOLATES") == nullptr;
+    if (skip) ctx.setOverset(nullptr);
+    validate();
+    if (skip) ctx.setOverset(ov);
+}
 
 }  // namespace vela::solvers::detail

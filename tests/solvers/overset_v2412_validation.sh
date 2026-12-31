@@ -22,7 +22,8 @@
 #   twoRotorsInter   overInterDyMFoam twoSimpleRotors (laminar), 5 steps
 #   twoRotorsCavit   overInterPhaseChangeDyMFoam: the same mesh with water
 #                    and vapour (SchnerrSauer), kEpsilon, rotors at 2000
-#                    rad/s, 10 steps of 1e-5 s
+#                    rad/s, 10 steps of 1e-5 s (twoRotorsCavitRestart:
+#                    5 steps, then 5 restarted from them)
 #   twoRotorsRho     overRhoPimpleDyMFoam twoSimpleRotors, 5 steps
 #   twoRotorsComp    overCompressibleInterDyMFoam: the twoSimpleRotors mesh
 #                    with the v2412 tutorial's water and air thermo (as in
@@ -883,6 +884,38 @@ run "$C" overInterPhaseChangeDyMFoam
 # sign of that round-off decides the MULES outflow test on the wall faces,
 # so the two codes stay ~1e-7 apart here (not growing over the 10 steps).
 CASE_TOL=1e-6 check "$C" 0.0001 alpha.water U p_rgh p k epsilon
+
+# The same restarted after 5 steps. v2412's transient overset solvers load
+# the stencil without updating it at start-up, so the turbulence model's
+# validation evaluates nut with no donors: former acceptors keep Cmu k^2/eps,
+# not the interpolated nut that was written. Must-fail control: Vela
+# interpolating there (VELA_V2412_VALIDATE_INTERPOLATES=1).
+C="$WORK/twoRotorsCavitRestart"
+echo "== twoRotorsCavitRestart"
+rm -rf "$C"
+cp -r "$WORK/twoRotorsCavit" "$C"
+find "$C" -maxdepth 1 -name "0.0*" -exec rm -rf {} +
+sed -i 's/^endTime .*/endTime 5e-05;/; s/^writeInterval .*/writeInterval 5;/' "$C/system/controlDict"
+run "$C" overInterPhaseChangeDyMFoam
+sed -i 's/^startFrom .*/startFrom latestTime;/; s/^endTime .*/endTime 0.0001;/' "$C/system/controlDict"
+if [ "${MAKE_REFERENCE:-0}" != 1 ]; then
+    rm -rf "$WORK/twoRotorsCavitRestartInterp"
+    cp -r "$C" "$WORK/twoRotorsCavitRestartInterp"
+fi
+run "$C" overInterPhaseChangeDyMFoam
+CASE_TOL=1e-6 check "$C" 0.0001 alpha.water U p_rgh p k epsilon nut
+if [ "${MAKE_REFERENCE:-0}" != 1 ]; then
+    D="$WORK/twoRotorsCavitRestartInterp"
+    (cd "$D" && VELA_V2412_VALIDATE_INTERPOLATES=1 "$BUILD/vela" -strict > log.vela 2>&1) ||
+        { echo "vela failed in $D"; tail -20 "$D/log.vela"; exit 1; }
+    if python3 "$COMPARE" "$D/0.0001" "$WORK/ref/twoRotorsCavitRestart/0.0001" 1e-6 U k nut > "$D/compare.txt"; then
+        echo "  must-fail control (nut interpolated at start-up): PASSED, so the gate cannot see it"
+        cat "$D/compare.txt"
+        FAILED=1
+    else
+        echo "  must-fail control (nut interpolated at start-up): detected (as required)"
+    fi
+fi
 
 # ---- overCompressibleInterDyMFoam (v2412's compressibleTwoSimpleRotors set-up
 # on the overInterDyMFoam tutorial's mesh, which it shares)

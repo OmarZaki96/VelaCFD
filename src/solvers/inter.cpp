@@ -211,7 +211,7 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
             // The stencil exists before turbulence->validate() (which
             // interpolates nut in the interpolated cells).
             overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
-            turbulence_->validate();
+            detail::validateOnUnbuiltStencil(*ctx_, overset_, [&] { turbulence_->validate(); });
         }
     } else if (foundationVoF_ && turbulenceProps_->simulationType == "twoPhaseTransport") {
         // A model per phase; the mixture model is a placeholder (laminar).
@@ -321,7 +321,13 @@ void InterSolver::setupCorrectPhiAndMotion(bool initialCorrectPhi) {
         // createUfIfPresent.H after initCorrectPhi.H; with correctPhi the
         // stored rAU (1 until the first pressure corrector).
         setupMeshMotion();
-        restartMovingWalls();
+        // The walls are evaluated only by a start-up CorrectPhi
+        // (interFoam's initCorrectPhi.H). v2412 overInterDyMFoam,
+        // interPhaseChangeDyMFoam and overInterPhaseChangeDyMFoam have none:
+        // a restart keeps the wall velocities read, which the first step's
+        // body forces see (control: VELA_RESTART_WALLS_ALWAYS=1). v1912
+        // keeps the start-up evaluation.
+        if (initialCorrectPhi || !io::v2412Dialect() || std::getenv("VELA_RESTART_WALLS_ALWAYS")) restartMovingWalls();
         if (lts_) io::refuse("dynamicMesh", "local time stepping on a moving mesh is not supported yet");
         for (const char* term : {"ddt(alpha)", "ddt(rho,U)", "ddt(U)"}) {
             const fv::DdtScheme::Kind k = schemes_.ddt(term).kind;

@@ -50,7 +50,7 @@ name = "newerFormats"
 title = "Newer OpenFOAM case formats (v2412, Foundation)"
 shard = "heat-a"
 script = "tests/io/newer_openfoam_validation.sh"
-estimate = 420
+estimate = 450
 
 [[gate]]
 name = "foundationMultiRun"
@@ -669,7 +669,7 @@ name = "meshConversion"
 title = "Mesh converter and field pre-processing (boxTurb, applyBoundaryLayer, engineSwirl, wallFunctionTable, foamUpgradeCyclics, setExprFields, setExprBoundaryFields, mapFieldsPar, PDRsetFields) validation against OpenFOAM (gmsh, Fluent 2-D/3-D, I-DEAS, Netgen, TetGen, Adventure, PLOT3D, GAMBIT, CFX-4, STAR-CD, VTK, AVL/FIRE, ANSYS, KIVA, dat, foamMeshToFluent, foamToFireMesh, foamToStarMesh, writeMeshObj)"
 shard = "utilities"
 script = "tests/utilities/mesh_conversion_validation.sh"
-estimate = 420
+estimate = 450
 
 [[gate]]
 name = "thermoUtilities"
@@ -2850,7 +2850,7 @@ name = "oversetV2412"
 title = "OpenFOAM v2412 overset solvers (overLaplacian, overPimple incl. linearUpwind and cellLimited leastSquares, overInter, overInterPhaseChange, overCompressibleInter, overRho, overBuoyant) against stored v2412 results"
 shard = "multiphase-b"
 script = "tests/solvers/overset_v2412_validation.sh"
-estimate = 435
+estimate = 450
 
 [[gate]]
 name = "sphereDropV2412"
@@ -2983,7 +2983,7 @@ name = "interIso"
 title = "Geometric VOF (interIsoFoam)"
 shard = "multiphase-b"
 script = "tests/multiphase/inter_iso_openfoam_validation.sh"
-estimate = 420
+estimate = 450
 
 [[gate]]
 name = "compressibleInterIso"
@@ -3158,7 +3158,7 @@ name = "vofFunctionObjects"
 title = "Function objects on rhoPhi and interFoam forces in the VOF solvers validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/multiphase/vof_function_objects_openfoam_validation.sh"
-estimate = 420
+estimate = 450
 
 [[gate]]
 name = "porosityForces"
@@ -3207,7 +3207,7 @@ name = "propellerAMI"
 title = "cyclicAMI on a snapped mesh (pimpleFoam/RAS/propeller: AMIWeights, rotating steps) against OpenFOAM"
 shard = "compressible-2"
 script = "tests/solvers/propeller_ami_validation.sh"
-estimate = 420
+estimate = 450
 
 [[gate]]
 name = "internalValueBC"
