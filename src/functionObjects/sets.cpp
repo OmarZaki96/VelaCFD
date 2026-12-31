@@ -765,14 +765,35 @@ void Sets::buildSets() {
             if (set.type == "uniform") {
                 // A point on a face takes the cell the line enters there (as
                 // OpenFOAM v1912's line sets): locate it a little further on.
+                // Only a point that lies on the face (within the location
+                // tolerance) does: a point 5e-11 m inside a cell next to a
+                // face stays in that cell, as OpenFOAM's tracking keeps it
+                // (damBreak), although the step crosses the face.
                 const scalar eps = std::max(scalar(1e-9), 100 * std::numeric_limits<scalar>::epsilon());
                 const Vec3 nudge = eps * (d.get<Vec3>("end") - set.start);
-                std::vector<Vec3> ahead(pts);
+                std::vector<Vec3> ahead(pts), behind(pts);
                 for (Vec3& x : ahead) x = x + nudge;
+                for (Vec3& x : behind) x = x - nudge;
                 cells = findCells(host, ahead);
                 const std::vector<label> at = findCells(host, pts);
+                const std::vector<label> before = findCells(host, behind);
                 for (std::size_t k = 0; k < pts.size(); ++k) {
-                    if (cells[k] == -2) cells[k] = at[k];
+                    if (cells[k] == -2) {
+                        cells[k] = at[k];
+                        continue;
+                    }
+                    const label a = cells[k], b = before[k];
+                    if (a < 0 || b < 0 || a == b) continue;
+                    // The face between the cell behind and the cell ahead.
+                    for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+                        const label o = mesh.owner[static_cast<std::size_t>(f)];
+                        const label n = mesh.neighbour[static_cast<std::size_t>(f)];
+                        if (!((o == a && n == b) || (o == b && n == a))) continue;
+                        const Vec3 Sf = geo.faceAreas[static_cast<std::size_t>(f)];
+                        const scalar dist = dot(pts[k] - geo.faceCentres[static_cast<std::size_t>(f)], Sf);
+                        if (std::abs(dist) > scalar(1e-12) * mag(Sf)) cells[k] = dist > 0 ? n : o;
+                        break;
+                    }
                 }
             } else {
                 cells = findCells(host, pts);
@@ -2037,9 +2058,9 @@ void Surfaces::build() {
                 continue;
             }
             const io::Dictionary& pn = typed || d.findDict("pointAndNormalDict") ? d.subDict("pointAndNormalDict") : d;
-            Vec3 normal = pn.get<Vec3>("normal");
+            Vec3 normal = planeNormal(pn);
             normal = normal / mag(normal);
-            Vec3 point = pn.get<Vec3>("point");
+            Vec3 point = planePoint(pn);
             if (io::esiSince(2206)) {  // (sampledCuttingPlane::definePlane, since v2206)
                 // v2412 sampledCuttingPlane::definePlane: the plane is given
                 // in a cartesian `coordinateSystem` (or `transform`).

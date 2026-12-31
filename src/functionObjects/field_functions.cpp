@@ -1500,9 +1500,9 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         if (method == "topo" || method == "default") {
             const io::Dictionary& pn =
                 sd.found("planeType") || sd.findDict("pointAndNormalDict") ? sd.subDict("pointAndNormalDict") : sd;
-            Vec3 n = pn.get<Vec3>("normal");
+            Vec3 n = planeNormal(pn);
             n = n / mag(n);
-            const TopoIsoSurface t = topoCuttingPlane(host.polyMesh(), cutGeometry(host), sd, pn.get<Vec3>("point"), n);
+            const TopoIsoSurface t = topoCuttingPlane(host.polyMesh(), cutGeometry(host), sd, planePoint(pn), n);
             for (std::size_t k = 0; k + 1 < t.offsets.size(); ++k) {
                 std::vector<Vec3> fp;
                 for (label q = t.offsets[k]; q < t.offsets[k + 1]; ++q)
@@ -1530,10 +1530,10 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         }
         const io::Dictionary& pn =
             sd.found("planeType") || sd.findDict("pointAndNormalDict") ? sd.subDict("pointAndNormalDict") : sd;
-        Vec3 n = pn.get<Vec3>("normal");
+        Vec3 n = planeNormal(pn);
         n = n / mag(n);
         const PolyMesh& pm = host.polyMesh();
-        const TetCut cut = tetCut(pm, cutGeometry(host), pn.get<Vec3>("point"), n, regularise,
+        const TetCut cut = tetCut(pm, cutGeometry(host), planePoint(pn), n, regularise,
                                   sd.getOrDefault<double>("mergeTol", 1e-6));
         for (std::size_t t = 0; t < cut.triangles.size(); ++t) {
             const auto& tri = cut.triangles[t];

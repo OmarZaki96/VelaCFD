@@ -527,6 +527,14 @@ private:
 // it, -2 if no processor does (outside the mesh). See field_functions.cpp.
 std::vector<label> findCells(const Host& host, const std::vector<Vec3>& points);
 
+// A plane's point and normal from a pointAndNormal dictionary. Every
+// OpenFOAM version also reads the older names basePoint and normalVector.
+inline Vec3 planeEntry(const io::Dictionary& pn, const char* key, const char* old) {
+    return !pn.found(key) && pn.found(old) ? pn.get<Vec3>(old) : pn.get<Vec3>(key);
+}
+inline Vec3 planePoint(const io::Dictionary& pn) { return planeEntry(pn, "point", "basePoint"); }
+inline Vec3 planeNormal(const io::Dictionary& pn) { return planeEntry(pn, "normal", "normalVector"); }
+
 // A faceZone's faces in FvMesh numbering (empty faces and the higher-ranked
 // side of processor faces left out) and their flipMap signs (-1 flipped).
 struct ZoneFaces {
