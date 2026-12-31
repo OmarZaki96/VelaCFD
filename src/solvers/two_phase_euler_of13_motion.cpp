@@ -32,8 +32,8 @@ bool movingWallType(const fv::PatchField<Vec3>& pf) {
 }  // namespace
 
 // What the moving-mesh steps have been validated with (mixerVessel2D:
-// isothermal phases, laminar or with phase turbulence models, solid-body
-// motion, non-conformal couples).
+// isothermal or thermal phases, laminar or with phase turbulence models,
+// solid-body motion, non-conformal couples).
 bool TwoPhaseEulerSolver::of13MovingSupported(std::string& why) const {
     auto no = [&why](const std::string& w) {
         why = "a moving mesh with " + w;
@@ -50,7 +50,6 @@ bool TwoPhaseEulerSolver::of13MovingSupported(std::string& why) const {
     }
     for (const Phase& ph : phases_) {
         if (ph.stationary) return no("stationary phases");
-        if (!ph.isothermalPhase) return no("phase energy equations");
         if (ph.iate || ph.velocityGroup) return no("IATE or velocity-group diameters");
     }
     for (const MPair& pr : mpairs_)

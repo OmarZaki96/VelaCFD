@@ -31,7 +31,8 @@
 # 3 steps of 0.1 ms with every solver to 1e-14; VelaCFD matches to 3e-14.
 # Must-fail controls: the rotor turning 1% faster; correctPhi off.
 # Also with kOmegaSST in the water (stored in ref-kOmegaSST, TURB=kOmegaSST
-# MAKE_REFERENCE=1): the phase's wall distance follows the moved mesh.
+# MAKE_REFERENCE=1): the phase's wall distance follows the moved mesh; and
+# with thermal phases (ref-heat, HEAT=1 MAKE_REFERENCE=1).
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored mesh and
 # reference from $FOAM_TUTORIALS.
 # Usage: tests/multiphase/of13_euler_moving_mesh_validation.sh <build-dir> [work-dir]
@@ -54,6 +55,8 @@ STORED="alpha.air U.air U.water p_rgh p"
 MESH="boundary cellZones faceZones faces neighbour owner points"
 # TURB=kOmegaSST: water turbulent (the reference in ref-kOmegaSST).
 TURB=${TURB:-laminar}
+# HEAT=1: thermal phases (air at 350 K, RanzMarshall; the reference in ref-heat).
+HEAT=${HEAT:-0}
 TURBFIELDS="k.water omega.water nut.water"
 [ "${MAKE_REFERENCE:-}" = 1 ] || [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
@@ -70,7 +73,8 @@ constraints() {
 }
 
 dicts() {  # dir omega correctPhi
-    local c=$1 ph
+    local c=$1 ph ESOLVER="solver smoothSolver; smoother symGaussSeidel; tolerance 1e-8; relTol 0; minIter 1; maxIter 10"
+    [ "$HEAT" = 1 ] && ESOLVER="solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; minIter 1; maxIter 1000"
     mkdir -p "$c/system" "$c/constant" "$c/0"
     { header dictionary controlDict
       cat <<EOF
@@ -116,7 +120,7 @@ solvers
     "U.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; }
     "(k|omega).*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; minIter 1; }
     // Unread by OpenFOAM with isothermal phases (the tutorial keeps it).
-    "(h|e).*" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-8; relTol 0; minIter 1; maxIter 10; }
+    "(h|e).*" { $ESOLVER; }
 }
 PIMPLE
 {
@@ -191,6 +195,15 @@ EOF
     for ph in air water; do
         { header dictionary "momentumTransport.$ph"; echo "simulationType laminar;"; } > "$c/constant/momentumTransport.$ph"
     done
+    if [ "$HEAT" = 1 ]; then
+        sed -i 's/pureIsothermalPhaseModel/purePhaseModel/' "$c/constant/phaseProperties"
+        { header dictionary heatTransfer
+          echo "blending { type linear; minPartlyContinuousAlpha.air 0; minFullyContinuousAlpha.air 1;"
+          echo "    minPartlyContinuousAlpha.water 0; minFullyContinuousAlpha.water 1; }"
+          echo "air_dispersedIn_water { type RanzMarshall; residualAlpha 1e-4; }"
+          echo "water_dispersedIn_air { type RanzMarshall; residualAlpha 1e-4; }"
+        } > "$c/constant/heatTransfer"
+    fi
     if [ "$TURB" = kOmegaSST ]; then
         { header dictionary momentumTransport.water
           echo "simulationType RAS; RAS { model kOmegaSST; turbulence on; printCoeffs off; }"
@@ -262,8 +275,10 @@ print("nonuniform List<scalar> 3072 (" + " ".join("%.6g" % (0.1 + 0.02*math.sin(
           echo "stator { type noSlip; }"
           echo "nonCouple { type movingWallSlipVelocity; value uniform (0 0 0); } }"
         } > "$c/0/U.$ph"
+        local T0=300
+        [ "$HEAT" = 1 ] && [ "$ph" = air ] && T0=350
         { header volScalarField "T.$ph"
-          echo "dimensions [0 0 0 1 0 0 0]; internalField uniform 300; boundaryField {"; constraints
+          echo "dimensions [0 0 0 1 0 0 0]; internalField uniform $T0; boundaryField {"; constraints
           echo "wall { type zeroGradient; } nonCouple { type zeroGradient; } }"
         } > "$c/0/T.$ph"
     done
@@ -279,15 +294,17 @@ print("nonuniform List<scalar> 3072 (" + " ".join("%.6g" % (0.1 + 0.02*math.sin(
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     T=${FOAM_TUTORIALS:?source OpenFOAM 13 first}
-    if [ "$TURB" != laminar ]; then  # the stored mesh kept
-        c=$WORK/ref-$TURB
+    if [ "$TURB" != laminar ] || [ "$HEAT" = 1 ]; then  # the stored mesh kept
+        VAR=$TURB; [ "$HEAT" = 1 ] && VAR=heat
+        c=$WORK/ref-$VAR
         rm -rf "$c"; mkdir -p "$c/constant/polyMesh"
         dicts "$c" "$OMEGA" yes
         for f in $MESH; do gunzip -c "$DATA/mesh/$f.gz" > "$c/constant/polyMesh/$f"; done
         (cd "$c" && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for the run"; exit 1; }
-        rm -rf "${DATA:?}/ref-$TURB"; mkdir -p "$DATA/ref-$TURB"
-        for f in $STORED $TURBFIELDS; do gzip -9 -n -c "$c/$END/$f" > "$DATA/ref-$TURB/$f.gz"; done
-        echo "reference written to $DATA/ref-$TURB"
+        EXTRA=$TURBFIELDS; [ "$HEAT" = 1 ] && EXTRA="T.air T.water"
+        rm -rf "${DATA:?}/ref-$VAR"; mkdir -p "$DATA/ref-$VAR"
+        for f in $STORED $EXTRA; do gzip -9 -n -c "$c/$END/$f" > "$DATA/ref-$VAR/$f.gz"; done
+        echo "reference written to $DATA/ref-$VAR"
         exit 0
     fi
     m=$WORK/mesh
@@ -397,6 +414,31 @@ if python3 "$FIELDS" "$c/$END" "$rt" "$TOL" $COMPARED $TURBFIELDS > "$c/compare.
     cat "$c/compare.log"; echo "FAIL must-fail control (static wall distance) passed"; fail=1
 else
     echo "PASS must-fail control (static wall distance)"
+fi
+
+# Thermal phases (air at 350 K in water at 300 K, RanzMarshall, internal
+# energy): the energy equation's old parts in the old volumes and the
+# pressure work's div of the absolute phase flux. Must-fail control: V for
+# V0 and the relative flux (VELA_EULER_ENERGY_STATIC_FORMS=1).
+TURB=laminar HEAT=1
+rh=$WORK/reference-heat
+rm -rf "$rh"; mkdir -p "$rh"
+for f in $STORED T.air T.water; do gunzip -c "$DATA/ref-heat/$f.gz" > "$rh/$f"; done
+c=$WORK/case-heat
+setUp "$c" "$OMEGA" yes
+runVela "$c"
+if python3 "$FIELDS" "$c/$END" "$rh" "$TOL" $COMPARED T.air T.water; then
+    echo "PASS mixer with thermal phases"
+else
+    echo "FAIL mixer with thermal phases"; fail=1
+fi
+c=$WORK/control-heat-static-forms
+setUp "$c" "$OMEGA" yes
+(cd "$c" && VELA_EULER_ENERGY_STATIC_FORMS=1 "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for $c"; exit 1; }
+if python3 "$FIELDS" "$c/$END" "$rh" "$TOL" $COMPARED T.air T.water > "$c/compare.log" 2>&1; then
+    cat "$c/compare.log"; echo "FAIL must-fail control (energy without the mesh motion) passed"; fail=1
+else
+    echo "PASS must-fail control (energy without the mesh motion)"
 fi
 
 [ "$fail" = 0 ] && echo "of13EulerMovingMesh: all cases passed"
