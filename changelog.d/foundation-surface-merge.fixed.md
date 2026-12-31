@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 cases on several processors: `surfaces` with `interpolate yes` in `raw` format now merge the points that the processors share, as OpenFOAM 13/14 do (PatchTools::gatherAndMerge). Vela wrote each processor's points in turn, so the points on processor boundaries were repeated (hotRoom cut plane: 365 rows where OpenFOAM writes 300).

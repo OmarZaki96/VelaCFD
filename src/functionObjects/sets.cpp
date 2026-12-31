@@ -3544,6 +3544,55 @@ std::vector<label> mergeSurfacePoints13(double mergeDim, std::vector<Vec3>& poin
 // within its band; every group keeps its lowest original point and the
 // points stay in their original order. Returns old to new (empty when
 // nothing merges).
+// OpenFOAM 13/14 PatchTools::gatherAndMerge: mergePoints over ALL the
+// gathered points (origin zero, stable sort by magSqr, the new points
+// numbered in that order). Returns old -> new, or nothing when no point
+// merged (OpenFOAM then keeps the gathered points as they are).
+std::vector<label> mergeSurfacePoints13(double mergeDim, std::vector<Vec3>& points) {
+    const std::size_t n = points.size();
+    if (n == 0) return {};
+    std::vector<double> d2(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const double x = static_cast<double>(points[i].x), y = static_cast<double>(points[i].y),
+                     z = static_cast<double>(points[i].z);
+        d2[i] = x * x + y * y + z * z;
+    }
+    std::vector<std::size_t> order(n);
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return d2[a] < d2[b]; });
+    std::vector<double> tol(n);
+    for (std::size_t k = 0; k < n; ++k) {
+        const Vec3& q = points[order[k]];
+        tol[k] = 2 * mergeDim *
+                 (std::abs(static_cast<double>(q.x)) + std::abs(static_cast<double>(q.y)) +
+                  std::abs(static_cast<double>(q.z)));
+    }
+    const double tolSqr = mergeDim * mergeDim;
+    std::vector<label> map(n, -1);
+    label nNew = 0;
+    map[order[0]] = nNew++;
+    for (std::size_t k = 1; k < n; ++k) {
+        const std::size_t i = order[k];
+        label eq = -1;
+        for (std::size_t j = k; j-- > 0 && std::abs(d2[order[j]] - d2[i]) <= tol[k];) {
+            const Vec3 &a = points[i], &b = points[order[j]];
+            const double dx = static_cast<double>(a.x) - static_cast<double>(b.x),
+                         dy = static_cast<double>(a.y) - static_cast<double>(b.y),
+                         dz = static_cast<double>(a.z) - static_cast<double>(b.z);
+            if (dx * dx + dy * dy + dz * dz <= tolSqr) {
+                eq = static_cast<label>(order[j]);
+                break;
+            }
+        }
+        map[i] = eq != -1 ? map[static_cast<std::size_t>(eq)] : nNew++;
+    }
+    if (static_cast<std::size_t>(nNew) == n) return {};
+    std::vector<Vec3> merged(static_cast<std::size_t>(nNew));
+    for (std::size_t i = 0; i < n; ++i) merged[static_cast<std::size_t>(map[i])] = points[i];
+    points = std::move(merged);
+    return map;
+}
+
 std::vector<label> mergeSurfacePoints2412(double mergeDim, std::vector<Vec3>& points, std::vector<label>& conn,
                                           const std::vector<label>& selection) {
     const std::size_t n = points.size(), ns = selection.size();
@@ -4384,7 +4433,10 @@ void Surfaces::write() {
     std::vector<std::vector<label>> merge24(surfaces_.size());
     std::vector<std::vector<Vec3>> merge24Points(surfaces_.size());
     const bool esiMerge = parallel::nRanks() > 1 && io::esiVersion() >= 2412 && !io::foundationDialect();
-    if (esiMerge) {
+    // OpenFOAM 13/14 merge every gathered point of a decomposed run's
+    // surface (mergeTol 1e-10 of the mesh bounds); raw files list the points.
+    const bool foundationMerge = parallel::nRanks() > 1 && io::foundationDialect();
+    if (esiMerge || foundationMerge) {
         // sampledSurfaces: mergeDim = 1e-10 of the mesh bounds' diagonal.
         double span2 = 0;
         {
@@ -4419,7 +4471,11 @@ void Surfaces::write() {
             for (std::size_t k = 0; k + 2 < xyz.size(); k += 3)
                 pts.push_back(Vec3(static_cast<scalar>(xyz[k]), static_cast<scalar>(xyz[k + 1]),
                                    static_cast<scalar>(xyz[k + 2])));
-            merge24[i] = mergeSurfacePoints2412(1e-10 * std::sqrt(span2), pts, conn, sel);
+            if (foundationMerge) {
+                if (s.fmt.kind == Format::Raw && s.interpolate) merge24[i] = mergeSurfacePoints13(1e-10 * std::sqrt(span2), pts);
+            } else {
+                merge24[i] = mergeSurfacePoints2412(1e-10 * std::sqrt(span2), pts, conn, sel);
+            }
             merge24Points[i] = std::move(pts);
         }
     }

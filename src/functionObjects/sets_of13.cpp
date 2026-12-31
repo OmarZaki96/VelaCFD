@@ -1721,7 +1721,6 @@ SetsOF13::SetsOF13(Host& host, std::string name, const io::Dictionary& dict)
         s.start = d.get<Vec3>("start");
         s.end = d.get<Vec3>("end");
         if (s.type == "lineUniform") s.nPoints = d.get<label>("nPoints");
-        if (s.type == "lineUniform" && parallel::nRanks() > 1) refuse("lineUniform sets in decomposed runs");
         if (s.type == "lineCellFace" && d.getOrDefault<bool>("storeBothProcFaces", false))
             refuse("storeBothProcFaces (decomposed runs only)");
         sets_.push_back(std::move(s));
