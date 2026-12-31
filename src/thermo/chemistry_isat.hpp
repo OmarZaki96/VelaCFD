@@ -43,6 +43,9 @@ struct Settings {
     // The mass fractions, the first dimensions: the error of the linear
     // approximation is taken over them, and they are not retrieved negative.
     int errorDims = 0;
+    // A dimension a retrieve takes from the record as stored, without the
+    // linear correction (-1: none).
+    int heldDim = -1;
     long maxLeafs = 5000;
     long maxLifeTime = 100;  // time steps a record may live
     int maxGrowth = 10;
@@ -69,6 +72,7 @@ public:
     void update();
 
     long nLeafs() const { return static_cast<long>(liveLeafs_); }
+    void holdDim(int i) { s_.heldDim = i; }
     int depth() const;
 
 private:

@@ -9,6 +9,13 @@
 #     it);
 #   of13Coefficient: the alias externalWallHeatFluxTemperature, mode
 #     coefficient with thicknessLayers/kappaLayers (OpenFOAM 13 reads them);
+#   of13Mixed / of14Mixed: h and Ta together with q (13) or Q (14); OpenFOAM
+#     adds Q/area and q to the flux and keeps h, VelaCFD 0.11 took the q or
+#     Q mode alone and dropped h (T 10-20% off in longer runs);
+#   of13MixedRestart / of14MixedRestart: the same walls restarted at 3e-5 s
+#     from OpenFOAM's written fields, against OpenFOAM's own restart.
+#     OpenFOAM 13/14 write q (and OpenFOAM 13's h) as Function1
+#     dictionaries {type uniform; value ...;}; VelaCFD 0.11 stopped on them;
 #   of14Layers: OpenFOAM 14's h {type externalWallLayersHeatTransferCoefficient;
 #     h; thicknessLayers; kappaLayers}, plus bare layers that OpenFOAM 14
 #     ignores.
@@ -37,7 +44,8 @@ DATA="$HERE/data/foundationExternalWall"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_EXTWALL_TOL:-1e-9}
 END=5e-05
-CASES=${VELA_EXTWALL_CASES:-"of13Flux of13Coefficient of14Layers"}
+CASES=${VELA_EXTWALL_CASES:-"of13Flux of13Coefficient of14Layers of13Mixed of14Mixed of13MixedRestart of14MixedRestart"}
+MID=3e-05
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 release() { case "$1" in of14*) echo 14 ;; *) echo 13 ;; esac; }
@@ -54,9 +62,22 @@ open(p, 'w').write(s)
 PY
 }
 
+restartOf() { case "$1" in *Restart) echo "${1%Restart}" ;; esac; }
+
 setUp() {  # dir case control(0|1)
     local c=$1
     rm -rf "$c"; cp -r "$DATA/case" "$c"
+    if [ -n "$(restartOf "$2")" ]; then
+        setUp "$c" "$(restartOf "$2")" "$3"
+        # Restart from OpenFOAM's written fields at $MID.
+        sed -i 's/^startFrom .*/startFrom latestTime;/; s/^writeInterval .*/writeInterval 1;/' "$c/system/controlDict"
+        if [ -d "$DATA/$2/mid" ]; then
+            mkdir -p "$c/$MID"
+            for f in "$DATA/$2"/mid/*.gz; do gunzip -c "$f" > "$c/$MID/$(basename "$f" .gz)"; done
+            cp -r "$DATA/$2/mid/uniform" "$c/$MID/"
+        fi
+        return 0
+    fi
     if [ "$(release "$2")" = 14 ]; then
         sed -i 's/Version:  13/Version:  14/' "$c"/system/* "$c"/constant/* "$c"/0/*
     fi
@@ -64,6 +85,8 @@ setUp() {  # dir case control(0|1)
         of13Flux) setWalls "$c/0/T" 'type externalTemperature; q uniform 5e4; value uniform 300;' ;;
         of13Coefficient)
             setWalls "$c/0/T" 'type externalWallHeatFluxTemperature; mode coefficient; h uniform 50; Ta constant 400; thicknessLayers (0.01); kappaLayers (2); value uniform 300;' ;;
+        of13Mixed) setWalls "$c/0/T" 'type externalTemperature; h uniform 50; Ta constant 400; q uniform 5e4; value uniform 300;' ;;
+        of14Mixed) setWalls "$c/0/T" 'type externalTemperature; h uniform 50; Ta constant 400; Q 20; value uniform 300;' ;;
         of14Layers)
             setWalls "$c/0/T" 'type externalTemperature; h { type externalWallLayersHeatTransferCoefficient; h 50; thicknessLayers (0.01); kappaLayers (2); } Ta constant 400; thicknessLayers (0.05); kappaLayers (0.1); value uniform 300;' ;;
     esac
@@ -83,7 +106,18 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for k in $CASES; do
         [ "$(release "$k")" = "${have%%.*}" ] || continue
         setUp "$WORK/ref-$k" "$k" 0
-        (cd "$WORK/ref-$k" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+        if [ -n "$(restartOf "$k")" ]; then
+            # OpenFOAM's first leg to $MID, then its own restart.
+            rm -rf "${WORK:?}/ref-$k/$MID"
+            sed -i "s/^endTime .*/endTime $MID;/; s/^startFrom .*/startFrom startTime;/" "$WORK/ref-$k/system/controlDict"
+            (cd "$WORK/ref-$k" && blockMesh > log.blockMesh 2>&1 && foamRun > log.first 2>&1) ||
+                { echo "OpenFOAM failed ($k first leg)"; exit 1; }
+            mkdir -p "$DATA/$k/mid"
+            for f in "$WORK/ref-$k/$MID"/*; do [ -f "$f" ] && gzip -9 -n -c "$f" > "$DATA/$k/mid/$(basename "$f").gz"; done
+            rm -rf "${DATA:?}/$k/mid/uniform"; cp -r "$WORK/ref-$k/$MID/uniform" "$DATA/$k/mid/"
+            sed -i "s/^endTime .*/endTime $END;/; s/^startFrom .*/startFrom latestTime;/" "$WORK/ref-$k/system/controlDict"
+        fi
+        (cd "$WORK/ref-$k" && { [ -d constant/polyMesh ] || blockMesh > log.blockMesh 2>&1; } && foamRun > log.foamRun 2>&1) ||
             { echo "OpenFOAM failed ($k)"; tail -20 "$WORK/ref-$k/log.foamRun"; exit 1; }
         mkdir -p "$DATA/$k"
         for f in T U p; do gzip -9 -n -c "$WORK/ref-$k/$END/$f" > "$DATA/$k/$f.gz"; done

@@ -15,17 +15,46 @@
 // weightAverage/weightSum, logical variables and remote variables.
 #include "vol_expr.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
 
+#include "vela/core/distributed.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/token.hpp"
 #include "vela/io/writer.hpp"
 
 namespace vela::utilities::expr {
+
+namespace {
+
+// Reductions over every process of a decomposed run, as OpenFOAM's gSum,
+// gMin and gMax (and returnReduce of the counts): sum/average/min/max,
+// weightAverage/weightSum and remote variables reduce globally. No-ops in
+// serial runs. Every process evaluates the expression, also with no faces.
+void globalSum(double* v, int n) {
+    if (!dist::active()) return;
+    std::vector<scalar> b(static_cast<std::size_t>(n));
+    for (int k = 0; k < n; ++k) b[static_cast<std::size_t>(k)] = static_cast<scalar>(v[k]);
+    dist::sumHook()(b.data(), n);
+    for (int k = 0; k < n; ++k) v[k] = static_cast<double>(b[static_cast<std::size_t>(k)]);
+}
+
+void globalMinMax(double* v, int n, bool min) {
+    if (!dist::active() || !dist::gatherHook()) return;
+    std::vector<scalar> b(v, v + n);
+    const std::vector<scalar> all = dist::gatherHook()(b, nullptr);
+    for (std::size_t j = 0; j + static_cast<std::size_t>(n) <= all.size(); j += static_cast<std::size_t>(n))
+        for (int k = 0; k < n; ++k) {
+            const double x = static_cast<double>(all[j + static_cast<std::size_t>(k)]);
+            v[k] = min ? std::min(v[k], x) : std::max(v[k], x);
+        }
+}
+
+}  // namespace
 
 namespace {
 
@@ -455,9 +484,13 @@ private:
     void refuseEmptyGeometry(const std::string& f) const {
         if (thePatch().type == "empty") io::refuse(tool(), f + "() on empty patch " + thePatch().name);
     }
-    const Vec3& faceArea(std::size_t i) const {
-        return d_.ctx_.geom->faceAreas[static_cast<std::size_t>(thePatch().start) + i];
+    // The patch's first face in geom's numbering.
+    std::size_t geomStart() const {
+        const VolContext& c = d_.ctx_;
+        return static_cast<std::size_t>(c.geomPatchStarts ? (*c.geomPatchStarts)[static_cast<std::size_t>(c.patch)]
+                                                          : thePatch().start);
     }
+    const Vec3& faceArea(std::size_t i) const { return d_.ctx_.geom->faceAreas[geomStart() + i]; }
     // fvPatch::magSf: mag(Sf).
     double magSf(std::size_t i) const {
         const Vec3& a = faceArea(i);
@@ -792,9 +825,16 @@ private:
                 r[k] = s;
             }
         }
+        if (f == "min" || f == "max") {
+            globalMinMax(r, nc, f == "min");
+        } else {
+            globalSum(r, nc);
+        }
         if (f == "average") {
-            if (n == 0) io::refuse(tool(), "average of an empty field");
-            for (int k = 0; k < nc; ++k) r[k] = r[k] / static_cast<double>(n);
+            double count = static_cast<double>(n);
+            globalSum(&count, 1);
+            if (count == 0) io::refuse(tool(), "average of an empty field");
+            for (int k = 0; k < nc; ++k) r[k] = r[k] / count;
         }
         VolValue out = make(a.kind, r[0], r[1], r[2]);
         out.dims = a.dims;
@@ -940,6 +980,9 @@ private:
                 s += m;
                 for (int k = 0; k < nc; ++k) w[k] += m * a[0].cells[i * nc + k];
             }
+            double red[4] = {w[0], w[1], w[2], s};
+            globalSum(red, 4);
+            w[0] = red[0], w[1] = red[1], w[2] = red[2], s = red[3];
             if (f == "weightAverage") {
                 if (std::fabs(s) < 1e-150) {  // ROOTVSMALL
                     w[0] = w[1] = w[2] = 0;
@@ -953,7 +996,7 @@ private:
             refuseEmptyGeometry(f);
             VolValue r = make(V, 0);
             for (std::size_t i = 0; i < nCells(); ++i) {
-                const Vec3& c = d_.ctx_.geom->faceCentres[static_cast<std::size_t>(thePatch().start) + i];
+                const Vec3& c = d_.ctx_.geom->faceCentres[geomStart() + i];
                 r.cells[i * 3] = c.x, r.cells[i * 3 + 1] = c.y, r.cells[i * 3 + 2] = c.z;
             }
             return r;
@@ -1207,12 +1250,13 @@ VolValue VolDriver::remoteValue(std::string remote, const std::string& expr) {
     if (v.kind == Kind::logical) io::refuse(ctx_.tool, "logical remote variables");
     const int nc = v.nc();
     const std::size_t n = v.cells.size() / static_cast<std::size_t>(nc);
+    // exprDriver::getRemoteResult: the average over every process.
+    double red[4] = {0, 0, 0, static_cast<double>(n)};
+    for (int k = 0; k < nc; ++k)
+        for (std::size_t i = 0; i < n; ++i) red[k] += v.cells[i * nc + k];
+    globalSum(red, 4);
     double avg[3] = {0, 0, 0};
-    for (int k = 0; k < nc; ++k) {
-        double s = 0;
-        for (std::size_t i = 0; i < n; ++i) s += v.cells[i * nc + k];
-        avg[k] = n ? s / static_cast<double>(n) : 0.0;
-    }
+    for (int k = 0; k < nc; ++k) avg[k] = red[3] != 0 ? red[k] / red[3] : 0.0;
     // A value of this driver's shape.
     VolValue r;
     r.kind = v.kind;

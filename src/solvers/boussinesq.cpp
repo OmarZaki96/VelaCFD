@@ -359,7 +359,9 @@ void BoussinesqSolver::solveTemperature(bool transient, bool finalIter) {
 // ------------------------------------------------------------- SIMPLE
 
 BoussinesqSimpleSolver::BoussinesqSimpleSolver(const std::string& caseDir, std::ostream& log)
-    : BoussinesqSolver(caseDir, log, "SIMPLE") {}
+    : BoussinesqSolver(caseDir, log, "SIMPLE") {
+    fv::setFoundationSteadyRelaxation(io::foundationCompressibleForms());
+}
 
 void BoussinesqSimpleSolver::iterate() {
     clearSolverRecords();
@@ -466,9 +468,9 @@ void BoussinesqPimpleSolver::step() {
     o.transient = true;
     o.adjustPhi = false;  // buoyantBoussinesqPimpleFoam does not adjustPhi
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
-    for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
-        const bool final = outer == nOuter;
+    OuterLoop loop(*this, d, nOuter);
+    while (loop.next()) {
+        const bool final = loop.final;
         storePrevIter();
         auto UEqn = assembleMomentum(true, final);
         if (momentumPredictor) solveMomentumPRgh(*UEqn, final);

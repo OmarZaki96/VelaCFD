@@ -22,6 +22,13 @@
 #   thermal  steady, plane strain, heated from the left (thermal stress),
 #            compactNormalStress no, accelerationFactor 1.6; 8 steps
 #   dynamic  d2dt2 Euler, plane stress, compactNormalStress yes; 8 steps
+#   ramp     dynamic with the loaded pressure a Function1 of time (OpenFOAM
+#            13 reads it so, uniform over the patch, and writes it back as a
+#            dictionary); also restarted from its own step 4 against
+#            OpenFOAM 13 restarted the same way (ref ramp-restart; OpenFOAM's
+#            restart is 1e-2 off its straight run, as d2dt2 Euler starts
+#            again without D_0_0). The 0.11 build refused the table and
+#            stopped on the written dictionary.
 # Must-fail control: the thermal case with E 1% higher must not match.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
@@ -40,7 +47,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/foundationSolidDisplacement"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_SOLID_DISPLACEMENT_TOL:-1e-10}
-CASES="thermal dynamic"
+CASES="thermal dynamic ramp"
 
 header() {  # class object
     echo "FoamFile { format ascii; class $1; object $2; }"
@@ -49,14 +56,14 @@ header() {  # class object
 endTime() {  # case
     case $1 in
         thermal) echo 160 ;;
-        dynamic) echo 1.6e-05 ;;
+        dynamic|ramp) echo 1.6e-05 ;;
     esac
 }
 
 fieldsOf() {  # case
     case $1 in
         thermal) echo "D T sigma sigmaEq" ;;
-        dynamic) echo "D sigma sigmaEq" ;;
+        dynamic|ramp) echo "D sigma sigmaEq" ;;
     esac
 }
 
@@ -64,7 +71,7 @@ makeCase() {  # dir case
     local c=$1 k=$2 dt steady thermal plane compact acc
     case $k in
         thermal) dt=20; steady=steadyState; thermal=yes; plane=no; compact=no; acc=1.6 ;;
-        dynamic) dt=2e-06; steady=Euler; thermal=no; plane=yes; compact=yes; acc=1 ;;
+        dynamic|ramp) dt=2e-06; steady=Euler; thermal=no; plane=yes; compact=yes; acc=1 ;;
     esac
     mkdir -p "$c/0" "$c/constant" "$c/system"
     { header dictionary blockMeshDict
@@ -90,7 +97,7 @@ EOF
       cat <<EOF
 solver solidDisplacement;
 startFrom startTime; startTime 0; stopAt endTime; endTime $(endTime "$k"); deltaT $dt;
-writeControl timeStep; writeInterval 8;
+writeControl timeStep; writeInterval $([ "$k" = ramp ] && echo 4 || echo 8);
 writeFormat ascii; writePrecision 17; writeCompression off; timeFormat general; timePrecision 10;
 EOF
     } > "$c/system/controlDict"
@@ -140,6 +147,7 @@ boundaryField
 }
 EOF
     } > "$c/0/D"
+    [ "$k" = ramp ] && sed -i 's/pressure uniform 1e+06;/pressure table ((0 0) (1.6e-05 3e+06));/' "$c/0/D"
     { header volScalarField T
       cat <<'EOF'
 dimensions [0 0 0 1 0 0 0];
@@ -164,14 +172,20 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         mkdir -p "$REF/$k"
         for f in $(fieldsOf "$k"); do gzip -9 -n -c "$g/$(endTime "$k")/$f" > "$REF/$k/$f.gz"; done
     done
+    g=$WORK/gen-ramp
+    sed -i 's/^startFrom startTime;/startFrom latestTime;/' "$g/system/controlDict"
+    rm -rf "${g:?}/1.6e-05"
+    (cd "$g" && foamRun > log.restart 2>&1)
+    mkdir -p "$REF/ramp-restart"
+    for f in $(fieldsOf ramp); do gzip -9 -n -c "$g/1.6e-05/$f" > "$REF/ramp-restart/$f.gz"; done
     echo "reference written to $REF"
     exit 0
 fi
 
-compare() {  # dir case
-    local c=$1 k=$2 r=$WORK/ref-$2 f
+compare() {  # dir case [reference dir name]
+    local c=$1 k=$2 rn=${3:-$2} r=$WORK/ref-${3:-$2} f
     rm -rf "${r:?}"; mkdir -p "$r"
-    for f in $(fieldsOf "$k"); do gunzip -c "$REF/$k/$f.gz" > "$r/$f"; done
+    for f in $(fieldsOf "$k"); do gunzip -c "$REF/$rn/$f.gz" > "$r/$f"; done
     # shellcheck disable=SC2046
     python3 "$FIELDS" "$r" "$c/$(endTime "$k")" "$TOL" $(fieldsOf "$k")
 }
@@ -184,6 +198,13 @@ for k in $CASES; do
         { echo "vela failed for $k (see $c/log.vela)"; exit 1; }
     if compare "$c" "$k"; then echo "PASS $k"; else echo "FAIL $k"; fail=1; fi
 done
+
+# Restart: ramp from its own time 8e-06 (written pressure dictionary).
+c=$WORK/ramp
+sed -i 's/^startFrom startTime;/startFrom latestTime;/' "$c/system/controlDict"
+rm -rf "${c:?}/1.6e-05" "${c:?}/1.2e-05"
+(cd "$c" && "$BUILD/vela" -strict > log.restart 2>&1) || { echo "vela restart failed for ramp (see $c/log.restart)"; exit 1; }
+if compare "$c" ramp ramp-restart; then echo "PASS ramp restarted at 8e-06"; else echo "FAIL ramp restarted at 8e-06"; fail=1; fi
 
 # Must-fail control: the thermal case with E 1% higher.
 ctl=$WORK/control

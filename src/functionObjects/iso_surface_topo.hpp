@@ -19,6 +19,7 @@
 #include "vela/core/vector.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/poly_mesh.hpp"
+#include "vela/parallel/processor_patches.hpp"
 
 namespace vela::io {
 class Dictionary;
@@ -59,13 +60,23 @@ TopoIsoSurface isoSurfaceTopo(const PolyMesh& mesh, const std::vector<Vec3>& cel
 // with unit `normal`, at the cell centres and mesh points, read from the
 // sampler's dictionary d (regularise, default diagcell; snap; bounds:
 // cells whose centre is outside are blocked), joined in offset order.
-// Each processor of a decomposed run cuts its own cells (allowParallel:
-// v2412 cuts the same faces, processor faces taking the owner side's base
-// points, which hex faces share; refused otherwise, and with the clean
-// filter, whose protected boundary points would include processor faces).
+// Each processor of a decomposed run cuts its own cells (allowParallel,
+// with the mesh's processor patches `procs`: v2412 cuts the same faces,
+// with tetBasePointsParallel; refused with the clean filter, whose
+// protected boundary points would include processor faces).
 // Refuses cyclicACMI patches, cellZones and average.
 TopoIsoSurface topoCuttingPlane(const PolyMesh& mesh, const MeshGeometry& geo, const io::Dictionary& d,
-                                const Vec3& point, const Vec3& normal, bool allowParallel = false);
+                                const Vec3& point, const Vec3& normal, bool allowParallel = false,
+                                const std::vector<parallel::ProcessorPatch>* procs = nullptr);
+
+// v2412 polyMeshTetDecomposition::findFaceBasePts of a decomposed mesh:
+// tetBasePointsOF13, except on processor faces, where the owner side
+// (the lower rank) picks the first vertex whose tets with both cells
+// (`geo` holding the neighbour cell centre as the processor face centre,
+// as cutGeometry) pass, and the other side takes the same vertex of its
+// reversed face (f.size() - b, 0 and -1 kept). Collective.
+std::vector<label> tetBasePointsParallel(const PolyMesh& mesh, const MeshGeometry& geo,
+                                         const std::vector<parallel::ProcessorPatch>& procs);
 
 // The value at each surface point of a field with values `cells` and
 // `points`, as v2412's isoSurfaceTopo::interpolate.

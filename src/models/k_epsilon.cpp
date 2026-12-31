@@ -105,7 +105,8 @@ EddyViscosity::EddyViscosity(const ModelContext& mc)
       nut_(readModelField(mc, "nut", nutData_)),
       nuEff_(mc.U.context(), "nuEff", mc.nu, "calculated"),
       mc_(mc),
-      polyMesh_(mc.polyMesh) {}
+      polyMesh_(mc.polyMesh),
+      rebuiltOnChangedMesh_(io::caseOverlay() != nullptr) {}
 
 void EddyViscosity::updateNuEff() {
     const scalar nu = nu_;
@@ -382,6 +383,7 @@ void EddyViscosity::lazyWallOldTime(fv::volScalarField& psi) {
     // Only the first step of a run that did not read an old level (the
     // first storeOldTime then leaves one level).
     if (wallOldTimeDone_ || psi.nOldTimes() == 0) return;
+    if (rebuiltOnChangedMesh_ && std::getenv("VELA_REBUILT_WALL_OLD_TIME") == nullptr) return;
     wallOldTimeDone_ = true;
     if (psi.nOldTimes() != 1 || wall_.cellFraction.empty()) return;
     const label nc = psi.context().nCells();
@@ -453,7 +455,7 @@ void EddyViscosity::patchInternalStart(fv::volScalarField& psi, const std::vecto
     }
 }
 
-Array<label> EddyViscosity::processorGhostSlots() const {
+Array<label> EddyViscosity::processorGhostSlots(Array<label>* owners) const {
     if (!parallel::active()) return Array<label>();
     if (const char* e = std::getenv("VELA_PROCESSOR_V1912"); e && std::string(e) == "0") return Array<label>();
     const FvMesh& fm = nut_.context().mesh();
@@ -471,6 +473,11 @@ Array<label> EddyViscosity::processorGhostSlots() const {
     label* o = slots.data();
     const fv::FvView v = nut_.context().view();
     parallel_for(slots.size(), VELA_LAMBDA(label j) { o[j] = v.m.neighbour[f[j]]; });
+    if (owners) {
+        *owners = Array<label>(slots.size());
+        label* w = owners->data();
+        parallel_for(slots.size(), VELA_LAMBDA(label j) { w[j] = v.m.owner[f[j]]; });
+    }
     return slots;
 }
 
@@ -515,6 +522,28 @@ void EddyViscosity::boundOversetV2412(fv::volScalarField& psi, scalar psiMin, co
             const scalar p = pi[c];
             pi[c] = maxS(p <= 0 ? maxS(p, ap[c]) : p, psiMin);
         });
+}
+
+void EddyViscosity::boundProcessorValues(fv::volScalarField& psi, scalar psiMin) {
+    // Decomposed runs: OpenFOAM clips the processor patches' values as any
+    // patch's and evaluates them again only in v2412, so until the field's
+    // next evaluation the other processors' bounded cells are seen at
+    // max(value before bounding, psiMin). OpenFOAM 13 and 14 raise a
+    // non-positive value to the face's own (bounded) cell first.
+    if (io::v2412Dialect()) return;
+    Array<label> own;
+    const Array<label> slots = processorGhostSlots(&own);
+    if (!parallel::active()) return;
+    const bool foundation = io::foundationDialect();
+    scalar* pi = psi.internal().data();
+    const label* s = slots.data();
+    const label* w = own.data();
+    parallel_for(
+        slots.size(), VELA_LAMBDA(label j) {
+            const scalar x = pi[s[j]];
+            pi[s[j]] = maxS(foundation && x <= 0 ? maxS(x, pi[w[j]]) : x, psiMin);
+        });
+    if (slots.size() > 0) psi.holdProcessorGhostsAsComputed();
 }
 
 void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
@@ -588,6 +617,7 @@ void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
             // max(max(psi_b, psi_cell pos0(-psi_b)), psiMin), with the cell
             // values already clipped.
             parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = o[c]; });
+            boundProcessorValues(psi, psiMin);
             const label* fc = v.m.owner + v.m.nInternalFaces;
             parallel_for(
                 nb, VELA_LAMBDA(label b) {
@@ -598,6 +628,7 @@ void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
             return;
         }
         parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = o[c]; });
+        boundProcessorValues(psi, psiMin);
     }
     if (io::foundationDialect()) {
         // OpenFOAM 13: a non-positive face value takes its (bounded) cell's.
@@ -608,7 +639,17 @@ void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
                 pb[b] = maxS(f <= 0 ? maxS(f, pi[fc[b]]) : f, psiMin);
             });
     } else {
-        parallel_for(nb, VELA_LAMBDA(label b) { pb[b] = maxS(pb[b], psiMin); });
+        Array<scalar> clip(nb);
+        scalar* cl = clip.data();
+        parallel_for(nb, VELA_LAMBDA(label b) { cl[b] = maxS(pb[b], psiMin); });
+        parallel_for(nb, VELA_LAMBDA(label b) { pb[b] = cl[b]; });
+        // v1912/v2412 assign the clipped values (=): an inletOutlet-type patch
+        // keeps refValue on the faces its last update made inflow
+        // (inletOutletFvPatchField::operator=), so those faces are not clipped.
+        for (label i = 0; i < psi.nPatches(); ++i) {
+            auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&psi.patchField(i));
+            if (mp && mp->kind() == fv::MixedPatchField<scalar>::Kind::inletOutlet) mp->assign(cl, pb);
+        }
     }
     // OpenFOAM assigns the clipped boundary values, which fixed-value patches
     // ignore (their assignment operators are disabled): those keep their value.
@@ -620,6 +661,16 @@ void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
             parallel_for(mp->size(), VELA_LAMBDA(label j) { b[j] = rv[j]; });
         } else {
             fixPatchValues(psi, i);
+        }
+    }
+    // v1912/v2412: assigning to a transform patch (wedge, symmetry,
+    // symmetryPlane, partialSlip) re-evaluates it from the bounded cells
+    // instead of taking the clipped value (OpenFOAM 13 forces the value).
+    if (!io::foundationDialect()) {
+        for (label i = 0; i < psi.nPatches(); ++i) {
+            const std::string t = psi.patchField(i).type();
+            if (t == "wedge" || t == "symmetry" || t == "symmetryPlane" || t == "partialSlip")
+                psi.patchField(i).evaluate(pi, pb);
         }
     }
 }
@@ -766,6 +817,15 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& nt = nutData_.patches[i].type;
         const label pi = static_cast<label>(i);
+        // The patch entries plus those computed when nut was read (OpenFOAM
+        // 14's atmospheric boundary layer z0, Cmu and kappa).
+        io::Dictionary withComputed;
+        const io::Dictionary* cd = nutData_.computed.findDict(patches[i].name);
+        if (cd) {
+            withComputed = nutData_.patches[i].dict;
+            for (const io::Entry* e : cd->entries()) withComputed.set(e->keyword(), e->stream());
+        }
+        const io::Dictionary& pdict = cd ? withComputed : nutData_.patches[i].dict;
         if (nt == "nutkWallFunction" || nt == "nutUWallFunction" || nt == "nutkRoughWallFunction") {
             // nutkRoughWallFunction reads them (it is a nutkWallFunction)
             // but its own law has no blending.
@@ -844,7 +904,12 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
                 ksH[static_cast<std::size_t>(patches[i].start - nIn) + j] = static_cast<scalar>(ks[j]);
                 csH[static_cast<std::size_t>(patches[i].start - nIn) + j] = static_cast<scalar>(cs[j]);
             }
-        } else if (nt == "nutkAtmRoughWallFunction" || nt == "atmNutkWallFunction") {
+        } else if (nt == "nutkAtmRoughWallFunction" || nt == "atmNutkWallFunction" ||
+                   nt == "nutAtmosphericBoundaryLayerWallFunction") {
+            // OpenFOAM 14's nutAtmosphericBoundaryLayerWallFunction is the
+            // same law with z0, Cmu and kappa from the boundary layer
+            // (constant/atmosphericBoundaryLayerProperties, put on the patch
+            // when the field is read).
             // v2412's atmNutkWallFunction is the same law (z0 a
             // PatchFunction1); its boundNut true (nut >= 0) is not ported.
             if (nt == "atmNutkWallFunction") {
@@ -856,7 +921,7 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
             const auto n = static_cast<std::size_t>(patches[i].size);
             const std::vector<double> z0 = nt == "atmNutkWallFunction"
                                                ? io::readPatchFunction1Constant(nutData_.patches[i].dict, "z0", 1, n)
-                                               : io::readPatchEntry(nutData_.patches[i].dict, "z0", 1, n);
+                                               : io::readPatchEntry(pdict, "z0", 1, n);
             // The tutorials #include the whole atmospheric boundary layer
             // dictionary here (OpenFOAM reads z0 only, and ignores the rest).
             for (const char* key : {"flowDir", "zDir", "Uref", "Zref", "zGround"})
@@ -877,11 +942,19 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
         }
         // The nut wall functions' Cmu, kappa and E (one set for the model:
         // patches giving different ones are refused).
-        const io::Dictionary& d = nutData_.patches[i].dict;
+        const io::Dictionary& d = pdict;
         WallFunctionCoeffs c;
         c.Cmu = static_cast<scalar>(d.getOrDefault<double>("Cmu", 0.09));
         c.kappa = static_cast<scalar>(d.getOrDefault<double>("kappa", 0.41));
         c.E = static_cast<scalar>(d.getOrDefault<double>("E", 9.8));
+        // OpenFOAM (ESI) nut wall functions name their velocity field with U
+        // (default: the model's); Vela uses the model's velocity only.
+        if (!io::foundationDialect() && d.found("U")) {
+            const std::string u = d.get<std::string>("U");
+            if (u != mc_.U.name())
+                io::refuse(model, "nut wall function on patch " + patches[i].name + ": U " + u +
+                                      " is not the model's velocity field " + mc_.U.name());
+        }
         if (!nutCoeffsSet) {
             wf_ = c;
             nutCoeffsSet = true;
@@ -1366,6 +1439,9 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
         if (!other) return false;
         mode = kU;
     }
+    // v2412 and v2606: below the laminar limit nutk's (and nutU's) y+ is the
+    // viscous one, y sqrt(nuEff |dU/dn|)/nu; nutLowRe's has nuEff too.
+    const bool v24 = io::v2412Dialect();
     if (mode == kU) {
         // y+ of the U-based laws: the iterated smooth or rough law, or
         // Re_y/u+ of the table.
@@ -1394,6 +1470,8 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
         const scalar x0 = tp ? tp->x0 : 0, dx = tp ? tp->dx : 1;
         const bool lg = tp && tp->log10, bound = tp && tp->bound;
         const scalar xMax = x0 + static_cast<scalar>(n - 1) * dx;
+        const bool viscous = v24 && !rough && !tp;
+        const scalar* nb = nut_.boundary().data();
         parallel_for(
             p.size, VELA_LAMBDA(label i) {
                 const label f = start + i, b = bstart + i, c = m.owner[f];
@@ -1413,6 +1491,7 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
                 out[b] = fdn13 ? uWallYPlus13(magUp, y[b], nu, kappa, E, ypl)
                                : uWallYPlus(magUp, y[b], nu, kappa, E, ypl, useRough, r.height, r.constant, r.factor,
                                             r.tolerance, r.maxIter, vSmall);
+                if (viscous && ypl > out[b]) out[b] = y[b] * std::sqrt((nb[b] + nu) * magUp * m.deltaCoeffs[f]) / nu;
             });
         return true;
     }
@@ -1423,7 +1502,7 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
     const label start = p.start, bstart = p.start - m.nInternalFaces;
     const scalar nu0 = nu_, kappa = wf_.kappa, E = wf_.E;
     const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25));
-    const scalar logFloor = io::v2412Dialect() ? scalar(1 + 1e-4) : scalar(0);
+    const scalar logFloor = v24 ? scalar(1 + 1e-4) : scalar(0), ypl = wf_.yPlusLam();
     const scalar* vf = nuFaces();
     const scalar* y = wall_.y.data();
     const scalar* bn = nutBlendN_.data();
@@ -1437,13 +1516,14 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
         p.size, VELA_LAMBDA(label i) {
             const label f = start + i, b = bstart + i, c = m.owner[f];
             const scalar nu = vf ? vf[b] : nu0;
+            const scalar magGradU = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
             if (mode == kNutk) {
                 out[b] = Cmu25 * y[b] * std::sqrt(ki[c]) / nu;
+                if (v24 && ypl > out[b]) out[b] = y[b] * std::sqrt((nb[b] + nu) * magGradU) / nu;
                 return;
             }
-            const scalar magGradU = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
             if (mode == kLowRe) {
-                out[b] = y[b] * std::sqrt(nu * magGradU) / nu;
+                out[b] = y[b] * std::sqrt((v24 ? nb[b] + nu : nu) * magGradU) / nu;
             } else if (mode == kBlended) {
                 const Vec3 n = m.Sf[f] / m.magSf[f];
                 Vec3 Up = Ui[c] - Ub[b];
@@ -1630,7 +1710,7 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
         // (topOSource adds its porosity term to yWall).
         const bool opts = io::v2412Dialect();
         if (opts) mc.services.addSources(eqn);
-        const double alpha = fv::relaxFactor(fvSol, "equations", "yWall", false);
+        const double alpha = fv::relaxFactorAsNamed(fvSol, "equations", "yWall");
         if (alpha > 0) eqn.relax(static_cast<scalar>(alpha));
         if (opts) mc.services.constrain(eqn);
         const auto perf = eqn.solve(mc.services.linearSolver("yWall"));
@@ -1795,7 +1875,7 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
     // (incompressible Foundation cases, as the OpenFOAM 13 RAS forms).
     const bool of13 =
         (io::foundationDialect() && (mc.services.rho() == nullptr || io::foundationCompressibleForms())) ||
-        io::foundationLegacy();
+        io::foundationLegacy() || io::foundationLibraryOnly();
     label nCorrectors13 = of13 ? 2 : -1;
     scalar minFaceFraction = 0.1;
     const io::Dictionary* adCoeffs = nullptr;
@@ -2453,8 +2533,8 @@ BuoyantKEpsilon::BuoyantKEpsilon(const ModelContext& mc, const io::Dictionary& c
 }
 
 Array<scalar> KEpsilon::buoyancyCoeff(bool epsilonEqn) const {
-    const Vec3 g = svc_.gravity();
     const fv::volScalarField* rho = svc_.rho();
+    const Vec3 g = buoyant_ && rho ? svc_.gravity() : Vec3{};
     // OpenFOAM SMALL.
     constexpr scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
     if (!buoyant_ || !rho || !(std::sqrt(dot(g, g)) > small)) return Array<scalar>();
@@ -2511,7 +2591,9 @@ KEpsilon::KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model)
 
     patchInternalStart(epsilon_, epsWallPatches_);
     bound(k_, kMin_);
-    bound(epsilon_, epsilonMin_);
+    // OpenFOAM 13/14 have no epsilonMin (whose bound() replaces a value below
+    // it by a local average): boundEpsilon, which validate() does.
+    if (!foundation_) bound(epsilon_, epsilonMin_);
 }
 
 void KEpsilon::validate() { correctNut(); }
@@ -2535,7 +2617,7 @@ void KEpsilon::storeOldTimes() {
     // the written ddt0 of a fixed cell sees it). Models with their own
     // correct() keep the old level at the start of the step.
     if (foundation_ && type() == "kEpsilon" && epsilon_.nOldTimes() == 0 && !epsilon_.hasRestartOldTime() &&
-        !epsWallPatches_.empty())
+        !epsWallPatches_.empty() && (!rebuiltOnChangedMesh_ || std::getenv("VELA_REBUILT_WALL_OLD_TIME") != nullptr))
         lazyOld_ = true;
     else
         epsilon_.storeOldTime();
@@ -2627,7 +2709,7 @@ void KEpsilon::epsilonWallFunction(Array<scalar>& G) {
     // are the new ones.
     if (!io::v2412Dialect() && !epsWallPatches_.empty()) {
         const Array<label> slots = processorGhostSlots();
-        if (slots.size() > 0) epsilon_.freezeGhosts(slots);
+        if (slots.size() > 0 && !epsilon_.ghostsFrozen()) epsilon_.freezeGhosts(slots);
     }
     if (foundation_) {
         models::foundationEpsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);

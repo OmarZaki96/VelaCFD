@@ -52,7 +52,6 @@ solvers
         tolerance        1e-14;
         relTol           0;
         
-        maxIter          100;
     }
 
     p_rghFinal

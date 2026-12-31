@@ -107,6 +107,9 @@ public:
     // predictor (alphat from nut), momentum predictor, energy (and
     // species), pressure corrector (with turbulence).
     void foundationTransportPredict(bool firstOuter);
+    // OpenFOAM 13/14 PIMPLE `flow` (default on): off solves only the
+    // thermophysics of the region (no momentum, pressure or turbulence).
+    bool foundationFlow() const;
     void foundationMomentum(bool final);
     void foundationEnergy(bool final);
     void foundationPressure(bool final, bool turbulence);

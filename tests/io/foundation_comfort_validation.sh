@@ -211,5 +211,35 @@ else
     echo "PASS must-fail control (p_rgh relaxation 1)"
 fi
 
+# Decomposed: 3 processors, one of them owning only inner cells (no faces on
+# the Jayatilleke walls: its laminar nu exchange must still take part).
+if [ "${VELA_SKIP_PARALLEL:-0}" != 1 ] && command -v mpirun > /dev/null; then
+    if [ -z "${MPIRUN:-}" ]; then
+        MPIRUN="mpirun --oversubscribe"
+        [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+    fi
+    c="$WORK/parallel"
+    setUp "$c" 0.7
+    { header dictionary decomposeParDict
+      echo 'numberOfSubdomains 3; method manual; manualCoeffs { dataFile "cellDecomposition"; }'
+    } > "$c/system/decomposeParDict"
+    { header labelList cellDecomposition
+      echo 864; echo "("
+      for ((k = 0; k < 8; ++k)); do for ((j = 0; j < 9; ++j)); do for ((i = 0; i < 12; ++i)); do
+          if ((j > 0 && j < 8 && k > 0 && k < 7 && i > 0 && i < 11)); then echo 2
+          elif ((i < 6)); then echo 0; else echo 1; fi
+      done; done; done
+      echo ")"
+    } > "$c/constant/cellDecomposition"
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        OMP_NUM_THREADS=1 timeout 600 $MPIRUN -np 3 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+        "$BUILD/vela" reconstructPar -withZero > log.reconstructPar 2>&1) || { tail -n 20 "$c"/log.*; fail=1; }
+    if [ "$fail" = 0 ] && TOL=${VELA_COMFORT13_PAR_TOL:-1e-9} compareAll "$c"; then
+        echo "PASS comfort room on 3 processors (one with no wall faces)"
+    else
+        echo "FAIL comfort room on 3 processors"; fail=1
+    fi
+fi
+
 [ "$fail" = 0 ] && echo "== foundation steady buoyant fluid, age and comfort validation: PASS" ||
     { echo "== foundation steady buoyant fluid, age and comfort validation: FAIL"; exit 1; }

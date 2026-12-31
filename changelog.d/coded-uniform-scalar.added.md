@@ -1,1 +1,0 @@
-- Coded code can make, store and find a `uniformDimensionedScalarField` in the run's registry (`mesh().thisDb()`, `Time::constant()`, `lookupObjectRef`), as v2412's mesh/blockMesh/pipe tutorial does.

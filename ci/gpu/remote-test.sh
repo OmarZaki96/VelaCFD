@@ -19,6 +19,10 @@ command -v ctest >/dev/null || pkgs="$pkgs cmake"
 command -v c++ >/dev/null || pkgs="$pkgs g++"
 # A build with MPI (gate runs) needs Open MPI's runtime and mpirun.
 ldd /opt/vela/build/vela 2>/dev/null | grep -q 'libmpi.*not found' && pkgs="$pkgs openmpi-bin"
+# decomposePar's scotch method (a gate build links Scotch).
+ldd /opt/vela/build/vela 2>/dev/null | grep -q 'scotch.*not found' && pkgs="$pkgs libscotch-dev"
+# Gate scripts make blockMesh dictionaries with m4 (mixerVessel2D and others).
+[ -z "${GATES:-}" ] || command -v m4 >/dev/null || pkgs="$pkgs m4"
 if [ -n "$pkgs" ]; then
   echo "== Installing$pkgs"
   $SUDO apt-get update -qq && $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $pkgs >/dev/null
@@ -114,12 +118,50 @@ fi
 # OpenFOAM install is needed on the pod. Each gate gets GATE_TIMEOUT seconds
 # (840: below the workflow's 900 s stall guard).
 if [ -n "${GATES:-}" ]; then
+  # Pods run as root; Open MPI refuses that unless told (the CPU runners are
+  # not root, so the gate scripts don't all pass --allow-run-as-root).
+  if [ "$(id -u)" = 0 ]; then export OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1; fi
   command -v python3 >/dev/null || { $SUDO apt-get update -qq; $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 >/dev/null; }
+  # OpenFOAM v1912 as the CPU gate shards have it (the tutorials, the
+  # utilities, bashrc): many gates copy a tutorial or prepare their case with
+  # OpenFOAM's tools. Its solver runs are replayed from the CPU shards'
+  # result cache (/tmp/of-cache.tgz, packed by the workflow) when the case is
+  # unchanged, and run here on the CPU otherwise.
+  echo "== Installing OpenFOAM v1912 for the gates"
+  # The CUDA image excludes /usr/share/doc from packages; the tutorials live there.
+  if $SUDO apt-get update -qq && $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+       -o Dpkg::Options::=--path-include='/usr/share/doc/openfoam-examples/*' openfoam openfoam-examples > /tmp/of-install.log 2>&1; then
+    # shellcheck disable=SC1091
+    set +u; source /usr/share/openfoam/etc/bashrc > /dev/null 2>&1; set -u
+    export VELA_OF_CACHE_SALT="openfoam-$(dpkg-query -W -f='${Version}' openfoam)"
+    if [ -f /tmp/of-cache.tgz ]; then
+      tar -xzf /tmp/of-cache.tgz -C /tmp
+      export VELA_OF_CACHE_DIR=/tmp/of-cache VELA_OF_CACHE_MODE=use
+      python3 /opt/vela/src/ci/openfoam-gates/of_cache.py install /tmp/of-shim && export PATH="/tmp/of-shim:$PATH"
+    fi
+    echo "OpenFOAM: $(command -v blockMesh), $VELA_OF_CACHE_SALT, cached results: $(find /tmp/of-cache -name '*.tar.gz' 2>/dev/null | wc -l)"
+  else
+    echo "::warning::OpenFOAM could not be installed; gates that need it will fail"; tail -5 /tmp/of-install.log
+  fi
   mkdir -p /tmp/gates
   gsum=""
   # An entry may carry environment settings for that run: name@VAR=value,VAR2=value.
+  # GATES=all: every gate, shortest estimate first, so a run cut short by
+  # GATES_DEADLINE (seconds from here) has covered the most gates.
+  if [ "$GATES" = all ]; then
+    GATES=$(python3 - <<'PY'
+import tomllib
+g = tomllib.load(open("/opt/vela/src/ci/openfoam-gates/gates.toml", "rb"))["gate"]
+print(" ".join(x["name"] for x in sorted(g, key=lambda x: (x.get("estimate", 0), x["name"]))))
+PY
+)
+  fi
+  gstart=$(date +%s)
   for ge in $GATES; do
     g=${ge%%@*}; genv=""; [ "$ge" != "$g" ] && genv=${ge#*@}
+    if [ -n "${GATES_DEADLINE:-}" ] && [ $(($(date +%s) - gstart)) -ge "$GATES_DEADLINE" ]; then
+      gsum+="$ge  SKIPPED (deadline)"$'\n'; continue
+    fi
     sc=$(python3 - "$g" <<'PY'
 import re, sys
 s = open("/opt/vela/src/ci/openfoam-gates/gates.toml").read()
@@ -147,9 +189,11 @@ PY
     fi
     case $grc in 0) st=PASS ;; 124) st="TIMEOUT" ;; *) st="FAIL (rc $grc)" ;; esac
     gsum+="$ge  $st  $((t1 - t0)) s"$'\n'
+    echo "GATE RESULT $ge  $st  $((t1 - t0)) s"
     rm -rf "/tmp/gates/$g"
   done
   echo "== Gate summary (GPU build vs stored OpenFOAM references)"
   printf '%s' "$gsum"
+  [ -z "${VELA_OF_CACHE_DIR:-}" ] || python3 /opt/vela/src/ci/openfoam-gates/of_cache.py stats "$VELA_OF_CACHE_DIR"
 fi
 exit $rc

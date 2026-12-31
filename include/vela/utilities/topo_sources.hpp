@@ -54,6 +54,8 @@ std::string removingMessage(const std::string& type, std::string line);
 std::string takeAfterMessage();
 
 std::string esi2412Message(std::string line);
+// OpenFOAM 13 wording of the same messages (topoSet and setFields).
+std::string foundation13Message(std::string line);
 
 // Zone-set sources: setToCellZone, setToFaceZone, setsToFaceZone,
 // faceZoneToFaceZone and setToPointZone (dictionary keys as topoSetDict

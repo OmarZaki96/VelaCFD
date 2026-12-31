@@ -147,6 +147,17 @@ else
     fail=1
 fi
 
+# (p is a PatchFunction1: v2412's processor files write it "constant 0".)
+echo "== the same with p given as a Function1 (constant 0)"
+makeCase "$WORK/function1" 0.01
+sed -i 's/p uniform 0; value uniform 0;/p constant 0; value uniform 0;/' "$WORK/function1/0/p_rgh"
+grep -q "p constant 0;" "$WORK/function1/0/p_rgh" || { echo "  p not replaced  FAILED"; fail=1; }
+if runVela "$WORK/function1"; then
+    # shellcheck disable=SC2086
+    python3 "$FIELDS" "$WORK/function1/$T_END" "$REF" "$TOL" $COMPARED || { echo "  FAILED"; fail=1; }
+else
+    fail=1
+fi
 echo "== the same case decomposed (4 processors, vela decomposePar writes p as its PatchFunction1 \"constant 0\")"
 c="$WORK/permeablePar"
 makeCase "$c" 0.01

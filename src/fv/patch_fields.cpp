@@ -1,7 +1,6 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fv/patch_fields.hpp"
-#include "vela/io/parser.hpp"
 
 #include <cstdio>
 #include <stdexcept>
@@ -24,6 +23,7 @@
 #include "vela/io/dictionary.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 
 namespace vela::fv {
 
@@ -169,6 +169,10 @@ MixedPatchField<T>::MixedPatchField(const FvContext& ctx, label patchi, Kind kin
         return v.size() <= 1;
     };
     const auto first = [&](const std::vector<T>& v) { return v.empty() ? z : v[0]; };
+    fileValueAndGradient_ = kind == Kind::fixedGradient &&
+                            (spec.type == "fixedFluxPressure" || spec.type == "fixedFluxExtrapolatedPressure") &&
+                            !spec.value.empty() && spec.dict && spec.dict->found("value") &&
+                            spec.dict->found("gradient");
     switch (kind) {
         case Kind::fixedValue:
         case Kind::calculated:
@@ -314,7 +318,7 @@ template <class T>
 bool MixedPatchField<T>::fixesValue() const {
     if (kind_ == Kind::mixed && typeName_ == "externalWallHeatFluxTemperature" && !io::foundationLibraries())
         return false;
-    if (freeCalculated_) return false;
+    if (freeCalculated_ || notFixing_) return false;
     return kind_ == Kind::fixedValue || kind_ == Kind::calculated || kind_ == Kind::mixed ||
            kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet;
 }
@@ -656,12 +660,16 @@ void CoupledPatchField<T>::gradientBoundaryCoeffs(const T*, const T*, T* out) co
 // ---------------------------------------------------------- factory
 namespace {
 thread_local bool regionCoupling = false;
+thread_local bool regionSolverWalls = false;  // see setRegionCouplingActive
 thread_local bool filmPyrolysisCoupling = false;
 thread_local bool singleRegionExternalTemperature = false;
 thread_local bool multiphaseExternalTemperature = false;
 }  // namespace
 void setMultiphaseExternalTemperatureActive(bool active) { multiphaseExternalTemperature = active; }
-void setRegionCouplingActive(bool active) { regionCoupling = active; }
+void setRegionCouplingActive(bool active, bool solverWalls) {
+    regionCoupling = active;
+    regionSolverWalls = active && solverWalls;
+}
 void setSingleRegionExternalTemperatureActive(bool active) { singleRegionExternalTemperature = active; }
 void setFilmPyrolysisCouplingActive(bool active) { filmPyrolysisCoupling = active; }
 
@@ -939,7 +947,29 @@ public:
 }  // namespace
 
 template <class T>
-std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& specIn) {
+std::unique_ptr<PatchField<T>> makePatchFieldImpl(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& specIn);
+
+// Errors in a patch entry name the field file and the patch, as OpenFOAM's
+// "0/U/boundaryField/outlet" does.
+template <class T>
+std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec) {
+    try {
+        return makePatchFieldImpl(ctx, patchi, spec);
+    } catch (const io::UnsupportedError&) {
+        throw;
+    } catch (const std::runtime_error& e) {
+        const std::string what = e.what();
+        const std::string file = spec.dict ? spec.dict->sourceName() : std::string();
+        if (file.empty() || what.find(file) != std::string::npos) throw;
+        const std::string& pn = ctx.patches().at(patchi).name;
+        std::string msg = what;
+        if (msg.rfind("patch " + pn + ": ", 0) == 0) msg = msg.substr(pn.size() + 8);
+        throw std::runtime_error(file + ": boundaryField/" + pn + ": " + msg);
+    }
+}
+
+template <class T>
+std::unique_ptr<PatchField<T>> makePatchFieldImpl(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& specIn) {
     using M = MixedPatchField<T>;
     using K = typename M::Kind;
     PatchFieldSpec<T> spec = specIn;
@@ -1090,6 +1120,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         }
     }
     if (t == "kLowReWallFunction") return std::make_unique<M>(ctx, patchi, K::fixedValue, spec, t);
+    if (t == "timeVaryingMassSorption") {
+        if constexpr (std::is_same_v<T, scalar>) {
+            return std::make_unique<TimeVaryingMassSorptionPatchField>(ctx, patchi, spec);
+        } else {
+            wrongRank<T>(t, p, "scalar");
+        }
+    }
     if (t == "uniformFixedValue") {
         if constexpr (FieldTraits<T>::nComponents > 3) {
             wrongRank<T>(t, p, "scalar or vector");
@@ -1099,6 +1136,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                 return std::make_unique<M>(ctx, patchi, K::fixedValue, spec);
             return std::make_unique<UniformFixedValuePatchField<T>>(ctx, patchi, spec);
         }
+    }
+    // v2412's turbulentDigitalFilterInlet also takes scalar fields (the
+    // vector form is with the other velocity conditions).
+    if (t == "turbulentDigitalFilterInlet" && io::v2412Dialect()) {
+        if constexpr (std::is_same_v<T, scalar>)
+            return std::make_unique<TurbulentDigitalFilterInlet2412PatchField<scalar>>(ctx, patchi, spec);
     }
     if (t == "codedFixedValue" || t == "codedMixed") {
         if constexpr (FieldTraits<T>::nComponents > 3) {
@@ -1357,13 +1400,24 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         t == "compressible::alphatJayatillekeWallFunction" || t == "alphatJayatillekeWallFunction" ||
         t == "compressible::alphatPhaseChangeJayatillekeWallFunction" ||
         t == "compressible::alphatWallBoilingWallFunction" || t == "nutkFilmWallFunction" ||
-        t == "alphatFilmWallFunction" || (multiphaseExternalTemperature && isWallBoilingAlphatType(t))) {
+        t == "alphatFilmWallFunction" || t == "nutAtmosphericBoundaryLayerWallFunction" ||
+        (multiphaseExternalTemperature && isWallBoilingAlphatType(t))) {
         return std::make_unique<M>(ctx, patchi, K::calculated, spec);
     }
     if (t == "inletOutlet") {
         auto f = std::make_unique<M>(ctx, patchi, K::inletOutlet, spec);
         if (spec.value.empty() && io::v2412Dialect()) f->startFromCells();
         return f;
+    }
+    if (t == "atmosphericBoundaryLayerVelocity" || t == "atmosphericBoundaryLayerTurbulentKineticEnergy" ||
+        t == "atmosphericBoundaryLayerTurbulentEpsilon") {
+        // OpenFOAM 14: inletOutlet towards the layer's log-law profile on the
+        // patch faces (computed when the field is read, as inletValue).
+        if (spec.inletValue.empty() && p.size > 0)
+            throw std::runtime_error("patch " + p.name + ": " + t +
+                                     " needs constant/atmosphericBoundaryLayerProperties (OpenFOAM 14 case)");
+        if (spec.inletValue.empty()) spec.inletValue = {T{}};
+        return std::make_unique<M>(ctx, patchi, K::inletOutlet, spec, t);
     }
     if (t == "zeroInletOutlet") {
         // OpenFOAM 13: inletOutlet towards zero (flux `phi`).
@@ -1486,12 +1540,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         // the buoyant solver (which handles it itself): the same condition
         // as externalWallHeatFluxTemperature, its alias there.
         const bool singleRegionFoundation =
-            !regionCoupling && t == foundationExternalTemperatureType() && !singleRegionExternalTemperature;
+            !regionSolverWalls && t == foundationExternalTemperatureType() && !singleRegionExternalTemperature;
         if (singleRegionFoundation && !io::foundationLibraries())
             io::refuse(t, "patch " + p.name +
                               ": supported in multi-region cases (chtMultiRegionSimpleFoam, "
                               "chtMultiRegionFoam) only");
-        if (!regionCoupling && (t == externalWallTemperatureType() || singleRegionFoundation)) {
+        if (!regionSolverWalls && (t == externalWallTemperatureType() || singleRegionFoundation)) {
             if constexpr (std::is_same_v<T, scalar>) {
                 if (spec.refValue.empty()) {
                     spec.refValue = spec.value.empty() ? std::vector<T>(1, T(0)) : spec.value;
@@ -1533,7 +1587,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             for (const char* k : {"Cp", "mass", "kappaMethod", "kappa", "refValue", "refGradient", "valueFraction"})
                 if (const io::Entry* e = spec.dict->findEntry(k)) e->markUsed();
         // Multi-region solvers update the condition themselves.
-        if (regionCoupling) return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
+        if (regionSolverWalls) return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
         if constexpr (std::is_same_v<T, scalar>) {
             return std::make_unique<LumpedMassWallTemperaturePatchField>(ctx, patchi, spec);
         } else {
@@ -1754,7 +1808,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "turbulentDFSEMInlet") return std::make_unique<TurbulentDfsemInletPatchField>(ctx, patchi, spec);
         if (t == "turbulentDigitalFilterInlet") {
             if (io::v2412Dialect())
-                return std::make_unique<TurbulentDigitalFilterInlet2412PatchField>(ctx, patchi, spec);
+                return std::make_unique<TurbulentDigitalFilterInlet2412PatchField<Vec3>>(ctx, patchi, spec);
             return std::make_unique<TurbulentDigitalFilterInletPatchField>(ctx, patchi, spec);
         }
         if (t == "freestreamVelocity") return std::make_unique<FreestreamVelocityPatchField>(ctx, patchi, spec);
@@ -1810,10 +1864,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "variableHeightFlowRateInletVelocity" || t == "outletPhaseMeanVelocity")
             wrongRank<T>(t, p, "vector");
     }
-    std::string list;
-    for (const auto& n : supportedPatchFieldTypes()) list += "\n    " + n;
-    throw std::runtime_error("Unsupported boundary condition type '" + t + "' on patch " + p.name +
-                             ". Supported types:" + list);
+    std::vector<std::string> names;
+    for (const auto& n : supportedPatchFieldTypes()) names.push_back(n);
+    const std::string near = io::closestNames(t, names);
+    throw std::runtime_error("unsupported boundary condition type '" + t + "' on patch " + p.name +
+                             (near.empty() ? std::string() : " (did you mean " + near + "?)") +
+                             "; docs/numerics.md (Boundary conditions) lists the supported types");
 }
 
 #define VELA_INSTANTIATE_PATCH(T)                                                                   \

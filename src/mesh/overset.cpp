@@ -33,20 +33,12 @@
 #include <utility>
 #include <vector>
 
+#include "overset_internal.hpp"
 #include "vela/core/host_parallel.hpp"
 
 namespace vela::overset {
 
-namespace {
-
-constexpr unsigned char kOther = 0;
-constexpr unsigned char kPatch = 1;
-constexpr unsigned char kOverset = 2;
-
-constexpr scalar kGreat = 1e15;     // OpenFOAM GREAT (double)
-constexpr double kOfSmall = 1e-15;  // OpenFOAM SMALL (double)
-constexpr double kOfVSmall = 1e-300;
-constexpr double kRootVSmall = 1e-150;
+namespace detail {
 
 // OpenFOAM's leastSquares cellCellStencil weights (an inverseDistance
 // stencil with implicit least-squares weights): d_j = donor_j - sample,
@@ -146,20 +138,6 @@ std::vector<double> leastSquaresWeights(const Vec3& sample, const std::vector<Ve
     return weights;
 }
 
-struct Box {
-    Vec3 min{kGreat, kGreat, kGreat};
-    Vec3 max{-kGreat, -kGreat, -kGreat};
-    void add(const Vec3& p) {
-        min = Vec3{std::min(min.x, p.x), std::min(min.y, p.y), std::min(min.z, p.z)};
-        max = Vec3{std::max(max.x, p.x), std::max(max.y, p.y), std::max(max.z, p.z)};
-    }
-    Vec3 span() const { return max - min; }
-    bool overlaps(const Box& b) const {
-        return b.max.x >= min.x && b.min.x <= max.x && b.max.y >= min.y && b.min.y <= max.y && b.max.z >= min.z &&
-               b.min.z <= max.z;
-    }
-};
-
 scalar cmpt(const Vec3& v, int i) { return i == 0 ? v.x : (i == 1 ? v.y : v.z); }
 
 using Divs = std::array<label, 3>;
@@ -217,12 +195,6 @@ bool overlapsPatchVoxel(const std::vector<unsigned char>& v, const Box& bb, cons
     return false;
 }
 
-// Mesh connectivity in OpenFOAM's order.
-struct Topology {
-    std::vector<label> cellFaceOffsets, cellFaces;  // cells(): owned faces, then neighboured
-    std::vector<label> facePatch;                   // per boundary face (f - nInternal)
-};
-
 Topology buildTopology(const PolyMesh& m) {
     Topology t;
     const label nc = m.nCells, nf = m.nFaces(), ni = m.nInternalFaces();
@@ -266,17 +238,6 @@ bool outsidePlane(const Vec3& pt, const Vec3& base, Vec3 n) {
     n = n / (mag(n) + kOfVSmall);
     return dot(pt - base, n) > kOfSmall;
 }
-
-// One zone as OpenFOAM's fvMeshSubset sees it (cells in increasing order,
-// internal faces in mesh order, then boundary faces, then the faces exposed
-// to other zones).
-struct ZoneMesh {
-    std::vector<label> cells;                          // zone cells (mesh numbering)
-    std::vector<label> local;                          // mesh cell -> zone cell, -1 outside
-    std::vector<label> faceOffsets, faces;             // cells() of the subset mesh (mesh face labels)
-    std::vector<label> cellCellOffsets, cellCells;     // cellCells() of the subset mesh (mesh labels)
-    std::vector<label> faceOwner, faceNeighbour;       // per mesh face: subset owner/neighbour (mesh labels) or -1
-};
 
 ZoneMesh buildZone(const PolyMesh& m, const std::vector<label>& zoneID, label z) {
     ZoneMesh zm;
@@ -363,33 +324,25 @@ scalar minTetQuality(const PolyMesh& m, const std::vector<label>& s, const Vec3&
 // Internal faces: first base whose fans are good from both cells
 // (findSharedBasePoint); the rest from the zone cell (findBasePoint); none
 // good: index 0. The overset and other patches are not coupled.
-struct TetBasePoints {
-    const PolyMesh* m;
-    const MeshGeometry* g;
-    const ZoneMesh* zm;
-    std::vector<label> point;
-    TetBasePoints(const PolyMesh& mesh, const MeshGeometry& geom, const ZoneMesh& z)
-        : m(&mesh), g(&geom), zm(&z), point(static_cast<std::size_t>(mesh.nFaces()), -1) {}
-    label operator()(label f) {
-        label& bp = point[static_cast<std::size_t>(f)];
-        if (bp >= 0) return bp;
-        const label* fv = m->face(f);
-        const label n = m->faceSize(f);
-        std::vector<label> s(fv, fv + n);
-        const label own = zm->faceOwner[f], nei = zm->faceNeighbour[f];
-        if (own != m->owner[f])
-            for (label i = 1; i < n; ++i) s[i] = fv[n - i];
-        constexpr scalar tol = scalar(kOfSmall * kOfSmall);
-        label b = -1;
-        for (label k = 0; k < n && b < 0; ++k) {
-            const scalar qo = minTetQuality(*m, s, g->cellCentres[own], true, k);
-            const scalar q = nei >= 0 ? std::min(qo, minTetQuality(*m, s, g->cellCentres[nei], false, k)) : qo;
-            if (q > tol) b = k;
-        }
-        bp = s[b < 0 ? 0 : b];
-        return bp;
+label TetBasePoints::operator()(label f) {
+    label& bp = point[static_cast<std::size_t>(f)];
+    if (bp >= 0) return bp;
+    const label* fv = m->face(f);
+    const label n = m->faceSize(f);
+    std::vector<label> s(fv, fv + n);
+    const label own = zm->faceOwner[f], nei = zm->faceNeighbour[f];
+    if (own != m->owner[f])
+        for (label i = 1; i < n; ++i) s[i] = fv[n - i];
+    constexpr scalar tol = scalar(kOfSmall * kOfSmall);
+    label b = -1;
+    for (label k = 0; k < n && b < 0; ++k) {
+        const scalar qo = minTetQuality(*m, s, g->cellCentres[own], true, k);
+        const scalar q = nei >= 0 ? std::min(qo, minTetQuality(*m, s, g->cellCentres[nei], false, k)) : qo;
+        if (q > tol) b = k;
     }
-};
+    bp = s[b < 0 ? 0 : b];
+    return bp;
+}
 
 // polyMesh::pointInCell(p, celli, CELL_TETS): the cell cut into tets (cell
 // centre + the fan of each face from its tetBasePtIs point), in the subset
@@ -618,17 +571,19 @@ bool betterDonor(label destMesh, label currentDonorMesh, label newDonorMesh) {
     return nw == cur && newDonorMesh > currentDonorMesh;
 }
 
-}  // namespace
+}  // namespace detail
+
+using namespace detail;
 
 label CellCellStencil::count(CellType ty) const {
     return static_cast<label>(std::count(cellTypes.begin(), cellTypes.end(), static_cast<label>(ty)));
 }
 
 bool constraintPatchType(const std::string& type) {
-    static const char* const kTypes[] = {"empty",       "symmetry",          "symmetryPlane", "wedge",
-                                         "cyclic",      "cyclicAMI",         "cyclicACMI",    "cyclicSlip",
-                                         "processor",   "processorCyclic",   "cyclicPeriodicAMI",
-                                         "nonuniformTransformCyclic"};
+    static const char* const kTypes[] = {
+        "empty",     "symmetry",        "symmetryPlane",     "wedge",
+        "cyclic",    "cyclicAMI",       "cyclicACMI",        "cyclicSlip",
+        "processor", "processorCyclic", "cyclicPeriodicAMI", "nonuniformTransformCyclic"};
     for (const char* t : kTypes)
         if (type == t) return true;
     return false;
@@ -756,8 +711,8 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
         for (int c = 0; c < 3; ++c) divs[c] = solved[c] ? nDivs : 1;
     }
     out.voxels = divs;
-    const std::size_t nVox = static_cast<std::size_t>(divs[0]) * static_cast<std::size_t>(divs[1]) *
-                             static_cast<std::size_t>(divs[2]);
+    const std::size_t nVox =
+        static_cast<std::size_t>(divs[0]) * static_cast<std::size_t>(divs[1]) * static_cast<std::size_t>(divs[2]);
 
     // 1. markBoundaries.
     std::vector<std::vector<unsigned char>> patchParts(static_cast<std::size_t>(nZones));
@@ -883,7 +838,8 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
         std::vector<label> regionType(static_cast<std::size_t>(nRegions), 0);
         for (label f = 0; f < ni; ++f) {
             if (!blocked[f]) continue;
-            if (cellTypes[m.owner[f]] != hole && regionType[region[m.owner[f]]] == 0) regionType[region[m.owner[f]]] = 1;
+            if (cellTypes[m.owner[f]] != hole && regionType[region[m.owner[f]]] == 0)
+                regionType[region[m.owner[f]]] = 1;
             if (cellTypes[m.neighbour[f]] != hole && regionType[region[m.neighbour[f]]] == 0) {
                 regionType[region[m.neighbour[f]]] = 1;
             }

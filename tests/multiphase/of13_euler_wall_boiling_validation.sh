@@ -43,6 +43,15 @@
 # Case poly2 (OpenFOAM's wallBoilingPolydisperseTwoGroups pattern): the same
 # groups split over two velocity groups, gas and gas2, so growth moves mass,
 # momentum and enthalpy across the two phases.
+# Case iate: case const with the gas diameter from OpenFOAM 13's IATE model
+# (wakeEntrainmentCoalescence, randomCoalescence, turbulentBreakUp), the
+# gas starting at alpha 0.02 (kappai 240, 0.5 mm bubbles), and kappai's
+# field sources: interfacialGrowthInterfacialCurvature for the bulk phase
+# change (S internalCoeff -pos0(S)/3, sourceCoeff -neg(S) kappai/3) and
+# nucleationInterfacialCurvature for the wall boiling (internalCoeff -1,
+# sourceCoeff 6/d with d the rate-weighted departure diameters of the
+# cell's boiling faces), added to the IATE equation as
+# fvModels.source(alpha, rho, kappai)/(alphaAv rho).
 # Must-fail controls: nucleation site density Cn 1.1 for 1 (const, poly, poly2),
 # departure diameter dRef 2.6e-4 for 2.4e-4 (tabulated).
 #
@@ -80,14 +89,15 @@ COMPARE="alpha.gas U.gas U.liquid p_rgh T.gas@370 T.liquid@370 k.liquid k.gas om
 # internal field (OpenFOAM's first step uses the evaluated condition).
 GAS2="alpha.gas2 U.gas2 T.gas2 k.gas2 d.gas2 heatTransferLimitedPhaseChange2:mDot $(for i in $(seq $((NGROUPS / 2)) $((NGROUPS - 1))); do printf 'f%d.gas2 ' "$i"; done)"
 FGROUPS1=$(for i in $(seq 0 $((NGROUPS / 2 - 1))); do printf 'f%d.gas ' "$i"; done)
+KINDS=${VELA_OF13_WALL_BOILING_KINDS:-const tabulated poly poly2 iate}
 storeOf() {  # kind
     echo "$STORE"
-    case $1 in poly) echo "$FGROUPS d.gas" ;; poly2) echo "$FGROUPS1 d.gas $GAS2" ;; esac
+    case $1 in poly) echo "$FGROUPS d.gas" ;; poly2) echo "$FGROUPS1 d.gas $GAS2" ;; iate) echo "kappai.gas d.gas" ;; esac
     true
 }
 compareOf() {  # kind
     echo "$COMPARE"
-    case $1 in poly) echo "$FGROUPS d.gas" ;; poly2) echo "$FGROUPS1 d.gas ${GAS2/T.gas2/T.gas2@370}" ;; esac
+    case $1 in poly) echo "$FGROUPS d.gas" ;; poly2) echo "$FGROUPS1 d.gas ${GAS2/T.gas2/T.gas2@370}" ;; iate) echo "kappai.gas d.gas" ;; esac
     true
 }
 
@@ -182,6 +192,11 @@ EOF
         sed -i '/^    p_rghFinal /a\    bubbles { nCorrectors 1; tolerance 1e-14; scale true; solveOnFinalIterOnly true; }\n    "f.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-16; relTol 0; minIter 1; maxIter 200; }' "$c/system/fvSolution"
         grep -q 'alphaPhi,f' "$c/system/fvSchemes" && grep -q '"f.\*"' "$c/system/fvSolution" || { echo "poly scheme edit failed"; exit 1; }
     fi
+    if [ "$kind" = iate ]; then
+        sed -i '/^    div(phi,U) /a\    div(phi.gas,kappai.gas) Gauss upwind;' "$c/system/fvSchemes"
+        sed -i '/^    p_rghFinal /a\    "kappai.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-16; relTol 0; minIter 1; maxIter 200; }' "$c/system/fvSolution"
+        grep -q 'kappai.gas) Gauss' "$c/system/fvSchemes" && grep -q '"kappai' "$c/system/fvSolution" || { echo "iate scheme edit failed"; exit 1; }
+    fi
     { header uniformDimensionedVectorField g
       echo "dimensions [0 1 -2 0 0 0 0]; value (0 -9.81 0);"
     } > "$c/constant/g"
@@ -206,6 +221,26 @@ populationBalanceCoeffs
         binaryBreakupModels ( LehrMilliesMewes {} );
         breakupModels ();
     }
+}
+EOF
+      elif [ "$kind" = iate ]; then
+          cat <<'EOF'
+phases (gas liquid);
+gas
+{
+    type purePhaseModel;
+    diameterModel IATE;
+    IATECoeffs
+    {
+        dMax 1e-2; dMin 1e-4; residualAlpha 1e-4;
+        sources
+        (
+            wakeEntrainmentCoalescence { Cwe 0.002; }
+            randomCoalescence { Crc 0.04; C 3; alphaMax 0.75; }
+            turbulentBreakUp { Cti 0.085; WeCr 6; }
+        );
+    }
+    residualAlpha 1e-6;
 }
 EOF
       else
@@ -388,16 +423,20 @@ EOF
     # Fields.
     local fb="frontAndBack { type empty; }" ax="axis { type symmetryPlane; }"
     local wallT="type multiphaseExternalTemperature; q uniform 3e5; relaxation 0.5; value uniform 379.15;"
+    # Case iate starts with a little vapour (kappai = 6 alpha/d of 0.5 mm
+    # bubbles), so that every IATE source acts from the first step.
+    local a0=0 a1=1
+    [ "$kind" = iate ] && a0=0.02 a1=0.98
     { header volScalarField alpha.gas
-      echo "dimensions []; internalField uniform 0; boundaryField {"
+      echo "dimensions []; internalField uniform $a0; boundaryField {"
       echo "inlet { type fixedValue; value uniform 0; }"
-      echo "outlet { type inletOutlet; phi phi.gas; inletValue uniform 0; value uniform 0; }"
+      echo "outlet { type inletOutlet; phi phi.gas; inletValue uniform 0; value uniform $a0; }"
       echo "wall { type zeroGradient; } $ax $fb }"
     } > "$c/0/alpha.gas"
     { header volScalarField alpha.liquid
-      echo "dimensions []; internalField uniform 1; boundaryField {"
+      echo "dimensions []; internalField uniform $a1; boundaryField {"
       echo "inlet { type fixedValue; value uniform 1; }"
-      echo "outlet { type inletOutlet; phi phi.liquid; inletValue uniform 1; value uniform 1; }"
+      echo "outlet { type inletOutlet; phi phi.liquid; inletValue uniform 1; value uniform $a1; }"
       echo "wall { type zeroGradient; } $ax $fb }"
     } > "$c/0/alpha.liquid"
     for ph in gas liquid; do
@@ -457,6 +496,16 @@ EOF
       echo "outlet { type prghPressure; p uniform 1e5; value uniform 1.02e5; }"
       echo "wall { type fixedFluxPressure; value uniform 1.02e5; } $ax $fb }"
     } > "$c/0/p_rgh"
+    if [ "$kind" = iate ]; then
+        { header volScalarField kappai.gas
+          echo "dimensions [0 -1 0 0 0 0 0]; internalField uniform 240; boundaryField {"
+          echo "inlet { type fixedValue; value uniform 0; }"
+          echo "outlet { type inletOutlet; phi phi.gas; inletValue uniform 0; value uniform 240; }"
+          echo "wall { type zeroGradient; } $ax $fb }"
+          echo "sources { heatTransferLimitedPhaseChange { type interfacialGrowthInterfacialCurvature; }"
+          echo "          wallBoiling { type nucleationInterfacialCurvature; libs (\"libmultiphaseEulerFvModels.so\"); } }"
+        } > "$c/0/kappai.gas"
+    fi
     if [ "$kind" = poly ]; then
         # The bubbles start in group 3 (fDefault 0), sources in fDefault.
         local i v
@@ -564,8 +613,9 @@ writeKind() {  # kind dir [Cn] [dRef]
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF"
-    for k in const tabulated poly poly2; do
+    mkdir -p "$REF"
+    for k in $KINDS; do
+        rm -rf "${REF:?}/${k:?}"
         c=$WORK/$k
         rm -rf "${c:?}"
         writeKind $k "$c"
@@ -578,7 +628,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
 fi
 
 fail=0
-for k in const tabulated poly poly2; do
+for k in $KINDS; do
     ref=$WORK/ref-$k
     rm -rf "${ref:?}"; mkdir -p "$ref"
     for f in $(storeOf $k); do gunzip -c "$REF/$k/$f.gz" > "$ref/$f"; done

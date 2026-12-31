@@ -48,6 +48,10 @@ struct VolContext {
     // pos()'s storage (pos() - c, -pos(), ...) change them for the rest of
     // the run; the caller keeps this across expressions and times.
     std::vector<std::vector<double>>* faceCentres = nullptr;
+    // The first face of each patch in geom's face numbering when it is not
+    // the PolyMesh's (FvMesh geometry: the faces of coupled patches come
+    // first, after the internal faces); null: the PolyMesh patch starts.
+    const std::vector<label>* geomPatchStarts = nullptr;
     const char* tool = "setExprFields";
     // >= 0: patch expressions (setExprBoundaryFields) on this patch: values
     // are per face, pos() is the face centres, area() magSf, face() Sf,

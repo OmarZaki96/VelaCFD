@@ -1,1 +1,0 @@
-- `mapFields` takes a relative source case from the working directory in v1912 cases too, as OpenFOAM does (it looked under `-case`, so the cavity tutorial's `mapFields cavity -case cavityFine` failed).
