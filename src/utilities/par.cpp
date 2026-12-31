@@ -5396,8 +5396,35 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                                      : nc == 3 ? "vector"
                                                      : nc == 6 ? "symmTensor"
                                                                : "tensor";
-                                    out.setText("value",
-                                                dictFieldText(pp.size > 0 ? v : std::vector<double>{}, nc, lt, opts));
+                                    // ESI maps a value it read (its dictionary constructor
+                                    // keeps `value`; the decomposition mapper is direct);
+                                    // OpenFOAM 13/14 evaluate again on mapping.
+                                    std::vector<double> val;
+                                    if (pp.size > 0 && !io::foundationDialect() &&
+                                        src.dict.findEntry("value", false, false)) {
+                                        auto localPoints = [](const PolyMesh& m, const Patch& pa) {
+                                            std::vector<label> lp;
+                                            std::map<label, label> seen;
+                                            for (label fi = pa.start; fi < pa.start + pa.size; ++fi)
+                                                for (label k = 0; k < m.faceSize(fi); ++k) {
+                                                    const label pv = m.face(fi)[k];
+                                                    if (seen.emplace(pv, static_cast<label>(lp.size())).second)
+                                                        lp.push_back(pv);
+                                                }
+                                            return std::pair{lp, seen};
+                                        };
+                                        const auto oPts = localPoints(mesh, mesh.patches[orig]);
+                                        const std::vector<double> all = io::readPatchEntry(
+                                            src.dict, "value", nc, static_cast<label>(oPts.first.size()));
+                                        for (label pv : localPoints(pm.mesh, pp).first) {
+                                            const auto i = static_cast<std::size_t>(oPts.second.at(pm.pointAddr[pv]));
+                                            for (int k = 0; k < nc; ++k)
+                                                val.push_back(all[i * static_cast<std::size_t>(nc) + k]);
+                                        }
+                                    } else if (pp.size > 0) {
+                                        val = v;
+                                    }
+                                    out.setText("value", dictFieldText(val, nc, lt, opts));
                                     if (io::foundationDialect())
                                         writeFunction1Of13(src.dict, "uniformValue", nc, out, opts, tool, where);
                                     else

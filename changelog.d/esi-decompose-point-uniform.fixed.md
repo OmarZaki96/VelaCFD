@@ -1,0 +1,1 @@
+- `vela decomposePar` in ESI cases: a point `uniformFixedValue` condition keeps the value it read on each processor instead of writing its uniformValue again (every ESI release; OpenFOAM 13/14 do evaluate again), and the patch types decomposePar builds are dated to the release that first links them (point `uniformFixedValue` from v2206, `mappedMixed` and others from v2012).
