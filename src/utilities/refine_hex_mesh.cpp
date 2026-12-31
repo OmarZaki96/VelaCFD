@@ -328,7 +328,7 @@ int runRefineHexMesh(const std::vector<std::string>& argv) {
         // Volume fields of the start time (v2412 cases): read per class,
         // mapped (a refined cell's children and split faces copy their
         // parent's values) and written with the mesh.
-        const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
+        const bool esi2412 = io::esiSince(2006);  // (fields mapped in every ESI release from v2006)
         const fs::path fieldDir = root / td.name / regionDir;
         std::vector<std::pair<std::string, std::string>> fieldFiles;  // name, class
         if (fs::is_directory(fieldDir)) {
