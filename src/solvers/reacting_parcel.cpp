@@ -137,8 +137,18 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
         // createDpdt.H: the old level of p.
         pt0_.ensure0(pt_->internal(), pt_->boundary());
     }
-    // createRadiationModel.H.
-    radiation_ = Radiation::New(ctx, case_, schemes_, startTimeName_, *thermo_, log_);
+    // createRadiationModel.H. (The reacting solver's set-up may have made the
+    // OpenFOAM 13/14 radiation fvModel already and registered its qr: point
+    // the registry at the new model's qr before the old model goes.)
+    const fv::volScalarField* oldQr = radiation_ ? &radiation_->qr() : nullptr;
+    auto newRadiation = Radiation::New(ctx, case_, schemes_, startTimeName_, *thermo_, log_);
+    if (oldQr && ctx_->registry().scalarField("qr") == oldQr) {
+        if (newRadiation)
+            ctx_->registry().add("qr", newRadiation->qr());
+        else
+            ctx_->registry().remove("qr");
+    }
+    radiation_ = std::move(newRadiation);
     if (radiation_) {
         radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
         radiation_->setHeatRelease(&Qdot());

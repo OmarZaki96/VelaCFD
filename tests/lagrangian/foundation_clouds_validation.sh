@@ -92,6 +92,11 @@
 # postProcessing files must be identical. particleTracks (every 2nd face
 # hit of each parcel): OpenFOAM 13's cloudTracks samples of a reacting
 # cloud (barycentric positions, no mass0), in the same order.
+# Case rad: the drops case with the radiation fvModel (P1, a grey gas with
+# absorptivity and emissivity 0.5, Marshak walls; the cloud's radiation
+# off): the reacting solver's set-up and the parcel solver both make the
+# radiation model, and the parcel solver's must replace the first's qr in
+# the field registry (Vela crashed at the first time step before).
 # Must-fail control: the drops case with the droplets' T0 350 -> 350.1.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
@@ -209,9 +214,10 @@ setUp() {  # dir T0 [kind: drops|patch]
     if [ "$kind" = steady ]; then kind=patch; steady=1; fi
     if [ "$kind" = steadyState ]; then kind=patch; steady=2; fi
     if [ "$kind" = two ]; then kind=drops; two=1; fi
-    local condense=0 local=0
+    local condense=0 local=0 rad=0
     if [ "$kind" = condense ]; then kind=drops; condense=1; fi
     if [ "$kind" = local ]; then kind=spray; local=1; fi
+    if [ "$kind" = rad ]; then kind=drops; rad=1; fi
     local lookup=0
     if [ "$kind" = lookup ]; then kind=patch; lookup=1; fi
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
@@ -398,6 +404,7 @@ EOF
     [ "$steady" != 0 ] && steadyCase "$c"
     [ "$steady" = 2 ] && steadyStateCase "$c"
     [ "$two" = 1 ] && twoCase "$c"
+    [ "$rad" = 1 ] && radCase "$c"
     [ "$lookup" = 1 ] && lookupCase "$c"
     [ "$condense" = 1 ] && condenseCase "$c"
     [ "$local" = 1 ] && localCase "$c"
@@ -485,6 +492,25 @@ steadyStateCase() {  # dir (after steadyCase): steadyState time derivatives
     # pressure level of 1e5 Pa leaves 1e-10 in U), which reorders the
     # random draws of every later parcel (the steady case covers it).
     sed -i 's/dispersionModel stochasticDispersionRAS;/dispersionModel none;/' "$c/constant/cloudProperties"
+}
+
+radCase() {  # dir (after setUp drops): the radiation fvModel, P1 with a grey gas
+    local c=$1
+    cat >> "$c/constant/fvModels" <<'EOF'
+radiation { type radiation; libs ("libradiationModels.so"); }
+EOF
+    { header dictionary radiationProperties
+      cat <<'EOF'
+solverFreq 1;
+radiationModel P1;
+absorptionEmissionModel constant;
+constantCoeffs { absorptivity 0.5; emissivity 0.5; E 0; }
+scatterModel none;
+sootModel none;
+EOF
+    } > "$c/constant/radiationProperties"
+    field "$c/0/G" volScalarField '[1 0 -3 0 0 0 0]' 0 'type MarshakRadiation; emissivityMode lookup; emissivity uniform 1; value uniform 0;'
+    sed -i 's/"(Yi|H2O|h).\*" {/"G.*" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }\n    &/' "$c/system/fvSolution"
 }
 
 twoCase() {  # dir: 2-D, kEpsilon with stochastic dispersion, a second (thermo) cloud
@@ -581,7 +607,7 @@ decompDict() {  # dir processors n
     } > "$1/system/decomposeParDict"
 }
 # VELA_FCLOUD_CASES picks cases (MAKE_REFERENCE then rewrites only those).
-CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi steady steadyState two lookup condense local}
+CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi steady steadyState two lookup condense local rad}
 CLOUD_FIELDS="U,d,T,Cp,nParticle,age"
 cloudFields() {  # reference-cloud vela-cloud: CLOUD_FIELDS at CLOUD_TOL, Cp at CP_TOL
     python3 "$CLOUD" "$1" "$2" "$CLOUD_TOL" "${CLOUD_FIELDS/,Cp/}" && python3 "$CLOUD" "$1" "$2" "$CP_TOL" Cp
