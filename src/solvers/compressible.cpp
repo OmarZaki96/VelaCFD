@@ -1288,7 +1288,7 @@ void CompressibleSolver::readCrankNicolsonMaps() {
                                         "ddt0(rho,h)", "ddt0(rho,e)", "ddtCorrDdt0(phi)"};
     // correctPhi's ddt(psi,pcorr): zero values, but read it is no longer a
     // first Crank-Nicolson step (its coefficient is 1 + ocCoeff).
-    scalars.push_back("ddt0(psi,pcorr)");
+    scalars.push_back("ddt0(" + pcorrPsiName() + ",pcorr)");
     if (p_->name() != "p") scalars.push_back("ddt0(" + p_->name() + ")");
     for (const auto& [name, f] : ctx_->registry().scalarFields())
         if (f && f->name() == name) scalars.push_back("ddt0(rho," + name + ")");
@@ -4046,6 +4046,13 @@ Array<Vec3> CompressibleSolver::mrfRhoUf(const scalar* rc, const scalar* rb, con
     return out;
 }
 
+std::string CompressibleSolver::pcorrPsiName() const {
+    // The compressibility in correctPhi's fvm::ddt(psi, pcorr), which names
+    // its ddt scheme and Crank-Nicolson's ddt0 field: v1912/v2412 pass
+    // thermo.psi() ("thermo:psi"), OpenFOAM 13/14 a field named psi.
+    return io::foundationDialect() ? std::string("psi") : thermo_->psi().name();
+}
+
 bool CompressibleSolver::foundationRestartNotMovingYet() const {
     // OpenFOAM 13/14: fvMesh marks itself moving only when its points first
     // move (reading meshPhi at a restart does not), so fvc::absolute is the
@@ -4177,21 +4184,22 @@ void CompressibleSolver::correctPhiAfterMotion() {
     const fv::LaplacianScheme lapS =
         schemes_.laplacian(io::foundationDialect() ? "laplacian(rAU,pcorr)" : "laplacian(rAUf,pcorr)");
     const fv::GradScheme gradS = schemes_.grad("grad(pcorr)");
-    (void)schemes_.ddt("ddt(psi,pcorr)");
+    const std::string ddtKey = "ddt(" + pcorrPsiName() + ",pcorr)";
+    (void)schemes_.ddt(ddtKey);
     const label nNonOrth = algorithmDict().getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
-    if (crankNicolson("ddt(psi,pcorr)")) {
+    if (crankNicolson(ddtKey)) {
         // ddt0(psi,pcorr) stays zero (pcorr and its old levels are zero);
         // only the coefficient, 1 + ocCoeff after the step that created it,
         // remains.
-        const CnDdt0<scalar>& z = cnScalar("ddt0(psi,pcorr)", 0);
-        rDt = cnStep("ddt(psi,pcorr)", z, false).rDtCoef;
+        const CnDdt0<scalar>& z = cnScalar("ddt0(" + pcorrPsiName() + ",pcorr)", 0);
+        rDt = cnStep(ddtKey, z, false).rDtCoef;
     }
     // backward (v1912/v2412: deltaT0_(vf) goes by the time index, so from the
     // second step the fresh pcorr gets coefft; its old levels are zero, so
     // there is no source). OpenFOAM 13 counts pcorr's own old levels: none.
-    if (!io::foundationDialect() && schemes_.ddt("ddt(psi,pcorr)").kind == fv::DdtScheme::Kind::backward)
-        rDt *= ddtCoeffs("ddt(psi,pcorr)").c;
+    if (!io::foundationDialect() && schemes_.ddt(ddtKey).kind == fv::DdtScheme::Kind::backward)
+        rDt *= ddtCoeffs(ddtKey).c;
     const scalar* ps = thermo_->psi().internal().data();
     for (label nonOrth = 0; nonOrth <= nNonOrth; ++nonOrth) {
         // fvm::ddt(psi, pcorr) + fvc::div(phi) - fvm::laplacian(rAUf, pcorr) == divrhoU

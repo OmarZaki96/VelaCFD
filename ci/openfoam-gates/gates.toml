@@ -4094,7 +4094,7 @@ estimate = 1
 
 [[gate]]
 name = "compressibleRestart"
-title = "OpenFOAM 13 fluid and incompressibleVoF with MRF, on fixed and moving meshes: decomposed, restarted and reconstructed, against OpenFOAM 13's own restart"
+title = "OpenFOAM 13 fluid and incompressibleVoF with MRF, OpenFOAM 13 fluid on a moving mesh, v2412 rhoPimpleFoam Crank-Nicolson with MRF on a moving mesh: decomposed, restarted and reconstructed, against the OpenFOAM version's own restart"
 shard = "heat-b"
 script = "tests/io/compressible_restart_validation.sh"
 estimate = 1

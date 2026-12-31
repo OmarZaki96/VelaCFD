@@ -28,6 +28,12 @@
 #                      Euler. Vela's VoF motion correction left out the MRF
 #                      walls and frame flux, and corrected Uf from the
 #                      relative flux: 70% off in U from the first step.
+#  rhoPimpleCnMoving2412 v2412 rhoPimpleFoam, a box with an MRF zone in
+#                      oscillating linear motion, Crank-Nicolson 0.9, with
+#                      fieldAverage/probes. v2412 names correctPhi's state
+#                      ddt0(thermo:psi,pcorr) (OpenFOAM 13 ddt0(psi,pcorr));
+#                      Vela read only the OpenFOAM 13 name, so the restart
+#                      took a first Crank-Nicolson step there: 2e-6 off.
 # Vela and OpenFOAM agree to about 1e-11; tolerance 1e-9. Must-fail control:
 # vofMrf13's omega 20 -> 20.01 rpm.
 #
@@ -47,13 +53,13 @@ WORK=$(cd "$WORK" && pwd)
 DATA="$HERE/data/compressibleRestart"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_COMPRESSIBLE_RESTART_TOL:-1e-9}
-CASES=${VELA_CASES:-"fluidMrf13 vofMrf13 fluidMoving13 fluidMrfMoving13 vofMrfMoving13"}
+CASES=${VELA_CASES:-"fluidMrf13 vofMrf13 fluidMoving13 fluidMrfMoving13 vofMrfMoving13 rhoPimpleCnMoving2412"}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 export OMP_NUM_THREADS=1
 
 times() {  # case -> "mid end"
-    case $1 in vofMrf13) echo "0.01 0.02" ;; fluidMrfMoving13) echo "0.04 0.1" ;; vofMrfMoving13) echo "0.005 0.01" ;; *) echo "0.2 0.4" ;; esac
+    case $1 in vofMrf13) echo "0.01 0.02" ;; fluidMrfMoving13) echo "0.04 0.1" ;; vofMrfMoving13) echo "0.005 0.01" ;; rhoPimpleCnMoving2412) echo "0.04 0.1" ;; *) echo "0.2 0.4" ;; esac
 }
 names() {
     case $1 in vofMrf13 | vofMrfMoving13) echo "U p_rgh alpha.water" ;; *) echo "U p T" ;; esac

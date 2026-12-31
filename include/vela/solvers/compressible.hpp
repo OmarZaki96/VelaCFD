@@ -397,6 +397,7 @@ public:
     // divrhoU = div(absolute(phi)) on the mesh before the move (the source
     // of the compressible CorrectPhi).
     bool foundationRestartNotMovingYet() const;
+    std::string pcorrPsiName() const;
     void storeDivRhoU();
     // OpenFOAM 13's mesh-motion pressure work (isothermalFluid::pressureWork
     // on a moving mesh): div(interpolate(rho)*meshPhi(rho, U), p/rho).
