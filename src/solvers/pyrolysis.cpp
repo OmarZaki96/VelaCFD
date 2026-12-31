@@ -591,6 +591,8 @@ struct Pyrolysis::Impl {
     std::vector<std::vector<double>> RRs, RRg;
     std::vector<double> Qdot;  // chemistryQdot
     std::vector<char> reacting;
+    std::vector<double> phiGas;  // per face, set on the coupled patches
+    void updatePhiGas();
     // useChemistrySolvers true: the ODE solution of the solid chemistry.
     bool useOde = false;
     double deltaTChemIni = 0, odeAbsTol = 1e-15, odeRelTol = 1e-4;
@@ -624,8 +626,17 @@ struct Pyrolysis::Impl {
         // Decomposed runs: toGas and fromGas index the other side's patch
         // faces of all processors, in processor order (collective sampling).
         bool global = false;
+        // phiGas on the region patch (of all processors): gathered when it
+        // changes, because the gas conditions that sample it skip processors
+        // without wall faces.
+        std::vector<double> phiGas;
     };
     std::vector<Link> links;
+    void gatherPhiGas(Link& l) const {
+        const Patch& pp = patch(l.patch);
+        const auto first = phiGas.begin() + pp.start;
+        l.phiGas = gathered(std::vector<double>(first, first + pp.size), l.global);
+    }
     std::vector<char> qrNbr;  // per patch: the coupled condition adds the gas qr
     Pyrolysis::GasDataFn gasData;
     // filmPyrolysisRadiativeCoupledMixed patches: the wet/dry thicknesses,
@@ -722,6 +733,10 @@ struct Pyrolysis::Impl {
                       const std::vector<double>& V0);
     void solveEnergy(double deltaT, const std::vector<double>& rho0, const std::vector<double>& h0,
                      const std::vector<double>& V0);
+    // Wall values whose snGrad is that of the mixed coefficients read at a
+    // restart, for the first step's explicit terms.
+    std::vector<scalar> TBrestart;
+    bool firstEnergy = true;  // no energy equation solved yet
     void energyBoundaries();
     void coupledBoundary(label patchi);
     void externalBoundary(label patchi);
@@ -1239,6 +1254,26 @@ void Pyrolysis::Impl::solveContinuity(double deltaT) {
         if (moveMap[c] == 1) reacting[c] = 0;
 }
 
+// The gas each column releases leaves through its coupled face (v2412 and
+// v2606; v1912 never updates phiGas, so there it keeps the values it read).
+void Pyrolysis::Impl::updatePhiGas() {
+    if (!io::v2412Dialect()) return;
+    std::fill(phiGas.begin(), phiGas.end(), 0.0);
+    for (const auto& rate : RRg) {
+        std::size_t col = 0;
+        for (label pi : coupledPatches) {
+            const Patch& pp = pm.patches[static_cast<std::size_t>(pi)];
+            for (label k = 0; k < pp.size; ++k, ++col) {
+                double mass = 0;
+                for (auto c = colCells[col].rbegin(); c != colCells[col].rend(); ++c)
+                    mass += rate[static_cast<std::size_t>(*c)] * V[static_cast<std::size_t>(*c)];
+                phiGas[static_cast<std::size_t>(fvFace[static_cast<std::size_t>(pp.start + k)])] += mass;
+            }
+        }
+    }
+    for (Link& l : links) gatherPhiGas(l);
+}
+
 // reactingOneDim::updateqr: qr reset to zero (the patch conditions then
 // evaluated: zeroGradient takes the zero cells, assigned conditions keep
 // the zero), clipped at zero on the coupled patches and attenuated through
@@ -1615,6 +1650,23 @@ void Pyrolysis::Impl::solveEnergy(double deltaT, const std::vector<double>& rho0
         TB = std::move(TBkeep);
         pushT();
     }
+    if (firstEnergy && io::esiVersion() >= 2606) {
+        // v2606 starts the energy's gradient and mixed conditions with a zero
+        // gradient (v2412 and before with that of their values), which holds
+        // until the matrix below updates them.
+        std::vector<double> hb = hB;
+        for (label i = 0; i < static_cast<label>(ctx->patches().size()); ++i) {
+            if (TKind[static_cast<std::size_t>(i)] == tFixed || h->patchField(i).isEmpty() || ctx->coupledPatch(i))
+                continue;
+            const Patch& pp = patch(i);
+            for (label k = 0; k < pp.size; ++k) {
+                const std::size_t b = static_cast<std::size_t>(pp.start - ni() + k);
+                hb[b] = hC[static_cast<std::size_t>(faceCell(static_cast<label>(b)))];
+            }
+        }
+        setBoundary(*h, hb);
+    }
+    firstEnergy = false;
     const fv::volScalarField lapH = fv::fvc::laplacian(alphaf, *h, lapAlpha);
     energyBoundaries();
     fv::fvScalarMatrix E = fv::fvm::laplacian(alphaf, *h, lapAlpha);
@@ -1660,6 +1712,22 @@ void Pyrolysis::Impl::solveEnergy(double deltaT, const std::vector<double>& rho0
 }
 
 // ---------------------------------------------------------------- Pyrolysis
+
+bool hasWallLayers(const io::Dictionary& d) {
+    for (const char* key : {"thicknessLayers", "kappaLayers"}) {
+        const io::Entry* e = d.findEntry(key);
+        if (!e) continue;
+        e->markUsed();
+        bool open = false;
+        for (const io::Token& t : e->stream()) {
+            const bool punct = t.type == io::Token::Type::Punctuation;
+            if (punct && t.punct == ')') break;
+            if (open) return true;  // an element
+            open = punct && t.punct == '(';
+        }
+    }
+    return false;
+}
 
 Pyrolysis::Pyrolysis() : impl_(std::make_unique<Impl>()) {}
 Pyrolysis::~Pyrolysis() = default;
@@ -1993,7 +2061,7 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
                 if (d.getOrDefault<bool>("thermalInertia", false))
                     io::refuse("T", where + "thermalInertia true is not supported in the pyrolysis region");
             }
-            if (d.found("thicknessLayers") || d.found("kappaLayers"))
+            if (hasWallLayers(d))
                 io::refuse("T", where + "thicknessLayers/kappaLayers are not supported in the pyrolysis region");
             markAll(d);
         } else if (pd.type == "filmPyrolysisRadiativeCoupledMixed") {
@@ -2171,6 +2239,36 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
             dynamic_cast<fv::MixedPatchField<scalar>&>(im.T->patchField(i)).refGrad().assign(toScalar(g));
         }
     }
+    // A restart: OpenFOAM's mixed conditions read back their coefficients,
+    // and the snGrad in the first step's explicit terms comes from them. The
+    // file's value is older than its cells (T was evaluated before the energy
+    // solve), so that solve takes the values these coefficients stand for; the
+    // wall T itself (TB) stays the file's.
+    {
+        std::vector<scalar> tb = im.T->boundaryToHost();
+        bool any = false;
+        for (label i = 0; i < np; ++i) {
+            const std::size_t ik = static_cast<std::size_t>(i);
+            if (im.TKind[ik] != Impl::tCoupled && im.TKind[ik] != Impl::tExternal) continue;
+            const io::Dictionary& d = im.Tdata.patches[ik].dict;
+            if (!d.found("refValue") || !d.found("refGradient") || !d.found("valueFraction")) continue;
+            const Patch& pp = im.patch(i);
+            const auto entry = [&](const char* name) {
+                return io::readPatchEntry(d, name, 1, static_cast<std::size_t>(pp.size));
+            };
+            const std::vector<double> rv = entry("refValue"), rg = entry("refGradient"), f = entry("valueFraction");
+            for (label k = 0; k < pp.size; ++k) {
+                const std::size_t kk = static_cast<std::size_t>(k);
+                const label b = pp.start - im.ni() + k;
+                const double Tc = im.TC[static_cast<std::size_t>(im.faceCell(b))];
+                tb[static_cast<std::size_t>(b)] = static_cast<scalar>(
+                    f[kk] * rv[kk] +
+                    (1 - f[kk]) * (Tc + rg[kk] / im.deltaCoeffs[static_cast<std::size_t>(pp.start + k)]));
+            }
+            any = true;
+        }
+        if (any) im.TBrestart = std::move(tb);
+    }
     im.YC.resize(im.solids.size());
     im.YB.resize(im.solids.size());
     for (std::size_t i = 0; i < im.solids.size(); ++i) {
@@ -2181,6 +2279,27 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
         }
         im.YC[i] = toDouble(im.Y[i]->internalToHost());
         im.YB[i] = toDouble(im.Y[i]->boundaryToHost());
+    }
+    if (!im.thermoModel) {
+        // multiComponentMixture::correctMassFractions: the fractions read are
+        // divided by their sum (fixedValue patches keep theirs).
+        std::vector<double> sumC(n, 0.0), sumB(nbf, 0.0);
+        for (const auto& y : im.YC)
+            for (std::size_t c = 0; c < n; ++c) sumC[c] += y[c];
+        for (const auto& y : im.YB)
+            for (std::size_t b = 0; b < nbf; ++b) sumB[b] += y[b];
+        for (std::size_t i = 0; i < im.solids.size(); ++i) {
+            for (std::size_t c = 0; c < n; ++c) im.YC[i][c] /= sumC[c];
+            for (label pi = 0; pi < np; ++pi) {
+                if (im.Ydata[i].patches[static_cast<std::size_t>(pi)].type == "fixedValue") continue;
+                const Patch& pp = im.patch(pi);
+                for (label k = 0; k < pp.size; ++k) {
+                    const std::size_t b = static_cast<std::size_t>(pp.start - im.ni() + k);
+                    if (sumB[b] != 0) im.YB[i][b] /= sumB[b];
+                }
+            }
+            im.pushY(i);
+        }
     }
     im.pC = toDouble(im.p->internalToHost());
     im.pB = toDouble(im.p->boundaryToHost());
@@ -2228,6 +2347,12 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
     im.RRg.assign(im.gases.size(), std::vector<double>(n, 0.0));
     im.Qdot.assign(n, 0.0);
     im.reacting.assign(n, 1);
+    im.phiGas.assign(static_cast<std::size_t>(im.nf()), 0.0);
+    if (im.rc->hasField("phiGas", startTime)) {
+        const std::vector<double> read =
+            toDouble(makeSurfaceField(ctx, im.rc->readField("phiGas", startTime)).values().toHost());
+        std::copy_n(read.begin(), std::min(read.size(), im.phiGas.size()), im.phiGas.begin());
+    }
     im.initColumns();
     return py;
 }
@@ -2290,6 +2415,7 @@ void Pyrolysis::evolve(double deltaT) {
         for (std::size_t i = 0; i < im.solids.size(); ++i)
             for (std::size_t c = 0; c < im.Qdot.size(); ++c) im.Qdot[c] -= im.solids[i].Hf * im.RRs[i][c];
     if (im.qrHSource) im.updateqr();
+    im.updatePhiGas();
     im.solveSpecies(deltaT, rho0, Y0, im.moved ? V0 : im.V);
     for (label k = 0; k <= im.nNonOrthCorr; ++k) im.solveEnergy(deltaT, rho0, h0, im.moved ? V0 : im.V);
     // calculateMassTransfer
@@ -2393,6 +2519,7 @@ void Pyrolysis::coupleGas(const fv::FvContext& gas, GasDataFn data) {
         l.global = parallel::active();
         l.toGas = nearest(shifted(mp, ca, "region side"), Impl::gathered(cb, l.global));
         l.fromGas = nearest(shifted(b.mapping, cb, "gas side"), Impl::gathered(ca, l.global));
+        im.gatherPhiGas(l);
         im.links.push_back(std::move(l));
     }
 }
@@ -2458,9 +2585,9 @@ std::vector<double> Pyrolysis::sampledFlux(label gasPatch, const std::string& na
     const Impl::Link& l = impl_->linkOfGas(gasPatch);
     if (name != "phiGas")
         io::refuse("mappedFlowRate", "nbrPhi " + name + " of the pyrolysis region (phiGas is supported)");
-    // v1912's reactingOneDim never updates phiGas (updatePhiGas is commented
-    // out): it stays zero.
-    return std::vector<double>(l.fromGas.size(), 0.0);
+    std::vector<double> out(l.fromGas.size());
+    for (std::size_t j = 0; j < out.size(); ++j) out[j] = l.phiGas[static_cast<std::size_t>(l.fromGas[j])];
+    return out;
 }
 
 std::vector<double> Pyrolysis::sampledEmissivity(label gasPatch) const {
@@ -2510,7 +2637,8 @@ void Pyrolysis::write(double time, long long timeIndex, double deltaT) {
         data.push_back(toFieldData(q, dimensions(1, -1, -3), "calculated"));
     }
     {
-        const fv::surfaceScalarField g(ctx, "phiGas", scalar(0));
+        fv::surfaceScalarField g(ctx, "phiGas", scalar(0));
+        g.values().assign(toScalar(im.phiGas));
         data.push_back(toFieldData(g, dimensions(1, 0, -1)));
     }
     if (im.moved) {

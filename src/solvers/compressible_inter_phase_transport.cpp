@@ -182,6 +182,9 @@ void CompressibleInterSolver::readPhaseTransport() {
                            " in a twoPhaseTransport phase is not implemented yet (laminar Stokes and Maxwell are)");
         log_ << "Selecting laminar stress model " << (tp.model.empty() ? "Stokes" : tp.model) << "\n";
         if (tp.model == "Maxwell") {
+            if (tp.coeffs.findEntry("modes"))
+                io::refuse("compressibleInterFoamTurbulence",
+                           pt->file + ": Maxwell with several modes is not implemented yet");
             pt->maxwell = true;
             pt->nuM = coeffValue(tp.coeffs, "nuM", pt->file);
             pt->lambda = coeffValue(tp.coeffs, "lambda", pt->file);

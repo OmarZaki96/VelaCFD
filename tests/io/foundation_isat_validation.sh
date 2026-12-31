@@ -16,10 +16,12 @@
 #   turnover: unreactive mixtures that diffuse; records that expire or wear
 #     out, a table that fills up, and balancing of the tree.
 #   reduced: with DAC mechanism reduction; records that take up new species.
+#   reduced<method>: the same with DRG, DRGEP, PFA, EFA and DAC's automaticSIS.
+#   looseode: a loose ODE tolerance, where OpenFOAM 14's seulex takes other
+#     steps than OpenFOAM 13's (0.2% apart at relTol 1e-2).
 #   localstep: local time stepping; ellipsoids tilted towards deltaT.
-# Every decision must be the same, and the fields agree to the ODE solver's
-# reach, 1e-4 of their largest value (seulex's step choices can turn on
-# round-off).
+# Every decision must be the same, and the fields agree to 1e-7 of their
+# largest value.
 # Must-fail control: one more growth allowed per record.
 #
 # MAKE_REFERENCE=13 (or 14) with that OpenFOAM sourced rewrites its stored
@@ -41,8 +43,8 @@ mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 DATA="$HERE/data/foundationIsat"
 CASE="$HERE/foundation_isat_case.py"
-TOL=${VELA_ISAT_TOL:-1e-4}
-RUNS="grow turnover reduced localstep"
+TOL=${VELA_ISAT_TOL:-1e-7}
+RUNS="grow turnover reduced reducedDRG reducedDRGEP reducedPFA reducedEFA reducedautomaticSIS looseode localstep"
 
 if [ -n "${MAKE_REFERENCE:-}" ]; then
     mkdir -p "$DATA"
@@ -94,8 +96,10 @@ if [ "${VELA_ISAT_SPEED:-0}" = 1 ]; then
         VELA_CHEMKIN_DIR=$(dirname "$(find "$WORK/examples" -path '*DLR_A_LTS/chemkin/grimech30.dat*' | head -n 1)")
         if [ -f "$VELA_CHEMKIN_DIR/grimech30.dat.gz" ]; then gunzip "$VELA_CHEMKIN_DIR"/*.gz; fi
     fi
-    python3 "$HERE/foundation_isat_speed.py" "$BUILD/vela" "$VELA_CHEMKIN_DIR" "$WORK" 64 40
-    python3 "$HERE/foundation_isat_speed.py" "$BUILD/vela" "$VELA_CHEMKIN_DIR" "$WORK" 200 16
+    MODES="ISAT-serial ISAT ISAT+DAC-serial ISAT+DAC"
+    python3 "$HERE/foundation_isat_speed.py" "$BUILD/vela" "$VELA_CHEMKIN_DIR" "$WORK" 64 40 $MODES
+    python3 "$HERE/foundation_isat_speed.py" "$BUILD/vela" "$VELA_CHEMKIN_DIR" "$WORK" 200 60 direct $MODES
+    python3 "$HERE/foundation_isat_speed.py" "$BUILD/vela" "$VELA_CHEMKIN_DIR" "$WORK" 400 8 ISAT-serial ISAT
 fi
 
 [ "$fail" = 0 ] && echo "== foundation ISAT (OpenFOAM 13 and 14 chemistry table) validation: PASS" ||

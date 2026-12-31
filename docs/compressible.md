@@ -144,8 +144,9 @@ notice when a Crank-Nicolson case is restarted. `ocCoeff` must be a number
 Local time stepping (`default localEuler`; every ddt entry must then be
 `localEuler`) is rhoPimpleFoam's `setRDeltaT.H`: the reciprocal time step
 of each cell from `maxCo` (and, transonic, the psi flux), limited by
-`maxDeltaT`, smoothed with `rDeltaTSmoothingCoeff` and damped with
-`rDeltaTDampingCoeff`. The field `rDeltaT` is written with the results and
+`maxDeltaT` (in OpenFOAM 13 and 14 cases also `minDeltaT`), smoothed with
+`rDeltaTSmoothingCoeff` and damped with `rDeltaTDampingCoeff`. OpenFOAM 13 and
+14's `fluid` module has it with gravity (`p_rgh`) too. The field `rDeltaT` is written with the results and
 read on a restart. Cyclic patches and decomposed runs (processor,
 processorCyclic) are supported: the smoothing wave crosses them in
 OpenFOAM's order, and the damping also applies to the boundary values (as

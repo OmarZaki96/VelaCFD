@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 #include <vector>
 
 #include "vela/core/exec.hpp"
@@ -463,6 +464,73 @@ PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry&
             }
         }
     }
+    if (shared_) {
+        // A shared point takes the combined constraint of all its copies, the
+        // copies folded in rank order: a plane and a different plane leave
+        // the line both contain, a line and a plane that crosses it a fixed
+        // point. A copy without a constraint takes the others'.
+        const std::vector<label>& sp = shared_->points();
+        std::vector<double> mine;
+        for (label pt : sp) {
+            const Vec3 n = cSecond[static_cast<sz>(pt)];
+            mine.push_back(cFirst[static_cast<sz>(pt)]);
+            mine.push_back(static_cast<double>(n.x));
+            mine.push_back(static_cast<double>(n.y));
+            mine.push_back(static_cast<double>(n.z));
+        }
+        const std::vector<long long> ids = parallel::allGathervOf(shared_->gids());
+        const std::vector<double> all = parallel::allGathervOf(mine);
+        struct Constraint {
+            int kind = 0;  // 0 free, 1 plane (normal), 2 line (direction), 3 fixed
+            Vec3 v{0, 0, 0};
+            void plane(const Vec3& n) {
+                if (kind == 0) {
+                    kind = 1;
+                    v = n;
+                } else if (kind == 1) {
+                    const Vec3 l = cross(n, v);
+                    const scalar m = std::sqrt(dot(l, l));
+                    if (m > scalar(1e-3)) {
+                        kind = 2;
+                        v = l / m;
+                    }
+                } else if (kind == 2 && std::abs(dot(n, v)) > scalar(1e-3)) {
+                    kind = 3;
+                    v = Vec3{0, 0, 0};
+                }
+            }
+        };
+        std::unordered_map<long long, Constraint> joined;
+        for (sz e = 0; e < ids.size(); ++e) {
+            const Constraint c{static_cast<int>(all[4 * e]),
+                               Vec3{static_cast<scalar>(all[4 * e + 1]), static_cast<scalar>(all[4 * e + 2]),
+                                    static_cast<scalar>(all[4 * e + 3])}};
+            if (c.kind == 0) continue;
+            Constraint& a = joined[ids[e]];
+            if (a.kind < 2) {
+                const Constraint old = a;
+                a = c;
+                if (old.kind == 1) a.plane(old.v);
+            } else if (a.kind == 2) {
+                if (c.kind == 1) {
+                    a.plane(c.v);
+                } else if (c.kind == 3 || std::abs(dot(a.v, c.v)) <= scalar(1.0 - 1e-3)) {
+                    a = Constraint{3, Vec3{0, 0, 0}};
+                }
+            }
+        }
+        for (sz q = 0; q < sp.size(); ++q) {
+            const auto it = joined.find(shared_->gids()[q]);
+            if (it == joined.end()) continue;
+            const sz pt = static_cast<sz>(sp[q]);
+            cFirst[pt] = it->second.kind;
+            cSecond[pt] = it->second.v;
+            if (!onEdge[pt]) {
+                onEdge[pt] = 1;
+                edgeOrder.push_back(sp[q]);
+            }
+        }
+    }
     for (label pt : edgeOrder) {
         const int first = cFirst[static_cast<sz>(pt)];
         if (first == 0) continue;
@@ -477,32 +545,14 @@ PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry&
         cornerP.push_back(pt);
         cornerT.push_back(T);
     }
-    if (shared_) {
-        // pointConstraints combines the constraints of a shared point's
-        // copies. Where every copy has the same kind of constraint (a
-        // symmetry plane crossing a processor boundary) the combination is
-        // each copy's own; other mixtures are refused.
-        std::vector<double> k(static_cast<sz>(nPoints_) * 3, 0.0);
-        for (label pt : shared_->points()) {
-            const double f = cFirst[static_cast<sz>(pt)];
-            k[static_cast<sz>(pt) * 3] = 1;
-            k[static_cast<sz>(pt) * 3 + 1] = f;
-            k[static_cast<sz>(pt) * 3 + 2] = f * f;
-        }
-        shared_->sum(k, 3);
-        bool mixed = false;
-        for (label pt : shared_->points()) {
-            const double n = k[static_cast<sz>(pt) * 3], s1 = k[static_cast<sz>(pt) * 3 + 1],
-                         s2 = k[static_cast<sz>(pt) * 3 + 2];
-            if (n * s2 != s1 * s1) mixed = true;
-        }
-        if (parallel::any(mixed))
-            io::refuse("parallel",
-                       "cellPoint interpolation where processor boundaries meet symmetry patches "
-                       "differently on each side is not supported yet in decomposed runs");
-    }
     symPoints_.assign(symP);
     symNormals_.assign(symN);
+    symmetryAnywhere_ = !symP.empty();
+    if (shared_) {
+        symmetryAnywhere_ = false;
+        for (label n : parallel::allGathervOf(std::vector<label>{static_cast<label>(symP.size())}))
+            symmetryAnywhere_ = symmetryAnywhere_ || n > 0;
+    }
     cornerPoints_.assign(cornerP);
     cornerT_.assign(cornerT);
 }
@@ -524,9 +574,9 @@ void interp(label n, label nCells, const label* off, const label* ids, const sca
 }  // namespace
 
 template <class T>
-void PointInterpolation::syncShared(Array<T>& out) const {
-    // syncPointList(plusEqOp): each shared point's value is the sum of its
-    // copies' partial sums.
+void PointInterpolation::syncShared(Array<T>& out, bool largest) const {
+    // syncPointList: each shared point's value is the sum of its copies'
+    // partial sums (plusEqOp), or the copy of largest magnitude.
     if (!shared_) return;
     constexpr int nc = sizeof(T) / sizeof(scalar);
     std::vector<T> h = out.toHost();
@@ -534,7 +584,10 @@ void PointInterpolation::syncShared(Array<T>& out) const {
     for (std::size_t p = 0; p < h.size(); ++p)
         for (int c = 0; c < nc; ++c)
             v[p * nc + static_cast<std::size_t>(c)] = reinterpret_cast<const scalar*>(&h[p])[c];
-    shared_->sum(v, nc);
+    if (largest)
+        shared_->maxMagSqr(v, nc);
+    else
+        shared_->sum(v, nc);
     for (label p : shared_->points())
         for (int c = 0; c < nc; ++c)
             reinterpret_cast<scalar*>(&h[static_cast<std::size_t>(p)])[c] =
@@ -600,6 +653,10 @@ void PointInterpolation::interpolate(const Array<Vec3>& in, const Array<Vec3>& b
                 o[pt] = (v + tv) / scalar(2);
             });
     }
+    // pointConstraints::constrain: on a curved symmetry patch each processor
+    // has its own point normals along the split; the largest value wins.
+    if (symmetryAnywhere_) syncShared(out, true);
+    o = out.data();
     const label nCorner = cornerPoints_.size();
     if (nCorner) {
         const label* cp = cornerPoints_.data();

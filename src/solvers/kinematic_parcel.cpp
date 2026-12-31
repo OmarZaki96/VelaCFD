@@ -167,6 +167,7 @@ void KinematicParcelSolver::step() {
     cloud_->setPointValues(rhoP_.size() ? &rhoP_ : nullptr, UP_.size() ? &UP_ : nullptr, muP_.size() ? &muP_ : nullptr);
     log_ << "Evolving " << cloud_->name() << "\n";
     if (filmPatch_ >= 0) filmBeforeEvolve();
+    setCloudForceFields(*U_, schemes_, case_, *cloud_, *trackMesh_);
     cloud_->evolve(time_->value(), time_->deltaT(), -1, time_->writeTime());
     if (filmPatch_ >= 0) filmAfterEvolve();
     profileMark("cloud");

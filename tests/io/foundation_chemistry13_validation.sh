@@ -54,14 +54,28 @@
 #     against stored OpenFOAM 14 results, to 1e-4. OpenFOAM 14 integrates
 #     the chemistry as 13's chemistryModel with the ode solver. seulex at
 #     absTol 1e-16, relTol 1e-10: at the seulex run's tolerances OpenFOAM 14
-#     and 13 themselves differ by 1e-3 in OH after 3 steps (their step
-#     choices); converged, Vela and OpenFOAM 14 agree to 4e-7.
+#     and 13 themselves differ by 1e-3 in OH after 3 steps (14 changed seulex's
+#     step tests, see of14seulex); converged, Vela and OpenFOAM 14 agree to 4e-7.
+#   of14seulex: the of14 run at the seulex run's tolerances (absTol 1e-12,
+#     relTol 1e-6), to 1e-9. OpenFOAM 14's seulex tests convergence against
+#     max(1, |dy|) and keeps max(4 err, 1) for the next order, as in the
+#     original paper (OpenFOAM 13: min(1, |dy| + small), min(4 err, 1)), and
+#     its reversible reactions divide by Kc unclamped; with OpenFOAM 13's
+#     forms OH is 1e-3 off after 3 steps.
+#   ros12, sibs: the seulex run with Rosenbrock12 and SIBS.
+#   drg: the seulex run with DRG mechanism reduction at tolerance 0.3.
+#   drgep, pfa, efa: the same with these methods at tolerances 0.1, 0.3, 0.05.
+#   autosis: DAC whose starting set is chosen per cell (automaticSIS, on by
+#     default) from the progress equivalence ratio: CO and HO2 where it
+#     reaches phiTol, CO2 and H2O elsewhere.
 #   ltsdac: the DAC run with local time stepping (localEuler, smoothed
 #     rDeltaT), decomposed on 2 processes, 3 steps, against OpenFOAM 13's
 #     decomposed run (reconstructed), to 5e-4 (the radicals move with
 #     seulex's step choices, as in the seulex run): every process solves the
 #     species active on any process (OpenFOAM's syncSpeciesActive) and the
 #     time scale is smoothed across the processor patch.
+#   diverge: a chemistry integration that diverges must stop the run with an
+#     error, as it does in OpenFOAM.
 # Must-fail control: the seulex run without the reaction-level Thigh.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference
@@ -83,7 +97,13 @@ FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_CHEMISTRY13_TOL:-1e-9}
 ODE_TOL=${VELA_CHEMISTRY13_ODE_TOL:-1e-4}
 NAMES="U p T H2 O2 H O OH HO2 H2O H2O2"
-namesOf() { if [[ "$1" = radiation || "$1" = grey* ]]; then echo "$NAMES G"; else echo "$NAMES"; fi; }
+namesOf() {
+    case $1 in
+    radiation|grey*) echo "$NAMES G" ;;
+    drg*|pfa|efa) echo "${NAMES% H2O2}" ;;  # these reductions never keep H2O2
+    *) echo "$NAMES" ;;
+    esac
+}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 header() {
@@ -198,10 +218,27 @@ EOF
       if [ "$solver" = ode14 ]; then
           # OpenFOAM 14: no chemistryType, the ODE solver in `ode`.
           printf 'initialChemicalTimeStep 1e-08;\node { solver seulex; absTol 1e-16; relTol 1e-10; }\n'
+      elif [ "$solver" = ode14s ]; then
+          printf 'initialChemicalTimeStep 1e-08;\node { solver seulex; absTol 1e-12; relTol 1e-6; }\n'
       elif [ "${solver#ode}" != "$solver" ]; then
           printf 'chemistryType { solver ode; }\nchemistry on;\ninitialChemicalTimeStep 1e-08;\n'
-          printf 'odeCoeffs { solver seulex; absTol 1e-12; relTol 1e-6; }\n'
+          local method=seulex
+          [ "$solver" = ode-ros12 ] && method=Rosenbrock12
+          [ "$solver" = ode-sibs ] && method=SIBS
+          local relTol=1e-6
+          [ "$solver" = ode-diverge ] && { method=Rosenbrock34; relTol=1e-2; }
+          printf 'odeCoeffs { solver %s; absTol 1e-12; relTol %s; }\n' "$method" "$relTol"
           case $solver in
+          ode-drg)
+              printf 'reduction { method DRG; tolerance 0.3; initialSet (H2 O2); }\n' ;;
+          ode-drgep)
+              printf 'reduction { method DRGEP; tolerance 0.1; initialSet (H2 O2); }\n' ;;
+          ode-pfa)
+              printf 'reduction { method PFA; tolerance 0.3; initialSet (H2 O2); }\n' ;;
+          ode-efa)
+              printf 'reduction { method EFA; tolerance 0.05; initialSet (H2 O2); }\n' ;;
+          ode-autosis)
+              printf 'reduction { method DAC; tolerance 1e-2; initialSet (); fuelSpecies ((CO 1)); phiTol 0.3; }\n' ;;
           ode-dac|ode-tdac)
               printf 'reduction { method DAC; tolerance 1e-4; initialSet (H2 O2); automaticSIS off; }\n' ;;
           esac
@@ -316,7 +353,7 @@ EOF
     } > "$c/0/U"
 }
 
-RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20 dac:ode-dac:2e-05:20 tdac:ode-tdac:2e-05:20 edc:EulerImplicit:3e-06:3:edc edcouter:EulerImplicit:3e-06:3:edcouter radiation:EulerImplicit:3e-06:3:radiation dachalf:ode-dac:2e-05:20:half of14:ode14:3e-06:3:of14 greymean14:ode14:3e-06:3:of14greymean ltsdac:ode-dac:3:3:lts"
+RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20 dac:ode-dac:2e-05:20 tdac:ode-tdac:2e-05:20 edc:EulerImplicit:3e-06:3:edc edcouter:EulerImplicit:3e-06:3:edcouter radiation:EulerImplicit:3e-06:3:radiation dachalf:ode-dac:2e-05:20:half of14:ode14:3e-06:3:of14 of14seulex:ode14s:3e-06:3:of14 greymean14:ode14:3e-06:3:of14greymean ltsdac:ode-dac:3:3:lts ros12:ode-ros12:2e-05:20 drg:ode-drg:2e-05:20 drgep:ode-drgep:2e-05:20 pfa:ode-pfa:2e-05:20 efa:ode-efa:2e-05:20 sibs:ode-sibs:2e-05:20 autosis:ode-autosis:2e-05:20"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for run in $RUNS; do
@@ -369,8 +406,12 @@ for run in $RUNS; do
     r=$(reference "$name" "$end")
     setUp "$WORK/$name" "$solver" "$end" "$steps" "" "$mode"
     runVela "$WORK/$name" "$mode"
+    if [[ "$name" = drg* || "$name" = pfa || "$name" = efa ]] && [ -e "$WORK/$name/$end/H2O2" ]; then
+        echo "FAIL $name: wrote H2O2, which OpenFOAM's reduction leaves out"; fail=1
+    fi
     tol=$TOL; [ "${solver#ode}" != "$solver" ] && tol=$ODE_TOL
     [ "$name" = greymean14 ] && tol=1e-6
+    [ "$name" = of14seulex ] && tol=$TOL
     # (seulex's order and step choices: OH moves by 1.2e-4 of its peak)
     [ "$name" = ltsdac ] && tol=${VELA_CHEMISTRY13_LTS_TOL:-5e-4}
     # shellcheck disable=SC2086
@@ -401,6 +442,35 @@ else
     else
         echo "FAIL dachalf on 2 processors"; fail=1
     fi
+fi
+
+# A diverging integration: three reactions that run away at hot radicals over
+# steps of 1e-4 s at relTol 1e-2. OpenFOAM 13 stops with a floating point
+# exception, and so must VelaCFD stop rather than run on with what is left.
+c="$WORK/diverge"
+setUp "$c" ode-diverge 5e-04 5
+sed -i 's/deltaT 1e-06;/deltaT 1e-04;/' "$c/system/controlDict"
+sed -i 's/^internalField.*/internalField uniform 1900;/' "$c/0/T"
+for f in H O OH HO2 H2O; do sed 's/^internalField.*/internalField uniform 0.002;/' "$c/0/Ydefault" > "$c/0/$f"; done
+cat > "$c/constant/reactions" <<'EOF'
+reactions
+{
+    chain { type irreversibleArrhenius; reaction "O + H2 = H + OH"; A 38.7; beta 2.7; Ta 3150; }
+    series { type reversiblePowerSeries; reaction "OH + H2 = H + H2O"; A 216000; beta 1.51; Ta 1726; coeffs (10 -100 0 0); }
+    radical
+    {
+        type nonEquilibriumReversibleArrhenius; reaction "OH + HO2 = O2 + H2O";
+        forward { A 1.45e10; beta 0; Ta -252; }
+        reverse { A 4.35e9; beta 0; Ta 648; }
+    }
+}
+EOF
+if (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && OMP_NUM_THREADS=1 "$BUILD/vela" -strict > log.vela 2>&1); then
+    echo "FAIL diverge: the run did not stop"; fail=1
+elif grep -q "chemistry: the ODE solver Rosenbrock34 failed" "$c/log.vela"; then
+    echo "PASS diverge (stops with an error)"
+else
+    tail -n 5 "$c/log.vela"; echo "FAIL diverge: stopped for another reason"; fail=1
 fi
 
 r=$(reference seulex 2e-05)

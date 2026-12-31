@@ -627,6 +627,27 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
             if (io::v2412Dialect() && !io::foundationDialect()) writeV2412WallFunction(pd);
             if (!io::foundationDialect()) writeEsiDerivedForms(pd, pf);
         }
+        // Radiation walls of a restarted case: the coefficients in the file
+        // follow the solution (the solver sets them before each solve).
+        if constexpr (std::is_same_v<T, scalar>) {
+            if ((pd.type == "MarshakRadiation" || pd.type == "MarshakRadiationFixedTemperature") &&
+                pd.dict.found("valueFraction"))
+                if (const auto* m = dynamic_cast<const fv::MixedPatchField<scalar>*>(&pf)) {
+                    pd.dict.setText("refValue", scalarListText(m->refValue().toHost()));
+                    pd.dict.setText("valueFraction", scalarListText(m->valueFraction().toHost()));
+                }
+        }
+        // The coupled wall temperatures of v1912 to v2606 write their mixed
+        // coefficients, which a restart reads back.
+        if constexpr (std::is_same_v<T, scalar>) {
+            if (!io::foundationDialect() &&
+                (pd.type == fv::coupledTemperatureType() || pd.type == fv::radCoupledTemperatureType()))
+                if (const auto* m = dynamic_cast<const fv::MixedPatchField<scalar>*>(&pf)) {
+                    pd.dict.setText("refValue", scalarListText(m->refValue().toHost()));
+                    pd.dict.setText("refGradient", scalarListText(m->refGrad().toHost()));
+                    pd.dict.setText("valueFraction", scalarListText(m->valueFraction().toHost()));
+                }
+        }
         // OpenFOAM 13/14 coupledTemperature writes its mixed coefficients
         // and value first (mixedFvPatchField::write), then its own entries.
         if constexpr (std::is_same_v<T, scalar>) {
@@ -1063,33 +1084,32 @@ template io::FieldData toFieldData<SymmTensor>(const fv::VolField<SymmTensor>&, 
                                                const std::string&);
 template io::FieldData toFieldData<Tensor>(const fv::VolField<Tensor>&, const io::DimensionSet&, const std::string&);
 
-void correctBoundaryKeepingFixedFluxValues(fv::volScalarField& p) {
-    const Array<scalar> saved = p.boundary().clone();
-    // After a topology change, conditions that do not set their values on
-    // update keep the mapped ones (a merged face: the mean of its parts)
-    // until the field is next evaluated, as OpenFOAM's: the explicit terms
-    // assembled before the solve (the laplacian's non-orthogonal
-    // correction, grad(p_rgh)) see them.
-    std::vector<char> keep(static_cast<std::size_t>(p.nPatches()), 0);
+void evaluateTransformPatches(fv::volScalarField& p) {
     for (label i = 0; i < p.nPatches(); ++i) {
         const fv::PatchField<scalar>& pf = p.patchField(i);
-        keep[static_cast<std::size_t>(i)] = pf.valueStillMapped() && !pf.valueSetOnUpdate();
+        const std::string t = pf.type();
+        if (pf.size() > 0 && (t == "symmetryPlane" || t == "symmetry" || t == "slip" || t == "wedge"))
+            pf.evaluate(p.internal().data(), p.boundary().data());
     }
+}
+
+void correctBoundaryKeepingFixedFluxValues(fv::volScalarField& p) {
+    // OpenFOAM's constrainPressure (all versions) only sets the
+    // fixedFluxPressure gradients. Until the pressure solution evaluates the
+    // field, every patch keeps the values it had, assigned (p_rgh = p -
+    // rho*gh at the start), mapped after a topology change, from the file
+    // (mixed conditions ignore assignment) or last evaluated: the explicit
+    // terms assembled before the solve (the laplacian's non-orthogonal
+    // correction, grad(p_rgh)) see them. Except the conditions that set
+    // their values on update (the matrix updates them first) and the
+    // coupled patches, which follow the cells.
+    const Array<scalar> saved = p.boundary().clone();
     p.correctBoundaryConditions();
     for (label i = 0; i < p.nPatches(); ++i) {
-        fv::PatchField<scalar>& pf = p.patchField(i);
-        auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&pf);
-        // OpenFOAM 13's constrainPressure only sets the fixedFluxPressure
-        // gradients: those patches and zeroGradient ones keep the values
-        // they had (a zeroGradient patch keeps an assigned value, such as
-        // p_rgh = p - rho*gh at the start, until the pressure solution
-        // evaluates it; the non-orthogonal correction's gradient sees it).
-        // Nor does it evaluate a freestreamPressure patch: its file values
-        // stay until the solution (mixed conditions ignore assignment).
-        const bool keepThis =
-            keep[static_cast<std::size_t>(i)] || (mp && fv::isFixedFluxPressure(*mp)) ||
-            (io::foundationDialect() && (pf.type() == "zeroGradient" || pf.type() == "freestreamPressure"));
-        if (!keepThis || pf.size() == 0) continue;
+        const fv::PatchField<scalar>& pf = p.patchField(i);
+        const auto* mp = dynamic_cast<const fv::MixedPatchField<scalar>*>(&pf);
+        const bool fixedFlux = mp && fv::isFixedFluxPressure(*mp);
+        if (pf.size() == 0 || pf.coupled() || (pf.valueSetOnUpdate() && !fixedFlux)) continue;
         const label b0 = pf.boundaryStart();
         const scalar* sv = saved.data();
         scalar* pb = p.boundary().data();

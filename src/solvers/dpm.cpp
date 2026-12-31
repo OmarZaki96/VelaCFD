@@ -1355,6 +1355,7 @@ void DPMSolver::step() {
 
     log_ << "Evolving " << cloud_->name() << "\n";
     updatePointValues();
+    setCloudForceFields(*U_, schemes_, case_, *cloud_, *trackMesh_);
     cloud_->evolve(time_->value(), time_->deltaT(), -1, time_->writeTime());
     updateCloudFunctionFields();
     profileMark("cloud");

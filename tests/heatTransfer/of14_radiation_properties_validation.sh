@@ -64,4 +64,30 @@ if python3 "$COMPARE" "$DATA/refFvDOM" "$WORK/c3/2" 1e-10 G > /dev/null; then
 fi
 echo "  must-fail control: detected (as required)"
 
+# A single-region externalTemperature wall taking qr from the radiation
+# model (relaxed by qrRelaxation, qrPrevious written for a restart).
+ext() {  # name relaxation
+    fresh "$1"
+    python3 - "$WORK/$1/0/T" "$2" <<'PY'
+import re, sys
+p, r = sys.argv[1], sys.argv[2]
+s = open(p).read()
+s = re.sub(r'(\n\s*fixedWalls\s*\{)[^}]*\}', r'\1 type externalTemperature; h uniform 5; Ta constant 290; qr qr; qrRelaxation ' + r + '; relaxation 0.8; value uniform 300; }', s, count=1)
+open(p, 'w').write(s)
+PY
+}
+echo "== externalTemperature with qr from P1"
+ext e1 0.5
+run e1 || { tail -20 "$WORK/e1/log.vela"; exit 1; }
+python3 "$COMPARE" "$DATA/refExtQr" "$WORK/e1/2" 1e-10 G T@300
+grep -q qrPrevious "$WORK/e1/2/T" || { echo "qrPrevious not written"; exit 1; }
+
+echo "== must-fail control: qrRelaxation 0.6"
+ext c4 0.6
+run c4 || { tail -20 "$WORK/c4/log.vela"; exit 1; }
+if python3 "$COMPARE" "$DATA/refExtQr" "$WORK/c4/2" 1e-10 T@300 > /dev/null; then
+    echo "control passed: the gate cannot see qr"; exit 1
+fi
+echo "  must-fail control: detected (as required)"
+
 echo "OpenFOAM 14 radiationProperties gate passed"

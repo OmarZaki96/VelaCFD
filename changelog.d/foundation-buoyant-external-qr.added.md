@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 `externalTemperature` walls of buoyant single-region fluids (buoyantFoam rooms with a radiation model) now take `qr` and `qrRelaxation`: the relaxed flux is added as in OpenFOAM and `qrPrevious` is written for restarts. These walls were refused before.

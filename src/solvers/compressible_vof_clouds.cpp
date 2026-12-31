@@ -19,6 +19,7 @@
 #include "vela/lagrangian/point_interpolation.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/solvers/compressible_inter.hpp"
+#include "vela/solvers/lagrangian.hpp"
 
 namespace vela::solvers {
 
@@ -142,6 +143,7 @@ void CompressibleInterSolver::evolveFoundationCloud() {
         c.setPointValues(vc.rhoP.size() ? &vc.rhoP : nullptr, vc.UP.size() ? &vc.UP : nullptr,
                          vc.muP.size() ? &vc.muP : nullptr);
     }
+    setCloudForceFields(*U_, schemes_, case_, c, *vc.trackMesh);
     c.evolve(time_->value(), time_->deltaT(), time_->timeIndex(), time_->writeTime());
 }
 

@@ -225,7 +225,9 @@ EOF
         v2412Swirl)
             Uin='type swirlFlowRateInletVelocity; origin (0 0.01 0); axis (0 0 1); flowRate table ((0 2e-4) (10 3e-4)); rpm constant 3000; value uniform (10 0 0);' ;;
         of13Swirl)
-            Uin='type swirlFlowRateInletVelocity; origin (0 0.01 0); axis (0 0 1); volumetricFlowRate 2e-4; radialVelocity constant -0.2; rpm 3000;' ;;
+            # The axis leans towards the inlet normal: with axis (0 0 1) no net flow enters, and an
+            # outlet face at the centre line then flows in or out by round-off alone.
+            Uin='type swirlFlowRateInletVelocity; origin (0 0.01 0); axis (0.5 0 1); volumetricFlowRate 2e-4; radialVelocity constant -0.2; rpm 3000;' ;;
         v1912Decomposed)
             Uin='type pressureInletVelocity; value uniform (10 0 0);'
             pin='type uniformTotalPressure; p0 table ((0 40) (10 60)); value uniform 50;'

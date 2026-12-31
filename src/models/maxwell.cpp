@@ -94,6 +94,8 @@ struct LaminarMaxwell::Impl {
 
 LaminarMaxwell::LaminarMaxwell(const ModelContext& mc, const io::Dictionary& coeffs)
     : LaminarStokes(mc), impl_(std::make_unique<Impl>(mc, coeffs)) {
+    if (coeffs.found("modes"))
+        io::refuse("laminarModel", "Maxwell with several modes (the `modes` list) is not supported yet");
     // The momentum stress terms are Gauss linear (OpenFOAM reads each from
     // divSchemes and stops without it).
     for (const std::string& k : {std::string("div((nuM*grad(U)))"), "div(" + impl_->sigma.name() + ")",

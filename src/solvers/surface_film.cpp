@@ -1228,10 +1228,19 @@ struct SurfaceFilm::Impl {
         if (thermo) push(hsSpK, *hsSpF);
     }
     // transferPrimaryRegionThermoFields of the phase change: thermo:mu and
-    // the vapour mass fraction next to the wall.
+    // the vapour mass fraction at the wall.
     void transferPhaseChangeFields() {
         transfer(prim.thermo->mu(), *muP);
         transfer(prim.thermo->Y(vapId), *YvP);
+        // The mass fractions use the pushed conditions: the film cells take the
+        // wall value too (it differs from the cell's where the wall blows).
+        const FvMeshView m = view();
+        for (label pi : coupledP) {
+            const Patch& p = patch(pi);
+            if (p.size == 0) continue;
+            pushKernel(m, p.start, p.size, YvP->boundary().data() + (p.start - ctx->nInternalFaces()),
+                       YvP->internal().data(), YvP->boundary().data());
+        }
     }
     void resetSources() {
         std::fill(rhoSpH.begin(), rhoSpH.end(), 0.0);
@@ -3031,32 +3040,25 @@ SurfaceFilm::WallData SurfaceFilm::wallData() const {
 
 std::vector<double> SurfaceFilm::primaryPatchAlpha() const {
     const Impl& im = *impl_;
-    const Patch& cp = im.patch(im.coupled);
-    const Patch& pp = im.pctx.patches()[static_cast<std::size_t>(im.primPatch)];
     const std::vector<scalar> ab = im.alpha->boundary().toHost();
-    const std::vector<label> pf = im.primFace.toHost();
-    std::vector<double> out(static_cast<std::size_t>(pp.size), 0.0);
-    for (label k = 0; k < cp.size; ++k)
-        out[static_cast<std::size_t>(pf[static_cast<std::size_t>(k)] - pp.start)] =
-            ab[static_cast<std::size_t>(cp.start + k - im.ctx->nInternalFaces())];
-    return out;
+    std::vector<double> ak(im.cFace.size());
+    for (std::size_t k = 0; k < ak.size(); ++k)
+        ak[k] = ab[static_cast<std::size_t>(im.cFace[k] - im.ctx->nInternalFaces())];
+    return im.link.primFromFilm(ak, 0.0);
 }
 
 std::vector<double> SurfaceFilm::primaryPatchUs() const {
     const Impl& im = *impl_;
-    const Patch& cp = im.patch(im.coupled);
-    const Patch& pp = im.pctx.patches()[static_cast<std::size_t>(im.primPatch)];
     const std::vector<Vec3> u = im.U->internal().toHost();
-    const std::vector<label> pf = im.primFace.toHost();
-    const std::vector<label>& own = im.hOwner;
     const scalar s2 = static_cast<scalar>(std::sqrt(2.0));
-    std::vector<double> out(3 * static_cast<std::size_t>(pp.size), 0.0);
-    for (label k = 0; k < cp.size; ++k) {
-        const Vec3 us = s2 * u[static_cast<std::size_t>(own[static_cast<std::size_t>(cp.start + k)])];
-        const std::size_t j = static_cast<std::size_t>(pf[static_cast<std::size_t>(k)] - pp.start);
-        out[3 * j] = us.x;
-        out[3 * j + 1] = us.y;
-        out[3 * j + 2] = us.z;
+    std::vector<Vec3> uk(im.cFace.size());
+    for (std::size_t k = 0; k < uk.size(); ++k)
+        uk[k] = s2 * u[static_cast<std::size_t>(im.hOwner[static_cast<std::size_t>(im.cFace[k])])];
+    std::vector<double> out;
+    for (const Vec3& us : im.link.primFromFilm(uk, Vec3{0, 0, 0})) {
+        out.push_back(us.x);
+        out.push_back(us.y);
+        out.push_back(us.z);
     }
     return out;
 }

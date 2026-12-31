@@ -218,6 +218,65 @@ void setAmiCrossing(const PolyMesh& pm, const FvMesh& fm, lagrangian::TrackMesh&
     tm.setAmiCandidates(off, faces, owner, fraction);
 }
 
+namespace {
+// u & g (g.ij = d_i u_j) and the curl from the gradient.
+VELA_HD inline Vec3 advectedBy(const Vec3& u, const Tensor& g) {
+    return Vec3{u.x * g.xx + u.y * g.yx + u.z * g.zx, u.x * g.xy + u.y * g.yy + u.z * g.zy,
+                u.x * g.xz + u.y * g.yz + u.z * g.zz};
+}
+VELA_HD inline Vec3 curlOf(const Tensor& g) { return Vec3{g.yz - g.zy, g.zx - g.xz, g.xy - g.yx}; }
+}  // namespace
+
+void setCloudForceFields(const fv::volVectorField& U, const fv::FvSchemes& schemes, const io::Case& c,
+                         lagrangian::KinematicCloud& cloud, const lagrangian::TrackMesh& mesh) {
+    if (cloud.forceUName().empty()) return;
+    const std::string where = "constant/" + cloud.name() + "Properties";
+    if (cloud.forceUName() != U.name())
+        io::refuse("particleForces", where + ": particle forces on the velocity " + cloud.forceUName() +
+                                         " (this solver's carrier velocity is " + U.name() + ")");
+    if (mesh.moving())
+        io::refuse("particleForces", where +
+                                         ": pressureGradient, virtualMass and SaffmanMeiLiftForce on a moving "
+                                         "mesh are not supported yet");
+    std::unique_ptr<lagrangian::PointInterpolation> pi;
+    if (cloud.needsPointValues("DUcDt") || cloud.needsPointValues("curlUcDt")) {
+        pi = std::make_unique<lagrangian::PointInterpolation>(mesh.mesh(), mesh.geometry(), &c.meshExtras());
+        if (pi->hasConstraintPatches())
+            io::refuse("interpolationSchemes", where +
+                                                   ": cellPoint interpolation of DUcDt and curlUcDt on a mesh with "
+                                                   "wedge patches is not supported yet");
+    }
+    const auto G = fv::fvc::grad(U, schemes.grad("grad(" + U.name() + ")"));
+    const Tensor* gc = G.internal().data();
+    const Tensor* gb = G.boundary().data();
+    const label nc = G.internal().size(), nb = G.boundary().size();
+    Array<Vec3> cells(nc), faces(nb), points;
+    Vec3* vc = cells.data();
+    Vec3* vb = faces.data();
+    if (cloud.needsDUcDt()) {
+        // ddt(U) is taken before the step's momentum solve, where U still
+        // equals its old value: zero with one old level.
+        const auto kind = schemes.ddt("ddt(" + U.name() + ")").kind;
+        if (kind == fv::DdtScheme::Kind::backward || kind == fv::DdtScheme::Kind::CrankNicolson)
+            io::refuse("ddtSchemes", where +
+                                         ": pressureGradient and virtualMass with a backward or CrankNicolson "
+                                         "ddt(U) are not supported yet");
+        const Vec3* uc = U.internal().data();
+        const Vec3* ub = U.boundary().data();
+        parallel_for(nc, VELA_LAMBDA(label i) { vc[i] = advectedBy(uc[i], gc[i]); });
+        parallel_for(nb, VELA_LAMBDA(label i) { vb[i] = advectedBy(ub[i], gb[i]); });
+        if (cloud.needsPointValues("DUcDt")) pi->interpolate(cells, faces, points);
+        cloud.setDUcDt(cells.clone(), std::move(points));
+        points = Array<Vec3>();
+    }
+    if (cloud.needsCurlUc()) {
+        parallel_for(nc, VELA_LAMBDA(label i) { vc[i] = curlOf(gc[i]); });
+        parallel_for(nb, VELA_LAMBDA(label i) { vb[i] = curlOf(gb[i]); });
+        if (cloud.needsPointValues("curlUcDt")) pi->interpolate(cells, faces, points);
+        cloud.setCurlUc(std::move(cells), std::move(points));
+    }
+}
+
 // KinematicCloud::patchData: U's boundary values and fixesValue flags.
 void setCloudWallVelocity(const fv::volVectorField& U, lagrangian::KinematicCloud& cloud, bool lazyOld) {
     // Per PolyMesh boundary face (the boundary arrays share its numbering).
@@ -348,6 +407,7 @@ int IcoUncoupledKinematicParcelSolver::run() {
         // (its clouds fvModel function evolves after the write).
         if (functionsModule_ && time_->writeTime()) writeFields();
         log_ << "Evolving " << cloud_->name() << "\n";
+        setCloudForceFields(*U_, schemes_, case_, *cloud_, *trackMesh_);
         cloud_->evolve(time_->value(), time_->deltaT(), -1, time_->writeTime());
         profileMark("cloud");
         ++nIterations_;
@@ -605,6 +665,7 @@ int UncoupledKinematicParcelSolver::run() {
         if (motion_) moveMeshAndCloudGeometry();
         cloud_->setMeshDeltaT(time_->deltaT());
         log_ << "Evolving " << cloud_->name() << "\n";
+        setCloudForceFields(*U_, schemes_, case_, *cloud_, *trackMesh_);
         cloud_->evolve(time_->value(), time_->deltaT(), -1, time_->writeTime());
         profileMark("cloud");
         ++nIterations_;

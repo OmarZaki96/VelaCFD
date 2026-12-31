@@ -26,9 +26,9 @@ VELA_HD inline scalar maxS(scalar a, scalar b) { return a > b ? a : b; }  // Ope
 }  // namespace
 
 ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo, bool fire, bool buoyant,
-                               bool simple, bool transonicOk, bool movingMesh, bool engineMesh)
+                               bool simple, bool transonicOk, bool movingMesh, bool engineMesh, bool parcels)
     : CompressibleSolver(caseDir, log, simple ? "SIMPLE" : "PIMPLE", fire || buoyant, "", fire, movingMesh, false,
-                         false, engineMesh, false, buoyant && !fire) {
+                         false, engineMesh, false, buoyant || (fire && io::foundationDialect())) {
     const char* app = fire        ? "fireFoam"
                       : simple    ? "simpleReactingParcelFoam"
                       : buoyant   ? "reactingParcelFoam"
@@ -60,8 +60,8 @@ ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bo
     if (io::foundationDialect()) alphaEffDiffusion_ = true;
     const io::Dictionary& d = algorithmDict();
     const char* alg = simple ? "SIMPLE" : "PIMPLE";
-    if (transonic_ && !transonicOk) io::refuse(alg, std::string(app) + ": transonic is not supported yet");
-    if (d.getOrDefault<bool>("consistent", false))
+    if (transonic_ && parcels && !transonicOk) io::refuse(alg, std::string(app) + ": transonic is not supported yet");
+    if (d.getOrDefault<bool>("consistent", false) && parcels)
         io::refuse(alg, std::string(app) + ": consistent is not supported yet");
     // reactingFoam's own pEqn.H; rhoReactingFoam uses rhoPimpleFoam's
     // (reactingParcelFoam: correctPressurePRgh).
@@ -98,7 +98,8 @@ void CompressibleSolver::setupRadiationOption() {
     radiationInEnergy_ = true;
 }
 
-void CompressibleSolver::setRDeltaTReacting(bool parcel, const scalar* hsTrans) {
+void CompressibleSolver::setRDeltaTReacting(bool parcel, const scalar* hsTrans, const SingleStepCombustion* fire) {
+    const SingleStepCombustion* single = fire ? fire : singleStep_.get();
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const label nc = ctx.nCells();
@@ -140,6 +141,10 @@ void CompressibleSolver::setRDeltaTReacting(bool parcel, const scalar* hsTrans) 
         scalar* rd = rDeltaT_.data();
         const scalar* ph = phi_->values().data();
         const scalar rMaxDeltaT = static_cast<scalar>(1.0 / maxDeltaT);
+        // (OpenFOAM 13 and 14 only)
+        const scalar rMinDeltaT = io::foundationDialect() && d.found("minDeltaT")
+                                      ? static_cast<scalar>(1.0 / d.get<double>("minDeltaT"))
+                                      : std::numeric_limits<scalar>::max();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 scalar sPhi = 0;
@@ -149,7 +154,8 @@ void CompressibleSolver::setRDeltaTReacting(bool parcel, const scalar* hsTrans) 
                     sPhi += absS(ph[f]);
                 }
                 const scalar x = sPhi / ((2 * maxCo) * v.m.V[c] * r[c]);
-                rd[c] = maxS(x, rMaxDeltaT);
+                const scalar y = maxS(x, rMaxDeltaT);
+                rd[c] = y < rMinDeltaT ? y : rMinDeltaT;
             });
         logScales("Flow       ", rDeltaT_, 0);
     }
@@ -182,12 +188,20 @@ void CompressibleSolver::setRDeltaTReacting(bool parcel, const scalar* hsTrans) 
         bool foundY = false;
         for (label i = 0; i < thermo_->nSpecies(); ++i) {
             const std::string& name = thermo_->Y(i).name();
-            if (i == inert_ || !yref.found(name) || !chemistry_) continue;
+            if (i == inert_ || !yref.found(name) || (!chemistry_ && !single)) continue;
             foundY = true;
             const scalar a = static_cast<scalar>(yref.get<double>(name)) * alphaY;
+            scalar* o = rY.data();
+            if (single) {
+                // |R(Yi).source()|
+                fv::fvScalarMatrix R(thermo_->Y(i));
+                single->addRate(R, i);
+                const scalar* src = R.source().data();
+                parallel_for(nc, VELA_LAMBDA(label c) { o[c] = maxS(absS(src[c] / (a * (r[c] * v.m.V[c]))), o[c]); });
+                continue;
+            }
             const scalar* rr = chemistry_->RR(i);
             const scalar* kap = kappa_ ? kappa_->internal().data() : nullptr;
-            scalar* o = rY.data();
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
                     const scalar V = v.m.V[c];
@@ -245,6 +259,7 @@ void ReactingSolver::step() {
     PressureCorrectorOptions o;
     o.transient = true;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    o.consistent = d.getOrDefault<bool>("consistent", false);
     // rhoReactingFoam's corrector is rhoPimpleFoam's, which reads it.
     o.simpleRho = !legacyPressure_ && d.getOrDefault<bool>("SIMPLErho", false);
     // OpenFOAM 13 stores the previous iterate at the top of the PIMPLE loop,

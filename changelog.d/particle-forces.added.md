@@ -1,0 +1,1 @@
+- Particle clouds accept OpenFOAM's `pressureGradient`, `virtualMass`, `SaffmanMeiLiftForce` and `nonSphereDrag` forces, in v1912, v2412, v2606, OpenFOAM 13 and OpenFOAM 14 cases.

@@ -590,6 +590,18 @@ KOmegaSSTDES::KOmegaSSTDES(const ModelContext& mc, const io::TurbulencePropertie
     }
 }
 
+void KOmegaSSTDES::deriveEpsilon(scalar* k, scalar* epsilon) {
+    if (!io::v2412Dialect()) return KOmegaSST::deriveEpsilon(k, epsilon);
+    const scalar Ce = Ce_;
+    const scalar* ki = k_.internal().data();
+    const scalar* d = delta_.data();
+    parallel_for(
+        k_.context().nCells(), VELA_LAMBDA(label c) {
+            k[c] = ki[c];
+            epsilon[c] = Ce * ki[c] * std::sqrt(ki[c]) / d[c];
+        });
+}
+
 KOmegaSSTDES::~KOmegaSSTDES() = default;
 
 void KOmegaSSTDES::updateVorticityDelta() {

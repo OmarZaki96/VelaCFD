@@ -19,6 +19,7 @@
 #include "vela/lagrangian/point_interpolation.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/solvers/buoyant.hpp"
+#include "vela/solvers/lagrangian.hpp"
 
 namespace vela::solvers {
 
@@ -121,6 +122,7 @@ void BuoyantSolver::evolveFoundationCloud() {
         c.setPointValues(rc.rhoP.size() ? &rc.rhoP : nullptr, rc.UP.size() ? &rc.UP : nullptr,
                          rc.muP.size() ? &rc.muP : nullptr);
     }
+    setCloudForceFields(*U_, schemes_, case_, c, *rc.trackMesh);
     c.evolve(time_->value(), time_->deltaT(), time_->timeIndex(), time_->writeTime());
     if (!c.coupled()) return;
     // ReactingCloud::Srho(rho), explicit: the species' rhoTrans over dt, in

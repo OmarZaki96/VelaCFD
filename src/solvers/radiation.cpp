@@ -94,13 +94,11 @@ double solarHour(double startHour, double t) {
 }
 
 // The radiative wall flux qr of P1 and fvDOM. OpenFOAM reads it from the
-// start time when the file is there (fvDOM in every version, P1 from
-// v2412), so a restart's first step sees the written qr (coupled
-// temperature walls use it before the radiation is solved again); else it
-// starts at zero.
-std::unique_ptr<fv::volScalarField> startQr(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime,
-                                            bool read) {
-    if (read && c.hasField("qr", startTime)) {
+// start time when the file is there (v1912's P1 since its patch release
+// 200626), so a restart's first step sees the written qr (temperature walls
+// use it before the radiation is solved again); else it starts at zero.
+std::unique_ptr<fv::volScalarField> startQr(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime) {
+    if (c.hasField("qr", startTime)) {
         io::FieldData d = c.readField("qr", startTime);
         for (const io::PatchFieldData& p : d.patches)
             if (p.type != "calculated" && !fv::isConstraintPatchType(p.type))
@@ -219,6 +217,15 @@ void marshakKernel(label n, label start, label bstart, const FvMeshView m, const
             refValue[k] = scalar(4) * sigma * (T2 * T2);
             refGrad[k] = scalar(0);
             valueFraction[k] = scalar(1) / (scalar(1) + g * m.deltaCoeffs[start + k] / Ep);
+        });
+}
+
+// Start value of a Marshak patch: 4 sigma Trad^4, or 0 without Trad.
+void marshakStartKernel(label n, label bstart, const scalar* Trad, scalar sigma, scalar* Gb) {
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const scalar T2 = Trad ? Trad[k] * Trad[k] : scalar(0);
+            Gb[bstart + k] = scalar(4) * sigma * (T2 * T2);
         });
 }
 
@@ -495,8 +502,7 @@ P1::P1(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes
     gamma_ = static_cast<scalar>(1.0 / (3.0 * static_cast<double>(a_) + sigmaEff + 1e-150));
     gammaField_ = std::make_unique<fv::volScalarField>(ctx, "gammaRad", gamma_, "calculated");
     aField_ = std::make_unique<fv::volScalarField>(ctx, "a", a_, "calculated");
-    // P1 reads qr READ_IF_PRESENT from v2006 (v1912: NO_READ).
-    qr_ = startQr(ctx, c, startTime, io::esiSince(2006) || io::foundationDialect());
+    qr_ = startQr(ctx, c, startTime);
     log_ << "Reading field G\n\n";
     Gdata_ = c.readField("G", startTime);
     G_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, Gdata_));
@@ -558,6 +564,11 @@ P1::P1(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes
             const io::Dictionary& gd = Gdata_.patches[static_cast<std::size_t>(i)].dict;
             const std::vector<double> tr = io::readPatchEntry(gd, "Trad", 1, static_cast<std::size_t>(pf.size()));
             w.Trad.assign(std::vector<scalar>(tr.begin(), tr.end()));
+            // The patch starts from 4 sigma Trad^4 whatever its `value` says
+            // (the first solve's non-orthogonal correction sees it).
+            marshakStartKernel(pf.size(), pf.boundaryStart(), w.Trad.data(), sigma_, G_->boundary().data());
+        } else if (!Gdata_.patches[static_cast<std::size_t>(i)].dict.found("value")) {
+            marshakStartKernel(pf.size(), pf.boundaryStart(), nullptr, sigma_, G_->boundary().data());
         }
         walls_.push_back(std::move(w));
     }
@@ -805,7 +816,7 @@ std::vector<RayGeometry> fvDOMRays(int nD, int nPhi, int nTheta) {
 // greyDiffusiveRadiation on one patch for one ray. Rays leaving the domain
 // (n.dAve > 0) are zero-gradient and add to qin; rays entering it take
 // refValue = ((1 - emissivity) Ir + emissivity sigma Tw^4)/pi and add to
-// qem. Both add Iw n.dAve to qr. Iw is the patch value before the solve,
+// qem (refValue n.dAve). Both add Iw n.dAve to qr. Iw is the patch value before the solve,
 // so the heat fluxes lag the intensities by one sweep, as in v1912.
 // The incident flux Ir sums Iw n.dAve over every ray leaving the domain
 // through the face, with the rays' current patch values (rays already
@@ -852,7 +863,7 @@ void greyDiffusiveKernel(label n, label start, label bstart, const FvMeshView m,
                 refValue[k] = (isource ? isource[k] : scalar(0)) +
                               ((scalar(1) - emissivity) * Ir + emissivity * sigma * (T2 * T2)) / pi;
                 qin[b] = scalar(0);
-                qem[b] = Iw * nA;
+                qem[b] = refValue[k] * nA;
             }
         });
 }
@@ -1099,6 +1110,12 @@ public:
         out.push_back(toFieldData(*G_, dimensions(1, 0, -3)));
         out.push_back(toFieldData(*qr_, dimensions(1, 0, -3)));
         out.push_back(toFieldData(*qin_, dimensions(1, 0, -3)));
+        if (io::foundationDialect()) {
+            // OpenFOAM 13 and 14 also write the emitted flux and the
+            // absorption coefficient.
+            out.push_back(toFieldData(*qem_, dimensions(1, 0, -3)));
+            out.push_back(toFieldData(absorption(), dimensions(0, -1, 0)));
+        }
         for (const Ray& r : rays_)
             for (std::size_t j = 0; j < r.I.size(); ++j) out.push_back(toFieldData(*r.I[j], r.data[j]));
         return out;
@@ -1135,6 +1152,10 @@ private:
     };
     void setExternalSources();  // Wall::isource from the ray directions
     scalar correctRay(std::size_t ray, bool finalIter);
+    // a of the last solve: the band's, its boundary the owner cell's value;
+    // with several bands their mean weighted with the band widths, zero on
+    // the boundary.
+    fv::volScalarField absorption() const;
     void setDirections();        // J and the device copies of d, dAve
     void alignRays(bool first);  // external beam: rays turned to the sun
     std::size_t sunRay() const;  // the ray closest to the sun
@@ -1397,7 +1418,7 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
         auto f = std::make_unique<fv::volScalarField>(ctx, name, scalar(0), "calculated");
         return f;
     };
-    qr_ = startQr(ctx, c, startTime, true);
+    qr_ = startQr(ctx, c, startTime);
     qin_ = makeB("qin");
     qem_ = makeB("qem");
     // G is not read (v1912 writes it with calculated patches).
@@ -1849,6 +1870,29 @@ void FvDOM::readWideBand(const io::Dictionary& dict) {
     planckF_.assign(std::vector<scalar>(kPlanckF, kPlanckF + kPlanckN));
     wideBand_ = true;
     EC_ = Array<scalar>(ctx_.nCells());
+}
+
+fv::volScalarField FvDOM::absorption() const {
+    fv::volScalarField a(ctx_, "a", scalar(0), "calculated");
+    if (!solved_) return a;
+    const label nC = ctx_.nCells();
+    if (wideBand_) {
+        for (std::size_t j = 0; j < aBand_.size(); ++j)
+            accumulateKernel(nC, a.internal().data(), aBand_[j].data(),
+                             static_cast<scalar>((lim_[2 * j + 1] - lim_[2 * j]) / totalWave_));
+        a.updateGhosts();
+        return a;
+    }
+    a.setInternal(aBand_[0].toHost());
+    a.updateGhosts();
+    const FvMeshView m = ctx_.mesh().view();
+    for (label i = 0; i < a.nPatches(); ++i) {
+        const fv::PatchField<scalar>& pf = a.patchField(i);
+        if (pf.isEmpty() || pf.size() == 0) continue;
+        ownerValueKernel(pf.size(), pf.start(), pf.boundaryStart(), m, a.internal().data(), a.boundary().data());
+    }
+    a.evaluateCoupled();
+    return a;
 }
 
 void FvDOM::calculate(bool finalIter) {

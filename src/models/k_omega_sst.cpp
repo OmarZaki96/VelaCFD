@@ -398,6 +398,17 @@ void KOmegaSST::correctNut(const fv::volScalarField& S2, const fv::volScalarFiel
 
 scalar KOmegaSST::epsilonCoeff() const { return io::v2412Dialect() ? scalar(0.09) : betaStar_; }
 
+void KOmegaSST::deriveEpsilon(scalar* k, scalar* epsilon) {
+    const scalar bs = epsilonCoeff();
+    const scalar* ki = k_.internal().data();
+    const scalar* wi = omega_.internal().data();
+    parallel_for(
+        k_.context().nCells(), VELA_LAMBDA(label c) {
+            k[c] = ki[c];
+            epsilon[c] = bs * ki[c] * wi[c];
+        });
+}
+
 void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
     // Decomposed runs (v1912, OpenFOAM 13 and 14): omega's processor values
     // stay those of its last evaluation while the wall function changes the

@@ -111,7 +111,7 @@ void IncompressibleMomentumTransport::correctViscosity(const fv::volScalarField*
         parallel_for(
             nuField_->boundary().size(), VELA_LAMBDA(label b) {
                 // Empty-patch faces have no density (0).
-                nb[b] = rb[b] > 0 ? mb[b] / rb[b] : scalar(0);
+                nb[b] = rb[b] != 0 ? mb[b] / rb[b] : scalar(0);
             });
         nuField_->updateGhosts();
     }

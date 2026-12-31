@@ -121,6 +121,7 @@ public:
     IncompressibleSolver* functionObjectSolver(Region& r);
     void correctSolidThermo(Region& r);  // thermo.correct() and the Min/max T line
     fv::volSymmTensorField anisotropicAlpha(Region& r);
+    const scalar* anisotropicQCorr(Region& r);
     // pureZoneMixture solids (v2606 solidThermo::heatDiffusion): the implicit
     // laplacian of h, less its explicit value, plus laplacian(kappa, T).
     fv::fvScalarMatrix zoneHeatDiffusion(Region& r);

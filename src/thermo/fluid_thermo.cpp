@@ -261,8 +261,31 @@ std::optional<io::Dictionary> foundationSolidThermo(const io::Dictionary& d, con
                     for (const io::Entry* x : e->dict().entries()) x->markUsed();
             }
     std::string rho, cv, kappa, hf = "0";
+    // OpenFOAM 13/14 anisotropic solids: Kappa (a diagonal, as a vector)
+    // turned by the coordinateSystem of the region's thermophysicalTransport
+    // (model anisotropic). VelaCFD: v1912's constAnIso form.
+    bool aniso = false;
+    std::string coordinateSystem;
+    const auto anisotropicTransport = [&] {
+        aniso = true;
+        const std::string tf = (std::filesystem::path(file).parent_path() / "thermophysicalTransport").string();
+        if (!io::fileExists(tf))
+            throw std::runtime_error(file + ": an anisotropic solid needs " + tf + " with model anisotropic");
+        io::ParseOptions po;
+        const io::Dictionary t = io::readDictionary(tf, po);
+        io::notices().watch(t, tf);
+        if (t.getOrDefault<std::string>("model", "isotropic") != "anisotropic")
+            io::refuse("thermophysicalTransport",
+                       tf + ": an anisotropic solid with model " + t.getOrDefault<std::string>("model", "isotropic"));
+        if (t.found("zones"))
+            io::refuse("thermophysicalTransport", tf + ": anisotropic zones (coordinate systems per cellZone)");
+        if (t.getOrDefault<bool>("boundaryAligned", false))
+            io::refuse("thermophysicalTransport", tf + ": anisotropic boundaryAligned true");
+        coordinateSystem = "coordinateSystem {\n" + t.subDict("coordinateSystem").toString() + "}\n";
+    };
     if (displacement || te->isStream()) {
-        if (!displacement && d.get<std::string>("thermoType") != "constSolidThermo") return std::nullopt;
+        const std::string tt = displacement ? "constSolidThermo" : d.get<std::string>("thermoType");
+        if (tt != "constSolidThermo" && tt != "constAnisoSolidThermo") return std::nullopt;
         const auto uniform = [&](const char* key) {
             const io::Dictionary* pd = d.findDict(key);
             if (!pd)
@@ -275,11 +298,17 @@ std::optional<io::Dictionary> foundationSolidThermo(const io::Dictionary& d, con
         };
         rho = uniform("rho");
         cv = uniform("Cv");
-        kappa = uniform("kappa");
+        if (tt == "constAnisoSolidThermo") {
+            kappa = uniform("Kappa");
+            anisotropicTransport();
+        } else {
+            kappa = uniform("kappa");
+        }
     } else {
         const io::Dictionary& tt = te->dict();
         if (tt.getOrDefault<std::string>("type", "") != "heSolidThermo") return std::nullopt;
-        if (tt.getOrDefault<std::string>("transport", "") != "constIsoSolid" ||
+        const bool anisoTransport = tt.getOrDefault<std::string>("transport", "") == "constAnisoSolid";
+        if ((!anisoTransport && tt.getOrDefault<std::string>("transport", "") != "constIsoSolid") ||
             tt.getOrDefault<std::string>("thermo", "") != "eConst" ||
             tt.getOrDefault<std::string>("energy", "") != "sensibleInternalEnergy")
             return std::nullopt;
@@ -289,6 +318,8 @@ std::optional<io::Dictionary> foundationSolidThermo(const io::Dictionary& d, con
         if ((mixture != "pureMixture" && mixture != "zonalMixture") ||
             tt.get<std::string>("equationOfState") != "rhoConst")
             return std::nullopt;
+        if (mixture == "zonalMixture" && anisoTransport)
+            io::refuse("thermophysicalProperties", file + ": constAnisoSolid transport in a zonalMixture");
         if (mixture == "zonalMixture") {
             // OpenFOAM 14 zonalMixture: one sub-dictionary per name of the
             // `zones` list, each a cellZone; the zones must not overlap and
@@ -323,10 +354,17 @@ std::optional<io::Dictionary> foundationSolidThermo(const io::Dictionary& d, con
         cv = io::toString(th.lookupStream("Cv"));
         if (th.found("hf")) hf = io::toString(th.lookupStream("hf"));
         if (th.found("Hf")) hf = io::toString(th.lookupStream("Hf"));
-        kappa = io::toString(m.subDict("transport").lookupStream("kappa"));
+        if (anisoTransport) {
+            kappa = io::toString(m.subDict("transport").lookupStream("kappa"));
+            anisotropicTransport();
+        } else {
+            kappa = io::toString(m.subDict("transport").lookupStream("kappa"));
+        }
         if (const io::Dictionary* sp = m.findDict("specie"))
             for (const io::Entry* e : sp->entries()) e->markUsed();
     }
+    const std::string transport = aniso ? "constAnIso" : "constIso";
+    if (aniso && keepEnergy) io::refuse("thermophysicalProperties", file + ": an anisotropic stationary phase");
     if (keepEnergy)
         return io::parseDictionary(
             "thermoType { type heSolidThermo; mixture pureMixture; transport constIso; "
@@ -335,13 +373,13 @@ std::optional<io::Dictionary> foundationSolidThermo(const io::Dictionary& d, con
             "mixture { specie { molWeight 1; } equationOfState { rho " +
                 rho + "; } thermodynamics { Cv " + cv + "; Hf " + hf + "; } transport { kappa " + kappa + "; } }\n",
             file);
-    return io::parseDictionary(
-        "thermoType { type heSolidThermo; mixture pureMixture; transport constIso; "
-        "thermo hConst; equationOfState rhoConst; specie specie; "
-        "energy sensibleEnthalpy; }\n"
-        "mixture { specie { molWeight 1; } equationOfState { rho " +
-            rho + "; } thermodynamics { Cp " + cv + "; Hf " + hf + "; } transport { kappa " + kappa + "; } }\n",
-        file);
+    return io::parseDictionary("thermoType { type heSolidThermo; mixture pureMixture; transport " + transport +
+                                   "; thermo hConst; equationOfState rhoConst; specie specie; "
+                                   "energy sensibleEnthalpy; }\n"
+                                   "mixture { specie { molWeight 1; } equationOfState { rho " +
+                                   rho + "; } thermodynamics { Cp " + cv + "; Hf " + hf + "; } transport { kappa " +
+                                   kappa + "; } }\n" + coordinateSystem,
+                               file);
 }
 
 }  // namespace
@@ -442,7 +480,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         // never used (a zero Arrhenius rate stands for it).
         const std::filesystem::path cbf =
             io::combustionPropertiesFile(std::filesystem::path(source).parent_path().string());
-        if (!foundationReacting && cp && !cbf.empty() && std::filesystem::is_regular_file(cbf, ec)) {
+        if (cp && !cbf.empty() && std::filesystem::is_regular_file(cbf, ec)) {
             const io::Dictionary cb = io::readDictionary(cbf.string(), cp->parseOptions());
             const std::string m = io::combustionModelName(cb, "none");
             const io::Dictionary* rd = cb.findDict("reaction");
@@ -668,8 +706,8 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
     const auto readSpecie = [&](const io::Dictionary& mix) {
         ThermoProperties p;
         p.foundationEosH = io::foundationLibraryForms();
-        // `elements` (atom counts) serve element balances only; the solvers
-        // do not read them.
+        // `elements` (atom counts): only some mechanism reduction methods
+        // read them (speciesAtoms).
         if (const io::Entry* el = mix.findEntry("elements"); el && el->isDict()) {
             for (const io::Entry* e : el->dict().entries()) e->markUsed();
         }
@@ -1011,7 +1049,18 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             s.species = s.dict.get<std::vector<std::string>>("species");
         }
         if (s.species.empty()) throw std::runtime_error(s.file + ": the mixture has no species");
-        for (const std::string& n : s.species) s.speciesProps.push_back(readSpecie(thermoDict->subDict(n)));
+        for (const std::string& n : s.species) {
+            const io::Dictionary& sd = thermoDict->subDict(n);
+            s.speciesProps.push_back(readSpecie(sd));
+            std::array<scalar, 4> atoms{};
+            if (sd.found("elements")) {
+                const io::Dictionary& el = sd.subDict("elements");
+                const char* names[] = {"C", "H", "O", "N"};
+                for (std::size_t e = 0; e < 4; ++e)
+                    atoms[e] = static_cast<scalar>(el.getOrDefault<double>(names[e], 0));
+                s.speciesAtoms.push_back(atoms);
+            }
+        }
         s.props = s.speciesProps.front();
         s.inertSpecie = s.dict.getOrDefault<std::string>("inertSpecie", "");
         // singleStepReactingMixture: the fuel and its one reaction.
@@ -1918,16 +1967,37 @@ void FluidThermo::rho(fv::volScalarField& rho) const {
     rho.updateGhosts();
 }
 
+void FluidThermo::heAt(const Array<scalar>& pCells, const Array<scalar>& pBoundary, const Array<scalar>& TCells,
+                       const Array<scalar>& TBoundary, Array<scalar>& heCells, Array<scalar>& heBoundary) const {
+    const MixtureView mv = mixtureView();
+    const label nc = ctx_.nCells(), nb = ctx_.nBoundaryFaces();
+    heCells = Array<scalar>(ctx_.nCellsWithGhosts());
+    heBoundary = Array<scalar>(nb);
+    const scalar* pc = pCells.data();
+    const scalar* pb = pBoundary.data();
+    const scalar* Tc = TCells.data();
+    const scalar* Tb = TBoundary.data();
+    scalar* hc = heCells.data();
+    scalar* hb = heBoundary.data();
+    forThermoCells(mv, nc, VELA_LAMBDA(label c, const ThermoProperties& tp) { hc[c] = tp.HE(pc[c], Tc[c]); });
+    forThermoFaces(mv, 0, nb, VELA_LAMBDA(label b, const ThermoProperties& tp) { hb[b] = tp.HE(pb[b], Tb[b]); });
+}
+
 void FluidThermo::rhoAt(const Array<scalar>& pCells, const Array<scalar>& pBoundary, Array<scalar>& rhoCells,
                         Array<scalar>& rhoBoundary) const {
+    rhoAt(pCells, pBoundary, T_->internal(), T_->boundary(), rhoCells, rhoBoundary);
+}
+
+void FluidThermo::rhoAt(const Array<scalar>& pCells, const Array<scalar>& pBoundary, const Array<scalar>& TCells,
+                        const Array<scalar>& TBoundary, Array<scalar>& rhoCells, Array<scalar>& rhoBoundary) const {
     const MixtureView mv = mixtureView();
     const label nc = ctx_.nCells(), nb = ctx_.nBoundaryFaces();
     rhoCells = Array<scalar>(ctx_.nCellsWithGhosts());
     rhoBoundary = Array<scalar>(nb);
     const scalar* pc = pCells.data();
     const scalar* pb = pBoundary.data();
-    const scalar* Tc = T_->internal().data();
-    const scalar* Tb = T_->boundary().data();
+    const scalar* Tc = TCells.data();
+    const scalar* Tb = TBoundary.data();
     scalar* rc = rhoCells.data();
     scalar* rb = rhoBoundary.data();
     parallel_for(nb, VELA_LAMBDA(label b) { rb[b] = 0; });

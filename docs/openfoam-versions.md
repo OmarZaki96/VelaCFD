@@ -434,6 +434,16 @@ Named areas are refused before v2606. OpenFOAM v2606 aborts on
 `externalHeatFluxSource` with `mode flux` (it reads `q` into the power
 function), while VelaCFD applies the flux.
 
+Other v2606 rules VelaCFD follows by the banner: `buoyantSimpleFoam` limits
+the density to `rhoMin` and `rhoMax`, `variableHeatTransfer` takes the
+effective viscosity in its Reynolds number, the two-phase multi-region Courant
+number includes the phases' relative velocity, and `speciesSorption` reads
+`allowDesorption` and writes `adsorbedMass<specie>` (v2412:
+`absorbedMass<specie>`). `cubic`, `limitedCubic` and `limitedCubicV` take
+v2606's face value, the cubic through both cells on graded meshes too
+(earlier versions' is only on uniform ones), and a gradient in fvSolution's
+`cache` is kept on a moving mesh until the points move.
+
 v2606 also changed two gradient results, and VelaCFD follows it on v2606
 cases. Its `cellLimited` limiter computes the base gradient in place, which
 `iterativeGauss` does not provide, so `cellLimited iterativeGauss linear N k`
@@ -488,12 +498,22 @@ flame speed, uniformConstant or equilibrium Xi and bXiIgnited ignition; other mo
   `Gauss linear`; the `turbulentKineticEnergy`, `turbulentEpsilon` and
   `turbulentOmega` source conditions of `massSource`;
 - `constant/reactionProperties` and `reactionModel` (OpenFOAM 14's names of
-  `combustionProperties` and `combustionModel`).
+  `combustionProperties` and `combustionModel`). As in OpenFOAM 14, a case
+  whose controlDict says version 14 and that still has only
+  `combustionProperties` runs without reactions; VelaCFD prints a notice.
+
+Formulas that differ from OpenFOAM 13's and are followed: a reversible
+reaction's equilibrium constant has no lower limit, `transonic` runs have no
+pressure-gradient flux through patches with fixed velocity and pressure, and
+the film pressure of impinging drops is never negative. `cubic` is the cubic
+through both cells on graded meshes too, and `timeVaryingMappedFixedValue`
+reads the points of a sample time from its own directory where there are any.
+Chemistry in a `cellZone` is refused.
 
 OpenFOAM 14's chemistry (`chemistryProperties` without `chemistryType`, the
 solver in its own dictionary such as `ode { solver seulex; }`, an optional
 `type standard`) is OpenFOAM 13's chemistryModel with the ode solver, and is
-run as that; `reduction` (DAC) and `tabulation` (ISAT) are read as in 13.
+run as that; `reduction` (DAC, DRG, DRGEP, PFA, EFA) and `tabulation` (ISAT) are read as in 13.
 Gates `foundationChemistry13` (run `of14`) and `foundationIsat` check it
 against stored OpenFOAM 14 results.
 
@@ -754,10 +774,10 @@ reaction's `Tlow`/`Thigh` (default: the reactions file's `Tlow` 0 and
 `Thigh` 1/DBL_EPSILON); the jacobian uses the unclipped temperature, as
 OpenFOAM 13 does. Chemically activated rates read `k0`, `kInf`, `F` and
 `thirdBodyEfficiencies` sub-dictionaries. Supported yet: the
-`EulerImplicit` solver and `ode` with `seulex` (absTol default
-DBL_EPSILON), every rate form but LangmuirHinshelwood, perfect gas species
+`EulerImplicit` solver and `ode` with `seulex`, `Rosenbrock12`, `Rosenbrock23`,
+`Rosenbrock34`, `rodas23`, `rodas34`, `SIBS`, `EulerSI`, `Euler`, `Trapezoid`, `RKCK45`, `RKF45` or `RKDP45` (absTol default DBL_EPSILON), every rate form but LangmuirHinshelwood, perfect gas species
 (gate foundationChemistry13). A `reduction` dictionary with method `DAC`
-(automaticSIS off) reduces the mechanism per cell as OpenFOAM 13 does (the
+or `DRG`, `DRGEP`, `PFA` or `EFA` reduces the mechanism per cell as OpenFOAM 13 does (the
 rates at the clipped temperature, the inactive species' mass fractions held
 fixed in the reduced system, species without a field file inactive until
 the reduction first keeps them), and a `tabulation` dictionary with method
@@ -880,7 +900,7 @@ Foundation files that are read:
 - Steady runs with their controls in `PIMPLE` (no `SIMPLE` dictionary).
 - `fvModels` and `fvConstraints` (constant/ or system/): `semiImplicitSource`
   (`sources`; its implicit part as OpenFOAM 13, a sink implicit and a
-  growth explicit, the reverse of v1912), `meanVelocityForce` and `limitTemperature` become the
+  growth explicit, the reverse of v1912), `meanVelocityForce`, `limitTemperature` and `limitMag` (on `U`) become the
   equivalent fvOptions (`cellZone all | <zone>`, `cellSet`, `points`
   selections), `limitPressure` becomes the `pMin`/`pMax`(`Factor`) controls,
   and `radiation` is the radiation model of `constant/radiationProperties`.

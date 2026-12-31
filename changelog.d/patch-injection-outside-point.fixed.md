@@ -1,0 +1,1 @@
+- `patchInjection` no longer stops with an error when an injection point next to a leaning side wall falls outside the mesh. As in OpenFOAM v1912 to v2606, the parcel then starts at a random point of the inlet face's own cell.

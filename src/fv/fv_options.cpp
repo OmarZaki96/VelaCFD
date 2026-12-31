@@ -953,6 +953,11 @@ public:
     void correct(volVectorField& U) override {
         const scalar maxSqr = max_ * max_;
         const bool esi2412 = io::v2412Dialect();
+        // OpenFOAM 13/14 (limitMag): the boundary values as in v1912, but no
+        // boundary update; the processor values are limited like the cells
+        // they belong to (all cells), or stay (a cell zone).
+        const bool foundation = io::foundationDialect();
+        if (foundation && sel_.mode != "all") U.holdProcessorGhostsUntilEvaluated();
         scalar nCells =
             static_cast<scalar>(limitCellsKernel(U.internal().data(), sel_.dev.data(), sel_.size(), maxSqr));
         scalar nFaces = 0, nTotFaces = 0;
@@ -964,6 +969,10 @@ public:
                 nFaces +=
                     static_cast<scalar>(limitFacesKernel(U.boundary().data(), pf.boundaryStart(), pf.size(), maxSqr));
             }
+        }
+        if (foundation) {
+            U.cellsChanged();
+            return;
         }
         if (!esi2412) {
             U.correctBoundaryConditions();

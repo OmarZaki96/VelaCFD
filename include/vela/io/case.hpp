@@ -157,7 +157,8 @@ inline const char* level0EdgeClass() {
 
 // The combustion-model file of <constantDir> (suffix ".<phase>" or empty):
 // combustionProperties, else in the Foundation dialect OpenFOAM 14's
-// reactionProperties (its renamed form). Empty when neither exists.
+// reactionProperties (its renamed form); only the latter in an OpenFOAM 14
+// case. Empty when it does not exist.
 std::string combustionPropertiesFile(const std::string& constantDir, const std::string& suffix = "");
 // The model of such a file: combustionModel, else OpenFOAM 14's reactionModel.
 std::string combustionModelName(const Dictionary& d, const std::string& fallback);

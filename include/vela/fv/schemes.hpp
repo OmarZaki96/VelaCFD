@@ -63,12 +63,13 @@ enum class Interp {
     vanAlbadaClipped,  // OpenFOAM 13's vanAlbada: r clipped at 0 first
     SuperBee,
     UMIST,
-    limitedCubic,     // limitedCubic k: cubic face value, capped by 2r/k
-    filteredLinear2,  // filteredLinear2 k l: linear, filtered toward upwind
-    QUICK,            // limiter reproducing the quadratic-upwind face value, in [0, 2]
-    SFCD,             // self-filtered central differencing (NVD)
-    midPoint,         // weight 0.5 on internal (and coupled) faces
-    cubic,            // linear weights + the explicit cubic correction
+    limitedCubic,         // limitedCubic k: cubic face value, capped by 2r/k
+    limitedCubicHermite,  // the same with v2606's cubic face value
+    filteredLinear2,      // filteredLinear2 k l: linear, filtered toward upwind
+    QUICK,                // limiter reproducing the quadratic-upwind face value, in [0, 2]
+    SFCD,                 // self-filtered central differencing (NVD)
+    midPoint,             // weight 0.5 on internal (and coupled) faces
+    cubic,                // linear weights + the explicit cubic correction
     // interfaceCompression (scalars): the quartic compression limiter of
     // the cell values, max(0, min(1, 1 - max((1 - 4 P(1-P))^2, (1 - 4 N(1-N))^2))),
     // blending linear and upwind (OpenFOAM v1912's PhiScheme).
@@ -110,7 +111,7 @@ struct InterpScheme {
         return kind == Interp::limitedLinear || kind == Interp::vanLeer || kind == Interp::MUSCL ||
                kind == Interp::Minmod || kind == Interp::vanAlbada || kind == Interp::vanAlbadaClipped ||
                kind == Interp::SuperBee || kind == Interp::UMIST || kind == Interp::QUICK || kind == Interp::SFCD ||
-               kind == Interp::limitedCubic || kind == Interp::filteredLinear2;
+               kind == Interp::limitedCubic || kind == Interp::limitedCubicHermite || kind == Interp::filteredLinear2;
     }
     bool needsGrad() const;
 };

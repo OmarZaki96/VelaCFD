@@ -80,7 +80,7 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
                                            bool coal, bool coalModels, bool movingMesh, bool engineMesh)
     : ReactingSolver(caseDir, log, !coal && (!spray || simple), false,
                      !spray && !simple && !coal && !foundationClouds(caseDir, spray), simple,
-                     coal || foundationClouds(caseDir, spray), movingMesh, engineMesh),
+                     coal || foundationClouds(caseDir, spray), movingMesh, engineMesh, true),
       spray_(spray),
       simple_(simple),
       coal_(coal),
@@ -432,12 +432,14 @@ void ReactingParcelSolver::evolveCloud() {
         }
         c->setDoseFields(std::move(G));
     }
+    setCloudForceFields(*U_, schemes_, case_, *cloud_, *trackMesh_);
     cloud_->evolve(time_->value(), time_->deltaT(), time_->timeIndex(), time_->writeTime());
     if (areaFilmPatch_ >= 0) areaFilmAfterEvolve();
     if (filmCloud)
         for (const lagrangian::KinematicCloud::FilmHit& h : cloud_->takeFilmHits())
             film_->addSources(filmFaces[static_cast<std::size_t>(h.patchFace)], h.mass, h.momentum, h.pressure,
                               h.energy);
+    if (limestone_) setCloudForceFields(*U_, schemes_, case_, *limestone_, *trackMesh_);
     if (limestone_) limestone_->evolve(time_->value(), time_->deltaT(), time_->timeIndex(), time_->writeTime());
     if (radiation_ && !radiation_->cloudNames().empty()) updateDispersedRadiation();
     profileMark("cloud");
@@ -616,7 +618,7 @@ void ReactingParcelSolver::addEnergySource(fv::fvScalarMatrix& E) {
     const scalar* r = rho_->internal().data();
     const Vec3* u = U_->internal().data();
     const Vec3 g = g_;
-    const scalar* qd = chemistry_ ? Qdot_->internal().data() : nullptr;
+    const scalar* qd = chemistry_ || singleStep_ ? Qdot_->internal().data() : nullptr;
     const scalar* he = thermo_->he().internal().data();
     const bool c1 = cloud_->coupled();
     const bool semi = c1 && cloud_->semiImplicitH();

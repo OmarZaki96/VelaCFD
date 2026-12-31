@@ -62,8 +62,9 @@ public:
 
 private:
     template <class T>
-    void syncShared(Array<T>& out) const;
+    void syncShared(Array<T>& out, bool largest = false) const;
     std::unique_ptr<parallel::SharedPoints> shared_;
+    bool symmetryAnywhere_ = false;  // on any processor
     label nPoints_ = 0, nCells_ = 0;
     bool constrained_ = false;
     Array<label> offsets_, sources_;

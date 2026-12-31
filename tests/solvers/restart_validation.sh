@@ -98,6 +98,36 @@ restart_copy() { # src dst time
     fd -entry startFrom -set latestTime "$2/system/controlDict"
 }
 
+# A second restart, from the time an OpenFOAM restart wrote: having read
+# p_0, v1912 also keeps T's old level and writes T_0, which the next restart
+# takes for the old-old energy and density. The control removes it.
+# restart_again <restarted case dir> <openfoam app> <restart time> <end time>
+#               <tolerance> <fields...>
+restart_again() {
+    local c=$1 app=$2 tr=$3 te=$4 tol=$5 k
+    shift 5
+    echo "  second restart at $tr, compare at $te:"
+    [ -f "$c/$tr/T_0" ] || { echo "  no T_0 written: the case does not test anything"; fail=1; return; }
+    for k in of vela noT0; do
+        restart_copy "$c" "${c}_$k" "$tr"
+        fd -entry endTime -set "$te" "${c}_$k/system/controlDict"
+    done
+    rm -f "${c}_noT0/$tr/T_0"
+    (cd "${c}_of" && $app > log.$app 2>&1) || { echo "  $app second restart failed"; fail=1; return; }
+    for k in vela noT0; do
+        vela_restart "${c}_$k" "${c}_$k/log.vela" || { echo "  vela second restart failed"; fail=1; return; }
+    done
+    python3 "$COMPARE" "${c}_of/$te" "${c}_vela/$te" "$tol" $fields || fail=1
+    [ -f "${c}_vela/$te/T_0" ] || { echo "  vela did not write T_0"; fail=1; }
+    if python3 "$COMPARE" "${c}_of/$te" "${c}_noT0/$te" "$tol" $fields > "${c}_noT0/compare.txt"; then
+        echo "  must-fail control (no T_0): PASSED the comparison"
+        cat "${c}_noT0/compare.txt"
+        fail=1
+    else
+        echo "  must-fail control (no T_0): detected (as required)"
+    fi
+}
+
 # restart_case <name> <case dir, meshed, 0 ready> <openfoam app> <restart time>
 #              <end time> <tolerance> <fields...>
 restart_case() {
@@ -141,6 +171,7 @@ restart_case() {
     else
         echo "  must-fail control (no $what files): detected (as required)"
     fi
+    if [ -n "${AGAIN:-}" ]; then restart_again "$o" "$app" "$te" "$AGAIN" "$tol" $fields; fi
 
     rm -rf "${vc:?}"
     mkdir -p "$vc"
@@ -329,7 +360,7 @@ sine_wave() { # dir
 # 250 steps to the restart (a developed wave), 10 after it.
 if case_on sineWaveDamping; then
     sine_wave "$WORK/sineWaveDamping"
-    restart_case sineWaveDamping "$WORK/sineWaveDamping" rhoPimpleFoam 0.0005 0.00052 1e-9 U p T rho
+    AGAIN=0.00054 restart_case sineWaveDamping "$WORK/sineWaveDamping" rhoPimpleFoam 0.0005 0.00052 1e-9 U p T rho
 fi
 if case_on sineWaveDampingCN; then
     sine_wave "$WORK/sineWaveDampingCN"
@@ -669,14 +700,14 @@ hot_room() { # dir app-dir
 }
 if case_on hotRoomBuoyant; then
     hot_room "$WORK/hotRoomBuoyant" buoyantPimpleFoam
-    restart_case hotRoomBuoyant "$WORK/hotRoomBuoyant" buoyantPimpleFoam 10 20 1e-7 U p_rgh p T k epsilon
+    AGAIN=30 restart_case hotRoomBuoyant "$WORK/hotRoomBuoyant" buoyantPimpleFoam 10 20 1e-7 U p_rgh p T k epsilon
 fi
 # The same restarted on two processors: vela decomposePar keeps the
 # fixedFluxPressure gradient the restart time holds (it wrote a zero
 # gradient before, 2e-2 off).
 if case_on hotRoomBuoyantParallel && command -v mpirun > /dev/null; then
     hot_room "$WORK/hotRoomBuoyantParallel" buoyantPimpleFoam
-    PAR=1 restart_case hotRoomBuoyantParallel "$WORK/hotRoomBuoyantParallel" buoyantPimpleFoam 10 20 1e-7 U p_rgh p T k epsilon
+    PAR=1 AGAIN=30 restart_case hotRoomBuoyantParallel "$WORK/hotRoomBuoyantParallel" buoyantPimpleFoam 10 20 1e-7 U p_rgh p T k epsilon
 fi
 if case_on hotRoomBoussinesq; then
     hot_room "$WORK/hotRoomBoussinesq" buoyantBoussinesqPimpleFoam
