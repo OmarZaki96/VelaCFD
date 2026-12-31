@@ -1317,6 +1317,52 @@ if command -v mpirun > /dev/null; then
     else
         echo "FAIL rotating non-conformal couple on 3 processors meshed decomposed (no addressing)"; fail=1
     fi
+    # A decomposed restart with correctPhi off (the restarted step starts
+    # from the read flux): the couples are stitched at the start time's
+    # points, as OpenFOAM 13/14 do, so the restart continues the run (OpenFOAM
+    # 14's own decomposed restart equals its continuous run).
+    restartRotor() {  # dir
+        rotorCase "$1" 1
+        sed -i 's/correctPhi yes;/correctPhi no;/' "$1/system/fvSolution"
+        sed -i 's/writeInterval 10;/writeInterval 5;/' "$1/system/controlDict"
+        sed -i 's/nOuterCorrectors 2;/nOuterCorrectors 1;/' "$1/system/fvSolution"
+    }
+    restartRotor "$WORK/rotorrestartcont"
+    runVelaParallel "$WORK/rotorrestartcont" 3 "(3 1 1)"
+    restartFrom() {  # dir [env]
+        rm -rf "${1:?}"; mkdir -p "$1"
+        cp -r "$WORK/rotorrestartcont/system" "$WORK/rotorrestartcont/constant" "$1/"
+        for p in 0 1 2; do
+            mkdir -p "$1/processor$p"
+            cp -r "$WORK/rotorrestartcont/processor$p/constant" "$WORK/rotorrestartcont/processor$p/0.1" "$1/processor$p/"
+        done
+        sed -i 's/startFrom startTime;/startFrom latestTime;/' "$1/system/controlDict"
+        (cd "$1" && env -u FOAM_ETC -u WM_PROJECT_DIR ${2:-} OMP_NUM_THREADS=1 $MPIRUN -np 3 "$BUILD/vela" -parallel -strict \
+            > log.vela 2>&1 < /dev/null) || { echo "decomposed vela restart failed for $1"; tail -20 "$1/log.vela"; exit 1; }
+    }
+    restartFrom "$WORK/rotorrestart"
+    ok=1
+    for p in 0 1 2; do
+        python3 "$FIELDS" "$WORK/rotorrestart/processor$p/$ROTEND" "$WORK/rotorrestartcont/processor$p/$ROTEND" 1e-12 \
+            U p phi Uf || ok=0
+    done
+    if [ "$ok" = 1 ]; then
+        echo "PASS rotating non-conformal couple on 3 processors restarted with correctPhi off"
+    else
+        echo "FAIL rotating non-conformal couple on 3 processors restarted with correctPhi off"; fail=1
+    fi
+    # Must-fail control: stitched at constant/polyMesh's points.
+    restartFrom "$WORK/rotorrestartcontrol" VELA_NCC_RESTART_POINTS=1
+    ok=1
+    for p in 0 1 2; do
+        python3 "$FIELDS" "$WORK/rotorrestartcontrol/processor$p/$ROTEND" "$WORK/rotorrestartcont/processor$p/$ROTEND" 1e-12 \
+            U p phi Uf > "$WORK/rotorrestartcontrol/control$p.log" 2>&1 || ok=0
+    done
+    if [ "$ok" = 1 ]; then
+        echo "FAIL must-fail control: the restart stitched at constant/polyMesh's points continues the run"; fail=1
+    else
+        echo "PASS must-fail control (restart stitched at constant/polyMesh's points differs)"
+    fi
     cloudCase "$WORK/cloudparallel" "$CLOUDU0"
     ringDecomposition "$WORK/cloudparallel"
     runVelaParallel "$WORK/cloudparallel" 3 manual

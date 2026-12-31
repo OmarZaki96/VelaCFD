@@ -130,6 +130,7 @@ struct ChemistrySettings {
     double maxIntegrationTime = -1;
     // EDC: version index (v1981, v1996, v2005, v2016) and coefficients.
     int edcVersion = 2;
+    bool outerCorrect = true;  // OpenFOAM 13/14: false, once per time step
     scalar C1 = 0, C2 = 0, Cgamma = 0, Ctau = 0, exp1 = 0, exp2 = 0;
     // diffusionMulticomponent: per reaction the fuel and oxidant species,
     // Ci, YoxStream, YfStream, sigma, oxidantRes and ftCorr (empty: v1912's
@@ -166,6 +167,7 @@ struct ChemistrySettings {
     int maxGrowth = 10, maxNumNewDim = 0;
     double maxDepthFactor = 2;
     bool growPoints = true;
+    bool variableTimeStep = false;  // adjustTimeStep or localEuler
     // OpenFOAM 13's chemistryModel (a Foundation case with OpenFOAM 13's
     // forms): mass-fraction EulerImplicit from the old-time state, with the
     // fast or exact jacobian (chemistryProperties `jacobian`).

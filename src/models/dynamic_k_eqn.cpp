@@ -247,6 +247,9 @@ void DynamicKEqn::correctNut() {
 
 void DynamicKEqn::correct(bool finalIter) {
     correctDelta();
+    // Ce takes nut + mu/rho as they are now: the viscosity changed with the
+    // temperature and pressure since nut was last set.
+    if (svc_.rho()) updateNuEff();
     const label nc = k_.context().nCells();
     // div(phi) or, compressible, div(phi/interpolate(rho)).
     const auto divU = this->divU();

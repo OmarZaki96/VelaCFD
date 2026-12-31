@@ -35,6 +35,14 @@
 #   movingStep the same with writes every 7e-8 s to 2.1e-7 s, so the time
 #            step changes at the swap (the rebuilt solver keeps the step's
 #            time step).
+#   movingStep on 2 processors (both meshes decomposed, as OpenFOAM 13's
+#            distributed meshToMesh needs), reconstructed and compared cell by
+#            cell (the reconstructed mesh orders the cells by processor) with
+#            the serial run above (OpenFOAM 13's own 2-processor run equals
+#            its serial one to 1e-12 here): the processor patches of the
+#            mapped density hold their own cells' values only until the
+#            density is solved (VELA_RHO_CENTRAL_HELD_RHO=1, the control,
+#            keeps them: U 6e-2 off after the swap). Skipped without mpirun.
 # All start with fields that change at the first step, where OpenFOAM 13
 # creates the old time of K lazily (K_0 = the new K).
 # Must-fail controls: top T 1.25853 -> 1.26 (oblique), As 1.458e-6 ->
@@ -54,6 +62,7 @@ mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/foundationShockFluid"
 FIELDS="$HERE/../solvers/compare_fields.py"
+REFINED="$HERE/../solvers/compare_refined.py"
 TOL=${VELA_SHOCK_FLUID_TOL:-1e-9}
 # moving: the piston's compression waves grow round-off (1e-13 at step 3)
 # through the limiters to 3e-9 by the end.
@@ -422,5 +431,43 @@ for k in $CASES; do
         echo "PASS must-fail control ($k)"
     fi
 done
+# movingStep on 2 processors, against the serial reference.
+runParallel() {  # dir
+    (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+        gunzip -c "$REF/movingStep/points.gz" > constant/polyMesh/points && meshes "$BUILD/vela" blockMesh &&
+        gunzip -c "$REF/movingStep/points-1e-07.gz" > constant/meshes/1e-07/polyMesh/points &&
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); }\n' > system/decomposeParDict &&
+        "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        "$BUILD/vela" decomposePar -mesh 1e-07 > log.decomposePar.1e-07 2>&1 &&
+        OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+        "$BUILD/vela" reconstructPar > log.reconstructPar 2>&1) ||
+        { tail -n 20 "$1"/log.*; exit 1; }
+}
+if [[ " $CASES " == *" movingStep "* ]] && command -v mpirun > /dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    e=$(cat "$REF/movingStep/time")
+    s="$WORK/case-movingStep"
+    setUp "$WORK/parallel-movingStep" movingStep
+    runParallel "$WORK/parallel-movingStep"
+    # shellcheck disable=SC2086
+    if python3 "$REFINED" "$WORK/parallel-movingStep" "$e" "$s" "$e" "$TOL_MOVING" $NAMES; then
+        echo "PASS movingStep on 2 processors"
+    else
+        echo "FAIL movingStep on 2 processors"; fail=1
+    fi
+    setUp "$WORK/parallel-control-movingStep" movingStep
+    VELA_RHO_CENTRAL_HELD_RHO=1 runParallel "$WORK/parallel-control-movingStep"
+    # shellcheck disable=SC2086
+    if python3 "$REFINED" "$WORK/parallel-control-movingStep" "$e" "$s" "$e" "$TOL_MOVING" $NAMES \
+        > "$WORK/parallel-control-movingStep/compare.log" 2>&1; then
+        cat "$WORK/parallel-control-movingStep/compare.log"
+        echo "must-fail control PASSED (movingStep on 2 processors): the comparison cannot see the held density"; fail=1
+    else
+        echo "PASS must-fail control (movingStep on 2 processors)"
+    fi
+elif [[ " $CASES " == *" movingStep "* ]]; then
+    echo "SKIP movingStep on 2 processors: no mpirun"
+fi
 [ "$fail" = 0 ] && echo "== foundation shockFluid validation: PASS" ||
     { echo "== foundation shockFluid validation: FAIL"; exit 1; }

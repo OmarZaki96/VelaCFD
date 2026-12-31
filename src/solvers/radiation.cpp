@@ -128,13 +128,19 @@ bool addFoundationWallEmissivity(io::Dictionary& bdict, const io::FieldData& fd)
                                         " (lookup, or constant/boundaryRadiationProperties, is supported)");
         const io::TokenList& t = p.dict.findEntry("emissivity")->stream();
         p.dict.findEntry("emissivity")->markUsed();
-        if (t.size() != 2 || !t[0].isWord("uniform"))
+        // A decomposed run writes `nonuniform List<scalar> 0()` for a patch
+        // without faces on the processor: any value will do there.
+        const std::string text = io::toString(t);
+        const bool none = t.size() > 0 && t[0].isWord("nonuniform") && text.size() > 3 &&
+                          text.find_first_not_of("0() ", text.find('>') + 1) == std::string::npos;
+        if (!none && (t.size() != 2 || !t[0].isWord("uniform")))
             io::refuse("radiation", fd.name + ", patch " + p.name + ": a non-uniform emissivity");
+        const std::string value = none ? "1" : t[1].toString();
         if (bdict.findDict(p.name)) continue;
         io::Dictionary e;
         e.setText("type", "lookup");
-        e.setText("emissivity", t[1].toString());
-        e.setText("absorptivity", t[1].toString());
+        e.setText("emissivity", value);
+        e.setText("absorptivity", value);
         bdict.set(p.name, std::move(e));
         added = true;
     }
@@ -2310,6 +2316,7 @@ private:
     std::vector<Surface> surfaces_;
     Load load_ = Load::constant;
     double directRad_ = 0, diffuseRad_ = 0, A_ = 0, B_ = 0, C_ = 0, Setrn_ = 0, SunPrime_ = 0, rhoGround_ = 0;
+    bool zeroGridUp_ = false;  // v2412/v2606 with a given sunDirection
     double day_ = 0, hour_ = 0, meridian_ = 0, longitude_ = 0, latitude_ = 0;
     Vec3 up_, east_;
     bool tracking_ = false, wallCoupled_ = false, solidCoupled_ = true;
@@ -2402,6 +2409,11 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
     if (!tracking_) {
         const Vec3 sd = d.get<Vec3>("sunDirection");
         sun_.dir = sd / mag(sd);
+        // v2412/v2606 set the solarCalculator's gridUp only where they
+        // compute the sun direction, so a given sunDirection leaves it zero:
+        // the sky and ground terms then treat every face as a vertical wall
+        // (v1912's solarLoad keeps its own gridUp).
+        zeroGridUp_ = io::v2412Dialect();
     }
     // Sun load.
     const std::string lm = v1912SunModelName(d.get<std::string>("sunLoadModel"), true);
@@ -2767,8 +2779,11 @@ void SolarLoad::calculate(bool /*finalIter*/) {
     if (!computed_ && !(tracking_ && index > updateIndex_)) {
         // OpenFOAM places the sun when the model is built, at the start
         // time, and moves it at the first update past a multiple of the
-        // interval, which in a run from a later time is the first step.
-        updateSun(startTime_);
+        // interval, which in a run from a later time is the first step. A
+        // fixed sun direction takes the calendar at time 0
+        // (calculateBetaTheta's runTime is the time only when tracking):
+        // the fair-weather irradiance does not depend on the start time.
+        updateSun(tracking_ ? startTime_ : 0.0);
         shade();
     } else if (tracking_ && index > updateIndex_) {
         log_ << "Updating Sun position...\n";
@@ -2785,7 +2800,7 @@ void SolarLoad::calculate(bool /*finalIter*/) {
     std::vector<std::vector<scalar>> qp(nb, std::vector<scalar>(nB, scalar(0)));
     const auto& patches = ctx_.patches();
     const label nInt = ctx_.nInternalFaces();
-    const Vec3 up = up_ / mag(up_);
+    const Vec3 up = zeroGridUp_ ? Vec3(0, 0, 0) : up_ / mag(up_);
     // v1912 leaves the sun altitude at zero for a fixed sun direction under
     // the theoretical-maximum load (it is set only by sun tracking or the
     // fair-weather load), which drops the direct part of the ground term.
@@ -3281,6 +3296,14 @@ std::unique_ptr<Radiation> Radiation::New(const fv::FvContext& ctx, const io::Ca
         };
         rename("absorptionEmissionModel", "greyMeanCombustion", "greyMeanAbsorptionEmission",
                "greyMeanCombustionCoeffs", "greyMeanAbsorptionEmissionCoeffs");
+        // OpenFOAM 14 renamed it greyMeanReaction (coefficients in a
+        // greyMeanReactionCoeffs or greyMeanReaction dictionary).
+        if (fd.getOrDefault<std::string>("absorptionEmissionModel", "") == "greyMeanReaction" &&
+            !fd.findDict("greyMeanReactionCoeffs"))
+            if (const io::Dictionary* cd = fd.findDict("greyMeanReaction"))
+                fd.set("greyMeanReactionCoeffs", io::Dictionary(*cd));
+        rename("absorptionEmissionModel", "greyMeanReaction", "greyMeanAbsorptionEmission", "greyMeanReactionCoeffs",
+               "greyMeanAbsorptionEmissionCoeffs");
         rename("sootModel", "mixtureFraction", "mixtureFractionSoot<gasHThermoPhysics>", "mixtureFractionCoeffs",
                "mixtureFractionSootCoeffs");
     }

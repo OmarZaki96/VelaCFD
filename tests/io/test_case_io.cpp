@@ -167,7 +167,10 @@ static void testCase() {
     CHECK(tu.simulationType == "RAS" && tu.model == "kEpsilon" && tu.turbulence && tu.printCoeffs);
     CHECK(tu.coeffs.get<double>("Cmu") == 0.09);
 
-    // Foundation spellings: physicalProperties / momentumTransport take precedence.
+    // Foundation spellings (a case with both is read by its dialect, so
+    // drop the ESI files first).
+    std::filesystem::remove(caseDir + "/constant/transportProperties");
+    std::filesystem::remove(caseDir + "/constant/turbulenceProperties");
     writeText(caseDir + "/constant/physicalProperties", "viscosityModel constant;\nnu 2e-05;\n");
     writeText(caseDir + "/constant/momentumTransport",
               "simulationType RAS;\nRAS { model kOmegaSST; turbulence on; }\n");

@@ -1,0 +1,31 @@
+boundaryField
+{
+    floor
+    {
+        type            fixedValue;
+        value           nonuniform List<scalar> 
+;
+    }
+    ceiling
+    {
+        type            externalWallHeatFluxTemperature;
+        mode            coefficient;
+        kappaMethod     fluidThermo;
+        h               constant 10;
+        Ta              constant 280;
+        thicknessLayers List<scalar> 1(0.10000000000000001);
+        kappaLayers     List<scalar> 1(0.5);
+        qr              none;
+        refValue        uniform 280;
+        refGradient     uniform 0;
+        valueFraction   nonuniform List<scalar> 
+;
+        value           nonuniform List<scalar> 
+;
+    }
+    fixedWalls
+    {
+        type            zeroGradient;
+    }
+}
+// ************************************************************************* //

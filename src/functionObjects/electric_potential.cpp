@@ -110,7 +110,7 @@ void ElectricPotential::execute() {
     const fv::FvSchemes& schemes = host_.schemes();
     const fv::volScalarField sigma = mixture(sigmas_, sigma_, "electricPotential:sigma");
     fv::volScalarField& V = *V_;
-    const double relax = fv::relaxFactor(host_.caseRef().fvSolution(), "equations", Vname_, false);
+    const double relax = fv::relaxFactorAsNamed(host_.caseRef().fvSolution(), "equations", Vname_);
     bool converged = false;
     label iter = 0;
     for (label i = 1; i <= nCorr_; ++i) {

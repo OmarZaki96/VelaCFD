@@ -18,6 +18,12 @@
 # own decomposed run differs from its serial run by 5e-4 there, and a 1e-15
 # change of the points moves them by 6e-4.
 # Must-fail control: roller and fluid speed 20 -> 22 rpm.
+# Three steps (to 0.03 s) against OpenFOAM 13's decomposed run too: a
+# processor whose part of a couple between regions has no faces at the
+# start (processor 2 here) gains them with the move, and its wall
+# functions must then read the distances of the new stitch's wall faces
+# (before the fix they read past the end of the distances, so U was off by
+# up to 0.14 from the second step, differently from run to run).
 #
 # Usage: tests/io/foundation_region_ncc_parallel_validation.sh <build-dir> [work-dir]
 
@@ -38,18 +44,23 @@ if [ -z "${MPIRUN:-}" ]; then
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
 fi
 
-ref() {  # dir: the stored reference fields, unpacked
-    for g in "$DATA"/ref/processor*/*/*.gz; do
-        local rel=${g#"$DATA/ref/"}
+ref() {  # dir [set]: the stored reference fields (ref or ref3), unpacked
+    local set=${2:-ref}
+    for g in "$DATA/$set"/processor*/*/*.gz; do
+        local rel=${g#"$DATA/$set/"}
         mkdir -p "$1/$(dirname "$rel")"
         gunzip -c "$g" > "$1/${rel%.gz}"
     done
 }
 
-run() {  # dir [rpm]
+run() {  # dir [rpm] [endTime]
     rm -rf "${1:?}"
     mkdir -p "$1"
     tar -xzf "$DATA/case.tgz" -C "$1"
+    if [ -n "${3:-}" ]; then
+        sed -i "s/^endTime .*/endTime         $3;/" "$1/system/controlDict"
+        grep -q "^endTime         $3;" "$1/system/controlDict" || { echo "no endTime"; exit 1; }
+    fi
     if [ -n "${2:-}" ]; then
         for r in fluid roller; do
             sed -i "s/omega         20 \[rpm\];/omega         $2 [rpm];/" "$1/constant/$r/dynamicMeshDict"
@@ -91,3 +102,16 @@ if compare "$WORK/control" > /dev/null; then
     exit 1
 fi
 echo "PASS: control (22 rpm) differs"
+
+ref "$WORK/ref3" ref3
+run "$WORK/case3" "" 0.03
+ok=0
+for p in 0 1 2 3; do
+    python3 "$FIELDS" "$WORK/case3/processor$p/0.03/fluid" "$WORK/ref3/processor$p/fluid" "$TOL" U p k T || ok=1
+    for r in roller solid; do
+        [ -d "$WORK/ref3/processor$p/$r" ] || continue
+        python3 "$FIELDS" "$WORK/case3/processor$p/0.03/$r" "$WORK/ref3/processor$p/$r" "$TOL" T || ok=1
+    done
+done
+[ $ok = 0 ] || { echo "FAIL: decomposed notchedRoller after three steps differs from OpenFOAM 13"; exit 1; }
+echo "PASS: decomposed notchedRoller after three steps (couple faces gained by processor 2) matches OpenFOAM 13 (rtol $TOL)"

@@ -26,6 +26,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
+#include "vela/io/writer.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
@@ -497,6 +498,50 @@ void writeFunction1Of13(const io::Dictionary& d, const std::string& key, int nc,
             out.set(key, csvTableOf13(*C, at, tool));
             return;
         }
+        const bool ramp = type == "linearRamp" || type == "quadraticRamp" || type == "halfCosineRamp" ||
+                          type == "quarterSineRamp" || type == "quarterCosineRamp";
+        if (type == "scale" || ramp) {
+            io::Dictionary o;
+            o.setText("type", type);
+            if (ramp) {
+                // Ramp::write: start then duration (start defaults to 0).
+                for (const std::string& k : C->keys())
+                    if (k != "type" && k != "start" && k != "duration")
+                        io::refuse(tool, at + ": the " + k + " entry of a " + type + " Function1");
+                if (!C->found("duration")) io::refuse(tool, at + ": a " + type + " without a duration");
+                for (const char* k : {"start", "duration"}) {
+                    double v = 0;
+                    if (C->found(k)) {
+                        const io::TokenList& t = C->lookupStream(k);
+                        if (t.size() != 1 || !t[0].isNumber())
+                            io::refuse(tool, at + ": a " + type + " " + k + " other than a number");
+                        v = t[0].number();
+                    }
+                    o.setText(k, num(v));
+                }
+            } else {
+                // Scale::write: scale and xScale (Function1s of x, xScale
+                // constant 1 when not given), then value, each in its
+                // dictionary written form.
+                for (const std::string& k : C->keys())
+                    if (k != "type" && k != "scale" && k != "xScale" && k != "value")
+                        io::refuse(tool, at + ": the " + k + " entry of a scale Function1");
+                if (!C->found("scale") || !C->found("value"))
+                    io::refuse(tool, at + ": a scale Function1 without scale or value");
+                writeFunction1Of13(*C, "scale", 1, o, wo, tool, at);
+                if (C->found("xScale")) {
+                    writeFunction1Of13(*C, "xScale", 1, o, wo, tool, at);
+                } else {
+                    io::Dictionary one;
+                    one.setText("type", "constant");
+                    one.setText("value", "1");
+                    o.set("xScale", one);
+                }
+                writeFunction1Of13(*C, "value", nc, o, wo, tool, at);
+            }
+            out.set(key, o);
+            return;
+        }
         for (const std::string& k : C->keys())
             if (k != "type" && k != "values" && k != "value" && k != "coeffs" && k != "outOfBounds" &&
                 k != "interpolationScheme" && !(k == "units" && type == "table"))
@@ -527,6 +572,28 @@ void writeFunction1Of13(const io::Dictionary& d, const std::string& key, int nc,
         if (!body.empty()) io::refuse(tool, at + ": " + type + " with arguments");
     } else if (type == "constant" || type == "uniform") {
         // (uniform: OpenFOAM 13's other name of constant, written as read.)
+        // A value may carry its unit ("1.12 [m^3/min]"): OpenFOAM 13 reads
+        // it into SI and writes it without the unit.
+        if (!body.empty() && body.back().isPunct(']')) {
+            std::size_t b = body.size() - 1;
+            while (b > 0 && !body[b].isPunct('[')) --b;
+            if (!body[b].isPunct('[')) io::refuse(tool, at + ": " + type + " value unit");
+            std::string text;
+            for (std::size_t k = b + 1; k + 1 < body.size(); ++k) {
+                if (body[k].isWord())
+                    text += body[k].text;
+                else if (body[k].isNumber()) {
+                    char nb[32];
+                    std::snprintf(nb, sizeof nb, "%.17g", body[k].number());
+                    text += nb;
+                } else if (body[k].isPunct())
+                    text += body[k].punct;
+            }
+            double f = 1;
+            if (!io::unitFactor(text, f)) io::refuse(tool, at + ": the unit [" + text + "] of a " + type + " value");
+            yScale = f;
+            body.resize(b);
+        }
         std::size_t i = 0;
         std::string v;
         if (!value(body, i, v) || i != body.size()) io::refuse(tool, at + ": " + type + " value of the wrong size");
@@ -621,6 +688,32 @@ io::TokenList scalarTokensOf(const io::TokenList& t) { return scalarTokens(t); }
 
 namespace {
 
+// A dictionary as an OpenFOAM dictionary entry writes it back: the
+// entries' tokens separated by spaces ("( 2 4 )", as primitiveEntry
+// writes a token stream).
+io::Dictionary spacedCopy(const io::Dictionary& d) {
+    io::Dictionary out;
+    io::WriteOptions opts;
+    for (const io::Entry* e : d.entries()) {
+        if (e->isDict()) {
+            out.set(e->keyword(), spacedCopy(e->dict()));
+            continue;
+        }
+        const io::TokenList& ts = e->stream();
+        if (ts.size() < 2) {
+            out.set(e->keyword(), ts);
+            continue;
+        }
+        std::string text;
+        for (const io::Token& t : ts) {
+            if (!text.empty()) text += ' ';
+            text += io::renderTokens(io::TokenList{t}, opts);
+        }
+        out.set(e->keyword(), io::TokenList{io::Token::makeWord(text)});  // (verbatim)
+    }
+    return out;
+}
+
 // OpenFOAM v2412's written form of a Function1 (Function1::writeData):
 // constant/uniform "key type value;", zero/one "key type;", table and
 // tableFile "key type;" then a keyCoeffs dictionary (outOfBounds and
@@ -713,6 +806,46 @@ void writeFunction1Esi2412(const io::Dictionary& d, const std::string& key, int 
             return o;
         };
         out.set(key, spaced(e->dict()));
+        return;
+    }
+    // scale, sine/cosine/square and the ramps: "key type;" then keyCoeffs
+    // with the coefficients, each nested Function1 in its own written form
+    // (v2412 Scale/Sine/Square/ramp::writeEntries orders).
+    const auto nested = [&](const std::string& k, int n, io::Dictionary& o) {
+        writeFunction1Esi2412(*C, k, n, o, tool, at, precision);
+    };
+    const auto writeCoeffs = [&](const io::Dictionary& coeffs) {
+        out.setText(key, type);
+        out.set(key + "Coeffs", coeffs);
+    };
+    if (type == "scale" && C) {
+        io::Dictionary sc;
+        nested("scale", 1, sc);
+        nested("value", nc, sc);
+        writeCoeffs(sc);
+        return;
+    }
+    if ((type == "sine" || type == "cosine" || type == "square") && C) {
+        io::Dictionary sc;
+        if (type == "square") {
+            for (const char* k : {"mark", "space"})
+                if (const double v = C->getOrDefault<double>(k, 1.0); v != 1.0) sc.setText(k, num(v));
+        }
+        if (const double t0 = C->getOrDefault<double>("t0", 0.0); t0 != 0.0) sc.setText("t0", num(t0));
+        for (const char* k : {"amplitude", "period", "frequency"})
+            if (C->found(k)) nested(k, 1, sc);
+        nested("scale", nc, sc);
+        nested("level", nc, sc);
+        writeCoeffs(sc);
+        return;
+    }
+    if ((type == "linearRamp" || type == "quadraticRamp" || type == "halfCosineRamp" || type == "quarterCosineRamp" ||
+         type == "quarterSineRamp") &&
+        C && nc == 1) {
+        io::Dictionary sc;
+        sc.setText("start", num(C->getOrDefault<double>("start", 0.0)));
+        sc.setText("duration", num(C->get<double>("duration")));
+        writeCoeffs(sc);
         return;
     }
     if (type != "table" && type != "tableFile") io::refuse(tool, at + ": Function1 type " + type + " (v2412 form)");
@@ -820,6 +953,13 @@ void writeFunction1(const io::Dictionary& d, const std::string& key, int nc, io:
         sub.set("separator", io::TokenList{io::Token::makeString(C.getOrDefault<std::string>("separator", ","))});
         sub.setText("mergeSeparators", C.get<bool>("mergeSeparators") ? "true" : "false");
         out.set(key, sub);
+        return;
+    }
+    if (io::foundationDialect() && e->isDict()) {
+        // OpenFOAM 13/14 write every Function1 in dictionary form (a
+        // restart time written by OpenFOAM, or by VelaCFD in that dialect)
+        // and their decomposePar copies it as read.
+        out.set(key, e->dict());
         return;
     }
     const io::Dictionary* coeffs = nullptr;
@@ -986,6 +1126,72 @@ namespace {
 std::string& meshNameSlot() {
     static std::string name;
     return name;
+}
+
+// A list of numbers as v2412 writes it inline: "(a b c)", or the bare
+// number for one component.
+std::string numbersText(const std::vector<double>& v, bool bare, int precision) {
+    std::string s = bare ? "" : "(";
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        if (i) s += ' ';
+        io::appendScalar(s, v[i], precision);
+    }
+    if (!bare) s += ')';
+    return s;
+}
+
+// v2412 PatchFunction1::writeData of a ConstantField (uniform value:
+// "<key> constant <v>"; Zero on a patch without faces, where nothing is
+// read) or a MappedFile ("<key> mappedFile;" and its non-default entries in
+// <key>Coeffs). Other types are refused.
+void writePatchFunction1Esi2412(const io::Dictionary& d, const std::string& key, int nc, label size,
+                                io::Dictionary& out, int precision, const char* tool, const std::string& where) {
+    const std::string at = where + ": " + key;
+    const io::Entry* e = d.findEntry(key, false, false);
+    if (!e) io::refuse(tool, at + " missing");
+    const io::Dictionary* C = nullptr;
+    std::string type;
+    if (e->isDict()) {
+        C = &e->dict();
+        type = C->getOrDefault<std::string>("type", "");
+        if (type.empty()) io::refuse(tool, at + ": PatchFunction1 dictionary without a type");
+    } else {
+        const io::TokenList& ts = e->stream();
+        if (ts.empty()) io::refuse(tool, at + ": empty PatchFunction1");
+        if (!ts[0].isWord() || ts[0].isWord("constant") || ts[0].isWord("uniform")) {
+            std::vector<double> c = constantOf(ts, nc);
+            if (c.empty()) io::refuse(tool, at + ": PatchFunction1 value other than one uniform value");
+            if (size == 0) c.assign(static_cast<std::size_t>(nc), 0.0);
+            out.setText(key, "constant " + numbersText(c, nc == 1, precision));
+            return;
+        }
+        if (ts.size() != 1) io::refuse(tool, at + ": PatchFunction1 " + ts[0].text + " with inline arguments");
+        type = ts[0].text;
+        C = d.findDict(key + "Coeffs");
+        if (!C) C = &d;
+    }
+    if (type != "mappedFile") io::refuse(tool, at + ": PatchFunction1 type " + type + " (v2412 form)");
+    for (const char* k : {"sampleFormat", "offset", "coordinateSystem"})
+        if (C->found(k)) io::refuse(tool, at + ": mappedFile with " + k + " (v2412 form)");
+    io::Dictionary sub;
+    std::string ft = C->getOrDefault<std::string>("fieldTable", key);
+    if (ft.empty()) ft = key;
+    if (ft != key) sub.setText("fieldTable", ft);
+    const std::string pts = C->getOrDefault<std::string>("points", "points");
+    if (pts != "points") sub.setText("points", pts);
+    const std::string mm = C->getOrDefault<std::string>("mapMethod", "");
+    if (!mm.empty() && mm.rfind("planar", 0) != 0) sub.setText("mapMethod", mm);
+    if (C->getOrDefault<bool>("setAverage", false)) sub.setText("setAverage", "1");
+    const double perturb = C->getOrDefault<double>("perturb", 1e-5);
+    if (perturb != 1e-5) sub.setText("perturb", numbersText({perturb}, true, precision));
+    const double fr = C->getOrDefault<double>("filterRadius", 0.0);
+    const label fs = C->getOrDefault<label>("filterSweeps", 0);
+    if (fs >= 1 && fr > 1e-300) {
+        sub.setText("filterRadius", numbersText({fr}, true, precision));
+        sub.setText("filterSweeps", std::to_string(fs));
+    }
+    out.setText(key, "mappedFile");
+    out.set(key + "Coeffs", sub);
 }
 }  // namespace
 
@@ -1346,10 +1552,25 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                 writeFunction1Of13(d, k.key, 3, out, wo, tool, where);
                 continue;
             }
+            if (io::foundationDialect() && t == "rotatingWallVelocity" && std::string(k.key) == "omega") {
+                // (OpenFOAM 13: Function1s::omega, its dictionary form.)
+                writeFunction1Of13(d, k.key, 1, out, wo, tool, where);
+                continue;
+            }
             if (io::foundationDialect() && std::string(k.key) == "UnMean") {
                 // OpenFOAM 13 writes this Function1 with its units: the
                 // dictionary form.
                 writeFunction1Of13(d, k.key, 1, out, wo, tool, where);
+                continue;
+            }
+            if (k.how == Key::func1 && t == "uniformFixedValue" && e->isDict() &&
+                e->dict().getOrDefault<std::string>("type", "") == "expression" && io::esiVersion() >= 2412 &&
+                !io::foundationDialect()) {
+                // A v2412 PatchExprField writes its dictionary as read; the
+                // patch keeps the file's value (an expression is evaluated
+                // only without one, from the run's fields).
+                if (!has("value")) io::refuse(tool, where + ": uniformValue expression without a value");
+                out.set(k.key, spacedCopy(e->dict()));
                 continue;
             }
             if (k.how == Key::func1) {
@@ -1551,12 +1772,21 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
     }
     if (io::foundationDialect() && nc == 1 &&
         (t == "turbulentMixingLengthFrequencyInlet" || t == "turbulentMixingLengthDissipationRateInlet" ||
-         t == "turbulentOmega" || t == "turbulentEpsilon")) {
+         t == "turbulentOmega" || t == "turbulentEpsilon") &&
+        foundationLibraryLoaded(where)) {
         // OpenFOAM 13/14 write: mixingLength, phi and k (always, defaults
         // phi and k), value; Cmu is read but not written.
         if (!has("phi")) d.setText("phi", "phi");
         if (!has("k")) d.setText("k", "k");
         reorder({"mixingLength", "phi", "k"}, {"value"}, {"Cmu"});
+        return;
+    }
+    if (io::foundationDialect() && nc == 3 && (t == "MRFslip" || t == "MRFnoSlip")) {
+        // OpenFOAM 13/14 MRFslip and MRFnoSlip (finiteVolume): the value
+        // as read, zero without one; written type, MRFZoneName when given,
+        // value.
+        if (!has("value")) setValue(std::vector<double>(static_cast<std::size_t>(size * nc), 0.0));
+        reorder({"type", "MRFZoneName"}, {"value"}, {});
         return;
     }
     if (io::foundationDialect() && nc == 1 &&
@@ -1739,6 +1969,87 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         pd.trailing = std::move(rest);
         return;
     }
+    if (t == "turbulentDFSEMInlet" && !io::foundationDialect() && io::esiVersion() >= 2412) {
+        // turbulentDFSEMInletFvPatchVectorField::write: delta, the scalars
+        // and nCellPerEddy/writeEddies when not the default, the U, R and L
+        // PatchFunction1s, then the value.
+        static const std::set<std::string> known = {
+            "type", "patchType",    "value",       "delta", "d",       "kappa", "Uref",    "Lref", "scale",
+            "m",    "nCellPerEddy", "writeEddies", "U",     "UCoeffs", "R",     "RCoeffs", "L",    "LCoeffs"};
+        for (const std::string& k : d.keys())
+            if (!known.count(k)) io::refuse(tool, where + ": turbulentDFSEMInlet entry " + k + " (v2412 form)");
+        if (!pd.hasValue && !has("value")) io::refuse(tool, where + ": turbulentDFSEMInlet without a value");
+        io::Dictionary out;
+        out.setText("type", t);
+        if (const io::Entry* e = d.findEntry("patchType", false, false); e && e->isStream())
+            out.set("patchType", e->stream());
+        out.setText("delta", numbersText({d.get<double>("delta")}, true, wo.precision));
+        for (const auto& [k, def] : std::vector<std::pair<const char*, double>>{
+                 {"d", 1.0}, {"kappa", 0.41}, {"Uref", 1.0}, {"Lref", 1.0}, {"scale", 1.0}, {"m", 0.5}}) {
+            const double v = d.getOrDefault<double>(k, def);
+            if (v != def) out.setText(k, numbersText({v}, true, wo.precision));
+        }
+        if (const label n = d.getOrDefault<label>("nCellPerEddy", 5); n != 5)
+            out.setText("nCellPerEddy", std::to_string(n));
+        if (d.getOrDefault<bool>("writeEddies", false)) out.setText("writeEddies", "1");
+        writePatchFunction1Esi2412(d, "U", 3, size, out, wo.precision, tool, where);
+        writePatchFunction1Esi2412(d, "R", 6, size, out, wo.precision, tool, where);
+        writePatchFunction1Esi2412(d, "L", 1, size, out, wo.precision, tool, where);
+        d = std::move(out);
+        return;
+    }
+    if (t == "turbulentDigitalFilterInlet" && !io::foundationDialect() && io::esiVersion() >= 2412 &&
+        (nc == 1 || nc == 3)) {
+        // turbulentDigitalFilterInletFvPatchField::write: the mean and R
+        // PatchFunction1s, the AMI (AMIInterpolation::write and the
+        // method's own entries), IntegralScaleBox::write (fsm when on, n, L,
+        // kernelType), then the value.
+        static const std::set<std::string> known = {"type",
+                                                    "patchType",
+                                                    "value",
+                                                    "mean",
+                                                    "meanCoeffs",
+                                                    "R",
+                                                    "RCoeffs",
+                                                    "AMIMethod",
+                                                    "fsm",
+                                                    "n",
+                                                    "L",
+                                                    "kernelType",
+                                                    "reverseTarget",
+                                                    "restartUncoveredSourceFace"};
+        for (const std::string& k : d.keys())
+            if (!known.count(k)) io::refuse(tool, where + ": turbulentDigitalFilterInlet entry " + k + " (v2412 form)");
+        if (!pd.hasValue && !has("value")) io::refuse(tool, where + ": turbulentDigitalFilterInlet without a value");
+        const std::string ami = d.getOrDefault<std::string>("AMIMethod", "faceAreaWeightAMI");
+        if (ami != "faceAreaWeightAMI" && ami != "nearestFaceAMI")
+            io::refuse(tool, where + ": turbulentDigitalFilterInlet AMIMethod " + ami + " (v2412 form)");
+        const std::string kernel = d.getOrDefault<std::string>("kernelType", "Gaussian");
+        if (kernel != "Gaussian" && kernel != "exponential")
+            io::refuse(tool, where + ": turbulentDigitalFilterInlet kernelType " + kernel);
+        const std::vector<label> n = d.get<std::vector<label>>("n");
+        const std::vector<double> L = d.get<std::vector<double>>("L");
+        if (n.size() != 2) io::refuse(tool, where + ": turbulentDigitalFilterInlet n: not two labels");
+        if (L.size() != static_cast<std::size_t>(nc == 1 ? 3 : 9))
+            io::refuse(tool, where + ": turbulentDigitalFilterInlet L of the wrong size");
+        io::Dictionary out;
+        out.setText("type", t);
+        if (const io::Entry* e = d.findEntry("patchType", false, false); e && e->isStream())
+            out.set("patchType", e->stream());
+        writePatchFunction1Esi2412(d, "mean", nc, size, out, wo.precision, tool, where);
+        writePatchFunction1Esi2412(d, "R", nc == 1 ? 1 : 6, size, out, wo.precision, tool, where);
+        out.setText("AMIMethod", ami);
+        // (reverseTarget defaults to flipNormals, on.)
+        if (d.getOrDefault<bool>("reverseTarget", true)) out.setText("reverseTarget", "1");
+        if (ami == "faceAreaWeightAMI" && d.getOrDefault<bool>("restartUncoveredSourceFace", true))
+            out.setText("restartUncoveredSourceFace", "1");
+        if (d.getOrDefault<bool>("fsm", false)) out.setText("fsm", "1");
+        out.setText("n", "(" + std::to_string(n[0]) + " " + std::to_string(n[1]) + ")");
+        out.setText("L", numbersText(L, false, wo.precision));
+        out.setText("kernelType", kernel);
+        d = std::move(out);
+        return;
+    }
     for (const char* r : {"turbulentDFSEMInlet", "turbulentDigitalFilterInlet", "codedFixedValue", "codedMixed"})
         if (t == r) io::refuse(tool, where + ": " + t + " (not decoded yet)");
     if (t == "freestream" && has("freestreamBC")) io::refuse(tool, where + ": freestream with a freestreamBC");
@@ -1867,6 +2178,15 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         reorder({"type", "U", "phi", "rho", "psi", "gamma", "p0", "value"}, last, {"readerType", "hasHeaderLine"});
     } else if (t == "prghPressure" || t == "prghTotalPressure") {
         if (!has("value")) setValue(entryValues(t == "prghPressure" ? "p" : "p0"));
+        if (io::foundationDialect() && t == "prghPressure") {
+            // OpenFOAM 13/14 PrghPressure::write: p, value, then rho
+            // (always; default rho).
+            // (after the value: the patch's trailing entries)
+            const io::TokenList rho = has("rho") ? d.lookupStream("rho") : io::TokenList{io::Token::makeWord("rho")};
+            reorder({"type", "p"}, {}, {"rho"});
+            pd.trailing = io::Dictionary();
+            pd.trailing.set("rho", rho);
+        }
     } else if (t == "fixedFluxPressure" || t == "fixedFluxExtrapolatedPressure") {
         // OpenFOAM's dictionary constructor reads gradient and value when
         // both are given (a written time, as a restart reads it); without
@@ -3163,6 +3483,7 @@ void printOptimisationSwitches(const io::ControlDict& control, const char* tool)
         std::cout << "Overriding OptimisationSwitches according to controlDict\n";
         for (const io::Entry* e : os->entries()) {
             if (e->isDict()) io::refuse(tool, "OptimisationSwitches sub-dictionaries");
+            // (localAMIComm: which ranks take part in AMI exchanges; no effect on results.)
             static const std::set<std::string> known = {"writeNowSignal",
                                                         "stopAtWriteNowSignal",
                                                         "fileModificationSkew",
@@ -3172,7 +3493,9 @@ void printOptimisationSwitches(const io::ControlDict& control, const char* tool)
                                                         "nProcsSimpleSum",
                                                         "maxThreadFileBufferSize",
                                                         "maxMasterFileBufferSize",
-                                                        "fileHandler"};
+                                                        "fileHandler",
+                                                        "localAMIComm",
+                                                        "useCombinedWallPatch"};
             if (!known.count(e->keyword())) io::refuse(tool, "OptimisationSwitches entry " + e->keyword());
             std::string v;
             for (const io::Token& t : e->stream()) v += (v.empty() ? "" : " ") + t.toString();

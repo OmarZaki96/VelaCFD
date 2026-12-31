@@ -1,1 +1,0 @@
-- `vela checkMesh` prints `Time = 0s` in OpenFOAM 13/14 cases, as they do, and `vela topoSet` fails on action `subtract` there, as OpenFOAM 13/14 do (they name it `delete`). The utility settings gate now compares `Time =` log lines, which it skipped before.

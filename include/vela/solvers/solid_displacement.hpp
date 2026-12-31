@@ -17,10 +17,12 @@
 // and pressure. At write times sigma = rho sigmaD (- I rho 3K alpha T) and
 // sigmaEq = sqrt(3/2 |dev(sigma)|^2) are written.
 
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "vela/fv/function1.hpp"
 #include "vela/solvers/incompressible.hpp"
 
 namespace vela::solvers {
@@ -63,6 +65,10 @@ private:
         label patch = -1;
         Array<Vec3> traction;
         Array<scalar> pressure;
+        // OpenFOAM 13/14: pressure is a Function1 of time (written back as
+        // { type uniform; value 0; }), evaluated at every update.
+        std::shared_ptr<const fv::Function1<scalar>> pressureFn;
+        scalar pressureNow = 0;
     };
     const io::Dictionary& stressDict() const;
     void updateSigma();  // sigmaD and divSigmaExp from the current D
@@ -104,6 +110,12 @@ private:
     std::unique_ptr<fv::volTensorField> sigmaD_;
     std::unique_ptr<fv::volVectorField> divSigmaExp_;
     Array<Vec3> D0_, D00_;  // old-time levels for d2dt2 Euler
+    Array<Vec3> D0b_;        // D0_'s boundary values (written as D_0)
+    // D_0 is state once D has an old-old level that is not a copy: from a
+    // run's second step, or at once when the start time has D_0 (v1912 and
+    // OpenFOAM 13 read it and make its own old level from it).
+    bool writeD0_ = false;
+    int stepsRun_ = 0;
     std::vector<Traction> tractions_;
 };
 

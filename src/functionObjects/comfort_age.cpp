@@ -183,7 +183,7 @@ void Age::execute() {
     const bool massFlux = host_.compressible();
     const fv::volScalarField* rho = nullptr;
     if (massFlux) rho = host_.findScalarField(rhoName_) ? host_.findScalarField(rhoName_) : host_.rho();
-    const double relax = fv::relaxFactor(c.fvSolution(), "equations", schemesField_, false);
+    const double relax = fv::relaxFactorAsNamed(c.fvSolution(), "equations", schemesField_);
     const fv::DivScheme ds = schemes.div("div(phi," + schemesField_ + ")");
     const fv::GradScheme gs =
         schemes.grad(ds.interp.gradName.empty() ? "grad(" + schemesField_ + ")" : ds.interp.gradName);
@@ -374,7 +374,7 @@ void Comfort::execute() {
     }
     const auto make = [&](std::unique_ptr<fv::volScalarField>& f, const char* n, const std::vector<double>& vals) {
         if (!f) f = std::make_unique<fv::volScalarField>(ctx, n, scalar(0), "calculated");
-        f->internal().assign(std::vector<scalar>(vals.begin(), vals.begin() + nc));
+        f->setInternal(std::vector<scalar>(vals.begin(), vals.begin() + nc));
         f->boundary().assign(std::vector<scalar>(vals.begin() + nc, vals.end()));
         publish(*f);
     };

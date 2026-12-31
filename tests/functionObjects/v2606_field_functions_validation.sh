@@ -13,8 +13,12 @@
 #                     specified background; zeroGradient boundaries
 # on a two-block 8x6 mesh with analytic U and k, run by `postProcess -time 0`.
 # Checked against stored OpenFOAM v2606 (2606.0~rc2) results, relative 1e-12.
-# Must-fail controls: a wrong clip, and relativeVelocity with the axis
-# reversed, both differ from the reference.
+# relativeVelocity rotationMode solidBodyRotation: a pimpleFoam run turning
+# a cellZone with dynamicMeshDict's solidBody rotatingMotion (axis not of
+# unit length, omega a table), U_relative of the last time.
+# Must-fail controls: a wrong clip, relativeVelocity with the axis reversed,
+# and the solid-body rotation with its axis normalised, all differ from the
+# reference.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2606 sourced rewrites the stored reference.
 #
@@ -189,8 +193,8 @@ with open(os.path.join(d, '0/U'), 'w') as o:
 PY
 }
 
-compare() {  # <dir> -> 0 when every field matches the reference
-    python3 - "$1/0" "$REF" $FIELDS <<'PY'
+compare() {  # <dir> [<time> <reference dir> <fields>] -> 0 when every field matches
+    python3 - "$1/${2:-0}" "${3:-$REF}" ${4:-$FIELDS} <<'PY'
 import re, sys
 out, ref, names = sys.argv[1], sys.argv[2], sys.argv[3:]
 def nums(f):
@@ -218,13 +222,112 @@ run() {  # <dir>
     (cd "$1" && "$BUILD/vela" postProcess -time 0 > log.postProcess 2>&1)
 }
 
+# rotationMode solidBodyRotation: a pimpleFoam run whose dynamicMeshDict
+# turns the cellZone rotor (solidBody rotatingMotion, axis (0 0 2) as
+# written, omega a table of time); relativeVelocity at every step, U_relative
+# written at 0.03. <mode> solidBody, or specified (the control: the same
+# rotation with the axis normalised, as the specified mode does).
+solidCase() {  # <dir> <mode>
+    local d=$1
+    rm -rf "${d:?}"
+    mkdir -p "$d/system" "$d/constant" "$d/0"
+    local rel="rotationMode solidBodyRotation;"
+    [ "$2" = specified ] &&
+        rel="rotationMode specified; specified { origin (0.5 0.5 0); axis (0 0 2); omega 1.6; zone rotor; }"
+    { header dictionary controlDict; cat <<X
+application     pimpleFoam;
+startFrom       startTime;
+startTime       0;
+stopAt          endTime;
+endTime         0.03;
+deltaT          0.01;
+writeControl    timeStep;
+writeInterval   3;
+writeFormat     ascii;
+writePrecision  17;
+timePrecision   6;
+runTimeModifiable false;
+functions
+{
+    relVel
+    {
+        type relativeVelocity; libs (fieldFunctionObjects);
+        executeControl timeStep; writeControl writeTime;
+        backgroundMode copy;
+        $rel
+    }
+}
+X
+    } > "$d/system/controlDict"
+    { header dictionary blockMeshDict; cat <<'X'
+vertices ((0 0 0) (1 0 0) (2 0 0) (0 1 0) (1 1 0) (2 1 0)
+          (0 0 0.1) (1 0 0.1) (2 0 0.1) (0 1 0.1) (1 1 0.1) (2 1 0.1));
+blocks (hex (0 1 4 3 6 7 10 9) rotor (6 6 1) simpleGrading (1 1 1)
+        hex (1 2 5 4 7 8 11 10) (6 6 1) simpleGrading (1 1 1));
+boundary
+(
+    walls { type wall; faces ((0 6 9 3) (2 5 11 8) (0 1 7 6) (1 2 8 7) (3 9 10 4) (4 10 11 5)); }
+    frontAndBack { type empty; faces ((0 3 4 1) (1 4 5 2) (6 7 10 9) (7 8 11 10)); }
+);
+X
+    } > "$d/system/blockMeshDict"
+    { header dictionary fvSchemes; cat <<'X'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) Gauss linear; div((nuEff*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+X
+    } > "$d/system/fvSchemes"
+    { header dictionary fvSolution; cat <<'X'
+solvers
+{
+    p { solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; }
+    pFinal { $p; }
+    "pcorr.*" { $p; }
+    U { solver PBiCGStab; preconditioner DILU; tolerance 1e-12; relTol 0; }
+    UFinal { $U; }
+}
+PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; correctPhi no; }
+X
+    } > "$d/system/fvSolution"
+    { header dictionary transportProperties; echo "transportModel Newtonian; nu 0.01;"; } > "$d/constant/transportProperties"
+    { header dictionary turbulenceProperties; echo "simulationType laminar;"; } > "$d/constant/turbulenceProperties"
+    { header dictionary dynamicMeshDict; cat <<'X'
+dynamicFvMesh dynamicMotionSolverFvMesh;
+motionSolver solidBody;
+cellZone rotor;
+solidBodyMotionFunction rotatingMotion;
+origin (0.5 0.5 0);
+axis (0 0 2);
+omega table ((0 1) (0.1 3));
+X
+    } > "$d/constant/dynamicMeshDict"
+    { header volVectorField U; cat <<'X'
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField { walls { type movingWallVelocity; value uniform (0 0 0); } frontAndBack { type empty; } }
+X
+    } > "$d/0/U"
+    { header volScalarField p; cat <<'X'
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 0;
+boundaryField { walls { type zeroGradient; } frontAndBack { type empty; } }
+X
+    } > "$d/0/p"
+}
+
 if [ -n "$MAKE_REFERENCE" ]; then
     setup "$WORK/ref" 1e-3 "(0 0 1)"
     (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1)
     fields "$WORK/ref"
     (cd "$WORK/ref" && postProcess -time 0 > log.postProcess 2>&1)
-    mkdir -p "$REF"
+    mkdir -p "$REF/solidBody"
     for f in $FIELDS; do cp "$WORK/ref/0/$f" "$REF/$f"; done
+    solidCase "$WORK/refSolid" solidBody
+    (cd "$WORK/refSolid" && blockMesh > log.blockMesh 2>&1 && pimpleFoam > log.pimpleFoam 2>&1)
+    cp "$WORK/refSolid/0.03/U_relative" "$REF/solidBody/U_relative"
     echo "reference written to $REF"
     exit 0
 fi
@@ -244,4 +347,18 @@ run "$WORK/axis"
 if compare "$WORK/axis" > "$WORK/axis/compare.log"; then
     echo "FAIL must-fail control: the reversed axis matched"; exit 1
 fi
-echo "PASS must-fail controls (wrong clip, reversed axis)"
+
+runSolid() {  # <dir>
+    (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" > log.pimpleFoam 2>&1) ||
+        { tail -20 "$1/log.pimpleFoam"; exit 1; }
+}
+solidCase "$WORK/solid" solidBody
+runSolid "$WORK/solid"
+compare "$WORK/solid" 0.03 "$REF/solidBody" U_relative
+echo "PASS relativeVelocity rotationMode solidBodyRotation (moving cellZone, axis as written, omega(t))"
+solidCase "$WORK/solidNorm" specified
+runSolid "$WORK/solidNorm"
+if compare "$WORK/solidNorm" 0.03 "$REF/solidBody" U_relative > "$WORK/solidNorm/compare.log"; then
+    echo "FAIL must-fail control: the normalised axis matched"; exit 1
+fi
+echo "PASS must-fail controls (wrong clip, reversed axis, normalised solid-body axis)"

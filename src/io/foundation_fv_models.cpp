@@ -56,11 +56,14 @@ void collectMacroNames(const std::string& caseDir, const std::string& region) {
 }
 
 // The entries of `d` except those named in `skip` (all marked read).
-std::string copyExcept(const Dictionary& d, std::initializer_list<const char*> skip) {
+std::string copyExcept(const Dictionary& d, std::initializer_list<const char*> skip,
+                       std::initializer_list<const char*> keep = {}) {
     std::string out;
     for (const Entry* e : d.entries()) {
         e->markUsed();
         bool s = macroNames.count(e->keyword()) > 0;
+        // A model keyword the case also uses as a $macro is still a keyword.
+        for (const char* k : keep) s = s && e->keyword() != k;
         for (const char* k : skip) s = s || e->keyword() == k;
         if (!s) out += entryText(*e);
     }
@@ -195,6 +198,16 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
                   "}\n";
         return true;
     }
+    if (type == "propellerDisk") {
+        // OpenFOAM 14 propellerDisk: every coefficient as it is.
+        const Dictionary& c = coeffsOf(o, type);
+        r.text +=
+            n + "\n{\ntype foundationPropellerDisk;\n" + selection(o) +
+            copyExcept(c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "propellerDiskCoeffs"},
+                       {"normal", "centre", "n", "dPropeller", "dHub", "resistanceDirection"}) +
+            "}\n";
+        return true;
+    }
     if (type == "rotorDisk") {
         const Dictionary& c = coeffsOf(o, type);
         const std::string U = c.getOrDefault<std::string>("U", "U");
@@ -229,9 +242,9 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
         return true;
     }
     if (type == "volumeSource") {
-        // OpenFOAM 13 volumeSource: the incompressible massSource.
+        // OpenFOAM 13 volumeSource: the incompressible massSource (with
+        // `phase`: one phase of incompressibleVoF).
         const Dictionary& c = coeffsOf(o, type);
-        if (c.found("phase")) return false;
         r.text +=
             n + "\n{\ntype foundationVolumeSource;\n" + selection(o) +
             copyExcept(c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "volumeSourceCoeffs"}) +

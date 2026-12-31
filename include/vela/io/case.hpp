@@ -67,6 +67,9 @@ std::vector<TimeDir> listTimes(const std::string& caseDir);
 // Directory to start from according to controlDict startFrom, or the one
 // set by setStartTimeOverride (post-processing of existing times).
 TimeDir startTimeDir(const std::string& caseDir, const ControlDict& control);
+// Solver runs: startFrom startTime with no directory of that time is an
+// error, as in OpenFOAM (utilities keep using the closest time).
+void setRequireStartTime(bool require);
 // Makes startTimeDir return the time directory `name` (empty: no override).
 void setStartTimeOverride(const std::string& name);
 
@@ -94,6 +97,8 @@ void setFoundationLegacy(bool on);
 // (v1912-like) equations (rhoPorousSimpleFoam, ...): the case is read in
 // the Foundation dialect, but the solver forms are not the modules'.
 void setFoundationLibraryOnly(bool on);
+// Whether setFoundationLibraryOnly is on (an OpenFOAM 14 legacy application).
+bool foundationLibraryOnly();
 bool foundationLegacy();
 // OpenFOAM Foundation libraries (boundary conditions, models) apply: a
 // Foundation case run by its solver module or by a legacy application.
@@ -175,6 +180,11 @@ bool foundationIsothermal();
 // Foundation case), or that uses a keyword only v2412 has (interIsoFoam's
 // reconstructionScheme, ...; setV2412Dialect).
 void setV2412Dialect(bool on);
+// v2412 pimpleControl's PIMPLE/finalOnLastPimpleIterOnly (default off): the
+// pressure takes its Final solver settings in the last outer iteration only,
+// in every solver built on pimpleControl. Read with the case's ESI version.
+void setFinalOnLastPimpleIterOnly(bool on);
+bool finalOnLastPimpleIterOnly();
 bool v2412Dialect();
 // The OpenFOAM version in a file's banner comment ("Version:  v2412" ->
 // 2412), 0 when it has none or the file cannot be read. ESI tutorials and
@@ -186,9 +196,15 @@ int bannerVersion(const std::string& path);
 // environment sets VELA_V1912_FORMS (validation gates that check a
 // Foundation layout against the same case in v1912 layout).
 bool foundationCompressibleForms();
+// OpenFOAM 13/14's library forms (thermophysical models, momentum transport,
+// SMALL): as foundationCompressibleForms(), and also for OpenFOAM 14's legacy
+// applications (foundationLibraryOnly()) and OpenFOAM 13's on OpenFOAM 13
+// cases (foundationLegacy()), which keep their own equations but are built
+// on OpenFOAM 13/14's libraries.
+bool foundationLibraryForms();
 // OpenFOAM's SMALL for the case's forms: 1e-15 in v1912, DBL_EPSILON in
 // OpenFOAM 13 (e.g. the ddtCorr coupling coefficient |phiCorr|/(|phi| + SMALL)).
-inline double openfoamSmall() { return foundationCompressibleForms() ? 2.2204460492503131e-16 : 1e-15; }
+inline double openfoamSmall() { return foundationLibraryForms() ? 2.2204460492503131e-16 : 1e-15; }
 // A Foundation case's fvModels and fvConstraints (constant/ or system/ of
 // `region`) in the OpenFOAM.com fvOptions form, for the types with an
 // equivalent: semiImplicitSource (one option per field), meanVelocityForce
@@ -368,6 +384,9 @@ public:
 
     // Read <time>/<name>; the mesh must have been read first.
     FieldData readField(const std::string& name, const std::string& time) const;
+    // A field file's dimensions alone: no check against the current mesh,
+    // whose size a refined run has changed since the file was written.
+    DimensionSet readFieldDimensions(const std::string& name, const std::string& time) const;
     bool hasField(const std::string& name, const std::string& time) const;
 
     // Write fields into <case>/<timeName>/ plus uniform/time, using the

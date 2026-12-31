@@ -414,7 +414,8 @@ const std::vector<Application> applications = {
      "potential flow on an overset mesh (-writep, -writePhi, -initialiseUBCs, -pName)"},
     {"overLaplacianDyMFoam", Kind::overLaplacian, "diffusion of a scalar T on a moving overset mesh (inverseDistance)"},
     {"moveDynamicMesh", Kind::moveDynamicMesh,
-     "moves the mesh of constant/dynamicMeshDict over time, no flow (-checkAMI accepted)"},
+     "moves the mesh of constant/dynamicMeshDict over time, no flow (-overwrite: one step, the mesh "
+     "written to constant)"},
     {"moveMesh", Kind::moveMeshApp,
      "moves the mesh by the motionSolver of constant/dynamicMeshDict over time, no flow"},
     {"moveEngineMesh", Kind::moveEngineMesh, "moves the engine mesh of constant/engineGeometry over time, no flow"},
@@ -764,8 +765,12 @@ void printHelp() {
 // and its FoamFile header has no version entry, which v1912 requires.
 bool foundationLegacyCase(const std::string& caseDir, const io::ControlDict& c) {
     if (!c.application.empty() || c.dict.findEntry("solver")) return false;
-    std::ifstream in(caseDir + "/system/controlDict");
-    const std::string s((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string s;
+    try {
+        s = io::readFileContents(caseDir + "/system/controlDict");
+    } catch (const std::exception&) {
+        return false;
+    }
     const std::size_t h = s.find("FoamFile");
     if (h == std::string::npos) return false;
     const std::size_t open = s.find('{', h), close = s.find('}', h);
@@ -821,6 +826,15 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     }
     if (module == "fluid" || module == "isothermalFluid") {
         io::setFoundationIsothermal(module == "isothermalFluid");
+        // PIMPLE `flow off` (OpenFOAM 13/14): only the thermophysics is
+        // solved on the frozen flow, as thermoFoam.
+        try {
+            const io::Dictionary sol = io::readDictionary(caseDir + "/system/fvSolution");
+            const io::Dictionary* pd = sol.findDict("PIMPLE");
+            if (!pd) pd = sol.findDict("SIMPLE");
+            if (pd && module == "fluid" && !pd->getOrDefault<bool>("flow", true)) return "thermoFoam";
+        } catch (const std::exception&) {
+        }
         // OpenFOAM 13's steady buoyant fluid runs its pressure correctors.
         if (hasG && steady) io::setFoundationSteadyCorrectors(true);
         if (hasG) return steady ? "buoyantSimpleFoam" : "buoyantPimpleFoam";
@@ -936,7 +950,7 @@ std::string applicationOf(const std::string& caseDir) {
                                                     " (fluid, multicomponentFluid, compressibleVoF, multiphaseEuler, "
                                                     "solid, solidDisplacement and film regions are supported)");
             anyEuler = anyEuler || m == "multiphaseEuler";
-            anyOther = anyOther || (m != "solid" && m != "solidDisplacement" && m != "multiphaseEuler");
+            anyOther = anyOther || (m != "solid" && m != "multiphaseEuler");
         }
         if (anyEuler) {
             // multiphaseEuler fluid regions beside solids: the multi-region
@@ -1174,7 +1188,13 @@ int runCase(const apps::Options& o, std::ostream& out) {
     }
     for (const auto& a : applications) {
         if (app != a.name) continue;
-        if ((!o.appFlags.empty() || !o.pName.empty()) && a.kind != Kind::potential && a.kind != Kind::overPotential) {
+        // (moveDynamicMesh takes -overwrite.)
+        bool moveFlagsOnly = a.kind == Kind::moveDynamicMesh && o.pName.empty();
+        for (const auto& f : o.appFlags) moveFlagsOnly = moveFlagsOnly && f == "overwrite";
+        solvers::MoveDynamicMeshSolver::overwrite() =
+            moveFlagsOnly && std::find(o.appFlags.begin(), o.appFlags.end(), "overwrite") != o.appFlags.end();
+        if ((!o.appFlags.empty() || !o.pName.empty()) && !moveFlagsOnly && a.kind != Kind::potential &&
+            a.kind != Kind::overPotential) {
             std::cerr << "--> VelaCFD FATAL ERROR (vela):\n-" << (o.appFlags.empty() ? "pName" : o.appFlags.front())
                       << " is a potentialFoam option\n";
             return 1;
@@ -1812,6 +1832,7 @@ int main(int argc, char** argv) {
         if (!apps::parseOptions(pargc, pargv, "vela", true, po)) return 1;
         if (!apps::startParallel(pargc, pargv, "vela", po)) return 2;
         io::setNonConformalAsAMI(true);
+        io::setSolverDimensionChecks(true);
         return runCase(po, std::cout);
     }
     if (argc > 1 && std::string(argv[1]) == "refinementLevel")
@@ -2224,6 +2245,9 @@ int main(int argc, char** argv) {
     if (argc > 1 && (std::string(argv[1]) == "dsmcInitialise" || std::string(argv[1]) == "mdInitialise"))
         args.insert(args.begin() + 1, solverFlag.data());
     argc = static_cast<int>(args.size());
+    // argv[argc] is a null pointer, as MPI_Init expects (it walks argv to
+    // the null when it records the command line).
+    args.push_back(nullptr);
     argv = args.data();
     apps::Options o;
     if (!apps::parseOptions(argc, argv, "vela", true, o)) return 1;
@@ -2237,5 +2261,7 @@ int main(int argc, char** argv) {
     }
     if (!apps::startParallel(argc, argv, "vela", o)) return 2;
     io::setNonConformalAsAMI(true);
+    io::setRequireStartTime(true);
+    io::setSolverDimensionChecks(true);
     return runCase(o, std::cout);
 }

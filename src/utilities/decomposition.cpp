@@ -39,6 +39,7 @@
 
 #include "../mesh/ncc/stitcher.hpp"
 #include "field_files.hpp"
+#include "snappy_parallel.hpp"
 #include "tri_surface_io.hpp"
 #include "vela/lagrangian/random.hpp"
 #include "vela/utilities/topo_sources.hpp"
@@ -167,6 +168,8 @@ std::vector<std::vector<SCOTCH_Num>> coarseCellCells(const PolyMesh& mesh, const
 
 // v2412 scotchDecomp::decomposeSerial: `agglom`/`weights` (empty: every
 // cell, weight 1) give the graph's vertices and their weights.
+std::vector<label> scotchMap2412(const io::Dictionary& dict, int nProcs, const std::vector<SCOTCH_Num>& xadj,
+                                 const std::vector<SCOTCH_Num>& adj, const std::vector<double>& weights);
 std::vector<label> scotchCells2412(const io::Dictionary& dict, const PolyMesh& mesh, int nProcs,
                                    const std::vector<label>& agglom = {}, const std::vector<double>& weights = {}) {
     const label nCells = agglom.empty() ? mesh.nCells : static_cast<label>(weights.size());
@@ -176,6 +179,12 @@ std::vector<label> scotchCells2412(const io::Dictionary& dict, const PolyMesh& m
         for (SCOTCH_Num n : nbr[static_cast<std::size_t>(c)]) adj.push_back(n);
         xadj.push_back(static_cast<SCOTCH_Num>(adj.size()));
     }
+    return scotchMap2412(dict, nProcs, xadj, adj, weights);
+}
+// The map of a graph (CSR xadj/adj, vertex weights or none).
+std::vector<label> scotchMap2412(const io::Dictionary& dict, int nProcs, const std::vector<SCOTCH_Num>& xadj,
+                                 const std::vector<SCOTCH_Num>& adj, const std::vector<double>& weights) {
+    const label nCells = static_cast<label>(xadj.size()) - 1;
     const io::Dictionary* coeffs = methodCoeffs(dict, "scotch");
     std::string strategy;
     if (coeffs) coeffs->readIfPresent("strategy", strategy);
@@ -599,6 +608,8 @@ void addGeometric2412(const io::Dictionary& c, const io::Dictionary& cc, const s
     cs.addLog += log.str();
 }
 
+std::string decomposeMeshInstance2412 = "constant";
+
 ConstraintSet readConstraints2412(const io::Dictionary& dict, const std::string& caseDir, const PolyMesh& mesh,
                                   const MeshGeometry& geo, const io::MeshExtras* extras) {
     ConstraintSet cs;
@@ -633,9 +644,10 @@ ConstraintSet readConstraints2412(const io::Dictionary& dict, const std::string&
         else if (type == "preserveBaffles")
             std::cout << "preserveBaffles : setting constraints to preserve baffles\n";
         if (type == "refinementHistory") {
-            cs.addLog += "refinementHistory : reading refinementHistory from time \"constant\"\n";
-            if (io::fileExists((fs::path(caseDir) / "constant/polyMesh/refinementHistory").string()) ||
-                io::fileExists((fs::path(caseDir) / "constant/polyMesh/refinementHistory.gz").string()))
+            cs.addLog +=
+                "refinementHistory : reading refinementHistory from time \"" + decomposeMeshInstance2412 + "\"\n";
+            const fs::path rh = fs::path(caseDir) / decomposeMeshInstance2412 / "polyMesh/refinementHistory";
+            if (io::fileExists(rh.string()) || io::fileExists(rh.string() + ".gz"))
                 io::refuse("decomposePar", "refinementHistory constraint with a refinement history");
             continue;  // no history: nothing constrained
         }
@@ -1569,5 +1581,46 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
     }
     return out;
 }
+
+// (declared in snappy_parallel.hpp) The divisions, order and rotated cell
+// centres a geometric method (simple, hierarchical) works on, and simple's
+// weighted split (simpleGeomDecomp::decomposeOneProc with weights).
+namespace snappy_par {
+GeomSetup geomSetup(const io::Dictionary& dict, const std::string& method, const std::vector<Vec3>& centres,
+                    int nProcs) {
+    const io::Dictionary* c = methodCoeffs(dict, method);
+    if (!c) throw std::runtime_error(dict.path() + ": " + method + " needs coeffs { n (nx ny nz); }");
+    GeomSetup g;
+    g.n = readN(*c, nProcs, method);
+    g.order = c->getOrDefault<std::string>("order", "xyz");
+    if (g.order.size() != 3 || !std::is_permutation(g.order.begin(), g.order.end(), std::string("xyz").begin()))
+        throw std::runtime_error(c->path() + "/order: " + g.order + " (a permutation of xyz)");
+    g.points = rotated(centres, c->getOrDefault<double>("delta", 0.001));
+    return g;
+}
+std::vector<label> simpleWeightedSplit(const std::vector<std::array<double, 3>>& pts, const std::vector<double>& w,
+                                       const std::array<label, 3>& n) {
+    return simpleWeighted(pts, w, n);
+}
+std::vector<label> scotchGraphMap(const io::Dictionary& dict, int nProcs, std::vector<long long>&& xadj,
+                                  std::vector<long long>&& adj, const std::vector<double>& weights) {
+#ifdef VELA_HAVE_SCOTCH
+    // (the 64-bit lists released as soon as Scotch's copies exist: the
+    // master holds the whole graph)
+    if (adj.size() > static_cast<std::size_t>(std::numeric_limits<SCOTCH_Num>::max()))
+        io::refuse("snappyHexMesh", "-parallel scotch balancing of a cell graph larger than Scotch's labels");
+    const std::vector<SCOTCH_Num> x(xadj.begin(), xadj.end());
+    xadj = {};
+    const std::vector<SCOTCH_Num> a(adj.begin(), adj.end());
+    adj = {};
+    return scotchMap2412(dict, nProcs, x, a, weights);
+#else
+    (void)dict, (void)nProcs, (void)xadj, (void)adj, (void)weights;
+    io::refuse("snappyHexMesh", "method scotch needs VelaCFD built with Scotch");
+#endif
+}
+}  // namespace snappy_par
+
+void setDecomposeMeshInstance2412(const std::string& instance) { decomposeMeshInstance2412 = instance; }
 
 }  // namespace vela::utilities

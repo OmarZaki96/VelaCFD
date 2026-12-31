@@ -246,6 +246,54 @@ std::string listText(const std::vector<double>& v, int nComponents) {
 
 void setInternalFieldFunction(InternalFieldFunction f) { internalFieldFunction() = std::move(f); }
 
+namespace {
+
+bool gCheckDimensions = false;
+
+struct KnownDims {
+    const char* name;
+    const char* what;
+    std::array<double, 7> dims[2];
+    int n;
+};
+
+// Fields whose dimensions are the same in every OpenFOAM solver (checked
+// against every tutorial of v1912, v2412, v2606, OpenFOAM 13 and 14).
+const KnownDims kKnownDims[] = {
+    {"U", "a velocity", {{0, 1, -1, 0, 0, 0, 0}}, 1},
+    {"p", "a pressure", {{0, 2, -2, 0, 0, 0, 0}, {1, -1, -2, 0, 0, 0, 0}}, 2},
+    {"p_rgh", "a pressure", {{0, 2, -2, 0, 0, 0, 0}, {1, -1, -2, 0, 0, 0, 0}}, 2},
+    {"k", "a turbulent kinetic energy", {{0, 2, -2, 0, 0, 0, 0}}, 1},
+    {"epsilon", "a dissipation rate", {{0, 2, -3, 0, 0, 0, 0}}, 1},
+    {"omega", "a specific dissipation rate", {{0, 0, -1, 0, 0, 0, 0}}, 1},
+    {"nut", "a kinematic viscosity", {{0, 2, -1, 0, 0, 0, 0}}, 1},
+    {"nuTilda", "a kinematic viscosity", {{0, 2, -1, 0, 0, 0, 0}}, 1},
+};
+
+std::string dimsText(const std::array<double, 7>& e) {
+    DimensionSet d;
+    d.exponents = e;
+    return d.toString();
+}
+
+}  // namespace
+
+void setSolverDimensionChecks(bool on) { gCheckDimensions = on; }
+
+void checkWellKnownDimensions(const FieldData& f, const std::string& where) {
+    if (!gCheckDimensions || f.className.rfind("vol", 0) != 0) return;
+    for (const KnownDims& k : kKnownDims) {
+        if (f.name != k.name) continue;
+        for (int i = 0; i < k.n; ++i)
+            if (f.dimensions.exponents == k.dims[i]) return;
+        std::string expected = dimsText(k.dims[0]);
+        if (k.n == 2) expected += " (kinematic, divided by density) or " + dimsText(k.dims[1]) + " (Pa)";
+        throw ParseError(where + ": dimensions " + f.dimensions.toString() + " are not those of " + f.name + ", " +
+                         k.what + ": write " + expected +
+                         " [kg m s K mol A cd] (OpenFOAM stops on this too, when it combines the fields)");
+    }
+}
+
 FieldData readField(const std::string& path, const std::vector<PatchInfo>* patches,
                     const std::vector<label>* patchSizes, long long nValues, const ParseOptions& opts) {
     FileHeader h;
@@ -266,7 +314,21 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
     if (f.nComponents == 0) throw ParseError(path + ": unsupported field class '" + h.className + "'");
 
     const std::string ctx = d.sourceName();
-    if (d.found("dimensions")) f.dimensions = d.get<DimensionSet>("dimensions");
+    if (gCheckDimensions && !internalOnly && h.className.rfind("vol", 0) == 0) {
+        // U written as a scalar field, or p as a vector one: say so before
+        // the values fail to read.
+        const bool vectorName = f.name == "U";
+        const bool scalarName = f.name == "p" || f.name == "p_rgh" || f.name == "k" || f.name == "epsilon" ||
+                                f.name == "omega" || f.name == "nut" || f.name == "nuTilda";
+        if ((vectorName && f.nComponents != 3) || (scalarName && f.nComponents != 1))
+            throw ParseError(ctx + ": class " + h.className + ", but " + f.name + " is a " +
+                             (vectorName ? "vector" : "scalar") + " field: write class " +
+                             (vectorName ? "volVectorField" : "volScalarField") + " in the FoamFile header");
+    }
+    if (d.found("dimensions")) {
+        f.dimensions = d.get<DimensionSet>("dimensions");
+        if (!internalOnly) checkWellKnownDimensions(f, ctx);
+    }
     if (internalOnly) {
         // A DimensionedField (e.g. the mesh's V0): its values, no boundary.
         TokenStream ts(d.lookupStream("value"), ctx + ": value");
@@ -381,19 +443,18 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
                 if (abl) {
                     // OpenFOAM 13's atmBoundaryLayerInlet* with the layer's
                     // parameters and OpenFOAM 14's profile (velaOpenFOAM14).
-                    fs::path props =
-                        fs::path(path).parent_path().parent_path() / "constant" / "atmosphericBoundaryLayerProperties";
-                    // (a processor directory reads the case's constant, as
-                    // OpenFOAM does for constant files it does not decompose)
-                    if (!fs::exists(props) &&
-                        fs::path(path).parent_path().parent_path().filename().string().rfind("processor", 0) == 0)
-                        props = fs::path(path).parent_path().parent_path().parent_path() / "constant" /
-                                "atmosphericBoundaryLayerProperties";
+                    // OpenFOAM reads non-mesh constant files from the case's own
+                    // constant, also in a decomposed run (processorN has none).
+                    fs::path caseRoot = fs::path(path).parent_path().parent_path();
+                    if (!fs::exists(caseRoot / "constant" / "atmosphericBoundaryLayerProperties") &&
+                        fs::weakly_canonical(fs::absolute(caseRoot)).filename().string().rfind("processor", 0) == 0)
+                        caseRoot = fs::weakly_canonical(fs::absolute(caseRoot)).parent_path();
+                    const fs::path props = caseRoot / "constant" / "atmosphericBoundaryLayerProperties";
                     if (!fs::exists(props))
                         refuse("fieldFunction",
                                ctx + ": boundaryField/" + k + ": " + pType + " needs " + props.string());
                     ParseOptions po;
-                    po.caseDir = fs::path(path).parent_path().parent_path().string();
+                    po.caseDir = caseRoot.string();
                     const Dictionary ablDict = readDictionary(props.string(), po);
                     for (const char* key :
                          {"flowDir", "zDir", "Uref", "Zref", "kappa", "Cmu", "Ulower", "kLower", "epsilonLower"})
@@ -685,20 +746,34 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
                          at = text.find("> 0\n();", at))
                         text.replace(at, 7, "> \n0\n;");
                 // OpenFOAM 13 writes a Function1 (a sub-dictionary starting
-                // with its type) with writeKeyword: the keyword padded.
-                if (foundationDialect())
-                    for (const Entry* e : d.entries()) {
-                        if (!e->isDict() || e->dict().entries().empty() ||
-                            e->dict().entries().front()->keyword() != "type")
-                            continue;
-                        const std::string& kw = e->keyword();
-                        const std::string from = "        " + kw + "\n        {\n";
-                        const std::size_t at = text.find(from);
-                        if (at == std::string::npos) continue;
-                        text.replace(
-                            at, from.size(),
-                            "        " + kw + std::string(kw.size() < 15 ? 16 - kw.size() : 1, ' ') + "\n        {\n");
+                // with its type) with writeKeyword: the keyword padded, at
+                // any depth (a scale's scale, xScale and value).
+                if (foundationDialect()) {
+                    std::string o;
+                    o.reserve(text.size() + 64);
+                    std::size_t at = 0;
+                    while (at < text.size()) {
+                        std::size_t eol = text.find('\n', at);
+                        if (eol == std::string::npos) eol = text.size();
+                        const std::string line = text.substr(at, eol - at);
+                        const std::size_t ind = line.find_first_not_of(' ');
+                        bool pad = false;
+                        if (ind != std::string::npos && ind >= 8 && line.find(' ', ind) == std::string::npos &&
+                            line.find(';') == std::string::npos && eol < text.size()) {
+                            const std::string open =
+                                std::string(ind, ' ') + "{\n" + std::string(ind + 4, ' ') + "type ";
+                            pad = text.compare(eol + 1, open.size(), open) == 0;
+                        }
+                        o += line;
+                        if (pad) {
+                            const std::size_t kl = line.size() - ind;
+                            o.append(kl < 15 ? 16 - kl : 1, ' ');
+                        }
+                        if (eol < text.size()) o += '\n';
+                        at = eol + 1;
                     }
+                    text = std::move(o);
+                }
                 if (p.valueAfterType && p.hasValue && !p.valueInPlace && !p.typeInPlace) {
                     const std::size_t eol = text.find('\n');
                     text.insert(eol == std::string::npos ? text.size() : eol + 1,
@@ -707,6 +782,9 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
                 }
                 s += text;
             }
+            for (const auto& [key, v] : p.fieldEntries)
+                s += "        " + key + std::string(key.size() < 15 ? 16 - key.size() : 1, ' ') +
+                     fieldValueText(v, false, f.nComponents, f.className, opts) + ";\n";
             if (p.hasValue && !p.valueInPlace && !(p.valueAfterType && !p.typeInPlace)) {
                 s += "        value           " +
                      fieldValueText(p.value, p.valueUniform, f.nComponents, f.className, opts) + ";\n";

@@ -503,7 +503,7 @@ void TwoPhaseEulerSolver::pairDrag(const MPair& pr, fv::volScalarField& Kd) cons
         });
 }
 
-void TwoPhaseEulerSolver::pairVirtualMass(const MPair& pr, Array<scalar>& Vm) const {
+void TwoPhaseEulerSolver::pairVirtualMass(const MPair& pr, Array<scalar>& Vm, bool residual) const {
     // alpha_d Cvm rho_c of each ordered side, blended f1 and f2; cells only.
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells();
@@ -527,11 +527,14 @@ void TwoPhaseEulerSolver::pairVirtualMass(const MPair& pr, Array<scalar>& Vm) co
     if (v21) virtualMassCvm(pr.vmLamb[1], pr.Cvm[1], pr.b, pr.a, pr.aspect[1], pr.sigma, C21);
     const scalar* c12 = C12.internal().data();
     const scalar* c21 = C21.internal().data();
+    const scalar ra1 = pa.residualAlpha, ra2 = pb.residualAlpha;
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             scalar x = 0;
-            if (v12) x += a1[c] * (c12[c] * r2[c]) * F1[c];
-            if (v21) x += a2[c] * (c21[c] * r1[c]) * F2[c];
+            const scalar d1 = residual && a1[c] < ra1 ? ra1 : a1[c];
+            const scalar d2 = residual && a2[c] < ra2 ? ra2 : a2[c];
+            if (v12) x += d1 * (c12[c] * r2[c]) * F1[c];
+            if (v21) x += d2 * (c21[c] * r1[c]) * F2[c];
             o[c] = x;
         });
 }

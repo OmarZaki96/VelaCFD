@@ -12,7 +12,7 @@ internalField nonuniform List<scalar> 144
 -0.044632015609453735
 -0.054234506189445655
 -0.063702253121840302
--0.073035267901289835
+-0.073035267901289821
 -0.0024952349314312739
 -0.0078168793074140912
 -0.012879224104625206
@@ -153,5 +153,6 @@ internalField nonuniform List<scalar> 144
 boundaryField
 {
     walls { type zeroGradient; }
+    east { type zeroGradient; }
     fb { type zeroGradient; }
 }

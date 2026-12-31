@@ -293,16 +293,23 @@ std::vector<P3> divEdge(const FaMesh& m, const EdgeField<P3>& s);
 // gaussGrad (Gauss linear) of a scalar field: the gradient with
 // zeroGradient patches corrected to the patch normal gradient.
 AreaField<P3> gaussGrad(const AreaField<double>& f);
+// leastSquares (leastSquaresFaGrad) of a scalar field: per face the
+// inverse of sum(d d/|d|^2) over its edges (OpenFOAM's failsafe inverse:
+// a direction with no extent, the surface normal of a flat mesh, is left
+// out), zeroGradient patches corrected to the patch normal gradient.
+AreaField<P3> leastSquaresGrad(const AreaField<double>& f);
+// The gradient scheme of lnGradCorr(<field>), the non-orthogonal correction.
+enum class CorrGrad { gaussLinear, leastSquares };
 // correctedLnGrad::correction: corrVecs & interpolate(grad f).
-EdgeField<double> lnGradCorrection(const AreaField<double>& f);
+EdgeField<double> lnGradCorrection(const AreaField<double>& f, CorrGrad g = CorrGrad::gaussLinear);
 
 // fac::grad (Gauss linear) of a scalar field: the Gauss gradient projected
 // onto the surface (internal values; the boundary is zeroGradient).
 std::vector<P3> facGrad(const AreaField<double>& f);
 // fac::lnGrad with the corrected (or uncorrected) scheme, on every edge.
-EdgeField<double> lnGrad(const AreaField<double>& f, bool corrected);
+EdgeField<double> lnGrad(const AreaField<double>& f, bool corrected, CorrGrad g = CorrGrad::gaussLinear);
 // fac::laplacian(f) (Gauss linear [un]corrected): internal values.
-std::vector<double> facLaplacian(const AreaField<double>& f, bool corrected);
+std::vector<double> facLaplacian(const AreaField<double>& f, bool corrected, CorrGrad g = CorrGrad::gaussLinear);
 // lnGrad and laplacian with a limited scheme (limitedLnGrad): the
 // non-orthogonal correction scaled by min(coeff |uncorrected| /
 // ((1 - coeff) |correction| + SMALL), 1); coeff 1 is corrected, 0

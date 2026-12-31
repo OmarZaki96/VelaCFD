@@ -297,7 +297,8 @@ public:
     // The ghost slots of the processor faces (empty in serial runs and
     // with VELA_PROCESSOR_V1912=0): freezeGhosts() of a field whose
     // processor values v1912 leaves stale.
-    Array<label> processorGhostSlots() const;
+    // owners: also the slots' own cells (the owners of the processor faces).
+    Array<label> processorGhostSlots(Array<label>* owners = nullptr) const;
     fv::fvScalarMatrix transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D,
                                        const Array<label>* procFaces = nullptr,
                                        const Array<scalar>* procD = nullptr) const;
@@ -335,6 +336,8 @@ public:
     // OpenFOAM bound(): clips psi to psiMin, replacing negative values by
     // the local average of max(psi, psiMin).
     void bound(fv::volScalarField& psi, scalar psiMin);
+    // bound()'s effect on the processor patches (decomposed runs).
+    void boundProcessorValues(fv::volScalarField& psi, scalar psiMin);
     void boundOversetV2412(fv::volScalarField& psi, scalar psiMin, const fv::Overset& ov);
     // epsilonWallFunction/omegaWallFunction start-up: the face values are
     // the patch cells' (OpenFOAM's constructors apply zero gradient, so a
@@ -470,6 +473,10 @@ protected:
     const scalar* wallMass_ = nullptr;
     mutable bool kLowReRead_ = false;
     bool wallOldTimeDone_ = false;
+    // Made by a solver rebuilt on a changed mesh (a refinement or another
+    // topology change): OpenFOAM's fields keep their mapped old levels, so
+    // the start-of-run old-level rules do not apply again.
+    bool rebuiltOnChangedMesh_ = false;
     mutable std::vector<KLowRe> kLowRePatches_;
     Array<scalar> nutBlendN_;       // nutUBlendedWallFunction exponent per boundary face (also v2412 blender n)
     Array<label> nutBlender_;       // v2412 nutk/nutU blender per boundary face; empty when all stepwise
@@ -818,6 +825,9 @@ public:
     const fv::volScalarField& k() const { return k_; }
     const fv::volScalarField& omega() const { return omega_; }
     scalar betaStar() const { return betaStar_; }
+    // epsilon() = betaStar k omega; v2412 and v2606 (RASModel::epsilon) have
+    // 0.09 there whatever betaStar is.
+    scalar epsilonCoeff() const;
     const fv::volScalarField* findField(const std::string& name) const override {
         if (name == "k") return &k_;
         if (name == "omega") return &omega_;
@@ -1338,6 +1348,10 @@ public:
 
     struct Coeffs {
         scalar sigmaNut, kappa, Cb1, Cb2, Cw1, Cw2, Cw3, Cv1, Cs;
+        // v2412's trip term ft2 = Ct3 exp(-Ct4 chi^2) (switch ft2, off by
+        // default; v1912 and OpenFOAM 13/14 have none).
+        scalar Ct3 = scalar(1.2), Ct4 = scalar(0.5);
+        bool ft2 = false;
     };
     const Coeffs& coeffs() const { return c_; }
 

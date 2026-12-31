@@ -471,6 +471,8 @@ control rdfSlosh 's/nu 1e-06; rho 1000;/nu 1.01e-06; rho 1000;/' constant/transp
 control rdfDisc 's/clip true;/clip true; iterations 1;/' system/fvSolution "plicRDF 1 iteration" 0.008 plicRDF false
 control porousSlosh 's/gamma_p 0.34;/gamma_p 0.3434;/' constant/porosityProperties "gamma_p x 1.01" \
     0.004 isoAlpha false
+control porousDisc 's/porosityEnabled true;/porosityEnabled false;/' constant/porosityProperties "porosity off" \
+    0.008 isoAlpha false
 
 # The isoAdvector step on the device (static serial meshes) gives the host
 # version's results exactly: isoSlosh again with VELA_ISO_HOST=1.

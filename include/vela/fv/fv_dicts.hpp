@@ -29,6 +29,8 @@ public:
     }
     DivScheme div(const std::string& term) const;
     LaplacianScheme laplacian(const std::string& term) const;
+    // -laplacian(gamma, U) of the viscous stress; gamma: "nuEff", "(rho*nuEff)", ...
+    LaplacianScheme viscousLaplacian(const std::string& gamma, const std::string& U) const;
     SnGradScheme snGrad(const std::string& term) const;
     DdtScheme ddt(const std::string& term) const;
     // Text of an entry ("bounded Gauss linearUpwind grad(U)").
@@ -55,6 +57,13 @@ linalg::SolverControls solverControls(const io::Dictionary& dict);
 // The time at which Function1 relaxation factors (OpenFOAM v2412) are
 // evaluated; the solvers set it every time step.
 void setRelaxationTime(double t);
+// A steady OpenFOAM 13/14 run: every iteration of the module's PIMPLE loop
+// is its final one, so the equations take "<name>Final", then "default" or
+// a matching pattern, before "<name>" (the linear solvers do not).
+void setFoundationSteadyRelaxation(bool on);
+// relaxFactor's `final` for an equation solved outside the module's loop
+// (function objects), which takes "<name>" as given.
+double relaxFactorAsNamed(const io::Dictionary& fvSolution, const std::string& kind, const std::string& name);
 double relaxFactor(const io::Dictionary& fvSolution, const std::string& kind, const std::string& name,
                    bool final = false);
 

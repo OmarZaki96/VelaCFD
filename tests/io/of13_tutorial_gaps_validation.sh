@@ -73,8 +73,9 @@ control() {  # case dir: the must-fail change
                 printf 'FoamFile { version 2.0; format ascii; class dictionary; object thermophysicalTransport; }\nRAS { model eddyDiffusivity; Prt 0.9; }\n' \
                     > "$2/constant/fluid/thermophysicalTransport"
             fi ;;
+        # (In LRRCoeffs OpenFOAM 13 ignores it: the base class reads RASCoeffs or RAS.)
         ductSecondaryFlow)
-            sed -i 's/^\( *RASModel  *LRR;\)/\1\n    LRRCoeffs { couplingFactor 0; }/' "$2/constant/momentumTransport" ;;
+            sed -i 's/^\( *RASModel  *LRR;\)/\1\n    couplingFactor 0;/' "$2/constant/momentumTransport" ;;
         angledDuctLegacy) sed -i 's/intensity  *0\.05;/intensity 0.0505;/' "$2/0/k" ;;
     esac
 }

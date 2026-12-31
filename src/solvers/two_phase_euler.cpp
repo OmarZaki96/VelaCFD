@@ -233,8 +233,9 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
     if (multiphaseSystem_ && !of13_)
         for (const Phase& ph : phases_)
             if (ph.iate)
-                io::refuse("diameterModel", ph.name + ": the IATE diameter model in a multiphase system runs on "
-                                                      "OpenFOAM 13's multiphaseEuler steps only (two phases)");
+                io::refuse("diameterModel", ph.name +
+                                                ": the IATE diameter model in a multiphase system runs on "
+                                                "OpenFOAM 13's multiphaseEuler steps only (two phases)");
     if (meshMoving()) {
         std::string why;
         if (!of13_)
@@ -2016,8 +2017,8 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
                     if (pt.type != "fixedValue" && pt.type != "zeroGradient" && pt.type != "inletOutlet" &&
                         pt.type != "calculated" && pt.type != "empty" && pt.type != "symmetry" &&
                         pt.type != "symmetryPlane" && pt.type != "wedge" && pt.type != "processor")
-                        io::refuse("mixtureKEpsilon", "patch " + pt.name + ": boundary condition " + pt.type +
-                                                          " of " + n + " is not implemented");
+                        io::refuse("mixtureKEpsilon", "patch " + pt.name + ": boundary condition " + pt.type + " of " +
+                                                          n + " is not implemented");
                 }
                 (f == 0 ? mx.km : mx.epsm) = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, data));
             }
@@ -2868,7 +2869,12 @@ void TwoPhaseEulerSolver::solveAlpha(bool finalIter_) {
             // restores only the old level afterwards: with Crank-Nicolson,
             // alpha1's old-old level is then the old level (two sub-steps)
             // or the result of sub-step n - 2.
-            const bool shiftOldOld = cn_ && p1.alpha00.has;
+            // v2412's subCycleField creates the old-old level when it is
+            // constructed and restores it (with the old one) afterwards: the
+            // old-old level is then that of an ordinary field.
+            const bool esi2412 = !io::foundationLibraries() && io::v2412Dialect();
+            if (cn_ && esi2412) (void)p1.alpha00.use(p1.alpha0);
+            const bool shiftOldOld = cn_ && p1.alpha00.has && !esi2412;
             if (shiftOldOld && nAlphaSubCycles_ == 2) p1.alpha00.v = p1.alpha0.clone();
             for (label idx = 1; idx <= nAlphaSubCycles_; ++idx) {
                 if (shiftOldOld && nAlphaSubCycles_ > 2 && idx == nAlphaSubCycles_ - 1)
@@ -3329,8 +3335,7 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
             if (nb > 0) parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = muDev2T(split ? scalar(1) : mb[b], gb[b]); });
         }
         auto divTau = of13_ ? fv::fvc::div(gamma, tau) : fv::fvc::div(tau);
-        fv::fvVectorMatrix L =
-            -fv::fvm::laplacian(gamma, U, schemes_.laplacian("laplacian(" + gname + "," + un + ")"), gs);
+        fv::fvVectorMatrix L = -fv::fvm::laplacian(gamma, U, schemes_.viscousLaplacian(gname, un), gs);
         L.addSource(divTau.internal(), 1);
         *M += L;
     }
@@ -4676,9 +4681,9 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
                         S[c] = (sa[c] + sb[c]) + S[c];
                     });
             }
-            // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
-            (void)finalIter;
-            const bool finalInner = finalCorr && finalNonOrth;
+            // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration
+            // (v2412 finalOnLastPimpleIterOnly: of the last outer iteration only).
+            const bool finalInner = finalCorr && (finalIter || !io::finalOnLastPimpleIterOnly()) && finalNonOrth;
             profileMark("pressure assembly");
             logSolve((Mt ? *Mt : M).solve(linearSolver(finalInner ? pName + "Final" : pName)));
             profileMark("pressure solve");
@@ -5649,6 +5654,21 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
     if (!reacting_) data.push_back(toFieldData(*U_, dimensions(0, 1, -1), "calculated"));
     data.push_back(toFieldData(*phi_, dimensions(0, 3, -1)));
     data.back().extra.setText("oriented", "oriented");
+    // v1912/v2412 reactingMultiphaseEulerFoam (multiphaseSystem::calcAlphas,
+    // after each alpha solve): alphas = sum_i i alpha_i, AUTO_WRITE.
+    if (multiphaseSystem_ && !of13_) {
+        fv::volScalarField alphas = calculated(*ctx_, "alphas");
+        const SW o = wr(alphas);
+        cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = scalar(0); });
+        scalar level = 0;
+        for (const Phase& ph : phases_) {
+            const SP a = rd(*ph.alpha);
+            const scalar l = level;
+            cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) += l * a(k, b); });
+            level += 1;
+        }
+        data.push_back(toFieldData(alphas, dimensions(0, 0, 0), "calculated"));
+    }
     for (const Phase& ph : phases_) {
         data.push_back(ph.alphaFromFile ? toFieldData(*ph.alpha, ph.alphaData)
                                         : toFieldData(*ph.alpha, dimensions(0, 0, 0), "calculated"));

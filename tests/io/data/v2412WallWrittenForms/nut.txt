@@ -1,0 +1,25 @@
+boundaryField
+{
+    floor
+    {
+        type            nutkWallFunction;
+        blending        stepwise;
+        value           nonuniform List<scalar> 
+;
+    }
+    ceiling
+    {
+        type            nutkWallFunction;
+        blending        stepwise;
+        value           nonuniform List<scalar> 
+;
+    }
+    fixedWalls
+    {
+        type            nutkWallFunction;
+        blending        stepwise;
+        value           nonuniform List<scalar> 
+;
+    }
+}
+// ************************************************************************* //

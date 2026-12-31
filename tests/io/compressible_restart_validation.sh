@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gate of restarts with a rotating frame (MRF) or a moving mesh
+# (data/compressibleRestart/<case>/case, a user's
+# own small 2-D cases). Vela runs each case's blockMesh (topoSet, setFields),
+# decomposePar (2), the solver to the middle time on 2 processes, the restart
+# to the end and reconstructPar; the result is compared with the OpenFOAM
+# version's own serial run stopped and restarted at the middle time (its
+# decomposed run agrees with it to 1e-11).
+#  fluidMrf13          OpenFOAM 13 fluid, closed box spun up by an MRF zone,
+#                      Euler. Vela restarted with rhoUf = interpolate(rho*U)
+#                      as on a fresh start, not the written rhoUf.
+#  vofMrf13            OpenFOAM 13 incompressibleVoF, tank with an MRF zone,
+#                      Euler. Same with Uf: 1.5% off in U after a restart.
+#  fluidMoving13       OpenFOAM 13 fluid, whole mesh in oscillating rotation,
+#                      Euler. OpenFOAM counts the mesh as moving only once
+#                      it has moved in this run, so the first restarted step's
+#                      fvc::div(fvc::absolute(phi)) has no mesh flux: 2e-7 off.
+# Vela and OpenFOAM agree to about 1e-11; tolerance 1e-9. Must-fail control:
+# vofMrf13's omega 20 -> 20.01 rpm.
+#
+# MAKE_REFERENCE=1 with OpenFOAM 13 (or v2412) sourced rewrites the stored
+# references of that version's cases.
+#
+# Usage: tests/io/compressible_restart_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "compressible_restart_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: compressible_restart_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+DATA="$HERE/data/compressibleRestart"
+FIELDS="$HERE/../solvers/compare_fields.py"
+TOL=${VELA_COMPRESSIBLE_RESTART_TOL:-1e-9}
+CASES=${VELA_CASES:-"fluidMrf13 vofMrf13 fluidMoving13"}
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+unset VELA_V1912_FORMS
+export OMP_NUM_THREADS=1
+
+times() {  # case -> "mid end"
+    case $1 in vofMrf13) echo "0.01 0.02" ;; *) echo "0.2 0.4" ;; esac
+}
+names() {
+    case $1 in vofMrf13) echo "U p_rgh alpha.water" ;; *) echo "U p T" ;; esac
+}
+version() {
+    case $1 in *2412) echo v2412 ;; *) echo 13 ;; esac
+}
+
+setUp() {  # case dir mid
+    rm -rf "$2"; cp -r "$DATA/$1/case" "$2"
+    sed -i "s/endTime [0-9.]*;/endTime $3;/" "$2/system/controlDict"
+    grep -q "endTime $3;" "$2/system/controlDict" || { echo "cannot set endTime"; exit 1; }
+}
+
+preProcess() {  # runner dir
+    (cd "$2" && $1 blockMesh > log.blockMesh 2>&1 &&
+        { [ ! -f system/topoSetDict ] || $1 topoSet > log.topoSet 2>&1; } &&
+        { [ ! -f system/setFieldsDict ] || $1 setFields > log.setFields 2>&1; })
+}
+
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    for c in $CASES; do
+        v=$(version "$c")
+        [ "$WM_PROJECT_VERSION" = "$v" ] || continue
+        read -r mid end < <(times "$c")
+        setUp "$c" "$WORK/ref-$c" "$mid"
+        d="$WORK/ref-$c"
+        if [ "$v" = 13 ]; then app=foamRun; else app=$(foamDictionary -entry application -value "$d/system/controlDict"); fi
+        (preProcess "" "$d" && cd "$d" && $app > log.run1 2>&1 &&
+            foamDictionary -entry endTime -set "$end" system/controlDict > /dev/null &&
+            $app > log.run2 2>&1) || { tail -20 "$d"/log.*; echo "OpenFOAM failed: $c"; exit 1; }
+        ref="$DATA/$c/reference"
+        rm -rf "${ref:?}"; mkdir -p "$ref"
+        for f in $(names "$c"); do gzip -9 -n -c "$d/$end/$f" > "$ref/$f.gz"; done
+        echo "reference of $c written (OpenFOAM $WM_PROJECT_VERSION)"
+    done
+    exit 0
+fi
+
+command -v mpirun > /dev/null || { echo "SKIP: no mpirun"; exit 0; }
+MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+[ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+
+runVela() {  # dir end
+    preProcess "$BUILD/vela" "$1" || { tail -n 20 "$1"/log.*; exit 1; }
+    (cd "$1" &&
+        "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np 2 "$BUILD/vela" -parallel > log.run1 2>&1 &&
+        "$BUILD/vela" foamDictionary -entry endTime -set "$2" system/controlDict > /dev/null &&
+        $MPIRUN -np 2 "$BUILD/vela" -parallel > log.run2 2>&1 &&
+        "$BUILD/vela" reconstructPar > log.reconstructPar 2>&1) ||
+        { tail -n 20 "$1"/log.*; return 1; }
+}
+
+compare() {  # case dir
+    local mid end r
+    read -r mid end < <(times "$1")
+    r="$WORK/reference-$1/$end"
+    rm -rf "$WORK/reference-$1"; mkdir -p "$r"
+    for f in $(names "$1"); do gunzip -c "$DATA/$1/reference/$f.gz" > "$r/$f"; done
+    # shellcheck disable=SC2046
+    python3 "$FIELDS" "$2/$end" "$r" "$TOL" $(names "$1")
+}
+
+fail=0
+for c in $CASES; do
+    read -r mid end < <(times "$c")
+    setUp "$c" "$WORK/$c" "$mid"
+    if runVela "$WORK/$c" "$end" && compare "$c" "$WORK/$c"; then
+        echo "PASS $c: decomposed, restarted and reconstructed"
+    else
+        echo "FAIL $c: decomposed, restarted and reconstructed"; fail=1
+    fi
+done
+if [[ " $CASES " == *" vofMrf13 "* ]]; then
+    read -r mid end < <(times vofMrf13)
+    setUp vofMrf13 "$WORK/control" "$mid"
+    sed -i "s/omega 20 \[rpm\];/omega 20.01 [rpm];/" "$WORK/control/constant/MRFProperties"
+    grep -q "omega 20.01" "$WORK/control/constant/MRFProperties" || { echo "cannot set omega"; exit 1; }
+    runVela "$WORK/control" "$end"
+    if compare vofMrf13 "$WORK/control" > "$WORK/control/compare.log" 2>&1; then
+        cat "$WORK/control/compare.log"
+        echo "must-fail control PASSED: the comparison cannot see omega"; fail=1
+    else
+        echo "PASS must-fail control (omega 20 -> 20.01 rpm)"
+    fi
+fi
+[ "$fail" = 0 ] && echo "== compressible restart validation: PASS" ||
+    { echo "== compressible restart validation: FAIL"; exit 1; }

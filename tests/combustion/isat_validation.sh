@@ -16,6 +16,11 @@
 #   dlr: the tutorial DLR_A_LTS (local time stepping, RAS, EDC), 10 steps on
 #     2 processors, against v1912.
 #   restart: dlr restarted from step 5 by both codes (the table starts empty).
+#   last: dlr on one processor, 5 steps, with OH moved to the end of the
+#     species list. When the time step can change (local time stepping,
+#     adjustTimeStep), v1912 and v2412 return the last-listed specie of a
+#     retrieved record as stored, without the linear correction, which an
+#     inert N2 in that place hides.
 #   v2412: dlr on one processor as a v2412 case, against stored v2412
 #     results. v2412 floors the equilibrium constants of reverse reactions
 #     far lower than v1912, which HO2 and H2O2 show.
@@ -157,6 +162,21 @@ copy restart restart_vela
 foam restart 2
 vela restart_vela 2
 check "the same, restarted from step 5" restart_vela "$WORK/restart" 6
+
+setUp last RAS/DLR_A_LTS 5 1
+python3 - "$WORK/last/constant/reactionsGRI" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+body = re.search(r"species\s+(\d+)\s*\(\n(.*?)\n\)", text, re.S)
+names = body.group(2).split()
+names.append(names.pop(names.index("OH")))
+text = text[: body.start(2)] + "\n" + "\n".join(names) + "\n" + text[body.end(2) :]
+open(sys.argv[1], "w").write(text)
+PY
+copy last last_vela
+foam last
+vela last_vela
+check "DLR_A_LTS with OH as the last specie" last_vela "$WORK/last"
 fi
 
 copy dlr2412 v1912

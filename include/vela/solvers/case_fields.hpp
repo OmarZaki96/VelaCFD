@@ -17,6 +17,13 @@ namespace vela::solvers {
 template <class T>
 fv::VolField<T> makeVolField(const fv::FvContext& ctx, const io::FieldData& data);
 
+// Decomposed restarts: the processor patches of `f` start with the values
+// written, which differ from the cells across where the field's cells were
+// changed after its last evaluation (bound(), fvConstraints). Not in v2412,
+// which evaluates them when it reads the field.
+template <class T>
+void holdReadProcessorValues(fv::VolField<T>& f, const io::FieldData& data);
+
 // FieldData for writing `field`, keeping the boundary entries of `original`
 // (types, inletValue, ...) and replacing values with the current ones.
 template <class T>
