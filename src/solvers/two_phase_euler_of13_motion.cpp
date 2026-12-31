@@ -33,8 +33,9 @@ bool movingWallType(const fv::PatchField<Vec3>& pf) {
 
 // What the moving-mesh steps have been validated with (mixerVessel2D:
 // isothermal or thermal phases, laminar or with phase turbulence models,
-// lift and wall lubrication, MRF zones away from the couples, solid-body
-// motion, non-conformal couples).
+// lift and wall lubrication, MRF zones away from the couples, the fvModels
+// OpenFOAM 13's steps take (a mass source checked), solid-body motion,
+// non-conformal couples).
 bool TwoPhaseEulerSolver::of13MovingSupported(std::string& why) const {
     auto no = [&why](const std::string& w) {
         why = "a moving mesh with " + w;
@@ -43,7 +44,6 @@ bool TwoPhaseEulerSolver::of13MovingSupported(std::string& why) const {
     if (faceMomentum_) return no("faceMomentum");
     if (pb13_.on || popBal_.on) return no("population balances");
     if (lts_ || cn_) return no("ddtSchemes other than Euler");
-    if (!fvOptions_->options().empty()) return no("fvModels");
     if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_)) {
         if (d->getOrDefault<bool>("moveMeshOuterCorrectors", false)) return no("moveMeshOuterCorrectors");
         if (d->getOrDefault<bool>("transonic", false)) return no("transonic");
