@@ -140,6 +140,26 @@ std::vector<ProcessorPatch> processorPatches(const PolyMesh& mesh, const io::Mes
     return out;
 }
 
+bool rotationalProcessorCyclics(const std::vector<ProcessorPatch>& patches, const MeshGeometry& geometry) {
+    std::vector<const ProcessorPatch*> cyc;
+    for (const ProcessorPatch& pp : patches)
+        if (pp.tag != 0 && pp.size > 0) cyc.push_back(&pp);
+    std::vector<Vec3> mine(cyc.size()), theirs(cyc.size());
+    if (active()) {
+        Exchange ex;
+        for (std::size_t i = 0; i < cyc.size(); ++i) {
+            const Vec3& S = geometry.faceAreas[static_cast<std::size_t>(cyc[i]->start)];
+            mine[i] = S / mag(S);
+            ex.receive(cyc[i]->neighbProcNo, 7581 + cyc[i]->tag, &theirs[i], sizeof(Vec3));
+        }
+        for (std::size_t i = 0; i < cyc.size(); ++i) ex.send(cyc[i]->neighbProcNo, 7581 + cyc[i]->tag, &mine[i], sizeof(Vec3));
+        ex.waitAll();
+    }
+    bool rotational = false;
+    for (std::size_t i = 0; i < cyc.size(); ++i) rotational = rotational || mag(mine[i] + theirs[i]) > scalar(1e-6);
+    return any(rotational);
+}
+
 std::vector<label> exchangeFaceLabels(const std::vector<ProcessorPatch>& patches, const std::vector<label>& v) {
     return exchangeFaces(patches, v);
 }

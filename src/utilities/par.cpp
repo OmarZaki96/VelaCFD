@@ -63,6 +63,14 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// A mesh field written into a cloud folder (MPPIC's <cloud>:theta, a
+// volScalarField): decomposePar and reconstructPar read cloud fields by
+// their IOField classes only and leave it out.
+bool meshFieldInCloudDir(const std::string& cls) {
+    const bool field = cls.size() > 5 && cls.compare(cls.size() - 5, 5, "Field") == 0;
+    return field && (cls.rfind("vol", 0) == 0 || cls.rfind("surface", 0) == 0 || cls.rfind("point", 0) == 0);
+}
+
 // OpenFOAM 13 system/controlDict userTime: its type ("" without one), and
 // the unit "Time = " prints (CAD for the engine user time, else s).
 std::string of13UserTimeType(const std::string& caseDir) {
@@ -1396,7 +1404,7 @@ void decomposeBinaryCloud2412(const fs::path& cloudDir, const std::string& cloud
         const std::string name = e.path().filename().string();
         if (!e.is_regular_file() || name == "coordinates" || name == "positions") continue;
         const std::string cls = cloud::fileClass(e.path().string());
-        if (cls.rfind("Cloud<", 0) == 0) continue;
+        if (cls.rfind("Cloud<", 0) == 0 || meshFieldInCloudDir(cls)) continue;
         if (!cloud::supported(cls, name)) io::refuse(tool, e.path().string() + ": cloud field class " + cls);
         cloud::ListFile f = cloud::readList(e.path().string());
         if (f.size() != n) throw std::runtime_error(e.path().string() + ": not one value per particle");
@@ -1648,7 +1656,7 @@ void decomposeCloud2412(const fs::path& cloudDir, const std::string& cloud, cons
             continue;
         }
         if (it == fieldClasses.end()) {
-            if (cls.rfind("Cloud<", 0) == 0) continue;
+            if (cls.rfind("Cloud<", 0) == 0 || meshFieldInCloudDir(cls)) continue;
             io::refuse(tool, e.path().string() + ": cloud field class " + cls);
         }
         if (!asciiHeader(e.path())) io::refuse(tool, "binary cloud files (" + e.path().string() + ")");
@@ -1901,7 +1909,7 @@ bool reconstructCloud2412(const std::string& cloud, const PolyMesh& mesh, const 
             const std::string name = e.path().filename().string();
             if (!e.is_regular_file(ec) || name == "coordinates" || name == "positions") continue;
             const std::string cls = classOf(e.path());
-            if (cls.empty() || cls.rfind("Cloud<", 0) == 0) continue;
+            if (cls.empty() || cls.rfind("Cloud<", 0) == 0 || meshFieldInCloudDir(cls)) continue;
             bool known = false;
             for (const auto& fc : fieldClasses)
                 known = known || fc.first == cls || fc.first + "Field" == cls || fc.first + "CompactField" == cls;

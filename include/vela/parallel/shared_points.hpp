@@ -22,6 +22,12 @@ public:
     // Collective over all ranks. Refuses processorCyclic patches (their
     // points are images of each other, not the same points).
     SharedPoints(const PolyMesh& mesh, const std::vector<ProcessorPatch>& patches);
+    // translationalCyclics: also join the points across processorCyclic
+    // patches (processorPatches() keeps only translational ones), as the
+    // same point: for data that a cyclic sums without a transform (MPPIC's
+    // dual averages, globalMeshData::syncPointData). The cyclic copies on
+    // one processor are not joined; the caller sums those first.
+    SharedPoints(const PolyMesh& mesh, const std::vector<ProcessorPatch>& patches, bool translationalCyclics);
     // Local indices of the shared points (ascending).
     const std::vector<label>& points() const { return points_; }
     bool shared(label point) const;

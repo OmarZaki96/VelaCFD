@@ -1,0 +1,1 @@
+- MPPICFoam clouds now run on meshes with translational cyclic patches, also when a decomposition splits a cyclic between processors (processorCyclic). The dual averages are summed over the cyclic copies of each point, as OpenFOAM's globalMeshData::syncPointData does. Rotational cyclics still stop with a message.

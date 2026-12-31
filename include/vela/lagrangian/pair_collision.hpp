@@ -26,6 +26,7 @@
 #include "vela/core/memory.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
+#include "vela/parallel/processor_patches.hpp"
 
 namespace vela::lagrangian {
 
@@ -46,9 +47,10 @@ inline label pairKeyId(long long key) { return static_cast<label>(static_cast<st
 class PairCollision {
 public:
     // `coeffs`: pairCollisionCoeffs; E, nu: the parcels' youngsModulus and
-    // poissonsRatio; `file`: for messages.
+    // poissonsRatio; `file`: for messages; `procPatches`: the processor
+    // patches of a decomposed run (processorCyclic separations).
     PairCollision(const io::Dictionary& coeffs, const TrackMesh& mesh, scalar youngsModulus, scalar poissonsRatio,
-                  const std::string& file);
+                  const std::string& file, const std::vector<parallel::ProcessorPatch>* procPatches = nullptr);
     // OpenFOAM 13 (Foundation) clouds: its flat-wall tolerances.
     void setFoundation(bool on) { foundation_ = on; }
 
@@ -132,7 +134,15 @@ private:
     // cell the referred parcels are located in (ril[refCell][0]) and the
     // referred cells of each real cell (rilInverse, ascending).
     bool par_ = false;
+    // Referral through translational cyclics (also in a serial run):
+    // globalIndexAndTransform's independent transforms (separations, in
+    // patch order, then rank order) and the translation of each of their
+    // 3^n sign permutations (index sum (sign_b + 1) 3^b).
+    void findTransforms(const std::vector<parallel::ProcessorPatch>* procPatches);
+    std::vector<Vec3> transforms_, permutation_;
+    bool refer_ = false;  // par_ or transforms present
     std::vector<std::vector<label>> sendCells_, sendWallFaces_;  // per rank
+    std::vector<std::vector<label>> sendCellT_, sendWallT_;      // their transforms
     std::vector<label> recvCells_, recvWallFaces_;               // counts per rank
     std::vector<label> refCellFirst_;
     Array<label> rilInvOff_, rilInv_;

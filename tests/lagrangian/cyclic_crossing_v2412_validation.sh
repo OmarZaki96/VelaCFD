@@ -36,10 +36,44 @@
 # - dpm: DPMFoam, the channel two-way coupled (U.air, semi-implicit
 #   source), serial, stopped at 0.5 and restarted to 1; parcels and U.air/p
 #   against v2412.
+# - mppic: MPPICFoam, the channel two-way coupled with 40 heavier parcels
+#   (2e7 particles each), implicit packing (HarrisCrighton, limiting on),
+#   relaxation damping (nonEquilibrium time scale: reads the dual averages
+#   at the parcels), dual averaging; 0.1 s in steps of 0.01 s. The dual
+#   averages are summed over the cyclic copies of a point
+#   (globalMeshData::syncPointData); without that U.air is 3e-4 off.
+#   * mppic: serial, stopped at 0.05 and restarted to 0.1.
+#   * mppicSplitY: 2 processors split along y (cyclics kept whole on each
+#     processor), restarted at 0.05 and run to 0.07 (the damping makes
+#     round-off grow to 1e-8 by 0.1), against v2412's processor files.
+#   * mppicSplitX (case mppicx): explicit packing instead (HarrisCrighton,
+#     absolute limiting), no damping, parcels started next to the x
+#     cyclics, 2 processors split along x (the x cyclic becomes
+#     processorCyclic), 2 steps, against v2412's SERIAL run: v2412's own
+#     run split across a periodic direction differs from its serial run
+#     from the first step (also without particles), and splitting moves
+#     any MPPIC run away from its serial one within a few steps (v2412's
+#     own y split: 2e-5 with explicit packing, 3e-2 with relaxation
+#     damping, which amplifies round-off in the velocity variance of
+#     parcels injected with one velocity). After 2 steps the split run is
+#     1e-11 from the serial one; without the sum across processorCyclic
+#     it is 1e-4 off.
+#   * mppicDefault: averagingMethod left out (v2106 and later: basic).
+# - collide: icoUncoupledKinematicParcelFoam, the channel with 13 parcels
+#   of 3 cm (pairCollision, pairSpringSliderDashpot,
+#   wallLocalSpringSliderDashpot) from two injectors moving towards each
+#   other: two pairs collide across the x cyclics and one across the z
+#   cyclics (InteractionLists through globalIndexAndTransform: referred
+#   cells and wall faces moved by each sign permutation of the
+#   separations, also in a serial run); 0.1 s in steps of 1 ms.
+#   * collide: serial, stopped at 0.05 and restarted to 0.1.
+#   * collideSplitX, collideSplitY: 2 processors along x (the x cyclic
+#     becomes processorCyclic) and along y, restarted at 0.05, against
+#     v2412's processor files.
 # Must-fail control: the channel with cell interpolation differs from the
 # cellPoint reference (the comparison sees the interpolation).
-# Refused, with a message: colliding parcels and MPPIC on cyclic patches,
-# cellPoint interpolation across cyclics in a decomposed run.
+# Refused, with a message: cellPoint interpolation across cyclics in a
+# decomposed run.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
 #
@@ -122,6 +156,39 @@ dpm() {
     local c; c=$(fresh dpm dpm)
     mesh "$c"; endAt "$c" 0.5; run "$c" log.run1; endAt "$c" 1; run "$c" log.run2
 }
+mppic() {
+    local c; c=$(fresh mppic mppic)
+    mesh "$c"; endAt "$c" 0.05; run "$c" log.run1; endAt "$c" 0.1; run "$c" log.run2
+}
+mppicSplitY() {
+    local c; c=$(fresh mppicSplitY mppic)
+    sed -i 's/n (2 1 1);/n (1 2 1);/' "$c/system/decomposeParDict"
+    mesh "$c"; decompose "$c"; endAt "$c" 0.05; run "$c" log.run1 par; endAt "$c" 0.07; run "$c" log.run2 par
+}
+mppicSplitX() {  # the reference is OpenFOAM's serial run
+    local c; c=$(fresh mppicSplitX mppicx)
+    mesh "$c"
+    if [ -n "$VELA" ]; then
+        decompose "$c"; run "$c" log.run par
+        (cd "$c" && "$VELA" reconstructPar -latestTime > log.reconstructPar 2>&1) || { tail -20 "$c/log.reconstructPar"; exit 1; }
+    else
+        run "$c" log.run
+    fi
+}
+collide() {
+    local c; c=$(fresh collide collide)
+    mesh "$c"; endAt "$c" 0.05; run "$c" log.run1; endAt "$c" 0.1; run "$c" log.run2
+}
+collideSplit() {  # collideSplit <name> <n>
+    local c; c=$(fresh "$1" collide)
+    sed -i "s/n (2 1 1);/n ($2);/" "$c/system/decomposeParDict"
+    mesh "$c"; decompose "$c"; endAt "$c" 0.05; run "$c" log.run1 par; endAt "$c" 0.1; run "$c" log.run2 par
+}
+mppicDefault() {
+    local c; c=$(fresh mppicDefault mppic)
+    sed -i '/averagingMethod dual;/d' "$c/constant/kinematicCloudProperties"
+    mesh "$c"; run "$c" log.run
+}
 
 store() {  # store <time dir> <reference name>
     mkdir -p "$REF/$2"
@@ -144,6 +211,27 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
         store "$WORK/sectorCellPoint/sector/$t" "sectorCellPoint/$t"
         for p in 0 1; do store "$WORK/sectorSplit/sector/processor$p/$t" "sectorSplit/processor$p/$t"; done
     done
+    mppic; mppicSplitY; mppicSplitX; mppicDefault
+    collide; collideSplit collideSplitX "2 1 1"; collideSplit collideSplitY "1 2 1"
+    for t in 0.05 0.1; do
+        store "$WORK/collide/collide/$t" "collide/$t"
+        for n in collideSplitX collideSplitY; do
+            for p in 0 1; do store "$WORK/$n/collide/processor$p/$t" "$n/processor$p/$t"; done
+        done
+    done
+    for t in 0.05 0.1; do store "$WORK/mppic/mppic/$t" "mppic/$t"; done
+    for t in 0.05 0.07; do
+        for p in 0 1; do store "$WORK/mppicSplitY/mppic/processor$p/$t" "mppicSplitY/processor$p/$t"; done
+    done
+    for n in mppic/mppic/0.1 mppicSplitX/mppicx/0.02 mppicDefault/mppic/0.1; do
+        r="$REF/${n%%/*}/${n##*/}"
+        mkdir -p "$r"
+        for f in U.air p; do
+            python3 -c 'import re, sys; print(re.sub(r"(?<![\w.])[-+]?\d+\.\d+(?:[eE][-+]?\d+)?", lambda m: "%.13g" % float(m.group(0)), open(sys.argv[1]).read()), end="")' \
+                "$WORK/$n/$f" | gzip -9n > "$r/$f.gz"
+        done
+    done
+    store "$WORK/mppicDefault/mppic/0.1" "mppicDefault/0.1"
     echo "reference written to $REF"
     exit 0
 fi
@@ -267,38 +355,70 @@ dpm
 for t in 0.5 1; do check "  t = $t parcels" "$WORK/dpm/dpm/$t" "$REF/dpm/$t"; done
 for f in U.air p; do check "  t = 1 $f" "$WORK/dpm/dpm/1/$f" "$REF/dpm/1/$f" field; done
 
+echo "== MPPICFoam channel, implicit packing, dual averaging, restarted at 0.05"
+mppic
+for t in 0.05 0.1; do check "  t = $t parcels" "$WORK/mppic/mppic/$t" "$REF/mppic/$t"; done
+for f in U.air p; do check "  t = 0.1 $f" "$WORK/mppic/mppic/0.1/$f" "$REF/mppic/0.1/$f" field; done
+
+echo "== decomposePar of the MPPIC result at 0.1 (the cloud folder holds kinematicCloud:theta, a volScalarField)"
+c="$WORK/mppicDecompose"
+rm -rf "${c:?}"; cp -r "$WORK/mppic/mppic" "$c"
+if (cd "$c" && "$BUILD/vela" decomposePar -latestTime > log.decomposePar 2>&1 < /dev/null); then
+    n=0
+    for p in 0 1; do
+        k=$(sed -n '/^[0-9][0-9]*$/{p;q}' "$c/processor$p/0.1/lagrangian/kinematicCloud/origId")
+        n=$((n + k))
+    done
+    if ls "$c"/processor*/0.1/lagrangian/kinematicCloud/ | grep -q theta; then
+        echo "    FAIL: theta copied into the processor cloud folders"; fail=1
+    elif [ "$n" = 40 ]; then
+        echo "    PASS (40 parcels, theta left out as OpenFOAM does)"
+    else
+        echo "    FAIL: $n parcels"; fail=1
+    fi
+else
+    tail -5 "$c/log.decomposePar"; echo "    FAIL: decomposePar stopped"; fail=1
+fi
+
+if command -v mpirun > /dev/null; then
+    echo "== MPPICFoam channel, 2 processors along y, restarted at 0.05"
+    mppicSplitY
+    for t in 0.05 0.07; do
+        for p in 0 1; do
+            check "  t = $t processor$p" "$WORK/mppicSplitY/mppic/processor$p/$t" "$REF/mppicSplitY/processor$p/$t"
+        done
+    done
+    echo "== MPPICFoam channel, explicit packing, 2 processors along x (processorCyclic), against the serial run"
+    mppicSplitX
+    for f in U.air p; do check "  t = 0.02 $f" "$WORK/mppicSplitX/mppicx/0.02/$f" "$REF/mppicSplitX/0.02/$f" field; done
+else
+    echo "  MPPIC split runs skipped: no mpirun"
+fi
+
+echo "== MPPICFoam channel, averagingMethod left out (basic)"
+mppicDefault
+check "  t = 0.1 parcels" "$WORK/mppicDefault/mppic/0.1" "$REF/mppicDefault/0.1"
+for f in U.air p; do check "  t = 0.1 $f" "$WORK/mppicDefault/mppic/0.1/$f" "$REF/mppicDefault/0.1/$f" field; done
+
 echo "== must-fail control: cell interpolation against the cellPoint reference"
 channelCell
 out=$(compare "$WORK/channelCell/channel/1" "$REF/channelCellPoint/1")
 echo "$out" | grep -v '^WORST'
 if within "$(echo "$out" | worst)" "$TOL"; then echo "    FAIL: the control matches"; fail=1; else echo "    PASS (differs)"; fi
 
-echo "== refused: colliding parcels on cyclic patches"
-c=$(fresh colliding channel)
-python3 - "$c/constant/kinematicCloudProperties" <<'PY'
-import sys
-p = sys.argv[1]
-s = open(p).read()
-s = s.replace("collisionModel none;", """collisionModel pairCollision;
-    pairCollisionCoeffs
-    {
-        maxInteractionDistance 0.0004;
-        writeReferredParticleCloud no;
-        pairModel pairSpringSliderDashpot;
-        pairSpringSliderDashpotCoeffs { useEquivalentSize no; alpha 0.12; b 1.5; mu 0.52; cohesionEnergyDensity 0; collisionResolutionSteps 12; }
-        wallModel wallLocalSpringSliderDashpot;
-        wallLocalSpringSliderDashpotCoeffs { useEquivalentSize no; collisionResolutionSteps 12; walls { youngsModulus 1e10; poissonsRatio 0.23; alpha 0.12; b 1.5; mu 0.43; cohesionEnergyDensity 0; } }
-    }""")
-s = s.replace("constantProperties { rho0 1000; }", "constantProperties { rho0 1000; youngsModulus 6e8; poissonsRatio 0.35; }")
-open(p, "w").write(s)
-PY
-mesh "$c"
-if (cd "$c" && "$BUILD/vela" > log.run 2>&1 < /dev/null); then
-    echo "    FAIL: ran"; fail=1
-elif grep -q "pair collisions across coupled patches (left) are not supported yet" "$c/log.run"; then
-    echo "    PASS (refused)"
-else
-    tail -5 "$c/log.run"; echo "    FAIL: other error"; fail=1
+echo "== colliding parcels across the x and z cyclics, serial, restarted at 0.05"
+collide
+for t in 0.05 0.1; do check "  t = $t" "$WORK/collide/collide/$t" "$REF/collide/$t"; done
+if command -v mpirun > /dev/null; then
+    for n in collideSplitX:"2 1 1" collideSplitY:"1 2 1"; do
+        echo "== colliding parcels, 2 processors (${n#*:}), restarted at 0.05"
+        collideSplit "${n%%:*}" "${n#*:}"
+        for t in 0.05 0.1; do
+            for p in 0 1; do
+                check "  t = $t processor$p" "$WORK/${n%%:*}/collide/processor$p/$t" "$REF/${n%%:*}/processor$p/$t"
+            done
+        done
+    done
 fi
 
 if command -v mpirun > /dev/null; then

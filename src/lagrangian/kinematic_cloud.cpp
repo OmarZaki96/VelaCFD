@@ -3064,9 +3064,12 @@ void KinematicCloud::readProperties() {
         const std::string cm = sm.getOrDefault<std::string>("collisionModel", "none");
         if (cm == "pairCollision") {
             const io::Dictionary& cp = dict.subDict("constantProperties");
+            std::vector<parallel::ProcessorPatch> pps;
+            if (parallel::active()) pps = parallel::processorPatches(mesh_.mesh(), case_.meshExtras());
             collision_ = std::make_unique<PairCollision>(sm.subDict("pairCollisionCoeffs"), mesh_,
                                                          static_cast<scalar>(cp.get<double>("youngsModulus")),
-                                                         static_cast<scalar>(cp.get<double>("poissonsRatio")), rel);
+                                                         static_cast<scalar>(cp.get<double>("poissonsRatio")), rel,
+                                                         &pps);
             collision_->setFoundation(foundation_);
         } else if (cm != "none") {
             refuse("collisionModel", rel + ": collision model " + cm + " is not supported yet (none, pairCollision)");
@@ -3409,10 +3412,6 @@ void KinematicCloud::readProperties() {
         // angular momentum and torque too: not done, refused on a hit).
         rulesHost_[i].symmetry = (t == "symmetry" || t == "symmetryPlane") && !colliding_;
         rulesHost_[i].transfer = t == "processor" || t == "processorCyclic" ? 1 : 0;
-        // MPPIC averaging and packing models across the couple: not done.
-        if (mppicCloud_ && (t == "cyclic" || t == "processorCyclic") && pm.patches[i].size > 0)
-            refuse("patches", "cloud " + name_ + ": patch " + pm.patches[i].name + ": MPPIC parcels on " + t +
-                                  " patches are not supported yet");
     }
     if (parallel::active()) procPatches_ = parallel::processorPatches(pm, case_.meshExtras());
     auto interactionKind = [&](const std::string& type, const std::string& where) {

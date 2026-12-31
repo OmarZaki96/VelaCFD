@@ -184,8 +184,8 @@ spray penetration are those of the whole cloud. `facePostProcessing`
 surfaces are merged on the master as v1912 does: the points processors
 share become one, kept by the lowest-numbered processor, and the faces
 and their values follow in processor order. Pair collisions and MPPIC
-clouds run decomposed too (see their sections); `processorCyclic` patches
-are refused. The gate cases `aachenBombSpray` (sprayFoam), `mppicColumn`
+clouds run decomposed too (see their sections), also when a translational
+cyclic is split between processors (`processorCyclic`). The gate cases `aachenBombSpray` (sprayFoam), `mppicColumn`
 (MPPICFoam column), `dpmCollide` (DPMFoam, parcels in contact across
 the processor boundary and with the walls next to it) and `coalSiwek`
 (coalChemistryFoam) in `tests/parallel/parallel_validation.sh` compare
@@ -425,10 +425,21 @@ octree search returns them (a hash table sized for a hundredth of the
 cells), so parcels meet their partners, and the collision records come out,
 in v1912's order on every processor.
 
+Across translational cyclic patches (also split between processors)
+parcels and wall faces are referred through the cyclics' separations, as
+OpenFOAM's `InteractionLists` does with `globalIndexAndTransform`: every
+processor's box, moved by each sign combination of the separations, takes
+the cells and wall faces in range, also on the same processor in a serial
+run, and the referred parcels are moved back by the separation. The gate
+`tests/lagrangian/cyclic_crossing_v2412_validation.sh` (case `collide`)
+checks collisions across two periodic directions against OpenFOAM v2412,
+serial, restarted and split both ways.
+
 Refused: other pair and wall models, cohesion between parcels, a `U`
 field name other than the solver's carrier velocity (`U`, or `U.air` in
-DPMFoam), meshes with cyclic or `processorCyclic` patches and moving
-meshes in decomposed runs.
+DPMFoam), rotational cyclic, cyclicAMI and cyclicSlip patches, more than
+three independent cyclic separations, cyclic patches on moving meshes and
+moving meshes in decomposed runs.
 
 ## DPMFoam cases
 
@@ -476,7 +487,9 @@ sub-models correct their velocities from averages of the parcels around
 them, as OpenFOAM v1912's `MPPICCloud::motion` does:
 
 - `averagingMethod` (in `solution`): `basic` (cell values) or `dual` (cell
-  and point values, each parcel weighted by its barycentric coordinates).
+  and point values, each parcel weighted by its barycentric coordinates);
+  OpenFOAM v2106 and later default it to `basic`, v2006 and earlier and
+  OpenFOAM 13/14 require it.
   The averages (volume fraction, Sauter radius, density, mean velocity,
   velocity variance, collision frequency) are summed per cell and point
   in parcel order, one thread per cell or point, so they round as
@@ -508,6 +521,19 @@ leaves them alone), and a parcel that changes processor during a
 corrector move continues it with `(1 - stepFraction) UCorrect`. The
 stochastic isotropy model draws from each processor's own random numbers,
 so a decomposed run differs from a serial one exactly as OpenFOAM's does.
+
+On meshes with translational cyclic patches the `dual` point values are
+summed over the cyclic copies of each point first (the points matched
+face by face across every cyclic pair, so an edge of a box periodic in
+two directions joins its four copies), as `globalMeshData::syncPointData`
+does, then over processors, the processorCyclic copies included.
+Rotational cyclics are refused with `dual` averaging. Note that a
+decomposed MPPIC run drifts from its serial one within a few steps in
+OpenFOAM too (the relaxation damping amplifies round-off in the velocity
+variance of parcels injected with one velocity), so the gate compares a
+split run with OpenFOAM's run split the same way, and a run split across
+a periodic direction (where OpenFOAM v2412's own split run differs from
+its serial one from the first step) with the serial run after two steps.
 
 Parcels write `UCorrect` and read it back on restart. Refused: the
 `Lun` and `exponential` particle stress models, the explicit packing model

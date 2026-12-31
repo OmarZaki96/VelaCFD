@@ -49,9 +49,14 @@ struct ProcessorPatch {
 // The processor patches of a mesh, in patch order, with ghost slots numbered
 // consecutively from 0. processorCyclic patches of translational cyclics are
 // processor patches like the others (the ghost geometry is exchanged, so the
-// separation needs no special treatment); rotational ones are refused. Throws
+// separation needs no special treatment). The transform is not checked
+// here: rotationalProcessorCyclics tells whether any is rotational. Throws
 // for processor patches whose myProcNo is not this rank.
 std::vector<ProcessorPatch> processorPatches(const PolyMesh& mesh, const io::MeshExtras& extras);
+// Whether any processorCyclic patch (on any processor) refers to a
+// rotational cyclic: its first face's normal is not opposite to the
+// neighbouring processor's. Collective.
+bool rotationalProcessorCyclics(const std::vector<ProcessorPatch>& patches, const MeshGeometry& geometry);
 
 // Centres of the neighbouring cells across each processor face, as seen
 // from this processor: own face centre + (neighbour's cell centre -

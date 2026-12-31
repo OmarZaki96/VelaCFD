@@ -16,11 +16,15 @@ using sz = std::size_t;
 constexpr int kTag = 7411;
 }  // namespace
 
-SharedPoints::SharedPoints(const PolyMesh& mesh, const std::vector<ProcessorPatch>& patches) {
+SharedPoints::SharedPoints(const PolyMesh& mesh, const std::vector<ProcessorPatch>& patches)
+    : SharedPoints(mesh, patches, false) {}
+
+SharedPoints::SharedPoints(const PolyMesh& mesh, const std::vector<ProcessorPatch>& patches,
+                           bool translationalCyclics) {
     const label np = mesh.nPoints();
     isShared_.assign(static_cast<sz>(np), 0);
     for (const ProcessorPatch& pp : patches) {
-        if (pp.tag != 0)
+        if (pp.tag != 0 && !translationalCyclics)
             io::refuse("processorCyclic", "patch " + mesh.patches[static_cast<sz>(pp.patchi)].name +
                                               ": point data across processorCyclic patches is not supported yet");
         for (label f = pp.start; f < pp.start + pp.size; ++f)
