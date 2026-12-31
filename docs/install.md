@@ -240,10 +240,18 @@ uninterrupted one)
   cases with MRF zones add an energy term OpenFOAM only has from v2406
   (temperatures can be far off). fireFoam and the parcel solvers with MRF ask
   for a `div(phiMRF,p)` scheme they don't use.
-- rhoPimpleFoam and reactingFoam with Sutherland viscosity drift slightly from
-  OpenFOAM from the second time step (U about 1e-6 relative in still air,
-  3e-5 with an MRF zone). Constant transport is not affected. The cause is
-  still being looked into.
+- rhoReactingBuoyantFoam cases with MRF from v2406 on leave out the MRF
+  pressure-work energy term, so results are slightly off.
+- ESI v2006 to v2306 cases with moving walls (`movingWallVelocity`) and
+  Crank-Nicolson can differ from OpenFOAM by up to 5e-3 (v2212
+  floatingObject).
+- snappyHexMesh (v2412/v2606): with layers on a surface that is also an
+  internal faceZone, the post-layer mesh check can flag different faces than
+  OpenFOAM near the `minVol` limit, so a different set of layers can be
+  removed.
+- decomposePar and `snappyHexMesh -parallel` (OpenFOAM 13/14 cases): a plain
+  `coeffs` dictionary is used where OpenFOAM requires `<method>Coeffs` and
+  stops.
 - interFoam-family cases from OpenFOAM v1912 or an ESI release ignore a `rho`
   file in the start time, which OpenFOAM reads, so a restart whose `rho`
   doesn't match the mixture gives different results.
