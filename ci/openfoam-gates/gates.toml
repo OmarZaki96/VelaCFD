@@ -2096,6 +2096,13 @@ script = "tests/io/foundation_lts_restart_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationSplitTurbulence"
+title = "OpenFOAM 13 kOmegaSST on a skewed mesh and OpenFOAM 14 LRR on 2 processors (wall-distance correction across processor faces, stale epsilon processor values) against stored OpenFOAM 2-process results"
+shard = "heat-a"
+script = "tests/models/foundation_split_turbulence_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationOUForce"
 title = "OpenFOAM 13 OUForce fvModel (incompressibleFluid boxTurb16 forcing, Ek spectrum) against stored OpenFOAM 13 results"
 shard = "heat-b"
