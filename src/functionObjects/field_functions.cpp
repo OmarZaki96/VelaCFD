@@ -2396,21 +2396,22 @@ std::string FieldAverage::stateEntry() const {
              ";\n        totalTime       ";
         io::appendScalar(s, it.totalTime, prec);
         s += ";\n";
-        if (io::v2412Dialect() && it.window > 0) {
+        if (it.window > 0) {
             // The stored fields of an exact window (<name>:<field>:<iteration>,
-            // oldest first) and the time since each.
+            // oldest first) and the time since each, for any window (every
+            // ESI release; OpenFOAM's restart reads them), as a dictionary
+            // entry's list: "N ( a b )".
             const std::size_t n = it.windowTimes.size();
-            s += "        windowTimes     " + std::to_string(n) + "(";
+            s += "        windowTimes     " + std::to_string(n) + " (";
             for (std::size_t k = 0; k < n; ++k) {
-                if (k) s += ' ';
+                s += ' ';
                 io::appendScalar(s, it.windowTimes[k], prec);
             }
-            s += ");\n        windowFieldNames " + std::to_string(n) + "(";
-            for (std::size_t k = 0; k < n; ++k) {
-                if (k) s += ' ';
-                s += name_ + ":" + it.field + ":" + std::to_string(it.count - static_cast<long long>(n) + 1 + k);
-            }
-            s += ");\n";
+            s += " );\n        windowFieldNames " + std::to_string(n) + " (";
+            for (std::size_t k = 0; k < n; ++k)
+                s += " " + name_ + ":" + it.field + ":" +
+                     std::to_string(it.count - static_cast<long long>(n) + 1 + k);
+            s += " );\n";
         }
         s += "    }\n";
     }
