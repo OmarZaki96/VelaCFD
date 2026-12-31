@@ -1,0 +1,7 @@
+--> FOAM FATAL ERROR:
+Cannot read file "<case>/postProcessing/curleSurface/surface/surface.case"
+
+    From void Foam::ensightSurfaceReader::readCase(Foam::ISstream&)
+    in file readers/ensight/ensightSurfaceReader.C at line 236.
+
+FOAM exiting

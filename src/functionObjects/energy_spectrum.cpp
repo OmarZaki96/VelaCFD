@@ -19,6 +19,7 @@
 #include <fstream>
 #include <limits>
 #include <ostream>
+#include <sstream>
 #include <stdexcept>
 
 #include "types.hpp"
@@ -70,15 +71,22 @@ void dft(cplx* a, std::size_t n, std::size_t stride, std::vector<cplx>& work) {
 
 EnergySpectrum::EnergySpectrum(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    if (parallel::nRanks() > 1) io::refuse("functionObjects", dict.path() + ": energySpectrum in parallel runs");
+    // Decomposed runs (v2412): the bounds and the cell-centre extents are
+    // global; each processor numbers its cells' slots (cellAddr), and the
+    // master scatters every processor's U and centres to them
+    // (Uijk[cellAddr] = U), where a serial run gathers (Uijk = U[cellAddr]).
+    // The cells are taken here in processor order.
+    parallel_ = parallel::nRanks() > 1;
     UName_ = dict.getOrDefault<std::string>("U", host.U().name());
     const PolyMesh& m = host.polyMesh();
     const MeshGeometry g = computeGeometry(m);
-    const label nC = m.nCells;
+    const std::vector<Vec3> points = parallel_ ? parallel::allGathervOf(m.points) : m.points;
+    const std::vector<Vec3> centres = parallel_ ? parallel::allGathervOf(g.cellCentres) : g.cellCentres;
+    const label nC = static_cast<label>(centres.size());
     N_ = static_cast<label>(std::lround(std::cbrt(double(nC))));
     const double inf = std::numeric_limits<double>::max();
     double lo[3] = {inf, inf, inf}, hi[3] = {-inf, -inf, -inf};
-    for (const Vec3& p : m.points) {
+    for (const Vec3& p : points) {
         const double x[3] = {double(p.x), double(p.y), double(p.z)};
         for (int d = 0; d < 3; ++d) {
             lo[d] = std::min(lo[d], x[d]);
@@ -101,7 +109,7 @@ EnergySpectrum::EnergySpectrum(Host& host, std::string name, const io::Dictionar
     std::vector<std::array<double, 3>> C(static_cast<std::size_t>(nC));
     double c0[3] = {inf, inf, inf}, cMax[3] = {-inf, -inf, -inf};
     for (label c = 0; c < nC; ++c) {
-        const Vec3& x = g.cellCentres[c];
+        const Vec3& x = centres[static_cast<std::size_t>(c)];
         C[static_cast<std::size_t>(c)] = {double(x.x), double(x.y), double(x.z)};
         for (int d = 0; d < 3; ++d) {
             c0[d] = std::min(c0[d], C[static_cast<std::size_t>(c)][static_cast<std::size_t>(d)]);
@@ -135,6 +143,12 @@ EnergySpectrum::EnergySpectrum(Host& host, std::string name, const io::Dictionar
             f = 1;
         }
     }
+    if (ok && parallel_) {
+        // The scatter: slot cellAddr[c] holds cell c.
+        std::vector<label> slotCell(static_cast<std::size_t>(nC));
+        for (label c = 0; c < nC; ++c) slotCell[static_cast<std::size_t>(index_[static_cast<std::size_t>(c)])] = c;
+        index_ = std::move(slotCell);
+    }
     if (ok) {
         bin_.assign(static_cast<std::size_t>(nC), 0);
         for (label a2 = 0; a2 < nC; ++a2) {
@@ -153,13 +167,22 @@ EnergySpectrum::EnergySpectrum(Host& host, std::string name, const io::Dictionar
                                           ": energySpectrum needs a uniform N x N x N box mesh of cubic cells "
                                           "(OpenFOAM v1912 drops the function object otherwise)");
     }
+    if (log_) {
+        // read(): the extents and IJK sizes (Info at the writePrecision).
+        std::ostringstream os;
+        os.precision(std::max(1, host.caseRef().control().writePrecision));
+        os << "Mesh extents (deltax,deltay,deltaz): (" << hi[0] - lo[0] << " " << hi[1] - lo[1] << " " << hi[2] - lo[2]
+           << ")\nNumber of cells (Nx,Ny,Nz): (" << N_ << " " << N_ << " " << N_ << ")\n";
+        host.log() << os.str();
+    }
 }
 
 void EnergySpectrum::write() {
     const fv::volVectorField* U = vectorField(UName_);
     if (!U) throw std::runtime_error(name_ + ": energySpectrum: field " + UName_ + " not found");
     std::ostream& log = host_.log();
-    const std::vector<Vec3> u = U->internalToHost();
+    const std::vector<Vec3> u = parallel_ ? parallel::allGathervOf(U->internalToHost()) : U->internalToHost();
+    if (!parallel::master()) return;
     const std::size_t n = static_cast<std::size_t>(N_), n3 = n * n * n;
     if (log_) log << "Computing FFT\n";
     std::vector<cplx> f[3];

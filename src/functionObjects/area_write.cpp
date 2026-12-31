@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <regex>
 #include <sstream>
@@ -21,6 +22,7 @@
 #include "vela/fa/fa_fields.hpp"
 #include "vela/fa/fa_io.hpp"
 #include "vela/fa/fa_mesh.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/parallel/comm.hpp"
@@ -42,6 +44,7 @@ std::string num(double v, int precision) {
 }
 
 // "keyword" padded to OpenFOAM's 16-character keyword column.
+
 std::string pad(const std::string& key) { return key + std::string(key.size() < 16 ? 16 - key.size() : 1, ' '); }
 
 bool isRegex(const std::string& n) { return n.find_first_of(".*+?[](){}|^$\\") != std::string::npos; }
@@ -117,6 +120,12 @@ void markTree(const io::Entry& e) {
 
 }  // namespace
 
+namespace {
+// The area mesh's name: v1912 "faMesh", v2412 the region "region0".
+std::string areaMeshName() { return !io::foundationDialect() && io::esiVersion() >= 2412 ? "region0" : "faMesh"; }
+
+}  // namespace
+
 struct AreaFunctionObjects::Item {
     std::string name;
     std::string sourceFile;
@@ -148,7 +157,7 @@ struct AreaFunctionObjects::Courant {
     std::string result = "surfaceCo", phis = "phis";
     WriteControl execute, write;
     double timeStart = -kVGreat, timeEnd = kVGreat;
-    bool toFile = true;
+    bool toFile = true, log = true;
     int precision = 6;
     bool warned = false;
     std::unique_ptr<std::ofstream> file;
@@ -171,7 +180,8 @@ AreaFunctionObjects::AreaFunctionObjects(const io::Case& c, const char* app, boo
             d.readIfPresent("phis", co->phis);
             // rho divides only a mass flux (phis in kg/s); the finite-area
             // solvers' phis are volume fluxes.
-            for (const char* k : {"libs", "log", "rho", "useUserTime", "area"}) {
+            co->log = d.getOrDefault<bool>("log", true);
+            for (const char* k : {"libs", "rho", "useUserTime", "area"}) {
                 if (const io::Entry* x = d.findEntry(k)) x->markUsed();
             }
             if (const io::Entry* x = d.findEntry("region")) {
@@ -257,17 +267,19 @@ AreaFunctionObjects::AreaFunctionObjects(const io::Case& c, const char* app, boo
             io::notices().approximated(item->sourceFile, scope + "/verbose",
                                        "areaWrite: verbose writes no log lines in Vela");
 
-        // areas / area: the faMesh (v1912 has one area mesh, "faMesh").
+        // areas / area: the area mesh (v1912 has one, "faMesh"; v2412's
+        // default area region is "region0").
         std::vector<std::string> areas;
         if (!d.readIfPresent("areas", areas) || areas.empty()) {
-            std::string a = "faMesh";
+            std::string a = areaMeshName();
             d.readIfPresent("area", a);
             areas = {a};
         }
-        item->active = matches(areas, "faMesh");
+        item->active = matches(areas, areaMeshName());
         if (!item->active)
-            io::notices().ignored(item->sourceFile, scope + "/area",
-                                  "areaWrite: no area mesh of that name (the area mesh is faMesh); nothing is written");
+            io::notices().ignored(
+                item->sourceFile, scope + "/area",
+                "areaWrite: no area mesh of that name (the area mesh is " + areaMeshName() + "); nothing is written");
 
         item->fields = d.get<std::vector<std::string>>("fields");
         {
@@ -282,7 +294,9 @@ AreaFunctionObjects::AreaFunctionObjects(const io::Case& c, const char* app, boo
         if (const io::Entry* x = d.findEntry("formatOptions")) markTree(*x);
         if (format == "ensight") {
             item->ensight = true;
-            const std::string f = opts ? opts->getOrDefault<std::string>("format", "ascii") : "ascii";
+            // v1912's ensight writer defaults to ascii, v2412's to binary.
+            const std::string def = io::v2412Dialect() ? "binary" : "ascii";
+            const std::string f = opts ? opts->getOrDefault<std::string>("format", def) : def;
             if (f != "ascii" && f != "binary")
                 io::refuse(app, d.path() + ": ensight format " + f + " (ascii or binary)");
             item->binary = f == "binary";
@@ -371,6 +385,7 @@ bool readFieldsDict(const fs::path& path, std::vector<double>& times, std::vecto
             std::string t = l.substr(4);
             t = t.substr(t.find_first_not_of(' '));
             if (!t.empty() && t.back() == ';') t.pop_back();
+            if (t.size() >= 2 && t.front() == '"' && t.back() == '"') t = t.substr(1, t.size() - 2);  // v2412
             fields.back().second = t;
         }
     }
@@ -460,6 +475,17 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
                 c[static_cast<std::size_t>(mesh.neighbour[e])] += a;
         }
         for (std::size_t f = 0; f < nf; ++f) c[f] = 0.5 * step.deltaT * c[f] / mesh.S[f];
+        if (exec && co.log && nf > 0) {
+            // (Info at the controlDict writePrecision.)
+            double hi = c[0], sum = 0;
+            for (double x : c) {
+                hi = std::max(hi, x);
+                sum += x;
+            }
+            const int ip = std::max(1, control.writePrecision);
+            std::cout << "Surface Courant number: mean: " << num(sum / static_cast<double>(nf), ip)
+                      << " max: " << num(hi, ip) << "\n";
+        }
         if (exec && co.toFile && nf > 0) {
             double lo = c[0], hi = c[0], sum = 0;
             for (double x : c) {
@@ -499,6 +525,7 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
             fs::create_directories(dir);
             io::WriteOptions opts = control.writeOptions();
             io::writeField((dir / co.result).string(), fa::areaFieldData(f), loc, opts);
+            if (co.log) std::cout << "surfaceCourantNumber " << co.name << " write: " << co.result << "\n";
         }
     }
     std::vector<AreaFieldValues> values;
@@ -514,8 +541,11 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
         // areaWrite::write
         if (!it.active) continue;
         std::vector<const AreaFieldValues*> selected;
-        for (const AreaFieldValues& f : values)
+        for (const AreaFieldValues& f : values) {
+            // v2412 registers no centres or faceAreaNormals area fields.
+            if (io::v2412Dialect() && (f.name == "centres" || f.name == "faceAreaNormals")) continue;
             if (matches(it.fields, f.name)) selected.push_back(&f);
+        }
         std::stable_sort(selected.begin(), selected.end(), [](const AreaFieldValues* a, const AreaFieldValues* b) {
             return a->nComponents != b->nComponents ? a->nComponents < b->nComponents : a->name < b->name;
         });
@@ -542,7 +572,7 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
             // without fields.
             const fs::path dir = root / timeName;
             fs::create_directories(dir);
-            const fs::path file = dir / "faMesh.vtp";
+            const fs::path file = dir / (areaMeshName() + ".vtp");
             std::vector<label> conn, offsets;
             for (const std::vector<label>& f : mesh.faces) {
                 conn.insert(conn.end(), f.begin(), f.end());
@@ -566,7 +596,7 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
 
         // ensight, collated times: nothing at all without fields.
         if (selected.empty()) continue;
-        const fs::path dir = root / "faMesh";
+        const fs::path dir = root / areaMeshName();
         fs::create_directories(dir);
         std::size_t ti;
         if (!it.readPrevious) {
@@ -597,8 +627,27 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
             if (!known) it.fieldTypes.emplace_back(f->name, f->nComponents == 1 ? "scalar" : "vector");
         }
 
-        // fieldsDict
-        {
+        // fieldsDict (v2412: the writer's state file, times first, quoted
+        // types, no names)
+        if (io::v2412Dialect()) {
+            std::string s = "// State file for writer output\n\n";
+            s += pad("times") + std::to_string(it.times.size()) + " (";
+            for (double t : it.times) s += " " + num(t, P);
+            s += " );\n\n";
+            std::string g;
+            long long ng = 0;
+            for (std::size_t i = 0; i < it.meshes.size(); ++i)
+                if (it.meshes[i]) {
+                    g += " " + std::to_string(i);
+                    ++ng;
+                }
+            s += pad("geometry") + std::to_string(ng) + " (" + g + " );\n\nfields\n{\n";
+            for (const auto& [name, type] : it.fieldTypes)
+                s += "    " + name + "\n    {\n        " + pad("type") + "\"" + type + "\";\n    }\n";
+            s += "}\n\n// End\n";
+            std::ofstream os(dir / "fieldsDict");
+            os << s;
+        } else {
             std::string s = "// Summary of Ensight fields, times\n\n";
             std::string g;
             long long ng = 0;
@@ -643,7 +692,7 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
             printTimes(os, 1, it.times, nullptr);
             if (tsGeom == 2) printTimes(os, 2, it.times, &it.meshes);
             os << "# end\n";
-            std::ofstream f(dir / "faMesh.case");
+            std::ofstream f(dir / (areaMeshName() + ".case"));
             f << os.str();
         }
         const fs::path dataDir = dir / "data" / dirName(static_cast<long long>(ti));
@@ -661,7 +710,7 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
             ensight::File os(geomFile, it.binary);
             if (it.binary) os.str("C Binary");
             os.str("Ensight Geometry File");
-            os.str("Written by OpenFOAM 1912");
+            os.str(io::v2412Dialect() ? "Written by OpenFOAM 2412" : "Written by OpenFOAM 1912");
             os.str("node id assign");
             os.str("element id assign");
             if (!mesh.faces.empty()) {
@@ -706,7 +755,8 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
             std::ofstream os(dataDir / "time");
             os << "#   timestep time\n" << dirName(static_cast<long long>(ti)) << " " << num(time, P) << "\n";
         }
-        const std::string rel = "<case>/" + fs::relative(dir / "faMesh.case", case_.dir()).generic_string();
+        const std::string rel =
+            "<case>/" + fs::relative(dir / (areaMeshName() + ".case"), case_.dir()).generic_string();
         for (const AreaFieldValues* f : selected) {
             auto p = std::find_if(it.props.begin(), it.props.end(), [&](const auto& x) { return x.first == f->name; });
             if (p == it.props.end()) it.props.emplace_back(f->name, rel);

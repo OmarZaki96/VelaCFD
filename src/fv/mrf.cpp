@@ -220,7 +220,8 @@ MRFZoneList::MRFZoneList(const OptionsHost& host, bool read) : host_(host) {
             foundationAllFaces.assign(pm.patches.size(), false);
             foundationRotating.assign(pm.patches.size(), false);
             // The region's U, or (multiphaseEuler) each phase's U.<phase>.
-            const fs::path dir = fs::path(host.dir(host.startTime));
+            // (Decomposed: this processor's own start time, not the case's.)
+            const fs::path dir = fs::path(host.timeDir(host.startTime));
             std::vector<fs::path> ufiles;
             if (fs::exists(dir / "U")) {
                 ufiles.push_back(dir / "U");

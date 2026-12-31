@@ -52,9 +52,21 @@ VELA_HD inline SurfaceValues surfaceValues(double T, double Tc, double rhoc, dou
     return s;
 }
 
+// RanzMarshall's coefficients: OpenFOAM v2412 reads Nu = a + b Re^m Pr^n
+// (defaults 2, 0.6, 1/2, 1/3, with pow); v1912 and OpenFOAM 13/14 use
+// 2 + 0.6 sqrt(Re) cbrt(Pr).
+struct RanzMarshallNu {
+    bool general = false;
+    double a = 2.0, b = 0.6, m = 0.5, n = 1.0 / 3.0;
+    VELA_HD double operator()(double Re, double Pr) const {
+        return general ? a + b * std::pow(Re, m) * std::pow(Pr, n) : 2.0 + 0.6 * std::sqrt(Re) * std::cbrt(Pr);
+    }
+};
+
 // HeatTransferModel::htc with RanzMarshall's Nusselt number.
-VELA_HD inline double htcRanzMarshall(double d, double Re, double Pr, double kappa, double NCpW, bool bird) {
-    const double Nu = 2.0 + 0.6 * std::sqrt(Re) * std::cbrt(Pr);
+VELA_HD inline double htcRanzMarshall(double d, double Re, double Pr, double kappa, double NCpW, bool bird,
+                                      const RanzMarshallNu& rm = RanzMarshallNu{}) {
+    const double Nu = rm(Re, Pr);
     double htc = Nu * kappa / d;
     const double ah = htc < 0 ? -htc : htc, an = NCpW < 0 ? -NCpW : NCpW;
     if (bird && ah > kThermoRootVSmall && an > kThermoRootVSmall) {
@@ -136,6 +148,10 @@ struct PhaseChangeSettings {
     // gas free path, mass accommodation and the Hoff activity's ic.
     int solId = -1;
     double gamma = 0, alpham = 1, ic = 0;
+    // liquidEvaporation in OpenFOAM 13/14: the surface concentration is
+    // X_i pSat (Raoult; v1912/v2412: pSat), and `condensation yes` lets the
+    // flux go negative.
+    bool raoult = false, condensation = false;
 };
 
 // LiquidEvapFuchsKnudsen::calculate (OpenFOAM v2412): evaporation and
@@ -202,10 +218,10 @@ VELA_HD inline void phaseChangeCalculate(const PhaseChangeSettings& pc, const th
             const double Sc = nu / (Dab + kThermoRootVSmall);
             const double Shw = 2.0 + 0.6 * std::sqrt(Re) * std::cbrt(Sc);
             const double kc = Shw * Dab / (d + kThermoRootVSmall);
-            const double Cs = pSat / (pc.RR * Ts);
+            const double Cs = (pc.raoult ? X[lid] * pSat : pSat) / (pc.RR * Ts);
             const double Cinf = Xc[gid] * p / (pc.RR * Ts);
             double Ni = kc * (Cs - Cinf);
-            if (Ni < 0) Ni = 0;
+            if (Ni < 0 && !pc.condensation) Ni = 0;
             dMass[lid] += Ni * pi * (d * d) * l.W * dt;
         }
         return;

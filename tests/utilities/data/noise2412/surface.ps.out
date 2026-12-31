@@ -1,0 +1,24 @@
+Create time
+
+Reading noiseDict-surface
+
+Selecting noiseModel surfaceNoise
+    Frequency bounds:
+        lower: 25
+        upper: 10000
+       sample: auto
+    Weighting: dB
+    Write options:
+        writePrmsf: yes
+        writeSPL: yes
+        writePSD: yes
+        writePSDf: yes
+        writeOctaves: yes
+Selecting windowModel Hanning
+
+surfaceNoise
+    Pressure field name: pCurle
+    FFT write interval: 1
+    Averaging: area weighted
+
+Reading data file: "postProcessing/curleSurface/surface/surface.case"

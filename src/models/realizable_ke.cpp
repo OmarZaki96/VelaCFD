@@ -61,7 +61,7 @@ void RealizableKE::correctNut(const fv::volTensorField& gradU) {
     if (foundation_) boundEpsilon13();
     const fv::FvView v = k_.context().view();
     const scalar A0 = A0_;
-    const scalar small = foundation_ && sizeof(scalar) == 8 && io::foundationCompressibleForms()
+    const scalar small = foundation_ && sizeof(scalar) == 8 && io::foundationLibraryForms()
                              ? scalar(io::openfoamSmall())
                              : detail::kSmall;
     const Tensor* gi = gradU.internal().data();

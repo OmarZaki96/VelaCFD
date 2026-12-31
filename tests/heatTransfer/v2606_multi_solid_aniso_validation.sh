@@ -27,6 +27,17 @@
 # zoneB's third conductivity 2.2 instead of 2, and the walls' kappaMethod
 # solidThermo. Determinism: a second run writes identical bytes.
 #
+# Decomposed (2 processors, simple 2 1 1, the cut through zoneA/zoneB):
+# v2606 takes a processor face's properties from its own cell's zone, so its
+# decomposed run differs from its serial one (by 4% of the rise here) and
+# Vela follows the decomposed run. Stage par_st: this case with the walls'
+# kappaMethod solidThermo, compared with OpenFOAM v2606's own 2-processor
+# run (ref/par_st, reconstructed, at its converged iteration); stage
+# iso_par: isotropic conductivities (constIso, kappaMethod solidThermo), 20
+# iterations (ref/iso_par). Each must also differ from the serial answer
+# (must-fail: compared with Vela's own serial run). Skipped without mpirun
+# or an MPI build.
+#
 # MAKE_REFERENCE=1 with OpenFOAM v2606 sourced rewrites the stored reference.
 #
 # Usage: tests/heatTransfer/v2606_multi_solid_aniso_validation.sh <build-dir> [work-dir]
@@ -55,13 +66,49 @@ convergedAt() {
     (cd "$1" && ls -d [1-9]* 2>/dev/null | sort -n | tail -1)
 }
 
+# OpenFOAM's MPI launcher (as root it needs --allow-run-as-root).
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+
+# isotropic dir: constIso conductivities (the first principal value) and
+# kappaMethod solidThermo walls, 20 iterations.
+isotropic() {
+    sed -i 's/transport       constAnIso;/transport       constIso;/; s/kappa (\([0-9.]*\) [0-9.]* [0-9.]*);/kappa \1;/; /^coordinateSystem/,/^}/d' \
+        "$1/constant/thermophysicalProperties"
+    sed -i 's/kappaMethod     directionalSolidThermo;/kappaMethod     solidThermo;/' "$1/0/T"
+    sed -i 's/^endTime .*/endTime         20;/; s/^writeInterval .*/writeInterval   20;/' "$1/system/controlDict"
+}
+
+# The decomposed stages and their case edits.
+PAR_STAGES="par_st iso_par"
+variant() {  # stage dir
+    case $1 in
+    par_st) sed -i 's/kappaMethod     directionalSolidThermo;/kappaMethod     solidThermo;/' "$2/0/T" ;;
+    iso_par) isotropic "$2" ;;
+    esac
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    for k in $PAR_STAGES; do
+        c="$WORK/reference-$k"
+        fresh "$c"
+        variant "$k" "$c"
+        (cd "$c" && blockMesh > log.blockMesh 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+            $MPIRUN -np 2 solidFoam -parallel > log.run 2>&1 && reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+            { tail -20 "$c"/log.*; echo "OpenFOAM failed ($k)"; exit 1; }
+        n=$(convergedAt "$c")
+        rm -rf "${DATA:?}/ref/$k"; mkdir -p "$DATA/ref/$k"
+        cp "$c/$n/T" "$DATA/ref/$k/"
+        echo "$n" > "$DATA/ref/$k/iterations"
+    done
     c="$WORK/reference"
     fresh "$c"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && solidFoam > log.run 2>&1)
     n=$(convergedAt "$c")
     grep -q "SIMPLE solution converged in $n iterations" "$c/log.run" || { echo "OpenFOAM did not converge"; exit 1; }
-    rm -rf "$DATA/ref"
+    rm -f "$DATA/ref/T" "$DATA/ref/iterations"
     mkdir -p "$DATA/ref"
     cp "$c/$n/T" "$DATA/ref/"
     echo "$n" > "$DATA/ref/iterations"
@@ -119,6 +166,45 @@ control() {
 }
 control "zoneB kappa (20 6 2.2)" 's/kappa (20 6 2);/kappa (20 6 2.2);/' constant/thermophysicalProperties
 control "kappaMethod solidThermo" 's/kappaMethod     directionalSolidThermo;/kappaMethod     solidThermo;/' 0/T
+
+# Decomposed stages (see the header).
+runPar() {  # dir
+    (cd "$1" && "$VELA" blockMesh > log.blockMesh 2>&1 && "$VELA" decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np 2 "$VELA" -parallel -strict > log.vela 2>&1 &&
+        "$VELA" reconstructPar -latestTime > log.reconstructPar 2>&1) || { tail -n 20 "$1"/log.*; return 1; }
+}
+mkdir -p "$WORK/none"
+if ! command -v mpirun > /dev/null; then
+    echo "== decomposed stages: SKIPPED (mpirun not found)"
+elif "$VELA" -parallel -case "$WORK/none" 2>&1 | grep -q "unsupported \[parallel\]"; then
+    echo "== decomposed stages: SKIPPED (VelaCFD built without MPI)"
+else
+    for k in $PAR_STAGES; do
+        c="$WORK/vela-$k"
+        fresh "$c"
+        variant "$k" "$c"
+        runPar "$c" || { echo "FAIL $k (run)"; fail=1; continue; }
+        n=$(convergedAt "$c") nr=$(cat "$DATA/ref/$k/iterations")
+        if [ "$n" != "$nr" ]; then
+            echo "FAIL $k: last iteration ${n:-none}, OpenFOAM $nr"; fail=1; continue
+        fi
+        echo "== $k, iteration $n"
+        python3 "$FIELDS" "$c/$n" "$DATA/ref/$k" "$TOL" T@300 || fail=1
+    done
+    # must-fail: the decomposed answer is not the serial one.
+    for k in $PAR_STAGES; do
+        c="$WORK/vela-ser-$k"
+        fresh "$c"
+        variant "$k" "$c"
+        runVela "$c" || { echo "Vela serial run failed ($k)"; fail=1; continue; }
+        serial="$c/$(convergedAt "$c")"
+        if python3 "$FIELDS" "$WORK/vela-$k/$(cat "$DATA/ref/$k/iterations")" "$serial" "$TOL" T@300 > "$WORK/serial-$k.log" 2>&1; then
+            cat "$WORK/serial-$k.log"; echo "must-fail control ($k vs serial) PASSED"; fail=1
+        else
+            echo "must-fail control ($k vs serial) fails as required"
+        fi
+    done
+fi
 
 if [ $fail = 0 ]; then echo "v2606 multi-material solid validation PASSED"; else echo "v2606 multi-material solid validation FAILED"; fi
 exit $fail

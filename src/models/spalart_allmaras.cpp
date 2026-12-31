@@ -51,6 +51,12 @@ SpalartAllmaras::SpalartAllmaras(const ModelContext& mc, const io::Dictionary& c
     c_.Cv1 = coeff(coeffs, "Cv1", c_.Cv1);
     c_.Cs = coeff(coeffs, "Cs", c_.Cs);
     c_.Cw1 = c_.Cb1 / sqr(c_.kappa) + (1 + c_.Cb2) / c_.sigmaNut;
+    if (io::v2412Dialect() && !io::foundationDialect()) {
+        // v2412 SpalartAllmarasBase: the trip term, a switch off by default.
+        c_.ft2 = coeffs.getOrDefault<bool>("ft2", false);
+        c_.Ct3 = coeff(coeffs, "Ct3", c_.Ct3);
+        c_.Ct4 = coeff(coeffs, "Ct4", c_.Ct4);
+    }
 
     readNutWallFunctions("SpalartAllmaras");
     if (!nutkPatches_.empty()) {
@@ -75,6 +81,7 @@ SpalartAllmaras::SpalartAllmaras(const ModelContext& mc, const io::Dictionary& c
 
 void SpalartAllmaras::meshMoved() {
     EddyViscosity::meshMoved();
+    if (!wallDistMoveDue(mc_)) return;
     WallDistance prev;
     prev.cells = y_.toHost();
     prev.boundary = yBoundary_;
@@ -188,8 +195,16 @@ void SpalartAllmaras::correct(bool finalIter) {
                 const scalar r = minS(nt / (maxS(Stilda, small) * ky2), scalar(10));
                 const scalar g = r + c.Cw2 * (pow6(r) - r);
                 const scalar fw = g * std::pow((1 + pow6(c.Cw3)) / (pow6(g) + pow6(c.Cw3)), scalar(1.0) / scalar(6.0));
-                sup[i] = c.Cb1 * Stilda * nt + c.Cb2 / c.sigmaNut * magSqr(gn[i]);
-                spp[i] = c.Cw1 * fw * nt / sqr(y[i]);
+                if (c.ft2) {
+                    // v2412: production times (1 - ft2), destruction less
+                    // Cb1/kappa^2 ft2.
+                    const scalar ft2 = c.Ct3 * std::exp(-c.Ct4 * sqr(chi));
+                    sup[i] = c.Cb1 * Stilda * nt * (1 - ft2) + c.Cb2 / c.sigmaNut * magSqr(gn[i]);
+                    spp[i] = (c.Cw1 * fw - c.Cb1 / sqr(c.kappa) * ft2) * nt / sqr(y[i]);
+                } else {
+                    sup[i] = c.Cb1 * Stilda * nt + c.Cb2 / c.sigmaNut * magSqr(gn[i]);
+                    spp[i] = c.Cw1 * fw * nt / sqr(y[i]);
+                }
             });
     }
 

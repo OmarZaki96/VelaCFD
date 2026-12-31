@@ -1,0 +1,52 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  v2412                                 |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      fvSolution;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+solvers
+{
+    "(Uf|hf|deltaf\*rhof)"
+    {
+        solver          PBiCGStab; preconditioner DILU; maxIter 5000;
+        
+        tolerance       1e-14;
+        relTol          0;
+    }
+    deltaf
+    {
+        solver          PBiCGStab; preconditioner DILU; maxIter 5000;
+        
+        tolerance       1e-14;
+        relTol          0;
+    }
+}
+
+
+PISO
+{
+    momentumPredictor yes;
+    nCorr           1;
+    nNonOrthCorr    0;
+}
+
+
+relaxationFactors
+{
+    equations
+    {
+    }
+}
+
+
+// ************************************************************************* //

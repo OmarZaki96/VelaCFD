@@ -79,7 +79,7 @@ fail=0
 "$BUILD/vela" -strict -case "$v" > "$v/log.vela" 2>&1 || { echo "vela failed"; tail "$v/log.vela"; exit 1; }
 grep -q "^VelaCFD .* vela (sonicLiquidFoam)" "$v/log.vela" || { echo "vela did not run sonicLiquidFoam"; fail=1; }
 echo "== decompressionTank (vela as sonicLiquidFoam, t = $t)"
-python3 "$COMPARE" "$v/$t" "$c/$t" 1e-6 $fields || fail=1
+python3 "$COMPARE" "$v/$t" "$c/$t" 1e-9 $fields || fail=1
 a=$(grep -cE "^Time =" "$v/log.vela" || true)
 b=$(grep -cE "^Time =" "$c/log.sonicLiquidFoam" || true)
 if [ "$a" = "$b" ]; then
@@ -97,7 +97,7 @@ print(f"  control: psi {m.group(2)} -> {new!r}")
 open(p, "w").write(s[:m.start(2)] + repr(new) + s[m.end(2):])
 PY
 "$BUILD/vela" -strict -case "${v}_control" > "${v}_control/log.vela" 2>&1 || { echo "control run failed"; exit 1; }
-if python3 "$COMPARE" "${v}_control/$t" "$c/$t" 1e-6 $fields > "${v}_control/compare.txt"; then
+if python3 "$COMPARE" "${v}_control/$t" "$c/$t" 1e-9 $fields > "${v}_control/compare.txt"; then
     echo "  must-fail control: PASSED the comparison, so the gate cannot see the change"
     cat "${v}_control/compare.txt"; fail=1
 else

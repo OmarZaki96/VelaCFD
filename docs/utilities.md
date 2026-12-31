@@ -8,8 +8,8 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | Utility | OpenFOAM | Status |
 |---|---|---|
 | `vela setFields` | setFields | done |
-| `vela decomposePar`, `vela reconstructPar` | decomposePar, reconstructPar | done (methods simple, hierarchical, manual, scotch) |
-| `vela mapFields` | mapFields | done (`-consistent`; v2412 mapFieldsDict with patchMap, no cuttingPatches; clouds) |
+| `vela decomposePar`, `vela reconstructPar` | decomposePar, reconstructPar | done (methods simple, hierarchical, manual, scotch; random on v2412 cases) |
+| `vela mapFields` | mapFields | done (`-consistent`; v1912 mapFieldsDict with patchMap and cuttingPatches; v2412 mapFieldsDict with patchMap, no cuttingPatches; clouds) |
 | `vela mapFieldsPar` | mapFieldsPar | done (`-consistent`, cellVolumeWeight; OpenFOAM 13 clouds) |
 | `vela PDRsetFields` | PDRsetFields | done (dictionary obstacle files) |
 | `vela checkMesh` | checkMesh | done (default, -allGeometry, -allTopology, -parallel per processor) |
@@ -20,11 +20,11 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela blockMesh` | blockMesh | done |
 | `vela subsetMesh` | subsetMesh | done (volume fields) |
 | `vela changeDictionary` | changeDictionary | done |
-| `vela splitMeshRegions` | splitMeshRegions | done (`-cellZones`, `-cellZonesOnly` with `-overwrite`) |
-| `vela createBaffles` | createBaffles | done (faceZone and plate selections) |
+| `vela splitMeshRegions` | splitMeshRegions | done (`-cellZones`, `-cellZonesOnly` with `-overwrite`; -parallel on the merged mesh) |
+| `vela createBaffles` | createBaffles | done (faceZone and plate selections; -parallel on the merged mesh) |
 | `vela createZones` | createZones (OpenFOAM 13) | done (the generators the tutorials use) |
 | `vela mergeOrSplitBaffles` | mergeOrSplitBaffles | done (merge, `-detectOnly`, `-split`) |
-| `vela splitBaffles` | splitBaffles (OpenFOAM 13) | done |
+| `vela splitBaffles` | splitBaffles (OpenFOAM 13) | done (-parallel on the merged mesh) |
 | `vela createNonConformalCouples` | createNonConformalCouples (OpenFOAM 13) | done (cyclic couples, rotational and translational too, mapped walls between regions, `-fields`, patches touching rotational cyclics) |
 | `vela zeroDimensionalMesh` | zeroDimensionalMesh (OpenFOAM 13) | done |
 | `vela foamSetupCHT` | foamSetupCHT (OpenFOAM 13) | done |
@@ -57,7 +57,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela foamDictionary` | foamDictionary | done (no #includeFunc expansion, -diff-etc, -includes, -disableFunctionEntries) |
 | `vela surfaceTransformPoints` | surfaceTransformPoints | done (OBJ/STL in, also `.gz`; OBJ out) |
 | `vela createBoxTurb` | createBoxTurb | done |
-| `vela snappyHexMesh` | snappyHexMesh | castellation (with surface zones), snapping with feature attraction and layer addition with the medial-axis mover; -parallel as the serial mesh, decomposed again (double-precision builds only) |
+| `vela snappyHexMesh` | snappyHexMesh | castellation (with surface zones), snapping with feature attraction and layer addition with the medial-axis mover; -parallel per processor, as OpenFOAM, for castellation, snapping (zones, implicit and explicit features) and layer addition with hierarchical or simple decomposition, otherwise as the serial mesh, decomposed again (double-precision builds only) |
 | `vela gmshToFoam` | gmshToFoam | done (ASCII formats 1, 2 and 4.1) |
 | `vela fluentMeshToFoam` | fluentMeshToFoam | done (ASCII meshes; no polyhedra) |
 | `vela datToFoam` | datToFoam | done |
@@ -95,7 +95,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela foamHelp` | foamHelp | done (lists VelaCFD's own types; no `-fixedValue`, `-browse`) |
 | `vela smapToFoam` | smapToFoam | done |
 | `vela engineCompRatio` | engineCompRatio | done (layered and static engine meshes) |
-| `vela noise` | noise | done (pointNoise, raw graphs) |
+| `vela noise` | noise | done (pointNoise, raw graphs; v2412 log, checks and -parallel) |
 | `vela foamToTetDualMesh` | foamToTetDualMesh | done |
 
 ## setFields
@@ -136,6 +136,8 @@ exactly on them):
 | `rotatedBoxToCell` | `origin`, `i`, `j`, `k` | cell centres in the parallelepiped (boundary included) |
 | `sphereToCell` | `origin` or `centre`, `radius`, `innerRadius` | cell centres strictly inside the sphere (and strictly outside the inner one) |
 | `cylinderToCell` | `p1`, `p2`, `radius`, `innerRadius` | cell centres strictly inside the cylinder between its end planes |
+| `cylinderAnnulusToCell` | as cylinderToCell; `outerRadius` for `radius` (v2412 and later) | the same cells as cylinderToCell |
+| `patchDistanceToCell` | `patch` or `patches` (names, groups or quoted regular expressions), `distance`, `minDistance` (default 0) | OpenFOAM v2606: cells whose wall distance from those patches (meshWave, walls corrected) lies in [minDistance, distance] |
 | `labelToCell` | `value (labels)` | the listed cells |
 | `cellToCell` | `set` or `sets` | cells of cellSets in `constant/polyMesh/sets` |
 | `zoneToCell` | `zone`, `zones` or `name` (names or quoted regular expressions) | cells of cellZones |
@@ -431,7 +433,8 @@ printed again for every processor database), simple and hierarchical
 coefficients from `<method>Coeffs`, then `coeffs`, then the dictionary
 itself, v2412's coordinate rotation, typed empty field lists, long lists in
 the `\nN\n(` form (ASCII and binary) and zone files with v2412's `meta`
-names. `-region`, `-allRegions`, `-copyUniform` and `-no-sets` are
+names. Method `random` (with `agglom`) draws as v2412 does, and a `cellDist`
+field in the time directory is left out. `-region`, `-allRegions`, `-copyUniform` and `-no-sets` are
 accepted; a region reads `system/<region>/decomposeParDict`, where an entry
 for it under `regions` sets its method, coefficients and the number of
 domains its method splits into (the mesh still gets every processor).
@@ -490,13 +493,35 @@ time` and the controlDict reports of each processor's Time, `Reconstructing
 fields` with `region=`, per time the FV fields (internal, volume, surface;
 scalar to tensor) and point fields class by class with sorted names, then
 the lagrangian cloud (or `No lagrangian fields`) and the finite-area
-fields (or `No FA fields`). Patch
+fields (or `No FA fields`). A time whose processor meshes changed topology
+(a decomposed `dynamicRefineFvMesh` run, as in the oscillatingBox
+tutorial's Allrun) is reconstructed after `reconstructParMesh` has written
+the complete mesh and the processor addressing at that time: the meshes
+and addressing are read there, and the processors' hexRef8 data
+(`cellLevel`, `pointLevel`, `level0Edge`, `refinementHistory`, read twice
+per processor as v2412 reports it) is combined and written with the mesh,
+the refinement histories one after the other and compacted. Patch
 fields keep the value where the processor fields wrote it, generic ones are
 written as primitiveEntry writes them. A cloud (one, ASCII, on an unmoved
 mesh) is reconstructed as lagrangianReconstructor does: processors in order,
 cell and tet face mapped, tet point mirrored where the face's owner side
 differs, coordinates plus positions computed in the complete mesh's tets,
-IOFields by type with sorted names. Area fields are put in place by each
+IOFields by type with sorted names, each type followed by its compact
+field fields (collision records, `<type>FieldField`), whose lists are
+joined as written (`-0` written back as `0`, as OpenFOAM reads it as a
+label). `-lagrangianFields '(a b)'` reconstructs only the named cloud
+fields (coordinates and positions always); regular expressions are
+refused, and the `\` a shell line continuation leaves inside a quoted
+list matches no field, as in v2412. Binary clouds are joined in v2412's
+binary layout; several clouds are reconstructed in directory order, and
+a cloud without particles (the referredParticleCloud of a parallel
+collision run) is written empty, as v2412 does (its coordinates and
+positions only with a collated or masterUncollated file handler). decomposePar splits the
+compact field fields too, binary clouds and several clouds (a processor
+without particles of a cloud gets no directory for it), and on v2412 cases
+it decomposes DimensionedFields (such as a cloud's `kinematicCloud:UCoeff`)
+as well. DimensionedFields (`vol<Type>Field::Internal`) are written with
+one blank line after the dimensions, as v2412. Area fields are put in place by each
 processor's face and edge addressing (patch types fixedValue, calculated,
 zeroGradient, slip, inletOutlet, empty, symmetry). A collated case
 (`processors<N>/`, decomposedBlockData files) is read as v2412 reads it:
@@ -522,6 +547,9 @@ codedFixedValue patch fields are decomposed (v2412's `Using dynamicCode
 for ...` line while the field is read, written as type, value, name and the
 code entries) when their library is already compiled in `dynamicCode/`;
 coded Function1s are refused, since decomposePar runs their code.
+A uniformFixedValue whose `uniformValue` is a patch expression (`type
+expression`) is written back as read, its tokens spaced as v2412 writes
+them, and keeps its `value` (refused without one).
 The `constraints` dictionary is followed for `preservePatches` (cyclic
 patches), `preserveFaceZones` and `refinementHistory` (no history file):
 the constrained cells are grouped and the groups split by the weighted
@@ -581,10 +609,61 @@ arrive from the old processors, each in its old order), so the pressure
 reference cell and the solution match a v1912 run; faces and points keep
 decomposePar's order. Under `mpirun ... -parallel` the master does the work.
 
+With `-overwrite` the redistributed meshes replace the processor meshes in
+`constant` and the fields of the time read are rewritten there; when the
+new count is smaller, the processors past it keep an empty mesh and empty
+fields, as OpenFOAM writes them (their `procAddressing` excepted: Vela
+writes the cell, face, point and boundary ProcAddressing lists, which its
+`-reconstruct` reads). A solver or utility then runs on the first
+processors when `system/decomposeParDict` asks for as many as there are
+ranks, as OpenFOAM does. `-region <name>` redistributes or reconstructs one
+region (`constant/<name>/polyMesh`, `<time>/<name>`), v1912 and v2412.
+
+OpenFOAM v2412 cases: `-decompose` writes what v2412's decomposePar
+writes (its patch field forms and processorCyclic patches), plus empty
+zone files and `procAddressing` in v2412's layout (every sub-list on one
+line, the communicator after the flips); method scotch splits as v2412
+does on one Scotch thread. Existing processor directories, collated
+`processors<N>` included, are removed first, and `-fileHandler collated`
+writes v2412's collated form. Redistributing a decomposed v2412 case with
+scotch notes that the new split is serial scotch's on the whole mesh, not
+v2412's parallel PT-Scotch split: the flow is the same, but a pressure
+reference cell can move. v2412's redistributePar does not link
+libthermoTools, so its conditions (coupled-temperature baffles,
+`externalWallHeatFluxTemperature`, `lumpedMassWallTemperature` and the
+others) are written generically in both directions, their entries as read
+and the value last; one with a field entry (`uniform`/`nonuniform`) is
+refused. Gate `redistributeParScotch2412`.
+`-no-finite-area` (v2412+) leaves the finite-area mesh and fields alone
+(filmPanel0 decomposes that way, then runs `makeFaMesh -parallel`).
+Redistributing a decomposed case that has an area mesh to another
+processor count (`-overwrite`, v2412's faMeshDistributor) decomposes the
+undecomposed area mesh and the reconstructed area fields onto the new
+processor meshes, with processor patches ordered by neighbour as
+faMeshDistributor orders them, and notes it as an approximation (with
+method simple, the area meshes and fields are v2412's file for file;
+other splits are not checked). A collated case (`processors<N>`) is
+redistributed into `processors<new N>`; the new processors carry their
+addressing to the undecomposed mesh (cellProcAddressing and the others)
+in place of v2412's `procAddressing` map. filmPanel0's whole
+Allrun-parallel (4 to 12 processors) runs this way and gives v2606's film
+fields. Gate `filmShell`, case manningRedist. Refused: an area mesh with
+`-region`, without `-overwrite` or without the undecomposed area mesh,
+and redistributing a collated case to fewer processors.
+
+`-reconstruct` in v2412 cases also joins clouds, as v2412's
+parLagrangianDistributor does: each parcel's position on its processor mesh
+is located again in the whole mesh from the matching cell (new barycentric
+coordinates and tet), coordinates and positions are written as
+`Cloud<passivePositionParticle>`, and clouds without particles on any
+processor are left out. Gate `reconstructParClouds2412`, case
+`redistribute`.
+
 Refused: no mode flag on an undecomposed case (v1912 then decomposes into a new time
 and writes empty meshes to the other processors), `-allRegions`,
-`-dry-run`, scotch and other graph methods, compressed files, Lagrangian
-clouds and patch types whose written form is not decoded.
+`-dry-run`, `-decompose -region`, `-cellDist -region`, scotch (outside v2412 cases) and other graph methods,
+compressed files, Lagrangian clouds (outside v2412 cases)
+and patch types whose written form is not decoded.
 
 ### Validation
 
@@ -601,7 +680,10 @@ runs the v1912 tutorial mesh/parallel/cavity step by step under mpirun in
 both codes (method simple, writePrecision 17, solvers to 1e-14, shortened
 runs): decomposition, renumberMesh -parallel CuthillMcKee and random (with
 writeMaps), icoFoam, redistribution 2 -> 5 processors with `-cellDist`,
-icoFoam on 5 and `-reconstruct`. Processor meshes, addressing and
+icoFoam on 5 and `-reconstruct`; then 5 -> 3 processors in place
+(`-overwrite`), icoFoam on 3 ranks of 5 processor directories and
+`-reconstruct -latestTime`, and a region 6 -> 4 in place and back
+(`-region`). Processor meshes, addressing and
 renumbered fields are compared file by file, solution fields to 1e-8
 (1e-14 in practice), the redistributed and reconstructed ones matched by
 cell and face centre; a must-fail control changes nu by 0.1%.
@@ -716,6 +798,23 @@ the target case.
   mapped (fixedValue too); the others keep their entries.
 - A field the target time lacks is created with the source's patch types.
 
+Without `-consistent` on v1912 cases (system/mapFieldsDict, meshToMesh0):
+
+- Cells are mapped as with `-consistent`. Only the volume fields the
+  target time (or an earlier one) already has are mapped, scalar fields
+  first, then vector and tensor fields.
+- A `patchMap` (target patch, source patch) pair gives each target face
+  the value of the nearest face of the source patch; a later pair for the
+  same target patch replaces an earlier one.
+- A `cuttingPatches` patch takes, at each face centre, the source cell
+  value (`mapNearest`) or the cellPoint interpolation in that cell
+  (`interpolate`, `cellPointInterpolate`); the cell is found by
+  meshToMesh0's walk from the previous face's cell, so on a face between
+  two equally near source centres the same cell as OpenFOAM is taken.
+  Faces outside the source keep their values; mixed cutting patches are
+  refused.
+- Every other patch keeps its values. The log is v1912's.
+
 Without `-consistent` on OpenFOAM v2412 cases (the target's controlDict
 banner), Vela maps as v2412's mapFields does with a system/mapFieldsDict
 whose `patchMap` and `cuttingPatches` are empty, and prints its log:
@@ -731,8 +830,8 @@ whose `patchMap` and `cuttingPatches` are empty, and prints its log:
   places it. Its label, scalar, vector and tensor fields and field-fields
   are copied for the parcels found.
 
-Not supported yet (stop with `unsupported`): mapping without
-`-consistent` on v1912 cases, non-empty `patchMap` or `cuttingPatches`,
+Not supported yet (stop with `unsupported`): non-empty v2412 `patchMap`
+or `cuttingPatches` in this form,
 `cellPointInterpolate` without `-consistent`, more than one cloud, binary
 clouds, a parcel no track reaches, `-subtract`, regions and decomposed
 source or target cases.
@@ -767,7 +866,7 @@ hopperEmptying, 3300 parcels) is identical as well.
 
 ```
 vela checkMesh [-case <dir>] [-constant] [-time <t>] [-latestTime] [-noZero] [-allGeometry] [-allTopology]
-               [-writeFields '(<fields>)'] [-writeAllFields]
+               [-writeFields '(<fields>)'] [-writeAllFields] [-writeAllSurfaceFields]
 ```
 
 Prints the same report as OpenFOAM v1912's checkMesh with its default
@@ -801,8 +900,12 @@ lowWeightCorrection, v2412's bounding-box warning) and writes the
 face-area weight sums of both sides to postProcessing/checkMesh as vtk
 surfaces (`<patch>-src_<time>.vtp` and `<patch>-tgt_<time>.vtp` for v2412,
 `patch<i>-src_`/`-tgt_` for v1912). `-allGeometry` with cyclicPeriodicAMI
-or processor patches and any check of a mesh with cyclicACMI faces are
-refused for now.
+or processor patches is refused for now. On a v2412-or-later case a mesh
+with cyclicACMI couples is checked as OpenFOAM reads it: each couple's AMI
+is built (and its coverage logged) as the mesh is read, from the unscaled
+face areas, and the checks see the coupled faces scaled by their coverage
+and the blockage faces by the rest (gate `createPatchAcmi2606`; refused on
+v1912 cases, with several regions or with moved points).
 
 On an OpenFOAM v2412 case (controlDict banner) the report follows v2412:
 the options listed under "Check mesh...", a `".*"` row for the whole
@@ -822,8 +925,29 @@ cellDeterminant, aspectRatio, cellAspectRatio, cellShapes, cellVolume,
 cellVolumeRatio, minTetVolume, minPyrVolume, cellRegion, wallDistance
 (meshWave, written only when fvSchemes has a wallDist method), cellZone
 and faceZone (a surfaceScalarField). On OpenFOAM v1912 cases only
-nonOrthoAngle is matched. Meshes with AMI, ACMI, processor or overset
-patches, other wallDist methods and `-writeAllSurfaceFields` are refused.
+nonOrthoAngle is matched. On OpenFOAM v2606 cases `-writeAllSurfaceFields`
+adds the face values as surfaceScalarFields face_nonOrthoAngle,
+face_faceWeight, face_skewness, face_cellVolumeRatio and face_minPyrVolume,
+and the cell fields take v2606's forms (faceWeight keeps the larger value on
+patch faces; minPyrVolume takes each patch face's own pyramid; gate
+checkMesh2606). Meshes with AMI, ACMI, processor or overset patches, other
+wallDist methods and `-writeAllSurfaceFields` on older cases are refused.
+
+fvSchemes `geometry` (OpenFOAM v2006 and later) sets the face and cell
+centres every check uses. `highAspectRatio` is ported: each centre is
+blended towards an average (a face: its edge midpoints weighted by edge
+length, a triangle its centroid; a cell: its face averages weighted by face
+area, empty and wedge faces left out) by a weight that goes from 0 at
+`minAspect` to 1 at `maxAspect` of the cell's aspect ratio (a face takes the
+larger of its cells'); areas and volumes stay (gate checkMesh2606 case
+aspect; airfoilWithLayers' log, sets and fields are identical to v2606's).
+It is refused with coupled patches, and the other geometry types are
+refused. snappyHexMesh takes `highAspectRatio` too: every quality check
+of the castellation, snap and layer stages uses the blended centres, as
+OpenFOAM's fvMesh does (gate snappyHexMesh2606 case har; airfoilWithLayers'
+whole Allrun is identical to v2606's), except with the displacement motion
+solver mesh shrinker, which is refused. The solvers refuse any geometry
+other than `basic`.
 
 Times are picked as OpenFOAM's timeSelector does: constant with
 `-constant`, then every time directory (or those of `-time` /
@@ -981,7 +1105,14 @@ tutorials and sphereDrop give the same sets, zones and log as v2412;
 setsToFaceZone orientation warnings still come in face order. A third
 case ("more": cyclic ends, writePrecision 12) covers haloToCell,
 targetVolumeToCell, cellToFaceZone, faceZoneToCell, regionToFace, the
-sphere/cylinder face and point sources and missing-patch warnings.
+sphere/cylinder face and point sources, missing-patch warnings and
+searchableSurfaceToCell. searchableSurfaceToCell takes the cells whose
+centre a box, sphere or cylinder encloses (boundary included, as v2412's
+volume test), or a closed triangulated surface from constant/triSurface
+(`triSurfaceMesh` / `closedTriSurfaceMesh`, read as triSurface reads
+it; a cell is in when the nearest triangle faces away from its centre,
+an open surface is refused; not in single-precision builds); other
+surface types and `transform` are refused.
 
 ## createPatch
 
@@ -1056,10 +1187,15 @@ mesh`, each new patch's dictionary with `nFaces 0; startFace 0;`,
   written sorted, as v2412's mesh change does.
 - An `AMIMethod` in `patchInfo` adds `requireMatch false`.
 
+v2412 puts each new patch before the first processor patch, v2606 before
+the first processor or empty patch, and v2606 keeps the new patches that
+end up with no faces (the patch indices in the log follow). The AMI of a
+cyclicACMI couple is logged from the unscaled face areas (a partly covered
+face counts as blended).
+
 Refused in v2412: `patchFields` in `patchInfo` (v2412 rewrites the fields),
-`pointSync true` with coupled patches, cyclicACMI patches (reading them
-logs the ACMI coverage), a face in two patch sources (v2412 duplicates it)
-and an empty coupled patch whose neighbour has faces.
+`pointSync true` with coupled patches and an empty coupled patch whose
+neighbour has faces.
 
 In every dialect the mesh is written with at least 10 significant digits
 (boundary scalars included), as createPatch raises the stream precision.
@@ -1717,6 +1853,23 @@ on every tutorial whose Allrun calls splitMeshRegions (13 runs, each Allrun
 replayed with OpenFOAM up to splitMeshRegions). Every file of the case must
 hold the same tokens. A must-fail control splits a case with other zones.
 
+## -parallel on the merged mesh
+
+`mpirun -np N vela createBaffles -parallel`, and the same for
+`splitBaffles` and `splitMeshRegions`, runs on a decomposed case as
+OpenFOAM's Allrun scripts do (OpenFOAM 13's shellAndTubeHeatExchanger
+Allmesh: snappyHexMesh, createBaffles, splitBaffles, snappyHexMesh layers
+and splitMeshRegions, all `-parallel`). The first process merges the
+processor meshes (or takes the undecomposed mesh when the processors are
+its decomposition), runs the serial utility and decomposes each mesh it
+writes again with every cell on its parent cell's processor: a region of
+splitMeshRegions takes its cells' processors from cellRegionAddressing.
+The undecomposed case gets the serial mesh too. Decomposed fields of the
+mesh are refused (decomposePar -copyZero copies are left as they are). A
+notice says the processor meshes can number their faces differently from
+OpenFOAM's decomposed run. Gate `mergedCaseParallel13`
+(`tests/utilities/merged_case_parallel13_validation.sh`).
+
 ## createBaffles
 
 ```bash
@@ -1801,6 +1954,42 @@ maps them as lists). The `createBaffles2412` gate
 logs with stored v2412 output for wall and cyclic/fan pairs and baffles
 into existing patches; all 8 createBaffles calls of the v2412 tutorials
 that run are identical.
+
+The log is the same in the v1912 dialect (the fields per class, the zone
+indices, the baffle patches), with v1912's wording of the empty-patch
+warning.
+
+With controlDict `libs (thermalBaffleModels)` (circuitBoardCooling) the
+patch fields are built as their own classes and written in their own form,
+as both OpenFOAM versions do:
+
+- `compressible::thermalBaffle1D<hConstSolidThermoPhysics>`: the mixed
+  entries (`refValue` = the value, `refGradient` 0, `valueFraction` 0,
+  v2412 `source` 0), the value, `sampleMode` and `coupleGroup`; on the
+  owner side (the lower patch index of the pair) `thickness`, `qs` and the
+  solid (`specie`, `equationOfState`, `thermodynamics`, `transport`); then
+  `qrPrevious`, `qr` and `qrRelaxation`.
+- `compressible::thermalBaffle`: the mixed entries with `valueFraction` 1
+  and the coupled-temperature entries (v1912 writes them all; v2412 only
+  those that differ from their defaults, plus its file-writer settings at
+  the controlDict `writePrecision`). The first patch naming the region
+  writes the region model (extrude model, `region`, `active`, `thermoType`,
+  `mixture`, `radiation`), prints the model's log and extrudes the region
+  mesh into `constant/<region>/polyMesh` (bottom in the master's group,
+  top in its `_slave` group). v2412 also names the fluid region and the
+  master patch on bottom and gives top the offsets bottom - top face
+  centres, and the fluid's slave patch their negatives. Only
+  `linearNormal` with `expansionRatio` 1, without `columnCells`, and with
+  `-overwrite`.
+- Wall functions and the other library types take their library form
+  (v2412: `blending stepwise`).
+
+The `createBafflesThermal` gate
+(`tests/utilities/create_baffles_thermal_validation.sh`) builds a synthetic
+case with both baffles and wall functions: v1912 (live) matches token for
+token with the same log, v2412 file for file against stored v2412 output.
+circuitBoardCooling's createBaffles step is identical to v2412's, and its
+whole Allrun runs with Vela alone.
 
 ## createZones
 
@@ -2524,6 +2713,24 @@ lagrangian clouds and `-enableFunctionEntries` are refused, and nothing is
 written when a refusal is hit. Validated in the `foamFormatConvert` section
 of `tests/utilities/openfoam_validation.sh`.
 
+## createROMfields
+
+```
+vela createROMfields [-case <dir>] [-region <name>] [-dict <file>] [-time <ranges>] [-latestTime] [-parallel]
+```
+
+OpenFOAM v2412's createROMfields (`ROMmodel DMD`): reads
+`system/ROMfieldsDict` (`field`, `object`, `deltaT`, `time`, `startTime`,
+`modes`, `amplitudes`, `eigenvalues`, `dimensions`) and the mode fields
+`modeRe_<i>_<field>_<object>`/`modeIm_...` of the `DMD` function object at
+`time`, and writes `<field>:reconstructed` at every selected time t:
+the sum over the modes of (Re a_r - Im a_i) Re(lambda^k) - (Re a_i + Im a_r)
+Im(lambda^k) with k = (t - startTime)/deltaT, with zeroGradient patches
+(constraint patches keep their type; processor patches take the
+neighbouring processor's cells). When a mode field is missing nothing is
+written, as v2412. With `-parallel` each processor rebuilds its own fields.
+The mode indices must be 0 to n-1.
+
 ## temporalInterpolate
 
 ```bash
@@ -2605,6 +2812,17 @@ meshes, clouds, sphericalTensor fields, coupled patches and transformed
 values of non-scalar fields on constraint patches are refused. Validated in
 the `foamToEnsight` section of `tests/utilities/openfoam_validation.sh`.
 
+On an OpenFOAM v2412 case (`-allRegions`, `-regions '(names)'` and
+`-index <n>` also accepted) the output follows v2412: each named region gets
+its own case in `<name>/<region>/<region>.case` (a region called `data` in
+`<name>/data-region/`), the geometry goes to `data/constant/geometry`, the
+unzoned cells and each non-empty cellZone are separate parts, data
+directories are numbered by each time's `uniform/time` index (a time without
+that file is skipped, as v2412 does) and the `.case` file lists those
+numbers when they are not consecutive. The log lists every region per
+time. Point fields are refused. Validated by the `foamToEnsight2412` gate
+against stored v2412 output.
+
 ## foamToEnsightParts
 
 ```bash
@@ -2669,7 +2887,10 @@ normals. Each point's direction is that of the last edge in OpenFOAM's
 PrimitivePatch edge order. The `DebugSwitches pointBoundaryMesh` report is
 printed; without a time directory the mesh is read from `constant` with
 v2412's warning. Refused: coupled patches (OpenFOAM synchronises across
-them), binary writeFormat, an existing `pointMesh/boundary`. The
+them), an existing `pointMesh/boundary`. With binary writeFormat the
+point patches' lists are written as a binary stream writes them (each
+`pointConstraint` its label, four padding bytes written as zeros where
+OpenFOAM leaves them uninitialised, and three scalars). The
 `surfaceMeshExtract2412` gate
 (`tests/utilities/surface_mesh_extract2412_validation.sh`) compares files
 and logs with stored v2412 output (all patches with the debug report, one
@@ -3800,8 +4021,10 @@ processor patches match face for face:
 
 The log is v2412's (warning text, each processor database with the
 controlDict switch overrides, `Reconstructing addressing ...`, one block
-per processor). Refused on v2412 cases: `-fullMatch`, `-procMatch`,
-`-cellDist`, `-region`, processorCyclic patches (v2412 crashes on them) and
+per processor). `-region` and `-allRegions` (the regionProperties
+regions, one `region=` block each) merge each region as v2412 does.
+Refused on v2412 cases: `-fullMatch`, `-procMatch`,
+`-cellDist`, processorCyclic patches (v2412 crashes on them) and
 elements in more than one zone. Bit-identical with v2412 on the
 gap_detection, turbineSiting, blob, flange and mixerVessel tutorials.
 
@@ -3811,7 +4034,8 @@ gap_detection, turbineSiting, blob, flange and mixerVessel tutorials.
 `reconstructParMesh2412`) compares the log, the merged mesh and every
 processor's addressing with stored v2412 output for two synthetic cases
 split by `vela decomposePar` (ASCII on 4 processors with cyclics kept
-together; binary with zones, hexRef8 files and cellSets). A must-fail
+together; binary with zones, hexRef8 files and cellSets; that case split
+into its two cellZones and merged with `-allRegions`). A must-fail
 control moves one vertex by 0.01.
 
 The `reconstructParMesh` section of `tests/utilities/openfoam_validation.sh`
@@ -3831,7 +4055,7 @@ be refused.
 ```bash
 vela renumberMesh [-case <dir>] [-dict <file>] [-region <name>] [-overwrite]
                   [-noOverwrite] [-noFields]   (OpenFOAM 13 cases)
-                  [-no-fields] [-renumber-method CuthillMcKee]   (v2412 cases)
+                  [-no-fields] [-renumber-method CuthillMcKee|random]   (v2412 cases)
 ```
 
 Renumbers the cells to reduce the bandwidth, as OpenFOAM's renumberMesh
@@ -3895,8 +4119,10 @@ renumberMeshDict needs its `method`. The patch types v2412 constructs
 itself (`prghPermeableAlphaTotalPressure`,
 `permeableAlphaPressureInletOutletVelocity`, ...) are written in their v2412
 form and `cellLevel`, `pointLevel` and `level0Edge` are written back in
-v2412's form. Refused: methods other than `CuthillMcKee` and internal
-(`::Internal`) fields. Gate `renumberMesh2412`
+v2412's form. `-renumber-method random` (or `method random` in the
+dictionary) is v2412's: one Fisher-Yates pass from the last cell with
+`Random(0)` (v1912 makes ten sweeps of swaps). Refused: other methods and
+internal (`::Internal`) fields. Gate `renumberMesh2412`
 (`tests/utilities/renumber_mesh2412_validation.sh`): cases with cyclics, a
 cellZone, v2412 patch types and synthetic levels, renumbered with
 `-overwrite`, to the next time, with `-region` and with `-no-fields` on a
@@ -3936,7 +4162,14 @@ global`, `globalCoeffs`, `directions`, `useHexTopology`, `geometricCut`):
 - Cells, faces and points are numbered as OpenFOAM numbers them; zones
   follow their cells and faces. Writes `sets/refinedCells` and
   `<time>/polyMesh/cellMap`; fields are left as they are. The mesh goes to
-  `constant` with `-overwrite`, else to the start time plus deltaT.
+  `constant` with `-overwrite`, else to the start time plus deltaT. The
+  mesh is read from the latest time up to the start time that holds one
+  (an earlier refinement's output), the cellSet from the latest
+  `polyMesh/sets` directory between the start time and the mesh.
+- `coordinateSystem user` (OpenFOAM v2606): the `userCoeffs` coordinate
+  system (cartesian or cylindrical) gives each cell its own directions,
+  the system's local x (tan1), y (tan2) and z (normal) axes at the cell
+  centre; for a cylindrical system tan1 is radial.
 - Without a dictionary (or with `-all`) every cell of a 2-D mesh is split
   in its two directions.
 - Three directions with `useHexTopology true` (whatever `geometricCut` and
@@ -3965,8 +4198,16 @@ Refused: cells that are not hexahedra in a hexRef8 refinement (OpenFOAM
 cuts them with the cell loopers), `patchLocal` and
 `fieldBased` coordinate systems, `writeMesh true`, loops dropped as bad
 cuts outside the v2412 dialect, cuts through vertices on an OpenFOAM 13
-case, cells the iterations leave uncut, coupled and wedge patches,
-`-parallel`.
+case, cells the iterations leave uncut, coupled and wedge patches
+(cyclicAMI is not a coupled patch here, as in OpenFOAM: its faces are
+refined like boundary faces).
+
+`-parallel` refines the merged case (the processors' meshes put
+together) and decomposes the result again with each new cell on the
+processor of the cell it came from (`<time>/polyMesh/cellMap`), with an
+"approximated" notice: OpenFOAM refines each processor's mesh, which can
+order the new cells differently. Decomposed fields are kept as they are,
+as refineMesh does not map fields.
 
 ### Validation
 
@@ -4385,9 +4626,15 @@ vela createZeroDirectory [-case <dir>] [-templateDir <dir>] [-parallel]
 
 Writes the `0/` fields the case's solver and turbulence model need, from
 `system/[<region>/]caseProperties` and OpenFOAM's case set-up templates,
-as OpenFOAM v1912's createZeroDirectory does. The templates are
-OpenFOAM's own files: `$WM_PROJECT_DIR/etc/caseDicts/createZeroDirectoryTemplates`
-or `-templateDir` (VelaCFD does not ship them; without either it refuses).
+as OpenFOAM's createZeroDirectory does. The templates are an OpenFOAM
+installation's files (`$WM_PROJECT_DIR/etc/caseDicts/createZeroDirectoryTemplates`)
+or `-templateDir`; without an installation that has them, VelaCFD uses its
+own templates, which hold the same settings (the solvers icoFoam,
+simpleFoam, pimpleFoam, pisoFoam, rhoPimpleFoam and chtMultiRegionFoam;
+laminar, kEpsilon, kOmega and kOmegaSST; v2412's
+turbulentTemperatureRadCoupledMixed thermal coupling in the v2412 dialect,
+v1912's turbulentTemperatureCoupledBaffleMixed otherwise) and give the same
+files.
 
 - Fields: `solvers/<application>` (`fluidFields`, `solidFields` for the
   solid regions of `constant/regionProperties` when `multiRegion`), plus
@@ -4451,10 +4698,20 @@ writes them. The v1912 arithmetic is kept as it is, including its
 order-dependent scratch arrays and the cuboid trim that measures the
 overhang from the obstacle origin.
 
+In an OpenFOAM v2412 case it writes v2412's forms: `U` instead of `Ubet`,
+the kinematic `nut` instead of `mut`, the ground patch `ground` instead of
+`seaGround` (both names can be set in `patchNames { ground ..; outer ..; }`),
+the panels' `minThresholdValue`, PDRMeshDict's `wallPatch` and
+`cyclicMasterPatch`, v2412's zero-thickness rule for blow-off panels (below
+0.01) and its log (the outer region report, the block sizes). There an
+`outer` region of `system/PDRblockMeshDict` is accepted: the cells that
+`vela PDRblockMesh` adds around the block get the default values, as in
+v2412.
+
 The legacy obstacle and mesh tables (`-legacy`, `legacyObsSpec`,
-`legacyMeshSpec`), an `outer` region, a missing time directory (where
-OpenFOAM silently writes no fields) and a mesh in a time directory are
-refused.
+`legacyMeshSpec`), an `outer` region in a v1912 case, a missing time
+directory (where OpenFOAM silently writes no fields) and a mesh in a time
+directory are refused.
 
 ### Validation
 
@@ -4466,6 +4723,11 @@ partly outside boxes, gratings, x/y/z cylinders, diagonal beams, patches,
 louvres, groups and every option, plus `-time`, `-dry-run` and no
 obstacles: all identical. It also runs a must-fail control and three cases
 both tools reject.
+
+`tests/utilities/pdr_set_fields2412_validation.sh` runs the simplePipeCage
+tutorial as a v2412 case, with and without an outer sphere region, and a
+synthetic case with blow-off panels, each from PDRblockMesh on, and checks
+the log and every written file against stored v2412 output: identical.
 
 ## PDRblockMesh
 
@@ -4612,7 +4874,9 @@ OpenFOAM v1912's layout:
   scoped search does, regular expression keywords included; `-set`
   replaces an entry in place (a dictionary is replaced whole) or appends
   it, `-add` appends a new entry, `-remove` deletes it; the changed file
-  is written back whole, with VelaCFD's banner instead of OpenFOAM's.
+  is written back whole, with VelaCFD's banner instead of OpenFOAM's (for
+  a v2412-or-later case the banner keeps a `Version:` line with the
+  release, so the tools run on the case afterwards still follow it).
   `-diff` drops the entries equal to those of another dictionary.
 
 Refused: printing or rewriting a file whose `#includeFunc` or
@@ -4738,7 +5002,15 @@ vela snappyHexMesh [-case <dir>] [-dict <file>] [-overwrite] [-noOverwrite] [-de
 (`-decomposeParDict` is accepted and, as in a serial OpenFOAM run,
 not read; `-fileHandler` only as `uncollated`.)
 
-With `-parallel` (`mpirun -np <n> vela snappyHexMesh -parallel
+With `-parallel` and a hierarchical or simple decomposeParDict, each rank
+meshes its own processor mesh as OpenFOAM does: castellation with the load
+balancing, snapping and layer addition (the medial-axis mover, the layer
+truncation and the final balancing, the layerSets and layerFields output)
+run across the processor faces, and the log and processor meshes are
+OpenFOAM v2412's. Layers on cases with faceZones, with the initial
+balancing (maxLocalCells reached) or needing new inter-processor patches,
+as well as the settings listed in the notice, are not meshed per rank.
+Otherwise (`mpirun -np <n> vela snappyHexMesh -parallel
 -overwrite`, as the tutorials' `runParallel` starts it) the first rank
 merges the processor meshes as reconstructParMesh does, meshes the result
 with the serial mesher and decomposes it again with the case's
@@ -4776,6 +5048,37 @@ OpenFOAM's totals). topoSet refuses sources that look across processors
 (`tests/utilities/snappy_hex_mesh_parallel_validation.sh`) checks the
 processor meshes against the serial route and the per-processor sets
 against a serial topoSet, with a must-fail control.
+
+checkMesh `-parallel` takes the cell across each processor face from the
+neighbouring processor's mesh (its centre and volume), as OpenFOAM's
+coupled checks do: non-orthogonality, skewness, face tets, cell
+determinant, face weights and volume ratios treat processor faces as
+coupled, and `-allGeometry` runs on decomposed meshes. The patch topology
+check leaves processor patches out and sums each edge's faces over the
+copies of the edge coupled through processor faces, on to further
+processors (OpenFOAM's parallel check, without the point check; doubled
+points at the same position are not coupled). The number of regions is
+that of the whole mesh (cells joined across processor faces); a
+decomposed mesh of more than one region is refused. Rank 0
+checks every processor in turn, so that a set found on some processors is
+written, empty, on the others. Collated processor data (processors<n>/,
+v2412 and later cases) is checked the same way: each processor's view is
+written out to a staging case, and the sets come back into processors<n>/
+in the form of a decomposed run's collated writes (no location; data.format
+and data.class as dictionary entries). v2606 names two sets differently:
+cellDeterminant (v2412 underdeterminedCells) and faceVolumeRatio
+(lowVolRatioFaces). The non-manifold points of a decomposed surface go into
+nonManifoldPoints in OpenFOAM's parallel order (the patch's edges, internal
+then one-face edges, each as the mesh edge has its points). The upper
+triangular check (all versions) also puts two faces between the same two
+cells into upperTriangularFace, with OpenFOAM's "multiple inbetween faces"
+line and no error. Gate checkMeshParallel2606: a two-block graded mesh cut
+at its interface on four processors, collated and uncollated; a rotated
+cube kept as an internal faceZone by snappyHexMesh, on four processors; two
+cells sharing two faces; every set identical to v2606's, with a must-fail
+control. The other per-processor
+tools (topoSet, patchSummary, ...) run on collated data through the same
+staging case.
 
 Castellated, snapped and layered meshes (all three stages of
 snappyHexMesh). Reads `system/snappyHexMeshDict` and refines the hexahedra of the background mesh as
@@ -4927,8 +5230,13 @@ matches; residuals below 1e-12 in the log are round-off).
 Background meshes may hold cells that are not hexahedra (refineMesh's
 split cells, as in the DTCHull tutorials) as long as refinement stays away
 from them. `distributedTriSurfaceMesh` geometry is read as
-`triSurfaceMesh` (all its queries are the same in a serial run); the
-distributedTriSurfaceMesh and DTCHull tutorials are identical.
+`triSurfaceMesh` (all its queries are the same in a serial run), its
+decomposition entries (`numberOfSubdomains`, `method` and coefficients,
+`decomposeUsingBbs`, `distributionType`) read but unused, as OpenFOAM
+uses them only to distribute the surface in parallel; the
+distributedTriSurfaceMesh and DTCHull tutorials are identical (v2606's
+distributedTriSurfaceMesh tutorial, on a less refined surface, gives
+v2606's serial mesh file for file). Gate `snappyHexMesh2412`, case dist.
 Refinement regions of `mode distance` take `levels ((distance level)
 ...)` in increasing distance and non-increasing level; a cell (or surface
 triangle, or intersection point) gets the level of the nearest band it
@@ -4942,6 +5250,20 @@ Points, faces, cells, zones, `cellLevel`, `pointLevel`, `level0Edge`,
 `surfaceIndex` (compressed with `writeCompression on`) and the log are OpenFOAM's; the mesh goes to constant
 (`-overwrite`) or the next time.
 
+On v2412 and later cases a zoned surface may name its faceZones per region
+(`faceZoneNaming region`): each region gets a faceZone named after its
+patch, with the region's master and `_slave` patches as the zone's baffle
+patches (gate `snappyHexMesh2412` case fzn).
+
+On v2412 and later cases `useTopologicalSnapDetection false` selects the
+geometric problem-cell test: a trial snap (the initial mesh check, the
+patch smoothing and the whole nearest-surface displacement, with their
+log) and then the internal faces of the cells that fail the `minArea` and
+`minDeterminant` checks become baffles on their nearest meshed patch; the
+points go back afterwards (gate `snappyHexMesh2412` case geo; the
+faceZoneRegions tutorial gives v2606's mesh and log). It is refused on
+v1912 and OpenFOAM 13 cases and on meshes with cyclic patches.
+
 Refused (not approximated): open triangulated shells (in inside/outside mode), `mergeAcrossPatches`, binary or compressed extendedFeatureEdgeMesh files, `gapLevelIncrement`, directional smoothing (`smoothDirection`),
 `perpendicularAngle`, `minVolCollapseRatio`, `releasePoints`, `avoidDiagonal`,
 `baffleFeaturePoints`, `detectBaffles false`,
@@ -4949,7 +5271,9 @@ face splitting (`nFaceSplitInterval`), `nSmoothInternal`, `strictRegionSnap`, sn
 with faceZones that have no master/slave patches (zones already in the mesh), or with constraint patches other than symmetry and
 symmetryPlane, layers on coupled patches or with a shrinker other than
 the medial-axis one and `displacementMotionSolver` with `displacementLaplacian`
-(uniform, inverseDistance or quadratic diffusivity, PCG solver), meshes
+(uniform, inverseDistance or quadratic diffusivity, PCG solver; in v2606
+cases inverseDistance takes the cells' distances on every patch, gate
+snappyHexMesh2606), fvSchemes `geometry` other than `basic`, meshes
 already refined, coupled patches other than rotational `cyclic`/`cyclicSlip` pairs, layers on patches that
 touch cyclic patches, explicit feature snapping across cyclics, layers on faceZones of type baffle, refinement that reaches a cell that is not a hexahedron (OpenFOAM aborts there), leak paths in a
 `setFormat` other than `vtk` (the default) or `ensight`, and the debug flags.
@@ -5795,11 +6119,15 @@ applyBoundaryLayer does: with the wall distance y (fvSchemes `wallDist`,
 meshWave, corrected near walls) and the thickness ybl given by `-ybl` or as
 `-Cbl` times the mean of y over the cells, every cell with y <= ybl gets
 U (y/ybl)^(1/7). `U` is written back in OpenFOAM's form: the patch values
-are those of the field as read, not re-evaluated.
+are those of the field as read, not re-evaluated, and other top-level
+entries of the file (macros such as `inletVelocity`) are dropped. The
+meshWave distance waves through cyclic patches; on v2412 and later cases
+`wallDist { method exactDistance; }` takes the distance to the nearest
+point of the triangulated walls (not in single-precision builds).
 
 Refused: `-writeTurbulenceFields` (it needs the case's turbulence model to
-blend nut, k, epsilon, omega and nuTilda), `-region`, wall-distance methods
-other than meshWave, coupled patches and controlDict `libs`.
+blend nut, k, epsilon, omega and nuTilda), `-region`, other wall-distance
+methods, coupled patches other than cyclic and controlDict `libs`.
 
 ### Validation
 
@@ -5811,6 +6139,10 @@ uniformFixedValue, inletOutlet and slip patches and `writePrecision 12`;
 the whole `0/` tree must agree. A must-fail control gives VelaCFD
 `-ybl 0.00501`; two VelaCFD runs must write identical bytes, and
 `-writeTurbulenceFields` and the Poisson wall distance must be refused.
+`tests/utilities/apply_boundary_layer2412_validation.sh` checks a v2412
+channel with cyclic sides and macros in `0/U`, with meshWave and with
+exactDistance, against stored v2412 output (must-fail control: another
+`-ybl`).
 
 ## engineSwirl
 
@@ -6189,7 +6521,7 @@ static (`constant/engineGeometry`). Refused: `engineMesh fvMotionSolver`.
 ## noise
 
 ```bash
-vela noise [-case <dir>] [-dict <file>]
+vela noise [-case <dir>] [-dict <file>] [-parallel]
 ```
 
 v1912's noise utility with the `pointNoise` model: for each pressure
@@ -6198,6 +6530,21 @@ history (probe files or CSV), windowed spectra written as raw graphs under
 1/3-octave SPL, with Hanning or uniform windows. VelaCFD uses its own
 Fourier transform, so values agree with OpenFOAM's FFTW results to
 round-off. Refused: `surfaceNoise` and graph formats other than raw.
+
+In a v2412 case (the controlDict's banner) the log takes v2412's form: the
+dictionary file named as given, the frequency bounds (`minFreq`/`maxFreq`,
+`sampleFreq`) and SPL weighting, data files shown relative to the case,
+and v2412's checks in its order (bounds, then at least two samples, then
+the window size). `surfaceNoise` reads the EnSight case of each file
+(variable names, time values) and checks the window against the times
+from `startTime` on, so a case with too few samples stops as v2412 does,
+for example the vortexShed tutorial (11 samples, N 4096). `-parallel`
+(v2412 only) runs on every processor with the master alone logging;
+errors carry v2412's `[0] ` tags. Past those checks v2412 writes `.dat`
+graphs (pointNoise) or reads and transforms the surfaces (surfaceNoise),
+which VelaCFD refuses; so are other readers and writers than ensight,
+EnSight file sets and pressure data outside the bounds or with an uneven
+time step.
 
 ## foamToTetDualMesh
 
@@ -6231,6 +6578,13 @@ on generated probe files (graphs to 1e-5, or 1e-9 at writePrecision 12)
 and foamToTetDualMesh on pitzDaily after a few simpleFoam iterations with a
 generated pointDualAddressing (identical files). Every section has a
 must-fail control.
+
+`tests/utilities/noise2412_validation.sh` (gate `noise2412`) runs the
+v2412 forms serially and with `-parallel` on 4 processors against stored
+v2412 logs: pointNoise and surfaceNoise stopping at the window check, one
+sample, a missing pressure field, a missing EnSight case, and a window
+that fits (logged, then refused). The control runs the v1912 dialect,
+whose log must differ and which must refuse `-parallel`.
 
 ## lumpedPointZones, lumpedPointForces and lumpedPointMovement
 

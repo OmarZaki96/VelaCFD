@@ -53,7 +53,8 @@ c.writeParaViewStub();                        // <case>.foam for ParaView
   `$WM_PROJECT_DIR/etc`, then Vela's built-in copies of the etc files
   tutorials include, so a case reads the same without an OpenFOAM
   installation: `caseDicts/setConstraintTypes`, and for OpenFOAM.com cases
-  `caseDicts/meshQualityDict`, `mesh/generation/snappyHexMeshDict.cfg` and
+  `caseDicts/meshQualityDict`, `caseDicts/foamyHexMeshDict`,
+  `mesh/generation/snappyHexMeshDict.cfg` and
   `meshQualityDict.cfg`, `profiling/parallel.cfg` and the
   `postProcessing` files `solverInfo.cfg`, `residuals.cfg`, `probes.cfg`,
   `sampleDict.cfg`, `graph.cfg`, `streamlines.cfg`, `scalarTransport.cfg`

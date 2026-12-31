@@ -1733,8 +1733,8 @@ void MultiphaseEulerSolver::correctPressure(const std::vector<std::unique_ptr<fv
         }
         if (p.needReference()) M.setReference(pRefCell_, pRefValue_);
         // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
-        (void)finalIter;
-        const bool finalInner = finalCorr_ && finalNonOrth;
+        // (v2412 finalOnLastPimpleIterOnly: the last outer iteration only.)
+        const bool finalInner = finalCorr_ && (finalIter || !io::finalOnLastPimpleIterOnly()) && finalNonOrth;
         profileMark("pressure assembly");
         logSolve(M.solve(linearSolver(finalInner ? pName + "Final" : pName)));
         profileMark("pressure solve");

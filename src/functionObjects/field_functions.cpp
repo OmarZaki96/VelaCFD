@@ -22,6 +22,7 @@
 #include "iso_surface_topo.hpp"
 #include "types.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/functionObjects/local_consistency.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/mapped_mixed_field_patch_field.hpp"
 #include "vela/io/case.hpp"
@@ -36,6 +37,14 @@
 #include "zone_sub_mesh.hpp"
 
 namespace vela::functionObjects {
+// OpenFOAM 13/14's protected division of the coefficient of variation: a/b
+// unless that overflows, else +-max/10 (the sign of zero counts as +).
+inline double foundationProtectedDivide(double a, double b) {
+    const double vGreat = std::numeric_limits<double>::max() / 10;
+    if (std::abs(a) / vGreat < std::abs(b)) return a / b;
+    return (a >= 0 ? 1.0 : -1.0) * (b >= 0 ? 1.0 : -1.0) * vGreat;
+}
+
 
 namespace {
 
@@ -91,6 +100,22 @@ MinMaxIndex scanMagnitude(label nCells, label nBoundary, const Vec3* in, const V
         });
 }
 
+// Boundary values with the faces of processor patches replaced by the
+// neighbour cell (ghost) values: OpenFOAM's processor patch fields hold the
+// neighbour processor's cell values, and fieldMinMax scans them.
+template <class T>
+const T* withProcessorValues(const Array<label>& bf, const Array<label>& ghost, const T* internal,
+                             const T* boundary, label nBoundary, Array<T>& tmp) {
+    if (bf.size() == 0) return boundary;
+    tmp = Array<T>(nBoundary);
+    T* t = tmp.data();
+    parallel_for(nBoundary, VELA_LAMBDA(label i) { t[i] = boundary[i]; });
+    const label* b = bf.data();
+    const label* g = ghost.data();
+    parallel_for(bf.size(), VELA_LAMBDA(label k) { t[b[k]] = internal[g[k]]; });
+    return tmp.data();
+}
+
 template <class T>
 void gather(label n, const label* idx, const T* src, T* out) {
     parallel_for(n, VELA_LAMBDA(label k) { out[k] = idx[k] >= 0 ? src[idx[k]] : T{}; });
@@ -106,13 +131,15 @@ std::vector<T> gatherToHost(const Array<label>& idx, const T* src) {
 // Running mean and variance (prime2Mean = mean of sqr(x) - sqr(mean)):
 //   mean' = a mean + b x
 //   p2'   = a (p2 + sqr(mean)) + b sqr(x) - sqr(mean')
+// (sqr(x) rounded before the product with b, as OpenFOAM's field
+// operations).
 void averageScalar(label n, scalar a, scalar b, const scalar* x, scalar* mean, scalar* p2) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const scalar m0 = mean[i];
             const scalar m1 = a * m0 + b * x[i];
             mean[i] = m1;
-            if (p2) p2[i] = a * (p2[i] + m0 * m0) + b * x[i] * x[i] - m1 * m1;
+            if (p2) p2[i] = a * (p2[i] + m0 * m0) + b * (x[i] * x[i]) - m1 * m1;
         });
 }
 
@@ -125,12 +152,12 @@ void averageVector(label n, scalar a, scalar b, const Vec3* x, Vec3* mean, Vec3*
             if (diag) {
                 const Vec3 u = x[i];
                 Vec3 d = diag[i], o = off[i];
-                d.x = a * (d.x + m0.x * m0.x) + b * u.x * u.x - m1.x * m1.x;
-                d.y = a * (d.y + m0.y * m0.y) + b * u.y * u.y - m1.y * m1.y;
-                d.z = a * (d.z + m0.z * m0.z) + b * u.z * u.z - m1.z * m1.z;
-                o.x = a * (o.x + m0.x * m0.y) + b * u.x * u.y - m1.x * m1.y;
-                o.y = a * (o.y + m0.x * m0.z) + b * u.x * u.z - m1.x * m1.z;
-                o.z = a * (o.z + m0.y * m0.z) + b * u.y * u.z - m1.y * m1.z;
+                d.x = a * (d.x + m0.x * m0.x) + b * (u.x * u.x) - m1.x * m1.x;
+                d.y = a * (d.y + m0.y * m0.y) + b * (u.y * u.y) - m1.y * m1.y;
+                d.z = a * (d.z + m0.z * m0.z) + b * (u.z * u.z) - m1.z * m1.z;
+                o.x = a * (o.x + m0.x * m0.y) + b * (u.x * u.y) - m1.x * m1.y;
+                o.y = a * (o.y + m0.x * m0.z) + b * (u.x * u.z) - m1.x * m1.z;
+                o.z = a * (o.z + m0.y * m0.z) + b * (u.y * u.z) - m1.y * m1.z;
                 diag[i] = d;
                 off[i] = o;
             }
@@ -183,6 +210,8 @@ bool skippedPatch(const std::string& type) {
     return type == "empty" || type == "processor" || type == "processorCyclic";
 }
 
+bool processorPatch(const std::string& type) { return type == "processor" || type == "processorCyclic"; }
+
 }  // namespace
 
 // ============================================================== fieldMinMax
@@ -203,32 +232,70 @@ FieldMinMax::FieldMinMax(Host& host, std::string name, const io::Dictionary& dic
 
 void FieldMinMax::setSkipFaces() {
     const fv::FvContext& ctx = host_.context();
+    const FvMesh& fm = ctx.mesh();
     std::vector<int> skip(static_cast<std::size_t>(ctx.nBoundaryFaces()), 0);
-    for (const auto& p : ctx.patches()) {
+    std::vector<label> bf, ghost;
+    const auto& patches = ctx.patches();
+    for (std::size_t pi = 0; pi < patches.size(); ++pi) {
+        const auto& p = patches[pi];
+        const label b0 = p.start - ctx.nInternalFaces();
+        // OpenFOAM (v1912, v2412) scans processor patches too, whose values
+        // are the neighbour cells' (processorFvPatchField::evaluate): a
+        // smaller value there wins over this processor's own, at the face
+        // centre and the face's cell.
+        if (processorPatch(p.type) && fm.coupledPatch(static_cast<label>(pi))) {
+            const label g0 = fm.couplings().patchGhostStart[pi];
+            for (label f = 0; f < p.size; ++f) {
+                bf.push_back(b0 + f);
+                ghost.push_back(ctx.nCells() + g0 + f);
+            }
+            continue;
+        }
         if (!skippedPatch(p.type)) continue;
-        for (label f = 0; f < p.size; ++f) skip[static_cast<std::size_t>(p.start - ctx.nInternalFaces() + f)] = 1;
+        for (label f = 0; f < p.size; ++f) skip[static_cast<std::size_t>(b0 + f)] = 1;
     }
     skipFace_.assign(skip);
+    procFace_.assign(bf);
+    procGhost_.assign(ghost);
+    // Ghost cell of each boundary face of a processor patch (-1 elsewhere).
+    ghostOfBoundary_.assign(static_cast<std::size_t>(ctx.nBoundaryFaces()), -1);
+    for (std::size_t k = 0; k < bf.size(); ++k)
+        ghostOfBoundary_[static_cast<std::size_t>(bf[k])] = ghost[k] - ctx.nCells();
 }
 
 void FieldMinMax::write() {
     const fv::FvContext& ctx = host_.context();
     const label nC = ctx.nCells(), nB = ctx.nBoundaryFaces(), nInt = ctx.nInternalFaces();
     const MeshGeometry& geo = ctx.mesh().hostGeometry();
+    // Locations of boundary results: the face centres, but on processor
+    // patches the neighbour cell centres (OpenFOAM takes them from
+    // mesh.C()'s processor patch values).
+    std::vector<Vec3> ghostCentres;
+    if (procFace_.size() > 0) {
+        ghostCentres.resize(static_cast<std::size_t>(ctx.mesh().nGhosts()));
+        mem::copyBackendToHost(ghostCentres.data(), ctx.mesh().view().C + nC, sizeof(Vec3) * ghostCentres.size());
+    }
+    auto boundaryLocation = [&](label b) -> Vec3 {
+        const label g = ghostOfBoundary_[static_cast<std::size_t>(b)];
+        return g >= 0 ? ghostCentres[static_cast<std::size_t>(g)] : geo.faceCentres[static_cast<std::size_t>(nInt + b)];
+    };
     // Location of a scan result (index + 1; 0 when this processor has no
     // values).
     auto where = [&](label i1) -> Vec3 {
         if (i1 == 0) return Vec3{};
         const label i = i1 - 1;
         return i < nC ? geo.cellCentres[static_cast<std::size_t>(i)]
-                      : geo.faceCentres[static_cast<std::size_t>(nInt + i - nC)];
+                      : boundaryLocation(i - nC);
     };
-    // Cell of a scan result (the owner cell for a boundary face).
+    // Cell of a scan result (the owner cell for a boundary face; boundary
+    // face b is PolyMesh face nPolyInternal + b).
     const PolyMesh& pm = host_.polyMesh();
+    const label nPolyInt = ctx.mesh().nPolyInternalFaces();
+    auto ownerOf = [&](label b) { return static_cast<double>(pm.owner[static_cast<std::size_t>(nPolyInt + b)]); };
     auto cellOf = [&](label i1) -> double {
         if (i1 == 0) return 0;
         const label i = i1 - 1;
-        return static_cast<double>(i < nC ? i : pm.owner[static_cast<std::size_t>(nInt + i - nC)]);
+        return i < nC ? static_cast<double>(i) : ownerOf(i - nC);
     };
     struct Result {
         std::string name;
@@ -236,6 +303,7 @@ void FieldMinMax::write() {
         bool vector;
         Vec3 mn, mx, lmn, lmx;
         long long cmn = 0, cmx = 0;
+        int pmn = 0, pmx = 0;  // processors of the minimum and maximum
     };
     std::vector<Result> results;
     for (const auto& f : fields_) {
@@ -251,9 +319,17 @@ void FieldMinMax::write() {
         r.field = f;
         r.vector = v && component_;
         if (!r.vector) {
+            Array<scalar> ts;
+            Array<Vec3> tv;
             const MinMaxIndex m =
-                s ? scanScalar(nC, nB, s->internal().data(), s->boundary().data(), skipFace_.data())
-                  : scanMagnitude(nC, nB, v->internal().data(), v->boundary().data(), skipFace_.data());
+                s ? scanScalar(nC, nB, s->internal().data(),
+                               withProcessorValues(procFace_, procGhost_, s->internal().data(), s->boundary().data(),
+                                                   nB, ts),
+                               skipFace_.data())
+                  : scanMagnitude(nC, nB, v->internal().data(),
+                                  withProcessorValues(procFace_, procGhost_, v->internal().data(),
+                                                      v->boundary().data(), nB, tv),
+                                  skipFace_.data());
             if (v) r.name = "mag(" + f + ")";
             // Global value; the location from the lowest processor holding it.
             const scalar mn = m.imn ? m.mn : kBig, mx = m.imx ? m.mx : -kBig;
@@ -267,11 +343,13 @@ void FieldMinMax::write() {
                 if (!haveMin && static_cast<scalar>(row[0]) == gmn) {
                     r.lmn = Vec3(row[1], row[2], row[3]);
                     r.cmn = static_cast<long long>(row[8]);
+                    r.pmn = p;
                     haveMin = true;
                 }
                 if (!haveMax && static_cast<scalar>(row[4]) == gmx) {
                     r.lmx = Vec3(row[5], row[6], row[7]);
                     r.cmx = static_cast<long long>(row[9]);
+                    r.pmx = p;
                     haveMax = true;
                 }
             }
@@ -282,7 +360,11 @@ void FieldMinMax::write() {
             // (OpenFOAM's VectorSpace comparison), so the result depends on
             // the scan order: cells, then each patch, then the candidates of
             // the patches in order, then processors in order.
-            const std::vector<Vec3> in = v->internalToHost(), bnd = v->boundaryToHost();
+            const std::vector<Vec3> in = v->internalToHost();
+            Array<Vec3> tb;
+            const Vec3* bd = withProcessorValues(procFace_, procGhost_, v->internal().data(), v->boundary().data(), nB, tb);
+            std::vector<Vec3> bnd(static_cast<std::size_t>(nB));
+            if (nB > 0) mem::copyBackendToHost(bnd.data(), bd, sizeof(Vec3) * static_cast<std::size_t>(nB));
             auto less = [](const Vec3& a, const Vec3& b) { return a.x < b.x && a.y < b.y && a.z < b.z; };
             auto greater = [](const Vec3& a, const Vec3& b) { return a.x > b.x && a.y > b.y && a.z > b.z; };
             struct Pick {
@@ -304,12 +386,12 @@ void FieldMinMax::write() {
                 in.data(), nC, [&](label i) { return geo.cellCentres[static_cast<std::size_t>(i)]; },
                 [](label i) { return static_cast<double>(i); });
             for (const auto& p : ctx.patches()) {
-                if (skippedPatch(p.type)) continue;
+                if (skippedPatch(p.type) && !processorPatch(p.type)) continue;
                 const label b0 = p.start - nInt;
                 segment(
                     bnd.data() + b0, p.size,
-                    [&](label i) { return geo.faceCentres[static_cast<std::size_t>(p.start + i)]; },
-                    [&](label i) { return static_cast<double>(pm.owner[static_cast<std::size_t>(p.start + i)]); });
+                    [&](label i) { return boundaryLocation(b0 + i); },
+                    [&](label i) { return ownerOf(b0 + i); });
             }
             // Row: has-values flag, then min, min location, max, max
             // location, min cell, max cell.
@@ -340,11 +422,13 @@ void FieldMinMax::write() {
                     r.mn = mn;
                     r.lmn = lmn;
                     r.cmn = static_cast<long long>(q[13]);
+                    r.pmn = p;
                 }
                 if (first || greater(mx, r.mx)) {
                     r.mx = mx;
                     r.lmx = lmx;
                     r.cmx = static_cast<long long>(q[14]);
+                    r.pmx = p;
                 }
                 first = false;
             }
@@ -361,9 +445,13 @@ void FieldMinMax::write() {
     }
     std::ostream& log = host_.log();
     DatFile& file = this->file("fieldMinMax");
+    const bool par = parallel::nRanks() > 1;
     if (!headerWritten_) {
         file.header("Field minima and maxima");
-        if (location_) {
+        if (location_ && par) {
+            // OpenFOAM adds the processor of each in decomposed runs.
+            file.columns({"field", "min", "location(min)", "processor", "max", "location(max)", "processor"});
+        } else if (location_) {
             file.columns({"field", "min", "location(min)", "max", "location(max)"});
         } else {
             std::vector<std::string> cols;
@@ -386,13 +474,19 @@ void FieldMinMax::write() {
             file.time(host_.timeName());
             file.word(padRight(r.name, file.width()));
             file.word(value(r, r.mn)) << r.lmn;
+            if (par) file.word(std::to_string(r.pmn));
             file.word(value(r, r.mx)) << r.lmx;
+            if (par) file.word(std::to_string(r.pmx));
             file.endRow();
             if (log_) {
+                const std::string onMin = par ? " on processor " + std::to_string(r.pmn) : "";
+                const std::string onMax = par ? " on processor " + std::to_string(r.pmx) : "";
                 log << "    min(" << r.name << ") = " << logValue(r, r.mn) << " in cell " << r.cmn << " at location ("
-                    << host_.num(r.lmn.x) << " " << host_.num(r.lmn.y) << " " << host_.num(r.lmn.z) << ")\n";
+                    << host_.num(r.lmn.x) << " " << host_.num(r.lmn.y) << " " << host_.num(r.lmn.z) << ")" << onMin
+                    << "\n";
                 log << "    max(" << r.name << ") = " << logValue(r, r.mx) << " in cell " << r.cmx << " at location ("
-                    << host_.num(r.lmx.x) << " " << host_.num(r.lmx.y) << " " << host_.num(r.lmx.z) << ")\n";
+                    << host_.num(r.lmx.x) << " " << host_.num(r.lmx.y) << " " << host_.num(r.lmx.z) << ")" << onMax
+                    << "\n";
             }
         } else {
             file.word(value(r, r.mn));
@@ -627,6 +721,7 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
         found_.assign(points_.size(), false);
         for (std::size_t k = 0; k < points_.size(); ++k) found_[k] = parallel::sum(faces_[k] >= 0 ? 1LL : 0LL) > 0;
         if (log_) host.log() << "patchProbes " << name_ << ":\n\n";
+        openStartFiles();
         return;
     }
     locate(false);
@@ -637,7 +732,7 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
             if (found_[k]) continue;
             std::ostringstream at;
             at << std::setprecision(6) << "(" << points_[k].x << " " << points_[k].y << " " << points_[k].z << ")";
-            host.log() << "--> FOAM Warning : \n    From function virtual void "
+            host.log() << io::foamWarningHead() << "\n    From function virtual void "
                           "Foam::probes::findElements(const Foam::fvMesh&)\n"
                           "    in file probes/probes.C at line 121\n    Did not find location "
                        << at.str() << " in any cell. Skipping location.\n";
@@ -654,6 +749,51 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
         }
         host.log() << "\n";
     }
+    openStartFiles();
+}
+
+// OpenFOAM v1912/v2412 probes::read ends with prepare(): the file of every
+// field that exists then is opened (header written) under the start time,
+// whether or not a row is ever written (timeStart after the run, no
+// probes). Fields made later by other function objects open at a write.
+void Probes::openStartFiles() {
+    if (io::foundationDialect()) return;
+    for (const auto& f : fields_) {
+        if (laterFields_.count(f) || (!scalarField(f) && !vectorField(f))) continue;
+        DatFile& file = this->file(f, "", std::string());
+        if (!parallel::master()) continue;
+        writeEsiHeader(f, file.os());
+    }
+}
+
+void Probes::writeEsiHeader(const std::string& f, std::ostream& os) {
+    if (headerWritten_[f]) return;
+    const int P = host_.caseRef().control().writePrecision;
+    const int w = P + 7;
+    const bool esiLeft = io::v2412Dialect();
+    const std::size_t n = points_.size();
+    // Locations at writePrecision as OpenFOAM, but with no more digits
+    // than single precision holds (0.52 would print as 0.51999998).
+    const int Pl = std::is_same_v<scalar, double> ? P : std::min(P, std::numeric_limits<scalar>::digits10);
+    for (std::size_t k = 0; k < n; ++k) {
+        os << "# Probe " << k << " (" << fmtG(points_[k].x, Pl) << " " << fmtG(points_[k].y, Pl) << " "
+           << fmtG(points_[k].z, Pl) << ")";
+        if (!found_[k]) os << "  # Not Found";
+        os << "\n";
+    }
+    if (esiLeft) {
+        // v2412: one left-aligned "# Time" line, columns width P+7.
+        os << padRight("# Time", w);
+        for (std::size_t k = 0; k < n; ++k)
+            if (includeOutOfBounds_ || found_[k]) os << " " << padRight(std::to_string(k), w);
+        os << "\n";
+    } else {
+        os << "#" << padLeft("Probe", w - 1);
+        for (std::size_t k = 0; k < n; ++k) os << " " << padLeft(std::to_string(k), w);
+        os << "\n#" << padLeft("Time", w - 1) << "\n";
+    }
+    os.flush();
+    headerWritten_[f] = true;
 }
 
 void Probes::locate(bool newMesh) {
@@ -725,6 +865,9 @@ void Probes::write() {
     const int P = host_.caseRef().control().writePrecision;
     const int w = P + 7;
     const double vGreat = 1e300;
+    // OpenFOAM's probes::write is `if (size() && prepare())`: no probes, no
+    // output (beyond the files opened at the start).
+    if (points_.empty() && !io::foundationDialect()) return;
     for (const auto& f : fields_) {
         const fv::volScalarField* s = scalarField(f);
         const fv::volVectorField* v = s ? nullptr : vectorField(f);
@@ -780,29 +923,7 @@ void Probes::write() {
             os << std::endl;
             continue;
         }
-        if (!headerWritten_[f]) {
-            // Locations at writePrecision as OpenFOAM, but with no more digits
-            // than single precision holds (0.52 would print as 0.51999998).
-            const int Pl = std::is_same_v<scalar, double> ? P : std::min(P, std::numeric_limits<scalar>::digits10);
-            for (std::size_t k = 0; k < n; ++k) {
-                os << "# Probe " << k << " (" << fmtG(points_[k].x, Pl) << " " << fmtG(points_[k].y, Pl) << " "
-                   << fmtG(points_[k].z, Pl) << ")";
-                if (!found_[k]) os << "  # Not Found";
-                os << "\n";
-            }
-            if (esiLeft) {
-                // v2412: one left-aligned "# Time" line, columns width P+7.
-                os << padRight("# Time", w);
-                for (std::size_t k = 0; k < n; ++k)
-                    if (includeOutOfBounds_ || found_[k]) os << " " << padRight(std::to_string(k), w);
-                os << "\n";
-            } else {
-                os << "#" << padLeft("Probe", w - 1);
-                for (std::size_t k = 0; k < n; ++k) os << " " << padLeft(std::to_string(k), w);
-                os << "\n#" << padLeft("Time", w - 1) << "\n";
-            }
-            headerWritten_[f] = true;
-        }
+        writeEsiHeader(f, os);
         if (mode == 2) continue;
         if (esiLeft) {
             // probes::writeValues (v2412): setw(P+7) left-aligned, each value
@@ -1102,18 +1223,13 @@ int ThermoCoupleProbes::rowMode(const std::string& field, std::vector<scalar>& v
     return 1;
 }
 
-std::vector<io::FieldData> ThermoCoupleProbes::writeData() const {
-    // The bead temperatures for a restart, where OpenFOAM keeps them.
-    const std::string dir = host_.caseRef().dataDir() + "/" + host_.timeName() + "/uniform/functionObjects";
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    std::ofstream os(dir + "/functionObjectProperties");
-    os << "FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       dictionary;\n    location    \""
-       << host_.timeName() << "/uniform/functionObjects\";\n    object      functionObjectProperties;\n}\n\n"
-       << name_ << "\n{\n    thermoCoupleProbes\n    {\n        Tc              " << Tc_.size() << " (";
-    for (double v : Tc_) os << " " << host_.num(v);  // writePrecision, as OpenFOAM
-    os << " );\n    }\n}\n";
-    return {};
+// The bead temperatures for a restart, where OpenFOAM keeps them (its
+// state dictionary, set at each write; values at writePrecision).
+std::string ThermoCoupleProbes::stateEntry() const {
+    std::string s =
+        name_ + "\n{\n    thermoCoupleProbes\n    {\n        Tc              " + std::to_string(Tc_.size()) + " (";
+    for (double v : Tc_) s += " " + host_.num(v);
+    return s + " );\n    }\n}\n";
 }
 
 // ============================================================== surfaceFieldValue
@@ -1122,7 +1238,7 @@ namespace {
 
 // The flux (where the host has one) or another registered surface field.
 const fv::surfaceScalarField* namedSurfaceField(const Host& host, const std::string& field) {
-    if (host.hasU() && field == host.phi().name()) return &host.phi();
+    if (host.hasPhi() && field == host.phi().name()) return &host.phi();
     return host.context().registry().surfaceScalar(field);
 }
 
@@ -1146,7 +1262,9 @@ const std::vector<std::string>& surfaceOperations() {
                                                  "areaNormalAverage",
                                                  "areaNormalIntegrate",
                                                  "uniformity",
-                                                 "weightedUniformity"};
+                                                 "weightedUniformity",
+                                                 "sumDirection",
+                                                 "sumDirectionBalance"};
     return ops;
 }
 }  // namespace
@@ -1197,7 +1315,7 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
     }
     std::vector<std::string> ops = surfaceOperations();
     // OpenFOAM 13: the sum with the faceZone orientation (flipMap) signs.
-    if (io::foundationDialect()) ops.push_back("orientedSum");
+    if (io::foundationDialect()) ops.insert(ops.end(), {"orientedSum", "UI"});
     if (std::find(ops.begin(), ops.end(), operation_) == ops.end()) {
         std::string list;
         for (const auto& o : ops) list += (list.empty() ? "" : ", ") + o;
@@ -1243,12 +1361,14 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
                   (patches_.size() > 1 ? regionName : host.context().patches()[static_cast<std::size_t>(patch_)].name);
         of13_ = !foundationRegion.empty();
         if (of13_) {
-            static const std::vector<std::string> ops13 = {"sum",         "sumMag",        "orientedSum", "average",
-                                                           "areaAverage", "areaIntegrate", "min",         "max"};
+            static const std::vector<std::string> ops13 = {
+                "sum", "sumMag", "orientedSum", "average",           "areaAverage",
+                "areaIntegrate", "min", "max",  "CoV",     "UI", "areaNormalAverage", "areaNormalIntegrate"};
             if (std::find(ops13.begin(), ops13.end(), operation_) == ops13.end())
                 io::refuse("surfaceFieldValue", "OpenFOAM 13 operation " + operation_ +
-                                                    " (sum, sumMag, orientedSum, average, areaAverage, "
-                                                    "areaIntegrate, min and max are supported)");
+                                                    " (sum, sumMag, orientedSum, average, areaAverage, areaIntegrate, "
+                                                    "min, max, CoV, UI, areaNormalAverage and "
+                                                    "areaNormalIntegrate are supported)");
             // (weightField/weightFields: the product, applied below)
             if (dict.found("scaleFactor")) io::refuse("surfaceFieldValue", "OpenFOAM 13 scaleFactor");
         }
@@ -1669,6 +1789,7 @@ void SurfaceFieldValue::write() {
         }
         const bool normal = operation_ == "areaNormalAverage" || operation_ == "areaNormalIntegrate";
         const bool uniformity = operation_ == "uniformity" || operation_ == "weightedUniformity";
+        const bool direction = operation_ == "sumDirection" || operation_ == "sumDirectionBalance";
         if (normal && nc != 3) {
             io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/fields/" + field,
                                   operation_ + " needs a vector field");
@@ -1707,6 +1828,34 @@ void SurfaceFieldValue::write() {
             o.v[0] = std::min(std::max(ui, 0.0), 1.0);
             outs.push_back(o);  // independent of scaleFactor
             continue;
+        } else if (direction) {
+            // v1912/v2412: vectors sum(pos0(n . x) n (n . x)) with n the unit
+            // direction (sumDirectionBalance the same); scalars
+            // sum(pos0(x (Sf . n)) |x|), the balance minus the negative ones.
+            const std::vector<double> dv = dict_.get<std::vector<double>>("direction");
+            if (dv.size() != 3) throw std::runtime_error(dict_.path() + "/direction: a vector expected");
+            double n[3] = {dv[0], dv[1], dv[2]};
+            if (nc == 3) {
+                const double mn = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                if (mn > 0)
+                    for (double& c : n) c /= mn;
+            }
+            double acc[3] = {0, 0, 0};
+            for (std::size_t f = 0; f < nf; ++f) {
+                if (nc == 3) {
+                    const double nv = n[0] * at(f, 0) + n[1] * at(f, 1) + n[2] * at(f, 2);
+                    if (nv >= 0)
+                        for (int c = 0; c < 3; ++c) acc[c] += n[c] * nv;
+                } else {
+                    const double sn = Sf_[3 * f] * n[0] + Sf_[3 * f + 1] * n[1] + Sf_[3 * f + 2] * n[2];
+                    const double xv = at(f, 0) * sn;
+                    if (xv >= 0)
+                        acc[0] += std::abs(at(f, 0));
+                    else if (operation_ == "sumDirectionBalance")
+                        acc[0] -= std::abs(at(f, 0));
+                }
+            }
+            for (int c = 0; c < nc; ++c) o.v[c] = parallel::sum(static_cast<scalar>(acc[c]));
         } else if (normal) {
             double num = 0, den = 0;
             for (std::size_t f = 0; f < nf; ++f) {
@@ -1744,7 +1893,7 @@ void SurfaceFieldValue::write() {
                     } else if (operation_ == "average") {
                         num += xf;
                         den += w13f;
-                    } else if (operation_ == "areaAverage" || operation_ == "CoV") {
+                    } else if (operation_ == "areaAverage" || operation_ == "CoV" || operation_ == "UI") {
                         num += A * xf;
                         den += w13f * A;
                     } else if (operation_ == "areaIntegrate") {
@@ -1765,12 +1914,21 @@ void SurfaceFieldValue::write() {
                 den = parallel::sum(static_cast<scalar>(den));
                 double r = den != 0 ? num / den : num;
                 if (weighted13 && (operation_ == "average" || operation_ == "areaAverage")) r = num / stabilise(den);
+                if (operation_ == "UI") {
+                    // OpenFOAM 13: 1 - 0.5 sum(A |x - mean|)/sum(A) / mean.
+                    const double mean = r;
+                    double s1 = 0;
+                    for (std::size_t f = 0; f < nf; ++f) s1 += magSf_[f] * std::abs(at(f, c) - mean);
+                    s1 = parallel::sum(static_cast<scalar>(s1));
+                    r = 1 - 0.5 * foundationProtectedDivide(s1 / den, mean);
+                }
                 if (operation_ == "CoV") {
                     const double mean = r;
                     double s2 = 0;
                     for (std::size_t f = 0; f < nf; ++f) s2 += magSf_[f] * (at(f, c) - mean) * (at(f, c) - mean);
                     s2 = parallel::sum(static_cast<scalar>(s2));
-                    r = std::sqrt(s2 / den) / (mean + 1e-150);  // OpenFOAM: / (mean + ROOTVSMALL)
+                    r = io::foundationDialect() ? foundationProtectedDivide(std::sqrt(s2 / den), mean)
+                                                : std::sqrt(s2 / den) / (mean + 1e-150);  // OpenFOAM: / (mean + ROOTVSMALL)
                 }
                 o.v[c] = r;
             }
@@ -1921,10 +2079,28 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
     const bool meanDefault = dict.getOrDefault<bool>("mean", true);
     const bool prime2MeanDefault = dict.getOrDefault<bool>("prime2Mean", false);
     const std::string baseDefault = dict.getOrDefault<std::string>("base", "time");
-    if (dict.getOrDefault<bool>("restartOnOutput", false))
-        io::notices().ignored(dict, "restartOnOutput", "averages are not reset at write times");
-    if (dict.getOrDefault<bool>("periodicRestart", false))
-        io::notices().ignored(dict, "periodicRestart", "averages are not reset periodically");
+    const bool restartFlag =
+        dict.getOrDefault<bool>("restartOnRestart", false) || dict.getOrDefault<bool>("restartOnOutput", false);
+    // Off is what VelaCFD does.
+    // restartOnOutput: the averages start again after each write;
+    // periodicRestart: every restartPeriod; restartTime (v1912/v2412): once.
+    restartOnOutput_ = dict.getOrDefault<bool>("restartOnOutput", false);
+    periodicRestart_ = dict.getOrDefault<bool>("periodicRestart", false);
+    if (periodicRestart_) {
+        restartPeriod_ = host.userTimeToTime(dict.get<double>("restartPeriod"));
+        if (restartPeriod_ > 0) {
+            // v1912/v2412: the next period end after the start time.
+            while (host.startTime() > restartPeriod_ * static_cast<double>(periodIndex_)) ++periodIndex_;
+        } else {
+            periodicRestart_ = false;
+        }
+    }
+    if (!io::foundationDialect()) {
+        if (double t = 0; dict.readIfPresent("restartTime", t)) {
+            restartTime_ = host.userTimeToTime(t);
+            if (host.startTime() > restartTime_) restartTime_ = 1e300;  // already past
+        }
+    }
     // subRegion: the fields sampled on a stored surface (a surfaces function
     // object with store true), averaged per face and written to
     // <time>/functionObjectObjects/<surface>/<field>Mean (OpenFOAM v1912).
@@ -1943,7 +2119,10 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
         it.field = e->keyword();
         it.mean = d.getOrDefault<bool>("mean", meanDefault);
         it.prime2Mean = d.getOrDefault<bool>("prime2Mean", prime2MeanDefault);
-        const std::string base = d.getOrDefault<std::string>("base", baseDefault);
+        // (OpenFOAM 13/14 read base, window and windowName for the whole
+        // object only; a field's own entries are not read.)
+        const bool foundation = io::foundationDialect();
+        const std::string base = foundation ? baseDefault : d.getOrDefault<std::string>("base", baseDefault);
         if (base != "time" && base != "iteration")
             throw std::runtime_error(d.path() + ": base " + base + " (time or iteration)");
         it.timeBase = base == "time";
@@ -1951,7 +2130,30 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
         if (it.prime2Mean) it.mean = true;
         it.meanName = it.field + "Mean";
         it.prime2MeanName = it.field + "Prime2Mean";
-        if (d.found("window")) {
+        if (foundation) {
+            // OpenFOAM 13/14 keep the phase group last: alpha.waterMean is
+            // alphaMean.water.
+            const std::size_t dot = it.field.find('.');
+            if (dot != std::string::npos) {
+                const std::string member = it.field.substr(0, dot), group = it.field.substr(dot);
+                it.meanName = member + "Mean" + group;
+                it.prime2MeanName = member + "Prime2Mean" + group;
+            }
+        }
+        if (foundation) {
+            // OpenFOAM 13/14: the approximate window (beta dt/window once
+            // the averaging time exceeds it), names <field>Mean_<windowName>.
+            const double w = dict.getOrDefault<double>("window", -1.0);
+            if (w > 0) {
+                it.window = w;
+                it.windowType = Item::Window::approximate;
+                const std::string wn = dict.getOrDefault<std::string>("windowName", "");
+                if (!wn.empty()) {
+                    it.meanName += "_" + wn;
+                    it.prime2MeanName += "_" + wn;
+                }
+            }
+        } else if (d.found("window")) {
             const std::string where = "functions/" + name_ + "/fields/" + it.field;
             if (!v2412)
                 io::refuse("fieldAverageWindow",
@@ -2031,21 +2233,39 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
     }
     if (log_) {
         host.log() << "fieldAverage " << name_ << ":\n";
-        bool first = true;
-        for (const auto& it : items_) {
-            if (it.restarted) continue;
-            if (first) host.log() << "    Starting averaging for fields:\n";
-            first = false;
-            host.log() << "        " << it.field << ": starting averaging at time " << host.startTimeName() << "\n";
+        if (io::foundationDialect()) {
+            // OpenFOAM 13: the fields started, then those restarted.
+            bool first = true;
+            for (const auto& it : items_) {
+                if (it.restarted) continue;
+                if (first) host.log() << "    Starting averaging for fields:\n";
+                first = false;
+                host.log() << "        " << it.field << "\n";
+            }
+            first = true;
+            for (const auto& it : items_) {
+                if (!it.restarted) continue;
+                if (first) host.log() << "    Restarting averaging for fields:\n";
+                first = false;
+                host.log() << "        " << it.field << " iters = " << it.count << " time = " << it.totalTime << "\n";
+            }
+        } else if (restartFlag) {
+            // v1912/v2412 readAveragingProperties: one line with
+            // restartOnRestart or restartOnOutput, else each field.
+            host.log() << "    Starting averaging at time " << host.startTimeName() << "\n";
+        } else {
+            host.log() << "    Restarting averaging for fields:\n";
+            for (const auto& it : items_) {
+                if (it.restarted)
+                    host.log() << "        " << it.field << ": iters = " << it.count
+                               << " time = " << host.num(it.totalTime) << "\n";
+                else
+                    host.log() << "        " << it.field << ": starting averaging at time " << host.startTimeName()
+                               << "\n";
+            }
         }
-        first = true;
-        for (const auto& it : items_) {
-            if (!it.restarted) continue;
-            if (first) host.log() << "    Restarting averaging for fields:\n";
-            first = false;
-            host.log() << "        " << it.field << ": iters = " << it.count << " time = " << it.totalTime << "\n";
-        }
-        host.log() << "\n";
+        // (v1912/v2412: a blank line after the fieldAverage lines)
+        if (!io::foundationDialect()) host.log() << "\n";
     }
 }
 
@@ -2228,6 +2448,8 @@ void FieldAverage::writeSurface() const {
             }
             if (nc == 3) out += ')';
             out += ";\n";
+        } else if (n == 0) {
+            out += "nonuniform 0();\n";  // (a processor without faces of the surface)
         } else {
             out += std::string("nonuniform List<") + (nc == 3 ? "vector" : "scalar") + "> ";
             if (!opts.binary) out += "\n";
@@ -2240,6 +2462,31 @@ void FieldAverage::writeSurface() const {
 }
 
 void FieldAverage::execute() {
+    {
+        const double t = host_.time(), dt = host_.deltaT();
+        bool doRestart = false;
+        if (periodicRestart_) {
+            if (io::foundationDialect()) {
+                // OpenFOAM 13/14: the period changes between the mid times
+                // of the previous and the current step.
+                const double prevMid = t - dt - 0.5 * host_.deltaT0(), mid = t - 0.5 * dt;
+                doRestart = std::floor(prevMid / restartPeriod_) != std::floor(mid / restartPeriod_);
+            } else {
+                // v1912: past the period end; v2412: by half a step.
+                const double end = restartPeriod_ * static_cast<double>(periodIndex_) +
+                                   (io::v2412Dialect() ? 0.5 * dt : 0.0);
+                if (t > end) {
+                    doRestart = true;
+                    ++periodIndex_;
+                }
+            }
+        }
+        if (t >= restartTime_) {
+            doRestart = true;
+            restartTime_ = 1e300;
+        }
+        if (doRestart) restartAverages();
+    }
     if (!subRegion_.empty()) {
         executeSurface();
         return;
@@ -2251,6 +2498,21 @@ void FieldAverage::execute() {
                                   "fieldAverage: field " + it.field + " not found");
             it.missing = true;
         }
+    }
+    if (log_) {
+        // calcAverages: initialize() at the first one (the mean fields, then
+        // the prime2Mean ones), then the line of every averaging step.
+        if (!initLogged_) {
+            host_.log() << "fieldAverage " << name_ << ":\n";
+            for (const auto& it : items_)
+                if (it.resolved) host_.log() << "    Reading/initialising field " << it.meanName << "\n";
+            for (const auto& it : items_)
+                if (it.resolved && it.prime2Mean)
+                    host_.log() << "    Reading/initialising field " << it.prime2MeanName << "\n";
+            host_.log() << "\n";
+            initLogged_ = true;
+        }
+        host_.log() << "fieldAverage " << name_ << " write:\n    Calculating averages\n\n";
     }
     const double dt = host_.deltaT();
     for (auto& it : items_) {
@@ -2280,9 +2542,9 @@ void FieldAverage::execute() {
             if (it.sMean) publish(*it.sMean, &d);
             if (it.sPrime2) publish(*it.sPrime2, &d2);
             if (it.vPrime2Diag) {
-                host_.functionObjectDeviceSymmTensors[it.field + "Prime2Mean"] = {it.vPrime2Diag.get(),
+                host_.functionObjectDeviceSymmTensors[it.prime2MeanName] = {it.vPrime2Diag.get(),
                                                                                   it.vPrime2Off.get()};
-                host_.functionObjectDimensions[it.field + "Prime2Mean"] = d2;
+                host_.functionObjectDimensions[it.prime2MeanName] = d2;
             }
             // ... and of the solver (fvOptions: URef UMean of
             // acousticDampingSource).
@@ -2364,7 +2626,7 @@ void FieldAverage::unregister(const Item& it) const {
     if (it.vMean) reg.remove(it.vMean->name());
     if (it.sMean) reg.remove(it.sMean->name());
     if (it.sPrime2) reg.remove(it.sPrime2->name());
-    if (it.vPrime2Diag) host_.functionObjectDeviceSymmTensors.erase(it.field + "Prime2Mean");
+    if (it.vPrime2Diag) host_.functionObjectDeviceSymmTensors.erase(it.prime2MeanName);
 }
 
 FieldAverage::~FieldAverage() {
@@ -2441,20 +2703,21 @@ void FieldAverage::setMappedFields(const std::vector<io::FieldData>& fields) {
             reg.add(*it.sPrime2);
         }
         if (it.vPrime2Diag) {
-            host_.functionObjectDeviceSymmTensors[it.field + "Prime2Mean"] = {it.vPrime2Diag.get(),
+            host_.functionObjectDeviceSymmTensors[it.prime2MeanName] = {it.vPrime2Diag.get(),
                                                                               it.vPrime2Off.get()};
-            host_.functionObjectDimensions[it.field + "Prime2Mean"] = d2;
+            host_.functionObjectDimensions[it.prime2MeanName] = d2;
         }
     }
 }
 
 void FieldAverage::write() {
-    if (log_) host_.log() << "fieldAverage " << name_ << " write:\n    Calculating averages\n\n";
     if (!subRegion_.empty()) {
+        if (log_) host_.log() << "fieldAverage " << name_ << " write:\n    Calculating averages\n\n";
         if (log_) host_.log() << "    Writing average fields\n\n";
         writeSurface();
         return;
     }
+    if (log_) host_.log() << "    Writing average fields\n\n";
     for (auto& it : items_) {
         if (!it.resolved) continue;
         // Dimensions of the field, and squared for the variances.
@@ -2507,6 +2770,23 @@ void FieldAverage::write() {
             dir + "/" + name_ + "Properties",
             io::fileHeader("dictionary", tn + "/uniform", name_ + "Properties", opts) + body + io::fileFooter(), false);
     }
+    if (restartOnOutput_) restartAverages();
+}
+
+void FieldAverage::restartAverages() {
+    if (log_) {
+        host_.log() << "    Restarting averaging at time " << (io::foundationDialect() ? host_.timeName() : host_.num(host_.timeToUserTime(host_.time())))
+                    << (io::foundationDialect() ? "\n" : "\n\n");
+    }
+    for (auto& it : items_) {
+        // The next step's weight is then 1: the means become the field and
+        // the variances zero.
+        it.count = 0;
+        it.totalTime = 0;
+        it.windowTimes.clear();
+        it.windowS.clear();
+        it.windowV.clear();
+    }
 }
 
 // ============================================================== vorticity, Q
@@ -2525,7 +2805,9 @@ VelocityGradientField::VelocityGradientField(Host& host, std::string name, const
 
 void VelocityGradientField::execute() {
     const fv::volVectorField& U = host_.U();
-    const auto G = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
+    // Q is fvc::grad(U); vorticity is fvc::curl(U), whose gradient takes the
+    // "curl(U)" scheme (in every OpenFOAM version).
+    const auto G = fv::fvc::grad(U, host_.schemes().grad((Q_ ? "grad(" : "curl(") + U.name() + ")"));
     if (Q_) {
         if (!q_) {
             q_ = std::make_unique<fv::volScalarField>(host_.context(), resultName_, scalar(0), "calculated");
@@ -2533,6 +2815,7 @@ void VelocityGradientField::execute() {
         }
         curlOrQ(G.internal().size(), G.internal().data(), nullptr, q_->internal().data());
         curlOrQ(G.boundary().size(), G.boundary().data(), nullptr, q_->boundary().data());
+        correctLocalCoupled(*q_);
     } else {
         if (!curl_) {
             curl_ = std::make_unique<fv::volVectorField>(host_.context(), resultName_, Vec3{}, "calculated");
@@ -2540,6 +2823,7 @@ void VelocityGradientField::execute() {
         }
         curlOrQ(G.internal().size(), G.internal().data(), curl_->internal().data(), nullptr);
         curlOrQ(G.boundary().size(), G.boundary().data(), curl_->boundary().data(), nullptr);
+        correctLocalCoupled(*curl_);
     }
 }
 
@@ -2724,12 +3008,17 @@ void ExprField::perform() {
     const fv::FvContext& ctx = host_.context();
     const PolyMesh& pm = host_.polyMesh();
     const MeshGeometry& g = ctx.mesh().hostGeometry();
+    // FvMesh numbering (hostGeometry, boundary data): the PolyMesh patch
+    // starts do not count the coupled faces moved after the internal faces.
+    std::vector<label> starts;
+    for (const Patch& p : ctx.patches()) starts.push_back(p.start);
     if (faceCentres_.empty()) {
-        for (const Patch& p : pm.patches) {
+        for (std::size_t pi = 0; pi < pm.patches.size(); ++pi) {
+            const Patch& p = pm.patches[pi];
             std::vector<double> c;
             if (p.type != "empty")
                 for (label i = 0; i < p.size; ++i) {
-                    const Vec3 x = g.faceCentres[static_cast<std::size_t>(p.start + i)];
+                    const Vec3 x = g.faceCentres[static_cast<std::size_t>(starts[pi] + i)];
                     c.insert(c.end(), {static_cast<double>(x.x), static_cast<double>(x.y), static_cast<double>(x.z)});
                 }
             faceCentres_.push_back(std::move(c));
@@ -2751,9 +3040,10 @@ void ExprField::perform() {
             }
         };
         flat(f->internal().data(), ctx.nCells(), out.cells);
-        for (const Patch& p : pm.patches) {
+        for (std::size_t pi = 0; pi < pm.patches.size(); ++pi) {
+            const Patch& p = pm.patches[pi];
             std::vector<double> pv;
-            if (p.type != "empty") flat(f->boundary().data() + (p.start - nIn), p.size, pv);
+            if (p.type != "empty") flat(f->boundary().data() + (starts[pi] - nIn), p.size, pv);
             out.patches.push_back(std::move(pv));
         }
         out.known.assign(out.patches.size(), 1);
@@ -2763,6 +3053,7 @@ void ExprField::perform() {
     ec.geom = &g;
     ec.time = host_.time();
     ec.faceCentres = &faceCentres_;
+    ec.geomPatchStarts = &starts;
     ec.tool = "exprField";
     ec.field = [&](const std::string& n, int patch, ex::VolValue& out) {
         if (patch >= 0) return false;
@@ -2900,7 +3191,8 @@ void ReadFields::load(const std::string& t) {
     const io::Case& c = host_.caseRef();
     fv::FieldRegistry& reg = host_.context().registry();
     for (const std::string& f : fields_) {
-        if (reg.scalarField(f) || reg.vectorField(f) || !c.hasField(f, t)) continue;
+        // (A field the run already holds, such as the solver's phi, stays as it is.)
+        if (reg.scalarField(f) || reg.vectorField(f) || reg.surfaceScalar(f) || !c.hasField(f, t)) continue;
         io::FieldData data = c.readField(f, t);
         data.name = f;  // registered by file name, as OpenFOAM
         if (data.className == "volScalarField") {
@@ -2960,6 +3252,34 @@ void pressureKernel(label n, const scalar* p, const Vec3* U, const scalar* rho, 
         });
 }
 
+// ESI pressure with hydrostaticMode, in OpenFOAM's order: pRef, +- rhoS
+// (g & C - ghRef), + the static or total part, then the coefficient.
+// rho: the density field (null: rhoInf); pScale: rhoInf for a kinematic p.
+struct HydroPressure {
+    scalar pRef, ghRef, rhoInf, pScale, pInf, pDyn;
+    Vec3 g;
+    int sign;
+    bool total;
+    bool coeff;
+};
+void hydroPressureKernel(label n, const HydroPressure h, const Vec3* C, const scalar* p, const Vec3* U,
+                         const scalar* rho, scalar* out) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar rs = rho ? rho[i] : h.rhoInf;
+            scalar r = h.pRef;
+            const scalar gh = rs * (dot(h.g, C[i]) - h.ghRef);
+            r = h.sign > 0 ? r + gh : r - gh;
+            const scalar tp = h.pScale * p[i];
+            r += h.total ? tp + rs * (scalar(0.5) * magSqr(U[i])) : tp;
+            if (h.coeff) {
+                r -= h.pInf;
+                r /= h.pDyn;
+            }
+            out[i] = r;
+        });
+}
+
 void isentropicKernel(label n, thermo::ThermoProperties props, const scalar* p, const Vec3* U, const scalar* rho,
                       const scalar* T, scalar pRef, scalar* out) {
     parallel_for(
@@ -2992,7 +3312,16 @@ DerivedField::DerivedField(Host& host, std::string name, const io::Dictionary& d
         if (dict.found("field")) UName_ = dict.get<std::string>("field");
     } else {
         pName_ = dict.getOrDefault<std::string>("p", "p");
-        const std::string mode = dict.getOrDefault<std::string>("mode", "static");
+        // ESI: without a mode, the 1812 switches calcTotal and calcCoeff.
+        std::string mode = "static";
+        if (const io::Entry* e = dict.findEntry("mode")) {
+            mode = dict.get<std::string>("mode");
+            (void)e;
+        } else if (!io::foundationDialect()) {
+            const bool tot = dict.getOrDefault<bool>("calcTotal", false);
+            const bool cof = dict.getOrDefault<bool>("calcCoeff", false);
+            mode = std::string(tot ? "total" : "static") + (cof ? "Coeff" : "");
+        }
         static const char* modes[] = {"static", "total", "isentropic", "staticCoeff", "totalCoeff"};
         if (std::find(std::begin(modes), std::end(modes), mode) == std::end(modes)) {
             throw std::runtime_error(dict.path() + ": mode " + mode +
@@ -3025,14 +3354,52 @@ DerivedField::DerivedField(Host& host, std::string name, const io::Dictionary& d
             pInf_ = dict.get<double>("pInf");
             UInf_ = dict.get<Vec3>("UInf");
         }
+        // ESI (v1912, v2412): hydrostaticMode add/subtract adds or removes
+        // rho (g & C - ghRef), ghRef = (g & |g_i|/|g|) hRef; g and hRef from
+        // the dictionary or constant/g and constant/hRef. The result name
+        // gets +rgh or -rgh before _coeff.
+        if (!io::foundationDialect()) {
+            const std::string hm = dict.getOrDefault<std::string>("hydrostaticMode", "none");
+            if (hm != "none" && hm != "add" && hm != "subtract")
+                throw std::runtime_error(dict.path() + ": hydrostaticMode " + hm + " (none, add or subtract)");
+            hydro_ = hm == "add" ? 1 : hm == "subtract" ? -1 : 0;
+            if (hydro_ != 0 && isentropic_)
+                io::refuse("pressure", dict.path() + ": mode isentropic with hydrostaticMode " + hm);
+            if (hydro_ != 0) {
+                namespace fs = std::filesystem;
+                io::ParseOptions po;
+                po.caseDir = host.caseRef().dir();
+                auto uniform = [&](const char* key, const char* file) -> const io::Dictionary {
+                    const fs::path f = fs::path(host.caseRef().constantDir()) / file;
+                    if (!fs::exists(f))
+                        throw std::runtime_error(dict.path() + ": hydrostaticMode " + hm + " needs " + key +
+                                                 " in the dictionary or constant/" + file);
+                    return io::readDictionary(f.string(), po);
+                };
+                if (dict.found("g"))
+                    hydroG_ = dict.get<Vec3>("g");
+                else
+                    hydroG_ = uniform("g", "g").get<Vec3>("value");
+                double hRef = 0;
+                if (dict.found("hRef"))
+                    hRef = dict.get<double>("hRef");
+                else
+                    hRef = uniform("hRef", "hRef").get<double>("value");
+                const double mg = std::sqrt(double(dot(hydroG_, hydroG_)));
+                if (mg <= 0) throw std::runtime_error(dict.path() + ": hydrostaticMode with g = 0");
+                // g & (cmptMag(g)/mag(g)), then times hRef (OpenFOAM's order)
+                hydroGhRef_ = (double(hydroG_.x) * (std::abs(double(hydroG_.x)) / mg) +
+                               double(hydroG_.y) * (std::abs(double(hydroG_.y)) / mg) +
+                               double(hydroG_.z) * (std::abs(double(hydroG_.z)) / mg)) *
+                              hRef;
+            }
+        }
         const std::string def = std::string(isentropic_ ? "isentropic("
                                             : total_    ? "total("
                                                         : "static(") +
-                                pName_ + ")" + (coeff_ ? "_coeff" : "");
+                                pName_ + ")" + (hydro_ > 0 ? "+rgh" : hydro_ < 0 ? "-rgh" : "") +
+                                (coeff_ ? "_coeff" : "");
         resultName_ = dict.getOrDefault<std::string>("result", def);
-        io::notices().ignored(dict, "hydroStaticMode", "pressure: no hydrostatic contribution (incompressible)");
-        io::notices().ignored(dict, "calcTotal", "pressure: use mode total");
-        io::notices().ignored(dict, "calcCoeff", "pressure: use mode staticCoeff/totalCoeff");
     }
     // The static modes never read U (v1912 looks it up only for total and
     // isentropic pressure), so any name passes there.
@@ -3057,16 +3424,39 @@ void DerivedField::execute() {
     }
     const fv::volVectorField& U = host_.U();
     if (kind_ == Kind::enstrophy) {
-        const auto G = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
+        // 0.5 magSqr(fvc::curl(U)): the "curl(U)" gradient scheme.
+        const auto G = fv::fvc::grad(U, host_.schemes().grad("curl(" + U.name() + ")"));
         fv::volVectorField c(host_.context(), "curl", Vec3{}, "calculated");
         curlOrQ(G.internal().size(), G.internal().data(), c.internal().data(), nullptr);
         curlOrQ(G.boundary().size(), G.boundary().data(), c.boundary().data(), nullptr);
         halfMagSqr(c.internal().size(), c.internal().data(), out.internal().data());
         halfMagSqr(c.boundary().size(), c.boundary().data(), out.boundary().data());
+        correctLocalCoupled(out);
         return;
     }
     const fv::volScalarField* p = host_.findScalarField(pName_);
     if (!p) throw std::runtime_error("function object " + name_ + ": pressure field " + pName_ + " not found");
+    if (hydro_ != 0) {
+        const bool comp = host_.compressible();
+        const fv::volScalarField* rhoF = comp && rhoField_ ? host_.findScalarField("rho") : nullptr;
+        if (comp && rhoField_ && !rhoF) throw std::runtime_error("function object " + name_ + ": no field rho");
+        HydroPressure h{static_cast<scalar>(pRef_),
+                        static_cast<scalar>(hydroGhRef_),
+                        static_cast<scalar>(rhoInf_),
+                        comp ? scalar(1) : static_cast<scalar>(rhoInf_),
+                        static_cast<scalar>(pInf_),
+                        static_cast<scalar>(0.5 * rhoInf_ * static_cast<double>(magSqr(UInf_)) + 1e-15),
+                        hydroG_,
+                        hydro_,
+                        total_,
+                        coeff_};
+        const fv::FvView v = host_.context().view();
+        hydroPressureKernel(out.internal().size(), h, v.m.C, p->internal().data(), U.internal().data(),
+                            rhoF ? rhoF->internal().data() : nullptr, out.internal().data());
+        hydroPressureKernel(out.boundary().size(), h, v.m.Cf + v.m.nInternalFaces, p->boundary().data(),
+                            U.boundary().data(), rhoF ? rhoF->boundary().data() : nullptr, out.boundary().data());
+        return;
+    }
     if (isentropic_) {
         // p (1 + (gamma-1)/2 Ma^2)^(gamma/(gamma-1)) + pRef, Ma = |U| / sqrt(gamma p / rho)
         // with the thermodynamic density (OpenFOAM v1912).
@@ -3176,8 +3566,10 @@ void WriteObjects::write() {
                 dims.exponents[3] = -1;
             }
             // Under the requested name: a phase's thermo field can be found
-            // by its OpenFOAM name (h.liquid) while it carries another.
-            io::FieldData d = solvers::toFieldData(*f, dims);
+            // by its OpenFOAM name (h.liquid) while it carries another. A
+            // field read at the start keeps that file's conditions.
+            const bool read = host_.caseRef().hasField(o, host_.startTimeName());
+            io::FieldData d = read ? solvers::toFieldData(*f, readStartField(o)) : solvers::toFieldData(*f, dims);
             d.name = o;
             writeField(d);
         } else if (const std::array<double, 7>* sd = host_.context().registry().modelSource(o);
@@ -3196,6 +3588,16 @@ void WriteObjects::write() {
                 d.internalUniform = v[c].x == v[0].x && v[c].y == v[0].y && v[c].z == v[0].z;
             for (std::size_t c = 0; c < (d.internalUniform ? std::min<std::size_t>(n, 1) : n); ++c)
                 d.internal.insert(d.internal.end(), {double(v[c].x), double(v[c].y), double(v[c].z)});
+            writeField(d);
+        } else if (const fv::volVectorField* vf = o == "U" && host_.hasU()
+                                                       ? &host_.U()
+                                                       : host_.context().registry().vectorField(o)) {
+            // A vector field (U between write times, ...), under its name,
+            // with the conditions of its start-time file when there is one.
+            const bool read = host_.caseRef().hasField(o, host_.startTimeName());
+            io::FieldData d = read ? solvers::toFieldData(*vf, readStartField(o))
+                                   : solvers::toFieldData(*vf, dimensionsOf(o));
+            d.name = o;
             writeField(d);
         } else {
             io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/objects/" + o,

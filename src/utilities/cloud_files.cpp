@@ -11,6 +11,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "vela/io/case.hpp"
 #include "vela/io/parser.hpp"
 
 namespace vela::utilities::cloud {
@@ -274,9 +275,21 @@ std::size_t elements(const ListFile& f) {
     return f.nScalar ? f.s.size() / f.nScalar : f.nLabel ? f.l.size() / f.nLabel : 0;
 }
 
-void writeElements(std::string& out, const ListFile& f, std::size_t first, std::size_t n, bool binary,
-                   bool cloudForm, int precision) {
+// (v2412 binary: an IOField ends at its ")", an empty one is its size
+// alone.)
+void writeElements(std::string& out, const ListFile& f, std::size_t first, std::size_t n, bool binary, bool cloudForm,
+                   int precision, bool esi2412 = false) {
     out += std::to_string(n);
+    if (binary && esi2412 && !cloudForm) {
+        if (n == 0) {
+            out += "\n";
+            return;
+        }
+        out += "\n(";
+        for (std::size_t e = first; e < first + n; ++e) appendRaw(out, f, e);
+        out += ")";
+        return;
+    }
     if (binary) {
         if (cloudForm) {
             out += "\n(\n";
@@ -389,6 +402,10 @@ ListFile readListText(const std::string& text, const std::string& path) {
         const std::size_t no = static_cast<std::size_t>(c.label());
         readElements(c, off, no, binary, false);
         f.offsets = off.l;
+        // An empty compact field can be its empty list alone ("0()"): the
+        // block OpenFOAM v2412 writes for a processor without particles in
+        // a collated file.
+        if (no == 0 && c.peek() == '\0') return f;
         const std::size_t nv = static_cast<std::size_t>(c.label());
         readElements(c, f, nv, binary, false);
         if (!f.offsets.empty() && static_cast<std::size_t>(f.offsets.back()) != elements(f))
@@ -412,8 +429,11 @@ std::string listText(const ListFile& f, const std::string& location, const io::W
         if (!type.empty()) cls = type + (o.binary ? "FieldCompactField" : "FieldField");
     }
     std::string s = io::fileHeader(cls, location, f.object, h);
-    s += '\n';
     const bool cloudForm = f.kind == ListFile::Kind::coordinates || f.kind == ListFile::Kind::positions;
+    // v2412's binary cloud files: no blank line before the particles, and
+    // IOFields as writeElements says.
+    const bool esi = o.binary && !io::foundationDialect() && io::esiVersion() >= 2412;
+    if (!(esi && cloudForm)) s += '\n';
     if (f.kind == ListFile::Kind::compact && !o.binary) {
         const std::size_t n = f.size();
         s += std::to_string(n) + "\n(\n";
@@ -431,8 +451,9 @@ std::string listText(const ListFile& f, const std::string& location, const io::W
         ListFile off;
         off.nLabel = 1;
         off.l = f.offsets.empty() ? std::vector<long long>{0} : f.offsets;
-        writeElements(s, off, 0, off.l.size(), o.binary, false, o.precision);
-        writeElements(s, f, 0, elements(f), o.binary, false, o.precision);
+        writeElements(s, off, 0, off.l.size(), o.binary, false, o.precision, esi);
+        if (esi) s += '\n';
+        writeElements(s, f, 0, elements(f), o.binary, false, o.precision, esi);
     } else if (f.uniformForm && !o.binary && f.kind == ListFile::Kind::plain && f.size() > 1 &&
                std::equal(f.s.begin(), f.s.end() - f.nScalar, f.s.begin() + f.nScalar) &&
                std::equal(f.l.begin(), f.l.end() - f.nLabel, f.l.begin() + f.nLabel)) {
@@ -440,7 +461,7 @@ std::string listText(const ListFile& f, const std::string& location, const io::W
         appendAscii(one, f, 0, false, o.precision);
         s += std::to_string(f.size()) + "{" + one + "}\n";
     } else {
-        writeElements(s, f, 0, elements(f), o.binary, cloudForm, o.precision);
+        writeElements(s, f, 0, elements(f), o.binary, cloudForm, o.precision, esi);
     }
     s += io::fileFooter();
     return s;

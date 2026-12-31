@@ -311,6 +311,16 @@ public:
         Array<scalar> cellV, deltaCoeffs;
     };
     mutable FilmTransferVoF filmTransfer_;
+    // OpenFOAM 14 massSource fvModels of one phase (compressibleVoF): the
+    // phase continuity, alpha and p_rgh terms of S_i/V_i, the injected
+    // he_i(p, T_s) in the energy equation and the work of U_s (the momentum
+    // and turbulence equations take them through the fvModel itself).
+    bool phaseMass_ = false;
+    void phaseMassRates(Array<scalar>& m1, Array<scalar>& m2) const;
+    void phaseMassAlphaSuSp(Array<scalar>& Su, Array<scalar>& Sp, bool add) const;
+    void phaseMassPressureSource(Array<scalar>& diag, Array<scalar>& source, bool add) const;
+    void phaseMassEnergy(Array<scalar>& rhs) const;
+    void phaseMassWork(Array<scalar>& w) const;
     void mapFilmTransferPatch() const;
     void readFilmTransfer(const std::vector<std::pair<std::string, std::string>>& models);
     struct VoFCloud;
@@ -342,6 +352,7 @@ public:
     // compressibleInterIsoFoam.
     void readIsoAlphaControls();
     fv::IsoAdvection::Controls isoControls_;
+    long long interfaceSurfaceStep_ = -1;  // time step of the interface surface's reconstruction
     bool writeIsoFields_ = false;  // v2412 writeFields
     std::unique_ptr<fv::IsoAdvection> isoAdv_;
     Array<scalar> isoStepAlpha_, isoStepAlphaB_;

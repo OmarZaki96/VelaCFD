@@ -8,7 +8,7 @@
 # largest magnitude in the reference (B); with --l2, the L2 norm of the
 # difference must be below rtol times the L2 norm of the reference (for
 # fields that are not fully converged, where the maximum is too sensitive).
-# --skip N leaves out the N cells with the largest difference from the
+# --abs A passes any difference up to A. --skip N leaves out the N cells with the largest difference from the
 # maximum (cells that oscillate from iteration to iteration in both codes),
 # and prints the largest difference it left out. --zero-mean subtracts each
 # field's (cell) average first: pressures without a fixed level, solved
@@ -63,6 +63,13 @@ def main():
     zero_mean = args[0] == "--zero-mean"
     if zero_mean:
         args = args[1:]
+    # --abs A: a difference up to A always passes (a few ulps of a field
+    # compared against an offset, such as T@300, where the field barely
+    # moves from the offset).
+    atol = 0.0
+    if args[0] == "--abs":
+        atol = float(args[1])
+        args = args[2:]
     skip = 0
     if args[0] == "--skip":
         skip = int(args[1])
@@ -110,7 +117,7 @@ def main():
         ref = max((abs(x) for v in B for x in v), default=0.0) or 1.0
         diffs = sorted((max(abs(x - y) for x, y in zip(u, v)) for u, v in zip(A, B)), reverse=True)
         err = diffs[skip] if len(diffs) > skip else 0.0
-        good = err <= rtol * ref
+        good = err <= max(rtol * ref, atol)
         ok = ok and good
         left = f", {skip} cells left out (largest {diffs[0]:.3e})" if skip and diffs else ""
         print(f"  {name}: max |diff| = {err:.3e} (max |ref| = {ref:.3e}, rel {err / ref:.2e}{left})" + ("" if good else "  FAILED"))

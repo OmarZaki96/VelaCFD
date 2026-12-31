@@ -56,6 +56,12 @@ public:
         scalar w[4] = {0, 0, 0, 0};
     };
     Weights weights(const Vec3& x, label cell) const;
+    // v2412 cellPointWeight::findTetrahedron: the cell's tets (its faces in
+    // OpenFOAM's cells() order, owned faces first, each fanned from its
+    // tet base point `base[face]`) in turn; the first holding x within
+    // small, else the nearest (tetrahedron::nearestPoint), weights extended
+    // outside it.
+    Weights weightsV2412(const Vec3& x, label cell, const std::vector<label>& base) const;
 
     template <class T>
     static T interpolate(const Weights& w, const std::vector<T>& cellValues, const std::vector<T>& pointValues) {
@@ -110,7 +116,10 @@ private:
     void build(const std::vector<parallel::ProcessorPatch>* processorPatches);
     // Adds the coupled contributions to point data (v1912 order, above).
     template <class T>
-    void syncPoints(std::vector<T>& v) const;
+    // maxCopy: the copies end with the largest of them (OpenFOAM's
+    // constrain, syncUntransformedData with maxMagSqrEqOp: interpolateOne
+    // pushes no master value), else with their master's.
+    void syncPoints(std::vector<T>& v, bool maxCopy = false) const;
     template <class T>
     void sumShared(std::vector<T>& v, bool masterOnly) const;
 
@@ -120,6 +129,9 @@ private:
     // normalised weights.
     std::vector<label> pointOffsets_, pointSources_;
     std::vector<scalar> pointWeights_;
+    // OpenFOAM v2412 volPointInterpolation with separated coupled patches:
+    // per point, 1 / (interpolated one) on boundary points (empty otherwise).
+    std::vector<scalar> separatedNorm_;
     std::vector<label> cellFaceOffsets_, cellFaces_;
     bool coupledPoints_ = false;
     label nShared_ = 0;               // points shared with other processors
@@ -142,8 +154,8 @@ private:
     std::vector<std::vector<std::pair<label, label>>> cyclicPairs_;
     template <class T>
     void addCyclic(std::vector<T>& v) const;
-    // OpenFOAM v2412 cyclicAMIPointPatchField::swapAddSeparated (serial,
-    // no transform), per owner-side cyclicAMI patch: each side's point
+    // OpenFOAM v2412 cyclicAMIPointPatchField::swapAddSeparated (no
+    // transform), per owner-side cyclicAMI patch: each side's point
     // values go to its faces (mean of the face's points), through the AMI
     // weights to the other side's faces (a face under lowWeightCorrection
     // keeps its own value) and back to that side's points (inverse distance
@@ -155,6 +167,7 @@ private:
         std::vector<scalar> pointFaceWeights;
         std::vector<label> donorOffsets{0}, donorFaces;  // per face: other side's local faces (-1: own)
         std::vector<scalar> donorWeights;
+        bool gathered = false;  // decomposed: donor faces among every process's faces of the other side
     };
     std::vector<std::pair<AmiSide, AmiSide>> amiPairs_;
     void buildAmi();
@@ -177,6 +190,7 @@ private:
     std::vector<Vec3> cornerDir_;
     void makeConstraints();
     void constrain(std::vector<Vec3>& v) const;
+    void constrain(std::vector<SymmTensor>& v) const;
 };
 
 // Whether a patch type couples its faces to other cells (no patch values

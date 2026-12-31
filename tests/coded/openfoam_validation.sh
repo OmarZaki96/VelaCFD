@@ -13,8 +13,13 @@
 #             scalar outlet pressure profile; OpenFOAM gets the same values as
 #             nonuniform fixedValue lists computed from its own face centres
 #   timeVary  pimpleFoam channel: an inlet velocity that is a sine of time
-#             (db().time().value(), deltaTValue()); OpenFOAM uses
-#             uniformFixedValue with a sine Function1
+#             (db().time().value(), deltaTValue()), against OpenFOAM
+#             v2412's run of the same coded case (stored in
+#             data/codedTimeVary: OpenFOAM here cannot compile code). It is
+#             not the same as uniformFixedValue with a sine Function1:
+#             OpenFOAM keeps the code in a condition of its own, so each
+#             step's momentum equation sees the values of the step before
+#             (5e-3 apart here, in OpenFOAM too)
 #   mixed     simpleFoam channel: a codedMixed outlet velocity (refValue,
 #             refGrad, valueFraction from Cf); OpenFOAM uses mixed with the
 #             same values as nonuniform lists
@@ -215,7 +220,7 @@ EOF
 rm -f "$c/0/C" "$c/0/Cx" "$c/0/Cy" "$c/0/Cz"
 grep -q "nonuniform" "$v/0/U" && grep -q "nonuniform" "$v/0/p" || { echo "profile: initial values not set"; exit 1; }
 
-# --- timeVary: coded sine of time vs uniformFixedValue sine ------------------------------
+# --- timeVary: coded sine of time vs OpenFOAM v2412's run of it (stored) ----------------
 v="$WORK/timeVary_vela"
 channel "$v" pimpleFoam 0.02 0.002
 uField "$v/0/U" 'type codedFixedValue; value uniform (1 0 0); name inletSine;
@@ -463,10 +468,15 @@ for entry in "profile|8|0/U|s/1.5\*bump/1.5015*bump/|U p phi" \
     v="$WORK/${name}_vela"
     app=$(foamDictionary -entry application -value "$c/system/controlDict")
     rm -rf "${v}_control" && cp -r "$v" "${v}_control"
-    (cd "$c" && of $app > "log.$app" 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
+    if [ "$name" = timeVary ]; then
+        mkdir -p "$c/$t"
+        for f in $fields; do gunzip -c "$HERE/data/codedTimeVary/$f.gz" > "$c/$t/$f"; done
+    else
+        (cd "$c" && of $app > "log.$app" 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
+    fi
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail -30 "$v/log.vela"; fail=1; continue; }
     echo "== $name ($app, t = $t)"
-    python3 "$COMPARE" "$v/$t" "$c/$t" 1e-6 $fields || fail=1
+    python3 "$COMPARE" "$v/$t" "$c/$t" 1e-10 $fields || fail=1
     if [ "$name" = foFields ]; then
         # codeData persists: one execute per step (10 steps), codeEnd runs.
         grep -q "codedFields: executes 10, inlet patch 0" "$v/log.vela" &&
@@ -476,7 +486,7 @@ for entry in "profile|8|0/U|s/1.5\*bump/1.5015*bump/|U p phi" \
     sed -i "$ctlSed" "${v}_control/$ctlFile"
     if cmp -s "${v}_control/$ctlFile" "$v/$ctlFile"; then echo "  control edit did not apply: $ctlSed"; fail=1; fi
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
-    if python3 "$COMPARE" "${v}_control/$t" "$c/$t" 1e-6 $fields > "${v}_control/compare.txt"; then
+    if python3 "$COMPARE" "${v}_control/$t" "$c/$t" 1e-10 $fields > "${v}_control/compare.txt"; then
         echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change"
         cat "${v}_control/compare.txt"; fail=1
     else

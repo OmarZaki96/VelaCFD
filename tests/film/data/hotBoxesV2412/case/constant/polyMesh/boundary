@@ -1,0 +1,54 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  2412                                  |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    arch        "LSB;label=32;scalar=64";
+    class       polyBoundaryMesh;
+    location    "constant/polyMesh";
+    object      boundary;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+3
+(
+    walls
+    {
+        type            wall;
+        inGroups        1(wall);
+        nFaces          700;
+        startFace       3956;
+    }
+    region0_to_wallFilmRegion_cubeFaces
+    {
+        type            mappedWall;
+        inGroups        1(wall);
+        nFaces          96;
+        startFace       4656;
+        sampleMode      nearestPatchFace;
+        sampleRegion    wallFilmRegion;
+        samplePatch     region0_to_wallFilmRegion_cubeFaces;
+        offsetMode      uniform;
+        offset          (-3.180326373e-17 -2.153948316e-17 -1.879283766e-17);
+    }
+    region0_to_wallFilmRegion_floorFaces
+    {
+        type            mappedWall;
+        inGroups        1(wall);
+        nFaces          100;
+        startFace       4752;
+        sampleMode      nearestPatchFace;
+        sampleRegion    wallFilmRegion;
+        samplePatch     region0_to_wallFilmRegion_floorFaces;
+        offsetMode      uniform;
+        offset          (-3.781697178e-17 -4.156397448e-17 0);
+    }
+)
+
+// ************************************************************************* //

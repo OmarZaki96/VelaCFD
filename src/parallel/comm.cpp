@@ -294,6 +294,23 @@ long long sum(long long local) {
 #endif
 }
 
+void maxBytes(unsigned char* v, std::size_t n) {
+#ifdef VELA_ENABLE_MPI
+    if (state().size <= 1 || n == 0) return;
+    ++execCounters().mpiCollectives;
+    MpiTimer timer;
+    // In chunks that fit an int count; max is exact in any order.
+    constexpr std::size_t kChunk = std::size_t(1) << 30;
+    for (std::size_t off = 0; off < n; off += kChunk) {
+        const int k = static_cast<int>(std::min(kChunk, n - off));
+        MPI_Allreduce(MPI_IN_PLACE, v + off, k, MPI_UNSIGNED_CHAR, MPI_MAX, comm());
+    }
+#else
+    (void)v;
+    (void)n;
+#endif
+}
+
 bool any(bool local) { return sum(static_cast<long long>(local ? 1 : 0)) > 0; }
 
 std::vector<long long> allGather(long long local) {

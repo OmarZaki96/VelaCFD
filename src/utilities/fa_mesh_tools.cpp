@@ -37,6 +37,8 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/parallel/comm.hpp"
+#include "vela/utilities/decompose_par.hpp"
 
 namespace fs = std::filesystem;
 
@@ -94,12 +96,18 @@ bool parseCaseArgs(const std::vector<std::string>& argv, const char* tool, std::
 // default patch. Every defined patch is written (also without edges), then
 // the -empty-patch / emptyPatch placeholder, then the default patch when
 // used. Written to constant/finite-area/faMesh with v2412's log.
-// A named `area` (v2606 -allAreas / -area-region): the definition from
-// -dict, else system/finite-area/<area>/faMeshDefinition, else
-// system/finite-area/faMeshDefinition.<area>; written to
+// v2412+ makeFaMesh. A named `area` (v2606 -allAreas / -area-region): the
+// definition from -dict, else system/finite-area/<area>/faMeshDefinition,
+// else system/finite-area/faMeshDefinition.<area>; written to
 // constant/finite-area/<area>/faMesh. `header`: the time/mesh lines.
+// `parallel`: -parallel over the existing processor meshes (the serial area
+// mesh written in ASCII as faMeshReconstructor writes it, then decomposed
+// with the start time's area fields).
 int makeFaMesh2412(const std::string& caseDir, const std::string& dictArg, const std::string& emptyArg,
-                   const std::string& area = "", bool header = true) {
+                   const std::string& area = "", bool header = true, bool parallel = false) {
+    // v2606 (findMeshDefinitionDict, makeFaMesh.C): the canonical location
+    // first, other log lines.
+    const bool v2606 = io::esiVersion() >= 2606;
     const std::string polyDir = io::polyMeshDir(caseDir);
     io::MeshExtras extras;
     const PolyMesh mesh = io::readPolyMesh(polyDir, &extras, false);
@@ -113,6 +121,10 @@ int makeFaMesh2412(const std::string& caseDir, const std::string& dictArg, const
         dictRel = fs::path("system") / "finite-area" / area / "faMeshDefinition";
         if (!fs::exists(fs::path(caseDir) / dictRel))
             dictRel = fs::path("system") / "finite-area" / ("faMeshDefinition." + area);
+    } else if (v2606) {
+        dictRel = fs::path("system") / "finite-area" / "faMeshDefinition";
+        if (!fs::exists(fs::path(caseDir) / dictRel) && fs::exists(fs::path(caseDir) / "system" / "faMeshDefinition"))
+            dictRel = fs::path("system") / "faMeshDefinition";
     } else if (fs::exists(fs::path(caseDir) / "system" / "faMesh" / "faMeshDefinition")) {
         dictRel = fs::path("system") / "faMeshDefinition";
     } else {
@@ -122,11 +134,13 @@ int makeFaMesh2412(const std::string& caseDir, const std::string& dictArg, const
     if (!fs::exists(dictPath)) throw std::runtime_error("cannot find file " + dictPath.string());
     const std::string tag = area.empty() ? std::string() : " [" + area + "]";
     if (header) std::cout << "Create time\n\nCreate polyMesh for time = " << timeName << "\n\n";
-    if (area.empty())
-        std::cout << "Creating faMesh from definition: \"" << dictRel.generic_string() << "\"\n";
-    else
+    if (!area.empty())
         std::cout << "----------------\nUsing area-mesh definition" << tag << "\n    \"" << dictRel.generic_string()
                   << "\"\n";
+    else if (v2606)
+        std::cout << "----------------\nUsing area-mesh definition\n    \"" << dictRel.generic_string() << "\"\n\n";
+    else
+        std::cout << "Creating faMesh from definition: \"" << dictRel.generic_string() << "\"\n";
     const io::Dictionary def = io::readDictionary(dictPath.string());
 
     // polyMeshPatches (wordRes): names, or regular expressions, of patches
@@ -190,10 +204,11 @@ int makeFaMesh2412(const std::string& caseDir, const std::string& dictArg, const
         if (dp->found("type")) undef.type = dp->get<std::string>("type");
     }
 
-    if (area.empty())
-        std::cout << "Create areaMesh for polyMesh at time = " << timeName << "\n";
-    else
+    if (!area.empty())
         std::cout << "Create area-mesh" << tag << " with polyMesh at time = " << timeName << "\n";
+    else
+        std::cout << (v2606 ? "Create area-mesh with polyMesh at time = " : "Create areaMesh for polyMesh at time = ")
+                  << timeName << "\n";
     std::vector<std::vector<label>> faces;
     for (label f : faceLabels) faces.emplace_back(mesh.face(f), mesh.face(f) + mesh.faceSize(f));
     const PrimitivePatch pp(faces);
@@ -272,17 +287,28 @@ int makeFaMesh2412(const std::string& caseDir, const std::string& dictArg, const
             lo[d] = std::min(lo[d], q[static_cast<std::size_t>(d)]);
             hi[d] = std::max(hi[d], q[static_cast<std::size_t>(d)]);
         }
+    // -parallel: the serial mesh (master, ASCII), then the processor area
+    // meshes, whose sizes printMeshChecks sums.
+    AreaMeshParallelStats par;
+    if (parallel) {
+        io::WriteOptions ascii = control.writeOptions();
+        ascii.binary = false;
+        fa::writeFaMeshFiles((fs::path(caseDir) / "constant" / "finite-area" / "faMesh").string(), faceLabels, out,
+                             "constant/finite-area/faMesh", true, ascii);
+        par = decomposeAreaMeshParallel2412(caseDir, timeName, control.writeOptions());
+    }
     // (Info at the case's writePrecision, which Time sets.)
     const int prec = control.writePrecision > 0 ? control.writePrecision : 6;
     std::cout << "----------------\nMesh Information\n----------------\n"
               << "  boundingBox: (" << fmt(lo[0], prec) << " " << fmt(lo[1], prec) << " " << fmt(lo[2], prec) << ") ("
               << fmt(hi[0], prec) << " " << fmt(hi[1], prec) << " " << fmt(hi[2], prec) << ")\n"
-              << "  Number of faces: " << am.nFaces() << "\n"
-              << "  Number of points: " << am.nPoints() << "\n"
-              << "  Number of edges: " << am.nEdges() << "\n"
-              << "  Number of internal edges: " << am.nInternalEdges() << "\n"
-              << "  Number of boundary edges: " << am.nBoundaryEdges() << "\n"
-              << "----------------\nPatches\n----------------\n";
+              << "  Number of faces: " << (parallel ? par.nFaces : am.nFaces()) << "\n"
+              << "  Number of points: " << (parallel ? par.nPoints : am.nPoints()) << "\n"
+              << "  Number of edges: " << (parallel ? par.nEdges : am.nEdges()) << "\n"
+              << "  Number of internal edges: " << (parallel ? par.nInternalEdges : am.nInternalEdges()) << "\n"
+              << "  Number of boundary edges: " << (parallel ? par.nBoundaryEdges : am.nBoundaryEdges()) << "\n";
+    if (parallel) std::cout << "  Number of processor edges: " << par.nProcessorEdges << "\n";
+    std::cout << "----------------\nPatches\n----------------\n";
     for (std::size_t i = 0; i < out.size(); ++i)
         std::cout << "  patch " << i << " (size: " << out[i].edgeLabels.size() << ") name: " << out[i].name << "\n";
     // (faMesh::whichPolyPatches: the patches of the area faces.)
@@ -307,27 +333,50 @@ int makeFaMesh2412(const std::string& caseDir, const std::string& dictArg, const
     }
     std::cout << "Edge length:\n    min = " << fmt(eMin, prec) << " max = " << fmt(eMax, prec) << "\n";
     const std::string sub = area.empty() ? std::string("faMesh") : area + "/faMesh";
-    std::cout << "\nWrite finite area mesh" << (area.empty() ? std::string(".") : tag) << "\n\n";
-    fa::writeFaMeshFiles((fs::path(caseDir) / "constant" / "finite-area" / sub).string(), faceLabels, out,
-                         "constant/finite-area/" + sub, true, control.writeOptions());
+    std::cout << "\nWrite finite area mesh" << (!area.empty() ? tag : v2606 ? std::string() : std::string("."))
+              << "\n\n";
+    if (!parallel) {
+        fa::writeFaMeshFiles((fs::path(caseDir) / "constant" / "finite-area" / sub).string(), faceLabels, out,
+                             "constant/finite-area/" + sub, true, control.writeOptions());
+    } else {
+        // (decomposeFaFields.H)
+        std::cout << "Wrote proc-addressing and serial mesh\n\n";
+        if (par.nFields > 0) {
+            std::cout << "Decomposing " << par.nFields << " area fields\n";
+            for (const auto& [type, names] : par.fields) {
+                std::cout << "  " << type << "s: (";
+                for (std::size_t i = 0; i < names.size(); ++i) std::cout << (i ? " " : "") << names[i];
+                std::cout << ")\n";
+            }
+            std::cout << "\n";
+        }
+    }
     return 0;
 }
 
 }  // namespace
 
-int runMakeFaMesh(const std::vector<std::string>& argv) {
+namespace {
+
+int makeFaMeshWork(const std::vector<std::string>& argv) {
     std::string caseDir = ".", emptyPatch;
     try {
         if (io::esiVersion() >= 2412) {
             // v2412: -dict, -empty-patch; v2606 also -allAreas
             // (-all-area-regions) and -area-region(s) name(s).
             std::string dict;
+            bool parallel = false;
+            std::string decompDict;
             bool allAreas = false;
             std::vector<std::string> areas;
             for (std::size_t i = 0; i < argv.size(); ++i) {
                 const std::string& s = argv[i];
                 if (s == "-case" && i + 1 < argv.size())
                     caseDir = argv[++i];
+                else if (s == "-parallel")
+                    parallel = true;
+                else if (s == "-decomposeParDict" && i + 1 < argv.size())
+                    decompDict = argv[++i];  // (the processor directories are already there)
                 else if (s == "-dict" && i + 1 < argv.size())
                     dict = argv[++i];
                 else if (s == "-empty-patch" && i + 1 < argv.size())
@@ -338,12 +387,13 @@ int runMakeFaMesh(const std::vector<std::string>& argv) {
                          i + 1 < argv.size())
                     areas.push_back(argv[++i]);
                 else if (s == "-help" || s == "--help") {
-                    std::cout << "Usage: vela makeFaMesh [-case dir] [-dict file] [-empty-patch name]"
+                    std::cout << "Usage: vela makeFaMesh [-case dir] [-dict file] [-empty-patch name] [-parallel]"
                               << (io::esiVersion() >= 2606 ? " [-allAreas] [-area-region name]" : "") << "\n";
                     return 0;
                 } else
                     io::refuse("makeFaMesh", "option " + s);
             }
+            if (!decompDict.empty() && !parallel) io::refuse("makeFaMesh", "-decomposeParDict without -parallel");
             if (allAreas) {
                 // constant/finite-area/regionProperties: regions (shell (a b) ...).
                 areas.clear();
@@ -377,10 +427,11 @@ int runMakeFaMesh(const std::vector<std::string>& argv) {
                 if (a != "region0") named.push_back(a);
             if (named.empty() || named.size() != areas.size()) {
                 if (!named.empty()) io::refuse("makeFaMesh", "the default area mesh together with named ones");
-                const int rc = makeFaMesh2412(caseDir, dict, emptyPatch);
+                const int rc = makeFaMesh2412(caseDir, dict, emptyPatch, "", true, parallel);
                 std::cout << "\nEnd\n\n";
                 return rc;
             }
+            if (parallel) io::refuse("makeFaMesh", "-parallel with named area meshes");
             if (!dict.empty() && named.size() > 1) io::refuse("makeFaMesh", "-dict with several area meshes");
             {
                 const io::ControlDict control = io::readControlDict(caseDir);
@@ -537,6 +588,24 @@ int runMakeFaMesh(const std::vector<std::string>& argv) {
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
     }
     return 0;
+}
+
+}  // namespace
+
+int runMakeFaMesh(const std::vector<std::string>& argv) {
+    // -parallel (mpirun -np <n>): the master does the work, the other
+    // processes wait for it.
+    if (io::esiVersion() >= 2412 && std::find(argv.begin(), argv.end(), "-parallel") != argv.end()) {
+        int argc0 = 0;
+        char** argv0 = nullptr;
+        if (parallel::init(argc0, argv0, true) && parallel::nRanks() > 1) {
+            int rc = 0;
+            if (parallel::myRank() == 0) rc = parallel::runAlone([&] { return makeFaMeshWork(argv); });
+            parallel::barrier();
+            return rc;
+        }
+    }
+    return makeFaMeshWork(argv);
 }
 
 int runCheckFaMesh(const std::vector<std::string>& argv) {

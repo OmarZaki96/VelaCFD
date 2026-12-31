@@ -39,6 +39,10 @@ struct PatchFieldData {
     // Entries written after the value (OpenFOAM 13 Prgh* conditions write
     // their rho again there).
     Dictionary trailing;
+    // Field-valued entries written after the dict's entries and before the
+    // value (a mixed condition's refValue, refGradient, valueFraction set by
+    // the solver), each as "uniform x" or "nonuniform List<T> N(...)".
+    std::vector<std::pair<std::string, std::vector<double>>> fieldEntries;
 };
 
 struct FieldData {
@@ -55,6 +59,10 @@ struct FieldData {
     // Other top-level entries, preserved on write ("referenceLevel" is
     // applied to the values when read, as OpenFOAM does, and dropped).
     Dictionary extra;
+    // Entries computed when the field is read, by patch name, that are not
+    // written back (OpenFOAM 14's atmospheric boundary layer conditions:
+    // the profile they relax to, the layer's wall-function coefficients).
+    Dictionary computed;
 
     // Internal values expanded to n tuples (uniform values replicated).
     std::vector<double> internalValues(std::size_t n) const;
@@ -80,6 +88,12 @@ int fieldComponents(const std::string& className);
 using InternalFieldFunction = std::function<void(const std::string& path, const Dictionary& spec, int nComp,
                                                  const std::string& patch, std::vector<double>& values)>;
 void setInternalFieldFunction(InternalFieldFunction f);
+
+// Solvers (not utilities, which OpenFOAM lets copy any field) stop on a
+// field whose dimensions are not those that every OpenFOAM solver gives it:
+// U, p, p_rgh, k, epsilon, omega, nut, nuTilda.
+void setSolverDimensionChecks(bool on);
+void checkWellKnownDimensions(const FieldData& f, const std::string& where);
 
 // Read a field file. If `patches` is given, boundary entries are resolved
 // for every mesh patch in the same order (exact name, then patch groups /

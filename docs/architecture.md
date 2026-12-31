@@ -117,6 +117,31 @@ where a cycle's time goes, not for totals).
 `VELA_CUDA_SOURCES` (or added with `vela_add_test`), so nvcc compiles it in
 GPU builds. A compile-time `#error` enforces this.
 
+**Finding host code that uses device memory** (`VELA_DEVICE_CHECK`). A host
+loop over `Array::data()`, or a kernel that captured a pointer into a
+`std::vector`, works on the CPU backend and crashes on a GPU. On Linux the CPU
+backend can find both without a GPU:
+
+```sh
+cmake -S . -B build-check -DVELA_ENABLE_CUDA=OFF -DCMAKE_CXX_FLAGS=-g1
+cmake --build build-check -j
+VELA_DEVICE_CHECK=1 LD_PRELOAD=build-check/tests/libvela_heap_guard.so build-check/vela -case <case> 2> check.log
+python3 tests/tools/device_check_report.py check.log
+```
+
+Array memory is then readable and writable only while a kernel or an explicit
+copy runs, and (with the preloaded library) memory from `operator new` only
+while no kernel runs. A run goes on after a finding, with unchanged results;
+it ends with the list of places and exit status 86. With
+`VELA_DEVICE_CHECK_LOG=<dir>` the lists go to files there and the exit status
+stays the run's own, so a validation script can run under the check. It sees
+only code that runs, not kernels that captured a pointer to a stack variable,
+nor code compiled for CUDA only. A small case takes about 7 times longer.
+
+`adjointOptimisationFoam` loops over its fields on the host throughout. It calls
+`mem::setHostVisibleArrays()`: on a GPU its arrays are managed memory and the
+host waits after every kernel, which is slow but correct.
+
 ## Mesh (`include/vela/mesh`)
 
 - `PolyMesh` is the host-side topology in OpenFOAM's polyMesh layout: points,

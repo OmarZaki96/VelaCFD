@@ -1,0 +1,32 @@
+<?xml version='1.0'?>
+<!-- track0 -->
+<VTKFile type='PolyData' version='0.1' byte_order='LittleEndian' header_type='UInt64'>
+  <PolyData>
+    <Piece NumberOfPoints='12' NumberOfLines='6'>
+      <Points>
+        <DataArray type='Float32' Name='Points' NumberOfComponents='3' format='binary'>
+kAAAAAAAAABCYGU7PQpXPQrXozvwsEg7rkdhPQrXozsPC7U8PQpXPQrXozsK16M8VCNePQrXozsLtSY9PQpXPQrXozsK1yM9laBXPQrXozuP5HI9PQpXPQrXozuuR2E9mXJTPQrXozsJip89PQpXPQrXozuamZk9W0dNPQrXozvLocU9PQpXPQrXoztuu8Q9zcxMPQrXozs=
+        </DataArray>
+      </Points>
+      <Lines>
+        <DataArray type='Int32' Name='offsets' format='binary'>
+GAAAAAAAAAACAAAABAAAAAYAAAAIAAAACgAAAAwAAAA=
+        </DataArray>
+        <DataArray type='Int32' Name='connectivity' format='binary'>
+wAAAAAAAAAAAAAAAAQAAAAIAAAADAAAABAAAAAUAAAAGAAAABwAAAAgAAAAJAAAACgAAAAsAAAA=
+        </DataArray>
+      </Lines>
+      <PointData>
+        <DataArray type='Float32' Name='p' format='binary'>
+MAAAAAAAAACsiCi6ic49uqKb57liFgu6CAePON1UOTgubjE6W+ALOpz1mzoHsIw6UBu3OoHYrDo=
+        </DataArray>
+        <DataArray type='Float32' Name='k' format='binary'>
+MAAAAAAAAAAOYEA7SlVCOwUbVDsz/VM7Zj5UO1k+VDtlPlQ7jj5UO84aVDtqK1Q7K15AO1bsQzs=
+        </DataArray>
+        <DataArray type='Float32' Name='U' NumberOfComponents='3' format='binary'>
+kAAAAAAAAADGhg+5LfJMOmCfPB9RqAm5y8MIOtR+vh9JRQ66Vs3qOZkRGh5E5hK6+UAFOrnMyx80GyS6dnMGOURGgh1BjiS68AEROVqPqh0aFyS6dN8FuSdpu54csyG6ZtGLuDUmnp6ghw66nEDquUQYIp6PfAm607TCuaB+zJ/ypBC5tr9NujU9yh+EhAS5WaANupK2LCA=
+        </DataArray>
+      </PointData>
+    </Piece>
+  </PolyData>
+</VTKFile>
