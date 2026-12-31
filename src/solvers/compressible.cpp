@@ -2180,7 +2180,6 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
     fv::volScalarField& p = *p_;
     const std::string pName = p.name();
     const fv::GradScheme gradP = schemes_.grad("grad(" + pName + ")");
-    const io::Dictionary& d = algorithmDict();
     const bool simpleRho = o.simpleRho || foundationSimpleRho();
     const bool transonic = transonic_;
 
