@@ -272,7 +272,7 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
         rhoInf_ = dict.get<scalar>("rhoInf");
     }
     if (!direct_) pRef_ = dict.getOrDefault<scalar>("pRef", 0);
-    v2412_ = io::v2412Dialect();
+    v2412_ = io::esiSince(2206);  // (the forces/forceCoeffs rewrite of v2206)
     if (logType == "propellerInfo") {
         // propellerInfo sets its own (cylindrical) system about `origin`:
         // moments are taken about it, forces stay global.

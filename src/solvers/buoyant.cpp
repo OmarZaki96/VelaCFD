@@ -31,6 +31,8 @@
 namespace vela::solvers {
 
 namespace {
+VELA_HD inline scalar maxS(scalar a, scalar b) { return a > b ? a : b; }
+VELA_HD inline scalar minS(scalar a, scalar b) { return a < b ? a : b; }
 
 #ifdef VELA_SINGLE_PRECISION
 constexpr scalar kSmall = 1e-6f;  // OpenFOAM SMALL (float)
@@ -94,10 +96,11 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
                              const std::string& region, bool movingMesh, bool overset, bool reacting)
     // Crank-Nicolson: validated for buoyantPimpleFoam itself (a static
     // single-region mesh, no reactions).
-    : CompressibleSolver(allowSingleRegionExternalTemperature(caseDir, region), log, algorithm,
-                         !foundationNonBuoyantRegion(caseDir, region), region, !overset, movingMesh, false, overset,
-                         false, algorithm == "PIMPLE" && region.empty() && !movingMesh && !overset && !reacting,
-                         reacting),
+    : CompressibleSolver(
+          allowSingleRegionExternalTemperature(caseDir, region), log, algorithm,
+          !foundationNonBuoyantRegion(caseDir, region), region, !overset, movingMesh, false, overset, false,
+          algorithm == "PIMPLE" && region.empty() && !movingMesh && !overset && !reacting,
+          reacting || (io::foundationDialect() && algorithm == "PIMPLE" && region.empty() && !movingMesh && !overset)),
       reacting_(reacting),
       nonBuoyant_(!buoyant_) {
     fv::setSingleRegionExternalTemperatureActive(false);
@@ -145,7 +148,8 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
             io::refuse("thermophysicalProperties",
                        "rhoReactingBuoyantFoam needs a multi-component mixture (multiComponentMixture or "
                        "reactingMixture)");
-        if (thermo_->psiThermo()) io::refuse("thermophysicalProperties", "rhoReactingBuoyantFoam uses heRhoThermo");
+        if (thermo_->psiThermo() && !io::foundationDialect())
+            io::refuse("thermophysicalProperties", "rhoReactingBuoyantFoam uses heRhoThermo");
         setupSpecies(true, false);
         // OpenFOAM 13 multicomponentFluid: unityLewisFourier /
         // unityLewisEddyDiffusivity, kappa/Cp (+ alphat); v1912 with muEff.
@@ -196,7 +200,10 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
     }
     // OpenFOAM 13 fluid: hydrostaticInitialisation, else force p_rgh to be
     // consistent with p.
-    if (!nonBuoyant_ && !foundationHydrostaticInitialisation()) pRghFromP();
+    // (A solver rebuilt after a refinement keeps the mapped p_rgh: a refined
+    // child takes its parent's p_rgh, not p - rho gh at its own centre.)
+    const bool rebuiltRefined = io::caseOverlay() && refinement_ && io::foundationDialect();
+    if (!nonBuoyant_ && !rebuiltRefined && !foundationHydrostaticInitialisation()) pRghFromP();
     // buoyantPimpleFoam: p takes the reference level when p_rgh has no
     // fixed level (p_rgh keeps its values). A fluid region of v1912/v2412
     // chtMultiRegionFoam does not (createFluidFields.H only sets the
@@ -219,8 +226,17 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
         pt0_.ensure0(pt_->internal(), pt_->boundary());
     // OpenFOAM 13 isothermalFluid: netForce from the initial fields (steady
     // runs too).
-    if (io::foundationCompressibleForms() && !nonBuoyant_)
+    if (io::foundationCompressibleForms() && !nonBuoyant_) {
         netForce_ = std::make_unique<fv::volVectorField>(pRghForce());
+        // (Rebuilt after a refinement: the mapped netForce.)
+        // Control: VELA_FLUID_REFINER_NETFORCE=recomputed forms it again.
+        if (io::caseOverlay() && refinement_ && case_.hasField("netForce", startTimeName_) &&
+            std::getenv("VELA_FLUID_REFINER_NETFORCE") == nullptr) {
+            const auto m = makeVolField<Vec3>(*ctx_, case_.readField("netForce", startTimeName_));
+            netForce_->internal().assign(m.internalToHost());
+            netForce_->boundary().assign(m.boundaryToHost());
+        }
+    }
     setUpWaveZeta();
     reportNotices(false);
     mem::synchronize();
@@ -367,6 +383,7 @@ void CompressibleSolver::pRghFromP() {
         parallel_for(pf.size(), VELA_LAMBDA(label j) { wb[b0 + j] = pb[b0 + j] - rb[b0 + j] * gb[b0 + j] - pRef; });
     }
     (void)nb;
+    evaluateTransformPatches(*p_);
     p_->updateGhosts();
 }
 
@@ -398,6 +415,7 @@ void CompressibleSolver::thermoPressureFrom(const fv::volScalarField& pRgh, scal
         if (!pf.assignable() || pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
         pf.assign(r, pt_->boundary().data());
     }
+    evaluateTransformPatches(*pt_);
     pt_->updateGhosts();
 }
 
@@ -895,6 +913,7 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
 
     // p = p_rgh + rho*gh
     updateStaticPressure(false);
+    evaluateTransformPatches(*pt_);
     fv::volScalarField& p = *pt_;
     const auto massShift = [&]() {
         fv::volScalarField psiP = scalarTemp(ctx, "(psi*p)");
@@ -930,6 +949,16 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
         // OpenFOAM 13: p.relax() (the thermodynamic pressure's own factor).
         if (io::foundationCompressibleForms()) relaxThermoPressure(relaxFinal(o));
         rhoFromThermo();
+        // chtMultiRegionSimpleFoam limits rho to rhoMin and rhoMax;
+        // buoyantSimpleFoam only does since v2606.
+        if (!io::foundationDialect() && (!case_.region().empty() || io::esiVersion() >= 2606)) {
+            const scalar lo = rhoMin_, hi = rhoMax_;
+            scalar* r = rho_->internal().data();
+            scalar* rb = rho_->boundary().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { r[c] = minS(maxS(r[c], lo), hi); });
+            parallel_for(nb, VELA_LAMBDA(label b) { rb[b] = minS(maxS(rb[b], lo), hi); });
+            rho_->updateGhosts();
+        }
         const double a = fv::relaxFactor(case_.fvSolution(), "fields", rho_->name(), relaxFinal(o));
         if (a >= 0 && rhoPrevC_.size() == rho_->internal().size())
             relaxField(*rho_, rhoPrevC_, rhoPrevB_, static_cast<scalar>(a));
@@ -988,6 +1017,7 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
         solveContinuity();
         compressibleContinuityErrors();
         updateStaticPressure(false);
+        evaluateTransformPatches(*pt_);
         // p.relax(): the thermodynamic pressure only (p_rgh keeps its value).
         relaxThermoPressure(relaxFinal(o));
         if (foundationSimpleRho()) {
@@ -1134,7 +1164,13 @@ bool foundationMover(const std::string& caseDir, const std::string& region) {
     if (!region.empty() || !io::foundationDialect()) return false;
     const std::string dm = caseDir + "/constant/dynamicMeshDict";
     try {
-        return io::fileExists(dm) && io::readDictionary(dm).found("mover");
+        if (!io::fileExists(dm)) return false;
+        const io::Dictionary d = io::readDictionary(dm);
+        if (d.found("mover")) return true;
+        // (The refiner topology changer: fluid refines meshes too.)
+        std::string topo;
+        if (const io::Dictionary* t = d.findDict("topoChanger")) t->readIfPresent("type", topo);
+        return topo == "refiner";
     } catch (const std::exception&) {
         return false;
     }
@@ -1331,21 +1367,36 @@ void BuoyantPimpleSolver::step() {
     // off moves once per time step).
     // OpenFOAM 13 moveMesh() on the first PIMPLE iteration, before
     // fvModels().correct() and the predictors.
+    // (The predictors after a flux correction: foundationPredictorsFinal.)
+    bool predictorsNonFinal = false;
     if (singleRegionMotion_) {
         if (moving) log_ << "PIMPLE: iteration 1\n";
+        predictorsNonFinal = meshMoving() && (d.getOrDefault<bool>("correctPhi", true) || topoChanged_);
         foundationMoveMesh(nOuter == 1);
         profileMark("mesh motion");
     }
+    // The refiner changed the mesh before this step (a solver rebuilt on it):
+    // motionCorrector's buoyancy.moveMesh() and, as mesh.topoChanged(), phi
+    // from the mapped rhoUf made to the mapped divrhoU (CorrectPhi).
+    const bool topoStep = topoChanged_ && !moving && refinement_;
+    if (topoStep) {
+        log_ << "PIMPLE: iteration 1\n";
+        makeGh(false);
+        correctPhiTopoChange();
+        predictorsNonFinal = true;
+        profileMark("mesh motion");
+    }
+    predictorsNonFinal = !foundationPredictorsFinal(predictorsNonFinal);
     evolveParcelCloud();
     // OpenFOAM 13 stores the previous iterates at the top of the PIMPLE
     // loop, before prePredictor's rhoEqn: rho's is the thermo's density.
     prevIterStored_ = io::foundationCompressibleForms();
     if (prevIterStored_) storePrevIterRho();
-    // (v2412 and v2606 buoyantPimpleFoam skip it with SIMPLErho.)
+    // (buoyantPimpleFoam skips it with SIMPLErho from v2112.)
     const bool skipRhoEqn =
-        foundationSimpleRho() || (io::v2412Dialect() && !reacting_ && d.getOrDefault<bool>("SIMPLErho", false));
+        foundationSimpleRho() || (io::esiSince(2112) && !reacting_ && d.getOrDefault<bool>("SIMPLErho", false));
     if (!skipRhoEqn) solveContinuity();  // rhoEqn.H
-    OuterLoop loop(*this, d, nOuter, !moving);
+    OuterLoop loop(*this, d, nOuter, !moving && !topoStep);
     while (loop.next()) {
         const label outer = loop.outer;
         const bool final = loop.final;
@@ -1356,11 +1407,18 @@ void BuoyantPimpleSolver::step() {
         // iteration, so the first iteration's source stays for all of them.
         if (outer == 2 && io::foundationVersion() < 14) clearParcelCloudSource();
         foundationTransportPredict(outer == 1);
-        outerCorrector(final, !turbFinalOnly || final);
+        if (outer == 1 && predictorsNonFinal) {
+            outerCorrectorBeforePressure(false);
+            outerCorrectorPressure(final, !turbFinalOnly || final);
+        } else {
+            outerCorrector(final, !turbFinalOnly || final);
+        }
     }
+    if (topoStep) topoChanged_ = false;
     rhoFromThermo();
-    // postSolve: rhoUf from the updated density.
-    if (moving) correctRhoUf();
+    // postSolve: rhoUf from the updated density (whenever rhoUf exists: a
+    // mesh that moves or changes topology).
+    if (moving || (refinement_ && momentumUf_ && io::foundationDialect())) correctRhoUf();
     syncWaveZeta();
 }
 
@@ -1368,25 +1426,39 @@ int BuoyantPimpleSolver::run() {
     scalar mean = 0, co = 0;
     // rhoReactingBuoyantFoam with local time stepping: reactingFoam's
     // setRDeltaT.H each iteration, no Courant number or time-step control.
-    if (!lts_) {
-        courantNumberRho(mean, co);
-        log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-        adjustDeltaT(true, co);
-    }
-    log_ << "\nStarting time loop\n\n" << std::flush;
-    startFunctionObjects();
-    while (time_->running()) {
-        if (lts_) {
-            setRDeltaTReacting(false, nullptr);
-        } else {
+    if (!resuming_) {
+        if (!lts_) {
             courantNumberRho(mean, co);
             log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-            adjustDeltaT(false, co);
+            adjustDeltaT(true, co);
         }
-        time_->increment();
-        ctx_->registry().setTime(time_->value());
-        ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
-        log_ << "Time = " << time_->timeName() << "\n\n";
+        log_ << "\nStarting time loop\n\n" << std::flush;
+        startFunctionObjects();
+    }
+    while (resuming_ || time_->running()) {
+        if (resuming_) {
+            // A solver rebuilt on a refined mesh continues this time step.
+            resuming_ = false;
+        } else {
+            if (lts_) {
+                // (OpenFOAM 13 and 14's fluid module: rhoPimpleFoam's)
+                if (reacting_)
+                    setRDeltaTReacting(false, nullptr);
+                else
+                    setRDeltaT();
+            } else {
+                courantNumberRho(mean, co);
+                log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+                adjustDeltaT(false, co);
+            }
+            time_->increment();
+            ctx_->registry().setTime(time_->value());
+            ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+            log_ << "Time = " << time_->timeName() << "\n\n";
+            // OpenFOAM 13/14 fluid: the refiner changes the mesh before the
+            // step (isothermalFluid::preSolve).
+            if (refinement_ && refineMesh()) return 0;  // rebuilt on the new mesh
+        }
         profileMark("other (logging, time control)");
         mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
         step();

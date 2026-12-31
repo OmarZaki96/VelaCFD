@@ -79,10 +79,12 @@ VELA_HD inline double htcRanzMarshall(double d, double Re, double Pr, double kap
 
 // The integration schemes' effective time step for dphi/dt = Alpha - Beta phi
 // (integ 0 Euler, 1 analytical).
-VELA_HD inline double integrationDtEff(double dt, double Beta, int integ) {
+// small: OpenFOAM's small, 1e-15 in OpenFOAM v1912-v2606, the machine
+// epsilon in OpenFOAM 13/14 (it decides when the exponential is used).
+VELA_HD inline double integrationDtEff(double dt, double Beta, int integ, double small = kThermoSmall) {
     if (integ == 0) return dt / (1 + Beta * dt);
     const double bdt = Beta * dt;
-    return (bdt < 0 ? -bdt : bdt) > kThermoSmall ? (1 - std::exp(-Beta * dt)) / Beta : dt;
+    return (bdt < 0 ? -bdt : bdt) > small ? (1 - std::exp(-Beta * dt)) / Beta : dt;
 }
 
 struct HeatTransferResult {
@@ -94,9 +96,9 @@ struct HeatTransferResult {
 // radiation (rad): the parcel absorbs As eps G/4 and emits As eps sigma T^4
 // (G: the incident radiation in its cell).
 VELA_HD inline HeatTransferResult heatTransfer(double T, double Cp, double d, double rho, double Tc, double dt,
-                                               double htc, double Sh, double TMin, double TMax, int integ,
-                                               bool htcOn, bool rad = false, double eps = 0, double Gc = 0,
-                                               double sigma = 0) {
+                                               double htc, double Sh, double TMin, double TMax, int integ, bool htcOn,
+                                               bool rad = false, double eps = 0, double Gc = 0, double sigma = 0,
+                                               double small = kThermoSmall) {
     HeatTransferResult r{T, 0, 0};
     if (!htcOn) return r;
     const double pi = 3.14159265358979323846;
@@ -111,7 +113,7 @@ VELA_HD inline HeatTransferResult heatTransfer(double T, double Cp, double d, do
         ancp += As * eps * (Gc / 4.0 - sigma * (T2 * T2));
     }
     ancp /= m * Cp;
-    const double deltaT = ((acp + ancp) - bcp * T) * integrationDtEff(dt, bcp, integ);
+    const double deltaT = ((acp + ancp) - bcp * T) * integrationDtEff(dt, bcp, integ, small);
     const double deltaTncp = ancp * dt;
     const double deltaTcp = deltaT - deltaTncp;
     double Tnew = T + deltaT;
@@ -143,6 +145,8 @@ struct PhaseChangeSettings {
     int carrierId[thermo::kMaxLiquids] = {};
     // The universal gas constant (OpenFOAM Foundation: its own NA).
     double RR = kThermoRR;
+    // OpenFOAM's small (OpenFOAM 13/14: the machine epsilon).
+    double small = kThermoSmall;
     // liquidEvapFuchsKnudsen (model 3, OpenFOAM v2412): the solution's
     // liquid (liqId[0], carrierId[0]) and solid (local solid index), mean
     // gas free path, mass accommodation and the Hoff activity's ic.
@@ -197,7 +201,7 @@ VELA_HD inline void phaseChangeCalculate(const PhaseChangeSettings& pc, const th
                                          const CarrierCell& gas, double dt, double Re, double nu, double d,
                                          double T, double Ts, double p, double Tc, const double* X, double* dMass) {
     const double pi = 3.14159265358979323846;
-    if (liq.Tc(X) - T < kThermoSmall) {
+    if (liq.Tc(X) - T < pc.small) {
         for (int k = 0; k < pc.nActive; ++k) dMass[pc.liqId[k]] = kThermoGreat;
         return;
     }

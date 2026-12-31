@@ -37,6 +37,10 @@
 
 namespace vela::solvers {
 
+// Whether a coupled wall condition has a thicknessLayers or kappaLayers list
+// that is not empty (OpenFOAM writes the empty ones back, "0()").
+bool hasWallLayers(const io::Dictionary& d);
+
 class Pyrolysis {
 public:
     // The active zone of <case>/constant/pyrolysisZones, or null when the

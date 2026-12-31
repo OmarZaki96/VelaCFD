@@ -85,6 +85,11 @@ const FieldRegistry::SpecieThermo& specieThermo(const FvContext& ctx, label patc
 // ------------------------------------------------------- speciesSorption
 namespace {
 
+// The name of the written adsorbed-mass field (renamed in v2606).
+std::string adsorbedMassName(const std::string& Y) {
+    return (io::esiVersion() >= 2606 ? "adsorbedMass" : "absorbedMass") + Y;
+}
+
 // absorbedMass<Y> (mol/kg): zero, the adsorbed mass on the sorption patches,
 // written with the fields (OpenFOAM's AUTO_WRITE field of the condition).
 class AbsorbedMassField final : public RegistryObject {
@@ -120,7 +125,7 @@ void faceCellsOf(const FvContext& ctx, label start, label n, label* fc) {
 }  // namespace
 
 SpeciesSorptionPatchField::~SpeciesSorptionPatchField() {
-    if (auto o = std::dynamic_pointer_cast<AbsorbedMassField>(ctx_.registry().object("absorbedMass" + fieldName_))) {
+    if (auto o = std::dynamic_pointer_cast<AbsorbedMassField>(ctx_.registry().object(adsorbedMassName(fieldName_)))) {
         auto& v = o->patches_;
         v.erase(std::remove(v.begin(), v.end(), this), v.end());
     }
@@ -139,6 +144,8 @@ SpeciesSorptionPatchField::SpeciesSorptionPatchField(const FvContext& ctx, label
     std::vector<scalar> h = readPatchValues<scalar>(d, "thickness", size_);
     if (h.size() == 1) h.assign(static_cast<std::size_t>(size_), h[0]);
     thickness_.assign(h);
+    // v2606: allowDesorption no keeps the rate from going negative.
+    if (io::esiVersion() >= 2606) allowDesorption_ = d.getOrDefault<bool>("allowDesorption", true);
     kabs_ = nonNegative(d, "kabs");
     kl_ = nonNegative(d, "kl");
     max_ = nonNegative(d, "max");
@@ -152,7 +159,7 @@ SpeciesSorptionPatchField::SpeciesSorptionPatchField(const FvContext& ctx, label
     cells_ = Array<label>(static_cast<std::size_t>(size_));
     faceCellsOf(ctx, start_, size_, cells_.data());
     FieldRegistry& reg = ctx.registry();
-    const std::string on = "absorbedMass" + fieldName_;
+    const std::string on = adsorbedMassName(fieldName_);
     auto o = std::dynamic_pointer_cast<AbsorbedMassField>(reg.object(on));
     if (!o) {
         o = std::make_shared<AbsorbedMassField>(ctx, on);
@@ -192,8 +199,8 @@ void SpeciesSorptionPatchField::update(const scalar* internal) const {
             const scalar X = Wc[i] * internal[fc[i]] / Wi;
             const scalar a = kl * X * pb[i];
             const scalar cEq = mx * (a / (1 + a));
-            dfl[i] = kabs * (cEq - ms[i]);
-            if (!desorb && dfl[i] < 0) dfl[i] = 0;
+            const scalar rate = kabs * (cEq - ms[i]);
+            dfl[i] = desorb || rate > 0 ? rate : scalar(0);
             const scalar m = ms[i] + dfl[i] * dt;
             ms[i] = m > 0 ? m : scalar(0);
         });

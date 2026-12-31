@@ -44,6 +44,12 @@
 namespace vela::utilities {
 
 namespace {
+// The geometry file's description line: the release that wrote it.
+std::string ensightWrittenBy(bool v2412) {
+    int r = io::foundationDialect() ? 0 : io::esiVersion();
+    if (r < 1912) r = v2412 ? 2412 : 1912;
+    return "Written by OpenFOAM " + std::to_string(r);
+}
 
 namespace fs = std::filesystem;
 namespace ens = functionObjects::ensight;
@@ -492,7 +498,7 @@ int convert(const std::vector<std::string>& argv, const bool partsMode, Region24
                     ens::File os(outDir / "geometry", binary);
                     if (binary) os.str("C Binary");
                     os.str("Ensight Geometry File");
-                    os.str("Written by OpenFOAM 1912");
+                    os.str(ensightWrittenBy(false));
                     os.str("node id assign");
                     os.str("element id assign");
                     out << "Write geometry part (";
@@ -702,7 +708,7 @@ int convert(const std::vector<std::string>& argv, const bool partsMode, Region24
                 ens::File os(geoFile, binary);
                 if (binary) os.str("C Binary");
                 os.str("Ensight Geometry File");
-                os.str(v2412 ? "Written by OpenFOAM 2412" : "Written by OpenFOAM 1912");
+                os.str(ensightWrittenBy(v2412));
                 os.str("node id assign");
                 os.str("element id assign");
                 int partNo = 1;
@@ -1025,7 +1031,7 @@ int runFoamToEnsight(const std::vector<std::string>& args) {
     } catch (const std::exception&) {
         return convert(args, false);
     }
-    if (!io::foundationDialect() && io::esiVersion() >= 2412) return convert2412(args);
+    if (io::esiSince(2106)) return convert2412(args);  // (ensightCase data/constant: since v2106)
     return convert(args, false);
 }
 

@@ -127,18 +127,52 @@ IcoUncoupledKinematicParcelSolver::IcoUncoupledKinematicParcelSolver(const std::
 // misses eligibly, which is the first face of the AMI addressing unless all
 // its triangles are degenerate.
 void setAmiCrossing(const PolyMesh& pm, const FvMesh& fm, lagrangian::TrackMesh& tm) {
-    bool any = false;
+    bool any = false, anyCyclic = false;
     for (const auto& pt : pm.patches) {
         if (pt.type == "cyclicAMI") {
             any = true;
+        } else if (pt.type == "cyclic") {
+            anyCyclic = true;
         } else if (pt.type.rfind("cyclic", 0) == 0 && pt.size > 0) {
             io::refuse("patches", "particle tracking across " + pt.type + " patches (" + pt.name +
-                                      ") is not supported yet (cyclicAMI only)");
+                                      ") is not supported yet (cyclic and cyclicAMI only)");
         }
     }
-    if (!any) return;
     const Couplings& cp = fm.couplings();
     const label nb = pm.nFaces() - pm.nInternalFaces();
+    {
+        // processorCyclic: the receiving patch's rotation (its ghosts'
+        // transform), for parcels arriving through it.
+        std::vector<label> perPatch(pm.patches.size(), -1);
+        for (std::size_t i = 0; i < pm.patches.size(); ++i) {
+            if (pm.patches[i].type != "processorCyclic" || i >= cp.patchGhostStart.size()) continue;
+            const label g0 = cp.patchGhostStart[i];
+            if (g0 >= 0 && pm.patches[i].size > 0) perPatch[i] = cp.ghostTransform[static_cast<std::size_t>(g0)];
+        }
+        tm.setProcessorRotations(perPatch, cp.transforms);
+    }
+    if (anyCyclic) {
+        // particle::hitCyclicPatch: a particle hitting the neighbour-side
+        // face of a ghost enters the ghost's face; its U is turned by that
+        // face's patch forwardT (the ghost's transform, neighbour -> this
+        // side).
+        std::vector<label> recv(static_cast<std::size_t>(nb), -2), tr(static_cast<std::size_t>(nb), -1);
+        for (label g = 0; g < cp.nGhosts; ++g) {
+            const label f = cp.ghostFace[static_cast<std::size_t>(g)];
+            const label patch = pm.whichPatch(f);
+            if (pm.patches[static_cast<std::size_t>(patch)].type != "cyclic") continue;
+            const label k = cp.donorOffsets[static_cast<std::size_t>(g)];
+            if (k == cp.donorOffsets[static_cast<std::size_t>(g) + 1]) continue;
+            const label from = cp.donorFaces[static_cast<std::size_t>(k)];
+            if (from < 0) continue;
+            recv[static_cast<std::size_t>(from - pm.nInternalFaces())] = f;
+            tr[static_cast<std::size_t>(from - pm.nInternalFaces())] = cp.ghostTransform[static_cast<std::size_t>(g)];
+        }
+        tm.setCyclicReceive(recv, tr, cp.transforms);
+    } else {
+        tm.setCyclicReceive({}, {}, {});
+    }
+    if (!any) return;
     std::vector<label> recv(static_cast<std::size_t>(nb), -2);
     for (label g = 0; g < cp.nGhosts; ++g) {
         const label f = cp.ghostFace[static_cast<std::size_t>(g)];
@@ -182,6 +216,65 @@ void setAmiCrossing(const PolyMesh& pm, const FvMesh& fm, lagrangian::TrackMesh&
         off[b + 1] = static_cast<label>(faces.size());
     }
     tm.setAmiCandidates(off, faces, owner, fraction);
+}
+
+namespace {
+// u & g (g.ij = d_i u_j) and the curl from the gradient.
+VELA_HD inline Vec3 advectedBy(const Vec3& u, const Tensor& g) {
+    return Vec3{u.x * g.xx + u.y * g.yx + u.z * g.zx, u.x * g.xy + u.y * g.yy + u.z * g.zy,
+                u.x * g.xz + u.y * g.yz + u.z * g.zz};
+}
+VELA_HD inline Vec3 curlOf(const Tensor& g) { return Vec3{g.yz - g.zy, g.zx - g.xz, g.xy - g.yx}; }
+}  // namespace
+
+void setCloudForceFields(const fv::volVectorField& U, const fv::FvSchemes& schemes, const io::Case& c,
+                         lagrangian::KinematicCloud& cloud, const lagrangian::TrackMesh& mesh) {
+    if (cloud.forceUName().empty()) return;
+    const std::string where = "constant/" + cloud.name() + "Properties";
+    if (cloud.forceUName() != U.name())
+        io::refuse("particleForces", where + ": particle forces on the velocity " + cloud.forceUName() +
+                                         " (this solver's carrier velocity is " + U.name() + ")");
+    if (mesh.moving())
+        io::refuse("particleForces", where +
+                                         ": pressureGradient, virtualMass and SaffmanMeiLiftForce on a moving "
+                                         "mesh are not supported yet");
+    std::unique_ptr<lagrangian::PointInterpolation> pi;
+    if (cloud.needsPointValues("DUcDt") || cloud.needsPointValues("curlUcDt")) {
+        pi = std::make_unique<lagrangian::PointInterpolation>(mesh.mesh(), mesh.geometry(), &c.meshExtras());
+        if (pi->hasConstraintPatches())
+            io::refuse("interpolationSchemes", where +
+                                                   ": cellPoint interpolation of DUcDt and curlUcDt on a mesh with "
+                                                   "wedge patches is not supported yet");
+    }
+    const auto G = fv::fvc::grad(U, schemes.grad("grad(" + U.name() + ")"));
+    const Tensor* gc = G.internal().data();
+    const Tensor* gb = G.boundary().data();
+    const label nc = G.internal().size(), nb = G.boundary().size();
+    Array<Vec3> cells(nc), faces(nb), points;
+    Vec3* vc = cells.data();
+    Vec3* vb = faces.data();
+    if (cloud.needsDUcDt()) {
+        // ddt(U) is taken before the step's momentum solve, where U still
+        // equals its old value: zero with one old level.
+        const auto kind = schemes.ddt("ddt(" + U.name() + ")").kind;
+        if (kind == fv::DdtScheme::Kind::backward || kind == fv::DdtScheme::Kind::CrankNicolson)
+            io::refuse("ddtSchemes", where +
+                                         ": pressureGradient and virtualMass with a backward or CrankNicolson "
+                                         "ddt(U) are not supported yet");
+        const Vec3* uc = U.internal().data();
+        const Vec3* ub = U.boundary().data();
+        parallel_for(nc, VELA_LAMBDA(label i) { vc[i] = advectedBy(uc[i], gc[i]); });
+        parallel_for(nb, VELA_LAMBDA(label i) { vb[i] = advectedBy(ub[i], gb[i]); });
+        if (cloud.needsPointValues("DUcDt")) pi->interpolate(cells, faces, points);
+        cloud.setDUcDt(cells.clone(), std::move(points));
+        points = Array<Vec3>();
+    }
+    if (cloud.needsCurlUc()) {
+        parallel_for(nc, VELA_LAMBDA(label i) { vc[i] = curlOf(gc[i]); });
+        parallel_for(nb, VELA_LAMBDA(label i) { vb[i] = curlOf(gb[i]); });
+        if (cloud.needsPointValues("curlUcDt")) pi->interpolate(cells, faces, points);
+        cloud.setCurlUc(std::move(cells), std::move(points));
+    }
 }
 
 // KinematicCloud::patchData: U's boundary values and fixesValue flags.
@@ -314,6 +407,7 @@ int IcoUncoupledKinematicParcelSolver::run() {
         // (its clouds fvModel function evolves after the write).
         if (functionsModule_ && time_->writeTime()) writeFields();
         log_ << "Evolving " << cloud_->name() << "\n";
+        setCloudForceFields(*U_, schemes_, case_, *cloud_, *trackMesh_);
         cloud_->evolve(time_->value(), time_->deltaT(), -1, time_->writeTime());
         profileMark("cloud");
         ++nIterations_;
@@ -571,6 +665,7 @@ int UncoupledKinematicParcelSolver::run() {
         if (motion_) moveMeshAndCloudGeometry();
         cloud_->setMeshDeltaT(time_->deltaT());
         log_ << "Evolving " << cloud_->name() << "\n";
+        setCloudForceFields(*U_, schemes_, case_, *cloud_, *trackMesh_);
         cloud_->evolve(time_->value(), time_->deltaT(), -1, time_->writeTime());
         profileMark("cloud");
         ++nIterations_;

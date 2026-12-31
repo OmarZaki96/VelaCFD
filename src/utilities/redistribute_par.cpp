@@ -650,8 +650,14 @@ void realForm(io::FieldData& f, FieldKind kind, const std::string& path, const P
         if (mp.coupling.transform == "rotational")
             io::refuse(kTool, path + ": rotational cyclic patch " + mp.name +
                                   " (processorCyclic patches need transformed values)");
-    // Only dimensions, internalField and boundaryField are written back.
-    f.extra = io::Dictionary();
+    // Only dimensions, oriented (a flux: OpenFOAM's GeometricField writes it,
+    // and decomposePar negates its values seen from the neighbour side),
+    // internalField and boundaryField are written back.
+    io::Dictionary kept;
+    if (const io::Entry* e = f.extra.findEntry("oriented", false, false);
+        e && e->isStream() && !io::foundationDialect())
+        kept.set("oriented", e->stream());
+    f.extra = std::move(kept);
     if (kind != FieldKind::vol) {
         for (const io::PatchFieldData& pd : f.patches)
             if (!finiteVolumeTypes().count(pd.type) && pd.type != "generic")

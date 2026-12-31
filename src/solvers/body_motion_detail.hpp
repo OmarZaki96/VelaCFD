@@ -337,6 +337,11 @@ struct BodyPoints {
     // OpenFOAM 14's point movers read no pointDisplacement: no patch
     // conditions, and nothing to write.
     bool readPointConditions = true;
+    // A solver rebuilt after a refinement of a restarted run: the start
+    // time's pointDisplacement is of the mesh before the refinement, so only
+    // its conditions are read; the fixed points take the displacement mapped
+    // through the refinement (heldValues), as OpenFOAM maps pointDisplacement.
+    bool valuesFromMapped = false;
 
     // what: the motion solver's name (for messages).
     void init(const io::Dictionary& coeffs, const std::vector<std::string>& patches, double innerDistance,

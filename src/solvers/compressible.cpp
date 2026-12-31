@@ -10,6 +10,9 @@
 // results agree to round-off.
 #include "vela/solvers/compressible.hpp"
 #include "vela/solvers/reacting.hpp"
+#include "vela/solvers/fire.hpp"
+
+#include <typeinfo>
 
 #include <algorithm>
 #include <cmath>
@@ -48,6 +51,13 @@
 namespace vela::solvers {
 
 namespace {
+// VELA_FOUNDATION_READ_DPDT=1 (a gate's control): an OpenFOAM 13/14 case
+// writes and reads dpdt on a moving mesh as v1912/v2412 do (Vela up to
+// 0.12.1).
+bool foundationReadDpdt() {
+    const char* v = std::getenv("VELA_FOUNDATION_READ_DPDT");
+    return v && std::string(v) == "1";
+}
 
 // Boundary arrays for OpenFOAM 13's specieTransfer conditions (kernels kept
 // out of the constructor: nvcc's extended lambdas need an addressable parent).
@@ -242,7 +252,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
           // the transient p_rgh equation gets no reference cell.
           s.noPressureReference = buoyant && !rhoIO && !overset;
           // rhoPimpleFoam refines meshes too (dynamicRefineFvMesh).
-          s.refiningMesh = movingMesh && !engineMesh && !buoyant && !premixed && algorithm == "PIMPLE";
+          s.refiningMesh = movingMesh && !engineMesh && !premixed && algorithm == "PIMPLE" &&
+                           (!buoyant || (io::foundationDialect() && !overset && !region.size()));
           // OpenFOAM 13 shockFluid (rhoCentralDyMFoam), fluid and XiFluid
           // (PIMPLE) swap meshes with the meshToMesh topology changer.
           s.meshToMesh = movingMesh && (algorithm == "central" || (algorithm == "PIMPLE" && io::foundationDialect() &&
@@ -442,16 +453,17 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         }
         return nullptr;
     });
-    // flowRateInletVelocity with massFlowRate and no stored value: OpenFOAM
-    // evaluates it at construction with the density field (not the
-    // rhoInlet guess), which exists only now here.
+    // A massFlowRate condition with no stored value: OpenFOAM evaluates it
+    // at construction with the density field (not the rhoInlet or rhoOutlet
+    // guess), which exists only now here.
     {
         fv::PatchUpdateArgs args;
         args.internal = U_->internal().data();
         args.boundary = U_->boundary().data();
         for (label i = 0; i < U_->nPatches(); ++i) {
-            auto* fr = dynamic_cast<fv::FlowRateInletVelocityPatchField*>(&U_->patchField(i));
-            if (!fr || !fr->massFlow()) continue;
+            fv::PatchField<Vec3>* fr = &U_->patchField(i);
+            const auto* inlet = dynamic_cast<const fv::FlowRateInletVelocityPatchField*>(fr);
+            if (!fr->startsFromDensity() && !(inlet && inlet->massFlow())) continue;
             // A stored value is kept (OpenFOAM evaluates only without one).
             if (Udata_.patches[static_cast<std::size_t>(i)].dict.found("value")) continue;
             fr->update(args);
@@ -493,8 +505,11 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         dpdt_ = std::make_unique<fv::volScalarField>(scalarTemp(ctx, "dpdt"));
         // createDpdt.H: on a dynamic mesh read when present (written with the
         // fields, so a restart continues with the previous step's dp/dt); on
-        // a static mesh never read nor written.
-        if (meshDynamic() && thermo_->dpdt() && case_.hasField("dpdt", startTimeName_)) {
+        // a static mesh never read nor written. OpenFOAM 13/14 fluid modules
+        // never read nor write it (a restart starts with dp/dt = 0); only a
+        // topology change maps it (the rebuilt solver's overlay).
+        if (meshDynamic() && thermo_->dpdt() && case_.hasField("dpdt", startTimeName_) &&
+            (!io::foundationCompressibleForms() || io::caseOverlay() || foundationReadDpdt())) {
             const auto r = makeVolField<scalar>(ctx, case_.readField("dpdt", startTimeName_));
             dpdt_->setInternal(r.internalToHost());
             dpdt_->boundary().assign(r.boundaryToHost());
@@ -656,12 +671,12 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     // Momentum transport model ("Creating turbulence model"), then the
     // turbulent thermal diffusivity alphat of RAS models.
     log_ << "Creating turbulence model\n\n";
-    // v2412 chtMultiRegionFoam (createFluidFields.H) constructs each fluid
+    // chtMultiRegionFoam from v2112 (createFluidFields.H) constructs each fluid
     // region's UEqn matrix before validating its turbulence model: the
     // fvMatrix constructor updates U's boundary coefficients
     // (pressureInletOutletVelocity's value fraction from phi), which the
     // validation's grad(U) sees. (v1912 has no such matrix.)
-    if (!case_.region().empty() && io::v2412Dialect() && !io::foundationDialect() && U_) U_->updateCoeffs();
+    if (!case_.region().empty() && io::esiSince(2112) && U_) U_->updateCoeffs();
     createTurbulence(nullptr, validateTurbulence);
     // OpenFOAM 13 eddyDiffusivity / Fourier heat flux in T (see
     // addNonUnityLewisHeatFlux); unityLewis models stay fvm::laplacian(alphaEff, he).
@@ -706,6 +721,10 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
                 jayatilleke_.push_back(jp);
             } else if (pd.type == "alphatFilmWallFunction") {
                 const io::Dictionary& d = pd.dict;
+                if (const std::string f = d.getOrDefault<std::string>("filmRegion", "surfaceFilmProperties");
+                    f != "surfaceFilmProperties")
+                    io::refuse("alphatFilmWallFunction", "patch " + pd.name + ": filmRegion " + f +
+                                                             " (the surfaceFilmProperties film only)");
                 AlphatFilmPatch fp{i, 5.5, 11.05, 0.09, 0.41, 0.85};
                 fp.B = static_cast<scalar>(d.getOrDefault<double>("B", 5.5));
                 fp.yPlusCrit = static_cast<scalar>(d.getOrDefault<double>("yPlusCrit", 11.05));
@@ -828,11 +847,22 @@ DdtCoeffs CompressibleSolver::ddtCoeffs(const std::string& term, const void* vf,
         k.c00 = dt * dt / (dt0 * (dt + dt0));
         k.c0 = k.c + k.c00;
     }
-    if (ti < 2 && (fieldSeen || std::find(bwSeen13_.begin(), bwSeen13_.end(), vf) != bwSeen13_.end())) {
-        // The field has its old-old level (a copy of the old one): backward
-        // with Time's deltaT0, the step's deltaT on the first step.
+    // A field read with its <field>_0 has both levels on the run's first
+    // step, also where the start has no time index (a decomposed case's
+    // processor directories have no uniform/time): Time's deltaT0.
+    const bool readOld = ti < 2 && ti == time_->startTimeIndex() + 1 &&
+                         std::find(restartRead13_.begin(), restartRead13_.end(), vf) != restartRead13_.end();
+    if (readOld) {
         const scalar dt = static_cast<scalar>(time_->deltaT());
-        const scalar dt0 = dt;
+        const scalar dt0 = static_cast<scalar>(time_->deltaT0());
+        k.c = 1 + dt / (dt + dt0);
+        k.c00 = dt * dt / (dt0 * (dt + dt0));
+        k.c0 = k.c + k.c00;
+    } else if (ti < 2 && (fieldSeen || std::find(bwSeen13_.begin(), bwSeen13_.end(), vf) != bwSeen13_.end())) {
+        // The field has its old-old level (a copy of the old one): backward
+        // with Time's deltaT0, controlDict's deltaT on the first step.
+        const scalar dt = static_cast<scalar>(time_->deltaT());
+        const scalar dt0 = static_cast<scalar>(time_->deltaT0());
         k.c = 1 + dt / (dt + dt0);
         k.c00 = dt * dt / (dt0 * (dt + dt0));
         k.c0 = k.c + k.c00;
@@ -853,7 +883,7 @@ const fv::volScalarField* CompressibleSolver::laminarViscosityField() const {
     scalar* nc = nu.internal().data();
     scalar* nb = nu.boundary().data();
     parallel_for(ctx_->nCells(), VELA_LAMBDA(label c) { nc[c] = mc[c] / nc[c]; });
-    parallel_for(ctx_->nBoundaryFaces(), VELA_LAMBDA(label b) { nb[b] = nb[b] > 0 ? mb[b] / nb[b] : scalar(0); });
+    parallel_for(ctx_->nBoundaryFaces(), VELA_LAMBDA(label b) { nb[b] = nb[b] != 0 ? mb[b] / nb[b] : scalar(0); });
     nu.updateGhosts();
     return nuThermo13_.get();
 }
@@ -973,6 +1003,16 @@ void CompressibleSolver::snapshotExtraData(std::vector<io::FieldData>& data) con
         data.push_back(toFieldData(copy, dimensions(0, 0, 0)));
     }
     if (rhoIO_) data.push_back(toFieldData(*rho_, dimensions(1, -3, 0)));
+    // (p_rgh solvers: p is mapped as it is, not re-formed from p_rgh.)
+    if (buoyant_ && refinement_) data.push_back(toFieldData(thermo_->p(), dimensions(1, -1, -2)));
+    // OpenFOAM 13 isothermalFluid's netForce is a registered field: mapped
+    // with the others (a refined child keeps its parent's force).
+    if (buoyant_ && refinement_ && netForce_ && io::foundationDialect()) {
+        fv::volVectorField nf(*ctx_, "netForce", Vec3{}, "calculated");
+        nf.internal().assign(netForce_->internal().toHost());
+        nf.boundary().assign(netForce_->boundary().toHost());
+        data.push_back(toFieldData(nf, dimensions(1, -2, -2)));
+    }
     data.push_back(toFieldData(*K_, dimensions(0, 2, -2)));
     if (dpdt_) data.push_back(toFieldData(*dpdt_, dimensions(1, -1, -3)));
     if (alphat_) data.push_back(toFieldData(*alphat_, alphatData_));
@@ -980,7 +1020,10 @@ void CompressibleSolver::snapshotExtraData(std::vector<io::FieldData>& data) con
         if (!chemistry_ || chemistry_->reducedActive(i)) data.push_back(toFieldData(thermo_->Y(i), thermo_->Ydata(i)));
     // OpenFOAM 13 meshToMesh: isothermalFluid::preSolve stores rhoU = rho*U,
     // mapped with the fields; the new rhoUf is interpolate(mapped rhoU).
-    if (meshToMesh_ && momentumUf_) {
+    // (The refiner too: preSolve stores rhoU whenever the mesh can change
+    // topology; refineUfs/unrefineUfs interpolate it on the faces they
+    // touch.)
+    if ((meshToMesh_ || (refinement_ && io::foundationDialect())) && momentumUf_) {
         fv::volVectorField rhoU(*ctx_, "rhoU", Vec3{}, "calculated");
         rhoTimesU(*ctx_, *rho_, *U_, rhoU);
         data.push_back(toFieldData(rhoU, dimensions(1, -2, -1)));
@@ -1081,9 +1124,10 @@ void CompressibleSolver::readExtraRestartOldTimes() {
             cnRhoUf_.assign(readSurfaceVectorValues(*ctx_, case_.readField("ddtCorrDdt0(rhoUf)", t)));
     }
     // OpenFOAM writes <specie>_0 for the species it solves with a backward
-    // ddt (v1912/v2412 multiComponentMixture, OpenFOAM 13/14 multicomponent
-    // and XiFluid's b, ft, fu, ...): the species are read fields, so a
-    // restart reads it as the old level, as for the other fields.
+    // or Crank-Nicolson ddt (v1912/v2412 multiComponentMixture and the
+    // reactingFoam family, OpenFOAM 13/14 multicomponent and XiFluid's b, ft,
+    // fu, ...): the species are read fields, so a restart reads it as the old
+    // level, as for the other fields.
     {
         for (label i = 0; i < thermo_->nSpecies(); ++i) {
             fv::volScalarField& Y = thermo_->Y(i);
@@ -1093,7 +1137,9 @@ void CompressibleSolver::readExtraRestartOldTimes() {
     const bool hasU0 = seedLevels(*ctx_, case_, t, U0_, *U_);
     // (OpenFOAM 13/14: K makes its old level lazily, as K itself when the
     // energy equation first asks for it.)
-    if (hasU0 && K_ && !io::foundationCompressibleForms()) {
+    // (chtMultiRegionFoam's fluid regions have no createK.H: K is created
+    // from U alone, its old level made at its first use.)
+    if (hasU0 && K_ && !io::foundationCompressibleForms() && setup_.region.empty()) {
         // createK.H: K's old levels are 0.5*magSqr of U's (both U_0 here).
         K0_.seed(halfMagSqr(U0_.c0), halfMagSqr(U0_.b0));
     }
@@ -1101,8 +1147,16 @@ void CompressibleSolver::readExtraRestartOldTimes() {
     // rho_0 is read only with rho itself (READ_IF_PRESENT): a solver whose
     // rho is NO_READ (v1912 buoyant, reactingParcelFoam, coalChemistryFoam)
     // copies the thermo's density, old level included, and never reads it.
-    const bool hasRho0 = rhoFromFile_ && seedLevels(*ctx_, case_, t, rho0_, *rho_);
+    const bool hasRho0 = rhoFromFile_ && readsRestartOldTime(rho_->name()) && seedLevels(*ctx_, case_, t, rho0_, *rho_);
     const bool hasPt0 = buoyant_ && pt_ ? seedLevels(*ctx_, case_, t, pt0_, *pt_) : hasP0;
+    restartRead13_.clear();
+    if (hasU0) restartRead13_.push_back(U_.get());
+    if (hasP0) restartRead13_.push_back(p_.get());
+    if (hasRho0) restartRead13_.push_back(rho_.get());
+    if (hasPt0 && pt_) restartRead13_.push_back(pt_);
+    // (and the registered fields read with theirs: k_0, omega_0, ...)
+    for (const auto& [name, f] : ctx_->registry().scalarFields())
+        if (f && f->hasRestartOldTime()) restartRead13_.push_back(f);
     if (time_->timeIndex() >= 1) {
         restartLazy13_ = {&thermo_->he(), K_.get()};
         // XiFluid's unburnt energy is not written either (heheuPsiThermo).
@@ -1112,14 +1166,38 @@ void CompressibleSolver::readExtraRestartOldTimes() {
         if (!hasRho0) restartLazy13_.push_back(rho_.get());
         if (!hasPt0 && pt_) restartLazy13_.push_back(pt_);
     }
-    // heRhoThermo computes its old levels from p_0 when p_0 is read (T's
-    // old level is T: exact for enthalpies that do not depend on p), and a
-    // density not read from a file is a copy of the thermo's, old levels
-    // included.
+    // v1912/v2412 hePsiThermo, likewise: its constructor computes psi's old
+    // levels when p (or T) has them on reading (calculate(..., doOldTimes)),
+    // so psi keeps an old level from the start and the first step's
+    // fvm::ddt(psi, p) (reactingFoam, fireFoam, PDRFoam) takes psi as it was
+    // before the step's energy solve. Without the _0 files the old level is
+    // created at that first use, after it. (psi of the old p and T: equal to
+    // psi for a perfect gas.)
+    // (fireFoam solves for p_rgh: its thermodynamic pressure's p_0 counts, not
+    // p_rgh_0.)
+    if (!io::foundationDialect() && !thermo_->rhoField() && (legacyPressure_ || buoyant_) &&
+        (hasPt0 || case_.hasField(thermo_->T().name() + "_0", t)))
+        psi0_.seed(thermo_->psi().internal(), thermo_->psi().boundary());
+    // The thermo computes its old levels from p_0 and T_0 when p_0 is read
+    // (heThermo::init, heRhoThermo::calculate); without T_0, T's old level
+    // is T. T then has old levels, so the run writes T_0, and the next
+    // restart reads it. A density not read from a file is a copy of the
+    // thermo's, old levels included. (OpenFOAM 13/14 have no such rule.)
+    if (hasPt0 && !io::foundationDialect()) {
+        const fv::volScalarField& T = thermo_->T();
+        if (!seedLevels(*ctx_, case_, t, T0_, T)) T0_.seed(T.internal(), T.boundary());
+        const TimeLevels<scalar>& l = ptLevels();
+        Array<scalar> hc, hb;
+        thermo_->heAt(l.c0, l.b0, T0_.c0, T0_.b0, hc, hb);
+        he0_.seed(hc, hb);
+    }
     if (!hasRho0 && !rhoFromFile_ && hasPt0 && thermo_->rhoField()) {
         const TimeLevels<scalar>& l = ptLevels();
         Array<scalar> rc, rb;
-        thermo_->rhoAt(l.c0, l.b0, rc, rb);
+        if (T0_.has0)
+            thermo_->rhoAt(l.c0, l.b0, T0_.c0, T0_.b0, rc, rb);
+        else
+            thermo_->rhoAt(l.c0, l.b0, rc, rb);
         rho0_.seed(rc, rb);
     }
     // createDpdt.H: dpdt = fvc::ddt(p) at creation, a backward derivative on
@@ -1131,10 +1209,15 @@ void CompressibleSolver::readExtraRestartOldTimes() {
     // each pressure solve, so a restart's first step has dpdt = 0 there.
     const bool createDpdt = !io::foundationCompressibleForms();
     if (createDpdt && transient_ && dpdt_ && thermo_->dpdt() && !meshDynamic() && hasPt0 && setup_.region.empty() &&
-        time_->timeIndex() >= 1 && ddtCoeffs("ddt(p)").backward) {
+        time_->timeIndex() >= 1 &&
+        (ddtCoeffs("ddt(p)").backward || (!lts_ && schemes_.ddt("ddt(p)").kind == fv::DdtScheme::Kind::Euler))) {
+        // (Euler, with p_0 read, e.g. written for another term's backward
+        // scheme: (p - p_0)/dt.)
+        const bool bwDpdt = ddtCoeffs("ddt(p)").backward;
         const scalar dt = static_cast<scalar>(time_->deltaT());
         const scalar dt0 = static_cast<scalar>(restartDeltaT0_ > 0 ? restartDeltaT0_ : time_->deltaT());
-        const scalar f = time_->timeIndex() < 2 ? scalar(1) / dt : (1 + dt / (dt + dt0)) / dt;
+        const scalar f =
+            !bwDpdt || time_->timeIndex() < 2 ? scalar(1) / dt : (1 + dt / (dt + dt0)) / dt;
         const TimeLevels<scalar>& l = ptLevels();
         scaledDifference(f, pt_->internal(), l.c0, ctx_->nCells(), dpdt_->internal());
         scaledDifference(f, pt_->boundary(), l.b0, ctx_->nBoundaryFaces(), dpdt_->boundary());
@@ -1239,7 +1322,9 @@ void CompressibleSolver::readCrankNicolsonMaps() {
                                         "ddt0(rho,h)", "ddt0(rho,e)", "ddtCorrDdt0(phi)"};
     // correctPhi's ddt(psi,pcorr): zero values, but read it is no longer a
     // first Crank-Nicolson step (its coefficient is 1 + ocCoeff).
-    scalars.push_back("ddt0(psi,pcorr)");
+    scalars.push_back("ddt0(" + pcorrPsiName() + ",pcorr)");
+    // fvm::ddt(psi, p) of reactingFoam/fireFoam/PDRFoam.
+    scalars.push_back("ddt0(" + thermo_->psi().name() + "," + p_->name() + ")");
     if (p_->name() != "p") scalars.push_back("ddt0(" + p_->name() + ")");
     for (const auto& [name, f] : ctx_->registry().scalarFields())
         if (f && f->name() == name) scalars.push_back("ddt0(rho," + name + ")");
@@ -1300,6 +1385,8 @@ void CompressibleSolver::appendOldTimeData(std::vector<io::FieldData>& data) con
             if (U0_.has00 && ddtBackward(name)) data.push_back(oldLevelData(*ctx_, U0_, name, data[i]));
         } else if (name == p_->name()) {
             if (p0_.has00 && ddtBackward(name)) data.push_back(oldLevelData(*ctx_, p0_, name, data[i]));
+        } else if (name == thermo_->T().name()) {
+            if (T0_.has0) data.push_back(oldLevelData(*ctx_, T0_, name, data[i]));
         } else if (name == rho_->name()) {
             if (rho0_.has00 && ddtBackward(name)) data.push_back(oldLevelData(*ctx_, rho0_, name, data[i]));
         } else if (buoyant_ && pt_ && name == pt_->name()) {
@@ -1321,7 +1408,10 @@ void CompressibleSolver::appendOldTimeData(std::vector<io::FieldData>& data) con
         for (label s = 0; s < thermo_->nSpecies(); ++s) {
             if (s == inert) continue;
             const fv::volScalarField& Y = thermo_->Y(s);
-            if (Y.nOldTimes() < need || !ddtBackward(Y.name()) || has(Y.name() + "_0")) continue;
+            // (ddt(rho,<Y>) as the schemes give it, regular expressions included)
+            const fv::DdtScheme::Kind yk = schemes_.ddt("ddt(" + rho_->name() + "," + Y.name() + ")").kind;
+            const bool twoLevels = yk == fv::DdtScheme::Kind::backward || yk == fv::DdtScheme::Kind::CrankNicolson;
+            if (Y.nOldTimes() < need || !(twoLevels || ddtBackward(Y.name())) || has(Y.name() + "_0")) continue;
             for (std::size_t i = 0; i < n; ++i)
                 if (data[i].name == Y.name()) {
                     data.push_back(toOldTimeFieldData(Y, data[i]));
@@ -1455,6 +1545,7 @@ void CompressibleSolver::storeOldTimesRho() {
     K0_.advance(K_->internal(), K_->boundary());
     he0_.advance(thermo_->he().internal(), thermo_->he().boundary());
     p0_.advance(p_->internal(), p_->boundary());
+    T0_.advance(thermo_->T().internal(), thermo_->T().boundary());
     psi0_.advance(thermo_->psi().internal(), thermo_->psi().boundary());
     if (buoyant_) pt0_.advance(pt_->internal(), pt_->boundary());
     U0_.advance(U_->internal(), U_->boundary());
@@ -2272,7 +2363,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
     // rhorAUf = interpolate(rho*rAU).
     fv::volScalarField rhorAU = scalarTemp(ctx, "(rho*(1|A(U)))");
     product(rhorAU, *rho_, rAU);
-    const fv::surfaceScalarField rhorAUf = fv::fvc::interpolate(rhorAU);
+    fv::surfaceScalarField rhorAUf = fv::fvc::interpolate(rhorAU);
     const fv::surfaceScalarField rhof = fv::fvc::interpolate(*rho_);
 
     // phiHbyA = interpolate(rho)*flux(HbyA) (+ rhorAUf*ddtCorr(rho, U, phi));
@@ -2313,6 +2404,10 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
     // v2412 make the flux relative to the mesh first. (They differ on
     // moving fixedFluxPressure walls.)
     const bool constrainAbsolute = foundationCorrector && meshMoving();
+    // reactingFoam pEqn.H/pcEqn.H: transonic never calls constrainPressure;
+    // consistent calls it after the correction of phiHbyA.
+    const bool legacyTransonic = transonic && legacyPressure_;
+    const bool constrainNow = !(legacyPressure_ && (transonic || o.consistent));
     if (constrainAbsolute) {
         if (!mrf_->empty()) mrf_->makeRelative(rhof, phiHbyA);
         constrainPressureRho(p, phiHbyA, gammaB);
@@ -2323,7 +2418,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         // MRF.makeRelative(interpolate(rho), phiHbyA).
         if (!mrf_->empty()) mrf_->makeRelative(rhof, phiHbyA);
         // constrainPressure: fixedFluxPressure gradient from the mass flux.
-        constrainPressureRho(p, phiHbyA, gammaB);
+        if (constrainNow) constrainPressureRho(p, phiHbyA, gammaB);
     }
 
     // SIMPLEC flux and HbyA corrections:
@@ -2359,7 +2454,6 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
 
     bool closedVolume = false;
     std::unique_ptr<fv::surfaceScalarField> phid;
-    const bool legacyTransonic = transonic && legacyPressure_;
     if (legacyTransonic) {
         // reactingFoam / sprayFoam / coalChemistryFoam (v1912):
         // phid = interpolate(psi)*(flux(HbyA) + rhorAUf*ddtCorr(rho, U, phi)
@@ -2382,6 +2476,10 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
                 if (v.active(f) <= 0) return;
                 pd[f] = sf[f] * (fh[f] + cr[f] / rf[f]);
             });
+        // MRF.makeRelative(interpolate(psi), phid).
+        if (!mrf_->empty()) mrf_->makeRelative(psif, *phid);
+        // pcEqn.H: + fvc::div(phic), phi == phic + pEqn.flux().
+        if (o.consistent) consistentCorrection(phiHbyA);
     } else if (transonic) {
         // phid = (interpolate(psi)/interpolate(rho))*phiHbyA
         const fv::surfaceScalarField psif = fv::fvc::interpolate(psi);
@@ -2440,6 +2538,25 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
             const scalar* a = cc.values().data();
             scalar* ph = phiHbyA.values().data();
             parallel_for(nf, VELA_LAMBDA(label f) { ph[f] += a[f]; });
+            if (legacyPressure_) constrainPressureRho(p, phiHbyA, gammaB);
+        }
+    }
+
+    if (transonic && io::foundation14Case()) {
+        // OpenFOAM 14 constrainPhid: no pressure-gradient flux through a patch
+        // with fixed velocity and fixed pressure (a supersonic inlet).
+        for (label i = 0; i < p.nPatches(); ++i) {
+            const fv::PatchField<scalar>& pp = p.patchField(i);
+            if (pp.type() == "fixedFluxPressure" || U.patchField(i).assignable() || pp.assignable()) continue;
+            const Patch& pt = ctx.patches()[i];
+            const label start = pt.start, b0 = pt.start - mv.nInternalFaces;
+            scalar* g = rhorAUf.values().data();
+            scalar* gt = rhorAtU ? rhorAtU->boundary().data() : nullptr;
+            parallel_for(
+                pt.size, VELA_LAMBDA(label k) {
+                    g[start + k] = 0;
+                    if (gt) gt[b0 + k] = 0;
+                });
         }
     }
 
@@ -2741,8 +2858,10 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         correctVelocity();
         updateK();
         if (!xiPressure_) {
-            if (limitPressure()) p.correctBoundaryConditions();
-            rhoFromThermo();
+            const bool limited = limitPressure();
+            if (limited) p.correctBoundaryConditions();
+            // pcEqn.H otherwise keeps the density of the continuity equation.
+            if (limited || !o.consistent) rhoFromThermo();
         }
         // XiDyMFoam: rhoUf from the rho of the continuity equation.
         if (meshDynamic()) correctRhoUf();
@@ -2794,18 +2913,36 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
 }
 
 void CompressibleSolver::legacyPressureDdt(Array<scalar>& ddtRho, Array<scalar>& diag, Array<scalar>& source) {
-    // fvm::ddt(psi, p), Euler: diag rDt*psi*V, source rDt*psi0*p0*V, with
-    // psi's old level created at its first use (OpenFOAM oldTime()).
+    // fvm::ddt(psi, p) (reactingFoam, fireFoam, PDRFoam), with psi's old
+    // level created at its first use (OpenFOAM oldTime()):
+    //   Euler/localEuler: diag rDt*psi*V, source rDt*psi0*p0*V0;
+    //   backward: diag c*rDt*psi*V, source rDt*(c0*psi0*p0*V0 - c00*psi00*p00*V00);
+    //   Crank-Nicolson: diag rDtCoef*psi*V, source (rDtCoef*psi0*p0 + oc*ddt0)*V0,
+    //   ddt0(<psi>,p) advanced from psi0*p0 - psi00*p00 when evaluated.
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells();
     const FvMeshView m = ctx.mesh().view();
     const fv::volScalarField& psi = thermo_->psi();
     psi0_.ensure0(psi.internal(), psi.boundary());
     p0_.ensure0(p_->internal(), p_->boundary());
-    const DdtCoeffs k = ddtCoeffs("ddt(psi," + p_->name() + ")");
-    if (k.backward || crankNicolson("ddt(psi," + p_->name() + ")"))
-        io::refuse("ddtSchemes",
-                   "reactingFoam: only the Euler and localEuler schemes are supported for ddt(psi,p) yet");
+    const std::string term = "ddt(psi," + p_->name() + ")";
+    const DdtCoeffs k = ddtCoeffs(term);
+    const bool cn = crankNicolson(term);
+    // Backward and Crank-Nicolson are checked against OpenFOAM for
+    // reactingFoam only. fireFoam's explicit fvc::ddt(psi, rho)*gh and
+    // fvc::ddt(psi)*pRef, PDRFoam's and the cloud solvers' other terms are
+    // Euler forms, so those still stop.
+    const bool fireBackward = typeid(*this) == typeid(FireSolver) && !cn && !crankNicolson("ddt(psi,rho)") &&
+                              !crankNicolson("ddt(psi)");
+    if ((k.backward || cn) && typeid(*this) != typeid(ReactingSolver) && !fireBackward)
+        io::refuse("ddtSchemes", "only the Euler and localEuler schemes are supported for " + term +
+                                     " in this solver yet (reactingFoam also takes backward and CrankNicolson)");
+    if (k.backward || cn) {
+        psi0_.ensure00();
+        p0_.ensure00();
+    }
+    const bool bw = k.backward;
+    const bool mv = meshMoving();
     ddtRho = Array<scalar>(nc);
     diag = Array<scalar>(nc);
     source = Array<scalar>(nc);
@@ -2815,12 +2952,33 @@ void CompressibleSolver::legacyPressureDdt(Array<scalar>& ddtRho, Array<scalar>&
     const scalar* ps = psi.internal().data();
     const scalar* ps0 = psi0_.c0.data();
     const scalar* p0 = p0_.c0.data();
+    const scalar* ps00 = (bw || cn) ? psi0_.c00.data() : ps0;
+    const scalar* p00 = (bw || cn) ? p0_.c00.data() : p0;
+    CnStep st;
+    const scalar* d0 = nullptr;
+    if (cn) {
+        // OpenFOAM names the state after the fields: ddt0(thermo:psi,p).
+        CnDdt0<scalar>& z = cnScalar("ddt0(" + psi.name() + "," + p_->name() + ")", 0);
+        st = cnStep(term, z);
+        if (st.evaluate) cnAdvance(z.c, nc, st.rDtCoef0, st.oc, ps0, p0, ps00, p00, st.V0, st.V00);
+        d0 = z.c.data();
+    }
     parallel_for(
         nc, VELA_LAMBDA(label c) {
-            const scalar rDt = k.cell(c);  // localEuler: the cell's
             dr[c] = 0;
-            D[c] = rDt * ps[c] * m.V[c];
-            S[c] = rDt * ps0[c] * p0[c] * m.V0[c];
+            if (d0) {
+                D[c] = st.rDtCoef * ps[c] * m.V[c];
+                S[c] = (st.rDtCoef * ps0[c] * p0[c] + st.oc * d0[c]) * (st.V0 ? st.V0[c] : m.V[c]);
+            } else if (bw) {
+                const scalar rDt = k.cell(c);
+                D[c] = k.c * rDt * ps[c] * m.V[c];
+                S[c] = mv ? rDt * (k.c0 * ps0[c] * p0[c] * m.V0[c] - k.c00 * ps00[c] * p00[c] * m.V00[c])
+                          : rDt * m.V[c] * (k.c0 * ps0[c] * p0[c] - k.c00 * ps00[c] * p00[c]);
+            } else {
+                const scalar rDt = k.cell(c);  // localEuler: the cell's
+                D[c] = rDt * ps[c] * m.V[c];
+                S[c] = rDt * ps0[c] * p0[c] * m.V0[c];
+            }
         });
 }
 
@@ -2978,7 +3136,7 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
     // and its old-old level the file's rhoUf_0 or a copy of the old one.
     const bool foundationMrf = io::foundationDialect() && !mrf_->empty() && !meshDynamic();
     if (foundationMrf) {
-        if (k.backward || cnPhi) io::refuse("MRF", "OpenFOAM 13 MRF: only Euler ddt(rho,U) so far");
+        if (cnPhi) io::refuse("MRF", "OpenFOAM 13 MRF: Crank-Nicolson ddt(rho,U) is not supported yet");
         if (time_->timeIndex() != mrfPIndex_) {
             Array<scalar> np0(nf);
             scalar* o = np0.data();
@@ -3037,7 +3195,10 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
     // With MRF zones the correction is zeroed on the zone faces
     // (MRF.zeroFilter) before it is added.
     std::unique_ptr<fv::surfaceScalarField> ddtCorr;
-    if (!mrf_->empty() && !foundationMrf) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
+    // (OpenFOAM 13/14 on a moving mesh: rhoUf holds the absolute mass flux,
+    // no zeroFilter either.)
+    if (!mrf_->empty() && !foundationMrf && !(io::foundationDialect() && meshDynamic()))
+        ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
     scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
     const label nInt = mv.nInternalFaces;
     const scalar fixedCoeff = schemes_.ddt("ddt(rho,U)").ddtPhiCoeff;  // backward <coeff>
@@ -3631,6 +3792,10 @@ void CompressibleSolver::setRDeltaT() {
         const scalar* r = rho_->internal().data();
         const scalar* ps = thermo_->psi().internal().data();
         const scalar rMaxDeltaT = static_cast<scalar>(1.0 / maxDeltaT);
+        // (OpenFOAM 13 and 14 only)
+        const scalar rMinDeltaT = io::foundationDialect() && d.found("minDeltaT")
+                                      ? static_cast<scalar>(1.0 / d.get<double>("minDeltaT"))
+                                      : std::numeric_limits<scalar>::max();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 scalar sPhi = 0, sPhid = 0;
@@ -3643,7 +3808,7 @@ void CompressibleSolver::setRDeltaT() {
                 const scalar V = v.m.V[c];
                 scalar x = maxS(rMaxDeltaT, sPhi / ((2 * maxCo) * V * r[c]));
                 if (pd) x = maxS(x, sPhid / ((2 * maxCo) * V * ps[c]));
-                rd[c] = x;
+                rd[c] = x < rMinDeltaT ? x : rMinDeltaT;
             });
     }
     const auto logScale = [&](const char* what) {
@@ -3815,7 +3980,8 @@ void CompressibleSolver::writeFieldsRho() {
     for (auto& f : turbulence_->writeData()) data.push_back(std::move(f));
     if (alphat_) data.push_back(toFieldData(*alphat_, alphatData_));
     if (lts_) data.push_back(toFieldData(*rDeltaTField_, dimensions(0, 0, -1)));
-    if (dpdt_ && thermo_->dpdt() && meshDynamic()) data.push_back(toFieldData(*dpdt_, dimensions(1, -1, -3)));
+    if (dpdt_ && thermo_->dpdt() && meshDynamic() && (!io::foundationCompressibleForms() || foundationReadDpdt()))
+        data.push_back(toFieldData(*dpdt_, dimensions(1, -1, -3)));
     // Mass fractions of a multi-component mixture.
     for (label i = 0; i < thermo_->nSpecies(); ++i)
         if (!chemistry_ || chemistry_->reducedActive(i)) data.push_back(toFieldData(thermo_->Y(i), thermo_->Ydata(i)));
@@ -3865,6 +4031,8 @@ void CompressibleSolver::writeFieldsRho() {
     }
     if (radiation_) {
         for (auto& f : radiation_->writeData()) data.push_back(std::move(f));
+    } else {
+        for (auto& f : Radiation::inactiveWriteData(*ctx_)) data.push_back(std::move(f));
     }
     ctx_->registry().appendObjectFieldData(data);
     std::vector<const io::FieldData*> ptrs;
@@ -3907,10 +4075,12 @@ void CompressibleSolver::setupMeshMotionRho() {
     for (const std::string& term : {std::string("ddt(rho)"), std::string("ddt(rho,U)"), std::string("ddt(p)"),
                                     std::string("ddt(rho,K)"), "ddt(rho," + thermo_->he().name() + ")"}) {
         const fv::DdtScheme::Kind kind = schemes_.ddt(term).kind;
-        if (kind != fv::DdtScheme::Kind::Euler && !(cnOk && kind == fv::DdtScheme::Kind::CrankNicolson))
+        const bool bwOk = kind == fv::DdtScheme::Kind::backward && !refinement_ && !ctx_->overset();
+        if (kind != fv::DdtScheme::Kind::Euler && !bwOk && !(cnOk && kind == fv::DdtScheme::Kind::CrankNicolson))
             io::refuse("dynamicMesh", "ddtSchemes " + term +
-                                          ": only Euler (and CrankNicolson in rhoPimpleFoam without " +
-                                          "refinement) is supported on a moving mesh so far");
+                                          ": only Euler, backward (without refinement or overset) and "
+                                          "CrankNicolson (rhoPimpleFoam without refinement) are supported "
+                                          "on a moving mesh so far");
     }
     if (cnOk) {
         const fv::DdtScheme a = schemes_.ddt("ddt(rho," + U_->name() + ")");
@@ -3989,6 +4159,13 @@ Array<Vec3> CompressibleSolver::mrfRhoUf(const scalar* rc, const scalar* rb, con
             o[f] = r[f] + n * (flux[f] / mv.magSf[f] - dot(n, r[f]));
         });
     return out;
+}
+
+std::string CompressibleSolver::pcorrPsiName() const {
+    // The compressibility in correctPhi's fvm::ddt(psi, pcorr), which names
+    // its ddt scheme and Crank-Nicolson's ddt0 field: v1912/v2412 pass
+    // thermo.psi() ("thermo:psi"), OpenFOAM 13/14 a field named psi.
+    return io::foundationDialect() ? std::string("psi") : thermo_->psi().name();
 }
 
 bool CompressibleSolver::foundationRestartNotMovingYet() const {
@@ -4079,6 +4256,11 @@ void CompressibleSolver::correctPhiAfterMotion() {
     const fv::FvView v = ctx.view();
     fv::volVectorField& U = *U_;
     fv::volScalarField& p = *p_;
+    // OpenFOAM 13/14 with MRF zones (motionCorrector): the MRFnoSlip walls
+    // hold the zone's Omega x r, and the corrected flux is made relative to
+    // the zones afterwards.
+    const bool foundationMrf = io::foundationDialect() && !mrf_->empty();
+    if (foundationMrf) mrf_->correctBoundaryVelocity(U);
     // correctUphiBCs(rho, U, phi): on patches where U is fixed, the mass
     // flux of U's (moved) boundary values.
     {
@@ -4117,21 +4299,22 @@ void CompressibleSolver::correctPhiAfterMotion() {
     const fv::LaplacianScheme lapS =
         schemes_.laplacian(io::foundationDialect() ? "laplacian(rAU,pcorr)" : "laplacian(rAUf,pcorr)");
     const fv::GradScheme gradS = schemes_.grad("grad(pcorr)");
-    (void)schemes_.ddt("ddt(psi,pcorr)");
+    const std::string ddtKey = "ddt(" + pcorrPsiName() + ",pcorr)";
+    (void)schemes_.ddt(ddtKey);
     const label nNonOrth = algorithmDict().getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
-    if (crankNicolson("ddt(psi,pcorr)")) {
+    if (crankNicolson(ddtKey)) {
         // ddt0(psi,pcorr) stays zero (pcorr and its old levels are zero);
         // only the coefficient, 1 + ocCoeff after the step that created it,
         // remains.
-        const CnDdt0<scalar>& z = cnScalar("ddt0(psi,pcorr)", 0);
-        rDt = cnStep("ddt(psi,pcorr)", z, false).rDtCoef;
+        const CnDdt0<scalar>& z = cnScalar("ddt0(" + pcorrPsiName() + ",pcorr)", 0);
+        rDt = cnStep(ddtKey, z, false).rDtCoef;
     }
     // backward (v1912/v2412: deltaT0_(vf) goes by the time index, so from the
     // second step the fresh pcorr gets coefft; its old levels are zero, so
     // there is no source). OpenFOAM 13 counts pcorr's own old levels: none.
-    if (!io::foundationDialect() && schemes_.ddt("ddt(psi,pcorr)").kind == fv::DdtScheme::Kind::backward)
-        rDt *= ddtCoeffs("ddt(psi,pcorr)").c;
+    if (!io::foundationDialect() && schemes_.ddt(ddtKey).kind == fv::DdtScheme::Kind::backward)
+        rDt *= ddtCoeffs(ddtKey).c;
     const scalar* ps = thermo_->psi().internal().data();
     for (label nonOrth = 0; nonOrth <= nNonOrth; ++nonOrth) {
         // fvm::ddt(psi, pcorr) + fvc::div(phi) - fvm::laplacian(rAUf, pcorr) == divrhoU
@@ -4159,6 +4342,10 @@ void CompressibleSolver::correctPhiAfterMotion() {
             parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { ph[f] += b[f]; });
         }
     }
+    // (OpenFOAM 13/14's motionCorrector calls the volumetric
+    // MRF.makeRelative(phi_) on this mass flux: the frame flux is taken
+    // off without the density.)
+    if (foundationMrf) mrf_->makeRelative(*phi_);
 }
 
 void CompressibleSolver::correctRhoUf(const std::function<void(Vec3*)>& rhoUPass) {
@@ -4182,6 +4369,16 @@ void CompressibleSolver::correctRhoUf(const std::function<void(Vec3*)>& rhoUPass
     const scalar* rf = rhof.values().data();
     const scalar* m = ddtMeshPhi().data();  // fvc::absolute(phi, rho, U)
     const scalar* ph = phi_->values().data();
+    // OpenFOAM 13/14 with MRF zones (fvc::correctRhoUf(rhoUf, rho, U, phi,
+    // MRF)): the flux made absolute to the zones as well.
+    Array<scalar> frame;
+    if (io::foundationDialect() && !mrf_->empty()) {
+        frame = Array<scalar>(v.m.nFaces);
+        scalar* fr = frame.data();
+        parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { fr[f] = 0; });
+        mrf_->makeAbsolute(frame);
+    }
+    const scalar* fr = frame.size() ? frame.data() : nullptr;
     Vec3* uf = Uf_.data();
     parallel_for(
         v.m.nFaces, VELA_LAMBDA(label f) {
@@ -4190,7 +4387,7 @@ void CompressibleSolver::correctRhoUf(const std::function<void(Vec3*)>& rhoUPass
                 return;
             }
             const Vec3 n = v.m.Sf[f] / v.m.magSf[f];
-            const scalar phiAbs = ph[f] + rf[f] * m[f];
+            const scalar phiAbs = ph[f] + rf[f] * m[f] + (fr ? rf[f] * fr[f] : scalar(0));
             uf[f] = u[f] + n * (phiAbs / v.m.magSf[f] - dot(n, u[f]));
         });
 }
@@ -4429,10 +4626,13 @@ void RhoPimpleSolver::step() {
         // With refinement the first line comes before the mesh update (run).
         if (outer > 1 || !refinement_) log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = converged || outer == nOuter;
+        bool correctedPhi = false;
         if (meshMoving() && (outer == 1 || moveMeshOuter)) {
             moveMesh(correctPhi, final);
+            correctedPhi = correctPhi;
             profileMark("mesh motion");
         } else if (topoChanged_ && correctPhi && (outer == 1 || topoOuter)) {
+            correctedPhi = true;
             // OpenFOAM 13 (motionCorrector) repeats this in every outer
             // corrector that moves the mesh (moveMeshOuterCorrectors), from
             // the Uf of the previous corrector; v1912/v2412 only once.
@@ -4445,12 +4645,15 @@ void RhoPimpleSolver::step() {
         // OpenFOAM 13 pimple.predictTransport(): only on the first outer
         // iteration unless transportPredictionFirst is off.
         if (alphatAtPredict_ && alphat_ && (outer == 1 || !predictFirst)) updateAlphat();
-        auto UEqn = assembleMomentumRho(final);
+        // (OpenFOAM 13/14: the predictors after a flux correction take their
+        // non-Final settings, foundationPredictorsFinal.)
+        const bool finalPredict = final && foundationPredictorsFinal(correctedPhi);
+        auto UEqn = assembleMomentumRho(finalPredict);
         if (momentumPredictor) {
-            solveMomentum(*UEqn, final);
+            solveMomentum(*UEqn, finalPredict);
             updateK();
         }
-        solveEnergy(final);
+        solveEnergy(finalPredict);
         o.finalOuter = final;
         for (label corr = 1; corr <= nCorr; ++corr) {
             o.finalCorrector = corr == nCorr;
@@ -5703,3 +5906,4 @@ int RhoPimpleAdiabaticSolver::run() {
 }
 
 }  // namespace vela::solvers
+

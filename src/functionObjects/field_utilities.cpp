@@ -572,8 +572,18 @@ void RelativeVelocity::write() {
 
 SurfaceInterpolate::SurfaceInterpolate(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    // fields ((p pf) (U Uf)): source and result names.
-    for (const auto& pair : dict.get<std::vector<std::vector<std::string>>>("fields")) {
+    // fields ((p pf) (U Uf)): source and result names (v1912, v2412). OpenFOAM 13/14's
+    // surfaceInterpolate is a field expression: one `field`, result surfaceInterpolate(<field>)
+    // unless `result` names it.
+    std::vector<std::vector<std::string>> pairs;
+    if (dict.found("field")) {
+        const auto field = dict.get<std::string>("field");
+        pairs.push_back({field, dict.found("result") ? dict.get<std::string>("result")
+                                                   : "surfaceInterpolate(" + field + ")"});
+    } else {
+        pairs = dict.get<std::vector<std::vector<std::string>>>("fields");
+    }
+    for (const auto& pair : pairs) {
         if (pair.size() != 2) throw std::runtime_error(dict.path() + ": fields entries are (field result) pairs");
         Result r;
         r.field = pair[0];
@@ -1518,8 +1528,8 @@ void FieldExtents::write() {
 Histogram::Histogram(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     field_ = dict.get<std::string>("field");
-    if (io::v2412Dialect()) {
-        // v2412: histogram models, one histogram.dat table.
+    if (io::esiSince(2212)) {
+        // Since v2212: histogram models (histogramModel), one histogram.dat table.
         model_ = dict.get<std::string>("model");
         if (model_ == "equalBinWidth") {
             nBins_ = static_cast<int>(dict.get<double>("nBins"));  // read as a scalar, kept as a label

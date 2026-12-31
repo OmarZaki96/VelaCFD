@@ -454,7 +454,7 @@ int runTopoSet(const std::vector<std::string>& argv) {
             // v2412 writes a set in hash order: model the table (created
             // with 16384 buckets by new and clear).
             // (OpenFOAM 13/14: topoSet::New(..., 10000), also 16384 buckets.)
-            const bool hashOrder = !st.zone && (io::foundationDialect() || io::esiVersion() >= 2412);
+            const bool hashOrder = !st.zone && (io::foundationDialect() || io::esiSince(2006));
             LabelHashModel hash(16384);
             // The order a source inserts its labels in (ascending unless set).
             std::vector<label> sourceOrder;
@@ -470,7 +470,10 @@ int runTopoSet(const std::vector<std::string>& argv) {
                                         io::fileExists((setsDir / name).string() + ".gz"))) {
                     const std::vector<label> read = io::readSetLabels((setsDir / name).string());
                     // HashTable::readTable: reserve(size), then insert in file order.
-                    hash = LabelHashModel();
+                    // (ESI v2006 to v2312 read into the default table of 128 and
+                    // grow it only past 64 labels; from v2406 the table is new.)
+                    const bool table128 = !io::foundationDialect() && !io::esiSince(2406);
+                    hash = table128 ? LabelHashModel(128) : LabelHashModel();
                     hash.reserve(static_cast<label>(read.size()));
                     for (label l : read) {
                         in[static_cast<std::size_t>(l)] = 1;
@@ -619,7 +622,7 @@ int runTopoSet(const std::vector<std::string>& argv) {
                 for (label l : zoneSetOrder)
                     if (in[static_cast<std::size_t>(l)]) ordered.push_back(l);
                 writeSetFile(setsDir, setsLocation, st.setClass, name, ordered, wo);
-            } else if (st.zone && !io::foundationDialect() && io::esiVersion() >= 2412 && !labels.empty()) {
+            } else if (st.zone && io::esiSince(2006) && !labels.empty()) {
                 // A zone set's table is rebuilt from its sorted labels with
                 // room for twice as many (ZoneSet::updateSet): the file
                 // lists them in that table's order.

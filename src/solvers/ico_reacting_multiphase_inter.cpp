@@ -656,6 +656,20 @@ void IcoReactingMultiphaseInterSolver::initSpecies(label k) {
         parallel_for(nb, VELA_LAMBDA(label b) { xbp[b] = wb[b] * yb[b] / Wi; });
         euler::assignBoundary(X, xb);
         X.correctBoundaryConditions();
+        // OpenFOAM v2412's calculateVolumeFractions then overwrites, on
+        // every patch where Y_i fixes its value (fixedValue, calculated,
+        // mixed and inletOutlet alike), the evaluated value with W Y_i/W_i
+        // from Y_i's own boundary value (v1912 keeps the evaluated one). On
+        // a restart that is the value read from the file, which can differ
+        // from the evaluated one at inletOutlet faces whose flux has changed
+        // sign; the first step's limiter and fluxes use it.
+        for (label pi = 0; io::v2412Dialect() && pi < X.nPatches(); ++pi) {
+            const fv::PatchField<scalar>& ypf = th.Y(i).patchField(pi);
+            if (ypf.size() == 0 || !ypf.fixesValue()) continue;
+            const label b0 = ypf.boundaryStart();
+            scalar* xbo = X.boundary().data();
+            parallel_for(ypf.size(), VELA_LAMBDA(label j) { xbo[b0 + j] = xbp[b0 + j]; });
+        }
         scalar* tc = totC.data();
         scalar* tb = totB.data();
         const scalar* xi = X.internal().data();
@@ -728,10 +742,15 @@ void IcoReactingMultiphaseInterSolver::phaseProperty(label i, Property q, Array<
     scalar* oc = cells.data();
     scalar* ob = boundary.data();
     const bool cp = q == Property::Cp;
+    // kappa: the current Cp times the alpha stored at the last thermo
+    // update (heThermo::kappa()); solids evaluate it.
+    const bool stored = !cp && s.kind != Kind::pureStaticSolid && s.alphahC.size() == ctx.nCells();
+    const scalar* ac = stored ? s.alphahC.data() : nullptr;
+    const scalar* ab = stored ? s.alphahB.data() : nullptr;
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             const thermo::ThermoProperties tp = mv.cell(c);
-            oc[c] = cp ? tp.Cp(pc[c], Tc[c]) : tp.kappa(pc[c], Tc[c]);
+            oc[c] = cp ? tp.Cp(pc[c], Tc[c]) : ac ? tp.Cp(pc[c], Tc[c]) * ac[c] : tp.kappa(pc[c], Tc[c]);
         });
     parallel_for(
         nb, VELA_LAMBDA(label b) {
@@ -740,7 +759,7 @@ void IcoReactingMultiphaseInterSolver::phaseProperty(label i, Property q, Array<
                 return;
             }
             const thermo::ThermoProperties tp = mv.face(b);
-            ob[b] = cp ? tp.Cp(pb[b], Tb[b]) : tp.kappa(pb[b], Tb[b]);
+            ob[b] = cp ? tp.Cp(pb[b], Tb[b]) : ab ? tp.Cp(pb[b], Tb[b]) * ab[b] : tp.kappa(pb[b], Tb[b]);
         });
 }
 
@@ -785,22 +804,29 @@ void IcoReactingMultiphaseInterSolver::correctThermo() {
         scalar* rb = s.rho->boundary().data();
         scalar* mc = s.mu->internal().data();
         scalar* mb = s.mu->boundary().data();
+        if (s.alphahC.size() != ctx.nCells()) s.alphahC = Array<scalar>(ctx.nCells());
+        if (s.alphahB.size() != nb) s.alphahB = Array<scalar>(nb);
+        scalar* ac = s.alphahC.data();
+        scalar* ab = s.alphahB.data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 const thermo::ThermoProperties tp = mv.cell(c);
                 rc[c] = tp.rho(pc[c], Tc[c]);
                 mc[c] = solid ? scalar(0) : tp.mu(pc[c], Tc[c]);
+                ac[c] = solid ? scalar(0) : tp.kappa(pc[c], Tc[c]) / tp.Cp(pc[c], Tc[c]);
             });
         parallel_for(
             nb, VELA_LAMBDA(label b) {
                 if (v.active(v.m.nInternalFaces + b) == 0) {
                     rb[b] = 0;
                     mb[b] = 0;
+                    ab[b] = 0;
                     return;
                 }
                 const thermo::ThermoProperties tp = mv.face(b);
                 rb[b] = tp.rho(pb[b], Tb[b]);
                 mb[b] = solid ? scalar(0) : tp.mu(pb[b], Tb[b]);
+                ab[b] = solid ? scalar(0) : tp.kappa(pb[b], Tb[b]) / tp.Cp(pb[b], Tb[b]);
             });
         if (ctx.nGhosts() > 0) {
             s.rho->updateGhosts();
@@ -1892,10 +1918,12 @@ Array<scalar> IcoReactingMultiphaseInterSolver::heatTransferV2412(Array<scalar>&
                 } else {
                     // Lee: coeff = C from rho_from pos(from - alphaMin);
                     // KSp = coeff/Tact pos(T - Tact), KSu = -coeff pos(T - Tact);
-                    // C < 0: -coeff/Tact pos(Tact - T), -coeff pos(Tact - T).
+                    // C < 0: -coeff/Tact pos(Tact - T), -coeff pos(Tact - T)
+                    // (v2606: KSp +coeff/Tact pos(Tact - T)).
                     const scalar* a = phases_[static_cast<std::size_t>(m.from)].alpha->internal().data();
                     const scalar* r = states_[static_cast<std::size_t>(m.from)].rho->internal().data();
                     const scalar aMin = m.alphaMin;
+                    const scalar negSp = io::esiVersion() >= 2606 ? scalar(1) : scalar(-1);
                     parallel_for(
                         nc, VELA_LAMBDA(label c) {
                             const scalar from = clamp01(a[c]);
@@ -1906,7 +1934,7 @@ Array<scalar> IcoReactingMultiphaseInterSolver::heatTransferV2412(Array<scalar>&
                                 pSu[c] -= coeff * on;
                             } else {
                                 const scalar on = posS(Ta - T[c]);
-                                pSp[c] -= coeff / Ta * on;
+                                pSp[c] += negSp * coeff / Ta * on;
                                 pSu[c] -= coeff * on;
                             }
                         });

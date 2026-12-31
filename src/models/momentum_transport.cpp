@@ -111,7 +111,7 @@ void IncompressibleMomentumTransport::correctViscosity(const fv::volScalarField*
         parallel_for(
             nuField_->boundary().size(), VELA_LAMBDA(label b) {
                 // Empty-patch faces have no density (0).
-                nb[b] = rb[b] > 0 ? mb[b] / rb[b] : scalar(0);
+                nb[b] = rb[b] != 0 ? mb[b] / rb[b] : scalar(0);
             });
         nuField_->updateGhosts();
     }
@@ -417,7 +417,7 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
     if (props.simulationType == "RAS" && props.model == "realizableKE") {
         return std::make_unique<RealizableKE>(mc, props.coeffs);
     }
-    if (props.simulationType == "RAS" && props.model == "kL" && io::v2412Dialect()) {
+    if (props.simulationType == "RAS" && props.model == "kL" && io::esiSince(2112)) {
         return std::make_unique<KL>(mc, props.coeffs);
     }
     if (props.simulationType == "RAS" && props.model == "SpalartAllmaras") {

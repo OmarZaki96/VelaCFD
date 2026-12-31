@@ -903,9 +903,10 @@ void FvMatrix<T>::storeInitialResidual(const linalg::LinearSolver& solver, const
     std::vector<scalar>* out = reg.residualField("initialResidual:" + (name.empty() ? psi_->name() : name));
     if (!out) return;
     const std::string& s = solver.controls().dictSolver;
-    const bool v2412 = io::esiVersion() >= 2412 && !io::foundationDialect();
+    // (smoothSolver, PCG and PBiCG since v2106, FPCG since v2306)
     const bool sets = s == "GAMG" || s == "PBiCGStab" ||
-                      (v2412 && (s == "smoothSolver" || s == "PCG" || s == "PBiCG" || s == "FPCG"));
+                      (io::esiSince(2106) && (s == "smoothSolver" || s == "PCG" || s == "PBiCG")) ||
+                      (io::esiSince(2306) && s == "FPCG");
     if (!sets || !reg.firstIteration()) return;
     const label n = context().nCells();
     Array<scalar> ax(n);
@@ -1189,7 +1190,7 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
         perfs.push_back(perf);
         perfs.back().requireFinite();
     } else {
-        const bool componentResiduals = io::esiVersion() >= 2412 && !io::foundationDialect();
+        const bool componentResiduals = io::esiSince(2006);  // (solverInfo validComponents, since v2006)
         if (context().registry().hasResidualFields() && !componentResiduals) {
             for (int d = 0; d < nc; ++d) {
                 const std::string r = "initialResidual:" + psi_->name() + names[d];

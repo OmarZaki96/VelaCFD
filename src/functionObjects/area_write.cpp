@@ -710,7 +710,11 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
             ensight::File os(geomFile, it.binary);
             if (it.binary) os.str("C Binary");
             os.str("Ensight Geometry File");
-            os.str(io::v2412Dialect() ? "Written by OpenFOAM 2412" : "Written by OpenFOAM 1912");
+            {
+                int r = io::foundationDialect() ? 0 : io::esiVersion();
+                if (r < 1912) r = io::v2412Dialect() ? 2412 : 1912;
+                os.str("Written by OpenFOAM " + std::to_string(r));
+            }
             os.str("node id assign");
             os.str("element id assign");
             if (!mesh.faces.empty()) {

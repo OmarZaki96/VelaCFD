@@ -71,12 +71,14 @@ compare with a particular OpenFOAM build. Leave them unset:
 - `VELA_PARALLEL_CELL_VALUE_CORRECTION`, `VELA_MULES_PROCESSOR_MIRROR`
 - `VELA_OVERSET_PROCESSOR_FRESH`, `VELA_PROCESSOR_HOLD`, `VELA_STITCH_RENUMBERS_ALWAYS`
 - `VELA_NCC_GHOST_FACTOR`, `VELA_HOST_SCOPE`
+- `VELA_ISAT_SERIAL` (looks cells up in the chemistry table one by one)
 
 ## Debug
 
 `VELA_*_DEBUG*`, `VELA_WRAP_*`, `VELA_DM_*`, `VELA_PHC_SKEWDBG`,
-`VELA_POISON_ALLOC`, `VELA_DEBUG_WAVES`, `VELA_HOST_SCOPE_REPORT` and
-`VELA_ZONE_DEBUG` print or dump internals. They can change at any time.
+`VELA_POISON_ALLOC`, `VELA_DEBUG_WAVES`, `VELA_DEVICE_CHECK`,
+`VELA_DEVICE_CHECK_LOG`, `VELA_HOST_SCOPE_REPORT` and `VELA_ZONE_DEBUG`
+print or dump internals. They can change at any time.
 
 ## Internal
 

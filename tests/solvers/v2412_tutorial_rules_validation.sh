@@ -25,6 +25,21 @@
 #   - airFoil2DRoughWall: simpleFoam SpalartAllmaras with
 #     nutkRoughWallFunction walls: v2412's SpalartAllmaras estimates k from
 #     nuTilda and the strain rate for k-based wall functions (v1912: zero).
+#   - squareBumpCrankNicolson, mixerSRF, throttle3D, rectangularDuct: the
+#     2026-12-30 check of solvers whose v2412 tutorials match but had only
+#     v1912 gates; with a v2412 banner these four differ from their v1912
+#     runs (shallowWaterFoam's CrankNicolson ddt0 rule; SRFSimpleFoam,
+#     reactingHeterogenousParcelFoam kOmegaSST walls; cavitatingFoam LES
+#     walls), so v2412's rules need their own check in these solvers. Meshes
+#     coarsened 4x (blockMesh only). throttle3D compares U, p and rho: its
+#     k sits at round-off at the quiet inlet (OpenFOAM's own spread there
+#     is 1.8e-6, Vela 9e-7).
+#   - kivaTest (XiEngineFoam, crank-angle time), angledDuctImplicit
+#     (porousSimpleFoam, pressure-implicit porosity, coarsened 2x) and
+#     twoPhasePachuka (MPPICInterFoam, made small): the same check, which
+#     these three also fail with v1912's rules. kivaTest is compared within 1e-5: OpenFOAM v2412's own spread
+#     (mesh scaled by 1 + 1e-12) is 1.8e-6 in T there, Vela 1.6e-6, while
+#     v1912's rules are 7e-2 off in k.
 # Each case is the v1912 tutorial (copied at run time from $FOAM_TUTORIALS,
 # its mesh made with the v1912 utilities CI installs) with a v2412 banner,
 # one time step (two or three for the CrankNicolson cases), every linear solver converged to 1e-14 (PCG DIC for
@@ -72,7 +87,7 @@ if [ "${MAKE_REFERENCE:-0}" = 1 ] && [ -z "${OF2412_RUN:-}" ]; then
     exit 1
 fi
 
-# name | tutorial | application | mesh commands (OpenFOAM v1912) | fields [| time steps]
+# name | tutorial | application | mesh commands (OpenFOAM v1912) | fields [| time steps [| tolerance]]
 cases=(
     "backwardFacingStep2D|incompressible/simpleFoam/backwardFacingStep2D|simpleFoam|blockMesh|U omega nut"
     "circuitBoardCooling|heatTransfer/buoyantSimpleFoam/circuitBoardCooling|buoyantSimpleFoam|blockMesh; rm -rf 0; cp -r 0.orig 0; createBaffles -overwrite|U epsilon nut p_rgh"
@@ -82,7 +97,44 @@ cases=(
     "cavityCrankNicolson|incompressible/icoFoam/cavity/cavity|icoFoam|blockMesh; crank_nicolson|U p|2"
     "damBreakCrankNicolson|multiphase/interFoam/laminar/damBreak/damBreak|interFoam|blockMesh; cp 0/alpha.water.orig 0/alpha.water; setFields; crank_nicolson|U p_rgh alpha.water|3"
     "airFoil2DRoughWall|incompressible/simpleFoam/airFoil2D|simpleFoam|rough_walls|U p nut"
+    "squareBumpCrankNicolson|incompressible/shallowWaterFoam/squareBump|shallowWaterFoam|blockMesh; setFields|h hU U|2"
+    "mixerSRF|incompressible/SRFSimpleFoam/mixer|SRFSimpleFoam|coarse 4; blockMesh|Urel p k omega|2"
+    "throttle3D|multiphase/cavitatingFoam/LES/throttle3D|cavitatingFoam|rm -rf 0; cp -r 0.orig 0; coarse 4; blockMesh|U p rho|2"
+    "rectangularDuct|lagrangian/reactingHeterogenousParcelFoam/rectangularDuct|reactingHeterogenousParcelFoam|coarse 4; blockMesh|U T k omega|2"
+    "kivaTest|combustion/XiEngineFoam/kivaTest|XiEngineFoam|kivaToFoam -file otape17|T k|2|1e-5"
+    "angledDuctImplicit|incompressible/porousSimpleFoam/angledDuct/implicit|porousSimpleFoam|angled_duct|U p epsilon|2"
+    "twoPhasePachuka|multiphase/MPPICInterFoam/twoPhasePachuka|MPPICInterFoam|small_pachuka|U alpha.water p_rgh|2"
 )
+
+# angledDuct: the shared 0/, constant/ and blockMeshDict.m4 of its Allrun,
+# coarsened 2x.
+angled_duct() {
+    rm -rf 0 constant
+    cp -r "$TUT/incompressible/porousSimpleFoam/angledDuct/common/0.orig" 0
+    cp -r "$TUT/incompressible/porousSimpleFoam/angledDuct/common/constant" constant
+    rm -f system/blockMeshDict.m4 system/blockMeshDict
+    m4 "$TUT/incompressible/porousSimpleFoam/angledDuct/common/blockMeshDict.m4" > system/blockMeshDict
+    coarse 2
+    blockMesh
+}
+
+# twoPhasePachuka made small (fewer cells along the column and the
+# perimeter), meshed as in its Allrun.
+small_pachuka() {
+    sed -i 's/^define(NPS1, 25)/define(NPS1, 10)/; s/^define(NPD, 8)/define(NPD, 4)/; s/^define(NPE, 8)/define(NPE, 4)/' system/pachuka.m4
+    m4 system/pachuka.m4 > system/blockMeshDict
+    blockMesh
+    cp 0/alpha.water.orig 0/alpha.water
+    topoSet
+    createPatch -overwrite
+    setFields
+}
+
+# Every blockMesh block's cell count c >= 2n becomes c/n (the same rule for
+# every block, so matching block faces keep matching).
+coarse() {
+    perl -0pi -e 's/(hex\s*\([^)]*\)\s*(?:\w+\s*)?)\(\s*(\d+)\s+(\d+)\s+(\d+)\s*\)/$1 . "(" . join(" ", map { $_ >= 2*'"$1"' ? int($_\/'"$1"') : $_ } ($2,$3,$4)) . ")"/ge' system/blockMeshDict
+}
 
 # verticalChannel made small: every block's cell count over 5, potentialFoam
 # as in its Allrun, laminar, the cloud switched off (the inletOutlet rule is a gas-side one).
@@ -168,11 +220,14 @@ sys.stdout.write(s[:i] + "boundaryField\n{\n}\n")
 EOF
 }
 
-newest() { (cd "$1" && ls -d [0-9]* | sort -g | tail -1); }
+# The latest time directory (crank-angle times can be negative).
+newest() { (cd "$1" && for d in *; do [ -d "$d" ] && [[ $d =~ ^-?[0-9.]+(e-?[0-9]+)?$ ]] && echo "$d" || true; done | sort -g | tail -1); }
 
 fail=0
 for spec in "${cases[@]}"; do
-    IFS='|' read -r name tut app mesh fields steps <<<"$spec"
+    IFS='|' read -r name tut app mesh fields steps tol <<<"$spec"
+    # VELA_RULES_CASES: run (or MAKE_REFERENCE) only these cases.
+    if [ -n "${VELA_RULES_CASES:-}" ] && [[ " $VELA_RULES_CASES " != *" $name "* ]]; then continue; fi
     base="$WORK/$name"
     rm -rf "$base" "$base.v2412" "$base.v1912"
     cp -r "$TUT/$tut" "$base"
@@ -211,9 +266,9 @@ for spec in "${cases[@]}"; do
     fi
     echo "== $name ($app), v2412 banner: fields at $t against OpenFOAM v2412"
     # shellcheck disable=SC2086
-    python3 "$FIELDS" "$base.v2412/$t" "$base.ref/$t" "$TOL" $fields || fail=1
+    python3 "$FIELDS" "$base.v2412/$t" "$base.ref/$t" "${tol:-$TOL}" $fields || fail=1
     # shellcheck disable=SC2086
-    if python3 "$FIELDS" "$base.v1912/$t" "$base.ref/$t" "$TOL" $fields >"$base.v1912.cmp" 2>&1; then
+    if python3 "$FIELDS" "$base.v1912/$t" "$base.ref/$t" "${tol:-$TOL}" $fields >"$base.v1912.cmp" 2>&1; then
         echo "  $name, v1912 banner: matches the v2412 reference, but must differ (must-fail control)"
         fail=1
     else

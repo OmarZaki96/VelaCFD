@@ -1,0 +1,1 @@
+- `nutkFilmWallFunction` and `alphatFilmWallFunction` with a `filmRegion` other than `surfaceFilmProperties` are refused (Vela couples them to that film only, and ignored the entry).

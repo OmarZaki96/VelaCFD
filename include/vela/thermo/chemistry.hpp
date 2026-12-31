@@ -19,6 +19,7 @@
 // and the pressure, with OpenFOAM's Jacobian). Each cell is one GPU thread,
 // with its work arrays in a global scratch buffer.
 
+#include <functional>
 #include <limits>
 #include <memory>
 #include <string>
@@ -117,6 +118,17 @@ struct Mechanism {
 };
 
 // constant/chemistryProperties.
+// DAC's automatic set of starting species (Liang, Stevens and Farrell, Proc.
+// Combust. Inst. 32, 527, 2009, and the progress equivalence ratio of their
+// later work): CO and HO2 while the cell can still release heat, CO2 and H2O
+// once it is burnt (phi < phiTol), and NO above the temperature TNOx.
+struct AutoSis {
+    bool on = false;
+    scalar phiTol = 0, TNOx = 0;
+    scalar z = 0;  // oxygen atoms per carbon atom in the fuel
+    int CO = -1, HO2 = -1, CO2 = -1, H2O = -1, NO = -1;
+};
+
 struct ChemistrySettings {
     bool on = false;
     // combustionProperties: laminar, PaSR or EDC ("" with no combustion).
@@ -152,12 +164,20 @@ struct ChemistrySettings {
     scalar safeScale = scalar(0.9), alphaInc = scalar(0.2), alphaDec = scalar(0.25), minScale = scalar(0.2),
            maxScale = 10;
     // chemistryType method TDAC (v1912 TDACChemistryModel): solved cell by
-    // cell on the host; reduction (DAC, a fixed initialSet) when active.
+    // cell on the host; reduction when active.
     bool tdac = false;
     bool reduction = false;
+    enum Reduction { DAC, DRG, DRGEP, PFA, EFA };
+    Reduction reductionMethod = DAC;
     bool reductionLog = false;
     scalar reductionTol = scalar(1e-4);
     std::vector<std::string> initialSet;
+    // DAC's automaticSIS: the starting species follow from the cell's state
+    // (see AutoSis); the fuel is given by mass fractions.
+    bool automaticSIS = false;
+    std::vector<std::pair<std::string, double>> fuelSpecies;
+    double phiTol = 1e-4, NOxThreshold = 1800;
+    bool forceFuelInclusion = false;
     // tabulation ISAT (clean-room, Pope 1997 / Contino et al. 2011)
     bool tabulation = false;
     double isatTolerance = 1e-4;
@@ -203,6 +223,10 @@ struct ChemGatherItem {
     int neg = 0;
     scalar s = 0;
 };
+
+struct TableQueries;
+struct TableAnswer;
+struct TableStore;
 
 class Chemistry {
 public:
@@ -329,18 +353,28 @@ private:
     // Reduction without a table: all cells in one batch (on the GPU in a CUDA
     // build). rho: the density, or null for psi p.
     void solveReduced(scalar deltaTUniform, const scalar* deltaTCells, const scalar* rho, const scalar* p);
-    // OpenFOAM 13 chemistryModel with tabulation (and reduction): each cell
-    // on the host, in cell order, from the old-time Y, T and the given
-    // density and pressure (host copies).
-    void solveTdac13(scalar deltaTUniform, const std::vector<scalar>& deltaTCells, const std::vector<scalar>& rho0,
-                     const std::vector<scalar>& p0);
+    // OpenFOAM 13 chemistryModel with tabulation (and reduction), from the
+    // old-time Y, T and the given density and pressure.
+    void solveTdac13(scalar deltaTUniform, const scalar* deltaTCells, const scalar* rho0, const scalar* p0);
+    // Integrates a cell the table has no answer for (Y, T, p, rho, deltaT);
+    // called for several cells at once.
+    using TableMiss = std::function<void(const scalar*, scalar, scalar, scalar, scalar, TableAnswer&)>;
+    void tabulate(const TableQueries& in, const TableMiss& solveMiss);
     std::vector<scalar> hostEfficiencies_;
     std::vector<ThermoProperties> hostSpecies_;
+    Array<scalar> atoms_;  // per specie C, H, O, N atoms (DRGEP, EFA, automaticSIS)
+    std::vector<scalar> hostAtoms_;
     std::vector<int> initialSet_;  // species indices, ascending
+    AutoSis autoSis_;
     std::vector<char> active_;
     std::vector<scalar> tabulationResults_;
     label timeSteps_ = 0;
     std::unique_ptr<isat::Table> table_;
+    std::unique_ptr<TableStore> tableStore_;
+    // VELA_PROFILE: copies in, lookups, solves and growth, copies out.
+    double tableSeconds_[4] = {0, 0, 0, 0};
+    double tableLookups_ = 0, tableHits_ = 0;
+    long tableAdded_ = 0;  // records added in the last solve
 };
 
 }  // namespace vela::thermo

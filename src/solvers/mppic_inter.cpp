@@ -21,6 +21,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/lagrangian.hpp"
 
 namespace vela::solvers {
 
@@ -725,6 +726,7 @@ void MPPICInterSolver::step() {
 
     log_ << "Evolving " << cloud_->name() << "\n";
     updatePointValues();
+    setCloudForceFields(*U_, schemes_, case_, *cloud_, *trackMesh_);
     cloud_->evolve(time_->value(), time_->deltaT(), -1, time_->writeTime());
     profileMark("cloud");
     updateAlphac();

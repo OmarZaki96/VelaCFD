@@ -156,6 +156,11 @@ private:
         std::unique_ptr<thermo::FluidThermo> thermo;
         // The thermo's rho and mu fields (cells and boundary faces).
         std::unique_ptr<fv::volScalarField> rho, mu;
+        // The thermo's thermal diffusivity kappa/Cp (cells, boundary faces)
+        // as of the last thermo update: OpenFOAM's kappa() is the current
+        // Cp times this stored alpha, so between updates it lags the
+        // composition (the species solve comes before the energy equation).
+        Array<scalar> alphahC, alphahB;
         // Multi-component phases: the species volume fractions X<specie>.
         // <phase> (boundary conditions of the mass fractions), the inert
         // specie and the MULES controls of each X.

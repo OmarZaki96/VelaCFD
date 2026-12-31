@@ -1826,7 +1826,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             for (const std::string& f : qualityFieldNames()) fields.insert(f);
         // v1912 writes other fields in other forms and lists them in hash
         // order: only nonOrthoAngle is matched there.
-        if (!esi24 && (fields.size() > 1 || (!fields.empty() && !fields.count("nonOrthoAngle"))))
+        if (!esi24 && !io::esiSince(2006) && (fields.size() > 1 || (!fields.empty() && !fields.count("nonOrthoAngle"))))
             io::refuse("checkMesh", "-writeFields/-writeAllFields other than nonOrthoAngle on an OpenFOAM v1912 case");
         if (regions.size() > 1) {
             for (const std::string& r : regions) std::cout << "Create mesh " << r << " for time = " << t0 << "\n";

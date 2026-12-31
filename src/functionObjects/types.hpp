@@ -213,6 +213,7 @@ private:
     // OpenFOAM v2412 (v2412 banner): the object writes s itself after
     // executing, and the corrector loop stops below tol_ (default 1).
     bool v2412Write_ = false;
+    bool v2412Tolerance_ = false;
     scalar tol_ = 1;
     // Two-phase form (phase keyword): the phase fraction field and the
     // compressed phase flux (v1912 interFoam's alphaPhiUn, always zero).
@@ -940,7 +941,8 @@ public:
         derivedFields,
         cylindrical,
         log,
-        pow
+        pow,
+        scale
     };
     FieldOperation(Host& host, std::string name, const io::Dictionary& dict, Kind kind);
     std::string type() const override { return type_; }

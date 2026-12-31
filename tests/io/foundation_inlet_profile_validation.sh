@@ -218,6 +218,24 @@ else
     echo "PASS must-fail control (exponent 1/7 -> 0.15)"
 fi
 
+# foamRun's PIMPLE `flow off` skips the flow; Vela does not for this module,
+# so the case must be refused instead of solved.
+setUp "$WORK/flowOff" 0.14285714285714285
+python3 - "$WORK/flowOff/system/fvSolution" <<'PY'
+import re, sys
+p = sys.argv[1]; s = open(p).read()
+m = re.search(r'\n(PIMPLE|SIMPLE)\s*\{', s)
+s = s[:m.end()] + '\n    flow off;' + s[m.end():] if m else s + '\nPIMPLE\n{\n    flow off;\n}\n'
+open(p, 'w').write(s)
+PY
+if (cd "$WORK/flowOff" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" -strict > log.vela 2>&1); then
+    echo "FAIL: PIMPLE flow off was not refused"; fail=1
+elif grep -q "unsupported \[foundationDialect\].*/flow off in the incompressibleFluid module" "$WORK/flowOff/log.vela"; then
+    echo "PASS PIMPLE flow off refused"
+else
+    tail -5 "$WORK/flowOff/log.vela"; echo "FAIL: no flow-off refusal"; fail=1
+fi
+
 if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"

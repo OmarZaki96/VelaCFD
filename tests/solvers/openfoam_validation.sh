@@ -3650,6 +3650,16 @@ shallowWaterGate() {
     for t in 0.5 1; do
         python3 "$HERE/compare_fields.py" "$v/$t" "$c/$t" 1e-9 h hU phi U hTotal || fail=1
     done
+    # Every file OpenFOAM writes, with OpenFOAM's dimensions (OpenFOAM reads
+    # them back when it continues from VelaCFD's files: phi is hU's flux).
+    for k in "$c"/1/*; do
+        [ -f "$k" ] || continue
+        if [ ! -f "$v/1/${k##*/}" ]; then
+            echo "  VelaCFD did not write ${k##*/}"; fail=1
+        elif [ "$(grep -m1 '^dimensions' "$k" | tr -s ' ')" != "$(grep -m1 '^dimensions' "$v/1/${k##*/}" | tr -s ' ')" ]; then
+            echo "  ${k##*/}: dimensions differ from OpenFOAM's"; fail=1
+        fi
+    done
     for k in g Omega; do
         if python3 "$HERE/compare_fields.py" "${v}_$k/1" "$c/1" 1e-9 h hU phi > "${v}_$k/compare.txt"; then
             echo "  must-fail control ($k x 1.001): PASSED the comparison"; cat "${v}_$k/compare.txt"; fail=1
@@ -3714,6 +3724,50 @@ amrParallelGate cavityRefineParallel cavityRefine 3 0.1
 # the zone members are compared on each processor.
 amrParallelGate cellZoneRefineParallel cavityRefine2DMRF 3 0.05 mesh
 amrParallelGate prismRefineZonesParallel prismRefineZones 2 0.02 mesh
+
+# pitzDailyPIDControlParallel: the transient pressurePIDControlInletVelocity
+# case decomposed over 2 processors across the channel (simple 1 2 1), so
+# that both faceZones and the inlet are split between the processors and no
+# zone face lies on a processor patch. v1912 takes the inlet flow rate,
+# area and density and the zone areas, centres and pressures with gSum and
+# reduce (whole patch, whole zone); the must-fail control sets deltaP 10.01
+# (5% in U). The flow rate amplifies round-off, so 1e-6 (4e-8 seen).
+pidParallelGate() {
+    local name=pitzDailyPIDControlParallel n=2 end=0.002
+    if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then return; fi
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    local c="$WORK/$name" v="$WORK/${name}_vela" k p
+    rm -rf "$c" && mkdir -p "$c" && cp -r "$WORK/pitzDailyPIDControl/0" "$WORK/pitzDailyPIDControl/constant" \
+        "$WORK/pitzDailyPIDControl/system" "$c/"
+    rm -rf "$c"/[1-9]* "$c"/0.[0-9]* "$c"/processor*
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains %s;\nmethod simple;\nsimpleCoeffs { n (1 %s 1); delta 0.001; }\n' \
+        "$n" "$n" > "$c/system/decomposeParDict"
+    (cd "$c" && decomposePar > log.decomposePar 2>&1) || { echo "$name: decomposePar failed"; fail=1; return; }
+    for k in "$v" "${v}_control"; do rm -rf "$k"; cp -r "$c" "$k"; done
+    for ((p = 0; p < n; ++p)); do
+        fd -entry boundaryField/inlet/deltaP -set 10.01 "${v}_control/processor$p/0/U"
+    done
+    (cd "$c" && $MPIRUN -np "$n" pimpleFoam -parallel > log.pimpleFoam 2>&1) ||
+        { echo "$name: pimpleFoam -parallel failed"; tail "$c/log.pimpleFoam"; fail=1; return; }
+    for k in "$v" "${v}_control"; do
+        (cd "$k" && OMP_NUM_THREADS=1 $MPIRUN -np "$n" "$BUILD/vela" -parallel -strict > log.vela 2> log.vela.err) ||
+            { echo "$name: vela -parallel failed in $k"; tail "$k/log.vela" "$k/log.vela.err"; fail=1; return; }
+    done
+    echo "== $name (vela -parallel as pimpleFoam -parallel, $n processors)"
+    for ((p = 0; p < n; ++p)); do
+        python3 "$HERE/compare_fields.py" "$v/processor$p/$end" "$c/processor$p/$end" 1e-6 U p phi k epsilon nut ||
+            fail=1
+    done
+    if python3 "$HERE/compare_fields.py" "${v}_control/processor0/$end" "$c/processor0/$end" 1e-6 U p phi \
+        > /dev/null 2>&1; then
+        echo "  must-fail control (deltaP 10.01): NOT detected"
+        fail=1
+    else
+        echo "  must-fail control (deltaP 10.01): detected (as required)"
+    fi
+}
+pidParallelGate
 
 # movingConeParallel: movingCone decomposed over 2 processors (simple 2 1 1)
 # and run with pimpleFoam -parallel and vela -parallel for 3 steps. The

@@ -29,7 +29,7 @@ void CompressibleSolver::setupSpecies(bool rhoThermo, bool fire) {
     if (inert_ < 0)
         throw std::runtime_error("inertSpecie '" + thermo_->settings().inertSpecie + "' not found in the species");
     setupQdot();
-    if (fire) return;
+    if (fire || setupSingleStep()) return;
     chem_ = thermo::readChemistrySettings(case_, true, "", true);
     const thermo::ChemistrySettings& chem = chem_;
     if (chem.on) chemistry_ = std::make_unique<thermo::Chemistry>(*ctx_, *thermo_, chem);
@@ -71,10 +71,11 @@ void CompressibleSolver::setupSpecies(bool rhoThermo, bool fire) {
         }
     }
     if (chem.combustionModel == "PaSR" || chem.combustionModel == "EDC") {
-        if (!turbulence_ || !turbulence_->findField("k") || !turbulence_->findField("epsilon"))
-            io::refuse("combustionModel",
-                       "combustionModel " + chem.combustionModel +
-                           " needs a turbulence model with k and epsilon fields yet (kEpsilon family)");
+        if (!turbulence_ ||
+            (!(turbulence_->findField("k") && turbulence_->findField("epsilon")) && !turbulence_->derivesEpsilon()))
+            io::refuse("combustionModel", "combustionModel " + chem.combustionModel +
+                                              " needs a turbulence model with k and epsilon (kEpsilon, kOmega and "
+                                              "Reynolds-stress families, Smagorinsky, WALE, kEqn, dynamicKEqn)");
         // With the chemistry off v1912 still computes EDC's kappa (written
         // with the fields); the reaction rates and Qdot are 0. PaSR and EDC
         // v2016 also need the chemical time scale.
@@ -94,6 +95,43 @@ void CompressibleSolver::setupSpecies(bool rhoThermo, bool fire) {
             chem.inactiveCombustionModel + (rhoThermo ? "<rhoReactionThermo>" : "<psiReactionThermo>");
         kappa_ = std::make_unique<fv::volScalarField>(*ctx_, tn + ":kappa", scalar(0), "calculated");
     }
+}
+
+bool CompressibleSolver::setupSingleStep() {
+    const std::string file = io::combustionPropertiesFile(case_.constantDir());
+    if (file.empty()) return false;
+    const io::Dictionary d = io::readDictionary(file, case_.parseOptions());
+    const std::string model = io::combustionModelName(d, "none");
+    if (!SingleStepCombustion::supports(model)) return false;
+    const thermo::ThermoSettings& ts = thermo_->settings();
+    if (ts.mixture != "singleStepReactingMixture")
+        throw std::runtime_error(file + ": combustionModel " + model +
+                                 (io::foundationDialect()
+                                      ? " needs its `reaction` in this file"
+                                      : " needs the mixture singleStepReactingMixture, not " + ts.mixture));
+    singleStep_ = std::make_unique<SingleStepCombustion>(*ctx_, *thermo_);
+    singleStep_->read(d, model, turbulence_.get());
+    const SingleStepReaction& r = singleStep_->reaction;
+    log_ << "Fuel heat of combustion :" << num(r.qFuel) << "\n";
+    log_ << "stoichiometric air-fuel ratio :" << num(r.stoicRatio) << "\n";
+    log_ << "stoichiometric oxygen-fuel ratio :" << num(r.s) << "\n";
+    log_ << "Combustion mode: " << (singleStep_->semiImplicit ? "semi-implicit" : "explicit") << "\n";
+    return true;
+}
+
+void CompressibleSolver::correctSingleStep() {
+    if (singleStep_->model == SingleStepCombustion::Model::EDM) refreshDerivedEpsilon();
+    const scalar dt = static_cast<scalar>(time_->deltaT());
+    if (io::foundationDialect()) {
+        // diffusion: thermo.rho() nuEff, where v1912 to v2606 take muEff of
+        // the solver's density.
+        fv::volScalarField rhoThermo(*ctx_, "thermo:rho", scalar(0), "calculated");
+        thermo_->rho(rhoThermo);
+        singleStep_->correct(*rho_, rhoThermo, turbulence_.get(), schemes_, dt);
+    } else {
+        singleStep_->correct(*rho_, *rho_, turbulence_.get(), schemes_, dt);
+    }
+    singleStep_->Qdot(*Qdot_);
 }
 
 void CompressibleSolver::setupQdot() {
@@ -435,6 +473,7 @@ void CompressibleSolver::solveSpecies(bool heMultivariate, bool finalIter) {
         eqn -= fv::fvm::laplacian(mu, Yi, schemes_.laplacian("laplacian(" + dn + "," + yn + ")"),
                                   schemes_.grad("grad(" + yn + ")"));
         if (chemistry_) addRate(eqn, chemistry_->RR(i), kappa_ ? kappa_->internal().data() : nullptr);  // == R(Yi)
+        if (singleStep_) singleStep_->addRate(eqn, i);
         addSpecieReactionRate(eqn, i);
         fvOptions_->addSup(eqn);
         const double a = fv::relaxFactor(case_.fvSolution(), "equations", yn, finalIter);
@@ -479,6 +518,20 @@ void swapValues(Array<scalar>& a, Array<scalar>& b) {
 }
 }  // namespace
 
+void CompressibleSolver::refreshDerivedEpsilon() {
+    // OpenFOAM's epsilon() of a model without an epsilon equation is
+    // evaluated now: dynamicKEqn's Ce has nuEff, with the current density
+    // (OpenFOAM 13/14: the thermo's).
+    if (!turbulence_->derivesEpsilon()) return;
+    if (foundationStress_) {
+        fv::volScalarField rhoThermo(*ctx_, "thermo:rho", scalar(0), "calculated");
+        thermo_->rho(rhoThermo);
+        turbulence_->correctViscosity(&rhoThermo);
+    } else {
+        turbulence_->correctViscosity(rho_.get());
+    }
+}
+
 void CompressibleSolver::correctReaction() {
     const label nc = ctx_->nCells();
     const scalar small = scalar(1e-15);  // OpenFOAM SMALL
@@ -486,7 +539,9 @@ void CompressibleSolver::correctReaction() {
     // combustionModel::rho() is the turbulence model's, i.e. the solver's rho.
     const scalar* rhoS = rho_->internal().data();
     const bool kappaModel = kappa_ && (model == "EDC" || model == "PaSR");
-    const scalar* eps = kappaModel ? turbulence_->findField("epsilon")->internal().data() : nullptr;
+    if (kappaModel) refreshDerivedEpsilon();
+    const models::KAndEpsilon ke = kappaModel ? models::KAndEpsilon(*turbulence_) : models::KAndEpsilon();
+    const scalar* eps = ke.epsilon;
     scalar* kap = kappaModel ? kappa_->internal().data() : nullptr;
     if (model == "diffusionMulticomponent") {
         correctDiffusionMulticomponent();
@@ -496,7 +551,7 @@ void CompressibleSolver::correctReaction() {
         if (chem_.of13 && !chem_.outerCorrect && !newStep) return;
         // EDC::correct: kappa and the fine-structure residence time tauStar,
         // then the chemistry over tauStar.
-        const scalar* kc = turbulence_->findField("k")->internal().data();
+        const scalar* kc = ke.k;
         const scalar* mu = thermo_->mu().internal().data();
         // OpenFOAM 13: turbulence nu() = mu/rho of the thermo (psi p for
         // hePsiThermo), not the solver's continuity rho.
@@ -657,7 +712,9 @@ void CompressibleSolver::correctReaction13() {
     }
     scalar* kap = kappa_ ? kappa_->internal().data() : nullptr;
     if (kap && chem_.combustionModel == "PaSR") {
-        const scalar* eps = turbulence_->findField("epsilon")->internal().data();
+        refreshDerivedEpsilon();
+        const models::KAndEpsilon ke(*turbulence_);
+        const scalar* eps = ke.epsilon;
         const fv::volScalarField* nut = turbulence_->findField("nut");
         const scalar* tn = nut ? nut->internal().data() : nullptr;
         const fv::volScalarField* nuLam = laminarViscosityField();

@@ -828,6 +828,8 @@ public:
     // epsilon() = betaStar k omega; v2412 and v2606 (RASModel::epsilon) have
     // 0.09 there whatever betaStar is.
     scalar epsilonCoeff() const;
+    bool derivesEpsilon() const override { return true; }
+    void deriveEpsilon(scalar* k, scalar* epsilon) override;
     const fv::volScalarField* findField(const std::string& name) const override {
         if (name == "k") return &k_;
         if (name == "omega") return &omega_;

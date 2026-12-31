@@ -1,0 +1,1 @@
+- In cases from ESI releases v2006 to v2306, wallHeatFlux writes its file row and log line at every step, as OpenFOAM does from v2006. Before, it wrote them only at write times, which is v1912's behaviour.

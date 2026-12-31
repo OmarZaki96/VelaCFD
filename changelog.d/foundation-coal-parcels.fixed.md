@@ -1,0 +1,3 @@
+- OpenFOAM 13/14 coal parcels with `devolatilisationModel none` now burn their char from the start, as OpenFOAM does (Vela never burned it).
+- OpenFOAM 13/14 coal parcels use OpenFOAM 13's universal gas constant in devolatilisation and char oxidation (the burn rate was about 5e-6 off per step).
+- Multiphase parcels' new mass is the sum of the phases' new masses, as OpenFOAM computes it, so restarts from written phase fractions that do not sum to exactly 1 match OpenFOAM.

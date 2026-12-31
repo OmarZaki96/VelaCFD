@@ -13,6 +13,11 @@
 # v2412 fact: patchInjection's random point on a face triangle draws its
 # barycentric s before t (v1912 drew t first).
 #
+# Case narrow: the same injectors in a channel that narrows from the inlet on,
+# so that some points moved off the inlet along its normal lie outside the
+# mesh. OpenFOAM then takes a random point in the inlet face's own cell. The
+# reference is in data/patchInjectionNarrowV2412.
+#
 # Must-fail control: the patchValue injector as fixedValue with U0 near the
 # inlet's mean velocity must FAIL.
 #
@@ -30,14 +35,16 @@ WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/patchInjectionVelocityV2412"
+NARROW="$HERE/data/patchInjectionNarrowV2412"
 TOL=${VELA_CF_TOL:-1e-10}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 export VELA_SOLVER_SELECTION=exact
 
-makeCase() {  # dir [control]
-    python3 - "$1" "${2:-0}" <<'PY'
+makeCase() {  # dir [control] [narrow]
+    python3 - "$1" "${2:-0}" "${3:-0}" <<'PY'
 import os, sys
-case, control = sys.argv[1], sys.argv[2] == '1'
+case, control, narrow = sys.argv[1], sys.argv[2] == '1', sys.argv[3] == '1'
+lo, hi = (0.015, 0.025) if narrow else (0, 0.04)
 def put(path, cls, obj, body, loc=None):
     p = os.path.join(case, path)
     os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -47,8 +54,8 @@ def put(path, cls, obj, body, loc=None):
     open(p, 'w').write(b + 'FoamFile\n{\n    version     2.0;\n    format      ascii;\n'
                        f'    class       {cls};\n{l}    object      {obj};\n}}\n\n' + body)
 put('system/blockMeshDict', 'dictionary', 'blockMeshDict',
-    'convertToMeters 1;\nvertices\n(\n (0 0 0) (0.2 0 0) (0.2 0.04 0) (0 0.04 0)\n'
-    ' (0 0 0.02) (0.2 0 0.02) (0.2 0.04 0.02) (0 0.04 0.02)\n);\n'
+    'convertToMeters 1;\nvertices\n(\n (0 0 0) (0.2 %g 0) (0.2 %g 0) (0 0.04 0)\n'
+    ' (0 0 0.02) (0.2 %g 0.02) (0.2 %g 0.02) (0 0.04 0.02)\n);\n' % (lo, hi, lo, hi) +
     'blocks ( hex (0 1 2 3 4 5 6 7) (20 6 3) simpleGrading (1 1 1) );\n'
     'boundary\n(\n inlet { type patch; faces ((0 4 7 3)); }\n outlet { type patch; faces ((1 2 6 5)); }\n'
     ' walls { type wall; faces ((0 1 5 4) (3 7 6 2) (0 3 2 1) (4 5 6 7)); }\n);\n')
@@ -194,12 +201,15 @@ PY
 
 if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
     command -v icoUncoupledKinematicParcelFoam >/dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
-    c="$WORK/of"
-    rm -rf "${c:?}"
-    makeCase "$c"
-    (cd "$c" && icoUncoupledKinematicParcelFoam > log.run 2>&1) || { echo "OpenFOAM failed in $c"; exit 1; }
-    extract "$c" "$REF"
-    echo "== reference written: $REF"
+    for narrow in 0 1; do
+        c="$WORK/of$narrow"
+        rm -rf "${c:?}"
+        makeCase "$c" 0 $narrow
+        (cd "$c" && icoUncoupledKinematicParcelFoam > log.run 2>&1) || { echo "OpenFOAM failed in $c"; exit 1; }
+        if [ $narrow = 1 ]; then ref=$NARROW; else ref=$REF; fi
+        extract "$c" "$ref"
+        echo "== reference written: $ref"
+    done
     exit 0
 fi
 
@@ -216,6 +226,14 @@ makeCase "$c"
 run "$c"
 extract "$c" "$c.out"
 compare "$REF" "$c.out" || fail=1
+
+echo "== the same in a narrowing channel (points outside the mesh)"
+c="$WORK/narrow"
+rm -rf "${c:?}"
+makeCase "$c" 0 1
+run "$c"
+extract "$c" "$c.out"
+compare "$NARROW" "$c.out" || fail=1
 
 echo "== must-fail control: patchValue injector as fixedValue (inlet mean)"
 c="$WORK/control"

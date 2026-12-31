@@ -1,0 +1,1 @@
+- OpenFOAM 13 and 14 cases that turn off foamRun's PIMPLE `flow`, `models` or `thermophysics` switch are now refused where Vela would still solve that part. Before this, the switch was ignored with an "unread keyword" notice. Still supported: the fluid module with `flow off`, `thermophysics off` in modules without thermophysics, and `models off` in a case without fvModels.

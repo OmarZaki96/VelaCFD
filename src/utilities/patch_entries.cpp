@@ -266,9 +266,14 @@ io::PatchInfo patchEntry(const std::string& name, const io::Dictionary& info, co
         }
         const bool periodicAmi = t == "cyclicPeriodicAMI";
         if ((t == "cyclicAMI" || t == "cyclicACMI" || periodicAmi) && !io::foundationDialect() &&
-            io::esiVersion() >= 2412) {
-            // v2412 cyclicAMIPolyPatch::write: the AMI's entries
+            io::esiSince(2006)) {
+            // cyclicAMIPolyPatch::write (v2006 on): the AMI's entries
             // (AMIInterpolation, advancingFrontAMI, faceAreaWeightAMI).
+            // Before v2112 it writes no periodicPatch and no fraction.
+            if (!io::esiSince(2112) &&
+                (info.found("periodicPatch") || info.getOrDefault<double>("fraction", 0) != 0))
+                io::refuse(utility, "patch " + name + ": cyclicAMI periodicPatch or fraction (their " +
+                                        "pre-v2112 written form)");
             const std::string method = info.getOrDefault<std::string>(
                 "AMIMethod", info.getOrDefault<std::string>("method", "faceAreaWeightAMI"));
             if (method != "faceAreaWeightAMI")
@@ -339,8 +344,8 @@ io::PatchInfo patchEntry(const std::string& name, const io::Dictionary& info, co
                 if (info.getOrDefault<label>("maxIter", 36) != 36) copy("maxIter");
             }
         } else if (amiType(t)) {
-            if (!io::foundationDialect() && io::esiVersion() >= 2412)
-                io::refuse(utility, "patch " + name + ": " + t + " (its v2412 written form)");
+            if (!io::foundationDialect() && io::esiSince(2006))
+                io::refuse(utility, "patch " + name + ": " + t + " (its v2006+ written form)");
             copy("periodicPatch");
             copy("nonOverlapPatch");
             copy("method");
@@ -351,8 +356,13 @@ io::PatchInfo patchEntry(const std::string& name, const io::Dictionary& info, co
         // mappedPatchBase: without a coupleGroup an unset sampleRegion is
         // the mesh's own region; with one, only the entries given.
         const bool group = info.found("coupleGroup");
-        const bool esi24 = !io::foundationDialect() && io::esiVersion() >= 2412;
-        // (v2412: sampleWorld when not empty.)
+        // (mappedPatchBase::write in its v2112 to v2412 form.)
+        const bool esi24 = !io::foundationDialect() && io::esiSince(2112);
+        if (!io::foundationDialect() && io::esiSince(2012) && !esi24 &&
+            (!info.getOrDefault<std::string>("sampleWorld", "").empty() ||
+             info.getOrDefault<bool>("sampleDatabase", false)))
+            io::refuse(utility, "patch " + name + ": sampleWorld or sampleDatabase (their v2012-v2106 written form)");
+        // (v2112 on: sampleWorld when not empty.)
         if (esi24 && !info.getOrDefault<std::string>("sampleWorld", "").empty()) copy("sampleWorld");
         if (info.found("sampleRegion"))
             copy("sampleRegion");

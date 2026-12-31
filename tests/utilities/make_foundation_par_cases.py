@@ -74,6 +74,15 @@ def case(root, fmt, nProcs):
         [(w, ["type fixedFluxPressure", "value uniform 100000"]) for w in walls] +
         [("atmosphere", ["type prghTotalPressure", "p0 uniform 100000"]),
          ("frontAndBack", ["type empty"])]))
+    # A coded Function1 written inline (pitzDailyPulse): OpenFOAM 13 writes it
+    # back as a dictionary with the type, the name and the code as read.
+    write(f"{root}/0/Upulse", "volVectorField", "0", field(
+        "volVectorField", "[0 1 -1 0 0 0 0]", "uniform (0 0 0)",
+        [(w, ["type noSlip"]) for w in walls] +
+        [("atmosphere", ["type uniformFixedValue", "uniformValue coded", "name pulse",
+                         "codeInclude\n        #{\n            #include \"mathematicalConstants.H\"\n        #}",
+                         "code\n        #{\n            return vector(0.5*(1 - cos(constant::mathematical::twoPi*min(x/0.3, 1))), 0, 0);\n        #}"]),
+         ("frontAndBack", ["type empty"])]))
     # uniformTotalPressure with a p0 Function1 dictionary and no value:
     # OpenFOAM 13 sets the patch to p0 at the field's time (TJunction).
     write(f"{root}/0/p", "volScalarField", "0", field(

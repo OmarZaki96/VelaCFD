@@ -1,0 +1,1 @@
+- OpenFOAM 13 `meshToMesh` mesh swaps map the patch fields as OpenFOAM 13 does, with its intersection patchToPatch along the source patch's point normals, instead of by projected face overlap. movingCone now matches OpenFOAM 13 to round-off after every swap (it was 2e-3 off after the second swap, announced as an approximation).

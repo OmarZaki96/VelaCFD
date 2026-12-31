@@ -23,6 +23,7 @@
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/radiation.hpp"
+#include "vela/solvers/single_step.hpp"
 #include "vela/solvers/thermal_baffle.hpp"
 #include "vela/thermo/chemistry.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
@@ -154,6 +155,9 @@ public:
     // never have one), which make their old level lazily in the first
     // step, as on time step 1.
     std::vector<const void*> restartLazy13_;
+    // OpenFOAM 13/14: the fields a restart read with their <field>_0 (two old
+    // levels on its first step, whatever the time index).
+    std::vector<const void*> restartRead13_;
     // rho = thermo.rho() (cells and boundary faces).
     void rhoFromThermo();
     // K = 0.5 |U|^2 (cells and boundary faces).
@@ -294,7 +298,7 @@ public:
     // setRDeltaT.H (flow, Qdot with alphaTemp < 1, species with alphaY < 1;
     // also rhoReactingBuoyantFoam), or with parcel set reactingParcelFoam's
     // (flow and |hsTrans/(V deltaT) + Qdot|; hsTrans may be null).
-    void setRDeltaTReacting(bool parcel, const scalar* hsTrans);
+    void setRDeltaTReacting(bool parcel, const scalar* hsTrans, const SingleStepCombustion* fire = nullptr);
     // Crank-Nicolson restart state: written ddt0 fields, read back on a restart.
     void appendCrankNicolsonMaps(std::vector<io::FieldData>& data) const;
     void readCrankNicolsonMaps();
@@ -327,6 +331,7 @@ public:
     // The fvOptions/fvModels way to radiation (reactingFoam and the other
     // reacting applications without a radiation model of their own).
     void setupRadiationOption();
+    void refreshDerivedEpsilon();
     bool hasSpecies() const { return inert_ >= 0; }
     // Species equations (YEqn.H); also computes the multivariate convection
     // weights, which the energy equation then uses when heMultivariate
@@ -377,13 +382,28 @@ public:
     // combustion->correct() and Qdot before the species equations (the
     // chemistry, when on; EDC also computes kappa with the chemistry off).
     virtual void correctCombustion() {
-        if (chemistry_ || (kappa_ && chem_.combustionModel == "EDC")) correctReaction();
+        if (singleStep_)
+            correctSingleStep();
+        else if (chemistry_ || (kappa_ && chem_.combustionModel == "EDC"))
+            correctReaction();
     }
+    // infinitelyFastChemistry, EDM and diffusion with a mixture of one
+    // reaction (set up when combustionProperties names one; no chemistry).
+    std::unique_ptr<SingleStepCombustion> singleStep_;
+    bool setupSingleStep();
+    void correctSingleStep();
     // == R(Yi) of the combustion model other than the chemistry's.
     virtual void addSpecieReactionRate(fv::fvScalarMatrix& /*eqn*/, label /*specie*/) {}
     // EEqn == Qdot (when the chemistry is on).
     void addQdot(fv::fvScalarMatrix& E) {
-        if (chemistry_) addRate(E, Qdot_->internal().data());
+        // OpenFOAM 13/14 evaluate Qdot here, with the new fuel mass fraction.
+        if (singleStep_ && io::foundationDialect()) {
+            if (singleStep_->semiImplicit) singleStep_->Qdot(Qdot_->internal().data());
+            // Its matrix R(YFuel) updates the fuel's conditions, so the next
+            // fuel equation keeps the inflow faces of the flux as it is now.
+            thermo_->Y(singleStep_->reaction.fuel).updateCoeffs();
+        }
+        if (chemistry_ || singleStep_) addRate(E, Qdot_->internal().data());
     }
     // Qdot and the combustion model's kappa.
     void addSpeciesWriteData(std::vector<io::FieldData>& data) const;
@@ -394,6 +414,7 @@ public:
     // divrhoU = div(absolute(phi)) on the mesh before the move (the source
     // of the compressible CorrectPhi).
     bool foundationRestartNotMovingYet() const;
+    std::string pcorrPsiName() const;
     void storeDivRhoU();
     // OpenFOAM 13's mesh-motion pressure work (isothermalFluid::pressureWork
     // on a moving mesh): div(interpolate(rho)*meshPhi(rho, U), p/rho).
@@ -436,6 +457,11 @@ public:  // nvcc does not allow device lambdas in non-public members
     // normal part from the face mass flux (for writing).
     Array<Vec3> mrfRhoUf(const scalar* rc, const scalar* rb, const Vec3* uc, const Vec3* ub, const scalar* flux) const;
     void readExtraRestartOldTimes() override;
+    // The density is read with its rho_0 only where OpenFOAM reads rho
+    // (chtMultiRegionFoam and buoyantPimpleFoam create it NO_READ and write it).
+    bool readsRestartOldTime(const std::string& name) const override {
+        return rhoFromFile_ || !rho_ || name != rho_->name();
+    }
 
 protected:
     void appendOldTimeData(std::vector<io::FieldData>& data) const override;
@@ -500,6 +526,9 @@ protected:
     std::unique_ptr<fv::volScalarField> rho_, K_, dpdt_;
     // Old-time levels (transient runs).
     TimeLevels<scalar> rho0_, K0_, he0_, p0_, psi0_;
+    // T's old level, kept (and written as T_0) after a restart that read p_0:
+    // v1912 to v2606 make T's old levels with the thermo's then.
+    TimeLevels<scalar> T0_;
     // reactingFoam's pressure corrector (pEqn.H of v1912 reactingFoam):
     // phiHbyA = flux(rho*HbyA), fvm::ddt(psi, p), rhoEqn after the solve.
     bool legacyPressure_ = false;
@@ -568,8 +597,8 @@ protected:
     // Crank-Nicolson flux correction on a moving mesh: OpenFOAM's
     // ddtCorrDdt0(rhoUf) (the face momentum's own time derivative).
     Array<Vec3> cnRhoUf_;
-    Array<scalar> divRhoU_;       // moving mesh with correctPhi
-    bool writeDivRhoU_ = true;    // false: divrhoU is not a written field (rhoCentralDyMFoam, sonicDyMFoam)
+    Array<scalar> divRhoU_;     // moving mesh with correctPhi
+    bool writeDivRhoU_ = true;  // false: divrhoU is not a written field (rhoCentralDyMFoam, sonicDyMFoam)
     // overBuoyantPimpleDyMFoam v2412 solves pcorr without the overset rows
     // (mesh.fvMesh::solve; the overset patches zero gradient).
     bool pcorrOversetRows_ = true;

@@ -1,0 +1,1 @@
+- OpenFOAM 13 and 14 cases restarted from a time OpenFOAM named with more digits than `timePrecision` (such as `1.986946` at precision 6) now name the later time directories as OpenFOAM does (`2.023575`, not `2.0235753`): the per-step check uses the controlDict precision as its tolerance, not the raised one.

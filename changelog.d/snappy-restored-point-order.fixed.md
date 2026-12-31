@@ -1,0 +1,1 @@
+- `snappyHexMesh`: points restored by an undone face merge now come in OpenFOAM's order. OpenFOAM 13/14 size small hash tables without a minimum of 8, and in `-parallel` the points a neighbour processor asks for are added in saved-face order. Before, a few restored points could be numbered in another order than OpenFOAM's (same mesh, different point labels).

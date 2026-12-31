@@ -238,8 +238,8 @@ std::string boundaryText(const std::vector<BoundaryPatch>& patches, const std::s
         "  VelaCFD (OpenFOAM-compatible case file)\n"
         "\\*---------------------------------------------------------------------------*/\n"
         "FoamFile\n{\n    version     2.0;\n" +
-        // (v2412 always writes the arch line, before the class.)
-        std::string(!io::foundationDialect() && io::esiVersion() >= 2412
+        // (ESI always writes the arch line, before the class, since v2106.)
+        std::string(io::esiSince(2106)
                         ? std::string(binary ? "    format      binary;\n" : "    format      ascii;\n") +
                               "    arch        \"LSB;label=32;scalar=64\";\n    class       polyBoundaryMesh;\n"
                     : binary ? "    format      binary;\n    class       polyBoundaryMesh;\n"

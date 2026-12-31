@@ -31,9 +31,33 @@
 # (U differs by about 1e-8 in a few cells next to split faces).
 # Must-fail controls: nBufferLayers 1 -> 0 (a different refined mesh), and
 # the floating cube's outerDistance 0.05 -> 0.06 (other mesh motion).
+# The floating case restarted at 0.02 s against OpenFOAM 13's restart
+# (MAKE_REFERENCE_RESTART=1 writes it): the refinement replayed at points0,
+# zero-weight points keeping their displacement (control
+# VELA_RIGID_BODY_HOLD_READ=0).
+# Decomposed restart (where mpirun is present): the static case on a
+# 16x16x2 mesh on 2 processors matches the serial run on each processor,
+# and restarted at 0.02 s it matches the serial restart (OpenFOAM 13's
+# refiner does not refine in a run's first step, so a restart is not the
+# uninterrupted run). The refiner picks faces by their order in the whole
+# mesh, so a restart must rebuild the whole mesh in the run's order: each
+# processor writes its part of it, velaCellAddressing, velaPointAddressing
+# and velaFaceAddressing, beside its mesh. Without those files the restart
+# rebuilds its own order, says so in a notice and departs at the processor
+# boundary (the must-fail control).
+# Decomposed with non-conformal couples (two blocks joined by a couple, on
+# 2 processors cut across it): each processor refines its own cells, numbering
+# the faces as the serial mesh's engine does (the couple's stitch takes that
+# order), and writes the same files as the whole mesh on every processor.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference
 # (OpenFOAM 13 runs on VelaCFD's blockMesh and setFields output).
+# Late in the run: the static case run on to 0.6 s (600 steps, about 480
+# refinements and unrefinements while the water column falls, hits the wall
+# and sloshes back) against stored OpenFOAM 14 results at 0.6 s, with the
+# same refinement history. OpenFOAM 14 against itself with the points moved
+# by 1e-12 of their size differs there by U 4e-11, p_rgh 3e-8. MAKE_REFERENCE_LATE=1
+# with OpenFOAM 14 sourced rewrites that reference.
 #
 # Usage: tests/io/foundation_refiner_validation.sh <build-dir> [work-dir]
 
@@ -331,6 +355,45 @@ open(sys.argv[2], "w").write(s.replace('"U.*" {', '"(U|k|epsilon).*" {', 1))
 EOF3
 }
 
+LATE_END=0.6
+late() {  # dir: the static case run on to LATE_END, written only at the end
+    setUp "$1" 1 static
+    sed -i "s/endTime 0.04;/endTime $LATE_END;/; s/writeInterval 20;/writeInterval 600;/" "$1/system/controlDict"
+    grep -q "endTime $LATE_END;" "$1/system/controlDict" || { echo "FAIL: late endTime edit"; exit 1; }
+    prepare "$1"
+}
+# The floating case written at 0.02 s and restarted from there to 0.04 s
+# (runner: foamRun or VelaCFD). OpenFOAM 13's restart is not its
+# uninterrupted run: rho's old level is made lazily on the first step, also
+# when the refiner changes the mesh first.
+floatRestart() {  # dir runner...
+    local d=$1; shift
+    setUp "$d" 1 floating
+    prepare "$d"
+    sed -i "s/endTime 0.04;/endTime 0.02;/" "$d/system/controlDict"
+    (cd "$d" && "$@" > log.first 2>&1) || { tail -n 20 "$d/log.first"; exit 1; }
+    sed -i "s/endTime 0.02;/endTime 0.04;/; s/startFrom startTime;/startFrom latestTime;/" "$d/system/controlDict"
+    grep -q "startFrom latestTime;" "$d/system/controlDict" || { echo "FAIL: restart edit"; exit 1; }
+    (cd "$d" && "$@" > log.restart 2>&1) || { tail -n 20 "$d/log.restart"; exit 1; }
+}
+if [ "${MAKE_REFERENCE_RESTART:-}" = 1 ]; then
+    rm -rf "${REF:?}/floatingRestart"; mkdir -p "$REF/floatingRestart/0.04/polyMesh"
+    floatRestart "$WORK/ref-floatingRestart" foamRun
+    for f in $FIELDS; do gzip -9 -n -c "$WORK/ref-floatingRestart/0.04/$f" > "$REF/floatingRestart/0.04/$f.gz"; done
+    for f in $MESH; do gzip -9 -n -c "$WORK/ref-floatingRestart/0.04/polyMesh/$f" > "$REF/floatingRestart/0.04/polyMesh/$f.gz"; done
+    echo "restart reference written to $REF/floatingRestart ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
+if [ "${MAKE_REFERENCE_LATE:-}" = 1 ]; then
+    rm -rf "${REF:?}/late"; mkdir -p "$REF/late/$LATE_END/polyMesh"
+    late "$WORK/ref-late"
+    (cd "$WORK/ref-late" && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (late)"; exit 1; }
+    for f in $FIELDS; do gzip -9 -n -c "$WORK/ref-late/$LATE_END/$f" > "$REF/late/$LATE_END/$f.gz"; done
+    for f in $MESH; do gzip -9 -n -c "$WORK/ref-late/$LATE_END/polyMesh/$f" > "$REF/late/$LATE_END/polyMesh/$f.gz"; done
+    grep -E "^(Refined|Unrefined) " "$WORK/ref-late/log.foamRun" > "$REF/late/changes.txt"
+    echo "late reference written to $REF/late ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
     for k in $CASES; do
@@ -421,6 +484,31 @@ for k in $CASES; do
         echo "FAIL refiner dam break, $k"; fail=1
     fi
 done
+
+# The floating case restarted at 0.02 s (a mover with the refiner): the
+# refinement is replayed at the initial points (points0), the body continues
+# from its state, and points of zero weight keep the displacement read
+# (points the refiner added while they moved are not at their points0).
+r="$WORK/reference-floatingRestart"
+rm -rf "$r"; mkdir -p "$r/0.04/polyMesh"
+for f in $FIELDS; do gunzip -c "$REF/floatingRestart/0.04/$f.gz" > "$r/0.04/$f"; done
+for f in $MESH; do gunzip -c "$REF/floatingRestart/0.04/polyMesh/$f.gz" > "$r/0.04/polyMesh/$f"; done
+floatRestart "$WORK/floating-restart" "$BUILD/vela" -strict
+# shellcheck disable=SC2086
+if python3 "$COMPARE" "$r" 0.04 "$WORK/floating-restart" 0.04 "$FLOAT_TOL" $FIELDS; then
+    echo "PASS refiner dam break, floating, restarted at 0.02 s"
+else
+    echo "FAIL refiner dam break, floating, restarted at 0.02 s"; fail=1
+fi
+VELA_RIGID_BODY_HOLD_READ=0 floatRestart "$WORK/control-floating-restart" "$BUILD/vela" -strict
+# shellcheck disable=SC2086
+if python3 "$COMPARE" "$r" 0.04 "$WORK/control-floating-restart" 0.04 "$FLOAT_TOL" $FIELDS \
+    > "$WORK/control-floating-restart/compare.log" 2>&1; then
+    cat "$WORK/control-floating-restart/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the displacement of zero-weight points"; fail=1
+else
+    echo "PASS must-fail control (restart: points of zero weight back at points0)"
+fi
 
 # correctPhi no: OpenFOAM 13 corrects the flux after every topology change
 # anyway (correctPhi || mesh.topoChanged()) and keeps rAU, so its result is
@@ -531,6 +619,242 @@ if compareAll "$WORK/control-floating" "$WORK/reference-floating" "$FLOAT_TOL" >
     echo "must-fail control PASSED: the comparison cannot see the body's mesh motion"; fail=1
 else
     echo "PASS must-fail control (outerDistance 0.05 -> 0.06)"
+fi
+
+if command -v mpirun > /dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    # The static case on a finer mesh (16x16x2), whose refined cells meet
+    # the processor boundary where the face order decides the refinement.
+    fineRestart() {  # dir
+        setUp "$1" 1 static
+        sed -i 's/(8 8 2) simpleGrading/(16 16 2) simpleGrading/' "$1/system/blockMeshDict"
+        grep -q "(16 16 2) simpleGrading" "$1/system/blockMeshDict"
+        prepare "$1"
+    }
+    restartFrom() {  # from-dir dir [processors]: the meshes and fields at 0.02 s
+        rm -rf "$2"; mkdir -p "$2"
+        cp -r "$1/constant" "$1/system" "$2/"
+        if [ -n "${3:-}" ]; then
+            for p in 0 1; do
+                mkdir -p "$2/processor$p"
+                cp -r "$1/processor$p/constant" "$1/processor$p/0.02" "$2/processor$p/"
+            done
+        else
+            cp -r "$1/0.02" "$2/"
+        fi
+        sed -i 's/^startFrom startTime;/startFrom latestTime;/' "$2/system/controlDict"
+        grep -q "startFrom latestTime;" "$2/system/controlDict"
+    }
+    runParRestart() {  # dir [vela options]
+        local d=$1; shift
+        # shellcheck disable=SC2086
+        (cd "$d" && $MPIRUN -np 2 "$BUILD/vela" -parallel "$@" > log.vela 2>&1) || { tail -n 20 "$d/log.vela"; exit 1; }
+    }
+    compareProcs() {  # dir serial-dir: each processor against the serial run, at 0.04 s
+        local p ok=0
+        for p in 0 1; do
+            # shellcheck disable=SC2086
+            python3 "$COMPARE" --part "$1/processor$p" 0.04 "$2" 0.04 "$TOL" $FIELDS || ok=1
+        done
+        return $ok
+    }
+    fineRestart "$WORK/serial"
+    runVela "$WORK/serial"
+    restartFrom "$WORK/serial" "$WORK/serial-restart"
+    runVela "$WORK/serial-restart"
+    fineRestart "$WORK/par"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+        'numberOfSubdomains 2;' 'method simple;' 'simpleCoeffs { n (2 1 1); }' > "$WORK/par/system/decomposeParDict"
+    (cd "$WORK/par" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1) || { tail -n 20 "$WORK/par/log.decomposePar"; exit 1; }
+    cp -a "$WORK/par" "$WORK/par-whole"
+    runParRestart "$WORK/par" -strict
+    VELA_LOCAL_REFINER=0 runParRestart "$WORK/par-whole" -strict
+    # Each processor refining its own cells writes its cells' serial labels;
+    # the whole mesh on every processor writes its whole-mesh order too.
+    [ -f "$WORK/par/processor0/0.02/polyMesh/velaCellAddressing" ] &&
+        [ ! -f "$WORK/par/processor0/0.02/polyMesh/velaFaceAddressing" ] ||
+        { echo "FAIL decomposed refiner: velaCellAddressing alone not written"; fail=1; }
+    [ -f "$WORK/par-whole/processor0/0.02/polyMesh/velaFaceAddressing" ] ||
+        { echo "FAIL decomposed refiner (whole mesh): no velaFaceAddressing written"; fail=1; }
+    if compareProcs "$WORK/par" "$WORK/serial"; then
+        echo "PASS refiner dam break (16x16x2) on 2 processors = serial"
+    else
+        echo "FAIL refiner dam break (16x16x2) on 2 processors"; fail=1
+    fi
+    restartFrom "$WORK/par" "$WORK/par-restart" processors
+    runParRestart "$WORK/par-restart" -strict
+    if compareProcs "$WORK/par-restart" "$WORK/serial-restart"; then
+        echo "PASS decomposed refiner restart at 0.02 s = the serial restart"
+    else
+        echo "FAIL decomposed refiner restart at 0.02 s"; fail=1
+    fi
+    # The whole-mesh restart (VELA_LOCAL_REFINER=0) from its own run gives
+    # the same files, byte for byte.
+    restartFrom "$WORK/par-whole" "$WORK/par-whole-restart" processors
+    VELA_LOCAL_REFINER=0 runParRestart "$WORK/par-whole-restart" -strict
+    same=0 n=0
+    for p in 0 1; do
+        for f in $(cd "$WORK/par-restart/processor$p/0.04" && find . -type f ! -name refinementHistory ! -name 'vela*Addressing' | sort); do
+            cmp -s "$WORK/par-restart/processor$p/0.04/$f" "$WORK/par-whole-restart/processor$p/0.04/$f" ||
+                { echo "  differs: processor$p/0.04/$f"; same=1; break 2; }
+            n=$((n + 1))
+        done
+    done
+    if [ "$same" = 0 ] && [ "$n" -gt 0 ]; then
+        echo "PASS decomposed refiner restart, each processor refining its own cells = the whole mesh ($n files)"
+    else
+        echo "FAIL decomposed refiner restart: per-processor refinement differs from the whole-mesh one"; fail=1
+    fi
+    restartFrom "$WORK/par" "$WORK/par-fallback" processors
+    rm "$WORK"/par-fallback/processor*/0.02/polyMesh/vela*Addressing
+    runParRestart "$WORK/par-fallback"
+    if ! grep -q "velaFaceAddressing" "$WORK/par-fallback/log.vela"; then
+        echo "FAIL decomposed refiner restart without the addressing: no notice"; fail=1
+    elif compareProcs "$WORK/par-fallback" "$WORK/serial-restart" > "$WORK/par-fallback/compare.log" 2>&1; then
+        cat "$WORK/par-fallback/compare.log"
+        echo "must-fail control PASSED: the comparison cannot see the restart's face order"; fail=1
+    else
+        echo "PASS must-fail control (restart without the run's face order: notice, and it departs)"
+    fi
+    # Decomposed: the static case on a 16x16x2 mesh, whose refined cells
+    # meet the processor boundary, on 2 processors. Each processor refines
+    # its own cells (in the serial mesh's face order, from the serial cell
+    # labels it keeps) and writes the same fields and meshes, byte for byte,
+    # as the refinement of the whole mesh on every processor
+    # (VELA_LOCAL_REFINER=0); both match the serial run.
+    fine() {  # dir static|moving [processors]
+        local np=${3:-2}
+        setUp "$1" 1 "$2"
+        sed -i 's/(8 8 2) simpleGrading/(16 16 2) simpleGrading/' "$1/system/blockMeshDict"
+        grep -q "(16 16 2) simpleGrading" "$1/system/blockMeshDict"
+        prepare "$1"
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+            "numberOfSubdomains $np;" 'method simple;' "simpleCoeffs { n ($np 1 1); }" > "$1/system/decomposeParDict"
+        (cd "$1" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1) || { tail -n 20 "$1/log.decomposePar"; exit 1; }
+    }
+    runPar() {  # dir [processors]
+        (cd "$1" && $MPIRUN -np "${2:-2}" "$BUILD/vela" -parallel -strict > log.vela 2>&1) || { tail -n 20 "$1/log.vela"; exit 1; }
+    }
+    sameFiles() {  # dir dir: every file of every processor at 0.04 s but refinementHistory
+        local p f n=0
+        for p in $(cd "$1" && ls -d processor* | sed 's/processor//'); do
+            for f in $(cd "$1/processor$p/0.04" && find . -type f ! -name refinementHistory | sort); do
+                cmp -s "$1/processor$p/0.04/$f" "$2/processor$p/0.04/$f" || { echo "  differs: processor$p/0.04/$f"; return 1; }
+                n=$((n + 1))
+            done
+        done
+        echo "  $n files identical"
+    }
+    for kind in static moving; do
+        fine "$WORK/serial-$kind" $kind
+        rm -rf "$WORK"/serial-"$kind"/processor*
+        runVela "$WORK/serial-$kind"
+        fine "$WORK/par-local-$kind" $kind
+        runPar "$WORK/par-local-$kind"
+        fine "$WORK/par-whole-$kind" $kind
+        VELA_LOCAL_REFINER=0 runPar "$WORK/par-whole-$kind"
+        if sameFiles "$WORK/par-local-$kind" "$WORK/par-whole-$kind"; then
+            echo "PASS refiner ($kind) on 2 processors: each refining its own cells = the whole mesh on every processor"
+        else
+            echo "FAIL refiner ($kind) on 2 processors: per-processor refinement differs from the whole-mesh one"; fail=1
+        fi
+        # (The moving case to 1e-6: one processor holds only a trace of
+        # water, alpha below 5e-7, which differs from serial at 2e-14.)
+        ok=0 tol=$TOL
+        [ "$kind" = moving ] && tol=1e-6
+        for p in 0 1; do
+            # shellcheck disable=SC2086
+            python3 "$COMPARE" --part "$WORK/par-local-$kind/processor$p" 0.04 "$WORK/serial-$kind" 0.04 "$tol" $FIELDS || ok=1
+        done
+        [ "$ok" = 0 ] && echo "PASS refiner ($kind) on 2 processors = serial" ||
+            { echo "FAIL refiner ($kind) on 2 processors vs serial"; fail=1; }
+    done
+    # The static case on 3 processors (cut in x into three slabs, so the
+    # middle processor meets two others): each refining its own cells = the
+    # whole mesh on every processor, and = serial (to 1e-5: the third
+    # processor holds only a trace of water, alpha below 2e-8, 5e-14 off).
+    fine "$WORK/par-local-static3" static 3
+    runPar "$WORK/par-local-static3" 3
+    fine "$WORK/par-whole-static3" static 3
+    VELA_LOCAL_REFINER=0 runPar "$WORK/par-whole-static3" 3
+    if sameFiles "$WORK/par-local-static3" "$WORK/par-whole-static3"; then
+        echo "PASS refiner (static) on 3 processors: each refining its own cells = the whole mesh on every processor"
+    else
+        echo "FAIL refiner (static) on 3 processors: per-processor refinement differs from the whole-mesh one"; fail=1
+    fi
+    ok=0
+    for p in 0 1 2; do
+        # shellcheck disable=SC2086
+        python3 "$COMPARE" --part "$WORK/par-local-static3/processor$p" 0.04 "$WORK/serial-static" 0.04 1e-5 $FIELDS || ok=1
+    done
+    [ "$ok" = 0 ] && echo "PASS refiner (static) on 3 processors = serial" ||
+        { echo "FAIL refiner (static) on 3 processors vs serial"; fail=1; }
+    # Non-conformal couples: the box in two blocks, 8 x 16 and 8 x 12 cells,
+    # joined by a couple at x = 0.08 m, on 2 processors cut across it. The
+    # couple's stitch takes the serial mesh's face order, so each processor
+    # numbers its refined faces as the serial mesh's engine does; it writes
+    # the same files as the whole mesh on every processor. Must-fail
+    # control: the couple patch faces in the reverse order
+    # (VELA_REFINER_COUPLE_ORDER=reversed).
+    coupled "$WORK/par-local-coupled"
+    runPar "$WORK/par-local-coupled"
+    coupled "$WORK/par-whole-coupled"
+    VELA_LOCAL_REFINER=0 runPar "$WORK/par-whole-coupled"
+    [ -f "$WORK/par-local-coupled/processor0/0.04/polyMesh/velaFaceAddressing" ] &&
+        { echo "FAIL refiner with couples on 2 processors: refined the whole mesh"; fail=1; }
+    nearCouple=$(grep -c "Refined from" "$WORK/par-local-coupled/log.vela" || true)
+    if sameFiles "$WORK/par-local-coupled" "$WORK/par-whole-coupled"; then
+        echo "PASS refiner with couples on 2 processors ($nearCouple refinements): each refining its own cells = the whole mesh on every processor"
+    else
+        echo "FAIL refiner with couples on 2 processors: per-processor refinement differs from the whole-mesh one"; fail=1
+    fi
+    partOk=0
+    for p in 0 1; do
+        # shellcheck disable=SC2086
+        python3 "$COMPARE" --part "$WORK/par-local-coupled/processor$p" "$TIMES" "$WORK/reference-coupled" "$TIMES" \
+            "$TOL" $FIELDS > "$WORK/par-local-coupled/compare$p.log" 2>&1 || partOk=1
+    done
+    if [ "$partOk" = 0 ]; then
+        echo "PASS refiner with couples on 2 processors = OpenFOAM 13 serial"
+    else
+        echo "FAIL refiner with couples on 2 processors differs from OpenFOAM 13 serial"; cat "$WORK"/par-local-coupled/compare*.log; fail=1
+    fi
+    coupled "$WORK/par-control-coupled"
+    VELA_REFINER_COUPLE_ORDER=reversed runPar "$WORK/par-control-coupled"
+    if sameFiles "$WORK/par-control-coupled" "$WORK/par-whole-coupled" > /dev/null; then
+        echo "must-fail control PASSED: the comparison cannot see the couple patches' face order"; fail=1
+    else
+        echo "PASS must-fail control (couple patch faces in the reverse order: differs)"
+    fi
+    fine "$WORK/par-control" static
+    VELA_REFINER_SERIAL_ORDER=0 runPar "$WORK/par-control"
+    if sameFiles "$WORK/par-control" "$WORK/par-whole-static" > /dev/null; then
+        echo "must-fail control PASSED: the comparison cannot see the serial face order"; fail=1
+    else
+        echo "PASS must-fail control (each processor in its own face order: differs)"
+    fi
+else
+    echo "SKIP decomposed refiner: no mpirun"
+fi
+
+# Late in the run, against OpenFOAM 14 (see the header).
+r="$WORK/reference-late"
+rm -rf "$r"; mkdir -p "$r/constant" "$r/$LATE_END/polyMesh"
+for f in $FIELDS; do gunzip -c "$REF/late/$LATE_END/$f.gz" > "$r/$LATE_END/$f"; done
+for f in $MESH; do gunzip -c "$REF/late/$LATE_END/polyMesh/$f.gz" > "$r/$LATE_END/polyMesh/$f"; done
+late "$WORK/case-late"
+runVela "$WORK/case-late"
+grep -E "^(Refined|Unrefined) " "$WORK/case-late/log.vela" > "$WORK/case-late/changes.txt" || true
+if ! cmp -s "$REF/late/changes.txt" "$WORK/case-late/changes.txt"; then
+    echo "  late: refinement history differs from OpenFOAM 14's:"
+    diff "$REF/late/changes.txt" "$WORK/case-late/changes.txt" | head -n 10
+    fail=1
+fi
+# shellcheck disable=SC2086
+if python3 "$COMPARE" "$r" "$LATE_END" "$WORK/case-late" "$LATE_END" "$TOL" $FIELDS; then
+    echo "PASS refiner dam break late in the run, 0.6 s = OpenFOAM 14 ($(wc -l < "$REF/late/changes.txt") mesh changes)"
+else
+    echo "FAIL refiner dam break late in the run (0.6 s)"; fail=1
 fi
 
 [ "$fail" = 0 ] && echo "== foundation refiner validation: PASS" ||

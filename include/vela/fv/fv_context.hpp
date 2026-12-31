@@ -136,6 +136,7 @@ public:
         int kind = 0;
         bool cellLimited = false;
         double limitCoeff = 1;
+        std::uint64_t geometry = 0;  // FvMesh::geometryVersion()
         std::shared_ptr<const void> grad;
     };
     std::map<std::string, CachedGrad>& gradCache() { return gradCache_; }

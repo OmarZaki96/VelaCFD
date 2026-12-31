@@ -13,6 +13,9 @@
 #include "vela/core/config.hpp"
 #include "vela/core/vector.hpp"
 #include "vela/io/dictionary.hpp"
+#include "vela/io/mesh_io.hpp"
+#include "vela/mesh/hex_refinement.hpp"
+#include "vela/mesh/poly_mesh.hpp"
 
 namespace vela::utilities {
 
@@ -59,5 +62,19 @@ CyclicTransform13 calcTransform13(const std::string& name, const std::vector<Vec
 void order13(const std::vector<Vec3>& pts, const FaceVerts& own, const FaceVerts& nbr, std::vector<label>& ownMap,
              std::vector<label>& ownPt, std::vector<label>& nbrMap, std::vector<label>& nbrPt,
              const CyclicTransform13* nbrTransform = nullptr);
+
+// polyTopoChange's ordering of cyclic pairs in OpenFOAM 13
+// (coupledPolyPatch::order: a walk over each owner half and its
+// neighbour), applied to the boundary faces of `m` (faces rotated to
+// start where the walk entered them). Returns the old face of each new
+// face, or nothing when `m` has no cyclic pair.
+std::vector<label> orderCyclics13(PolyMesh& m, const io::MeshExtras& extras);
+
+// hexRef8's sync of the new mid points of coupled (cyclic) edges and faces
+// in OpenFOAM 13 (syncTools with a componentwise max: a face side takes the
+// max of its own and its partner's moved over; an edge's second side then
+// takes the first side's value, moved back), for the engine's current
+// mesh. Nothing when the mesh has no cyclic pair.
+void setCyclicPositionSync13(HexRefinement& hex, const io::MeshExtras& extras);
 
 }  // namespace vela::utilities

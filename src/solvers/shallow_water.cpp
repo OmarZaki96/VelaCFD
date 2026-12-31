@@ -53,6 +53,7 @@ ShallowWaterSolver::ShallowWaterSolver(const std::string& caseDir, std::ostream&
           Setup s;
           s.passive = true;
           s.velocityName = "hU";
+          s.phiLength = 4;  // phi = fvc::flux(hU)
           return s;
       }()) {
     if (!mrf_->empty()) io::refuse("MRFProperties", "shallowWaterFoam does not use MRF zones");

@@ -745,9 +745,8 @@ private:
     scalar t0_ = 0, thetaT0_ = 0, te_ = 0, thetaTe_ = 0;
     scalar uTheta_ = 0, thetaA_ = 0, thetaR_ = 0;
     Limit limit_ = Limit::none;
-    // The face values before the first evaluation are those of OpenFOAM's
-    // constructor (the fixed-gradient value of the cells), not the
-    // (unset) boundary storage.
+    // The first evaluation (when the field is read) is OpenFOAM's
+    // constructor: the fixed-gradient value of the gradient read, unlimited.
     mutable bool faceValueSet_ = false;
 
 public:
@@ -836,6 +835,10 @@ public:
     void valueBoundaryCoeffs(const Vec3* internal, const Vec3* boundary, Vec3* out) const override;
     void gradientInternalCoeffs(Vec3* out) const override;
     void gradientBoundaryCoeffs(const Vec3* internal, const Vec3* boundary, Vec3* out) const override;
+    // OpenFOAM 14 with no "value" entry: the constructor sets the value
+    // fraction from the cells next to the patch, neg(Up & n) (I - n n), and
+    // evaluates the patch. It holds until the first update.
+    void evaluateWithoutValue(const Vec3* internal, Vec3* boundary);
 
     // Device data, per patch face: tangential reference velocity and the
     // inflow indicator (1 where phi < 0).
@@ -1006,11 +1009,13 @@ private:
 class FlowRateOutletVelocityPatchField : public MixedPatchField<Vec3> {
 public:
     FlowRateOutletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
-    bool updateOnConstruction() const override { return !fileValue_; }
+    bool updateOnConstruction() const override { return !fileValue_ && !deferred_; }
+    bool startsFromDensity() const override { return !fileValue_ && mass_; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
     // Public for nvcc: the state used by the update kernels.
     std::unique_ptr<Function1<scalar>> flowRate_;
+    bool deferred_ = false;  // no density to evaluate with at construction
     bool fileValue_ = false;
     scalar area_ = 0;
     // massFlowRate: the density field's name (rho) or the constant rhoOutlet.
@@ -1097,11 +1102,14 @@ class MatchedFlowRateOutletVelocityPatchField : public MixedPatchField<Vec3> {
 public:
     MatchedFlowRateOutletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
     bool initialValueFromFile() const override { return fromFile_; }
-    bool updateOnConstruction() const override { return !fromFile_; }
+    bool updateOnConstruction() const override { return !fromFile_ && !deferred_; }
+    bool startsFromDensity() const override { return !fromFile_ && !volumetric_; }
+    label readsPatch() const override { return inlet_; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
     label inlet_ = -1;
     bool volumetric_ = true, fromFile_ = false;
+    bool deferred_ = false;  // no density to evaluate with at construction
     std::string rhoName_ = "rho", fieldName_;
 };
 
@@ -1170,9 +1178,15 @@ private:
 class SwirlInletVelocityPatchField : public MixedPatchField<Vec3> {
 public:
     SwirlInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool updateOnConstruction() const override { return evaluateAtStart_; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
 private:
+    // Foundation: constant speeds (axial, radial, tangential) or omega/rpm in
+    // place of the tangential one, evaluated at construction without `value`.
+    bool constant_ = false, rpmUnits_ = false, evaluateAtStart_ = false;
+    Vec3 speeds_{};
+    std::unique_ptr<Function1<scalar>> omega_;
     Vec3 origin_{}, axis_{};
     std::unique_ptr<Function1<scalar>> axial_, radial_, tangential_;
 };
@@ -1188,11 +1202,12 @@ private:
 class SwirlFlowRateInletVelocityPatchField : public MixedPatchField<Vec3> {
 public:
     SwirlFlowRateInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
-    bool updateOnConstruction() const override { return evaluateAtStart_; }
+    bool updateOnConstruction() const override { return evaluateAtStart_ && !deferred_; }
+    bool startsFromDensity() const override { return evaluateAtStart_ && mass_; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
 private:
-    bool foundation_ = false, evaluateAtStart_ = false;
+    bool foundation_ = false, evaluateAtStart_ = false, deferred_ = false;
     Vec3 origin_{}, axis_{};
     std::unique_ptr<Function1<scalar>> flowRate_, rpm_;
     std::string phiName_ = "phi", rhoName_ = "rho";

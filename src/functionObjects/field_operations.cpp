@@ -91,6 +91,24 @@ void flowType(label n, const Tensor* G, scalar* out) {
         });
 }
 
+// OpenFOAM 14's flowType: -(D && D^T)/max(|D|^2, rootVSmall) of D = dev(grad U), from 1 (rotation) to -1 (pure
+// shear deformation), and |D|^2 itself (magSqrDevGradU).
+void flowType14(label n, const Tensor* G, scalar* out, scalar* magSqrD) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const Tensor g = G[i];
+            const scalar t = (g.xx + g.yy + g.zz) * (scalar(1) / scalar(3));
+            const scalar xx = g.xx - t, yy = g.yy - t, zz = g.zz - t;
+            const scalar dd = xx * xx + g.xy * g.yx + g.xz * g.zx + g.yx * g.xy + yy * yy + g.yz * g.zy + g.zx * g.xz +
+                              g.zy * g.yz + zz * zz;
+            const scalar m2 = xx * xx + g.xy * g.xy + g.xz * g.xz + g.yx * g.yx + yy * yy + g.yz * g.yz +
+                              g.zx * g.zx + g.zy * g.zy + zz * zz;
+            const scalar rootVSmall = sizeof(scalar) == 8 ? scalar(1.0e-150) : scalar(3.16227766e-19);
+            out[i] = -dd / (m2 > rootVSmall ? m2 : rootVSmall);
+            magSqrD[i] = m2;
+        });
+}
+
 void lambVector(label n, const Tensor* G, const Vec3* U, Vec3* out) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
@@ -299,7 +317,8 @@ FieldOperation::FieldOperation(Host& host, std::string name, const io::Dictionar
                                   "derivedFields",
                                   "cylindrical",
                                   "log",
-                                  "pow"};
+                                  "pow",
+                                  "scale"};
     type_ = names[static_cast<int>(kind)];
     // v2412 renamed lambVector LambVector (the type names the result).
     if (kind == Kind::lambVector && dict.getOrDefault<std::string>("type", type_) == "LambVector") type_ = "LambVector";
@@ -326,7 +345,9 @@ FieldOperation::FieldOperation(Host& host, std::string name, const io::Dictionar
         case Kind::flowType:
         case Kind::lambVector:
             fields_ = {dict.getOrDefault<std::string>("field", host.U().name())};
-            resultName_ = dict.getOrDefault<std::string>("result", type_);
+            // (OpenFOAM 14's flowType is no field expression: its result is named after the function)
+            resultName_ = dict.getOrDefault<std::string>(
+                "result", kind == Kind::flowType && io::foundationVersion() >= 14 ? name_ : type_);
             if (fields_[0] != host.U().name()) {
                 throw std::runtime_error(dict.path() + ": " + type_ + " of " + fields_[0] +
                                          " (only the velocity here)");
@@ -356,6 +377,15 @@ FieldOperation::FieldOperation(Host& host, std::string name, const io::Dictionar
             break;
         case Kind::cellCentres:
         case Kind::cellVolumes:
+            break;
+        case Kind::scale:
+            // OpenFOAM 13/14: the field times a constant `scale`, any dimensions (scalar fields here).
+            fields_ = {dict.get<std::string>("field")};
+            resultName_ = dict.getOrDefault<std::string>("result", "scale(" + fields_[0] + ")");
+            checkDimensions_ = false;
+            scale_ = dict.get<double>("scale");
+            offset_ = 0.0;
+            n_ = 1.0;
             break;
         case Kind::log:
         case Kind::pow:
@@ -416,7 +446,8 @@ void FieldOperation::execute() {
         };
         switch (kind_) {
             case Kind::log:
-            case Kind::pow: {
+            case Kind::pow:
+            case Kind::scale: {
                 if (!scalarField(fields_[0]))
                     throw std::runtime_error("function object " + name_ + ": scalar field " + fields_[0] +
                                              " not found");
@@ -499,6 +530,8 @@ void FieldOperation::execute() {
                 break;
             case Kind::flowType:
                 scalarResult(resultName_, solvers::dimensions(0, 0, 0), "calculated");
+                if (io::foundationVersion() >= 14)
+                    scalarResult("magSqrDevGradU", solvers::dimensions(0, 0, -2), "calculated");
                 break;
             case Kind::lambVector:
                 vectorResult(resultName_, solvers::dimensions(0, 1, -2), "calculated");
@@ -518,11 +551,13 @@ void FieldOperation::execute() {
             case Kind::cellCentres: {
                 const io::DimensionSet L = solvers::dimensions(0, 1, 0);
                 vectorResult("C", L, "calculated");
-                for (const char* c : {"Cx", "Cy", "Cz"}) scalarResult(c, L, "calculated");
+                // OpenFOAM 13/14 name the components after the mesh's centres field, Cc.
+                const bool f = io::foundationDialect();
+                for (const char* c : {"x", "y", "z"}) scalarResult((f ? "Cc" : "C") + std::string(c), L, "calculated");
                 break;
             }
             case Kind::cellVolumes:
-                scalarResult("V", solvers::dimensions(0, 3, 0), "calculated");
+                scalarResult(io::foundationDialect() ? "Vc" : "V", solvers::dimensions(0, 3, 0), "calculated");
                 break;
             case Kind::cylindrical:
                 if (!vectorField(fields_[0]) && io::foundationDialect()) {
@@ -553,12 +588,14 @@ void FieldOperation::execute() {
     const label nInt = ctx.nInternalFaces();
     switch (kind_) {
         case Kind::log:
-        case Kind::pow: {
+        case Kind::pow:
+        case Kind::scale: {
             const fv::volScalarField& x = *scalarField(fields_[0]);
             fv::volScalarField& r = *results_[0].s;
             const auto f = [&](scalar v) -> scalar {
-                const double y = kind_ == Kind::log ? std::log(std::max(static_cast<double>(v), clip_))
-                                                    : std::pow(static_cast<double>(v), n_);
+                const double y = kind_ == Kind::log     ? std::log(std::max(static_cast<double>(v), clip_))
+                                 : kind_ == Kind::scale ? static_cast<double>(v)
+                                                        : std::pow(static_cast<double>(v), n_);
                 return static_cast<scalar>(scale_ * y + offset_);
             };
             std::vector<scalar> in(x.internal().size()), bd(x.boundary().size());
@@ -684,7 +721,8 @@ void FieldOperation::execute() {
         case Kind::Lambda2: {
             const fv::volVectorField& U = host_.U();
             const auto G = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
-            const bool v2412 = io::v2412Dialect() && !io::foundationDialect();
+            // (Lambda2::calc: the sign of the second eigenvalue flipped in v2312)
+            const bool v2412 = io::esiSince(2312);
             lambda2(G.internal().size(), G.internal().data(), v2412, results_[0].s->internal().data());
             lambda2(G.boundary().size(), G.boundary().data(), v2412, results_[0].s->boundary().data());
             break;
@@ -696,7 +734,11 @@ void FieldOperation::execute() {
             // gradient takes the "curl(U)" scheme.
             const auto G = fv::fvc::grad(
                 U, host_.schemes().grad((kind_ == Kind::flowType ? "grad(" : "curl(") + U.name() + ")"));
-            if (kind_ == Kind::flowType) {
+            if (kind_ == Kind::flowType && results_.size() == 2) {
+                fv::volScalarField &r = *results_[0].s, &m2 = *results_[1].s;
+                flowType14(G.internal().size(), G.internal().data(), r.internal().data(), m2.internal().data());
+                flowType14(G.boundary().size(), G.boundary().data(), r.boundary().data(), m2.boundary().data());
+            } else if (kind_ == Kind::flowType) {
                 flowType(G.internal().size(), G.internal().data(), results_[0].s->internal().data());
                 flowType(G.boundary().size(), G.boundary().data(), results_[0].s->boundary().data());
             } else {
@@ -766,6 +808,7 @@ void FieldOperation::execute() {
         case Kind::MachNo:
         case Kind::log:
         case Kind::pow:
+        case Kind::scale:
         case Kind::derivedFields:
             for (Result& r : results_) {
                 if (r.s) correctLocalCoupled(*r.s);
@@ -792,7 +835,7 @@ void FieldOperation::write() {
                 if (n == "C") {
                     log << "    Writing cell-centre field C to " << host_.timeName() << "\n";
                 } else {
-                    log << "    Writing the " << n.substr(1) << " component field of the cell-centres " << n << " to "
+                    log << "    Writing the " << n.substr(n.size() - 1) << " component field of the cell-centres " << n << " to "
                         << host_.timeName() << "\n";
                 }
             } else if (kind_ == Kind::cellVolumes) {
@@ -842,7 +885,7 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
     // v2412 Spalart-Allmaras models estimate k, epsilon and omega (Bradshaw);
     // v1912 ones return zero k and epsilon (with a warning) and no omega.
     const bool sa = dynamic_cast<const models::SpalartAllmaras*>(&model) != nullptr;
-    const bool saEstimates = io::v2412Dialect() && sa;
+    const bool saEstimates = io::esiSince(2106) && sa;  // (SpalartAllmaras k/epsilon/omega, since v2106)
     const bool hasK = sa || model.findField("k") != nullptr;
     const bool les = LesEpsilon(model).delta != nullptr;
     const bool hasEps = model.findField("epsilon") != nullptr, hasOmega = model.findField("omega") != nullptr;
@@ -852,7 +895,7 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
                                                : dict.get<std::vector<std::string>>("fields");
     for (const std::string& f : names) {
         // v2412 adds the DES fields fd and LESRegion.
-        if ((f == "fd" || f == "LESRegion") && io::v2412Dialect()) {
+        if ((f == "fd" || f == "LESRegion") && io::esiSince(2212)) {  // (since v2212)
             const bool sa =
                 model.type().rfind("SpalartAllmaras", 0) == 0 && model.type().find("DES") != std::string::npos;
             const bool sst = f == "LESRegion" && (model.type() == "kOmegaSSTDES" || model.type() == "kOmegaSSTDDES");
@@ -954,7 +997,7 @@ void TurbulenceFields::execute() {
         }
     }
     const auto* sa = dynamic_cast<const models::SpalartAllmaras*>(&model);
-    const bool saEstimates = io::v2412Dialect() && sa != nullptr;
+    const bool saEstimates = io::esiSince(2106) && sa != nullptr;
     std::vector<Tensor> G[2];
     bool gradDone = false;
     auto gradU = [&]() {
@@ -1123,17 +1166,18 @@ void TurbulenceFields::execute() {
                 } else if (it.field == "omega") {
                     v = omega[w][i];
                 } else if (it.field == "nuTilda") {
-                    v = io::v2412Dialect() ? k[w][i] / (omega[w][i] + 1e-15) : div(k[w][i], omega[w][i]);
+                    // (the SMALL guards of nuTilda, L and I: since v2112)
+                    v = io::esiSince(2112) ? k[w][i] / (omega[w][i] + 1e-15) : div(k[w][i], omega[w][i]);
                 } else if (it.field == "nut") {
                     v = nut[w][i];
                 } else if (it.field == "nuEff") {
                     v = nuEff[w][i];
                 } else if (it.field == "L") {
-                    v = io::v2412Dialect() ? std::pow(Cmu, 0.75) * std::pow(k[w][i], 1.5) / (eps[w][i] + 1e-15)
+                    v = io::esiSince(2112) ? std::pow(Cmu, 0.75) * std::pow(k[w][i], 1.5) / (eps[w][i] + 1e-15)
                                            : div(std::pow(Cmu, 0.75) * std::pow(k[w][i], 1.5), eps[w][i]);
                 } else if (it.field == "I") {
                     const double up = std::sqrt(2.0 / 3.0 * std::max(k[w][i], 0.0));
-                    v = io::v2412Dialect() ? up / std::max(std::max(up, static_cast<double>(mag(U[w][i]))), 1e-15)
+                    v = io::esiSince(2112) ? up / std::max(std::max(up, static_cast<double>(mag(U[w][i]))), 1e-15)
                                            : div(up, std::max(static_cast<double>(mag(U[w][i])), up));
                 }
                 out[w][i] = v;
@@ -1362,10 +1406,10 @@ void VolFieldValue::writeRegionFields() const {
 
 void VolFieldValue::write() {
     if (writeFields_) writeRegionFields();
-    // v1912 and OpenFOAM 13 write nothing for operation none; v2412 writes
-    // the header and a row of times without values.
+    // v1912 and OpenFOAM 13 write nothing for operation none; v2006 and
+    // later write the header and a row of times without values.
     const bool none = operation_ == "none";
-    if (none && (!io::v2412Dialect() || io::foundationDialect())) return;
+    if (none && !io::esiSince(2006)) return;
     // The Foundation's writeFile makes the file at the first write, in that
     // time's directory; a write that finds none of the fields (say, at the
     // start time, before the solver makes them) writes nothing.

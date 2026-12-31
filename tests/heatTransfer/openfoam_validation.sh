@@ -64,6 +64,9 @@
 #                        laminar), coarsened, solverFreq 2, continued from
 #                        OpenFOAM's t = 0.2 (the rays read their restart
 #                        files)
+#   thermocoupleFvDOMFromVela  OpenFOAM continued from a time VelaCFD
+#                        wrote in thermocoupleFvDOM (the rays' written
+#                        mixed coefficients)
 #   thermocouple2DFvDOM  the same case on a 2-D mesh (empty front and back:
 #                        12 rays in the x-y plane)
 #   circuitBoardBaffle1D buoyantSimpleFoam circuitBoardCooling with its 1D
@@ -735,6 +738,57 @@ for entry in "${cases[@]}"; do
         echo "  must-fail control: detected (as required)"
     fi
 done
+
+# hotRadiationRoomFvDOMEntries: the rays' written entries per patch, as
+# OpenFOAM writes them, in a run started from 0 (greyDiffusiveRadiation's
+# mixed coefficients: OpenFOAM v2412 and later restart the wall intensities
+# at zero without them; v1912's restart recomputes them first).
+if [ -z "${VELA_CASES:-}" ] || [[ hotRadiationRoomFvDOM =~ $VELA_CASES ]]; then
+    echo "== hotRadiationRoomFvDOMEntries"
+    python3 - "$WORK/hotRadiationRoomFvDOM_vela/3/ILambda_0_0" "$WORK/hotRadiationRoomFvDOM/3/ILambda_0_0" <<'EOF' || fail=1
+import re, sys
+def keys(path):
+    s = open(path).read()
+    s = s[s.index("boundaryField"):]
+    s = s[s.index("{") + 1:]
+    out = {}
+    for m in re.finditer(r"(\w+)\s*\{([^{}]*)\}", s):
+        out[m.group(1)] = {l.split()[0] for l in m.group(2).split(";") if l.strip()}
+    return out
+v, o = keys(sys.argv[1]), keys(sys.argv[2])
+bad = {p: sorted(o[p] - v.get(p, set())) for p in o if o[p] - v.get(p, set())}
+if bad:
+    print("  ILambda_0_0: entries OpenFOAM writes and VelaCFD does not:", bad)
+    sys.exit(1)
+print("  ILambda_0_0: every entry OpenFOAM writes is written")
+EOF
+fi
+
+# thermocoupleFvDOMFromVela: OpenFOAM continued from a time VelaCFD wrote
+# in thermocoupleFvDOM, against OpenFOAM continued from its own files at that
+# time (OpenFOAM's restart is not its uninterrupted run). The ray conditions
+# (greyDiffusiveRadiation) must carry their mixed coefficients: without
+# refValue OpenFOAM restarts the wall intensities at zero.
+if [ -z "${VELA_CASES:-}" ] || [[ thermocoupleFvDOMFromVela =~ $VELA_CASES ]]; then
+    src="$WORK/thermocoupleFvDOM_vela" o="$WORK/thermocoupleFvDOM" d="$WORK/thermocoupleFvDOMFromVela"
+    mid=$(cd "$src" 2>/dev/null && ls -d [0-9]* 2>/dev/null | sort -g | awk '$1 > 0.2 && $1 < 0.6' | sed -n 2p)
+    if [ -n "$mid" ] && [ -f "$o/0.6/T" ]; then
+        echo "== thermocoupleFvDOMFromVela (OpenFOAM from VelaCFD's $mid)"
+        for k in "$d" "${d}_of"; do rm -rf "$k" && mkdir -p "$k"; done
+        cp -r "$src/constant" "$src/system" "$src/$mid" "$d/"
+        cp -r "$o/constant" "$o/system" "$o/$mid" "${d}_of/"
+        for k in "$d" "${d}_of"; do fd -entry startFrom -set latestTime "$k/system/controlDict"; done
+        (cd "${d}_of" && buoyantPimpleFoam > log.buoyantPimpleFoam 2>&1) ||
+            { echo "  OpenFOAM's own restart failed"; tail -5 "${d}_of/log.buoyantPimpleFoam"; exit 1; }
+        if (cd "$d" && buoyantPimpleFoam > log.buoyantPimpleFoam 2>&1); then
+            python3 "$COMPARE" "$d/0.6" "${d}_of/0.6" 1e-6 U p_rgh p T $domFields || fail=1
+        else
+            echo "  OpenFOAM could not continue from VelaCFD's files"; tail -5 "$d/log.buoyantPimpleFoam"; fail=1
+        fi
+    else
+        echo "thermocoupleFvDOMFromVela: needs thermocoupleFvDOM's runs"; fail=1
+    fi
+fi
 
 # wallHeatFlux with radiation: the function object subtracts the radiative
 # flux qr. Ubuntu's v1912 package aborts on any `functions` entry

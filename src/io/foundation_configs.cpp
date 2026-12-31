@@ -103,6 +103,23 @@ const std::map<std::string, std::string>& functionTable() {
         m["specieFlux"] = object("specieFlux", "libfieldFunctionObjects", "field <specieName>;\n");
         for (const char* f : {"MachNo", "Q", "enstrophy"}) m[f] = ofDefault(f, "U", "U");
         m["streamFunction"] = ofDefault("streamFunction", "phi", "phi");
+        // Field operations that OpenFOAM 13 and 14 run at write time on one field, a default
+        // field, or a list of fields.
+        for (const char* f : {"grad", "ddt", "div", "magSqr", "log", "surfaceInterpolate"}) m[f] = onField(f);
+        for (const char* f : {"CourantNo", "PecletNo"}) m[f] = ofDefault(f, "phi", "phi");
+        for (const char* f : {"Lambda2", "vorticity", "flowType"}) m[f] = ofDefault(f, "U", "U");
+        for (const char* f : {"writeCellCentres", "writeCellVolumes"}) m[f] = object(f, "libfieldFunctionObjects");
+        for (const char* f : {"add", "subtract", "divide", "turbulenceFields"})
+            m[f] = object(f, "libfieldFunctionObjects", "fields (<fieldNames>);\n");
+        m["scale"] = object("scale", "libfieldFunctionObjects", "field <fieldName>;\nscale <value>;\n");
+        // pressure: static or total, kinematic ones scaled by rhoInf.
+        m["staticPressureIncompressible"] = object("pressure", "libfieldFunctionObjects",
+                                                   "rhoInf <rhoInf>;\nrho rhoInf;\ncalcTotal no;\ncalcCoeff no;\n");
+        m["totalPressureIncompressible"] =
+            object("pressure", "libfieldFunctionObjects",
+                   "rhoInf <rhoInf>;\nrho rhoInf;\npRef 0;\ncalcTotal yes;\ncalcCoeff no;\n");
+        m["totalPressureCompressible"] =
+            object("pressure", "libfieldFunctionObjects", "pRef 0;\ncalcTotal yes;\ncalcCoeff no;\n");
         for (const char* f : {"wallHeatFlux", "wallShearStress", "yPlus"}) m[f] = object(f, "libfieldFunctionObjects");
         m["age"] = object("age", "libfieldFunctionObjects",
                           "phi phi;\nrho rho;\nnCorr 5;\nschemesField age;\ndiffusion false;\ntolerance 1e-5;\n");
@@ -131,6 +148,10 @@ const std::map<std::string, std::string>& functionTable() {
             object("multiValveEngineState", "libfvMeshMoversMultiValveEngine", {}, everyStep + "log true;\n");
         m["residuals"] =
             "type residuals;\n" + libs("libutilityFunctionObjects") + everyStep + "fields (<fieldNames>);\n";
+        m["internalProbes"] = "points (<points>);\nfields (<fieldNames>);\nordered no;\ntype sets;\n" +
+                              libs("libsampling") + atWriteTime + "interpolationScheme cellPoint;\nsetFormat raw;\n" +
+                              "sets\n{\n    points\n    {\n        type points;\n        ordered $ordered;\n" +
+                              "        points $points;\n    }\n}\n";
         m["probes"] = "points (<points>);\nfields (<fieldNames>);\ntype probes;\n" + libs("libsampling") + everyStep +
                       "probeLocations $points;\n";
         // forces
@@ -179,6 +200,7 @@ const std::map<std::string, std::string>& functionTable() {
         m["patchAverage"] = "patch <patchName>;\nfields (<fieldNames>);\noperation areaAverage;\n" + surfaceValue;
         m["patchIntegrate"] = "patch <patchName>;\nfields (<fieldNames>);\noperation areaIntegrate;\n" + surfaceValue;
         m["patchFlowRate"] = "patch <patchName>;\nfields (phi);\noperation sum;\n" + surfaceValue;
+        m["faceZoneAverage"] = "faceZone <faceZoneName>;\nfields (<fieldNames>);\noperation areaAverage;\n" + surfaceValue;
         m["faceZoneFlowRate"] = "faceZone <faceZoneName>;\nfields (phi);\noperation orientedSum;\n" + surfaceValue;
         m["cellMax"] = volOperation("max");
         m["cellMaxMag"] = volOperation("maxMag");

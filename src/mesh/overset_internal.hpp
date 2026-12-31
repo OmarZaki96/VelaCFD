@@ -6,12 +6,15 @@
 // its decomposed form (overset_distributed.cpp).
 
 #include <array>
+#include <cstddef>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/overset.hpp"
 #include "vela/mesh/poly_mesh.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::overset::detail {
 
@@ -92,5 +95,55 @@ struct TetBasePoints {
 bool pointInCell(const PolyMesh& m, const Topology& t, const MeshGeometry& g, TetBasePoints& basePts, label c,
                  const Vec3& p);
 bool betterDonor(label destMesh, label currentDonorMesh, label newDonorMesh);
+
+// Exchanges between processors (overset_distributed.cpp and the decomposed
+// cellVolumeWeight search).
+constexpr int kHaloTag = 7613;
+
+// Sends, for every processor face, one T of the own cell next to it and
+// returns the neighbouring processor's T for the same face (patch after
+// patch). Collective among neighbours.
+template <class T>
+std::vector<T> swapAcrossProcessorFaces(const PolyMesh& m, const ProcessorAddressing& a, const std::vector<T>& send) {
+    std::size_t nGhost = 0;
+    for (const auto& pp : a.procPatches) nGhost += static_cast<std::size_t>(m.patches[pp.first].size);
+    if (send.size() != nGhost) throw std::logic_error("overset: processor face values of the wrong size");
+    std::vector<T> recv(nGhost);
+    parallel::Exchange ex;
+    std::size_t off = 0;
+    for (const auto& pp : a.procPatches) {
+        const std::size_t n = static_cast<std::size_t>(m.patches[pp.first].size);
+        ex.receive(pp.second, kHaloTag, recv.data() + off, n * sizeof(T));
+        ex.send(pp.second, kHaloTag, send.data() + off, n * sizeof(T));
+        off += n;
+    }
+    ex.waitAll();
+    return recv;
+}
+
+// Sends send[r] to rank r and returns what each rank sent here.
+// Collective.
+template <class T>
+std::vector<std::vector<T>> exchangeLists(const std::vector<std::vector<T>>& send, int tag) {
+    const int nr = parallel::nRanks(), me = parallel::myRank();
+    std::vector<long long> counts(static_cast<std::size_t>(nr));
+    for (int r = 0; r < nr; ++r) counts[static_cast<std::size_t>(r)] = static_cast<long long>(send[r].size());
+    const std::vector<long long> all = parallel::allGathervOf(counts);
+    std::vector<std::vector<T>> recv(static_cast<std::size_t>(nr));
+    parallel::Exchange ex;
+    for (int r = 0; r < nr; ++r) {
+        if (r == me) {
+            recv[r] = send[r];
+            continue;
+        }
+        const auto n = static_cast<std::size_t>(all[static_cast<std::size_t>(r) * nr + me]);
+        recv[r].resize(n);
+        if (n > 0) ex.receive(r, tag, recv[r].data(), n * sizeof(T));
+    }
+    for (int r = 0; r < nr; ++r)
+        if (r != me && !send[r].empty()) ex.send(r, tag, send[r].data(), send[r].size() * sizeof(T));
+    ex.waitAll();
+    return recv;
+}
 
 }  // namespace vela::overset::detail

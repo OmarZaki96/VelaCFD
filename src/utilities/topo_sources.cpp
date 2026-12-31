@@ -369,7 +369,7 @@ std::string sphereCylinderSource(const std::string& type, const io::Dictionary& 
     const double r = dict.get<double>("radius");
     const double ri = dict.getOrDefault<double>("innerRadius", 0.0);
     const double r2 = r * r, ri2 = ri > 0 ? ri * ri : -1;
-    const bool esi = io::esiVersion() >= 2412;
+    const bool esi = io::esiSince(2206);  // (cylinderToPoint message, since v2206)
     if (type[0] == 's') {
         const Vec3 o = dict.get<Vec3>(std::string_view(firstKey(dict, {"origin", "centre"})));
         for (std::size_t i = 0; i < pos.size(); ++i) {
@@ -546,14 +546,16 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
         if (ri > 0) s += ", innerRadius = " + formatNumber(ri);
         return s;
     }
-    if (type == "cylinderToCell" || (type == "cylinderAnnulusToCell" && io::esiVersion() >= 2412)) {
-        // point1/point2 (v2012+) or p1/p2; v2412 also takes outerRadius for
-        // radius, and its cylinderAnnulusToCell is cylinderToCell.
+    if (type == "cylinderToCell" || (type == "cylinderAnnulusToCell" && !io::foundationDialect())) {
+        // point1/point2 (v2012+) or p1/p2; since v2206 cylinderToCell also
+        // takes outerRadius for radius, and cylinderAnnulusToCell is
+        // cylinderToCell. Before, cylinderAnnulusToCell was its own class
+        // (outerRadius, innerRadius) with the same selection.
         const Vec3 p1 = dict.get<Vec3>(std::string_view(firstKey(dict, {"point1", "p1"})));
         const Vec3 p2 = dict.get<Vec3>(std::string_view(firstKey(dict, {"point2", "p2"})));
-        const double r = io::esiVersion() >= 2412
+        const double r = io::esiSince(2206)
                              ? dict.get<double>(std::string_view(firstKey(dict, {"radius", "outerRadius"})))
-                             : dict.get<double>("radius");
+                             : dict.get<double>(type == "cylinderAnnulusToCell" ? "outerRadius" : "radius");
         const double ri = dict.getOrDefault<double>("innerRadius", 0.0);
         const Vec3 axis = p2 - p1;
         const double L2 = magSqr(axis);
@@ -1071,9 +1073,9 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
             any = true;
             for (label f = 0; f < patch.size; ++f) selected[patch.start + f] = 1;
             found += "Found matching patch " + patch.name + " with " + std::to_string(patch.size) + " faces";
-            found += io::esiVersion() >= 2412 ? "\n" : ".\n";
+            found += io::esiSince(2306) ? "\n" : ".\n";
         }
-        if (io::esiVersion() >= 2412) {
+        if (io::esiVersion() >= 2412) {  // (not dated: polyBoundaryMesh::patchSet)
             // v2412: the missing-name warnings come before the matches.
             esiPatchWarnings(names, mesh, ctx, any);
             std::istringstream in(found);
@@ -1103,9 +1105,9 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
             any = true;
             for (label f = 0; f < patch.size; ++f) selected[static_cast<std::size_t>(mesh.owner[patch.start + f])] = 1;
             found += "Found matching patch " + patch.name + " with " + std::to_string(patch.size) + " faces";
-            found += io::esiVersion() >= 2412 ? "\n" : ".\n";
+            found += io::esiSince(2306) ? "\n" : ".\n";
         }
-        if (io::esiVersion() >= 2412) {
+        if (io::esiVersion() >= 2412) {  // (not dated: polyBoundaryMesh::patchSet)
             // v2412: the missing-name warnings come before the matches.
             esiPatchWarnings(names, mesh, ctx, any);
             std::istringstream in(found);
@@ -1136,10 +1138,10 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
     if (type == "cellToFace") {
         const auto names = readSetNames(dict);
         const std::string option = dict.get<std::string>("option");
-        const bool outside = option == "outside" && io::esiVersion() >= 2412;
+        const bool outside = option == "outside" && io::esiSince(2212);
         if (option != "all" && option != "both" && !outside)
             throw std::runtime_error(dict.path() + "/option: " + option +
-                                     (io::esiVersion() >= 2412 ? " (all, both or outside)" : " (all or both)"));
+                                     (io::esiSince(2212) ? " (all, both or outside)" : " (all or both)"));
         std::vector<char> cells(static_cast<std::size_t>(nCells), 0);
         for (const auto& n : names) markLabels(readSet(ctx, n), cells, "cell");
         // Whether the cell across each boundary face is in the set (coupled
@@ -1310,7 +1312,7 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
             }
             s += " ...";
             if (!setName.empty())
-                s += std::string(io::esiVersion() >= 2412 ? "\nLoading cellSet " : "\nLoading subset ") + setName +
+                s += std::string(io::esiSince(2406) ? "\nLoading cellSet " : "\nLoading subset ") + setName +
                      " to delimit search region.";
             for (std::size_t k = 0; k < pts.size(); ++k) {
                 const Vec3& p = pts[k];

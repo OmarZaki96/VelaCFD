@@ -100,11 +100,11 @@ for c in cavity14 movingCone14 damBreak14 cavity13 piston13; do
     runVela "$W/write"
     # (polyMesh/tetBasePtIs: a mesh file OpenFOAM writes with moved points.)
     ofNames=$(cd "$W/ofT2" && find . -type f -not -name tetBasePtIs | sort | tr '\n' ' ')
-    # (The piston: Vela also writes its own restart state, dpdt, phi_0 and
+    # (The piston: Vela also writes its own restart state, phi_0 and
     # ddtCorrDdt0(phi), which OpenFOAM 13 does not read; rho_0 is left out
     # of OpenFOAM's list above.)
     vNames=$(cd "$W/write/$T2" && find . -type f -not -path './uniform/*' |
-        { if [ "$c" = piston13 ]; then grep -v -x -e './dpdt' -e './phi_0' -e './rho_0' -e './CrankNicolson:ddtCorrDdt0(phi)'; else cat; fi; } |
+        { if [ "$c" = piston13 ]; then grep -v -x -e './phi_0' -e './rho_0' -e './CrankNicolson:ddtCorrDdt0(phi)'; else cat; fi; } |
         sort | tr '\n' ' ')
     if [ "$ofNames" = "$vNames" ]; then
         echo "PASS $c: Vela writes OpenFOAM's files at $T2"

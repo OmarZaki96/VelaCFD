@@ -431,6 +431,7 @@ protected:
     // readAlphaControls; Foundation incompressibleVoF cases still go through
     // the v1912 translation).
     bool foundationVoF_ = false;
+    bool lazyRho0AtFirstUEqn_ = false;  // rebuilt on the run's first step, before the old rho was made
     bool lazyRho0_ = false;  // incompressibleVoF: rho's old level made on the first step's momentum equation
     bool foundationCompression_ = false;
     // The face value is bounded to [0, 1] only with interfaceCompression

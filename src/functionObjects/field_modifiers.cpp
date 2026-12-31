@@ -184,8 +184,8 @@ Reference::Reference(Host& host, std::string name, const io::Dictionary& dict)
         cell_ = findCells(host, {position_})[0];
         if (cellPoint_ && cell_ >= 0) weights_ = cellPoint_->weights(position_, cell_);
     }
-    if (io::v2412Dialect()) {
-        // OpenFOAM v2412: refValue is a Function1 of time (sample,
+    if (io::esiSince(2112)) {
+        // OpenFOAM v2412 (since v2112): refValue is a Function1 of time (sample,
         // functionObjectValue or a constant), read from this dictionary.
         if (const io::Entry* rv = dict.findEntry("refValue")) {
             rv->markUsed();
@@ -403,7 +403,8 @@ Momentum::Momentum(Host& host, std::string name, const io::Dictionary& dict)
     // the cylindrical positions (cylindrical true only).
     // v2412 writes the momentum field (U V rho, <name>:momentum or, by
     // default, momentum) and with cylindrical true the angular fields.
-    writeMomentum_ = dict.getOrDefault<bool>("writeMomentum", false) && io::v2412Dialect();
+    // (Written since v2112: v2006-v2106 announce them as v1912 does.)
+    writeMomentum_ = dict.getOrDefault<bool>("writeMomentum", false) && io::esiSince(2112);
     const bool writeVelocity = dict.getOrDefault<bool>("writeVelocity", false);
     if (io::v2412Dialect()) {
         dict.getOrDefault<std::string>("U", "U");
@@ -1148,7 +1149,7 @@ DESModelRegions::DESModelRegions(Host& host, std::string name, const io::Diction
     // The default result name: the object's name in v1912, "regions" in
     // v2412 (scopedName, without the name prefix unless useNamePrefix).
     std::string def = name_;
-    if (io::v2412Dialect())
+    if (io::esiSince(2112))  // (scopedName, since v2112)
         def = dict.getOrDefault<bool>("useNamePrefix", false) ? name_ + ":regions" : std::string("regions");
     result_ = dict.getOrDefault<std::string>("result", def);
     if (host.compressible()) io::refuse("functionObjects", "DESModelRegions in compressible solvers");
@@ -1628,7 +1629,7 @@ BlendingFactor::BlendingFactor(Host& host, std::string name, const io::Dictionar
     phiName_ = phi;
     tolerance_ = static_cast<scalar>(dict.getOrDefault<double>("tolerance", 1e-3));
     // v2412 requires 0 < tolerance < 1; v1912 accepts the closed range.
-    const bool tolOk = io::v2412Dialect() ? (tolerance_ > 0 && tolerance_ < 1) : (tolerance_ >= 0 && tolerance_ <= 1);
+    const bool tolOk = io::esiSince(2006) ? (tolerance_ > 0 && tolerance_ < 1) : (tolerance_ >= 0 && tolerance_ <= 1);  // (since v2006)
     if (!tolOk) throw std::runtime_error(dict.path() + ": tolerance must be in the range 0 to 1");
     const std::string term = "div(" + phi + "," + field_ + ")";
     const io::Dictionary& div = host.schemes().dict().subDict("divSchemes");
@@ -2694,7 +2695,7 @@ ValueAverage::ValueAverage(Host& host, std::string name, const io::Dictionary& d
     // v2412: a window needs windowType; approximate is v1912's average,
     // none ignores the window, exact averages the values of the last
     // `window` seconds.
-    if (io::v2412Dialect() && dict.found("window") && window_ > 0) {
+    if (io::esiSince(2206) && dict.found("window") && window_ > 0) {  // (valueAverageBase, since v2206)
         const std::string wt = dict.get<std::string>("windowType");
         if (wt == "none")
             window_ = -1;
@@ -2706,7 +2707,7 @@ ValueAverage::ValueAverage(Host& host, std::string name, const io::Dictionary& d
     // v1912 restarts every average (its totalTime starts again at deltaT,
     // so the stored mean drops out); v2412 continues the state stored at
     // the start time unless resetOnRestart.
-    v2412_ = io::v2412Dialect();
+    v2412_ = io::esiSince(2206);  // (valueAverageBase, since v2206)
     const bool reset = dict.getOrDefault<bool>("resetOnRestart", false);
     means_.resize(fields_.size());
     windows_.resize(fields_.size());
@@ -2928,7 +2929,7 @@ void ValueAverage::execute() {
                 log << host_.num(m[0]);
             else
                 log << "(" << host_.num(m[0]) << " " << host_.num(m[1]) << " " << host_.num(m[2]) << ")";
-            if (io::v2412Dialect()) {
+            if (io::esiSince(2206)) {  // (valueAverageBase, since v2206)
                 double d2 = 0;
                 for (std::size_t c = 0; c < m.size(); ++c) d2 += (m[c] - current[k][c]) * (m[c] - current[k][c]);
                 log << ", delta: " << host_.num(std::sqrt(d2));
@@ -2945,7 +2946,7 @@ void ValueAverage::execute() {
         log << "\n";
     }
     // (v2412 names the file after its base class.)
-    DatFile& f = file(io::v2412Dialect() ? "regionFunctionObject" : "valueAverage");
+    DatFile& f = file(io::esiSince(2206) ? "regionFunctionObject" : "valueAverage");
     if (!headerWritten_) {
         f.header("Value averages");
         f.columns(fields_);

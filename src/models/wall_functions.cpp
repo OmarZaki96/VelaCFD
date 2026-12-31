@@ -137,7 +137,7 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
     // controlDict's OptimisationSwitches turn it off)
     // takes all wall patches as one: a face's neighbours may lie on another
     // wall patch. v1912 looks within each patch.
-    const bool combined = io::v2412Dialect() && io::useCombinedWallPatch();
+    const bool combined = io::esiSince(2412) && io::useCombinedWallPatch();
     std::vector<std::vector<const Patch*>> groups;
     for (const Patch& patch : mesh.patches) {
         if (!isWallPatchType(patch.type) || patch.size == 0) continue;
@@ -474,7 +474,7 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
     // corrects no cell and takes no value across the AMI (patchWave,
     // cellDistFuncs, FaceCellWave::handleAMICyclicPatches). v1912 has no
     // such test.
-    const std::vector<scalar> areaFraction = io::v2412Dialect() ? acmiAreaFractions(mesh) : std::vector<scalar>{};
+    const std::vector<scalar> areaFraction = io::esiSince(2406) ? acmiAreaFractions(mesh) : std::vector<scalar>{};
     const auto moreCyclic = [&](label f) {
         if (areaFraction.empty() || f < nIn) return false;
         const scalar a = areaFraction[static_cast<std::size_t>(f - nIn)];
@@ -850,7 +850,7 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
     // one combined patch in patch order (v2412 cellDistFuncs::
     // useCombinedWallPatch: neighbours and point faces across patches).
     std::vector<std::vector<label>> groups;
-    const bool combinedWalls = io::v2412Dialect() && io::useCombinedWallPatch();
+    const bool combinedWalls = io::esiSince(2412) && io::useCombinedWallPatch();
     if (combinedWalls) {
         groups.emplace_back();
         for (label pi : wallPatches) {
@@ -1140,18 +1140,26 @@ void addMappedWallFaces(WallData& w, const PolyMesh& mesh, const FvMesh& fvMesh)
 }  // namespace
 
 void setFoundationWallFractions(WallData& w, const PolyMesh& mesh, const FvMesh& fvMesh, bool wallDistance) {
-    const MeshGeometry& g = fvMesh.hostGeometry();
-    if (!g.stitch) return;
-    if (wallDistance) w.y.assign(foundationNearWallDistance(mesh, g.cellCentres, &fvMesh.couplings()));
+    // Only what is read (the stitch, the cell centres, the wall faces'
+    // areas): a moved mesh's whole geometry stays on the device.
+    const ncc::StitchResult* stitch = fvMesh.stitchResult();
+    if (!stitch) return;
+    if (wallDistance) w.y.assign(foundationNearWallDistance(mesh, fvMesh.cellCentresHost(), &fvMesh.couplings()));
     if (mappedWallFunctions(w, fvMesh)) addMappedWallFaces(w, mesh, fvMesh);
     if (w.nWallCells == 0) return;
     // OpenFOAM 13's wallCellWallFunctionFvPatchScalarField: the wall cells'
     // fv wall area (stitched faces) over their poly wall area.
     std::unordered_map<label, double> polyArea;
-    for (std::size_t i = 0; i < g.stitch->changedFaces.size(); ++i)
-        polyArea[g.stitch->changedFaces[i]] = g.stitch->changedPolyMagArea[i];
+    for (std::size_t i = 0; i < stitch->changedFaces.size(); ++i)
+        polyArea[stitch->changedFaces[i]] = stitch->changedPolyMagArea[i];
     const std::vector<label> cells = w.wallCells.toHost(), offsets = w.wallOffsets.toHost(),
                              faces = w.wallFaces.toHost();
+    label bLo = 0, bHi = 0;  // the wall faces' boundary range
+    if (!faces.empty()) {
+        bLo = *std::min_element(faces.begin(), faces.end());
+        bHi = *std::max_element(faces.begin(), faces.end()) + 1;
+    }
+    const std::vector<Vec3> wallSf = fvMesh.faceAreasAt(fvMesh.nInternalFaces() + bLo, bHi - bLo);
     constexpr double tol = 0.1;
     std::vector<scalar> frac(cells.size());
     std::vector<scalar> mask(static_cast<std::size_t>(mesh.nCells), 0);
@@ -1164,7 +1172,7 @@ void setFoundationWallFractions(WallData& w, const PolyMesh& mesh, const FvMesh&
         for (label k = offsets[i]; k < offsets[i + 1]; ++k) {
             const label b = faces[static_cast<std::size_t>(k)];
             const label f = fvMesh.nInternalFaces() + b;
-            const double a = double(mag(g.faceAreas[static_cast<std::size_t>(f)]));
+            const double a = double(mag(wallSf[static_cast<std::size_t>(b - bLo)]));
             sw += a;
             // The poly wall area counts each poly face once (a face of a
             // couple between regions is part of its original face).

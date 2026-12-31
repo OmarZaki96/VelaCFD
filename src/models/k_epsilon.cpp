@@ -47,8 +47,8 @@ constexpr scalar kRootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-1
 constexpr scalar kGreatWf = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);
 
 // nutUBlendedWallFunction::calcUTau on one face, from the wall nut nutw.
-// v2412 bounds the log-law argument below by logFloor (1 + 1e-4); v1912
-// has no bound (logFloor 0).
+// ESI since v2206 (nutUBlendedWallFunction) bounds the log-law argument
+// below by logFloor (1 + 1e-4); v1912 has no bound (logFloor 0).
 VELA_HD inline scalar blendedUTau(scalar nutw, scalar nu, scalar magGradU, scalar magUp, scalar y, scalar nExp,
                                   scalar kappa, scalar E, scalar logFloor) {
     scalar ut = std::sqrt((nutw + nu) * magGradU);
@@ -930,6 +930,10 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
                 z0H[static_cast<std::size_t>(patches[i].start - nIn) + j] = static_cast<scalar>(z0[j]);
         } else if (nt == "nutkFilmWallFunction") {
             const io::Dictionary& d = nutData_.patches[i].dict;
+            if (const std::string f = d.getOrDefault<std::string>("filmRegion", "surfaceFilmProperties");
+                f != "surfaceFilmProperties")
+                io::refuse(model, "nutkFilmWallFunction on patch " + patches[i].name + ": filmRegion " + f +
+                                      " (the surfaceFilmProperties film only)");
             nutkFilmPatches_.push_back({pi, coeff(d, "B", scalar(5.5)), coeff(d, "yPlusCrit", scalar(11.05))});
         } else if (nt.find("WallFunction") != std::string::npos || nt.find("LowRe") != std::string::npos) {
             throw std::runtime_error(model + ": nut boundary condition " + nt + " on patch " + patches[i].name +
@@ -1439,9 +1443,10 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
         if (!other) return false;
         mode = kU;
     }
-    // v2412 and v2606: below the laminar limit nutk's (and nutU's) y+ is the
-    // viscous one, y sqrt(nuEff |dU/dn|)/nu; nutLowRe's has nuEff too.
-    const bool v24 = io::v2412Dialect();
+    // ESI since v2112 (and v2606): below the laminar limit nutk's (and
+    // nutU's) y+ is the viscous one, y sqrt(nuEff |dU/dn|)/nu; nutLowRe's has
+    // nuEff too.
+    const bool v24 = io::esiSince(2112);
     if (mode == kU) {
         // y+ of the U-based laws: the iterated smooth or rough law, or
         // Re_y/u+ of the table.
@@ -1502,7 +1507,7 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
     const label start = p.start, bstart = p.start - m.nInternalFaces;
     const scalar nu0 = nu_, kappa = wf_.kappa, E = wf_.E;
     const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25));
-    const scalar logFloor = v24 ? scalar(1 + 1e-4) : scalar(0), ypl = wf_.yPlusLam();
+    const scalar logFloor = io::esiSince(2206) ? scalar(1 + 1e-4) : scalar(0), ypl = wf_.yPlusLam();
     const scalar* vf = nuFaces();
     const scalar* y = wall_.y.data();
     const scalar* bn = nutBlendN_.data();
@@ -1660,8 +1665,8 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
         }
         const auto divPhi = fv::fvc::div(yPhi);
         fv::fvScalarMatrix eqn = fv::fvm::div(yPhi, y, ds, dg);
-        if (io::v2412Dialect()) {
-            // v2412: + SuSp(-div(yPhi), y) (explicit where div(yPhi) > 0).
+        if (io::esiSince(2312)) {
+            // ESI since v2312: + SuSp(-div(yPhi), y) (explicit where div(yPhi) > 0).
             Array<scalar> negDiv(divPhi.internal().clone());
             scalar* nd = negDiv.data();
             parallel_for(nc, VELA_LAMBDA(label c) { nd[c] = -nd[c]; });
@@ -1706,9 +1711,9 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
         }
         eqn -= lap;
         eqn = std::move(eqn) == ones;
-        // v2412: + fvOptions(scaleDims, y) (scaleDims 1), constrain, correct
+        // ESI since v2312: + fvOptions(scaleDims, y) (scaleDims 1), constrain, correct
         // (topOSource adds its porosity term to yWall).
-        const bool opts = io::v2412Dialect();
+        const bool opts = io::esiSince(2312);
         if (opts) mc.services.addSources(eqn);
         const double alpha = fv::relaxFactorAsNamed(fvSol, "equations", "yWall");
         if (alpha > 0) eqn.relax(static_cast<scalar>(alpha));
@@ -1946,8 +1951,8 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
             (void)wd->getOrDefault<bool>("nRequired", false);
             return out;
 #endif
-        } else if (method == "directionalMeshWave" && io::v2412Dialect()) {
-            // v2412: the wave picks, for every cell, the wall point nearest
+        } else if (method == "directionalMeshWave" && io::esiSince(2006)) {
+            // ESI since v2006: the wave picks, for every cell, the wall point nearest
             // with the component along `normal` removed (the wall point
             // "below" it); the distance stored is the full one.
             direction = wd->get<Vec3>("normal");
@@ -2079,7 +2084,7 @@ void EddyViscosity::nutUBlendedWallFunction(label patchi) {
     const Patch& p = nut_.context().patches()[patchi];
     const label start = p.start, bstart = p.start - m.nInternalFaces;
     const scalar nu0 = nu_, kappa = wf_.kappa, E = wf_.E;
-    const scalar logFloor = io::v2412Dialect() ? scalar(1 + 1e-4) : scalar(0);
+    const scalar logFloor = io::esiSince(2206) ? scalar(1 + 1e-4) : scalar(0);
     const scalar* vf = nuFaces();
     // OpenFOAM ROOTVSMALL and GREAT.
     const scalar rootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
@@ -2112,7 +2117,7 @@ std::vector<label> epsilonWallFunctionPatches(io::FieldData& epsData, const fv::
     std::vector<label> out;
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& et = epsData.patches[i].type;
-        if (et == "epsilonWallFunction" || (et == "atmEpsilonWallFunction" && io::v2412Dialect())) {
+        if (et == "epsilonWallFunction" || (et == "atmEpsilonWallFunction" && io::esiSince(2006))) {
             if (et == "epsilonWallFunction")
                 readWallBlender(epsData.patches[i].dict, blendStepwise, 2, et, patches[i].name);  // setWallBlender
             epsData.patches[i].dict.getOrDefault<bool>("lowReCorrection", false);                 // setLowReCorrection
@@ -2135,7 +2140,7 @@ std::vector<label> epsilonWallFunctionPatches(io::FieldData& epsData, const fv::
 
 void EddyViscosity::readEpsilonWallCoeffs(const io::FieldData& epsData, const std::vector<label>& patches,
                                           const std::string& model, const char* bc) {
-    epsOwnCoeffs_ = io::v2412Dialect() && !patches.empty();
+    epsOwnCoeffs_ = io::esiSince(2206) && !patches.empty();
     if (!epsOwnCoeffs_) return;
     bool first = true;
     for (label pi : patches) {

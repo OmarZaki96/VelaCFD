@@ -434,6 +434,16 @@ Named areas are refused before v2606. OpenFOAM v2606 aborts on
 `externalHeatFluxSource` with `mode flux` (it reads `q` into the power
 function), while VelaCFD applies the flux.
 
+Other v2606 rules VelaCFD follows by the banner: `buoyantSimpleFoam` limits
+the density to `rhoMin` and `rhoMax`, `variableHeatTransfer` takes the
+effective viscosity in its Reynolds number, the two-phase multi-region Courant
+number includes the phases' relative velocity, and `speciesSorption` reads
+`allowDesorption` and writes `adsorbedMass<specie>` (v2412:
+`absorbedMass<specie>`). `cubic`, `limitedCubic` and `limitedCubicV` take
+v2606's face value, the cubic through both cells on graded meshes too
+(earlier versions' is only on uniform ones), and a gradient in fvSolution's
+`cache` is kept on a moving mesh until the points move.
+
 v2606 also changed two gradient results, and VelaCFD follows it on v2606
 cases. Its `cellLimited` limiter computes the base gradient in place, which
 `iterativeGauss` does not provide, so `cellLimited iterativeGauss linear N k`
@@ -488,12 +498,22 @@ flame speed, uniformConstant or equilibrium Xi and bXiIgnited ignition; other mo
   `Gauss linear`; the `turbulentKineticEnergy`, `turbulentEpsilon` and
   `turbulentOmega` source conditions of `massSource`;
 - `constant/reactionProperties` and `reactionModel` (OpenFOAM 14's names of
-  `combustionProperties` and `combustionModel`).
+  `combustionProperties` and `combustionModel`). As in OpenFOAM 14, a case
+  whose controlDict says version 14 and that still has only
+  `combustionProperties` runs without reactions; VelaCFD prints a notice.
+
+Formulas that differ from OpenFOAM 13's and are followed: a reversible
+reaction's equilibrium constant has no lower limit, `transonic` runs have no
+pressure-gradient flux through patches with fixed velocity and pressure, and
+the film pressure of impinging drops is never negative. `cubic` is the cubic
+through both cells on graded meshes too, and `timeVaryingMappedFixedValue`
+reads the points of a sample time from its own directory where there are any.
+Chemistry in a `cellZone` is refused.
 
 OpenFOAM 14's chemistry (`chemistryProperties` without `chemistryType`, the
 solver in its own dictionary such as `ode { solver seulex; }`, an optional
 `type standard`) is OpenFOAM 13's chemistryModel with the ode solver, and is
-run as that; `reduction` (DAC) and `tabulation` (ISAT) are read as in 13.
+run as that; `reduction` (DAC, DRG, DRGEP, PFA, EFA) and `tabulation` (ISAT) are read as in 13.
 Gates `foundationChemistry13` (run `of14`) and `foundationIsat` check it
 against stored OpenFOAM 14 results.
 
@@ -754,10 +774,10 @@ reaction's `Tlow`/`Thigh` (default: the reactions file's `Tlow` 0 and
 `Thigh` 1/DBL_EPSILON); the jacobian uses the unclipped temperature, as
 OpenFOAM 13 does. Chemically activated rates read `k0`, `kInf`, `F` and
 `thirdBodyEfficiencies` sub-dictionaries. Supported yet: the
-`EulerImplicit` solver and `ode` with `seulex` (absTol default
-DBL_EPSILON), every rate form but LangmuirHinshelwood, perfect gas species
+`EulerImplicit` solver and `ode` with `seulex`, `Rosenbrock12`, `Rosenbrock23`,
+`Rosenbrock34`, `rodas23`, `rodas34`, `SIBS`, `EulerSI`, `Euler`, `Trapezoid`, `RKCK45`, `RKF45` or `RKDP45` (absTol default DBL_EPSILON), every rate form but LangmuirHinshelwood, perfect gas species
 (gate foundationChemistry13). A `reduction` dictionary with method `DAC`
-(automaticSIS off) reduces the mechanism per cell as OpenFOAM 13 does (the
+or `DRG`, `DRGEP`, `PFA` or `EFA` reduces the mechanism per cell as OpenFOAM 13 does (the
 rates at the clipped temperature, the inactive species' mass fractions held
 fixed in the reduced system, species without a field file inactive until
 the reduction first keeps them), and a `tabulation` dictionary with method
@@ -880,7 +900,7 @@ Foundation files that are read:
 - Steady runs with their controls in `PIMPLE` (no `SIMPLE` dictionary).
 - `fvModels` and `fvConstraints` (constant/ or system/): `semiImplicitSource`
   (`sources`; its implicit part as OpenFOAM 13, a sink implicit and a
-  growth explicit, the reverse of v1912), `meanVelocityForce` and `limitTemperature` become the
+  growth explicit, the reverse of v1912), `meanVelocityForce`, `limitTemperature` and `limitMag` (on `U`) become the
   equivalent fvOptions (`cellZone all | <zone>`, `cellSet`, `points`
   selections), `limitPressure` becomes the `pMin`/`pMax`(`Factor`) controls,
   and `radiation` is the radiation model of `constant/radiationProperties`.
@@ -1552,7 +1572,32 @@ static tank with sub-cycled alpha and an MRF annulus):
   non-conformal couples, the stationary part refined on alpha.water)
   matches OpenFOAM 13 to 7e-12 over 40 steps with 14 unrefinements on the
   tutorial mesh with tight pressure tolerances (gate
-  `foundationRotatingCube`, on a coarse copy of the mesh). Decomposed runs
+  `foundationRotatingCube`, on a coarse copy of the mesh). The refiner also
+  works in the `compressibleVoF` and `fluid` modules (a buoyant `fluid`
+  heated room matches OpenFOAM 13 to 3e-11 over 12 mesh changes, gate
+  `foundationFluidRefiner`): every field is mapped, p_rgh and the buoyancy
+  force too, rhoUf is re-interpolated from the mapped rho*U, then the
+  compressible correctPhi. multiphaseEuler takes the refiner too, with
+  the phases its moving meshes cover (isothermal or thermal, laminar or
+  with phase turbulence models, no mesh mover at the same time, correctPhi
+  yes): each phase's Uf.<phase> is
+  re-interpolated from the mapped U.<phase>, the phases' divU is mapped,
+  phaseSystem::correctPhi corrects to the mapped divU0, and the ddtCorr's
+  old flux is Sf . Uf0 on every step of a refining mesh (a bubble column
+  matches OpenFOAM 13 to 1e-10, gate `of13EulerRefiner`; with kEpsilon
+  in the water it matches to 1e-12 over 40 steps). On a moving mesh each
+  phase's wall distance and its wall functions' near-wall distances
+  follow every move (water with kOmegaSST in the mixerVessel2D mesh
+  matches OpenFOAM 13 to 2e-13, gate `of13EulerMovingMesh`). Thermal
+  phases on a moving mesh take the old volumes in the energy equation's
+  old parts and the absolute phase flux in the pressure work (air at 350 K
+  in water with RanzMarshall heat transfer matches OpenFOAM 13 to 1e-12,
+  same gate; with the refiner a thermal bubble column matches to 1e-12
+  over 40 steps). In
+  every module, OpenFOAM 13's correctPhi leaves the PIMPLE iteration
+  non-final, so the predictors right after a mesh motion or change take
+  the non-Final solver settings (it matters with one outer corrector and
+  separate `U`/`UFinal` settings). Decomposed runs
   with a mover and the refiner work on the whole mesh at its moved points
   (each processor takes its part of the mover's initial points and
   weights); OpenFOAM 13 evaluates the processor patches after a change.
@@ -1564,9 +1609,18 @@ static tank with sub-cycled alpha and an MRF annulus):
   a refinement in every outer corrector, not only the first. Its `noSlip`
   takes the mesh's normal velocity on a moving mesh
   (`U = n meshPhi/|Sf|`). Non-conformal couples across processors (rotatingCube
-  decomposed) still run as the cyclicAMI approximation described above;
-  restarts with a mover and the refiner, and other movers with it, are
-  refused.
+  decomposed) still run as the cyclicAMI approximation described above.
+  A restart with a mover and the refiner replays the refinement at the
+  written initial points (`<time>/points0`), matching points that the
+  refiner added while the mesh moved with looser tolerances (every match is
+  checked cell by cell and face by face); OpenFOAM 13's restart makes rho's
+  old level lazily on its first step, also when a refinement rebuilds the
+  solver first, so a restart is not the uninterrupted run (floatingObject
+  from OpenFOAM 13's own state at 2 s matches its restart to 1e-11; gate
+  `foundationRefiner` floating restart). On restarts OpenFOAM 13/14 mark
+  the mesh as moving only at its first motion: moving walls keep the
+  velocity read, and with one rigid body the points of zero weight keep
+  the displacement read.
 - `nAlphaSubCycles` as a Function1 of the interface Courant number (a
   `polynomial` list), `contactAngle` walls (OpenFOAM 13's name for
   `constantAlphaContactAngle`, `limit gradient`) and `MRFnoSlip` walls.
@@ -1656,8 +1710,11 @@ tutorials:
   With an engine `userTime` the listed times are crank angles.
 - The volume fields are mapped by cell-volume intersection (the overlaps
   OpenFOAM 13's advancing front reaches; an uncovered cell takes the value of
-  the nearest mapped one) and the patch fields by face-area intersection
-  (patches paired by name; constraint patches such as wedges re-evaluated).
+  the nearest mapped one) and the patch fields as OpenFOAM 13's intersection
+  patchToPatch maps them: the source patch projected onto the target along
+  its point normals, each target face taking the area-weighted mean of the
+  source faces it couples with (patches paired by name; constraint patches
+  such as wedges re-evaluated).
   Surface and point fields are not mapped: Uf is interpolated from the
   mapped U, the point velocity starts at zero and the old time levels are
   dropped. The first write after a swap writes the whole mesh.
@@ -1673,12 +1730,12 @@ tutorials:
 - The time step follows OpenFOAM 13's foamRun: limited by `maxCo` and
   `maxDeltaT`, growing by at most `deltaTFactor` (1.2) a step.
 
-movingCone matches OpenFOAM 13 through its six swaps (tight linear solvers):
-to 1e-8 between swaps and 4e-6 at the end. OpenFOAM 13's face intersection
-projects along point normals and so couples a little of the faces next to
-the cone's corners; VelaCFD leaves those slivers out, which changes the wall
-pressure there before the first corrector of the step after a swap
-(reported as an approximation). The `fluid` cone matches to 1e-10 after its
+movingCone matches OpenFOAM 13 through its swaps to round-off (1e-14 in U
+after the forward and backward swaps of the gate case; VelaCFD 0.12 and
+earlier mapped the patch fields by projected face overlap, which left out
+the slivers the point normals couple round the cone's corners and was 2e-3
+off after the second swap; `VELA_MESH_TO_MESH_PATCH_OVERLAP=1` brings that
+back, with an approximated notice). The `fluid` cone matches to 1e-10 after its
 first swap. XiFluid/engine2Valve2D matches OpenFOAM 13 to 1e-12 up to the
 first swap that opens a valve (100 CAD, upwind schemes), then differs by about 1e-3 in the
 cells of the valve gap. Gate `foundationMeshToMesh`.
@@ -2101,6 +2158,15 @@ overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
   surface tension the results stay about 2e-7 from v2412's: the interface
   curvature magnifies round-off in alpha in nearly uniform cells (without
   surface tension they agree to 1e-9).
+- Restarts (transient v2412 overset solvers): the stencil is loaded at
+  start-up without being updated, so the turbulence model's start-up
+  evaluation interpolates nothing, and former acceptors start from the
+  model's own nut (Cmu k^2/epsilon with kEpsilon), not the interpolated nut
+  that was written. `overInterDyMFoam`, `overInterPhaseChangeDyMFoam` and
+  `interPhaseChangeDyMFoam` (v2412) do no start-up flux correction, so moving
+  walls keep the velocities read from the start time; the first step's body
+  forces (sixDoF and rigid-body motion) see them. v1912 cases keep v1912's
+  start-up rules.
 - Open: when cells change type (a new acceptor, or a hole that opens), the
   first step after it can differ by about 1e-8 (simpleRotor, rotatingSquare).
 - Gate: `tests/solvers/overset_v2412_validation.sh` compares against stored
@@ -2479,6 +2545,17 @@ v1912 on each:
 - **Radiation**: the incident radiation `G` of fireFoam's smallPoolFire2D
   differs completely.
 - **rhoCentralFoam**: forwardStep takes different time steps.
+- **AMI weight cache (v2606)**: a `cyclicAMI` patch with `cacheSize`
+  above 0 makes v2606 store the AMI weights per rotation angle and, once
+  the rotor reaches an angle it has stored, blend two stored sets instead
+  of computing the AMI. VelaCFD computes the AMI at every step, as v2606
+  does with `cacheSize 0`, and says so in a notice. The cached steps of
+  v2606 (2606 rc2) are not conservative across the interface: in
+  `mixerVesselAMI2D` the owner side carries a net flux of about 2e-6 per
+  step (1e-10 without the cache), and the first cached step moves U by
+  5e-2 from the uncached run. Blending the same stored sets in VelaCFD
+  gives the uncached answer (1e-5), so the v2606 difference is not in
+  the blend itself.
 
 Some tutorials differ by a few per cent between VelaCFD and both OpenFOAM
 releases after a handful of steps at their own (loose) solver tolerances:

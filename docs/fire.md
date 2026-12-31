@@ -55,12 +55,16 @@ recomputed, as in v1912.
 `zoneCombustionProperties`: `active` and the `<model>Coeffs` still come
 from `combustionProperties`, and the species sources and Qdot are zeroed
 outside the zones. `active false`
-turns the combustion off. With `semiImplicit no` the specie sources are the
+turns the combustion off (not in OpenFOAM 13 and 14 cases, which have no such
+entry). With `semiImplicit no` the specie sources are the
 explicit `wFuel * stoich`; with `yes` they are split as in v1912 into an
 implicit part on the specie and an explicit part on its residual
 (`fresCorrect`). The heat release `Qdot = -qFuel R(Y_fuel)` feeds the
-energy equation and is written as `Qdot`. EDM needs k and epsilon: the
-kEpsilon family, or the LES model kEqn (epsilon = Ce k^1.5/delta).
+energy equation and is written as `Qdot`. OpenFOAM 13 and 14 evaluate it
+after the species, with the new fuel mass fraction, and take `diffusion`'s
+`muEff` with the thermo's density. EDM needs k and epsilon,
+from the turbulence models listed for PaSR and EDC in
+[combustion.md](combustion.md).
 
 `FSDCoeffs` reads `semiImplicit`, `Cv`, `ftVarMin`, `fuel` and
 `reactionRateFlameArea relaxation` with `relaxationCoeffs` (`C`, `alpha`
@@ -93,10 +97,11 @@ energy equation (`solverFreq` applies).
 
 ## Heated walls
 
-The gas side takes `externalWallHeatFluxTemperature` (without `qr`),
-`externalTemperature`, `lumpedMassWallTemperature` and thermal wall
-functions, with or without a pyrolysis region. Such a wall is updated before every energy equation; the
-walls coupled to a region follow the region instead.
+The gas side takes `externalWallHeatFluxTemperature` (all modes, with
+`qr`), `externalTemperature`, `lumpedMassWallTemperature` and thermal wall
+functions, with or without a pyrolysis region. Such a wall is updated before
+every energy equation; the walls coupled to a region follow the region
+instead.
 
 ## Algorithm
 
@@ -149,6 +154,12 @@ fireFoam's multi-region time step, and the region writes `T`, `p`, `qr`,
 the species and their initial masses (`<Y>0`), `rho`, `chemistryQdot` and
 `phiGas` at each write time; the log has OpenFOAM's pyrolysis lines and
 totals.
+
+The region follows the OpenFOAM version of the case where the versions
+differ. In v1912 the pyrolysis gas never reaches the mapped flow rate of the
+gas side (`phiGas` stays zero). v2412 and v2606 update `phiGas` in every step
+and read it back on a restart, so the panel's fuel gas enters the flame. In
+v2606 the first energy equation of a run takes a zero wall gradient.
 
 With the gas solved (`solvePrimaryRegion true`) the region evolves at the
 start of each step, before the gas, and the two couple through the mapped
@@ -219,7 +230,10 @@ Refused with an `unsupported [...]` error: active Lagrangian clouds
 (`solvePrimaryRegion false`), other ODE solvers than `seulex` (with `useChemistrySolvers true`), solid
 reactions with several left-hand-side species (with `useChemistrySolvers
 true`), more than one pyrolysis zone, `sensibleInternalEnergy`, other combustion models,
-`consistent`, local time stepping and MRF zones.
+`consistent` (supported in OpenFOAM 13 and 14 cases), local time
+stepping (supported in OpenFOAM 13 and 14 cases without pyrolysis or film
+regions, with `maxCo`, `maxDeltaT`, `minDeltaT`, `alphaTemp`, `alphaY`, the
+smoothing and the damping of `multicomponentFluid`) and MRF zones.
 
 ## Validation
 
@@ -227,7 +241,7 @@ true`), more than one pyrolysis zone, `sensibleInternalEnergy`, other combustion
 in smallPoolFire2D (16 x 16 cells, a few steps): heated floors, the
 adjustable time step, `SIMPLErho`, relaxation, turbulence models and their
 coefficients, and the schemes of the viscous and species terms, and in a
-hydrogen flame `meanVelocityForce` and `Sct`, against stored fields of OpenFOAM v1912, v2412, 13 and 14. They agree to 1e-5 of
+hydrogen flame `meanVelocityForce`, `limitMag` and `Sct`, against stored fields of OpenFOAM v1912, v2412, 13 and 14. They agree to 1e-5 of
 each field's range, which is also how far OpenFOAM moves from itself there
 when T changes by 1e-12; the gate compares at 3e-5.
 
@@ -253,7 +267,12 @@ serial and parallel), and the flameSpreadWaterSuppressionPanel tutorial (the
 film on the panel, 0.75 s at a fixed step). The panel's, the film's and the gas's fields, the moved points and
 the log's pyrolysis lines agree to about 1e-12; the gate compares at
 1e-9, with must-fail controls (Arrhenius A +0.1%, the wood's conductivity
-+0.1%, the film's wet thickness +0.1%). With the ODE chemistry the first step agrees exactly; after it
++0.1%, the film's wet thickness +0.1%).
+`tests/combustion/burning_states_validation.sh` starts from fields in which
+OpenFOAM's fire already burns (the wall fire with film and panel in v1912,
+v2412 and v2606, pool fires in v2412 and OpenFOAM 13, coal dust in OpenFOAM
+13) and compares cells and patches after a few steps at 1e-6 with stored
+OpenFOAM values. With the ODE chemistry the first step agrees exactly; after it
 the rates, the change of the integrated masses over the step, turn the
 1e-15 differences of T the conduction solve leaves into about 3e-7 (as
 OpenFOAM does against itself with A changed by 1e-14), so that case

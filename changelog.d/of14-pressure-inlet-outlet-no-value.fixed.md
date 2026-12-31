@@ -1,0 +1,1 @@
+- OpenFOAM 14 cases: a `pressureInletOutletVelocity` patch without a `value` entry now starts as OpenFOAM 14 starts it, from the cell velocities with only the normal part kept on faces where the flow enters. Vela kept the whole cell velocity, which changed the first steps of cases with open sloped tops (incompressibleVoF/waterChannel U was 3e-3 off, the VoF propeller 1e-4).

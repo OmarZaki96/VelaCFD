@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 #include <vector>
 
 #include "vela/core/exec.hpp"
@@ -27,12 +28,6 @@ struct SeparatedLink {
     label to, from;
     double coeff;
 };
-
-bool linkedPoint(const std::vector<SeparatedLink>& links, label p) {
-    for (const SeparatedLink& l : links)
-        if (l.to == p) return true;
-    return false;
-}
 
 // The terms of cyclicAMIPointPatchField::swapAddSeparated for every
 // untransformed cyclicAMI couple: owner points from the neighbour's points
@@ -115,6 +110,62 @@ std::vector<SeparatedLink> separatedLinks(const PolyMesh& mesh, const MeshGeomet
     return links;
 }
 
+// Matched points of translational cyclic patches (cyclicPolyPatch::
+// coupledPoints: face i of the owner side against face i of the neighbour,
+// vertex j against vertex (n - j) % n), one list per pair in patch order.
+// cyclicPointPatchField::swapAddSeparated adds each side's value to the
+// other's (rotated by forwardT/reverseT on rotational ones), pair after
+// pair. v1912/v2412 leave out translational pairs with a point on a proper
+// patch (rotational ones keep them); OpenFOAM 13 sums those too.
+struct CyclicPairs {
+    std::vector<std::pair<label, label>> pairs;
+    bool rotated = false;
+    Tensor forwardT{}, reverseT{};  // neighbour -> owner side, and back
+};
+std::vector<CyclicPairs> cyclicPairs(const PolyMesh& mesh, const MeshGeometry& g,
+                                     const std::vector<char>& patchPoint) {
+    using sz = std::size_t;
+    const bool foundation = io::foundationDialect() || io::foundationLegacy();
+    std::vector<CyclicPairs> all;
+    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+        const Patch& p = mesh.patches[pi];
+        if (p.type != "cyclic") continue;
+        std::size_t ni = mesh.patches.size();
+        for (std::size_t k = 0; k < mesh.patches.size(); ++k)
+            if (mesh.patches[k].name == p.coupling.neighbourPatch) ni = k;
+        if (ni == mesh.patches.size() || ni < pi || mesh.patches[ni].size != p.size) continue;
+        const Patch& n = mesh.patches[ni];
+        CyclicPairs cp;
+        bool identity = true;
+        cp.forwardT = cyclicForwardTransform(mesh, g, p, n, identity);
+        cp.rotated = !identity;
+        cp.reverseT = Tensor{cp.forwardT.xx, cp.forwardT.yx, cp.forwardT.zx, cp.forwardT.xy, cp.forwardT.yy,
+                             cp.forwardT.zy, cp.forwardT.xz, cp.forwardT.yz, cp.forwardT.zz};
+        std::vector<std::pair<label, label>>& pairs = cp.pairs;
+        std::vector<char> seen(static_cast<sz>(mesh.nPoints()), 0);
+        for (label i = 0; i < p.size; ++i) {
+            const label fa = p.start + i, fb = n.start + i;
+            const label na = mesh.faceSize(fa);
+            if (na != mesh.faceSize(fb)) continue;
+            const label* va = mesh.face(fa);
+            const label* vb = mesh.face(fb);
+            for (label j = 0; j < na; ++j) {
+                const label a = va[j], b = vb[(na - j) % na];
+                // A point both sides share (a baffle pair from createBaffles)
+                // is one point already: nothing to swap.
+                if (a == b) continue;
+                if (seen[static_cast<sz>(a)]) continue;
+                seen[static_cast<sz>(a)] = 1;
+                if (!foundation && identity && (patchPoint[static_cast<sz>(a)] || patchPoint[static_cast<sz>(b)]))
+                    continue;
+                pairs.emplace_back(a, b);
+            }
+        }
+        all.push_back(std::move(cp));
+    }
+    return all;
+}
+
 }  // namespace
 
 PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry& geometry,
@@ -182,6 +233,23 @@ PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry&
         sums[static_cast<sz>(p)] = sum;
     }
     if (shared_) shared_->sum(sums, 1);
+    // Translational cyclics: the weight sums, then (below) the weights.
+    const auto cycPairs = cyclicPairs(mesh, geometry, patchPoint);
+    bool anyCycPair = false;
+    for (const auto& cp : cycPairs) anyCycPair = anyCycPair || !cp.pairs.empty();
+    if (anyCycPair && parallel::active())
+        io::refuse("parallel", "cellPoint interpolation in a cloud across cyclic patches of a decomposed case is not "
+                               "supported yet (use cell interpolation, or run it on one processor)");
+    for (const auto& cp : cycPairs) {
+        const auto& pairs = cp.pairs;
+        std::vector<double> a(pairs.size()), b(pairs.size());
+        for (std::size_t i = 0; i < pairs.size(); ++i) {
+            a[i] = sums[static_cast<sz>(pairs[i].first)];
+            b[i] = sums[static_cast<sz>(pairs[i].second)];
+        }
+        for (std::size_t i = 0; i < pairs.size(); ++i)
+            sums[static_cast<sz>(pairs[i].first)] = sums[static_cast<sz>(pairs[i].second)] = a[i] + b[i];
+    }
     // Separated coupled patches (cyclicAMIPointPatchField::swapAddSeparated):
     // each side's point sums go to the neighbour's faces (face average of
     // its points), are AMI-interpolated across and spread to the points
@@ -195,45 +263,115 @@ PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry&
         for (const SeparatedLink& l : links) add[static_cast<sz>(l.to)] += l.coeff * sums[static_cast<sz>(l.from)];
         for (label p = 0; p < nPoints_; ++p) sums[static_cast<sz>(p)] += add[static_cast<sz>(p)];
     }
-    std::vector<std::vector<std::pair<label, double>>> eff(static_cast<sz>(nPoints_));
+    // Per point: (source, weight, transform), the transform an index into
+    // rotT (-1: none) that turns a vector source value into this point's
+    // frame (rotational cyclics, transform(forwardT, nbr) in
+    // cyclicPointPatchField::swapAddSeparated).
+    struct Entry {
+        label id;
+        double w;
+        int t;
+    };
+    std::vector<Tensor> rotT;
+    std::vector<std::pair<std::pair<int, int>, int>> composed;
+    auto compose = [&](int outer, int inner) -> int {  // outer . inner
+        if (inner < 0) return outer;
+        for (const auto& c : composed)
+            if (c.first.first == outer && c.first.second == inner) return c.second;
+        const Tensor& A = rotT[static_cast<sz>(outer)];
+        const Tensor& B = rotT[static_cast<sz>(inner)];
+        rotT.push_back(Tensor{A.xx * B.xx + A.xy * B.yx + A.xz * B.zx, A.xx * B.xy + A.xy * B.yy + A.xz * B.zy,
+                              A.xx * B.xz + A.xy * B.yz + A.xz * B.zz, A.yx * B.xx + A.yy * B.yx + A.yz * B.zx,
+                              A.yx * B.xy + A.yy * B.yy + A.yz * B.zy, A.yx * B.xz + A.yy * B.yz + A.yz * B.zz,
+                              A.zx * B.xx + A.zy * B.yx + A.zz * B.zx, A.zx * B.xy + A.zy * B.yy + A.zz * B.zy,
+                              A.zx * B.xz + A.zy * B.yz + A.zz * B.zz});
+        composed.push_back({{outer, inner}, static_cast<int>(rotT.size()) - 1});
+        return static_cast<int>(rotT.size()) - 1;
+    };
+    std::vector<std::vector<Entry>> eff(static_cast<sz>(nPoints_));
     for (label p = 0; p < nPoints_; ++p) {
         const auto& s = src[static_cast<sz>(p)];
         const std::vector<double>& wp = wps[static_cast<sz>(p)];
         for (std::size_t i = 0; i < s.size(); ++i)
-            eff[static_cast<sz>(p)].push_back({s[i], wp[i] / sums[static_cast<sz>(p)]});
+            eff[static_cast<sz>(p)].push_back({s[i], wp[i] / sums[static_cast<sz>(p)], -1});
+    }
+    auto addInto = [](std::vector<Entry>& x, label id, double wq, int t) {
+        auto it = std::find_if(x.begin(), x.end(), [&](const Entry& e) { return e.id == id && e.t == t; });
+        if (it == x.end())
+            x.push_back({id, wq, t});
+        else
+            it->w += wq;
+    };
+    for (const auto& cp : cycPairs) {
+        const auto& pairs = cp.pairs;
+        int fwd = -1, rev = -1;
+        if (cp.rotated) {
+            rotT.push_back(cp.forwardT);
+            fwd = static_cast<int>(rotT.size()) - 1;
+            rotT.push_back(cp.reverseT);
+            rev = static_cast<int>(rotT.size()) - 1;
+        }
+        std::vector<std::vector<Entry>> a(pairs.size()), b(pairs.size());
+        for (std::size_t i = 0; i < pairs.size(); ++i) {
+            a[i] = eff[static_cast<sz>(pairs[i].first)];
+            b[i] = eff[static_cast<sz>(pairs[i].second)];
+        }
+        for (std::size_t i = 0; i < pairs.size(); ++i) {
+            auto& ea = eff[static_cast<sz>(pairs[i].first)];
+            auto& eb = eff[static_cast<sz>(pairs[i].second)];
+            for (const Entry& e : b[i]) addInto(ea, e.id, e.w, cp.rotated ? compose(fwd, e.t) : e.t);
+            for (const Entry& e : a[i]) addInto(eb, e.id, e.w, cp.rotated ? compose(rev, e.t) : e.t);
+        }
     }
     if (!links.empty()) {
-        const std::vector<std::vector<std::pair<label, double>>> own = eff;
+        const std::vector<std::vector<Entry>> own = eff;
         for (const SeparatedLink& l : links)
-            for (const auto& [id, wq] : own[static_cast<sz>(l.from)]) {
-                auto& e = eff[static_cast<sz>(l.to)];
-                auto it = std::find_if(e.begin(), e.end(), [id = id](const auto& x) { return x.first == id; });
-                if (it == e.end())
-                    e.push_back({id, l.coeff * wq});
-                else
-                    it->second += l.coeff * wq;
-            }
-        // v2412 (volPointInterpolation::interpolateOne): the boundary
-        // points' values are scaled by the inverse of the interpolated one.
-        if (io::v2412Dialect())
-            for (label p = 0; p < nPoints_; ++p) {
-                auto& e = eff[static_cast<sz>(p)];
-                double one = 0;
-                for (const auto& x : e) one += x.second;
-                if (!linkedPoint(links, p) || one <= 0) continue;
-                for (auto& x : e) x.second /= one;
-            }
+            for (const Entry& e : own[static_cast<sz>(l.from)]) addInto(eff[static_cast<sz>(l.to)], e.id, l.coeff * e.w, e.t);
     }
+    // From v2012 (volPointInterpolation::makeWeights/interpolateOne): with
+    // separated coupled patches, every boundary point's value is divided by
+    // the interpolation of one there.
+    if (io::esiSince(2012) && (!links.empty() || anyCycPair)) {
+        std::vector<char> boundaryPoint(static_cast<sz>(nPoints_), 0);
+        for (label f = ni; f < nf; ++f)
+            for (label k = mesh.faceOffsets[static_cast<sz>(f)]; k < mesh.faceOffsets[static_cast<sz>(f) + 1]; ++k)
+                boundaryPoint[static_cast<sz>(mesh.faceVertices[static_cast<sz>(k)])] = 1;
+        for (label p = 0; p < nPoints_; ++p) {
+            auto& e = eff[static_cast<sz>(p)];
+            double one = 0;
+            for (const auto& x : e) one += x.w;
+            if (!boundaryPoint[static_cast<sz>(p)] || one <= 0) continue;
+            for (auto& x : e) x.w /= one;
+        }
+    }
+    std::vector<label> rp, roff{0}, rsrc, rti;
+    std::vector<scalar> rw;
     for (label p = 0; p < nPoints_; ++p) {
-        for (const auto& [id, wv] : eff[static_cast<sz>(p)]) {
-            ids.push_back(id);
-            w.push_back(static_cast<scalar>(wv));
+        bool any = false;
+        for (const Entry& e : eff[static_cast<sz>(p)]) {
+            ids.push_back(e.id);
+            w.push_back(static_cast<scalar>(e.w));
+            if (e.t < 0) continue;
+            any = true;
+            rsrc.push_back(e.id);
+            rw.push_back(static_cast<scalar>(e.w));
+            rti.push_back(e.t);
+        }
+        if (any) {
+            rp.push_back(p);
+            roff.push_back(static_cast<label>(rsrc.size()));
         }
         off[static_cast<sz>(p) + 1] = static_cast<label>(ids.size());
     }
     offsets_.assign(off);
     sources_.assign(ids);
     weights_.assign(w);
+    rotPoints_.assign(rp);
+    rotOffsets_.assign(roff);
+    rotSources_.assign(rsrc);
+    rotTransforms_.assign(rti);
+    rotWeights_.assign(rw);
+    rotT_.assign(rotT);
 
     // Point constraints (pointConstraints): symmetry point normals, and the
     // combined constraint of every point on an edge of a proper patch.
@@ -329,6 +467,73 @@ PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry&
             }
         }
     }
+    if (shared_) {
+        // A shared point takes the combined constraint of all its copies, the
+        // copies folded in rank order: a plane and a different plane leave
+        // the line both contain, a line and a plane that crosses it a fixed
+        // point. A copy without a constraint takes the others'.
+        const std::vector<label>& sp = shared_->points();
+        std::vector<double> mine;
+        for (label pt : sp) {
+            const Vec3 n = cSecond[static_cast<sz>(pt)];
+            mine.push_back(cFirst[static_cast<sz>(pt)]);
+            mine.push_back(static_cast<double>(n.x));
+            mine.push_back(static_cast<double>(n.y));
+            mine.push_back(static_cast<double>(n.z));
+        }
+        const std::vector<long long> ids = parallel::allGathervOf(shared_->gids());
+        const std::vector<double> all = parallel::allGathervOf(mine);
+        struct Constraint {
+            int kind = 0;  // 0 free, 1 plane (normal), 2 line (direction), 3 fixed
+            Vec3 v{0, 0, 0};
+            void plane(const Vec3& n) {
+                if (kind == 0) {
+                    kind = 1;
+                    v = n;
+                } else if (kind == 1) {
+                    const Vec3 l = cross(n, v);
+                    const scalar m = std::sqrt(dot(l, l));
+                    if (m > scalar(1e-3)) {
+                        kind = 2;
+                        v = l / m;
+                    }
+                } else if (kind == 2 && std::abs(dot(n, v)) > scalar(1e-3)) {
+                    kind = 3;
+                    v = Vec3{0, 0, 0};
+                }
+            }
+        };
+        std::unordered_map<long long, Constraint> joined;
+        for (sz e = 0; e < ids.size(); ++e) {
+            const Constraint c{static_cast<int>(all[4 * e]),
+                               Vec3{static_cast<scalar>(all[4 * e + 1]), static_cast<scalar>(all[4 * e + 2]),
+                                    static_cast<scalar>(all[4 * e + 3])}};
+            if (c.kind == 0) continue;
+            Constraint& a = joined[ids[e]];
+            if (a.kind < 2) {
+                const Constraint old = a;
+                a = c;
+                if (old.kind == 1) a.plane(old.v);
+            } else if (a.kind == 2) {
+                if (c.kind == 1) {
+                    a.plane(c.v);
+                } else if (c.kind == 3 || std::abs(dot(a.v, c.v)) <= scalar(1.0 - 1e-3)) {
+                    a = Constraint{3, Vec3{0, 0, 0}};
+                }
+            }
+        }
+        for (sz q = 0; q < sp.size(); ++q) {
+            const auto it = joined.find(shared_->gids()[q]);
+            if (it == joined.end()) continue;
+            const sz pt = static_cast<sz>(sp[q]);
+            cFirst[pt] = it->second.kind;
+            cSecond[pt] = it->second.v;
+            if (!onEdge[pt]) {
+                onEdge[pt] = 1;
+                edgeOrder.push_back(sp[q]);
+            }
+        }
+    }
     for (label pt : edgeOrder) {
         const int first = cFirst[static_cast<sz>(pt)];
         if (first == 0) continue;
@@ -343,32 +548,14 @@ PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry&
         cornerP.push_back(pt);
         cornerT.push_back(T);
     }
-    if (shared_) {
-        // pointConstraints combines the constraints of a shared point's
-        // copies. Where every copy has the same kind of constraint (a
-        // symmetry plane crossing a processor boundary) the combination is
-        // each copy's own; other mixtures are refused.
-        std::vector<double> k(static_cast<sz>(nPoints_) * 3, 0.0);
-        for (label pt : shared_->points()) {
-            const double f = cFirst[static_cast<sz>(pt)];
-            k[static_cast<sz>(pt) * 3] = 1;
-            k[static_cast<sz>(pt) * 3 + 1] = f;
-            k[static_cast<sz>(pt) * 3 + 2] = f * f;
-        }
-        shared_->sum(k, 3);
-        bool mixed = false;
-        for (label pt : shared_->points()) {
-            const double n = k[static_cast<sz>(pt) * 3], s1 = k[static_cast<sz>(pt) * 3 + 1],
-                         s2 = k[static_cast<sz>(pt) * 3 + 2];
-            if (n * s2 != s1 * s1) mixed = true;
-        }
-        if (parallel::any(mixed))
-            io::refuse("parallel",
-                       "cellPoint interpolation where processor boundaries meet symmetry patches "
-                       "differently on each side is not supported yet in decomposed runs");
-    }
     symPoints_.assign(symP);
     symNormals_.assign(symN);
+    symmetryAnywhere_ = !symP.empty();
+    if (shared_) {
+        symmetryAnywhere_ = false;
+        for (label n : parallel::allGathervOf(std::vector<label>{static_cast<label>(symP.size())}))
+            symmetryAnywhere_ = symmetryAnywhere_ || n > 0;
+    }
     cornerPoints_.assign(cornerP);
     cornerT_.assign(cornerT);
 }
@@ -390,9 +577,9 @@ void interp(label n, label nCells, const label* off, const label* ids, const sca
 }  // namespace
 
 template <class T>
-void PointInterpolation::syncShared(Array<T>& out) const {
-    // syncPointList(plusEqOp): each shared point's value is the sum of its
-    // copies' partial sums.
+void PointInterpolation::syncShared(Array<T>& out, bool largest) const {
+    // syncPointList: each shared point's value is the sum of its copies'
+    // partial sums (plusEqOp), or the copy of largest magnitude.
     if (!shared_) return;
     constexpr int nc = sizeof(T) / sizeof(scalar);
     std::vector<T> h = out.toHost();
@@ -400,7 +587,10 @@ void PointInterpolation::syncShared(Array<T>& out) const {
     for (std::size_t p = 0; p < h.size(); ++p)
         for (int c = 0; c < nc; ++c)
             v[p * nc + static_cast<std::size_t>(c)] = reinterpret_cast<const scalar*>(&h[p])[c];
-    shared_->sum(v, nc);
+    if (largest)
+        shared_->maxMagSqr(v, nc);
+    else
+        shared_->sum(v, nc);
     for (label p : shared_->points())
         for (int c = 0; c < nc; ++c)
             reinterpret_cast<scalar*>(&h[static_cast<std::size_t>(p)])[c] =
@@ -417,6 +607,31 @@ void PointInterpolation::interpolate(const Array<scalar>& in, const Array<scalar
 void PointInterpolation::interpolate(const Array<Vec3>& in, const Array<Vec3>& b, Array<Vec3>& out) const {
     if (out.size() != nPoints_) out.resize(nPoints_);
     interp(nPoints_, nCells_, offsets_.data(), sources_.data(), weights_.data(), in.data(), b.data(), out.data());
+    if (const label nr = rotPoints_.size()) {
+        // Rotational cyclics: the transformed sources (counted untransformed
+        // above) turned into this side's frame.
+        const label *rpp = rotPoints_.data(), *ro = rotOffsets_.data(), *rs = rotSources_.data(),
+                    *rt = rotTransforms_.data();
+        const scalar* rwp = rotWeights_.data();
+        const Tensor* T = rotT_.data();
+        const Vec3* vi = in.data();
+        const Vec3* vb = b.data();
+        Vec3* o = out.data();
+        const label nc = nCells_;
+        parallel_for(
+            nr, VELA_LAMBDA(label i) {
+                Vec3 d{0, 0, 0};
+                for (label k = ro[i]; k < ro[i + 1]; ++k) {
+                    const label id = rs[k];
+                    const Vec3 v = id < nc ? vi[id] : vb[id - nc];
+                    const Tensor& R = T[rt[k]];
+                    const Vec3 rv{R.xx * v.x + R.xy * v.y + R.xz * v.z, R.yx * v.x + R.yy * v.y + R.yz * v.z,
+                                  R.zx * v.x + R.zy * v.y + R.zz * v.z};
+                    d += rwp[k] * (rv - v);
+                }
+                o[rpp[i]] += d;
+            });
+    }
     syncShared(out);
     // pointConstraints::constrain: the symmetry patch fields' evaluate (in
     // patch order), then constrainCorners.
@@ -441,6 +656,10 @@ void PointInterpolation::interpolate(const Array<Vec3>& in, const Array<Vec3>& b
                 o[pt] = (v + tv) / scalar(2);
             });
     }
+    // pointConstraints::constrain: on a curved symmetry patch each processor
+    // has its own point normals along the split; the largest value wins.
+    if (symmetryAnywhere_) syncShared(out, true);
+    o = out.data();
     const label nCorner = cornerPoints_.size();
     if (nCorner) {
         const label* cp = cornerPoints_.data();

@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 `incompressibleFluid` with local time stepping (`localEuler`) runs on several processors and on meshes with cyclic patches; it was refused. The rDeltaT smoothing crosses processor and cyclic faces as OpenFOAM's does (pitzDailyLTS on 2 processors matches OpenFOAM 13's to 2e-11).

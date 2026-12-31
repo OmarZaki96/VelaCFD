@@ -198,12 +198,11 @@ WallFunctionObject::WallFunctionObject(Host& host, std::string name, const io::D
     makeFields();
     if (kind_ == Kind::yPlus) {
         host.log() << "yPlus " << name_ << ":\n    processing all wall patches\n\n";
-        if (io::v2412Dialect()) {
-            // v2412 yPlus: writeFields (default true) and useWallFunction.
-            writeFields_ = dict.getOrDefault<bool>("writeFields", true);
-            if (!dict.getOrDefault<bool>("useWallFunction", true))
-                io::refuse("functionObjects", "yPlus " + name_ + ": useWallFunction false is not implemented");
-        }
+        // v2412 yPlus: writeFields (default true, since v2306) and
+        // useWallFunction (since v2112).
+        if (io::esiSince(2306)) writeFields_ = dict.getOrDefault<bool>("writeFields", true);
+        if (io::esiSince(2112) && !dict.getOrDefault<bool>("useWallFunction", true))
+            io::refuse("functionObjects", "yPlus " + name_ + ": useWallFunction false is not implemented");
     } else if (kind_ == Kind::wallHeatFlux) {
         host.log() << "wallHeatFlux " << name_ << ":\n";
         if (io::v2412Dialect()) {
@@ -256,7 +255,7 @@ void WallFunctionObject::releaseMesh() {
 
 void WallFunctionObject::execute() {
     if (kind_ == Kind::yPlus) computeYPlus();
-    if (kind_ == Kind::wallHeatFlux && io::v2412Dialect()) {
+    if (kind_ == Kind::wallHeatFlux && io::esiSince(2006)) {
         computeWallHeatFlux();
         reportWallHeatFlux();
     }
@@ -536,12 +535,12 @@ void WallFunctionObject::write() {
             f.endRow();
         }
     } else if (kind_ == Kind::wallHeatFlux) {
-        // OpenFOAM v2412 computes and reports at every execution and only
+        // OpenFOAM from v2006 computes and reports at every execution and only
         // writes the field here; v1912 does it all at the write.
-        if (!io::v2412Dialect()) computeWallHeatFlux();
+        if (!io::esiSince(2006)) computeWallHeatFlux();
         writeField(solvers::toFieldData(*q_, solvers::dimensions(1, 0, -3)));
         if (log_) log << "wallHeatFlux " << name_ << " write:\n    writing field " << q_->name() << "\n";
-        if (!io::v2412Dialect()) reportWallHeatFlux();
+        if (!io::esiSince(2006)) reportWallHeatFlux();
     } else {
         computeWallShearStress();
         // OpenFOAM stores the field: later function objects (coded ones

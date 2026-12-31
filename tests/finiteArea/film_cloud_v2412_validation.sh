@@ -436,6 +436,34 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     exit 0
 fi
 
+# OpenFOAM v2606 with PIMPLE solvePrimaryRegion false: only the cloud runs
+# on the gas, and v2606 then evolves the finite-area models directly (v2412
+# evolves them only through their boundary conditions, so the film stays as
+# it started). The absorb case to 0.05 s with a v2606 banner, against what
+# OpenFOAM v2606 computed (data/filmCloudV2412/primaryOff2606, film fields
+# and parcels at 0.05). Must-fail control: the same case under a v2412
+# banner (the film does not move).
+END_OFF=0.05
+primaryOffCase() {  # dir version
+    makeVariant "$1" absorb
+    sed -i 's/endTime 0.3;/endTime 0.05;/; s/writeInterval 0.1;/writeInterval 0.05;/' "$1/system/controlDict"
+    sed -i "1i // OpenFOAM $2 case (Version: $2)" "$1/system/controlDict"
+    sed -i 's/^PIMPLE { /PIMPLE { solvePrimaryRegion false; /' "$1/system/fvSolution"
+    grep -q "solvePrimaryRegion false" "$1/system/fvSolution" || { echo "primaryOffCase: PIMPLE not found"; exit 1; }
+}
+if [ "${MAKE_REFERENCE_2606:-}" = 1 ]; then
+    of=$WORK/primaryOff_of
+    primaryOffCase "$of" v2606
+    (cd "$of" && blockMesh > log.blockMesh 2>&1 && makeFaMesh > log.makeFaMesh 2>&1 &&
+        kinematicParcelFoam > log.run 2>&1) || { echo "primaryOff: OpenFOAM v2606 failed (see $of)"; exit 1; }
+    rm -rf "${REF:?}/primaryOff2606"
+    mkdir -p "$REF/primaryOff2606/finite-area" "$REF/primaryOff2606/lagrangian/kinematicCloud"
+    for f in $FILM_FIELDS; do cp "$of/$END_OFF/finite-area/$f" "$REF/primaryOff2606/finite-area/"; done
+    for f in $CLOUD_FILES; do cp "$of/$END_OFF/lagrangian/kinematicCloud/$f" "$REF/primaryOff2606/lagrangian/kinematicCloud/"; done
+    echo "v2606 reference written to $REF/primaryOff2606"
+    exit 0
+fi
+
 # runCase dir: mesh, finite-area mesh and run with Vela. Not -strict: the
 # tutorial-form keys regionFaMaxCo and div(faceAreaNormals) are read by
 # OpenFOAM v2412 but have no effect on these cases.
@@ -529,6 +557,33 @@ else
     else
         fail=1
     fi
+fi
+
+comparePrimaryOff() {  # label dir
+    local label=$1 d=$2 ok=0
+    echo "-- $label"
+    # shellcheck disable=SC2086
+    python3 "$FIELDS" "$d/$END_OFF/finite-area" "$REF/primaryOff2606/finite-area" "$TOL" $FILM_FIELDS || ok=1
+    python3 "$CLOUD" "$REF/primaryOff2606/lagrangian/kinematicCloud" "$d/$END_OFF/lagrangian/kinematicCloud" "$TOL" \
+        positions,U,d || ok=1
+    [ $ok = 0 ] && echo "$label: PASS" || { echo "$label: FAIL"; return 1; }
+}
+primaryOffCase "$WORK/primaryOff2606" v2606
+if runCase "$WORK/primaryOff2606"; then
+    comparePrimaryOff "v2606, solvePrimaryRegion false" "$WORK/primaryOff2606" || fail=1
+else
+    fail=1
+fi
+ctl=$WORK/primaryOff2606_control
+primaryOffCase "$ctl" v2412
+if runCase "$ctl"; then
+    if comparePrimaryOff "control" "$ctl" > "$ctl/compare.log" 2>&1; then
+        cat "$ctl/compare.log"; echo "must-fail control (solvePrimaryRegion false under v2412) PASSED"; fail=1
+    else
+        echo "must-fail control (solvePrimaryRegion false, v2606 -> v2412 banner): FAIL as required"
+    fi
+else
+    fail=1
 fi
 
 # must-fail controls: name file sed-expression label

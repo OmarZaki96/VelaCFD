@@ -1362,61 +1362,6 @@ void printEdgeStats13(const PolyMesh& m, int precision) {
     std::cout.precision(old);
 }
 
-// polyTopoChange's ordering of cyclic pairs in OpenFOAM 13
-// (coupledPolyPatch::order: a walk over each owner half and its
-// neighbour), applied to the boundary faces of `m`.
-void orderCyclics13(PolyMesh& m, const io::MeshExtras& extras) {
-    std::vector<label> perm(static_cast<std::size_t>(m.nFaces()));
-    for (label f = 0; f < m.nFaces(); ++f) perm[static_cast<std::size_t>(f)] = f;
-    std::vector<label> rotateBy(static_cast<std::size_t>(m.nFaces()), 0);
-    bool any = false;
-    for (std::size_t p = 0; p < m.patches.size(); ++p) {
-        if (m.patches[p].type != "cyclic") continue;
-        std::size_t q = m.patches.size();
-        for (std::size_t j = 0; j < m.patches.size(); ++j)
-            if (m.patches[j].name == m.patches[p].coupling.neighbourPatch) q = j;
-        if (q == m.patches.size())
-            throw std::runtime_error("cyclic patch " + m.patches[p].name + ": no neighbourPatch");
-        if (q < p) continue;
-        const Patch& po = m.patches[p];
-        const Patch& pn = m.patches[q];
-        if (po.size != pn.size || po.size == 0) continue;
-        const auto faceList = [&](const Patch& pp) {
-            FaceVerts fl;
-            for (label f = pp.start; f < pp.start + pp.size; ++f) fl.emplace_back(m.face(f), m.face(f) + m.faceSize(f));
-            return fl;
-        };
-        const FaceVerts fo = faceList(po), fn = faceList(pn);
-        const CyclicTransform13 tN = CyclicTransform13::fromDict(extras.patches[q].dict, false);
-        std::vector<label> om, op, nm, np;
-        order13(m.points, fo, fn, om, op, nm, np, &tN);
-        for (label k = 0; k < po.size; ++k) {
-            const std::size_t K = static_cast<std::size_t>(k);
-            perm[static_cast<std::size_t>(po.start + k)] = po.start + om[K];
-            rotateBy[static_cast<std::size_t>(po.start + om[K])] = op[K];
-            perm[static_cast<std::size_t>(pn.start + k)] = pn.start + nm[K];
-            rotateBy[static_cast<std::size_t>(pn.start + nm[K])] = np[K];
-        }
-        any = true;
-    }
-    if (!any) return;
-    std::vector<label> oldOf(static_cast<std::size_t>(m.nFaces()));
-    for (label f = 0; f < m.nFaces(); ++f) oldOf[static_cast<std::size_t>(perm[static_cast<std::size_t>(f)])] = f;
-    PolyMesh re = m;
-    re.faceVertices.resize(static_cast<std::size_t>(m.faceOffsets[static_cast<std::size_t>(m.nInternalFaces())]));
-    re.faceOffsets.resize(static_cast<std::size_t>(m.nInternalFaces()) + 1);
-    re.owner.resize(static_cast<std::size_t>(m.nInternalFaces()));
-    for (label nf = m.nInternalFaces(); nf < m.nFaces(); ++nf) {
-        const label f = oldOf[static_cast<std::size_t>(nf)];
-        const label n = m.faceSize(f);
-        const label r = rotateBy[static_cast<std::size_t>(nf)];
-        for (label k = 0; k < n; ++k) re.faceVertices.push_back(m.face(f)[(k + r) % n]);
-        re.faceOffsets.push_back(static_cast<label>(re.faceVertices.size()));
-        re.owner.push_back(m.owner[static_cast<std::size_t>(f)]);
-    }
-    m = std::move(re);
-}
-
 // OpenFOAM 13's refineMesh: a cellSet, one zone (a generator or a cellZone)
 // or a sequence of zone generators, each refined on the mesh the previous
 // one left, with the zone's own coordinates (or the dictionary's).

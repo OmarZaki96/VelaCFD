@@ -223,7 +223,7 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
     else if (n == "UMIST")
         s.kind = Interp::UMIST;
     else if (n == "limitedCubic")
-        s.kind = Interp::limitedCubic;
+        s.kind = io::esiVersion() >= 2606 ? Interp::limitedCubicHermite : Interp::limitedCubic;
     else if (n == "filteredLinear2")
         s.kind = Interp::filteredLinear2;
     else if (n == "QUICK")
@@ -249,9 +249,9 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
                                  "; docs/numerics.md (Schemes) lists the supported schemes");
     }
 
-    if (s.bounded01 &&
-        (s.vectorLimiter || (s.kind != Interp::limitedLinear && s.kind != Interp::vanLeer && s.kind != Interp::MUSCL &&
-                             s.kind != Interp::Minmod && s.kind != Interp::limitedCubic)))
+    if (s.bounded01 && (s.vectorLimiter || (s.kind != Interp::limitedLinear && s.kind != Interp::vanLeer &&
+                                            s.kind != Interp::MUSCL && s.kind != Interp::Minmod &&
+                                            s.kind != Interp::limitedCubic && s.kind != Interp::limitedCubicHermite)))
         bad("interpolation (01 bounding applies to limitedLinear, limitedCubic, vanLeer, MUSCL and Minmod)", entry);
     std::size_t nUsed = i + 1 - first;
     if (s.kind == Interp::limitedLinear) {
@@ -259,7 +259,7 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
         s.coeff = toScalar(t[i + 1], entry);
         ++nUsed;
     }
-    if (s.kind == Interp::limitedCubic || s.kind == Interp::filteredLinear2) {
+    if (s.kind == Interp::limitedCubic || s.kind == Interp::limitedCubicHermite || s.kind == Interp::filteredLinear2) {
         const bool two = s.kind == Interp::filteredLinear2;
         if (i + (two ? 2 : 1) >= t.size())
             bad(std::string("interpolation (") +

@@ -102,7 +102,7 @@ DsmcCloud::DsmcCloud(const std::string& name, const io::Case& c, const TrackMesh
       case_(c),
       mesh_(mesh),
       view_(mesh.hostView()),
-      v2412_(io::v2412Dialect()),
+      v2412_(io::esiSince(2006)),  // ESI since v2006: barycentric draws in order
       log_(log),
       startTime_(startTime),
       initialiseOnly_(initialise) {

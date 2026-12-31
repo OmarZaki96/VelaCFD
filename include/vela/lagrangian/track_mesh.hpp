@@ -74,6 +74,23 @@ public:
     // (TrackMeshView::amiReceive); empty to clear.
     void setAmiReceive(const std::vector<label>& receive);
     bool hasAmi() const { return !amiReceiveHost_.empty(); }
+    // Plain cyclic crossing (TrackMeshView::cycReceive, cycTransform,
+    // cycT); receive empty to clear.
+    void setCyclicReceive(const std::vector<label>& receive, const std::vector<label>& transform,
+                          const std::vector<Tensor>& tensors);
+    bool hasCyclic() const { return !cycReceiveHost_.empty(); }
+    // processorCyclic patches of a rotational cyclic: per mesh patch, the
+    // receiving patch's forwardT (neighbour -> this side), which turns U of
+    // a parcel arriving through it (correctAfterParallelTransfer).
+    void setProcessorRotations(const std::vector<label>& perPatch, const std::vector<Tensor>& tensors) {
+        procRotIndex_ = perPatch;
+        procRot_ = tensors;
+    }
+    const Tensor* processorRotation(label patchi) const {
+        if (patchi < 0 || static_cast<std::size_t>(patchi) >= procRotIndex_.size()) return nullptr;
+        const label t = procRotIndex_[static_cast<std::size_t>(patchi)];
+        return t >= 0 ? &procRot_[static_cast<std::size_t>(t)] : nullptr;
+    }
     // v2412 pointFace: per boundary face, the neighbour faces of its AMI
     // addressing (CSR offsets over the boundary faces, polyMesh faces) and
     // its patch's AMI ownership (TrackMeshView::amiCand*); empty to clear.
@@ -113,6 +130,12 @@ private:
     std::vector<label> amiReceiveHost_;
     mutable scalar spanStart_ = 0, spanScale_ = 1;
     Array<label> amiReceive_;
+    std::vector<label> cycReceiveHost_, cycTransformHost_;
+    std::vector<Tensor> cycTHost_;
+    std::vector<label> procRotIndex_;
+    std::vector<Tensor> procRot_;
+    Array<label> cycReceive_, cycTransform_;
+    Array<Tensor> cycT_;
     std::vector<label> amiCandOffsetsHost_, amiCandFacesHost_, amiOwnerHost_;
     Array<label> amiCandOffsets_, amiCandFaces_, amiOwner_;
     std::vector<scalar> amiFractionHost_;

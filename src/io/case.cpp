@@ -161,9 +161,9 @@ WriteOptions ControlDict::writeOptions() const {
     o.binary = writeFormat == "binary";
     o.precision = writePrecision;
     o.compress = writeCompression;
-    // OpenFOAM v2412 Time::readDict: compression is disabled (with a
+    // OpenFOAM Time::readDict (v2006 on): compression is disabled (with a
     // warning) for binary output.
-    if (o.binary && !foundationDialect() && esiVersion() >= 2412) o.compress = false;
+    if (o.binary && !foundationDialect() && esiSince(2006)) o.compress = false;
     return o;
 }
 
@@ -285,9 +285,9 @@ ControlDict readControlDict(const std::string& caseDir) {
     if (d.found("writeCompression")) {
         // "on"/"off" or the older "compressed"/"uncompressed"
         const TokenList& t = d.lookupStream("writeCompression");
-        // (v2412 knows only switches: the others are off, with a warning.)
+        // (v2006 on knows only switches: the others are off, with a warning.)
         if (t.size() == 1 && t[0].isWord("compressed"))
-            c.writeCompression = foundationDialect() || esiVersion() < 2412;
+            c.writeCompression = foundationDialect() || !esiSince(2006);
         else if (t.size() == 1 && t[0].isWord("uncompressed"))
             c.writeCompression = false;
         else
@@ -295,6 +295,7 @@ ControlDict readControlDict(const std::string& caseDir) {
     }
     d.readIfPresent("timeFormat", c.timeFormat);
     d.readIfPresent("timePrecision", c.timePrecision);
+    c.dictTimePrecision = c.timePrecision;
     d.readIfPresent("runTimeModifiable", c.runTimeModifiable);
     d.readIfPresent("adjustTimeStep", c.adjustTimeStep);
     d.readIfPresent("maxCo", c.maxCo);
@@ -367,6 +368,11 @@ BeginTime& beginTimeState() {
 
 void setFoundationBeginTime(double t) { beginTimeState() = {t, true}; }
 void clearFoundationBeginTime() { beginTimeState() = {}; }
+bool foundationBeginTime(double& t) {
+    if (!beginTimeState().set) return false;
+    t = beginTimeState().value;
+    return true;
+}
 
 namespace {
 std::string& startTimeOverride() {
@@ -511,8 +517,19 @@ int esiBannerVersion(const std::string& caseDir) {
 }
 std::string combustionPropertiesFile(const std::string& constantDir, const std::string& suffix) {
     const std::string old = constantDir + "/combustionProperties" + suffix;
-    if (fileExists(old)) return old;
     const std::string renamed = constantDir + "/reactionProperties" + suffix;
+    if (foundationFlag() && foundation14Case()) {
+        // OpenFOAM 14 does not read OpenFOAM 13's file ("Reaction model not
+        // active: reactionProperties not found").
+        if (fileExists(renamed)) return renamed;
+        if (fileExists(old))
+            notices().ignored(old, "combustionModel",
+                              "OpenFOAM 14 reads the reaction model from reactionProperties" + suffix +
+                                  " (reactionModel), which this case does not have: no reactions, as in OpenFOAM 14. "
+                                  "Rename the file and its combustionModel entry to switch them on");
+        return std::string();
+    }
+    if (fileExists(old)) return old;
     if (foundationFlag() && fileExists(renamed)) return renamed;
     return std::string();
 }
@@ -576,6 +593,12 @@ CaseLocal<bool> finalOnLastOuterValue(false);  // per case (vela ensemble)
 void setFinalOnLastPimpleIterOnly(bool on) { finalOnLastOuterValue.get() = on; }
 bool finalOnLastPimpleIterOnly() { return finalOnLastOuterValue.get() && v2412Dialect(); }
 bool v2412Dialect() { return v2412Flag() || (!foundationFlag() && esiVersionFlag() >= 2412); }
+bool esiSince(int release) {
+    if (foundationFlag()) return false;
+    const int v = esiVersionFlag();
+    if (v >= 2306) return v >= release;
+    return v >= release || (v2412Flag() && release <= 2412);
+}
 namespace {
 CaseLocal<bool> libraryOnlyFlagValue(false);  // per case (vela ensemble)
 bool& libraryOnlyFlag() { return libraryOnlyFlagValue.get(); }
@@ -782,6 +805,11 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                         n + "\n{\ntype " + type + ";\n" + foundationSelection(o) + foundationCopy(o, sel) +
                         (type == "meanVelocityForce" && !o.found("U") && !o.found("fields") ? "fields (U);\n" : "") +
                         "}\n";
+                } else if (type == "limitMag" && o.getOrDefault<std::string>("field", "") == "U") {
+                    r.text += n + "\n{\ntype limitVelocity;\n" + foundationSelection(o) +
+                              foundationCopy(o, {"type", "libs", "select", "selectionMode", "cellZone", "cellSet",
+                                                 "points", "field"}) +
+                              "U U;\n}\n";
                 } else if (type == "heatSource" && (o.found("q") != o.found("Q"))) {
                     // A heat source in the energy equation: q per volume or
                     // Q in total, on the region's energy field (h or e).
@@ -1766,7 +1794,24 @@ const PolyMesh& Case::readMesh(bool validate) {
             if (fs::exists(zg)) {
                 ParseOptions po;
                 po.caseDir = dataDir_;
+                // OpenFOAM generates them on the mesh it starts from: the
+                // points of the start time when it holds moved points (a
+                // moving-mesh restart), not constant/polyMesh's.
+                std::vector<Vec3> faceInstancePoints;
+                if (!start.empty()) {
+                    fs::path sp = fs::path(dataDir_) / start;
+                    if (!region_.empty()) sp /= region_;
+                    sp = sp / "polyMesh" / "points";
+                    if (fs::exists(sp) && fs::path(meshDir_) != sp.parent_path()) {
+                        std::vector<Vec3> moved = readPoints(sp.string());
+                        if (moved.size() == mesh_.points.size()) {
+                            faceInstancePoints.swap(mesh_.points);
+                            mesh_.points.swap(moved);
+                        }
+                    }
+                }
                 utilities::applyZoneGenerators(mesh_, extras_, readDictionary(zg.string(), po), dataDir_, zg.string());
+                if (!faceInstancePoints.empty()) mesh_.points.swap(faceInstancePoints);
             }
         }
     }

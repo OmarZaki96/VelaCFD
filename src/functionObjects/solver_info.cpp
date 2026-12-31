@@ -52,9 +52,9 @@ void SolverInfo::initialiseResiduals() {
     for (const std::string& f : fields_) {
         std::vector<std::string> names;
         if (vectorField(f)) {
-            // v2412 makes one per solved component (solverInfo
+            // v2006 onwards make one per solved component (solverInfo
             // initialiseResidualField: validComponents).
-            if (io::esiVersion() < 2412 || io::foundationDialect())
+            if (!io::esiSince(2006))
                 io::refuse("functionObjects", "functions/" + name_ + ": writeResidualFields for the vector field " + f);
             static const char* cmpt[] = {"x", "y", "z"};
             for (int d = 0; d < 3; ++d)

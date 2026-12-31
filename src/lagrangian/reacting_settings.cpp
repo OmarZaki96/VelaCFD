@@ -4,9 +4,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 
@@ -272,6 +274,13 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
     // constants epsilon0 and f0.
     if (sm.found("radiation")) {
         s.radiation = switchOn(sm.get<std::string>("radiation"));
+        // ReactingParcel (one-phase reacting and spray parcels) adds the
+        // radiation to its heat transfer and to the cloud's radiation sums;
+        // Vela's one-phase parcels do not have it yet.
+        if (s.radiation && kind == CloudKind::reacting)
+            refuse("radiation", rel +
+                                    ": subModels radiation on for a one-phase reacting or spray cloud is not "
+                                    "supported yet (thermo, coal and multiphase clouds are)");
         if (s.radiation) {
             s.epsilon0 = cp.get<double>("epsilon0");
             s.f0 = cp.get<double>("f0");
@@ -437,6 +446,7 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
 
     // Phase change (and the gas constant of the parcel models).
     s.phaseChange.RR = thermo::universalGasConstant();
+    if (io::foundationLibraries()) s.phaseChange.small = std::numeric_limits<double>::epsilon();
     const std::string pcm = sm.getOrDefault<std::string>("phaseChangeModel", "none");
     if (pcm == "liquidEvaporation" || pcm == "liquidEvaporationBoil") {
         PhaseChangeSettings& p = s.phaseChange;

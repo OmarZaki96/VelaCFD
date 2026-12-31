@@ -1,0 +1,1 @@
+- OpenFOAM v2006 to v2406 cases: empty zone lists are written typed (`List<label> 0()`), and patch groups read in the plain form are written sized (`1(coupleGroup)`), as every ESI release from v2006 writes them (v1912 keeps `0()` and the read form).

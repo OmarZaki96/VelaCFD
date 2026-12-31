@@ -40,6 +40,10 @@ struct SolidProps {
 constexpr int kMaxVolatiles = 8;
 struct CoalSettings {
     int devol = 0;  // 0 none, 1 constantRate
+    // OpenFOAM 13/14: with devolatilisationModel none the parcels burn at
+    // once (calcDevolatilisation sets canCombust 1 for NoDevolatilisation);
+    // the ESI versions return early instead, so the parcels never burn.
+    bool noDevolBurns = false;
     double TDevol = 0, LDevol = 0, residualCoeff = 0;
     int nVolatile = 0;
     int volatileGas[kMaxVolatiles] = {};  // local gas component

@@ -487,7 +487,9 @@ static void testIncludeFuncConfigFiles() {
     const Dictionary& a = d.subDict("patchAverage(patch=inlet,fields=(pU))");
     CHECK(a.get<std::string>("type") == "surfaceFieldValue" && a.get<std::string>("patch") == "inlet");
     CHECK(a.get<std::string>("name") == "inlet" && !a.found("field"));
-    CHECK(a.lookupStream("fields").size() == 4 && a.lookupStream("objects").size() == 4);
+    // The configuration names only fields, so only fields is set (OpenFOAM sets
+    // all three; Vela would report an unused objects entry as unread).
+    CHECK(a.lookupStream("fields").size() == 4 && !a.found("objects"));
     const Dictionary& o = d.subDict("outletMean");
     CHECK(o.get<std::string>("field") == "T" && o.get<std::string>("patch") == "outlet");
     const Dictionary& m = d.subDict("mag(U,executeControl=timeStep)");

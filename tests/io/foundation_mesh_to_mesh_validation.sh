@@ -11,14 +11,14 @@
 # forward and, through `cycle`, backward. A swap maps the volume fields by
 # cell-volume intersection (the overlaps OpenFOAM 13's advancing front
 # reaches; uncovered cells take the nearest mapped value), the patch fields
-# by face-area intersection, re-evaluates the constraint patches (wedge),
-# drops the surface and point fields, makes Uf from the mapped U and lets
-# the time step land on the next swap. U and p are compared cell by cell:
-# after the first swap to 1e-9, after the second and the backward swap to
-# 2e-3, because OpenFOAM's patch intersection projects along point normals
-# and couples a little of the faces round the cone's corners, which VelaCFD
-# leaves out (the wall pressure there before the first corrector differs).
-# Must-fail control: `cycle` -> `repeat` (no swap at 2 ms).
+# by OpenFOAM 13's intersection patchToPatch (projected along the source
+# patch's point normals, so the faces round the cone's corners couple as in
+# OpenFOAM), re-evaluates the constraint patches (wedge), drops the surface
+# and point fields, makes Uf from the mapped U and lets the time step land on
+# the next swap. U and p are compared cell by cell after every swap to 1e-9.
+# Must-fail controls: `cycle` -> `repeat` (no swap at 2 ms), and
+# VELA_MESH_TO_MESH_PATCH_OVERLAP=1 (patch fields mapped by projected face
+# overlap areas, VelaCFD 0.12's approximation: 2e-3 after the second swap).
 #
 # Case "fluid": the same cone in the compressible `fluid` solver (perfect
 # gas at 1e5 Pa, the cone wall heated to 320 K), compared after the first
@@ -48,7 +48,6 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/foundationMeshToMesh"
 COMPARE="$HERE/../solvers/compare_fields.py"
 TIGHT=${VELA_M2M_TOL:-1e-9}
-CORNER=${VELA_M2M_CORNER_TOL:-2e-3}
 TIMES="0.0015 0.0025 0.0035"
 FIELDS="U p"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
@@ -275,8 +274,7 @@ fi
 compareAll() {  # dir
     local t ok=0 tol
     for t in $TIMES; do
-        tol=$CORNER
-        [ "$t" = 0.0015 ] && tol=$TIGHT
+        tol=$TIGHT
         # shellcheck disable=SC2086
         python3 "$COMPARE" "$1/$t" "$WORK/reference/$t" "$tol" $FIELDS || ok=1
     done
@@ -311,6 +309,17 @@ if compareAll "$WORK/control" > "$WORK/control/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the backward swaps"; fail=1
 else
     echo "PASS must-fail control (cycle -> repeat)"
+fi
+
+setUp "$WORK/controlOverlap" cycle
+prepare "$WORK/controlOverlap"
+(cd "$WORK/controlOverlap" && VELA_MESH_TO_MESH_PATCH_OVERLAP=1 "$BUILD/vela" > log.vela 2>&1) ||
+    { tail -n 20 "$WORK/controlOverlap/log.vela"; exit 1; }
+if compareAll "$WORK/controlOverlap" > "$WORK/controlOverlap/compare.log" 2>&1; then
+    cat "$WORK/controlOverlap/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the patch mapping"; fail=1
+else
+    echo "PASS must-fail control (patch fields mapped by face overlap)"
 fi
 
 mkdir -p "$WORK/reference/fluid/$FLUID_T"

@@ -249,6 +249,14 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     (cd "$WORK/refRx" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
         { tail -20 "$WORK"/refRx/log.*; echo "OpenFOAM failed"; exit 1; }
     for f in $NAMES; do f=${f%@*}; gzip -9 -n -c "$WORK/refRx/$END/$f" > "$REF/relax/$f.gz"; done
+    mkdir -p "$REF/boussinesqRestart"
+    setUp "$WORK/refBqR" 1.44 boussinesq
+    sed -i "s/endTime $END;/endTime $((END / 2));/; s/writeInterval 10;/writeInterval 5;/" "$WORK/refBqR/system/controlDict"
+    (cd "$WORK/refBqR" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+        { tail -20 "$WORK"/refBqR/log.*; echo "OpenFOAM failed"; exit 1; }
+    sed -i "s/startFrom startTime;/startFrom latestTime;/; s/endTime $((END / 2));/endTime $END;/" "$WORK/refBqR/system/controlDict"
+    (cd "$WORK/refBqR" && foamRun > log.foamRun2 2>&1) || { tail -20 "$WORK"/refBqR/log.*; echo "OpenFOAM failed"; exit 1; }
+    for f in $NAMES; do f=${f%@*}; gzip -9 -n -c "$WORK/refBqR/$END/$f" > "$REF/boussinesqRestart/$f.gz"; done
     gzip -9 -n -c "$WORK/ref/constant/polyMesh/points" > "$REF/points.gz"
     mkdir -p "$REF/sample"
     for s in floorLine wallLine; do cp "$WORK/ref/postProcessing/sample/$END/$s.xy" "$REF/sample/"; done
@@ -391,6 +399,51 @@ if python3 "$FIELDS" "$WORK/controlBq/$END" "$rb" "$TOL" $NAMES > "$WORK/control
     echo "must-fail control PASSED: the comparison cannot see Cp"; fail=1
 else
     echo "PASS must-fail control (Boussinesq Cp 1000 -> 1010)"
+fi
+# Case "boussinesqRestart": the Boussinesq room restarted from Vela's own
+# time 10 must give OpenFOAM 13's run restarted from its time 10 (stored;
+# OpenFOAM's restart is 1% off its straight run in U, Vela's restart gives
+# the same). OpenFOAM 13 never
+# moves p to the reference level at the start, so a restart keeps the
+# file's p (Vela shifted it by pRefValue - p[pRefCell], which a restarted
+# p_rgh-referenced run is not at: the pressure work in the energy equation
+# changed). The control applies that shift by hand to the restart's p.
+rbr="$WORK/referenceBqR/$END"
+rm -rf "$WORK/referenceBqR"; mkdir -p "$rbr"
+for f in $NAMES; do f=${f%@*}; gunzip -c "$REF/boussinesqRestart/$f.gz" > "$rbr/$f"; done
+half=$((END / 2))
+setUp "$WORK/boussinesqHalf" 1.44 boussinesq
+sed -i "s/endTime $END;/endTime $half;/; s/writeInterval 10;/writeInterval 5;/" "$WORK/boussinesqHalf/system/controlDict"
+runVela "$WORK/boussinesqHalf"
+restartBq() {  # dir
+    rm -rf "$1"; cp -a "$WORK/boussinesqHalf" "$1"; rm -f "$1"/log.vela
+    sed -i "s/startFrom startTime;/startFrom latestTime;/; s/endTime $half;/endTime $END;/" "$1/system/controlDict"
+    [ -f "$1/$half/p" ] || { echo "missing $1/$half/p"; exit 1; }
+}
+restartBq "$WORK/boussinesqRestart"
+(cd "$WORK/boussinesqRestart" && "$BUILD/vela" -strict > log.vela 2>&1) || { tail -n 20 "$WORK"/boussinesqRestart/log.vela; exit 1; }
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/boussinesqRestart/$END" "$rbr" "$TOL" $NAMES; then
+    echo "PASS boussinesq restart (p kept as written)"
+else
+    echo "FAIL boussinesq restart (p kept as written)"; fail=1
+fi
+restartBq "$WORK/controlBqRestart"
+python3 - "$WORK/controlBqRestart/$half/p" <<'EOF2'
+import sys
+p = sys.argv[1]; s = open(p).read()
+i = s.index('internalField'); j = s.index('(', i); k = s.index(')', j)
+v = [float(x) for x in s[j + 1:k].split()]
+d = 1e5 - v[0]
+open(p, 'w').write(s[:j + 1] + '\n' + '\n'.join(repr(x + d) for x in v) + '\n' + s[k:])
+EOF2
+(cd "$WORK/controlBqRestart" && "$BUILD/vela" -strict > log.vela 2>&1) || { tail -n 20 "$WORK"/controlBqRestart/log.vela; exit 1; }
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/controlBqRestart/$END" "$rbr" "$TOL" $NAMES > "$WORK/controlBqRestart/compare.log" 2>&1; then
+    cat "$WORK/controlBqRestart/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see p's level at the restart"; fail=1
+else
+    echo "PASS must-fail control (restart p moved to the reference level)"
 fi
 rx="$WORK/referenceRx/$END"
 rm -rf "$WORK/referenceRx"; mkdir -p "$rx"

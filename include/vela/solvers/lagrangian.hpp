@@ -69,6 +69,11 @@ private:
 // The receiving face of each cyclicAMI face for particles that cross it
 // (refuses tracking across other cyclic patches); again after each move.
 void setAmiCrossing(const PolyMesh& pm, const FvMesh& fm, lagrangian::TrackMesh& tm);
+// The carrier acceleration and vorticity of the cloud's pressureGradient,
+// virtualMass and SaffmanMeiLiftForce forces, from U as the cloud's evolve
+// finds it (nothing if the cloud has none of them).
+void setCloudForceFields(const fv::volVectorField& U, const fv::FvSchemes& schemes, const io::Case& c,
+                         lagrangian::KinematicCloud& cloud, const lagrangian::TrackMesh& mesh);
 void setCloudWallVelocity(const fv::volVectorField& U, lagrangian::KinematicCloud& cloud, bool lazyOld = true);
 
 class IcoUncoupledKinematicParcelDyMSolver : public IcoUncoupledKinematicParcelSolver {

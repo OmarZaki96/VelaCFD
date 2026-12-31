@@ -54,10 +54,7 @@ PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log, const 
                        "local time stepping (localEuler) in this solver is only implemented for "
                        "OpenFOAM 13 incompressibleFluid cases");
         if (meshDynamic()) io::refuse("localEuler", "local time stepping on a moving mesh is not supported");
-        if (parallel::nRanks() > 1 || ctx_->nGhosts() > 0)
-            io::refuse("localEuler",
-                       "local time stepping across coupled (cyclic or processor) faces is not "
-                       "supported in incompressibleFluid yet");
+        if (parallel::nRanks() > 1) ltsProcs_ = parallel::processorPatches(*polyMesh_, case_.meshExtras());
         lts_ = true;
         ltsStartIndex_ = time_->timeIndex();
         // READ_IF_PRESENT, otherwise 1; boundary = the owner cell's value
@@ -101,9 +98,9 @@ void PimpleSolver::setRDeltaT() {
             rd[c] = s / ((2 * maxCo) * v.m.V[c]);
         });
     const scalar big = std::numeric_limits<scalar>::max();
-    scalar minR = parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -rd[c]; }, -big);
+    scalar minR = parallel::max(parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -rd[c]; }, -big));
     minR = -minR;
-    scalar maxR = parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return rd[c]; }, -big);
+    scalar maxR = parallel::max(parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return rd[c]; }, -big));
     const scalar rootVSmall = scalar(1e-150), rootVGreat = scalar(1e150);
     if (d.found("maxDeltaT") || minR < rootVSmall) {
         const scalar clip = scalar(1) / d.get<scalar>("maxDeltaT");
@@ -120,14 +117,17 @@ void PimpleSolver::setRDeltaT() {
     log_ << "Flow time scale min/max = " << num(1 / maxR) << ", " << num(1 / minR) << "\n";
     const auto logScale = [&](const char* what) {
         const scalar* r = rDeltaT_->internal().data();
-        const scalar mn = -parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -(1 / r[c]); }, -big);
-        const scalar mx = parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return 1 / r[c]; }, -big);
+        const scalar mn = -parallel::max(parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -(1 / r[c]); }, -big));
+        const scalar mx = parallel::max(parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return 1 / r[c]; }, -big));
         log_ << what << " = " << num(mn) << ", " << num(mx) << "\n";
     };
     if (smoothingCoeff < 1) {
         std::vector<scalar> h = rDeltaT_->internal().toHost();
         h.resize(static_cast<std::size_t>(nc));
-        fv::fvc::smooth(*polyMesh_, h, smoothingCoeff);
+        if (parallel::nRanks() > 1 || ctx_->nGhosts() > 0)
+            fv::fvc::smooth(*polyMesh_, h, smoothingCoeff, ltsProcs_, &ctx_->mesh().couplings());
+        else
+            fv::fvc::smooth(*polyMesh_, h, smoothingCoeff);
         rDeltaT_->setInternal(h);
         rd = rDeltaT_->internal().data();
     }
@@ -214,9 +214,9 @@ void PimpleSolver::step() {
         io::refuse("PIMPLE",
                    "PIMPLE/transportPredictionFirst off (transport prediction in every outer corrector) "
                    "is not implemented");
-    // v2412 pimpleControl: with finalOnLastPimpleIterOnly the pressure takes
+    // ESI since v2006 pimpleControl: with finalOnLastPimpleIterOnly the pressure takes
     // its Final settings in the last outer iteration only.
-    const bool finalOnLastOnly = io::v2412Dialect() && d.getOrDefault<bool>("finalOnLastPimpleIterOnly", false);
+    const bool finalOnLastOnly = io::esiSince(2006) && d.getOrDefault<bool>("finalOnLastPimpleIterOnly", false);
     PressureCorrectorOptions o;
     o.transient = true;
     o.consistent = d.getOrDefault<bool>("consistent", false);
@@ -238,10 +238,12 @@ void PimpleSolver::step() {
     for (label outer = 1; outer <= nOuter; ++outer) {
         if (outer > 1 && outerCorrectorConverged(outerControl, solveIndex)) converged = true;
         if (algorithm_ == "PIMPLE" && outer > 1) log_ << "PIMPLE: iteration " << outer << "\n";
+        bool correctedPhi = false;
         if (meshMoving() && (outer == 1 || moveMeshOuter)) {
             // The motion solver's equations take their Final settings when
             // the move falls in the final outer corrector.
             moveMesh(correctPhi, outer == nOuter || converged);
+            correctedPhi = correctPhi;
             profileMark("mesh motion");
         } else if (topoChanged_ && correctPhi && (outer == 1 || topoOuter)) {
             // OpenFOAM 13 (motionCorrector) repeats this in every outer
@@ -249,11 +251,15 @@ void PimpleSolver::step() {
             // the Uf of the previous corrector; v1912/v2412 only once.
             // The mesh was refined: phi from the mapped Uf, CorrectPhi.
             correctPhiTopoChange();
+            correctedPhi = true;
             profileMark("mesh motion");
         }
         const bool final = outer == nOuter || converged;
         // PISO cases (pisoFoam/icoFoam) never select "Final" settings for U.
-        const bool finalU = final && algorithm_ == "PIMPLE";
+        // OpenFOAM 13/14: CorrectPhi leaves the solution control non-final,
+        // so the momentum predictor after a flux correction takes U's
+        // non-Final settings (foundationPredictorsFinal).
+        const bool finalU = final && algorithm_ == "PIMPLE" && foundationPredictorsFinal(correctedPhi);
         storePrevIter();
         // v2412 pimpleControl firstIteration flag (solverInfo residual
         // fields): set in the first outer iteration, and in its first PISO

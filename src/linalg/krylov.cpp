@@ -637,10 +637,16 @@ VELA_HD inline scalar fmaRn(scalar a, scalar b, scalar c) {
 #endif
 }
 
-// Largest system of the fused PCG: its direction and preconditioned
-// residual live in shared memory (2 x 2560 doubles, under the 48 KB of
-// static shared memory with gridOrderSum's partials).
+// Largest system whose fused-PCG direction and preconditioned residual fit
+// the static shared memory (2 x 2560 doubles, under the 48 KB with
+// gridOrderSum's partials). Larger systems keep them in dynamic shared
+// memory where that fits, else in global scratch (pcgFusedSolveGlobal).
 constexpr label pcgSharedCells = 2560;
+// Largest system the fused PCG takes by default on the GPU: one block of
+// threads then still beats a dozen kernels and a host-waiting reduction
+// per iteration (a 3,829-cell moving-mesh case spent 1.4 ms per PCG
+// iteration on an RTX 4090 in the multi-kernel loop).
+[[maybe_unused]] constexpr label pcgFuseMaxCells = 16384;
 
 // What the fused PCG reads: the matrix in colour-ordered sliced ELLPACK
 // (Coloring::ell*, LduMatrix::sweepValues; entries in row order) and the
@@ -805,6 +811,24 @@ void pcgFusedSolve(const FusedPcg F, scalar* px, scalar* pr, scalar* pw, scalar*
     });
 }
 
+// pcgFusedSolve for systems past pcgSharedCells: w and p in dynamic shared
+// memory when 2 n scalars fit (wPos null), else in the global scratch
+// wPos/pPos. Same body, so the same results.
+void pcgFusedSolveWide(const FusedPcg F, scalar* px, scalar* pr, scalar* pw, scalar* pp, scalar* wPos, scalar* pPos,
+                       detail::LoopStatus* st, const detail::Convergence cv, const LoopControl ctl) {
+    if (wPos) {
+        single_block(VELA_LAMBDA(const BlockContext& ctx) {
+            pcgFusedBody(ctx, F, wPos, pPos, px, pr, pw, pp, st, cv, ctl);
+        });
+        return;
+    }
+    single_block_shared(
+        2 * static_cast<std::size_t>(F.n) * sizeof(scalar), VELA_LAMBDA(const BlockContext& ctx, unsigned char* buf) {
+            scalar* W = reinterpret_cast<scalar*>(buf);
+            pcgFusedBody(ctx, F, W, W + F.n, px, pr, pw, pp, st, cv, ctl);
+        });
+}
+
 // Dynamic shared memory pcgFusedSolveShared needs for n cells.
 std::size_t pcgSharedBytes(label n) { return static_cast<std::size_t>(n) * (5 * sizeof(scalar) + 4 * sizeof(label)); }
 
@@ -863,12 +887,16 @@ bool pcgFuseShared() {
 label pcgFuseCells() {
     static const label t = [] {
 #if defined(VELA_ENABLE_CUDA)
-        const label def = pcgSharedCells;
+        const label def = pcgFuseMaxCells;
 #else
         const label def = 0;
 #endif
         const label v = static_cast<label>(env::integer("VELA_PCG_FUSE_CELLS", def, 0));
-        return v < pcgSharedCells ? v : pcgSharedCells;
+#if defined(VELA_ENABLE_CUDA)
+        return v;
+#else
+        return v < pcgSharedCells ? v : pcgSharedCells;  // the CPU body's scratch is sized per solve
+#endif
     }();
     return t;
 }
@@ -1050,7 +1078,15 @@ void PCG::solveOnDevice(const LduMatrix& A, Span<scalar> x, Span<const scalar> b
 #if defined(VELA_ENABLE_CUDA)
         scalar* wPos = nullptr;
         scalar* pPos = nullptr;
+        const bool wide = n > pcgSharedCells && !(pcgSharedBytes(n) <= maxSingleBlockSharedBytes() && pcgFuseShared());
+        if (wide && 2 * static_cast<std::size_t>(n) * sizeof(scalar) > maxSingleBlockSharedBytes()) {
+            ensureSize(wPos_, n);
+            ensureSize(pPos_, n);
+            wPos = wPos_.data();
+            pPos = pPos_.data();
+        }
 #else
+        const bool wide = false;
         ensureSize(wPos_, n);
         ensureSize(pPos_, n);
         scalar* wPos = wPos_.data();
@@ -1060,6 +1096,9 @@ void PCG::solveOnDevice(const LduMatrix& A, Span<scalar> x, Span<const scalar> b
         const prof::ScopedTag tag(prof::kernelTiming() ? "PCG fused loop" : std::string());
         if (pcgSharedBytes(F.n) <= maxSingleBlockSharedBytes() && pcgFuseShared()) {
             dev_->loop.run(key, [&](const LoopControl& ctl) { pcgFusedSolveShared(F, px, pr, pw, pp, st, cv, ctl); });
+        } else if (wide) {
+            dev_->loop.run(
+                key, [&](const LoopControl& ctl) { pcgFusedSolveWide(F, px, pr, pw, pp, wPos, pPos, st, cv, ctl); });
         } else {
             dev_->loop.run(key,
                            [&](const LoopControl& ctl) { pcgFusedSolve(F, px, pr, pw, pp, wPos, pPos, st, cv, ctl); });

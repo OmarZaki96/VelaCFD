@@ -5,6 +5,7 @@
 
 #include <cctype>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -107,9 +108,11 @@ struct Cursor {
     }
     double scalar() {
         const std::string w = word();
-        std::size_t used = 0;
-        const double v = std::stod(w, &used);
-        if (used != w.size()) fail("bad number '" + w + "'");
+        // strtod, not std::stod: a subnormal value (OpenFOAM writes e.g.
+        // 2e-323) is a valid number, std::stod throws out_of_range on it.
+        char* end = nullptr;
+        const double v = std::strtod(w.c_str(), &end);
+        if (w.empty() || end != w.c_str() + w.size()) fail("bad number '" + w + "'");
         return v;
     }
     const char* raw(std::size_t n) {
@@ -440,6 +443,7 @@ std::string listText(const ListFile& f, const std::string& location, const io::W
     // v2412's binary cloud files: no blank line before the particles, and
     // IOFields as writeElements says.
     const bool esi = o.binary && !io::foundationDialect() && io::esiVersion() >= 2412;
+    // (OpenFOAM 13's IOPosition: no blank line either)
     if (!foundation && !(esi && cloudForm)) s += '\n';
     if (f.kind == ListFile::Kind::compact && !o.binary) {
         const std::size_t n = f.size();
@@ -466,6 +470,16 @@ std::string listText(const ListFile& f, const std::string& location, const io::W
         appendAscii(one, f, 0, false, o.precision);
         s += std::to_string(f.size()) + "{" + one + "}\n";
         if (foundation) return s + io::fileFooter().substr(1);
+    } else if (f.uniformForm && !o.binary && f.kind == ListFile::Kind::plain && f.size() <= 10) {
+        // (UList's ASCII form: up to 10 contiguous elements on one line,
+        // without the blank line and the newline the long form has)
+        if (!s.empty() && s.back() == '\n') s.pop_back();
+        s += std::to_string(f.size()) + "(";
+        for (std::size_t k = 0; k < f.size(); ++k) {
+            if (k) s += ' ';
+            appendAscii(s, f, k, false, o.precision);
+        }
+        s += ")";
     } else {
         writeElements(s, f, 0, elements(f), o.binary, cloudForm, o.precision, esi);
     }

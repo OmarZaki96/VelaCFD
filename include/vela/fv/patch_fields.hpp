@@ -143,6 +143,13 @@ public:
     // True for conditions whose initial value needs updateCoeffs() with the
     // internal field (OpenFOAM evaluates them in the constructor).
     virtual bool updateOnConstruction() const { return false; }
+    // The patch whose values updateCoeffs() reads, or -1. At construction it
+    // is updated first, and starts from that rather than its "value" entry.
+    virtual label readsPatch() const { return -1; }
+    // Evaluated at construction with the density field, which OpenFOAM has
+    // before U and VelaCFD's solvers create after it: they evaluate the
+    // condition again once the density exists.
+    virtual bool startsFromDensity() const { return false; }
     // Compute face values from the internal field.
     virtual void evaluate(const T* internal, T* boundary) const = 0;
     // True if evaluate() is exactly MixedPatchField's and updateCoeffs()
@@ -248,6 +255,10 @@ public:
     // is not known until the first update.
     // OpenFOAM 13's multiphaseExternalTemperature (externalTemperature)
     // also starts from the file's value, with the file's coefficients.
+    // fixedFluxPressure (and fixedFluxExtrapolatedPressure) read with both
+    // "value" and "gradient" keep the file's value until their first
+    // evaluation, as every OpenFOAM version's dictionary constructor
+    // (restarts from written results: the value is not the gradient's).
     bool initialValueFromFile() const override {
         return kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet || coeffSnGrad_ || fileValueAndGradient_;
     }

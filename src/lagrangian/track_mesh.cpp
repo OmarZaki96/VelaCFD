@@ -430,6 +430,21 @@ void TrackMesh::setAmiReceive(const std::vector<label>& receive) {
     if (!receive.empty()) amiReceive_.assign(receive);
 }
 
+void TrackMesh::setCyclicReceive(const std::vector<label>& receive, const std::vector<label>& transform,
+                                 const std::vector<Tensor>& tensors) {
+    cycReceiveHost_ = receive;
+    cycTransformHost_ = receive.empty() ? std::vector<label>{} : transform;
+    cycTHost_ = receive.empty() ? std::vector<Tensor>{} : tensors;
+    cycReceive_ = Array<label>(static_cast<label>(cycReceiveHost_.size()));
+    cycTransform_ = Array<label>(static_cast<label>(cycTransformHost_.size()));
+    cycT_ = Array<Tensor>(static_cast<label>(cycTHost_.size()));
+    if (!cycReceiveHost_.empty()) {
+        cycReceive_.assign(cycReceiveHost_);
+        cycTransform_.assign(cycTransformHost_);
+    }
+    if (!cycTHost_.empty()) cycT_.assign(cycTHost_);
+}
+
 void TrackMesh::setAmiCandidates(const std::vector<label>& offsets, const std::vector<label>& faces,
                                  const std::vector<label>& owner, const std::vector<scalar>& fraction) {
     amiFractionHost_ = fraction;
@@ -484,6 +499,11 @@ TrackMeshView TrackMesh::view() const {
         v.cellCentresNew = ccNew_.data();
     }
     if (!amiReceiveHost_.empty()) v.amiReceive = amiReceive_.data();
+    if (!cycReceiveHost_.empty()) {
+        v.cycReceive = cycReceive_.data();
+        v.cycTransform = cycTransform_.data();
+        v.cycT = cycTHost_.empty() ? nullptr : cycT_.data();
+    }
     if (!amiCandOffsetsHost_.empty()) {
         v.amiCandOffsets = amiCandOffsets_.data();
         v.amiCandFaces = amiCandFaces_.data();
@@ -501,7 +521,10 @@ TrackMeshView TrackMesh::view() const {
     }
     v.spanStart = spanStart_;
     v.spanScale = spanScale_;
-    v.v2412 = io::v2412Dialect();
+    // ESI's tracking since v2012 (behind/nBehind, no negative-space
+    // factor); locate perturbs its displacement by VSMALL since v2106.
+    v.v2412 = io::esiSince(2012);
+    v.locateVSmall = io::esiSince(2106);
     return v;
 }
 
@@ -527,6 +550,11 @@ TrackMeshView TrackMesh::hostView() const {
         v.cellCentresNew = ccNewHost_.data();
     }
     if (!amiReceiveHost_.empty()) v.amiReceive = amiReceiveHost_.data();
+    if (!cycReceiveHost_.empty()) {
+        v.cycReceive = cycReceiveHost_.data();
+        v.cycTransform = cycTransformHost_.data();
+        v.cycT = cycTHost_.empty() ? nullptr : cycTHost_.data();
+    }
     if (!amiCandOffsetsHost_.empty()) {
         v.amiCandOffsets = amiCandOffsetsHost_.data();
         v.amiCandFaces = amiCandFacesHost_.data();
@@ -544,7 +572,10 @@ TrackMeshView TrackMesh::hostView() const {
     }
     v.spanStart = spanStart_;
     v.spanScale = spanScale_;
-    v.v2412 = io::v2412Dialect();
+    // ESI's tracking since v2012 (behind/nBehind, no negative-space
+    // factor); locate perturbs its displacement by VSMALL since v2106.
+    v.v2412 = io::esiSince(2012);
+    v.locateVSmall = io::esiSince(2106);
     return v;
 }
 

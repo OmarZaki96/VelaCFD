@@ -463,6 +463,13 @@ VELA_HD inline scalar filteredLimiter(scalar k, scalar l, scalar df, scalar tdcP
     return maxS(minS(1 + l - k * over / den, 1), 0);
 }
 
+// The cubic through both cell values with both cell gradients (projected on
+// d), at the face: the face value of v2606's limitedCubic.
+VELA_HD inline scalar hermiteFace(scalar w, scalar pP, scalar pN, scalar dgP, scalar dgN) {
+    const scalar x = 1 - w;
+    return (w * pP + x * pN) + w * x * ((x - w) * (pN - pP) + (w * dgP - x * dgN));
+}
+
 // Limiter of a scalar face: w the linear (owner) weight, dgP/dgN the cell
 // gradients projected on d = C_N - C_P. Callers project with dotRounded:
 // where both cell values are equal, the TVD ratio takes the sign of that
@@ -476,6 +483,9 @@ VELA_HD inline scalar faceLimiter(Interp kind, scalar k, scalar w, scalar flux, 
         const scalar phif = w * (pP - scalar(0.25) * dgN) + (1 - w) * (pN + scalar(0.25) * dgP);
         return cubicLimiter(k, tvdR(gradf, gradcf), w * pP + (1 - w) * pN, phiU, phif);
     }
+    if (kind == Interp::limitedCubicHermite)
+        return cubicLimiter(k, tvdR(gradf, gradcf), w * pP + (1 - w) * pN, flux > 0 ? pP : pN,
+                            hermiteFace(w, pP, pN, dgP, dgN));
     if (kind == Interp::filteredLinear2) return filteredLimiter(k, l, gradf, 2 * dgP, 2 * dgN, smallNum);
     if (kind == Interp::QUICK) {
         const scalar phiCD = w * pP + (1 - w) * pN;
@@ -501,6 +511,13 @@ VELA_HD inline scalar faceLimiterV(Interp kind, scalar k, scalar w, scalar flux,
         const scalar gradf = dot(gradfV, gradfV);
         const scalar gradcf = flux > 0 ? dot(gradfV, dot(d, gP)) : dot(gradfV, dot(d, gN));
         return cubicLimiter(k, tvdR(gradf, gradcf), w * fP + (1 - w) * fN, phiU, phif);
+    }
+    if (kind == Interp::limitedCubicHermite) {
+        const Vec3 fV = w * pP + (1 - w) * pN;
+        const scalar fP = dot(fV, pP), fN = dot(fV, pN);
+        const scalar gradcf = flux > 0 ? dot(gradfV, dot(d, gP)) : dot(gradfV, dot(d, gN));
+        return cubicLimiter(k, tvdR(dot(gradfV, gradfV), gradcf), w * fP + (1 - w) * fN, flux > 0 ? fP : fN,
+                            hermiteFace(w, fP, fN, dot(fV, dot(d, gP)), dot(fV, dot(d, gN))));
     }
     if (kind == Interp::filteredLinear2)
         return filteredLimiter(k, l, dot(gradfV, gradfV), 2 * dot(gradfV, dot(d, gP)), 2 * dot(gradfV, dot(d, gN)),
@@ -629,13 +646,19 @@ void linearUpwindVCorr(const FvView v, const scalar* phi, const Vec3* vi, const 
 // boundary faces): kSc (P - N) + sum over the components c of
 // ((kP grad(P)_c + kN grad(N)_c) & Sf)/|Sf| |d|, with kSc = w(1 - w(3 - 2w)),
 // kP = (1 - w)^2 w and kN = w^2 (w - 1), grad the Gauss linear gradient.
+// That is the cubic through both cells only for w = 1/2. OpenFOAM 14 and
+// v2606 (hermite) have it for every w: kSc (N - P), kP = w^2 (1 - w) and
+// kN = -(1 - w)^2 w, with the gradients along the cell-centre vector d.
 VELA_HD inline scalar cubicGradTerm(const Vec3& gP, const Vec3& gN, scalar kP, scalar kN, const Vec3& Sf) {
     const Vec3 gf = kP * gP + kN * gN;
     return dot(gf, Sf);
 }
 VELA_HD inline scalar cubicCorrComponent(scalar vP, scalar vN, const Vec3& gP, const Vec3& gN, scalar w, const Vec3& Sf,
-                                         scalar magSf, scalar rdc) {
+                                         scalar magSf, scalar rdc, bool hermite, const Vec3& d) {
     const scalar kSc = w * (scalar(1) - w * (scalar(3) - scalar(2) * w));
+    if (hermite)
+        return kSc * (vN - vP) +
+               cubicGradTerm(gP, gN, w * w * (scalar(1) - w), -((scalar(1) - w) * (scalar(1) - w) * w), d);
     const scalar kP = (scalar(1) - w) * (scalar(1) - w) * w;
     const scalar kN = (w * w) * (w - scalar(1));
     return (kSc * vP + (-kSc) * vN) + cubicGradTerm(gP, gN, kP, kN, Sf) / magSf / rdc;
@@ -647,19 +670,20 @@ VELA_HD inline Vec3 gradColumn(const Tensor& g, int c) {
 // The correction of one face (overloads: CUDA device lambdas cannot use
 // if constexpr on their captures).
 VELA_HD inline scalar cubicFace(const scalar* vi, const Vec3* g, label o, label n, scalar w, const Vec3& Sf, scalar ms,
-                                scalar dc) {
-    return cubicCorrComponent(vi[o], vi[n], g[o], g[n], w, Sf, ms, dc);
+                                scalar dc, bool hermite, const Vec3& d) {
+    return cubicCorrComponent(vi[o], vi[n], g[o], g[n], w, Sf, ms, dc, hermite, d);
 }
 VELA_HD inline Vec3 cubicFace(const Vec3* vi, const Tensor* g, label o, label n, scalar w, const Vec3& Sf, scalar ms,
-                              scalar dc) {
+                              scalar dc, bool hermite, const Vec3& d) {
     const Vec3 a = vi[o], b = vi[n];
-    return Vec3{cubicCorrComponent(a.x, b.x, gradColumn(g[o], 0), gradColumn(g[n], 0), w, Sf, ms, dc),
-                cubicCorrComponent(a.y, b.y, gradColumn(g[o], 1), gradColumn(g[n], 1), w, Sf, ms, dc),
-                cubicCorrComponent(a.z, b.z, gradColumn(g[o], 2), gradColumn(g[n], 2), w, Sf, ms, dc)};
+    return Vec3{cubicCorrComponent(a.x, b.x, gradColumn(g[o], 0), gradColumn(g[n], 0), w, Sf, ms, dc, hermite, d),
+                cubicCorrComponent(a.y, b.y, gradColumn(g[o], 1), gradColumn(g[n], 1), w, Sf, ms, dc, hermite, d),
+                cubicCorrComponent(a.z, b.z, gradColumn(g[o], 2), gradColumn(g[n], 2), w, Sf, ms, dc, hermite, d)};
 }
 
 template <class T>
 void cubicCorr(const FvView v, const T* vi, const GradType<T>* g, T* corr) {
+    const bool hermite = io::foundation14Case() || io::esiVersion() >= 2606;
     parallel_for(
         v.nActiveFaces, VELA_LAMBDA(label f) {
             if (f >= v.m.nInternalFaces) {
@@ -668,7 +692,7 @@ void cubicCorr(const FvView v, const T* vi, const GradType<T>* g, T* corr) {
             }
             const label o = v.m.owner[f], n = v.m.neighbour[f];
             const Vec3 d = v.m.C[n] - v.m.C[o];
-            corr[f] = cubicFace(vi, g, o, n, v.m.weights[f], v.m.Sf[f], v.m.magSf[f], scalar(1) / mag(d));
+            corr[f] = cubicFace(vi, g, o, n, v.m.weights[f], v.m.Sf[f], v.m.magSf[f], scalar(1) / mag(d), hermite, d);
         });
 }
 
@@ -2380,7 +2404,7 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
             if (io::foundationDialect()) {  // OpenFOAM 13/14
                 lf.a = 1 / rt2 - 2 / rt3;
                 lf.b = -(scalar(3) / scalar(2)) * lf.a * rt - (scalar(1) / scalar(2)) / rt;
-            } else if (io::v2412Dialect()) {  // v2412 on (the same curve, other round-off)
+            } else if (io::esiSince(2106)) {  // ESI since v2106 (the same curve, other round-off)
                 lf.a = (rt - 2) / rt3;
                 lf.b = -(3 * lf.a * rt2 + 1) / (2 * rt);
             } else {  // v1912: a curve that does not reach 1 at rt
@@ -2492,13 +2516,16 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
     // the field keeps the event number it was computed at, even if a
     // coefficient update has since changed boundary values (as OpenFOAM's
     // fvMatrix constructor does for pressureInletOutletVelocity). A moving
-    // mesh always recomputes.
+    // mesh always recomputes, except in v2606, where a cached gradient is
+    // valid until the points move.
     const FvContext& ctx = vf.context();
     FieldRegistry& reg = ctx.registry();
     const std::string name = "grad(" + vf.name() + ")";
     if (!reg.cached(name)) return gradUncached(vf, s);
     auto& cache = reg.gradCache();
-    if (ctx.mesh().moving() && !reg.gradCacheAcrossMotion()) {
+    const bool untilMotion = io::esiVersion() >= 2606 && !reg.gradCacheAcrossMotion();
+    const std::uint64_t geometry = untilMotion ? ctx.mesh().geometryVersion() : 0;
+    if (ctx.mesh().moving() && !untilMotion && !reg.gradCacheAcrossMotion()) {
         cache.erase(name);
         return gradUncached(vf, s);
     }
@@ -2508,7 +2535,8 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
                      (static_cast<int>(s.limiter) << 21);
     const auto it = cache.find(name);
     if (it != cache.end() && it->second.field == &vf && it->second.eventNo == vf.eventNo() && it->second.kind == kind &&
-        it->second.cellLimited == s.cellLimited && it->second.limitCoeff == s.limitCoeff) {
+        it->second.geometry == geometry && it->second.cellLimited == s.cellLimited &&
+        it->second.limitCoeff == s.limitCoeff) {
         const G& c = *std::static_pointer_cast<const G>(it->second.grad);
         auto g = derivedField<GradType<T>>(ctx, c.name());
         g.internal() = c.internal().clone();
@@ -2526,7 +2554,7 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
     auto g = derivedField<GradType<T>>(ctx, stored->name());
     g.internal() = stored->internal().clone();
     g.boundary() = stored->boundary().clone();
-    cache[name] = {&vf, vf.eventNo(), kind, s.cellLimited, s.limitCoeff, std::shared_ptr<const void>(stored)};
+    cache[name] = {&vf, vf.eventNo(), kind, s.cellLimited, s.limitCoeff, geometry, std::shared_ptr<const void>(stored)};
     return g;
 }
 
@@ -3148,7 +3176,7 @@ const typename VolField<T>::CrankNicolson& crankNicolsonState(VolField<T>& f, sc
     if (cn_.index != timeIndex_) {
         ++cn_.steps;
         cn_.index = timeIndex_;
-    } else if (cn_.evaluatedOnce && io::v2412Dialect()) {
+    } else if (cn_.evaluatedOnce && io::esiSince(2012)) {
         return cn_;
     }
     cn_.evaluatedOnce = true;
@@ -3182,10 +3210,10 @@ const typename VolField<T>::CrankNicolson& crankNicolsonState(VolField<T>& f, sc
         cn_.offCentre = 0;
         return cn_;
     }
-    // OpenFOAM 13 and v2412 advance ddt0 once per time step, at its first
+    // OpenFOAM 13 and ESI since v2012 advance ddt0 once per time step, at its first
     // use (v2412's evaluate() stamps it with the time index; v1912's does
     // not).
-    const bool once = io::foundationDialect() || io::v2412Dialect();
+    const bool once = io::foundationDialect() || io::esiSince(2012);
     if (once && cn_.evaluated == timeIndex_) return cn_;
     cn_.evaluated = timeIndex_;
     const scalar rDt0 = scalar(1) / dt0;
@@ -3259,9 +3287,14 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
     // (see VolField::markBackwardDdt), and the same on the first step of a
     // restart without the field's <field>_0.
     const bool seen = s.kind == DdtScheme::Kind::backward && io::foundationDialect() && psi.backwardDdtSeen();
-    const bool lazy = io::foundationDialect() && psi.nOldTimes() < 2 && !seen;
     if (s.kind == DdtScheme::Kind::backward) psi.markBackwardDdt();
-    if (s.kind == DdtScheme::Kind::backward && ((ti >= 2 && !lazy) || (ti == 0 && psi.nOldTimes() >= 2) || seen)) {
+    // (OpenFOAM 13/14 decide by the field's old levels alone: GREAT while
+    // it has fewer than two, whatever the time index. A restart's
+    // <field>_0 gives the second on its first step, also where the start
+    // has no time index, as a decomposed case's processor directories.)
+    const bool twoLevels =
+        io::foundationDialect() ? psi.nOldTimes() >= 2 || seen : ti >= 2 || (ti == 0 && psi.nOldTimes() >= 2) || seen;
+    if (s.kind == DdtScheme::Kind::backward && twoLevels) {
         if (dt0 <= 0) dt0 = dt;
         const scalar c = 1 + dt / (dt + dt0);
         const scalar c00 = dt * dt / (dt0 * (dt + dt0));

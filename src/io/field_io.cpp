@@ -94,9 +94,9 @@ std::string fieldValueText(const std::vector<double>& v, bool uniform, int nComp
     }
     // An empty list (a patch with no faces on this processor), as OpenFOAM
     // writes it at run time (binary streams drop the type and the brackets).
-    // OpenFOAM 13 and v2412 keep the type: "nonuniform List<T> 0()" (binary:
-    // OpenFOAM 13 "List<T> \n0\n", v2412 "List<T> 0").
-    if (v.empty() && (foundationDialect() || esiVersion() >= 2412))
+    // OpenFOAM 13 and v2006 onwards keep the type: "nonuniform List<T> 0()"
+    // (binary: OpenFOAM 13 "List<T> \n0\n", ESI "List<T> 0").
+    if (v.empty() && (foundationDialect() || esiSince(2006)))
         return "nonuniform List<" + std::string(elementTypeName(nComp, className)) +
                (!opts.binary          ? "> 0()"
                 : foundationDialect() ? "> \n0\n"
@@ -112,8 +112,9 @@ std::string fieldValueText(const std::vector<double>& v, bool uniform, int nComp
     // ends an ASCII one with a new line before the ';'.
     std::size_t i = 0;
     while (i < list.size() && std::isdigit(static_cast<unsigned char>(list[i]))) ++i;
-    // OpenFOAM v2412 too (UList::writeList: binary always "\nN\n").
-    if ((foundationDialect() || esiVersion() >= 2412) && i > 0 && i < list.size() && list[i] == '\n') {
+    // OpenFOAM v1912 and v2412 too (UList::writeList: binary always
+    // "\nN\n").
+    if (i > 0 && i < list.size() && list[i] == '\n') {
         s += "\n" + list;
         if (!opts.binary) s += "\n";
         return s;
@@ -689,9 +690,46 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
     return f;
 }
 
+// OpenFOAM 13 writes a Function1 (a sub-dictionary starting with its
+// type) with writeKeyword: the keyword padded, at any depth (a scale's
+// scale, xScale and value).
+static std::string padFunction1Keywords13(const std::string& text) {
+    std::string o;
+    o.reserve(text.size() + 64);
+    std::size_t at = 0;
+    while (at < text.size()) {
+        std::size_t eol = text.find('\n', at);
+        if (eol == std::string::npos) eol = text.size();
+        const std::string line = text.substr(at, eol - at);
+        const std::size_t ind = line.find_first_not_of(' ');
+        bool pad = false;
+        // (filmContactAngle's contactAngle is a model, not a Function1: its
+        // keyword is not padded.)
+        if (ind != std::string::npos && ind >= 8 && line.find(' ', ind) == std::string::npos &&
+            line.find(';') == std::string::npos && eol < text.size() &&
+            line.compare(ind, std::string::npos, "contactAngle") != 0) {
+            const std::string open =
+                std::string(ind, ' ') + "{\n" + std::string(ind + 4, ' ') + "type ";
+            pad = text.compare(eol + 1, open.size(), open) == 0;
+        }
+        o += line;
+        if (pad) {
+            const std::size_t kl = line.size() - ind;
+            o.append(kl < 15 ? 16 - kl : 1, ' ');
+        }
+        if (eol < text.size()) o += '\n';
+        at = eol + 1;
+    }
+    return o;
+}
+
 void writeField(const std::string& path, const FieldData& f, const std::string& location, const WriteOptions& opts) {
     std::string s = fileHeader(f.className, location, f.name, opts);
-    s += "dimensions      " + f.dimensions.toString() + ";\n\n";
+    // v1912 writes `oriented` right after the dimensions and two blank
+    // lines before internalField; v2412 and OpenFOAM 13 one blank line
+    // after each.
+    const bool v1912 = !foundationDialect() && esiVersion() < 2412;
+    s += "dimensions      " + f.dimensions.toString() + (v1912 ? ";\n" : ";\n\n");
     // OpenFOAM writes `oriented` (surface fields) between dimensions and
     // internalField, other top-level entries after internalField.
     Dictionary rest = f.extra;
@@ -699,16 +737,18 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
         Dictionary o;
         o.set("oriented", e->stream());
         writeDictionary(s, o, 0, opts);
-        s += "\n";
+        if (!v1912) s += "\n";
         rest.remove("oriented");
     }
+    if (v1912) s += "\n\n";
     const std::string internalSuffix = "::Internal";
     if (f.className.size() > internalSuffix.size() &&
         f.className.compare(f.className.size() - internalSuffix.size(), internalSuffix.size(), internalSuffix) == 0) {
         // A DimensionedField (e.g. the mesh's V0): values only, no boundary.
         // (OpenFOAM 13 and v2412: one blank line after the dimensions, as
         // elsewhere; v1912 two.)
-        const bool oneBlank = foundationDialect() || esiVersion() >= 2412;
+        const bool oneBlank = !v1912;
+        if (v1912) s.resize(s.size() - 1);  // one more blank line than dimensions alone: as before
         s += (oneBlank ? "value           " : "\nvalue           ") +
              fieldValueText(f.internal, f.internalUniform, f.nComponents, f.className, opts) +
              (oneBlank ? ";\n" : ";\n\n");
@@ -717,6 +757,13 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
         return;
     }
     s += "internalField   " + fieldValueText(f.internal, f.internalUniform, f.nComponents, f.className, opts) + ";\n\n";
+    // OpenFOAM 13/14 write a field's fvFieldSources after boundaryField.
+    Dictionary sourcesAfter;
+    if (foundationDialect())
+        if (const Entry* e = rest.findEntry("sources", false, false); e && e->isDict()) {
+            sourcesAfter.set("sources", e->dict());
+            rest.remove("sources");
+        }
     if (!rest.empty()) {
         writeDictionary(s, rest, 0, opts);
         s += "\n";
@@ -748,35 +795,7 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
                 // OpenFOAM 13 writes a Function1 (a sub-dictionary starting
                 // with its type) with writeKeyword: the keyword padded, at
                 // any depth (a scale's scale, xScale and value).
-                if (foundationDialect()) {
-                    std::string o;
-                    o.reserve(text.size() + 64);
-                    std::size_t at = 0;
-                    while (at < text.size()) {
-                        std::size_t eol = text.find('\n', at);
-                        if (eol == std::string::npos) eol = text.size();
-                        const std::string line = text.substr(at, eol - at);
-                        const std::size_t ind = line.find_first_not_of(' ');
-                        bool pad = false;
-                        // (filmContactAngle's contactAngle is a model, not a
-                        // Function1: its keyword is not padded.)
-                        if (ind != std::string::npos && ind >= 8 && line.find(' ', ind) == std::string::npos &&
-                            line.find(';') == std::string::npos && eol < text.size() &&
-                            line.compare(ind, std::string::npos, "contactAngle") != 0) {
-                            const std::string open =
-                                std::string(ind, ' ') + "{\n" + std::string(ind + 4, ' ') + "type ";
-                            pad = text.compare(eol + 1, open.size(), open) == 0;
-                        }
-                        o += line;
-                        if (pad) {
-                            const std::size_t kl = line.size() - ind;
-                            o.append(kl < 15 ? 16 - kl : 1, ' ');
-                        }
-                        if (eol < text.size()) o += '\n';
-                        at = eol + 1;
-                    }
-                    text = std::move(o);
-                }
+                if (foundationDialect()) text = padFunction1Keywords13(text);
                 if (p.valueAfterType && p.hasValue && !p.valueInPlace && !p.typeInPlace) {
                     const std::size_t eol = text.find('\n');
                     text.insert(eol == std::string::npos ? text.size() : eol + 1,
@@ -820,6 +839,12 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
         writeDictionary(s, f.boundaryField, 4, opts);
     }
     s += "}\n";
+    if (!sourcesAfter.empty()) {
+        s += "\n";
+        std::string text;
+        writeDictionary(text, sourcesAfter, 0, opts);
+        s += padFunction1Keywords13(text);
+    }
     s += fileFooter();
     writeFileContents(path, s, opts.compress);
 }

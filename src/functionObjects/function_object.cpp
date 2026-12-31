@@ -144,9 +144,11 @@ DatFile::DatFile(const Host& host, const std::string& foName, const std::string&
     std::error_code ec;
     fs::create_directories(dir, ec);
     if (ec) throw std::runtime_error("cannot create " + dir.string() + ": " + ec.message());
-    // Like OpenFOAM, keep an existing file and write <file>_<time>.dat.
+    // Like OpenFOAM, keep an existing file and write <file>_<time>.dat
+    // (writeFile). Probes (no extension) open their file anew, as OpenFOAM's
+    // probes do: a run again from the same start time overwrites it.
     fs::path path = dir / (fileName + extension);
-    if (fs::exists(path)) path = dir / (fileName + "_" + host.timeName() + extension);
+    if (!extension.empty() && fs::exists(path)) path = dir / (fileName + "_" + host.timeName() + extension);
     os_.open(path);
     if (!os_) throw std::runtime_error("cannot open " + path.string() + " for writing");
 }
@@ -427,7 +429,8 @@ void FunctionObject::selectVolFields(const std::vector<std::string>& selection, 
 }
 
 std::string FunctionObject::scopedName(const std::string& n) const {
-    if (io::v2412Dialect() && !dict_.getOrDefault<bool>("useNamePrefix", false)) return n;
+    // (functionObject::scopedName: useNamePrefix, default false, since v2112)
+    if (io::esiSince(2112) && !dict_.getOrDefault<bool>("useNamePrefix", false)) return n;
     return name_ + ":" + n;
 }
 
@@ -677,7 +680,11 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
         if (io::foundationDialect()) {
             const io::Entry* fs = d.findEntry("fields", false, false, false);
             const io::Entry* os = d.findEntry("objects", false, false, false);
-            if (fs && os && fs->isStream() && os->isStream() && io::toString(fs->stream()) == io::toString(os->stream()))
+            // (The call sets only the lists the function's text names, so
+            // one of fields/objects can be missing.)
+            const io::Entry* list = fs ? fs : os;
+            if (list && list->isStream() &&
+                (!fs || !os || (os->isStream() && io::toString(fs->stream()) == io::toString(os->stream()))))
                 for (const char* k : {"field", "fields", "objects"})
                     if (const io::Entry* e = d.findEntry(k, false, false, false)) e->markUsed();
         }
@@ -987,6 +994,7 @@ std::vector<std::string> availableTypes() {
                                   "setFlow",
                                   "setTimeStep",
                                   "setTimeStepFaRegion",
+                                  "scale (OpenFOAM 13)",
                                   "sets",
                                   "sixDoFRigidBodyState",
                                   "stopAtTimeStep (OpenFOAM 13)",
@@ -1193,10 +1201,11 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "cylindrical") return std::make_unique<FieldOperation>(host, name, dict, FO::cylindrical);
     if (type == "log") return std::make_unique<FieldOperation>(host, name, dict, FO::log);
     if (type == "pow") return std::make_unique<FieldOperation>(host, name, dict, FO::pow);
+    if (type == "scale" && io::foundationDialect()) return std::make_unique<FieldOperation>(host, name, dict, FO::scale);
     if (type == "magSqr") return std::make_unique<FieldOperation>(host, name, dict, FO::magSqr);
-    if (type == "log" && !io::foundationDialect() && io::esiVersion() >= 2412)
+    if (type == "log" && io::esiSince(2006))  // (since v2006)
         return std::make_unique<FieldOperation>(host, name, dict, FO::log);
-    if (type == "pow" && !io::foundationDialect() && io::esiVersion() >= 2412)
+    if (type == "pow" && io::esiSince(2006))  // (since v2006)
         return std::make_unique<FieldOperation>(host, name, dict, FO::pow);
     if (type == "components") return std::make_unique<FieldOperation>(host, name, dict, FO::components);
     if (type == "add") return std::make_unique<FieldOperation>(host, name, dict, FO::add);
@@ -1205,7 +1214,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "div") return std::make_unique<FieldOperation>(host, name, dict, FO::div);
     if (type == "Lambda2") return std::make_unique<FieldOperation>(host, name, dict, FO::Lambda2);
     if (type == "PecletNo") return std::make_unique<PecletNo>(host, name, dict);
-    if (type == "ObukhovLength" && io::v2412Dialect()) return std::make_unique<ObukhovLength>(host, name, dict);
+    if (type == "ObukhovLength" && io::esiSince(2006)) return std::make_unique<ObukhovLength>(host, name, dict);
     if (type == "MachNo") return std::make_unique<FieldOperation>(host, name, dict, FO::MachNo);
     if (type == "derivedFields") return std::make_unique<FieldOperation>(host, name, dict, FO::derivedFields);
     if (type == "flowType") return std::make_unique<FieldOperation>(host, name, dict, FO::flowType);

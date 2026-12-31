@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fv/vol_field.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <stdexcept>
 #include <type_traits>
@@ -47,12 +48,17 @@ VolField<T>::VolField(const FvContext& ctx, std::string name, const std::vector<
         patches_.push_back(makePatchField<T>(ctx, i, spec));
     }
     jumpOwners_ = jumpCyclicOwners(patches_, true);
+    std::vector<label> updatedFirst;
     {
         PatchUpdateArgs args;
         args.internal = internal_.data();
         args.boundary = boundary_.data();
         for (auto& p : patches_) {
             if (!p->updateOnConstruction()) continue;
+            if (p->readsPatch() >= 0) {
+                evaluateBoundaries();
+                if (patches_[p->readsPatch()]->valueSetOnUpdate()) updatedFirst.push_back(p->readsPatch());
+            }
             p->update(args);
             p->clearUpdated();
         }
@@ -71,7 +77,18 @@ VolField<T>::VolField(const FvContext& ctx, std::string name, const std::vector<
             pf.valueLoadedFromFile();
             continue;
         }
+        if constexpr (std::is_same_v<T, Vec3>) {
+            if (v.empty() && pf.size() > 0 && io::foundationDialect() && io::foundationVersion() >= 14 &&
+                pf.type() == "pressureInletOutletVelocity") {
+                // OpenFOAM 14 evaluates it from the cells when the file has no
+                // value (13 requires one).
+                auto& pio = static_cast<PressureInletOutletVelocityPatchField&>(*patches_[i]);
+                pio.evaluateWithoutValue(internal_.data(), boundary_.data());
+                continue;
+            }
+        }
         if (!pf.initialValueFromFile() || v.empty() || pf.size() == 0) continue;
+        if (std::find(updatedFirst.begin(), updatedFirst.end(), i) != updatedFirst.end()) continue;
         if (v.size() != 1 && static_cast<label>(v.size()) != pf.size()) continue;
         Array<T> tmp;
         if (v.size() == 1)

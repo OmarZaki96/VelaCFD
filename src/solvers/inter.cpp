@@ -15,6 +15,7 @@
 #include <ostream>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 
 #include "../functionObjects/point_interpolation.hpp"
 #include "overset_common.hpp"
@@ -42,6 +43,18 @@
 namespace vela::solvers {
 
 namespace {
+// Per thread (ensemble runs): the run's first solver has made no old rho
+// yet, so a solver rebuilt before it does inherits the lazy rule.
+bool& lazyRho0Pending() {
+    thread_local bool pending = false;
+    return pending;
+}
+// Control: VELA_REFINER_RHO0=mapped gives a solver rebuilt on the first
+// step the mapped rho as its old level instead.
+bool rebuiltRho0Mapped() {
+    const char* v = std::getenv("VELA_REFINER_RHO0");
+    return v && std::string(v) == "mapped";
+}
 
 #ifdef VELA_SINGLE_PRECISION
 constexpr scalar kSmall = 1e-6f;  // OpenFOAM SMALL (float)
@@ -147,7 +160,15 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
     checkSupport();
     setupAcmiScaling();
     readProperties();
-    lazyRho0_ = foundationVoF_ && !io::caseOverlay();
+    // A solver rebuilt after a topology change on the run's first step
+    // (OpenFOAM 13's refiner changes the mesh before that step's equations)
+    // still has no old rho: OpenFOAM maps none, so it is made lazily too.
+    if (foundationVoF_ && !io::caseOverlay()) {
+        lazyRho0_ = true;
+        lazyRho0Pending() = !rebuiltRho0Mapped();
+    } else if (foundationVoF_ && lazyRho0Pending()) {
+        lazyRho0_ = lazyRho0AtFirstUEqn_ = true;
+    }
     if (foundationVoF_) {
         // OpenFOAM 13 VoFCavitation: a divergent flow (alpha, p_rgh and
         // momentum sources).
@@ -190,7 +211,7 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
             // The stencil exists before turbulence->validate() (which
             // interpolates nut in the interpolated cells).
             overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
-            turbulence_->validate();
+            detail::validateOnUnbuiltStencil(*ctx_, overset_, [&] { turbulence_->validate(); });
         }
     } else if (foundationVoF_ && turbulenceProps_->simulationType == "twoPhaseTransport") {
         // A model per phase; the mixture model is a placeholder (laminar).
@@ -203,8 +224,14 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
         // first step's momentum sees nut as read.
         createTurbulence(nullptr, !rhoVariable_);
     }
-    // v2412's overInterDyMFoam has no initial flux correction.
-    setupCorrectPhiAndMotion(!(overset_ && io::v2412Dialect()));
+    // overInterDyMFoam's initial flux correction: always up to v2012; from
+    // v2106 only with PIMPLE correctPhi (default yes); none from v2212.
+    bool initialCorrectPhi = !(overset_ && io::esiSince(2212));
+    if (overset_ && initialCorrectPhi && io::esiSince(2106)) {
+        const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
+        initialCorrectPhi = !pd || pd->getOrDefault<bool>("correctPhi", true);
+    }
+    setupCorrectPhiAndMotion(initialCorrectPhi);
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();
@@ -300,7 +327,13 @@ void InterSolver::setupCorrectPhiAndMotion(bool initialCorrectPhi) {
         // createUfIfPresent.H after initCorrectPhi.H; with correctPhi the
         // stored rAU (1 until the first pressure corrector).
         setupMeshMotion();
-        restartMovingWalls();
+        // The walls are evaluated only by a start-up CorrectPhi
+        // (interFoam's initCorrectPhi.H). v2412 overInterDyMFoam,
+        // interPhaseChangeDyMFoam and overInterPhaseChangeDyMFoam have none:
+        // a restart keeps the wall velocities read, which the first step's
+        // body forces see (control: VELA_RESTART_WALLS_ALWAYS=1). v1912
+        // keeps the start-up evaluation.
+        if (initialCorrectPhi || !io::v2412Dialect() || std::getenv("VELA_RESTART_WALLS_ALWAYS")) restartMovingWalls();
         if (lts_) io::refuse("dynamicMesh", "local time stepping on a moving mesh is not supported yet");
         for (const char* term : {"ddt(alpha)", "ddt(rho,U)", "ddt(U)"}) {
             const fv::DdtScheme::Kind k = schemes_.ddt(term).kind;
@@ -1265,7 +1298,8 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
         // a temporary with calculated patches, whose limiter gradient takes
         // the scheme named after the expression (so the default, not
         // grad(alpha1)).
-        const bool v1912Blend = !io::v2412Dialect() && !io::foundationDialect() && !foundationCompression_ &&
+        // From v2112 the flux takes phi and alpha1 (VoF/alphaEqn.H).
+        const bool v1912Blend = !io::esiSince(2112) && !io::foundationDialect() && !foundationCompression_ &&
                                 (typeid(*this) == typeid(InterSolver) || typeid(*this) == typeid(OverInterSolver) ||
                                  dynamic_cast<const CompressibleInterSolver*>(this) != nullptr ||
                                  dynamic_cast<const MPPICInterSolver*>(this) != nullptr);
@@ -1340,8 +1374,8 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
             // ...) takes this flux with phi and alpha1 also under
             // CrankNicolson (v1912: phiCN and the blended alpha); only
             // MPPICInterFoam keeps the blend.
-            const bool cnBlend = !(io::v2412Dialect() && !io::foundationDialect() &&
-                                   dynamic_cast<const MPPICInterSolver*>(this) == nullptr);
+            // (from v2112's VoF/alphaEqn.H)
+            const bool cnBlend = !(io::esiSince(2112) && dynamic_cast<const MPPICInterSolver*>(this) == nullptr);
             const fv::surfaceScalarField& phiU = cnBlend ? phiCN : phi;
             fv::GradScheme gradBlend = gradA1;
             if (v1912Blend) {
@@ -1367,9 +1401,10 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                     o[f] = v.active(f) != 0 ? ph[f] * af[f] + (ar ? m2[f] * ar[f] : scalar(0)) : scalar(0);
                 });
         }
-        // OpenFOAM v2412 keeps this flux in interFoam's alphaPhiUn (the
-        // phase form of scalarTransport convects with it).
-        if (typeid(*this) == typeid(InterSolver) && !io::foundationDialect() && io::v2412Dialect()) {
+        // OpenFOAM keeps this flux in interFoam's alphaPhiUn from v2112 (the
+        // phase form of scalarTransport convects with it; up to v2106 the
+        // registered alphaPhiUn stays zero).
+        if (typeid(*this) == typeid(InterSolver) && io::esiSince(2112)) {
             if (!alphaPhiUnV2412_) alphaPhiUnV2412_ = std::make_unique<fv::surfaceScalarField>(ctx, "alphaPhiUn");
             alphaPhiUnV2412_->values() = alphaPhiUn.values().clone();
         }
@@ -1754,11 +1789,12 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
     // rho is the rho of the first momentum equation (ddt(rho) = 0 there),
     // kept by the later outer correctors of that step. Its own old level,
     // made the same way, is the same field (ddt0(rho,U) on a restart).
-    if (lazyRho0_ && time_->timeIndex() == startTimeIndex_ + 1) {
+    if (lazyRho0_ && (lazyRho0AtFirstUEqn_ || time_->timeIndex() == startTimeIndex_ + 1)) {
         rho0_ = rho_->internal().clone();
         rho00_ = rho0_.clone();
-        lazyRho0_ = false;
+        lazyRho0_ = lazyRho0AtFirstUEqn_ = false;
     }
+    lazyRho0Pending() = lazyRho0_ && time_->timeIndex() <= startTimeIndex_ + 1;
     // VoFCavitation's momentum source fvm::Sp(fvc::ddt(rho) + fvc::div(rhoPhi), U).
     if (vofCavitation_.model >= 0) vofCavitationContinuity();
     refreshMovingWallsCN(false);  // the fvMatrix constructor updates U's coefficients
@@ -1827,7 +1863,7 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
                 // OpenFOAM 13 and v2412: once per step (the assignment, or
                 // v2412's evaluate(), updates ddt0's time index); v1912: at
                 // every assembly.
-                if (io::foundationDialect() || io::v2412Dialect()) rhoUCnIndex_ = ti;
+                if (io::foundationDialect() || io::esiSince(2012)) rhoUCnIndex_ = ti;
                 const scalar c = (ti > rhoUCnStart_ + 1 ? 1 + psi : scalar(1)) / dt0, k = psi;
                 Vec3* d = ddt0RhoU_.data();
                 const scalar* r0 = rho0_.data();
@@ -1931,7 +1967,7 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
 // ============================================================== pressure
 
 void InterSolver::correctPhiInitial(bool logContinuity) {
-    // CorrectPhi(U, phi, p_rgh, rAUf = 1, divU = 0): pcorr is fixed (zero)
+    // CorrectPhi(U, phi, p_rgh, rAUf, divU = 0): pcorr is fixed (zero)
     // where p_rgh fixes the value and zero-gradient elsewhere.
     const fv::FvContext& ctx = *ctx_;
     fv::volScalarField pcorr(ctx, "pcorr", scalar(0), "zeroGradient");
@@ -1953,10 +1989,25 @@ void InterSolver::correctPhiInitial(bool logContinuity) {
     const fv::LaplacianScheme lapS =
         schemes_.laplacian(io::foundationDialect() ? "laplacian(rAU,pcorr)" : "laplacian(rAUf,pcorr)");
     const fv::GradScheme gradS = schemes_.grad("grad(pcorr)");
+    // OpenFOAM v2412 (initCorrectPhi.H) and 13/14 (incompressibleVoF's
+    // constructor): with correctPhi (or a topology changer, 13/14) the
+    // correction uses rAU read if present (a restart writes it), else 1.
+    std::optional<fv::surfaceScalarField> rAUf;
+    {
+        const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
+        const bool cp = pd ? pd->getOrDefault<bool>("correctPhi", meshDynamic()) : meshDynamic();
+        const char* off = std::getenv("VELA_RESTART_RAU_INITIAL");
+        if ((io::foundationDialect() || io::v2412Dialect()) && (cp || foundationTopoChanging()) &&
+            case_.hasField("rAU", startTimeName_) && !(off && std::string(off) == "0")) {
+            const fv::volScalarField rAU = makeVolField<scalar>(ctx, case_.readField("rAU", startTimeName_));
+            rAUf.emplace(fv::fvc::interpolate(rAU));
+        }
+    }
     for (label n = 0; n <= nNonOrth; ++n) {
         const bool final = n == nNonOrth;
         const auto divPhi = fv::fvc::div(*phi_);
-        fv::fvScalarMatrix eqn = fv::fvm::laplacian(scalar(1), pcorr, lapS, gradS) == divPhi.internal();
+        fv::fvScalarMatrix eqn = (rAUf ? fv::fvm::laplacian(*rAUf, pcorr, lapS, gradS)
+                                       : fv::fvm::laplacian(scalar(1), pcorr, lapS, gradS)) == divPhi.internal();
         if (pcorr.needReference()) eqn.setReference(0, 0);
         // OpenFOAM 13 and 14 solve the initial correction with the pcorr
         // settings alone, even when pcorrFinal exists: CorrectPhi steps its
@@ -2203,7 +2254,8 @@ void InterSolver::step() {
     alphaOld_ = alpha1_->internal().clone();
     if (nAlphaSubCycles_ > 1) alphaStepOld_ = alpha1_->internal().clone();
     alphaOldB_ = alpha1_->boundary().clone();
-    if (nAlphaSubCycles_ > 1 && !io::foundationDialect() && io::esiVersion() >= 2412) writeAlpha0_ = true;
+    // From v2012 (subCycleField keeps the old-old level): checked with v2006/v2012.
+    if (nAlphaSubCycles_ > 1 && io::esiSince(2012)) writeAlpha0_ = true;
     {
         // Crank-Nicolson ddt(alpha) off-centres from the second step (or
         // from the first one on a restart with the alpha flux).
@@ -2249,7 +2301,9 @@ void InterSolver::step() {
         // With refinement the first line comes before the mesh update (run).
         if (outer > 1 || !refinement_) log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
+        bool correctedPhi = false;
         if (meshMoving() && (outer == 1 || moveMeshOuter)) {
+            correctedPhi = correctPhi;
             // mesh.update(); gh and ghf on the moved mesh; with correctPhi
             // the corrected flux of Uf made relative, then the mixture.
             // OpenFOAM 13 VoFSolver::moveMesh: a divergent flow (VoFCavitation)
@@ -2284,12 +2338,16 @@ void InterSolver::step() {
             if (correctPhi) {
                 correctPhiTopoChange();
                 correctMixture();
+                correctedPhi = true;
             }
             profileMark("mesh motion");
         }
+        // OpenFOAM 13/14: the predictors after a flux correction take their
+        // non-Final settings (foundationPredictorsFinal).
+        const bool finalPredict = final && foundationPredictorsFinal(correctedPhi);
         storePrevIter();
         correctVoFSources();
-        solveAlpha(final);
+        solveAlpha(finalPredict);
         if (!phaseTransport13_.empty()) phaseTransport13Fluxes();
         if (io::foundationDialect() && typeid(*this) == typeid(InterSolver)) {
             // OpenFOAM Foundation's twoPhaseSolver::prePredictor: the
@@ -2307,8 +2365,8 @@ void InterSolver::step() {
             correctMixture();
         }
         if (frozenFlow) continue;
-        auto UEqn = assembleUEqn(final);
-        if (momentumPredictor) solveMomentumPRgh(*UEqn, final);
+        auto UEqn = assembleUEqn(finalPredict);
+        if (momentumPredictor) solveMomentumPRgh(*UEqn, finalPredict);
         o.finalOuter = final;
         for (label corr = 1; corr <= nCorr; ++corr) {
             o.finalCorrector = corr == nCorr;
@@ -2442,8 +2500,9 @@ int InterSolver::run() {
 void InterSolver::readTurbulenceDensity() {
     const std::string& app = case_.control().application;
     // overInterDyMFoam builds incompressible::turbulenceModel (never reads
-    // density); interFoam and interIsoFoam the interPhase transport model.
-    if (!io::v2412Dialect() || (app != "interFoam" && app != "interIsoFoam") ||
+    // density); interFoam and interIsoFoam the interPhase transport model
+    // (from v2012).
+    if (!io::esiSince(2012) || (app != "interFoam" && app != "interIsoFoam") ||
         (typeid(*this) != typeid(InterSolver) && typeid(*this) != typeid(InterIsoSolver)))
         return;
     const std::string d = turbulenceProps_->dict.getOrDefault<std::string>("density", "uniform");

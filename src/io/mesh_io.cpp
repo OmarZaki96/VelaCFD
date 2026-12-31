@@ -133,6 +133,15 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
     d.readIfPresent("lowWeightCorrection", c.lowWeightCorrection);
     d.readIfPresent("fraction", c.fraction);
     d.readIfPresent("requireMatch", c.AMIRequireMatch);
+    // v2606 AMI weight cache: Vela computes the AMI at every step instead.
+    // v2606 rc2's restored steps are not conservative across the interface
+    // (mixerVesselAMI2D: net owner-side flux 2e-6 per step, fields 5e-2 off
+    // the uncached run after one revolution), so they are not reproduced.
+    if (label n = 0; d.readIfPresent("cacheSize", n) && n > 0)
+        notices().approximated(d, "cacheSize",
+                               "AMI weight cache not used: Vela computes the AMI at every step, which matches "
+                               "OpenFOAM v2606 with cacheSize 0. v2606's cached steps differ after the rotor "
+                               "passes an angle already stored");
     d.readIfPresent("nonOverlapPatch", c.nonOverlapPatch);
     c.hasScale = d.found("scale");
     if (c.hasScale) c.scaleOwner = std::make_shared<Dictionary>(d);
@@ -821,7 +830,11 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
         }
         d.set(e->keyword(), std::move(toks));
     };
-    if (info) {
+    if (info && info->groupsCleared) {
+        // (no physicalType; polyPatch's constructor puts a constraint
+        // type in its own group)
+        if (isConstraintPatchType(type)) d.setText("inGroups", "List<word> 1(" + type + ")");
+    } else if (info) {
         if (const Entry* e = info->dict.findEntry("physicalType")) copy(e);
         const Entry* g = info->dict.findEntry("inGroups");
         // polyPatch (constraint types) and wallPolyPatch add their
@@ -841,8 +854,8 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
             "wall",      "empty",          "symmetry",  "symmetryPlane", "wedge",
             "cyclic",    "cyclicSlip",     "cyclicAMI", "cyclicACMI",    "nonuniformTransformCyclic",
             "processor", "processorCyclic"};
-        // (v2412 mappedPatch adds its own group, mappedWall "wall" then
-        // "mappedPatch", when read.)
+        // (mappedPatch adds its own group, mappedWall "wall" then
+        // "mappedPatch", when read: v1912 and v2412 alike.)
         std::vector<std::string> add;
         // (OpenFOAM 14's constraint patches are in no group when a utility
         // makes them, as decomposePar does processor patches and
@@ -852,8 +865,10 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
                             (info->constructed ||
                              ((type == "processor" || type == "processorCyclic") && !info->dict.found("nFaces")));
         if (ownGroup.count(type) && !proc14) add.push_back(type);
-        const bool esi24 = !foundationDialect() && esiVersion() >= 2412;
-        const bool readGroups = esi24 && !(info && info->constructed);
+        // (Every ESI release from v2006 writes them sized, as v2412 does;
+        // v1912 keeps the read form.)
+        const bool esi24 = !foundationDialect() && esiSince(2006);
+        const bool readGroups = !foundationDialect() && !(info && info->constructed);
         if (readGroups && type == "mappedWall") add = {"wall", "mappedPatch"};
         if (readGroups && type == "mappedPatch") add = {"mappedPatch"};
         bool missing = false;
@@ -1172,7 +1187,7 @@ void appendZoneList(std::string& s, const char* type, const std::vector<T>& v, c
         if (foundation)
             s += std::string("List<") + type + "> " +
                  (!opts.binary                                     ? "0()"
-                  : (!foundationDialect() && esiVersion() >= 2412) ? "0"
+                  : (!foundationDialect() && esiSince(2006)) ? "0"
                                                                    : "\n0\n");
         else
             s += opts.binary ? "0" : "0()";
@@ -1236,11 +1251,12 @@ void writeZones(const std::vector<Zone>& zones, const std::string& path, const c
         k.resize(std::max<std::size_t>(k.size() + 1, 16), ' ');
         return k;
     };
-    // OpenFOAM v2412 (ZoneMesh): the zone names as header meta data, each
-    // zone right after the bracket, entries in keyword columns, empty lists
-    // typed.
-    const bool esi2412 = !foundation && esiVersion() >= 2412;
-    if (esi2412 && !zones.empty()) {
+    // ESI ZoneMesh: the zone names as header meta data from v2106; from
+    // v2112 (zone writeDict with beginBlock/writeEntry) each zone right
+    // after the bracket, entries in keyword columns, empty lists typed.
+    const bool esiMeta = !foundation && esiSince(2106);
+    const bool esi2412 = !foundation && esiSince(2112);
+    if (esiMeta && !zones.empty()) {
         // (v2606 drops the list size and starts the first zone on its own line.)
         const bool esi2606 = esiVersion() >= 2606;
         std::string meta = "    meta\n    {\n        names           " +
@@ -1276,13 +1292,15 @@ void writeZones(const std::vector<Zone>& zones, const std::string& path, const c
             s += z.name + "\n{\n";
             if (!foundation) s += "    type " + z.type + ";\n";
             s += key(labelsKey);
-            appendZoneList(s, "label", z.labels, opts, putLabel, foundation);
+            // (Empty lists typed, List<label> 0(), from v2006 as in later
+            // ESI releases; v1912 writes 0().)
+            appendZoneList(s, "label", z.labels, opts, putLabel, foundation || esiSince(2006));
             s += ";\n";
             if (z.type == "faceZone" && (!foundation || z.oriented)) {
                 std::vector<bool> flip = z.flipMap;
                 flip.resize(z.labels.size(), false);
                 s += key("flipMap");
-                appendZoneList(s, "bool", flip, opts, putBool, foundation);
+                appendZoneList(s, "bool", flip, opts, putBool, foundation || esiSince(2006));
                 s += ";\n";
             }
             s += "}\n";

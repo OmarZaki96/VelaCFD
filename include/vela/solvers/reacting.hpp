@@ -30,11 +30,12 @@ public:
     // buoyant: the p_rgh form with reactingFoam's chemistry and transport
     // (reactingParcelFoam, ReactingParcelSolver).
     // simple: simpleReactingParcelFoam's steady SIMPLE carrier (no p_rgh).
-    // transonicOk: the solver supports the legacy transonic pressure
-    // equation (coalChemistryFoam).
+    // parcels: a solver with a cloud (ReactingParcelSolver): PIMPLE
+    // consistent is refused, and transonic unless transonicOk (its form of
+    // the pressure equation is supported, e.g. coalChemistryFoam).
     ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo = false, bool fire = false,
                    bool buoyant = false, bool simple = false, bool transonicOk = false, bool movingMesh = false,
-                   bool engineMesh = false);
+                   bool engineMesh = false, bool parcels = false);
     int run() override;
     void step();
 
@@ -45,6 +46,7 @@ protected:
     fv::volScalarField& Qdot() { return *Qdot_; }
     label inertIndex() const { return inert_; }
 
+private:
 };
 
 // rhoReactingFoam: heRhoThermo, and rhoPimpleFoam's pressure corrector

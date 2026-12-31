@@ -15,6 +15,9 @@
 # 10 steps, writePrecision 8; probes of p and U at three points, one of them
 # outside the mesh, once with the default includeOutOfBounds (true) and once
 # with false.
+# Then the same case run again from its start time (the written times
+# removed, postProcessing kept): OpenFOAM's probes open their files anew and
+# overwrite them; VelaCFD used to write p_0, U_0 beside them instead.
 # Must-fail control: the same case with a v1912 banner must NOT reproduce the
 # v2412 files.
 #
@@ -162,6 +165,12 @@ fail=0
 echo "-- v2412 banner"
 makeCase "$WORK/cavity" v2412
 runCase "$WORK/cavity" -strict || fail=1
+
+echo "-- run again from the start time"
+find "$WORK/cavity" -mindepth 1 -maxdepth 1 -type d -name '0.*' -exec rm -rf {} +
+runCase "$WORK/cavity" -strict || fail=1
+extra=$(find "$WORK/cavity/postProcessing" -type f -name '*_0*' | head -3)
+if [ -n "$extra" ]; then echo "  extra probe files: $extra"; fail=1; else echo "  no extra probe files"; fi
 
 echo "-- must-fail control: v1912 banner"
 makeCase "$WORK/cavity_control" v1912

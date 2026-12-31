@@ -10,6 +10,12 @@ of them give the same `vela` as a build from source (see the
 > pitzDailyLaminar, at about 1M cells and on a small mesh. The Windows zip runs
 > the cavity on Windows (GitHub's `windows-latest` runner) with the same fields as Linux,
 > and every release repeats that check. The images only start `vela -help`.
+>
+> **0.12.1:** the CPU `.deb` gives the same cavity fields as a source build,
+> the Windows zip runs the cavity on Windows with the same fields as Linux,
+> and the CUDA `.deb` installs with the right version and checksum. The
+> 0.12.1 CUDA package has not been run on a GPU yet (no GPU was available
+> when it was released).
 > Please report problems on the
 > [issue tracker](https://github.com/OmarZaki96/VelaCFD/issues).
 
@@ -185,6 +191,80 @@ uninterrupted one)
   with subnormal numbers; PDRFoam restarts with the mesh in an earlier time;
   decomposed backward restarts with `flowRateInletVelocity massFlowRate`
   can hang when some processors have no inlet faces.
+
+**Found after 0.12.1 was released** (fixes held for 0.13)
+
+- More cases from the in-between ESI releases above, measured against those
+  releases: `chtMultiRegionFoam` v2112 to v2212 with solid relaxation or
+  non-orthogonal correctors (heater temperature 39% of its rise off);
+  `externalWallHeatFluxTemperature` with emissivity and `thicknessLayers`,
+  v2006 to v2212 (61% of the rise in v2212); coupled walls with
+  `thicknessLayers`, v2112 to v2212 (28%); `solarLoad` `sunDirTracking`,
+  v2306 to v2406, on runs longer than a day; interFoam-family runs with
+  Crank-Nicolson, v2112 to v2212 (velocity up to 20%);
+  `reactingTwoPhaseEulerFoam`, v2106 to v2212 (7%);
+  `interCondensatingEvaporatingFoam`, v2006 to v2212 (12 to 17%);
+  `twoPhaseEulerFoam` temperature, v2306 to v2406 (3e-4);
+  `icoReactingMultiphaseInterFoam` melting, `coalChemistryFoam` (species up
+  to 29%) and dense `MPPICFoam` columns (gas velocity up to 80 to 100%),
+  v2006 to v2212.
+- `surfaceFieldValue` of a flux (`phi`, `rhoPhi`, `alphaPhi0.<phase>`) on a
+  cyclic or other coupled patch writes 0, in every OpenFOAM version. Volume
+  fields on those patches are right.
+- snappyHexMesh: a distance-mode refinement region can refine one cell more
+  or less from run to run when a cell centre sits on its outer distance.
+- OpenFOAM 13/14 film cases with symmetry-plane sides (such as splashPanel)
+  slowly drift from OpenFOAM's film velocity next to the symmetry planes,
+  by about 1e-7 per step.
+- `icoReactingMultiphaseInterFoam` with v2412 and v2606 cases: interface
+  normals use phase fractions slightly outside 0 to 1, where OpenFOAM limits
+  them (about 1e-8 of the pressure).
+- OpenFOAM 13 and 14 cases with backward time stepping and an adjustable
+  time step: the first steps can be a few percent off in pressure and
+  velocity, because the step before the first one is taken as the adjusted
+  step instead of the controlDict's `deltaT`. Euler and fixed time steps are
+  not affected.
+- OpenFOAM 13 and 14 cases with a `clouds` model in constant/fvModels, in a
+  solver without particle support (such as a multicomponentFluid fire), run
+  without the particles and say nothing (fields up to 70% off in a fire
+  with a water spray).
+- Runs split across processors with `meanVelocityForce` and backward or
+  Crank-Nicolson time stepping are up to 5% off in compressible and reacting
+  cases. Restarting a split Crank-Nicolson run can be much further off in
+  pressure (13% in an OpenFOAM 13 channel, 90% in a v2412 one). Serial runs,
+  and Euler, are right.
+- A cloud in a decomposed run whose cyclicAMI patches are split between
+  processors silently loses the parcels that reach the AMI. Keep the AMI
+  patches on one processor.
+- On OpenFOAM 13 and 14 cases, snappyHexMesh, collapseEdges and
+  `checkMesh -meshQuality` use `minVol` as given, while OpenFOAM scales it by
+  the cube of the mesh's smallest bounding-box span, so snapping and layer
+  moves can give a different mesh.
+- OpenFOAM 13 and 14 cases with an MRF zone and `meanVelocityForce`, split
+  across processors and then restarted, are off (2% in a hydrogen flame, up
+  to 72% of the pressure range in an incompressible channel). Serial runs,
+  and split runs that are not restarted, match.
+- A restarted OpenFOAM 13 or 14 case with `MRFnoSlip` walls and a WALE LES
+  model starts with a slightly wrong eddy viscosity next to those walls
+  (about 3e-5 relative).
+- Decomposed kOmegaSST runs with a `Gauss harmonic` diffusion scheme: k and
+  nut can be up to 0.5% off next to the processor boundaries.
+- OpenFOAM v1912 to v2606 cases that give a time scheme for the
+  compressibility term alone, such as `ddt(thermo:psi,p)`: the entry is
+  ignored and the default time scheme is used. No tutorial does this.
+- OpenFOAM 13 and 14 fires with a semi-implicit single-step reaction and
+  `EhrrCoeff` above 0: the incident radiation can be about 12% off.
+- OpenFOAM 13/14 cases with non-conformal couples split over processors and
+  a RAS model with wall functions (kOmegaSST, kEpsilon) differ from
+  OpenFOAM's own split run next to the couple where a processor boundary
+  cuts it (in a small rotor case, nut up to 3e-4 relative after one step).
+  Serial runs, and laminar, VoF and cavitation split runs, match. Workaround:
+  run such cases serially.
+- Cloud solvers other than `icoUncoupledKinematicParcelFoam` and `DPMFoam`
+  stop when a parcel reaches a cyclic patch. In a decomposed run they leave
+  a parcel's velocity unturned when it crosses a rotational cyclic between
+  processors (a reacting sector case was 1e-2 m off). `DPMFoam` refuses
+  plain cyclic patches.
 
 ## Known issues in 0.12.0
 

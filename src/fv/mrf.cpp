@@ -221,7 +221,13 @@ MRFZoneList::MRFZoneList(const OptionsHost& host, bool read) : host_(host) {
             foundationRotating.assign(pm.patches.size(), false);
             // The region's U, or (multiphaseEuler) each phase's U.<phase>.
             // (Decomposed: this processor's own start time, not the case's.)
-            const fs::path dir = fs::path(host.timeDir(host.startTime));
+            fs::path dir = fs::path(host.timeDir(host.startTime));
+            // A solver rebuilt after a mesh change reads its fields from the
+            // change's overlay, not from a time directory.
+            if (const io::CaseOverlay* ov = io::caseOverlay();
+                ov && !ov->fieldDir.empty() && ov->time.name == host.startTime && !fs::exists(dir / "U") &&
+                fs::exists(fs::path(ov->fieldDir) / "U"))
+                dir = fs::path(ov->fieldDir);
             std::vector<fs::path> ufiles;
             if (fs::exists(dir / "U")) {
                 ufiles.push_back(dir / "U");

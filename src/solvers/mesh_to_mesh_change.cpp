@@ -46,6 +46,7 @@
 #include <sstream>
 #include <type_traits>
 
+#include "../mesh/ncc/patch_intersection.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/io/case.hpp"
@@ -354,6 +355,58 @@ Mapping buildMapping(const PolyMesh& src, const PolyMesh& tgt, const std::string
 PolyMesh readStoredMesh(const std::string& dir);
 
 // A patch is mapped unless empty, wedge or processor (OpenFOAM's meshToMesh).
+// The source face's rows by projected face overlap areas (Vela before
+// 0.13; kept as a control).
+Rows patchRowsByOverlap(const PolyMesh& src, const MeshGeometry& ps, const Patch& sp, const PolyMesh& tgt,
+                        const MeshGeometry& pt, const Patch& tp) {
+    MeshOverlaps po = patchOverlapAreas(src, ps, sp, tgt, pt, tp, true);
+    for (label i = 0; i < sp.size; ++i)
+        for (label k = po.offsets[i]; k < po.offsets[i + 1]; ++k)
+            if (!(dot(ps.faceAreas[sp.start + i], pt.faceAreas[tp.start + po.items[k]]) > 0)) po.amounts[k] = 0;
+    std::vector<double> area(static_cast<std::size_t>(sp.size));
+    for (label i = 0; i < sp.size; ++i) area[static_cast<std::size_t>(i)] = double(mag(ps.faceAreas[sp.start + i]));
+    return targetRows(po, tp.size, area);
+}
+
+// OpenFOAM 13's fvMeshToFvMesh patch mapping: an intersection patchToPatch
+// (reverse, since both patches face out of their meshes) from the source
+// patch, projected along its point normals (PatchTools::pointNormals: the
+// summed unit face normals, normalised), onto the target patch. A target
+// face takes the area-weighted mean of the source faces it couples with
+// (patchToPatch::srcToTgt with tgtWeights; the coverage factor is common to
+// a face's weights and cancels).
+Rows patchRowsByIntersection(const PolyMesh& src, const Patch& sp, const PolyMesh& tgt, const Patch& tp) {
+    const auto patchOf = [](const PolyMesh& m, const Patch& p) {
+        std::vector<std::vector<int>> faces(static_cast<std::size_t>(p.size));
+        for (label i = 0; i < p.size; ++i) {
+            const label f = p.start + i;
+            const label* fp = m.face(f);
+            faces[static_cast<std::size_t>(i)].assign(fp, fp + m.faceSize(f));
+        }
+        std::vector<ncc::D3> pts(m.points.size());
+        for (std::size_t k = 0; k < m.points.size(); ++k)
+            pts[k] = {double(m.points[k].x), double(m.points[k].y), double(m.points[k].z)};
+        return ncc::NccPatch::build(faces, pts);
+    };
+    const ncc::NccPatch s = patchOf(src, sp);
+    const ncc::NccPatch t = patchOf(tgt, tp);
+    std::vector<ncc::D3> normals(s.points.size());
+    for (int f = 0; f < s.size(); ++f)
+        for (int p : s.faces[static_cast<std::size_t>(f)])
+            normals[static_cast<std::size_t>(p)] += s.faceNormals[static_cast<std::size_t>(f)];
+    for (ncc::D3& n : normals) n = n / (ncc::mag(n) + ncc::kVSmall);
+    ncc::PatchIntersection ict(true);
+    ict.update(s, normals, t);
+    Rows rows(static_cast<std::size_t>(tp.size));
+    for (label i = 0; i < tp.size; ++i) {
+        const auto& cs = ict.tgtCouples()[static_cast<std::size_t>(i)];
+        const auto& fs = ict.tgtLocalSrcFaces()[static_cast<std::size_t>(i)];
+        for (std::size_t k = 0; k < cs.size(); ++k)
+            rows[static_cast<std::size_t>(i)].emplace_back(fs[k], ncc::mag(cs[k].area));
+    }
+    return rows;
+}
+
 bool mappedPatch(const Patch& p) { return p.type != "empty" && p.type != "wedge" && p.type != "processor"; }
 
 bool constraintPatch(const std::string& t) {
@@ -619,10 +672,10 @@ void IncompressibleSolver::createMeshToMesh() {
     if (const io::Entry* e = d->findEntry("region"); e && d->get<std::string>("region") != case_.region())
         throw std::runtime_error(d->path() + "/region: " + d->get<std::string>("region") + " is not this region (" +
                                  (case_.region().empty() ? std::string("none") : case_.region()) + ")");
-    io::notices().approximated(*d, "type",
-                               "boundary values are mapped by face overlap area; OpenFOAM 13 intersects the "
-                               "patches along point normals, which also couples a little of the faces round "
-                               "patch corners (about 1e-3 of the flow after a swap that moves a corner)");
+    if (std::getenv("VELA_MESH_TO_MESH_PATCH_OVERLAP"))
+        io::notices().approximated(*d, "type",
+                                   "boundary values are mapped by face overlap area (VELA_MESH_TO_MESH_PATCH_OVERLAP); "
+                                   "OpenFOAM 13 intersects the patches along point normals");
     auto c = std::make_shared<MeshToMeshChanger>();
     c->times = d->get<std::vector<double>>("times");
     if (c->times.empty()) throw std::runtime_error(d->path() + "/times: no times");
@@ -809,16 +862,8 @@ Mapping buildMapping(const PolyMesh& src, const PolyMesh& tgt, const std::string
         m.srcPatchOfTgt[static_cast<std::size_t>(r)] = static_cast<label>(q);
         const Patch& tp = tgt.patches[static_cast<std::size_t>(r)];
         if (sp.size == 0 || tp.size == 0) continue;
-        MeshOverlaps po = patchOverlapAreas(src, ps, sp, tgt, pt, tp, true);
-        // The overlaps are areas projected onto the source face's plane: a
-        // target face across an edge of the patch (a corner) can project
-        // onto it. Faces facing apart do not overlap.
-        for (label i = 0; i < sp.size; ++i)
-            for (label k = po.offsets[i]; k < po.offsets[i + 1]; ++k)
-                if (!(dot(ps.faceAreas[sp.start + i], pt.faceAreas[tp.start + po.items[k]]) > 0)) po.amounts[k] = 0;
-        std::vector<double> area(static_cast<std::size_t>(sp.size));
-        for (label i = 0; i < sp.size; ++i) area[static_cast<std::size_t>(i)] = double(mag(ps.faceAreas[sp.start + i]));
-        Rows rows = targetRows(po, tp.size, area);
+        Rows rows = std::getenv("VELA_MESH_TO_MESH_PATCH_OVERLAP") ? patchRowsByOverlap(src, ps, sp, tgt, pt, tp)
+                                                                   : patchRowsByIntersection(src, sp, tgt, tp);
         std::vector<Vec3> fc(static_cast<std::size_t>(tp.size));
         std::vector<std::vector<label>> nb(static_cast<std::size_t>(tp.size));
         for (label i = 0; i < tp.size; ++i) fc[static_cast<std::size_t>(i)] = pt.faceCentres[tp.start + i];

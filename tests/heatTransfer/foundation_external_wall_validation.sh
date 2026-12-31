@@ -16,6 +16,9 @@
 #     from OpenFOAM's written fields, against OpenFOAM's own restart.
 #     OpenFOAM 13/14 write q (and OpenFOAM 13's h) as Function1
 #     dictionaries {type uniform; value ...;}; VelaCFD 0.11 stopped on them;
+#   of13Radiative / of14Radiative: h, Ta, emissivity 0.8 and relaxation 0.7
+#     (OpenFOAM 14 with layered h: the radiation is added after the
+#     layers); VelaCFD 0.11 refused emissivity and relaxation here;
 #   of14Layers: OpenFOAM 14's h {type externalWallLayersHeatTransferCoefficient;
 #     h; thicknessLayers; kappaLayers}, plus bare layers that OpenFOAM 14
 #     ignores.
@@ -44,7 +47,7 @@ DATA="$HERE/data/foundationExternalWall"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_EXTWALL_TOL:-1e-9}
 END=5e-05
-CASES=${VELA_EXTWALL_CASES:-"of13Flux of13Coefficient of14Layers of13Mixed of14Mixed of13MixedRestart of14MixedRestart"}
+CASES=${VELA_EXTWALL_CASES:-"of13Flux of13Coefficient of14Layers of13Mixed of14Mixed of13MixedRestart of14MixedRestart of13Radiative of14Radiative"}
 MID=3e-05
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
@@ -87,6 +90,9 @@ setUp() {  # dir case control(0|1)
             setWalls "$c/0/T" 'type externalWallHeatFluxTemperature; mode coefficient; h uniform 50; Ta constant 400; thicknessLayers (0.01); kappaLayers (2); value uniform 300;' ;;
         of13Mixed) setWalls "$c/0/T" 'type externalTemperature; h uniform 50; Ta constant 400; q uniform 5e4; value uniform 300;' ;;
         of14Mixed) setWalls "$c/0/T" 'type externalTemperature; h uniform 50; Ta constant 400; Q 20; value uniform 300;' ;;
+        of13Radiative) setWalls "$c/0/T" 'type externalTemperature; h uniform 50; Ta constant 400; emissivity 0.8; relaxation 0.7; value uniform 300;' ;;
+        of14Radiative)
+            setWalls "$c/0/T" 'type externalTemperature; h { type externalWallLayersHeatTransferCoefficient; h 50; thicknessLayers (0.01); kappaLayers (2); } Ta constant 400; emissivity 0.8; relaxation 0.7; value uniform 300;' ;;
         of14Layers)
             setWalls "$c/0/T" 'type externalTemperature; h { type externalWallLayersHeatTransferCoefficient; h 50; thicknessLayers (0.01); kappaLayers (2); } Ta constant 400; thicknessLayers (0.05); kappaLayers (0.1); value uniform 300;' ;;
     esac

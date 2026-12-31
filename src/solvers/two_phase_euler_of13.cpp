@@ -338,7 +338,7 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
         const auto& pts = ctx_->patches();
         for (std::size_t i = 0; i < cp.patchGhostStart.size(); ++i)
             if (cp.patchGhostStart[i] >= 0 && (cp.patchNeighbProc.empty() || cp.patchNeighbProc[i] < 0) &&
-                !(i < pts.size() && pts[i].type == "nonConformalCyclic"))
+                !(i < pts.size() && (pts[i].type == "nonConformalCyclic" || pts[i].type == "nonConformalProcessorCyclic")))
                 return no("coupled patches");
     }
     // fvModels: phase mass sources (continuity, momentum and energy) and
@@ -1864,14 +1864,17 @@ void TwoPhaseEulerSolver::of13Energy(bool finalIter) {
                 const scalar* k = ph.K->internal().data();
                 const scalar* k0 = ph.K0.data();
                 const scalar* dk = divK.internal().data();
+                // (a moving mesh: the old parts in the old volumes V0; control
+                // VELA_EULER_ENERGY_STATIC_FORMS=1 takes V and the relative flux)
+                const bool staticForms = std::getenv("VELA_EULER_ENERGY_STATIC_FORMS") != nullptr;
+                const scalar* vOld = staticForms ? v.m.V : v.m.V0;
                 parallel_for(
                     nc, VELA_LAMBDA(label c) {
-                        const scalar V = v.m.V[c];
+                        const scalar V = v.m.V[c], V0 = vOld[c];
                         D[c] = rDt[c] * a[c] * r[c] * V + D[c];
-                        S[c] = rDt[c] * a0[c] * r0[c] * h0[c] * V + S[c];
+                        S[c] = rDt[c] * a0[c] * r0[c] * h0[c] * V0 + S[c];
                         D[c] -= V * ce[c];
-                        const scalar ddtK = rDt[c] * (a[c] * r[c] * k[c] - a0[c] * r0[c] * k0[c]);
-                        S[c] -= V * ddtK;
+                        S[c] -= rDt[c] * (a[c] * r[c] * k[c] * V - a0[c] * r0[c] * k0[c] * V0);
                         S[c] -= V * dk[c];
                         S[c] += V * (ce[c] * k[c]);
                     });
@@ -1961,11 +1964,24 @@ void TwoPhaseEulerSolver::of13Energy(bool finalIter) {
                 const SW o = wr(pr);
                 cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = pp(k, b) / rr(k, b); });
                 const fv::DivScheme pds = schemes_.div("div(" + ph.alphaRhoPhi->name() + ",(p|rho." + ph.name + "))");
-                const auto d =
-                    fv::fvc::div(*ph.alphaRhoPhi, pr, pds, of13DivGrad(schemes_, pds, "(p|rho." + ph.name + ")"));
+                // fvc::absolute(alphaRhoPhi, alpha, rho, U): + interpolate(alpha)
+                // interpolate(rho) meshPhi on a moving mesh.
+                fv::surfaceScalarField arp(ctx, ph.alphaRhoPhi->name(), scalar(0));
+                arp.values() = ph.alphaRhoPhi->values().clone();
+                if (meshMoving() && std::getenv("VELA_EULER_ENERGY_STATIC_FORMS") == nullptr) {
+                    const auto af = fv::fvc::interpolate(*ph.alpha);
+                    const auto rf = fv::fvc::interpolate(*th.rhoField());
+                    scalar* o = arp.values().data();
+                    const scalar* aa = af.values().data();
+                    const scalar* rr2 = rf.values().data();
+                    const scalar* mp = meshPhi_.data();
+                    parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { o[f] += aa[f] * rr2[f] * mp[f]; });
+                }
+                const auto d = fv::fvc::div(arp, pr, pds, of13DivGrad(schemes_, pds, "(p|rho." + ph.name + ")"));
                 dpw = d.internal().clone();
             }
             const scalar* dp = dpw.empty() ? nullptr : dpw.data();
+            const scalar* vOld0 = std::getenv("VELA_EULER_ENERGY_STATIC_FORMS") != nullptr ? v.m.V : v.m.V0;
             const scalar* dpdt = enthalpy && th.dpdt() ? dpdt_.data() : nullptr;
             // + alpha Qdot of a reacting phase (the combustion model's).
             const scalar* qd = ph.chemistry ? ph.Qdot.data() : nullptr;
@@ -1978,7 +1994,7 @@ void TwoPhaseEulerSolver::of13Energy(bool finalIter) {
                         S[c] += V * (a[c] * r[c] * dot(u[c], g));
                     scalar pw = 0;
                     if (dp)
-                        pw = dp[c] + (rDt[c] * (a[c] - a0[c]) - ce[c] / r[c]) * p[c];
+                        pw = dp[c] + (rDt[c] * (a[c] - a0[c] * vOld0[c] / v.m.V[c]) - ce[c] / r[c]) * p[c];
                     else if (dpdt)
                         pw = -(a[c] * dpdt[c]);
                     else
@@ -2591,15 +2607,20 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
             scalar* o = ddtC[I(i)].data();
             scalar* op = plain[I(i)].data();
             // With MRF zones (Uf valid): Sf . Uf0 for phi0 (fvcDdtUfCorr);
-            // on a moving mesh with the moved faces' Sf.
+            // on a moving mesh with the moved faces' Sf, and on a refined
+            // mesh (mesh.dynamic(): the phase's Uf exists) with the old
+            // face velocity the refiner re-interpolated on the faces it
+            // touched. (Control: VELA_EULER_REFINER_DDTCORR_PHI0=1.)
+            static const bool phi0Control = std::getenv("VELA_EULER_REFINER_DDTCORR_PHI0") != nullptr;
+            const bool ufForm = meshMoving() || (refinement_ && ph.of13Uf0.size() == nf && !phi0Control);
             Array<scalar> sfUf0;
-            if (meshMoving()) {
+            if (ufForm) {
                 sfUf0 = Array<scalar>(nf);
                 scalar* o2 = sfUf0.data();
                 const Vec3* u0f = ph.of13Uf0.data();
                 parallel_for(nf, VELA_LAMBDA(label f) { o2[f] = dot(v.m.Sf[f], u0f[f]); });
             }
-            const scalar* p0 = meshMoving() ? sfUf0.data() : mrf_->empty() ? ph.phi0.data() : ph.of13PhiUf0.data();
+            const scalar* p0 = ufForm ? sfUf0.data() : mrf_->empty() ? ph.phi0.data() : ph.of13PhiUf0.data();
             const scalar* fu = flU0.values().data();
             const scalar* wf = ar0f.values().data();
             const scalar* fa = flAr.values().data();

@@ -30,6 +30,7 @@
 #include "vela/mesh/fv_mesh.hpp"
 #include "vela/mesh/ncc_remap.hpp"
 #include "vela/models/momentum_transport.hpp"
+#include "vela/parallel/processor_patches.hpp"
 
 namespace vela::parallel {
 struct DecomposedNcc;
@@ -217,6 +218,8 @@ struct ResumeState {
         bool evaluatedOnce = false, restarted = false;
     };
     std::map<std::string, CnCounters> cnFields;
+    // fvOption state (meanVelocityForce gradient), by option name.
+    std::map<std::string, std::vector<double>> optionStates;
     bool cnCorrCarried = false;
     long long cnCorrIndex = -1, cnCorrSteps = 0, cnCorrFirstAdvance = -1, cnCorrEvaluated = -1;
     bool cnCorrRestarted = false;
@@ -530,6 +533,9 @@ public:
     void readRestartOldTimes();
     // For solvers that keep old levels outside the registered fields.
     virtual void readExtraRestartOldTimes() {}
+    // Whether a restart's <name>_0 is the old level of the registered field
+    // `name` (a field OpenFOAM creates without reading has none).
+    virtual bool readsRestartOldTime(const std::string& /*name*/) const { return true; }
     // True if a ddt term of `field` uses the backward or the Crank-Nicolson
     // scheme (OpenFOAM then keeps two old levels and writes <field>_0).
     bool ddtBackward(const std::string& field) const;
@@ -763,6 +769,13 @@ public:
     // CorrectPhi after a topology change: phi from the mapped Uf, made
     // divergence free.
     void correctPhiTopoChange();
+    // OpenFOAM 13/14: CorrectPhi steps the PIMPLE control's non-orthogonal
+    // loop with finalIter false, which leaves the solution control non-final
+    // until the pressure correctors start, so the predictors after a flux
+    // correction take their non-Final solver settings and relaxation factors
+    // (v1912/v2412 restore it). False when the flux was corrected in a
+    // Foundation case. Control: VELA_CORRECTPHI_FINAL_PREDICTORS=1.
+    static bool foundationPredictorsFinal(bool correctedPhi);
 
     // ---- layer addition/removal (dynamicMotionSolverTopoFvMesh) ----
     // Reads constant/polyMesh/meshModifiers (a rebuilt solver continues the
@@ -813,6 +826,8 @@ public:
     // Crank-Nicolson counters carried across a solver rebuild.
     void carryCrankNicolson(ResumeState& st) const;
     void adoptCrankNicolson(const ResumeState& st);
+    void carryOptionStates(ResumeState& st) const;
+    void adoptOptionStates(const ResumeState& st);
     virtual void restoreOldTimeLevels(const std::vector<std::string>& /*names*/) {}
     // The fields written at write times.
     std::vector<io::FieldData> collectFieldData(bool snapshot) const;
@@ -855,6 +870,9 @@ protected:
         bool readP = true;
         // phi is written with U (boundaryFoam's phi is never written).
         bool writePhi = true;
+        // The flux's length dimension: 3 (a volume flux), or 4 for
+        // shallowWaterFoam's flux of hU.
+        int phiLength = 3;
         // Moving meshes: write Uf (solvers without a mesh-face velocity do not).
         bool writeUf = true;
         // The file name of the mesh-face velocity (DPMDyMFoam: Ucf).
@@ -1088,6 +1106,12 @@ protected:
     // (constructed, corrected from the absolute flux after each pressure
     // corrector, used by ddtCorr(U, phi, Uf), read and written as Uf/Uf_0).
     bool mrfUf_ = false;
+    // OpenFOAM 13/14 incompressible with MRF zones on a moving or changing
+    // mesh: Uf corrected from MRF.absolute(phi) and ddtCorr(U, phi, Uf)
+    // on every face, as on a static mesh (mrfUf_).
+    bool foundationDynamicMrf() const;
+    // The same for the motion correction, two-phase (VoF) solvers included.
+    bool foundationDynamicMrfMotion() const;
     // OpenFOAM 13/14 with MRF zones (compressible and p_rgh solvers): Sf &
     // Uf.oldTime() (rhoUf) and its old level for ddtCorr. At the run's start
     // Uf is the file's Uf or interpolate(U); after, the absolute flux of each
@@ -1431,6 +1455,8 @@ private:
     // v2412: the firstIteration flag is kept for solverInfo residual fields.
     bool residualFlagTracked_ = false;
     std::unique_ptr<fv::volScalarField> rDeltaT_;
+    // Decomposed runs: the processor patches the rDeltaT smoothing crosses.
+    std::vector<parallel::ProcessorPatch> ltsProcs_;
 
 public:
     // Public only because nvcc refuses extended __device__ lambdas in

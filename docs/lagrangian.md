@@ -62,7 +62,13 @@ moves through it. Supported:
 - `particleForces`: `sphereDrag` (implicit), the dense-suspension drag
   models `WenYuDrag`, `ErgunWenYuDrag` and `PlessisMasliyahDrag` (with the
   carrier volume fraction `alphac` of DPMFoam), `TomiyamaDrag` (v2412,
-  kinematic clouds), and `gravity`;
+  kinematic clouds), `nonSphereDrag` (`phi`), and `gravity`;
+  `pressureGradient`, `virtualMass` (`Cvm`) and `SaffmanMeiLiftForce`, which
+  read the carrier velocity `U`. The pressure gradient is the carrier's
+  acceleration `ddt(U) + U & grad(U)`; with Euler its time part is zero,
+  because OpenFOAM moves the parcels before it solves for `U`. Refused with
+  them: moving meshes, `backward` and `CrankNicolson` `ddt(U)` (not for the
+  lift), and `cellPoint` interpolation on meshes with wedge patches;
 - `injectionModels`: any number of `manualInjection` (a positions file)
   and `patchInjection` (random points on a patch: `parcelsPerSecond`,
   `duration`, a `constant` `flowRateProfile`, patches of triangles and
@@ -792,8 +798,14 @@ it is built (the injectors' average parcel mass), and every steady evolve
 after the first starts from a reseeded generator (the stored copy's
 `Random` is reset to its seed).
 
+In OpenFOAM 13 and 14 cases, steady clouds inject with `patchInjection` or
+`coneInjection` (the parcels and the mass of one second each iteration; `SOI`
+and `duration` are not used). `manualInjection` in a steady cloud is an error
+there, as in OpenFOAM.
+
 Not yet: steady tracking with collisions or MPPIC packing,
-`coneNozzleInjection` in a steady spray, and the
+`coneNozzleInjection` and OpenFOAM v1912's `coneInjection` in a steady
+cloud, and the
 `verticalChannel` tutorial's own mesh, on which OpenFOAM v1912 itself
 diverges at the first iteration (see the validation below).
 

@@ -34,7 +34,7 @@ namespace vela::thermo {
 
 struct NsrdsFunc {
     int form = 0;            // 0, 1, 2, 4, 5, 6, 7, 14
-    double c[7] = {0, 0, 0, 0, 0, 0, 0};  // forms 6 and 14: c[0] = Tc
+    double c[7] = {0, 0, 0, 0, 0, 0, 0};  // forms 6 and 14: c[0] = Tc; form 14: c[5] = rootVSmall
 
     VELA_HD double operator()(double T) const;
 };
@@ -147,7 +147,8 @@ inline VELA_HD double NsrdsFunc::operator()(double T) const {
         return c[0] + c[1] * (x * x) + c[3] * (y * y);
     }
     case 14: {
-        const double rootVSmall = 1e-150;
+        // c[5]: OpenFOAM's rootVSmall (0 = v1912-v2606's 1e-150).
+        const double rootVSmall = c[5] != 0 ? c[5] : 1e-150;
         const double Tc = c[0], a = c[1], b = c[2], cc = c[3], d = c[4];
         const double Td = T < Tc - rootVSmall ? T : Tc - rootVSmall;
         const double t = 1.0 - Td / Tc;

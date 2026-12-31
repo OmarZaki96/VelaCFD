@@ -11,11 +11,11 @@
 # externalTemperature, lumpedMassWallTemperature), an adjustable time step,
 # SIMPLErho, relaxation of the density and of the species, the dictionaries
 # OpenFOAM 13 and 14 take turbulence coefficients from, dynamicKEqn, the
-# scheme names of the viscous and species terms, a thermal wall function, the
-# single-step models (semi-implicit, diffusion, `active no`), and
+# scheme names of the viscous and species terms, a thermal wall function, a
+# heRhoThermo mixture, and
 # on two processors a turbulence field that bound() clips next to the
 # processor boundary. The -flame cases are a small opposed-jet hydrogen flame
-# with meanVelocityForce and nonUnityLewisEddyDiffusivity's Sct.
+# with meanVelocityForce, limitMag and nonUnityLewisEddyDiffusivity's Sct.
 #
 # The PaSR and heRhoThermo cases cover the heat release in the radiation
 # (EhrrCoeff), heated floors and `consistent` in the other buoyant solver, and
@@ -27,6 +27,11 @@
 # backward_after_restart (the flame and the lid-driven cavity) goes on with
 # backward from files that Euler steps wrote, so without old time levels.
 #
+# backward_adjustTimeStep runs OpenFOAM 13 and 14 with backward and an
+# adjustable step: their first step already counts the deltaT of the
+# controlDict as the step before it. The -backward case restarts v2412's fire
+# from files with old levels (p_0, U_0, <specie>_0, ...).
+#
 # The -settings cases are the ones v2412 (and v2606) treats differently from
 # v1912: the dissipation rate behind the combustion model, taken from omega or
 # from LES models, and the y+ of smooth walls below the laminar limit; and two
@@ -36,7 +41,12 @@
 # The -jet, -rhojet, -room and -channel cases are SIMPLErho in reactingFoam
 # (which ignores it), rhoReactingFoam, buoyantPimpleFoam and
 # reactingParcelFoam (which read it), and
-# buoyantKEpsilon with constant/g in a solver without a buoyancy term.
+# buoyantKEpsilon with constant/g in a solver without a buoyancy term. The
+# -rhojet restart starts from fields that a restarted backward run wrote: old
+# levels of the species (<specie>_0) and of the temperature (T_0).
+#
+# v1912-flame starts from fields that v1912 wrote: P1 radiation next to a wall
+# that takes the radiative flux qr, whose first step uses the qr of the file.
 #
 # Must-fail control: another heat transfer coefficient must change the fields.
 #

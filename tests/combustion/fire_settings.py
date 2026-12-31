@@ -8,61 +8,11 @@ import shutil
 import subprocess
 import sys
 
+from single_step import compare, run
+
 # Largest difference allowed, relative to the field's range. The plume is
 # sensitive: OpenFOAM with T moved by 1e-12 differs from itself by 1e-5 here.
 TOLERANCE = 3e-5
-
-
-def internal(path):
-    s = open(path).read()
-    i = s.index("internalField")
-    body = s[i:s.index("boundaryField", i)]
-    m = re.search(r"\buniform\s+(\([^)]*\)|\S+?)\s*;", body)
-    if m and "nonuniform" not in body:
-        return [float(x) for x in m.group(1).strip("()").split()]
-    return [float(x) for x in body[body.index("(") + 1:body.rindex(")")].replace("(", " ").replace(")", " ").split()]
-
-
-def reference(case):
-    for line in open(f"{case}/reference"):
-        if line.startswith("#"):
-            continue
-        name, comps, *v = line.split()
-        yield name, int(comps), [float(x) for x in v]
-
-
-def run(vela, case):
-    with open(f"{case}/log.vela", "w") as log:
-        rc = subprocess.run([vela, "-case", case], stdout=log, stderr=subprocess.STDOUT).returncode
-    return rc, open(f"{case}/log.vela").read()
-
-
-def compare(case, parts=("",)):
-    """The largest difference of any field and its name (parts: the processor directories, in order)."""
-    root = f"{case}/{parts[0]}"
-    t = max((d for d in os.listdir(root) if re.fullmatch(r"[\d.e+-]+", d)), key=float)
-    worst = (0.0, "none")
-    for name, comps, b in reference(case):
-        paths = [f"{case}/{p}/{t}/{name}" for p in parts]
-        if not all(map(os.path.exists, paths)):
-            return float("inf"), name + " (not written)"
-        a = [x for p in paths for x in internal(p)]
-        if len(a) == comps:
-            a = a * (len(b) // comps)
-        elif len(b) == comps:
-            b = b * (len(a) // comps)
-        if len(a) != len(b):
-            return float("inf"), name + " (size)"
-        # (a uniform field has no range: relative to its size then)
-        size = max(map(abs, b))
-        spread = max(max(b[k::comps]) - min(b[k::comps]) for k in range(comps))
-        scale = spread if spread > 1e-9 * size else size
-        d = max(abs(x - y) for x, y in zip(a, b))
-        if not d <= 1e300:
-            return float("inf"), name
-        if scale > 0 and d / scale > worst[0]:
-            worst = (d / scale, name)
-    return worst
 
 
 def build(data, version, variant, case):

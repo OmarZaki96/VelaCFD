@@ -665,9 +665,22 @@ the byte against OpenFOAM 13's tracks):
   "Track got stuck" warning and the step is taken as done, as OpenFOAM
   does.
 
-Refused: decomposed runs, tracks crossing cyclic, processor or
-non-conformal patches, `outside yes`, other seed set types and formats,
-binary vtk, tensor fields.
+Decomposed runs track as OpenFOAM 13 does: tracks are numbered by
+processor, and a step ends at a processor face. Each processor tracks
+in its own cells. It holds those cells and the cells sharing a point
+with them, laid out as in the undecomposed mesh, so the tracks are the
+same to the byte as tracking on the undecomposed mesh. A particle that
+enters another processor's cell is handed on to that processor, and the
+master writes the tracks file and the warnings. Memory on each
+processor grows with its own cells, not with the whole mesh, and the
+undecomposed `constant/polyMesh` is not needed. Cases with cyclic,
+cyclicAMI or non-conformal patches, or with
+`VELA_STREAMLINES_WHOLE_MESH=1`, track on the undecomposed mesh on the
+master instead, which then needs it.
+
+Refused: tracks crossing cyclic or non-conformal patches, processorCyclic
+patches, `boundaryRandom` seeds in decomposed runs, `outside yes`, other
+seed set types and formats, binary vtk, tensor fields.
 
 ## wallBoundedStreamLine
 

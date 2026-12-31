@@ -1,0 +1,1 @@
+- `radiation on` in a one-phase reacting or spray cloud's subModels is now refused: Vela ignored it before (thermo, coal and multiphase clouds support it).

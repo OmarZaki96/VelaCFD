@@ -6,7 +6,10 @@
 # a process, runs its gate in a -fsanitize=thread build.
 # Two out-of-bounds reads (the Crank-Nicolson ddtCorr derivative on
 # processor and cyclic faces, the LES filter width on ghost cells) passed
-# every field comparison and were found this way. Kept out of ci.yml so it
+# every field comparison and were found this way, and so were a moving-mesh
+# motion solver reading its freed context at exit and a symmetryPlane
+# tensor write that clang -O2 dropped (undefined component indexing; the
+# Maxwell case in of13TutorialGaps2 departs in this -O2 build). Kept out of ci.yml so it
 # is never a required check and never waits in the pull-request queue; an
 # AddressSanitizer report makes vela exit non-zero, so the gate fails.
 # About 40 min to build and 80 min for the gates on 4 cores (ASan); about
@@ -58,7 +61,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/asan"
           source /usr/share/openfoam/etc/bashrc || true
           python3 - "$RUNNER_TEMP/gates" parallel foundationPrghCyclic v2412ImplicitCyclic \
-            extrudeMesh2412 snappyHexMesh13 foundationNonConformal <<'PY'
+            extrudeMesh2412 snappyHexMesh13 foundationNonConformal \
+            foundationMeshToMesh of14MovingCone sphereDropV2412 foundationRegionNccParallel \
+            of13TutorialGaps2 <<'PY'
           import os, subprocess, sys, tomllib
           work, names = sys.argv[1], sys.argv[2:]
           gates = {g["name"]: g for g in tomllib.load(open("ci/openfoam-gates/gates.toml", "rb"))["gate"]}

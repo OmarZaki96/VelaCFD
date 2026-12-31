@@ -953,6 +953,11 @@ public:
     void correct(volVectorField& U) override {
         const scalar maxSqr = max_ * max_;
         const bool esi2412 = io::v2412Dialect();
+        // OpenFOAM 13/14 (limitMag): the boundary values as in v1912, but no
+        // boundary update; the processor values are limited like the cells
+        // they belong to (all cells), or stay (a cell zone).
+        const bool foundation = io::foundationDialect();
+        if (foundation && sel_.mode != "all") U.holdProcessorGhostsUntilEvaluated();
         scalar nCells =
             static_cast<scalar>(limitCellsKernel(U.internal().data(), sel_.dev.data(), sel_.size(), maxSqr));
         scalar nFaces = 0, nTotFaces = 0;
@@ -964,6 +969,10 @@ public:
                 nFaces +=
                     static_cast<scalar>(limitFacesKernel(U.boundary().data(), pf.boundaryStart(), pf.size(), maxSqr));
             }
+        }
+        if (foundation) {
+            U.cellsChanged();
+            return;
         }
         if (!esi2412) {
             U.correctBoundaryConditions();
@@ -1058,6 +1067,12 @@ public:
     }
 
     void addSup(fvVectorMatrix& eqn, label) override { addExplicitKernel(eqn, sel_, flowDir_ * (gradP0_ + dGradP_)); }
+    std::vector<double> carriedState() const override { return {double(gradP0_), double(dGradP_)}; }
+    void adoptState(const std::vector<double>& s) override {
+        if (s.size() != 2) return;
+        gradP0_ = static_cast<scalar>(s[0]);
+        dGradP_ = static_cast<scalar>(s[1]);
+    }
     void constrain(fvVectorMatrix& eqn, label) override {
         rAU_ = eqn.A();
         reciprocalKernel(rAU_);

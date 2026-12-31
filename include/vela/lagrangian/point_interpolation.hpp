@@ -62,12 +62,18 @@ public:
 
 private:
     template <class T>
-    void syncShared(Array<T>& out) const;
+    void syncShared(Array<T>& out, bool largest = false) const;
     std::unique_ptr<parallel::SharedPoints> shared_;
+    bool symmetryAnywhere_ = false;  // on any processor
     label nPoints_ = 0, nCells_ = 0;
     bool constrained_ = false;
     Array<label> offsets_, sources_;
     Array<scalar> weights_;
+    // Rotational cyclic points: per point, the sources taken across with
+    // their weights and rotation tensors (vector fields only).
+    Array<label> rotPoints_, rotOffsets_, rotSources_, rotTransforms_;
+    Array<scalar> rotWeights_;
+    Array<Tensor> rotT_;
     // Symmetry patch points (one kernel per patch, in patch order) with the
     // point normals, then the patch-edge points with their constraint
     // tensors.

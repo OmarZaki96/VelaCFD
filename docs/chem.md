@@ -25,7 +25,7 @@ six faces form the empty patch `boundary`; the `0` directory may be empty.
 choice); the species and reactions are read as for reactingFoam (see
 [combustion.md](combustion.md#chemistry)). `constant/chemistryProperties`
 takes the same chemistry solvers as reactingFoam (`EulerImplicit`, `ode`
-with `seulex` or `Rosenbrock34`) and the same reaction types.
+with `seulex`, a Rosenbrock or a rodas method) and the same reaction types.
 
 The v1912 tutorials point `thermophysicalProperties` at CHEMKIN files
 (`CHEMKINFile`, `CHEMKINThermoFile`, `CHEMKINTransportFile`, optional

@@ -1,0 +1,1 @@
+- OpenFOAM 13 `multiphaseEuler` cases now run with the `refiner` topology changer instead of being refused, for the cases its moving meshes cover (isothermal laminar phases, no mesh mover, `correctPhi yes`). A 3-D bubble column matches OpenFOAM 13 to round-off through refinement and unrefinement. Validated by the new `of13EulerRefiner` gate.

@@ -778,6 +778,43 @@ bool foundationLegacyCase(const std::string& caseDir, const io::ControlDict& c) 
     return s.substr(open, close - open).find("version") == std::string::npos;
 }
 
+// A foamRun PIMPLE switch turned off that Vela honours, or that changes
+// nothing: fluid's `flow off` (thermoFoam), `thermophysics off` in a module
+// without thermophysics, `models off` with no fvModels.
+bool foamRunSwitchOffSupported(const std::string& caseDir, const std::string& module, const std::string& key) {
+    namespace fs = std::filesystem;
+    if (key == "flow") return module == "fluid";
+    if (key == "thermophysics")
+        return module == "incompressibleFluid" || module == "incompressibleVoF" ||
+               module == "incompressibleMultiphaseVoF" || module == "incompressibleDriftFlux" ||
+               module == "isothermalFluid" || module == "functions";
+    return !fs::exists(caseDir + "/constant/fvModels") && !fs::exists(caseDir + "/system/fvModels");
+}
+
+// The start time (of the case, or of processor0 in a decomposed one) has the
+// field. A restarted case need not keep its 0 directory.
+bool startTimeHasField(const std::string& caseDir, const std::string& field) {
+    io::ControlDict c;
+    try {
+        c = io::readControlDict(caseDir);
+    } catch (const std::exception&) {
+        return std::filesystem::exists(caseDir + "/0/" + field);
+    }
+    for (const std::string& root : {caseDir, caseDir + "/processor0"}) {
+        if (!std::filesystem::exists(root)) continue;
+        const auto times = io::listTimes(root);
+        if (times.empty()) continue;
+        const io::TimeDir* t = &times.front();
+        if (c.startFrom == "latestTime") t = &times.back();
+        if (c.startFrom == "startTime")
+            for (const auto& x : times)
+                if (std::abs(x.value - c.startTime) < std::abs(t->value - c.startTime)) t = &x;
+        const std::string path = root + "/" + t->name + "/" + field;
+        if (std::filesystem::exists(path) || std::filesystem::exists(path + ".gz")) return true;
+    }
+    return false;
+}
+
 std::string foundationApplication(const std::string& caseDir, const std::string& module) {
     bool steady = false;
     try {
@@ -790,6 +827,24 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     } catch (const std::exception&) {
     }
     namespace fs = std::filesystem;
+    // foamRun's PIMPLE switches flow, models and thermophysics (OpenFOAM 13
+    // and 14, default on) skip the flow, the fvModels' correct() and the
+    // thermophysics in every iteration. Vela runs the fluid module with
+    // `flow off` (as thermoFoam); any other switch turned off would be
+    // ignored, so it is refused.
+    try {
+        const io::Dictionary sol = io::readDictionary(caseDir + "/system/fvSolution");
+        const char* algorithm = sol.findDict("PIMPLE") ? "PIMPLE" : "SIMPLE";
+        if (const io::Dictionary* pd = sol.findDict(algorithm))
+            for (const char* key : {"flow", "models", "thermophysics"})
+                if (!pd->getOrDefault<bool>(key, true) && !foamRunSwitchOffSupported(caseDir, module, key))
+                    io::refuse("foundationDialect", caseDir + "/system/fvSolution: " + algorithm + "/" + key +
+                                                        " off in the " + module +
+                                                        " module is not supported (Vela would solve it anyway)");
+    } catch (const io::UnsupportedError&) {
+        throw;
+    } catch (const std::exception&) {
+    }
     if (module == "functions") {
         // Only the function objects run, on the fields of subSolver (read
         // and kept, the mesh moving).
@@ -846,7 +901,10 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
         bool moving = false;
         try {
             if (fs::exists(caseDir + "/constant/dynamicMeshDict"))
-                moving = io::readDictionary(caseDir + "/constant/dynamicMeshDict").found("mover");
+                // or a topoChanger (OpenFOAM's mesh.dynamic(): Uf and the
+                // moving-mesh forms with the refiner too)
+                moving = io::readDictionary(caseDir + "/constant/dynamicMeshDict").found("mover") ||
+                         io::readDictionary(caseDir + "/constant/dynamicMeshDict").found("topoChanger");
         } catch (const std::exception&) {
         }
         return moving ? "compressibleInterDyMFoam" : "compressibleInterFoam";
@@ -874,9 +932,9 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
         } catch (const std::exception&) {
         }
         // The single-step combustion models (infinitelyFastChemistry, ...)
-        // with buoyancy (0/p_rgh, OpenFOAM 13's buoyancy::New rule) and
+        // with buoyancy (p_rgh at the start time, OpenFOAM 13's buoyancy::New rule) and
         // hePsiThermo: fireFoam's solver (FireSolver, in its Foundation form).
-        if (type == "hePsiThermo" && !steady && fs::exists(caseDir + "/0/p_rgh")) {
+        if (type == "hePsiThermo" && !steady && startTimeHasField(caseDir, "p_rgh")) {
             try {
                 const std::string f = io::combustionPropertiesFile(caseDir + "/constant");
                 const io::Dictionary cp =
@@ -886,7 +944,10 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
             } catch (const std::exception&) {
             }
         }
-        if (type != "heRhoThermo" || steady) return "reactingFoam";
+        // Any other combustion with p_rgh and hePsiThermo: OpenFOAM 13 runs
+        // the same buoyant equations whatever the thermo.
+        const bool pRgh = type == "hePsiThermo" && hasG && startTimeHasField(caseDir, "p_rgh");
+        if (steady || (type != "heRhoThermo" && !pRgh)) return "reactingFoam";
         return hasG ? "rhoReactingBuoyantFoam" : "rhoReactingFoam";
     }
     if (module == "XiFluid") {
@@ -1066,6 +1127,24 @@ void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
                                        "an OpenFOAM " + std::to_string(v) +
                                            " case is run with OpenFOAM 13's solver forms; results can differ where " +
                                            std::to_string(v) + " changed a solver or a default");
+        } else if (v > 0 && v < 13) {
+            // OpenFOAM 11 and 12 cases (solver modules) run with OpenFOAM
+            // 13's forms; differences measured on their own tutorials are
+            // named.
+            out << "OpenFOAM " << v << " case: run with OpenFOAM 13 forms (controlDict header)\n";
+            std::string known;
+            try {
+                const io::Dictionary d = io::readDictionary(caseDir + "/system/controlDict");
+                if (d.findEntry("solver") && d.get<std::string>("solver") == "compressibleVoF")
+                    known = " (compressibleVoF: OpenFOAM 12's depthCharge2D tutorial differs by 8e-5 in phi after "
+                            "one step)";
+            } catch (const std::exception&) {
+            }
+            io::notices().approximated("system/controlDict", "Version",
+                                       "an OpenFOAM " + std::to_string(v) +
+                                           " case is run with OpenFOAM 13's solver forms; results can differ where 13 "
+                                           "changed a solver or a default" +
+                                           known);
         }
         return;
     }
@@ -1074,6 +1153,16 @@ void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
     // runs on OpenFOAM 13's libraries: its face centres and number reading.
     if (io::isFoundationCase(caseDir)) {
         io::setFoundationLegacy(true);
+        // Older Foundation releases' applications (OpenFOAM 10 and before
+        // had no solver modules) get the same mix: say so.
+        if (const int v = io::foundationBannerVersion(caseDir); v > 0 && v < 13) {
+            out << "OpenFOAM " << v << " case: run with v1912 solver equations on OpenFOAM 13 library forms\n";
+            io::notices().approximated("system/controlDict", "Version",
+                                       "an OpenFOAM " + std::to_string(v) +
+                                           " case is run with v1912's solver equations on OpenFOAM 13's library "
+                                           "forms; results can differ from OpenFOAM " +
+                                           std::to_string(v));
+        }
         return;
     }
     const char* env = std::getenv("VELA_OPENFOAM_DIALECT");
@@ -1091,6 +1180,30 @@ void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
     if (io::v2412Dialect() || !forced.empty())
         out << "OpenFOAM " << (io::v2412Dialect() ? "v2412" : "v1912") << " forms ("
             << (forced.empty() ? "controlDict header" : "VELA_OPENFOAM_DIALECT") << ")\n";
+    // Releases between those Vela follows (v2006 to v2212 and older than
+    // v1912 run with v1912's forms, v2306 to v2406 with v2412's) say so
+    // once; a case without a version in its header is run with v1912's
+    // forms and the log says that without a notice.
+    if (forced.empty()) {
+        const std::string vs = "v" + std::to_string(version);
+        if (version > 0 && version != 1912 && version < 2306) {
+            out << "OpenFOAM " << vs << " case: run with v1912 forms and the newer rules dated to " << vs
+                << " or earlier (controlDict header)\n";
+            io::notices().approximated("system/controlDict", "Version",
+                                       "an OpenFOAM " + vs +
+                                           " case is run with v1912's solver forms plus the newer rules dated to " +
+                                           vs + " or earlier; results can differ where " + vs +
+                                           " changed a solver or a default that is not dated yet");
+        } else if (version >= 2306 && version < 2412) {
+            io::notices().approximated("system/controlDict", "Version",
+                                       "an OpenFOAM " + vs +
+                                           " case is run with v2412's solver forms, without the rules dated to v2412 "
+                                           "itself; results can differ where " + vs +
+                                           " differs from v2412 in a rule that is not dated yet");
+        } else if (version == 0 && !io::isFoundationCase(caseDir)) {
+            out << "No OpenFOAM version in the controlDict header: run with v1912 forms\n";
+        }
+    }
     // v2606 changed heat diffusion in solids with anisotropic conductivity
     // (harmonic face-normal interpolation whatever the scheme) and with
     // several materials across cell zones. Vela follows v2412 there.

@@ -16,15 +16,20 @@
 #     (irreversible Arrhenius, EulerImplicit), to 0.1 s;
 #   - counterFlowFlame2DDiffusionMulticomponent: the chemistry case with the
 #     diffusionMulticomponent combustion model, to 10 ms;
-#   - counterFlowFlame2D_GRI_seulex / _Rosenbrock34: the GRI-Mech 3.0
+#   - counterFlowFlame2D_GRI_<ODE solver> (seulex, Rosenbrock12, 23 and 34,
+#     rodas23, rodas34): the GRI-Mech 3.0
 #     tutorial counterFlowFlame2D_GRI (reversible, third-body and fall-off
 #     reactions) with the ODE chemistry solvers;
 #   - counterFlowFlame2D_GRI_TDAC: TDAC with DAC mechanism reduction
 #     (inactive species neither solved nor written, TabulationResults),
-#     tabulation off, CH4 and O2 in the whole domain from the start;
+#     tabulation off, CH4 and O2 in the whole domain from the start, and
+#     _DRG0.1 / _DRG0.4: the same with DRG reduction; _PFA0.1 / _EFA0.05:
+#     with PFA and EFA; _DAC0.1: DAC with automaticSIS (DRGEP is wrong in v1912, see docs/combustion.md);
 #   - counterFlowFlame2DRhoReacting: the chemistry case as rhoReactingFoam
 #     (heRhoThermo), to 0.1 s, and counterFlowFlame2DRhoReactingBuoyant, the
 #     same as rhoReactingBuoyantFoam with gravity (p_rgh);
+#   - counterFlowFlame2DTransonic / Consistent / TransonicConsistent and
+#     RhoReactingTransonicConsistent: those PIMPLE switches, to 10 ms;
 #   - counterFlowFlame2DPaSR / EDCv2005 / EDCv2016: the kEpsilon case with
 #     the chemistry and a turbulent combustion model, to 20 ms;
 #   - counterFlowFlame2DKEpsilon: the upwind case with RAS kEpsilon (muEff = mu +
@@ -206,11 +211,18 @@ tolerance[counterFlowFlame2DDiffusionMulticomponent]=1e-8
 # The GRI-Mech 3.0 tutorial counterFlowFlame2D_GRI (53 species, 325
 # reversible, third-body and Troe / Lindemann fall-off reactions) with its
 # seulex ODE chemistry solver, 20 steps of 1e-6 s, and the same with
-# Rosenbrock34 (relTol 1e-4), 10 steps. Species transport is upwind, as
+# Rosenbrock34, Rosenbrock12, Rosenbrock23, rodas23 and rodas34 (relTol 1e-4),
+# 10 steps (the last four 5), and SIBS, EulerSI, Euler, Trapezoid, RKCK45, RKF45
+# and RKDP45, 2 steps (the two Euler methods with absTol and relTol 1e-2: their
+# error estimate is the whole increment; the explicit ones one step of 5e-7 s
+# from a premixed state:
+# at their stability limit they amplify round-off, and over 2e-6 s OpenFOAM's H
+# moves by 1e-4 when T moves by 1e-12. Much shorter steps would not do: the
+# outlet fluxes are then round-off, whose sign picks inflow or outflow). Species transport is upwind, as
 # above. Species that stay below about 1e-20 (OH, HO2, ...) are left out:
 # the ODE solvers' absolute tolerance is 1e-12 kmol/m^3.
 GRI_FIELDS="U p T phi CH4 O2 N2 H2O CO2 CO H2 H O Qdot"
-for ode in seulex Rosenbrock34; do
+for ode in seulex Rosenbrock34 Rosenbrock12 Rosenbrock23 rodas23 rodas34 SIBS EulerSI Euler Trapezoid RKCK45 RKF45 RKDP45; do
     c="$WORK/counterFlowFlame2D_GRI_$ode"
     newCase "$TUT/../counterFlowFlame2D_GRI" "$c"
     fd -entry adjustTimeStep -set no "$c/system/controlDict"
@@ -225,15 +237,33 @@ for ode in seulex Rosenbrock34; do
     if [ $ode = seulex ]; then
         t=2e-05
     else
-        t=1e-05
-        fd -entry odeCoeffs/solver -set Rosenbrock34 "$c/constant/chemistryProperties"
+        t=5e-06
+        case $ode in
+        Rosenbrock34) t=1e-05 ;;
+        SIBS|EulerSI) t=2e-06 ;;
+        Euler|Trapezoid|RK*)
+            t=5e-07
+            fd -entry deltaT -set 5e-07 "$c/system/controlDict"
+            # premixed: one step from the tutorial's air would not react
+            fd -entry internalField -set "uniform 0.01" "$c/0/CH4"
+            fd -entry internalField -set "uniform 0.05" "$c/0/O2"
+            fd -entry internalField -set "uniform 0.94" "$c/0/N2" ;;
+        esac
+        fd -entry odeCoeffs/solver -set $ode "$c/constant/chemistryProperties"
         fd -entry odeCoeffs/relTol -set 1e-4 "$c/constant/chemistryProperties"
+        if [[ $ode = Euler* ]]; then
+            fd -entry odeCoeffs/relTol -set 1e-2 "$c/constant/chemistryProperties"
+            fd -entry odeCoeffs/absTol -set 1e-2 "$c/constant/chemistryProperties"
+        fi
     fi
     endTime "$c" $t
     # the reaction rates of the 325 reactions at the end time
     fd -entry functions -set "{ rates { type psiSpecieReactionRates; libs (fieldFunctionObjects); writeControl writeTime; } }" \
         "$c/system/controlDict"
-    cases+=("counterFlowFlame2D_GRI_$ode $t $GRI_FIELDS")
+    # (Rosenbrock12 leaves less than 1e-30 of CO: round-off)
+    fields=$GRI_FIELDS
+    [ $ode = Rosenbrock12 ] && fields=${GRI_FIELDS/ CO / }
+    cases+=("counterFlowFlame2D_GRI_$ode $t $fields")
     tolerance[counterFlowFlame2D_GRI_$ode]=1e-9
 done
 
@@ -268,6 +298,29 @@ cases+=("counterFlowFlame2D_GRI_TDAC 2e-05 $GRI_FIELDS OH HO2 CH3 CH2O C2H6 NO N
 tolerance[counterFlowFlame2D_GRI_TDAC]=1e-9
 sameFiles[counterFlowFlame2D_GRI_TDAC]=1
 
+# The same with the directed relation graph (method DRG, Lu & Law 2005) at
+# its usual tolerance, 0.1, and at 0.4, and with PFA and EFA;
+# DAC0.1: DAC with automaticSIS, its starting set chosen per cell from the
+# progress equivalence ratio and the temperature (NO above NOxThreshold).
+for m in DRG0.1 DRG0.4 PFA0.1 EFA0.05 DAC0.1; do
+    method=${m:0:3} tol=${m:3}
+    d="$WORK/counterFlowFlame2D_GRI_$m"
+    newCase "$c" "$d"
+    fd -entry reduction/method -set $method "$d/constant/chemistryProperties"
+    fd -entry reduction/tolerance -set $tol "$d/constant/chemistryProperties"
+    if [ $method = DAC ]; then
+        for e in "automaticSIS on" "phiTol 1" "NOxThreshold 1000" "forceFuelInclusion on" "fuelSpecies { CH4 1; }"; do
+            fd -entry "reduction/${e%% *}" -set "${e#* }" "$d/constant/chemistryProperties"
+        done
+    fi
+    endTime "$d" 1e-05
+    fields="$GRI_FIELDS OH HO2 CH3 CH2O TabulationResults"
+    [ $method = EFA ] && fields=${fields/ CO / }  # not kept, so not written
+    cases+=("counterFlowFlame2D_GRI_$m 1e-05 $fields")
+    tolerance[counterFlowFlame2D_GRI_$m]=1e-9
+    sameFiles[counterFlowFlame2D_GRI_$m]=1
+done
+
 # rhoReactingFoam: the chemistry case with heRhoThermo, so rhoPimpleFoam's
 # pressure corrector and the density of the thermo (correctRho).
 c="$WORK/counterFlowFlame2DRhoReacting"
@@ -283,6 +336,30 @@ printf 'FoamFile { version 2.0; format ascii; class dictionary; object topoSetDi
     > "$c/system/topoSetDict"
 cases+=("counterFlowFlame2DRhoReacting 0.1 $FIELDS $XFIELDS")
 tolerance[counterFlowFlame2DRhoReacting]=1e-7
+
+# PIMPLE transonic and consistent in reactingFoam (its own pEqn.H and
+# pcEqn.H) and rhoReactingFoam (rhoPimpleFoam's), with the chemistry, two
+# outer and two pressure correctors, to 10 ms.
+for v in Transonic Consistent TransonicConsistent RhoReactingTransonicConsistent; do
+    c="$WORK/counterFlowFlame2D$v"
+    case $v in
+        Rho*) newCase "$WORK/counterFlowFlame2DRhoReacting" "$c"; rm -f "$c/system/topoSetDict" ;;
+        *) newCase "$WORK/counterFlowFlame2DChemistry" "$c" ;;
+    esac
+    fd -entry functions -remove "$c/system/controlDict"
+    endTime "$c" 0.01
+    fd -entry PIMPLE/nOuterCorrectors -set 2 "$c/system/fvSolution"
+    fd -entry PIMPLE/nCorrectors -set 2 "$c/system/fvSolution"
+    case $v in *Transonic*)
+        fd -entry PIMPLE/transonic -set yes "$c/system/fvSolution"
+        fd -entry 'divSchemes/div(phid,p)' -set "Gauss upwind" "$c/system/fvSchemes"
+        solver "$c" p DILU 1e-14
+        solver "$c" pFinal DILU 1e-14 ;;
+    esac
+    case $v in *Consistent) fd -entry PIMPLE/consistent -set yes "$c/system/fvSolution" ;; esac
+    cases+=("counterFlowFlame2D$v 0.01 $FIELDS")
+    tolerance[counterFlowFlame2D$v]=1e-7
+done
 
 # rhoReactingBuoyantFoam: the rhoReactingFoam case with gravity along the
 # outlets (-y) and the p_rgh form: buoyancy in the momentum and pressure

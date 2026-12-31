@@ -1,0 +1,1 @@
+- v2412 and v2606 cases: combustion models (EDM, PaSR, EDC) take the dissipation rate from a k-omega or LES model as those versions do (0.09 k omega whatever `betaStar` is; LES `Ce` from the `LES` dictionary). The heat release of a fire with changed coefficients, `dynamicKEqn` or `kOmegaSSTDES` was off, in some cases by several times.

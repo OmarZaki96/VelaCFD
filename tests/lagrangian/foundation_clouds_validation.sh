@@ -74,6 +74,10 @@
 # cloud's generator and standard normal, and multicomponentFluid's time
 # scale (no heat release scale with alphaTemp 1). The gas fields and k,
 # epsilon are compared (a steady cloud keeps no parcels).
+# Case cone: the steady case with two coneInjection models (a point with
+# constantVelocity and an SOI that a steady cloud ignores, a disc with
+# flowRateAndDischarge, both with the parcels and mass of one second).
+# Case conePar: the same on 2 processors, stopped halfway and restarted.
 # Case steadyState: the steady case with steadyState time derivatives
 # (bounded upwind, equations relaxed by 0.7, p by 0.3): OpenFOAM 13's
 # steady PIMPLE iteration (no density equation, the pressure corrector from
@@ -97,6 +101,10 @@
 # off): the reacting solver's set-up and the parcel solver both make the
 # radiation model, and the parcel solver's must replace the first's qr in
 # the field registry (Vela crashed at the first time step before).
+# Case critical: n-heptane spray parcels at the fuel's critical temperature
+# (see criticalCase): OpenFOAM 13/14's small and rootVSmall (the machine
+# epsilon and sqrt of the smallest double) in the parcel integrators and
+# the liquid heat capacity.
 # Must-fail control: the drops case with the droplets' T0 350 -> 350.1.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
@@ -173,6 +181,25 @@ injection() {  # kind
             sizeDistribution { type fixedValue; value 6e-05; }
         }
 EOF
+    elif [ "$1" = cone ]; then
+        cat <<'EOF'
+        point
+        {
+            type coneInjection; SOI 3; massFlowRate 1e-6; uniformParcelSize volume;
+            injectionMethod point; flowType constantVelocity; Umag constant 3;
+            duration 1000; position (0.031 0.0273 0.0241); direction (1 0.3 0.1);
+            parcelsPerSecond 60; thetaInner constant 0; thetaOuter constant 25; flowRateProfile constant 1;
+            sizeDistribution { type RosinRammler; Q 3; min 2e-05; max 0.00015; d 8e-05; n 3; }
+        }
+        disc
+        {
+            type coneInjection; SOI 0; massFlowRate 2e-6; uniformParcelSize volume;
+            injectionMethod disc; flowType flowRateAndDischarge; dInner 1e-4; dOuter 4e-4;
+            duration 1000; position (0.1312 0.0231 0.0243); direction (1 -0.2 0.05);
+            parcelsPerSecond 40.7; Cd constant 0.9; thetaInner constant 5; thetaOuter constant 15;
+            flowRateProfile constant 1; sizeDistribution { type fixedValue; value 6e-05; }
+        }
+EOF
     elif [ "$1" = lookup ]; then
         cat <<'EOF'
         model1
@@ -211,7 +238,9 @@ setUp() {  # dir T0 [kind: drops|patch]
     # Case semi: the spray case with semi-implicit cloud sources.
     if [ "$kind" = semi ]; then kind=spray; sch=semiImplicit; fi
     local steady=0 two=0
+    local inj=
     if [ "$kind" = steady ]; then kind=patch; steady=1; fi
+    if [ "$kind" = cone ]; then kind=patch; steady=1; inj=cone; fi
     if [ "$kind" = steadyState ]; then kind=patch; steady=2; fi
     if [ "$kind" = two ]; then kind=drops; two=1; fi
     local condense=0 local=0 rad=0
@@ -220,6 +249,8 @@ setUp() {  # dir T0 [kind: drops|patch]
     if [ "$kind" = rad ]; then kind=drops; rad=1; fi
     local lookup=0
     if [ "$kind" = lookup ]; then kind=patch; lookup=1; fi
+    local crit=0
+    if [ "$kind" = critical ]; then kind=spray; crit=1; fi
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     if [ "$kind" = patch ] || [ "$kind" = mass ]; then
     { header dictionary blockMeshDict
@@ -352,7 +383,7 @@ subModels
     particleForces { sphereDrag; gravity; }
     injectionModels
     {
-$(injection "$([ "$lookup" = 1 ] && echo lookup || echo "${kind/mass/patch}")")
+$(injection "$([ "$lookup" = 1 ] && echo lookup || echo "${inj:-${kind/mass/patch}}")")
     }
     dispersionModel none;
     patchInteractionModel standardWallInteraction;
@@ -408,6 +439,7 @@ EOF
     [ "$lookup" = 1 ] && lookupCase "$c"
     [ "$condense" = 1 ] && condenseCase "$c"
     [ "$local" = 1 ] && localCase "$c"
+    [ "$crit" = 1 ] && criticalCase "$c"
     return 0
 }
 
@@ -430,6 +462,46 @@ condenseCase() {  # dir: humid gas over cool drops with `condensation yes`
     sed -i 's/^internalField uniform 0.01;/internalField uniform 0.2;/' "$c/0/H2O"
     sed -i 's/^internalField uniform 0.99;/internalField uniform 0.8;/' "$c/0/air"
     sed -i 's/^internalField uniform 473;/internalField uniform 330;/' "$c/0/T"
+}
+
+criticalCase() {  # dir (after setUp spray): C7H16 parcels at its critical temperature
+    # Case critical: the spray case with n-heptane parcels injected one ulp
+    # below its critical temperature (540.2 K) into 800 K gas at 50 bar, no
+    # phase change and the analytical temperature integration. There the
+    # liquid's heat capacity is a^2/(t + rootVSmall) with t = 2.2e-16 (and t
+    # = 0 once a parcel reaches TMax = Tc), so Beta dt of some parcels falls
+    # between OpenFOAM 13's small (the machine epsilon) and v1912-v2606's
+    # 1e-15: the exponential branch there (with 1e-15: dt) changes the gas
+    # temperature by 1e-6.
+    # The carrier gets a C7H16 specie (no initial mass; the JANAF data of
+    # n-heptane) since the liquid's specie must be a carrier specie.
+    python3 - "$1/constant/physicalProperties" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+s = s.replace("species (air H2O);", "species (air H2O C7H16);")
+s = s.replace("liquids { H2O; }", """C7H16
+{
+    specie { molWeight 100.20557; }
+    thermodynamics
+    {
+        Tlow 200; Thigh 6000; Tcommon 1000;
+        highCpCoeffs (20.4565203 0.0348575357 -1.09226846e-05 1.67201776e-09 -9.8102485e-14 -32555.6365 -80.4405017);
+        lowCpCoeffs (11.1532994 -0.00949419773 0.000195572075 -2.49753662e-07 9.84877715e-11 -26768.8904 -15.9096837);
+    }
+    transport { As 1.67212e-06; Ts 170.672; }
+}
+liquids { C7H16; }""")
+open(p, "w").write(s)
+PY
+    field "$1/0/C7H16" volScalarField '[0 0 0 0 0 0 0]' 0 'type zeroGradient;'
+    sed -i 's/phases (liquid { H2O 1; })/phases (liquid { C7H16 1; })/; s/phaseChangeModel liquidEvaporation;/phaseChangeModel none;/;
+        /liquidEvaporationCoeffs/d; s/T0 350;/T0 540.19999999999993;/; s/integrationSchemes { U Euler; T Euler; }/integrationSchemes { U Euler; T analytical; }/' \
+        "$1/constant/cloudProperties"
+    # 50 bar (as in aachenBomb): below the vapour pressure, so the parcels'
+    # TMax is the critical temperature, which they reach and keep.
+    sed -i 's/^internalField uniform 473;/internalField uniform 800;/' "$1/0/T"
+    sed -i 's/100000/5e+06/g' "$1/0/p"
 }
 
 lookupCase() {  # dir (after setUp patch): lookup-table injection and the patch/face cloud functions
@@ -607,7 +679,18 @@ decompDict() {  # dir processors n
     } > "$1/system/decomposeParDict"
 }
 # VELA_FCLOUD_CASES picks cases (MAKE_REFERENCE then rewrites only those).
-CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi steady steadyState two lookup condense local rad}
+CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi steady steadyState cone two lookup condense local rad critical}
+# The steady (local time stepping) cases: no parcels to compare.
+steadyKind() { [ "$1" = steady ] || [ "$1" = steadyState ] || [ "$1" = cone ]; }
+CONE_PAR=${VELA_FCLOUD_CONE_PAR:-1}
+# Case conePar: 2 processors, one injector on each, restarted halfway.
+coneParHalves() {  # dir command...: runs to STEADY_END/2, then on to STEADY_END
+    local c=$1 cd_=$1/system/controlDict; shift
+    sed -i "s/endTime $STEADY_END;/endTime $((STEADY_END / 2));/; s/writeInterval $STEADY_END;/writeInterval $((STEADY_END / 2));/" "$cd_"
+    (cd "$c" && "$@" > log.first 2>&1 < /dev/null) || return 1
+    printf 'startFrom latestTime;\nendTime %s;\n' "$STEADY_END" >> "$cd_"
+    (cd "$c" && "$@" > log.second 2>&1 < /dev/null)
+}
 CLOUD_FIELDS="U,d,T,Cp,nParticle,age"
 cloudFields() {  # reference-cloud vela-cloud: CLOUD_FIELDS at CLOUD_TOL, Cp at CP_TOL
     python3 "$CLOUD" "$1" "$2" "$CLOUD_TOL" "${CLOUD_FIELDS/,Cp/}" && python3 "$CLOUD" "$1" "$2" "$CP_TOL" Cp
@@ -624,7 +707,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
             { [ ! -f system/createZonesDict ] || createZones > log.createZones 2>&1; } &&
             foamRun > log.foamRun 2>&1) ||
             { echo "OpenFOAM failed for $k"; exit 1; }
-        if [ "$k" = steady ] || [ "$k" = steadyState ]; then
+        if steadyKind "$k"; then
             rmdir "$REF/$k/lagrangian/cloud" "$REF/$k/lagrangian"
             for f in $GAS k epsilon; do gzip -9 -c "$WORK/$k/$STEADY_END/$f" > "$REF/$k/$f.gz"; done
             continue
@@ -650,6 +733,16 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
             for f in k epsilon; do gzip -9 -c "$WORK/$k/$END/$f" > "$REF/$k/$f.gz"; done
         fi
     done
+    if [ "$CONE_PAR" = 1 ]; then
+        c=$WORK/conePar
+        setUp "$c" 350 cone
+        decompDict "$c" 2 2_1_1
+        (cd "$c" && blockMesh > log.blockMesh 2>&1 && decomposePar > log.decomposePar 2>&1) &&
+            coneParHalves "$c" $MPIRUN -np 2 foamRun -parallel &&
+            (cd "$c" && reconstructPar -latestTime > log.reconstructPar 2>&1) || { echo "OpenFOAM failed for conePar"; exit 1; }
+        mkdir -p "$REF/conePar"
+        for f in $GAS k epsilon; do gzip -9 -n -c "$c/$STEADY_END/$f" > "$REF/conePar/$f.gz"; done
+    fi
     for e in $PAR_CASES; do
         IFS=: read -r k base np n <<< "$e"
         rm -rf "${REF:?}/$k"
@@ -713,7 +806,7 @@ compare() {  # reference-case vela-time-dir
     if [ "$1" = steadyState ]; then tol=$SS_TOL; utol=$SS_U_TOL; fi
     python3 "$FIELDS" "$2" "$ref" "$tol" T p H2O rho || ok=1
     python3 "$FIELDS" "$2" "$ref" "$utol" U || ok=1
-    if [ "$1" = steady ] || [ "$1" = steadyState ]; then
+    if steadyKind "${1%Par}"; then
         python3 "$FIELDS" "$2" "$ref" "$tol" k epsilon || ok=1
     else
         cloudFields "$ref/lagrangian/cloud" "$2/lagrangian/cloud" || ok=1
@@ -800,13 +893,24 @@ fail=0
 for k in $CASES; do
     setUp "$WORK/$k" 350 "$k"
     runVela "$WORK/$k"
-    t=$END; { [ "$k" = steady ] || [ "$k" = steadyState ]; } && t=$STEADY_END
+    t=$END; steadyKind "$k" && t=$STEADY_END
     if compare "$k" "$WORK/$k/$t" > "$WORK/$k/compare.log" 2>&1; then
         cat "$WORK/$k/compare.log"; echo "PASS $k"
     else
         cat "$WORK/$k/compare.log"; echo "FAIL $k"; fail=1
     fi
 done
+
+if [ "$CONE_PAR" = 1 ]; then
+    c=$WORK/conePar
+    setUp "$c" 350 cone
+    decompDict "$c" 2 2_1_1
+    { (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" decomposePar > log.decomposePar 2>&1) &&
+        coneParHalves "$c" $MPIRUN -np 2 "$BUILD/vela" -parallel -strict -case "$c" &&
+        (cd "$c" && "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1); } ||
+        { echo "vela failed for conePar"; tail -20 "$c"/log.first "$c"/log.second; exit 1; }
+    if compare conePar "$c/$STEADY_END"; then echo "PASS conePar"; else echo "FAIL conePar"; fail=1; fi
+fi
 
 for e in $PAR_CASES; do
     IFS=: read -r k base np n <<< "$e"

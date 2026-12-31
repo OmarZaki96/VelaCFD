@@ -435,6 +435,24 @@ if [ "${MAKE_REFERENCE14:-}" = 1 ]; then
     exit 0
 fi
 
+# MAKE_REFERENCE13R=1 with OpenFOAM 13 sourced: the first case restarted
+# after one step (of13restart/) alone.
+if [ "${MAKE_REFERENCE13R:-}" = 1 ]; then
+    v=of13restart
+    rm -rf "${REF:?}/$v"; mkdir -p "$REF/$v"
+    setUp "$WORK/ref-$v" 15
+    sed -i "s/endTime $END;/endTime $DT;/; s/writeInterval 2;/writeInterval 1;/" "$WORK/ref-$v/system/controlDict"
+    (cd "$WORK/ref-$v" && blockMesh > log.blockMesh 2>&1 && subsetMesh -noFields -overwrite > log.subsetMesh 2>&1 &&
+        gunzip -c "$REF/points.gz" > constant/polyMesh/points &&
+        setFields > log.setFields 2>&1 && foamRun > log.foamRun 2>&1 &&
+        sed -i "s/endTime $DT;/endTime $END;/; s/startFrom startTime;/startFrom latestTime;/" system/controlDict &&
+        foamRun > log.restart 2>&1) || { echo "OpenFOAM failed"; tail -n 30 "$WORK/ref-$v"/log.*; exit 1; }
+    for f in $NAMES; do gzip -9 -n -c "$WORK/ref-$v/$END/$f" > "$REF/$v/$f.gz"; done
+    cp "$WORK/ref-$v/$END/uniform/rigidBodyMotionState" "$REF/$v/rigidBodyMotionState"
+    echo "OpenFOAM 13 restart reference written to $REF/$v ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF/forced"
     mkdir -p "$REF/shaken" "$REF/lts" "$REF/warped"
@@ -692,6 +710,37 @@ if python3 "$FIELDS" "$WORK/control-restart/$END" "$r" "$TOL" $NAMES14 > "$WORK/
     echo "must-fail control PASSED: the comparison cannot see where the restart measures distances"; fail=1
 else
     echo "PASS must-fail control (restart distances on the initial points)"
+fi
+
+# An OpenFOAM 13 restart after one step: OpenFOAM 13 marks the mesh as
+# moving only at its first motion, so the moving body wall keeps the
+# velocity read (no initial correctUphiBCs, unlike v2412).
+restart13() {  # dir
+    setUp "$1" 15
+    sed -i "s/endTime $END;/endTime $DT;/; s/writeInterval 2;/writeInterval 1;/" "$1/system/controlDict"
+    runVela "$1"
+    sed -i "s/endTime $DT;/endTime $END;/; s/startFrom startTime;/startFrom latestTime;/" "$1/system/controlDict"
+    grep -q "startFrom latestTime;" "$1/system/controlDict"
+    (cd "$1" && "$BUILD/vela" > log.restart 2>&1) || { tail -n 20 "$1/log.restart"; exit 1; }
+}
+r="$WORK/reference-of13restart/$END"
+rm -rf "$WORK/reference-of13restart"; mkdir -p "$r"
+for f in $NAMES; do gunzip -c "$REF/of13restart/$f.gz" > "$r/$f"; done
+restart13 "$WORK/of13restart"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/of13restart/$END" "$r" "$TOL" $NAMES &&
+    compareState "$WORK/of13restart/$END/uniform/rigidBodyMotionState" "$REF/of13restart/rigidBodyMotionState"; then
+    echo "PASS OpenFOAM 13 floating body restarted after one step"
+else
+    echo "FAIL OpenFOAM 13 floating body restarted after one step"; fail=1
+fi
+VELA_FOUNDATION_RESTART_WALL_FLUX=1 restart13 "$WORK/control-restart13"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/control-restart13/$END" "$r" "$TOL" $NAMES > "$WORK/control-restart13/compare.log" 2>&1; then
+    cat "$WORK/control-restart13/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the restart's wall velocity"; fail=1
+else
+    echo "PASS must-fail control (v2412's initial wall velocity on an OpenFOAM 13 restart)"
 fi
 
 r="$WORK/reference/$END"

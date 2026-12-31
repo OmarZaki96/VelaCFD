@@ -1,0 +1,1 @@
+- OpenFOAM 13 cases with the `refiner` topology changer: a new face inside a refined cell now takes the value of the face it is made from (or of face 0), as OpenFOAM 13 maps it, instead of the mean of nearby faces. With CrankNicolson this set the old face-velocity derivative wrong at each refinement after the first (U about 1e-3 off).

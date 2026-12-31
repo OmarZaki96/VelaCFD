@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <stdexcept>
 
 namespace vela::thermo::isat {
@@ -135,7 +136,7 @@ bool invert(int n, std::vector<double>& a) {
                 piv = r;
             }
         }
-        if (a[piv * n + c] == 0) return false;
+        if (a[piv * n + c] == 0) a[piv * n + c] = 1e-15;
         if (piv != c) {
             for (int k = 0; k < n; ++k) std::swap(a[c * n + k], a[piv * n + k]);
             std::swap(rowScale[c], rowScale[piv]);
@@ -178,10 +179,57 @@ int Table::newLeaf() {
     if (!freeLeaves_.empty()) {
         const int i = freeLeaves_.back();
         freeLeaves_.pop_back();
+        changed_.push_back(i);
         return i;
     }
     leaves_.emplace_back();
-    return static_cast<int>(leaves_.size()) - 1;
+    changed_.push_back(static_cast<int>(leaves_.size()) - 1);
+    return changed_.back();
+}
+
+void Table::packRecords(bool all, std::vector<int>& ids, std::vector<double>& data) {
+    if (all) {
+        changed_.resize(leaves_.size());
+        std::iota(changed_.begin(), changed_.end(), 0);
+    } else {
+        std::sort(changed_.begin(), changed_.end());
+        changed_.erase(std::unique(changed_.begin(), changed_.end()), changed_.end());
+    }
+    for (const int li : changed_) {
+        if (li >= slots() || !leaves_[li].alive) continue;
+        const Leaf& l = leaves_[li];
+        ids.push_back(li);
+        data.insert(data.end(), l.phi0.begin(), l.phi0.end());
+        data.insert(data.end(), l.R0.begin(), l.R0.end());
+        for (int i = 0; i < n_; ++i) {
+            const auto row = l.L.begin() + static_cast<std::ptrdiff_t>(i) * n_;
+            data.insert(data.end(), row, row + i + 1);
+        }
+        data.insert(data.end(), l.A.begin(), l.A.end());
+    }
+    changed_.clear();
+}
+
+void Table::packNodes(bool all, std::vector<int>& ids, std::vector<int>& links, std::vector<double>& planes) {
+    if (all) {
+        changedNodes_.resize(nodes_.size());
+        std::iota(changedNodes_.begin(), changedNodes_.end(), 0);
+    } else {
+        std::sort(changedNodes_.begin(), changedNodes_.end());
+        changedNodes_.erase(std::unique(changedNodes_.begin(), changedNodes_.end()), changedNodes_.end());
+    }
+    for (const int k : changedNodes_) {
+        if (k >= nodeSlots()) continue;
+        const Node& nd = nodes_[k];
+        ids.push_back(k);
+        links.insert(links.end(), {nd.child[0], nd.child[1], nd.leaf});
+        if (nd.leaf >= 0 || nd.v.empty())
+            planes.insert(planes.end(), static_cast<std::size_t>(n_), 0.0);
+        else
+            planes.insert(planes.end(), nd.v.begin(), nd.v.end());
+        planes.push_back(nd.a);
+    }
+    changedNodes_.clear();
 }
 
 int Table::newNode() {
@@ -189,10 +237,12 @@ int Table::newNode() {
         const int i = freeNodes_.back();
         freeNodes_.pop_back();
         nodes_[i] = Node{};
+        changedNodes_.push_back(i);
         return i;
     }
     nodes_.emplace_back();
-    return static_cast<int>(nodes_.size()) - 1;
+    changedNodes_.push_back(static_cast<int>(nodes_.size()) - 1);
+    return changedNodes_.back();
 }
 
 int Table::search(const double* phi) const {
@@ -296,6 +346,7 @@ int Table::add(const double* phi, const double* R, const double* A, const char* 
             if (dropped ? phi[i] != l.phi0[i] : active[i] != l.active[i]) ++newDims;
         }
         const bool grown = e2 <= 1 && l.nGrowth < s_.maxGrowth && newDims <= s_.maxNumNewDim;
+        if (grown && marked_) undo_.push_back({lastLeaf_, false, l});
         if (grown && active && !l.active.empty()) {
             bool widened = false;
             for (int i = 0; i < n_; ++i)
@@ -307,6 +358,7 @@ int Table::add(const double* phi, const double* R, const double* A, const char* 
         }
         if (grown) {
             grow(l, phi);
+            changed_.push_back(lastLeaf_);
             lastLeaf_ = -1;
             return 1;
         }
@@ -325,6 +377,7 @@ int Table::add(const double* phi, const double* R, const double* A, const char* 
         return 0;
     }
     const int li = newLeaf();
+    if (marked_) undo_.push_back({li, true, {}});
     Leaf& l = leaves_[li];
     l.phi0.assign(phi, phi + n_);
     l.R0.assign(R, R + n_);
@@ -379,6 +432,7 @@ void Table::insert(int li, int other) {
     if (s.parent >= 0) {
         Node& p = nodes_[s.parent];
         p.child[p.child[0] == on ? 0 : 1] = split;
+        changedNodes_.push_back(s.parent);
     } else {
         root_ = split;
     }
@@ -387,6 +441,7 @@ void Table::insert(int li, int other) {
 }
 
 void Table::removeLeaf(int li) {
+    ++rebuilds_;
     Leaf& l = leaves_[li];
     const int nd = l.node;
     const int parent = nodes_[nd].parent;
@@ -400,6 +455,7 @@ void Table::removeLeaf(int li) {
         if (gp >= 0) {
             Node& g = nodes_[gp];
             g.child[g.child[0] == parent ? 0 : 1] = sibling;
+            changedNodes_.push_back(gp);
         } else {
             root_ = sibling;
         }
@@ -456,6 +512,7 @@ void Table::balance() {
     nodes_.clear();
     freeNodes_.clear();
     root_ = -1;
+    ++rebuilds_;
     for (const int i : ids) insert(i, search(leaves_[i].phi0.data()));
 }
 
@@ -473,6 +530,7 @@ bool Table::removeExpired() {
 }
 
 void Table::clear() {
+    ++rebuilds_;
     leaves_.clear();
     nodes_.clear();
     freeLeaves_.clear();
@@ -482,7 +540,29 @@ void Table::clear() {
     lastLeaf_ = -1;
 }
 
+void Table::mark() {
+    undo_.clear();
+    marked_ = true;
+}
+
+void Table::rollBack() {
+    for (; !undo_.empty(); undo_.pop_back()) {
+        Undo& u = undo_.back();
+        if (u.added) {
+            removeLeaf(u.leaf);
+        } else {
+            u.old.node = leaves_[u.leaf].node;
+            leaves_[u.leaf] = std::move(u.old);
+            changed_.push_back(u.leaf);
+        }
+    }
+    marked_ = false;
+    lastLeaf_ = -1;
+}
+
 void Table::update() {
+    undo_.clear();
+    marked_ = false;
     removeExpired();
     ++step_;
     lastLeaf_ = -1;

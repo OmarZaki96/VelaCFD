@@ -1,0 +1,2 @@
+- topoSet in cases from ESI releases v2006 to v2406 writes a cellZoneSet's set file in OpenFOAM's hash-table order. Before, the order was sorted, which is v1912's. A gate checks the dated topoSet, checkMesh `-writeFields` and foamToEnsight rules against stored OpenFOAM v2006 and v2106 output.
+- topoSet in cases from ESI releases v2006 to v2312 lists a set it read back from file, for example after a `subtract` action, in the order of OpenFOAM's 128-entry table. From v2406 the table is sized to the set.

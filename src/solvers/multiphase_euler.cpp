@@ -142,10 +142,11 @@ std::uint32_t lookup3(const std::string& s, std::uint32_t seed) {
 }
 
 constexpr std::uint32_t kBuckets = 128;
-// Symmetric hash (sigmas, compression, drag). v1912: h(a) + h(b). v2412
-// chains the two names, the greater one last: h(max, seed h(min)).
+// Symmetric hash (sigmas, compression, drag). v1912: h(a) + h(b). ESI
+// since v2106 (Pair::symmHasher) chains the two names, the greater one
+// last: h(max, seed h(min)).
 std::uint32_t bucketSymm(const std::string& a, const std::string& b) {
-    if (io::v2412Dialect()) {
+    if (io::esiSince(2106)) {
         const bool swap = b < a;
         const std::string& lo = swap ? b : a;
         const std::string& hi = swap ? a : b;
@@ -153,10 +154,10 @@ std::uint32_t bucketSymm(const std::string& a, const std::string& b) {
     }
     return (lookup3(a, 0) + lookup3(b, 0)) & (kBuckets - 1);
 }
-// Ordered hash (virtual mass). v1912: h(a, seed h(b)); v2412 chains the
-// names in order: h(b, seed h(a)).
+// Ordered hash (virtual mass). v1912: h(a, seed h(b)); ESI since v2106
+// (Pair::hasher) chains the names in order: h(b, seed h(a)).
 std::uint32_t bucketOrdered(const std::string& a, const std::string& b) {
-    if (io::v2412Dialect()) return lookup3(b, lookup3(a, 0)) & (kBuckets - 1);
+    if (io::esiSince(2106)) return lookup3(b, lookup3(a, 0)) & (kBuckets - 1);
     return lookup3(a, lookup3(b, 0)) & (kBuckets - 1);
 }
 

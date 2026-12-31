@@ -38,6 +38,9 @@ struct ControlDict {
     bool writeCompression = false;
     std::string timeFormat = "general";  // general | fixed | scientific
     int timePrecision = 6;
+    // timePrecision as the controlDict gives it, before a restart raises it
+    // (OpenFOAM 13/14 keep this one for the time-name tolerance).
+    int dictTimePrecision = 6;
     bool runTimeModifiable = true;
     bool adjustTimeStep = false;
     double maxCo = 1;
@@ -143,6 +146,8 @@ bool keepOf14PatchForms();
 // start time directory's value.
 void setFoundationBeginTime(double t);
 void clearFoundationBeginTime();
+// The begin time set by the last solver of this run, if any.
+bool foundationBeginTime(double& t);
 // hexRef8's level0Edge file class: OpenFOAM 14 keeps it as a
 // localUniformDimensionedScalarField, earlier releases (and ESI) as a
 // uniformDimensionedScalarField.
@@ -152,7 +157,8 @@ inline const char* level0EdgeClass() {
 
 // The combustion-model file of <constantDir> (suffix ".<phase>" or empty):
 // combustionProperties, else in the Foundation dialect OpenFOAM 14's
-// reactionProperties (its renamed form). Empty when neither exists.
+// reactionProperties (its renamed form); only the latter in an OpenFOAM 14
+// case. Empty when it does not exist.
 std::string combustionPropertiesFile(const std::string& constantDir, const std::string& suffix = "");
 // The model of such a file: combustionModel, else OpenFOAM 14's reactionModel.
 std::string combustionModelName(const Dictionary& d, const std::string& fallback);
@@ -186,6 +192,12 @@ void setV2412Dialect(bool on);
 void setFinalOnLastPimpleIterOnly(bool on);
 bool finalOnLastPimpleIterOnly();
 bool v2412Dialect();
+// A rule an ESI release changed: on for a non-Foundation case written by
+// that release or a later one (esiVersion()), and wherever v2412's rules
+// apply without a banner of v2306 or later (VELA_OPENFOAM_DIALECT=v2412, a
+// v2412-only keyword). Rules dated this way follow the release that
+// changed them, not the v2306 cut of v2412Dialect().
+bool esiSince(int release);
 // The OpenFOAM version in a file's banner comment ("Version:  v2412" ->
 // 2412), 0 when it has none or the file cannot be read. ESI tutorials and
 // the files their utilities write carry it.
