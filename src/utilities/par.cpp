@@ -3077,7 +3077,7 @@ bool reconstructFa2412(const fs::path& root, int nProcs, const std::string& t, c
                        const char* tool) {
     std::error_code ec;
     const fs::path fdir0 = root / "processor0" / t / "finite-area";
-    std::vector<std::pair<std::string, std::string>> fields;  // name, class
+    std::vector<std::pair<std::string, std::string>> fields, edgeFields;  // name, class
     if (fs::is_directory(fdir0, ec))
         for (const auto& e : fs::directory_iterator(fdir0, ec)) {
             if (!e.is_regular_file(ec)) continue;
@@ -3085,11 +3085,16 @@ bool reconstructFa2412(const fs::path& root, int nProcs, const std::string& t, c
             if (n.size() > 3 && n.compare(n.size() - 3, 3, ".gz") == 0)
                 io::refuse(tool, e.path().string() + ": compressed finite-area fields");
             const std::string cls = fieldClass(e.path().string());
-            if (cls.rfind("edge", 0) == 0 && io::fieldComponents(cls))
-                io::refuse(tool, e.path().string() + ": finite-area edge fields (" + cls + ")");
+            if (cls.rfind("edge", 0) == 0 && io::fieldComponents(cls)) {
+                // v2606 encodes the edges' direction in edgeProcAddressing:
+                // its edge fields are not ported.
+                if (io::esiVersion() >= 2606)
+                    io::refuse(tool, e.path().string() + ": finite-area edge fields (" + cls + ")");
+                edgeFields.emplace_back(n, cls);
+            }
             if (cls.rfind("area", 0) == 0 && io::fieldComponents(cls)) fields.emplace_back(n, cls);
         }
-    if (fields.empty()) return false;
+    if (fields.empty() && edgeFields.empty()) return false;
     std::cout << "Reconstructing FA fields\n\n";
     const fs::path gDir = root / "constant" / "finite-area" / "faMesh";
     const std::vector<label> gFaceLabels = fa::readFaceLabels((gDir / "faceLabels").string());
@@ -3296,6 +3301,131 @@ bool reconstructFa2412(const fs::path& root, int nProcs, const std::string& t, c
                     pd.hasValue = true;
                     pd.value = value[q];
                 }
+                o.patches.push_back(std::move(pd));
+            }
+            io::writeField((out / name).string(), o, t + "/finite-area", opts);
+        }
+        std::cout << "\n";
+    }
+    // v2412 edge fields (faFieldReconstructor::reconstructField of edge
+    // fields), after the area fields in the same class order: each
+    // processor's internal edges and processor-patch edges put in place by
+    // edgeProcAddressing (no direction flip: v2412's addressing carries
+    // none), regular patches' values by their edges, empty patches empty.
+    const label nInternalEdges = gStart.empty() ? nEdges : gStart[0];
+    for (const std::string& acls : order) {
+        const std::string cls = "edge" + acls.substr(4);
+        std::vector<std::string> names;
+        for (const auto& [n, c] : edgeFields)
+            if (c == cls) names.push_back(n);
+        if (names.empty()) continue;
+        std::sort(names.begin(), names.end());
+        std::cout << "    Reconstructing " << cls << "s\n\n";
+        for (const std::string& name : names) {
+            std::cout << "        " << name << "\n";
+            io::FieldData o;
+            std::vector<double> internal;
+            std::vector<std::vector<double>> value(gPatches.size());
+            std::vector<int> firstProc(gPatches.size(), -1);
+            std::vector<io::PatchFieldData> first(gPatches.size());
+            int nc = 1;
+            for (int p = 0; p < nProcs; ++p) {
+                const ProcFaR& R = P[static_cast<std::size_t>(p)];
+                const std::string path = (root / ("processor" + std::to_string(p)) / t / "finite-area" / name).string();
+                io::FieldData f = io::readField(path, &R.infos, &R.sizes, static_cast<long long>(R.nInternal));
+                nc = f.nComponents;
+                if (p == 0) {
+                    o.name = f.name;
+                    o.className = f.className;
+                    o.nComponents = nc;
+                    o.dimensions = f.dimensions;
+                    internal.assign(static_cast<std::size_t>(nInternalEdges) * static_cast<std::size_t>(nc), 0.0);
+                    for (std::size_t q = 0; q < gPatches.size(); ++q)
+                        value[q].assign(static_cast<std::size_t>(gPatches[q].size() * nc), 0.0);
+                }
+                const auto put = [&](label ge, const double* v, const std::string& where) {
+                    if (ge < 0 || ge >= nEdges) throw std::runtime_error(where + ": edge out of range");
+                    if (ge < nInternalEdges) {
+                        for (int k = 0; k < nc; ++k) internal[static_cast<std::size_t>(ge * nc + k)] = v[k];
+                        return;
+                    }
+                    for (std::size_t q = 0; q < gPatches.size(); ++q) {
+                        const label li = ge - gStart[q];
+                        if (li < 0 || li >= gPatches[q].size()) continue;
+                        if (firstProc[q] < 0)
+                            io::refuse(tool, where + ": an edge of patch " + gPatches[q].name +
+                                                 " reached only through a processor patch");
+                        for (int k = 0; k < nc; ++k) value[q][static_cast<std::size_t>(li * nc + k)] = v[k];
+                        return;
+                    }
+                };
+                const std::vector<double> iv = f.internalValues(static_cast<std::size_t>(R.nInternal));
+                for (label i = 0; i < R.nInternal; ++i)
+                    put(R.edgeAddr[static_cast<std::size_t>(i)], &iv[static_cast<std::size_t>(i * nc)], path);
+                // Regular patches first (their field types), then the
+                // processor patches' edges.
+                for (std::size_t q = 0; q < R.patches.size(); ++q) {
+                    const label gq = R.bAddr[q];
+                    if (gq < 0) continue;
+                    const io::PatchFieldData& pd = f.patches[q];
+                    const auto ugq = static_cast<std::size_t>(gq);
+                    if (firstProc[ugq] < 0) {
+                        firstProc[ugq] = p;
+                        first[ugq] = pd;
+                    } else if (pd.type != first[ugq].type) {
+                        io::refuse(tool, path + ": patch " + pd.name + ": patch field type differs between processors");
+                    }
+                }
+                label start = R.nInternal;
+                for (std::size_t q = 0; q < R.patches.size(); ++q) {
+                    const label n = R.patches[q].size();
+                    const io::PatchFieldData& pd = f.patches[q];
+                    const std::string where = path + ": patch " + pd.name;
+                    const std::string& ty = pd.type;
+                    const label gq = R.bAddr[q];
+                    if (gq >= 0 && gPatches[static_cast<std::size_t>(gq)].type == "empty") {
+                        start += n;
+                        continue;
+                    }
+                    // A symmetry or wedge patch field (the patch's own
+                    // constraint type) is written by its type alone.
+                    if ((ty == "symmetry" || ty == "wedge") && gq >= 0 &&
+                        gPatches[static_cast<std::size_t>(gq)].type == ty) {
+                        start += n;
+                        continue;
+                    }
+                    if (!(ty == "calculated" || ty == "fixedValue" || ty == "processor"))
+                        io::refuse(tool, where + ": finite-area edge patch field type " + ty);
+                    if (!pd.hasValue) io::refuse(tool, where + ": " + ty + " without a value");
+                    const std::vector<double> v = f.patchValues(q, static_cast<std::size_t>(n));
+                    for (label i = 0; i < n; ++i)
+                        put(R.edgeAddr[static_cast<std::size_t>(start + i)], &v[static_cast<std::size_t>(i * nc)],
+                            where);
+                    start += n;
+                }
+            }
+            o.internalUniform = false;
+            o.internal = internal;
+            for (std::size_t q = 0; q < gPatches.size(); ++q) {
+                io::PatchFieldData pd;
+                pd.name = gPatches[q].name;
+                pd.valueUniform = false;
+                if (firstProc[q] < 0 || gPatches[q].type == "empty") {
+                    if (gPatches[q].type != "empty")
+                        io::refuse(tool, "finite-area patch " + gPatches[q].name + " on no processor");
+                    pd.type = "empty";
+                    pd.dict.setText("type", "empty");
+                    o.patches.push_back(std::move(pd));
+                    continue;
+                }
+                pd.type = first[q].type;
+                pd.dict.setText("type", pd.type);
+                if (pd.type == "symmetry" || pd.type == "wedge") {
+                    o.patches.push_back(std::move(pd));
+                    continue;
+                }
+                pd.hasValue = true;
+                pd.value = value[q];
                 o.patches.push_back(std::move(pd));
             }
             io::writeField((out / name).string(), o, t + "/finite-area", opts);

@@ -6,7 +6,7 @@
 # reconstructed time directory v2412's reconstructPar wrote, stored gzipped
 # in tests/utilities/data/reconstructPar2412 (CI has no v2412). The cases
 # are make_decompose_par2412_cases.py's "cyclic" (with its cloud and its
-# finite-area mesh and fields), "region" (-region fluid, a uniform/ directory),
+# finite-area mesh and fields, an edge field among them, see edgeField()), "region" (-region fluid, a uniform/ directory),
 # "regions" (-allRegions over fluid and solid, uniform/ in both places) and
 # "collated" (decomposed with -fileHandler collated: read from processors4/),
 # "coded" ("region" with coded and expression patch fields, see coded()),
@@ -124,6 +124,48 @@ EOF
     done
 }
 
+# "cyclic": an edge field (finite-area edgeScalarField phis) in each
+# processor's 0.25/finite-area, as a film solver writes it: one value per
+# edge from its undecomposed edge (edgeProcAddressing), processor patches
+# and constraint patches as their type, the others calculated (empty ones
+# empty).
+edgeField() {  # case dir
+    local p
+    for p in "$1"/processor[0-9]*; do
+        python3 - "$p" << 'EOF'
+import os, re, sys
+p = sys.argv[1]
+fa = os.path.join(p, "constant/finite-area/faMesh")
+txt = open(os.path.join(fa, "edgeProcAddressing")).read()
+m = re.search(r"\n(\d+)\s*\(", txt[txt.index("}"):])
+body = txt[txt.index("}"):][m.end():]
+addr = [int(v) for v in body.replace(")", " ").split()[:int(m.group(1))]]
+b = open(os.path.join(fa, "faBoundary")).read()
+patches = [(n, t, int(c)) for n, t, c in re.findall(
+    r"\n    (\w+)\n    \{\n        type\s+(\w+);[^}]*?edgeLabels\s+List<label>\s+(\d+)", b)]
+n_int = len(addr) - sum(c for _, _, c in patches)
+val = lambda i: "%.9g" % (1 + 0.001 * addr[i] + 0.0001 * i)
+out = ["FoamFile { version 2.0; format ascii; arch \"LSB;label=32;scalar=64\"; class edgeScalarField; "
+       "location \"0.25/finite-area\"; object phis; }",
+       "dimensions      [0 3 -1 0 0 0 0];", "",
+       "internalField   nonuniform List<scalar> %d(%s);" % (n_int, " ".join(val(i) for i in range(n_int))), "",
+       "boundaryField", "{"]
+start = n_int
+for n, t, c in patches:
+    if t == "empty":
+        out.append("    %s { type empty; value nonuniform List<scalar> 0(); }" % n)
+    else:
+        ty = t if t in ("processor", "symmetry", "wedge") else "calculated"
+        out.append("    %s { type %s; value nonuniform List<scalar> %d(%s); }" % (
+            n, ty, c, " ".join(val(start + i) for i in range(c))))
+    start += c
+out.append("}")
+os.makedirs(os.path.join(p, "0.25/finite-area"), exist_ok=True)
+open(os.path.join(p, "0.25/finite-area/phis"), "w").write("\n".join(out) + "\n")
+EOF
+    done
+}
+
 run() {  # case dir, extra shift
     local args=() blockArgs=() regions=() recArgs=()
     read -r -a args < "$1/args" || true
@@ -149,6 +191,7 @@ run() {  # case dir, extra shift
         { [ ! -f faMesh ] || "${FAMESH[@]}" > log.makeFaMesh 2>&1; } &&
         "${DECOMPOSE[@]}" "${args[@]}" > log.decomposePar 2>&1) || return 1
     later "$1" "$2"
+    [ "$(basename "$1")" != cyclic ] || edgeField "$1"
     [ "$(basename "$1")" != moved ] || moved "$1"
     [ "$(basename "$1")" != timeMesh ] || rm -rf "$1"/processor*/0.25/polyMesh
     if [ "$(basename "$1")" = coded ]; then
