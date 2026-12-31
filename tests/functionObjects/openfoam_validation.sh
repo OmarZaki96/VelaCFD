@@ -1345,6 +1345,26 @@ nVela=$(grep -vc '^#' "${c}_vela/postProcessing/si/0/solverInfo.dat" || true)
 [ "$nVela" = "$nOf" ] || { echo "  FAILED: VelaCFD wrote $nVela rows, OpenFOAM $nOf"; fail=1; }
 python3 "$HERE/compare_postprocessing.py" "${c}_vela" "$c" 1e-6 || fail=1
 
+# --- pitzDaily probes with includeOutOfBounds false: v1912 leaves out the
+# columns of a probe outside the mesh (VelaCFD ignored the keyword before
+# 0.13 and wrote them as -1e+300).
+c="$WORK/pitzDailyProbesInBounds"
+newCase "$WORK/pitzDaily" "$c"
+fd -entry endTime -set 3 "$c/system/controlDict"
+fd -entry writeInterval -set 3 "$c/system/controlDict"
+setFunctions "$c" "    probesIn { type probes; libs (\"libsampling.so\"); fields (p U); probeLocations ((0.01 0 0) (5 5 5) (0.1 0.01 0)); includeOutOfBounds false; }"
+rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
+(cd "$c" && of simpleFoam > log.simpleFoam 2>&1) || { echo "pitzDailyProbesInBounds: simpleFoam failed"; exit 1; }
+"$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1 || { echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1; }
+echo "== pitzDaily probes includeOutOfBounds false"
+for f in p U; do
+    if diff <(head -5 "$c/postProcessing/probesIn/0/$f") <(head -5 "${c}_vela/postProcessing/probesIn/0/$f") > /dev/null; then
+        echo "  probesIn/0/$f header: identical"
+    else echo "  probesIn/0/$f header differs  FAILED"; fail=1; fi
+done
+grep -q -- "-1e+300" "${c}_vela/postProcessing/probesIn/0/p" && { echo "  FAILED: the probe outside the mesh is written"; fail=1; }
+python3 "$HERE/compare_postprocessing.py" "${c}_vela" "$c" 1e-6 || fail=1
+
 # --- pitzDaily abort: the run ends when the file appears. The file is time
 # 3's U (written at time 3), so the request comes deterministically at the
 # end of step 3; the actions take effect from step 4.
