@@ -2154,7 +2154,8 @@ std::vector<scalar> LaplacianMotionImpl<T>::diffusivityValues(const Diffusivity&
         // wave's cell distances in a field that is zeroGradient on every
         // patch: all boundary faces take their owner cell's distance.
         const bool of13 = io::foundationDialect();
-        const bool v2412 = io::v2412Dialect();
+        // (meshWave corrects the distance's boundary values from v2306)
+        const bool v2412 = io::v2412Dialect() || (!of13 && io::esiSince(2306));
         const bool v2606 = !of13 && io::esiVersion() >= 2606;
         std::vector<char> listed(static_cast<std::size_t>(nF) - static_cast<std::size_t>(nIn), 0);
         for (const Patch& p : mesh.patches)

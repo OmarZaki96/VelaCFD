@@ -1596,7 +1596,7 @@ std::string ofHeader(const std::string& cls, const std::string& location, const 
                      const io::WriteOptions& wo) {
     std::string s = io::fileHeader(cls, location, object, wo);
     // v1912 writes arch after the class; v2412 keeps fileHeader's order.
-    if (io::v2412Dialect()) return s;
+    if (!io::foundationDialect() && io::esiSince(2106)) return s;
     if (const std::size_t a = s.find("    arch "); a != std::string::npos) {
         const std::string archLine = s.substr(a, s.find('\n', a) + 1 - a);
         s.erase(a, archLine.size());
@@ -6585,7 +6585,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 sum = sum + nf.back();
             }
             Vec3 n = sum / static_cast<double>(p.size);
-            if (io::v2412Dialect()) {
+            if (!io::foundationDialect() && io::esiSince(2412)) {
                 // v2412: the area-weighted normal (sum of the face area
                 // vectors, normalised); zero-area faces skip the check.
                 Vec3 sa{0, 0, 0};
@@ -6597,7 +6597,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 n = m > fk::rootVSmall() ? sa / m : Vec3{0, 0, 0};
             }
             for (const Vec3& v : nf) {
-                if (io::v2412Dialect() && v.x == 0 && v.y == 0 && v.z == 0) continue;
+                if (!io::foundationDialect() && io::esiSince(2412) && v.x == 0 && v.y == 0 && v.z == 0) continue;
                 const Vec3 d = n - v;
                 if (dotV(d, d) > fk::small()) fatal("Symmetry plane '" + p.name + "' is not planar.");
             }
@@ -6722,7 +6722,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             // OpenFOAM 13 searchableSurfaces names (the old names stay
             // accepted as backward-compatible aliases).
             // (v2412 also accepts the new name collection.)
-            if (!of13 && rawType == "collection" && io::esiVersion() >= 2412) rawType = "searchableSurfaceCollection";
+            if (!of13 && rawType == "collection" && io::esiSince(2012)) rawType = "searchableSurfaceCollection";
             if (of13) {
                 if (rawType == "triSurface")
                     rawType = "triSurfaceMesh";
@@ -6749,8 +6749,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 // unless all three are equal).
                 const io::Entry* re = g.findEntry("radius");
                 if (re && re->isStream() && !re->stream().empty() && re->stream().front().isPunct('(')) {
-                    if (io::foundationDialect() || io::esiVersion() < 2412)
-                        io::refuse("snappyHexMesh", g.path() + "/radius: per-axis radii (OpenFOAM v2412)");
+                    if (io::foundationDialect() || !io::esiSince(2012))
+                        io::refuse("snappyHexMesh", g.path() + "/radius: per-axis radii (before OpenFOAM v2012)");
                     s.radii = readVec(g, "radius");
                     const double mx = std::max({s.radii.x, s.radii.y, s.radii.z});
                     const double mn = std::min({s.radii.x, s.radii.y, s.radii.z});
@@ -6872,7 +6872,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     const io::Dictionary& td = oldRot ? cs.subDict("coordinateRotation") : cs;
                     // v2412: `rotation none;` (coordinateRotations::identity).
                     bool rotNone = false;
-                    if (!oldForm && !of13 && io::esiVersion() >= 2412 && td.found("rotation") &&
+                    if (!oldForm && !of13 && io::esiSince(2206) && td.found("rotation") &&
                         !td.findDict("rotation") && td.get<std::string>("rotation") == "none" && !td.found("e1") &&
                         !td.found("e2") && !td.found("e3") && !td.found("coordinateRotation") && !td.found("type"))
                         rotNone = true;
@@ -8034,8 +8034,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         const double planarAngle = refineDict.found("planarAngle") ? refineDict.get<double>("planarAngle")
                                                                    : refineDict.get<double>("resolveFeatureAngle");
         const bool useTopoSnap = refineDict.getOrDefault<bool>("useTopologicalSnapDetection", true);
-        if (!useTopoSnap && (of13 || !io::v2412Dialect()))
-            io::refuse(kTool, "useTopologicalSnapDetection false (OpenFOAM v2412 and later only)");
+        // The geometric snap-problem test is the same from v2206 on (v2006-v2112 put no zone on
+        // the problem faces, v1912/v2006 also sync the points differently).
+        if (!useTopoSnap && (of13 || !io::esiSince(2206) || io::foundationDialect()))
+            io::refuse(kTool, "useTopologicalSnapDetection false (before OpenFOAM v2206)");
         const bool handleSnapProblems = refineDict.getOrDefault<bool>("handleSnapProblems", true);
         // OpenFOAM 13 has no interface (transition) refinement.
         const bool interfaceRefine = !of13 && refineDict.getOrDefault<bool>("interfaceRefine", true);
@@ -8967,13 +8969,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 // (the run's decomposeParDict method)
                 const std::string method = snappy_par::state().method;
                 const std::string n = std::to_string(snappy_par::state().nProcs);
-                std::cout << (io::v2412Dialect() ? "Decomposition method " + method + " [" + n + "]\n"
+                std::cout << ((!io::foundationDialect() && io::esiSince(2106)) ? "Decomposition method " + method + " [" + n + "]\n"
                                                  : "Selecting decompositionMethod " + method + " [" + n + "]\n");
                 if (snappy_par::state().refinementHistoryConstraint)
                     std::cout << "Selecting decompositionConstraint refinementHistory\n"
                                  "refinementHistory : setting constraints to refinement history\n";
             } else {
-                std::cout << (io::v2412Dialect() ? "Decomposition method none [1]\n"
+                std::cout << ((!io::foundationDialect() && io::esiSince(2106)) ? "Decomposition method none [1]\n"
                                                  : "Selecting decompositionMethod none [1]\n");
             }
         }
@@ -11347,7 +11349,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     // "pLevel = UIndirectList(pLevel, visitOrder)",
                                     // an in-place copy that reads entries it has
                                     // already overwritten. Do the same.
-                                    const bool byLoc = !io::foundationDialect() && io::esiVersion() >= 2412;
+                                    const bool byLoc = !io::foundationDialect() && io::esiSince(2212);
                                     const std::vector<Vec3>& key = byLoc ? fp : fn;
                                     std::vector<std::size_t> ord(fn.size());
                                     for (std::size_t k = 0; k < ord.size(); ++k) ord[k] = k;
@@ -11832,14 +11834,20 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     const std::string from =
                         "void Foam::meshRefinement::zonify(bool, Foam::label, Foam::label, const Foam::pointField&, "
                         "const Foam::wordList&, const Foam::pointField&, bool, const "
-                        "Foam::refPtr<Foam::coordSetWriter>&, Foam::refPtr<Foam::surfaceWriter>&, Foam::labelList&, "
-                        "Foam::labelList&, Foam::labelList&, Foam::labelList&, Foam::bitSet&) const";
+                        "Foam::refPtr<Foam::coordSetWriter>&, " +
+                        std::string(!io::esiSince(2312) ? "" : "Foam::refPtr<Foam::surfaceWriter>&, ") +
+                        "Foam::labelList&, Foam::labelList&, Foam::labelList&, Foam::labelList&, Foam::bitSet&) const";
+                    // (the warning's line; the fatal error is on the line before)
+                    const int leakLine = io::esiSince(2412)   ? 3045
+                                         : io::esiSince(2312) ? 2989
+                                         : io::esiSince(2212) ? 2986
+                                                              : 2990;
                     if (!useLeakClosure)
-                        fatal(msg + "\n\n\n    From " + from +
-                              "\n    in file meshRefinement/meshRefinementBaffles.C at line 3044.");
+                        fatal(msg + "\n\n\n    From " + from + "\n    in file meshRefinement/meshRefinementBaffles.C at line " +
+                              std::to_string(leakLine - 1) + ".");
                     std::cout << io::foamWarningHead() << "\n    From " << from
-                              << "\n    in file meshRefinement/meshRefinementBaffles.C at line 3045\n    " << msg
-                              << "\n";
+                              << "\n    in file meshRefinement/meshRefinementBaffles.C at line " << leakLine << "\n    "
+                              << msg << "\n";
                     // (the blocked faces' regions by global slot: the
                     // processors' unnamed faces in rank order)
                     std::vector<long long> rr;
@@ -11932,8 +11940,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     overwrite ? std::string("constant") : io::timeName(control.startTime + control.deltaT, control);
                 const fs::path name =
                     (fs::absolute(root) / "postProcessing" / inst / "unnamedClosureFaces").lexically_normal();
-                std::cout << "Writing " << nClosureG << " unnamedClosureFaces to \"" << name.string() << "\"\n";
-                writeFacesVtp(name, mesh, unnamedClosureFaces);
+                // (the closure faces' surface file: v2312 on)
+                if (io::esiSince(2312)) {
+                    std::cout << "Writing " << nClosureG << " unnamedClosureFaces to \"" << name.string() << "\"\n";
+                    writeFacesVtp(name, mesh, unnamedClosureFaces);
+                }
             }
             // 2. Walk from locationInMesh through the unnamed surfaces.
             std::cout << "Setting cellZones according to locationsInMesh:\n";
@@ -12075,7 +12086,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 }
                 syncCoupledFaceMax(mesh, namedSurfaceIndex);
             }
-            const bool esi24Zonify = io::esiVersion() >= 2412 && !io::foundationDialect();
+            // growCellZone (nCellZoneErodeIter < 0) from v2006. v2206-v2312 look up
+            // the wave's block sizes past the end of their list (the zone and wall
+            // tags), so their result is undefined there: refused.
+            const bool esi24Zonify =
+                !io::foundationDialect() && (io::esiSince(2406) || (io::esiSince(2006) && !io::esiSince(2206)));
+            if (!io::foundationDialect() && io::esiSince(2206) && !io::esiSince(2406) && nErodeCellZones < 0 &&
+                !namedSurfaces.empty())
+                io::refuse(kTool, "nCellZoneErodeIter < 0 on OpenFOAM v2206-v2312 cases (growCellZone reads past "
+                                  "its block-size list there)");
             // meshRefinement::makeConsistentFaceIndex: zone faces only between
             // different cellZones (standalone faceZone surfaces excepted).
             auto makeConsistentFaceIndex = [&] {
@@ -12715,8 +12734,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 } else if (ro || rn) {
                     exposed.push_back(f);
                     label patch = ownPatch[static_cast<std::size_t>(f)];
-                    if (patch == -1 && io::v2412Dialect()) {
-                        // v2412 splitMesh: the nearest start face's patch
+                    if (patch == -1 && !io::foundationDialect() && io::esiSince(2206)) {
+                        // v2206+ splitMesh: the nearest start face's patch
                         // (defaultPatch without buffer layers), one warning
                         // and a count of the faces.
                         patch = nearestOwnPatch ? (*nearestOwnPatch)[static_cast<std::size_t>(f)] : defaultPatch;
@@ -12727,8 +12746,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             std::cout << "    From Foam::autoPtr<Foam::mapPolyMesh> "
                                          "Foam::meshRefinement::splitMesh(Foam::label, const Foam::labelList&, const "
                                          "Foam::labelList&, Foam::labelList&, Foam::labelList&, Foam::labelList&)\n    "
-                                         "in file meshRefinement/meshRefinementBaffles.C at line 5451\n    For exposed "
-                                         "face "
+                                         "in file meshRefinement/meshRefinementBaffles.C at line "
+                                      << (io::esiSince(2412)   ? 5451
+                                          : io::esiSince(2312) ? 5393
+                                          : io::esiSince(2212) ? 5334
+                                                               : 5257)
+                                      << "\n    For exposed face "
                                       << f << " fc:" << out.vec(g.faceCentres[static_cast<std::size_t>(f)])
                                       << " found no patch.\n    Taking patch " << patch
                                       << " instead. Suppressing future warnings\n";
@@ -13024,7 +13047,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const label nInt = mesh.nInternalFaces();
             std::vector<char> refine(static_cast<std::size_t>(mesh.nCells), 0);
             label nRefine = 0;
-            if (io::v2412Dialect()) {
+            // removeGapCells uses markFakeGapRefinement from v2406, the wave before.
+            if (io::esiSince(2406) && !io::foundationDialect()) {
                 // v2412 meshRefinement::markFakeGapRefinement: candidate
                 // faces grown by a wallPoints wave (markProximityCandidateFaces),
                 // then a pair of opposite rays from every candidate cell
@@ -13392,12 +13416,21 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     seeds.push_back(f);
                     seedInfo.push_back(std::move(w));
                 }
-                auto upd = [](const Vec3& pt, WP& info, const WP& nb) {
+                // wallPoints: from v2106 the wave does not cross faces cut by any surface;
+                // from v2206 it carries an origin only within 3 block sizes of it.
+                const bool blockCut = !io::foundationDialect() && io::esiSince(2106);
+                const bool limitDist = !io::foundationDialect() && io::esiSince(2206);
+                auto upd = [&](const Vec3& pt, WP& info, const WP& nb) {
                     bool changed = false;
                     for (std::size_t i = 0; i < nb.surface.size(); ++i) {
                         const auto it = std::find(info.surface.begin(), info.surface.end(), nb.surface[i]);
                         const Vec3 d = pt - nb.origin[i];
                         const double dist2 = dotV(d, d);
+                        if (limitDist) {
+                            const double bs = regionToBlockSize[static_cast<std::size_t>(
+                                surfaces[static_cast<std::size_t>(nb.surface[i][0])].firstRegion + nb.surface[i][1])];
+                            if (!(dist2 < (3 * bs) * (3 * bs))) continue;
+                        }
                         if (it == info.surface.end()) {
                             info.origin.push_back(nb.origin[i]);
                             info.distSqr.push_back(dist2);
@@ -13425,6 +13458,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         return upd(g.cellCentres[static_cast<std::size_t>(c)], info, nb);
                     },
                     [&](label f, label, const WP& nb, WP& info) {
+                        if (blockCut && surfaceIndex[static_cast<std::size_t>(f)] != -1) return false;
                         return upd(g.faceCentres[static_cast<std::size_t>(f)], info, nb);
                     },
                     [](const WP& a, const WP& b) {
@@ -14713,7 +14747,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     }
                 } else if (!namedSurfaces.empty()) {
                     std::cout << "Setting cellZones according to named surfaces:\n";
-                    const bool esi24Names = io::esiVersion() >= 2412;
+                    const bool esi24Names = io::esiSince(2006);  // (faceZone names per region)
                     for (label si : namedSurfaces) {
                         const RefSurface& rs = surfaces[static_cast<std::size_t>(si)];
                         if (esi24Names) {
@@ -16371,7 +16405,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::string t = io::fileHeader(cls, tdir, name, fo);
             // Field headers carry the arch line only in binary, after the class.
             // (v2412: the arch line always, where fileHeader puts it.)
-            const std::size_t a = io::v2412Dialect() ? std::string::npos : t.find("    arch ");
+            const std::size_t a = (!io::foundationDialect() && io::esiSince(2106)) ? std::string::npos : t.find("    arch ");
             if (a != std::string::npos) {
                 const std::string archLine = t.substr(a, t.find('\n', a) + 1 - a);
                 t.erase(a, archLine.size());
@@ -16382,7 +16416,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             // OpenFOAM 13: dimensionless as "[]", one blank line.
             t += of13                 ? "dimensions      [];\n\n"
-                 : io::v2412Dialect() ? "dimensions      [0 0 0 0 0 0 0];\n\n"
+                 : (!io::foundationDialect() && io::esiSince(2106)) ? "dimensions      [0 0 0 0 0 0 0];\n\n"
                                       : "dimensions      [0 0 0 0 0 0 0];\n\n\n";
             auto valueText = [&](const std::vector<double>& vals) {
                 std::string r;
@@ -16639,7 +16673,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const double splitConcaveAngle = snapDict.getOrDefault<double>("concaveAngle", 45.0);
             const double splitMinAreaRatio = snapDict.getOrDefault<double>("minAreaRatio", 0.3);
             if (doFeatures && nFaceSplitInterval > 0) {
-                if (of13 || !io::v2412Dialect()) io::refuse(kTool, "face splitting (nFaceSplitInterval)");
+                // (v2206 on; before v2412 both halves keep the face's patch)
+                if (of13 || !io::esiSince(2206)) io::refuse(kTool, "face splitting (nFaceSplitInterval) before OpenFOAM v2206");
                 if (!implicitSnap && !explicitSnap)
                     io::refuse(kTool, "face splitting (nFaceSplitInterval) without feature snapping");
             }
@@ -18278,29 +18313,35 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             snapSurf[ui] = si;
                         }
                     }
+                    // WarningInFunction's "From" lines (ESI v2006 on; v2412's signature).
+                    auto nearestSurfaceFrom = [](bool limit) {
+                        const bool v24 = io::esiSince(2412);
+                        std::cout << "    From static Foam::vectorField "
+                                     "Foam::snappySnapDriver::calcNearestSurface(bool, const "
+                                     "Foam::meshRefinement&, const Foam::labelList&, const Foam::labelList&, "
+                                  << (v24 ? "const Foam::indirectPrimitivePatch&, const Foam::pointField&, const "
+                                            "Foam::scalarField&, "
+                                          : "const Foam::scalarField&, const Foam::indirectPrimitivePatch&, ")
+                                  << "Foam::pointField&, Foam::vectorField&)\n    in file "
+                                     "snappyHexMeshDriver/snappySnapDriver.C at line "
+                                  << (v24                  ? 2062
+                                      : io::esiSince(2212) ? 2058
+                                      : io::esiSince(2206) ? 2064
+                                      : io::esiSince(2012) ? 1995
+                                                           : 2024) +
+                                         (limit ? 8 : 0)
+                                  << "\n";
+                    };
                     static label nWarn = 0;  // v1912: one counter for the whole run
                     for (std::size_t i = 0; i < nPP; ++i)
                         if (snapSurf[i] == -1 && nWarn < 100) {
                             std::cout << io::foamWarningHead() << "\n";
-                            if (io::v2412Dialect())
-                                std::cout << "    From static Foam::vectorField "
-                                             "Foam::snappySnapDriver::calcNearestSurface(bool, const "
-                                             "Foam::meshRefinement&, const Foam::labelList&, const Foam::labelList&, "
-                                             "const Foam::indirectPrimitivePatch&, const Foam::pointField&, const "
-                                             "Foam::scalarField&, Foam::pointField&, Foam::vectorField&)\n    in file "
-                                             "snappyHexMeshDriver/snappySnapDriver.C at line 2062\n";
+                            if (io::esiSince(2006)) nearestSurfaceFrom(false);
                             std::cout << "    For point:" << i << " coordinate:" << out.vec(lp[i])
                                       << " did not find any surface within:" << out.num(snapDist[i]) << " metre.\n";
                             if (++nWarn == 100) {
                                 std::cout << io::foamWarningHead() << "\n";
-                                if (io::v2412Dialect())
-                                    std::cout << "    From static Foam::vectorField "
-                                                 "Foam::snappySnapDriver::calcNearestSurface(bool, const "
-                                                 "Foam::meshRefinement&, const Foam::labelList&, const "
-                                                 "Foam::labelList&, const Foam::indirectPrimitivePatch&, const "
-                                                 "Foam::pointField&, const Foam::scalarField&, Foam::pointField&, "
-                                                 "Foam::vectorField&)\n    in file "
-                                                 "snappyHexMeshDriver/snappySnapDriver.C at line 2070\n";
+                                if (io::esiSince(2006)) nearestSurfaceFrom(true);
                                 std::cout << "    Reached warning limit " << nWarn
                                           << ". Suppressing further warnings.\n";
                             }
@@ -18661,7 +18702,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             // v2412 turns the face centres into offsets from the
                             // patch point before the sync and back after it (the
                             // round trip changes the last bit).
-                            const bool esiCentreOffsets = io::v2412Dialect();
+                            const bool esiCentreOffsets = !io::foundationDialect() && io::esiSince(2106);
                             if (esiCentreOffsets)
                                 for (std::size_t i = 0; i < nPP; ++i) {
                                     const Vec3 pt = mesh.points[static_cast<std::size_t>(pp.meshPoints[i])];
@@ -19411,7 +19452,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             // attracted points go back to the nearest surface.
                             if (doSplit) {
                                 const double concaveCos = std::cos(splitConcaveAngle * 3.14159265358979323846 / 180.0);
-                                std::cout << "Introducing face splits to avoid rotating mesh edges. Splitting faces "
+                                std::cout << (io::esiSince(2412) ? "Introducing" : "Experimental: introducing")
+                                          << " face splits to avoid rotating mesh edges. Splitting faces "
                                              "when\n- angle not concave by more than "
                                           << out.num(splitConcaveAngle)
                                           << " degrees\n- resulting triangles of similar area  (ratio within "
@@ -19534,11 +19576,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                                     break;
                                                 }
                                     };
+                                    // (v2412 picks each half's patch; before, both keep the face's)
+                                    if (io::esiSince(2412)) {
                                     uniformPatch(f0, two[0]);
                                     uniformPatch(f1, two[1]);
                                     if (two[0] == -1) otherPatch(f0, two[0], two[1]);
                                     if (two[1] == -1) otherPatch(f1, two[1], two[0]);
-                                    for (int h = 0; h < 2; ++h)
+                                    }
+                                    for (int h = 0; h < 2 && io::esiSince(2412); ++h)
                                         if (two[h] == -1) {
                                             const auto& ps = pfP[static_cast<std::size_t>((h == 0 ? f0 : f1)[1])];
                                             if (ps.empty())
@@ -21260,7 +21305,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     remap(nAddedLayers, label(0));
                 }
                 if (io::esiSince(2206) && !io::foundationDialect()) {
-                    std::cout << "\nOuter iteration : " << layeri << "\n-------------------\n";
+                    // (the "Outer iteration" heading is printed from v2312; debug only before)
+                    if (io::esiSince(2312))
+                        std::cout << "\nOuter iteration : " << layeri << "\n-------------------\n";
                     label nToAdd = 0;
                     for (label n : deltaNLayers) nToAdd += n;
                     nToAdd = gsum(nToAdd);  // (gSum)
