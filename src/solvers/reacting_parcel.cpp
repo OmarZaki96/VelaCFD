@@ -162,6 +162,9 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
 
     polyGeometry_ = computeGeometry(*polyMesh_);
     trackMesh_ = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, polyGeometry_, nullptr, &case_.meshExtras());
+    // particle::hitCyclicPatch / hitCyclicAMIPatch and processorCyclic
+    // rotations, as in the kinematic solvers.
+    setAmiCrossing(*polyMesh_, *mesh_, *trackMesh_, false);
     log_ << (spray                   ? "\nConstructing spray cloud\n"
              : (coal || simpleCoal_) ? "\nConstructing coal cloud\n"
                                      : "\nConstructing reacting cloud\n");
@@ -988,6 +991,7 @@ void ReactingParcelSolver::moveMeshAndCloudGeometry(bool correctPhi) {
         moveMesh(correctPhi, false);
     polyGeometry_ = computeGeometry(*polyMesh_);
     trackMesh_->movePoints(oldPoints);
+    setAmiCrossing(*polyMesh_, *mesh_, *trackMesh_, false);
     if (pointInterp_) {
         // volPointInterpolation's weights follow the mesh; its patch-edge
         // constraints stay those of the first interpolation (after the

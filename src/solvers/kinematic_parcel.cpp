@@ -89,6 +89,7 @@ KinematicParcelSolver::KinematicParcelSolver(const std::string& caseDir, std::os
 
     polyGeometry_ = computeGeometry(*polyMesh_);
     trackMesh_ = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, polyGeometry_, nullptr, &case_.meshExtras());
+    setAmiCrossing(*polyMesh_, *mesh_, *trackMesh_, false);
     log_ << "Constructing kinematicCloud " << cloudName() << "\n";
     cloud_ = std::make_unique<lagrangian::KinematicCloud>(cloudName(), case_, *trackMesh_, g_, log_);
     cloud_->readRestart(case_.dataDir() + "/" + startTimeName_);

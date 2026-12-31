@@ -68,7 +68,9 @@ private:
 // (U's wall values change only when the mesh moves).
 // The receiving face of each cyclicAMI face for particles that cross it
 // (refuses tracking across other cyclic patches); again after each move.
-void setAmiCrossing(const PolyMesh& pm, const FvMesh& fm, lagrangian::TrackMesh& tm);
+// refuseOtherCyclics: refuse other cyclic types (cyclicSlip, cyclicACMI, ...)
+// up front; false leaves them to stop the move of a parcel that reaches one.
+void setAmiCrossing(const PolyMesh& pm, const FvMesh& fm, lagrangian::TrackMesh& tm, bool refuseOtherCyclics = true);
 // The carrier acceleration and vorticity of the cloud's pressureGradient,
 // virtualMass and SaffmanMeiLiftForce forces, from U as the cloud's evolve
 // finds it (nothing if the cloud has none of them).

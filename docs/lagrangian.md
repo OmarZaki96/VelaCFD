@@ -168,8 +168,13 @@ Refused by name (`unsupported [...]`): steady clouds,
 other forces, injection models, size distributions and interaction models,
 the `particleTrap` cloud function and `particleCollector` with
 `removeCollected` (they change the parcels), other collision models, clouds that reach
-wedge or cyclic patches, cellPoint interpolation of `U` on meshes
+wedge patches or cyclic types other than `cyclic` and `cyclicAMI`, cellPoint interpolation of `U` on meshes
 with wedge patches and the pre-v1706 `positions`-only cloud format.
+Every cloud solver (reacting, spray, coal, kinematic, MPPIC and the
+VoF and buoyant clouds as well as the passive ones) takes parcels across
+`cyclic` and `cyclicAMI` patches, and turns their velocity on a rotational
+cyclic, also where a decomposition splits the cyclic into a
+`processorCyclic`.
 
 Decomposed runs (`-parallel`) follow v1912's parallel clouds: a parcel that
 reaches a processor boundary finishes its step on the neighbouring

@@ -222,15 +222,24 @@ mppicSectorSplit() {
     sed -i 's/n (2 1 1);/n (1 1 2);/' "$c/system/decomposeParDict"
     mesh "$c"; decompose "$c"; endAt "$c" 0.01; run "$c" log.run1 par; endAt "$c" 0.02; run "$c" log.run2 par
 }
+reactSector() {  # reactingParcelFoam, evaporating parcels, cellPoint U
+    local c; c=$(fresh reactSector reactsector)
+    mesh "$c"; endAt "$c" 0.1; run "$c" log.run1; endAt "$c" 0.15; run "$c" log.run2
+}
+reactSectorSplit() {  # cell interpolation, the cyclic split into processorCyclic
+    local c; c=$(fresh reactSectorSplit reactsector)
+    sed -i '/interpolationSchemes/,/}/s/U               cellPoint;/U               cell;/' "$c/constant/reactingCloud1Properties"
+    mesh "$c"; decompose "$c"; endAt "$c" 0.1; run "$c" log.run1 par; endAt "$c" 0.15; run "$c" log.run2 par
+}
 mppicDefault() {
     local c; c=$(fresh mppicDefault mppic)
     sed -i '/averagingMethod dual;/d' "$c/constant/kinematicCloudProperties"
     mesh "$c"; run "$c" log.run
 }
 
-store() {  # store <time dir> <reference name>
+store() {  # store <time dir> <reference name> [cloud]
     mkdir -p "$REF/$2"
-    for f in positions U origId origProcId d; do gzip -9n -c "$1/lagrangian/kinematicCloud/$f" > "$REF/$2/$f.gz"; done
+    for f in positions U origId origProcId d; do gzip -9n -c "$1/lagrangian/${3:-kinematicCloud}/$f" > "$REF/$2/$f.gz"; done
 }
 
 if [ -n "${MAKE_REFERENCE:-}" ]; then
@@ -291,6 +300,18 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
         python3 -c 'import re, sys; print(re.sub(r"(?<![\w.])[-+]?\d+\.\d+(?:[eE][-+]?\d+)?", lambda m: "%.13g" % float(m.group(0)), open(sys.argv[1]).read()), end="")' \
             "$WORK/mppicSector/mppicsector/0.02/$f" | gzip -9n > "$REF/mppicSector/0.02/$f.gz"
     done
+    reactSector; reactSectorSplit
+    for t in 0.1 0.15; do
+        store "$WORK/reactSector/reactsector/$t" "reactSector/$t" reactingCloud1
+        for p in 0 1; do
+            store "$WORK/reactSectorSplit/reactsector/processor$p/$t" "reactSectorSplit/processor$p/$t" reactingCloud1
+        done
+    done
+    mkdir -p "$REF/reactSectorField/0.15"
+    for f in U T; do
+        python3 -c 'import re, sys; print(re.sub(r"(?<![\w.])[-+]?\d+\.\d+(?:[eE][-+]?\d+)?", lambda m: "%.13g" % float(m.group(0)), open(sys.argv[1]).read()), end="")' \
+            "$WORK/reactSector/reactsector/0.15/$f" | gzip -9n > "$REF/reactSectorField/0.15/$f.gz"
+    done
     echo "reference written to $REF"
     exit 0
 fi
@@ -317,6 +338,8 @@ def tokens(s):
     return re.findall(r"\([^()]*\)|[^\s()]+", s[m.end():s.rindex(")")])
 def load(d):
     c = os.path.join(d, "lagrangian", "kinematicCloud")
+    if not os.path.isdir(c):
+        c = os.path.join(d, "lagrangian", "reactingCloud1")
     if not os.path.isdir(c) and not os.path.exists(os.path.join(d, "positions.gz")):
         return {}
     if not os.path.isdir(c):
@@ -469,6 +492,22 @@ if command -v mpirun > /dev/null; then
     for t in 0.01 0.02; do
         for p in 0 1; do
             check "  t = $t processor$p" "$WORK/mppicSectorSplit/mppicsector/processor$p/$t" "$REF/mppicSectorSplit/processor$p/$t"
+        done
+    done
+fi
+
+echo "== reactingParcelFoam sector, rotational cyclics, evaporating parcels, cellPoint, restarted at 0.1"
+reactSector
+for t in 0.1 0.15; do check "  t = $t parcels" "$WORK/reactSector/reactsector/$t" "$REF/reactSector/$t"; done
+for f in U T; do check "  t = 0.15 $f" "$WORK/reactSector/reactsector/0.15/$f" "$REF/reactSectorField/0.15/$f" field; done
+if command -v mpirun > /dev/null; then
+    # Parcels cross the cyclic between the processors (processorCyclic):
+    # their U must be turned there (0.12.1 left it as it was).
+    echo "== reactingParcelFoam sector, cell interpolation, 2 processors across the cyclic, restarted at 0.1"
+    reactSectorSplit
+    for t in 0.1 0.15; do
+        for p in 0 1; do
+            check "  t = $t processor$p" "$WORK/reactSectorSplit/reactsector/processor$p/$t" "$REF/reactSectorSplit/processor$p/$t"
         done
     done
 fi

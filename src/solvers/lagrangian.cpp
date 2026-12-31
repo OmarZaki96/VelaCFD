@@ -126,14 +126,14 @@ IcoUncoupledKinematicParcelSolver::IcoUncoupledKinematicParcelSolver(const std::
 // the first overlapping neighbour face that the ray (FULL_RAY) hits or
 // misses eligibly, which is the first face of the AMI addressing unless all
 // its triangles are degenerate.
-void setAmiCrossing(const PolyMesh& pm, const FvMesh& fm, lagrangian::TrackMesh& tm) {
+void setAmiCrossing(const PolyMesh& pm, const FvMesh& fm, lagrangian::TrackMesh& tm, bool refuseOtherCyclics) {
     bool any = false, anyCyclic = false;
     for (const auto& pt : pm.patches) {
         if (pt.type == "cyclicAMI") {
             any = true;
         } else if (pt.type == "cyclic") {
             anyCyclic = true;
-        } else if (pt.type.rfind("cyclic", 0) == 0 && pt.size > 0) {
+        } else if (refuseOtherCyclics && pt.type.rfind("cyclic", 0) == 0 && pt.size > 0) {
             io::refuse("patches", "particle tracking across " + pt.type + " patches (" + pt.name +
                                       ") is not supported yet (cyclic and cyclicAMI only)");
         }

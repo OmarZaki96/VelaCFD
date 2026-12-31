@@ -50,6 +50,7 @@ void BuoyantSolver::setUpFoundationCloud() {
     auto rc = std::make_shared<RegionCloud>();
     rc->geometry = computeGeometry(*polyMesh_);
     rc->trackMesh = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, rc->geometry, nullptr, &case_.meshExtras());
+    setAmiCrossing(*polyMesh_, *mesh_, *rc->trackMesh, false);
     rc->cloud = std::make_unique<lagrangian::KinematicCloud>("cloud", case_, *rc->trackMesh, g_, log_, "", false,
                                                              lagrangian::CloudKind::reacting, false);
     lagrangian::KinematicCloud& c = *rc->cloud;

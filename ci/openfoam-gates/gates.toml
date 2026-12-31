@@ -4317,7 +4317,7 @@ estimate = 1
 
 [[gate]]
 name = "cyclicCrossing2412"
-title = "OpenFOAM v2412 parcels crossing translational and rotational cyclics (serial, restarted, processorCyclic; cellPoint; DPMFoam two-way; MPPICFoam dual averaging and packing across cyclics; pair collisions across cyclics, serial and split; cellPoint interpolation across cyclics in split runs) against stored v2412 references"
+title = "OpenFOAM v2412 parcels crossing translational and rotational cyclics (serial, restarted, processorCyclic; cellPoint; DPMFoam two-way; MPPICFoam dual averaging and packing across cyclics; pair collisions across cyclics, serial and split; cellPoint interpolation across cyclics in split runs; reactingParcelFoam sector) against stored v2412 references"
 shard = "compressible-1"
 script = "tests/lagrangian/cyclic_crossing_v2412_validation.sh"
 estimate = 3
