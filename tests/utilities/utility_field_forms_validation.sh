@@ -24,7 +24,8 @@
 #     with a constant uniformValue kept from v2112 (zero before);
 #   - mergeOrSplitBaffles merging them back: the emptied baffle patches'
 #     entries are empty lists (Vela refused);
-#   - subsetMesh maps patch fields: uniformFixedValue keeps its value.
+#   - subsetMesh maps patch fields: uniformFixedValue keeps its value;
+#   - foamFormatConvert's header: arch in ascii, ahead of class, from v2106.
 # Case: pitzDaily, renumberMesh -overwrite, setFields, createBaffles
 # -overwrite (+ mergeOrSplitBaffles), topoSet + subsetMesh (dictionaries
 # below). Against live OpenFOAM v1912 and
@@ -176,6 +177,12 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
         { tail -n 20 "$c/log.subsetMesh"; echo "OpenFOAM subsetMesh failed"; exit 1; }
     for f in $SETF; do gzip -9 -n -c "$c/0/$f" > "$DATA/$MAKE_REFERENCE.subsetMesh.$f.gz"; done
     echo "stored $DATA/$MAKE_REFERENCE.subsetMesh.*.gz"
+    c="$WORK/refF$MAKE_REFERENCE"
+    setUp "$c" "$MAKE_REFERENCE"
+    (cd "$c" && foamFormatConvert > log.foamFormatConvert 2>&1) ||
+        { tail -n 20 "$c/log.foamFormatConvert"; echo "OpenFOAM foamFormatConvert failed"; exit 1; }
+    sed -n '/^FoamFile/,/^}/p' "$c/0/T" | gzip -9 -n > "$DATA/$MAKE_REFERENCE.foamFormatConvert.header.gz"
+    echo "stored $DATA/$MAKE_REFERENCE.foamFormatConvert.header.gz"
     exit 0
 fi
 
@@ -284,6 +291,17 @@ for r in 2106 2412; do
         check "v$r subsetMesh $f = OpenFOAM v$r" "$s" pass
     done
 done
+# foamFormatConvert: the FoamFile header as text (from v2106 arch is
+# written in ascii too, ahead of class); v2012 stored, v2412 stored.
+for r in 2012 2412; do
+    setUp "$WORK/fve$r" $r
+    (cd "$WORK/fve$r" && "$BUILD/vela" foamFormatConvert > log.foamFormatConvert 2>&1) ||
+        { tail -n 20 "$WORK/fve$r/log.foamFormatConvert"; echo "FAIL Vela foamFormatConvert v$r"; fail=1; continue; }
+    s=0; cmp -s <(sed -n '/^FoamFile/,/^}/p' "$WORK/fve$r/0/T") <(gzip -dc "$DATA/$r.foamFormatConvert.header.gz") || s=$?
+    check "v$r foamFormatConvert header = OpenFOAM v$r" "$s" pass
+done
+s=0; cmp -s <(gzip -dc "$DATA/2012.foamFormatConvert.header.gz") <(gzip -dc "$DATA/2412.foamFormatConvert.header.gz") || s=$?
+check "v2012 foamFormatConvert header differs from v2412's" "$s" fail
 # v1912: live OpenFOAM.
 if command -v renumberMesh > /dev/null 2>&1; then
     setUp "$WORK/of1912" 1912
