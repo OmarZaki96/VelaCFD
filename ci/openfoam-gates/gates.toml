@@ -4314,3 +4314,10 @@ title = "Multiphase cases from ESI releases v2006-v2406 get each v2412 rule from
 shard = "heat-b"
 script = "tests/multiphase/esi_release_multiphase_validation.sh"
 estimate = 3
+
+[[gate]]
+name = "esiReleaseFunctions"
+title = "Function-object rules of ESI releases v2006-v2406 dated to the release that changed them (momentum field, forces layout, combined raw sets, sets interpolationScheme) against stored OpenFOAM v2012, v2106 and v2212 output, with must-fail banners"
+shard = "heat-b"
+script = "tests/functionObjects/esi_release_functions_validation.sh"
+estimate = 1

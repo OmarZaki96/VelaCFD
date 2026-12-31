@@ -1,0 +1,1 @@
+- A gate checks the dated function-object rules of ESI releases v2006 to v2406 against stored OpenFOAM v2012, v2106 and v2212 output. The rules it covers are the momentum field, the forces file layout, combined raw sets, and the sets `interpolationScheme` that v2106 requires.

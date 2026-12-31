@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gate of the function-object rules of the ESI releases between
+# v1912 and v2412. A case from such a release gets each v2412 rule from the
+# release that introduced it (io::esiSince). The case is the icoFoam cavity
+# (20x20), run for 4 steps with these function objects:
+#  - momentum with writeMomentum: the momentum field is written from
+#    v2112 (v2006 to v2106 write only momentum.dat).
+#  - forces on movingWall (rho rhoInf): force.dat and moment.dat in the
+#    v2412 layout from v2206.
+#  - sets (raw, p and U on one line): one file per field before v2206,
+#    one combined file from v2206.
+# Each run is compared with the postProcessing tree and the written fields
+# of that release's OpenFOAM (stored in data/esiReleaseFunctions/<rel>.tar.gz),
+# to 1e-9 of each file's largest number. Must-fail controls: the case with
+# a v2212 banner against v2106's output, and with a v2106 banner against
+# v2212's, must FAIL (v2012 and v2106 write the same here). A v2106 sets entry without
+# interpolationScheme must be refused (it is required before v2206).
+#
+# MAKE_REFERENCE=<rel>: run inside that release's OpenFOAM environment
+# (icoFoam and blockMesh on PATH) and store data/esiReleaseFunctions/<rel>.tar.gz.
+#
+# Usage: tests/functionObjects/esi_release_functions_validation.sh <build-dir> [work-dir]
+set -eo pipefail
+trap 'echo "esi_release_functions_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: esi_release_functions_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+DATA="$HERE/data/esiReleaseFunctions"
+TOL=1e-9
+
+banner() {  # file release
+    printf '/*--------------------------------*- C++ -*----------------------------------*\\\n'
+    printf '| =========                 |                                                 |\n'
+    printf '| \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |\n'
+    printf '|  \\\\    /   O peration     | Version:  v%s                                 |\n' "$2"
+    printf '\\*---------------------------------------------------------------------------*/\n'
+}
+
+header() {  # class object
+    printf 'FoamFile\n{\n    version 2.0;\n    format ascii;\n    class %s;\n    object %s;\n}\n' "$1" "$2"
+}
+
+setUp() {  # dir release [noInterp]
+    local c=$1 r=$2 interp="interpolationScheme cellPoint;"
+    [ -n "$3" ] && interp=""
+    rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
+    { banner x "$r"; header dictionary blockMeshDict; cat <<'EOF'
+convertToMeters 0.1;
+vertices ( (0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 0.1) (1 0 0.1) (1 1 0.1) (0 1 0.1) );
+blocks ( hex (0 1 2 3 4 5 6 7) (20 20 1) simpleGrading (1 1 1) );
+boundary
+(
+    movingWall { type wall; faces ((3 7 6 2)); }
+    fixedWalls { type wall; faces ((0 4 7 3) (2 6 5 1) (1 5 4 0)); }
+    frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); }
+);
+EOF
+    } > "$c/system/blockMeshDict"
+    { banner x "$r"; header dictionary controlDict; cat <<EOF
+application icoFoam;
+startFrom startTime; startTime 0; stopAt endTime; endTime 0.02; deltaT 0.005;
+writeControl timeStep; writeInterval 4; purgeWrite 0;
+writeFormat ascii; writePrecision 12; writeCompression off;
+timeFormat general; timePrecision 6; runTimeModifiable false;
+functions
+{
+    mom1 { type momentum; libs (fieldFunctionObjects); writeMomentum yes; writeVelocity yes; }
+    f1 { type forces; libs (forces); patches (movingWall); rho rhoInf; rhoInf 1; CofR (0 0 0); }
+    sets1
+    {
+        type sets; libs (sampling); $interp setFormat raw; fields (p U);
+        writeControl writeTime;
+        sets ( lineA { type uniform; axis x; start (0.005 0.05 0.005); end (0.095 0.05 0.005); nPoints 7; } );
+    }
+}
+EOF
+    } > "$c/system/controlDict"
+    { banner x "$r"; header dictionary fvSchemes; cat <<'EOF'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) Gauss linear; }
+laplacianSchemes { default Gauss linear orthogonal; }
+interpolationSchemes { default linear; }
+snGradSchemes { default orthogonal; }
+EOF
+    } > "$c/system/fvSchemes"
+    { banner x "$r"; header dictionary fvSolution; cat <<'EOF'
+solvers
+{
+    p { solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; }
+    pFinal { $p; }
+    U { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-12; relTol 0; }
+}
+PISO { nCorrectors 2; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }
+EOF
+    } > "$c/system/fvSolution"
+    { banner x "$r"; header dictionary transportProperties; echo 'nu 0.01;'; } > "$c/constant/transportProperties"
+    { banner x "$r"; header volVectorField U; cat <<'EOF'
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    movingWall { type fixedValue; value uniform (1 0 0); }
+    fixedWalls { type noSlip; }
+    frontAndBack { type empty; }
+}
+EOF
+    } > "$c/0/U"
+    { banner x "$r"; header volScalarField p; cat <<'EOF'
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 0;
+boundaryField
+{
+    movingWall { type zeroGradient; }
+    fixedWalls { type zeroGradient; }
+    frontAndBack { type empty; }
+}
+EOF
+    } > "$c/0/p"
+}
+
+# The compared output: postProcessing and the written time.
+keep() {  # case out
+    rm -rf "$2"; mkdir -p "$2"
+    cp -r "$1/postProcessing" "$2/"
+    mkdir -p "$2/0.02"
+    for f in "$1"/0.02/*; do if [ -f "$f" ]; then cp "$f" "$2/0.02/"; fi; done
+}
+
+if [ -n "$MAKE_REFERENCE" ]; then
+    r=$MAKE_REFERENCE
+    setUp "$WORK/ref$r" "$r"
+    (cd "$WORK/ref$r" && blockMesh > log.blockMesh 2>&1 && icoFoam > log.icoFoam 2>&1) ||
+        { tail -n 20 "$WORK/ref$r"/log.*; echo "OpenFOAM v$r failed"; exit 1; }
+    keep "$WORK/ref$r" "$WORK/keep$r"
+    mkdir -p "$DATA"
+    tar -C "$WORK/keep$r" --sort=name --owner=0 --group=0 --numeric-owner --mtime='2000-01-01' -cf - . |
+        gzip -9 -n > "$DATA/$r.tar.gz"
+    echo "stored $DATA/$r.tar.gz"
+    exit 0
+fi
+
+fail=0
+# run <name> <release of the banner>: Vela on the case written with that banner
+run() {
+    local c="$WORK/$1"
+    setUp "$c" "$2" "$3"
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+        OMP_NUM_THREADS=1 "$BUILD/vela" > log.vela 2>&1)
+}
+# judge <name> <reference release> <expect pass|fail>
+judge() {
+    local c="$WORK/$1" ref="$WORK/ref$2"
+    rm -rf "$ref"; mkdir -p "$ref"; tar -C "$ref" -xzf "$DATA/$2.tar.gz"
+    keep "$c" "$c/keep"
+    if python3 "$HERE/compare_release_tree.py" "$c/keep" "$ref" "$TOL" > "$c/compare.log" 2>&1; then
+        if [ "$3" = pass ]; then echo "PASS $1 = OpenFOAM v$2"; else
+            cat "$c/compare.log"; echo "FAIL must-fail control $1 matched OpenFOAM v$2"; fail=1; fi
+    else
+        if [ "$3" = pass ]; then cat "$c/compare.log"; echo "FAIL $1 against OpenFOAM v$2"; fail=1; else
+            echo "PASS must-fail control $1 differs from OpenFOAM v$2 ($(tail -n 1 "$c/compare.log"))"; fi
+    fi
+}
+
+for r in 2012 2106 2212; do
+    run "v$r" "$r" || { tail -n 20 "$WORK/v$r"/log.*; echo "FAIL Vela run v$r"; exit 1; }
+    judge "v$r" "$r" pass
+done
+run control2106 2212 || { tail -n 20 "$WORK/control2106"/log.*; exit 1; }
+judge control2106 2106 fail
+run control2212 2106 || { tail -n 20 "$WORK/control2212"/log.*; exit 1; }
+judge control2212 2212 fail
+
+# v2106 sets without interpolationScheme: OpenFOAM v2106 stops; so must Vela.
+if run noInterp2106 2106 noInterp; then
+    echo "FAIL v2106 sets without interpolationScheme ran"; fail=1
+elif grep -q "interpolationScheme" "$WORK/noInterp2106/log.vela"; then
+    echo "PASS v2106 sets without interpolationScheme refused"
+else
+    tail -n 5 "$WORK/noInterp2106/log.vela"; echo "FAIL v2106 sets without interpolationScheme: unclear stop"; fail=1
+fi
+
+[ "$fail" = 0 ] && echo "== ESI release function-object rules validation: PASS" ||
+    { echo "== ESI release function-object rules validation: FAIL"; exit 1; }
