@@ -3029,6 +3029,13 @@ script = "tests/multiphase/v2412_pool_evaporation_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412PoolEvaporationRestart"
+title = "icoReactingMultiphaseInterFoam restarted from an evaporating state: species boundary values from the file, lagged conductivity (OpenFOAM v2412)"
+shard = "multiphase-b"
+script = "tests/multiphase/v2412_pool_evaporation_restart_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "graphV2412"
 title = "graphFunctionObject SVG graphs and the runTimePostProcessing no-op (OpenFOAM v2412)"
 shard = "solvers-2"
