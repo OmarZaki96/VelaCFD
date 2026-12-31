@@ -1,0 +1,1 @@
+- Decomposed fireFoam runs whose pyrolysis panel is coupled to a surface film (`filmPyrolysisRadiativeCoupledMixed`, as in flameSpreadWaterSuppressionPanel). They were refused before.

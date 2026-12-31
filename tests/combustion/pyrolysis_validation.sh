@@ -504,39 +504,43 @@ compareFilm() {  # vela-case of-case (exit status: 0 = all agree)
     python3 "$COMPARE_LOG" "$1/log.vela" "$2/log.fireFoam" 1e-9 || rc=1
     return $rc
 }
-name=flameSpreadWaterSuppressionPanel
-if [ -d "$FS" ] && { [ -z "${VELA_CASES:-}" ] || [[ $name =~ $VELA_CASES ]]; }; then
-    c="$WORK/$name"
-    v="$WORK/${name}_vela"
-    rm -rf "$c" "$v" "${v}_control"
-    cp -r "$FS" "$c"
-    chmod -R u+w "$c"
-    rm -rf "$c"/[1-9]* "$c"/log.* "$c"/constant/polyMesh "$c"/constant/*Region/polyMesh "$c"/processor*
-    (cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
+prepFilmPanel() {  # dst: the tutorial meshed as its Allrun, the gate's settings
+    rm -rf "$1"
+    cp -r "$FS" "$1"
+    chmod -R u+w "$1"
+    rm -rf "$1"/[1-9]* "$1"/log.* "$1"/constant/polyMesh "$1"/constant/*Region/polyMesh "$1"/processor*
+    (cd "$1" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
         createPatch -overwrite > log.createPatch 2>&1 &&
         extrudeToRegionMesh -dict system/extrudeToRegionMeshDictFilm -overwrite > log.extrudeFilm 2>&1 &&
         extrudeToRegionMesh -dict system/extrudeToRegionMeshDictPyr -overwrite > log.extrudePyr 2>&1 &&
         changeDictionary -region filmRegion -constant > log.changeDictionary 2>&1 &&
         topoSet -region filmRegion > log.topoSet.film 2>&1 &&
         createPatch -region filmRegion -overwrite > log.createPatch.film 2>&1) ||
-        { echo "$c: meshing failed"; exit 1; }
-    cp "$c/0/ph_rgh.orig" "$c/0/ph_rgh"
+        { echo "$1: meshing failed"; exit 1; }
+    cp "$1/0/ph_rgh.orig" "$1/0/ph_rgh"
     for e in "writeFormat ascii" "writePrecision 17" "adjustTimeStep no" "deltaT 0.005" "endTime 0.75" \
              "writeControl timeStep" "writeInterval 50" "runTimeModifiable false"; do
-        fd -entry "${e% *}" -set "${e#* }" "$c/system/controlDict"
+        fd -entry "${e% *}" -set "${e#* }" "$1/system/controlDict"
     done
-    S="$c/system/fvSolution"
+    S="$1/system/fvSolution"
     for k in p_rgh p_rghFinal ph_rgh; do fd -entry "solvers/$k" -set "$P" "$S"; done
     fd -entry 'solvers/"rho.*"' -set '{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; }' "$S"
     fd -entry 'solvers/"(U|Yi|k|h|omega)"' -set "$B" "$S"
     fd -entry 'solvers/"(U|Yi|k|h|omega)Final"' -set "$B" "$S"
     fd -entry solvers/Ii -set "$B" "$S"
-    fd -entry 'divSchemes/div(phi,Yi_h)' -set 'Gauss upwind' "$c/system/fvSchemes"
-    fd -entry 'divSchemes/div(phi,k)' -set 'Gauss upwind' "$c/system/fvSchemes"
+    fd -entry 'divSchemes/div(phi,Yi_h)' -set 'Gauss upwind' "$1/system/fvSchemes"
+    fd -entry 'divSchemes/div(phi,k)' -set 'Gauss upwind' "$1/system/fvSchemes"
     fd -entry solvers/h -set '{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; }' \
-        "$c/system/pyrolysisRegion/fvSolution"
+        "$1/system/pyrolysisRegion/fvSolution"
     F='{ solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; }'
-    for k in hf '"(Uf|deltaf\*rhof)"' deltaf; do fd -entry "solvers/$k" -set "$F" "$c/system/filmRegion/fvSolution"; done
+    for k in hf '"(Uf|deltaf\*rhof)"' deltaf; do fd -entry "solvers/$k" -set "$F" "$1/system/filmRegion/fvSolution"; done
+}
+name=flameSpreadWaterSuppressionPanel
+if [ -d "$FS" ] && { [ -z "${VELA_CASES:-}" ] || [[ $name =~ $VELA_CASES ]]; }; then
+    c="$WORK/$name"
+    v="$WORK/${name}_vela"
+    rm -rf "$c" "$v" "${v}_control"
+    prepFilmPanel "$c"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
     # The same panel with the gas velocity on the wall from the film and the
@@ -653,7 +657,7 @@ for f in sys.argv[7:]:
     name, _, off = f.partition("@")
     offset = float(off) if off else 0.0
     A, B = [], []
-    for p in range(6):
+    for p in range(int(__import__("os").environ.get("NPROC", "6"))):
         d = f"processor{p}/{t}/{sub}".rstrip("/")
         a, b = cf.read_internal(f"{v}/{d}/{name}"), cf.read_internal(f"{o}/{d}/{name}")
         if len(a) == 1 and len(b) > 1:
@@ -724,6 +728,68 @@ for name in oppositeBurningPanelsPar oppositeBurningPanelsThermoPar; do
         echo "$name: vela -parallel failed"; tail "$v/log.vela"; fail=1
     fi
 done
+
+# flameSpreadWaterSuppressionPanelPar: the film-covered panel above
+# decomposed in 2 along the panel's height (simple (1 1 2) for the gas, the
+# film and the panel), 50 steps: the film's wall data reach the panel's
+# coupled condition across processors. Every processor's gas, panel and
+# film fields are compared at 1e-9 of the largest value, and the log's
+# pyrolysis lines. Must-fail control: filmDeltaWet +0.1% as above.
+name=flameSpreadWaterSuppressionPanelPar
+if [ -d "$FS" ] && [ -n "${VELA_CASES:-}" ] && [[ $name =~ $VELA_CASES ]]; then
+    c="$WORK/$name"
+    v="$WORK/${name}_vela"
+    prepFilmPanel "$c"
+    fd -entry endTime -set 0.25 "$c/system/controlDict"
+    for d in "$c/system" "$c/system/filmRegion" "$c/system/pyrolysisRegion"; do
+        cat > "$d/decomposeParDict" <<'EOD'
+FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains 2;
+method simple;
+simpleCoeffs { n (1 1 2); delta 0.001; }
+EOD
+    done
+    (cd "$c" && decomposePar -force > log.decomposePar 2>&1 &&
+        decomposePar -region filmRegion -force > log.decomposePar.filmRegion 2>&1 &&
+        decomposePar -region pyrolysisRegion -force > log.decomposePar.pyrolysisRegion 2>&1) ||
+        { echo "$c: decomposePar failed"; tail "$c"/log.decomposePar*; exit 1; }
+    rm -rf "$v" "${v}_control"
+    cp -r "$c" "$v"
+    cp -r "$c" "${v}_control"
+    for p in 0 1; do
+        for f in T pyrolysisRegion/T; do
+            fd -entry boundaryField/region0_to_pyrolysisRegion_coupledWall/filmDeltaWet -set 2.002e-4 \
+                "${v}_control/processor$p/0/$f"
+        done
+    done
+    (cd "$c" && $MPIRUN -np 2 fireFoam -parallel > log.fireFoam 2>&1) ||
+        { echo "$name: fireFoam -parallel failed"; tail "$c/log.fireFoam"; exit 1; }
+    echo "== $name"
+    filmPar() {  # vela-case of-case
+        local rc=0
+        # shellcheck disable=SC2086
+        NPROC=2 parFields "$1" "$2" 0.25 "" 1e-9 $GASFS || rc=1
+        # shellcheck disable=SC2086
+        NPROC=2 parFields "$1" "$2" 0.25 pyrolysisRegion 1e-9 $PANEL || rc=1
+        NPROC=2 parFields "$1" "$2" 0.25 filmRegion 1e-9 deltaf Uf Tf@298 rhof alpha || rc=1
+        python3 "$COMPARE_LOG" "$1/log.vela" "$2/log.fireFoam" 1e-9 || rc=1
+        return $rc
+    }
+    if $MPIRUN -np 2 "$BUILD/vela" -strict -parallel -case "$v" > "$v/log.vela" 2>&1; then
+        filmPar "$v" "$c" || fail=1
+        echo "  control: filmDeltaWet 2e-4 -> 2.002e-4"
+        if ! $MPIRUN -np 2 "$BUILD/vela" -strict -parallel -case "${v}_control" > "${v}_control/log.vela" 2>&1; then
+            echo "$name: control run failed"; fail=1
+        elif filmPar "${v}_control" "$c" > "${v}_control/compare.txt"; then
+            echo "  must-fail control: PASSED the comparison, so the gate cannot see the change"
+            cat "${v}_control/compare.txt"; fail=1
+        else
+            echo "  must-fail control: detected (as required)"
+        fi
+    else
+        echo "$name: vela -parallel failed"; tail "$v/log.vela"; fail=1
+    fi
+fi
 
 if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
 echo "== all pyrolysis validation gates passed"

@@ -1419,6 +1419,12 @@ void Pyrolysis::Impl::coupledBoundary(label i) {
             throw std::runtime_error("pyrolysis region " + region + ", patch " + patch(i).name +
                                      ": filmPyrolysisRadiativeCoupledMixed needs the surface film");
         film = filmData(l->gasPatch);
+        if (l->global) {
+            // (indexed like the gathered gas faces)
+            film.Ts = gathered(film.Ts, true);
+            film.htcw = gathered(film.htcw, true);
+            film.delta = gathered(film.delta, true);
+        }
     }
     if (withQr && g.qr.empty())
         throw std::runtime_error("pyrolysis region " + region + ", patch " + patch(i).name +
@@ -2030,10 +2036,6 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
                                 "and the coupled temperature conditions are supported)");
         }
     }
-    if (parallel::active() && !im.filmRegion.empty())
-        io::refuse("T", "region " + im.region +
-                            ": filmPyrolysisRadiativeCoupledMixed in a decomposed run (the film coupling of a "
-                            "pyrolysis region is not supported across processors yet)");
     im.T = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, im.Tdata));
     im.pdata = im.rc->readField("p", startTime);
     im.p = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, im.pdata));

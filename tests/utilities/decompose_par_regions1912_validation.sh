@@ -88,6 +88,19 @@ for r in ("fluid", "solid"):
     vals = " ".join("%.12g" % (300 + 0.37 * i + (7.5 if r == "solid" else 0)) for i in range(n))
     s = s.replace("internalField uniform 300;", "internalField nonuniform List<scalar> %d(%s);" % (n, vals))
     open(p, "w").write(s)
+# The solid's left wall mapped to the fluid's right one with per-face
+# offsets (as extrudeToRegionMesh writes them): the solid's split in y
+# cuts the patch, so each processor must get its own faces' offsets.
+p = os.path.join(c, "constant", "solid", "polyMesh", "boundary")
+s = open(p).read()
+i = s.index("\n    left\n")
+j = s.index("\n    }", i)
+n = int(re.search(r"nFaces\s+(\d+)", s[i:j]).group(1))
+offs = "\n".join("(%.12g 0 %.12g)" % (1e-3 * (k + 1), -2e-4 * k) for k in range(n))
+e = s[i:j].replace("type            wall;", "type            mappedWall;")
+e += ("\n        sampleMode      nearestPatchFace;\n        sampleRegion    fluid;\n        samplePatch     right;"
+      "\n        offsetMode      nonuniform;\n        offsets         nonuniform List<vector> %d\n(\n%s\n)\n;" % (n, offs))
+open(p, "w").write(s[:i] + e + s[j:])
 EOF
 }
 
