@@ -699,8 +699,25 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // add OpenFOAM's skewness correction (other entries: see below).
     if (const io::Dictionary* is = case_.fvSchemes().findDict("interpolationSchemes")) {
         if (const io::Entry* e = is->findEntry("default", false, false);
-            e && e->isStream() && io::toString(e->stream()) == "skewCorrected linear" && algorithm_ != "central")
+            e && e->isStream() && io::toString(e->stream()) == "skewCorrected linear" && algorithm_ != "central") {
+            // The compressible and buoyant solvers interpolate rho, rhorAU,
+            // ... linearly: on a skewed mesh OpenFOAM's skew correction of
+            // those moves hotRoom's velocity by 1 to 20 percent.
+            if (setup_.compressible && !setup_.pressureReference)
+                io::refuse("interpolationSchemes", case_.fvSchemes().sourceName() +
+                                                       ": interpolationSchemes default skewCorrected linear in " +
+                                                       case_.control().application +
+                                                       " (its face interpolation is linear)");
+            // OpenFOAM 13/14 also skew-correct the viscous stress's
+            // interpolate(nuEff) and dotInterpolate(Sf, dev2(T(grad(U)))),
+            // which Vela does not.
+            if (io::foundationDialect())
+                io::refuse("interpolationSchemes", case_.fvSchemes().sourceName() +
+                                                       ": interpolationSchemes default skewCorrected linear in an "
+                                                       "OpenFOAM 13/14 case (the viscous stress's interpolations "
+                                                       "are not skew-corrected)");
             ctx_->setSkewCorrectedInterpolation(true);
+        }
     }
     ctx_->setFaceZones(&case_.meshExtras().faceZones);
     if (!procPatches.empty()) {

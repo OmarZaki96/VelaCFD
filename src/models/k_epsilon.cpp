@@ -639,7 +639,17 @@ void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
                 pb[b] = maxS(f <= 0 ? maxS(f, pi[fc[b]]) : f, psiMin);
             });
     } else {
-        parallel_for(nb, VELA_LAMBDA(label b) { pb[b] = maxS(pb[b], psiMin); });
+        Array<scalar> clip(nb);
+        scalar* cl = clip.data();
+        parallel_for(nb, VELA_LAMBDA(label b) { cl[b] = maxS(pb[b], psiMin); });
+        parallel_for(nb, VELA_LAMBDA(label b) { pb[b] = cl[b]; });
+        // v1912/v2412 assign the clipped values (=): an inletOutlet-type patch
+        // keeps refValue on the faces its last update made inflow
+        // (inletOutletFvPatchField::operator=), so those faces are not clipped.
+        for (label i = 0; i < psi.nPatches(); ++i) {
+            auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&psi.patchField(i));
+            if (mp && mp->kind() == fv::MixedPatchField<scalar>::Kind::inletOutlet) mp->assign(cl, pb);
+        }
     }
     // OpenFOAM assigns the clipped boundary values, which fixed-value patches
     // ignore (their assignment operators are disabled): those keep their value.
@@ -651,6 +661,16 @@ void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
             parallel_for(mp->size(), VELA_LAMBDA(label j) { b[j] = rv[j]; });
         } else {
             fixPatchValues(psi, i);
+        }
+    }
+    // v1912/v2412: assigning to a transform patch (wedge, symmetry,
+    // symmetryPlane, partialSlip) re-evaluates it from the bounded cells
+    // instead of taking the clipped value (OpenFOAM 13 forces the value).
+    if (!io::foundationDialect()) {
+        for (label i = 0; i < psi.nPatches(); ++i) {
+            const std::string t = psi.patchField(i).type();
+            if (t == "wedge" || t == "symmetry" || t == "symmetryPlane" || t == "partialSlip")
+                psi.patchField(i).evaluate(pi, pb);
         }
     }
 }

@@ -1319,6 +1319,10 @@ FluidThermo::FluidThermo(const fv::FvContext& ctx, ThermoSettings settings, io::
     }
     he_ = std::make_unique<fv::volScalarField>(ctx, energyName(settings_.props), std::vector<scalar>(nc, scalar(0)),
                                                specs);
+    // OpenFOAM's mixedEnergy does not count as fixing the value.
+    for (label i = 0; i < he_->nPatches(); ++i)
+        if (heKind_[i] == heMixed)
+            if (auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&he_->patchField(i))) mp->setNotFixing();
     initEnergy();
     if (unburnt()) {
         // heheuPsiThermo: Tu, and heu ("hau") with conditions derived from

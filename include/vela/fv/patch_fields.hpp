@@ -319,6 +319,9 @@ public:
     // assigned (OpenFOAM 13 multiphaseEuler's reference phase fraction,
     // static pressure and mixture density).
     void setFreeCalculated() { freeCalculated_ = kind_ == Kind::calculated; }
+    // OpenFOAM's mixedEnergy (every release) does not count as fixing the
+    // value (fixesValue false): face-limited gradients skip the patch.
+    void setNotFixing() { notFixing_ = true; }
     // Name of the flux field for flux-dependent kinds ("phi" keyword).
     const std::string& phiName() const { return phiName_; }
 
@@ -366,6 +369,7 @@ private:
     mutable Array<T> refValue_, refGrad_;
     mutable Array<scalar> valueFraction_;
     bool freeCalculated_ = false;
+    bool notFixing_ = false;
 };
 
 // empty: faces dropped from the discretisation (2D/1D directions).

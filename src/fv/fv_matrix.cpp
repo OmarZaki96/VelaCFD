@@ -864,14 +864,30 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solve(const linalg::SolverCo
     return solve(*solver);
 }
 
+namespace {
+// A residual that is not a number means the solution has diverged: OpenFOAM
+// stops there (FOAM_SIGFPE traps the first invalid operation). Carrying on
+// writes NaN fields from a run that ends normally, so stop as well.
+std::vector<linalg::SolverPerformance> stopIfNotFinite(std::vector<linalg::SolverPerformance> perfs) {
+    for (const auto& p : perfs) {
+        if (std::isfinite(static_cast<double>(p.initialResidual)) && std::isfinite(static_cast<double>(p.finalResidual)))
+            continue;
+        throw std::runtime_error(p.str(6) +
+                                 ": the residual is not a number, so the solution has diverged (OpenFOAM stops here "
+                                 "too, with a floating-point exception)");
+    }
+    return perfs;
+}
+}  // namespace
+
 template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solve(linalg::LinearSolver& solver) {
-    return solveImpl(solver, nullptr);
+    return stopIfNotFinite(solveImpl(solver, nullptr));
 }
 
 template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solve(linalg::LinearSolver& solver, const Array<T>& su) {
-    return solveImpl(solver, &su);
+    return stopIfNotFinite(solveImpl(solver, &su));
 }
 
 // v1912 lduMatrix::setResidualField(initial = true): GAMG and PBiCGStab

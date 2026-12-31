@@ -344,6 +344,17 @@ void InterSolver::checkSupport() {
     if (!mrf_->empty() && mrfUse_ == MRFUse::none)
         io::refuse("interFoamMRF", "MRF: OpenFOAM v1912 " + case_.control().application + " does not apply it");
     const io::Dictionary& fs = case_.fvSchemes();
+    // The face interpolations of these solvers (rho, rAU, sigmaK, ...) are
+    // linear: another interpolationSchemes default (skewCorrected linear
+    // changes damBreak by order one on a skewed mesh in OpenFOAM) is refused.
+    if (const io::Dictionary* is = fs.findDict("interpolationSchemes")) {
+        if (const io::Entry* e = is->findEntry("default", false, false);
+            e && e->isStream() && io::toString(e->stream()) != "linear" && io::toString(e->stream()) != "none")
+            io::refuse("interpolationSchemes", fs.sourceName() + ": interpolationSchemes default " +
+                                                   io::toString(e->stream()) + " in " +
+                                                   case_.control().application +
+                                                   " (its face interpolation is linear)");
+    }
     // Local time stepping: ddtSchemes default localEuler (as OpenFOAM's
     // fv::localEulerDdt::enabled).
     lts_ = schemes_.ddt("default").kind == fv::DdtScheme::Kind::localEuler;
