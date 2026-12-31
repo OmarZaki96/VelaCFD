@@ -161,9 +161,9 @@ WriteOptions ControlDict::writeOptions() const {
     o.binary = writeFormat == "binary";
     o.precision = writePrecision;
     o.compress = writeCompression;
-    // OpenFOAM v2412 Time::readDict: compression is disabled (with a
+    // OpenFOAM Time::readDict (v2006 on): compression is disabled (with a
     // warning) for binary output.
-    if (o.binary && !foundationDialect() && esiVersion() >= 2412) o.compress = false;
+    if (o.binary && !foundationDialect() && esiSince(2006)) o.compress = false;
     return o;
 }
 
@@ -285,9 +285,9 @@ ControlDict readControlDict(const std::string& caseDir) {
     if (d.found("writeCompression")) {
         // "on"/"off" or the older "compressed"/"uncompressed"
         const TokenList& t = d.lookupStream("writeCompression");
-        // (v2412 knows only switches: the others are off, with a warning.)
+        // (v2006 on knows only switches: the others are off, with a warning.)
         if (t.size() == 1 && t[0].isWord("compressed"))
-            c.writeCompression = foundationDialect() || esiVersion() < 2412;
+            c.writeCompression = foundationDialect() || !esiSince(2006);
         else if (t.size() == 1 && t[0].isWord("uncompressed"))
             c.writeCompression = false;
         else

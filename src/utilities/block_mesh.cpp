@@ -80,6 +80,22 @@ bool g_esi2412 = false;
 // v2112 and later: vector scale/prescale, the point `transform`, the
 // convertToMeters compatibility warning, transforms after the projection.
 bool g_esi2112 = false;
+// The ESI release whose rules a mesh-changing step follows (each from the
+// release where OpenFOAM changed it; see the uses).
+// v2006: searchableExtrudedCircle::findNearest (curve searched within the
+// distance plus the radius), projectFace's zero-residual stop.
+bool g_esi2006 = false;
+// v2012: lineEdge's end points at the ends, arcEdge from three points
+// (calcFromMidPoint), searchableSphere rewritten (radii, nearest point).
+bool g_esi2012 = false;
+// v2206: searchableExtrudedCircle removes the axial part along each
+// point's own axial vector (removeCollinear).
+bool g_esi2206 = false;
+// v2212: mergePatchPairs rewritten (one attach per pair, Side0/Side1
+// zones, cleanup of the merged patches and zones).
+bool g_esi2212 = false;
+// v2406: blockMesh writes at least 10 digits (IOstream::minPrecision).
+bool g_esi2406 = false;
 
 // ---------------------------------------------------------------- tokens
 
@@ -625,8 +641,8 @@ struct Geometry {
         }
         if (kind == Kind::extrudedCircle) {
             Vec3 cp{};
-            if (g_esi2412) {
-                // v2412 searchableExtrudedCircle::findNearest: the centre
+            if (g_esi2006) {
+                // v2006+ searchableExtrudedCircle::findNearest: the centre
                 // curve is searched within the distance plus the radius; a
                 // sample on the curve, or whose surface lies further than
                 // the distance, is a miss.
@@ -697,7 +713,7 @@ struct Geometry {
             const double d = magN - radius;
             if (nearestDistSqr >= d * d) {
                 h.pt = magN < kRootVSmallD ? p1 + Vec3{1, 0, 0} * radius
-                                           : (g_esi2412 ? p1 + radius * n / magN  // v2412: origin + radius*n/magN
+                                           : (g_esi2012 ? p1 + radius * n / magN  // v2012+: origin + radius*n/magN
                                                         : p1 + n / magN * radius);
                 h.hit = true;
             }
@@ -1029,8 +1045,8 @@ std::vector<Vec3> parametricNearest(const Geometry& g, const Vec3& start, const 
     for (std::size_t i = 1; i + 1 < n; ++i) {
         Vec3 radialDir = radialStart;
         // v1912 removes the component along axialVecs[i] in the direction
-        // of the last axial vector; v2412 removes it along axialVecs[i].
-        radialDir -= dot(radialDir, axialVecs[i]) * axialVecs[g_esi2412 ? i : n - 1];
+        // of the last axial vector; v2206+ removes it along axialVecs[i].
+        radialDir -= dot(radialDir, axialVecs[i]) * axialVecs[g_esi2206 ? i : n - 1];
         radialDir = normalisedV(radialDir);
         out[i] = curvePoints[i] + g.radius * radialDir;
     }
@@ -1050,8 +1066,8 @@ std::vector<Vec3> projectEdgePoints(const Vec3& startPt, const Vec3& endPt, cons
     std::vector<Vec3> points(n);
     const Vec3 d = endPt - startPt;
     for (std::size_t i = 0; i < n; ++i) points[i] = startPt + lambdas[i] * d;
-    // v2412 blockEdge::linearPosition: the end points themselves at the ends.
-    if (g_esi2412)
+    // v2112+ blockEdge::linearPosition: the end points themselves at the ends.
+    if (g_esi2112)
         for (std::size_t i = 0; i < n; ++i) {
             if (lambdas[i] < 1e-15)
                 points[i] = startPt;
@@ -1196,7 +1212,7 @@ void projectFacePoints(int ni, int nj, std::vector<Vec3>& points, const Geometry
             const NearHit h = surf.findNearest(p, distSqr);
             if (h.hit) p = h.pt;
         }
-        if (iter > 0 && g_esi2412 && initialResidual < 1e-150) break;  // v2412 tests a zero start
+        if (iter > 0 && g_esi2006 && initialResidual < 1e-150) break;  // v2006+ tests a zero start
         if (!foundation13 && iter > 0 && (iResidual + jResidual) / initialResidual < 0.1) break;
         std::vector<Vec3> residual(np, Vec3{0, 0, 0});
         for (int j = 1; j < nj - 1; ++j) {
@@ -1621,9 +1637,9 @@ void createBlockPoints(Block& b, const std::vector<Vec3>& verts,
         for (double t : w[e]) straight[e].push_back(pa + t * (pc - pa));
         if (!cv) {
             curved[e] = straight[e];
-            // OpenFOAM v2412's straight edge (blockEdge::linearPosition)
-            // gives the end points themselves at its ends.
-            if (g_esi2412)
+            // OpenFOAM's straight edge (lineEdge::position, v2012+) gives
+            // the end points themselves at its ends.
+            if (g_esi2012)
                 for (std::size_t q = 0; q < w[e].size(); ++q) {
                     if (w[e][q] < 1e-15)
                         curved[e][q] = pa;
@@ -1916,7 +1932,8 @@ std::string duplicateFaceWarning2412(const std::vector<label>& face, label cell,
     std::ostringstream os;
     os << "--> FOAM Warning : \n    From void Foam::polyMesh::setTopology(const Foam::cellShapeList&, const "
           "Foam::faceListList&, const Foam::wordList&, Foam::labelList&, Foam::labelList&, Foam::label&, "
-          "Foam::label&, Foam::cellList&)\n    in file meshes/polyMesh/polyMeshFromShapeMesh.C at line 363\n"
+          "Foam::label&, Foam::cellList&)\n    in file meshes/polyMesh/polyMeshFromShapeMesh.C at line "
+       << (io::esiSince(2312) ? 363 : io::esiSince(2012) ? 369 : 368) << "\n"
           "    Trying to specify a boundary face "
        << face.size() << '(';
     for (std::size_t k = 0; k < face.size(); ++k) os << (k ? " " : "") << face[k];
@@ -2210,9 +2227,9 @@ void mergePatchPairs(PolyMesh& mesh, io::MeshExtras& extras,
             if (mesh.patches[p].name == n) return static_cast<label>(p);
         throw std::runtime_error("mergePatchPairs: cannot find patch " + n);
     };
-    // v2412 attaches the pairs one after the other (one modifier, attach per
+    // v2212+ attaches the pairs one after the other (one modifier, attach per
     // pair), which is what the loop below does: shared points are fine there.
-    if (pairs.size() > 1 && !g_esi2412) {
+    if (pairs.size() > 1 && !g_esi2212) {
         std::vector<label> owner(mesh.points.size(), -1);
         for (std::size_t i = 0; i < pairs.size(); ++i)
             for (const std::string& n : {pairs[i].first, pairs[i].second}) {
@@ -2245,8 +2262,8 @@ void mergePatchPairs(PolyMesh& mesh, io::MeshExtras& extras,
         const std::string mergeName = pairs[i].first + pairs[i].second + std::to_string(i);
         masterZone[i] = static_cast<label>(extras.faceZones.size());
         const std::array<std::pair<std::string, std::string>, 3> zoneParts{
-            {{g_esi2412 ? "Side0Zone" : "MasterZone", pairs[i].first},
-             {g_esi2412 ? "Side1Zone" : "SlaveZone", pairs[i].second},
+            {{g_esi2212 ? "Side0Zone" : "MasterZone", pairs[i].first},
+             {g_esi2212 ? "Side1Zone" : "SlaveZone", pairs[i].second},
              {"CutFaceZone", std::string()}}};
         for (const auto& [suffix, patchName] : zoneParts) {
             io::Zone z{mergeName + suffix, "faceZone", {}, {}};
@@ -2260,7 +2277,7 @@ void mergePatchPairs(PolyMesh& mesh, io::MeshExtras& extras,
             extras.faceZones.push_back(std::move(z));
         }
     }
-    if (g_esi2412)
+    if (g_esi2212)
         std::cout << "Merging " << pairs.size()
                   << " patch pairs\n    Adding point and face zones\n    Merging with attachPolyTopoChanger\n";
     else
@@ -2287,7 +2304,7 @@ void mergePatchPairs(PolyMesh& mesh, io::MeshExtras& extras,
         c.points = &pts;
         const Patch P = mesh.patches[static_cast<std::size_t>(mp)];
         const Patch S = mesh.patches[static_cast<std::size_t>(sp)];
-        if (g_esi2412) {
+        if (g_esi2212) {
             // The sliding interface reads its zones (mapped by the earlier pairs).
             for (label f : extras.faceZones[static_cast<std::size_t>(masterZone[i])].labels) c.masterFaces.push_back(f);
             for (label f : extras.faceZones[static_cast<std::size_t>(masterZone[i] + 1)].labels)
@@ -2304,8 +2321,8 @@ void mergePatchPairs(PolyMesh& mesh, io::MeshExtras& extras,
         c.integral = true;
         c.binary = binary;
         c.name = "couple" + std::to_string(i);
-        c.masterZoneName = mergeName + (g_esi2412 ? "Side0Zone" : "MasterZone");
-        c.slaveZoneName = mergeName + (g_esi2412 ? "Side1Zone" : "SlaveZone");
+        c.masterZoneName = mergeName + (g_esi2212 ? "Side0Zone" : "MasterZone");
+        c.slaveZoneName = mergeName + (g_esi2212 ? "Side1Zone" : "SlaveZone");
         c.cutPointZoneName = mergeName + "CutPointZone";
         c.cutFaceZoneName = mergeName + "CutFaceZone";
         c.masterPatchName = pairs[i].first;
@@ -2378,7 +2395,7 @@ void mergePatchPairs(PolyMesh& mesh, io::MeshExtras& extras,
     std::vector<io::PatchInfo> keepEntries;
     std::set<std::string> removed;
     for (std::size_t p = 0; p < mesh.patches.size(); ++p)
-        if (mesh.patches[p].size > 0 || (g_esi2412 && !cleanup.count(mesh.patches[p].name))) {
+        if (mesh.patches[p].size > 0 || (g_esi2212 && !cleanup.count(mesh.patches[p].name))) {
             keep.push_back(mesh.patches[p]);
             keepEntries.push_back(extras.patches[p]);
         } else {
@@ -2386,7 +2403,7 @@ void mergePatchPairs(PolyMesh& mesh, io::MeshExtras& extras,
         }
     mesh.patches = std::move(keep);
     extras.patches = std::move(keepEntries);
-    if (!g_esi2412) return;
+    if (!g_esi2212) return;
     auto list = [](const std::set<std::string>& names) {
         std::string o = "(";
         for (const std::string& n : names) o += (o.size() > 1 ? " " : "") + n;
@@ -2850,6 +2867,11 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         const bool of13 = io::foundationDialect();
         g_esi2412 = !of13 && io::esiVersion() >= 2412;
         g_esi2112 = !of13 && io::esiSince(2112);
+        g_esi2006 = !of13 && io::esiSince(2006);
+        g_esi2012 = !of13 && io::esiSince(2012);
+        g_esi2206 = !of13 && io::esiSince(2206);
+        g_esi2212 = !of13 && io::esiSince(2212);
+        g_esi2406 = !of13 && io::esiSince(2406);
         std::string dictRel;
         const fs::path meshPath = meshName.empty() ? fs::path() : fs::path("meshes") / meshName;
         const fs::path regionPath = meshPath / (region.empty() ? fs::path() : fs::path(region));
@@ -2961,7 +2983,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     G.p1 = vec(g.found("centre") ? "centre" : "origin");
                     if (const io::Entry* r = g.findEntry("radius");
                         r && !r->isDict() && !r->stream().empty() && r->stream()[0].isPunct('(')) {
-                        if (!g_esi2412)
+                        if (!g_esi2012)  // (searchableSphere radii: v2012)
                             io::refuse("blockMesh",
                                        "geometry '" + G.name + "': a sphere with per-axis radii (spheroid)");
                         setSphereRadii(G, g.get<std::array<double, 3>>("radius"));
@@ -3324,7 +3346,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     c.open();
                     std::vector<long long> l;
                     while (!c.closeIf()) l.push_back(readVar(c, false));
-                    if (l.size() == 2 && g_esi2412) {
+                    if (l.size() == 2 && g_esi2112) {  // (blockMeshCheck (block face): v2112)
                         if (l[0] < 0) throw std::runtime_error(c.where + ": block index " + std::to_string(l[0]));
                         if (l[1] < 0 || l[1] >= 6)
                             throw std::runtime_error(c.where + ": block face index " + std::to_string(l[1]) +
@@ -3394,7 +3416,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                         verts[static_cast<std::size_t>(a)], verts[static_cast<std::size_t>(b)], deg, c.vec(), c.where));
                 } else if (kind == "arc") {
                     const Vec3 m = c.vec();
-                    cv = std::make_unique<Curve>(g_esi2412
+                    cv = std::make_unique<Curve>(g_esi2012  // (arcEdge calcFromMidPoint: v2012)
                                                      ? makeArcMid2412(verts[static_cast<std::size_t>(a)],
                                                                       verts[static_cast<std::size_t>(b)], m, c.where)
                                                      : makeArc(verts[static_cast<std::size_t>(a)], m,
@@ -4192,7 +4214,10 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         std::vector<std::vector<label>> patchCellFaces(patches.size());
         // (v2412: which patch holds a cell face; a later patch may hold it
         // again, with one warning per patch, printed with the mesh's AMIs.)
-        std::vector<int> heldBy(esiLog ? static_cast<std::size_t>(nCells) * 6 : 0, -1);
+        // (polyMesh::setTopology appends a duplicated patch face with a
+        // warning from v2006 on; v1912 stops.)
+        const bool esiDup = g_esi2006 && !of13;
+        std::vector<int> heldBy(esiDup ? static_cast<std::size_t>(nCells) * 6 : 0, -1);
         std::string duplicateLog;
         for (std::size_t pi = 0; pi < patches.size(); ++pi) {
             const PatchSpec& p = patches[pi];
@@ -4206,7 +4231,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                                                  std::to_string(bi));
                     const std::size_t cf = static_cast<std::size_t>(c) * 6 + static_cast<std::size_t>(f);
                     char& u = used[cf];
-                    if (u && esiLog && heldBy[cf] >= 0 && heldBy[cf] != static_cast<int>(pi)) {
+                    if (u && esiDup && heldBy[cf] >= 0 && heldBy[cf] != static_cast<int>(pi)) {
                         if (!warned)
                             duplicateLog += duplicateFaceWarning2412(
                                 faces[static_cast<std::size_t>(c)][static_cast<std::size_t>(f)], c,
@@ -4215,7 +4240,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     } else if (u) {
                         throw std::runtime_error(dictPath + ": patch " + p.name + " uses a face of block " +
                                                  std::to_string(bi) + " that already belongs to a patch");
-                    } else if (esiLog) {
+                    } else if (esiDup) {
                         heldBy[cf] = static_cast<int>(pi);
                     }
                     u = 1;
@@ -4442,10 +4467,10 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             mergePatchPairsFoundation(mesh, extras, mergePairs);
             ordered = true;
         } else if (!mergePairs.empty()) {
-            if (!g_esi2412) std::cout << "Creating merge patch pairs\n\n";
+            if (!g_esi2212) std::cout << "Creating merge patch pairs\n\n";
             mergePatchPairs(mesh, extras, mergePairs, wo.binary);
             ordered = true;  // the topology change writes every zone file
-        } else if (!of13 && !g_esi2412) {
+        } else if (!of13 && !g_esi2212) {
             std::cout << "\nThere are no merge patch pairs\n";
         }
 
@@ -4477,10 +4502,10 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             std::cout << (g_esi2412 ? "\n" : "") << "Writing polyMesh with " << extras.cellZones.size()
                       << " cellZones\n";
         const std::string location = (fs::path("constant") / regionPath / "polyMesh").string();
-        // OpenFOAM v2412's blockMesh raises the precision to at least 10
-        // digits (IOstream::minPrecision(10)).
+        // OpenFOAM's blockMesh raises the precision to at least 10 digits
+        // (IOstream::minPrecision(10), v2406+).
         io::WriteOptions mwo = wo;
-        if (g_esi2412) mwo.precision = std::max(10, wo.precision > 0 ? wo.precision : 6);
+        if (g_esi2406) mwo.precision = std::max(10, wo.precision > 0 ? wo.precision : 6);
         // OpenFOAM 14 builds the patches with the mesh's length unit
         // (units::setLength(scaleFactor)): their lengths, a mapped patch's
         // offset or distance and a cyclic's rotation centre or separation,

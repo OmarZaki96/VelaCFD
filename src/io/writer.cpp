@@ -47,9 +47,9 @@ std::string fileHeader(const std::string& className, const std::string& location
     h += "FoamFile\n{\n";
     // OpenFOAM 13 headers carry no version or arch entries; v1912 writes
     // the class, then arch for binary files only (IOobject::writeHeader);
-    // v2412 arch always, and the note before the class.
+    // from v2106 arch always, and the note before the class.
     const bool foundation = foundationDialect();
-    const bool esi2412 = !foundation && esiVersion() >= 2412;
+    const bool esi2412 = !foundation && esiSince(2106);
     const std::string arch = "    arch        \"LSB;label=32;scalar=64\";\n";
     const std::string noteLine = note.empty() ? std::string() : "    note        \"" + note + "\";\n";
     if (!foundation) h += "    version     2.0;\n";

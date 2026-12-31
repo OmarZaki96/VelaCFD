@@ -37,8 +37,20 @@ namespace vela::io {
 namespace {
 
 // Digits of a scalar variable expanded into #eval / #calc text: v1912 the
-// stream precision; v2412 16 (ITstream::toString).
-int expansionPrecision(int streamPrecision) { return esiVersion() >= 2412 ? 16 : streamPrecision; }
+// stream precision; from v2306 16 (ITstream::toString).
+int expansionPrecision(int streamPrecision) { return esiSince(2306) ? 16 : streamPrecision; }
+
+// A scalar variable expanded into #eval text. OpenFOAM up to v2212 writes it
+// in fixed notation with the stream precision as decimal places
+// (stringOps entryToString); from v2306 with 16 significant digits.
+std::string evalExpandedScalar(double v, int streamPrecision) {
+    char buf[384];
+    if (!foundationDialect() && !esiSince(2306))
+        std::snprintf(buf, sizeof(buf), "%.*f", streamPrecision, v);
+    else
+        std::snprintf(buf, sizeof(buf), "%.*g", expansionPrecision(streamPrecision), v);
+    return buf;
+}
 
 // "${{ ... }}": the lexer keeps the inner braces in the variable's text.
 bool isExpressionVariable(const std::string& text) {
@@ -1987,12 +1999,13 @@ std::vector<Token> Parser::evalText(Lexer& lx, const std::string& raw, const Tok
             for (const Token& v : e->stream()) {
                 if (v.isPunct('(') || v.isPunct(')')) continue;
                 if (!v.isNumber()) lx.error("#eval: $[(vector) " + name + "] is not a vector");
-                char buf[64];
-                if (v.isScalar())
-                    std::snprintf(buf, sizeof(buf), "%.*g", expansionPrecision(opts_.evalPrecision), v.scalarValue);
-                else
+                if (v.isScalar()) {
+                    nums.push_back(evalExpandedScalar(v.scalarValue, opts_.evalPrecision));
+                } else {
+                    char buf[64];
                     std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(v.labelValue));
-                nums.push_back(buf);
+                    nums.push_back(buf);
+                }
             }
             if (nums.size() != 3) lx.error("#eval: $[(vector) " + name + "] is not a vector");
             expr += " vector(" + nums[0] + "," + nums[1] + "," + nums[2] + ") ";
@@ -2003,9 +2016,7 @@ std::vector<Token> Parser::evalText(Lexer& lx, const std::string& raw, const Tok
         expr += " (";
         for (const Token& v : e->stream()) {
             if (v.isScalar()) {
-                char buf[64];
-                std::snprintf(buf, sizeof(buf), "%.*g", expansionPrecision(opts_.evalPrecision), v.scalarValue);
-                expr += buf;
+                expr += evalExpandedScalar(v.scalarValue, opts_.evalPrecision);
             } else if (v.isLabel())
                 expr += std::to_string(v.labelValue);
             else if (v.isPunct())
@@ -2937,8 +2948,8 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
                  " is not supported (it requires run-time code compilation or expression "
                  "evaluation); replace it with a literal value");
     }
-    if (d == "message" && !foundationDialect() && esiVersion() >= 2412) {
-        // messageDirective (v2412): the string (or bare word) expanded with
+    if (d == "message" && !foundationDialect() && esiSince(2112)) {
+        // messageDirective (v2112+, unchanged to v2412): the string (or bare word) expanded with
         // the dictionary's entries and the environment, trimmed, written to
         // stderr with the file and line.
         Token t;
