@@ -388,7 +388,8 @@ void WallFunctionObject::computeYPlus() {
         }
         yPlusPatch(ctx.view(), pl[i].start - nInt, pl[i].size, mode, nu, Cmu25, y_.data(), U.internal().data(),
                    U.boundary().data(), nuEffB, k ? k->internal().data() : nullptr, nuB, yPlus_->boundary().data(),
-                   io::v2412Dialect() ? models::WallFunctionCoeffs{}.yPlusLam() : scalar(0));
+                   // (the viscous-sublayer branch of nutkWallFunction::yPlus from ESI v2112)
+                   io::esiSince(2112) ? models::WallFunctionCoeffs{}.yPlusLam() : scalar(0));
     }
 }
 

@@ -4345,14 +4345,21 @@ estimate = 3
 
 [[gate]]
 name = "esiReleaseFunctions"
-title = "Function-object rules of ESI releases v2006-v2406 dated to the release that changed them (momentum field, forces layout, combined raw sets, sets interpolationScheme, setFlow vortex2D) against stored OpenFOAM v2012, v2106 and v2212 output, with must-fail banners"
+title = "Function-object rules of ESI releases v2006-v2406 dated to the release that changed them (momentum field, forces layout, combined raw sets, sets interpolationScheme, setFlow vortex2D, surface headers, ensight state file, raw streamlines) against stored OpenFOAM v2012, v2106 and v2212 output, with must-fail banners"
 shard = "heat-b"
 script = "tests/functionObjects/esi_release_functions_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "esiReleaseYPlus"
+title = "yPlus with nutkWallFunction walls: the viscous-sublayer branch from ESI v2112 (pisoFoam RAS cavity) against stored OpenFOAM v2106 and v2212 fields, with must-fail cross checks"
+shard = "heat-b"
+script = "tests/functionObjects/esi_release_yplus_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "esiReleaseUtilities"
-title = "Utility rules of ESI releases v2006-v2406 dated to the release that changed them (topoSet hash and zone-set order, checkMesh -writeFields, foamToEnsight) against stored OpenFOAM v2006 and v2106 output, with must-fail banners"
+title = "Utility rules of ESI releases v2006-v2406 dated to the release that changed them (topoSet hash and zone-set order, binary set header, checkMesh -writeFields, foamToEnsight, setExprFields, setExprBoundaryFields) against stored OpenFOAM v2006, v2106 and v2212 output, with must-fail banners"
 shard = "heat-b"
 script = "tests/utilities/esi_release_utilities_validation.sh"
 estimate = 1
