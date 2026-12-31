@@ -43,6 +43,12 @@
 namespace vela::solvers {
 
 namespace {
+// Control for the gate: VELA_REBUILD_BEGIN_TIME=restart restarts the begin
+// time at each solver rebuild, as before.
+bool rebuildRestartsBeginTime() {
+    const char* v = std::getenv("VELA_REBUILD_BEGIN_TIME");
+    return v && std::string(v) == "restart";
+}
 
 constexpr double kVSmall = 1e-300;
 
@@ -506,6 +512,11 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // OpenFOAM 13/14 Time::setControls: controlDict's beginTime, else the
     // start time's uniform/time, else the start time.
     if (io::foundationDialect()) control.dict.readIfPresent("beginTime", beginTime);
+    // A solver rebuilt after a topology change (refiner, meshToMesh) keeps
+    // the run's begin time: OpenFOAM's Time lives on across the change, and
+    // the written uniform/time must not move the next run's write times.
+    if (io::foundationDialect() && io::caseOverlay() && !control.dict.found("beginTime") && !rebuildRestartsBeginTime())
+        io::foundationBeginTime(beginTime);
     restartDeltaT0_ = restartDt0;
     // Engine solvers: crankConRod runs in crank-angle degrees.
     double userScale = 1;

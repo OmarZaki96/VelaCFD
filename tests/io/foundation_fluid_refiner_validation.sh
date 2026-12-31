@@ -26,6 +26,9 @@
 # pressure level then moves by about 1.9 Pa); control
 # VELA_FOUNDATION_READ_DPDT=1 (dpdt written and read, as Vela did up to
 # 0.12.1).
+# uniform/time must keep beginTime 0 after the mesh changes, as OpenFOAM 13
+# writes it; control VELA_REBUILD_BEGIN_TIME=restart (the rebuilt solver
+# restarted it at the change, so a restart wrote at shifted times).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -266,6 +269,25 @@ elif restartCase "$WORK/case"; then
     echo "PASS restart from VelaCFD's own files at 10"
 else
     echo "FAIL restart from VelaCFD's own files at 10"; fail=1
+fi
+# The rebuilt solver keeps the run's begin time (OpenFOAM's Time lives on
+# across a mesh change), so uniform/time says 0 as OpenFOAM 13 writes it; a
+# begin time moved to the last change shifts a restart's write times.
+beginOf() { sed -n 's/^beginTime *\([^;]*\);.*/\1/p' "$1/uniform/time"; }
+if [ "$(beginOf "$WORK/case/10")" = 0 ] && [ "$(beginOf "$WORK/case/20")" = 0 ]; then
+    echo "PASS beginTime 0 after the mesh changes"
+else
+    echo "FAIL beginTime $(beginOf "$WORK/case/10") at 10, $(beginOf "$WORK/case/20") at 20 (OpenFOAM 13: 0)"; fail=1
+fi
+c="$WORK/control-begin"
+setUp "$c"
+prepare "$c" "$BUILD/vela"
+sed -i 's/endTime 20;/endTime 10;/' "$c/system/controlDict"
+(cd "$c" && VELA_REBUILD_BEGIN_TIME=restart "$BUILD/vela" -strict > log.vela 2>&1) || { tail -n 20 "$c/log.vela"; exit 1; }
+if [ "$(beginOf "$c/10")" = 0 ]; then
+    echo "FAIL control VELA_REBUILD_BEGIN_TIME=restart wrote beginTime 0 (the gate cannot see it)"; fail=1
+else
+    echo "PASS control VELA_REBUILD_BEGIN_TIME=restart departs (beginTime $(beginOf "$c/10"))"
 fi
 c="$WORK/control-dpdt"
 setUp "$c"
