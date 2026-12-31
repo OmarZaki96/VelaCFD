@@ -13,6 +13,7 @@
 #include <map>
 #include <numeric>
 #include <ostream>
+#include <sstream>
 #include <stdexcept>
 #include <type_traits>
 
@@ -400,6 +401,21 @@ FieldOperation::FieldOperation(Host& host, std::string name, const io::Dictionar
                 if (clip_ < 1e-15) throw std::runtime_error(dict.path() + ": clip must be at least 1e-15");
             } else {
                 n_ = dict.get<double>("n");
+            }
+            if (!io::foundationDialect() && !dict.found("result")) {
+                // ESI's log and pow pass their type as the field name and
+                // never set a result name, so the field keeps the name of
+                // its expression, numbers in the stream's default form
+                // (every release from v2006).
+                auto g = [](double x) {
+                    std::ostringstream o;
+                    o << x;
+                    return o.str();
+                };
+                const std::string body = kind == Kind::log
+                                             ? "log(max(" + fields_[0] + "," + g(clip_) + "))"
+                                             : "pow(" + fields_[0] + "," + g(n_) + ")";
+                resultName_ = "((" + g(scale_) + "*" + body + ")+" + g(offset_) + ")";
             }
             break;
         case Kind::cylindrical:

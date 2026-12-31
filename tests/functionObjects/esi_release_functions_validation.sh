@@ -72,6 +72,8 @@ functions
 {
     mom1 { type momentum; libs (fieldFunctionObjects); writeMomentum yes; writeVelocity yes; }
     f1 { type forces; libs (forces); patches (movingWall); rho rhoInf; rhoInf 1; CofR (0 0 0); }
+    log1 { type log; libs (fieldFunctionObjects); field p; checkDimensions false; scale 0.123456789; offset 2.5; }
+    pow1 { type pow; libs (fieldFunctionObjects); field p; n 3; checkDimensions false; scale 1e7; offset -3e-5; }
     sets1
     {
         type sets; libs (sampling); $interp setFormat raw; fields (p U);
