@@ -2198,10 +2198,10 @@ void RegionSizeDistribution::write() {
         totalMesh = t[1];
     }
     // v1912 takes d^3/6 (no pi) as the largest droplet volume.
-    // v1912: d^3/6; v2412: the sphere's volume, pi d^3/6 (it also decides
-    // which regions are background).
+    // Up to v2212: d^3/6; from v2306 the sphere's volume, pi d^3/6 (it also
+    // decides which regions are background).
     const double d3 = maxDiameter_ * maxDiameter_ * maxDiameter_;
-    const double maxDropletVol = io::v2412Dialect() ? 1.0 / 6.0 * 3.14159265358979323846 * d3 : d3 / 6;
+    const double maxDropletVol = io::esiSince(2306) ? 1.0 / 6.0 * 3.14159265358979323846 * d3 : d3 / 6;
     enum Kind : char { droplet, core, background, other };
     std::vector<char> kind(nR, other);
     {

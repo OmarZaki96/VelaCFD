@@ -544,13 +544,22 @@ void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, co
         if (!it.active) continue;
         std::vector<const AreaFieldValues*> selected;
         for (const AreaFieldValues& f : values) {
-            // v2412 registers no centres or faceAreaNormals area fields.
-            if (io::v2412Dialect() && (f.name == "centres" || f.name == "faceAreaNormals")) continue;
+            // No registered centres or faceAreaNormals area fields from
+            // v2306 (faMesh::thisDb, NO_REGISTER).
+            if (io::esiSince(2306) && (f.name == "centres" || f.name == "faceAreaNormals")) continue;
             if (matches(it.fields, f.name)) selected.push_back(&f);
         }
         std::stable_sort(selected.begin(), selected.end(), [](const AreaFieldValues* a, const AreaFieldValues* b) {
             return a->nComponents != b->nComponents ? a->nComponents < b->nComponents : a->name < b->name;
         });
+        // v2212 and v2306 write the internal (dimensioned) area fields after
+        // the area fields; up to v2212 the face areas S are registered.
+        AreaFieldValues faceAreas;
+        if (io::esiSince(2212) && !io::esiSince(2306) && matches(it.fields, "S")) {
+            faceAreas.name = "S";
+            faceAreas.values.assign(mesh.S.begin(), mesh.S.end());
+            selected.push_back(&faceAreas);
+        }
         if (!it.missingReported) {
             for (const std::string& s : it.fields) {
                 bool any = false;

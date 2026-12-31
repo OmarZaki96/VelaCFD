@@ -25,7 +25,10 @@
 # region from v2406), ascii by default (binary from v2312), and the state
 # file's types are unquoted (quoted from v2406).
 #
-# MAKE_REFERENCE=1 (or 2306) with OpenFOAM v2412 (v2306) sourced rewrites the stored reference
+# v2212 leg: the v2212 case against OpenFOAM v2212's output
+# (data/v2212AreaWrite): v2212 also writes the registered internal area
+# fields, the face areas S among them (unregistered from v2306).
+# MAKE_REFERENCE=1 (or 2306, 2212) with OpenFOAM v2412 (v2306) sourced rewrites the stored reference
 # (the meshes are made by the given VelaCFD build in both runs).
 #
 # Usage: tests/finiteArea/v2412_area_write_validation.sh <build-dir> [work-dir]
@@ -58,7 +61,7 @@ makeCase() {  # dir inlet-Cs [release]
     # v2412 layout: the area mesh dictionaries in system/finite-area (v2306
     # reads only v1912's).
     local fa=""
-    if [ "${3:-2412}" != 2306 ]; then
+    if [ "${3:-2412}" -ge 2406 ]; then
         fa=finite-area/
         mkdir -p "$1/system/finite-area"
         mv "$1/constant/faMesh/faMeshDefinition" "$1/system/faSchemes" "$1/system/faSolution" "$1/system/finite-area/"
@@ -136,10 +139,13 @@ PY
 }
 
 REF2306="$HERE/data/v2306AreaWrite"
-if [ "${MAKE_REFERENCE:-0}" = 1 ] || [ "${MAKE_REFERENCE:-0}" = 2306 ]; then
+REF2212="$HERE/data/v2212AreaWrite"
+if [ "${MAKE_REFERENCE:-0}" = 1 ] || [ "${MAKE_REFERENCE:-0}" = 2306 ] || [ "${MAKE_REFERENCE:-0}" = 2212 ]; then
     command -v surfactantFoam >/dev/null || { echo "OpenFOAM is not sourced"; exit 1; }
     c="$WORK/of"
-    if [ "$MAKE_REFERENCE" = 2306 ]; then REF=$REF2306; makeCase "$c" 1 2306; else makeCase "$c" 1; fi
+    if [ "$MAKE_REFERENCE" = 2306 ]; then REF=$REF2306; makeCase "$c" 1 2306
+    elif [ "$MAKE_REFERENCE" = 2212 ]; then REF=$REF2212; makeCase "$c" 1 2212
+    else makeCase "$c" 1; fi
     (cd "$c" && surfactantFoam > log.run 2>&1) || { echo "OpenFOAM failed in $c"; tail -20 "$c/log.run"; exit 1; }
     rm -rf "${REF:?}"
     mkdir -p "$REF"
@@ -182,5 +188,17 @@ run "$c"
 compare "$r6" "$c/postProcessing/areaWrite" || fail=1
 echo "== must-fail control: the v2412 case against v2306's output"
 if compare "$r6" "$WORK/case/postProcessing/areaWrite"; then echo "control PASSED (must FAIL)"; fail=1; else echo "control FAILS as required"; fi
+
+echo "== v2212 areaWrite ensight output (adds the registered face areas S)"
+r2="$WORK/reference2212"
+rm -rf "${r2:?}"
+mkdir -p "$r2"
+gunzip -c "$REF2212/areaWrite.tar.gz" | (cd "$r2" && tar -xf -)
+c="$WORK/case2212"
+makeCase "$c" 1 2212
+run "$c"
+compare "$r2" "$c/postProcessing/areaWrite" || fail=1
+echo "== must-fail control: the v2306 case against v2212's output"
+if compare "$r2" "$WORK/case2306/postProcessing/areaWrite"; then echo "control PASSED (must FAIL)"; fail=1; else echo "control FAILS as required"; fi
 
 [ $fail = 0 ] && echo "v2412_area_write_validation: PASS" || { echo "v2412_area_write_validation: FAIL"; exit 1; }
