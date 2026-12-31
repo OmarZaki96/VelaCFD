@@ -30,7 +30,11 @@
 # Changed so that round-off cannot switch a discrete decision: div(phi,h)
 # is linear instead of limitedLinear (h starts uniform, so the limiter
 # depends on the sign of round-off-sized differences: 5e-8 apart after one
-# step otherwise). Linear solvers are tightened (tolerance 1e-13/1e-14,
+# step otherwise). In the kEpsilon and realizableKE variants k and epsilon
+# take linearUpwind instead of limitedLinear for the same reason: with
+# limitedLinear OpenFOAM itself moves U by 3e-4 after 10 steps when the
+# rotor speed changes by 1e-12 (1e-10 with linearUpwind), and the GPU's
+# round-off failed the gate. Linear solvers are tightened (tolerance 1e-13/1e-14,
 # relTol 0): with nCorrectors 4 and no momentum predictor, the unconverged
 # early pressure solves leak into U.
 #
@@ -98,6 +102,8 @@ cases+=(twoSimpleRotorsOuter)
 c="$WORK/twoSimpleRotorsKEpsilon"
 rm -rf "$c" && cp -r "$base" "$c"
 fd -entry simulationType -set RAS "$c/constant/turbulenceProperties"
+fd -entry 'divSchemes/div(phi,k)' -set "Gauss linearUpwind grad(k)" "$c/system/fvSchemes"
+fd -entry 'divSchemes/div(phi,epsilon)' -set "Gauss linearUpwind grad(epsilon)" "$c/system/fvSchemes"
 cases+=(twoSimpleRotorsKEpsilon)
 c="$WORK/twoSimpleRotorsRealizableKE"
 rm -rf "$c" && cp -r "$WORK/twoSimpleRotorsKEpsilon" "$c"

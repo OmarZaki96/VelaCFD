@@ -627,15 +627,25 @@ for f in $NAMES14; do gunzip -c "$REF/of14/$f.gz" > "$r/$f"; done
 gunzip -c "$REF/of14/movedPoints.gz" > "$r/polyMesh/points"
 setUp "$WORK/of14" 15 of14
 runVela "$WORK/of14"
+# GPU builds compare this case's flow fields, body state and rigid-body files
+# at 2e-5 relative (the points stay at their own limit): scaling the mesh
+# points by 1+1e-12 moves OpenFOAM 14's own U, Uf and phi by up to 9e-6 and
+# p_rgh by 5.6e-3 Pa, the bodies' q by 4.5e-6, qDot 1.2e-5 and qDdot 7.7e-7,
+# and the rigidBodyState and rigidBodyForces files by about 5e-6. An RTX 4090
+# run (2026-12-30) was 9.5e-6 off in the fields and 4e-6, 1e-5 and 8e-7 in
+# q, qDot and qDdot. CPU builds keep TOL.
+cpuTol=$TOL
+grep -q "(cuda backend)" "$WORK/of14/log.vela" && TOL=2e-5
 # shellcheck disable=SC2086
 if python3 "$FIELDS" "$WORK/of14/$END" "$r" "$TOL" $NAMES14 &&
-    comparePoints "$WORK/of14/$END/polyMesh/points" "$r/polyMesh/points" &&
+    TOL=$cpuTol comparePoints "$WORK/of14/$END/polyMesh/points" "$r/polyMesh/points" &&
     compareState "$WORK/of14/$END/uniform/rigidBodyMotionState" "$REF/of14/rigidBodyMotionState" &&
     compareDats "$WORK/of14"; then
     echo "PASS OpenFOAM 14 floating body (multiRigidBody points, exterior, rigidBodyState and rigidBodyForces)"
 else
     echo "FAIL OpenFOAM 14 floating body (multiRigidBody points, exterior)"; fail=1
 fi
+TOL=$cpuTol
 
 r="$WORK/reference-of14sixDoF/$END"
 rm -rf "$WORK/reference-of14sixDoF"; mkdir -p "$r/polyMesh"

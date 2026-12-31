@@ -134,7 +134,7 @@ PY
 
 FIELDS="U p T Tu b Xi Su St ft k epsilon nut alphat phi rho rhoUf meshPhi dpdt"
 cases=()
-declare -A tolerance=() start=()
+declare -A tolerance=() toleranceGpu=() start=()
 
 newCase "$WORK/kivaTest"
 cases+=("kivaTest -170 $FIELDS")
@@ -147,6 +147,12 @@ fd -entry 'ignitionSites/0/start' -set -178 "$c/constant/combustionProperties" 2
 grep -q "start *-178;" "$c/constant/combustionProperties" || { echo "could not move the ignition"; exit 1; }
 cases+=("kivaTestIgnition -170 $FIELDS")
 tolerance[kivaTestIgnition]=1e-8
+# GPU builds compare this case at 3e-6: the first step after ignition
+# amplifies round-off, so scaling the mesh points by 1+1e-12 moves OpenFOAM
+# v1912's own fields by up to 1.1e-5 (Xi, St) and its logSummary by 4.4e-6
+# at -170 (1+1e-13: 1.6e-6 and 4.1e-7). An RTX 4090 run (2026-12-30) was
+# 7.5e-7 off in the fields and 1.4e-6 in logSummary. CPU builds keep 1e-8.
+toleranceGpu[kivaTestIgnition]=3e-6
 
 # The restart case is filled from kivaTest's OpenFOAM output below.
 cases+=("kivaTestRestart -170 $FIELDS")
@@ -178,6 +184,7 @@ for entry in "${cases[@]}"; do
     grep -q "^VelaCFD .* vela (XiEngineFoam)" "$v/log.vela" || { echo "$name: vela did not run XiEngineFoam"; fail=1; }
     echo "== $name (t = $t)"
     tol=${tolerance[$name]}
+    grep -q "(cuda backend)" "$v/log.vela" && tol=${toleranceGpu[$name]:-$tol}
     # shellcheck disable=SC2086
     python3 "$COMPARE" "$v/$t" "$c/$t" "$tol" $fields || fail=1
     comparePoints "$v" "$c" "$t" 1e-12 || fail=1
