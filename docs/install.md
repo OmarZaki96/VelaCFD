@@ -253,10 +253,10 @@ uninterrupted one)
   first steps, late ignition and restarts wrong (Xi and Tu 1-7% off).
   OpenFOAM 14 XiFluid ignores limitTemperature with a phase entry and sources
   of h.u or h.b, and applies a source of b only in part.
-- OpenFOAM 13 multiphaseEuler on a deforming moving mesh (a motion solver that
-  changes cell volumes, such as displacementLaplacian) gives wrong phase
-  fractions and velocities (since 0.10.0). Rigidly moving meshes and
-  non-conformal mixers are not affected.
+- OpenFOAM 13 multiphaseEuler (since 0.10.0) and v1912/v2412
+  multiphaseInterFoam on a deforming moving mesh (a motion solver that changes
+  cell volumes, such as displacementLaplacian) give wrong phase fractions and
+  velocities. Rigidly moving meshes and non-conformal mixers are not affected.
 - rhoReactingBuoyantFoam cases with MRF from v2406 on leave out the MRF
   pressure-work energy term, so results are slightly off.
 - ESI v2006 to v2306 cases with moving walls (`movingWallVelocity`) and
