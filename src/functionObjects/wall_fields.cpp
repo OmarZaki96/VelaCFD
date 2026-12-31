@@ -218,7 +218,9 @@ WallFunctionObject::WallFunctionObject(Host& host, std::string name, const io::D
     } else {
         host.log() << "wallShearStress " << name_ << ":\n    processing "
                    << (dict.found("patches") ? "selected" : "all wall") << " patches\n\n";
-        writeFields_ = dict.getOrDefault<bool>("writeFields", true);
+        // (writeFields from v2306; v1912, earlier ESI releases and
+        // OpenFOAM 13/14 always write the field)
+        if (io::esiSince(2306)) writeFields_ = dict.getOrDefault<bool>("writeFields", true);
     }
 }
 

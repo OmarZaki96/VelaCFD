@@ -4,10 +4,12 @@
 #
 # Validation gate of the function-object rules of the ESI releases between
 # v1912 and v2412. A case from such a release gets each v2412 rule from the
-# release that introduced it (io::esiSince). The case is the icoFoam cavity
+# release that introduced it (io::esiSince). The case is the laminar pisoFoam cavity
 # (20x20), run for 4 steps with these function objects:
 #  - momentum with writeMomentum: the momentum field is written from
 #    v2112 (v2006 to v2106 write only momentum.dat).
+#  - wallShearStress with writeFields no: the field is written all the
+#    same before v2306, which brought writeFields.
 #  - forces on movingWall (rho rhoInf): force.dat and moment.dat in the
 #    v2412 layout from v2206.
 #  - sets (raw, p and U on one line): one file per field before v2206,
@@ -20,7 +22,7 @@
 # interpolationScheme must be refused (it is required before v2206).
 #
 # MAKE_REFERENCE=<rel>: run inside that release's OpenFOAM environment
-# (icoFoam and blockMesh on PATH) and store data/esiReleaseFunctions/<rel>.tar.gz.
+# (pisoFoam and blockMesh on PATH) and store data/esiReleaseFunctions/<rel>.tar.gz.
 #
 # Usage: tests/functionObjects/esi_release_functions_validation.sh <build-dir> [work-dir]
 set -eo pipefail
@@ -63,7 +65,7 @@ boundary
 EOF
     } > "$c/system/blockMeshDict"
     { banner x "$r"; header dictionary controlDict; cat <<EOF
-application icoFoam;
+application pisoFoam;
 startFrom startTime; startTime 0; stopAt endTime; endTime 0.02; deltaT 0.005;
 writeControl timeStep; writeInterval 4; purgeWrite 0;
 writeFormat ascii; writePrecision 12; writeCompression off;
@@ -72,6 +74,7 @@ functions
 {
     mom1 { type momentum; libs (fieldFunctionObjects); writeMomentum yes; writeVelocity yes; }
     f1 { type forces; libs (forces); patches (movingWall); rho rhoInf; rhoInf 1; CofR (0 0 0); }
+    wss1 { type wallShearStress; libs (fieldFunctionObjects); patches (movingWall); writeFields no; }
     si1 { type surfaceInterpolate; libs (fieldFunctionObjects); fields ((U Uf)); }
     log1 { type log; libs (fieldFunctionObjects); field p; checkDimensions false; scale 0.123456789; offset 2.5; }
     pow1 { type pow; libs (fieldFunctionObjects); field p; n 3; checkDimensions false; scale 1e7; offset -3e-5; }
@@ -87,7 +90,7 @@ EOF
     { banner x "$r"; header dictionary fvSchemes; cat <<'EOF'
 ddtSchemes { default Euler; }
 gradSchemes { default Gauss linear; }
-divSchemes { default none; div(phi,U) Gauss linear; }
+divSchemes { default none; div(phi,U) Gauss linear; div((nuEff*dev2(T(grad(U))))) Gauss linear; }
 laplacianSchemes { default Gauss linear orthogonal; }
 interpolationSchemes { default linear; }
 snGradSchemes { default orthogonal; }
@@ -103,7 +106,8 @@ solvers
 PISO { nCorrectors 2; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }
 EOF
     } > "$c/system/fvSolution"
-    { banner x "$r"; header dictionary transportProperties; echo 'nu 0.01;'; } > "$c/constant/transportProperties"
+    { banner x "$r"; header dictionary transportProperties; echo 'transportModel Newtonian; nu 0.01;'; } > "$c/constant/transportProperties"
+    { banner x "$r"; header dictionary turbulenceProperties; echo 'simulationType laminar;'; } > "$c/constant/turbulenceProperties"
     { banner x "$r"; header volVectorField U; cat <<'EOF'
 dimensions [0 1 -1 0 0 0 0];
 internalField uniform (0 0 0);
@@ -139,7 +143,7 @@ keep() {  # case out
 if [ -n "$MAKE_REFERENCE" ]; then
     r=$MAKE_REFERENCE
     setUp "$WORK/ref$r" "$r"
-    (cd "$WORK/ref$r" && blockMesh > log.blockMesh 2>&1 && icoFoam > log.icoFoam 2>&1) ||
+    (cd "$WORK/ref$r" && blockMesh > log.blockMesh 2>&1 && pisoFoam > log.pisoFoam 2>&1) ||
         { tail -n 20 "$WORK/ref$r"/log.*; echo "OpenFOAM v$r failed"; exit 1; }
     keep "$WORK/ref$r" "$WORK/keep$r"
     mkdir -p "$DATA"
@@ -162,7 +166,12 @@ judge() {
     local c="$WORK/$1" ref="$WORK/ref$2"
     rm -rf "$ref"; mkdir -p "$ref"; tar -C "$ref" -xzf "$DATA/$2.tar.gz"
     keep "$c" "$c/keep"
-    if python3 "$HERE/compare_release_tree.py" "$c/keep" "$ref" "$TOL" > "$c/compare.log" 2>&1; then
+    # (OpenFOAM v2012 and v2106 builds share Debian v1912's temporary
+    # aliasing defect in wallShearStress's values: its file and field are
+    # checked there for presence and shape only.)
+    local shape=""
+    case "$2" in 2012 | 2106) shape='wallShearStress' ;; esac
+    if SHAPE_ONLY="$shape" python3 "$HERE/compare_release_tree.py" "$c/keep" "$ref" "$TOL" > "$c/compare.log" 2>&1; then
         if [ "$3" = pass ]; then echo "PASS $1 = OpenFOAM v$2"; else
             cat "$c/compare.log"; echo "FAIL must-fail control $1 matched OpenFOAM v$2"; fail=1; fi
     else
