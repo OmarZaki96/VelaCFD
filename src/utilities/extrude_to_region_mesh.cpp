@@ -316,8 +316,9 @@ io::PatchInfo entryFor(const OutPatch& p, const std::string& sampleRegion, const
         info.dict.setText("sampleMode", sampleMode);
         info.dict.setText("sampleRegion", sampleRegion);
         info.dict.setText("samplePatch", p.name);
-        // (v2412: a constructed mappedWall is in the wall group only.)
-        info.constructed = io::esiVersion() >= 2412;
+        // (A constructed mappedWall is in the wall group only, v1912 and
+        // v2412 alike: only one read from a boundary file adds mappedPatch.)
+        info.constructed = true;
         if (uniformOffset) {
             info.dict.setText("offsetMode", "uniform");
             std::string v = "(";
