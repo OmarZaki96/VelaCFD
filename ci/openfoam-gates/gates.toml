@@ -3786,7 +3786,7 @@ estimate = 1
 
 [[gate]]
 name = "of14Wave"
-title = "OpenFOAM 14 waveAlpha and waveVelocity field functions and value-less wave conditions on a 2-D wave channel against stored OpenFOAM 14 fields"
+title = "OpenFOAM 14 waveAlpha and waveVelocity field functions, value-less wave conditions and a value-less pressureInletOutletVelocity top on a 2-D wave channel against stored OpenFOAM 14 fields"
 shard = "solvers-1"
 script = "tests/solvers/of14_wave_validation.sh"
 estimate = 1

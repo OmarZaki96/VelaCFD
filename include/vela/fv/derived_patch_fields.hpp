@@ -836,6 +836,10 @@ public:
     void valueBoundaryCoeffs(const Vec3* internal, const Vec3* boundary, Vec3* out) const override;
     void gradientInternalCoeffs(Vec3* out) const override;
     void gradientBoundaryCoeffs(const Vec3* internal, const Vec3* boundary, Vec3* out) const override;
+    // OpenFOAM 14 with no "value" entry: the constructor sets the value
+    // fraction from the cells next to the patch, neg(Up & n) (I - n n), and
+    // evaluates the patch. It holds until the first update.
+    void evaluateWithoutValue(const Vec3* internal, Vec3* boundary);
 
     // Device data, per patch face: tangential reference velocity and the
     // inflow indicator (1 where phi < 0).

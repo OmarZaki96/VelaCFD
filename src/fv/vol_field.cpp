@@ -71,6 +71,16 @@ VolField<T>::VolField(const FvContext& ctx, std::string name, const std::vector<
             pf.valueLoadedFromFile();
             continue;
         }
+        if constexpr (std::is_same_v<T, Vec3>) {
+            if (v.empty() && pf.size() > 0 && io::foundationDialect() && io::foundationVersion() >= 14 &&
+                pf.type() == "pressureInletOutletVelocity") {
+                // OpenFOAM 14 evaluates it from the cells when the file has no
+                // value (13 requires one).
+                auto& pio = static_cast<PressureInletOutletVelocityPatchField&>(*patches_[i]);
+                pio.evaluateWithoutValue(internal_.data(), boundary_.data());
+                continue;
+            }
+        }
         if (!pf.initialValueFromFile() || v.empty() || pf.size() == 0) continue;
         if (v.size() != 1 && static_cast<label>(v.size()) != pf.size()) continue;
         Array<T> tmp;
