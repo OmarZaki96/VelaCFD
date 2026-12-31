@@ -10,6 +10,8 @@
 #    nearest sources, a cellZoneSet, a subtraction): sets and zones list
 #    their elements in hash order from v2006 (v1912: sorted); a set read
 #    back for the subtraction goes into a table of 128 before v2406.
+#  - topoSet in a binary case: the set files' header says binary from v2006
+#    (the labels are text in every release).
 #  - checkMesh -writeFields '(nonOrthoAngle cellVolume)': written from
 #    v2006 (v1912 has no -writeFields).
 #  - foamToEnsight: the v2412 converter from v2106, whose case file names
@@ -136,7 +138,7 @@ EOF
 }
 
 # steps <dir> <vela|of>: blockMesh, then each utility in a copy of the case
-UTILS="topo check ens sef sebf"
+UTILS="topo topob check ens sef sebf"
 steps() {
     local c=$1 how=$2 u
     run1() { if [ "$how" = of ]; then "$@"; else OMP_NUM_THREADS=1 "$BUILD/vela" "$@"; fi; }
@@ -145,6 +147,8 @@ steps() {
         rm -rf "$c.$u"; cp -r "$c" "$c.$u"
         case $u in
             topo) (cd "$c.$u" && run1 topoSet > log.topoSet 2>&1) ;;
+            topob) (cd "$c.$u" && sed -i 's/writeFormat ascii;/writeFormat binary;/' system/controlDict &&
+                run1 topoSet > log.topoSet 2>&1) ;;
             check) (cd "$c.$u" && run1 checkMesh -writeFields '(nonOrthoAngle cellVolume)' > log.checkMesh 2>&1) ;;
             ens) (cd "$c.$u" && run1 foamToEnsight > log.foamToEnsight 2>&1) ;;
             sef) (cd "$c.$u" && run1 setExprFields > log.setExprFields 2>&1) ;;
@@ -156,6 +160,8 @@ steps() {
 # keep <dir> <out>: the compared output of each utility
 keep() {
     rm -rf "$2"; mkdir -p "$2/topo" "$2/check" "$2/ens" "$2/sef" "$2/sebf"
+    mkdir -p "$2/topob"
+    if [ -f "$1.topob/constant/polyMesh/sets/c0" ]; then cp "$1.topob/constant/polyMesh/sets/c0" "$2/topob/"; fi
     for u in sef sebf; do for f in U p T; do if [ -f "$1.$u/0/$f" ]; then cp "$1.$u/0/$f" "$2/$u/"; fi; done; done
     if [ -d "$1.topo/constant/polyMesh/sets" ]; then cp -r "$1.topo/constant/polyMesh/sets" "$2/topo/"; fi
     if [ -f "$1.topo/constant/polyMesh/cellZones" ]; then cp "$1.topo/constant/polyMesh/cellZones" "$2/topo/"; fi
@@ -186,7 +192,13 @@ check() {
     steps "$c" vela || { tail -n 20 "$c"/log.*; echo "FAIL Vela blockMesh ($1)"; fail=1; return; }
     rm -rf "$ref"; mkdir -p "$ref"; tar -C "$ref" -xzf "$DATA/$3.tar.gz"
     keep "$c" "$c/keep"
-    if python3 "$COMPARE" "$c/keep" "$ref" "$TOL" > "$c/compare.log" 2>&1; then
+    # (The tree compare skips the FoamFile header: the binary set's format
+    # line is compared as text.)
+    local hdr=1
+    : > "$c/compare.log"
+    [ "$(grep -m1 ' format ' "$ref/topob/c0" 2>/dev/null)" = "$(grep -m1 ' format ' "$c/keep/topob/c0" 2>/dev/null)" ] ||
+        { echo "  binary set header differs" >> "$c/compare.log"; hdr=0; }
+    if [ $hdr = 1 ] && python3 "$COMPARE" "$c/keep" "$ref" "$TOL" >> "$c/compare.log" 2>&1; then
         if [ "$4" = pass ]; then echo "PASS $1 = OpenFOAM v$3"; else
             cat "$c/compare.log"; echo "FAIL must-fail control $1 matched OpenFOAM v$3"; fail=1; fi
     else
