@@ -421,15 +421,21 @@ Momentum::Momentum(Host& host, std::string name, const io::Dictionary& dict)
     // (Written since v2112: v2006-v2106 announce them as v1912 does.)
     writeMomentum_ = dict.getOrDefault<bool>("writeMomentum", false) && io::esiSince(2112);
     const bool writeVelocity = dict.getOrDefault<bool>("writeVelocity", false);
-    if (io::v2412Dialect()) {
-        dict.getOrDefault<std::string>("U", "U");
-        dict.getOrDefault<std::string>("p", "p");
-        dict.getOrDefault<std::string>("rho", "rho");
+    // U, p and rho (v1912 and every ESI release): VelaCFD takes the
+    // solver's own fields.
+    if (!io::foundationDialect()) {
+        for (const char* key : {"U", "p", "rho"}) {
+            if (dict.getOrDefault<std::string>(key, key) != key)
+                io::notices().ignored(dict.sourceName(), "functions/" + name_ + "/" + key,
+                                      "momentum uses the solver's own " + std::string(key));
+        }
+    }
+    if (io::esiSince(2112)) {
         // The momentum field's name (scopedName) follows useNamePrefix.
         dict.getOrDefault<bool>("useNamePrefix", false);
         if (cylindrical_ && (writeMomentum_ || writeVelocity))
             io::notices().ignored(dict.sourceName(), "functions/" + name_ + "/writeMomentum",
-                                  "momentum: the angularMomentum/angularVelocity fields of v2412 are not written");
+                                  "momentum: the angularMomentum/angularVelocity fields of v2112 and later are not written");
     }
     const MeshGeometry g = computeGeometry(host.polyMesh());
     volumes_ = g.cellVolumes;
@@ -1687,8 +1693,8 @@ BlendingFactor::BlendingFactor(Host& host, std::string name, const io::Dictionar
         if (!t.isWord()) continue;
         if (t.text == "DEShybrid" && scheme_.empty()) {
             // The DEShybrid factor sigma, reduced to each cell's minimum
-            // over its faces (v2412; v1912 gives 1 - that minimum, as for
-            // every blended scheme).
+            // over its faces (from v2206; v1912 gives 1 - that minimum, as
+            // for every blended scheme).
             const fv::DivScheme ds = host.schemes().div(div.findEntry(term) ? term : "default");
             if (ds.interp.kind != fv::Interp::DEShybrid || !ds.interp.des)
                 throw std::runtime_error(div.path() + ": could not read the DEShybrid scheme of " + term);
@@ -1722,10 +1728,11 @@ void BlendingFactor::execute() {
         const scalar* fv = ff.values().data();
         scalar* out = result_->internal().data();
         const scalar great = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);
-        // v1912 writes 1 - the minimum for every blended scheme, DEShybrid too.
-        // v1912 reduces over the internal faces only (v2412 over all).
-        const bool oneMinus = !io::v2412Dialect();
-        const label nUsed = oneMinus ? ctx.mesh().nPolyInternalFaces() : m.nFaces;
+        // v1912 (and ESI before v2206) writes 1 - the minimum for every
+        // blended scheme, DEShybrid too. fvc::cellReduce takes the internal
+        // faces only before v2412, all faces from v2412.
+        const bool oneMinus = !io::esiSince(2206);
+        const label nUsed = io::esiSince(2412) ? m.nFaces : ctx.mesh().nPolyInternalFaces();
         parallel_for(
             ctx.nCells(), VELA_LAMBDA(label c) {
                 scalar r = great;
