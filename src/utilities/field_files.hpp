@@ -128,10 +128,12 @@ std::vector<double> evaluateFunction1(const io::Dictionary& d, const std::string
 void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, label size, bool cyclicOwner,
                  const io::WriteOptions& wo, const std::string& where, const char* tool,
                  const std::string& fieldName = "", const std::vector<double>* deltaCoeffs = nullptr,
-                 bool dictionaryOnly = false);
+                 bool dictionaryOnly = false, bool reevaluate = true);
 // (dictionaryOnly: the patch field is constructed from its dictionary and
 // not mapped (setFields, createBaffles' patchFields): uniformFixedValue
-// keeps a value it reads.)
+// keeps a value it reads. reevaluate false: the values were already
+// mapped (a second pass after a topology change): mixed is not evaluated
+// again.)
 
 // A patch field on a patch without faces as OpenFOAM writes it: every
 // uniform/nonuniform entry (value too) an empty list.
