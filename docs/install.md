@@ -213,6 +213,11 @@ uninterrupted one)
 - `icoReactingMultiphaseInterFoam` with v2412 and v2606 cases: interface
   normals use phase fractions slightly outside 0 to 1, where OpenFOAM limits
   them (about 1e-8 of the pressure).
+- OpenFOAM 13 and 14 cases with backward time stepping and an adjustable
+  time step: the first steps can be a few percent off in pressure and
+  velocity, because the step before the first one is taken as the adjusted
+  step instead of the controlDict's `deltaT`. Euler and fixed time steps are
+  not affected.
 - Stops, not wrong: Lagrangian clouds stop on meshes with plain cyclic
   patches, and `DPMFoam` refuses them.
 
