@@ -8,7 +8,8 @@
 # it to 0.0024 s (one refinement at the first step). From that state both
 # codes take one step that refines four more cells ("refine") and one step
 # that coarsens every refined cell back ("unrefine"); the reference is
-# v2412's step from Vela's own state, so only the step itself is compared.
+# v2412's step from Vela's own state (stored as start.tar.gz with the
+# reference), so only the step itself is compared.
 #
 # The v2412 rules it holds (the mesh never moves, so meshMoving() is false):
 # after every mesh change v2412 sets phi = Sf & Uf, runs CorrectPhi
@@ -111,7 +112,15 @@ vela() {  # case-dir [env...]
     grep -q "^VelaCFD .* vela (compressibleInterDyMFoam)" "$d/log.vela" ||
         { echo "$d: vela did not run compressibleInterDyMFoam"; return 1; }
 }
-vela "$base"
+# The start state is Vela's own, stored with the reference: the steps
+# before T0 are not what this gate checks, and round-off changes in them
+# (2e-7 in U after 24 steps) would otherwise move the start away from the
+# state the reference stepped from.
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    vela "$base"
+else
+    tar -xzf "$REF/start.tar.gz" -C "$base"
+fi
 [ -d "$base/$T0" ] || { echo "no state at $T0"; exit 1; }
 
 stepCase() {  # name: one step from the state at T0
@@ -131,6 +140,7 @@ upperRefineLevel 3;"
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v compressibleInterDyMFoam >/dev/null || { echo "source OpenFOAM v2412 first"; exit 1; }
     rm -rf "${REF:?}"; mkdir -p "$REF"
+    tar -czf "$REF/start.tar.gz" -C "$base" "$T0"
     for n in refine unrefine; do
         (cd "$WORK/$n" && compressibleInterDyMFoam > log.compressibleInterDyMFoam 2>&1)
         mkdir -p "$REF/$n"
