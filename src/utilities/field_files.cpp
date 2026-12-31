@@ -1441,6 +1441,14 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         {"cyclic", {{}, nullptr, false}},
         {"fixedGradient", {{{"gradient", K::keep, ""}}, nullptr, false}},
         {"uniformFixedValue", {{{"uniformValue", K::func1, ""}}, "uniformValue"}},
+        // (psi: written unless it is "psi", so the thermo:psi default too)
+        {"inletOutletTotalTemperature",
+         {{{"U", K::ifDiff, "U"},
+           {"phi", K::ifDiff, "phi"},
+           {"psi", K::always, "thermo:psi"},
+           {"gamma", K::keep, ""},
+           {"T0", K::keep, ""}},
+          "T0"}},
         {"totalTemperature",
          {{{"U", K::ifDiff, "U"},
            {"phi", K::ifDiff, "phi"},
@@ -1956,6 +1964,20 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         d = std::move(out);
         pd.valueInPlace = true;
         return;
+    }
+    if (t == "fixedProfile") {
+        // The dictionary constructor evaluates the profile (every version):
+        // a constant one gives every face its value.
+        const io::Entry* pe = d.findEntry("profile", false, false);
+        const std::vector<double> c = pe && pe->isStream() ? constantOf(pe->stream(), nc) : std::vector<double>{};
+        if (!c.empty())
+            setValue(fill(c));
+        else if (has("value"))
+            io::notices().approximated(where, "value",
+                                       "fixedProfile with a non-constant profile: value kept as read (OpenFOAM "
+                                       "evaluates the profile at the face centres)");
+        else
+            io::refuse(tool, where + ": fixedProfile without a value and with a non-constant profile");
     }
     if (t == "partialSlip" && !io::foundationDialect()) {
         // partialSlipFvPatchField::write (v1912, ESI): refValue (zero unless

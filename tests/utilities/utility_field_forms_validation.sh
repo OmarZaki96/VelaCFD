@@ -14,7 +14,9 @@
 #   - turbulentDFSEMInlet in its v2412 form from v2106;
 #   - a generic patch field writes its entries token by token, spaced
 #     ("( 1 0 0 )"), in v1912 and every ESI release;
-#   - partialSlip writes its refValue (zero unless given).
+#   - partialSlip writes its refValue (zero unless given) (w);
+#   - fixedProfile is evaluated on reading (v); inletOutletTotalTemperature
+#     writes psi and no inletValue (T).
 # Case: pitzDaily, renumberMesh -overwrite. Against live OpenFOAM v1912 and
 # stored OpenFOAM v2106/v2412 output (data/utilityFieldForms/<rel>.<f>.gz).
 # Must-fail controls: Vela's field against the field as read (it must have
@@ -74,6 +76,14 @@ field('k', 'volScalarField', '[0 2 -2 0 0 0 0]', 'uniform 0.1',
 # partialSlip writes refValue (zero unless given) before valueFraction.
 field('w', 'volVectorField', '[0 1 -1 0 0 0 0]', 'uniform (1 0 0)', 'type fixedValue; value uniform (1 0 0);',
       'type zeroGradient;', 'type partialSlip; valueFraction uniform 0.5;')
+# fixedProfile is evaluated on reading (constant profile); inletOutletTotalTemperature
+# writes psi (thermo:psi by default) and no inletValue.
+field('v', 'volVectorField', '[0 1 -1 0 0 0 0]', 'uniform (1 0 0)',
+      'type fixedProfile; profile constant (2 0 0); direction (0 1 0); origin 0; value uniform (0 0 0);',
+      'type zeroGradient;', 'type noSlip;')
+field('T', 'volScalarField', '[0 0 0 1 0 0 0]', 'uniform 300', 'type fixedValue; value uniform 300;',
+      'type inletOutletTotalTemperature; gamma 1.4; T0 uniform 305; inletValue uniform 300; value uniform 300;',
+      'type zeroGradient;')
 if rel != '1912':
     field('U', 'volVectorField', '[0 1 -1 0 0 0 0]', 'uniform (10 0 0)',
           'type turbulentDFSEMInlet; delta 0.05; nCellPerEddy 1; U uniform (10 0 0); R uniform (1 0 0 1 0 1); '
@@ -101,8 +111,8 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
     (cd "$c" && renumberMesh -overwrite > log.renumberMesh 2>&1) || { tail -n 20 "$c/log.renumberMesh"; echo "OpenFOAM failed"; exit 1; }
     grep -q "Version: *v\?$MAKE_REFERENCE" "$c/log.renumberMesh" || { echo "not OpenFOAM v$MAKE_REFERENCE"; exit 1; }
     mkdir -p "$DATA"
-    for f in f1 k U w; do gzip -9 -n -c "$c/0/$f" > "$DATA/$MAKE_REFERENCE.$f.gz"; done
-    echo "stored $DATA/$MAKE_REFERENCE.{f1,k,U,w}.gz"
+    for f in f1 k U w v T; do gzip -9 -n -c "$c/0/$f" > "$DATA/$MAKE_REFERENCE.$f.gz"; done
+    echo "stored $DATA/$MAKE_REFERENCE.{f1,k,U,w,v,T}.gz"
     exit 0
 fi
 
@@ -127,8 +137,10 @@ if command -v renumberMesh > /dev/null 2>&1; then
     check "v1912 mixed f1 = OpenFOAM v1912" "$s" pass
     s=0; same "$WORK/ve1912/0/k" "$WORK/of1912/0/k" || s=$?
     check "v1912 generic k (entries token-spaced) = OpenFOAM v1912" "$s" pass
-    s=0; same "$WORK/ve1912/0/w" "$WORK/of1912/0/w" || s=$?
-    check "v1912 partialSlip w = OpenFOAM v1912" "$s" pass
+    for f in w v T; do
+        s=0; same "$WORK/ve1912/0/$f" "$WORK/of1912/0/$f" || s=$?
+        check "v1912 $f = OpenFOAM v1912" "$s" pass
+    done
     setUp "$WORK/in1912" 1912
     s=0; same "$WORK/ve1912/0/f1" "$WORK/in1912/0/f1" || s=$?
     check "v1912 f1 differs from the field as read" "$s" fail
@@ -142,7 +154,7 @@ for r in 2106 2412; do
     setUp "$WORK/ve$r" $r
     (cd "$WORK/ve$r" && "$BUILD/vela" renumberMesh -overwrite > log.renumberMesh 2>&1) ||
         { tail -n 20 "$WORK/ve$r/log.renumberMesh"; echo "FAIL Vela renumberMesh v$r"; fail=1; continue; }
-    for f in f1 k U w; do
+    for f in f1 k U w v T; do
         s=0; same "$WORK/ve$r/0/$f" "$DATA/$r.$f.gz" || s=$?
         check "v$r $f = OpenFOAM v$r" "$s" pass
     done
