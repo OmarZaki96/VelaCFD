@@ -1269,7 +1269,7 @@ const std::string& writtenFormMeshName() { return meshNameSlot(); }
 void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, label size, bool cyclicOwner,
                  const io::WriteOptions& wo, const std::string& where, const char* tool, const std::string& fieldName,
                  const std::vector<double>* deltaCoeffs,
-                 bool dictionaryOnly) {
+                 bool dictionaryOnly, bool reevaluate) {
     if (finiteVolumeTypes().count(pd.type)) dropTrailingTokens(pd, nc);
     io::Dictionary& d = pd.dict;
     if (io::foundationDialect()) {
@@ -2288,11 +2288,11 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         // refGradient.
         const auto grad = entryValues("refGradient");
         const bool anyGrad = std::any_of(grad.begin(), grad.end(), [](double g) { return g != 0; });
-        if (anyGrad && !deltaCoeffs && has("value"))
+        if (reevaluate && anyGrad && !deltaCoeffs && has("value"))
             io::notices().approximated(where, "value",
                                        "mixed with a refGradient: value kept as read (OpenFOAM evaluates it again "
                                        "with the patch's deltaCoeffs)");
-        if (deltaCoeffs || !has("value") || !anyGrad) {
+        if (!has("value") || (reevaluate && (deltaCoeffs || !anyGrad))) {
             const auto ref = entryValues("refValue");
             const auto f = io::readPatchEntry(d, "valueFraction", 1, static_cast<std::size_t>(size));
             if (anyGrad && !deltaCoeffs) io::refuse(tool, where + ": mixed without a value and with a refGradient");

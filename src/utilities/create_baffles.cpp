@@ -1191,8 +1191,10 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                                 if (patchNames[q] == e->stream()[0].text) owner = p < q;
                     if (!(isThermalBaffle1D(pd.type) || isThermalBaffle3D(pd.type)))
                     {
+                        // (An existing patch was written in its form on the
+                        // original faces above; its values are mapped now.)
                         writtenForm(pd, pi, nc, np.size, owner, wo, path + ": patch " + np.name, kTool, "", nullptr,
-                                    fromDict);
+                                    fromDict, p >= mesh.patches.size());
                         // (A baffle without faces: its entries as empty lists.)
                         if (fromDict && np.size == 0) emptyPatchEntries(pd, nc, wo);
                     }
