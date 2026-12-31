@@ -865,7 +865,9 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
                             (info->constructed ||
                              ((type == "processor" || type == "processorCyclic") && !info->dict.found("nFaces")));
         if (ownGroup.count(type) && !proc14) add.push_back(type);
-        const bool esi24 = !foundationDialect() && esiVersion() >= 2412;
+        // (Every ESI release from v2006 writes them sized, as v2412 does;
+        // v1912 keeps the read form.)
+        const bool esi24 = !foundationDialect() && esiSince(2006);
         const bool readGroups = !foundationDialect() && !(info && info->constructed);
         if (readGroups && type == "mappedWall") add = {"wall", "mappedPatch"};
         if (readGroups && type == "mappedPatch") add = {"mappedPatch"};
@@ -1185,7 +1187,7 @@ void appendZoneList(std::string& s, const char* type, const std::vector<T>& v, c
         if (foundation)
             s += std::string("List<") + type + "> " +
                  (!opts.binary                                     ? "0()"
-                  : (!foundationDialect() && esiVersion() >= 2412) ? "0"
+                  : (!foundationDialect() && esiSince(2006)) ? "0"
                                                                    : "\n0\n");
         else
             s += opts.binary ? "0" : "0()";
@@ -1290,13 +1292,15 @@ void writeZones(const std::vector<Zone>& zones, const std::string& path, const c
             s += z.name + "\n{\n";
             if (!foundation) s += "    type " + z.type + ";\n";
             s += key(labelsKey);
-            appendZoneList(s, "label", z.labels, opts, putLabel, foundation);
+            // (Empty lists typed, List<label> 0(), from v2006 as in later
+            // ESI releases; v1912 writes 0().)
+            appendZoneList(s, "label", z.labels, opts, putLabel, foundation || esiSince(2006));
             s += ";\n";
             if (z.type == "faceZone" && (!foundation || z.oriented)) {
                 std::vector<bool> flip = z.flipMap;
                 flip.resize(z.labels.size(), false);
                 s += key("flipMap");
-                appendZoneList(s, "bool", flip, opts, putBool, foundation);
+                appendZoneList(s, "bool", flip, opts, putBool, foundation || esiSince(2006));
                 s += ";\n";
             }
             s += "}\n";
