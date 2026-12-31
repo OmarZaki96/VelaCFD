@@ -2445,10 +2445,15 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
 
     // Pressure equation.
     const fv::volScalarField divPhiHbyA = fv::fvc::div(phiHbyA);
+    // OpenFOAM 13/14 (isothermalFluid correctPressure) take the consistent
+    // coefficient as the face field rhoRAtUf = interpolate(rho*rAtU), so the
+    // scheme's harmonic interpolation does not apply; v1912/v2412 pcEqn use the
+    // cell field rhorAtU.
     const std::string lapName =
         o.consistent ? (io::foundationDialect() ? "laplacian(rhoRAtUf," : "laplacian(rhorAtU,") + pName + ")"
                      : "laplacian(rhorAUf," + pName + ")";
-    const fv::LaplacianScheme lapS = schemes_.laplacian(lapName);
+    fv::LaplacianScheme lapS = schemes_.laplacian(lapName);
+    if (o.consistent && io::foundationDialect()) lapS.harmonic = false;
     fv::DivScheme phidS;
     fv::GradScheme phidG;
     if (transonic) {
