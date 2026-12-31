@@ -236,6 +236,14 @@ uninterrupted one)
 - A cloud in a decomposed run whose cyclicAMI patches are split between
   processors silently loses the parcels that reach the AMI. Keep the AMI
   patches on one processor.
+- v2306 and v2312 rhoSimpleFoam, rhoPimpleFoam, sonicFoam and reactingFoam
+  cases with MRF zones add an energy term OpenFOAM only has from v2406
+  (temperatures can be far off). fireFoam and the parcel solvers with MRF ask
+  for a `div(phiMRF,p)` scheme they don't use.
+- rhoPimpleFoam and reactingFoam with Sutherland viscosity drift slightly from
+  OpenFOAM from the second time step (U about 1e-6 relative in still air,
+  3e-5 with an MRF zone). Constant transport is not affected. The cause is
+  still being looked into.
 - interFoam-family cases from OpenFOAM v1912 or an ESI release ignore a `rho`
   file in the start time, which OpenFOAM reads, so a restart whose `rho`
   doesn't match the mixture gives different results.
