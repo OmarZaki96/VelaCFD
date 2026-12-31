@@ -105,8 +105,8 @@ TimeVaryingMappedPatchField<T>::TimeVaryingMappedPatchField(const FvContext& ctx
         // fieldTable is not read.
         e->markUsed();
     }
-    if (io::v2412Dialect() && !io::foundationDialect()) {
-        // v2412 (PatchFunction1 MappedFile): a filter of the mapped values,
+    if (io::esiSince(2212)) {
+        // v2212 and later (PatchFunction1 MappedFile): a filter of the mapped values,
         // and samples read from a surface file.
         const double r = d.getOrDefault<double>("filterRadius", 0.0);
         const long sweeps = d.getOrDefault<long>("filterSweeps", 0);

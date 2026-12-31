@@ -1,0 +1,1 @@
+- OpenFOAM 14 XiFluid: the energy and species equations now use the unburnt and burnt gas fractions from the last thermo update on wall faces, as OpenFOAM does. Before, a flame touching a wall with a fixed temperature gave burnt-gas temperatures up to 1% off. Also, the burnt gas now starts without an old time level at ignition, as in OpenFOAM.

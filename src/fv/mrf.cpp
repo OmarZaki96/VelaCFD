@@ -35,6 +35,9 @@ struct MRFZoneList::Zone {
     Array<label> amiIncludedFaces;
     // Rotating-wall faces grouped by patch: patch index and patch-local faces.
     std::vector<std::pair<label, Array<label>>> includedByPatch;
+    // includedFaces and excludedFaces as patch and patch-local face, so a
+    // couple stitched again (patch starts shift) can renumber them.
+    std::vector<std::pair<label, label>> includedLocal, excludedLocal;
     Vec3 Omega(double t) const { return omega->value(t) * axis; }
 };
 
@@ -273,6 +276,29 @@ MRFZoneList::MRFZoneList(const OptionsHost& host, bool read) : host_(host) {
                 // patch is in nonRotatingPatches, as excluded faces
                 // (relative flux); the other side keeps its absolute flux.
                 const bool ami = p.type == "cyclicAMI" || p.type == "cyclicACMI" || p.type == "cyclicPeriodicAMI";
+                if ((p.type == "nonConformalCyclic" || p.type == "nonConformalProcessorCyclic") &&
+                    io::foundationDialect()) {
+                    // A zone away from the couple has none of its faces
+                    // (in a split run, the couple's faces across processors
+                    // too).
+                    // (OpenFOAM 13 makes the zone's face lists once, and a
+                    // move that stitches the couple again is no topology
+                    // change: MRFZone::update keeps the start's lists.)
+                    // (The stitched faces are the patch's ghosts, up to the
+                    // next patch's.)
+                    const auto& cp = fm.couplings();
+                    const label g0 = cp.patchGhostStart[static_cast<std::size_t>(pi)];
+                    label g1 = cp.nGhosts;
+                    for (const label gs : cp.patchGhostStart)
+                        if (gs > g0 && gs < g1) g1 = gs;
+                    const label nfv = g1 - g0;
+                    bool touches = false;
+                    for (label k = 0; k < nfv && !touches; ++k)
+                        touches = inZone[pm.owner[fm.couplings().ghostFace[static_cast<std::size_t>(g0 + k)]]];
+                    if (!touches) continue;
+                    io::refuse("MRF", "MRF zone " + z->name + " with cells on the non-conformal couple " + p.name +
+                                          " is not supported yet (only zones away from the couple are)");
+                }
                 if (ami && io::foundationDialect())
                     io::refuse("MRF", "coupled patch " + p.name + " (" + p.type +
                                           ") in an OpenFOAM 13 case with MRF zones is not supported yet");
@@ -307,8 +333,10 @@ MRFZoneList::MRFZoneList(const OptionsHost& host, bool read) : host_(host) {
                 }
                 if (exclude) {
                     excluded.push_back(fvStart + k);
+                    z->excludedLocal.push_back({pi, k});
                 } else {
                     included.push_back(fvStart + k);
+                    z->includedLocal.push_back({pi, k});
                     local.push_back(k);
                 }
             }
@@ -331,6 +359,20 @@ MRFZoneList::MRFZoneList(const OptionsHost& host, bool read) : host_(host) {
     }
     host_.log << "\n";
     if (!zones_.empty()) activeMrfStore() = this;
+}
+
+void MRFZoneList::patchStartsChanged() {
+    const FvMesh& fm = host_.ctx.mesh();
+    for (const auto& z : zones_) {
+        for (auto [list, local] :
+             {std::pair{&z->includedFaces, &z->includedLocal}, std::pair{&z->excludedFaces, &z->excludedLocal}}) {
+            if (local->empty()) continue;
+            std::vector<label> f;
+            f.reserve(local->size());
+            for (const auto& [pi, k] : *local) f.push_back(fm.patches()[static_cast<std::size_t>(pi)].start + k);
+            list->assign(f);
+        }
+    }
 }
 
 MRFZoneList::~MRFZoneList() {

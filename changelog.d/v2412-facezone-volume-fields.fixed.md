@@ -1,0 +1,1 @@
+- surfaceFieldValue on a faceZone in a v2412 case now takes volume fields on internal zone faces as the mean of the two cells' values, as v2412 does; Vela refused them, quoting v1912's stop (v1912 cases still refuse).

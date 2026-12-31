@@ -452,8 +452,11 @@ extraFields[damBreakStretchedRAS]="k epsilon nut meshPhi Uf"
 # and oscillatingRotatingMotion), both with 3 alpha sub-cycles and
 # correctPhi off. The tilted cells make the Debian v1912 build's
 # reconstruct defect matter (see damBreakStretched), so Vela repeats it
-# (aliased[]); its stirred flow amplifies round-off, so testTubeMixer stops
-# early.
+# (aliased[]). testTubeMixer's stirred flow amplifies round-off: with one
+# write at 0.02 s, OpenFOAM's own U moves by 1.1e-4 when the mesh is scaled
+# by 1 + 1e-12. With a write every 0.002 s (which also bounds the time step)
+# it moves by at most 3e-8 up to 0.01 s, below the gate's 2e-7,
+# while the control moves U by 5.7e-5, so that is what is compared.
 dymTutorial() {  # tutorial dst endTime deltaT
     tutorialCase "$1" "$2" "$3" "$4" yes "$3"
     sed -i '/^functions/,$d' "$2/system/controlDict"
@@ -469,8 +472,9 @@ dymTutorial sloshingTank2D "$c" 0.5 0.01
 cases+=("sloshingTank2D 0.5")
 aliased[sloshingTank2D]=1
 c="$WORK/testTubeMixer"
-dymTutorial testTubeMixer "$c" 0.02 0.0001
-cases+=("testTubeMixer 0.02")
+dymTutorial testTubeMixer "$c" 0.01 0.0001
+fd -entry writeInterval -set 0.002 "$c/system/controlDict"
+cases+=("testTubeMixer 0.01")
 aliased[testTubeMixer]=1
 # sloshingTank3D6DoF: the 3-D tank moved by tabulated6DoFMotion (the
 # tutorial's 6DoF.dat table of translations and Euler angles, spline

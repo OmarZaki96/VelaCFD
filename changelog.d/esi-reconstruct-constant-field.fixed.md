@@ -1,0 +1,1 @@
+- `vela reconstructPar` in ESI v2112 to v2406 cases: a `uniformFixedValue` with a constant uniformValue on a patch without faces on the first processor was written as `constant 0`; OpenFOAM reads it whatever the patch size from v2112 and keeps the value.

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
@@ -202,6 +203,8 @@ Controls readControls(const io::Dictionary& dict, bool of13) {
     };
     c.maxNonOrtho = get("maxNonOrtho");
     c.minVol = get("minVol");
+    // (VELA_QUALITY_ABSOLUTE_MINVOL: the gates' must-fail control)
+    c.relativeMinVol = of13 && !std::getenv("VELA_QUALITY_ABSOLUTE_MINVOL");
     c.minTetQuality = get("minTetQuality");
     c.maxConcave = get("maxConcave");
     c.minArea = of13 ? -1 : get("minArea");
@@ -308,12 +311,28 @@ label checkMesh(const PolyMesh& m, const MeshGeometry& g, const std::vector<std:
         report("    non-orthogonality > " + num(c.maxNonOrtho, 3), " degrees                        : ");
     }
     if (c.minVol > -fk::great()) {
+        // (OpenFOAM 13/14: minVol*pow3(mesh.bounds().minDim()))
+        double minVol = c.minVol;
+        if (c.relativeMinVol) {
+            double lo[3] = {fk::great(), fk::great(), fk::great()}, hi[3] = {-fk::great(), -fk::great(), -fk::great()};
+            for (const auto& q : m.points) {
+                const V p = v3(q);
+                lo[0] = std::min(lo[0], p.x), lo[1] = std::min(lo[1], p.y), lo[2] = std::min(lo[2], p.z);
+                hi[0] = std::max(hi[0], p.x), hi[1] = std::max(hi[1], p.y), hi[2] = std::max(hi[2], p.z);
+            }
+            double minDim = fk::great();
+            for (int k = 0; k < 3; ++k) {
+                if (c.gmax) lo[k] = -c.gmax(-lo[k]), hi[k] = c.gmax(hi[k]);
+                minDim = std::min(minDim, hi[k] - lo[k]);
+            }
+            minVol *= minDim * minDim * minDim;
+        }
         markFaces([&](label f) {
-            return pyramidMag(m, f, cc(own(f))) > -c.minVol || (f < nInt && pyramidMag(m, f, cc(nei(f))) < c.minVol);
+            return pyramidMag(m, f, cc(own(f))) > -minVol || (f < nInt && pyramidMag(m, f, cc(nei(f))) < minVol);
         });
         for (const auto& [f0, f1] : baffles) {
-            if (pyramidMag(m, f0, cc(own(f0))) > -c.minVol) insert(f0);
-            if (pyramidMag(m, f0, cc(own(f1))) < c.minVol) insert(f0);
+            if (pyramidMag(m, f0, cc(own(f0))) > -minVol) insert(f0);
+            if (pyramidMag(m, f0, cc(own(f1))) < minVol) insert(f0);
         }
         report("    faces with face pyramid volume < " + num(c.minVol, 5), "                 : ");
     }
@@ -551,13 +570,13 @@ bool pointInCell(const PolyMesh& m, const std::vector<std::vector<label>>& cells
 }
 
 bool pointInCellTets(const PolyMesh& m, const MeshGeometry& g, const std::vector<std::vector<label>>& cells,
-                     const std::vector<label>& basePts, label cell, const Vec3& p0) {
+                     const std::vector<label>& basePts, label cell, const Vec3& p0, double small) {
     const V pt = v3(p0);
     const V a = v3(g.cellCentres[static_cast<std::size_t>(cell)]);
     auto outside = [&](const V& base, const V& x, const V& y, const V& z) {
         V n = triAreaNormal(x, y, z);
         n = n / (std::sqrt(dot(n, n)) + 1e-300);
-        return dot(pt - base, n) > 1e-15;
+        return dot(pt - base, n) > small;
     };
     for (label f : cells[static_cast<std::size_t>(cell)]) {
         const label n = m.faceSize(f);

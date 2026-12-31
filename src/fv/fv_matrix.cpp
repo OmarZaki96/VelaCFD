@@ -719,7 +719,7 @@ template <class T>
 void FvMatrix<T>::relax(scalar alpha) {
     if (alpha <= 0) return;
     Array<scalar> coupledOff;
-    if (io::v2412Dialect() && context().overset()) {
+    if (io::esiSince(2212) && context().overset()) {
         for (label i = 0; i < psi_->nPatches(); ++i) {
             const PatchField<T>& pf = psi_->patchField(i);
             if (pf.size() == 0 || pf.type() != "overset") continue;
@@ -1312,8 +1312,8 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
 template <class T>
 void FvMatrix<T>::setOversetFluxCorrection(linalg::LduMatrix& M, const Overset& ov, label zone,
                                            const linalg::LinearSolver& solver) const {
-    if (!io::v2412Dialect() || ov.distributed())
-        io::refuse("overset", "overset fluxCorrection: only OpenFOAM v2412 cases on one processor");
+    if (!io::esiSince(2212) || ov.distributed())
+        io::refuse("overset", "overset fluxCorrection: only OpenFOAM v2212 or later cases on one processor");
     if (solver.controls().solver != "PBiCGStab")
         io::refuse("overset",
                    "overset fluxCorrection: only the PBiCGStab solver (OpenFOAM v2412 does not support "
@@ -1494,7 +1494,7 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
     // No boundary update follows, so decomposed, the processor values stay
     // those of the solve until the field's next evaluation.
     if constexpr (nc == 1 || nc == 3) {
-        if (io::v2412Dialect()) {
+        if (io::esiSince(2212)) {
             static const bool fresh = [] {
                 const char* e = std::getenv("VELA_OVERSET_PROCESSOR_FRESH");  // control: exchange after the copy
                 return e && std::string(e) == "1";

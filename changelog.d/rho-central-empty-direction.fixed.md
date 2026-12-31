@@ -1,0 +1,1 @@
+- rhoCentralFoam (and OpenFOAM 13/14 shockFluid) on 2-D and 1-D meshes now keeps the momentum's empty-direction component as it was, as OpenFOAM's per-component solve does. Before, round-off in the flux sum (about 1e-20 on warped cells) leaked into that component, which changed which cell `fieldMinMax` with `mode component` reported.

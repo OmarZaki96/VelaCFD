@@ -554,17 +554,19 @@ double triangleIntersect(const Tri3& src, const P3& t0, const P3& t1, const P3& 
 // first overlaps kept on the source side, dropped on the target side, as
 // v1912). Returns the overlaps from p's side.
 //
-// v2412 (advancingFrontAMI + faceAreaWeightAMI) differs in: magSf = sum of
-// the triangles' area vectors projected on the face's unit normal; target
+// `v2412`: v2006 and later (advancingFrontAMI + faceAreaWeightAMI) differ
+// in: magSf = sum of the triangles' area vectors projected on the face's
+// unit normal (since v2212; before, of their areas, as v1912); target
 // search from the source face's bounding-box centre (or a vertex) within
-// a squared radius of a quarter of the box's squared diagonal, else the
-// nearest anywhere, skipping given faces; the stalled-front search skips
+// a squared radius of a quarter of the box's squared diagonal, else (since
+// v2406) the nearest anywhere, skipping given faces; the stalled-front search skips
 // the last face's visited targets and starts from the first unmapped face
 // without moving the seed index; the restart threshold is 0.95 and walks
 // again from the nearest target of each vertex (skipping the face's
 // current targets), keeping all earlier overlaps.
 std::vector<Overlap> amiOverlapsV1912(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, const Patch& nb,
-                                      const std::vector<std::vector<Vec3>>& nbPoly, bool v2412) {
+                                      const std::vector<std::vector<Vec3>>& nbPoly, bool v2412,
+                                      bool requireMatch = true) {
     const bool pIsSource = &p < &nb;
     const Patch& sp = pIsSource ? p : nb;
     const Patch& tp = pIsSource ? nb : p;
@@ -583,6 +585,7 @@ std::vector<Overlap> amiOverlapsV1912(const PolyMesh& mesh, const MeshGeometry& 
         double magSf = 0;
         P3 normal{0, 0, 0};
     };
+    const bool projected = v2412 && io::esiSince(2212);
     auto ofFaces = [&](bool source, label n) {
         std::vector<OfFace> r(static_cast<std::size_t>(n));
         for (label k = 0; k < n; ++k) {
@@ -598,9 +601,9 @@ std::vector<Overlap> amiOverlapsV1912(const PolyMesh& mesh, const MeshGeometry& 
                 const P3& a = o.pts[static_cast<std::size_t>(t[0])];
                 const P3& b = o.pts[static_cast<std::size_t>(t[1])];
                 const P3& c = o.pts[static_cast<std::size_t>(t[2])];
-                // v2412 areaNormalisationMode project: triangle area vector
+                // v2212 (areaNormalisationMode project): triangle area vector
                 // (triangle::areaNormal) on the face's unit normal.
-                o.magSf += v2412 ? dot3(mul3(0.5, cross3(sub3(b, a), sub3(c, a))), o.normal) : triArea3({a, b, c});
+                o.magSf += projected ? dot3(mul3(0.5, cross3(sub3(b, a), sub3(c, a))), o.normal) : triArea3({a, b, c});
             }
         }
         return r;
@@ -697,7 +700,7 @@ std::vector<Overlap> amiOverlapsV1912(const PolyMesh& mesh, const MeshGeometry& 
             }
             if (d < best) best = d, hit = t;
         }
-        if (v2412 && hit < 0 && std::isfinite(r) && r < 1e150) {
+        if (v2412 && io::esiSince(2406) && hit < 0 && std::isfinite(r) && r < 1e150) {
             // Fall-back: the nearest target face anywhere (the box test
             // above is skipped with an infinite radius).
             hit = -2;
@@ -783,8 +786,8 @@ std::vector<Overlap> amiOverlapsV1912(const PolyMesh& mesh, const MeshGeometry& 
     seedFaces[static_cast<std::size_t>(srcFacei)] = tgtFacei;
     std::vector<char> mapFlag(static_cast<std::size_t>(nS), 1);
     label startSeedi = 0;
-    // cyclicAMI: every source face must find a target (mustMatchFaces).
-    const bool requireMatch = true;
+    // requireMatch (cyclicAMI): every source face must find a target
+    // (mustMatchFaces).
     do {
         processSourceFace(srcFacei, tgtFacei);
         mapFlag[static_cast<std::size_t>(srcFacei)] = 0;
@@ -1160,15 +1163,19 @@ std::vector<Overlap> amiOverlaps(const PolyMesh& mesh, const MeshGeometry& g, co
           std::isfinite(double(all.hi.x)) && std::isfinite(double(all.hi.y)) && std::isfinite(double(all.hi.z))))
         throw std::runtime_error("AMI patches " + p.name + " and " + nb.name +
                                  ": the neighbour faces do not map to this side (no transform found)");
+    // cyclicPeriodicAMI since v2006: each image's AMI is the walk of its own
+    // (AMIInterpolation::append), and a face may be left without a target.
+    if (io::esiSince(2006) && p.type == "cyclicPeriodicAMI" && nb.type == "cyclicPeriodicAMI")
+        return amiOverlapsV1912(mesh, g, p, nb, nbPoly, true, false);
     // cyclicAMI: OpenFOAM v1912's own walk (cyclicACMI and the periodic
     // images keep the overlap search below).
     if (image.k == 0 && p.type == "cyclicAMI" && nb.type == "cyclicAMI") {
-        if (io::v2412Dialect() && !p.coupling.gatheredProcFaces.empty() && !nb.coupling.gatheredProcFaces.empty()) {
+        if (io::esiSince(2006) && !p.coupling.gatheredProcFaces.empty() && !nb.coupling.gatheredProcFaces.empty()) {
             bool handled = false;
             std::vector<Overlap> d = amiOverlapsDistributed(mesh, p, nb, nbPoly, handled);
             if (handled) return d;
         }
-        return amiOverlapsV1912(mesh, g, p, nb, nbPoly, io::v2412Dialect());
+        return amiOverlapsV1912(mesh, g, p, nb, nbPoly, io::esiSince(2006));
     }
     meanSize = nPoly > 0 ? meanSize / nPoly : 1;
     const double h = std::max(meanSize, 1e-300);
@@ -1374,14 +1381,18 @@ void addAmiGhosts(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, c
     if (cp.patchPointShift.empty()) cp.patchPointShift.assign(mesh.patches.size(), Vec3{0, 0, 0});
     cp.patchPointShift[static_cast<std::size_t>(&p - mesh.patches.data())] = toThisSide.pointShift();
     const bool periodic = p.type == "cyclicPeriodicAMI";
-    // OpenFOAM v2412 (cyclicPeriodicAMIPolyPatch::resetAMI) builds the
+    // OpenFOAM since v2006 (cyclicPeriodicAMIPolyPatch::resetAMI) builds the
     // periodic AMI with requireMatch false: every image's weights are its
     // overlap areas over the face area (not over their sum), appended as
     // they are, so a face's weights add up to its covered fraction.
-    const bool conformal = !(periodic && io::v2412Dialect());
+    // v2006 and v2012 do so with their default method, but normalise when the
+    // patch asks for faceAreaWeightAMI.
+    const PatchCoupling& ownerCoupling = &p < &nb ? p.coupling : nb.coupling;
+    const bool conformal =
+        !periodic || !io::esiSince(2006) || (!io::esiSince(2106) && ownerCoupling.amiMethod == "faceAreaWeightAMI");
     const AmiWeights w = amiWeights(mesh, g, p, nb, toThisSide, images, conformal);
     if (periodic) cp.donorPointShift.resize(cp.donorCells.size(), Vec3{0, 0, 0});
-    // OpenFOAM v2412 (cyclicAMIPolyPatch::interpolate): with a rotational
+    // OpenFOAM since v2112 (cyclicAMIPolyPatch::interpolate): with a rotational
     // periodic patch, values of rank > 0 are interpolated in cylindrical
     // coordinates about its axis: each donor's value goes into the frame at
     // the neighbour face centre and back from the frame at this face's,
@@ -1389,7 +1400,7 @@ void addAmiGhosts(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, c
     // matrix coupling (component by component) has no such rotation.
     bool cylindrical = false;
     Vec3 cylAxis{}, cylOrigin{};
-    if (periodic && io::v2412Dialect()) {
+    if (periodic && io::esiSince(2112)) {
         for (const Patch& q : mesh.patches) {
             if (q.name != c.periodicPatch) continue;
             const Patch* qn = nullptr;
@@ -1690,12 +1701,12 @@ std::vector<std::pair<label, scalar>> acmiFaceScales(const PolyMesh& mesh, const
                                               ": a time-varying scale is only supported by pimpleFoam, simpleFoam "
                                               "and interFoam");
         const scalar sc = owner.coupling.acmiScaleValue;
-        // v1912: one mask within [tol, 1 - tol] for both faces. v2412
+        // v1912: one mask within [tol, 1 - tol] for both faces. Since v2006
         // (cyclicACMIPolyPatch::scalePatchFaceAreas): the mask is the overlap
         // clamped to [0, 1] (or the scaled mask); the coupled face takes
         // max(tol, mask), its nonOverlapPatch face 1 - min(max(mask, tol),
         // 1 - tol), so a covered pair sums to 1 + tol.
-        const bool v2412 = io::v2412Dialect();
+        const bool v2412 = io::esiSince(2006);
         for (label i = 0; i < p.size; ++i) {
             const scalar cov = w.coverage[static_cast<std::size_t>(i)];
             const scalar m0 = std::min(scalar(1), std::max(scalar(0), cov));

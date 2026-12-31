@@ -2575,8 +2575,8 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
                 im.minV = nd.get<double>("minValue");
                 im.maxV = nd.get<double>("maxValue");
                 if (io::esiSince(2112)) {
-                    // From v2112 normal reads mu and sigma (expectation and
-                    // variance are its older names for the same two values).
+                    // v2112 and later read mu and sigma (expectation and variance
+                    // are its older names for the same two values).
                     im.normalV2412 = true;
                     im.expectation = nd.found("mu") ? nd.get<double>("mu") : nd.get<double>("expectation");
                     im.variance = nd.found("sigma") ? nd.get<double>("sigma") : nd.get<double>("variance");

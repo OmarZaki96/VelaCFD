@@ -218,7 +218,9 @@ WallFunctionObject::WallFunctionObject(Host& host, std::string name, const io::D
     } else {
         host.log() << "wallShearStress " << name_ << ":\n    processing "
                    << (dict.found("patches") ? "selected" : "all wall") << " patches\n\n";
-        writeFields_ = dict.getOrDefault<bool>("writeFields", true);
+        // (writeFields from v2306; v1912, earlier ESI releases and
+        // OpenFOAM 13/14 always write the field)
+        if (io::esiSince(2306)) writeFields_ = dict.getOrDefault<bool>("writeFields", true);
     }
 }
 
@@ -386,7 +388,8 @@ void WallFunctionObject::computeYPlus() {
         }
         yPlusPatch(ctx.view(), pl[i].start - nInt, pl[i].size, mode, nu, Cmu25, y_.data(), U.internal().data(),
                    U.boundary().data(), nuEffB, k ? k->internal().data() : nullptr, nuB, yPlus_->boundary().data(),
-                   io::v2412Dialect() ? models::WallFunctionCoeffs{}.yPlusLam() : scalar(0));
+                   // (the viscous-sublayer branch of nutkWallFunction::yPlus from ESI v2112)
+                   io::esiSince(2112) ? models::WallFunctionCoeffs{}.yPlusLam() : scalar(0));
     }
 }
 

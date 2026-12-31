@@ -122,6 +122,9 @@ public:
     // object's next action, such as the meshToMesh topology changer's next
     // mesh): with adjustableRunTime the step lands on it as on a write time.
     void setNextActionFunction(std::function<double(double)> f) { nextAction_ = std::move(f); }
+    // The function objects' part of it (adjustableRunTime execute and write
+    // controls): the time to the next of their actions.
+    void setFunctionObjectsNextAction(std::function<double()> f) { foNextAction_ = std::move(f); }
     // functionObject::adjustTimeStep that only shortens the step (v2412
     // setTimeStepFaRegion): f(deltaT) is the step it asks for, applied
     // once per time index when shorter.
@@ -157,6 +160,7 @@ private:
     std::function<double(double)> dtFunction_;
     std::function<double(double)> stepStartDt_;
     std::function<double(double)> nextAction_;
+    std::function<double()> foNextAction_;
     long long dtFunctionIndex_ = -1;  // the time index setTimeStep last acted at
     std::function<double(double)> dtAdjuster_;
     long long dtAdjusterIndex_ = -1;  // the time index the adjuster last cut the step at
@@ -223,6 +227,8 @@ struct ResumeState {
     bool cnCorrCarried = false;
     long long cnCorrIndex = -1, cnCorrSteps = 0, cnCorrFirstAdvance = -1, cnCorrEvaluated = -1;
     bool cnCorrRestarted = false;
+    // Solver state that is not a field (saveSolverState/restoreSolverState).
+    std::vector<double> solverState;
 };
 
 // Options of the pressure corrector shared by SIMPLE and PIMPLE.
@@ -829,6 +835,10 @@ public:
     void carryOptionStates(ResumeState& st) const;
     void adoptOptionStates(const ResumeState& st);
     virtual void restoreOldTimeLevels(const std::vector<std::string>& /*names*/) {}
+    // Solver state carried over a mesh swap that is not a field (flags,
+    // counters), and its restoration at the end of resume().
+    virtual void saveSolverState(std::vector<double>& /*state*/) const {}
+    virtual void restoreSolverState(const std::vector<double>& /*state*/) {}
     // The fields written at write times.
     std::vector<io::FieldData> collectFieldData(bool snapshot) const;
     // Writes the refined mesh (polyMesh, cellLevel, pointLevel) at write times.

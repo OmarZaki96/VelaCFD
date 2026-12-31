@@ -1157,8 +1157,8 @@ PYEOF
     (cd "$d" && "$@" > "$lg" 2>&1) &
     pid=$!
     # shellcheck disable=SC2086 # the optional stop request
-    python3 "$HERE/external_slave.py" "$d" "$sf" "$sdir" "$n" "$sinit" ${sstop:-} > "$d/log.slave" 2>&1 ||
-        { kill "$pid" 2>/dev/null; wait "$pid" || true; echo "$name: external program failed"; tail "$d/log.slave"; return 1; }
+    VELA_SLAVE_PID=$pid python3 "$HERE/external_slave.py" "$d" "$sf" "$sdir" "$n" "$sinit" ${sstop:-} > "$d/log.slave" 2>&1 ||
+        { pkill -TERM -P "$pid" 2>/dev/null; kill "$pid" 2>/dev/null; wait "$pid" || true; echo "$name: external program failed"; tail "$d/log.slave"; return 1; }
     wait "$pid"
 }
 vela() {

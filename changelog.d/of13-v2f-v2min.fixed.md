@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 `v2f`: `v2` is floored at the machine epsilon (OpenFOAM 13/14's `small`) instead of ESI's 1e-15. Where `k` sits at its floor (recirculation corners) the higher floor raised `v2` and put `f` 2.4e-3 off within three steady iterations.

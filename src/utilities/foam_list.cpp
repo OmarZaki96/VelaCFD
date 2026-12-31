@@ -393,17 +393,27 @@ LibraryPatchType libraryPatchType(const std::string& cls, const std::string& typ
     // (written as value = f(t), then its Function1).
     if (io::foundationDialect() && cls.rfind("point", 0) == 0 && type == "uniformFixedValue")
         return LibraryPatchType::library;
-    if (!io::foundationDialect() && io::esiVersion() >= 2412) {
-        static const std::set<std::string> vol2412 = {"acousticWaveTransmissive",
-                                                      "electrostaticDeposition",
-                                                      "mappedMixed",
-                                                      "mappedMixedField",
-                                                      "prghPermeableAlphaTotalPressure",
-                                                      "turbulentDigitalFilterInlet",
-                                                      "uniformMixed",
-                                                      "permeableAlphaPressureInletOutletVelocity"};
-        static const std::set<std::string> point2412 = {"uniformFixedValue", "solidBodyMotionDisplacement"};
-        if ((cls.rfind("point", 0) == 0 ? point2412 : vol2412).count(type)) return LibraryPatchType::library;
+    // Each from the ESI release whose linked libraries first hold it
+    // (finiteVolume; point uniformFixedValue moved from fvMotionSolvers to
+    // meshTools in v2206).
+    if (!io::foundationDialect() && io::esiVersion() >= 2006) {
+        static const std::map<std::string, int> volSince = {{"acousticWaveTransmissive", 2012},
+                                                            {"electrostaticDeposition", 2112},
+                                                            {"mappedMixed", 2012},
+                                                            {"mappedMixedField", 2012},
+                                                            {"prghPermeableAlphaTotalPressure", 2106},
+                                                            {"turbulentDigitalFilterInlet", 2206},
+                                                            {"uniformMixed", 2306},
+                                                            {"permeableAlphaPressureInletOutletVelocity", 2412}};
+        static const std::map<std::string, int> pointSince = {{"uniformFixedValue", 2206},
+                                                              {"solidBodyMotionDisplacement", 2412}};
+        const auto& since = cls.rfind("point", 0) == 0 ? pointSince : volSince;
+        if (const auto it = since.find(type); it != since.end() && io::esiVersion() >= it->second)
+            return LibraryPatchType::library;
+    }
+    // thermoTools (from v2206): its types are no longer in the turbulence
+    // libraries.
+    if (!io::foundationDialect() && io::esiVersion() >= 2206) {
         // v2412's thermoTools types: constructed only when a library that
         // is or links thermoTools is loaded; otherwise generic (v1912 had
         // them in the turbulence libraries that fieldFunctionObjects links).
@@ -437,7 +447,7 @@ LibraryPatchType libraryPatchType(const std::string& cls, const std::string& typ
         const bool atm = std::any_of(libs.begin(), libs.end(), [](const std::string& l) {
             return l == "atmosphericModels" || l == "libatmosphericModels" || l == "libatmosphericModels.so";
         });
-        if (atm) {
+        if (atm && io::esiVersion() >= 2412) {
             static const std::set<std::string> atmTypes = {"atmAlphatkWallFunction",
                                                            "atmBoundaryLayerInletEpsilon",
                                                            "atmBoundaryLayerInletK",

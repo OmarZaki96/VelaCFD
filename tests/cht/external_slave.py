@@ -22,6 +22,14 @@ import os
 import sys
 import time
 
+T0 = time.time()
+TRACE = os.environ.get("VELA_SLAVE_TRACE")
+
+
+def trace(msg):
+    if TRACE:
+        print("%.2f %s" % (time.time() - T0, msg), file=sys.stderr, flush=True)
+
 case, field, data, spec, init = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], float(sys.argv[5])
 stop_n, stop_action = (int(sys.argv[6].split(":")[0]), sys.argv[6].split(":")[1]) if len(sys.argv) > 6 else (-1, "")
 types = []
@@ -49,6 +57,7 @@ def write_in(rows):
 
 
 def use_master(action=""):
+    trace("lock created " + action)
     tmp = lock + ".tmp"
     with open(tmp, "w") as f:
         f.write("action=%s\n" % action if action else "status=openfoam\n")
@@ -62,8 +71,36 @@ FIVE = ("mixed", "externalCoupled")
 write_in([(init, 0.0, init, 0.0, 1.0) if t in FIVE else (init, 0.0, 1.0) for t in types])
 use_master()
 step = 0
-deadline = time.time() + 600
+# No wall-clock limit on the run as a whole (a loaded machine can take many
+# minutes for the solver's start-up, which once made a fixed 600 s limit
+# fail the gate): the program follows the solver process (VELA_SLAVE_PID)
+# and gives up only after 1800 s without an exchange.
+solver_pid = int(os.environ.get("VELA_SLAVE_PID", "0") or 0)
+
+
+def solver_alive():
+    if solver_pid <= 0:
+        return True
+    try:
+        os.kill(solver_pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+deadline = time.time() + 1800
 while time.time() < deadline:
+    if not solver_alive():
+        # (its last act may be the lock file's status=done: read it first)
+        try:
+            with open(lock) as f:
+                if "status=done" in f.read():
+                    break
+        except FileNotFoundError:
+            pass
+        sys.exit("external_slave: the solver exited after %d exchanges" % step)
     if os.path.exists(lock):
         try:
             with open(lock) as f:
@@ -73,6 +110,7 @@ while time.time() < deadline:
             pass
         time.sleep(0.01)
         continue
+    trace("lock gone")
     out = os.path.join(d, field + ".out")
     # The solver writes <field>.out before it removes the lock file; before
     # the first exchange (initByExternal) it removes the lock file and waits
@@ -108,6 +146,7 @@ while time.time() < deadline:
             rows.append((v[0] + 10, -50.0, 0.5))
     write_in(rows)
     use_master(stop_action if step == stop_n else "")
+    deadline = time.time() + 1800
 else:
     sys.exit("external_slave: timed out")
 print("external_slave: %d exchanges" % step)

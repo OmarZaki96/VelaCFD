@@ -527,6 +527,14 @@ private:
 // it, -2 if no processor does (outside the mesh). See field_functions.cpp.
 std::vector<label> findCells(const Host& host, const std::vector<Vec3>& points);
 
+// A plane's point and normal from a pointAndNormal dictionary. Every
+// OpenFOAM version also reads the older names basePoint and normalVector.
+inline Vec3 planeEntry(const io::Dictionary& pn, const char* key, const char* old) {
+    return !pn.found(key) && pn.found(old) ? pn.get<Vec3>(old) : pn.get<Vec3>(key);
+}
+inline Vec3 planePoint(const io::Dictionary& pn) { return planeEntry(pn, "point", "basePoint"); }
+inline Vec3 planeNormal(const io::Dictionary& pn) { return planeEntry(pn, "normal", "normalVector"); }
+
 // A faceZone's faces in FvMesh numbering (empty faces and the higher-ranked
 // side of processor faces left out) and their flipMap signs (-1 flipped).
 struct ZoneFaces {
@@ -711,6 +719,7 @@ private:
     long long nFaces_ = 0;
     double area_ = 0;
     Array<label> deviceFaces_;  // boundary-face indices of the patch
+    Array<label> deviceSurfaceFaces_;  // the same faces as surface-field indices (coupled patches: their coupled internal faces)
     bool headerWritten_ = false;
 };
 
@@ -1844,6 +1853,10 @@ private:
         int windowType = 0;  // 0 none, 1 approximate, 2 exact
         long long nIterStartUp = 10, iter = -1;
         bool resetOnRestart = false;
+        // maxDuration: the simulated time it started at (-1 until its first
+        // check; kept in the state for a restart).
+        double startTime = -1;
+        double keptStart = -1;  // (the state keeps the last start after a reset)
         std::vector<double> totalTime;
         std::vector<std::vector<double>> mean;                       // per field
         std::vector<std::vector<double>> windowTimes;                // per field (exact)
@@ -1858,7 +1871,8 @@ private:
     void resetCondition(Condition& c) const;
     std::string stateEntry() const override;
     std::string resultsEntry() const override;
-    bool stateAtConstruction() const override { return v2412_; }
+    // (its conditions make their dictionaries at construction, every version)
+    bool stateAtConstruction() const override { return true; }
     std::vector<Condition> conditions_;
     std::vector<std::pair<std::string, std::vector<double>>> means2412_;
     double wall0_ = 0;
@@ -2451,6 +2465,8 @@ public:
 
 private:
     std::string field_, result_, norm_, divisorField_;
+    bool namedResult_ = false;
+    std::string defaultResult(double t) const;
     double p_ = 2;
     std::unique_ptr<fv::Function1<scalar>> divisor_;
     std::unique_ptr<fv::volScalarField> s_;

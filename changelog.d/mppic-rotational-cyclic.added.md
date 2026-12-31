@@ -1,0 +1,1 @@
+- MPPICFoam clouds now also run on rotational cyclic patches (sectors) with `dual` averaging, serial and in decomposed runs where the cyclic stays whole on each processor, matching OpenFOAM v2412 to 2e-14. A rotational cyclic split between processors is still refused with a message.

@@ -150,6 +150,7 @@ void RunTime::adjustDeltaTForWrite() {
     if (wi <= 0) return;
     double toNext = std::max(0.0, double(writeTimeIndex_ + 1) * wi - (t_ - begin_));
     if (nextAction_ && io::foundationDialect()) toNext = std::min(toNext, nextAction_(t_));
+    if (foNextAction_ && io::foundationDialect()) toNext = std::min(toNext, foNextAction_());
     const double nSteps = toNext / dt_;
     if (nSteps < 2147483647.0 && io::foundationDialect()) {
         // OpenFOAM 13: allow up to 1% longer steps before splitting, and
@@ -775,6 +776,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         // before U is used, and a solver rebuilt after a refinement reads
         // mapped values here, not written ones.)
         if (io::foundationDialect() && !meshDynamic()) holdReadProcessorValues(*U_, Udata_);
+        if (io::foundationDialect()) keepReadRotatingWallValues(*U_, Udata_);
         readActiveBaffles();
     } else {
         U_ = std::make_unique<fv::volVectorField>(*ctx_, "U", Vec3{}, "calculated");
@@ -1229,6 +1231,10 @@ void IncompressibleSolver::startFunctionObjects(const io::Dictionary& controlDic
     readRestartOldTimes();
     if (!foHost_) foHost_ = std::make_unique<FunctionObjectHost>(*this);
     functionObjects_ = std::make_unique<functionObjects::FunctionObjectList>(*foHost_, controlDict);
+    if (time_) {
+        functionObjects::FunctionObjectList* fl = functionObjects_.get();
+        time_->setFunctionObjectsNextAction([fl] { return fl->timeToNextAction(); });
+    }
     functionObjectsStarted();
     if (refinement_) {
         std::string list;
@@ -1519,6 +1525,13 @@ void IncompressibleSolver::readRestartOldTimes() {
     }
     readCrankNicolsonRestart();
     readExtraRestartOldTimes();
+    // OpenFOAM 13/14 with MRF zones evaluate U's conditions before the first
+    // step, to construct the face momentum (preSolve): the processor values a
+    // meanVelocityForce left behind in the files are gone, unlike without MRF.
+    if (io::foundationDialect() && mrf_ && !mrf_->empty() && !meshDynamic() && setup_.readU && U_) {
+        U_->correctBoundaryConditions();
+        mrf_->correctBoundaryVelocity(*U_);
+    }
     if (io::foundationDialect() && mrf_ && !mrf_->empty() && !meshDynamic() && !staticUf_ && !compressible_ &&
         !setup_.twoPhase && !setup_.passive && U_ && phi_) {
         mrfUf_ = true;
@@ -1699,7 +1712,7 @@ void IncompressibleSolver::appendCrankNicolsonData(std::vector<io::FieldData>& d
         const label nInt = ctx_->nInternalFaces();
         for (std::size_t i = 0; i < ctx_->patches().size(); ++i) {
             const Patch& pt = ctx_->patches()[i];
-            if (pt.type != "processor") continue;
+            if (pt.type != "processor" && pt.type != "processorCyclic") continue;
             for (label k = 0; k < pt.size; ++k)
                 boundary[static_cast<std::size_t>(pt.start - nInt + k)] =
                     x[static_cast<std::size_t>(ctx_->nCells() + ghostStart[i] + k)];
@@ -1732,7 +1745,7 @@ void IncompressibleSolver::appendCrankNicolsonData(std::vector<io::FieldData>& d
             const label nInt = ctx_->nInternalFaces();
             for (std::size_t i = 0; i < ctx_->patches().size(); ++i) {
                 const Patch& pt = ctx_->patches()[i];
-                if (pt.type != "processor") continue;
+                if (pt.type != "processor" && pt.type != "processorCyclic") continue;
                 for (label k = 0; k < pt.size; ++k)
                     cb[static_cast<std::size_t>(pt.start - nInt + k)] =
                         g[static_cast<std::size_t>(ctx_->nCells() + ghostStart[i] + k)];
@@ -1782,16 +1795,16 @@ void IncompressibleSolver::readCrankNicolsonRestart() {
         c.resize(static_cast<std::size_t>(ctx_->nCellsWithGhosts()), Vec3{});
         cnCorrU_.assign(c);
         if (ctx_->nGhosts() > 0) ctx_->fillGhosts(cnCorrU_.data());
-        // ESI, rebuilt after a refinement step: the processor faces keep the
-        // mapped values (OpenFOAM never evaluates the DDt0 field's processor
-        // patches: a merged cell across shows its children's values).
-        if (resuming_ && ctx_->nGhosts() > 0 && !io::foundationDialect()) {
+        // Processor faces keep the values of the file: OpenFOAM never
+        // evaluates the DDt0 field's processor patches (after a refinement
+        // step a merged cell across shows its children's values).
+        if (ctx_->nGhosts() > 0) {
             std::vector<Vec3> g = cnCorrU_.toHost();
             const auto& ghostStart = ctx_->mesh().couplings().patchGhostStart;
             const label nInt = ctx_->nInternalFaces();
             for (std::size_t i = 0; i < ctx_->patches().size(); ++i) {
                 const Patch& pt = ctx_->patches()[i];
-                if (pt.type != "processor") continue;
+                if (pt.type != "processor" && pt.type != "processorCyclic") continue;
                 for (label k = 0; k < pt.size; ++k)
                     g[static_cast<std::size_t>(ctx_->nCells() + ghostStart[i] + k)] =
                         b[static_cast<std::size_t>(pt.start - nInt + k)];

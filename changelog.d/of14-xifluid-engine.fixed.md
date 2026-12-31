@@ -1,0 +1,5 @@
+- OpenFOAM 14 XiFluid: `limitTemperature` with `phase u` or `phase b` in system/fvConstraints was read but never applied; it now clamps h.u and h.b after their solves, as OpenFOAM does (and `limitTemperature` leaves the patches that fix their value as they are).
+- OpenFOAM 14 XiFluid: the gases' inletOutlet conditions found no alphaPhi.u/alphaPhi.b flux, and the energy conditions were updated before the species solve (mixedEnergy uses the faces' new composition).
+- Foundation cases: function objects run at `adjustableRunTime` intervals now limit the time step as OpenFOAM's Time::adjustDeltaT does, so the time steps match OpenFOAM's.
+- `meanInletOutlet` without a `value` entry is refused (OpenFOAM stops there too), and OpenFOAM 14's RaviPetersen flame speed with an egr specie is refused as in OpenFOAM.
+- OpenFOAM 14 XiFluid on meshes swapped by `meshToMesh`: after a swap the burnt gas equations used 1 - b's old level for c, where OpenFOAM (which clears every old level at a swap) takes c at its first use in that step; the first burning step after a swap now matches.

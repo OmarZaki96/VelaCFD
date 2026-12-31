@@ -27,9 +27,24 @@
 # Case condensatingVessel2212: interCondensatingEvaporatingFoam, 5 steps of
 #   1e-5, OpenFOAM v2212. The solver has its v2412 form since v2006. U,
 #   alpha.liquid and T to 1e-9. Control: a v1912 banner must FAIL (0.1 off).
+# Case depthCharge2212: compressibleInterFoam laminar depthCharge2D, 3 steps
+#   of 1e-5, OpenFOAM v2212. From v2012 the temperature equation drops the
+#   contErr/rho p term. U, T and p_rgh to 1e-9 (OpenFOAM's own 1e-12 mesh
+#   nudge moves them by 3e-13). Control: a v2006 banner must FAIL (U 5e-2
+#   off; a v2006 run matches v2006's own OpenFOAM to 1e-13).
 # Case alpha0: the damBreakCN2212 case under Euler with nAlphaSubCycles 2,
 #   2 steps: from v2012 (subCycleField keeps the old-old level) OpenFOAM
 #   writes alpha.water_0; v2006 does not (checked by running both).
+# restartRho2412: depthCharge2D (40x80) with kOmegaSST restarted at 3e-5
+#   from a written state whose rho is 1.001 times alpha1 rho1 + alpha2 rho2.
+#   Every ESI release reads rho when the start time has it (READ_IF_PRESENT)
+#   and the first step's old density comes from it; one step, U, T, p_rgh
+#   and k to 1e-9 (Vela 3e-16). Control: the same start without the rho
+#   file must FAIL (1e-7 off).
+# restartRhoInter2412: interFoam damBreak restarted at 0.003 with a uniform
+#   rho file of 800. interFoam (and interIso, multiphaseInter,
+#   interPhaseChange, MPPICInter) also read rho READ_IF_PRESENT and store
+#   its old time at once; two steps to 1e-9. Control: without the file.
 #
 # Usage: tests/multiphase/esi_release_multiphase_validation.sh <build-dir> [work-dir]
 set -eo pipefail
@@ -109,6 +124,33 @@ check reactingBubbleColumn2106 reactingBubbleColumn2106 0.025 1e-4 v2012 T.air T
 check bubbleColumn2406 bubbleColumn2406 0.025 1e-5 v2412 T.air T.water
 check damBreakCN2212 damBreakCN2212 0.005 1e-9 v2106 U alpha.water p_rgh
 check condensatingVessel2212 condensatingVessel2212 5e-05 1e-9 v1912 U alpha.liquid T
+check depthCharge2212 depthCharge2212 3e-05 1e-9 v2006 U T p_rgh
+
+restartRho() { # case start-time result-time fields...
+    local c=$1 t0=$2 t=$3
+    shift 3
+    echo "== case $c: a restart takes the written rho"
+    unpack "$c" "$WORK/$c"
+    if run "$WORK/$c" && compare "$c" "$WORK/$c/$t" 1e-9 "$@"; then
+        echo "   PASS"
+    else
+        echo "   FAIL"
+        fail=1
+    fi
+    echo "== control $c without the rho file (must FAIL)"
+    unpack "$c" "$WORK/$c-control"
+    rm -f "$WORK/$c-control/$t0/rho"
+    if run "$WORK/$c-control" && compare "$c" "$WORK/$c-control/$t" 1e-9 "$@" > "$WORK/$c-control.txt"; then
+        cat "$WORK/$c-control.txt"
+        echo "   control PASSED (the written rho is not used)"
+        fail=1
+    else
+        cat "$WORK/$c-control.txt" 2>/dev/null || true
+        echo "   control failed as it must"
+    fi
+}
+restartRho restartRho2412 3e-05 4e-05 U T p_rgh k
+restartRho restartRhoInter2412 0.003 0.005 U alpha.water p_rgh
 
 alpha0() { # dir banner -> 0 if alpha.water_0 was written
     unpack damBreakCN2212 "$1"

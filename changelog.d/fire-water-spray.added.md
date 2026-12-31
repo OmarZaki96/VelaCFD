@@ -1,0 +1,1 @@
+- OpenFOAM 13 and 14 fires and other transient `multicomponentFluid` cases with `p_rgh` carry a particle cloud from the `clouds` model, such as a water spray: droplets that heat up, evaporate and slow the gas down.

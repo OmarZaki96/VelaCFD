@@ -105,7 +105,7 @@ io::FieldData surfaceVectorData(const fv::surfaceVectorField& f, const io::Dimen
     const auto& patches = ctx.patches();
     for (std::size_t i = 0; i < patches.size(); ++i) {
         io::PatchFieldData pd = layout.patches[i];
-        if (pd.hasValue) {
+        if (pd.hasValue && patches[i].type != "empty") {  // (an empty patch's value is "0()")
             const label pi = static_cast<label>(i);
             const label s0 = ctx.coupledPatch(pi) ? ctx.mesh().coupledFace(pi, 0) : patches[i].start;
             pd.value.clear();
@@ -145,6 +145,13 @@ TimeDerivative::TimeDerivative(Host& host, std::string name, const io::Dictionar
     : FunctionObject(host, std::move(name), dict), ddt2_(ddt2) {
     std::vector<std::string> fields;
     std::string pattern;
+    if (ddt2 && host.schemes().ddt("default").kind == fv::DdtScheme::Kind::steadyState) {
+        // OpenFOAM's ddt2 stops reading at a steady default ddt scheme:
+        // no fields, nothing computed or written (every version).
+        host.log() << io::foamWarningHead() << "ddt2 function object not appropriate for steady-state\n";
+        (void)dict.get<std::vector<std::string>>("fields");  // (its warning says why it is unused)
+        return;
+    }
     if (ddt2) {
         fields = dict.get<std::vector<std::string>>("fields");
         mag_ = dict.getOrDefault<bool>("mag", false);
@@ -185,6 +192,7 @@ void TimeDerivative::execute() {
         }
         return;
     }
+    if (items_.empty()) return;  // (ddt2 in a steady run)
     const fv::FvContext& ctx = host_.context();
     const fv::DdtScheme s = host_.schemes().ddt("ddt(" + items_.front().field + ")");
     for (Item& it : items_) {
@@ -272,7 +280,7 @@ void TimeDerivative::afterStep() {
 
 void TimeDerivative::write() {
     if (host_.postProcessing()) return;
-    if (ddt2_ && log_) host_.log() << "ddt2 " << name_ << " write:\n";
+    if (ddt2_ && log_ && !items_.empty()) host_.log() << "ddt2 " << name_ << " write:\n";
     for (Item& it : items_) {
         if (ddt2_) {
             if (!it.m) continue;
@@ -284,7 +292,7 @@ void TimeDerivative::write() {
             if (it.v) writeField(solvers::toFieldData(*it.v, it.dims, "calculated"));
         }
     }
-    if (ddt2_ && log_) host_.log() << "\n";
+    if (ddt2_ && log_ && !items_.empty()) host_.log() << "\n";
 }
 
 // ============================================================== zeroGradient
@@ -888,7 +896,9 @@ bool hasRestartState(const Host& host, const std::string& name) {
 
 RunTimeControl::RunTimeControl(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    v2412_ = io::v2412Dialect();
+    // (v2412's form from v2206: canRestart, conditions reset at a trigger,
+    // valueAverageBase averages)
+    v2412_ = io::v2412Dialect() || io::esiSince(2206);
     wall0_ = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     const io::Dictionary& conds = dict.subDict("conditions");
     int ungrouped = -1;
@@ -914,6 +924,7 @@ RunTimeControl::RunTimeControl(Host& host, std::string name, const io::Dictionar
             k.value = c.get<double>("threshold");
         } else if (k.type == "maxDuration") {
             k.value = c.get<double>("duration");
+            k.resetOnRestart = c.getOrDefault<bool>("resetOnRestart", false);
         } else if (k.type == "minTimeStep") {
             k.value = c.get<double>("minValue");
         } else if (k.type == "average") {
@@ -961,6 +972,25 @@ RunTimeControl::RunTimeControl(Host& host, std::string name, const io::Dictionar
     if (dict.getOrDefault<label>("nWriteStep", 0) > 0)
         io::refuse("functionObjects", dict.path() + "/nWriteStep: runTimeControl write steps before stopping");
     if (v2412_) readRestart2412();
+    // maxDuration counts simulated time from the time it was first
+    // checked, kept as the condition's startTime in the state and continued
+    // by a restart unless resetOnRestart (every OpenFOAM release).
+    const std::string state =
+        host.caseRef().dataDir() + "/" + host.startTimeName() + "/uniform/functionObjects/functionObjectProperties";
+    if (std::filesystem::exists(state)) {
+        const io::Dictionary all = io::readDictionary(state);
+        if (const io::Dictionary* own = all.findDict(name_)) {
+            for (Condition& c : conditions_)
+                if (c.type == "maxDuration" && !c.resetOnRestart)
+                    if (const io::Dictionary* cd = own->findDict(c.name))
+                        if (cd->found("startTime")) c.startTime = c.keptStart = cd->get<double>("startTime");
+            // (before v2206: a control that set its trigger stays off)
+            if (!v2412_ && own->found("active")) {
+                active_ = stateActive_ = own->get<bool>("active");
+                stateSet_ = true;
+            }
+        }
+    }
 }
 
 // v1912 averageCondition::apply: each field's mean over time (windowType
@@ -1170,6 +1200,7 @@ bool RunTimeControl::applyAverage2412(Condition& c, std::string& detail) {
 // averageCondition::reset (v2412): the fields' state cleared, iter 0; the
 // means (results) stay.
 void RunTimeControl::resetCondition(Condition& c) const {
+    if (c.type == "maxDuration") c.startTime = -1;  // (counts again from its next check)
     if (c.type != "average") return;
     std::fill(c.totalTime.begin(), c.totalTime.end(), 0.0);
     for (auto& t : c.windowTimes) t.clear();
@@ -1228,10 +1259,22 @@ void RunTimeControl::readRestart2412() {
 // average conditions' fields and iter), then active/canRestart once a
 // trigger was set.
 std::string RunTimeControl::stateEntry() const {
-    if (!v2412_) return {};
+    if (!v2412_) {
+        // Before v2412's state form: maxDuration's start, and active once
+        // the trigger was set.
+        std::string s;
+        for (const Condition& c : conditions_)
+            if (c.type == "maxDuration" && c.keptStart >= 0)
+                s += "    " + c.name + "\n    {\n" + rtcKeyword("        ", "startTime") + rtcNumber(c.keptStart) +
+                     ";\n    }\n";
+        if (stateSet_) s += rtcKeyword("    ", "active") + (stateActive_ ? "1" : "0") + ";\n";
+        return s.empty() ? s : name_ + "\n{\n" + s + "}\n";
+    }
     std::string s = name_ + "\n{\n";
     for (const Condition& c : conditions_) {
         s += "    " + c.name + "\n    {\n";
+        if (c.type == "maxDuration" && c.keptStart >= 0)
+            s += rtcKeyword("        ", "startTime") + rtcNumber(c.keptStart) + ";\n";
         if (c.type == "average") {
             for (std::size_t i = 0; i < c.fields.size(); ++i) {
                 s += "        " + c.fields[i] + "\n        {\n";
@@ -1329,9 +1372,10 @@ void RunTimeControl::execute() {
                 }
             }
         } else if (c.type == "maxDuration") {
-            const double wall =
-                std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-            const double elapsed = std::floor(wall - wall0_);
+            // Simulated time since the first check (OpenFOAM's
+            // maxDurationCondition), not the clock.
+            if (c.startTime < 0) c.startTime = c.keptStart = host_.time();
+            const double elapsed = host_.time() - c.startTime;
             ok = elapsed >= c.value;
             detail += "    maxDuration: " + c.name + "\n        Completed " + host_.num(elapsed) + " out of " +
                       host_.num(c.value) + "\n";
@@ -1366,6 +1410,8 @@ void RunTimeControl::execute() {
         // v1912: the trigger index only grows; the control then stops.
         if (trigger_ > host_.triggerIndex) host_.triggerIndex = trigger_;
         active_ = false;
+        stateSet_ = true;  // (every version records active false)
+        stateActive_ = false;
         if (v2412_) {
             // v2412 records active/canRestart and resets the conditions.
             canRestart_ = true;
@@ -1990,9 +2036,9 @@ RegionSizeDistribution::RegionSizeDistribution(Host& host, std::string name, con
             io::refuse("functionObjects", dict.path() + ": field pattern " + f + " (list the fields by name)");
     }
     format_ = dict.get<std::string>("setFormat");
-    if (format_ != "raw" && !(format_ == "gnuplot" && io::v2412Dialect())) {
+    if (format_ != "raw" && !(format_ == "gnuplot" && (io::v2412Dialect() || io::esiSince(2206)))) {
         io::refuse("functionObjects",
-                   dict.path() + ": setFormat " + format_ + " (raw is supported, and gnuplot in OpenFOAM v2412 cases)");
+                   dict.path() + ": setFormat " + format_ + " (raw is supported, and gnuplot in OpenFOAM v2206 and later cases)");
     }
     bool iso = false;
     dict.readIfPresent("isoPlanes", iso);
@@ -2152,10 +2198,10 @@ void RegionSizeDistribution::write() {
         totalMesh = t[1];
     }
     // v1912 takes d^3/6 (no pi) as the largest droplet volume.
-    // v1912: d^3/6; v2412: the sphere's volume, pi d^3/6 (it also decides
-    // which regions are background).
+    // Up to v2212: d^3/6; from v2306 the sphere's volume, pi d^3/6 (it also
+    // decides which regions are background).
     const double d3 = maxDiameter_ * maxDiameter_ * maxDiameter_;
-    const double maxDropletVol = io::v2412Dialect() ? 1.0 / 6.0 * 3.14159265358979323846 * d3 : d3 / 6;
+    const double maxDropletVol = io::esiSince(2306) ? 1.0 / 6.0 * 3.14159265358979323846 * d3 : d3 / 6;
     enum Kind : char { droplet, core, background, other };
     std::vector<char> kind(nR, other);
     {
@@ -2225,10 +2271,10 @@ void RegionSizeDistribution::write() {
     std::vector<std::size_t> drops;
     for (std::size_t r = 0; r < nR; ++r)
         if (kind[r] == droplet) drops.push_back(r);
-    // OpenFOAM v2412 writes the bins (all zero) also when there are no
-    // droplets; v1912 writes nothing.
-    const bool v2412 = io::v2412Dialect();
-    if (drops.empty() && !v2412) {
+    // With no droplets nothing is written (every version). From v2206 the
+    // files take the coordSetWriter layout and the fields go in name order.
+    const bool v2412 = io::v2412Dialect() || io::esiSince(2206);
+    if (drops.empty()) {
         if (log_) log << "\n";
         return;
     }
@@ -2259,7 +2305,7 @@ void RegionSizeDistribution::write() {
         for (int b = 0; b < nBins_; ++b) f.os() << g((b + 0.5) * delta) << " \t" << g(v[sz(b)]) << "\n";
         f.os() << std::flush;
     };
-    // OpenFOAM v2412 coordSetWriter layout: one file per graph, named
+    // The coordSetWriter layout (v2206 on): one file per graph, named
     // diameter_<columns>.xy (raw: x and the columns, " \t" between) or
     // .gplt (gnuplot: a plot script with one inline data block per column).
     const auto writeGraph = [&](const std::string& file, const std::vector<std::string>& names,

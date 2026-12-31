@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fv/schemes.hpp"
 
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <sstream>
@@ -66,8 +67,8 @@ InterpScheme parseDesHybrid(const std::vector<std::string>& t, std::size_t i, co
     d->sigmaMin = toScalar(t[j + 4], entry);
     d->sigmaMax = toScalar(t[j + 5], entry);
     d->OmegaLim = toScalar(t[j + 6], entry);
-    // v2412 reads an optional nutLim (readScalarOrDefault); v1912 has none.
-    if (io::v2412Dialect() && j + 7 < t.size()) {
+    // v2212 and later read an optional nutLim (readScalarOrDefault).
+    if (io::esiSince(2212) && j + 7 < t.size()) {
         char* end = nullptr;
         const std::string& w = t[j + 7];
         std::strtod(w.c_str(), &end);
@@ -196,6 +197,18 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
         s.bounded01 = true;
         n.erase(n.size() - 2);
     }
+    // OpenFOAM's LimitedLimiter forms: limited<Scheme> with the scheme's own
+    // coefficients, then the lower and upper bounds (limitedVanAlbada 1 10).
+    bool limitedBounds = false;
+    for (const char* inner : {"VanAlbada", "VanLeer", "MUSCL", "LimitedLinear", "LimitedCubic"}) {
+        if (n == std::string("limited") + inner) {
+            limitedBounds = true;
+            n = inner;
+            n[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(n[0])));
+            if (n == "mUSCL") n = "MUSCL";
+            break;
+        }
+    }
     if (n.size() > 1 && n.back() == 'V' && n != "LUST") {
         s.vectorLimiter = true;
         n.pop_back();
@@ -249,10 +262,14 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
                                  "; docs/numerics.md (Schemes) lists the supported schemes");
     }
 
-    if (s.bounded01 && (s.vectorLimiter || (s.kind != Interp::limitedLinear && s.kind != Interp::vanLeer &&
-                                            s.kind != Interp::MUSCL && s.kind != Interp::Minmod &&
-                                            s.kind != Interp::limitedCubic && s.kind != Interp::limitedCubicHermite)))
-        bad("interpolation (01 bounding applies to limitedLinear, limitedCubic, vanLeer, MUSCL and Minmod)", entry);
+    if (s.bounded01 &&
+        (s.vectorLimiter || (s.kind != Interp::limitedLinear && s.kind != Interp::vanLeer && s.kind != Interp::MUSCL &&
+                             s.kind != Interp::Minmod && s.kind != Interp::limitedCubic &&
+                             s.kind != Interp::limitedCubicHermite && s.kind != Interp::vanAlbada &&
+                             s.kind != Interp::vanAlbadaClipped)))
+        bad("interpolation (01 bounding applies to limitedLinear, limitedCubic, vanLeer, vanAlbada, MUSCL and Minmod)",
+            entry);
+    if (limitedBounds && (s.vectorLimiter || s.bounded01)) bad("interpolation", entry);
     std::size_t nUsed = i + 1 - first;
     if (s.kind == Interp::limitedLinear) {
         if (i + 1 >= t.size()) bad("interpolation (limitedLinear needs a coefficient)", entry);
@@ -276,6 +293,15 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
                 bad("interpolation (coefficient " + t[i + 2] + " should be >= 0 and <= 1)", entry);
             ++nUsed;
         }
+    }
+    if (limitedBounds) {
+        // LimitedLimiter(is): the scheme's coefficients, then the bounds.
+        const std::size_t at = first + nUsed;
+        if (at + 1 >= t.size()) bad("interpolation (" + t[i] + " needs its lower and upper bounds)", entry);
+        s.bounded01 = true;
+        s.boundLo = toScalar(t[at], entry);
+        s.boundHi = toScalar(t[at + 1], entry);
+        nUsed += 2;
     }
     if (s.kind == Interp::linearUpwind || s.kind == Interp::LUST) {
         // Inside DEShybrid the gradient name is required (OpenFOAM reads it
@@ -360,7 +386,7 @@ GradScheme parseGradScheme(const std::string& entry) {
     // OpenFOAM v2606's cellLimited computes its base gradient in place
     // (calcGrad(res, vsf)), which iterativeGauss does not override: the
     // iterations are skipped and the base is Gauss linear.
-    if (g.cellLimited && !g.multiDirectional && g.iterations > 0 && io::esiVersion() >= 2606) g.iterations = 0;
+    if (g.cellLimited && !g.multiDirectional && g.iterations > 0 && io::esiSince(2512)) g.iterations = 0;
     if (g.cellLimited || g.faceLimited) {
         if (i >= t.size()) bad("grad (a limited gradient needs a coefficient)", entry);
         g.limitCoeff = toScalar(t[i], entry);
@@ -472,7 +498,7 @@ std::vector<std::string> supportedSchemes() {
         "divSchemes: [bounded] Gauss <interpolation>, interpolation = linear, upwind, linearUpwind <grad>, "
         "linearUpwindV <grad>, LUST <grad>, cubic, interfaceCompression, limitedLinear <k>, vanLeer, vanAlbada, MUSCL, "
         "Minmod (and their V "
-        "forms; the bounded 01 forms of limitedLinear, vanLeer, MUSCL and Minmod)",
+        "forms; the bounded 01 forms of limitedLinear, vanLeer, vanAlbada, MUSCL and Minmod)",
         "laplacianSchemes: Gauss linear <snGrad>",
         "snGradSchemes: corrected, uncorrected, orthogonal, limited [corrected|relaxed] <k>, relaxed (v2412)",
         "interpolationSchemes: linear",

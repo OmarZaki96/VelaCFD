@@ -34,6 +34,8 @@
 #include "vela/solvers/case_fields.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 #include "vela/utilities/create_zones.hpp"
+#include "vela/utilities/foam_hash.hpp"
+#include "../utilities/mesh_quality.hpp"
 #include "zone_sub_mesh.hpp"
 
 namespace vela::functionObjects {
@@ -306,7 +308,22 @@ void FieldMinMax::write() {
         int pmn = 0, pmx = 0;  // processors of the minimum and maximum
     };
     std::vector<Result> results;
-    for (const auto& f : fields_) {
+    // v2412 writes the fields in sorted order. v1912 takes them from a
+    // wordHashSet (fieldSelection::selectionNames, scalars inserted before
+    // vectors), so its rows come in hash-table order: angledDuct's
+    // (p U T k) is written mag(U), k, p, T.
+    std::vector<std::string> order = fields_;
+    if (!io::v2412Dialect() && !io::foundationDialect()) {
+        utilities::FoamHashOrder set(128);
+        for (const auto& f : fields_)
+            if (scalarField(f)) set.insert(f);
+        for (const auto& f : fields_)
+            if (!scalarField(f) && vectorField(f)) set.insert(f);
+        order = set.keys();
+        for (const auto& f : fields_)
+            if (!scalarField(f) && !vectorField(f)) order.push_back(f);
+    }
+    for (const auto& f : order) {
         const fv::volScalarField* s = scalarField(f);
         const fv::volVectorField* v = s ? nullptr : vectorField(f);
         if (!s && !v) {
@@ -546,31 +563,45 @@ ZoneFaces zoneFvFaces(const Host& host, const io::Zone& zone, const std::string&
 // ============================================================== point location
 
 std::vector<label> findCells(const Host& host, const std::vector<Vec3>& points) {
-    // The cell holding each point: every face plane of the cell has the point
-    // on its inner side or on the plane (cells are taken as convex). A point
-    // on a face shared by two cells goes to the lower cell index, as in
-    // OpenFOAM v1912.
+    // The cell holding each point, as OpenFOAM's findCell with the cell-tet
+    // test (v1912/v2412 polyMesh::findCell CELL_TETS, OpenFOAM 13/14
+    // meshSearch with pointInCellShapes::tets): the cell is split into tets
+    // (cell centre, the face's base point, a face edge) and a tet holds the
+    // point unless it is more than SMALL outside one of its planes.
+    // So a warped cell holds what its tets hold, and a point 3e-13 m past a
+    // face is already in the next cell. A point on a face shared by two
+    // cells goes to the lower cell index.
     const PolyMesh& mesh = host.polyMesh();
     // PolyMesh numbering (the FvMesh puts coupled faces among its internal
     // faces).
     const MeshGeometry geo = computeGeometry(mesh);
-    const label nCells = mesh.nCells, nFaces = mesh.nFaces(), nInt = mesh.nInternalFaces();
-    std::vector<char> outside(static_cast<std::size_t>(nCells));
+    const label nCells = mesh.nCells;
+    // SMALL: 1e-15 in v1912/v2412, the machine epsilon in OpenFOAM 13/14.
+    const double small = io::foundationDialect() ? 2.220446049250313e-16 : 1e-15;
+    const std::vector<std::vector<label>> cellFaces = utilities::quality::cellFaces(mesh);
+    const std::vector<label> basePts = utilities::quality::faceBasePoints(mesh, geo);
+    std::vector<Vec3> lo(static_cast<std::size_t>(nCells), Vec3{kBig, kBig, kBig});
+    std::vector<Vec3> hi(static_cast<std::size_t>(nCells), Vec3{-kBig, -kBig, -kBig});
+    for (label c = 0; c < nCells; ++c) {
+        Vec3& l = lo[static_cast<std::size_t>(c)];
+        Vec3& h = hi[static_cast<std::size_t>(c)];
+        for (label f : cellFaces[static_cast<std::size_t>(c)])
+            for (label k = 0; k < mesh.faceSize(f); ++k) {
+                const Vec3& q = mesh.points[static_cast<std::size_t>(mesh.face(f)[k])];
+                l = Vec3{std::min(l.x, q.x), std::min(l.y, q.y), std::min(l.z, q.z)};
+                h = Vec3{std::max(h.x, q.x), std::max(h.y, q.y), std::max(h.z, q.z)};
+            }
+    }
     std::vector<label> cells(points.size(), -1);
     for (std::size_t k = 0; k < points.size(); ++k) {
         const Vec3 x = points[k];
-        std::fill(outside.begin(), outside.end(), 0);
-        for (label f = 0; f < nFaces; ++f) {
-            const Vec3 Sf = geo.faceAreas[static_cast<std::size_t>(f)];
-            const scalar tol = scalar(1e-12) * mag(Sf);
-            const scalar d = dot(x - geo.faceCentres[static_cast<std::size_t>(f)], Sf);
-            if (d > tol) outside[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] = 1;
-            if (f < nInt && -d > tol) {
-                outside[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])] = 1;
-            }
-        }
         for (label c = 0; c < nCells; ++c) {
-            if (!outside[static_cast<std::size_t>(c)]) {
+            const Vec3& l = lo[static_cast<std::size_t>(c)];
+            const Vec3& h = hi[static_cast<std::size_t>(c)];
+            const scalar e = scalar(1e-9) * std::max({h.x - l.x, h.y - l.y, h.z - l.z});
+            if (x.x < l.x - e || x.y < l.y - e || x.z < l.z - e || x.x > h.x + e || x.y > h.y + e || x.z > h.z + e)
+                continue;
+            if (utilities::quality::pointInCellTets(mesh, geo, cellFaces, basePts, c, x, small)) {
                 cells[k] = c;
                 break;
             }
@@ -629,11 +660,14 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
     // interpolationScheme (it warns and ignores the scheme). Without mesh
     // motion the setting changes nothing.
     fixedLocations_ = dict.getOrDefault<bool>("fixedLocations", true);
-    // v2412 includeOutOfBounds (default true): false leaves out the columns
-    // of probes no processor holds.
+    // includeOutOfBounds (v1912 and ESI, default true): false leaves out the
+    // columns of probes no processor holds. OpenFOAM 13/14 have no such
+    // keyword.
     includeOutOfBounds_ = dict.getOrDefault<bool>("includeOutOfBounds", true);
-    if (!includeOutOfBounds_ && !io::v2412Dialect())
-        io::notices().ignored(dict, "includeOutOfBounds", "points outside the mesh are written as -1e+300, as v1912");
+    if (!includeOutOfBounds_ && io::foundationDialect()) {
+        io::notices().ignored(dict, "includeOutOfBounds", "OpenFOAM 13/14 probes have no such keyword; points outside the mesh are written as -1e+300");
+        includeOutOfBounds_ = true;
+    }
     // Tutorials (v2412 TJunction) give probes a `name`, which OpenFOAM's
     // probes do not read either: the output directory is the function name.
     if (const io::Entry* e = dict.findEntry("name"); e && !patch) e->markUsed();
@@ -790,7 +824,8 @@ void Probes::writeEsiHeader(const std::string& f, std::ostream& os) {
         os << "\n";
     } else {
         os << "#" << padLeft("Probe", w - 1);
-        for (std::size_t k = 0; k < n; ++k) os << " " << padLeft(std::to_string(k), w);
+        for (std::size_t k = 0; k < n; ++k)
+            if (includeOutOfBounds_ || found_[k]) os << " " << padLeft(std::to_string(k), w);
         os << "\n#" << padLeft("Time", w - 1) << "\n";
     }
     os.flush();
@@ -947,6 +982,7 @@ void Probes::write() {
         }
         os << padLeft(fmtG(host_.time(), P), w);  // the time value, as OpenFOAM
         for (std::size_t k = 0; k < n; ++k) {
+            if (!includeOutOfBounds_ && !found_[k]) continue;
             if (s) {
                 os << " " << padLeft(fmtG(found_[k] ? vals[3 * k] : -vGreat, P), w);
             } else {
@@ -1500,9 +1536,9 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         if (method == "topo" || method == "default") {
             const io::Dictionary& pn =
                 sd.found("planeType") || sd.findDict("pointAndNormalDict") ? sd.subDict("pointAndNormalDict") : sd;
-            Vec3 n = pn.get<Vec3>("normal");
+            Vec3 n = planeNormal(pn);
             n = n / mag(n);
-            const TopoIsoSurface t = topoCuttingPlane(host.polyMesh(), cutGeometry(host), sd, pn.get<Vec3>("point"), n);
+            const TopoIsoSurface t = topoCuttingPlane(host.polyMesh(), cutGeometry(host), sd, planePoint(pn), n);
             for (std::size_t k = 0; k + 1 < t.offsets.size(); ++k) {
                 std::vector<Vec3> fp;
                 for (label q = t.offsets[k]; q < t.offsets[k + 1]; ++q)
@@ -1530,10 +1566,10 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         }
         const io::Dictionary& pn =
             sd.found("planeType") || sd.findDict("pointAndNormalDict") ? sd.subDict("pointAndNormalDict") : sd;
-        Vec3 n = pn.get<Vec3>("normal");
+        Vec3 n = planeNormal(pn);
         n = n / mag(n);
         const PolyMesh& pm = host.polyMesh();
-        const TetCut cut = tetCut(pm, cutGeometry(host), pn.get<Vec3>("point"), n, regularise,
+        const TetCut cut = tetCut(pm, cutGeometry(host), planePoint(pn), n, regularise,
                                   sd.getOrDefault<double>("mergeTol", 1e-6));
         for (std::size_t t = 0; t < cut.triangles.size(); ++t) {
             const auto& tri = cut.triangles[t];
@@ -1575,8 +1611,10 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         // Volume fields: their boundary values on boundary faces of the
         // zone (not flipped: boundary faces point outwards); OpenFOAM v1912
         // stops on internal faces.
+        // v2412 takes the mean of the two cells' values there instead.
         bool internalFace = false;
         for (label f : zoneFaces_) internalFace = internalFace || f < ctx.nInternalFaces();
+        if (io::v2412Dialect()) internalFace = false;
         for (const auto& f : fields_) {
             if (!namedSurfaceField(host, f) && !host.findSurfaceField(f) && internalFace) {
                 throw std::runtime_error(dict.path() + ": faceZone values of " + f +
@@ -1606,27 +1644,36 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
 void SurfaceFieldValue::setPatchFaces() {
     const fv::FvContext& ctx = host_.context();
     const MeshGeometry& geo = ctx.mesh().hostGeometry();
-    std::vector<label> faces;
+    std::vector<label> faces, surfaceFaces;
     magSf_.clear();
     Sf_.clear();
     area_ = 0;
     for (label pi : patches_) {
         const auto& p = ctx.patches()[static_cast<std::size_t>(pi)];
         if (p.type == "empty") continue;
+        // Surface fields (phi, alphaPhi0.water, ...) of a coupled patch hold
+        // their values on the coupled internal faces; the patch's boundary
+        // faces are inactive copies.
+        const bool coupled = ctx.coupledPatch(pi);
         for (label f = 0; f < p.size; ++f) {
             const auto Sf = geo.faceAreas[static_cast<std::size_t>(p.start + f)];
             magSf_.push_back(mag(Sf));
             Sf_.insert(Sf_.end(), {Sf.x, Sf.y, Sf.z});
             faces.push_back(p.start - ctx.nInternalFaces() + f);
+            surfaceFaces.push_back(coupled ? ctx.mesh().coupledFace(pi, f) : p.start + f);
             area_ += magSf_.back();
         }
     }
     deviceFaces_.assign(faces);
+    deviceSurfaceFaces_.assign(surfaceFaces);
     nFaces_ = parallel::sum(static_cast<long long>(faces.size()));
     area_ = parallel::sum(static_cast<scalar>(area_));
 }
 
-void SurfaceFieldValue::releaseMesh() { deviceFaces_ = Array<label>(); }
+void SurfaceFieldValue::releaseMesh() {
+    deviceFaces_ = Array<label>();
+    deviceSurfaceFaces_ = Array<label>();
+}
 
 void SurfaceFieldValue::attachMesh() {
     if (disabled_) return;
@@ -1660,17 +1707,39 @@ std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int
         const fv::surfaceScalarField* sfield = namedSurfaceField(host_, field);
         nComponents = sfield ? 1 : 0;
         if (nComponents == 0) {
-            std::vector<label> bf;
-            for (label f : zoneFaces_) bf.push_back(f - nInt);
+            // Internal faces (v2412 only, see the constructor): the mean
+            // of the owner and neighbour cell values, 0.5*(own + nei).
+            const PolyMesh& pm = host_.polyMesh();
+            auto cells = [&](label f) {
+                return std::make_pair(static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(f)]),
+                                      static_cast<std::size_t>(pm.neighbour[static_cast<std::size_t>(f)]));
+            };
             if (const fv::volScalarField* s = scalarField(field)) {
                 nComponents = 1;
                 const std::vector<scalar> b = s->boundary().toHost();
-                for (label f : bf) out.push_back(static_cast<double>(b[static_cast<std::size_t>(f)]));
+                std::vector<scalar> c;
+                for (label f : zoneFaces_) {
+                    if (f >= nInt) {
+                        out.push_back(static_cast<double>(b[static_cast<std::size_t>(f - nInt)]));
+                        continue;
+                    }
+                    if (c.empty()) c = s->internalToHost();
+                    const auto [o, n] = cells(f);
+                    out.push_back(static_cast<double>(scalar(0.5) * (c[o] + c[n])));
+                }
             } else if (const fv::volVectorField* v = vectorField(field)) {
                 nComponents = 3;
                 const std::vector<Vec3> b = v->boundary().toHost();
-                for (label f : bf) {
-                    const Vec3& x = b[static_cast<std::size_t>(f)];
+                std::vector<Vec3> c;
+                for (label f : zoneFaces_) {
+                    Vec3 x;
+                    if (f >= nInt) {
+                        x = b[static_cast<std::size_t>(f - nInt)];
+                    } else {
+                        if (c.empty()) c = v->internalToHost();
+                        const auto [o, n] = cells(f);
+                        x = (c[o] + c[n]) * scalar(0.5);
+                    }
                     out.insert(out.end(), {x.x, x.y, x.z});
                 }
             }
@@ -1689,7 +1758,7 @@ std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int
         nComponents = 1;
         // A surface field holds every face; boundary faces follow the
         // internal ones.
-        for (scalar x : gatherToHost<scalar>(deviceFaces_, sf->values().data() + nInt)) out.push_back(x);
+        for (scalar x : gatherToHost<scalar>(deviceSurfaceFaces_, sf->values().data())) out.push_back(x);
         return out;
     }
     if (const fv::volScalarField* s = scalarField(field)) {
@@ -2332,21 +2401,22 @@ std::string FieldAverage::stateEntry() const {
              ";\n        totalTime       ";
         io::appendScalar(s, it.totalTime, prec);
         s += ";\n";
-        if (io::v2412Dialect() && it.window > 0) {
+        if (it.window > 0) {
             // The stored fields of an exact window (<name>:<field>:<iteration>,
-            // oldest first) and the time since each.
+            // oldest first) and the time since each, for any window (every
+            // ESI release; OpenFOAM's restart reads them), as a dictionary
+            // entry's list: "N ( a b )".
             const std::size_t n = it.windowTimes.size();
-            s += "        windowTimes     " + std::to_string(n) + "(";
+            s += "        windowTimes     " + std::to_string(n) + " (";
             for (std::size_t k = 0; k < n; ++k) {
-                if (k) s += ' ';
+                s += ' ';
                 io::appendScalar(s, it.windowTimes[k], prec);
             }
-            s += ");\n        windowFieldNames " + std::to_string(n) + "(";
-            for (std::size_t k = 0; k < n; ++k) {
-                if (k) s += ' ';
-                s += name_ + ":" + it.field + ":" + std::to_string(it.count - static_cast<long long>(n) + 1 + k);
-            }
-            s += ");\n";
+            s += " );\n        windowFieldNames " + std::to_string(n) + " (";
+            for (std::size_t k = 0; k < n; ++k)
+                s += " " + name_ + ":" + it.field + ":" +
+                     std::to_string(it.count - static_cast<long long>(n) + 1 + k);
+            s += " );\n";
         }
         s += "    }\n";
     }

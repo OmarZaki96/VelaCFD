@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 decomposed LRR and SSG: epsilon's processor values stay those of its last solve while the wall function sets the wall cells, and the epsilon equation's diffusivity is computed from them on the processor faces, as in OpenFOAM. nut was 2e-3 off by the second iteration. LES van Driest damping now passes the processor couplings to the wall-distance correction.

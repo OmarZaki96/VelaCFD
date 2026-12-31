@@ -56,6 +56,10 @@ public:
         std::vector<fv::surfaceScalarField> af;
     };
     AlphaFaces alphaFaces() const;
+    // The phase fraction the interface normals are made of: alpha_k, or its
+    // copy limited to [0, 1] (cells and patches) with limitedNormals_.
+    fv::volScalarField normalAlpha(label k) const;
+    bool limitedNormals_ = false;  // icoReactingMultiphaseInterFoam since v2206
     fv::surfaceScalarField nHatf(label i, label j, bool contactAngle = false, const AlphaFaces* faces = nullptr) const;
     fv::volScalarField curvature(label i, label j, const AlphaFaces* faces = nullptr) const;
     void updateRho() override;

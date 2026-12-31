@@ -1,0 +1,1 @@
+- `fireFoam` cases of OpenFOAM v1912 to v2606 run with `CrankNicolson` time stepping.

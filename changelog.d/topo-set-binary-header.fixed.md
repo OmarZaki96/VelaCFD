@@ -1,0 +1,1 @@
+- topoSet in a binary case: the set files' header says `format binary` from ESI v2006 (was from v2306; the labels stay text in every release).

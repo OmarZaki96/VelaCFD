@@ -57,6 +57,13 @@
 # banner and "har" with geometry basic must FAIL against the v2606
 # reference.
 #
+# SNAPPY_ESI=2212 or 2406 (snappy_hex_mesh_esi_validation.sh): the cases
+# that release runs, as cases of that release (refs in
+# tests/utilities/data/snappyHexMeshEsi/<release>, from that release's
+# snappyHexMesh): each rule from the release that brought it. Must-fail
+# control: the case named in ESI_CONTROL with a v2412 banner must FAIL
+# against the reference.
+#
 # Usage: tests/utilities/snappy_hex_mesh2412_validation.sh <build-dir> [work-dir]
 
 set -eo pipefail
@@ -71,6 +78,14 @@ REF="$HERE/data/snappyHexMesh2412"
 V2606=${SNAPPY_V2606:-}
 CASES="case zone feat foil strict buf shrink lap gap inpts leak hole track curv curvr sint split sym fzn geo dist"
 [ -n "$V2606" ] && REF="$HERE/data/snappyHexMesh2606" CASES="lap har"
+ESI=${SNAPPY_ESI:-}
+case "$ESI" in
+    "") ;;
+    2212) CASES="case feat foil buf lap dist strict gap track curv curvr sint split sym fzn geo" ESI_CONTROL=case ;;
+    2406) CASES="case zone feat foil buf lap dist strict gap inpts track curv curvr sint split sym fzn geo" ESI_CONTROL=sym ;;
+    *) echo "SNAPPY_ESI must be 2212 or 2406"; exit 1 ;;
+esac
+[ -n "$ESI" ] && REF="$HERE/data/snappyHexMeshEsi/$ESI"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 export VELA_SOLVER_SELECTION=exact
 
@@ -83,6 +98,7 @@ BANNER='/*--------------------------------*- C++ -*-----------------------------
 \*---------------------------------------------------------------------------*/'
 
 [ -n "$V2606" ] && BANNER=${BANNER/Version:  v2412 /Version:  v2606 }
+[ -n "$ESI" ] && BANNER=${BANNER/Version:  v2412 /Version:  v$ESI }
 
 header() {  # object
     printf '%s\nFoamFile\n{\n    version 2.0;\n    format ascii;\n    class dictionary;\n    object %s;\n}\n' \
@@ -408,6 +424,10 @@ if [ -n "$V2606" ]; then
     # (the v2606 lap case as a v2412 case)
     make_case "$WORK/control" 0.42 lap
     sed -i 's/Version:  v2606 /Version:  v2412 /' "$WORK/control"/system/*
+elif [ -n "$ESI" ]; then
+    # (the control case with a v2412 banner)
+    make_case "$WORK/control" 0.42 "$([ "$ESI_CONTROL" = case ] || echo "$ESI_CONTROL")"
+    sed -i "s/Version:  v$ESI /Version:  v2412 /" "$WORK/control"/system/*
 else
     make_case "$WORK/control" 0.43
 fi
@@ -437,17 +457,22 @@ make_case "$WORK/dist" 0.42 dist
 # Case dir -> its reference (the main case at the top, "zone" below it).
 refdir() {
     [ -n "$V2606" ] && { case "$(basename "$1")" in har | harbasic) echo "$REF/har" ;; *) echo "$REF/lap" ;; esac; return; }
+    [ -n "$ESI" ] && [ "$(basename "$1")" = control ] && { [ "$ESI_CONTROL" = case ] && echo "$REF" || echo "$REF/$ESI_CONTROL"; return; }
     case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | lap | gap | inpts | leak | hole | track | curv | curvr | sint | split | sym | fzn | geo | dist) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    command -v snappyHexMesh > /dev/null || { echo "OpenFOAM v2412 (v2606 with SNAPPY_V2606) is not sourced"; exit 1; }
+    command -v snappyHexMesh > /dev/null || { echo "OpenFOAM v2412 (v2606 with SNAPPY_V2606, v<release> with SNAPPY_ESI) is not sourced"; exit 1; }
     rm -rf "$REF" && mkdir -p "$REF"
     for c in $CASES; do
         d="$WORK/$c"
         R=$(refdir "$d")
         mkdir -p "$R"
-        run snappyHexMesh "$d" || { echo "OpenFOAM failed"; tail -5 "$d/log.snappyHexMesh"; exit 1; }
+        if ! run snappyHexMesh "$d"; then
+            # (SNAPPY_ESI: list the cases that release cannot run)
+            [ -n "$ESI" ] && { echo "OFFAIL $c"; rm -rf "$R"; continue; }
+            echo "OpenFOAM failed"; tail -5 "$d/log.snappyHexMesh"; exit 1
+        fi
         logpart "$d/log.snappyHexMesh" | gzip -9n > "$R/log.gz"
         outputs "$d" > "$R/files"
         while read -r f; do
@@ -490,8 +515,9 @@ fi
 if run "$BUILD/vela snappyHexMesh" "$WORK/control" && compare "$WORK/control" > /dev/null; then
     echo "FAIL control matched"; fail=1
 else
-    echo "control ($([ -n "$V2606" ] && echo "v2412 banner" || echo "radius 0.43")) FAILED as expected"
+    echo "control ($([ -n "$V2606$ESI" ] && echo "v2412 banner" || echo "radius 0.43")) FAILED as expected"
 fi
 name=snappyHexMesh2412
 [ -n "$V2606" ] && name=snappyHexMesh2606
+[ -n "$ESI" ] && name=snappyHexMeshEsi$ESI
 [ $fail = 0 ] && echo "$name validation PASSED" || { echo "$name validation FAILED"; exit 1; }

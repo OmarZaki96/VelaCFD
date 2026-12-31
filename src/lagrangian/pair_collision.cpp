@@ -17,6 +17,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/parallel/comm.hpp"
 
 namespace vela::lagrangian {
@@ -304,29 +305,34 @@ oct::Box procBoxRndExt(const PolyMesh& pm) {
 std::vector<std::vector<unsigned char>> exchangeBytes(const std::vector<std::vector<unsigned char>>& out,
                                                       const std::vector<char>& sendTo,
                                                       const std::vector<char>& recvFrom, int tag) {
-    const int nr = parallel::nRanks();
+    // This rank's own part (referral through cyclic transforms) is copied.
+    const int nr = parallel::nRanks(), me = parallel::myRank();
     std::vector<long long> nOut(static_cast<std::size_t>(nr)), nIn(static_cast<std::size_t>(nr), 0);
     for (int q = 0; q < nr; ++q)
         nOut[static_cast<std::size_t>(q)] = static_cast<long long>(out[static_cast<std::size_t>(q)].size());
+    std::vector<std::vector<unsigned char>> in(static_cast<std::size_t>(nr));
+    if (sendTo[static_cast<std::size_t>(me)] && recvFrom[static_cast<std::size_t>(me)])
+        in[static_cast<std::size_t>(me)] = out[static_cast<std::size_t>(me)];
+    if (!parallel::active()) return in;
     {
         parallel::Exchange ex;
         for (int q = 0; q < nr; ++q)
-            if (recvFrom[static_cast<std::size_t>(q)])
+            if (q != me && recvFrom[static_cast<std::size_t>(q)])
                 ex.receive(q, tag, &nIn[static_cast<std::size_t>(q)], sizeof(long long));
         for (int q = 0; q < nr; ++q)
-            if (sendTo[static_cast<std::size_t>(q)])
+            if (q != me && sendTo[static_cast<std::size_t>(q)])
                 ex.send(q, tag, &nOut[static_cast<std::size_t>(q)], sizeof(long long));
         ex.waitAll();
     }
-    std::vector<std::vector<unsigned char>> in(static_cast<std::size_t>(nr));
     parallel::Exchange ex;
     for (int q = 0; q < nr; ++q) {
+        if (q == me) continue;
         in[static_cast<std::size_t>(q)].resize(static_cast<std::size_t>(nIn[static_cast<std::size_t>(q)]));
         if (nIn[static_cast<std::size_t>(q)] > 0)
             ex.receive(q, tag + 1, in[static_cast<std::size_t>(q)].data(), in[static_cast<std::size_t>(q)].size());
     }
     for (int q = 0; q < nr; ++q)
-        if (sendTo[static_cast<std::size_t>(q)] && !out[static_cast<std::size_t>(q)].empty())
+        if (q != me && sendTo[static_cast<std::size_t>(q)] && !out[static_cast<std::size_t>(q)].empty())
             ex.send(q, tag + 1, out[static_cast<std::size_t>(q)].data(), out[static_cast<std::size_t>(q)].size());
     ex.waitAll();
     return in;
@@ -411,7 +417,7 @@ struct Records {
 }  // namespace
 
 PairCollision::PairCollision(const io::Dictionary& coeffs, const TrackMesh& mesh, scalar E, scalar nu,
-                             const std::string& file)
+                             const std::string& file, const std::vector<parallel::ProcessorPatch>* procPatches)
     : mesh_(mesh), file_(file) {
     const PolyMesh& pm = mesh.mesh();
     for (const Patch& p : pm.patches) {
@@ -423,6 +429,18 @@ PairCollision::PairCollision(const io::Dictionary& coeffs, const TrackMesh& mesh
         if (t == "cyclicAMI" && (tr.empty() || tr == "unknown" || tr == "coincidentFullMatch" || tr == "noOrdering"))
             continue;
         if (t == "processor" && parallel::active()) continue;  // referred parcels (InteractionLists)
+        // Translational cyclics: referred parcels through the separation
+        // (processorPatches() refuses rotational processorCyclics).
+        if (t == "processorCyclic" && parallel::active()) continue;
+        if (t == "cyclic") {
+            const Patch* nbr = nullptr;
+            for (const Patch& q : pm.patches)
+                if (q.name == p.coupling.neighbourPatch) nbr = &q;
+            bool identity = true;
+            if (nbr && p.size > 0 && nbr->size == p.size)
+                (void)cyclicForwardTransform(pm, mesh.geometry(), p, *nbr, identity);
+            if (identity) continue;
+        }
         if (t == "cyclic" || t == "cyclicAMI" || t == "cyclicACMI" || t == "processor" || t == "processorCyclic" ||
             t == "cyclicSlip")
             refuse("pairCollision",
@@ -497,7 +515,109 @@ PairCollision::PairCollision(const io::Dictionary& coeffs, const TrackMesh& mesh
     failed_ = Array<label>(1);
     par_ = parallel::active();
     buildInteractionLists();
-    if (par_) buildReferredLists();
+    findTransforms(procPatches);
+    refer_ = par_ || !transforms_.empty();
+    if (refer_) buildReferredLists();
+}
+
+void PairCollision::findTransforms(const std::vector<parallel::ProcessorPatch>* procPatches) {
+    // globalIndexAndTransform::determineTransforms for translational
+    // couplings: each coupled patch's uniform separation (neighbour face
+    // centre - face centre, face 0), patch by patch, kept unless it matches
+    // one already listed (same sign, matchTolerance 1e-4); then all ranks'
+    // lists in rank order, kept unless they match either sign.
+    using sz = std::size_t;
+    const PolyMesh& pm = mesh_.mesh();
+    const std::vector<Vec3>& Cf = mesh_.geometry().faceCentres;
+    const scalar tol = scalar(1e-4), kSmall = scalar(1e-15), kVSmallT = scalar(1e-300);
+    auto match = [&](const std::vector<Vec3>& list, const Vec3& t, bool bothSigns) {
+        for (const Vec3& r : list) {
+            const scalar m = std::sqrt(std::max(dot(t, t), dot(r, r)));
+            if (mag(r - t) / (m + kVSmallT) / tol < 1) return true;
+            if (bothSigns && mag(r + t) / (m + kVSmallT) / tol < 1) return true;
+        }
+        return false;
+    };
+    // processorCyclic: the neighbour's face-0 centre, for both halves of
+    // the cyclic it refers to.
+    std::vector<Vec3> procSep(pm.patches.size(), Vec3{});
+    std::vector<char> hasProcSep(pm.patches.size(), 0);
+    if (par_ && procPatches && parallel::rotationalProcessorCyclics(*procPatches, mesh_.geometry()))
+        refuse("pairCollision",
+               file_ + ": pair collisions across rotational cyclic patches split between processors are not "
+                       "supported yet");
+    if (par_ && procPatches) {
+        std::vector<Vec3> mine, theirs;
+        std::vector<const parallel::ProcessorPatch*> cyc;
+        for (const auto& pp : *procPatches)
+            if (pp.tag != 0 && pp.size > 0) cyc.push_back(&pp);
+        mine.resize(cyc.size());
+        theirs.resize(cyc.size());
+        {
+            parallel::Exchange ex;
+            for (sz i = 0; i < cyc.size(); ++i) {
+                mine[i] = Cf[static_cast<sz>(cyc[i]->start)];
+                ex.receive(cyc[i]->neighbProcNo, 7591 + cyc[i]->tag, &theirs[i], sizeof(Vec3));
+            }
+            for (sz i = 0; i < cyc.size(); ++i) ex.send(cyc[i]->neighbProcNo, 7591 + cyc[i]->tag, &mine[i], sizeof(Vec3));
+            ex.waitAll();
+        }
+        for (sz i = 0; i < cyc.size(); ++i) {
+            const label r = cyc[i]->referPatch;
+            const Vec3 sep = theirs[i] - mine[i];
+            procSep[static_cast<sz>(r)] = sep;
+            hasProcSep[static_cast<sz>(r)] = 1;
+            for (sz k = 0; k < pm.patches.size(); ++k)
+                if (pm.patches[k].name == pm.patches[static_cast<sz>(r)].coupling.neighbourPatch) {
+                    procSep[k] = Vec3{} - sep;
+                    hasProcSep[k] = 1;
+                }
+        }
+    }
+    std::vector<Vec3> local;
+    for (sz i = 0; i < pm.patches.size(); ++i) {
+        const Patch& p = pm.patches[i];
+        Vec3 sep{};
+        bool has = false;
+        if (p.type == "cyclic" && p.coupling.hasSeparation) {
+            // a specified separationVector replaces the computed one
+            sep = p.coupling.separation;
+            has = p.size > 0 || hasProcSep[i];
+        } else if (p.type == "cyclic" && p.size > 0) {
+            for (const Patch& q : pm.patches)
+                if (q.name == p.coupling.neighbourPatch && q.size == p.size) {
+                    sep = Cf[static_cast<sz>(q.start)] - Cf[static_cast<sz>(p.start)];
+                    has = true;
+                }
+        } else if (p.type == "cyclic" && hasProcSep[i]) {
+            sep = procSep[i];
+            has = true;
+        }
+        if (!has || mag(sep) <= kSmall) continue;
+        if (!match(local, sep, false)) local.push_back(sep);
+    }
+    std::vector<Vec3> all = local;
+    if (par_) all = parallel::allGathervOf(local);  // rank order
+    transforms_.clear();
+    for (const Vec3& t : all)
+        if (mag(t) > kSmall && !match(transforms_, t, true)) transforms_.push_back(t);
+    if (transforms_.size() > 3)
+        refuse("pairCollision", file_ + ": pair collisions with more than 3 independent cyclic transforms");
+    // determineTransformPermutations: t &= transforms_[b] (or its inverse).
+    std::size_t nP = 1;
+    for (std::size_t b = 0; b < transforms_.size(); ++b) nP *= 3;
+    permutation_.assign(nP, Vec3{});
+    for (std::size_t k = 0; k < nP; ++k) {
+        Vec3 t{};
+        std::size_t idx = k;
+        for (std::size_t b = 0; b < transforms_.size(); ++b) {
+            const int w = static_cast<int>(idx % 3) - 1;
+            idx /= 3;
+            if (w > 0) t = t + transforms_[b];
+            if (w < 0) t = t + (Vec3{} - transforms_[b]);
+        }
+        permutation_[k] = t;
+    }
 }
 
 void PairCollision::buildInteractionLists() {
@@ -705,21 +825,49 @@ void PairCollision::buildReferredLists() {
         procBb.hi = Vec3{std::max(procBb.hi.x, p.x), std::max(procBb.hi.y, p.y), std::max(procBb.hi.z, p.z)};
     }
     const Vec3 ext{maxInteractionDistance_, maxInteractionDistance_, maxInteractionDistance_};
-    const std::vector<BBox> allExt = parallel::allGathervOf(std::vector<BBox>{BBox{procBb.lo - ext, procBb.hi + ext}});
-    std::vector<char> inRange(static_cast<sz>(nr), 0);
-    for (int q = 0; q < nr; ++q) inRange[static_cast<sz>(q)] = q != me && overlaps(procBb, allExt[static_cast<sz>(q)]);
-
-    // Cells in range of another processor (the octree's cells).
-    std::vector<std::vector<label>> offerCells(static_cast<sz>(nr));
-    std::vector<char> inRangeCell(static_cast<sz>(nc), 0);
+    const std::vector<BBox> allExt =
+        par_ ? parallel::allGathervOf(std::vector<BBox>{BBox{procBb.lo - ext, procBb.hi + ext}})
+             : std::vector<BBox>{BBox{procBb.lo - ext, procBb.hi + ext}};
+    // findExtendedProcBbsInRange: every processor's extended box, moved by
+    // each sign permutation of the transforms (this processor's own only
+    // when moved), that overlaps this processor's box; in processor order,
+    // the permutations with the first transform's sign outermost.
+    struct InRange {
+        BBox box;
+        label trans;
+        int proc;
+    };
+    std::vector<InRange> ePB;
+    const std::size_t nT = transforms_.size();
     for (int q = 0; q < nr; ++q) {
-        if (!inRange[static_cast<sz>(q)]) continue;
+        const BBox& e = allExt[static_cast<sz>(q)];
+        if (nT == 0) {
+            if (q != me && overlaps(procBb, e)) ePB.push_back({e, 0, q});
+            continue;
+        }
+        const int n0 = 1, n1 = nT > 1 ? 1 : 0, n2 = nT > 2 ? 1 : 0;
+        for (int i = -n0; i <= n0; ++i)
+            for (int j = -n1; j <= n1; ++j)
+                for (int k = -n2; k <= n2; ++k) {
+                    if (i == 0 && j == 0 && k == 0 && q == me) continue;
+                    const label tI = (i + 1) + (nT > 1 ? 3 * (j + 1) : 0) + (nT > 2 ? 9 * (k + 1) : 0);
+                    const Vec3& t = permutation_[static_cast<sz>(tI)];
+                    const BBox moved{e.lo + t, e.hi + t};
+                    if (overlaps(procBb, moved)) ePB.push_back({moved, tI, q});
+                }
+    }
+
+    // Cells in range of an extended box (the octree's cells), offered to
+    // its processor with its transform.
+    std::vector<std::vector<label>> offerCells(static_cast<sz>(nr)), offerCellT(static_cast<sz>(nr));
+    std::vector<char> inRangeCell(static_cast<sz>(nc), 0);
+    for (const InRange& r : ePB)
         for (label c = 0; c < nc; ++c)
-            if (overlaps(bb[static_cast<sz>(c)], allExt[static_cast<sz>(q)])) {
-                offerCells[static_cast<sz>(q)].push_back(c);
+            if (overlaps(bb[static_cast<sz>(c)], r.box)) {
+                offerCells[static_cast<sz>(r.proc)].push_back(c);
+                offerCellT[static_cast<sz>(r.proc)].push_back(r.trans);
                 inRangeCell[static_cast<sz>(c)] = 1;
             }
-    }
     std::vector<label> rangeCells;
     for (label c = 0; c < nc; ++c)
         if (inRangeCell[static_cast<sz>(c)]) rangeCells.push_back(c);
@@ -739,29 +887,44 @@ void PairCollision::buildReferredLists() {
         if (!v.empty()) std::memcpy(b.data(), v.data(), b.size());
         return b;
     };
-    auto bytesBoxes = [](const std::vector<unsigned char>& b) {
-        std::vector<BBox> v(b.size() / sizeof(BBox));
-        if (!v.empty()) std::memcpy(v.data(), b.data(), b.size());
+    // Offers (possibly empty) are exchanged with every other processor, and
+    // with this one when there are transforms. Each offered box carries
+    // its transform (the receiver moves it back: invTransformPosition).
+    std::vector<char> talk(static_cast<sz>(nr), 1);
+    talk[static_cast<sz>(me)] = nT > 0 ? 1 : 0;
+    auto offerBytes = [&](const std::vector<BBox>& v, const std::vector<label>& t) {
+        std::vector<unsigned char> b = boxBytes(v);
+        for (label x : t) putBytes(b, x);
+        return b;
+    };
+    auto bytesOffer = [&](const std::vector<unsigned char>& b, std::vector<label>& t) {
+        const sz n = b.size() / (sizeof(BBox) + sizeof(label));
+        std::vector<BBox> v(n);
+        if (n) std::memcpy(v.data(), b.data(), n * sizeof(BBox));
+        t.assign(n, 0);
+        if (n) std::memcpy(t.data(), b.data() + n * sizeof(BBox), n * sizeof(label));
+        for (sz i = 0; i < n; ++i) {
+            const Vec3& tr = permutation_.empty() ? Vec3{} : permutation_[static_cast<sz>(t[i])];
+            v[i] = BBox{v[i].lo - tr, v[i].hi - tr};
+        }
         return v;
     };
-    // Offers (possibly empty) are exchanged with every other processor.
-    std::vector<char> talk(static_cast<sz>(nr), 1);
-    talk[static_cast<sz>(me)] = 0;
 
     // Cells: offer, find the interacting real cells, answer.
     std::vector<std::vector<unsigned char>> out(static_cast<sz>(nr));
     for (int q = 0; q < nr; ++q) {
         std::vector<BBox> v;
         for (label c : offerCells[static_cast<sz>(q)]) v.push_back(bb[static_cast<sz>(c)]);
-        out[static_cast<sz>(q)] = boxBytes(v);
+        out[static_cast<sz>(q)] = offerBytes(v, offerCellT[static_cast<sz>(q)]);
     }
     auto in = exchangeBytes(out, talk, talk, 7601);
     std::vector<std::vector<label>> rilInvTmp(static_cast<sz>(nc));
     std::vector<label> found;
     recvCells_.assign(static_cast<sz>(nr), 0);
     refCellFirst_.clear();
+    std::vector<label> offT;
     for (int q = 0; q < nr; ++q) {
-        const std::vector<BBox> offered = bytesBoxes(in[static_cast<sz>(q)]);
+        const std::vector<BBox> offered = bytesOffer(in[static_cast<sz>(q)], offT);
         std::vector<unsigned char> keep(offered.size(), 0);
         for (std::size_t i = 0; i < offered.size(); ++i) {
             const oct::Box e{offered[i].lo - ext, offered[i].hi + ext};
@@ -777,10 +940,14 @@ void PairCollision::buildReferredLists() {
     }
     in = exchangeBytes(out, talk, talk, 7603);
     sendCells_.assign(static_cast<sz>(nr), {});
+    sendCellT_.assign(static_cast<sz>(nr), {});
     for (int q = 0; q < nr; ++q) {
         const auto& keep = in[static_cast<sz>(q)];
         for (std::size_t i = 0; i < keep.size(); ++i)
-            if (keep[i]) sendCells_[static_cast<sz>(q)].push_back(offerCells[static_cast<sz>(q)][i]);
+            if (keep[i]) {
+                sendCells_[static_cast<sz>(q)].push_back(offerCells[static_cast<sz>(q)][i]);
+                sendCellT_[static_cast<sz>(q)].push_back(offerCellT[static_cast<sz>(q)][i]);
+            }
     }
     {
         std::vector<label> off(static_cast<sz>(nc) + 1, 0), list;
@@ -801,27 +968,27 @@ void PairCollision::buildReferredLists() {
         if (pm.patches[i].type == "wall")
             for (label f = pm.patches[i].start; f < pm.patches[i].start + pm.patches[i].size; ++f)
                 wallFaces.push_back(f);
-    std::vector<std::vector<label>> offerFaces(static_cast<sz>(nr));
-    for (int q = 0; q < nr; ++q) {
-        if (!inRange[static_cast<sz>(q)]) continue;
-        std::vector<BBox> v;
-        for (label f : wallFaces) {
-            BBox fb = empty;
-            pointsBox(pm.face(f), pm.faceSize(f), fb);
-            if (!overlaps(fb, allExt[static_cast<sz>(q)])) continue;
-            offerFaces[static_cast<sz>(q)].push_back(f);
-            v.push_back(fb);
-        }
-        out[static_cast<sz>(q)] = boxBytes(v);
+    std::vector<std::vector<label>> offerFaces(static_cast<sz>(nr)), offerFaceT(static_cast<sz>(nr));
+    {
+        std::vector<std::vector<BBox>> v(static_cast<sz>(nr));
+        for (const InRange& r : ePB)
+            for (label f : wallFaces) {
+                BBox fb = empty;
+                pointsBox(pm.face(f), pm.faceSize(f), fb);
+                if (!overlaps(fb, r.box)) continue;
+                offerFaces[static_cast<sz>(r.proc)].push_back(f);
+                offerFaceT[static_cast<sz>(r.proc)].push_back(r.trans);
+                v[static_cast<sz>(r.proc)].push_back(fb);
+            }
+        for (int q = 0; q < nr; ++q)
+            out[static_cast<sz>(q)] = offerBytes(v[static_cast<sz>(q)], offerFaceT[static_cast<sz>(q)]);
     }
-    for (int q = 0; q < nr; ++q)
-        if (!inRange[static_cast<sz>(q)]) out[static_cast<sz>(q)].clear();
     in = exchangeBytes(out, talk, talk, 7605);
     std::vector<std::vector<label>> rwInvTmp(static_cast<sz>(nc));
     recvWallFaces_.assign(static_cast<sz>(nr), 0);
     label nRw = 0;
     for (int q = 0; q < nr; ++q) {
-        const std::vector<BBox> offered = bytesBoxes(in[static_cast<sz>(q)]);
+        const std::vector<BBox> offered = bytesOffer(in[static_cast<sz>(q)], offT);
         std::vector<unsigned char> keep(offered.size(), 0);
         for (std::size_t i = 0; i < offered.size(); ++i) {
             const oct::Box e{offered[i].lo - ext, offered[i].hi + ext};
@@ -836,12 +1003,19 @@ void PairCollision::buildReferredLists() {
     }
     in = exchangeBytes(out, talk, talk, 7607);
     sendWallFaces_.assign(static_cast<sz>(nr), {});
+    sendWallT_.assign(static_cast<sz>(nr), {});
     for (int q = 0; q < nr; ++q) {
         const auto& keep = in[static_cast<sz>(q)];
         for (std::size_t i = 0; i < keep.size(); ++i)
-            if (keep[i]) sendWallFaces_[static_cast<sz>(q)].push_back(offerFaces[static_cast<sz>(q)][i]);
+            if (keep[i]) {
+                sendWallFaces_[static_cast<sz>(q)].push_back(offerFaces[static_cast<sz>(q)][i]);
+                sendWallT_[static_cast<sz>(q)].push_back(offerFaceT[static_cast<sz>(q)][i]);
+            }
         std::vector<unsigned char> b;
-        for (label f : sendWallFaces_[static_cast<sz>(q)]) {
+        for (std::size_t w = 0; w < sendWallFaces_[static_cast<sz>(q)].size(); ++w) {
+            const label f = sendWallFaces_[static_cast<sz>(q)][w];
+            const Vec3 tr = permutation_.empty() ? Vec3{}
+                                                 : permutation_[static_cast<sz>(sendWallT_[static_cast<sz>(q)][w])];
             label patch = -1;
             for (std::size_t i = 0; i < pm.patches.size(); ++i)
                 if (f >= pm.patches[i].start && f < pm.patches[i].start + pm.patches[i].size)
@@ -849,7 +1023,8 @@ void PairCollision::buildReferredLists() {
             putBytes(b, patch);
             putBytes(b, pm.faceSize(f));
             const label* v = pm.face(f);
-            for (label j = 0; j < pm.faceSize(f); ++j) putBytes(b, pm.points[static_cast<sz>(v[j])]);
+            // referredWallFace: transform.invTransformPosition(f.points)
+            for (label j = 0; j < pm.faceSize(f); ++j) putBytes(b, Vec3(pm.points[static_cast<sz>(v[j])] - tr));
         }
         out[static_cast<sz>(q)] = b;
     }
@@ -996,12 +1171,17 @@ void PairCollision::referParcels(const ParcelArrays& P, const Array<Vec3>& wallU
         const label ni = mesh_.mesh().nInternalFaces();
         for (int q = 0; q < nr; ++q) {
             auto& b = out[static_cast<sz>(q)];
-            for (label c : sendCells_[static_cast<sz>(q)]) {
+            for (std::size_t e = 0; e < sendCells_[static_cast<sz>(q)].size(); ++e) {
+                const label c = sendCells_[static_cast<sz>(q)][e];
+                // prepareForInteractionListReferral: the position moved
+                // back by the transform (invTransformPosition).
+                const Vec3 tr =
+                    permutation_.empty() ? Vec3{} : permutation_[static_cast<sz>(sendCellT_[static_cast<sz>(q)][e])];
                 const label cnt = n > 0 ? occOff[static_cast<sz>(c) + 1] - occOff[static_cast<sz>(c)] : 0;
                 putBytes(b, cnt);
                 for (label j = 0; j < cnt; ++j) {
                     const auto k = static_cast<sz>(occ[static_cast<sz>(occOff[static_cast<sz>(c)] + j)]);
-                    RefParcel r{xs[k], U[k], L[k], d[k], rho[k], np[k], age[k], opr[k], oid[k]};
+                    RefParcel r{xs[k] - tr, U[k], L[k], d[k], rho[k], np[k], age[k], opr[k], oid[k]};
                     putBytes(b, r);
                 }
             }
@@ -1140,6 +1320,8 @@ void PairCollision::cellOccupancy(const ParcelArrays& P) {
 }
 
 void PairCollision::meshMoved() {
+    if (!par_ && refer_)
+        refuse("pairCollision", file_ + ": pair collisions across cyclic patches on a moving mesh are not supported yet");
     if (par_)
         refuse("pairCollision", file_ +
                                     ": pair collisions on a moving mesh in decomposed (-parallel) runs are not "
@@ -1152,7 +1334,7 @@ void PairCollision::meshMoved() {
 
 void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& wallU) {
     const label n = P.size();
-    if (n == 0 && !par_) return;
+    if (n == 0 && !refer_) return;
     if (n > 0) cellOccupancy(P);
     const TrackMeshView m = mesh_.view();
     const TrackState* st = P.state.data();
@@ -1229,10 +1411,10 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
             });
     }
     nRef_ = 0;
-    if (par_) referParcels(P, wallU);
+    if (refer_) referParcels(P, wallU);
     if (n == 0) return;
-    const bool par = par_ && nRef_ > 0;
-    const bool parWall = par_ && nRefWall_ > 0;
+    const bool par = refer_ && nRef_ > 0;
+    const bool parWall = refer_ && nRefWall_ > 0;
     const label* riOff = rilInvOff_.data();
     const label* ri = rilInv_.data();
     const label* rOffP = refOff_.data();

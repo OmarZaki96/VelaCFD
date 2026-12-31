@@ -1,0 +1,1 @@
+- `setFlow` mode `vortex2D` computes the flux from the velocity at the face centres from ESI v2106 (v2106 to v2306 cases took the older stream-function flux, about 4e-5 off).

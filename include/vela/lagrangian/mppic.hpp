@@ -145,6 +145,15 @@ private:
     Array<scalar> ownerAlpha_;
     bool haveOwnerAlpha_ = false;
     std::unique_ptr<parallel::SharedPoints> shared_;
+    // Points matched across cyclic patches (globalMeshData::syncPointData's
+    // coupled point groups): per group its points from cycStart_, the
+    // lowest label first; per point the rotation into the first point's
+    // frame (identity on translational cyclics).
+    std::vector<label> cycStart_, cycPoints_;
+    std::vector<Tensor> cycR_;
+    template <class T>
+    void syncCyclic(std::vector<T>& v) const;
+    void buildCyclicGroups();
 
     // Parcels by cell and by point (dual), in parcel order.
     Array<label> tri_, cellOff_, cellList_, ptOff_, ptList_, bucketFill_, bucketTot_;

@@ -28,7 +28,7 @@ VELA_HD inline scalar maxS(scalar a, scalar b) { return a > b ? a : b; }  // Ope
 ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo, bool fire, bool buoyant,
                                bool simple, bool transonicOk, bool movingMesh, bool engineMesh, bool parcels)
     : CompressibleSolver(caseDir, log, simple ? "SIMPLE" : "PIMPLE", fire || buoyant, "", fire, movingMesh, false,
-                         false, engineMesh, false, buoyant || (fire && io::foundationDialect())) {
+                         false, engineMesh, fire, buoyant || (fire && io::foundationDialect())) {
     const char* app = fire        ? "fireFoam"
                       : simple    ? "simpleReactingParcelFoam"
                       : buoyant   ? "reactingParcelFoam"
@@ -110,7 +110,8 @@ void CompressibleSolver::setRDeltaTReacting(bool parcel, const scalar* hsTrans, 
     const scalar dampingCoeff = static_cast<scalar>(d.getOrDefault<double>("rDeltaTDampingCoeff", parcel ? 0.2 : 1.0));
     const scalar alphaTemp = static_cast<scalar>(d.getOrDefault<double>("alphaTemp", 0.05));
     const scalar alphaY = parcel ? scalar(1) : static_cast<scalar>(d.getOrDefault<double>("alphaY", 1.0));
-    const scalar vSmall = scalar(1e-300);
+    // (Logged only: OpenFOAM 13/14's vSmall is the smallest normal double.)
+    const scalar vSmall = io::foundationDialect() ? std::numeric_limits<scalar>::min() : scalar(1e-300);
     log_ << "Time scales min/max:\n";
     const Array<scalar> rDeltaT0 = rDeltaT_.clone();
     const scalar big = std::numeric_limits<scalar>::max();

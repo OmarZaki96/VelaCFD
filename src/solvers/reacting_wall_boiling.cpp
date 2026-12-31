@@ -247,7 +247,7 @@ void TwoPhaseEulerSolver::readPhaseChangeWall(int i, label patch, const io::Dict
             if (const io::Dictionary* m = filmModel("CHFSubCoolModel", "HuaXu"))
                 w->Kburn = static_cast<scalar>(m->getOrDefault<double>("Kburn", 1.5));
             if (const io::Dictionary* m = filmModel("MHFModel", "Jeschar"))
-                w->Kmhf = static_cast<scalar>(m->getOrDefault<double>("Kmhf", io::v2412Dialect() ? 0.16 : 1));
+                w->Kmhf = static_cast<scalar>(m->getOrDefault<double>("Kmhf", io::esiSince(2112) ? 0.16 : 1));
             if (const io::Dictionary* m = filmModel("TDNBModel", "Schroeder"))
                 w->kg = static_cast<scalar>(m->getOrDefault<double>("kg", 1.666));
             if (const io::Dictionary* m = filmModel("filmBoilingModel", "Bromley")) {
@@ -342,11 +342,11 @@ void TwoPhaseEulerSolver::phaseChangeWallAlphat(int i, PhaseChangeWall& w) {
     }
     const scalar relax = static_cast<scalar>(w.relax->value(time_->value()));
     const Partition part{w.partitioning, w.alphaCrit, w.alphaLiquid1, w.alphaLiquid0};
-    // OpenFOAM v2412's rewrite of the wall function (see the liquid below).
-    const bool v24 = io::v2412Dialect();
+    // OpenFOAM v2112's rewrite of the wall function (see the liquid below).
+    const bool v24 = io::esiSince(2112);
     if (!w.liquid) {
         // Vapour: alphat = (1 - fLiquid(1 - alpha_v)) calcAlphat(alphat)/max(alpha_v, 1e-8);
-        // v2412: (1 - fLiquid(1 - av)) (calcAlphat + alpha)/max(av, 1e-8)
+        // since v2112: (1 - fLiquid(1 - av)) (calcAlphat + alpha)/max(av, 1e-8)
         // with av = max(alpha_v, 1e-16).
         const scalar* av = ph.alpha->boundary().data();
         parallel_for(
@@ -360,9 +360,9 @@ void TwoPhaseEulerSolver::phaseChangeWallAlphat(int i, PhaseChangeWall& w) {
             });
         return;
     }
-    // Liquid: the RPI heat flux partitioning. OpenFOAM v2412 differs from
-    // v1912 in: the latent heat L from the liquid's enthalpy at Tsat (not
-    // the cell's); the liquid temperature Tl = the cell's (v2412's
+    // Liquid: the RPI heat flux partitioning. OpenFOAM v2112 and later
+    // differ from v1912 in: the latent heat L from the liquid's enthalpy at Tsat (not
+    // the cell's); the liquid temperature Tl = the cell's (their
     // liquidTatYplus has no effect: its y+ = 250 estimate is a shadowed
     // local); the quenching flux restarting from zero each update; the
     // CHF, MHF and film models taking both densities (and the vapour Cp)

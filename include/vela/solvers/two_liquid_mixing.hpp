@@ -23,6 +23,9 @@ public:
 
     void step() override;
 
+protected:
+    bool readsWrittenRho() const override { return false; }
+
     // Building blocks. Public because nvcc does not allow device lambdas in
     // private or protected member functions.
 

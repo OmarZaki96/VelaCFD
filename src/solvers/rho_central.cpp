@@ -349,7 +349,9 @@ fv::SurfaceField<T> directed(const fv::surfaceScalarField& dir, const fv::VolFie
 RhoCentralSolver::RhoCentralSolver(const std::string& caseDir, std::ostream& log, bool movingMesh)
     : CompressibleSolver(caseDir, log, "central", false, "", true, movingMesh), faces_(std::make_unique<FaceStates>()) {
     const fv::FvContext& ctx = *ctx_;
-    writePhi_ = false;
+    // OpenFOAM 13/14 shockFluid writes its mass flux phi (AUTO_WRITE);
+    // v1912's rhoCentralFoam does not.
+    writePhi_ = io::foundationDialect();
     dynamicMesh_ = movingMesh;
     // rhoCentralDyMFoam has no correctPhi and no face momentum.
     writeDivRhoU_ = false;
@@ -812,7 +814,10 @@ void RhoCentralSolver::step() {
     // new velocity). v1912 assembles after the explicit update.
     std::unique_ptr<fv::fvVectorMatrix> UVisc;
     if (foundation_ && !inviscid_) {
-        U.correctFixedValueBoundaries();
+        // The matrix constructor's updateCoeffs: a patch that sets its value
+        // there (a moving wall) takes it now; the others (mixed far fields)
+        // keep their face values until the solve evaluates them.
+        U.updateCoeffs();
         UVisc = std::make_unique<fv::fvVectorMatrix>(fv::fvm::laplacian(
             muEff, U, schemes_.laplacian("laplacian(muEff," + U.name() + ")"), schemes_.grad("grad(U)")));
     }
@@ -825,10 +830,36 @@ void RhoCentralSolver::step() {
         // depends on that starting guess.
         const Array<Vec3> UStart = foundation_ && !inviscid_ ? U.internal().clone() : Array<Vec3>();
         const Array<Vec3> sum = fv::fvc::surfaceIntegrate(phiUp);
-        explicitUpdateKernel<Vec3>(m, rDt, rDtC, V0, rhoU0.data(), sum.data(), nullptr, rhoU_->internal().data());
+        {
+            // OpenFOAM solves the momentum matrix per valid component: the
+            // empty directions of a 2-D or 1-D mesh keep their rhoU, where
+            // the flux sum is only round-off (e.g. 1e-20 on warped cells).
+            const bool keepX = !ctx.solveDirection(0), keepY = !ctx.solveDirection(1), keepZ = !ctx.solveDirection(2);
+            Vec3* rU = rhoU_->internal().data();
+            Array<Vec3> before;
+            if (keepX || keepY || keepZ) before = rhoU_->internal().clone();
+            explicitUpdateKernel<Vec3>(m, rDt, rDtC, V0, rhoU0.data(), sum.data(), nullptr, rU);
+            if (keepX || keepY || keepZ) {
+                const Vec3* b = before.data();
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        if (keepX) rU[c].x = b[c].x;
+                        if (keepY) rU[c].y = b[c].y;
+                        if (keepZ) rU[c].z = b[c].z;
+                    });
+            }
+        }
         logDiagonal("rhoU", true);
+        // OpenFOAM 13 updates the U patches once, when its momentum matrix
+        // is constructed, from the U and p at the start of the corrector
+        // (a supersonicFreestream far field reads the old cells); the
+        // solve's evaluation then keeps those coefficients.
+        if (foundation_) U.updateCoeffs();
         velocityKernel(nc, rhoU_->internal().data(), rho.internal().data(), U.internal().data());
-        U.correctBoundaryConditions();
+        if (foundation_ && !inviscid_)
+            U.evaluateBoundaries();  // the viscous solve below evaluates (and clears) them
+        else
+            U.correctBoundaryConditions();
         rhoUKernel(nb, rho.boundary().data(), U.boundary().data(), rhoU_->boundary().data());
         if (!inviscid_) {
             // solve(fvm::ddt(rho, U) - fvc::ddt(rho, U) - fvm::laplacian(muEff, U) - fvc::div(tauMC))
@@ -868,9 +899,24 @@ void RhoCentralSolver::step() {
         if (foundation_ && !inviscid_) {
             const fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
             thermo_->updateEnergyBoundaries();
-            eVisc = std::make_unique<fv::fvScalarMatrix>(
-                fv::fvm::laplacian(alphaEff, e, schemes_.laplacian("laplacian(alphaEff," + e.name() + ")"),
-                                   schemes_.grad("grad(" + e.name() + ")")));
+            if (temperatureHeatFlux_) {
+                // eddyDiffusivity / Fourier: divq(e) = -fvc::laplacian(kappaEff, T)
+                // - fvm::laplacianCorrection(alphaEff, e), kappaEff = kappa +
+                // Cp alphat (Cp, while alphaEff = kappa/Cv + alphat): held
+                // here negated, as the laplacian below.
+                thermo_->Cp(thermoCpCells_, thermoCpBoundary_);
+                const Array<scalar> lapT = nonUnityLewisLaplacianT();
+                fv::LaplacianScheme unc;
+                unc.snGrad.kind = fv::SnGradScheme::Kind::uncorrected;
+                eVisc = std::make_unique<fv::fvScalarMatrix>(fv::fvm::laplacian(alphaEff, e, unc));
+                const Array<scalar> applied = eVisc->applyToPsi();
+                eVisc->addSource(applied, 1);
+                eVisc->addSource(lapT, -1);
+            } else {
+                eVisc = std::make_unique<fv::fvScalarMatrix>(
+                    fv::fvm::laplacian(alphaEff, e, schemes_.laplacian("laplacian(alphaEff," + e.name() + ")"),
+                                       schemes_.grad("grad(" + e.name() + ")")));
+            }
         }
         std::unique_ptr<Array<scalar>> sumSigma;
         if (!inviscid_) {

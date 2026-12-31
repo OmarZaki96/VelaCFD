@@ -1,0 +1,2 @@
+- MPPIC clouds in cases from OpenFOAM v2106 and later no longer stop when solution/averagingMethod is left out: those releases default it to basic. v2006 and earlier, and OpenFOAM 13/14, still require it.
+- decomposePar and reconstructPar no longer stop on a time directory written by an MPPIC run: the volScalarField <cloud>:theta in the cloud folder is left out, as OpenFOAM does.

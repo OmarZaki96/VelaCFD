@@ -1,0 +1,1 @@
+- `ensightWrite`'s geometry file now says "Written by OpenFOAM <release>" as OpenFOAM's does, so its files are byte for byte the same as OpenFOAM's.

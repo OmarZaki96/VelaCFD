@@ -511,6 +511,15 @@ private:
     double Q_ = 0, TMin_ = 0, TMax_ = 0;
 };
 
+// meanInletOutlet (OpenFOAM 14, scalar): inletOutlet whose inlet value is
+// the area-weighted mean of the patch's cell values, clamped to [0, 1],
+// recomputed at every update (a value entry only sets the start value).
+class MeanInletOutletPatchField : public MixedPatchField<scalar> {
+public:
+    MeanInletOutletPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+};
+
 // wallHeatTransfer (temperature): a mixed condition towards the ambient
 // temperature Tinf through a wall heat transfer coefficient alphaWall:
 // refValue = Tinf, refGradient 0, valueFraction = 1/(1 + kappaEff

@@ -1,0 +1,1 @@
+- `probes` honours `includeOutOfBounds false` in v1912 and v2006 to v2306 cases (it leaves out the columns of probes outside the mesh, as OpenFOAM does); Vela ignored it there and wrote them as -1e+300. OpenFOAM 13/14 have no such keyword: ignored with a notice.

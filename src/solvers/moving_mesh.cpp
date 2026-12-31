@@ -593,8 +593,10 @@ bool IncompressibleSolver::updateMovingWallVelocity(bool atRest, fv::volVectorFi
         // flux), which Vela does not reproduce: v1912 runs keep the mesh
         // face centres. The rest on the device, where the moved mesh's
         // geometry is (the same arithmetic as the host's, bit for bit).
+        // ESI's movingWallVelocity has had this form since v2006 (v2206 and
+        // v2212 give v2412's answer).
         const label n = mp->size();
-        const bool faceForm = io::v2412Dialect();
+        const bool faceForm = io::esiSince(2006);
         Array<Vec3> oldFc;
         if (faceForm) oldFc = Array<Vec3>(n);
         if (faceForm && !atRest) {
@@ -1345,6 +1347,7 @@ void IncompressibleSolver::remapStitchedFaceFields(const NonConformalStitchLayou
     for (Array<scalar>* a : {&phi_->values(), &phiOld_, &phiOldOld_})
         if (a->size() == nf) remapNonConformalFlux(before, final, *a);
     remapSolverStitchedFaceFields(before, final);
+    mrf_->patchStartsChanged();
 }
 
 // What the moving non-conformal couples have been validated with
@@ -1363,7 +1366,8 @@ void IncompressibleSolver::checkMovingNonConformalCouples() const {
     }
     if (schemes_.ddt("ddt(" + U_->name() + ")").kind != fv::DdtScheme::Kind::Euler)
         refuse("a ddt(U) scheme other than Euler");
-    if (!mrf_->empty()) refuse("MRF");
+    // (MRF zones on the couple are refused where the zone's faces are
+    // built; zones away from it are supported in every module.)
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const Patch& p = patches[i];
         if (p.type != "nonConformalCyclic" || !p.coupling.stitchMoving) continue;

@@ -2998,6 +2998,7 @@ void IncompressibleSolver::resume(std::unique_ptr<ResumeState> st) {
     }
     adoptCrankNicolson(*st);
     adoptOptionStates(*st);
+    restoreSolverState(st->solverState);
     // (A compressible solver made rhoUf from the mapped rhoU.)
     if (st->meshToMesh && !compressible_ && Uf_.size() == ctx_->view().m.nFaces) {
         // OpenFOAM 13's meshToMesh: Uf is the interpolate of the mapped U

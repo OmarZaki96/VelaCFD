@@ -1,0 +1,1 @@
+- Cutting planes in `surfaces` and surfaceFieldValue: a `pointAndNormalDict` with the older names `basePoint` and `normalVector` is now read, as every OpenFOAM version still reads them. Vela refused such cases.

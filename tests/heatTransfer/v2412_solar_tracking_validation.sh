@@ -38,7 +38,17 @@
 # zero and the sky and ground terms treat every face as a vertical wall.
 # Must-fail control: C 0.0592 instead of 0.0581.
 #
-# MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored results.
+# Stage restart: the floor (ZMin) becomes an externalWallHeatFluxTemperature
+# wall (mode flux, q 200, qr qr). The run restarts from v2412's own t = 86401
+# s files (data/v2412SolarTracking/restart/86401) and is compared at 86402 s
+# with v2412's restart (restart/ref). solarLoad reads qr from the start time
+# when the file is there (READ_IF_PRESENT in every version), so the wall's
+# first update after a restart sees the written flux. Vela started qr at 0:
+# T 0.13 K off at the first step. Must-fail control: the start without its
+# qr file.
+#
+# MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored results
+# (RESTART_ONLY=1: only the restart stage's).
 #
 # Usage: tests/heatTransfer/v2412_solar_tracking_validation.sh <build-dir> [work-dir]
 
@@ -84,7 +94,37 @@ shade
 EOF2
 }
 
+# The restart stage's floor: an external wall that takes qr.
+externalFloor() {  # dir (its 86400 or 86401 T)
+    python3 - "$1" <<'PYEOF'
+import re, sys
+p = sys.argv[1] + '/T'
+s = open(p).read()
+s = s.replace('"(solarpanel.*|ref_wall|ZMin)"', '"(solarpanel.*|ref_wall)"', 1)
+s = s.replace('boundaryField\n{', 'boundaryField\n{\n    ZMin\n    {\n        type            externalWallHeatFluxTemperature;\n'
+              '        mode            flux;\n        kappaMethod     fluidThermo;\n        q               constant 200;\n'
+              '        qr              qr;\n        value           $internalField;\n    }\n', 1)
+open(p, 'w').write(s)
+PYEOF
+    grep -q externalWallHeatFluxTemperature "$1/T"
+}
+RFIELDS="T U p p_rgh phi qr qprimaryRad_0 qprimaryRad_1"
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    c="$WORK/reference-restart"
+    fresh "$c"
+    externalFloor "$c/86400"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamDictionary -entry endTime -set 86401 system/controlDict > /dev/null &&
+        buoyantPimpleFoam > log.first 2>&1 &&
+        foamDictionary -entry endTime -set 86402 system/controlDict > /dev/null &&
+        foamDictionary -entry startFrom -set latestTime system/controlDict > /dev/null &&
+        buoyantPimpleFoam > log.run 2>&1)
+    rm -rf "${DATA:?}/restart"
+    mkdir -p "$DATA/restart/86401/uniform" "$DATA/restart/ref"
+    for f in $RFIELDS; do gzip -9c "$c/86401/$f" > "$DATA/restart/86401/$f.gz"; done
+    cp "$c/86401/uniform/time" "$DATA/restart/86401/uniform/time"
+    for f in T U p_rgh qr; do gzip -9c "$c/86402/$f" > "$DATA/restart/ref/$f.gz"; done
+    if [ "${RESTART_ONLY:-}" = 1 ]; then echo "reference written to $DATA/restart"; exit 0; fi
     z="$WORK/referenceZone"
     fresh "$z"
     shadeCase "$z"
@@ -242,6 +282,40 @@ if compareFixed "$fxc" > "$fxc/compare.log" 2>&1; then
     fail=1
 else
     echo "  must-fail control (fixed, C 0.0592): fails as required"
+fi
+
+echo "== restart: an external wall with qr, from v2412's t = 86401 s files, against v2412's restart"
+rm -rf "${WORK:?}/ref-restart"
+mkdir -p "$WORK/ref-restart"
+for f in T U p_rgh qr; do gunzip -c "$DATA/restart/ref/$f.gz" > "$WORK/ref-restart/$f"; done
+restartCase() {  # dir [field to leave out]
+    fresh "$1"
+    externalFloor "$1/86400"
+    mkdir -p "$1/86401/uniform"
+    for f in $RFIELDS; do [ "$f" = "${2:-}" ] || gunzip -c "$DATA/restart/86401/$f.gz" > "$1/86401/$f"; done
+    cp "$DATA/restart/86401/uniform/time" "$1/86401/uniform/time"
+    sed -i 's/^startFrom .*/startFrom       latestTime;/' "$1/system/controlDict"
+    (cd "$1" && "$VELA" blockMesh > log.blockMesh 2>&1 && "$VELA" -strict > log.vela 2>&1) ||
+        { tail -20 "$1/log.vela" 2>/dev/null; return 1; }
+}
+compareRestart() {
+    local ok=0
+    python3 "$PATCHES" "$1/86402" "$WORK/ref-restart" 1e-9 qr || ok=1
+    python3 "$FIELDS" "$1/86402" "$WORK/ref-restart" 1e-9 T@300 p_rgh@1e5 || ok=1
+    python3 "$FIELDS" "$1/86402" "$WORK/ref-restart" 1e-7 U || ok=1
+    return $ok
+}
+rs="$WORK/restart"
+if restartCase "$rs"; then compareRestart "$rs" || { echo "FAILED"; fail=1; }; else echo "FAILED (run)"; fail=1; fi
+rsc="$WORK/restart-control"
+if restartCase "$rsc" qr; then
+    if compareRestart "$rsc" > "$rsc/compare.log" 2>&1; then
+        cat "$rsc/compare.log"; echo "must-fail control (restart without qr) PASSED: the comparison cannot see it"; fail=1
+    else
+        echo "  must-fail control (restart without its qr file): fails as required"
+    fi
+else
+    echo "must-fail control (restart without qr): the run failed"; fail=1
 fi
 
 if [ $fail = 0 ]; then

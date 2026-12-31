@@ -1,0 +1,1 @@
+- Lagrangian parcels now cross conformal cyclic patches without rotation (such as the cyclic baffles of `createBaffles` in the OpenFOAM 13 multicomponentFluid filter tutorial, which now runs and matches OpenFOAM 13), in serial and in decomposed runs, including baffles cut between processors (processorCyclic patches); cellPoint interpolation works across such cut baffles too.

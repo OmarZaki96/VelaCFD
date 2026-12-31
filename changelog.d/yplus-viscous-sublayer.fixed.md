@@ -1,0 +1,1 @@
+- yPlus with `nutkWallFunction` walls takes the viscous-sublayer value below yPlusLam from ESI v2112, the release that introduced it (it applied only to v2306 and later; v2112-v2212 walls were up to 78% off).

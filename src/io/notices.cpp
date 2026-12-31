@@ -463,6 +463,11 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
             (control.getOrDefault<std::string>("solver", "") != "XiFluid" || foundationVersion() < 14))
             refuse("fvModels", fo.source + ": " + fo.bXiKernelCorr.front().first +
                                    " (bXiKernelCorr) is supported only with OpenFOAM 14's XiFluid");
+        for (const auto& [name, phase] : fo.phaseViscousHeating)
+            if (control.getOrDefault<std::string>("solver", "") != "XiFluid" || foundationVersion() < 14 ||
+                (phase != "u" && phase != "b"))
+                refuse("fvModels", fo.source + ": " + name + " (viscousHeating of phase " + phase +
+                                       ") is supported only with OpenFOAM 14's XiFluid (phases u and b)");
         if (!fo.parcelClouds.empty() && control.getOrDefault<std::string>("solver", "") != "fluid")
             refuse("fvModels", fo.source + ": " + fo.parcelClouds.front() +
                                    " (parcelCloud) is supported only with the fluid solver");

@@ -1,0 +1,2 @@
+- ESI v2112 to v2406 cases with rigidBodyMotion now read `accelerationRelaxation` as a Function1 of time (a table, for example), as those releases do; v2212 floatingObject stopped with a parse error before.
+- ESI v2006 to v2306 cases with moving walls now take the wall velocity from the face centres of the step-start points, as OpenFOAM does in those releases. A v2212 floatingObject with Crank-Nicolson was 5e-3 off in k before; it now matches v2212 to 3e-10.

@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 `fluid` cases on moving non-conformal couples now accept MRF zones away from the couple (they were refused), and split runs accept them in every module where the zone stays off the couple. Checked against OpenFOAM 13 and 14 (U within 1.5e-11, the two OpenFOAM releases differ by 1.2e-11) and on 3 processors.

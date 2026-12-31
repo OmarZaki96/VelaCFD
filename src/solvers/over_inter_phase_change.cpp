@@ -130,37 +130,37 @@ void OverInterPhaseChangeSolver::schnerrSauerPasses(bool pressure, Array<scalar>
     scalar* mv = mvA.data();
     // pCoeff(p): limitedAlpha1, rho, rRb, the pressure part.
     parallel_for(nc, VELA_LAMBDA(label i) { la[i] = a[i] < 0 ? scalar(0) : (a[i] > 1 ? scalar(1) : a[i]); });
-    ov.interpolate(la);
+    ov.interpolateResult(la);
     parallel_for(nc, VELA_LAMBDA(label i) { t[i] = la[i] * rho1; });
-    ov.interpolate(t);
+    ov.interpolateResult(t);
     parallel_for(nc, VELA_LAMBDA(label i) { u[i] = scalar(1) - la[i]; });
-    ov.interpolate(u);
+    ov.interpolateResult(u);
     parallel_for(nc, VELA_LAMBDA(label i) { u[i] = u[i] * rho2; });
-    ov.interpolate(u);
+    ov.interpolateResult(u);
     parallel_for(nc, VELA_LAMBDA(label i) { rh[i] = t[i] + u[i]; });
-    ov.interpolate(rh);
+    ov.interpolateResult(rh);
     parallel_for(nc, VELA_LAMBDA(label i) { t[i] = k4 * la[i]; });
-    ov.interpolate(t);
+    ov.interpolateResult(t);
     parallel_for(nc, VELA_LAMBDA(label i) { u[i] = aN1 - la[i]; });
-    ov.interpolate(u);
+    ov.interpolateResult(u);
     parallel_for(nc, VELA_LAMBDA(label i) { t[i] = t[i] / u[i]; });
-    ov.interpolate(t);
+    ov.interpolateResult(t);
     parallel_for(nc, VELA_LAMBDA(label i) { t[i] = std::pow(t[i], scalar(1.0 / 3.0)); });
-    ov.interpolate(t);
+    ov.interpolateResult(t);
     parallel_for(nc, VELA_LAMBDA(label i) { pc[i] = K * t[i]; });
-    ov.interpolate(pc);
+    ov.interpolateResult(pc);
     parallel_for(nc, VELA_LAMBDA(label i) { d[i] = p[i] - pSat; });
-    ov.interpolate(d);
+    ov.interpolateResult(d);
     parallel_for(nc, VELA_LAMBDA(label i) { u[i] = std::abs(d[i]); });
-    ov.interpolate(u);
+    ov.interpolateResult(u);
     parallel_for(nc, VELA_LAMBDA(label i) { u[i] = u[i] + scalar(0.01) * pSat; });
-    ov.interpolate(u);
+    ov.interpolateResult(u);
     parallel_for(nc, VELA_LAMBDA(label i) { u[i] = std::sqrt(u[i]); });
-    ov.interpolate(u);
+    ov.interpolateResult(u);
     parallel_for(nc, VELA_LAMBDA(label i) { u[i] = rh[i] * u[i]; });
-    ov.interpolate(u);
+    ov.interpolateResult(u);
     parallel_for(nc, VELA_LAMBDA(label i) { pc[i] = pc[i] / u[i]; });
-    ov.interpolate(pc);
+    ov.interpolateResult(pc);
     // p - pSat again (mDot*), the same values as d.
     c = Array<scalar>(nc);
     v = Array<scalar>(nc);
@@ -169,62 +169,62 @@ void OverInterPhaseChangeSolver::schnerrSauerPasses(bool pressure, Array<scalar>
     if (!pressure) {
         // Cc*la*pCoeff*max(p - pSat, 0); Cv*(1 + alphaNuc - la)*pCoeff*min(p - pSat, 0)
         parallel_for(nc, VELA_LAMBDA(label i) { mc[i] = Cc * la[i]; });
-        ov.interpolate(mc);
+        ov.interpolateResult(mc);
         parallel_for(nc, VELA_LAMBDA(label i) { mc[i] = mc[i] * pc[i]; });
-        ov.interpolate(mc);
+        ov.interpolateResult(mc);
         parallel_for(nc, VELA_LAMBDA(label i) { t[i] = d[i] > 0 ? d[i] : scalar(0); });
-        ov.interpolate(t);
+        ov.interpolateResult(t);
         parallel_for(nc, VELA_LAMBDA(label i) { mc[i] = mc[i] * t[i]; });
-        ov.interpolate(mc);
+        ov.interpolateResult(mc);
         parallel_for(nc, VELA_LAMBDA(label i) { mv[i] = aN1 - la[i]; });
-        ov.interpolate(mv);
+        ov.interpolateResult(mv);
         parallel_for(nc, VELA_LAMBDA(label i) { mv[i] = Cv * mv[i]; });
-        ov.interpolate(mv);
+        ov.interpolateResult(mv);
         parallel_for(nc, VELA_LAMBDA(label i) { mv[i] = mv[i] * pc[i]; });
-        ov.interpolate(mv);
+        ov.interpolateResult(mv);
         parallel_for(nc, VELA_LAMBDA(label i) { t[i] = d[i] < 0 ? d[i] : scalar(0); });
-        ov.interpolate(t);
+        ov.interpolateResult(t);
         parallel_for(nc, VELA_LAMBDA(label i) { mv[i] = mv[i] * t[i]; });
-        ov.interpolate(mv);
+        ov.interpolateResult(mv);
         // alphalCoeff = 1/rho1 - alpha1*(1/rho1 - 1/rho2)
         parallel_for(nc, VELA_LAMBDA(label i) { t[i] = a[i] * d12; });
-        ov.interpolate(t);
+        ov.interpolateResult(t);
         parallel_for(nc, VELA_LAMBDA(label i) { t[i] = r1 - t[i]; });
-        ov.interpolate(t);
+        ov.interpolateResult(t);
         parallel_for(nc, VELA_LAMBDA(label i) { co[i] = t[i] * mc[i]; });
-        ov.interpolate(co);
+        ov.interpolateResult(co);
         parallel_for(nc, VELA_LAMBDA(label i) { vo[i] = t[i] * mv[i]; });
-        ov.interpolate(vo);
+        ov.interpolateResult(vo);
         return;
     }
     // apCoeff = la*pCoeff; Cc*(1 - la)*pos0(p - pSat)*apCoeff;
     // (-Cv)*(1 + alphaNuc - la)*neg(p - pSat)*apCoeff; times 1/rho1 - 1/rho2.
     parallel_for(nc, VELA_LAMBDA(label i) { pc[i] = la[i] * pc[i]; });
-    ov.interpolate(pc);
+    ov.interpolateResult(pc);
     parallel_for(nc, VELA_LAMBDA(label i) { mc[i] = scalar(1) - la[i]; });
-    ov.interpolate(mc);
+    ov.interpolateResult(mc);
     parallel_for(nc, VELA_LAMBDA(label i) { mc[i] = Cc * mc[i]; });
-    ov.interpolate(mc);
+    ov.interpolateResult(mc);
     parallel_for(nc, VELA_LAMBDA(label i) { t[i] = d[i] >= 0 ? scalar(1) : scalar(0); });
-    ov.interpolate(t);
+    ov.interpolateResult(t);
     parallel_for(nc, VELA_LAMBDA(label i) { mc[i] = mc[i] * t[i]; });
-    ov.interpolate(mc);
+    ov.interpolateResult(mc);
     parallel_for(nc, VELA_LAMBDA(label i) { mc[i] = mc[i] * pc[i]; });
-    ov.interpolate(mc);
+    ov.interpolateResult(mc);
     parallel_for(nc, VELA_LAMBDA(label i) { mv[i] = aN1 - la[i]; });
-    ov.interpolate(mv);
+    ov.interpolateResult(mv);
     parallel_for(nc, VELA_LAMBDA(label i) { mv[i] = (-Cv) * mv[i]; });
-    ov.interpolate(mv);
+    ov.interpolateResult(mv);
     parallel_for(nc, VELA_LAMBDA(label i) { t[i] = d[i] < 0 ? scalar(1) : scalar(0); });
-    ov.interpolate(t);
+    ov.interpolateResult(t);
     parallel_for(nc, VELA_LAMBDA(label i) { mv[i] = mv[i] * t[i]; });
-    ov.interpolate(mv);
+    ov.interpolateResult(mv);
     parallel_for(nc, VELA_LAMBDA(label i) { mv[i] = mv[i] * pc[i]; });
-    ov.interpolate(mv);
+    ov.interpolateResult(mv);
     parallel_for(nc, VELA_LAMBDA(label i) { co[i] = d12 * mc[i]; });
-    ov.interpolate(co);
+    ov.interpolateResult(co);
     parallel_for(nc, VELA_LAMBDA(label i) { vo[i] = d12 * mv[i]; });
-    ov.interpolate(vo);
+    ov.interpolateResult(vo);
 }
 
 void OverInterPhaseChangeSolver::alphaEqnStart(const fv::surfaceScalarField& phiCN) {
@@ -242,7 +242,7 @@ void OverInterPhaseChangeSolver::alphaEqnStart(const fv::surfaceScalarField& phi
     const scalar* cc = c.data();
     const scalar* vv = v.data();
     parallel_for(nc, VELA_LAMBDA(label i) { sp[i] = vv[i] - cc[i]; });
-    if (!overset_->solving()) overset_->interpolate(sp);
+    if (!overset_->solving()) overset_->interpolateResult(sp);
     SuAlpha_ = std::move(c);
 }
 
@@ -337,7 +337,7 @@ void OverInterPhaseChangeSolver::step() {
             const scalar* r0 = rho0_.data();
             const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
             parallel_for(nc, VELA_LAMBDA(label i) { o2[i] = rDt * (r[i] - r0[i]) + o2[i]; });
-            overset_->interpolate(o2);
+            overset_->interpolateResult(o2);
             momentumSp_ = &contErr_;
         }
         auto UEqn = assembleUEqn(final);

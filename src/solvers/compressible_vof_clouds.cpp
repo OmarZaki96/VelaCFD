@@ -83,6 +83,7 @@ lagrangian::KinematicCloud* CompressibleInterSolver::foundationCloud() {
     const std::string carrierName = vc.carrier == 1 ? phase1_ : phase2_;
     vc.geometry = computeGeometry(*polyMesh_);
     vc.trackMesh = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, vc.geometry, nullptr, &case_.meshExtras());
+    setAmiCrossing(*polyMesh_, *mesh_, *vc.trackMesh, false);
     vc.cloud =
         std::make_unique<lagrangian::KinematicCloud>("cloud", case_, *vc.trackMesh, g_, log_, "", false,
                                                      lagrangian::CloudKind::thermo, false, "", true, carrierName);

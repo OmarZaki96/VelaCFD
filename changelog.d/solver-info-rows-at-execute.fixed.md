@@ -1,0 +1,1 @@
+- `solverInfo` writes a table row at every execution in v1912 and every ESI release, as OpenFOAM does; with `executeControl timeStep` and `writeControl writeTime`, v1912 and v2006 to v2306 cases wrote rows only at the write times.

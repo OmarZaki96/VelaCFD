@@ -1,0 +1,1 @@
+- `Curle` in ESI cases from v2006 to v2212 now takes v2412's form (observer points or a surface, `observer<i>.dat` files), the form those releases have, instead of v1912's `Curle` field.

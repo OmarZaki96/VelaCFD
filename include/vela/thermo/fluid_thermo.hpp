@@ -691,7 +691,10 @@ enum PremixedKind : int {
     // fuel, oxidant) and burnt bInhomogeneous gas (species {ft}; sp fuel,
     // oxidant, products).
     uInhomogeneous14 = 5,
-    bInhomogeneous14 = 6
+    bInhomogeneous14 = 6,
+    // OpenFOAM 14's unburnt uInhomogeneousEGR gas (species {fu, egr}; sp
+    // fuel, oxidant, products).
+    uInhomogeneousEGR14 = 7
 };
 
 // homogeneousMixture::mixture(b): the reactants above b = 0.999, the
@@ -737,6 +740,20 @@ VELA_HD inline ThermoProperties uInhomogeneousMix14(const ThermoProperties* sp, 
     ThermoProperties m = scaledSpecie(sp[0]);
     scalar Ym = fu;
     mixAdd(m, Ym, scaledSpecie(sp[1]), 1 - fu);
+    m.R = m.RR / m.W;
+    return m;
+}
+
+// OpenFOAM 14 UInhomogeneousEGRMixture::mixture(fu, egr): the oxidant below
+// fu = 1e-4 and egr = 1e-4, else fu*fuel + (1 - fu - egr)*oxidant +
+// egr*products.
+VELA_HD inline ThermoProperties uInhomogeneousEGRMix14(const ThermoProperties* sp, scalar fu, scalar egr) {
+    if (fu < scalar(0.0001) && egr < scalar(0.0001)) return sp[1];
+    const scalar ox = 1 - fu - egr;
+    ThermoProperties m = scaledSpecie(sp[0]);
+    scalar Ym = fu;
+    mixAdd(m, Ym, scaledSpecie(sp[1]), ox);
+    mixAdd(m, Ym, scaledSpecie(sp[2]), egr);
     m.R = m.RR / m.W;
     return m;
 }
@@ -935,6 +952,7 @@ public:
             // OpenFOAM 14 BInhomogeneousMixture::mixture(ft) is v1912's
             // inhomogeneous mixture of fully burnt gas (b = 0).
             if (premixed == uInhomogeneous14) return uInhomogeneousMix14(species, Y[0][i]);
+            if (premixed == uInhomogeneousEGR14) return uInhomogeneousEGRMix14(species, Y[0][i], Y[1][i]);
             if (premixed == bInhomogeneous14) return inhomogeneousMix(species, stoic, Y[0][i], scalar(0));
             return n ? mixSpecies(species, n, Y, i) : pure;
         }

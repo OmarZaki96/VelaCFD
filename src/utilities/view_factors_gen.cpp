@@ -702,9 +702,11 @@ int runViewFactorsGen(const std::vector<std::string>& argv) {
         // OpenFOAM v2412 and later (CGAL build): every face is its own coarse
         // face without a finalAgglom, rays are blocked by any wall triangle,
         // and close pairs use the two-line-integral (2LI) view factors.
-        const bool v24 = io::v2412Dialect();
+        // (This form from ESI v2212; v2206 raised the old form's list limit.)
+        const bool v24 = io::esiSince(2212);
         if (parallel && dumpRays) io::refuse(kTool, "-parallel with dumpRays");
-        const label maxDynListLength = dict.getOrDefault<label>("maxDynListLength", v24 ? 1000000000 : 100000);
+        const label maxDynListLength =
+            dict.getOrDefault<label>("maxDynListLength", v24 ? 1000000000 : io::esiSince(2206) ? 1000000 : 100000);
         const double intTol = dict.getOrDefault<double>("intTol", 1e-2);
         const double distTol = dict.getOrDefault<double>("distTol", 8);
         const double alpha2LI = dict.getOrDefault<double>("alpha", 0.21);

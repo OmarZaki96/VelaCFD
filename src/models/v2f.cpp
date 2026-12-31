@@ -7,6 +7,7 @@
 // epsilonWallFunction, v2WallFunction and fWallFunction wall conditions.
 // All field work runs in device kernels.
 #include <cmath>
+#include <limits>
 #include <type_traits>
 
 #include "ras_util.hpp"
@@ -71,6 +72,9 @@ V2f::V2f(const ModelContext& mc, const io::Dictionary& coeffs)
             throw std::runtime_error("v2f: wall function on patch " + patches[i].name + ", which is not of type wall");
         }
     }
+    // OpenFOAM 13/14: v2Min is small, which there is the machine epsilon
+    // (ESI SMALL is 1e-15).
+    if (foundation_ && sizeof(scalar) == 8) v2Min_ = std::numeric_limits<scalar>::epsilon();
     bound(v2_, v2Min_);
     bound(f_, 0);
 }
@@ -233,6 +237,7 @@ void V2f::correct(bool finalIter) {
             });
     }
     epsilonWallFunction(G);
+    detail::evaluateCoupledAfterWallUpdate(epsilon_);
 
     const scalar* dU = divU.internal().data();
     const scalar* ki = k_.internal().data();

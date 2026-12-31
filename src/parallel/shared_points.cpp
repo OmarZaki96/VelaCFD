@@ -16,13 +16,73 @@ using sz = std::size_t;
 constexpr int kTag = 7411;
 }  // namespace
 
-SharedPoints::SharedPoints(const PolyMesh& mesh, const std::vector<ProcessorPatch>& patches) {
+SharedPoints::SharedPoints(const PolyMesh& mesh, const std::vector<ProcessorPatch>& patches)
+    : SharedPoints(mesh, patches, false) {}
+
+namespace {
+std::vector<ProcessorPatch> withoutCyclics(const std::vector<ProcessorPatch>& patches) {
+    std::vector<ProcessorPatch> out;
+    for (const ProcessorPatch& pp : patches)
+        if (pp.tag == 0) out.push_back(pp);
+    return out;
+}
+}  // namespace
+
+SharedPoints::SharedPoints(const PolyMesh& mesh, const std::vector<ProcessorPatch>& patches, Cyclics cyclics)
+    : SharedPoints(mesh, cyclics == Cyclics::skip ? withoutCyclics(patches) : patches, cyclics == Cyclics::join) {}
+
+SharedPoints::SharedPoints(const PolyMesh& mesh, const std::vector<ProcessorPatch>& patches,
+                           bool translationalCyclics) {
     const label np = mesh.nPoints();
     isShared_.assign(static_cast<sz>(np), 0);
+    // Without translational cyclics, processorCyclic patches of baffles whose
+    // halves coincide (createBaffles) share their points like processor
+    // patches: the neighbour's face is the other half's, listed in the same
+    // reversed order. Checked here from the point positions; other cyclics
+    // (moved or turned halves) are refused.
+    if (!translationalCyclics) {
+        std::vector<std::vector<Vec3>> out(patches.size()), in(patches.size());
+        for (sz i = 0; i < patches.size(); ++i) {
+            const ProcessorPatch& pp = patches[i];
+            if (pp.tag == 0) continue;
+            for (label f = pp.start; f < pp.start + pp.size; ++f)
+                for (label k = mesh.faceOffsets[static_cast<sz>(f)]; k < mesh.faceOffsets[static_cast<sz>(f) + 1]; ++k)
+                    out[i].push_back(mesh.points[static_cast<sz>(mesh.faceVertices[static_cast<sz>(k)])]);
+            in[i].resize(out[i].size());
+        }
+        Exchange ex;
+        for (sz i = 0; i < patches.size(); ++i)
+            if (patches[i].tag != 0)
+                ex.receive(patches[i].neighbProcNo, kTag + 2 * patches[i].tag + 1, in[i].data(),
+                           in[i].size() * sizeof(Vec3));
+        for (sz i = 0; i < patches.size(); ++i)
+            if (patches[i].tag != 0)
+                ex.send(patches[i].neighbProcNo, kTag + 2 * patches[i].tag + 1, out[i].data(),
+                        out[i].size() * sizeof(Vec3));
+        ex.waitAll();
+        for (sz i = 0; i < patches.size(); ++i) {
+            const ProcessorPatch& pp = patches[i];
+            if (pp.tag == 0) continue;
+            bool same = true;
+            sz at = 0;
+            for (label f = pp.start; f < pp.start + pp.size && same; ++f) {
+                const label k0 = mesh.faceOffsets[static_cast<sz>(f)];
+                const label n = mesh.faceOffsets[static_cast<sz>(f) + 1] - k0;
+                scalar len = 0;
+                for (label j = 0; j < n; ++j) len = std::max(len, mag(out[i][at + static_cast<sz>(j)] - out[i][at]));
+                for (label j = 0; j < n && same; ++j) {
+                    const label mine = j == 0 ? 0 : n - j;
+                    same = mag(in[i][at + static_cast<sz>(j)] - out[i][at + static_cast<sz>(mine)]) <= 1e-6 * len;
+                }
+                at += static_cast<sz>(n);
+            }
+            if (!same)
+                io::refuse("processorCyclic", "patch " + mesh.patches[static_cast<sz>(pp.patchi)].name +
+                                                  ": point data across processorCyclic patches whose halves do not "
+                                                  "coincide is not supported yet");
+        }
+    }
     for (const ProcessorPatch& pp : patches) {
-        if (pp.tag != 0)
-            io::refuse("processorCyclic", "patch " + mesh.patches[static_cast<sz>(pp.patchi)].name +
-                                              ": point data across processorCyclic patches is not supported yet");
         for (label f = pp.start; f < pp.start + pp.size; ++f)
             for (label k = mesh.faceOffsets[static_cast<sz>(f)]; k < mesh.faceOffsets[static_cast<sz>(f) + 1]; ++k)
                 isShared_[static_cast<sz>(mesh.faceVertices[static_cast<sz>(k)])] = 1;
@@ -46,9 +106,11 @@ SharedPoints::SharedPoints(const PolyMesh& mesh, const std::vector<ProcessorPatc
         {
             Exchange ex;
             for (sz i = 0; i < patches.size(); ++i)
-                ex.receive(patches[i].neighbProcNo, kTag, in[i].data(), in[i].size() * sizeof(long long));
+                ex.receive(patches[i].neighbProcNo, kTag + 2 * patches[i].tag, in[i].data(),
+                           in[i].size() * sizeof(long long));
             for (sz i = 0; i < patches.size(); ++i)
-                ex.send(patches[i].neighbProcNo, kTag, out[i].data(), out[i].size() * sizeof(long long));
+                ex.send(patches[i].neighbProcNo, kTag + 2 * patches[i].tag, out[i].data(),
+                        out[i].size() * sizeof(long long));
             ex.waitAll();
         }
         bool changed = false;
@@ -84,11 +146,13 @@ bool SharedPoints::shared(label point) const {
     return point >= 0 && static_cast<sz>(point) < isShared_.size() && isShared_[static_cast<sz>(point)];
 }
 
-void SharedPoints::sum(std::vector<double>& values, int nComp) const { combine(values, nComp, false); }
+void SharedPoints::sum(std::vector<double>& values, int nComp) const { combine(values, nComp, 0); }
 
-void SharedPoints::maxMagSqr(std::vector<double>& values, int nComp) const { combine(values, nComp, true); }
+void SharedPoints::maxMagSqr(std::vector<double>& values, int nComp) const { combine(values, nComp, 1); }
 
-void SharedPoints::combine(std::vector<double>& values, int nComp, bool largest) const {
+void SharedPoints::first(std::vector<double>& values, int nComp) const { combine(values, nComp, 2); }
+
+void SharedPoints::combine(std::vector<double>& values, int nComp, int mode) const {
     if (!active()) return;
     const sz nc = static_cast<sz>(nComp);
     std::vector<long long> ids(gid_);
@@ -106,7 +170,12 @@ void SharedPoints::combine(std::vector<double>& values, int nComp, bool largest)
     for (sz k = 0; k < points_.size(); ++k) {
         const auto lo = std::lower_bound(sortedIds.begin(), sortedIds.end(), gid_[k]) - sortedIds.begin();
         const auto hi = std::upper_bound(sortedIds.begin(), sortedIds.end(), gid_[k]) - sortedIds.begin();
-        if (largest) {
+        if (mode == 2) {
+            const sz src = order[static_cast<sz>(lo)];
+            for (sz c = 0; c < nc; ++c) values[static_cast<sz>(points_[k]) * nc + c] = allVals[src * nc + c];
+            continue;
+        }
+        if (mode == 1) {
             // The copy of largest magnitude, the first in rank order on ties
             // (OpenFOAM's maxMagSqrEqOp keeps the value it has unless the
             // other is strictly larger).

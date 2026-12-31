@@ -81,7 +81,7 @@ void RealizableKE::correctNut(const fv::volTensorField& gradU) {
                                              : scalar(0);
         });
     const fv::Overset* ov = nut_.context().overset();
-    if (io::v2412Dialect() && ov && !ov->solving()) oversetNut(*ov, gi);
+    if (io::esiSince(2212) && ov && !ov->solving()) oversetNut(*ov, gi);
     nutWallFunctions(k_);
     fixNutPatchValues();
     nut_.correctBoundaryConditions();
@@ -112,71 +112,71 @@ void RealizableKE::oversetNut(const fv::Overset& ov, const Tensor* gi) {
     scalar* rp = r.data();
     // S2 = 2*magSqr(devSymm(gradU)); magS = sqrt(S2)
     parallel_for(nc, VELA_LAMBDA(label c) { tp[c] = detail::dev(detail::symm(gi[c])); });
-    ov.interpolate(tp);
+    ov.interpolateResult(tp);
     parallel_for(nc, VELA_LAMBDA(label c) { s2[c] = magSqr(tp[c]); });
-    ov.interpolate(s2);
+    ov.interpolateResult(s2);
     parallel_for(nc, VELA_LAMBDA(label c) { s2[c] = 2 * s2[c]; });
-    ov.interpolate(s2);
+    ov.interpolateResult(s2);
     parallel_for(nc, VELA_LAMBDA(label c) { ms[c] = std::sqrt(s2[c]); });
-    ov.interpolate(ms);
+    ov.interpolateResult(ms);
     // W = 2 sqrt(2) ((S&S)&&S)/(magS*S2 + small)
     parallel_for(nc, VELA_LAMBDA(label c) { sp[c] = detail::dev(detail::symm(gi[c])); });
-    ov.interpolate(sp);
+    ov.interpolateResult(sp);
     parallel_for(nc, VELA_LAMBDA(label c) { tp[c] = detail::dot(sp[c], sp[c]); });
-    ov.interpolate(tp);
+    ov.interpolateResult(tp);
     parallel_for(nc, VELA_LAMBDA(label c) { xp[c] = detail::ddot(tp[c], sp[c]); });
-    ov.interpolate(xp);
+    ov.interpolateResult(xp);
     parallel_for(nc, VELA_LAMBDA(label c) { xp[c] = (2 * std::sqrt(scalar(2))) * xp[c]; });
-    ov.interpolate(xp);
+    ov.interpolateResult(xp);
     parallel_for(nc, VELA_LAMBDA(label c) { yp[c] = ms[c] * s2[c]; });
-    ov.interpolate(yp);
+    ov.interpolateResult(yp);
     parallel_for(nc, VELA_LAMBDA(label c) { yp[c] = yp[c] + detail::kSmall; });
-    ov.interpolate(yp);
+    ov.interpolateResult(yp);
     parallel_for(nc, VELA_LAMBDA(label c) { wp[c] = xp[c] / yp[c]; });
-    ov.interpolate(wp);
+    ov.interpolateResult(wp);
     // phis = (1/3) acos(clamp(sqrt(6) W, -1, 1)); As = sqrt(6) cos(phis)
     parallel_for(nc, VELA_LAMBDA(label c) { xp[c] = std::sqrt(scalar(6)) * wp[c]; });
-    ov.interpolate(xp);
+    ov.interpolateResult(xp);
     parallel_for(nc, VELA_LAMBDA(label c) { xp[c] = minS(maxS(xp[c], scalar(-1)), scalar(1)); });
-    ov.interpolate(xp);
+    ov.interpolateResult(xp);
     parallel_for(nc, VELA_LAMBDA(label c) { xp[c] = std::acos(xp[c]); });
-    ov.interpolate(xp);
+    ov.interpolateResult(xp);
     parallel_for(nc, VELA_LAMBDA(label c) { xp[c] = (scalar(1) / scalar(3)) * xp[c]; });
-    ov.interpolate(xp);
+    ov.interpolateResult(xp);
     parallel_for(nc, VELA_LAMBDA(label c) { ap[c] = std::cos(xp[c]); });
-    ov.interpolate(ap);
+    ov.interpolateResult(ap);
     parallel_for(nc, VELA_LAMBDA(label c) { ap[c] = std::sqrt(scalar(6)) * ap[c]; });
-    ov.interpolate(ap);
+    ov.interpolateResult(ap);
     // Us = sqrt(S2/2 + magSqr(skew(gradU)))
     parallel_for(nc, VELA_LAMBDA(label c) { xp[c] = s2[c] / scalar(2); });
-    ov.interpolate(xp);
+    ov.interpolateResult(xp);
     parallel_for(nc, VELA_LAMBDA(label c) { tp[c] = detail::skew(gi[c]); });
-    ov.interpolate(tp);
+    ov.interpolateResult(tp);
     parallel_for(nc, VELA_LAMBDA(label c) { yp[c] = magSqr(tp[c]); });
-    ov.interpolate(yp);
+    ov.interpolateResult(yp);
     parallel_for(nc, VELA_LAMBDA(label c) { up[c] = xp[c] + yp[c]; });
-    ov.interpolate(up);
+    ov.interpolateResult(up);
     parallel_for(nc, VELA_LAMBDA(label c) { up[c] = std::sqrt(up[c]); });
-    ov.interpolate(up);
+    ov.interpolateResult(up);
     // rCmu = 1/(A0 + As*Us*k/epsilon)
     parallel_for(nc, VELA_LAMBDA(label c) { rp[c] = ap[c] * up[c]; });
-    ov.interpolate(rp);
+    ov.interpolateResult(rp);
     parallel_for(nc, VELA_LAMBDA(label c) { rp[c] = rp[c] * ki[c]; });
-    ov.interpolate(rp);
+    ov.interpolateResult(rp);
     parallel_for(nc, VELA_LAMBDA(label c) { rp[c] = rp[c] / ei[c]; });
-    ov.interpolate(rp);
+    ov.interpolateResult(rp);
     parallel_for(nc, VELA_LAMBDA(label c) { rp[c] = A0 + rp[c]; });
-    ov.interpolate(rp);
+    ov.interpolateResult(rp);
     parallel_for(nc, VELA_LAMBDA(label c) { rp[c] = scalar(1) / rp[c]; });
-    ov.interpolate(rp);
+    ov.interpolateResult(rp);
     // nut = rCmu*sqr(k)/epsilon
     scalar* ni = nut_.internal().data();
     parallel_for(nc, VELA_LAMBDA(label c) { xp[c] = ki[c] * ki[c]; });
-    ov.interpolate(xp);
+    ov.interpolateResult(xp);
     parallel_for(nc, VELA_LAMBDA(label c) { xp[c] = rp[c] * xp[c]; });
-    ov.interpolate(xp);
+    ov.interpolateResult(xp);
     parallel_for(nc, VELA_LAMBDA(label c) { ni[c] = xp[c] / ei[c]; });
-    ov.interpolate(ni);
+    ov.interpolateResult(ni);
 }
 
 void RealizableKE::correct(bool finalIter) {
@@ -205,6 +205,7 @@ void RealizableKE::correct(bool finalIter) {
             });
     }
     epsilonWallFunction(G);
+    detail::evaluateCoupledAfterWallUpdate(epsilon_);
 
     const scalar* dU = divU.internal().data();
     const scalar* ki = k_.internal().data();

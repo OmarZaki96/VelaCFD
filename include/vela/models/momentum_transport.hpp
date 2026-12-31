@@ -71,6 +71,10 @@ public:
     // the relative flux phi absolute (OpenFOAM fvc::absolute); null for a
     // static mesh.
     virtual const scalar* meshPhi() const { return nullptr; }
+    // Moving meshes: the mesh flux that makes volumetricFlux() absolute for
+    // div(U) (OpenFOAM 13 phase models: fvc::div(fvc::absolute(phi, U)));
+    // null where volumetricFlux() is taken as it is.
+    virtual const scalar* volumetricMeshPhi() const { return nullptr; }
 };
 
 struct ModelContext {

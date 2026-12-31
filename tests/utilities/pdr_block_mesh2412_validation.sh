@@ -15,6 +15,9 @@
 # the FoamFile line) must be identical.
 # Must-fail control: "plain" with its last x point moved must FAIL.
 # MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
+# PDR_ESI=2212 or 2406 runs the cases with that release's banner (v2412's
+# rules from v2012) against tests/utilities/data/PDRblockMeshEsi/<release>
+# (MAKE_REFERENCE=1 with that release sourced).
 #
 # Usage: tests/utilities/pdr_block_mesh2412_validation.sh <build-dir> [work-dir]
 
@@ -27,6 +30,12 @@ WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/PDRblockMesh2412"
+ESI=${PDR_ESI:-}
+case $ESI in
+    "") ;;
+    2212 | 2406) REF="$HERE/data/PDRblockMeshEsi/$ESI" ;;
+    *) echo "PDR_ESI must be 2212 or 2406"; exit 1 ;;
+esac
 CASES="plain outer sphere box"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
@@ -37,6 +46,7 @@ BANNER='/*--------------------------------*- C++ -*-----------------------------
 |   \\  /    A nd           | Website:  www.openfoam.com                      |
 |    \\/     M anipulation  |                                                 |
 \*---------------------------------------------------------------------------*/'
+[ -n "$ESI" ] && BANNER=${BANNER/v2412/v$ESI}
 
 make_case() {  # dir, kind (plain | outer), last x point
     local d=$1
@@ -82,7 +92,7 @@ make_case "$WORK/control/plain" plain 6.75
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v PDRblockMesh > /dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
-    rm -rf "$REF"
+    rm -rf "${REF:?}"
     for c in $CASES; do
         run PDRblockMesh "$WORK/cases/$c" || { echo "OpenFOAM failed for $c"; tail -5 "$WORK/cases/$c/log.PDRblockMesh"; exit 1; }
         mkdir -p "$REF/$c"
@@ -118,4 +128,4 @@ if run "$BUILD/vela PDRblockMesh" "$WORK/control/plain" && compare plain "$WORK/
 else
     echo "control (moved x point) FAILED as expected"
 fi
-[ $fail = 0 ] && echo "PDRblockMesh2412 validation PASSED" || { echo "PDRblockMesh2412 validation FAILED"; exit 1; }
+[ $fail = 0 ] && echo "PDRblockMesh${ESI:-2412} validation PASSED" || { echo "PDRblockMesh${ESI:-2412} validation FAILED"; exit 1; }

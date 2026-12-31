@@ -85,6 +85,45 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
+  mingw-compile:
+    # Windows cross-build of the CLI (compile and link only), so code that
+    # needs POSIX calls is caught on the PR, not at release time (v0.10.0 had
+    # no Windows zip). Skips PRs that touch no C++ or CMake files. Not a
+    # required check.
+    name: Windows cross-build (MinGW-w64, compile only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Look for C++ or CMake changes
+        id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "${{ github.event_name }}" != pull_request ]; then echo "build=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if git diff --name-only "$BASE" HEAD | grep -qE '\.(cpp|hpp|h|cu|cuh|cmake)$|(^|/)CMakeLists\.txt$'; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"; echo "No C++ or CMake changes: nothing to build."
+          fi
+      - name: Install MinGW-w64
+        if: steps.changes.outputs.build == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-posix libz-mingw-w64-dev
+      - name: Build vela.exe
+        if: steps.changes.outputs.build == 'true'
+        run: |
+          cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=packaging/windows/mingw-w64.cmake \
+                -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=OFF -DVELA_ENABLE_MPI=OFF \
+                -DVELA_BUILD_TESTS=OFF -DVELA_INSTALL_SOLVER_EXECUTABLES=OFF
+          cmake --build build-win -j"$(nproc)" --target vela_cli
+          if x86_64-w64-mingw32-objdump -p build-win/vela.exe | grep "DLL Name" | grep -viE "kernel32|msvcrt"; then
+            echo "::error::vela.exe needs DLLs that the Windows zip does not ship"; exit 1
+          fi
+
   cuda-compile:
     # GitHub-hosted runners have no GPU: this job checks that the CUDA
     # backend compiles and links. GPU execution tests run on rented GPUs.

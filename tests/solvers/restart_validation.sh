@@ -23,7 +23,8 @@
 #
 # Cases: a laminar channel, the same channel with kEpsilon (pimpleFoam) and
 # with a scalarTransport function object (s_0, PAT0),
-# rhoPimpleFoam sineWaveDamping, buoyantPimpleFoam and
+# rhoPimpleFoam sineWaveDamping (also on two processors with a massFlowRate
+# inlet), buoyantPimpleFoam and
 # buoyantBoussinesqPimpleFoam hotRoom (backward everywhere). The *CN cases
 # (KIND=cn) use CrankNicolson (0.9, floatingObject 0.5) everywhere: there the
 # scheme's state is in the ddt0(...)/ddtCorrDdt0(...) fields, which step 4
@@ -361,6 +362,16 @@ sine_wave() { # dir
 if case_on sineWaveDamping; then
     sine_wave "$WORK/sineWaveDamping"
     AGAIN=0.00054 restart_case sineWaveDamping "$WORK/sineWaveDamping" rhoPimpleFoam 0.0005 0.00052 1e-9 U p T rho
+fi
+# The same on two processors with a massFlowRate flowRateInletVelocity
+# inlet, which only the first processor holds: building the read U_0 after
+# rho exists made the inlet's processor wait in the density sum for the
+# other one (a hang).
+if case_on sineWaveDampingFlowRateParallel && command -v mpirun > /dev/null; then
+    c="$WORK/sineWaveDampingFlowRateParallel"
+    sine_wave "$c"
+    fd -entry boundaryField/inlet -set "{ type flowRateInletVelocity; massFlowRate constant 1e-4; value uniform (0 0 0); }" "$c/0/U"
+    PAR=1 restart_case sineWaveDampingFlowRateParallel "$c" rhoPimpleFoam 0.0005 0.00052 1e-9 U p T rho
 fi
 if case_on sineWaveDampingCN; then
     sine_wave "$WORK/sineWaveDampingCN"

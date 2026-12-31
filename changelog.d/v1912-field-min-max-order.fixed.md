@@ -1,0 +1,1 @@
+- v1912 cases: `fieldMinMax` now writes its rows in OpenFOAM v1912's order, which comes from a hash table (for example `mag(U)`, `k`, `p`, `T` for `fields (p U T k)`). Vela always sorted them, as v2412 does, so rows came in a different order whenever the two orders differ. v2412 cases are unchanged.

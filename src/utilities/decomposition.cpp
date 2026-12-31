@@ -24,6 +24,7 @@
 #include "decomposition.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <array>
 #include <cctype>
 #include <cmath>
@@ -70,10 +71,12 @@ const io::Dictionary* methodCoeffs(const io::Dictionary& dict, const std::string
     if (io::foundationDialect())
         if (const io::Dictionary* d = dict.findDict(method)) return d;
     if (const io::Dictionary* d = dict.findDict(method + "Coeffs")) return d;
+    // (OpenFOAM 13/14 read <method>Coeffs or nothing: a plain `coeffs` is
+    // ignored there.)
+    if (io::foundationDialect() && !std::getenv("VELA_DECOMPOSE_FOUNDATION_COEFFS")) return nullptr;
     if (const io::Dictionary* d = dict.findDict("coeffs")) return d;
     // OpenFOAM v1912/v2412 decompositionMethod::findCoeffsDict: without
     // either, the coefficients are read from decomposeParDict itself.
-    // (OpenFOAM 13 reads <method>Coeffs or nothing.)
     return io::foundationDialect() ? nullptr : &dict;
 }
 
@@ -811,7 +814,7 @@ std::vector<label> geometricCells(const io::Dictionary& dict, const std::string&
     const label nCells = static_cast<label>(centres.size());
     std::vector<label> proc(static_cast<std::size_t>(nCells), 0);
     const io::Dictionary* c = methodCoeffs(dict, methodName);
-    if (!c) throw std::runtime_error(dict.path() + ": " + methodName + " needs coeffs { n (nx ny nz); }");
+    if (!c) throw std::runtime_error(dict.path() + ": " + methodName + " needs " + methodName + "Coeffs { n (nx ny nz); }");
     const auto n = readN(*c, nProcs, methodName);
     if (dirs) checkDirections(n, *dirs);
     const double delta = c->getOrDefault<double>("delta", 0.001);
@@ -1032,7 +1035,7 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
         std::vector<label> regionProc;
         if (methodName == "simple" || methodName == "hierarchical") {
             const io::Dictionary* c = methodCoeffs(dict, methodName);
-            if (!c) throw std::runtime_error(dict.path() + ": " + methodName + " needs coeffs { n (nx ny nz); }");
+            if (!c) throw std::runtime_error(dict.path() + ": " + methodName + " needs " + methodName + "Coeffs { n (nx ny nz); }");
             const auto n = readN(*c, nProcs, methodName);
             const auto pts = rotated(centres, c->getOrDefault<double>("delta", 0.001));
             if (methodName == "simple") {
@@ -1609,7 +1612,7 @@ namespace snappy_par {
 GeomSetup geomSetup(const io::Dictionary& dict, const std::string& method, const std::vector<Vec3>& centres,
                     int nProcs) {
     const io::Dictionary* c = methodCoeffs(dict, method);
-    if (!c) throw std::runtime_error(dict.path() + ": " + method + " needs coeffs { n (nx ny nz); }");
+    if (!c) throw std::runtime_error(dict.path() + ": " + method + " needs " + method + "Coeffs { n (nx ny nz); }");
     GeomSetup g;
     g.n = readN(*c, nProcs, method);
     g.order = c->getOrDefault<std::string>("order", "xyz");

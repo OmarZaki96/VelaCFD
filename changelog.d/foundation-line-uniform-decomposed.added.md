@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 `lineUniform` sets now run on several processors, where Vela used to refuse them. They follow the ordered `points` sets, which already ran decomposed.
