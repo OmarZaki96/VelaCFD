@@ -7490,9 +7490,10 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 }
                 for (std::size_t q = 0; q < nPatches; ++q) {
                     // uniformFixedValue's constant uniformValue (a PatchFunction1
-                    // ConstantField) read on a patch without faces is Zero (v1912;
-                    // v2412 keeps it).
-                    if (!esi24r && firstSize[q] == 0 && pds[q].type == "uniformFixedValue")
+                    // ConstantField) read on a patch without faces is Zero (v1912
+                    // to v2106; read whatever the size from v2112).
+                    if ((io::foundationDialect() || hooks || !io::esiSince(2112)) && firstSize[q] == 0 &&
+                        pds[q].type == "uniformFixedValue")
                         if (const io::Entry* e = pds[q].dict.findEntry("uniformValue", false, false);
                             e && e->isStream() && !e->stream().empty() && e->stream()[0].isWord("constant")) {
                             io::TokenList z = e->stream();

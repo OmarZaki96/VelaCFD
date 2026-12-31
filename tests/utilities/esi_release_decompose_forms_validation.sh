@@ -15,6 +15,8 @@
 #   - point uniformFixedValue is built (value = f(t), empty list on a patch
 #     without points) from v2206, when it moved to meshTools; generic before.
 #     A value it read is mapped, not evaluated again (every ESI release).
+#   - reconstructPar: uniformFixedValue's constant uniformValue on a patch
+#     without faces on processor0 is read as Zero before v2112 (h1).
 # Case: pitzDaily (simple decomposition in two) with fields using these
 # conditions. The processor field files are compared token by token
 # (comments left out) with stored OpenFOAM v2106, v2212, v2306 and v2412 output
@@ -91,6 +93,10 @@ field('m1', 'volScalarField', z, 'uniform 0', 'type fixedValue; value uniform 1;
       'field m1; setAverage 0; average 0; interpolationScheme cell; value uniform 0;', 'type zeroGradient;')
 # A point uniformFixedValue on a patch with no points on processor1: a
 # library type from v2206 (meshTools), generic before.
+# uniformFixedValue with a constant uniformValue on a patch without faces on
+# processor0, reconstructed: read as Zero before v2112, as given from v2112.
+field('h1', 'volScalarField', z, 'uniform 0', 'type fixedValue; value uniform 1;',
+      'type uniformFixedValue; uniformValue constant 4; value uniform 4;', 'type zeroGradient;')
 field('pf1', 'pointScalarField', z, 'uniform 0', 'type uniformFixedValue; uniformValue constant 2; value uniform 0;',
       'type zeroGradient;', 'type zeroGradient;')
 PY
@@ -105,7 +111,11 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
     mkdir -p "$DATA"
     (cd "$c" && tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-01-01' -cf - processor0/0 processor1/0) |
         gzip -9 -n > "$DATA/$MAKE_REFERENCE.tar.gz"
-    echo "stored $DATA/$MAKE_REFERENCE.tar.gz"
+    rm -rf "$c/0"
+    (cd "$c" && reconstructPar -withZero -fields '(h1)' > log.reconstructPar 2>&1) ||
+        { tail -n 20 "$c/log.reconstructPar"; echo "OpenFOAM reconstructPar failed"; exit 1; }
+    gzip -9 -n -c "$c/0/h1" > "$DATA/$MAKE_REFERENCE.reconstructed.h1.gz"
+    echo "stored $DATA/$MAKE_REFERENCE.tar.gz and $DATA/$MAKE_REFERENCE.reconstructed.h1.gz"
     exit 0
 fi
 
@@ -144,6 +154,26 @@ for x in "2106 2106 pass" "2212 2212 pass" "2306 2306 pass" "2412 2412 pass" "21
         if [ "$3" = pass ]; then echo "PASS v$1 case = OpenFOAM v$2"; else echo "FAIL must-fail control: v$1 case matched OpenFOAM v$2"; fail=1; fi
     else
         if [ "$3" = pass ]; then echo "FAIL v$1 case against OpenFOAM v$2"; fail=1; else echo "PASS must-fail control: v$1 case differs from OpenFOAM v$2"; fi
+    fi
+done
+# reconstructPar of the decomposed case (serial 0 removed) against OpenFOAM's.
+for x in "2106 2106 pass" "2212 2212 pass" "2106 2212 fail"; do
+    set -- $x
+    c="$WORK/r$1"
+    rm -rf "$c"; cp -r "$WORK/v$1" "$c"; rm -rf "$c/0"
+    (cd "$c" && "$BUILD/vela" reconstructPar -withZero -fields '(h1)' > log.reconstructPar 2>&1) ||
+        { tail -n 20 "$c/log.reconstructPar"; echo "FAIL Vela reconstructPar v$1"; exit 1; }
+    if python3 - "$c/0/h1" "$DATA/$2.reconstructed.h1.gz" <<'PY'
+import gzip, re, sys
+def toks(s):
+    s = re.sub(r'/\*.*?\*/', '', s, flags=re.S)
+    return re.sub(r'//[^\n]*', '', s).split()
+sys.exit(0 if toks(open(sys.argv[1]).read()) == toks(gzip.open(sys.argv[2]).read().decode()) else 1)
+PY
+    then
+        [ "$3" = pass ] && echo "PASS reconstructPar v$1 = OpenFOAM v$2" || { echo "FAIL must-fail control: reconstructPar v$1 matched OpenFOAM v$2"; fail=1; }
+    else
+        [ "$3" = pass ] && { echo "FAIL reconstructPar v$1 against OpenFOAM v$2"; fail=1; } || echo "PASS must-fail control: reconstructPar v$1 differs from OpenFOAM v$2"
     fi
 done
 [ $fail = 0 ] && echo "== ESI release decomposePar forms validation: PASS" || { echo "== ESI release decomposePar forms validation: FAIL"; exit 1; }
