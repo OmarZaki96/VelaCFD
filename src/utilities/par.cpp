@@ -5198,7 +5198,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                                  " with controlDict libs whose patch field types are not known");
                         // (genericPointPatchField, v2412: every entry as
                         // primitiveEntry writes it, the value where it stands.)
-                        if (esi24 && kind == FieldKind::point && how == LibraryPatchType::generic) {
+                        if (!io::foundationDialect() && !hooks && kind == FieldKind::point && how == LibraryPatchType::generic) {
                             io::PatchFieldData& gp = f.patches[q];
                             for (const io::Entry* ce : gp.dict.entries()) {
                                 if (ce->isDict() || ce->keyword() == "type") continue;
@@ -5243,9 +5243,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     if (!io::foundationDialect()) {
                         evaluateFixedFluxPressure(f, original, mesh, procs, opts, procGeometry);
                     }
-                    // genericPatchField (v2412) writes its other entries as
-                    // primitiveEntry does: every token separated by a space.
-                    if (esi24)
+                    // genericPatchField (v1912 and every ESI release) writes its
+                    // other entries as primitiveEntry does: every token
+                    // separated by a space.
+                    if (!io::foundationDialect() && !hooks)
                         for (io::PatchFieldData& pd : f.patches)
                             if (libraryPatchType(cls, pd.type, libNames) == LibraryPatchType::generic)
                                 spaceGenericEntries(pd, opts);
@@ -6273,8 +6274,9 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             of13UserTimeLog(a.caseDir, nProcs);
         }
         const io::ControlDict control = io::readControlDict(a.caseDir);
-        const std::vector<std::string> libNames =
-            esi24r ? controlDictLibNames(root, a.caseDir) : std::vector<std::string>();
+        const std::vector<std::string> libNames = !io::foundationDialect() && !hooks
+                                                      ? controlDictLibNames(root, a.caseDir)
+                                                      : std::vector<std::string>();
         if (esi24r) {
             // (The case's Time, then one per processor, each reading the
             // controlDict: Time::readDict's reports.)
@@ -7508,7 +7510,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                         setFieldEntry(pds[q].dict, le[q][e].key, lv[q][e], le[q][e].nc, le[q][e].type, opts, esi24r);
                     // (v2412 genericPatchField: entries as primitiveEntry
                     // writes them; point ones the value too, where it stands.)
-                    if (esi24r && !pds[q].type.empty() &&
+                    if (!io::foundationDialect() && !hooks && !pds[q].type.empty() &&
                         libraryPatchType(cls, pds[q].type, libNames) == LibraryPatchType::generic) {
                         if (kind == FieldKind::point) {
                             std::vector<std::string> keys;

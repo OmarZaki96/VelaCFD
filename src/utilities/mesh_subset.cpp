@@ -215,9 +215,9 @@ io::FieldData subsetField(const io::FieldData& read, const PolyMesh& mesh, const
     // With controlDict libs, their patch types are real classes, written
     // in their own form.
     std::vector<char> libForm(f.patches.size(), 0);
-    // (v2412 constructs more types itself: always.)
-    const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
-    if (!libNames.empty() || esi2412) {
+    // (ESI constructs more types itself, and a generic type writes its
+    // entries token-spaced: always, as in v1912.)
+    if (!libNames.empty() || !io::foundationDialect()) {
         for (std::size_t p = 0; p < f.patches.size(); ++p) {
             const LibraryPatchType how = libraryPatchType(f.className, f.patches[p].type, libNames);
             if (how == LibraryPatchType::unknown)
@@ -226,9 +226,9 @@ io::FieldData subsetField(const io::FieldData& read, const PolyMesh& mesh, const
             libForm[p] = how == LibraryPatchType::library;
         }
         decomposeLibraryForms(f, path, mesh, wo, libNames, tool);
-        // genericPatchField (v2412) writes its other entries with every
-        // token separated by a space.
-        if (esi2412)
+        // genericPatchField (v1912 and ESI) writes its other entries with
+        // every token separated by a space.
+        if (!io::foundationDialect())
             for (io::PatchFieldData& pd : f.patches)
                 if (libraryPatchType(f.className, pd.type, libNames) == LibraryPatchType::generic)
                     spaceGenericEntries(pd, wo);

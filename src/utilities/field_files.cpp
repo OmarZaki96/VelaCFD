@@ -1998,7 +1998,7 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         pd.trailing = std::move(rest);
         return;
     }
-    if (t == "turbulentDFSEMInlet" && !io::foundationDialect() && io::esiVersion() >= 2412) {
+    if (t == "turbulentDFSEMInlet" && !io::foundationDialect() && io::esiVersion() >= 2106) {  // (v2412 form from v2106)
         // turbulentDFSEMInletFvPatchVectorField::write: delta, the scalars
         // and nCellPerEddy/writeEddies when not the default, the U, R and L
         // PatchFunction1s, then the value.
@@ -2027,7 +2027,7 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         d = std::move(out);
         return;
     }
-    if (t == "turbulentDigitalFilterInlet" && !io::foundationDialect() && io::esiVersion() >= 2412 &&
+    if (t == "turbulentDigitalFilterInlet" && !io::foundationDialect() && io::esiVersion() >= 2206 &&  // (its first release)
         (nc == 1 || nc == 3)) {
         // turbulentDigitalFilterInletFvPatchField::write: the mean and R
         // PatchFunction1s, the AMI (AMIInterpolation::write and the

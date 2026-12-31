@@ -687,8 +687,10 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                         // a value), then the controlDict libraries' patch types
                         // in their own written form.
                         evaluateUnsetPatchValues(f, cells, nc, mesh, wo, path, kTool);
-                        // (v2412 constructs more types itself: always.)
-                        if (!libNames.empty() || esi2412) {
+                        // (ESI constructs more types itself, and a generic
+                        // type writes its entries token-spaced: always, as
+                        // in v1912.)
+                        if (!libNames.empty() || !of13) {
                             for (std::size_t p = 0; p < f.patches.size(); ++p) {
                                 const LibraryPatchType how = libraryPatchType(f.className, f.patches[p].type, libNames);
                                 if (how == LibraryPatchType::unknown)
@@ -698,9 +700,9 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                                 libForm[p] = how == LibraryPatchType::library;
                             }
                             decomposeLibraryForms(f, path, mesh, wo, libNames, kTool);
-                            // genericPatchField (v2412) writes its other
+                            // genericPatchField (v1912 and ESI) writes its other
                             // entries with every token separated by a space.
-                            if (esi2412)
+                            if (!io::foundationDialect())
                                 for (io::PatchFieldData& pd : f.patches)
                                     if (libraryPatchType(f.className, pd.type, libNames) == LibraryPatchType::generic)
                                         spaceGenericEntries(pd, wo);

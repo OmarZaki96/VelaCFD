@@ -1,0 +1,1 @@
+- Generic (unconstructed) patch fields are written with their entries token-spaced (`flowDir ( 1 0 0 );`) by `decomposePar`, `reconstructPar`, `renumberMesh` and `subsetMesh` for v1912 and every ESI release, as OpenFOAM does; this was v2412-only. `turbulentDFSEMInlet` and `turbulentDigitalFilterInlet` are written in their v2412 forms from v2106 and v2206.
