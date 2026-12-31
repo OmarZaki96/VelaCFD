@@ -7525,7 +7525,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                             spaceGenericEntries(pds[q], opts);
                         }
                     }
-                    if (esi24r)
+                    if (!io::foundationDialect() && !hooks && io::esiSince(2106))
                         rewriteTableFunction1s2412(pds[q].dict, opts, tool,
                                                    (tdir / name).string() + ": patch " + pds[q].name);
                     if (f13)
@@ -7550,8 +7550,9 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     if (kind == FieldKind::point && pds[q].dict.findEntry("value", false, false) &&
                         pds[q].dict.entries().back()->keyword() != "value")
                         pds[q].valueInPlace = true;
-                    // (genericFvPatchField::write puts the value last.)
-                    if (esi24r && kind != FieldKind::point && pds[q].hasValue && !pds[q].value.empty() &&
+                    // (genericFvPatchField::write puts the value last; from
+                    // v2012 at least.)
+                    if (!io::foundationDialect() && !hooks && io::esiSince(2012) && kind != FieldKind::point && pds[q].hasValue && !pds[q].value.empty() &&
                         pds[q].dict.findEntry("value", false, false) && !pds[q].dict.entries().empty() &&
                         pds[q].dict.entries().back()->keyword() != "value" &&
                         !(!pds[q].type.empty() &&
