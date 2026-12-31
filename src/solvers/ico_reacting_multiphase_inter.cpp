@@ -1914,8 +1914,8 @@ Array<scalar> IcoReactingMultiphaseInterSolver::heatTransferV2412(Array<scalar>&
                     // Lee: coeff = C from rho_from pos(from - alphaMin);
                     // KSp = coeff/Tact pos(T - Tact), KSu = -coeff pos(T - Tact);
                     // C < 0: -coeff/Tact pos(Tact - T), -coeff pos(Tact - T)
-                    // (+coeff/Tact before v2206 and in v2606, in v2006 +coeff too).
-                    const scalar condSp = since2206 && io::esiVersion() < 2606 ? scalar(-1) : scalar(1);
+                    // (+coeff/Tact before v2206 and since v2512, in v2006 +coeff too).
+                    const scalar condSp = since2206 && !io::esiSince(2512) ? scalar(-1) : scalar(1);
                     const scalar condSu = since2012 ? scalar(-1) : scalar(1);
                     const scalar* a = phases_[static_cast<std::size_t>(m.from)].alpha->internal().data();
                     const scalar* r = states_[static_cast<std::size_t>(m.from)].rho->internal().data();

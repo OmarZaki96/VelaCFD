@@ -1802,7 +1802,7 @@ estimate = 1
 
 [[gate]]
 name = "periodicAmi2412"
-title = "OpenFOAM v2412 cyclicPeriodicAMI (un-normalised weights, cylindrical interpolation about a rotational periodic patch) against stored v2412 results"
+title = "OpenFOAM v2412 cyclicPeriodicAMI (un-normalised weights, cylindrical interpolation about a rotational periodic patch) against stored v2412 results, and its v2006, v2112 and v2212 forms"
 shard = "heat-a"
 script = "tests/solvers/periodic_ami2412_validation.sh"
 estimate = 1
