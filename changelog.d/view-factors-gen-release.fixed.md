@@ -1,0 +1,1 @@
+- viewFactorsGen: the agglomeration-free form (every face its own coarse face, 2LI view factors) is used from ESI v2212, the release that introduced it; v2212-v2306 cases asked for a finalAgglom file. The old form's `maxDynListLength` default is 1000000 from v2206.
