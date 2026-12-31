@@ -230,6 +230,12 @@ uninterrupted one)
   ignored and the default time scheme is used. No tutorial does this.
 - OpenFOAM 13 and 14 fires with a semi-implicit single-step reaction and
   `EhrrCoeff` above 0: the incident radiation can be about 12% off.
+- OpenFOAM 13/14 cases with non-conformal couples split over processors and
+  a RAS model with wall functions (kOmegaSST, kEpsilon) differ from
+  OpenFOAM's own split run next to the couple where a processor boundary
+  cuts it (in a small rotor case, nut up to 3e-4 relative after one step).
+  Serial runs, and laminar, VoF and cavitation split runs, match. Workaround:
+  run such cases serially.
 - Stops, not wrong: Lagrangian clouds stop on meshes with plain cyclic
   patches, and `DPMFoam` refuses them.
 
