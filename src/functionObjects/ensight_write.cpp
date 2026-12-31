@@ -238,7 +238,12 @@ void EnsightWrite::writeGeometry(const fs::path& file) const {
     EnsightFile os(file, binary_);
     if (binary_) os.str("C Binary");
     os.str("Ensight Geometry File");
-    os.str("Written by VelaCFD");
+    {
+        // (OpenFOAM's ensightGeoFile: the release's API number)
+        int r = io::foundationDialect() ? 0 : io::esiVersion();
+        if (r < 1912) r = io::v2412Dialect() ? 2412 : 1912;
+        os.str("Written by OpenFOAM " + std::to_string(r));
+    }
     os.str("node id assign");
     os.str("element id assign");
     int partNo = 1;

@@ -10,6 +10,7 @@
 #    v2112 (v2006 to v2106 write only momentum.dat).
 #  - norm (Lp, and composite with a divisor that changes in time; v2206
 #    on): the field takes the name of its expression.
+#  - ensightWrite (ascii): the geometry file names the release that wrote it.
 #  - wallShearStress with writeFields no: the field is written all the
 #    same before v2306, which brought writeFields.
 #  - forces on movingWall (rho rhoInf): force.dat and moment.dat in the
@@ -81,6 +82,7 @@ functions
     f1 { type forces; libs (forces); patches (movingWall); rho rhoInf; rhoInf 1; CofR (0 0 0); }
     wss1 { type wallShearStress; libs (fieldFunctionObjects); patches (movingWall); writeFields no; }
     $norm
+    ens1 { type ensightWrite; libs (utilityFunctionObjects); fields (p); format ascii; writeControl writeTime; }
     si1 { type surfaceInterpolate; libs (fieldFunctionObjects); fields ((U Uf)); }
     log1 { type log; libs (fieldFunctionObjects); field p; checkDimensions false; scale 0.123456789; offset 2.5; }
     pow1 { type pow; libs (fieldFunctionObjects); field p; n 3; checkDimensions false; scale 1e7; offset -3e-5; }
@@ -142,6 +144,8 @@ EOF
 keep() {  # case out
     rm -rf "$2"; mkdir -p "$2"
     cp -r "$1/postProcessing" "$2/"
+    # (ensightWrite names its .case file after the case directory)
+    for f in "$2"/postProcessing/*/*.case; do if [ -f "$f" ]; then mv "$f" "$(dirname "$f")/case.case"; fi; done
     mkdir -p "$2/0.02"
     for f in "$1"/0.02/*; do if [ -f "$f" ]; then cp "$f" "$2/0.02/"; fi; done
 }
