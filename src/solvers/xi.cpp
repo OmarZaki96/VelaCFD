@@ -1150,6 +1150,10 @@ void XiSolver::addWriteData(std::vector<io::FieldData>& data) const {
 
 void XiSolver::snapshotExtraData(std::vector<io::FieldData>& data) const {
     CompressibleSolver::snapshotExtraData(data);
+    if (foundation14_) {
+        snapshotData14(data);
+        return;
+    }
     data.push_back(XiData_.name.empty() ? toFieldData(*Xi_, dimensions(0, 0, 0)) : toFieldData(*Xi_, XiData_));
     data.push_back(SuData_.name.empty() ? toFieldData(*Su_, dimensions(0, 1, -1)) : toFieldData(*Su_, SuData_));
     data.push_back(thermo_->TuWriteData());
@@ -1699,6 +1703,7 @@ fv::volScalarField XiSolver::turbulenceEpsilon13() const {
             parallel_for(
                 cells ? ctx_->nCells() : ctx_->nBoundaryFaces(), VELA_LAMBDA(label i) { o[i] = bs * k[i] * w[i]; });
         }
+        e.updateGhosts();
         return e;
     }
     const fv::volScalarField& eF = *turbulence_->findField("epsilon");
@@ -2561,7 +2566,11 @@ void XiSolver::step13() {
         if (!turbFinalOnly || final) correctTurbulence(final);
         profileMark("turbulence");
     }
+    // isothermalFluid::postSolve: rho = thermo.rho(), then rhoUf from it
+    // (fvc::correctRhoUf) on a moving mesh; the pressure corrector's rhoUf
+    // had the continuity equation's rho (on moving walls, its boundary).
     rhoFromThermo();
+    if (meshDynamic()) correctRhoUf();
     topoChanged_ = false;  // the mapped divrhoU served this step only
 }
 

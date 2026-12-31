@@ -594,7 +594,31 @@ fv::VolField<SymmTensor> ReynoldsStress::stressDiffusivity(const std::string& na
             d.zz = d.zz + nu;
             db[b] = rbd ? rbd[b] * d : d;
         });
-    D.updateGhosts();
+    // Decomposed OpenFOAM 13/14 runs: the result's processor values come
+    // from its operands' processor values, and epsilon's are still those of
+    // its last evaluation in the epsilon equation (the wall function has
+    // changed the wall cells since: LRR::correct).
+    const Array<label> slots = foundation_ ? processorGhostSlots() : Array<label>();
+    if (slots.size() == 0) {
+        D.updateGhosts();
+        return D;
+    }
+    k_.updateGhosts();
+    epsilon.updateGhosts();
+    R_.updateGhosts();
+    if (rhoF) rhoF->updateGhosts();
+    const label* sl = slots.data();
+    parallel_for(
+        slots.size(), VELA_LAMBDA(label j) {
+            const label g = sl[j];
+            SymmTensor d = (C * (ki[g] / ei[g])) * ri[g];
+            const scalar nu = vc ? vc[g] : nu0;
+            d.xx = d.xx + nu;
+            d.yy = d.yy + nu;
+            d.zz = d.zz + nu;
+            di[g] = rc ? rc[g] * d : d;
+        });
+    D.holdProcessorGhostsAsComputed();
     return D;
 }
 
@@ -735,6 +759,13 @@ void LRR::correct(bool finalIter) {
     const auto gradUf = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
     const Array<Tensor>& gradU = gradUf.internal();
     production(gradU, P, G);
+    // Decomposed OpenFOAM 13/14 runs: epsilon's processor values stay those
+    // of its last evaluation while the wall function changes the wall cells
+    // (as KEpsilon::epsilonWallFunction); the epsilon solve thaws them.
+    if (foundation_ && !epsWallPatches_.empty()) {
+        const Array<label> slots = processorGhostSlots();
+        if (slots.size() > 0 && !epsilon_.ghostsFrozen()) epsilon_.freezeGhosts(slots);
+    }
     if (foundation_)
         models::foundationEpsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
     else

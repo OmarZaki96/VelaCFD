@@ -110,7 +110,8 @@ void CompressibleSolver::setRDeltaTReacting(bool parcel, const scalar* hsTrans, 
     const scalar dampingCoeff = static_cast<scalar>(d.getOrDefault<double>("rDeltaTDampingCoeff", parcel ? 0.2 : 1.0));
     const scalar alphaTemp = static_cast<scalar>(d.getOrDefault<double>("alphaTemp", 0.05));
     const scalar alphaY = parcel ? scalar(1) : static_cast<scalar>(d.getOrDefault<double>("alphaY", 1.0));
-    const scalar vSmall = scalar(1e-300);
+    // (Logged only: OpenFOAM 13/14's vSmall is the smallest normal double.)
+    const scalar vSmall = io::foundationDialect() ? std::numeric_limits<scalar>::min() : scalar(1e-300);
     log_ << "Time scales min/max:\n";
     const Array<scalar> rDeltaT0 = rDeltaT_.clone();
     const scalar big = std::numeric_limits<scalar>::max();

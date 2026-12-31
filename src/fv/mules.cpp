@@ -627,7 +627,9 @@ void correct(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phi,
                   Su,
                   rho,
                   nullptr};
-    if (rho && (rDeltaTc || ctx.view().m.V0 != ctx.view().m.V))
+    // OpenFOAM 14's corrector with a density (foundationRho) has no old
+    // level: the mesh motion does not enter it.
+    if (rho && (rDeltaTc || (ctx.view().m.V0 != ctx.view().m.V && !(c.foundation && c.foundationRho))))
         throw std::logic_error("MULES with a density: local time stepping or a moving mesh is not supported");
     Array<scalar> lambda;
     if (c.foundation)

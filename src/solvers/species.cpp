@@ -138,8 +138,11 @@ void CompressibleSolver::setupQdot() {
     const fv::FvContext& ctx = *ctx_;
     const std::string t0 = time_->timeName();
     QdotFromFile_ = case_.hasField("Qdot", t0);
-    if (QdotFromFile_) {
-        QdotData_ = case_.readField("Qdot", t0);
+    if (QdotFromFile_) QdotData_ = case_.readField("Qdot", t0);
+    // v1912 to v2606 read Qdot (reactingFoam's field). OpenFOAM 13 and 14
+    // compute it from the reaction rates, none until the first reaction
+    // solve, so a restart's first local time step has no heat-release scale.
+    if (QdotFromFile_ && !io::foundationDialect()) {
         Qdot_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, QdotData_));
     } else {
         Qdot_ = std::make_unique<fv::volScalarField>(ctx, "Qdot", scalar(0), "calculated");

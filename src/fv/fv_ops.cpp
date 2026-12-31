@@ -537,14 +537,14 @@ VELA_HD inline scalar faceLimiterV(Interp kind, scalar k, scalar w, scalar flux,
     return tvdLimiter(kind, tvdR(gradf, gradcf), k);
 }
 
-// OpenFOAM's Limited01Limiter: upwind (limiter 0) where the upwind or
-// downwind value is outside [0, 1].
-VELA_HD inline bool outside01(scalar flux, scalar pP, scalar pN) {
-    return (flux > 0 && (pP < 0 || pN > 1)) || (flux < 0 && (pN < 0 || pP > 1));
+// OpenFOAM's Limited01Limiter (LimitedLimiter with bounds lo, hi): upwind
+// (limiter 0) where the upwind or downwind value is outside [lo, hi].
+VELA_HD inline bool outside01(scalar flux, scalar pP, scalar pN, scalar lo = 0, scalar hi = 1) {
+    return (flux > 0 && (pP < lo || pN > hi)) || (flux < 0 && (pN < lo || pP > hi));
 }
 
 void tvdWeightsScalar(const FvView v, const scalar* phi, const scalar* vi, const Vec3* g, Interp kind, scalar k,
-                      scalar* w, bool b01 = false, scalar l = 0) {
+                      scalar* w, bool b01 = false, scalar l = 0, scalar lo = 0, scalar hi = 1) {
     parallel_for(
         v.nActiveFaces, VELA_LAMBDA(label f) {
             if (f >= v.m.nInternalFaces) {
@@ -554,7 +554,7 @@ void tvdWeightsScalar(const FvView v, const scalar* phi, const scalar* vi, const
             const label o = v.m.owner[f], n = v.m.neighbour[f];
             const Vec3 d = v.m.C[n] - v.m.C[o];
             const scalar lim =
-                b01 && outside01(phi[f], vi[o], vi[n])
+                b01 && outside01(phi[f], vi[o], vi[n], lo, hi)
                     ? scalar(0)
                     : faceLimiter(kind, k, v.m.weights[f], phi[f], vi[o], vi[n], dotRounded(d, g[o]), dotRounded(d, g[n]), l);
             w[f] = lim * v.m.weights[f] + (1 - lim) * pos0(phi[f]);
@@ -1108,7 +1108,7 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
         const auto gp = fvc::gradShared(vf, gs);
         const auto& g = *gp;
         tvdWeightsScalar(v, pphi, vf.internal().data(), g.internal().data(), s.kind, s.coeff, w.data(), s.bounded01,
-                         s.coeff2);
+                         s.coeff2, s.boundLo, s.boundHi);
     } else if constexpr (std::is_same_v<T, Vec3> || std::is_same_v<T, SymmTensor>) {
         // OpenFOAM builds the bounded (...01) limited schemes for scalars
         // only: "Unknown discretisation scheme" for any other field.
@@ -3037,6 +3037,7 @@ Array<scalar> multivariateWeights(const surfaceScalarField& phi, const std::vect
         const scalar k = si.coeff;
         const scalar l2 = si.coeff2;
         const bool b01 = si.bounded01;
+        const scalar lo = si.boundLo, hi = si.boundHi;
         // linear: limiter 1 (no effect on the minimum); upwind: 0. OpenFOAM's
         // multivariateSelection takes only each scheme's limiter, and
         // linearUpwind's is upwind's (0): its gradient correction is never
@@ -3054,7 +3055,7 @@ Array<scalar> multivariateWeights(const surfaceScalarField& phi, const std::vect
                 const label o = v.m.owner[f], n = v.m.neighbour[f];
                 const Vec3 d = v.m.C[n] - v.m.C[o];
                 const scalar l =
-                    b01 && outside01(pphi[f], vi[o], vi[n])
+                    b01 && outside01(pphi[f], vi[o], vi[n], lo, hi)
                         ? scalar(0)
                         : faceLimiter(kind, k, v.m.weights[f], pphi[f], vi[o], vi[n], dotRounded(d, g[o]), dotRounded(d, g[n]), l2);
                 pl[f] = l < pl[f] ? l : pl[f];
@@ -3365,6 +3366,9 @@ VELA_FV_INSTANTIATE(scalar)
 VELA_FV_INSTANTIATE(Vec3)
 VELA_FV_INSTANTIATE(SymmTensor)
 #undef VELA_FV_INSTANTIATE
+// Linear interpolation of a full tensor field (viscousHeating's
+// dev2(T(grad(U)))).
+template SurfaceField<Tensor> fvc::interpolate<Tensor>(const VolField<Tensor>&);
 
 #define VELA_FV_SKEW(T)                                                                                    \
     template bool fvc::addSkewCorrection<T>(const VolField<T>&, T*);                                       \

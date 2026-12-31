@@ -922,13 +922,14 @@ void CompressibleSolver::makeUbThermo14() {
         const bool u = phase == "u";
         const std::string wantType = u ? "uRhoThermo" : "bRhoThermo";
         const std::string homo = u ? "uHomogeneous" : "bHomogeneous", inhomo = u ? "uInhomogeneous" : "bInhomogeneous";
-        if (type != wantType || (mix != homo && mix != inhomo))
+        const bool egr = u && mix == "uInhomogeneousEGR";
+        if (type != wantType || (mix != homo && mix != inhomo && !egr))
             io::refuse("physicalProperties", file + ": OpenFOAM 14 XiFluid: only " + wantType + " with the " + homo +
-                                                 " or " + inhomo + " mixture is supported yet (not " + type + " " +
-                                                 mix + ")");
+                                                 (u ? ", uInhomogeneous or uInhomogeneousEGR" : " or " + inhomo) +
+                                                 " mixture is supported yet (not " + type + " " + mix + ")");
         if (tt.get<std::string>("energy") != "sensibleEnthalpy")
             io::refuse("physicalProperties", file + ": OpenFOAM 14 XiFluid needs sensibleEnthalpy");
-        inhomogeneous = mix == inhomo;
+        inhomogeneous = mix == inhomo || egr;
         return d;
     };
     // The pure-mixture settings of one gas of the file.
@@ -946,13 +947,14 @@ void CompressibleSolver::makeUbThermo14() {
         const io::Dictionary d = readUb(phase, inhomogeneous);
         const bool u = phase == "u";
         if (!inhomogeneous) return pureSettings(d, u ? "reactants" : "products", file);
-        const std::vector<std::string> parts =
-            u ? std::vector<std::string>{"fuel", "oxidant"} : std::vector<std::string>{"fuel", "oxidant", "products"};
+        const bool egr = u && d.subDict("thermoType").get<std::string>("mixture") == "uInhomogeneousEGR";
+        const std::vector<std::string> parts = u && !egr ? std::vector<std::string>{"fuel", "oxidant"}
+                                                         : std::vector<std::string>{"fuel", "oxidant", "products"};
         thermo::ThermoSettings s = pureSettings(d, parts.front(), file);
         if (shell) return s;  // the ub mixture's shell thermo: one gas
         for (const std::string& n : parts) s.speciesProps.push_back(pureSettings(d, n, file).props);
-        s.premixed = u ? thermo::uInhomogeneous14 : thermo::bInhomogeneous14;
-        s.species = {u ? "fu" : "ft"};
+        s.premixed = egr ? thermo::uInhomogeneousEGR14 : u ? thermo::uInhomogeneous14 : thermo::bInhomogeneous14;
+        s.species = egr ? std::vector<std::string>{"fu", "egr"} : std::vector<std::string>{u ? "fu" : "ft"};
         s.stoicRatio = static_cast<scalar>(d.get<double>("stoichiometricAirFuelMassRatio"));
         return s;
     };
@@ -3611,7 +3613,7 @@ void CompressibleSolver::correctThermoRho(const fv::volScalarField& psip0, bool 
     const scalar big = std::numeric_limits<scalar>::max();
     if (thermo_->ubMixture()) {
         // OpenFOAM 14 ubRhoThermo: correctRho(p - p0).
-        if (twoPart || ubP0c_.size() != nc) throw std::logic_error("ubRhoThermo: correctRho without p0");
+        if (twoPart || ubP0c_.size() < nc) throw std::logic_error("ubRhoThermo: correctRho without p0");
         const scalar* p0c = ubP0c_.data();
         const scalar* p0b = ubP0b_.data();
         parallel_for(nc, VELA_LAMBDA(label c) { o1[c] = pc[c] - p0c[c]; });

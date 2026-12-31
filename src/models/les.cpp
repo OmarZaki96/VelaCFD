@@ -710,7 +710,7 @@ std::vector<scalar> VanDriestDelta::compute(const fv::volVectorField& U, const f
     constexpr scalar great = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);  // OpenFOAM GREAT
     WallDistance w = meshWaveWallDistance(polyMesh_, geom_, !f13, &fvMesh_.couplings(), false, &ystar,
                                           v2412 ? scalar(0) : (f13 ? yPlusCutOff_ : scalar(500)));
-    if (f13) foundationCorrectWallDistance(polyMesh_, geom_, 2, w, nullptr, nullptr, &ystar, yPlusCutOff_);
+    if (f13) foundationCorrectWallDistance(polyMesh_, geom_, 2, w, &fvMesh_.couplings(), nullptr, &ystar, yPlusCutOff_);
     std::vector<scalar> d(geometric_.size());
     const scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
     for (std::size_t i = 0; i < d.size(); ++i) {

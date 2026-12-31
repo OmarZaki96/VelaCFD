@@ -981,6 +981,7 @@ bool IncompressibleSolver::finishMeshToMesh(const Mapping& m, PolyMesh&& tgt, io
     st->loopStart = loopStart_;
     st->lastMark = lastMark_;
     st->mappedWalls = std::move(mappedWalls);
+    saveSolverState(st->solverState);
     carryFunctionObjects(*st, map);
     // OpenFOAM 13 clears the old time levels of the mapped fields.
     resumeOut_ = std::move(st);
