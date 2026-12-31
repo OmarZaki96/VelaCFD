@@ -3021,8 +3021,8 @@ namespace vela::functionObjects {
 
 Curle::Curle(Host& host, std::string name, const io::Dictionary& dict) : FunctionObject(host, std::move(name), dict) {
     patchIds_ = selectPatches(dict.get<std::vector<std::string>>("patches"));
-    if (io::v2412Dialect()) {
-        // OpenFOAM v2412 Curle::read.
+    if (io::v2412Dialect() || io::esiSince(2006)) {
+        // OpenFOAM v2412 Curle::read (the observer form from v2006).
         v2412_ = true;
         std::sort(patchIds_.begin(), patchIds_.end());
         patchIds_.erase(std::unique(patchIds_.begin(), patchIds_.end()), patchIds_.end());

@@ -10,6 +10,7 @@
 #    v2112 (v2006 to v2106 write only momentum.dat).
 #  - norm (Lp, and composite with a divisor that changes in time; v2206
 #    on): the field takes the name of its expression.
+#  - Curle at observer points: v2412's form (observer<i>.dat) from v2006.
 #  - ensightWrite (ascii): the geometry file names the release that wrote it.
 #  - wallShearStress with writeFields no: the field is written all the
 #    same before v2306, which brought writeFields.
@@ -83,6 +84,7 @@ functions
     wss1 { type wallShearStress; libs (fieldFunctionObjects); patches (movingWall); writeFields no; }
     $norm
     ens1 { type ensightWrite; libs (utilityFunctionObjects); fields (p); format ascii; writeControl writeTime; }
+    curle1 { type Curle; libs (fieldFunctionObjects); patches (movingWall); c0 340; input point; output point; observerPositions ((0.05 0.2 0.005) (0.2 0.05 0.005)); }
     si1 { type surfaceInterpolate; libs (fieldFunctionObjects); fields ((U Uf)); }
     log1 { type log; libs (fieldFunctionObjects); field p; checkDimensions false; scale 0.123456789; offset 2.5; }
     pow1 { type pow; libs (fieldFunctionObjects); field p; n 3; checkDimensions false; scale 1e7; offset -3e-5; }
