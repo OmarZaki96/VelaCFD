@@ -4235,3 +4235,10 @@ title = "OpenFOAM 13 refiner with backward and CrankNicolson ddt (own periodic i
 shard = "solvers-1"
 script = "tests/io/foundation_refine_backward_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "foundationParRefine"
+title = "reconstructPar of OpenFOAM 13's decomposed run with the refiner (merged refinementHistory, cellLevel/pointLevel, patch groups after readUpdate) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/foundation_par_refine_reconstruct_validation.sh"
+estimate = 1

@@ -5887,16 +5887,27 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                         if (pi.type.rfind("nonConformal", 0) == 0 && !io::foundationDialect())
                             io::refuse(tool,
                                        "reconstructing a mesh with non-conformal couples (patch " + pi.name + ")");
-                    if (io::fileExists(d + "/refinementHistory"))
-                        io::refuse(tool, "reconstructing a mesh with refinement data (refinementHistory)");
                     if (!a.noSets && fs::is_directory(d + "/sets", ec))
                         io::refuse(tool, "reconstructing a mesh with sets (use -noSets)");
                 }
                 if (a.cellProc) io::refuse(tool, "-cellProc with a reconstructed mesh");
                 std::vector<std::string> dirs;
                 for (int p = 0; p < nProcs; ++p) dirs.push_back(procMeshDir(p));
+                // OpenFOAM 13 re-reads processor meshes whose patch names and
+                // types are unchanged with polyMesh::readUpdate, which leaves
+                // its patches without groups (and so the complete mesh's).
+                bool readUpdated = true;
+                for (int p = 0; p < nProcs && readUpdated; ++p) {
+                    const auto& old = procs[static_cast<std::size_t>(p)].extras.patches;
+                    const std::vector<io::PatchInfo> now = io::readBoundary(procMeshDir(p));
+                    readUpdated = !old.empty() && old.size() == now.size();
+                    for (std::size_t k = 0; readUpdated && k < now.size(); ++k)
+                        readUpdated = old[k].name == now[k].name && old[k].type == now[k].type;
+                }
                 std::cout << "Reconstructing meshes\n\n";
                 ReconstructedMesh R = reconstructProcessorMeshes13(dirs, std::cout, "    ");
+                if (readUpdated)
+                    for (io::PatchInfo& pi : R.extras.patches) pi.groupsCleared = true;
                 std::cout << "\n";
                 // writeComplete + writeCompletePoints: the mesh (a topology
                 // change note), the decomposition and the processor addressing.
@@ -5940,6 +5951,42 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                         t += ";\n\n";
                         t += io::fileFooter();
                         io::writeFileContents((fs::path(meshDir) / "level0Edge").string(), t, false);
+                    }
+                    // refinementHistory(io, cellMaps, refs): the processor
+                    // histories one after the other (split indices offset
+                    // by the entries before), visible cells through the
+                    // cell addressing, then compacted as written.
+                    if (io::fileExists(d0 + "/refinementHistory")) {
+                        RefinementHistory all;
+                        all.visible.assign(static_cast<std::size_t>(R.mesh.nCells), -1);
+                        for (int p = 0; p < nProcs; ++p) {
+                            const std::vector<label>& addr = R.cellAddr[static_cast<std::size_t>(p)];
+                            const std::string hp = procMeshDir(p) + "/refinementHistory";
+                            if (!io::fileExists(hp))
+                                io::refuse(tool, "refinementHistory on processor 0 but not on processor " +
+                                                     std::to_string(p));
+                            const RefinementHistory h = readRefinementHistoryFile(hp);
+                            const label off = static_cast<label>(all.parent.size());
+                            for (std::size_t k = 0; k < h.parent.size(); ++k) {
+                                all.parent.push_back(h.parent[k] >= 0 ? h.parent[k] + off : h.parent[k]);
+                                std::vector<label> add = h.added[k];
+                                for (label& x : add)
+                                    if (x >= 0) x += off;
+                                all.added.push_back(std::move(add));
+                            }
+                            if (!h.visible.empty() && h.visible.size() != addr.size())
+                                io::refuse(tool, "refinementHistory of processor " + std::to_string(p) +
+                                                     " not sized to its mesh (a stale hexRef8 file)");
+                            for (std::size_t i = 0; i < h.visible.size(); ++i)
+                                all.visible[static_cast<std::size_t>(addr[i])] =
+                                    h.visible[i] >= 0 ? h.visible[i] + off : h.visible[i];
+                        }
+                        std::vector<label> identity(all.visible.size());
+                        for (std::size_t c = 0; c < identity.size(); ++c) identity[c] = static_cast<label>(c);
+                        std::string txt = io::fileHeader("refinementHistory", loc, "refinementHistory", wo);
+                        txt += refinementHistoryText(cloneRefinementHistory(all, identity, tool), wo.binary);
+                        io::writeFileContents((fs::path(meshDir) / "refinementHistory").string(),
+                                              txt + io::fileFooter(), false);
                     }
                 }
                 for (int p = 0; p < nProcs; ++p) {
@@ -6491,6 +6538,10 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             if (splitAmiActive) return procs[static_cast<std::size_t>(p)];
             const std::string inst = io::meshInstanceDir(procDir(p).string(), "", t);
             if (fs::path(inst).parent_path().filename() == "constant") return procs[static_cast<std::size_t>(p)];
+            // (OpenFOAM 13: the meshes read at the latest topology change,
+            // which have no boundaryProcAddressing.)
+            if (of13 && meshInst != "constant" && fs::path(inst).parent_path().filename() == meshInst)
+                return procs[static_cast<std::size_t>(p)];
             auto it = instances.find(inst);
             if (it == instances.end()) {
                 auto pr = std::make_unique<Proc>();

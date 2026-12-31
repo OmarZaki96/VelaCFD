@@ -830,7 +830,11 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
         }
         d.set(e->keyword(), std::move(toks));
     };
-    if (info) {
+    if (info && info->groupsCleared) {
+        // (no physicalType; polyPatch's constructor puts a constraint
+        // type in its own group)
+        if (isConstraintPatchType(type)) d.setText("inGroups", "List<word> 1(" + type + ")");
+    } else if (info) {
         if (const Entry* e = info->dict.findEntry("physicalType")) copy(e);
         const Entry* g = info->dict.findEntry("inGroups");
         // polyPatch (constraint types) and wallPolyPatch add their

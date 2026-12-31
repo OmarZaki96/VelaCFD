@@ -32,6 +32,10 @@ struct PatchInfo {
     // Made by a utility (OpenFOAM constructs it, not reads it): v2412's
     // read-time groups (mappedPatch) are not added.
     bool constructed = false;
+    // OpenFOAM 13's polyMesh::readUpdate with the same patch names and types:
+    // each patch is assigned a bare polyPatch, so it is written without
+    // inGroups and physicalType (its own entries stay).
+    bool groupsCleared = false;
 };
 
 struct Zone {
