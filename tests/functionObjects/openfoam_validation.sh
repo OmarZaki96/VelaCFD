@@ -1365,6 +1365,26 @@ done
 grep -q -- "-1e+300" "${c}_vela/postProcessing/probesIn/0/p" && { echo "  FAILED: the probe outside the mesh is written"; fail=1; }
 python3 "$HERE/compare_postprocessing.py" "${c}_vela" "$c" 1e-6 || fail=1
 
+# --- pitzDaily limitFields (k, max 0.1, every step): the clipped inlet
+# fixedValue keeps its clipped value, and the function object writes k at
+# its own write times (2, 4) as well as the solver at the case's (3).
+# (VelaCFD before 0.13 restored the inlet's 0.375 at the next step and
+# wrote k at the case's write times only.)
+c="$WORK/pitzDailyLimitFields"
+newCase "$WORK/pitzDaily" "$c"
+fd -entry endTime -set 4 "$c/system/controlDict"
+fd -entry writeInterval -set 3 "$c/system/controlDict"
+setFunctions "$c" "    limit { type limitFields; libs (\"libfieldFunctionObjects.so\"); fields (k); limit max; max 0.1; executeControl timeStep; executeInterval 1; writeControl timeStep; writeInterval 2; }"
+rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
+(cd "$c" && of simpleFoam > log.simpleFoam 2>&1) || { echo "pitzDailyLimitFields: simpleFoam failed"; exit 1; }
+"$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1 || { echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1; }
+echo "== pitzDaily limitFields k"
+for t in 2 3 4; do
+    [ -f "${c}_vela/$t/k" ] || { echo "  FAILED: VelaCFD wrote no k at $t"; fail=1; continue; }
+    python3 "$HERE/../solvers/compare_fields.py" "${c}_vela/$t" "$c/$t" 1e-6 k || fail=1
+done
+python3 "$HERE/../solvers/compare_fields.py" "${c}_vela/3" "$c/3" 1e-6 U p epsilon nut || fail=1
+
 # --- pitzDaily abort: the run ends when the file appears. The file is time
 # 3's U (written at time 3), so the request comes deterministically at the
 # end of step 3; the actions take effect from step 4.

@@ -4,6 +4,7 @@
 // limitFields, reference and momentum, as OpenFOAM v1912 (matched
 // black-box, see docs/function-objects.md).
 
+#include <typeinfo>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -124,6 +125,19 @@ void LimitFields::execute() {
                          static_cast<scalar>(max_));
             clampScalars(x.boundary().size(), x.boundary().data(), lower_, static_cast<scalar>(min_), upper_,
                          static_cast<scalar>(max_));
+            // OpenFOAM's fixedValue holds its value in the patch field
+            // itself, so the clipped value stays (every version); VelaCFD's
+            // keeps it as refValue, which the next evaluation restored.
+            const std::vector<scalar> b = x.boundary().toHost();
+            for (label i = 0; i < x.nPatches(); ++i) {
+                fv::PatchField<scalar>& pf = x.patchField(i);
+                auto* m = dynamic_cast<fv::MixedPatchField<scalar>*>(&pf);
+                if (!m || typeid(*m) != typeid(fv::MixedPatchField<scalar>) ||
+                    m->kind() != fv::MixedPatchField<scalar>::Kind::fixedValue || pf.size() == 0)
+                    continue;
+                const auto b0 = static_cast<std::ptrdiff_t>(pf.boundaryStart());
+                m->refValue().assign(std::vector<scalar>(b.begin() + b0, b.begin() + b0 + pf.size()));
+            }
         } else if (const fv::volVectorField* v = vectorField(f)) {
             auto& x = const_cast<fv::volVectorField&>(*v);
             clampMagnitudes(x.internal().size(), x.internal().data(), lower_, static_cast<scalar>(min_), upper_,
@@ -140,11 +154,11 @@ void LimitFields::execute() {
 }
 
 void LimitFields::write() {
-    // -postProcess writes the limited fields back (a v1912 run writes them
-    // with the solver's fields); v2412 writes them at the function object's
-    // own write times too, over the solver's (unlimited) fields of a write
-    // time.
-    if (!host_.postProcessing() && !(io::v2412Dialect() && !io::foundationDialect())) return;
+    // -postProcess writes the limited fields back; a run (v1912 and every
+    // ESI release) writes them at the function object's own write times
+    // too, over the solver's (unlimited) fields of a write time. OpenFOAM
+    // 13/14 write them with the solver's fields only.
+    if (!host_.postProcessing() && io::foundationDialect()) return;
     for (const std::string& f : fields_) {
         if (const fv::volScalarField* s = scalarField(f))
             writeField(solvers::toFieldData(*s, readStartField(f)));
