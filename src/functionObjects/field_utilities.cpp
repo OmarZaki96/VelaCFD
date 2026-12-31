@@ -914,6 +914,7 @@ RunTimeControl::RunTimeControl(Host& host, std::string name, const io::Dictionar
             k.value = c.get<double>("threshold");
         } else if (k.type == "maxDuration") {
             k.value = c.get<double>("duration");
+            k.resetOnRestart = c.getOrDefault<bool>("resetOnRestart", false);
         } else if (k.type == "minTimeStep") {
             k.value = c.get<double>("minValue");
         } else if (k.type == "average") {
@@ -961,6 +962,19 @@ RunTimeControl::RunTimeControl(Host& host, std::string name, const io::Dictionar
     if (dict.getOrDefault<label>("nWriteStep", 0) > 0)
         io::refuse("functionObjects", dict.path() + "/nWriteStep: runTimeControl write steps before stopping");
     if (v2412_) readRestart2412();
+    // maxDuration counts simulated time from the time it was first
+    // checked, kept as the condition's startTime in the state and continued
+    // by a restart unless resetOnRestart (every OpenFOAM release).
+    const std::string state =
+        host.caseRef().dataDir() + "/" + host.startTimeName() + "/uniform/functionObjects/functionObjectProperties";
+    if (std::filesystem::exists(state)) {
+        const io::Dictionary all = io::readDictionary(state);
+        if (const io::Dictionary* own = all.findDict(name_))
+            for (Condition& c : conditions_)
+                if (c.type == "maxDuration" && !c.resetOnRestart)
+                    if (const io::Dictionary* cd = own->findDict(c.name))
+                        if (cd->found("startTime")) c.startTime = cd->get<double>("startTime");
+    }
 }
 
 // v1912 averageCondition::apply: each field's mean over time (windowType
@@ -1228,10 +1242,20 @@ void RunTimeControl::readRestart2412() {
 // average conditions' fields and iter), then active/canRestart once a
 // trigger was set.
 std::string RunTimeControl::stateEntry() const {
-    if (!v2412_) return {};
+    if (!v2412_) {
+        // Before v2412's state form: only maxDuration's start is kept.
+        std::string s;
+        for (const Condition& c : conditions_)
+            if (c.type == "maxDuration" && c.startTime >= 0)
+                s += "    " + c.name + "\n    {\n" + rtcKeyword("        ", "startTime") + rtcNumber(c.startTime) +
+                     ";\n    }\n";
+        return s.empty() ? s : name_ + "\n{\n" + s + "}\n";
+    }
     std::string s = name_ + "\n{\n";
     for (const Condition& c : conditions_) {
         s += "    " + c.name + "\n    {\n";
+        if (c.type == "maxDuration" && c.startTime >= 0)
+            s += rtcKeyword("        ", "startTime") + rtcNumber(c.startTime) + ";\n";
         if (c.type == "average") {
             for (std::size_t i = 0; i < c.fields.size(); ++i) {
                 s += "        " + c.fields[i] + "\n        {\n";
@@ -1329,9 +1353,10 @@ void RunTimeControl::execute() {
                 }
             }
         } else if (c.type == "maxDuration") {
-            const double wall =
-                std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-            const double elapsed = std::floor(wall - wall0_);
+            // Simulated time since the first check (OpenFOAM's
+            // maxDurationCondition), not the clock.
+            if (c.startTime < 0) c.startTime = host_.time();
+            const double elapsed = host_.time() - c.startTime;
             ok = elapsed >= c.value;
             detail += "    maxDuration: " + c.name + "\n        Completed " + host_.num(elapsed) + " out of " +
                       host_.num(c.value) + "\n";

@@ -1259,12 +1259,16 @@ fi
 
 # --- pitzDaily runTimeControl: the run stops (writing its fields) when a
 # condition holds; conditions with one groupID must all hold. The last case
-# restarts from time 3 (conditions count the absolute time index).
+# restarts from time 3 (conditions count the absolute time index). The last
+# two count 7 simulated seconds with maxDuration (the clock before 0.13),
+# the second over a restart at time 5 from OpenFOAM's state (startTime 1).
 rtcCases=('c1 { type equationInitialResidual; fields (p U); value 0.06; mode minimum; }'
     'c1 { type equationMaxIter; fields (p); threshold 260; }'
     'c1 { type minTimeStep; minValue 2; groupID 1; } c2 { type equationInitialResidual; fields (p); value 0.1; mode minimum; groupID 1; }'
     'c1 { type equationInitialResidual; fields (U); value 0.05; mode maximum; }'
-    'c1 { type equationInitialResidual; fields (p); value 0.15; mode minimum; }')
+    'c1 { type equationInitialResidual; fields (p); value 0.15; mode minimum; }'
+    'c1 { type maxDuration; duration 7; }'
+    'c1 { type maxDuration; duration 7; }')
 for i in "${!rtcCases[@]}"; do
     c="$WORK/pitzDailyRtc$i"
     newCase "$WORK/pitzDaily" "$c"
@@ -1281,6 +1285,16 @@ for i in "${!rtcCases[@]}"; do
         fd -entry endTime -set 30 "$c/system/controlDict"
         fd -entry writeInterval -set 100 "$c/system/controlDict"
         [ -d "$c/3" ] || { echo "pitzDailyRtc$i: no time 3 to restart from"; exit 1; }
+    fi
+    if [ "$i" = 6 ]; then  # restart from time 5 with the condition's state
+        fd -entry endTime -set 5 "$c/system/controlDict"
+        fd -entry writeInterval -set 5 "$c/system/controlDict"
+        (cd "$c" && of simpleFoam > log.start 2>&1) || { echo "pitzDailyRtc$i: start failed"; exit 1; }
+        grep -q "startTime *1;" "$c/5/uniform/functionObjects/functionObjectProperties" ||
+            { echo "pitzDailyRtc$i: OpenFOAM kept no maxDuration start"; exit 1; }
+        fd -entry startFrom -set latestTime "$c/system/controlDict"
+        fd -entry endTime -set 30 "$c/system/controlDict"
+        fd -entry writeInterval -set 100 "$c/system/controlDict"
     fi
     rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
     (cd "$c" && of simpleFoam > log.simpleFoam 2>&1) || { echo "pitzDailyRtc$i: simpleFoam failed"; exit 1; }

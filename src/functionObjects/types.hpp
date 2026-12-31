@@ -1845,6 +1845,9 @@ private:
         int windowType = 0;  // 0 none, 1 approximate, 2 exact
         long long nIterStartUp = 10, iter = -1;
         bool resetOnRestart = false;
+        // maxDuration: the simulated time it started at (-1 until its first
+        // check; kept in the state for a restart).
+        double startTime = -1;
         std::vector<double> totalTime;
         std::vector<std::vector<double>> mean;                       // per field
         std::vector<std::vector<double>> windowTimes;                // per field (exact)
