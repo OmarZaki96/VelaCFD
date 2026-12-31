@@ -185,7 +185,15 @@ void EddyViscosity::rhoScale(Array<scalar>& a) const {
 }
 
 fv::volScalarField EddyViscosity::divU() const {
-    if (const fv::surfaceScalarField* phiv = svc_.volumetricFlux()) return fv::fvc::div(*phiv);
+    if (const fv::surfaceScalarField* phiv = svc_.volumetricFlux()) {
+        const scalar* m = svc_.volumetricMeshPhi();
+        if (!m) return fv::fvc::div(*phiv);
+        fv::surfaceScalarField phiAbs(nut_.context(), "phiAbs", scalar(0));
+        const scalar* ph = phiv->values().data();
+        scalar* o = phiAbs.values().data();
+        parallel_for(nut_.context().nFaces(), VELA_LAMBDA(label f) { o[f] = ph[f] + m[f]; });
+        return fv::fvc::div(phiAbs);
+    }
     const fv::volScalarField* rho = svc_.rho();
     if (!rho) {
         // fvc::div(fvc::absolute(phi, U))

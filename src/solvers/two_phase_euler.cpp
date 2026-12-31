@@ -1851,6 +1851,11 @@ public:
     const fv::volScalarField* mu() const override { return &ph().thermo->mu(); }
     const fv::volScalarField* laminarNu() const override { return ph().nu.get(); }
     const fv::surfaceScalarField* volumetricFlux() const override { return ph().phi.get(); }
+    // OpenFOAM 13 on a moving mesh: div(U) of the absolute phase flux.
+    const scalar* volumetricMeshPhi() const override {
+        static const bool relative = std::getenv("VELA_EULER_TURBULENCE_DIVU_RELATIVE") != nullptr;
+        return s_.of13_ && s_.meshMoving() && !relative && s_.meshPhi_.size() > 0 ? s_.meshPhi_.data() : nullptr;
+    }
     // fvm::ddt(alpha, rho, psi), Euler.
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override {
         const Phase& p = ph();
@@ -1863,11 +1868,14 @@ public:
         const scalar* r = p.thermo->rhoField()->internal().data();
         const scalar* r0 = p.rho0.data();
         const scalar* x0 = psi.oldTime().data();
+        // The old part in the old volumes (a deforming mesh: V0 != V).
+        static const bool staticOld = std::getenv("VELA_EULER_TURBULENCE_DDT_STATIC_OLD") != nullptr;
+        const scalar* Vo = staticOld ? v.m.V : v.m.V0;
         parallel_for(
             s_.ctx_->nCells(), VELA_LAMBDA(label c) {
                 const scalar V = v.m.V[c];
                 D[c] = rDt[c] * a[c] * r[c] * V + D[c];
-                S[c] = rDt[c] * a0[c] * r0[c] * x0[c] * V + S[c];
+                S[c] = rDt[c] * a0[c] * r0[c] * x0[c] * Vo[c] + S[c];
             });
     }
 

@@ -627,7 +627,14 @@ void MultiphaseInterSolver::solveMixture() {
             // Each sub-cycle starts from the previous one.
             if (k > 0)
                 for (Phase& ph : phases_) ph.old = ph.alpha->internal().clone();
-            solveAlphas(dts);
+            {
+                // fvMesh::Vsc()/Vsc0() while sub-cycling a deforming mesh.
+                static const bool fullVsc = std::getenv("VELA_MULTIPHASE_SUBCYCLE_FULL_VOLUMES") != nullptr;
+                const scalar n = static_cast<scalar>(nAlphaSubCycles_);
+                const fv::mules::SubCycleVolumes vsc(*ctx_, fullVsc ? 1.0 : double((k + 1) / n),
+                                                     fullVsc ? 0.0 : double(k / n));
+                solveAlphas(dts);
+            }
             const scalar w = dts / dt;
             scalar* s = sum.values().data();
             const scalar* r = rhoPhi_->values().data();

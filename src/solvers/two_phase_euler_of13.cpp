@@ -1384,6 +1384,12 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
     for (int i = 0; i < np; ++i) alphaPhiSum.emplace_back(ctx, "alphaPhiSum", scalar(0));
     std::vector<Array<scalar>> psi0(I(np));
     for (label sub = 1; sub <= nSub; ++sub) {
+        // fvMesh::Vsc()/Vsc0() while sub-cycling a deforming mesh: the
+        // volumes at the sub-cycle's end and start, between V0 and V.
+        static const bool fullVsc = std::getenv("VELA_EULER_SUBCYCLE_FULL_VOLUMES") != nullptr;
+        const bool subVsc = nSub > 1 && !fullVsc;
+        const fv::mules::SubCycleVolumes vsc(ctx, subVsc ? double(sub) / double(nSub) : 1.0,
+                                             subVsc ? double(sub - 1) / double(nSub) : 0.0);
         for (int i : mv) psi0[I(i)] = sub == 1 ? phases_[I(i)].alpha0.clone() : phases_[I(i)].alpha->internal().clone();
         for (label acorr = 0; acorr < nAlphaCorr_; ++acorr) {
             std::vector<fv::surfaceScalarField> alphaPhis, alphaPhiBDs;

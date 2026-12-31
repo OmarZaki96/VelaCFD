@@ -1554,6 +1554,13 @@ script = "tests/multiphase/of13_euler_moving_mesh_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of13EulerDeforming"
+title = "OpenFOAM 13 multiphaseEuler on a deforming mesh (bubble column with a piston bottom: MULES old fractions in old volumes, sub-cycle volumes, phase turbulence ddt and div(U)) against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_deforming_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of13EulerStationaryBed"
 title = "OpenFOAM 13 multiphaseEuler stationary phases (pureStationaryPhaseModel: void-fraction bounded MULES, solid energy with isotropic conduction), drag displaced by a third phase, AttouFerschneider and never-continuous blending against stored OpenFOAM 13 results"
 shard = "compressible-1"
