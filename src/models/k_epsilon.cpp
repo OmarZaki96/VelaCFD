@@ -1443,9 +1443,10 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
         if (!other) return false;
         mode = kU;
     }
-    // v2412 and v2606: below the laminar limit nutk's (and nutU's) y+ is the
-    // viscous one, y sqrt(nuEff |dU/dn|)/nu; nutLowRe's has nuEff too.
-    const bool v24 = io::v2412Dialect();
+    // ESI since v2112 (and v2606): below the laminar limit nutk's (and
+    // nutU's) y+ is the viscous one, y sqrt(nuEff |dU/dn|)/nu; nutLowRe's has
+    // nuEff too.
+    const bool v24 = io::esiSince(2112);
     if (mode == kU) {
         // y+ of the U-based laws: the iterated smooth or rough law, or
         // Re_y/u+ of the table.
