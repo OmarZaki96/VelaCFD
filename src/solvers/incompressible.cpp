@@ -1680,22 +1680,63 @@ void IncompressibleSolver::appendCrankNicolsonData(std::vector<io::FieldData>& d
         have.push_back(d.name);
         data.push_back(std::move(d));
     };
+    // ESI decomposed: OpenFOAM writes a DDt0 field's processor faces as the
+    // cells across.
+    const auto acrossProcessors = [&](const auto& cells, auto boundary) {
+        using T = typename std::decay_t<decltype(boundary)>::value_type;
+        if (ctx_->nGhosts() == 0 || io::foundationDialect()) return boundary;
+        std::vector<T> x = cells;
+        x.resize(static_cast<std::size_t>(ctx_->nCellsWithGhosts()));
+        if (cells.size() < static_cast<std::size_t>(ctx_->nCellsWithGhosts())) {
+            Array<T> a;
+            a.assign(x);
+            ctx_->fillGhosts(a.data());
+            x = a.toHost();
+        }
+        const auto& ghostStart = ctx_->mesh().couplings().patchGhostStart;
+        const label nInt = ctx_->nInternalFaces();
+        for (std::size_t i = 0; i < ctx_->patches().size(); ++i) {
+            const Patch& pt = ctx_->patches()[i];
+            if (pt.type != "processor") continue;
+            for (label k = 0; k < pt.size; ++k)
+                boundary[static_cast<std::size_t>(pt.start - nInt + k)] =
+                    x[static_cast<std::size_t>(ctx_->nCells() + ghostStart[i] + k)];
+        }
+        return boundary;
+    };
     for (std::size_t i = 0; i < n; ++i) {
         const std::string name = data[i].name;
         const std::string key = "ddt0(" + name + ")";
         if (const auto* f = reg.scalarField(name); f && f->name() == name && f->crankNicolsonState().steps > 0) {
             const auto& cn = f->crankNicolsonState();
-            add(cellFieldData<scalar>(*ctx_, key, perTime(data[i].dimensions), cn.ddt0.toHost(),
-                                      cn.ddt0Boundary.toHost()));
+            const std::vector<scalar> c = cn.ddt0.toHost();
+            add(cellFieldData<scalar>(*ctx_, key, perTime(data[i].dimensions), c,
+                                      acrossProcessors(c, cn.ddt0Boundary.toHost())));
         } else if (const auto* v = reg.vectorField(name); v && v->name() == name && v->crankNicolsonState().steps > 0) {
             const auto& cn = v->crankNicolsonState();
-            add(cellFieldData<Vec3>(*ctx_, key, perTime(data[i].dimensions), cn.ddt0.toHost(),
-                                    cn.ddt0Boundary.toHost()));
+            const std::vector<Vec3> c = cn.ddt0.toHost();
+            add(cellFieldData<Vec3>(*ctx_, key, perTime(data[i].dimensions), c,
+                                    acrossProcessors(c, cn.ddt0Boundary.toHost())));
         }
     }
     if (cnCorrSteps_ > 0 && U_ && phi_) {
         const io::DimensionSet dU = perTime(Udata_.dimensions);
-        add(cellFieldData<Vec3>(*ctx_, "ddtCorrDdt0(" + U_->name() + ")", dU, cnCorrU_.toHost(), cnCorrUB_.toHost()));
+        // (Processor faces: the cells across, the ghost values, as OpenFOAM
+        // writes them and as a rebuilt solver reads them back.)
+        std::vector<Vec3> cb = cnCorrUB_.toHost();
+        if (ctx_->nGhosts() > 0 && cnCorrU_.size() >= ctx_->nCellsWithGhosts()) {
+            const std::vector<Vec3> g = cnCorrU_.toHost();
+            const auto& ghostStart = ctx_->mesh().couplings().patchGhostStart;
+            const label nInt = ctx_->nInternalFaces();
+            for (std::size_t i = 0; i < ctx_->patches().size(); ++i) {
+                const Patch& pt = ctx_->patches()[i];
+                if (pt.type != "processor") continue;
+                for (label k = 0; k < pt.size; ++k)
+                    cb[static_cast<std::size_t>(pt.start - nInt + k)] =
+                        g[static_cast<std::size_t>(ctx_->nCells() + ghostStart[i] + k)];
+            }
+        }
+        add(cellFieldData<Vec3>(*ctx_, "ddtCorrDdt0(" + U_->name() + ")", dU, cnCorrU_.toHost(), cb));
         if (meshDynamic()) {
             // fvcDdtUfCorr: the face velocity's derivative instead of phi's.
             if (cnCorrUf_.size() == ctx_->nFaces())
@@ -1739,6 +1780,22 @@ void IncompressibleSolver::readCrankNicolsonRestart() {
         c.resize(static_cast<std::size_t>(ctx_->nCellsWithGhosts()), Vec3{});
         cnCorrU_.assign(c);
         if (ctx_->nGhosts() > 0) ctx_->fillGhosts(cnCorrU_.data());
+        // ESI, rebuilt after a refinement step: the processor faces keep the
+        // mapped values (OpenFOAM never evaluates the DDt0 field's processor
+        // patches: a merged cell across shows its children's values).
+        if (resuming_ && ctx_->nGhosts() > 0 && !io::foundationDialect()) {
+            std::vector<Vec3> g = cnCorrU_.toHost();
+            const auto& ghostStart = ctx_->mesh().couplings().patchGhostStart;
+            const label nInt = ctx_->nInternalFaces();
+            for (std::size_t i = 0; i < ctx_->patches().size(); ++i) {
+                const Patch& pt = ctx_->patches()[i];
+                if (pt.type != "processor") continue;
+                for (label k = 0; k < pt.size; ++k)
+                    g[static_cast<std::size_t>(ctx_->nCells() + ghostStart[i] + k)] =
+                        b[static_cast<std::size_t>(pt.start - nInt + k)];
+            }
+            cnCorrU_.assign(g);
+        }
         cnCorrUB_.assign(b);
         if (meshDynamic()) {
             cnCorrUf_.assign(readSurfaceVectorValues(*ctx_, case_.readField(fluxCorr, t)));

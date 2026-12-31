@@ -2840,6 +2840,41 @@ void restoreBoundaryValues(fv::VolField<T>& f, const io::FieldData& d, const io:
         }
     }
 }
+
+// A decomposed v2412 run: the pending old level read from <field>_0 (the
+// rebuilt solver's restart old time, the old-old level of the next step
+// with a backward ddt) keeps the mapped processor values written with it,
+// as OpenFOAM's mapped U_0 does until it would be evaluated (never): a
+// merged cell across the boundary shows its children's old values. The
+// old field made from the file would take the cells across instead.
+template <class T>
+void pinRestartOldGhosts(fv::VolField<T>& f, const io::FieldData& d0) {
+    if (!f.hasRestartOldTime() || io::foundationDialect()) return;
+    const fv::FvContext& ctx = f.context();
+    if (f.restartOldTime().size() < ctx.nCellsWithGhosts()) return;
+    const auto& ghostStart = ctx.mesh().couplings().patchGhostStart;
+    std::vector<T> o = f.restartOldTime().toHost();
+    bool any = false;
+    for (std::size_t i = 0; i < ctx.patches().size() && i < d0.patches.size(); ++i) {
+        const Patch& p = ctx.patches()[i];
+        if (p.type != "processor" || !d0.patches[i].hasValue || p.size == 0) continue;
+        const std::vector<double> v = d0.patchValues(i, static_cast<std::size_t>(p.size));
+        const std::size_t g0 = static_cast<std::size_t>(ctx.nCells() + ghostStart[i]);
+        for (label k = 0; k < p.size; ++k) {
+            if constexpr (std::is_same_v<T, scalar>) {
+                o[g0 + k] = static_cast<scalar>(v[k]);
+            } else {
+                o[g0 + k] = Vec3{static_cast<scalar>(v[3 * k]), static_cast<scalar>(v[3 * k + 1]),
+                                 static_cast<scalar>(v[3 * k + 2])};
+            }
+        }
+        any = true;
+    }
+    if (!any) return;
+    Array<T> a;
+    a.assign(o);
+    f.setRestartOldTime(a, f.restartOldTimeBoundary());
+}
 }  // namespace
 
 void IncompressibleSolver::carryCrankNicolson(ResumeState& st) const {
@@ -2951,6 +2986,16 @@ void IncompressibleSolver::resume(std::unique_ptr<ResumeState> st) {
     // turbulence fields too) and Crank-Nicolson ddt0 values here, as a
     // restart does; then keep the replaced solver's counters.
     readRestartOldTimes();
+    for (const auto& e : fs::directory_iterator(st->overlay->fieldDir)) {
+        const std::string name = e.path().filename().string();
+        if (!case_.hasField(name + "_0", time_->timeName())) continue;
+        const fv::FieldRegistry& reg = ctx_->registry();
+        if (const fv::volScalarField* f = reg.scalarField(name); f && f->name() == name) {
+            pinRestartOldGhosts(const_cast<fv::volScalarField&>(*f), case_.readField(name + "_0", time_->timeName()));
+        } else if (const fv::volVectorField* v = reg.vectorField(name); v && v->name() == name) {
+            pinRestartOldGhosts(const_cast<fv::volVectorField&>(*v), case_.readField(name + "_0", time_->timeName()));
+        }
+    }
     adoptCrankNicolson(*st);
     adoptOptionStates(*st);
     // (A compressible solver made rhoUf from the mapped rhoU.)

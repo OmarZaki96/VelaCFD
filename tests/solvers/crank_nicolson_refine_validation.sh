@@ -17,6 +17,13 @@
 # decomposed on 2 processors, restarted at 0.05 and reconstructed at 0.1
 # (OpenFOAM's own decomposed run; it refines other cells than its serial
 # one).
+# "coarsen": an own v2606 laminar box (same mesh, refined and coarsened on
+# p) on 2 processors, CrankNicolson 0.9 to 0.2 and backward to 0.15, each
+# processor compared with OpenFOAM v2606's own decomposed run (1e-10). Cells
+# next to the processor boundary are coarsened there: OpenFOAM's mapped old
+# levels (U_0 of the restart-old level, ddtCorrDdt0(U)) keep the merged
+# cell's children's values on the processor faces; VelaCFD's rebuilt solver
+# took the merged cell's (p 3e-2 off with backward, 1e-2 with CN).
 # Must-fail control: the stored U at 0.1 with one value changed.
 #
 # Usage: tests/solvers/crank_nicolson_refine_validation.sh <build-dir> [work-dir]
@@ -70,6 +77,28 @@ if (cd "$WORK/pcase" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/
 else
     echo "FAIL: decomposed run stopped"; tail -n 5 "$WORK"/pcase/log.* | tail -n 8; fail=1
 fi
+# Coarsening next to the processor boundary, decomposed.
+rm -rf "${WORK:?}/coarsen" "${WORK:?}/coarsenRef"
+tar -xzf "$DATA/coarsen.tar.gz" -C "$WORK"
+for scheme in cn backward; do
+    d="$WORK/coarsen-$scheme"
+    rm -rf "${d:?}" && cp -r "$WORK/coarsen" "$d"
+    if [ $scheme = backward ]; then
+        sed -i 's/default CrankNicolson 0.9;/default backward;/' "$d/system/fvSchemes"
+        setEnd "$d" 0.15
+        t=0.15
+    else
+        t=0.2
+    fi
+    if (cd "$d" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        "${MPIRUN[@]}" "$BUILD/vela" -parallel > log.run 2>&1); then
+        for p in 0 1; do
+            check "coarsen $scheme processor$p $t" "$WORK/coarsenRef/$scheme/processor$p" "$d/processor$p/$t"
+        done
+    else
+        echo "FAIL: coarsen $scheme run stopped"; tail -n 5 "$d/log.run"; fail=1
+    fi
+done
 mkdir -p "$WORK/bad" && cp "$WORK/ref/0.1/"* "$WORK/bad/"
 "$PY" - "$WORK/bad/U" <<'PYEOF'
 import sys

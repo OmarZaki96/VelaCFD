@@ -4195,7 +4195,7 @@ name = "crankNicolsonRefine2412"
 title = "CrankNicolson with adaptive refinement (v2412 pimpleFoam), straight, restarted and decomposed"
 shard = "solvers-1"
 script = "tests/solvers/crank_nicolson_refine_validation.sh"
-estimate = 1
+estimate = 2
 
 [[gate]]
 name = "kEpsilonBackwardRefine2412"
