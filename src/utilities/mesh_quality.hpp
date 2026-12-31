@@ -27,6 +27,11 @@ struct Controls {
     // A decomposed run's sum over the processors of the counts printed
     // (none: this processor's).
     long long (*sum)(long long) = nullptr;
+    // OpenFOAM 13/14 scale minVol by the cube of the mesh's smallest
+    // bounding-box span (meshCheck::checkMesh); `gmax` reduces the bounds
+    // over the processors (none: this processor's).
+    bool relativeMinVol = false;
+    double (*gmax)(double) = nullptr;
 };
 Controls readControls(const io::Dictionary& dict, bool of13 = false);
 

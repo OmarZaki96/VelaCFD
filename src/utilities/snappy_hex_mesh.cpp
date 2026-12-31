@@ -8084,7 +8084,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             io::refuse(kTool, "mergeAcrossPatches");
         const quality::Controls qc = [&] {
             quality::Controls c = quality::readControls(motionDict, of13);
-            if (snappy_par::on()) c.sum = &snappy_par::sum;
+            if (snappy_par::on()) c.sum = &snappy_par::sum, c.gmax = &snappy_par::maxD;
             return c;
         }();
         if (motionDict.getOrDefault<double>("minVolCollapseRatio", -1) > 0)
@@ -21672,6 +21672,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 throw std::runtime_error("Entry 'relaxed' not found in dictionary " +
                                                          motionDict.path());
                             relaxedQc = quality::readControls(motionDict.subDict("relaxed"), of13);
+                            if (snappy_par::on()) relaxedQc.sum = &snappy_par::sum, relaxedQc.gmax = &snappy_par::maxD;
                             layerQc = &relaxedQc;
                         }
                         std::cout << "Switched to relaxed meshQuality constraints.\n";

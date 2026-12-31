@@ -1195,7 +1195,7 @@ private:
     label checkQuality(const PolyMesh& m, std::vector<char>& isErrorPoint) const {
         if (!c_.qualityDict)
             throw std::runtime_error("Entry 'maxNonOrtho' not found in dictionary controlMeshQualityCoeffs");
-        const quality::Controls qc = quality::readControls(*c_.qualityDict);
+        const quality::Controls qc = quality::readControls(*c_.qualityDict, io::foundationDialect());
         const MeshGeometry g = computeGeometry(m);
         std::vector<label> checkFaces;
         for (label f = 0; f < m.nFaces(); ++f)
