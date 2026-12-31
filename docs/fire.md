@@ -225,8 +225,9 @@ that type cannot be coupled to a solved panel.
 
 ## Water sprays
 
-An OpenFOAM 13 or 14 fire (`multicomponentFluid` with `p_rgh`, `hePsiThermo`
-and a single-step combustion model) may carry a particle cloud: the `clouds`
+An OpenFOAM 13 or 14 fire, or any other transient `multicomponentFluid` case
+with `p_rgh` (`PaSR`, `EDC`, `laminar` or no combustion, `hePsiThermo` or
+`heRhoThermo`), may carry a particle cloud: the `clouds`
 model of `constant/fvModels` with one `reactingCloud` or `sprayCloud`. The
 droplets move once per time step on the gas of the step before; their mass,
 momentum, vapour and heat enter the gas equations (`explicit` source schemes).

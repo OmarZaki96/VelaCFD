@@ -184,6 +184,9 @@ public:
     // clouds::correct (once per time step, before the predictors); write
     // into the time (and region) directory.
     void setUpFoundationCloud(const std::string& name = "cloud");
+    // The cloud of a single-region case's constant/fvModels, if it has the
+    // clouds model.
+    void setUpFoundationCloudModel();
     lagrangian::KinematicCloud* foundationCloud();
     void evolveFoundationCloud();
     void writeFoundationCloud(const std::string& timeDir) const;

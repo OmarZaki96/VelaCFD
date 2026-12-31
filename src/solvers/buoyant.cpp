@@ -588,7 +588,10 @@ std::string CompressibleSolver::hydrostaticPressure(const functionObjects::Hydro
 void BuoyantSolver::addEnergySource(fv::fvScalarMatrix& E) {
     if (reacting_) {  // reactingFoam's EEqn.H: == Qdot
         // OpenFOAM 13 multicomponentFluid with buoyancy: + rho*(U & g).
-        if (io::foundationCompressibleForms()) addBuoyancyEnergySource(E);
+        if (foundationCloudCoupled())
+            addFoundationCloudEnergy(E);  // rho (U.g) + the cloud's Sh(he)
+        else if (io::foundationCompressibleForms())
+            addBuoyancyEnergySource(E);
         addQdot(E);
         return;
     }
@@ -1193,6 +1196,8 @@ BuoyantPimpleSolver::BuoyantPimpleSolver(const std::string& caseDir, std::ostrea
     singleRegionMotion_ = movingMesh && !overset && region.empty() && io::foundationDialect();
     if (io::foundationDialect())
         for (const std::string& name : io::foundationFvOptions(caseDir, region).parcelClouds) setUpParcelCloud(name);
+    // The clouds fvModel (a foamMultiRun region's is set up by its solver).
+    if (region.empty() && transient_ && hasSpecies()) setUpFoundationCloudModel();
 }
 
 bool BuoyantSolver::foundationFlow() const {
@@ -1388,6 +1393,7 @@ void BuoyantPimpleSolver::step() {
     }
     predictorsNonFinal = !foundationPredictorsFinal(predictorsNonFinal);
     evolveParcelCloud();
+    if (case_.region().empty()) evolveFoundationCloud();
     // OpenFOAM 13 stores the previous iterates at the top of the PIMPLE
     // loop, before prePredictor's rhoEqn: rho's is the thermo's density.
     prevIterStored_ = io::foundationCompressibleForms();
@@ -1466,10 +1472,15 @@ int BuoyantPimpleSolver::run() {
         if (time_->writeTime()) {
             writeFieldsRho();
             writeParcelCloud();
+            writeFoundationCloud(case_.dataDir() + "/" + time_->timeName());
         }
         logExecutionTime();
         executeFunctionObjects();
-        if (stopAfterFunctionObjects(false, [this] { writeFieldsRho(); })) break;
+        if (stopAfterFunctionObjects(false, [this] {
+                writeFieldsRho();
+                writeFoundationCloud(case_.dataDir() + "/" + time_->timeName());
+            }))
+            break;
         if (nIterations_ == 1) reportNotices(true);
     }
     endFunctionObjects();

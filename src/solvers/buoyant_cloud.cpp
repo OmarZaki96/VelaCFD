@@ -89,6 +89,26 @@ void CompressibleSolver::setUpFoundationCloud(const std::string& name) {
     foundationCloud_ = std::move(rc);
 }
 
+void CompressibleSolver::setUpFoundationCloudModel() {
+    // `clouds (a b);`, default the single cloud "cloud".
+    const std::string f = case_.constantDir() + "/fvModels";
+    if (!io::foundationDialect() || !io::fileExists(f)) return;
+    const io::Dictionary d = io::readDictionary(f, case_.parseOptions());
+    std::vector<std::string> names;
+    for (const io::Entry* e : d.entries()) {
+        if (!e->isDict() || e->dict().getOrDefault<std::string>("type", "") != "clouds") continue;
+        if (e->dict().found("clouds"))
+            names = e->dict().get<std::vector<std::string>>("clouds");
+        else
+            names = {"cloud"};
+    }
+    if (names.empty()) return;
+    if (names.size() > 1) io::refuse("fvModels", f + ": more than one cloud with p_rgh is not supported yet");
+    if (lts_) io::refuse("ddtSchemes", f + ": local time stepping (localEuler) with a cloud and p_rgh");
+    if (meshDynamic()) io::refuse("fvModels", f + ": the clouds model on a moving mesh");
+    setUpFoundationCloud(names.front());
+}
+
 lagrangian::KinematicCloud* CompressibleSolver::foundationCloud() {
     return foundationCloud_ ? foundationCloud_->cloud.get() : nullptr;
 }

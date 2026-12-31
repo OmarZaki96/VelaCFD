@@ -35,7 +35,8 @@
 # with CrankNicolson from its ddt0(...) files.
 #
 # waterSpray adds droplets that evaporate in the fire (OpenFOAM 13; in 14 with
-# P1 radiation, restarted with the droplets in flight).
+# P1 radiation, restarted with the droplets in flight; and in 13 with PaSR and
+# heRhoThermo, which another solver runs).
 # semiImplicit_EhrrCoeff has a semi-implicit reaction whose heat release
 # radiates, and kOmegaSST_harmonic runs harmonic diffusion on two processors.
 #

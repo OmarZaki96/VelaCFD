@@ -67,24 +67,6 @@ void addCellSource(fv::fvScalarMatrix& E, const scalar* rate) {
     parallel_for(E.context().nCells(), VELA_LAMBDA(label c) { S[c] += m.V[c] * rate[c]; });
 }
 
-// The clouds of constant/fvModels' clouds model (OpenFOAM 13/14 `clouds (a
-// b);`, default the single cloud "cloud"); none without one.
-std::vector<std::string> foundationCloudNames(const io::Case& c) {
-    const std::string f = c.constantDir() + "/fvModels";
-    if (!io::foundationDialect() || !io::fileExists(f)) return {};
-    const io::Dictionary d = io::readDictionary(f, c.parseOptions());
-    std::vector<std::string> names;
-    for (const io::Entry* e : d.entries()) {
-        if (!e->isDict() || e->dict().getOrDefault<std::string>("type", "") != "clouds") continue;
-        if (e->dict().found("clouds"))
-            names = e->dict().get<std::vector<std::string>>("clouds");
-        else
-            names = {"cloud"};
-    }
-    if (names.size() > 1) io::refuse("fvModels", f + ": more than one cloud in a fire is not supported yet");
-    return names;
-}
-
 const io::Dictionary* readConstantDict(const io::Case& c, const std::string& name,
                                        std::vector<std::unique_ptr<io::Dictionary>>& keep) {
     const std::string f = c.constantDir() + "/" + name;
@@ -347,7 +329,7 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
         }
         coupleFilmVelocity();
     }
-    for (const std::string& name : foundationCloudNames(case_)) setUpFoundationCloud(name);
+    setUpFoundationCloudModel();
     if (lts_ && (pyrolysis_ || film_ || foundationCloud()))
         io::refuse("ddtSchemes",
                    "local time stepping (localEuler) with a cloud, a pyrolysis or a film region is not supported");

@@ -927,7 +927,8 @@ std::string foundationModuleApplication(const std::string& caseDir, const std::s
         try {
             const io::Dictionary fm = io::readDictionary(caseDir + "/constant/fvModels");
             for (const io::Entry* e : fm.entries())
-                if (e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "clouds" && type == "heRhoThermo")
+                if (e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "clouds" &&
+                    type == "heRhoThermo" && !startTimeHasField(caseDir, "p_rgh"))
                     return steady ? "simpleReactingParcelFoam" : "reactingParcelFoam";
         } catch (const std::exception&) {
         }
@@ -986,7 +987,9 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     const std::string app = foundationModuleApplication(caseDir, module);
     // The clouds fvModel changes the carrier: refuse it where the solver has
     // no cloud rather than run without it.
-    if (app == "reactingParcelFoam" || app == "simpleReactingParcelFoam" || app == "fireFoam") return app;
+    if (app == "reactingParcelFoam" || app == "simpleReactingParcelFoam" || app == "fireFoam" ||
+        app == "rhoReactingBuoyantFoam")
+        return app;
     const std::string f = caseDir + "/constant/fvModels";
     if (!io::fileExists(f)) return app;
     bool clouds = false;
@@ -1000,8 +1003,7 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     }
     if (clouds)
         io::refuse("clouds", f + ": the clouds model with solver " + module + " (" + app +
-                                 ") is not supported yet (multicomponentFluid with heRhoThermo and no p_rgh, or a "
-                                 "single-step combustion model with p_rgh and hePsiThermo)");
+                                 ") is not supported yet (multicomponentFluid with heRhoThermo or with p_rgh)");
     return app;
 }
 
