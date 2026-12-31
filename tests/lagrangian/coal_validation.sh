@@ -334,6 +334,28 @@ for t in 5 10; do
 done
 compareLog "$WORK/lts/log.of" "$WORK/lts_vela/log.vela" 1e-9 || ok=0
 timeScales "$WORK/lts/log.of" "$WORK/lts_vela/log.vela" 1e-9 || ok=0
+# The same on 2 processors, 3 iterations and a restart for 3 more: the
+# manual injectors' positions lie on one processor each, and the restart's
+# start time exists only in the processor directories.
+ltsParallel() {  # dir command...
+    local c=$1 cd_=$1/system/controlDict; shift
+    { printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\n'
+      printf 'numberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (1 2 1); delta 0.001; }\n'
+    } > "$c/system/decomposeParDict"
+    printf '\nendTime 3;\nwriteInterval 3;\n' >> "$cd_"
+    (cd "$c" && decomposePar > log.decomposePar 2>&1 && "$@" > log.first 2>&1 < /dev/null) || return 1
+    printf '\nstartFrom startTime;\nstartTime 3;\nendTime 6;\n' >> "$cd_"
+    (cd "$c" && "$@" > log.second 2>&1 < /dev/null && reconstructPar -latestTime > log.reconstructPar 2>&1)
+}
+MPIRUN=${MPIRUN:-"mpirun --oversubscribe$([ "$(id -u)" = 0 ] && echo " --allow-run-as-root")"}
+mk lts_par "$WORK/lts"
+mk lts_par_vela "$WORK/lts"
+ltsParallel "$WORK/lts_par" $MPIRUN -np 2 coalChemistryFoam -parallel ||
+    { echo "OpenFOAM failed in lts_par"; tail "$WORK"/lts_par/log.*; exit 1; }
+ltsParallel "$WORK/lts_par_vela" $MPIRUN -np 2 "$BUILD/vela" -parallel -case "$WORK/lts_par_vela" ||
+    { echo "vela failed in lts_par_vela"; tail -20 "$WORK"/lts_par_vela/log.*; exit 1; }
+echo "-- lts on 2 processors, restarted at 3, iteration 6"
+compareFields "$WORK/lts_par/6" "$WORK/lts_par_vela/6" 1e-9 1e-9 1e-9 || ok=0
 python3 "$HERE/compare_post.py" "$WORK/lts" "$WORK/lts_vela" 1e-9 3 || ok=0
 [ "$ok" = 1 ] && echo "== lts: PASS" || { echo "== lts: FAIL"; fail=1; }
 echo "-- control_lts (VelaCFD), must FAIL"

@@ -1,0 +1,1 @@
+- Decomposed runs with parcels, `cellPoint` interpolation and a curved symmetry patch cut by a processor boundary now interpolate the carrier velocity there as OpenFOAM does. The parcel velocity was off by up to 2e-5. Cases where only one side of the cut touches the patch run instead of being refused.

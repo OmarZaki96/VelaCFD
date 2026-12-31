@@ -471,6 +471,22 @@ public:
         gradAlphaC_ = cells;
         gradAlphaP_ = points;
     }
+    // The carrier velocity field the pressureGradient, virtualMass and
+    // SaffmanMeiLiftForce forces read (empty: none of them), the carrier
+    // acceleration ddt(U) + U & grad(U) and the vorticity curl(U) on the
+    // cells and, with cellPoint interpolation, the points, set before each
+    // evolve (OpenFOAM's DUcDt and curlUcDt).
+    const std::string& forceUName() const { return forceUName_; }
+    bool needsDUcDt() const { return pressureGradient_ || virtualMass_; }
+    bool needsCurlUc() const { return lift_; }
+    void setDUcDt(Array<Vec3> cells, Array<Vec3> points) {
+        DUcDtC_ = std::move(cells);
+        DUcDtP_ = std::move(points);
+    }
+    void setCurlUc(Array<Vec3> cells, Array<Vec3> points) {
+        curlUcC_ = std::move(cells);
+        curlUcP_ = std::move(points);
+    }
     // The carrier velocity the collision model takes the wall velocity from
     // (pairCollisionCoeffs U; empty without collisions).
     std::string collisionUName() const;
@@ -712,7 +728,13 @@ private:
     label parcelTypeId_ = -1;
     // forces
     int dragModel_ = 0;  // 0 none, 1 sphereDrag, 2 ErgunWenYuDrag, 3 WenYuDrag, 4 PlessisMasliyahDrag,
-                         // 5 TomiyamaDrag
+                         // 5 TomiyamaDrag, 6 nonSphereDrag
+    bool pressureGradient_ = false, virtualMass_ = false, lift_ = false;
+    scalar virtualMassC_ = 0;
+    scalar nonSphere_[4] = {0, 0, 0, 0};  // nonSphereDrag a, b, c, d
+    std::string forceUName_;
+    int interpDUcDt_ = 0, interpCurlUc_ = 0;
+    Array<Vec3> DUcDtC_, DUcDtP_, curlUcC_, curlUcP_;
     scalar tomiyamaSigma_ = 0;
     int tomiyamaContamination_ = 0;  // pure, slight, full
     bool gravity_ = false;
@@ -885,7 +907,9 @@ private:
     void readFoundationCone(Injector& in, const std::string& rel, const io::Dictionary& d);
     void readConeV1912(Injector& in, const std::string& rel, const io::Dictionary& d);
     // patchInjectionBase::setPositionAndCell of OpenFOAM 13.
-    void injectSteadyFoundationPatch(Injector& in, HostParcels& hn);
+    void injectSteadyFoundation(Injector& in, HostParcels& hn);
+    bool foundationConePosition(const Injector& in, Vec3& p, label& cell);
+    Vec3 foundationConeVelocity(const Injector& in, const Vec3& p, double t, double rhoP);
     TrackState foundationPatchPosition(const Injector& in);
     void readFoundationPatchInjection(Injector& in, const std::string& rel, const std::string& key,
                                       const io::Dictionary& d);
@@ -913,6 +937,7 @@ private:
     double sampleSize(const Injector& in);
     // patchInjectionBase::setPositionAndCell (false: the point falls in the
     // area beyond the last triangle, "another processor's").
+    Vec3 randomPointInCell(label cell);
     bool patchInjectionPosition(Injector& in, Vec3& p, label& cell, bool sFirst = false, double fraction01 = -1);
     void setPatchGeometry(Injector& in, const std::string& rel, const std::string& key, const std::string& patch);
     void steadyEvolve(double time);
