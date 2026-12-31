@@ -22,6 +22,17 @@
 # Must-fail controls: the wiper's sine scale 0.6 -> 0.61 and the blade's
 # stencilRadiusFactor 2 -> 2.1 must FAIL against the references.
 #
+# Decomposed: the same case on 2 processors (simple, 2 1 1: the cut runs
+# through both bodies' stencils), against OpenFOAM v2606's own 2-processor
+# run, stored per processor in data/filmIbmV2606/np2 at 0.04 s. v2606 takes
+# the stencil radius from every processor's forcing faces, searches every
+# processor's film faces for donors, and orders a forcing face's donors as
+# its mapDistribute does (its own processor's first). Faces are typed from
+# internal edges only, so the forcing faces next to the cut differ from the
+# serial run (OpenFOAM's serial and decomposed runs differ by O(1) in Uf).
+# Must-fail control: the blade's stencilRadiusFactor 2 -> 2.1 on 2
+# processors.
+#
 # MAKE_REFERENCE=1 with OpenFOAM v2606 sourced rewrites the stored reference.
 #
 # Usage: tests/finiteArea/film_ibm_v2606_validation.sh <build-dir> [work-dir]
@@ -249,6 +260,12 @@ EOF
 GAS_FIELDS="U p faceType"
 FILM_FIELDS="hf_film Uf_film pf_film Ustar"
 
+END_PAR=0.04
+decomposeDict() {  # dir
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\ncoeffs { n (2 1 1); }\n' \
+        > "$1/system/decomposeParDict"
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     of=$WORK/of
     makeCase "$of"
@@ -259,6 +276,18 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         mkdir -p "$REF/$t/finite-area"
         for f in $GAS_FIELDS; do cp "$of/$t/$f" "$REF/$t/"; done
         for f in $FILM_FIELDS; do cp "$of/$t/finite-area/$f" "$REF/$t/finite-area/"; done
+    done
+    np=$WORK/of_np2
+    makeCase "$np"
+    decomposeDict "$np"
+    (cd "$np" && blockMesh > log.blockMesh 2>&1 && makeFaMesh > log.makeFaMesh 2>&1 &&
+        decomposePar > log.decomposePar 2>&1 &&
+        mpirun --oversubscribe -np 2 kinematicParcelFoam -parallel > log.run 2>&1) ||
+        { echo "OpenFOAM v2606 -parallel failed (see $np)"; exit 1; }
+    for r in 0 1; do
+        mkdir -p "$REF/np2/processor$r/finite-area"
+        for f in $GAS_FIELDS; do cp "$np/processor$r/$END_PAR/$f" "$REF/np2/processor$r/"; done
+        for f in $FILM_FIELDS; do cp "$np/processor$r/$END_PAR/finite-area/$f" "$REF/np2/processor$r/finite-area/"; done
     done
     echo "references written to $REF"
     exit 0
@@ -307,6 +336,55 @@ control() {
 control constant/regionFaIBMProperties 's/scale 0.6;/scale 0.61;/' "wiper sine scale 0.6 -> 0.61"
 control constant/regionFaIBMProperties 's/stencilRadiusFactor 2;/stencilRadiusFactor 2.1;/' \
     "blade stencilRadiusFactor 2 -> 2.1"
+
+compareDecomposed() {  # label dir
+    local label=$1 d=$2 ok=0 r
+    echo "-- $label"
+    for r in 0 1; do
+        local got=$d/processor$r/$END_PAR ref=$REF/np2/processor$r
+        # shellcheck disable=SC2086
+        python3 "$FIELDS" "$got" "$ref" "$TOL" $GAS_FIELDS | sed "s/^/  processor $r /" || ok=1
+        # shellcheck disable=SC2086
+        python3 "$FIELDS" "$got/finite-area" "$ref/finite-area" "$TOL" $FILM_FIELDS | sed "s/^/  processor $r /" ||
+            ok=1
+    done
+    [ $ok = 0 ] && echo "$label: PASS" || { echo "$label: FAIL"; return 1; }
+}
+runDecomposed() {  # dir
+    local c=$1
+    # shellcheck disable=SC2086 # MPIRUN holds its options
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" makeFaMesh > log.makeFaMesh 2>&1 &&
+        "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.run 2>&1 < /dev/null) ||
+        { echo "vela -parallel failed in $c"; tail -20 "$c/log.run"; return 1; }
+}
+mkdir -p "$WORK/none"
+if ! command -v mpirun > /dev/null; then
+    echo "-- 2 processors: SKIPPED (mpirun not found)"
+elif "$BUILD/vela" -parallel -case "$WORK/none" 2>&1 | grep -q "unsupported \[parallel\]"; then
+    echo "-- 2 processors: SKIPPED (VelaCFD built without MPI)"
+else
+    if [ -z "${MPIRUN:-}" ]; then
+        MPIRUN="mpirun --oversubscribe"
+        [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+    fi
+    makeCase "$WORK/np2"
+    decomposeDict "$WORK/np2"
+    if runDecomposed "$WORK/np2"; then compareDecomposed "2 processors" "$WORK/np2" || fail=1; else fail=1; fi
+    ctl=$WORK/np2_control
+    makeCase "$ctl"
+    decomposeDict "$ctl"
+    sed -i 's/stencilRadiusFactor 2;/stencilRadiusFactor 2.1;/' "$ctl/constant/regionFaIBMProperties"
+    if runDecomposed "$ctl"; then
+        if compareDecomposed "control" "$ctl" > "$ctl/compare.log" 2>&1; then
+            cat "$ctl/compare.log"; echo "must-fail control (2 processors, stencilRadiusFactor 2.1) PASSED"; fail=1
+        else
+            echo "must-fail control (2 processors, blade stencilRadiusFactor 2 -> 2.1): FAIL as required"
+        fi
+    else
+        fail=1
+    fi
+fi
 
 [ $fail = 0 ] && echo "v2606 immersed-body film validation: PASS" ||
     { echo "v2606 immersed-body film validation: FAIL"; exit 1; }

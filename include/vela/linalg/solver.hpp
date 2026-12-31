@@ -16,7 +16,17 @@ namespace vela::linalg {
 struct SolverControls {
     std::string solver = "PCG";            // PCG | PBiCGStab | GAMG | smoothSolver | AmgX
     std::string dictSolver;                // the fvSolution `solver` entry, before any substitution
+    std::string dictPreconditioner;        // the fvSolution `preconditioner`, before any substitution
+    std::string dictSmoother;              // the fvSolution `smoother` (GAMG/smoothSolver), before any substitution
     std::string preconditioner = "DIC";    // none | diagonal | DIC | DILU | GAMG
+    // v2412 distributedDIC/distributedDILU, run as DIC/DILU: the name the
+    // solver log prints while that preconditioner is the one in use.
+    std::string distributedPreconditioner;
+    std::string printedPreconditioner() const {
+        return !distributedPreconditioner.empty() && distributedPreconditioner == "distributed" + preconditioner
+                   ? distributedPreconditioner
+                   : preconditioner;
+    }
     std::string smoother = "GaussSeidel";  // mapped to GPU-parallel smoothers
     scalar tolerance = 1e-6;
     scalar relTol = 0;
@@ -158,7 +168,15 @@ struct SolverPerformance {
     // OpenFOAM-style log line; numbers printed with `precision` significant
     // digits (OpenFOAM uses the controlDict writePrecision).
     std::string str(int precision = 6) const;
+    // Throws when a residual is NaN or infinite: OpenFOAM traps floating
+    // point exceptions (trapFpe) and stops there. FOAM_SIGFPE=false, which
+    // turns OpenFOAM's trap off, turns this off.
+    void requireFinite() const;
 };
+
+// Whether a NaN, an infinity or a division by zero stops the run, as
+// OpenFOAM's trapFpe does by default: true unless FOAM_SIGFPE is false.
+bool trapsFloatingPoint();
 
 class Preconditioner {
 public:
@@ -218,6 +236,11 @@ scalar normFactorResidual(const LduMatrix& A, Span<const scalar> x, Span<const s
 std::unique_ptr<Preconditioner> makePreconditioner(const SolverControls& c, const LduMatrix& A);
 // Factory honouring the solver/preconditioner names of fvSolution.
 std::unique_ptr<LinearSolver> makeSolver(const SolverControls& c);
+// OpenFOAM's run-time selection by matrix kind: PCG, DIC, FDIC and the DIC
+// smoothers only for a symmetric matrix; PBiCG, DILU and the DILU smoothers
+// only for an asymmetric one. Throws OpenFOAM's error otherwise (every
+// release stops there). field names the fvSolution entry in the message.
+void checkMatrixKind(const SolverControls& c, bool asymmetric, const std::string& field);
 // OpenFOAM's serial PCG (DIC, diagonal or no preconditioner) on the host,
 // face loops in face order: OpenFOAM v1912's iterates exactly, for
 // utilities that must follow its path (not its tolerance only). Throws for

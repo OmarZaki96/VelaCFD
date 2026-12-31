@@ -1,0 +1,53 @@
+Create time
+
+Reading PDRsetFieldsDict
+
+No outer region
+Reading obstacle files
+    file: obstaclesDict
+Warning: 0 obstacles outside domain, 24 obstacles partly outside domain
+Number of obstacles: 437 (335 cylinders)
+Wrote 437 obstacles (VTK) to "CASE/VTK/Obstacles"
+    block/cylinder intersections
+    block/block intersections
+    triple intersections
+Apply blockage
+    negative blocks: 102
+    blocks 3026
+    positive blocks: 102
+    cylinders: 335
+
+Volume blockage: 0.46134592
+Total drag:  (698.32763 604.30644 732.82999)
+Total count: 2822.1468
+Total area blockage: (274.01933 297.17974 316.14572)
+Total surface area: 43.039375
+Create polyMesh for time = 0
+
+Mesh
+  nPoints:48400  nCells:44376  nFaces:137041
+PDRblock
+  nPoints:48400  nCells:44376  nFaces:137041
+  min-edge:0.19016279
+Classifying ijk indexing... 
+Calculating fields
+Number of patches: 3
+Writing field files
+
+   102 blocks and 335 cylinders/diagonal blocks
+   456 intersections amongst blocks
+   746 intersections between blocks and cyl/beams
+   746/3 triple intersections
+Volume of obstacles read in: 0.47316981, volume of intersections: 0
+
+After corrections:
+
+Volume blockage: 10397.552
+Total drag:  (1823.1875 1869.193 2063.6136)
+Total count: 44376
+Total area blockage: (274.01933 297.17974 316.14572)
+Total surface area: 5209.8706
+
+
+End
+

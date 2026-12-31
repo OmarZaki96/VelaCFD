@@ -18,10 +18,11 @@
 # zero on every non-coupled patch, the outlet included): the inlet face
 # values and the cell velocities and pressures.
 # Must-fail control: turbulentBL with exponent 0.15.
-# Decomposed: the case without profiles (refused in decomposed runs) on 4
-# processors split along x (simple 4 1 1), so 3 of them hold no inlet face
-# but still join meanVelocity's global area sum (a rank that skipped it hung
-# the run), compared after reconstructPar with the same case run serially.
+# Decomposed: the case without profiles on 4 processors split along x
+# (simple 4 1 1), so 3 of them hold no inlet face but still join
+# meanVelocity's global area sum (a rank that skipped it hung the run), and
+# the case with profiles split 1 2 2 (each inlet on several processors),
+# each compared after reconstructPar with the same case run serially.
 # Must-fail control: meanVelocity 0.1001. Skipped when mpirun is missing.
 # Decomposed profiles: the profiled case on 4 processors split across the
 # inlets (simple 1 2 2), so each inlet's faces and the wall edges that seed
@@ -253,6 +254,25 @@ else
     else
         echo "FAIL decomposed meanVelocity"; fail=1
     fi
+    # The profiles with the inlets split over 4 processors (1 2 2): each
+    # rank gathers the whole patch and the wall edges, as OpenFOAM's
+    # patchPatchDist syncs them. Compared with the serial run.
+    setUp "$WORK/prof4" 0.14285714285714285
+    # (decomposePar maps the inlet values: they need one)
+    sed -i -e 's/ profile { type turbulentBL; exponent 0.14285714285714285; }/& value uniform (0 0 0);/' \
+        -e 's/meanVelocity 0.1; profile laminarBL;/& value uniform (0 0 0);/' "$WORK/prof4/0/U"
+    [ "$(grep -c 'value uniform (0 0 0)' "$WORK/prof4/0/U")" -ge 2 ] || { echo "prof4: edit failed"; exit 1; }
+    # (A given value is what OpenFOAM starts from, so the serial run to
+    # compare with gets it too.)
+    mkdir -p "$WORK/prof1"
+    cp -r "$WORK/prof4/0" "$WORK/prof4/system" "$WORK/prof4/constant" "$WORK/prof1/"
+    rm -rf "$WORK/prof1/constant/polyMesh"
+    runVela "$WORK/prof1"
+    if runParallel "$WORK/prof4" "1 2 2" && python3 "$FIELDS" "$WORK/prof4/$END" "$WORK/prof1/$END" "$TOL" U p; then
+        echo "PASS decomposed profiles (inlets split over 4 processors) = serial"
+    else
+        echo "FAIL decomposed profiles"; fail=1
+    fi
     flatInlets "$WORK/par4control" 0.1001
     if runParallel "$WORK/par4control" &&
         ! python3 "$FIELDS" "$WORK/par4control/$END" "$WORK/flat/$END" "$TOL" U p > "$WORK/par4control/compare.log" 2>&1; then
@@ -269,6 +289,35 @@ else
     else
         echo "FAIL decomposed inlet profiles"; fail=1
     fi
+fi
+
+# OpenFOAM 13/14 timeVaryingMappedFixedValue dataDir, sample and fieldTable
+# (pitzDailySteadyExperimentalInlet with its U profile moved to
+# $FOAM_CASE/myData/0/s1/Uexp; a 0.8-scaled decoy sits in the default
+# constant/boundaryData/inlet/0/U), 2 iterations against stored OpenFOAM 13
+# results. Must-fail control: without the three entries (the decoy is read).
+tvm() {  # name keepEntries
+    rm -rf "${WORK:?}/$1"
+    mkdir -p "$WORK/$1"
+    tar -xzf "$REF/tvmPaths/case.tar.gz" -C "$WORK/$1"
+    [ "$2" = yes ] || sed -i '/dataDir\|sample s1\|fieldTable Uexp/d' "$WORK/$1/case/0/U"
+    (cd "$WORK/$1/case" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+        OMP_NUM_THREADS=1 VELA_NATURAL_DIC=1 VELA_SOLVER_SELECTION=exact "$BUILD/vela" -strict > log.vela 2>&1) ||
+        { tail -20 "$WORK/$1/case/log.vela"; exit 1; }
+}
+mkdir -p "$WORK/ref/tvm/2"
+for f in U p k epsilon; do gunzip -c "$REF/tvmPaths/$f.gz" > "$WORK/ref/tvm/2/$f"; done
+tvm tvmPaths yes
+if python3 "$FIELDS" "$WORK/tvmPaths/case/2" "$WORK/ref/tvm/2" 1e-6 U p k epsilon; then
+    echo "PASS timeVaryingMappedFixedValue dataDir/sample/fieldTable"
+else
+    echo "FAIL timeVaryingMappedFixedValue dataDir/sample/fieldTable"; fail=1
+fi
+tvm tvmDecoy no
+if python3 "$FIELDS" "$WORK/tvmDecoy/case/2" "$WORK/ref/tvm/2" 1e-6 U p k epsilon > "$WORK/tvmDecoy/compare.log" 2>&1; then
+    echo "must-fail control (no dataDir/sample/fieldTable) PASSED"; fail=1
+else
+    echo "PASS must-fail control (no dataDir/sample/fieldTable: the decoy profile)"
 fi
 
 [ "$fail" = 0 ] && echo "== foundation inlet profile validation: PASS" || { echo "== foundation inlet profile validation: FAIL"; exit 1; }

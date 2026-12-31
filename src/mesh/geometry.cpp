@@ -31,6 +31,12 @@ void faceCentreAndArea(const PolyMesh& mesh, label f, Vec3& centre, Vec3& area) 
     geom::faceCentreAndArea(mesh.face(f), mesh.faceSize(f), mesh.points.data(), foundationGeometryFlag(), centre, area);
 }
 
+namespace {
+void faceCentreAndArea(const PolyMesh& mesh, const Vec3* points, label f, Vec3& centre, Vec3& area) {
+    geom::faceCentreAndArea(mesh.face(f), mesh.faceSize(f), points, foundationGeometryFlag(), centre, area);
+}
+}  // namespace
+
 std::vector<scalar> faceSweptVolumes(const PolyMesh& mesh, const std::vector<Vec3>& oldPoints,
                                      const std::vector<Vec3>& newPoints) {
     const label nF = mesh.nFaces();
@@ -58,7 +64,9 @@ MeshGeometry computeGeometry(const PolyMesh& mesh) {
     return g;
 }
 
-MeshGeometry computePolyGeometry(const PolyMesh& mesh) {
+MeshGeometry computePolyGeometry(const PolyMesh& mesh) { return computePolyGeometry(mesh, mesh.points.data()); }
+
+MeshGeometry computePolyGeometry(const PolyMesh& mesh, const Vec3* points) {
     const label nF = mesh.nFaces();
     const label nC = mesh.nCells;
     MeshGeometry g;
@@ -74,7 +82,7 @@ MeshGeometry computePolyGeometry(const PolyMesh& mesh) {
     // (checked against its writeCellCentres/writeCellVolumes output):
     // gradients of nearly uniform fields are differences of these values,
     // and their round-off decides the TVD limiters where the field is flat.
-    hostParallelFor(nF, [&](label f) { faceCentreAndArea(mesh, f, g.faceCentres[f], g.faceAreas[f]); });
+    hostParallelFor(nF, [&](label f) { faceCentreAndArea(mesh, points, f, g.faceCentres[f], g.faceAreas[f]); });
 
     // cyclicACMI: each coupled face and its blockage duplicate share the
     // face area by the overlap fraction, before the cells are built (as
@@ -145,6 +153,12 @@ MeshGeometry computePolyGeometry(const PolyMesh& mesh) {
         g.cellCentres[c] = cc;
         g.cellVolumes[c] = v * (scalar(1) / scalar(3));
     });
+    return g;
+}
+
+MeshGeometry computeGeometry(const PolyMesh& mesh, const Vec3* points) {
+    MeshGeometry g = computePolyGeometry(mesh, points);
+    stitchNonConformalCouples(mesh, g);
     return g;
 }
 

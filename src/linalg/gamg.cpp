@@ -274,6 +274,9 @@ struct CycleLevel {
     // Block-local Gauss-Seidel (one kernel per sweep, see blockLocalSweep);
     // otherwise one kernel per colour.
     bool blockLocal = false;
+    // CPU builds: Gauss-Seidel in natural cell order, one cell after
+    // another, as OpenFOAM's GaussSeidelSmoother (see naturalDICRequested).
+    bool natural = false;
     const label* color = nullptr;  // colour of each cell
     // CPU builds: the cells of each block grouped by colour (offsets
     // [block * nColors + colour], see GAMGHierarchy::Level::bgsStart), so
@@ -326,6 +329,20 @@ void fillV(label n, V* x, V v) {
     parallel_for(n, VELA_LAMBDA(label i) { x[i] = v; });
 }
 
+// One Gauss-Seidel sweep in natural cell order (backward: from the last
+// cell), in place, on the host.
+template <class V>
+VELA_HD inline void naturalGaussSeidel(const CycleLevel<V>& L, bool forward) {
+    const LduMatrixViewT<V>& M = L.M;
+    V* x = L.x;
+    const V* b = L.b;
+    const label n = M.addr.nCells;
+    for (label i = 0; i < n; ++i) {
+        const label c = forward ? i : n - 1 - i;
+        x[c] = (b[c] - M.rowOffDiagProduct(c, x)) / M.diag[c];
+    }
+}
+
 template <class V>
 void gsSweep(const CycleLevel<V>& L, bool forward) {
     const LduMatrixViewT<V> M = L.M;
@@ -335,6 +352,14 @@ void gsSweep(const CycleLevel<V>& L, bool forward) {
     // Processor columns keep the values from the start of the sweep (as
     // OpenFOAM's interface updates per sweep).
     updateLevelHalo(L, px);
+#if !defined(VELA_ENABLE_CUDA)
+    if (L.natural) {
+        // As one launch, so that a recorded cycle (VELA_AUTO_GRAPH) replays it.
+        const CycleLevel<V> l = L;
+        single_block(VELA_LAMBDA(const BlockContext&) { naturalGaussSeidel(l, forward); });
+        return;
+    }
+#endif
     const V* ev = L.ellValues;
     const label* es = L.ellStart;
     const label* el = L.ellLen;
@@ -867,6 +892,12 @@ struct FusedCycle {
 
 template <class V>
 VELA_HD inline void blockGaussSeidel(const BlockContext& ctx, const CycleLevel<V>& L, bool forward) {
+#if !defined(__CUDA_ARCH__)
+    if (L.natural) {  // the host runs the block on one thread
+        naturalGaussSeidel(L, forward);
+        return;
+    }
+#endif
     for (label kk = 0; kk < L.nColors; ++kk) {
         const label k = forward ? kk : L.nColors - 1 - kk;
         const label start = L.colorOffsets[k];
@@ -1327,7 +1358,9 @@ struct GAMGHierarchy::Level {
 
     // CPU builds, block-local Gauss-Seidel: each block's cells grouped by
     // colour (see CycleLevel::bgsStart), built for the colouring bgsColor.
-    std::vector<label> bgsStart, bgsCells;
+#if !defined(VELA_ENABLE_CUDA)
+    mem::KernelVector<label> bgsStart, bgsCells;
+#endif
     const label* bgsColor = nullptr;
     const void* bgsMaps = nullptr;
     label bgsN = -1, bgsNColors = -1;
@@ -1515,6 +1548,7 @@ GAMGHierarchy::AgglomerationCache& GAMGHierarchy::agglomerationCache() {
 }
 
 void GAMGHierarchy::agglomerate(const LduMatrix& A) {
+    const mem::MemOwner memOwner_("GAMG hierarchy");
     levels_.clear();
     sharedLevels_.reset();
     agglomerated_ = false;
@@ -1816,6 +1850,7 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
 }
 
 void GAMGHierarchy::finishLevels() {
+    const mem::MemOwner memOwner_("GAMG hierarchy");
     for (std::size_t l = 0; l < levels_.size(); ++l) {
         Level& lev = *levels_[l];
         const label n = nCells(static_cast<label>(l));
@@ -1838,6 +1873,7 @@ void GAMGHierarchy::finishLevels() {
 }
 
 void GAMGHierarchy::update(const LduMatrix& A) {
+    const mem::MemOwner memOwner_("GAMG hierarchy");
     if (!fineAddr_ || &A.addressing() != fineAddr_ || A.addressing().id() != fineId_ || levels_.empty()) {
         agglomerate(A);
     }
@@ -2500,8 +2536,15 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
         // ping-pong vector has no halo slots.
         d.blockLocal = l > 0 && l < fuseStart_ && d.nColors > 2 && blockLocalSmoothing() && A.addressing().nHalo() == 0;
 #if !defined(VELA_ENABLE_CUDA)
+        // The fine matrix's size decides for every level, as for the
+        // Krylov preconditioners and smoothers.
+        d.natural = naturalDICRequested(matrix(0).nCells());
+        if (d.natural) d.blockLocal = false;
+#endif
+#if !defined(VELA_ENABLE_CUDA)
         if (d.blockLocal) {
             const label n = A.addressing().nCells();
+            const mem::KernelAccess access(false);
             if (lev.bgsColor != d.color || lev.bgsMaps != lev.m.get() || lev.bgsN != n || lev.bgsNColors != d.nColors ||
                 lev.bgsStart.empty()) {
                 constexpr label B = BlockContext::maxThreads;

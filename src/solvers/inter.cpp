@@ -8,7 +8,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
+#include <iostream>
 #include <optional>
 #include <ostream>
 #include <sstream>
@@ -26,11 +28,13 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/linalg/preconditioners.hpp"
 #include "vela/linalg/vector_ops.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/compressible_inter.hpp"
 #include "vela/solvers/inter_iso.hpp"
 #include "vela/solvers/mppic_inter.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
@@ -208,6 +212,30 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
     setupSeconds_ = std::chrono::duration<double>(loopStart_ - start_).count();
 }
 
+// The MULESCorr predictor's linear solver. In the multicolour sweep order
+// (GPU builds, and CPU builds above naturalDICCells() cells) a predictor
+// stopped at the case's tolerance can settle elsewhere than OpenFOAM's
+// natural-order sweeps do: on the OpenFOAM 14 DTCHull tutorial (105k cells,
+// alpha.water tolerance 1e-8, about two sweeps per solve) the drag ended
+// 0.6% from OpenFOAM's, and 100x below the tolerance it was within 0.01%,
+// for 1-2% more run time (docs/numerics.md). So the tolerance is divided
+// by 100 there, with a notice; VELA_ALPHA_COLOUR_TOL=0 keeps the case's.
+linalg::LinearSolver& InterSolver::alphaPredictorSolver(const std::string& name, label nCells) {
+    linalg::LinearSolver& ls = linearSolver(name);
+    if (!alphaTolChecked_.insert(name).second) return ls;
+    const char* e = std::getenv("VELA_ALPHA_COLOUR_TOL");
+    if ((e && std::string(e) == "0") || linalg::naturalDICRequested(nCells)) return ls;
+    const scalar tol = ls.controls().tolerance;
+    if (!(tol > 0)) return ls;
+    ls.setTolerances(tol / 100, ls.controls().relTol);
+    io::notices().approximated(io::solverDict(case_.fvSolution(), name), "tolerance",
+                               "the " + name + " predictor (MULESCorr) is solved to " + num(tol / 100) +
+                                   ", 100x below the case's tolerance, because this run sweeps in multicolour "
+                                   "order, where a loosely solved predictor can settle away from OpenFOAM's "
+                                   "result (docs/numerics.md); VELA_ALPHA_COLOUR_TOL=0 keeps the case's");
+    return ls;
+}
+
 void InterSolver::setupAcmiScaling() {
     auto s = std::make_unique<fv::AcmiScaling>(const_cast<FvMesh&>(ctx_->mesh()), *polyMesh_);
     if (!s->active()) return;
@@ -264,6 +292,7 @@ void InterSolver::setupCorrectPhiAndMotion(bool initialCorrectPhi) {
             }
             ctx_->setOverset(nullptr);
         }
+        restartFixedValueFluxes();
         correctPhiInitial();
         if (overset_) ctx_->setOverset(overset_);
     }
@@ -285,7 +314,9 @@ void InterSolver::setupCorrectPhiAndMotion(bool initialCorrectPhi) {
             }
         }
         const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
-        if (!initialCorrectPhi || !pd || pd->getOrDefault<bool>("correctPhi", true)) {
+        // OpenFOAM 13/14 keep rAU with a topology changer whatever correctPhi
+        // says (correctPhi || mesh.topoChanging()).
+        if (!initialCorrectPhi || !pd || pd->getOrDefault<bool>("correctPhi", true) || foundationTopoChanging()) {
             if (case_.hasField("rAU", startTimeName_)) {
                 // A restart, or a solver rebuilt on a refined mesh.
                 motionRAU_ = std::make_unique<fv::volScalarField>(
@@ -313,6 +344,17 @@ void InterSolver::checkSupport() {
     if (!mrf_->empty() && mrfUse_ == MRFUse::none)
         io::refuse("interFoamMRF", "MRF: OpenFOAM v1912 " + case_.control().application + " does not apply it");
     const io::Dictionary& fs = case_.fvSchemes();
+    // The face interpolations of these solvers (rho, rAU, sigmaK, ...) are
+    // linear: another interpolationSchemes default (skewCorrected linear
+    // changes damBreak by order one on a skewed mesh in OpenFOAM) is refused.
+    if (const io::Dictionary* is = fs.findDict("interpolationSchemes")) {
+        if (const io::Entry* e = is->findEntry("default", false, false);
+            e && e->isStream() && io::toString(e->stream()) != "linear" && io::toString(e->stream()) != "none")
+            io::refuse("interpolationSchemes", fs.sourceName() + ": interpolationSchemes default " +
+                                                   io::toString(e->stream()) + " in " +
+                                                   case_.control().application +
+                                                   " (its face interpolation is linear)");
+    }
     // Local time stepping: ddtSchemes default localEuler (as OpenFOAM's
     // fv::localEulerDdt::enabled).
     lts_ = schemes_.ddt("default").kind == fv::DdtScheme::Kind::localEuler;
@@ -684,12 +726,16 @@ void InterSolver::initFields() {
     }
     alphaPhiCorr0_ = std::make_unique<fv::surfaceScalarField>(ctx, "alphaPhi1Corr0", scalar(0));
 
+    readRhoUDdt0();
+}
+
+void InterSolver::readRhoUDdt0() {
     // Crank-Nicolson ddt0(rho,U) read on a restart: off-centred from the
     // first step, advanced in it.
     const fv::DdtScheme ddtRhoU = schemes_.ddt("ddt(rho,U)");
     if (ddtRhoU.kind == fv::DdtScheme::Kind::CrankNicolson && case_.hasField("ddt0(rho,U)", startTimeName_)) {
         std::vector<Vec3> c, b;
-        readCellFieldValues<Vec3>(ctx, case_.readField("ddt0(rho,U)", startTimeName_), c, b);
+        readCellFieldValues<Vec3>(*ctx_, case_.readField("ddt0(rho,U)", startTimeName_), c, b);
         ddt0RhoU_.assign(c);
         rhoUCnSteps_ = 1;
         rhoUCnStart_ = -2;
@@ -709,7 +755,8 @@ const fv::volScalarField* InterSolver::findExtraScalarField(const std::string& n
 
 void InterSolver::snapshotExtraData(std::vector<io::FieldData>& data) const {
     const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
-    if (pd && !pd->getOrDefault<bool>("correctPhi", true)) data.push_back(toFieldData(*nHatf_, dimensions(0, 2, 0)));
+    if (pd && !pd->getOrDefault<bool>("correctPhi", true) && !foundationTopoChanging())
+        data.push_back(toFieldData(*nHatf_, dimensions(0, 2, 0)));
 }
 
 void InterSolver::extraWriteData(std::vector<io::FieldData>& data) const {
@@ -722,10 +769,6 @@ void InterSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     // OpenFOAM 13/14 incompressibleVoF writes the mixture density
     // (incompressibleTwoPhaseVoFMixture's rho is AUTO_WRITE).
     if (foundationVoF_ && rho_) data.push_back(toFieldData(*rho_, dimensions(1, -3, 0), "calculated"));
-    // Crank-Nicolson ddt(rho,U): its DDt0Field (boundary values untracked:
-    // written as zero, not read back).
-    if (rhoUCnSteps_ > 0)
-        data.push_back(cellFieldData<Vec3>(*ctx_, "ddt0(rho,U)", dimensions(1, -2, -2), ddt0RhoU_.toHost(), {}));
     // initCorrectPhi.H: rAU is written (and read on a restart, or after a
     // refinement, mapped).
     if (motionRAU_) data.push_back(toFieldData(*motionRAU_, dimensions(-1, 3, 1), "calculated"));
@@ -882,7 +925,7 @@ scalar InterSolver::phaseVolume() const {
     return parallel::sum(parallel_sum<scalar>(v.m.nCells, VELA_LAMBDA(label c) { return a[c] * v.m.V[c]; }));
 }
 
-void InterSolver::logPhaseFraction() {
+void InterSolver::logPhaseFraction(bool maxMinusOne) {
     const fv::FvView v = ctx_->view();
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
     const scalar* a = alpha1_->internal().data();
@@ -924,7 +967,8 @@ void InterSolver::logPhaseFraction() {
     mx = parallel::max(mx);
     mn = -parallel::max(-mn);
     log_ << "Phase-1 volume fraction = " << num(s[0] / s[1]) << "  Min(" << alpha1_->name() << ") = " << num(mn)
-         << "  Max(" << alpha1_->name() << ") = " << num(mx) << "\n";
+         << "  Max(" << alpha1_->name() << (maxMinusOne ? ") - 1 = " : ") = ") << num(maxMinusOne ? mx - 1 : mx)
+         << "\n";
 }
 
 // ============================================================== alpha
@@ -1012,6 +1056,9 @@ void InterSolver::solveAlpha(bool finalIter) {
         alphaEqn(dt, finalIter);
         if (trackAlphaPhiMean_) alphaPhiMean_ = alphaPhi10_->values().clone();
     }
+    if (alphaPhi20_)
+        updateAlphaPhi2(nAlphaSubCycles_ > 1 && trackAlphaPhiMean_ ? alphaPhiMean_.data()
+                                                                   : alphaPhi10_->values().data());
     updateRho();
     profileMark("alpha equation");
 }
@@ -1152,7 +1199,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                     }
                 });
         }
-        logSolve(eqn.solve(linearSolver(solveName)));
+        logSolve(eqn.solve(alphaPredictorSolver(solveName, nc)));
         logPhaseFraction();
         auto ud = eqn.flux();
         alphaPhi10_->values() = ud.values().clone();
@@ -1212,7 +1259,17 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
         std::optional<fv::surfaceScalarField> a1r;
         if (relFlux) a1r.emplace(fv::fvc::interpolate(mflux2, alpha1, alpharScheme.interp, gradA1));
         std::unique_ptr<fv::volScalarField> alphaCN;
-        if (oc > 0) {
+        // OpenFOAM v1912's VoF alphaEqn (interFoam, overInterDyMFoam,
+        // compressibleInterFoam, MPPICInterFoam) always convects the blend
+        // cnCoeff*alpha1 + (1 - cnCoeff)*alpha1.oldTime(), also under Euler:
+        // a temporary with calculated patches, whose limiter gradient takes
+        // the scheme named after the expression (so the default, not
+        // grad(alpha1)).
+        const bool v1912Blend = !io::v2412Dialect() && !io::foundationDialect() && !foundationCompression_ &&
+                                (typeid(*this) == typeid(InterSolver) || typeid(*this) == typeid(OverInterSolver) ||
+                                 dynamic_cast<const CompressibleInterSolver*>(this) != nullptr ||
+                                 dynamic_cast<const MPPICInterSolver*>(this) != nullptr);
+        if (oc > 0 || v1912Blend) {
             // cnCoeff alpha1 + (1 - cnCoeff) alpha1.oldTime()
             alphaCN = std::make_unique<fv::volScalarField>(calcField(ctx, "alphaCN"));
             const scalar w = cnCoeff;
@@ -1222,8 +1279,14 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
             const scalar* ab = alpha1.boundary().data();
             const scalar* a0 = alphaOld_.data();
             const scalar* a0b = alphaOldB_.data();
-            parallel_for(nc, VELA_LAMBDA(label c) { oi[c] = w * ai[c] + (scalar(1) - w) * a0[c]; });
-            parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = w * ab[b] + (scalar(1) - w) * a0b[b]; });
+            if (oc > 0) {
+                parallel_for(nc, VELA_LAMBDA(label c) { oi[c] = w * ai[c] + (scalar(1) - w) * a0[c]; });
+                parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = w * ab[b] + (scalar(1) - w) * a0b[b]; });
+            } else {
+                // 1*alpha1 + 0*alpha1.oldTime() is alpha1 itself.
+                parallel_for(nc, VELA_LAMBDA(label c) { oi[c] = ai[c]; });
+                parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = ab[b]; });
+            }
             if (ctx.nGhosts() > 0) alphaCN->updateGhosts();
         }
         const fv::volScalarField& alphaI = alphaCN ? *alphaCN : alpha1;
@@ -1280,7 +1343,20 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
             const bool cnBlend = !(io::v2412Dialect() && !io::foundationDialect() &&
                                    dynamic_cast<const MPPICInterSolver*>(this) == nullptr);
             const fv::surfaceScalarField& phiU = cnBlend ? phiCN : phi;
-            const auto a1f = fv::fvc::interpolate(phiU, cnBlend ? alphaI : alpha1, alphaScheme.interp, gradA1);
+            fv::GradScheme gradBlend = gradA1;
+            if (v1912Blend) {
+                // Foam::name(scalar): six significant digits.
+                const auto nm = [](scalar x) {
+                    std::ostringstream os;
+                    os << x;
+                    return os.str();
+                };
+                const std::string a = alpha1.name();
+                gradBlend = schemes_.grad("grad(((" + nm(cnCoeff) + "*" + a + ")+(" + nm(scalar(1) - cnCoeff) + "*" +
+                                          a + "_0)))");
+            }
+            const auto a1f = fv::fvc::interpolate(phiU, cnBlend ? alphaI : alpha1, alphaScheme.interp,
+                                                  v1912Blend ? gradBlend : gradA1);
             scalar* o = alphaPhiUn.values().data();
             const scalar* ph = phiU.values().data();
             const scalar* af = a1f.values().data();
@@ -1458,7 +1534,20 @@ const fv::surfaceScalarField* InterSolver::findExtraSurfaceField(const std::stri
     if (name == "rhoPhi") return rhoPhi_.get();
     if (name == "alphaPhiUn") return alphaPhiUnV2412_.get();
     if (io::foundationDialect() && alphaPhi10_ && name == "alphaPhi." + phase1_) return alphaPhi10_.get();
+    if (io::foundationDialect() && alphaPhi10_ && name == "alphaPhi." + phase2_) {
+        if (!alphaPhi20_) {
+            alphaPhi20_ = std::make_unique<fv::surfaceScalarField>(*ctx_, name, scalar(0));
+            updateAlphaPhi2(alphaPhi10_->values().data());
+        }
+        return alphaPhi20_.get();
+    }
     return nullptr;
+}
+
+void InterSolver::updateAlphaPhi2(const scalar* a) const {
+    scalar* o = alphaPhi20_->values().data();
+    const scalar* ph = phi_->values().data();
+    parallel_for(alphaPhi20_->values().size(), VELA_LAMBDA(label f) { o[f] = ph[f] - a[f]; });
 }
 
 bool InterSolver::alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar>& Sp, Array<scalar>& Su,
@@ -1826,7 +1915,7 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
             }
             auto divTau = split ? fv::fvc::div(*rhoNu_, tau) : fv::fvc::div(tau);
             fv::fvVectorMatrix L =
-                -fv::fvm::laplacian(*rhoNu_, U, schemes_.laplacian("laplacian((rho*nuEff)," + U.name() + ")"), gs);
+                -fv::fvm::laplacian(*rhoNu_, U, schemes_.viscousLaplacian("(rho*nuEff)", U.name()), gs);
             L.addSource(divTau.internal(), 1);
             *M += L;
         }
@@ -1861,7 +1950,8 @@ void InterSolver::correctPhiInitial(bool logContinuity) {
         case_.fvSolution().findDict(algorithm_)
             ? case_.fvSolution().findDict(algorithm_)->getOrDefault<label>("nNonOrthogonalCorrectors", 0)
             : 0;
-    const fv::LaplacianScheme lapS = schemes_.laplacian("laplacian(rAUf,pcorr)");
+    const fv::LaplacianScheme lapS =
+        schemes_.laplacian(io::foundationDialect() ? "laplacian(rAU,pcorr)" : "laplacian(rAUf,pcorr)");
     const fv::GradScheme gradS = schemes_.grad("grad(pcorr)");
     for (label n = 0; n <= nNonOrth; ++n) {
         const bool final = n == nNonOrth;
@@ -2088,6 +2178,22 @@ void InterSolver::setRDeltaT() {
     }
 }
 
+void InterSolver::appendOldTimeData(std::vector<io::FieldData>& data) const {
+    IncompressibleSolver::appendOldTimeData(data);
+    // Crank-Nicolson ddt(rho,U): its DDt0Field (boundary values untracked:
+    // written as zero, not read back). Here rather than in extraWriteData,
+    // which the VOF solvers built on this one replace.
+    if (rhoUCnSteps_ > 0)
+        data.push_back(cellFieldData<Vec3>(*ctx_, "ddt0(rho,U)", dimensions(1, -2, -2), ddt0RhoU_.toHost(), {}));
+    if (!writeAlpha0_) return;
+    for (std::size_t i = 0; i < data.size(); ++i)
+        if (data[i].name == alpha1_->name()) {
+            data.push_back(
+                toOldTimeFieldData(*alpha1_, data[i], nAlphaSubCycles_ > 1 ? alphaStepOld_ : alphaOld_, alphaOldB_));
+            break;
+        }
+}
+
 void InterSolver::step() {
     clearSolverRecords();
     storeOldTimes();
@@ -2097,6 +2203,7 @@ void InterSolver::step() {
     alphaOld_ = alpha1_->internal().clone();
     if (nAlphaSubCycles_ > 1) alphaStepOld_ = alpha1_->internal().clone();
     alphaOldB_ = alpha1_->boundary().clone();
+    if (nAlphaSubCycles_ > 1 && !io::foundationDialect() && io::esiVersion() >= 2412) writeAlpha0_ = true;
     {
         // Crank-Nicolson ddt(alpha) off-centres from the second step (or
         // from the first one on a restart with the alpha flux).
@@ -2127,7 +2234,9 @@ void InterSolver::step() {
         d->findEntry("correctPhi");
         d->findEntry("moveMeshOuterCorrectors");
     }
-    const bool correctPhi = meshDynamic() && d->getOrDefault<bool>("correctPhi", true);
+    // OpenFOAM 13/14's motionCorrector: correctPhi || mesh.topoChanged().
+    const bool correctPhi =
+        meshDynamic() && (d->getOrDefault<bool>("correctPhi", true) || (io::foundationDialect() && topoChanged_));
     const bool moveMeshOuter = meshMoving() && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
     // OpenFOAM 13 repeats the flux correction after a refinement in every outer corrector.
     const bool topoOuter =
@@ -2273,6 +2382,19 @@ int InterSolver::run() {
             alphaCourantNumber(am, ac);
             log_ << "Interface Courant Number mean: " << num(am) << " max: " << num(ac) << "\n";
             logAlphaCourantExtras();
+            // OpenFOAM runs on at any interface Courant number; say once when
+            // a fixed time step makes it far larger than the explicit
+            // interface advection is meant for (results do not change).
+            static bool warned = false;
+            if (!warned && ac > 5 && !case_.control().dict.getOrDefault<bool>("adjustTimeStep", false) &&
+                parallel::master()) {
+                warned = true;
+                std::cerr << "--> VelaCFD warning: the interface Courant number is " << num(ac)
+                          << " with a fixed time step (system/controlDict: adjustTimeStep no); the interface "
+                             "advection is explicit and meant for about 1 or less, so the interface may smear or "
+                             "the volume fraction go unbounded. Use adjustTimeStep yes with maxAlphaCo 1, or a "
+                             "smaller deltaT\n";
+            }
         }
         setDeltaT(false, co, ac);
         time_->increment();
@@ -2299,7 +2421,7 @@ int InterSolver::run() {
             if (refineMesh()) return 0;  // rebuilt on the new mesh
         }
         if (changeLayerTopology()) return 0;  // rebuilt on the new mesh
-        mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
+        mem::orderFreeBlocks();               // same block addresses every step (automatic graphs)
         profileMark("other (logging, time control)");
         step();
         ++nIterations_;

@@ -340,12 +340,14 @@ jobs:
         # the scatter of its perturbed runs) differs from one runner to the
         # next, enough to move the statistical bands. One recorded set of
         # OpenFOAM results is the reference for every run until the gate
-        # script or OpenFOAM changes (ci/openfoam-gates/of_cache.py).
+        # script, OpenFOAM or the cache's own key format changes
+        # (ci/openfoam-gates/of_cache.py is part of the key: an exact hit
+        # whose entries no longer match would never be saved again).
         id: of-cache
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/of-cache
-          key: of-results-collisions-pinned-${{ env.VELA_OF_CACHE_SALT }}-${{ hashFiles('tests/lagrangian/collision_validation.sh') }}
+          key: of-results-collisions-pinned-${{ env.VELA_OF_CACHE_SALT }}-${{ hashFiles('tests/lagrangian/collision_validation.sh', 'ci/openfoam-gates/of_cache.py') }}
           # Until a set is pinned: the latest results main recorded.
           restore-keys: of-results-collisions-
       - name: Particle collision validation against OpenFOAM
@@ -367,7 +369,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/of-cache
-          key: of-results-collisions-pinned-${{ env.VELA_OF_CACHE_SALT }}-${{ hashFiles('tests/lagrangian/collision_validation.sh') }}
+          key: of-results-collisions-pinned-${{ env.VELA_OF_CACHE_SALT }}-${{ hashFiles('tests/lagrangian/collision_validation.sh', 'ci/openfoam-gates/of_cache.py') }}
 
   lagrangian-dpm:
     # DPMFoam on the Goldschmidt tutorial against OpenFOAM: exact for 100

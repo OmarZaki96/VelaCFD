@@ -16,6 +16,11 @@ namespace vela::utilities {
 
 // Arguments after "foamDictionary". Returns the process exit code.
 int runFoamDictionary(const std::vector<std::string>& args);
+// `vela foamMergeCase <source> [variants...]` and `vela foamUnMergeCase`:
+// the OpenFOAM Foundation tutorial scripts that build a case from another
+// and the differences in its <name>.orig files (see docs/openfoam-env.md).
+int runFoamMergeCase(const std::vector<std::string>& args);
+int runFoamUnMergeCase(const std::vector<std::string>& args);
 
 // The entries of `d` as OpenFOAM's dictionary::write puts them in a file
 // (keywords padded to column 16, single-space tokens, numbers at `precision`,

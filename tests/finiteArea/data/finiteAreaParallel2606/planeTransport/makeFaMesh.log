@@ -1,0 +1,45 @@
+Create time
+
+Create polyMesh for time = 0
+
+----------------
+Using area-mesh definition
+    "system/finite-area/faMeshDefinition"
+
+Create area-mesh with polyMesh at time = 0
+----------------
+Mesh Information
+----------------
+  boundingBox: (0 0 0.0099999999999999985) (0.30000000000000004 0.10000000000000001 0.010000000000000004)
+  Number of faces: 1200
+  Number of points: 1344
+  Number of edges: 2540
+  Number of internal edges: 2260
+  Number of boundary edges: 160
+  Number of processor edges: 120
+----------------
+Patches
+----------------
+  patch 0 (size: 20) name: inlet
+  patch 1 (size: 20) name: outlet
+  patch 2 (size: 120) name: bound
+----------------
+Used polyPatches: (4)
+
+Face area:
+    min = 2.4999999999999557e-05 max = 2.5000000000000564e-05
+Edge length (internal):
+    min = 0.0049999999999998934 max = 0.0050000000000001155
+Edge length:
+    min = 0.0049999999999998934 max = 0.0050000000000001155
+
+Write finite area mesh
+
+Wrote proc-addressing and serial mesh
+
+Decomposing 2 area fields
+  scalars: (Cs)
+  vectors: (Us)
+
+
+End

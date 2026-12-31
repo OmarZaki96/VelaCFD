@@ -27,6 +27,10 @@
 #   throttleRestart     restarted from OpenFOAM's own 3e-9 s
 #   throttleLES         the LES tutorial (kEqn, smooth delta,
 #                       nutUSpaldingWallFunction, LUST)
+#   throttleLESPar      throttleLES decomposed on 4 processors (OpenFOAM's
+#                       decomposePar, simple 4 1 1; both codes run with
+#                       mpirun and are reconstructed): the smooth delta's
+#                       face-cell wave crosses the processor patches
 #   throttle3D          the 3-D LES tutorial (walls front and back, 3-D
 #                       refinement) on a 2-cell-deep, once-refined mesh
 #   throttleDyM         cavitatingDyMFoam: the RAS case translating at
@@ -212,6 +216,13 @@ c="$WORK/throttleLES"
 makeCase "$c" LES/throttle 3e-09
 cases+=("throttleLES 3e-09 LES")
 
+c="$WORK/throttleLESPar"
+makeCase "$c" LES/throttle 3e-09
+printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 4;\nmethod simple;\nsimpleCoeffs { n (4 1 1); delta 0.001; }\n' \
+    > "$c/system/decomposeParDict"
+(cd "$c" && of decomposePar > log.decomposePar 2>&1) || { echo "throttleLESPar: decomposePar failed"; tail "$c/log.decomposePar"; exit 1; }
+cases+=("throttleLESPar 3e-09 LES")
+
 c="$WORK/throttle3D"
 makeCase "$c" LES/throttle3D 3e-09 "$MESH3D"
 cases+=("throttle3D 3e-09 LES")
@@ -243,8 +254,21 @@ cases+=("throttleDyMLaminar 2e-09 laminar cavitatingDyMFoam")
 # --- run and compare -----------------------------------------------------------
 t=1e-9
 fail=0
+MPIRUN=${MPIRUN:-mpirun --allow-run-as-root --oversubscribe}
 vela() {  # case-dir log-file
-    "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+    if [ -d "$1/processor0" ]; then
+        $MPIRUN -np 4 "$BUILD/vela" -strict -parallel -case "$1" > "$2" 2>&1 &&
+            "$BUILD/vela" reconstructPar -case "$1" > "$2.reconstructPar" 2>&1
+    else
+        "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+    fi
+}
+ofRun() {  # case-dir app
+    if [ -d "$1/processor0" ]; then
+        (cd "$1" && of $MPIRUN -np 4 "$2" -parallel > "log.$2" 2>&1 && of reconstructPar > log.reconstructPar 2>&1)
+    else
+        (cd "$1" && of "$2" > "log.$2" 2>&1)
+    fi
 }
 pSatUp='s/^pSat\( *\)4500;/pSat\14504.5;/'
 for entry in "${cases[@]}"; do
@@ -261,7 +285,7 @@ for entry in "${cases[@]}"; do
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    (cd "$c" && of $app > log.$app 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
+    ofRun "$c" "$app" || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela ($app)" "$v/log.vela" || { echo "$name: vela did not run $app"; fail=1; }
     echo "== $name (t = $tEnd, tolerance $tol)"

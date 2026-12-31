@@ -1,0 +1,17 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Website:  https://openfoam.org
+    \\  /    A nd           | Version:  13
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers
+{
+    "alpha.water.*" { nCorrectors 2; nSubCycles 1; MULESCorr yes; MULES { nIter 10; tolerance 1e-12; } solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; }
+    "pcorr.*" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; }
+    "(p_rgh|p_rghFinal)" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; }
+    "(U|k|epsilon)(|Final)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; }
+}
+PIMPLE { momentumPredictor no; nOuterCorrectors 1; nCorrectors 3; nNonOrthogonalCorrectors 0; }
+relaxationFactors { equations { ".*" 1; } }

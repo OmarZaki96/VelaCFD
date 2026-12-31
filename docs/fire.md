@@ -91,6 +91,13 @@ emission source is `EhrrCoeff Qdot`. A `lookUpTableFileName` other than
 `none` is refused. As in fireFoam, radiation is corrected before the
 energy equation (`solverFreq` applies).
 
+## Heated walls
+
+The gas side takes `externalWallHeatFluxTemperature` (without `qr`),
+`externalTemperature`, `lumpedMassWallTemperature` and thermal wall
+functions, with or without a pyrolysis region. Such a wall is updated before every energy equation; the
+walls coupled to a region follow the region instead.
+
 ## Algorithm
 
 Each time step, as fireFoam.C:
@@ -171,6 +178,17 @@ In both models the panel's outer faces may use
 solidThermo`, `qr none`), which like v1912's does not fix the wall
 temperature (the wall takes it from the enthalpy after each solve).
 
+Decomposed runs (`-parallel`, the gas and the region each decomposed by
+`decomposePar`, the region typically with `method structured` over its
+coupled patches as the panel tutorials do) evolve each processor's part of
+the region: the region's processor faces couple its cells to the
+neighbouring processors' (conduction across them, with the faces'
+conductivities from both sides), each side of a mapped wall pairs its
+faces with the nearest face of the other side on any processor, and the
+log's pyrolysis lines and the solid time-step limit are global (OpenFOAM's
+gSum, gMin/gMax and returnReduce). `moveMesh true`, `qrHSource true` and a
+film-covered panel are refused in decomposed runs.
+
 ## Surface film on the panel
 
 With `constant/surfaceFilmProperties` active (the thermo film of
@@ -204,6 +222,14 @@ true`), more than one pyrolysis zone, `sensibleInternalEnergy`, other combustion
 `consistent`, local time stepping and MRF zones.
 
 ## Validation
+
+`tests/combustion/fire_settings_validation.sh` changes one setting at a time
+in smallPoolFire2D (16 x 16 cells, a few steps): heated floors, the
+adjustable time step, `SIMPLErho`, relaxation, turbulence models and their
+coefficients, and the schemes of the viscous and species terms, and in a
+hydrogen flame `meanVelocityForce` and `Sct`, against stored fields of OpenFOAM v1912, v2412, 13 and 14. They agree to 1e-5 of
+each field's range, which is also how far OpenFOAM moves from itself there
+when T changes by 1e-12; the gate compares at 3e-5.
 
 `tests/combustion/fire_validation.sh` runs the tutorial smallPoolFire2D
 with OpenFOAM v1912 and VelaCFD: the EDM flame without radiation, with

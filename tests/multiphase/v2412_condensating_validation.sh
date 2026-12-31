@@ -24,6 +24,15 @@
 # converged to 1e-12. Checks: the log names the v2412 forms; the same case
 # with a v1912 banner must FAIL.
 #
+# condensatingVesselRestart: the same case run one step, then restarted from
+# the written time for the second. v2412 builds the solver on a dynamic mesh
+# and runs initCorrectPhi.H, which makes the read flux divergence free once
+# (CorrectPhi, rAUf = 1): on a restart that flux carries the phase-change
+# divergence, so the restart differs from the uninterrupted run. Compared
+# with OpenFOAM v2412 restarting the same way; the stored uninterrupted
+# result must differ from the restart reference (else the case would not
+# test the start-up correction).
+#
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored references
 # (with FOAM_TUTORIALS pointing at the v1912 tutorials, the cases CI runs).
 #
@@ -52,9 +61,28 @@ for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/sh
 done
 [ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
 
-declare -A SRC=([condensatingVessel]=multiphase/interCondensatingEvaporatingFoam/condensatingVessel)
-declare -A STEPS=([condensatingVessel]=2)
-declare -A CMP=([condensatingVessel]="T p_rgh U alpha.liquid mDotC mDotE")
+declare -A SRC=([condensatingVessel]=multiphase/interCondensatingEvaporatingFoam/condensatingVessel
+    [condensatingVesselRestart]=multiphase/interCondensatingEvaporatingFoam/condensatingVessel)
+declare -A STEPS=([condensatingVessel]=2 [condensatingVesselRestart]=2)
+declare -A CMP=([condensatingVessel]="T p_rgh U alpha.liquid mDotC mDotE"
+    [condensatingVesselRestart]="T p_rgh U alpha.liquid phi mDotC mDotE")
+CASES="condensatingVessel condensatingVesselRestart"
+
+# run <name> <case dir> <command...>: runs the case; a restart case runs its
+# first step, then restarts from that time for the rest.
+run() {
+    local name=$1 c=$2
+    shift 2
+    if [[ $name == *Restart ]]; then
+        local end dt
+        end=$(sed -n 's/^ *endTime *\([^;]*\);.*/\1/p' "$c/system/controlDict")
+        dt=$(sed -n 's/^ *deltaT *\([^;]*\);.*/\1/p' "$c/system/controlDict")
+        sed -i -E "s/^( *endTime +)[^;]+;/\1$dt;/; s/^( *writeInterval +)[^;]+;/\11;/" "$c/system/controlDict"
+        (cd "$c" && "$@" > log.run1 2>&1) || return 1
+        sed -i -E "s/^( *endTime +)[^;]+;/\1$end;/; s/^( *startFrom +)[^;]+;/\1latestTime;/" "$c/system/controlDict"
+    fi
+    (cd "$c" && "$@" > log.run 2>&1)
+}
 
 # makeCase <name> <dir> <release>: copies the tutorial, sets the banner, the
 # run length, ascii output and converged solvers, and meshes it with the
@@ -104,11 +132,11 @@ endTime() {  # <case dir>: the last time directory
 
 if [ -n "$MAKE_REFERENCE" ]; then
     rm -rf "${REF:?}"
-    for n in condensatingVessel; do
+    for n in $CASES; do
         c="$WORK/$n.of"
         makeCase "$n" "$c" v2412
         app=$(sed -n 's/^ *application *\([A-Za-z0-9_]*\);.*/\1/p' "$c/system/controlDict")
-        (cd "$c" && $app > log.$app 2>&1) || { echo "$app failed in $c"; exit 1; }
+        run "$n" "$c" "$app" || { echo "$app failed in $c"; exit 1; }
         t=$(endTime "$c")
         mkdir -p "$REF/$n"
         for f in ${CMP[$n]}; do gzip -9 -c "$c/$t/$f" > "$REF/$n/$f.gz"; done
@@ -118,7 +146,21 @@ if [ -n "$MAKE_REFERENCE" ]; then
 fi
 
 fail=0
-for n in condensatingVessel; do
+# The restart must change the result (else its case tests nothing).
+d="$WORK/restart.check"
+rm -rf "${d:?}"
+mkdir -p "$d/a" "$d/b"
+for f in T U alpha.liquid; do
+    gunzip -c "$REF/condensatingVessel/$f.gz" > "$d/a/$f"
+    gunzip -c "$REF/condensatingVesselRestart/$f.gz" > "$d/b/$f"
+done
+if python3 "$FIELDS" "$d/a" "$d/b" $TOL T U alpha.liquid > /dev/null; then
+    echo "  the restart reference equals the uninterrupted one: the restart case tests nothing  FAILED"
+    fail=1
+else
+    echo "  the restart reference differs from the uninterrupted one, as it should"
+fi
+for n in $CASES; do
     ref="$WORK/$n.ref"
     rm -rf "${ref:?}"
     mkdir -p "$ref"
@@ -126,11 +168,11 @@ for n in condensatingVessel; do
     for rel in v2412 v1912; do
         c="$WORK/$n.$rel"
         makeCase "$n" "$c" $rel
-        (cd "$c" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed in $c"; tail -5 "$c/log.vela"; exit 1; }
+        run "$n" "$c" "$BUILD/vela" -strict || { echo "vela failed in $c"; tail -5 "$c/log.run"; exit 1; }
         t=$(endTime "$c")
         if [ $rel = v2412 ]; then
             echo "== $n, v2412 banner: fields at $t against OpenFOAM v2412"
-            grep -q "^OpenFOAM v2412 forms (controlDict header)" "$c/log.vela" ||
+            grep -q "^OpenFOAM v2412 forms (controlDict header)" "$c/log.run" ||
                 { echo "  log does not name the v2412 forms  FAILED"; fail=1; }
             python3 "$FIELDS" "$c/$t" "$ref" $TOL ${CMP[$n]} || fail=1
         elif python3 "$FIELDS" "$c/$t" "$ref" $TOL ${CMP[$n]// mDotC mDotE/} > /dev/null; then

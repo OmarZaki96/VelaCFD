@@ -65,6 +65,9 @@ makeCase() {
     cp -r "$TUT/multiphase/interFoam/laminar/damBreak/damBreak" "$c"
     chmod -R u+w "$c"
     rm -rf "$c"/log.* "$c/constant/polyMesh" "$c/0"
+    # The tutorial #sincludes cellPointFace sets (system/sampling); this gate
+    # compares fields only, and sets refuse refined meshes with point values.
+    rm -f "$c/system/sampling"
     python3 - "$c" "$2" "$STEPS" <<'PY'
 import os, re, sys
 c, release, steps = sys.argv[1], sys.argv[2], int(sys.argv[3])

@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "vela/core/vector.hpp"
+#include "vela/io/case.hpp"
 
 namespace vela::functionObjects::vtkxml {
 
@@ -36,12 +37,19 @@ inline std::string base64(const std::vector<unsigned char>& in) {
     return out;
 }
 
+// Items per ascii line when the caller gives none: 6 (v1912's
+// vtk::asciiFormatter); v2412's has 9.
+inline int& asciiItemsPerLine() {
+    static int n = 6;
+    return n;
+}
+
 // sizeFactor scales the binary block's size header (v1912's surface
 // writer reports the polygon connectivity's size times sizeof(label)).
-// itemsPerLine: ascii numbers to a line (v1912 6, v2412 9).
+// itemsPerLine: ascii numbers to a line (v1912 6, v2412 9; 0: asciiItemsPerLine()).
 template <class T>
 void writeData(std::ostream& os, const std::vector<T>& v, bool ascii, int precision, std::uint64_t sizeFactor,
-               std::size_t itemsPerLine = 6) {
+               std::size_t itemsPerLine = 0) {
     if (ascii) {
         char buf[64];
         for (std::size_t i = 0; i < v.size(); ++i) {
@@ -53,7 +61,7 @@ void writeData(std::ostream& os, const std::vector<T>& v, bool ascii, int precis
             } else {
                 os << v[i];
             }
-            os << ((i + 1) % itemsPerLine == 0 || i + 1 == v.size() ? "\n" : " ");
+            os << ((i + 1) % (itemsPerLine ? itemsPerLine : static_cast<std::size_t>(asciiItemsPerLine())) == 0 || i + 1 == v.size() ? "\n" : " ");
         }
         return;
     }
@@ -62,7 +70,10 @@ void writeData(std::ostream& os, const std::vector<T>& v, bool ascii, int precis
     std::vector<unsigned char> bytes(sizeof(n) + n);
     std::memcpy(bytes.data(), &head, sizeof(head));  // little-endian hosts
     if (n > 0) std::memcpy(bytes.data() + sizeof(n), v.data(), n);
-    os << base64(bytes) << "\n";
+    os << base64(bytes);
+    // v2606's base64Layer::close reports only a padded last group, and its
+    // formatter breaks the line only then (v1912, v2412: always).
+    if (bytes.size() % 3 != 0 || io::esiVersion() < 2606 || io::foundationDialect()) os << "\n";
 }
 
 template <class T>

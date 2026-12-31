@@ -361,5 +361,42 @@ for k in $CASES; do
         echo "PASS must-fail control ($k)"
     fi
 done
+# mrf restarted decomposed: the run written at half time, decomposed on 2
+# processors and restarted with -parallel, must give the uninterrupted run.
+# The restart reads the MRF zone's patch types from each processor's start
+# time (VelaCFD read the case root's and stopped: "cannot find file 0.002/U")
+# and the face velocity Uf. Control: omega 20 -> 20.2 for the restarted
+# half (after the decomposition) must FAIL.
+MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+[ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+if [[ " $CASES " == *" mrf "* ]]; then
+    e=$(endTime mrf); h=0.002
+    for v in par par-control; do
+        c="$WORK/$v-mrf"
+        setUp "$c" mrf
+        sed -i "s/writeInterval $e;/writeInterval $h;/" "$c/system/controlDict"
+        runVela "$c" mrf
+        cp -r "$c/$e" "$c/straight-$e"; rm -rf "${c:?}/$e"
+        sed -i "s/startFrom startTime;/startFrom latestTime;/" "$c/system/controlDict"
+        { header dictionary decomposeParDict
+          echo "numberOfSubdomains 2; method simple; simpleCoeffs { n (2 1 1); }"
+        } > "$c/system/decomposeParDict"
+        (cd "$c" && "$BUILD/vela" decomposePar -latestTime > log.decomposePar 2>&1) ||
+            { tail -n 20 "$c/log.decomposePar"; exit 1; }
+        rm -rf "${c:?}/$h"  # only the processors hold the start time, as after a decomposed run
+        [ "$v" = par-control ] && sed -i "s/omega 20;/omega 20.2;/" "$c/constant/MRFProperties"
+        (cd "$c" && $MPIRUN -np 2 "$BUILD/vela" -strict -parallel > log.parallel 2>&1 &&
+            "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+            { tail -n 20 "$c"/log.parallel "$c"/log.reconstructPar; exit 1; }
+        # shellcheck disable=SC2046
+        if python3 "$FIELDS" "$c/$e" "$c/straight-$e" 1e-9 $(names mrf) > "$c/compare.log" 2>&1; then
+            [ "$v" = par ] && echo "PASS mrf decomposed restart" ||
+                { cat "$c/compare.log"; echo "must-fail control PASSED (mrf decomposed restart, omega 20.2)"; fail=1; }
+        else
+            [ "$v" = par ] && { cat "$c/compare.log"; echo "FAIL mrf decomposed restart"; fail=1; } ||
+                echo "PASS must-fail control (mrf decomposed restart, omega 20.2)"
+        fi
+    done
+fi
 [ "$fail" = 0 ] && echo "== foundation tutorial forms validation: PASS" ||
     { echo "== foundation tutorial forms validation: FAIL"; exit 1; }

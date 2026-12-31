@@ -35,6 +35,8 @@
 
 #include "ami_log.hpp"
 #include "field_files.hpp"
+#include "vela/fa/fa_io.hpp"
+#include "vela/fa/fa_mesh.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
@@ -43,6 +45,7 @@
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/parallel/processor_patches.hpp"
 #include "vela/utilities/create_non_conformal_couples.hpp"
 #include "vela/utilities/create_zones.hpp"
 #include "vela/utilities/topo_sources.hpp"
@@ -124,6 +127,12 @@ const char* classForValueType(const std::string& t, int& nComp) {
     if (t == "volSphericalTensorFieldValue") return nComp = 1, "volSphericalTensorField";
     if (t == "volSymmTensorFieldValue") return nComp = 6, "volSymmTensorField";
     if (t == "volTensorFieldValue") return nComp = 9, "volTensorField";
+    // v2412 finite-area fields (set only when the case has an area mesh).
+    if (t == "areaScalarFieldValue") return nComp = 1, "areaScalarField";
+    if (t == "areaVectorFieldValue") return nComp = 3, "areaVectorField";
+    if (t == "areaSphericalTensorFieldValue") return nComp = 1, "areaSphericalTensorField";
+    if (t == "areaSymmTensorFieldValue") return nComp = 6, "areaSymmTensorField";
+    if (t == "areaTensorFieldValue") return nComp = 9, "areaTensorField";
     return nullptr;
 }
 
@@ -216,8 +225,65 @@ public:
         precision_ = c.control().writePrecision;
     }
 
+    // v2412 with a finite-area mesh: area fields are set in a second pass.
+    void setAreaMesh(const fa::FaMesh* m) { areaMesh_ = m; }
+
+    // -parallel: the processor patches.
+    void setProcessorPatches(std::vector<parallel::ProcessorPatch> pp) { procPatches_ = std::move(pp); }
+
+    // v2412 setAreaFieldType: the internal values of an area field
+    // (<time>/finite-area/<name>, else constant/finite-area/<name>) on the
+    // given area faces (all if null); other fields are skipped.
+    void applyArea(const FieldValue& fv, const std::vector<label>* areaFaces) {
+        if (fv.className.rfind("area", 0) != 0) {
+            std::cout << "Skip " << fv.className << " for finite-volume\n";
+            return;
+        }
+        std::string where = time_;
+        const auto file = [&](const std::string& w) {
+            return case_.dataDir() + "/" + (case_.region().empty() ? w : w + "/" + case_.region()) + "/finite-area";
+        };
+        if (!fs::exists(file(where) + "/" + fv.name) && fs::exists(file("constant") + "/" + fv.name))
+            where = "constant";
+        const std::string dir = file(where);
+        const std::string path = dir + "/" + fv.name;
+        if (!fs::exists(path))
+            io::refuse("setFields",
+                       "area field " + fv.name + " not found (OpenFOAM v2412's warning is not matched yet)");
+        io::FieldData f = fa::readAreaFieldData(path, *areaMesh_);
+        if (f.className != fv.className)
+            io::refuse("setFields", "area field " + fv.name + " is a " + f.className + ", not a " + fv.className);
+        for (const auto& pd : f.patches)
+            if (pd.type == "processor") io::refuse("setFields", "area fields of a decomposed case");
+        std::cout << "    - set internal values of " << fv.className << ": " << fv.name << " = " << valueText(fv)
+                  << "\n";
+        const int nc = f.nComponents;
+        const std::size_t nF = static_cast<std::size_t>(areaMesh_->nFaces());
+        f.internal = f.internalValues(nF);
+        f.internalUniform = false;
+        const auto set = [&](std::size_t i) {
+            for (int k = 0; k < nc; ++k) f.internal[i * nc + k] = fv.value[k];
+        };
+        if (!areaFaces || areaFaces->size() == nF) {
+            for (std::size_t i = 0; i < nF; ++i) set(i);
+        } else {
+            for (label i : *areaFaces) set(static_cast<std::size_t>(i));
+        }
+        io::Dictionary keep;
+        if (const io::Entry* e = f.extra.findEntry("oriented")) keep.set("oriented", e->stream());
+        f.extra = keep;
+        const std::string loc = (case_.region().empty() ? where : where + "/" + case_.region()) + "/finite-area";
+        io::writeField(path, f, loc, case_.control().writeOptions());
+    }
+
     // Apply one fieldValues entry: cells (all if `cells` is null) or faces.
     void apply(const FieldValue& fv, const std::vector<char>* cells, const std::vector<char>* faces) {
+        if (fv.className.rfind("area", 0) == 0) {
+            if (!esi2412_ || !areaMesh_)
+                io::refuse("setFields", fv.className + "Value outside a v2412 case with a finite-area mesh");
+            std::cout << "Skip " << fv.className << " for finite-volume\n";
+            return;
+        }
         // Like OpenFOAM, a field missing from the time directory is looked
         // for in constant/ (e.g. shallowWaterFoam's h0) and written back there.
         std::string where = time_;
@@ -318,6 +384,17 @@ public:
                                  "    in file setVolFields.C at line 150\n"
                                  "    Ignoring internal face "
                               << face << ". Suppressing further warnings.\n";
+                } else if (io::foundationDialect()) {
+                    // OpenFOAM 13's setFields with the deprecated entries
+                    // (setCellField.H), in its place in the log.
+                    std::cout << "--> FOAM Warning : \n"
+                                 "    From function bool setFaceFieldType(const Foam::word&, const Foam::fvMesh&, "
+                                 "const Foam::labelList&, Foam::Istream&) [with Type = "
+                              << templateTypeName(fv.className, nc)
+                              << "; Foam::labelList = Foam::List<int>]\n"
+                                 "    in file setCellField.H at line 269\n"
+                                 "    Ignoring internal face "
+                              << face << ". Suppressing further warnings.\n";
                 } else {
                     std::cerr << "--> VelaCFD Warning: Ignoring internal face " << face
                               << ". Suppressing further warnings.\n";
@@ -328,7 +405,7 @@ public:
                 const Patch& patch = mesh_.patches[p];
                 auto& pd = f.patches[p];
                 // OpenFOAM 13: empty patches have no fvPatch faces.
-                if (setVolFields_ && patch.type == "empty") continue;
+                if ((setVolFields_ || io::foundationDialect()) && patch.type == "empty") continue;
                 label n = 0;
                 for (label i = 0; i < patch.size; ++i) {
                     if (!(*faces)[patch.start + i]) continue;
@@ -339,6 +416,7 @@ public:
                 if (n > 0) std::cout << "    On patch " << patch.name << " set " << n << " values\n";
             }
         }
+        if (!procPatches_.empty()) evaluateProcessor(f, !faces);
         for (auto& pd : f.patches) pd.valueUniform = false;
         // v2412 evaluates the coupled patches, which builds each cyclicAMI
         // couple's weights (logged) on the first field, and writes the
@@ -346,7 +424,10 @@ public:
         if (esi2412_) {
             if (!amiLogged_) {
                 amiLogged_ = true;
+                // (Info prints at writePrecision.)
+                const std::streamsize old = std::cout.precision(precision_);
                 logAllAmiCreation(mesh_, geo_, "setFields");
+                std::cout.precision(old);
             }
             evaluateCoupled2412(f);
         }
@@ -424,6 +505,7 @@ public:
 private:
     bool setVolFields_ = false, optionalEntries_ = false;
     bool esi2412_ = !io::foundationDialect() && io::esiVersion() >= 2412;
+    const fa::FaMesh* areaMesh_ = nullptr;
     int precision_ = 6;
 
     // The value as OpenFOAM's Info prints it: "1", "(1 0 0)".
@@ -443,6 +525,50 @@ private:
     bool libNamesRead_ = false;
     std::vector<std::string> libNames_;
     std::unique_ptr<Couplings> couplings_;
+    std::vector<parallel::ProcessorPatch> procPatches_;
+
+    // Processor patch values as OpenFOAM writes them, once setFields has
+    // set cell values: OpenFOAM 13/14 the cells next to them, v2412 the
+    // neighbouring processor's cells (its processor patch evaluates to the
+    // neighbour field). A patch read without a value, by a face source,
+    // takes the cells next to it. Every process calls this for the same
+    // fields (v2412 exchanges values).
+    void evaluateProcessor(io::FieldData& f, bool cellsSet) {
+        const int nc = f.nComponents;
+        const bool neighbour = cellsSet && esi2412_;
+        std::size_t nSlots = 0;
+        for (const auto& q : procPatches_) nSlots += static_cast<std::size_t>(q.size);
+        std::vector<double> v(nSlots * static_cast<std::size_t>(nc));
+        for (const auto& q : procPatches_)
+            for (label k = 0; k < q.size; ++k) {
+                const std::size_t o = static_cast<std::size_t>(mesh_.owner[q.start + k]);
+                for (int j = 0; j < nc; ++j)
+                    v[static_cast<std::size_t>(q.ghostStart + k) * nc + j] = f.internal[o * nc + j];
+            }
+        if (neighbour) {
+            for (int j0 = 0; j0 < nc; j0 += 3) {
+                std::vector<Vec3> send(nSlots);
+                for (std::size_t g = 0; g < nSlots; ++g) {
+                    const double* x = &v[g * nc];
+                    send[g] = Vec3{static_cast<scalar>(x[j0]), static_cast<scalar>(j0 + 1 < nc ? x[j0 + 1] : 0),
+                                   static_cast<scalar>(j0 + 2 < nc ? x[j0 + 2] : 0)};
+                }
+                const std::vector<Vec3> got = parallel::exchangeFaceVectors(procPatches_, send);
+                for (std::size_t g = 0; g < nSlots; ++g) {
+                    v[g * nc + j0] = got[g].x;
+                    if (j0 + 1 < nc) v[g * nc + j0 + 1] = got[g].y;
+                    if (j0 + 2 < nc) v[g * nc + j0 + 2] = got[g].z;
+                }
+            }
+        }
+        for (const auto& q : procPatches_) {
+            auto& pd = f.patches[static_cast<std::size_t>(q.patchi)];
+            if (!cellsSet && pd.hasValue) continue;
+            pd.value.assign(v.begin() + static_cast<std::ptrdiff_t>(q.ghostStart) * nc,
+                            v.begin() + static_cast<std::ptrdiff_t>(q.ghostStart + q.size) * nc);
+            pd.hasValue = true;
+        }
+    }
 
     // coupledFvPatchField::evaluate of v2412: overset patches take the
     // cells next to them; cyclicAMI faces w*own + (1-w)*neighbour, the
@@ -624,15 +750,33 @@ void setFoundationZones(const io::Dictionary& dict, const io::Case& c, const Pol
     }
 }
 
+// -parallel: the counts in a source's report ("with 312 cells") are the
+// totals over the processors, as OpenFOAM reduces them. Every process
+// reports the same text with its own counts.
+std::string globalCounts(const std::string& line) {
+    static const std::regex count(R"(with (\d+) (cells|faces|points))");
+    std::string out;
+    std::size_t last = 0;
+    for (auto it = std::sregex_iterator(line.begin(), line.end(), count); it != std::sregex_iterator(); ++it) {
+        const long long n = parallel::sum(std::stoll((*it)[1].str()));
+        out += line.substr(last, static_cast<std::size_t>(it->position()) - last) + "with " + std::to_string(n) + " " +
+               (*it)[2].str();
+        last = static_cast<std::size_t>(it->position() + it->length());
+    }
+    return out + line.substr(last);
+}
+
 int runSetFields(const std::vector<std::string>& args) {
     std::string caseDir = ".", dictPath, region;
     bool parallelRun = false;
+    std::string dictArg;  // -dict as given (v2412 and OpenFOAM 13 log it)
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
         if (a == "-parallel") {
             parallelRun = true;
         } else if ((a == "-case" || a == "-dict") && i + 1 < args.size()) {
             (a == "-case" ? caseDir : dictPath) = args[++i];
+            if (a == "-dict") dictArg = dictPath;
         } else if (a == "-region" && i + 1 < args.size()) {
             region = args[++i];
         } else if (a == "-help" || a == "--help" || a == "-h") {
@@ -647,8 +791,8 @@ int runSetFields(const std::vector<std::string>& args) {
     try {
         // -parallel (mpirun -np <n>): each process sets the fields of its
         // processor directory (the case reads the processor's mesh and
-        // fields, system/ from the case); only the first one logs. The
-        // processor patch values are left to the solver's start.
+        // fields, system/ from the case); only the first one logs, with the
+        // totals of all of them; processor patch values are evaluated.
         if (parallelRun) {
             int argc0 = 0;
             char** argv0 = nullptr;
@@ -667,6 +811,8 @@ int runSetFields(const std::vector<std::string>& args) {
         printTimeDefaults(caseDir);
         const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
         if (esi2412) printOptimisationSwitches(c.control(), "setFields");
+        // Source messages print numbers as Info does: at writePrecision.
+        if (esi2412) setFormatNumberPrecision(c.control().writePrecision);
         std::cout << "Create mesh" << (region.empty() ? "" : " " + region) << " for time = " << start.name << "\n\n";
         const PolyMesh& mesh = c.readMesh();
         // OpenFOAM 13 stitches non-conformal couples while loading the mesh.
@@ -681,23 +827,64 @@ int runSetFields(const std::vector<std::string>& args) {
         if (dictPath.empty())
             dictPath = c.dir() + (region.empty() ? "/system/setFieldsDict" : "/system/" + region + "/setFieldsDict");
         const bool of13 = io::foundationDialect();
-        std::cout << (of13 ? "Reading \"setFieldsDict\"\n\n" : "Reading setFieldsDict\n\n");
+        // v2412 faMesh::TryNew: an area mesh in constant/finite-area/faMesh.
+        std::unique_ptr<fa::FaMesh> areaMesh;
+        if (esi2412 && region.empty()) {
+            const fs::path faDir = fs::path(c.constantDir()) / "finite-area" / "faMesh";
+            if (fs::exists(faDir / "faceLabels")) {
+                areaMesh = std::make_unique<fa::FaMesh>(fa::FaMesh::read(c.dataDir()));
+                std::cout << "Detected finite-area mesh\n";
+            } else if (fs::exists(fs::path(c.constantDir()) / "faMesh")) {
+                io::refuse("setFields", "a v2412 case with a finite-area mesh in constant/faMesh");
+            }
+        } else if (esi2412 && fs::exists(fs::path(c.constantDir()) / "finite-area")) {
+            io::refuse("setFields", "-region with a finite-area mesh");
+        }
+        // OpenFOAM 13 logs systemDictIO's path (the -dict text, plus
+        // setFieldsDict when it names a directory); v2412 the file name.
+        std::string logged = "setFieldsDict";
+        if (!dictArg.empty() && (of13 || esi2412)) {
+            const fs::path given(dictArg);
+            const bool dir = fs::is_directory(given.is_absolute() ? given : fs::path(caseDir) / given);
+            logged = of13 ? (dir ? (given / "setFieldsDict").string() : dictArg)
+                          : (dir ? std::string("setFieldsDict") : given.filename().string());
+        }
+        std::cout << (of13 ? "Reading \"" + logged + "\"\n\n" : "Reading " + logged + "\n\n");
         const io::Dictionary dict = io::readDictionary(dictPath, c.parseOptions());
 
         SetFields sf(c, geo, start.name);
+        sf.setAreaMesh(areaMesh.get());
+        if (parallelRun && parallel::nRanks() > 1)
+            sf.setProcessorPatches(parallel::processorPatches(mesh, c.meshExtras()));
         if (dict.found("zones") || dict.found("defaultValues")) {
             setFoundationZones(dict, c, mesh, geo, sf);
             std::cout << (of13 ? "\nEnd\n\n" : "\nEnd\n");
+            if (parallelRun) std::cout << "Finalising parallel run\n";
+            return 0;
+        }
+        if (of13 && io::foundationVersion() >= 14) {
+            // OpenFOAM 14 reads only defaultValues and zones: the v1912
+            // defaultFieldValues/regions entries are left unread, and the
+            // fields stay as they are.
+            if (dict.found("defaultFieldValues") || dict.found("regions"))
+                std::cerr << "vela setFields: notice: OpenFOAM 14 reads only 'defaultValues' and 'zones'; "
+                             "'defaultFieldValues' and 'regions' are ignored, as OpenFOAM 14 does, and no "
+                             "field is changed\n";
+            std::cout << "\nEnd\n\n";
+            if (parallelRun) std::cout << "Finalising parallel run\n";
             return 0;
         }
         if (esi2412) {
             // v2412: the defaults block only when given; a finite-area mesh
             // would set area fields too.
-            if (fs::exists(fs::path(c.constantDir()) / "faMesh"))
-                io::refuse("setFields", "a case with a finite-area mesh (constant/faMesh)");
             if (dict.found("defaultFieldValues")) {
                 std::cout << "Setting volume field default values\n";
-                for (const auto& fv : readFieldValues(dict, "defaultFieldValues")) sf.apply(fv, nullptr, nullptr);
+                const std::vector<FieldValue> defs = readFieldValues(dict, "defaultFieldValues");
+                for (const auto& fv : defs) sf.apply(fv, nullptr, nullptr);
+                if (areaMesh) {
+                    std::cout << "Setting area field default values\n";
+                    for (const auto& fv : defs) sf.applyArea(fv, nullptr);
+                }
                 std::cout << "\n";
             }
             std::cout << "Setting field region values\n\n";
@@ -752,25 +939,41 @@ int runSetFields(const std::vector<std::string>& args) {
             if (kind == SetKind::point) io::refuse("setFields", "point source " + type + " in setFieldsDict");
             std::string line = applyTopoSource(type, rd, ctx, selected);
             if (esi2412) line = esi2412Message(line);
+            if (io::foundationDialect()) line = foundation13Message(line);
+            if (parallel::nRanks() > 1) line = globalCounts(line);
             std::string::size_type pos = 0;
             while ((pos = line.find('\n', pos)) != std::string::npos) line.replace(pos, 1, "\n    "), pos += 5;
             std::cout << "    " << line << "\n";
             if (esi2412) {
-                std::size_t n = 0;
+                long long n = 0;
                 for (char s : selected) n += s ? 1 : 0;
+                long long nCells = mesh.nCells;
+                if (parallel::nRanks() > 1) n = parallel::sum(n), nCells = parallel::sum(nCells);
                 if (kind == SetKind::cell)
-                    std::cout << "    Selected " << n << "/" << mesh.nCells << " cells\n";
+                    std::cout << "    Selected " << n << "/" << nCells << " cells\n";
                 else
                     std::cout << "    Selected " << n << " faces\n";
             }
-            for (const auto& fv : readFieldValues(rd, "fieldValues")) {
+            const std::vector<FieldValue> vals = readFieldValues(rd, "fieldValues");
+            for (const auto& fv : vals) {
                 if (kind == SetKind::cell)
                     sf.apply(fv, &selected, nullptr);
                 else
                     sf.apply(fv, nullptr, &selected);
             }
+            // v2412: a face source sets the area fields on the area faces
+            // whose mesh faces it selected.
+            if (areaMesh && kind == SetKind::face) {
+                std::vector<label> areaFaces;
+                const auto& labels = areaMesh->faceLabels;
+                for (std::size_t i = 0; i < labels.size(); ++i)
+                    if (selected[static_cast<std::size_t>(labels[i])]) areaFaces.push_back(static_cast<label>(i));
+                std::cout << "    Selected " << areaFaces.size() << "/" << labels.size() << " area faces\n";
+                for (const auto& fv : vals) sf.applyArea(fv, &areaFaces);
+            }
         }
         std::cout << (of13 || esi2412 ? "\nEnd\n\n" : "\nEnd\n");
+        if (parallelRun) std::cout << "Finalising parallel run\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela setFields):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

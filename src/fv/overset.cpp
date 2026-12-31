@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <ostream>
 #include <stdexcept>
 #include <vector>
@@ -111,8 +113,14 @@ Overset::Overset(const FvContext& ctx, std::vector<label> zoneID, overset::Inver
     }
 }
 
+bool Overset::wholeMeshSearch(const overset::InverseDistanceSettings& s) {
+    if (s.method == "cellVolumeWeight") return true;
+    const char* v = std::getenv("VELA_OVERSET_WHOLE_MESH");
+    return v && std::string(v) == "1";
+}
+
 void Overset::setStartCellTypes(const std::vector<label>& cellTypes) {
-    if (!dec_) {
+    if (!dec_ || !wholeMeshSearch(settings_)) {
         startTypes_ = cellTypes;
         return;
     }
@@ -130,7 +138,126 @@ bool Overset::suppressed(const std::string& name) const {
     return suppressed_.count(b) != 0;
 }
 
+// Debug check of the per-processor search part against the whole mesh
+// (VELA_OVERSET_PART_CHECK): own points, faces and cells bitwise.
+void Overset::checkSearchPart(const PolyMesh& mesh, const MeshGeometry& gg) const {
+    const Decomposition& d = *dec_;
+    const PolyMesh& g = d.global;
+    const overset::SearchPart s = overset::buildSearchPart(mesh, d.addr, zoneID_);
+    long long badPoint = 0, badFace = 0, badCell = 0, badHalo = 0, badTopo = 0;
+    for (std::size_t i = 0; i < mesh.points.size(); ++i) {
+        const Vec3 a = mesh.points[i], b = g.points[static_cast<std::size_t>(d.pointAddr[i])];
+        if (!(a.x == b.x && a.y == b.y && a.z == b.z)) ++badPoint;
+    }
+    const PolyMesh& sm = s.mesh;
+    for (label f = 0; f < sm.nFaces(); ++f) {
+        const label gf = s.faceGlobal[static_cast<std::size_t>(f)];
+        const Vec3 a = s.geometry.faceCentres[f], b = gg.faceCentres[gf];
+        const Vec3 aa = s.geometry.faceAreas[f], ba = gg.faceAreas[gf];
+        if (!(a.x == b.x && a.y == b.y && a.z == b.z && aa.x == ba.x && aa.y == ba.y && aa.z == ba.z)) ++badFace;
+        const label so = s.cellGlobal[static_cast<std::size_t>(sm.owner[f])];
+        const label sn = f < sm.nInternalFaces() ? s.cellGlobal[static_cast<std::size_t>(sm.neighbour[f])] : -1;
+        const label go = g.owner[gf], gn = gf < g.nInternalFaces() ? g.neighbour[gf] : -1;
+        if (so != go || sn != gn) ++badTopo;
+        if (sm.faceSize(f) != g.faceSize(gf)) {
+            ++badTopo;
+        } else {
+            for (label k = 0; k < sm.faceSize(f); ++k)
+                if (d.pointAddr[static_cast<std::size_t>(sm.face(f)[k])] != g.face(gf)[k]) {
+                    ++badTopo;
+                    break;
+                }
+        }
+    }
+    for (label c = 0; c < sm.nCells; ++c) {
+        const Vec3 a = s.geometry.cellCentres[c], b = gg.cellCentres[s.cellGlobal[static_cast<std::size_t>(c)]];
+        if (!(a.x == b.x && a.y == b.y && a.z == b.z)) ++(c < s.nOwn ? badCell : badHalo);
+        if (c < s.nOwn && s.geometry.cellVolumes[c] != gg.cellVolumes[s.cellGlobal[static_cast<std::size_t>(c)]])
+            ++badCell;
+    }
+    std::fprintf(stderr,
+                 "overset part check rank %d: %lld points, %lld faces, %lld topology, %lld cells, %lld halo cells "
+                 "differ (%ld own cells, %ld halo, %ld faces)\n",
+                 parallel::myRank(), badPoint, badFace, badTopo, badCell, badHalo, long(s.nOwn),
+                 long(sm.nCells - s.nOwn), long(sm.nFaces()));
+}
+
+// Debug check of the per-processor stencil against the whole-mesh one.
+void Overset::checkDistributedStencil(const PolyMesh& mesh, const overset::CellCellStencil& G,
+                                      const std::vector<label>& previous) const {
+    const Decomposition& d = *dec_;
+    const label n = ctx_.nCells();
+    std::vector<label> prevOwn;
+    if (static_cast<label>(previous.size()) == d.global.nCells)
+        for (label c = 0; c < n; ++c) prevOwn.push_back(previous[static_cast<std::size_t>(d.cellAddr[c])]);
+    const overset::DistributedStencil D =
+        overset::inverseDistanceDistributed(mesh, d.addr, zoneID_, prevOwn, settings_);
+    long long badType = 0, badWeight = 0, badStencil = 0, badGhost = 0, nInterp = 0;
+    for (label c = 0; c < n; ++c) {
+        const label gc = d.cellAddr[c];
+        if (D.cellTypes[c] != G.cellTypes[gc]) ++badType;
+        if (D.interpolationWeight[c] != G.interpolationWeight[gc]) ++badWeight;
+        const label k0 = G.stencilOffsets[gc], k1 = G.stencilOffsets[gc + 1];
+        const label j0 = D.stencilOffsets[c], j1 = D.stencilOffsets[c + 1];
+        if (k1 > k0) ++nInterp;
+        bool same = (k1 - k0) == (j1 - j0);
+        for (label i = 0; same && i < k1 - k0; ++i) {
+            const label dg = G.stencilCells[k0 + i];
+            same = d.cellProc[static_cast<std::size_t>(dg)] == D.stencilProc[j0 + i] &&
+                   d.cellLocal[static_cast<std::size_t>(dg)] == D.stencilLocal[j0 + i] &&
+                   G.stencilWeights[k0 + i] == D.stencilWeights[j0 + i];
+        }
+        if (!same) ++badStencil;
+    }
+    for (std::size_t i = 0; i < D.ghostTypes.size() && i < ghostTypes_.size(); ++i)
+        if (D.ghostTypes[i] != ghostTypes_[i]) ++badGhost;
+    std::fprintf(stderr,
+                 "overset stencil check rank %d: %lld types, %lld weights, %lld stencils, %lld ghost types differ "
+                 "(%lld interpolated, %ld cells)\n",
+                 parallel::myRank(), badType, badWeight, badStencil, badGhost, nInterp, long(n));
+}
+
+// Decomposed runs: each processor searches its own cells (the same stencil
+// as the whole-mesh search, without a copy of the whole mesh).
+void Overset::localStencil(const PolyMesh& mesh) {
+    const Decomposition& d = *dec_;
+    const label n = ctx_.nCells();
+    const int me = parallel::myRank(), nr = parallel::nRanks();
+    const bool fresh = !updated_ || (nUpdates_ == 1 && io::v2412Dialect());
+    const std::vector<label> previous = fresh ? startTypes_ : stencil_.cellTypes;
+    overset::DistributedStencil D = overset::inverseDistanceDistributed(mesh, d.addr, zoneID_, previous, settings_);
+    std::vector<label> recvCount(static_cast<std::size_t>(nr), 0);
+    for (const auto& sl : D.remoteSlots) ++recvCount[static_cast<std::size_t>(sl.first)];
+    remote_ = std::make_shared<parallel::RemoteCells>(std::move(D.sendCells), std::move(recvCount), n, 7451);
+    overset::CellCellStencil& st = stencil_;
+    st = overset::CellCellStencil{};
+    st.cellTypes = std::move(D.cellTypes);
+    st.interpolationWeight = std::move(D.interpolationWeight);
+    st.interpolationCells = std::move(D.interpolationCells);
+    st.stencilOffsets = std::move(D.stencilOffsets);
+    st.stencilWeights = std::move(D.stencilWeights);
+    st.stencilCells.reserve(D.stencilProc.size());
+    for (std::size_t i = 0; i < D.stencilProc.size(); ++i) {
+        const int p = D.stencilProc[i];
+        const label c = D.stencilLocal[i];
+        if (p == me) {
+            st.stencilCells.push_back(c);
+        } else {
+            const auto it = std::lower_bound(D.remoteSlots.begin(), D.remoteSlots.end(), std::make_pair(p, c));
+            st.stencilCells.push_back(n + static_cast<label>(it - D.remoteSlots.begin()));
+        }
+    }
+    st.voxels = D.voxels;
+    st.nZones = D.nZones;
+    st.nCellsPerZone = std::move(D.nCellsPerZone);
+    ghostTypes_ = std::move(D.ghostTypes);
+}
+
 void Overset::distributedStencil(const PolyMesh& mesh) {
+    if (!wholeMeshSearch(settings_)) {
+        localStencil(mesh);
+        return;
+    }
     Decomposition& d = *dec_;
     PolyMesh& g = d.global;
     const label n = ctx_.nCells();
@@ -150,6 +277,7 @@ void Overset::distributedStencil(const PolyMesh& mesh) {
                 Vec3{scalar(all[3 * i]), scalar(all[3 * i + 1]), scalar(all[3 * i + 2])};
     }
     const MeshGeometry gg = computeGeometry(g);
+    if (std::getenv("VELA_OVERSET_PART_CHECK")) checkSearchPart(mesh, gg);
     // v2412's first mesh-motion update sees every cell as calculated before
     // (as in update() for an undecomposed mesh).
     const bool fresh = !updated_ || (nUpdates_ == 1 && io::v2412Dialect());
@@ -241,6 +369,8 @@ void Overset::distributedStencil(const PolyMesh& mesh) {
         const label other = g.owner[gf] == gc ? g.neighbour[gf] : g.owner[gf];
         ghostTypes_[static_cast<std::size_t>(i)] = G.cellTypes[other];
     }
+    if (std::getenv("VELA_OVERSET_PART_CHECK") && settings_.method != "cellVolumeWeight")
+        checkDistributedStencil(mesh, G, previous);
 }
 
 void Overset::update(const PolyMesh& mesh, const MeshGeometry& geometry) {
@@ -404,7 +534,11 @@ void Overset::update(const PolyMesh& mesh, const MeshGeometry& geometry) {
         }
     }
     nZones_ = 0;
-    for (label z : dec_ ? dec_->zoneID : zoneID_) nZones_ = std::max(nZones_, z + 1);
+    if (dec_) {
+        nZones_ = stencil_.nZones;
+    } else {
+        for (label z : zoneID_) nZones_ = std::max(nZones_, z + 1);
+    }
     fringeFacesD_.assign(fringeFaces_);
     fringeZoneD_.assign(fringeZone_);
     fringeCountD_.assign(std::vector<label>(fringeCount_.begin(), fringeCount_.end()));

@@ -69,6 +69,7 @@ std::uint64_t nextGeometryVersion() {
 }  // namespace
 
 void FvMesh::build(const PolyMesh& mesh, bool sameTopology, bool deviceAssemble) {
+    const mem::MemOwner memOwner_("mesh geometry");
     geometryVersion_ = nextGeometryVersion();
     const Couplings& cp = couplings_;
     for (std::size_t i = 0; i < mesh.patches.size(); ++i) {

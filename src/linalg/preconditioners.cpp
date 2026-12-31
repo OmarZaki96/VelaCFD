@@ -384,6 +384,7 @@ void NaturalDILUPreconditioner::update(const LduMatrix& A) {
     detail::flushDeferredLaunches();
     const auto& l = A.addressing().hostLower();
     const auto& u = A.addressing().hostUpper();
+    const mem::KernelAccess access(false);  // the CPU backend's kernel
     const scalar* d = A.diag().data();
     const scalar* up = A.upper().data();
     const scalar* lo = A.lower().data();
@@ -420,6 +421,7 @@ void NaturalDILUPreconditioner::sweep(Span<scalar> w, Span<const scalar> r, cons
     const scalar* R = r.data();
     const scalar* rD = rD_.data();
     (void)n;
+    const mem::KernelAccess access(false);  // the CPU backend's kernel
     const BlockColoring& bc = A_->addressing().blockColoring(request_, BlockMode::ranges);
     const label nb = bc.nBlocks;
     const label* F = bc.hostBlockFaces.data();
