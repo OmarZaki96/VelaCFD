@@ -5464,7 +5464,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                              e->stream()[0].isWord("nonuniform")))
                                             keys.push_back(e->keyword());
                                     for (const std::string& k : keys) {
-                                        if (!io::foundationDialect() && io::esiVersion() < 2412) {
+                                        if (!io::foundationDialect() && !io::esiSince(2006)) {
                                             pd.dict.setText(k, empty);
                                             continue;
                                         }

@@ -94,9 +94,9 @@ std::string fieldValueText(const std::vector<double>& v, bool uniform, int nComp
     }
     // An empty list (a patch with no faces on this processor), as OpenFOAM
     // writes it at run time (binary streams drop the type and the brackets).
-    // OpenFOAM 13 and v2412 keep the type: "nonuniform List<T> 0()" (binary:
-    // OpenFOAM 13 "List<T> \n0\n", v2412 "List<T> 0").
-    if (v.empty() && (foundationDialect() || esiVersion() >= 2412))
+    // OpenFOAM 13 and v2006 onwards keep the type: "nonuniform List<T> 0()"
+    // (binary: OpenFOAM 13 "List<T> \n0\n", ESI "List<T> 0").
+    if (v.empty() && (foundationDialect() || esiSince(2006)))
         return "nonuniform List<" + std::string(elementTypeName(nComp, className)) +
                (!opts.binary          ? "> 0()"
                 : foundationDialect() ? "> \n0\n"

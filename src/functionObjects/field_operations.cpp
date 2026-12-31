@@ -874,7 +874,7 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
     // v2412 Spalart-Allmaras models estimate k, epsilon and omega (Bradshaw);
     // v1912 ones return zero k and epsilon (with a warning) and no omega.
     const bool sa = dynamic_cast<const models::SpalartAllmaras*>(&model) != nullptr;
-    const bool saEstimates = io::v2412Dialect() && sa;
+    const bool saEstimates = io::esiSince(2106) && sa;  // (SpalartAllmaras k/epsilon/omega, since v2106)
     const bool hasK = sa || model.findField("k") != nullptr;
     const bool les = LesEpsilon(model).delta != nullptr;
     const bool hasEps = model.findField("epsilon") != nullptr, hasOmega = model.findField("omega") != nullptr;
@@ -884,7 +884,7 @@ TurbulenceFields::TurbulenceFields(Host& host, std::string name, const io::Dicti
                                                : dict.get<std::vector<std::string>>("fields");
     for (const std::string& f : names) {
         // v2412 adds the DES fields fd and LESRegion.
-        if ((f == "fd" || f == "LESRegion") && io::v2412Dialect()) {
+        if ((f == "fd" || f == "LESRegion") && io::esiSince(2212)) {  // (since v2212)
             const bool sa =
                 model.type().rfind("SpalartAllmaras", 0) == 0 && model.type().find("DES") != std::string::npos;
             const bool sst = f == "LESRegion" && (model.type() == "kOmegaSSTDES" || model.type() == "kOmegaSSTDDES");
@@ -986,7 +986,7 @@ void TurbulenceFields::execute() {
         }
     }
     const auto* sa = dynamic_cast<const models::SpalartAllmaras*>(&model);
-    const bool saEstimates = io::v2412Dialect() && sa != nullptr;
+    const bool saEstimates = io::esiSince(2106) && sa != nullptr;
     std::vector<Tensor> G[2];
     bool gradDone = false;
     auto gradU = [&]() {
@@ -1155,17 +1155,18 @@ void TurbulenceFields::execute() {
                 } else if (it.field == "omega") {
                     v = omega[w][i];
                 } else if (it.field == "nuTilda") {
-                    v = io::v2412Dialect() ? k[w][i] / (omega[w][i] + 1e-15) : div(k[w][i], omega[w][i]);
+                    // (the SMALL guards of nuTilda, L and I: since v2112)
+                    v = io::esiSince(2112) ? k[w][i] / (omega[w][i] + 1e-15) : div(k[w][i], omega[w][i]);
                 } else if (it.field == "nut") {
                     v = nut[w][i];
                 } else if (it.field == "nuEff") {
                     v = nuEff[w][i];
                 } else if (it.field == "L") {
-                    v = io::v2412Dialect() ? std::pow(Cmu, 0.75) * std::pow(k[w][i], 1.5) / (eps[w][i] + 1e-15)
+                    v = io::esiSince(2112) ? std::pow(Cmu, 0.75) * std::pow(k[w][i], 1.5) / (eps[w][i] + 1e-15)
                                            : div(std::pow(Cmu, 0.75) * std::pow(k[w][i], 1.5), eps[w][i]);
                 } else if (it.field == "I") {
                     const double up = std::sqrt(2.0 / 3.0 * std::max(k[w][i], 0.0));
-                    v = io::v2412Dialect() ? up / std::max(std::max(up, static_cast<double>(mag(U[w][i]))), 1e-15)
+                    v = io::esiSince(2112) ? up / std::max(std::max(up, static_cast<double>(mag(U[w][i]))), 1e-15)
                                            : div(up, std::max(static_cast<double>(mag(U[w][i])), up));
                 }
                 out[w][i] = v;

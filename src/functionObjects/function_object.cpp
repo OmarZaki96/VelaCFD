@@ -1185,9 +1185,9 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "pow") return std::make_unique<FieldOperation>(host, name, dict, FO::pow);
     if (type == "scale" && io::foundationDialect()) return std::make_unique<FieldOperation>(host, name, dict, FO::scale);
     if (type == "magSqr") return std::make_unique<FieldOperation>(host, name, dict, FO::magSqr);
-    if (type == "log" && !io::foundationDialect() && io::esiVersion() >= 2412)
+    if (type == "log" && io::esiSince(2006))  // (since v2006)
         return std::make_unique<FieldOperation>(host, name, dict, FO::log);
-    if (type == "pow" && !io::foundationDialect() && io::esiVersion() >= 2412)
+    if (type == "pow" && io::esiSince(2006))  // (since v2006)
         return std::make_unique<FieldOperation>(host, name, dict, FO::pow);
     if (type == "components") return std::make_unique<FieldOperation>(host, name, dict, FO::components);
     if (type == "add") return std::make_unique<FieldOperation>(host, name, dict, FO::add);
@@ -1196,7 +1196,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "div") return std::make_unique<FieldOperation>(host, name, dict, FO::div);
     if (type == "Lambda2") return std::make_unique<FieldOperation>(host, name, dict, FO::Lambda2);
     if (type == "PecletNo") return std::make_unique<PecletNo>(host, name, dict);
-    if (type == "ObukhovLength" && io::v2412Dialect()) return std::make_unique<ObukhovLength>(host, name, dict);
+    if (type == "ObukhovLength" && io::esiSince(2006)) return std::make_unique<ObukhovLength>(host, name, dict);
     if (type == "MachNo") return std::make_unique<FieldOperation>(host, name, dict, FO::MachNo);
     if (type == "derivedFields") return std::make_unique<FieldOperation>(host, name, dict, FO::derivedFields);
     if (type == "flowType") return std::make_unique<FieldOperation>(host, name, dict, FO::flowType);
