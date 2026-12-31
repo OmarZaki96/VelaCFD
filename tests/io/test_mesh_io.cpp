@@ -119,6 +119,15 @@ static void testRoundTrip() {
         CHECK(empty.cellZones.size() == 2 && empty.cellZones[0].labels.empty() &&
               empty.cellZones[1].labels == cz.labels);
         CHECK(empty.faceZones.size() == 1 && empty.faceZones[0].labels.empty() && empty.faceZones[0].flipMap.empty());
+        // OpenFOAM 14 writes the flipMap as words.
+        writeText(dir + "/faceZones", std::string(test::kHeader("faceZoneList", "faceZones")) +
+                                          "2 ( a { faceLabels 2 ( 0 1 ); flipMap 2 ( true false ); } "
+                                          "b { faceLabels List<label> 2(0 1); flipMap List<bool> 2(false true); } )");
+        MeshExtras words;
+        readPolyMesh(dir, &words);
+        const std::vector<bool> tf = {true, false}, ft = {false, true};
+        CHECK(words.faceZones.size() == 2 && words.faceZones[0].flipMap == tf && words.faceZones[1].flipMap == ft &&
+              words.faceZones[0].oriented);
     }
 }
 

@@ -1,0 +1,1 @@
+- OpenFOAM 14 meshes whose faceZones carry a flipMap now load: OpenFOAM 14 writes the flipMap as `true`/`false` words, which Vela rejected ("expected an integer, found 'false'"), for example in the OpenFOAM 14 propeller tutorial.
