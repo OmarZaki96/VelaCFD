@@ -276,8 +276,11 @@ MRFZoneList::MRFZoneList(const OptionsHost& host, bool read) : host_(host) {
                 // patch is in nonRotatingPatches, as excluded faces
                 // (relative flux); the other side keeps its absolute flux.
                 const bool ami = p.type == "cyclicAMI" || p.type == "cyclicACMI" || p.type == "cyclicPeriodicAMI";
-                if (p.type == "nonConformalCyclic" && io::foundationDialect()) {
-                    // A zone away from the couple has none of its faces.
+                if ((p.type == "nonConformalCyclic" || p.type == "nonConformalProcessorCyclic") &&
+                    io::foundationDialect()) {
+                    // A zone away from the couple has none of its faces
+                    // (in a split run, the couple's faces across processors
+                    // too).
                     // (OpenFOAM 13 makes the zone's face lists once, and a
                     // move that stitches the couple again is no topology
                     // change: MRFZone::update keeps the start's lists.)

@@ -629,6 +629,50 @@ EOF
     sed 's/object p;/object T;/; s/dimensions \[1 -1 -2 0 0 0 0\];/dimensions [0 0 0 1 0 0 0];/; s/internalField uniform 1e5;/internalField uniform 300;/; s/rotor { type zeroGradient; }/rotor { type fixedValue; value uniform 310; }/' "$c/0/p" > "$c/0/T"
 }
 
+# A cellZone "outer" of the stator-side cells away from the couple: every
+# cell with no face point inside 0.8 of the outer radius (64 of 224 cells).
+addOuterZone() {  # polyMesh dir
+    python3 - "$1" <<'PY'
+import math, re, sys
+d = sys.argv[1]
+def body(name):
+    s = open(d + "/" + name).read()
+    s = s[s.index("}", s.index("FoamFile")) + 1:]
+    m = re.search(r"(\d+)\s*\(", s)
+    return int(m.group(1)), s[m.end():]
+n, t = body("points")
+pts = [tuple(map(float, x.split())) for x in re.findall(r"\(([^()]*)\)", t)[:n]]
+R = 0.8 * max(math.hypot(p[0], p[1]) for p in pts)
+n, t = body("faces")
+faces = [list(map(int, x.split())) for x in re.findall(r"\d+\(([^()]*)\)", t)[:n]]
+own = list(map(int, body("owner")[1].split(")")[0].split()))
+nei = list(map(int, body("neighbour")[1].split(")")[0].split()))
+inside = [False] * (max(own) + 1)
+for f, fp in enumerate(faces):
+    near = any(math.hypot(pts[q][0], pts[q][1]) <= R for q in fp)
+    for c in [own[f]] + ([nei[f]] if f < len(nei) else []):
+        inside[c] = inside[c] or near
+outer = [c for c in range(len(inside)) if not inside[c]]
+s = open(d + "/cellZones").read()
+k = s.rindex(")")
+s = s[:k] + "outer\n{\n    type cellZone;\ncellLabels List<label> %d\n(\n%s\n)\n;\n}\n" % (len(outer), "\n".join(map(str, outer))) + s[k:]
+m = re.search(r"\n(\d+)\n\(\n", s)
+s = s[:m.start()] + "\n%d\n(\n" % (int(m.group(1)) + 1) + s[m.end():]
+open(d + "/cellZones", "w").write(s)
+PY
+}
+
+# The fluid case with an MRF zone on the static stator side (away from the
+# couple; OpenFOAM 13 needs MRFnoSlip on the walls inside the zone).
+fluidMrfCase() {  # dir rpm
+    local c=$1
+    fluidCase "$c" 1
+    sed -i 's/stator { type noSlip; }/stator { type MRFnoSlip; value uniform (0 0 0); }/' "$c/0/U"
+    { header dictionary MRFProperties
+      echo "MRF { cellZone outer; origin (0 0 0); axis (0 0 1); omega $2 [rpm]; }"
+    } > "$c/constant/MRFProperties"
+}
+
 # The rotor case with incompressibleVoF: water below y = -0.2, air above,
 # the interface crossing the rotating couple (MULES sub-cycles set by the
 # interface Courant number of the step's start, with the
@@ -892,6 +936,15 @@ s = s.replace("nOuterCorrectors 2;", "nOuterCorrectors 1;")
 open(p, "w").write(s)
 PY
 }
+if [ "${MAKE_REFERENCE_FLUIDMRF:-}" = 1 ]; then
+    rm -rf "${REF:?}/fluidMrf"; mkdir -p "$REF/fluidMrf"
+    fluidMrfCase "$WORK/reffluidmrf" -20
+    (cd "$WORK/reffluidmrf" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 &&
+        addOuterZone constant/polyMesh && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for reffluidmrf"; exit 1; }
+    for f in $FLUIDFIELDS; do gzip -9 -n -c "$WORK/reffluidmrf/$ROTEND/$f" > "$REF/fluidMrf/$f.gz"; done
+    echo "fluid MRF reference written to $REF/fluidMrf ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
 if [ "${MAKE_REFERENCE_RELTOL:-}" = 1 ]; then
     rm -rf "${REF:?}/rotorRelTol"; mkdir -p "$REF/rotorRelTol"
     rotorRelTol "$WORK/refrotorreltol"
@@ -1030,6 +1083,7 @@ done
 runVela() {  # dir [sector]
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed for $1"; exit 1; }
     if [ "${2:-}" = sector ]; then addSectorPatches "$1"; else addCouplePatches "$1"; fi
+    if [ -f "$1/constant/MRFProperties" ]; then addOuterZone "$1/constant/polyMesh"; fi
     if [ -f "$1/system/setFieldsDict" ]; then
         (cd "$1" && env -u FOAM_ETC -u WM_PROJECT_DIR "$BUILD/vela" setFields > log.setFields 2>&1) ||
             { echo "vela setFields failed for $1"; tail -20 "$1/log.setFields"; exit 1; }
@@ -1272,6 +1326,29 @@ else
     echo "PASS must-fail control (fluid omega 1 -> 1.001)"
 fi
 
+# MRF in the fluid module on a moving couple: OpenFOAM 13 and 14 agree to
+# 1.2e-11 in U there; VelaCFD is 1.5e-11 from each.
+rcm="$WORK/reference/fluidMrf/$ROTEND"
+mkdir -p "$rcm"
+for f in $FLUIDFIELDS; do gunzip -c "$REF/fluidMrf/$f.gz" > "$rcm/$f"; done
+fluidMrfCase "$WORK/fluidmrf" -20
+runVela "$WORK/fluidmrf"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/fluidmrf/$ROTEND" "$rcm" "$ROTTOL" $FLUIDFIELDS; then
+    echo "PASS fluid with an MRF zone on a rotating non-conformal couple"
+else
+    echo "FAIL fluid with an MRF zone on a rotating non-conformal couple"; fail=1
+fi
+fluidMrfCase "$WORK/fluidmrfcontrol" -20.02
+runVela "$WORK/fluidmrfcontrol"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/fluidmrfcontrol/$ROTEND" "$rcm" "$ROTTOL" $FLUIDFIELDS > "$WORK/fluidmrfcontrol/compare.log" 2>&1; then
+    cat "$WORK/fluidmrfcontrol/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the MRF zone"; fail=1
+else
+    echo "PASS must-fail control (MRF -20 -> -20.02 rpm)"
+fi
+
 vofCase "$WORK/vof" 2
 runVela "$WORK/vof"
 # shellcheck disable=SC2086
@@ -1335,6 +1412,7 @@ runVelaParallel() {  # dir nProcs "(nx ny nz)" [unaddressed]
         > "$1/system/createNonConformalCouplesDict"
     (cd "$1" && "$BUILD/vela" createNonConformalCouples -overwrite > log.createNonConformalCouples 2>&1) ||
         { echo "vela createNonConformalCouples failed for $1"; exit 1; }
+    if [ -f "$1/constant/MRFProperties" ]; then addOuterZone "$1/constant/polyMesh"; fi
     decomposeDict "$1" "$2" "$3"
     (cd "$1" && env -u FOAM_ETC -u WM_PROJECT_DIR "$BUILD/vela" decomposePar > log.decomposePar 2>&1) ||
         { echo "vela decomposePar failed for $1"; exit 1; }
@@ -1361,6 +1439,16 @@ if command -v mpirun > /dev/null; then
         echo "PASS non-conformal couple on 2 processors"
     else
         echo "FAIL non-conformal couple on 2 processors"; fail=1
+    fi
+    # MRF away from the couple, the zone split over 3 processors, against
+    # OpenFOAM 13's serial run.
+    fluidMrfCase "$WORK/fluidmrfparallel" -20
+    runVelaParallel "$WORK/fluidmrfparallel" 3 "(3 1 1)"
+    # shellcheck disable=SC2086
+    if python3 "$FIELDS" "$WORK/fluidmrfparallel/$ROTEND" "$rcm" "$ROTTOL" $FLUIDFIELDS; then
+        echo "PASS fluid with an MRF zone on 3 processors"
+    else
+        echo "FAIL fluid with an MRF zone on 3 processors"; fail=1
     fi
     rotorCase "$WORK/rotorparallel" 1
     runVelaParallel "$WORK/rotorparallel" 3 "(3 1 1)"

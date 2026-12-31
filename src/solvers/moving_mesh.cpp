@@ -1364,9 +1364,8 @@ void IncompressibleSolver::checkMovingNonConformalCouples() const {
     }
     if (schemes_.ddt("ddt(" + U_->name() + ")").kind != fv::DdtScheme::Kind::Euler)
         refuse("a ddt(U) scheme other than Euler");
-    // (MRF zones away from the couple: checked in incompressibleFluid,
-    // incompressibleVoF and multiphaseEuler.)
-    if (!mrf_->empty() && momentumUf_) refuse("MRF in the fluid module");
+    // (MRF zones on the couple are refused where the zone's faces are
+    // built; zones away from it are supported in every module.)
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const Patch& p = patches[i];
         if (p.type != "nonConformalCyclic" || !p.coupling.stitchMoving) continue;

@@ -4,4 +4,4 @@
   `multiphaseEuler`'s correctPhi fluxes are made relative in the frame).
   A zone with cells on the couple is refused by name: OpenFOAM 13 keeps that
   zone's couple faces from the start, as moving the couple is not a topology
-  change for its MRF. MRF on moving couples stays refused in `fluid`.
+  change for its MRF.
