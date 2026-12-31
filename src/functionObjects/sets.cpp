@@ -4354,7 +4354,7 @@ void Surfaces::writeSymmTensor(const std::string& field, const Host::HostSymmTen
         const fs::path path = dir / (field + "_" + s.name + ".raw");
         std::ofstream os(path);
         const std::size_t m = faces.size();
-        const bool v24 = io::v2412Dialect();
+        const bool v24 = io::esiSince(2106);  // (the raw header from v2106)
         os << "# " << field << "  FACE_DATA " << m << (v24 ? "\n# x y z  " : "\n# x  y  z  ");
         const char* comp[6] = {"xx", "xy", "xz", "yy", "yz", "zz"};
         for (int c = 0; c < 6; ++c) os << field << "_" << comp[c] << (c < 5 ? (v24 ? " " : "  ") : "\n");
@@ -4791,8 +4791,8 @@ void Surfaces::write() {
             std::ofstream os(path);
             const std::size_t m = rows.size() / width;
             os << "# " << field << (s.interpolate ? "  POINT_DATA " : "  FACE_DATA ") << m << "\n";
-            if (io::v2412Dialect()) {
-                // (v2412: "# x y z", two spaces, the names one space apart)
+            if (io::esiSince(2106)) {
+                // (from v2106: "# x y z", two spaces, the names one space apart)
                 os << "# x y z  ";
                 if (nc == 1) {
                     os << field << "\n";

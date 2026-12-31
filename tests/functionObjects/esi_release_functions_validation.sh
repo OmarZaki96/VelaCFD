@@ -95,6 +95,7 @@ functions
     si1 { type surfaceInterpolate; libs (fieldFunctionObjects); fields ((U Uf)); }
     log1 { type log; libs (fieldFunctionObjects); field p; checkDimensions false; scale 0.123456789; offset 2.5; }
     pow1 { type pow; libs (fieldFunctionObjects); field p; n 3; checkDimensions false; scale 1e7; offset -3e-5; }
+    surfR { type surfaces; libs (sampling); surfaceFormat raw; fields (p U); interpolationScheme cellPoint; surfaces ( zc { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0 0 0.005); normal (0 0 1); } interpolate false; } ); }
     sets1
     {
         type sets; libs (sampling); $interp setFormat raw; fields (p U);
@@ -154,13 +155,13 @@ keep() {  # case out
     rm -rf "$2"; mkdir -p "$2"
     cp -r "$1/postProcessing" "$2/"
     # The function objects' state (OpenFOAM's restart reads it), without the
-    # results dictionary ("results", later the sha1 of it) and the sets'
+    # results dictionary ("results", later the sha1 of it) and the sets' and surfaces'
     # file names, which Vela does not keep.
     python3 - "$1/0.02/uniform/functionObjects/functionObjectProperties" "$2/state" <<'PY'
 import re, sys
 s = open(sys.argv[1]).read()
 s = s[s.index('}', s.index('FoamFile')) + 1:]
-s = re.sub(r'\n(results|cdf7e925f5746741c316f5fbcf39ad0dfca90775|sets1)\n\{\n.*?\n\}\n', '\n', s, flags=re.S)
+s = re.sub(r'\n(results|cdf7e925f5746741c316f5fbcf39ad0dfca90775|sets1|surfR)\n\{\n.*?\n\}\n', '\n', s, flags=re.S)
 open(sys.argv[2], 'w').write(s)
 PY
     # (ensightWrite names its .case file after the case directory)
@@ -227,7 +228,16 @@ judge() {
     # checked there for presence and shape only.)
     local shape=""
     case "$2" in 2012 | 2106) shape='wallShearStress' ;; esac
-    if SHAPE_ONLY="$shape" python3 "$HERE/compare_release_tree.py" "$c/keep" "$ref" "$TOL" > "$c/compare.log" 2>&1; then
+    # (The tree compare skips comments: the raw surface headers, whose
+    # spacing changed in v2106, are compared as text.)
+    local hdr=1 f
+    : > "$c/compare.log"
+    for f in "$ref"/postProcessing/surfR/*/*.raw; do
+        [ -f "$f" ] || continue
+        cmp -s <(head -n 2 "$f") <(head -n 2 "$c/keep/postProcessing/surfR/${f#"$ref"/postProcessing/surfR/}") ||
+            { echo "  raw header differs: ${f##*/}" >> "$c/compare.log"; hdr=0; }
+    done
+    if [ $hdr = 1 ] && SHAPE_ONLY="$shape" python3 "$HERE/compare_release_tree.py" "$c/keep" "$ref" "$TOL" >> "$c/compare.log" 2>&1; then
         if [ "$3" = pass ]; then echo "PASS $1 = OpenFOAM v$2"; else
             cat "$c/compare.log"; echo "FAIL must-fail control $1 matched OpenFOAM v$2"; fail=1; fi
     else

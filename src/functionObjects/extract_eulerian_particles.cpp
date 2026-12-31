@@ -21,9 +21,9 @@
 //    face, or -1;
 //  - every region accumulates |phi| deltaT (V), V Cf and V Uf of its faces.
 //    On patch faces v1912 reads the patch values only when the patch index
-//    is not 0 (patch 0 contributes zero): kept; v2412 when the face has a
+//    is not 0 (patch 0 contributes zero): kept; v2312 on when the face has a
 //    patch (not -1).
-// Decomposed runs (v2412 only): processor faces count on the owner side
+// Decomposed runs (v2312 on): processor faces count on the owner side
 // (the lower processor); the other side never blocks. Blocked faces seed
 // their global index (zone faces of the lower processors first) and edge-
 // connected sets, across processors through edges whose two points are
@@ -120,10 +120,10 @@ ExtractEulerianParticles::Particle ExtractEulerianParticles::sumParticles(const 
 ExtractEulerianParticles::ExtractEulerianParticles(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     const bool decomposed = parallel::nRanks() > 1;
-    // (v1912's faceValue reads patch -1 for the neighbour side of a
-    // processor face; only v2412's form is ported for decomposed runs.)
-    if (decomposed && !(io::v2412Dialect() && !io::foundationDialect()))
-        io::refuse("functionObjects", dict.path() + ": extractEulerianParticles in decomposed runs before v2412");
+    // (faceValue before v2312 reads patch -1 for the neighbour side of a
+    // processor face; only the v2312 form is ported for decomposed runs.)
+    if (decomposed && !io::esiSince(2312))
+        io::refuse("functionObjects", dict.path() + ": extractEulerianParticles in decomposed runs before v2312");
     const PolyMesh& mesh = host.polyMesh();
     const auto& extras = host.caseRef().meshExtras();
     for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
@@ -533,7 +533,7 @@ void ExtractEulerianParticles::execute() {
         const std::vector<Vec3> uf = gatherHost(zoneIdx_, Uf.values().data());
         const double deltaT = host_.deltaT();
         const label nInt = host_.context().mesh().nInternalFaces();
-        const bool v2412 = io::v2412Dialect() && !io::foundationDialect();
+        const bool v2312 = io::esiSince(2312);
         for (std::size_t f = 0; f < nZ; ++f) {
             const label nr = region[f];
             if (nr == -1) continue;
@@ -544,9 +544,9 @@ void ExtractEulerianParticles::execute() {
                 p.VC = Vec3{};
                 p.VU = Vec3{};
             }
-            // faceValue on patch faces: zero for patch 0 in v1912 (patchi !=
-            // 0), for faces without a patch (patch -1) in v2412.
-            const bool zero = zoneFv_[f] >= nInt && patchId_[f] == (v2412 ? -1 : 0);
+            // faceValue on patch faces: zero for patch 0 before v2312
+            // (patchi != 0), for faces without a patch (patch -1) from v2312.
+            const bool zero = zoneFv_[f] >= nInt && patchId_[f] == (v2312 ? -1 : 0);
             const double magPhi = zero ? 0.0 : std::abs(static_cast<double>(ph[f]));
             const Vec3 u = zero ? Vec3{} : uf[f];
             const double dV = magPhi * deltaT;
