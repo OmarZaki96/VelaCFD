@@ -6,7 +6,8 @@
 # compressibleVoF, against stored OpenFOAM 14 results. A 2-D box open at the
 # top, liquid H2O below air (perfect gas), gravity, kEpsilon; water is
 # injected in a small zone with its own temperature, velocity, k and epsilon
-# (the fields' `sources` conditions). The source enters the phase
+# (the fields' `sources` conditions; epsilon's mixingLength in the
+# dimensioned form OpenFOAM 14 writes back, which a restart reads). The source enters the phase
 # continuity, the alpha and p_rgh equations, the energy equation (the
 # injected water's internal energy at the cell pressure) and, through the
 # fvModel, the mixture momentum, k and epsilon equations. 10 time steps.
@@ -170,7 +171,7 @@ EOF
     field "$c/0/epsilon" volScalarField '[0 2 -3 0 0 0 0]' 'uniform 0.01' \
         'type epsilonWallFunction; value uniform 0.01;' \
         'type inletOutlet; inletValue uniform 0.01; value uniform 0.01;' \
-        'type turbulentEpsilon; mixingLength 0.005;'
+        'type turbulentEpsilon; mixingLength mixingLength [0 1 0 0 0 0 0] 0.005;'
     field "$c/0/nut" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 0' 'type nutkWallFunction; value uniform 0;' \
         'type calculated; value uniform 0;'
 }

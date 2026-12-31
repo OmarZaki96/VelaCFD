@@ -35,6 +35,7 @@
 #include "vela/fv/fv_options.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/io/values.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::fv {
@@ -42,6 +43,18 @@ namespace vela::fv {
 namespace fs = std::filesystem;
 
 namespace {
+
+// A scalar given plain or dimensioned ("[0 1 0 0 0 0 0] 0.01", or with a
+// name in front, as OpenFOAM 14 writes the field sources back).
+double plainOrDimensioned(const io::Dictionary& e, const std::string& key) {
+    io::TokenStream ts(e.lookupStream(key), e.path() + "/" + key);
+    if (!ts.eof() && ts.peek().isWord()) ts.next();
+    if (!ts.eof() && ts.peek().isPunct('[')) io::readDimensions(ts);
+    double v = 0;
+    io::readValue(ts, v);
+    ts.expectEnd();
+    return v;
+}
 
 // source += V S psi where S > 0, diag -= V S where S < 0 (a free function:
 // CUDA rejects device lambdas in private member functions).
@@ -332,10 +345,10 @@ private:
             uniform("uniformValue");
         } else if (s.type == "internal") {
         } else if (s.type == "turbulentIntensityKineticEnergy") {
-            s.intensity = static_cast<scalar>(e.get<double>("intensity"));
+            s.intensity = static_cast<scalar>(plainOrDimensioned(e, "intensity"));
             s.other = e.getOrDefault<std::string>("U", "U");
         } else if (s.type == "turbulentMixingLengthDissipationRate" || s.type == "turbulentMixingLengthFrequency") {
-            s.mixingLength = static_cast<scalar>(e.get<double>("mixingLength"));
+            s.mixingLength = static_cast<scalar>(plainOrDimensioned(e, "mixingLength"));
             s.other = e.getOrDefault<std::string>("k", "k");
             s.Cmu = static_cast<scalar>(e.getOrDefault<double>("Cmu", 0.09));
         } else if (s.type == "uniformInletOutletEnergyTemperature") {
