@@ -898,7 +898,7 @@ void writeFunction1Esi2412(const io::Dictionary& d, const std::string& key, int 
 
 void writeFunction1(const io::Dictionary& d, const std::string& key, int nc, io::Dictionary& out, const char* tool,
                     const std::string& where, const io::WriteOptions* wo) {
-    if (!io::foundationDialect() && io::esiVersion() >= 2412) {
+    if (io::esiSince(2106)) {
         // (csvFile: v2412 writes the v1912 form, "csvFile" and its Coeffs.)
         const io::Entry* fe = d.findEntry(key, false, false);
         const std::string ft = !fe            ? ""
@@ -1643,8 +1643,7 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
             !has("value") || (t == "uniformFixedValue" && (io::foundationDialect() || (f1Constant && !mappingTool)));
         if (!f1Value.empty() && evaluated)
             setValue(fill(f1Value));
-        else if (!has("value") && (t == "inletOutlet" || t == "outletInlet") && !io::foundationDialect() &&
-                 io::esiVersion() >= 2412)
+        else if (!has("value") && (t == "inletOutlet" || t == "outletInlet") && io::esiSince(2306))
             // v2412 starts these from the cell values next to the patch
             // (extrapolateInternal); v1912 and OpenFOAM 13 from inletValue.
             setValue(pi);
@@ -2135,7 +2134,7 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
             d.setText("gamma", "1");
         if (!has("value")) setValue(entryValues("p0"));
         std::vector<std::string> last;
-        if (t == "fanPressure" && !io::foundationDialect() && io::esiVersion() >= 2412) {
+        if (t == "fanPressure" && io::esiSince(2106)) {
             // v2412: the fan curve as TableFile writes it ("fanCurve table;"
             // and fanCurveCoeffs with its outOfBounds/interpolationScheme
             // when not the defaults, then file), then direction.
@@ -2245,8 +2244,8 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
             }
             setValue(v);
         }
-        if (!io::foundationDialect() && io::esiVersion() >= 2412) {
-            // v2412's mixed also writes its source term (zero, never read).
+        if (io::esiSince(2112)) {
+            // mixed also writes its source term (zero, never read), from v2112.
             const std::vector<double> zero(static_cast<std::size_t>(size) * static_cast<std::size_t>(nc), 0.0);
             setFieldEntry(d, "source", zero, nc, ltype, wo, size > 0);
             reorder({"type", "refValue", "refGradient", "valueFraction", "source"}, {"value"}, {});

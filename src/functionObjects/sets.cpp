@@ -1742,9 +1742,10 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
         markAll(*fo, markAll);
     }
     // Face values are the patch values; point values (interpolate true) are
-    // cellPoint's (v2412+: interpolationScheme cellPoint by default).
-    const std::string scheme = dict.getOrDefault<std::string>(
-        "interpolationScheme", io::esiVersion() >= 2412 && !io::foundationDialect() ? "cellPoint" : "cell");
+    // cellPoint's (ESI, v1912 too: interpolationScheme cellPoint by default;
+    // OpenFOAM 13 requires the entry).
+    const std::string scheme =
+        dict.getOrDefault<std::string>("interpolationScheme", !io::foundationDialect() ? "cellPoint" : "cell");
     // Surfaces are cut at construction and again at writes after the mesh
     // moved, so sampling at execute times changes nothing; fields made by other function objects are never
     // removed (they are recomputed when those run).
