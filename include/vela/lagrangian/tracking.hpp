@@ -112,6 +112,7 @@ struct TrackMeshView {
     // factor, a hit tolerance of detA*SMALL, the behind/nBehind stuck
     // detection and locate's choice of the starting tet.
     bool v2412 = false;
+    bool locateVSmall = false;  // ESI v2106+: locate's displacement + VSMALL
     // OpenFOAM 13 (tracking::toStationaryTri): no negative-space factor,
     // displacement components below |det A| machine epsilon are not hits,
     // and a degenerate tet only advances the step fraction.
@@ -826,7 +827,8 @@ VELA_HD inline scalar track(const TrackMeshView& m, TrackState& s, const Vec3& d
 VELA_HD inline bool locateV2412(const TrackMeshView& m, TrackState& s, const Vec3& pos, bool& ok) {
     const label c = s.cell;
     const Vec3 cc = m.cellCentres[c];
-    const Vec3 displacement{pos.x - cc.x + kTrackVSmall, pos.y - cc.y + kTrackVSmall, pos.z - cc.z + kTrackVSmall};
+    const scalar vs = m.locateVSmall ? scalar(kTrackVSmall) : scalar(0);
+    const Vec3 displacement{pos.x - cc.x + vs, pos.y - cc.y + vs, pos.z - cc.z + vs};
     scalar minF = kTrackVGreat;
     label minTetFace = -1, minTetPt = -1;
     for (label k = m.cellOffsets[c]; k < m.cellOffsets[c + 1]; ++k) {

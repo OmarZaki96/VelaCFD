@@ -181,6 +181,12 @@ bool foundationIsothermal();
 // reconstructionScheme, ...; setV2412Dialect).
 void setV2412Dialect(bool on);
 bool v2412Dialect();
+// A rule an ESI release changed: on for a non-Foundation case written by
+// that release or a later one (esiVersion()), and wherever v2412's rules
+// apply without a banner of v2306 or later (VELA_OPENFOAM_DIALECT=v2412, a
+// v2412-only keyword). Rules dated this way follow the release that
+// changed them, not the v2306 cut of v2412Dialect().
+bool esiSince(int release);
 // The OpenFOAM version in a file's banner comment ("Version:  v2412" ->
 // 2412), 0 when it has none or the file cannot be read. ESI tutorials and
 // the files their utilities write carry it.

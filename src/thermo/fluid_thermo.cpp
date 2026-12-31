@@ -799,8 +799,8 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             // Newer releases let hConst/eConst set the sensible reference:
             // Hs = Cp (T - Tref) + Href (v2412 keys Tref, Href/Eref;
             // Foundation hsRef/esRef). Without Tref this stays v1912's
-            // Cp T; v2412 (from its controlDict banner) and the Foundation
-            // default Tref to Tstd.
+            // Cp T; ESI since v2012 (from the controlDict banner) and the
+            // Foundation default Tref to Tstd.
             if ((thermo == "hConst" || thermo == "eConst") && td.found("Tref")) {
                 p.Tref = static_cast<scalar>(td.get<double>("Tref"));
                 const char* esi = h ? "Href" : "Eref";
@@ -808,7 +808,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                 p.heRef = static_cast<scalar>(td.found(fnd) ? td.get<double>(fnd) : td.getOrDefault<double>(esi, 0.0));
             } else if ((thermo == "hConst" || thermo == "eConst") &&
                        (td.found("Href") || td.found("Eref") || td.found("hsRef") || td.found("esRef"))) {
-                if (!of13Thermo() && !io::v2412Dialect())
+                if (!of13Thermo() && !io::esiSince(2012))
                     throw std::runtime_error(td.sourceName() + ": " + thermo + ": a sensible reference needs Tref");
                 p.Tref = static_cast<scalar>(kTstd);
                 const char* fnd = h ? "hsRef" : "esRef";
@@ -816,8 +816,9 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                 p.heRef = static_cast<scalar>(td.found(fnd)   ? td.get<double>(fnd)
                                               : td.found(esi) ? td.get<double>(esi)
                                                               : td.getOrDefault<double>(h ? "Hsref" : "Esref", 0.0));
-            } else if ((thermo == "hConst" || thermo == "eConst") && (of13Thermo() || io::v2412Dialect())) {
-                // OpenFOAM Foundation and v2412: Tref defaults to Tstd.
+            } else if ((thermo == "hConst" || thermo == "eConst") && (of13Thermo() || io::esiSince(2012))) {
+                // OpenFOAM Foundation and ESI since v2012: Tref defaults to
+                // Tstd.
                 p.Tref = static_cast<scalar>(kTstd);
             }
             // hRefConst: Hs = Cp (T - Tref) + Href; eRefConst: Es = Cv (T -

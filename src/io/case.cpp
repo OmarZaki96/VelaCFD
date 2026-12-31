@@ -556,6 +556,12 @@ bool& v2412Flag() { return v2412FlagValue.get(); }
 }  // namespace
 void setV2412Dialect(bool on) { v2412Flag() = on; }
 bool v2412Dialect() { return v2412Flag() || (!foundationFlag() && esiVersionFlag() >= 2412); }
+bool esiSince(int release) {
+    if (foundationFlag()) return false;
+    const int v = esiVersionFlag();
+    if (v >= 2306) return v >= release;
+    return v >= release || (v2412Flag() && release <= 2412);
+}
 namespace {
 CaseLocal<bool> libraryOnlyFlagValue(false);  // per case (vela ensemble)
 bool& libraryOnlyFlag() { return libraryOnlyFlagValue.get(); }

@@ -9,9 +9,10 @@
 #   OpenFOAM 10 (icoFoam, openfoam.org) approximated: v1912 equations on
 #                                        OpenFOAM 13 library forms
 #   OpenFOAM 13                        no notice
-#   v2212 (icoFoam)                    approximated: v1912's forms, naming
-#                                        the differences measured on v2212
-#   v2406                              approximated: v2412's forms
+#   v2212 (icoFoam)                    approximated: v1912's forms plus the
+#                                        rules dated to v2212 or earlier
+#   v2406                              approximated: v2412's forms without
+#                                        the rules dated to v2412 itself
 #   v1912, v2412                       no notice
 #   no version                         a log line, no notice
 # Must-fail control: none needed, the cases without a notice are controls.
@@ -133,7 +134,7 @@ org=https://openfoam.org; com=www.openfoam.com
 check of12   "$org" 12    yes "an OpenFOAM 12 case is run with OpenFOAM 13's solver forms"
 check of10   "$org" 10    no  "an OpenFOAM 10 case is run with v1912's solver equations on OpenFOAM 13's library forms"
 check of13   "$org" 13    yes -
-check v2212  "$com" v2212 no  "an OpenFOAM v2212 case is run with v1912's solver forms; results can differ where v2212 changed a solver or a default (measured on v2212's own tutorials"
+check v2212  "$com" v2212 no  "an OpenFOAM v2212 case is run with v1912's solver forms plus the newer rules dated to v2212 or earlier; results can differ where v2212 changed a solver or a default that is not dated yet"
 check v2406  "$com" v2406 no  "an OpenFOAM v2406 case is run with v2412's solver forms"
 check v1912  "$com" v1912 no  -
 check v2412  "$com" v2412 no  -

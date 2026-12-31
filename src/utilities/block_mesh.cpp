@@ -77,6 +77,9 @@ constexpr double kPi = 3.14159265358979323846;
 // The case carries an OpenFOAM v2412 (or later) banner: its arcs and edge
 // end points (round-off level differences from v1912).
 bool g_esi2412 = false;
+// v2112 and later: vector scale/prescale, the point `transform`, the
+// convertToMeters compatibility warning, transforms after the projection.
+bool g_esi2112 = false;
 
 // ---------------------------------------------------------------- tokens
 
@@ -107,9 +110,9 @@ struct Cursor {
     long long label() {
         const io::Token& x = next();
         if (x.isLabel()) return x.labelValue;
-        // v2412 reads an integral floating-point value (within 1e-4, rounded)
+        // ESI since v2006 reads an integral floating-point value (within 1e-4, rounded)
         // where a label is expected, e.g. from #eval round(...).
-        if (x.isScalar() && io::esiVersion() >= 2412) {
+        if (x.isScalar() && io::esiSince(2006)) {
             const double r = std::round(x.scalarValue);
             if (std::abs(x.scalarValue - r) <= 1e-4) return static_cast<long long>(r);
         }
@@ -2846,6 +2849,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         }
         const bool of13 = io::foundationDialect();
         g_esi2412 = !of13 && io::esiVersion() >= 2412;
+        g_esi2112 = !of13 && io::esiSince(2112);
         std::string dictRel;
         const fs::path meshPath = meshName.empty() ? fs::path() : fs::path("meshes") / meshName;
         const fs::path regionPath = meshPath / (region.empty() ? fs::path() : fs::path(region));
@@ -3129,13 +3133,13 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                       << (io::esiVersion() / 100 - 19) * 12 + (io::esiVersion() % 100 - 12) << " months old.\n\n";
         // v2412 reads convertToMeters as scale's old name (version 1012),
         // which it reports on standard error.
-        if (g_esi2412 && !dict.found("scale") && dict.found("convertToMeters"))
+        if (g_esi2112 && !dict.found("scale") && dict.found("convertToMeters"))
             std::cerr << "--> FOAM IOWarning :\n    Found [v1012] 'convertToMeters' entry instead of 'scale' in "
                          "dictionary \""
                       << fs::relative(dictPath, caseDir).generic_string()
                       << "\"\n\n    This keyword is "
                       << (io::esiVersion() / 100 - 10) * 12 + (io::esiVersion() % 100 - 12) << " months old.\n\n";
-        if (g_esi2412 && readScaling3(dict.found("scale") ? "scale" : "convertToMeters", scale3)) {
+        if (g_esi2112 && readScaling3(dict.found("scale") ? "scale" : "convertToMeters", scale3)) {
             vecScale = scale3[0] != 1 || scale3[1] != 1 || scale3[2] != 1;
             if (!vecScale) scale3 = {1, 1, 1};
         } else if (dict.found("scale")) {
@@ -3155,7 +3159,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         // projection (the geometry is in the blocks' own coordinates);
         // OpenFOAM 13 projects in the dictionary's (unscaled) units and
         // scales the final points (as finalPoint does).
-        if (!g_esi2412 && !io::foundationDialect() && !geometry.empty() && scale != 1)
+        if (!g_esi2112 && !io::foundationDialect() && !geometry.empty() && scale != 1)
             io::refuse("blockMesh", "projection onto geometry with scale != 1 is not supported yet");
         // v2412 point transforms, applied to the final points in OpenFOAM's
         // order: prescale, rotate (R p), translate (origin), scale.
@@ -3163,7 +3167,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         std::array<double, 9> xR{1, 0, 0, 0, 1, 0, 0, 0, 1};
         Vec3 xOrigin{0, 0, 0};
         bool xRotate = false, xTranslate = false;
-        if (g_esi2412) {
+        if (g_esi2112) {
             if (readScaling3("prescale", prescale3)) {
                 vecPrescale = prescale3[0] != 1 || prescale3[1] != 1 || prescale3[2] != 1;
                 if (!vecPrescale) prescale3 = {1, 1, 1};

@@ -1126,20 +1126,19 @@ void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
     if (forced.empty()) {
         const std::string vs = "v" + std::to_string(version);
         if (version > 0 && version != 1912 && version < 2306) {
-            out << "OpenFOAM " << vs << " case: run with v1912 forms (controlDict header)\n";
+            out << "OpenFOAM " << vs << " case: run with v1912 forms and the newer rules dated to " << vs
+                << " or earlier (controlDict header)\n";
             io::notices().approximated("system/controlDict", "Version",
                                        "an OpenFOAM " + vs +
-                                           " case is run with v1912's solver forms; results can differ where " + vs +
-                                           " changed a solver or a default" +
-                                           (version >= 2006 ? std::string(" (measured on v2212's own tutorials: the "
-                                                                          "scalarTransport function object and "
-                                                                          "rhoPimpleFoam angledDuct follow v2412)")
-                                                            : std::string()));
+                                           " case is run with v1912's solver forms plus the newer rules dated to " +
+                                           vs + " or earlier; results can differ where " + vs +
+                                           " changed a solver or a default that is not dated yet");
         } else if (version >= 2306 && version < 2412) {
             io::notices().approximated("system/controlDict", "Version",
                                        "an OpenFOAM " + vs +
-                                           " case is run with v2412's solver forms; results can differ where " + vs +
-                                           " differs from v2412");
+                                           " case is run with v2412's solver forms, without the rules dated to v2412 "
+                                           "itself; results can differ where " + vs +
+                                           " differs from v2412 in a rule that is not dated yet");
         } else if (version == 0 && !io::isFoundationCase(caseDir)) {
             out << "No OpenFOAM version in the controlDict header: run with v1912 forms\n";
         }

@@ -3901,3 +3901,10 @@ title = "Notices naming the release whose rules a case from OpenFOAM 10-12, v200
 shard = "heat-b"
 script = "tests/io/version_notices_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "esiReleaseRules"
+title = "Cases from ESI releases v2006-v2406 get each v2412 rule from the release that introduced it (v2212 angledDuct: blockMesh transform, hConst Tref; scalarTransport write v2206, tolerance v2412)"
+shard = "heat-b"
+script = "tests/io/esi_release_rules_validation.sh"
+estimate = 1
