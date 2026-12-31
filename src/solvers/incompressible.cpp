@@ -1693,7 +1693,7 @@ void IncompressibleSolver::appendCrankNicolsonData(std::vector<io::FieldData>& d
         }
         fv::surfaceScalarField d(*ctx_, "ddtCorrDdt0(" + phi_->name() + ")");
         d.values() = cnCorrPhi_.clone();
-        io::DimensionSet dp = dimensions(0, 3, -1);
+        io::DimensionSet dp = dimensions(0, setup_.phiLength, -1);
         for (const io::FieldData& x : data)
             if (x.name == phi_->name()) dp = x.dimensions;
         add(toFieldData(d, perTime(dp)));
@@ -2623,7 +2623,7 @@ std::vector<io::FieldData> IncompressibleSolver::collectFieldData(bool snapshot)
     std::vector<io::FieldData> data;
     if (setup_.readU) data.push_back(toFieldData(*U_, Udata_));
     if (hasPressure()) data.push_back(toFieldData(*p_, pdata_));
-    if (setup_.readU && setup_.writePhi) data.push_back(toFieldData(*phi_, dimensions(0, 3, -1)));
+    if (setup_.readU && setup_.writePhi) data.push_back(toFieldData(*phi_, dimensions(0, setup_.phiLength, -1)));
     appendMeshMotionData(data);
     if (!mrfUf_ && mrfPIndex_ >= 0) {
         // OpenFOAM 13/14 p_rgh solvers with MRF zones: Uf as

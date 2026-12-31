@@ -59,6 +59,11 @@ public:
     // radiation is off or the model is none. Refuses other models.
     static std::unique_ptr<Radiation> New(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes,
                                           const std::string& startTime, thermo::FluidThermo& thermo, std::ostream& log);
+    // v1912/v2412/v2606 build the named model even with `radiation off;`
+    // (only its solve is switched off): P1 reads G (MUST_READ) and writes
+    // it back unchanged. New keeps that G for the mesh, and the solvers
+    // write it with their fields, so OpenFOAM can continue from them.
+    static std::vector<io::FieldData> inactiveWriteData(const fv::FvContext& ctx);
     virtual ~Radiation() = default;
 
     // radiation->correct(): solves on the first call and every solverFreq

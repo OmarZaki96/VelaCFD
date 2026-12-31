@@ -20,6 +20,9 @@
 #     uninterrupted run: the written state must be enough to go on (the
 #     fixedIncidentRadiation gradient: without it the wall temperature
 #     restarts at the cell's). The control drops that gradient;
+#   - simplePMMApanelFromVela: OpenFOAM continued from VelaCFD's 1000 s
+#     to 3000 s: VelaCFD must write every file OpenFOAM reads (the gas's G,
+#     which P1 reads with radiation off);
 #   - oppositeBurningPanels: the tutorial's two wood/char panels coupled
 #     to the solved gas (a propane burner between them, LES kEqn,
 #     infinitelyFastChemistry, fvDOM radiation) on a coarser block mesh
@@ -359,6 +362,27 @@ if [ -z "${VELA_CASES:-}" ] || [[ simplePMMApanelSelfRestart =~ $VELA_CASES ]]; 
         fi
     else
         echo "simplePMMApanelSelfRestart: needs simplePMMApanel's runs"; fail=1
+    fi
+fi
+
+# simplePMMApanelFromVela: OpenFOAM continued from VelaCFD's written 1000 s
+# (the gas region's files included: P1 with radiation off still reads G).
+if [ -z "${VELA_CASES:-}" ] || [[ simplePMMApanelFromVela =~ $VELA_CASES ]]; then
+    src="$WORK/simplePMMApanel_vela" o="$WORK/simplePMMApanel" d="$WORK/simplePMMApanelFromVela"
+    if [ -f "$src/1000/panelRegion/T" ] && [ -f "$o/3000/panelRegion/T" ]; then
+        echo "== simplePMMApanelFromVela"
+        rm -rf "$d" && mkdir -p "$d"
+        cp -r "$src/0" "$src/1000" "$src/constant" "$src/system" "$d/"
+        sed -i 's/^startTime .*/startTime 1000;/' "$d/system/controlDict"
+        if (cd "$d" && fireFoam > log.fireFoam 2>&1); then
+            # shellcheck disable=SC2086
+            python3 "$COMPARE" "$d/3000/panelRegion" "$o/3000/panelRegion" 1e-9 $PMMA || fail=1
+        else
+            echo "  OpenFOAM could not continue from VelaCFD's files:"
+            grep -m1 -A3 "FATAL" "$d/log.fireFoam"; fail=1
+        fi
+    else
+        echo "simplePMMApanelFromVela: needs simplePMMApanel's runs"; fail=1
     fi
 fi
 

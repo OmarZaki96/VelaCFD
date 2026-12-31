@@ -855,6 +855,9 @@ protected:
         bool readP = true;
         // phi is written with U (boundaryFoam's phi is never written).
         bool writePhi = true;
+        // The flux's length dimension: 3 (a volume flux), or 4 for
+        // shallowWaterFoam's flux of hU.
+        int phiLength = 3;
         // Moving meshes: write Uf (solvers without a mesh-face velocity do not).
         bool writeUf = true;
         // The file name of the mesh-face velocity (DPMDyMFoam: Ucf).

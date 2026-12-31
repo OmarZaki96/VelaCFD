@@ -3874,6 +3874,8 @@ void CompressibleSolver::writeFieldsRho() {
     }
     if (radiation_) {
         for (auto& f : radiation_->writeData()) data.push_back(std::move(f));
+    } else {
+        for (auto& f : Radiation::inactiveWriteData(*ctx_)) data.push_back(std::move(f));
     }
     ctx_->registry().appendObjectFieldData(data);
     std::vector<const io::FieldData*> ptrs;

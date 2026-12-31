@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <stdexcept>
 
 #include "laser_dtrm.hpp"
@@ -3276,6 +3277,19 @@ void ViewFactor::calculate(bool /*finalIter*/) {
 
 }  // namespace
 
+namespace {
+std::map<const fv::FvContext*, io::FieldData>& inactiveData() {
+    static thread_local std::map<const fv::FvContext*, io::FieldData> m;
+    return m;
+}
+}  // namespace
+
+std::vector<io::FieldData> Radiation::inactiveWriteData(const fv::FvContext& ctx) {
+    const auto it = inactiveData().find(&ctx);
+    if (it == inactiveData().end()) return {};
+    return {it->second};
+}
+
 std::unique_ptr<Radiation> Radiation::New(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes,
                                           const std::string& startTime, thermo::FluidThermo& thermo,
                                           std::ostream& log) {
@@ -3328,6 +3342,17 @@ std::unique_ptr<Radiation> Radiation::New(const fv::FvContext& ctx, const io::Ca
     d.readIfPresent("radiationModel", model);
     if (!on || model == "none") {
         log << "Radiation model not active: radiation off\nSelecting radiationModel none\n";
+        if (!io::foundationDialect() && model == "P1" && c.hasField("G", startTime))
+            {
+        // Carried unchanged (OpenFOAM reads and writes it, but does not
+        // solve it), so none of its entries count as unread.
+        io::FieldData g = c.readField("G", startTime);
+        for (const io::Entry* e : g.boundaryField.entries()) io::markAllUsed(*e);
+        for (const io::Entry* e : g.extra.entries()) io::markAllUsed(*e);
+        for (const io::PatchFieldData& pd : g.patches)
+            for (const io::Entry* e : pd.dict.entries()) io::markAllUsed(*e);
+        inactiveData()[&ctx] = std::move(g);
+    }
         return nullptr;
     }
     if (model != "P1" && model != "fvDOM" && model != "viewFactor" && model != "solarLoad" && model != "laserDTRM")
