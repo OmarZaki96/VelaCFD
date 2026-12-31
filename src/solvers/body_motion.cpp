@@ -173,7 +173,14 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
         return;
     }
     const std::string path = c.dataDir() + "/" + startTime + "/pointDisplacement";
-    pointData = io::readField(path, &c.meshExtras().patches, &sizes, mesh.nPoints(), c.parseOptions());
+    // (A solver rebuilt after a refinement reads the start time's file of
+    // the mesh before it: its conditions only, when the sizes differ.)
+    if (io::caseOverlay()) {
+        pointData = io::readField(path, &c.meshExtras().patches, nullptr, -1, c.parseOptions());
+        valuesFromMapped = !pointData.internalUniform && pointData.internal.size() != 3 * mesh.points.size();
+    } else {
+        pointData = io::readField(path, &c.meshExtras().patches, &sizes, mesh.nPoints(), c.parseOptions());
+    }
     std::vector<label> symmetryPatches;
     fixedPoint.assign(points0.size(), 0);
     fixedValue.assign(points0.size(), Vec3{});
@@ -181,11 +188,13 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
         const io::PatchFieldData& pd = pointData.patches[i];
         const bool body = std::find(patchIds.begin(), patchIds.end(), static_cast<label>(i)) != patchIds.end();
         if (pd.type == "fixedValue") {
-            const std::vector<double> v = pointData.patchValues(i, pts[i].size());
+            const std::vector<double> v =
+                valuesFromMapped ? std::vector<double>{} : pointData.patchValues(i, pts[i].size());
             for (std::size_t k = 0; k < pts[i].size(); ++k) {
                 const auto q = static_cast<std::size_t>(pts[i][k]);
                 fixedPoint[q] = 1;
-                if (!v.empty()) fixedValue[q] = Vec3{scalar(v[3 * k]), scalar(v[3 * k + 1]), scalar(v[3 * k + 2])};
+                if (!v.empty() && !valuesFromMapped)
+                    fixedValue[q] = Vec3{scalar(v[3 * k]), scalar(v[3 * k + 1]), scalar(v[3 * k + 2])};
             }
         } else if (pd.type == "symmetryPlane" && mesh.patches[i].type == "symmetryPlane" && !body) {
             symmetryPatches.push_back(static_cast<label>(i));

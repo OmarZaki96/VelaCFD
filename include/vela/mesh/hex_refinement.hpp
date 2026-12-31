@@ -158,6 +158,11 @@ public:
         std::function<void(HexRefinement&, HexRefinementMap&)> after;
     };
     void restore(const PolyMesh& target, const std::vector<label>& targetPointLevel, const ReplaySync& sync);
+    // How far (a fraction of the smallest edge) a replayed point may lie
+    // from target's: 0.01; a mover's initial points of points added while
+    // it moved come from its weighted motion and are not exactly where the
+    // refinement of the initial mesh puts them.
+    void setReplayTolerance(scalar f) { replayTolerance_ = f; }
     // Takes over the vertex order (start point) of each face of `m`, the
     // current mesh with its faces rotated, so later refinements keep it.
     // Throws std::runtime_error if `m` has other faces.
@@ -301,6 +306,8 @@ private:
     std::pair<label, label> serialFaceKey(label f) const;
     std::vector<label> cellLevel_;
     std::vector<label> pointLevel_;
+    scalar replayTolerance_ = scalar(0.01);
+    bool replayRetrying_ = false;   // restore: inside one of its tolerance tries
     std::vector<label> cellSplit_;  // per cell: its split entry (leaf node)
     std::vector<Split> splits_;
     std::vector<label> freeSplits_;

@@ -2221,6 +2221,30 @@ void HexRefinement::restore(const PolyMesh& target, const std::vector<label>& ta
 
 void HexRefinement::restore(const PolyMesh& target, const std::vector<label>& targetPointLevel,
                             const ReplaySync& sync) {
+    // A moving mesh's replay (a tolerance above the default): points added
+    // while it moved sit off their parents' midpoints by an amount that
+    // grows with the motion, so looser matches are tried in turn. A match is
+    // taken only when every cell and face matches the mesh by its points.
+    if (replayTolerance_ > scalar(0.01) && !replayRetrying_ && !sync.any) {
+        const HexRefinement start = *this;
+        std::string why;
+        for (const scalar tol : {start.replayTolerance_, scalar(0.1), scalar(0.2), scalar(0.3)}) {
+            if (tol < start.replayTolerance_) continue;
+            *this = start;
+            replayTolerance_ = tol;
+            replayRetrying_ = true;
+            try {
+                restore(target, targetPointLevel, sync);
+                replayRetrying_ = false;
+                replayTolerance_ = start.replayTolerance_;
+                return;
+            } catch (const std::runtime_error& e) {
+                if (why.empty()) why = e.what();
+            }
+        }
+        *this = start;
+        throw std::runtime_error(why);
+    }
     usersValid_ = false;  // cells or points renumbered
     const auto fail = [](const std::string& why) {
         throw std::runtime_error("the refined mesh does not match the starting mesh refined by hexRef8: " + why);
@@ -2235,7 +2259,7 @@ void HexRefinement::restore(const PolyMesh& target, const std::vector<label>& ta
             minEdge = std::min(minEdge, mag(target.points[v[k]] - target.points[v[(k + 1) % n]]));
     }
     if (!(minEdge > 0)) fail("zero-length edge");
-    const scalar h = minEdge / 10, tol = minEdge / 100;
+    const scalar tol = minEdge * replayTolerance_, h = std::max(minEdge / 10, tol);
     const auto cellOf = [&](const Vec3& x) {
         return std::array<long long, 3>{static_cast<long long>(std::floor(x.x / h)),
                                         static_cast<long long>(std::floor(x.y / h)),

@@ -18,6 +18,7 @@
 //  - movingWallVelocity walls move with the mesh;
 //  - the turbulence models' near-wall distances follow the mesh.
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
@@ -196,6 +197,33 @@ void IncompressibleSolver::createMeshMotion(double t0) {
             // multiValveEngine mover moves the current points).
         } else {
             io::refuse("dynamicMesh", "restarting a " + motion_->solver() + " mesh-motion run needs " + f);
+        }
+        // OpenFOAM 13/14 (points0MotionSolver): the initial points as the
+        // run wrote them at the start time (<time>/points0), else the
+        // mesh's points. They differ from constant/polyMesh's once the mesh
+        // changed topology (a restart from a refined mesh, read here also
+        // when the refiner is no longer in dynamicMeshDict).
+        // (A mover with the refiner reads them in createRefinement.)
+        const std::string p0 = case_.dataDir() + "/" + startTimeName_ + "/points0";
+        if (io::foundationDialect() && !motion_->refiner() && io::fileExists(p0) &&
+            io::fileExists(case_.dataDir() + "/" + startTimeName_ + "/polyMesh/faces")) {
+            const io::FieldData fd = io::readField(
+                p0, nullptr, nullptr, static_cast<long long>(polyMesh_->points.size()), case_.parseOptions());
+            const std::vector<double> v = fd.internalValues(polyMesh_->points.size());
+            std::vector<Vec3> q(polyMesh_->points.size());
+            for (std::size_t k = 0; k < q.size(); ++k)
+                q[k] = Vec3{scalar(v[3 * k]), scalar(v[3 * k + 1]), scalar(v[3 * k + 2])};
+            meshPoints0_ = q;
+            motion_->setPoints0(q);
+        } else if (io::foundationDialect() && !motion_->refiner() &&
+                   io::fileExists(case_.dataDir() + "/" + startTimeName_ + "/polyMesh/faces") &&
+                   io::fileExists(case_.dataDir() + "/constant/polyMesh/points") &&
+                   io::readPoints(case_.dataDir() + "/constant/polyMesh/points").size() != polyMesh_->points.size()) {
+            // OpenFOAM 13/14 then take constant/polyMesh/points, which do
+            // not fit a mesh whose topology changed, and stop.
+            io::refuse("dynamicMesh", "restarting a " + motion_->solver() + " mesh-motion run from " + startTimeName_ +
+                                          "/polyMesh (a changed topology) needs " + p0 +
+                                          " (OpenFOAM writes it after each topology change)");
         }
     }
     polyMesh_ = movedMesh_.get();
@@ -426,6 +454,10 @@ void IncompressibleSolver::restartFixedValueFluxes() {
     // alpha solve sees.
     if (!meshMoving() || !case_.hasField("meshPhi", startTimeName_)) return;
     if (std::getenv("VELA_RESTART_WALL_FLUX") != nullptr) return;
+    // OpenFOAM 13/14 mark the mesh as moving only at its first motion, so
+    // their initial correctUphiBCs changes nothing (control:
+    // VELA_FOUNDATION_RESTART_WALL_FLUX=1 sets the fluxes as v2412 does).
+    if (io::foundationDialect() && !std::getenv("VELA_FOUNDATION_RESTART_WALL_FLUX")) return;
     const fv::surfaceScalarField mp = makeSurfaceField(*ctx_, case_.readField("meshPhi", startTimeName_));
     const std::vector<scalar> mph = mp.values().toHost();
     const std::vector<Vec3> Ub = U_->boundary().toHost();
@@ -459,6 +491,10 @@ void IncompressibleSolver::restartMovingWalls() {
     // points then, so movingWallVelocity takes only the normal mesh-flux
     // velocity. Those values are what the first step's body forces see.
     if (!meshMoving() || !case_.hasField("meshPhi", startTimeName_)) return;
+    // OpenFOAM 13/14 mark the mesh as moving only at its first motion: the
+    // initial correctUphiBCs changes nothing and the walls keep the values
+    // read (control: VELA_FOUNDATION_RESTART_WALL_FLUX=1, as v2412).
+    if (io::foundationDialect() && !std::getenv("VELA_FOUNDATION_RESTART_WALL_FLUX")) return;
     if (updateMovingWallVelocity(true)) U_->correctFixedValueBoundaries();
 }
 

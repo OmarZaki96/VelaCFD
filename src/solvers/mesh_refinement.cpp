@@ -47,6 +47,7 @@
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/io/case.hpp"
+#include "vela/io/field_io.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/mesh/coupling.hpp"
@@ -1795,9 +1796,34 @@ void IncompressibleSolver::createRefinement() {
             io::refuse("dynamicMesh",
                        "a mover with the refiner topology changer: a solidBody motion of a cellSet is not "
                        "supported yet (use a cellZone)");
-        if (startTimeValue_ != 0 || io::fileExists(case_.dataDir() + "/" + startTimeName_ + "/polyMesh/faces"))
-            io::refuse("dynamicMesh", "restarting a run with a mover and the refiner topology changer is not "
-                                      "supported yet");
+        if (startTimeValue_ != 0 || io::fileExists(case_.dataDir() + "/" + startTimeName_ + "/polyMesh/faces")) {
+            // A restart: the motion goes on from the initial points of the
+            // start time's mesh, as written (OpenFOAM 13/14: the point field
+            // <time>/points0; Vela: <time>/polyMesh/points0).
+            const std::string dir = case_.dataDir() + "/" + startTimeName_;
+            std::vector<Vec3> p0;
+            if (io::fileExists(dir + "/polyMesh/points0")) {
+                p0 = io::readPoints(dir + "/polyMesh/points0");
+            } else if (io::fileExists(dir + "/points0")) {
+                const io::FieldData fd =
+                    io::readField(dir + "/points0", nullptr, nullptr, static_cast<long long>(polyMesh_->points.size()),
+                                  case_.parseOptions());
+                const std::vector<double> v = fd.internalValues(polyMesh_->points.size());
+                p0.resize(polyMesh_->points.size());
+                for (std::size_t k = 0; k < p0.size(); ++k)
+                    p0[k] = Vec3{scalar(v[3 * k]), scalar(v[3 * k + 1]), scalar(v[3 * k + 2])};
+            } else if (io::fileExists(dir + "/polyMesh/faces")) {
+                io::refuse("dynamicMesh",
+                           "restarting a run with a mover and the refiner topology changer needs " + dir + "/points0");
+            }
+            if (!p0.empty()) {
+                if (p0.size() != polyMesh_->points.size())
+                    throw std::runtime_error(dir + "/points0: " + std::to_string(p0.size()) + " points, the mesh has " +
+                                             std::to_string(polyMesh_->points.size()));
+                meshPoints0_ = p0;
+                motion_->setPoints0(p0);
+            }
+        }
         for (const io::Entry* e : dict->entries())
             if (e->keyword() != "topoChanger") io::markAllUsed(*e);
     }
@@ -1885,7 +1911,7 @@ void IncompressibleSolver::createRefinement() {
         const char* v = std::getenv("VELA_LOCAL_REFINER");
         return !(v && std::string(v) == "0");
     }();
-    if (restart && moving)
+    if (restart && moving && !io::foundationDialect())
         io::refuse("dynamicMesh", "restarting a dynamicRefineFvMesh run with mesh motion is not supported yet");
     // The engine starts from constant/polyMesh and replays a restart's
     // refinement onto it, although the case itself reads the mesh of the
@@ -2126,6 +2152,20 @@ void IncompressibleSolver::createRefinement() {
         overlay->time = io::TimeDir{startTimeValue_, startTimeName_};
         overlay->mesh = io::readPolyMesh(timeMesh, &overlay->extras);
         overlay->fieldDir = case_.dataDir() + "/" + startTimeName_;
+        // An OpenFOAM 13/14 mover: the replay runs on the written mesh at
+        // its initial points (constant/polyMesh is at the initial points);
+        // the engine takes the current points before each refinement.
+        PolyMesh replayMesh;
+        const bool atPoints0 = moving && meshPoints0_.size() == overlay->mesh.points.size();
+        if (atPoints0) {
+            replayMesh = overlay->mesh;
+            replayMesh.points = meshPoints0_;
+        }
+        const PolyMesh& replayFrom = atPoints0 ? replayMesh : overlay->mesh;
+        // Points added while the mesh moved sit at their parents' points0
+        // only to within the motion's interpolation: the replay matches them
+        // with looser tolerances (from a twentieth of the smallest edge).
+        if (atPoints0) r->engine->hex().setReplayTolerance(scalar(0.05));
         try {
             const std::vector<label> pointLevel = io::readSetLabels(timeMesh + "/pointLevel");
             if (r->dist) {
@@ -2135,7 +2175,7 @@ void IncompressibleSolver::createRefinement() {
                 // (OpenFOAM 13/14: their refiner picks faces by their order
                 // in the whole mesh; v1912 refines per processor.)
                 const bool foundation = io::foundationDialect();
-                if (!foundation || !assembleFromAddressing(overlay->mesh, overlay->extras, pointLevel, *globalMesh,
+                if (!foundation || !assembleFromAddressing(replayFrom, overlay->extras, pointLevel, *globalMesh,
                                                            timeMesh, *r->dist, target, targetLevel)) {
                     if (foundation)
                         io::notices().approximated(
@@ -2144,13 +2184,13 @@ void IncompressibleSolver::createRefinement() {
                             "order (the run's order was not written beside them, or no longer fits them): faces "
                             "the refiner picks by their order may differ at the processor boundaries from an "
                             "uninterrupted run");
-                    assembleDecomposed(overlay->mesh, overlay->extras, pointLevel, *globalMesh, *r->dist, target,
+                    assembleDecomposed(replayFrom, overlay->extras, pointLevel, *globalMesh, *r->dist, target,
                                        targetLevel);
                 }
                 r->engine->hex().restore(target, targetLevel);
                 assembleZones(overlay->extras, *r->dist);
             } else {
-                r->engine->restore(overlay->mesh, pointLevel);
+                r->engine->restore(replayFrom, pointLevel);
                 if (r->serial) {
                     // The run's serial cell labels, written beside its mesh.
                     r->serial->cell = io::readSetLabels(timeMesh + "/velaCellAddressing");

@@ -1579,9 +1579,18 @@ static tank with sub-cycled alpha and an MRF annulus):
   a refinement in every outer corrector, not only the first. Its `noSlip`
   takes the mesh's normal velocity on a moving mesh
   (`U = n meshPhi/|Sf|`). Non-conformal couples across processors (rotatingCube
-  decomposed) still run as the cyclicAMI approximation described above;
-  restarts with a mover and the refiner, and other movers with it, are
-  refused.
+  decomposed) still run as the cyclicAMI approximation described above.
+  A restart with a mover and the refiner replays the refinement at the
+  written initial points (`<time>/points0`), matching points that the
+  refiner added while the mesh moved with looser tolerances (every match is
+  checked cell by cell and face by face); OpenFOAM 13's restart makes rho's
+  old level lazily on its first step, also when a refinement rebuilds the
+  solver first, so a restart is not the uninterrupted run (floatingObject
+  from OpenFOAM 13's own state at 2 s matches its restart to 1e-11; gate
+  `foundationRefiner` floating restart). On restarts OpenFOAM 13/14 mark
+  the mesh as moving only at its first motion: moving walls keep the
+  velocity read, and with one rigid body the points of zero weight keep
+  the displacement read.
 - `nAlphaSubCycles` as a Function1 of the interface Courant number (a
   `polynomial` list), `contactAngle` walls (OpenFOAM 13's name for
   `constantAlphaContactAngle`, `limit gradient`) and `MRFnoSlip` walls.

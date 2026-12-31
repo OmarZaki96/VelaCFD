@@ -15,6 +15,7 @@
 #include <ostream>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 
 #include "../functionObjects/point_interpolation.hpp"
 #include "overset_common.hpp"
@@ -42,6 +43,18 @@
 namespace vela::solvers {
 
 namespace {
+// Per thread (ensemble runs): the run's first solver has made no old rho
+// yet, so a solver rebuilt before it does inherits the lazy rule.
+bool& lazyRho0Pending() {
+    thread_local bool pending = false;
+    return pending;
+}
+// Control: VELA_REFINER_RHO0=mapped gives a solver rebuilt on the first
+// step the mapped rho as its old level instead.
+bool rebuiltRho0Mapped() {
+    const char* v = std::getenv("VELA_REFINER_RHO0");
+    return v && std::string(v) == "mapped";
+}
 
 #ifdef VELA_SINGLE_PRECISION
 constexpr scalar kSmall = 1e-6f;  // OpenFOAM SMALL (float)
@@ -147,7 +160,15 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
     checkSupport();
     setupAcmiScaling();
     readProperties();
-    lazyRho0_ = foundationVoF_ && !io::caseOverlay();
+    // A solver rebuilt after a topology change on the run's first step
+    // (OpenFOAM 13's refiner changes the mesh before that step's equations)
+    // still has no old rho: OpenFOAM maps none, so it is made lazily too.
+    if (foundationVoF_ && !io::caseOverlay()) {
+        lazyRho0_ = true;
+        lazyRho0Pending() = !rebuiltRho0Mapped();
+    } else if (foundationVoF_ && lazyRho0Pending()) {
+        lazyRho0_ = lazyRho0AtFirstUEqn_ = true;
+    }
     if (foundationVoF_) {
         // OpenFOAM 13 VoFCavitation: a divergent flow (alpha, p_rgh and
         // momentum sources).
@@ -1754,11 +1775,12 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
     // rho is the rho of the first momentum equation (ddt(rho) = 0 there),
     // kept by the later outer correctors of that step. Its own old level,
     // made the same way, is the same field (ddt0(rho,U) on a restart).
-    if (lazyRho0_ && time_->timeIndex() == startTimeIndex_ + 1) {
+    if (lazyRho0_ && (lazyRho0AtFirstUEqn_ || time_->timeIndex() == startTimeIndex_ + 1)) {
         rho0_ = rho_->internal().clone();
         rho00_ = rho0_.clone();
-        lazyRho0_ = false;
+        lazyRho0_ = lazyRho0AtFirstUEqn_ = false;
     }
+    lazyRho0Pending() = lazyRho0_ && time_->timeIndex() <= startTimeIndex_ + 1;
     // VoFCavitation's momentum source fvm::Sp(fvc::ddt(rho) + fvc::div(rhoPhi), U).
     if (vofCavitation_.model >= 0) vofCavitationContinuity();
     refreshMovingWallsCN(false);  // the fvMatrix constructor updates U's coefficients
@@ -1931,7 +1953,7 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
 // ============================================================== pressure
 
 void InterSolver::correctPhiInitial(bool logContinuity) {
-    // CorrectPhi(U, phi, p_rgh, rAUf = 1, divU = 0): pcorr is fixed (zero)
+    // CorrectPhi(U, phi, p_rgh, rAUf, divU = 0): pcorr is fixed (zero)
     // where p_rgh fixes the value and zero-gradient elsewhere.
     const fv::FvContext& ctx = *ctx_;
     fv::volScalarField pcorr(ctx, "pcorr", scalar(0), "zeroGradient");
@@ -1953,10 +1975,25 @@ void InterSolver::correctPhiInitial(bool logContinuity) {
     const fv::LaplacianScheme lapS =
         schemes_.laplacian(io::foundationDialect() ? "laplacian(rAU,pcorr)" : "laplacian(rAUf,pcorr)");
     const fv::GradScheme gradS = schemes_.grad("grad(pcorr)");
+    // OpenFOAM v2412 (initCorrectPhi.H) and 13/14 (incompressibleVoF's
+    // constructor): with correctPhi (or a topology changer, 13/14) the
+    // correction uses rAU read if present (a restart writes it), else 1.
+    std::optional<fv::surfaceScalarField> rAUf;
+    {
+        const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
+        const bool cp = pd ? pd->getOrDefault<bool>("correctPhi", meshDynamic()) : meshDynamic();
+        const char* off = std::getenv("VELA_RESTART_RAU_INITIAL");
+        if ((io::foundationDialect() || io::v2412Dialect()) && (cp || foundationTopoChanging()) &&
+            case_.hasField("rAU", startTimeName_) && !(off && std::string(off) == "0")) {
+            const fv::volScalarField rAU = makeVolField<scalar>(ctx, case_.readField("rAU", startTimeName_));
+            rAUf.emplace(fv::fvc::interpolate(rAU));
+        }
+    }
     for (label n = 0; n <= nNonOrth; ++n) {
         const bool final = n == nNonOrth;
         const auto divPhi = fv::fvc::div(*phi_);
-        fv::fvScalarMatrix eqn = fv::fvm::laplacian(scalar(1), pcorr, lapS, gradS) == divPhi.internal();
+        fv::fvScalarMatrix eqn = (rAUf ? fv::fvm::laplacian(*rAUf, pcorr, lapS, gradS)
+                                       : fv::fvm::laplacian(scalar(1), pcorr, lapS, gradS)) == divPhi.internal();
         if (pcorr.needReference()) eqn.setReference(0, 0);
         // OpenFOAM 13 and 14 solve the initial correction with the pcorr
         // settings alone, even when pcorrFinal exists: CorrectPhi steps its
