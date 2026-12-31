@@ -255,7 +255,7 @@ void WallFunctionObject::releaseMesh() {
 
 void WallFunctionObject::execute() {
     if (kind_ == Kind::yPlus) computeYPlus();
-    if (kind_ == Kind::wallHeatFlux && io::v2412Dialect()) {
+    if (kind_ == Kind::wallHeatFlux && io::esiSince(2006)) {
         computeWallHeatFlux();
         reportWallHeatFlux();
     }
@@ -535,12 +535,12 @@ void WallFunctionObject::write() {
             f.endRow();
         }
     } else if (kind_ == Kind::wallHeatFlux) {
-        // OpenFOAM v2412 computes and reports at every execution and only
+        // OpenFOAM from v2006 computes and reports at every execution and only
         // writes the field here; v1912 does it all at the write.
-        if (!io::v2412Dialect()) computeWallHeatFlux();
+        if (!io::esiSince(2006)) computeWallHeatFlux();
         writeField(solvers::toFieldData(*q_, solvers::dimensions(1, 0, -3)));
         if (log_) log << "wallHeatFlux " << name_ << " write:\n    writing field " << q_->name() << "\n";
-        if (!io::v2412Dialect()) reportWallHeatFlux();
+        if (!io::esiSince(2006)) reportWallHeatFlux();
     } else {
         computeWallShearStress();
         // OpenFOAM stores the field: later function objects (coded ones
