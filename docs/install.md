@@ -224,6 +224,15 @@ uninterrupted one)
   velocity, because the step before the first one is taken as the adjusted
   step instead of the controlDict's `deltaT`. Euler and fixed time steps are
   not affected.
+- OpenFOAM 13 and 14 cases with a `clouds` model in constant/fvModels, in a
+  solver without particle support (such as a multicomponentFluid fire), run
+  without the particles and say nothing (fields up to 70% off in a fire
+  with a water spray).
+- Runs split across processors with `meanVelocityForce` and backward or
+  Crank-Nicolson time stepping are up to 5% off in compressible and reacting
+  cases. Restarting a split Crank-Nicolson run can be much further off in
+  pressure (13% in an OpenFOAM 13 channel, 90% in a v2412 one). Serial runs,
+  and Euler, are right.
 - Decomposed kOmegaSST runs with a `Gauss harmonic` diffusion scheme: k and
   nut can be up to 0.5% off next to the processor boundaries.
 - OpenFOAM v1912 to v2606 cases that give a time scheme for the
