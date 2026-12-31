@@ -144,9 +144,11 @@ DatFile::DatFile(const Host& host, const std::string& foName, const std::string&
     std::error_code ec;
     fs::create_directories(dir, ec);
     if (ec) throw std::runtime_error("cannot create " + dir.string() + ": " + ec.message());
-    // Like OpenFOAM, keep an existing file and write <file>_<time>.dat.
+    // Like OpenFOAM, keep an existing file and write <file>_<time>.dat
+    // (writeFile). Probes (no extension) open their file anew, as OpenFOAM's
+    // probes do: a run again from the same start time overwrites it.
     fs::path path = dir / (fileName + extension);
-    if (fs::exists(path)) path = dir / (fileName + "_" + host.timeName() + extension);
+    if (!extension.empty() && fs::exists(path)) path = dir / (fileName + "_" + host.timeName() + extension);
     os_.open(path);
     if (!os_) throw std::runtime_error("cannot open " + path.string() + " for writing");
 }
