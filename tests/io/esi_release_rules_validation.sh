@@ -30,6 +30,11 @@
 # from v2412 on, so v2406 runs all 3 correctors. Control: a v2412 banner
 # must FAIL (s 6% off).
 #
+# Case sphereTransport: v2212's sphereSurfactantFoam tutorial for two steps
+# (tests/io/data/esiSphereTransport). Since v2112 the area mesh's point
+# normals use the face dual method; since v2212 the skew correction is
+# always kept. Cs to 1e-12; control: a v2106 banner must FAIL (2e-5).
+#
 # Usage: tests/io/esi_release_rules_validation.sh <build-dir> [work-dir]
 set -eo pipefail
 trap 'echo "esi_release_rules_validation.sh: failed at line $LINENO" >&2' ERR
@@ -142,6 +147,21 @@ scalarCase v2406 "$X"
 banner "$X" v2412
 run "$X"
 mustfail scalarV2412 compare "$REF/v2406-0.02" "$X/0.02" 1e-12 s
+
+REF="$HERE/data/esiSphereTransport"
+echo "== VelaCFD runs OpenFOAM v2212's sphereTransport (finite-area point normals), compared at 0.2"
+C="$WORK/sphereTransport"
+unpack "$REF" "$C"
+if run "$C" && compare "$REF/v2212-0.2" "$C/0.2" 1e-12 Cs; then
+    echo "   PASS"
+else
+    echo "   FAILED"; FAILED="$FAILED sphereTransport"
+fi
+X="$WORK/sphereTransport2106"
+unpack "$REF" "$X"
+banner "$X" v2106
+run "$X"
+mustfail sphereTransport2106 compare "$REF/v2212-0.2" "$X/0.2" 1e-12 Cs
 
 if [ -n "$FAILED" ]; then
     echo "esi_release_rules_validation.sh: FAILED:$FAILED"

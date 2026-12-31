@@ -114,8 +114,8 @@ label FaMesh::findPatch(const std::string& name) const {
 void FaMesh::calcPointNormals() {
     const std::size_t np = points.size();
     pointNormals.assign(np, P3{0, 0, 0});
-    if (io::v2412Dialect()) {
-        // v2412 faMesh::calcPointAreaNormals ("face dual method"): every
+    if (io::esiSince(2112)) {
+        // ESI since v2112 faMesh::calcPointAreaNormals ("face dual method"): every
         // face adds, at each of its points, the normals of the two
         // triangles (point, half of each adjacent edge, the face's point
         // average), each divided by twice the product of its squared sides.
@@ -374,9 +374,9 @@ void FaMesh::calcGeometry() {
 
     // Skew correction vectors (v1912 edgeInterpolation; kept only when the
     // largest |skewCorr|/lPN of this processor's internal edges reaches 0.1,
-    // a per-processor decision in v1912). v2412 always keeps them (its
-    // threshold is compiled out), leaving zero where |d x e|^2 < SMALL.
-    if (io::v2412Dialect()) {
+    // a per-processor decision in v1912). ESI since v2212 always keeps them
+    // (its threshold is compiled out), leaving zero where |d x e|^2 < SMALL.
+    if (io::esiSince(2212)) {
         std::vector<P3> sc(ne, P3{0, 0, 0});
         auto corr = [&](std::size_t e, const P3& P, const P3& N) {
             const P3& Sp = points[static_cast<std::size_t>(edges[e][0])];
@@ -528,9 +528,9 @@ void FaMesh::calcGeometry() {
                 }
             }
         }
-        // v2412 (edgeInterpolation::orthogonal) never calls a mesh
-        // orthogonal: the correction is applied however small it is.
-        if ((ni > 0 || parallel::active()) && (io::v2412Dialect() || !(nonOrth < 0.1))) corrVecs = std::move(cv);
+        // v2412 (edgeInterpolation::orthogonal; v2406 still tests 0.1) never
+        // calls a mesh orthogonal: the correction is applied however small it is.
+        if ((ni > 0 || parallel::active()) && (io::esiSince(2412) || !(nonOrth < 0.1))) corrVecs = std::move(cv);
     }
 
     transforms.assign(ne, {identity(), identity(), identity()});

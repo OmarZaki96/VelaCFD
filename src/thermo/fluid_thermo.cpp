@@ -781,7 +781,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             readPoly(td, "CpCoeffs", p.CpC);
             p.hC[0] = 0;
             for (int i = 0; i < ThermoProperties::kPoly; ++i) p.hC[i + 1] = p.CpC[i] / static_cast<scalar>(i + 1);
-            if (io::v2412Dialect()) {
+            if (io::esiSince(2112)) {  // hPolynomial Tref/Href: ESI since v2112
                 const scalar Tref = static_cast<scalar>(td.getOrDefault<double>("Tref", kTstd));
                 const scalar Href = static_cast<scalar>(td.getOrDefault<double>("Href", 0.0));
                 (void)td.getOrDefault<double>("Sref", 0.0);  // entropy only
