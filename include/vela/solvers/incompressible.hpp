@@ -1110,6 +1110,8 @@ protected:
     // mesh: Uf corrected from MRF.absolute(phi) and ddtCorr(U, phi, Uf)
     // on every face, as on a static mesh (mrfUf_).
     bool foundationDynamicMrf() const;
+    // The same for the motion correction, two-phase (VoF) solvers included.
+    bool foundationDynamicMrfMotion() const;
     // OpenFOAM 13/14 with MRF zones (compressible and p_rgh solvers): Sf &
     // Uf.oldTime() (rhoUf) and its old level for ddtCorr. At the run's start
     // Uf is the file's Uf or interpolate(U); after, the absolute flux of each

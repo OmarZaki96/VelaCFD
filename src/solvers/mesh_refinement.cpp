@@ -2993,11 +2993,11 @@ void IncompressibleSolver::correctPhiTopoChange() {
     // OpenFOAM 13/14: correctUphiBCs evaluates U's conditions, and an
     // MRFnoSlip patch then holds the zone's Omega x r (the rebuilt U has
     // not had the zone's wall velocity applied yet).
-    if (foundationDynamicMrf()) mrf_->correctBoundaryVelocity(*U_);
+    if (foundationDynamicMrfMotion()) mrf_->correctBoundaryVelocity(*U_);
     correctPhiAfterMotion();
     // OpenFOAM 13/14 (motionCorrector): then the flux relative to the MRF
     // zones (Uf is the absolute face velocity).
-    if (foundationDynamicMrf()) mrf_->makeRelative(*phi_);
+    if (foundationDynamicMrfMotion()) mrf_->makeRelative(*phi_);
 }
 
 // ---- output -------------------------------------------------------------------------

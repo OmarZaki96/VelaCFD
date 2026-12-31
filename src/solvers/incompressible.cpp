@@ -2639,8 +2639,12 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
 }
 
 bool IncompressibleSolver::foundationDynamicMrf() const {
-    return io::foundationDialect() && meshDynamic() && mrf_ && !mrf_->empty() && !compressible_ &&
-           !setup_.twoPhase && !setup_.passive && U_ && phi_;
+    return foundationDynamicMrfMotion() && !setup_.twoPhase;
+}
+
+bool IncompressibleSolver::foundationDynamicMrfMotion() const {
+    return io::foundationDialect() && meshDynamic() && mrf_ && !mrf_->empty() && !compressible_ && !setup_.passive &&
+           U_ && phi_;
 }
 
 std::vector<io::FieldData> IncompressibleSolver::collectFieldData(bool snapshot) const {

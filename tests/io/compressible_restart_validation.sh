@@ -24,6 +24,10 @@
 #                      (MRF.makeRelative(phi)), and its rhoUf and ddtCorr hold
 #                      the flux absolute to the zones: Vela was 10% off in U
 #                      from the first step.
+#  vofMrfMoving13      vofMrf13's tank in oscillating linear motion as well,
+#                      Euler. Vela's VoF motion correction left out the MRF
+#                      walls and frame flux, and corrected Uf from the
+#                      relative flux: 70% off in U from the first step.
 # Vela and OpenFOAM agree to about 1e-11; tolerance 1e-9. Must-fail control:
 # vofMrf13's omega 20 -> 20.01 rpm.
 #
@@ -43,16 +47,16 @@ WORK=$(cd "$WORK" && pwd)
 DATA="$HERE/data/compressibleRestart"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_COMPRESSIBLE_RESTART_TOL:-1e-9}
-CASES=${VELA_CASES:-"fluidMrf13 vofMrf13 fluidMoving13 fluidMrfMoving13"}
+CASES=${VELA_CASES:-"fluidMrf13 vofMrf13 fluidMoving13 fluidMrfMoving13 vofMrfMoving13"}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 export OMP_NUM_THREADS=1
 
 times() {  # case -> "mid end"
-    case $1 in vofMrf13) echo "0.01 0.02" ;; fluidMrfMoving13) echo "0.04 0.1" ;; *) echo "0.2 0.4" ;; esac
+    case $1 in vofMrf13) echo "0.01 0.02" ;; fluidMrfMoving13) echo "0.04 0.1" ;; vofMrfMoving13) echo "0.005 0.01" ;; *) echo "0.2 0.4" ;; esac
 }
 names() {
-    case $1 in vofMrf13) echo "U p_rgh alpha.water" ;; *) echo "U p T" ;; esac
+    case $1 in vofMrf13 | vofMrfMoving13) echo "U p_rgh alpha.water" ;; *) echo "U p T" ;; esac
 }
 version() {
     case $1 in *2412) echo v2412 ;; *) echo 13 ;; esac

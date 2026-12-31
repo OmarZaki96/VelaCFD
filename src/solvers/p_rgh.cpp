@@ -452,7 +452,9 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
         // With MRF zones the correction is zeroed on the zone faces
         // (MRF.zeroFilter) before it is added.
         std::unique_ptr<fv::surfaceScalarField> ddtCorr;
-        if (!mrf_->empty() && !foundationMrf)
+        // (OpenFOAM 13/14 on a moving mesh: Uf holds the absolute flux, no
+        // zeroFilter either.)
+        if (!mrf_->empty() && !foundationMrf && !(io::foundationDialect() && meshDynamic()))
             ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
         scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
         parallel_for(
@@ -673,8 +675,16 @@ void IncompressibleSolver::correctPRgh(fv::fvVectorMatrix& UEqn, const PressureC
         if (ctx.nGhosts() > 0) motionRAU_->updateGhosts();
     }
     if (meshDynamic()) {
-        // fvc::correctUf, then the flux relative to the mesh motion.
-        correctUf();
+        // fvc::correctUf, then the flux relative to the mesh motion. With
+        // OpenFOAM 13/14 MRF zones the normal part is MRF.absolute(phi).
+        if (foundationDynamicMrfMotion()) {
+            fv::surfaceScalarField abs(*ctx_, "phiAbsolute");
+            abs.values() = phi_->values().clone();
+            mrf_->makeAbsolute(abs);
+            correctUf(&abs);
+        } else {
+            correctUf();
+        }
         if (meshMoving()) makeRelative(*phi_);
     }
     updateStaticPressure(true);

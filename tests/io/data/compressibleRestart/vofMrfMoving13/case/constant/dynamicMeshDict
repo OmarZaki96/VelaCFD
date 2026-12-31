@@ -1,0 +1,11 @@
+FoamFile { format ascii; class dictionary; object dynamicMeshDict; }
+mover
+{
+    type motionSolver;
+    libs ("libfvMotionSolvers.so");
+    motionSolver solidBody;
+    cellZone all;
+    solidBodyMotionFunction oscillatingLinearMotion;
+    amplitude (0.01 0.005 0);
+    omega 20;
+}

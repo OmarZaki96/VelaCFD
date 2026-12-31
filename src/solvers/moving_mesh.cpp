@@ -963,9 +963,9 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         // OpenFOAM 13/14 with MRF zones: the MRFnoSlip walls hold the zone's
         // Omega x r, and the corrected flux is made relative to the zones
         // before the mesh motion (motionCorrector).
-        if (foundationDynamicMrf()) mrf_->correctBoundaryVelocity(U);
+        if (foundationDynamicMrfMotion()) mrf_->correctBoundaryVelocity(U);
         correctPhiAfterMotion();
-        if (foundationDynamicMrf()) mrf_->makeRelative(*phi_);
+        if (foundationDynamicMrfMotion()) mrf_->makeRelative(*phi_);
         makeFluxRelative(*phi_);
     }
 }
