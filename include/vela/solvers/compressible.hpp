@@ -432,6 +432,9 @@ protected:
     void restoreOldTimeLevels(const std::vector<std::string>& names) override;
 
 public:  // nvcc does not allow device lambdas in non-public members
+    // rhoUf as fvc::correctRhoUf leaves it: interpolate(rho*U) with its
+    // normal part from the face mass flux (for writing).
+    Array<Vec3> mrfRhoUf(const scalar* rc, const scalar* rb, const Vec3* uc, const Vec3* ub, const scalar* flux) const;
     void readExtraRestartOldTimes() override;
 
 protected:
@@ -561,9 +564,6 @@ protected:
     // (OpenFOAM 13/14: a constraint changed the cells without an update).
     bool U0Held_ = false;
     Array<scalar> phi0_, phi00_;
-    // rhoUf as fvc::correctRhoUf leaves it: interpolate(rho*U) with its
-    // normal part from the face mass flux (for writing).
-    Array<Vec3> mrfRhoUf(const scalar* rc, const scalar* rb, const Vec3* uc, const Vec3* ub, const scalar* flux) const;
     bool hasPhi0_ = false, hasPhi00_ = false;
     // Crank-Nicolson flux correction on a moving mesh: OpenFOAM's
     // ddtCorrDdt0(rhoUf) (the face momentum's own time derivative).
