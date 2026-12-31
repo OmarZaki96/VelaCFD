@@ -236,6 +236,16 @@ uninterrupted one)
 - A cloud in a decomposed run whose cyclicAMI patches are split between
   processors silently loses the parcels that reach the AMI. Keep the AMI
   patches on one processor.
+- interFoam-family cases from OpenFOAM v1912 or an ESI release ignore a `rho`
+  file in the start time, which OpenFOAM reads, so a restart whose `rho`
+  doesn't match the mixture gives different results.
+- OpenFOAM 13 and 14 multiphaseEuler cases with `pRefCell` or `pRefPoint`
+  (closed domains) give wrong pressure and velocity on more than one
+  processor (since 0.10.0). Serial runs are correct.
+- snappyHexMesh: `refinementSurfaces` region entries without `gapLevel` lose
+  the surface's gap refinement (v2212 and later cases), and `-parallel`
+  meshes with `useTopologicalSnapDetection false` or a limited
+  `nMedialAxisIter` can differ from OpenFOAM's.
 - On OpenFOAM 13 and 14 cases, snappyHexMesh, collapseEdges and
   `checkMesh -meshQuality` use `minVol` as given, while OpenFOAM scales it by
   the cube of the mesh's smallest bounding-box span, so snapping and layer
