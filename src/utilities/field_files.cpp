@@ -1652,7 +1652,8 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         // constant uniformValue. (The dictionary constructor with a constant
         // is still re-evaluated here.)
         const std::string tl = tool;
-        const bool mappingTool = tl == "decomposePar" || tl == "redistributePar" || dictionaryOnly;
+        const bool mappingTool =
+            tl == "decomposePar" || tl == "redistributePar" || tl == "subsetMesh" || dictionaryOnly;
         const bool evaluated =
             !has("value") || (t == "uniformFixedValue" && (io::foundationDialect() || (f1Constant && !mappingTool)));
         if (!f1Value.empty() && evaluated)

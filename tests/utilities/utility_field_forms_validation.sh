@@ -23,9 +23,11 @@
 #     value), and on a baffle without faces every entry is an empty list
 #     with a constant uniformValue kept from v2112 (zero before);
 #   - mergeOrSplitBaffles merging them back: the emptied baffle patches'
-#     entries are empty lists (Vela refused).
-# Case: pitzDaily, renumberMesh -overwrite, setFields and createBaffles
-# -overwrite (dictionaries below). Against live OpenFOAM v1912 and
+#     entries are empty lists (Vela refused);
+#   - subsetMesh maps patch fields: uniformFixedValue keeps its value.
+# Case: pitzDaily, renumberMesh -overwrite, setFields, createBaffles
+# -overwrite (+ mergeOrSplitBaffles), topoSet + subsetMesh (dictionaries
+# below). Against live OpenFOAM v1912 and
 # stored OpenFOAM v2106/v2412 output (data/utilityFieldForms/<rel>.<f>.gz,
 # <rel>.setFields.<f>.gz, <rel>.createBaffles.<f>.gz).
 # Must-fail controls: Vela's field against the field as read (it must have
@@ -120,6 +122,9 @@ open(case + '/system/createBafflesDict', 'w').write(
         '    %s { type searchableSurface; surface triSurfaceMesh; name %s.stl; '
         'patchPairs { type wall; patchFields { %s } } }\n' % (b, n, pf) for b, n in (('b1', 'plate'), ('b2', 'outside')))
     + '}\n')
+open(case + '/system/topoSetDict', 'w').write(
+    'FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }\n'
+    'actions ( { name c0; type cellSet; action new; source boxToCell; box (-1 -1 -1) (0.15 1 1); } );\n')
 if rel != '1912':
     field('U', 'volVectorField', '[0 1 -1 0 0 0 0]', 'uniform (10 0 0)',
           'type turbulentDFSEMInlet; delta 0.05; nCellPerEddy 1; U uniform (10 0 0); R uniform (1 0 0 1 0 1); '
@@ -165,6 +170,12 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
         { tail -n 20 "$c/log.mergeOrSplitBaffles"; echo "OpenFOAM mergeOrSplitBaffles failed"; exit 1; }
     for f in $BAFF; do gzip -9 -n -c "$c/0/$f" > "$DATA/$MAKE_REFERENCE.mergeBaffles.$f.gz"; done
     echo "stored $DATA/$MAKE_REFERENCE.mergeBaffles.*.gz"
+    c="$WORK/refM$MAKE_REFERENCE"
+    setUp "$c" "$MAKE_REFERENCE"
+    (cd "$c" && topoSet > log.topoSet 2>&1 && subsetMesh c0 -overwrite > log.subsetMesh 2>&1) ||
+        { tail -n 20 "$c/log.subsetMesh"; echo "OpenFOAM subsetMesh failed"; exit 1; }
+    for f in $SETF; do gzip -9 -n -c "$c/0/$f" > "$DATA/$MAKE_REFERENCE.subsetMesh.$f.gz"; done
+    echo "stored $DATA/$MAKE_REFERENCE.subsetMesh.*.gz"
     exit 0
 fi
 
@@ -248,6 +259,31 @@ for r in 2106 2412; do
 done
 s=0; same "$DATA/2106.createBaffles.g.gz" "$DATA/2412.createBaffles.g.gz" || s=$?
 check "v2106 createBaffles g (zero on the empty baffle) differs from v2412's" "$s" fail
+# subsetMesh (topoSet cellSet c0): mapped patch fields keep their values
+# (uniformFixedValue too).
+if command -v subsetMesh > /dev/null 2>&1; then
+    setUp "$WORK/uof1912" 1912
+    cp -r "$WORK/uof1912" "$WORK/uve1912"
+    (cd "$WORK/uof1912" && topoSet > log.topoSet 2>&1 && subsetMesh c0 -overwrite > log.subsetMesh 2>&1) ||
+        { tail -n 20 "$WORK/uof1912/log.subsetMesh"; echo "FAIL OpenFOAM v1912 subsetMesh"; exit 1; }
+    (cd "$WORK/uve1912" && "$BUILD/vela" topoSet > log.topoSet 2>&1 && "$BUILD/vela" subsetMesh c0 -overwrite > log.subsetMesh 2>&1) ||
+        { tail -n 20 "$WORK/uve1912/log.subsetMesh"; echo "FAIL Vela subsetMesh v1912"; exit 1; }
+    for f in $SETF; do
+        s=0; same "$WORK/uve1912/0/$f" "$WORK/uof1912/0/$f" || s=$?
+        check "v1912 subsetMesh $f = OpenFOAM v1912" "$s" pass
+    done
+else
+    echo "FAIL OpenFOAM v1912 (subsetMesh) not found"; exit 1
+fi
+for r in 2106 2412; do
+    setUp "$WORK/uve$r" $r
+    (cd "$WORK/uve$r" && "$BUILD/vela" topoSet > log.topoSet 2>&1 && "$BUILD/vela" subsetMesh c0 -overwrite > log.subsetMesh 2>&1) ||
+        { tail -n 20 "$WORK/uve$r/log.subsetMesh"; echo "FAIL Vela subsetMesh v$r"; fail=1; continue; }
+    for f in $SETF; do
+        s=0; same "$WORK/uve$r/0/$f" "$DATA/$r.subsetMesh.$f.gz" || s=$?
+        check "v$r subsetMesh $f = OpenFOAM v$r" "$s" pass
+    done
+done
 # v1912: live OpenFOAM.
 if command -v renumberMesh > /dev/null 2>&1; then
     setUp "$WORK/of1912" 1912
