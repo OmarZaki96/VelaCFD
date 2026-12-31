@@ -854,6 +854,13 @@ script = "tests/utilities/block_mesh2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "blockMeshEsi"
+title = "blockMesh on OpenFOAM v2212 and v2406 cases (the v2412 synthetic cases with each release's banner: projection, mergePatchPairs, #eval digits, AMI entries, zone files) against stored v2212/v2406 output"
+shard = "utilities"
+script = "tests/utilities/block_mesh_esi_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "topoSet2412"
 title = "topoSet on an OpenFOAM v2412 case (planeToFaceZone, setAndNormalToFaceZone) against stored v2412 output"
 shard = "utilities"
