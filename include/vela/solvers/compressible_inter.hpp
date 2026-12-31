@@ -241,6 +241,7 @@ protected:
     bool stepFirst_ = false;
     label stepOuter_ = 0, stepNCorr_ = 1;
     bool stepMomentumPredictor_ = true, stepTurbFinalOnly_ = true, stepCorrectPhi_ = false, stepMoveMeshOuter_ = false;
+    bool topoCorrectPhi_ = false;  // v2412: correctPhi after a refinement
     std::unique_ptr<fv::fvVectorMatrix> stepUEqn_;
     PressureCorrectorOptions stepOpts_;
     std::function<void()> beforeEnergy_;

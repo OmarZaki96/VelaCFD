@@ -140,7 +140,7 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
                       d.layerChanges = movingMesh;
                       // OpenFOAM 13/14 compressibleVoF with the refiner
                       // (v1912/v2412 dynamicRefineFvMesh is not validated).
-                      d.refiningMesh = !overset && io::foundationDialect();
+                      d.refiningMesh = !overset && (io::foundationDialect() || (movingMesh && io::v2412Dialect()));
                       // OpenFOAM 13 compressibleVoF: fvMeshStitcher at each move.
                       d.stitchMovingCouples = movingMesh;
                       return d;
@@ -681,9 +681,11 @@ void CompressibleInterSolver::initCompressibleFields() {
 
     KE_ = std::make_unique<fv::volScalarField>(calculated(ctx, "K"));
     updateKineticEnergy();
-    if (foundation_ && refinement_ && io::caseOverlay() && case_.hasField("K", startTimeName_)) {
-        // OpenFOAM 13/14's refiner maps K: an unrefined cell takes the
-        // volume average of its parts' K, not 0.5 |U|^2 of the averaged U.
+    if (refinement_ && io::caseOverlay() && case_.hasField("K", startTimeName_) &&
+        (foundation_ || !std::getenv("VELA_V2412_REFINER_K"))) {
+        // OpenFOAM 13/14's refiner and v2412's dynamicRefineFvMesh map K:
+        // an unrefined cell takes the mean of its parts' K, not 0.5 |U|^2 of
+        // the averaged U. Control: VELA_V2412_REFINER_K=recomputed.
         std::vector<scalar> cells, boundary;
         readCellFieldValues(ctx, case_.readField("K", startTimeName_), cells, boundary);
         if (static_cast<label>(cells.size()) == nc) {
@@ -986,8 +988,9 @@ void CompressibleInterSolver::storeDyMDivergences() {
 }
 
 void CompressibleInterSolver::dyMDivergences(Array<scalar>& divU, Array<scalar>& divUp) const {
-    // fvc::absolute(phi, U): phi + mesh.phi() once the mesh has moved.
-    const bool moved = stepCount_ > 1 || (!foundation_ && nIterations_ > 0);
+    // fvc::absolute(phi, U): phi + mesh.phi() once the mesh has moved (a
+    // mesh that only refines, v2412's dynamicRefineFvMesh, never moves).
+    const bool moved = (stepCount_ > 1 || (!foundation_ && nIterations_ > 0)) && (foundation_ || meshMoving());
     fv::surfaceScalarField abs(*ctx_, moved ? "(phi+meshPhi)" : "phi", scalar(0));
     {
         scalar* o = abs.values().data();
@@ -1023,7 +1026,7 @@ void CompressibleInterSolver::snapshotExtraData(std::vector<io::FieldData>& data
                 }
                 data.push_back(cellFieldData<scalar>(*ctx_, "thermo:rho." + phase, dimensions(1, -3, 0), in, b));
             }
-    if (foundation_ && refinement_)
+    if (refinement_)
         data.push_back(cellFieldData<scalar>(*ctx_, "K", dimensions(0, 2, -2), KE_->internal().toHost(), {}));
     if (fdym_ && refinement_) {
         // OpenFOAM 13 VoFSolver::preSolve: with correctPhi (which the
@@ -2046,6 +2049,7 @@ void CompressibleInterSolver::beginStepStage() {
     // readDyMControls.H: correctPhi defaults to on for a moving mesh.
     stepCorrectPhi_ = meshMoving() && d->getOrDefault<bool>("correctPhi", true);
     stepMoveMeshOuter_ = meshMoving() && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
+    topoCorrectPhi_ = refinement_ && d->getOrDefault<bool>("correctPhi", true);
     if (meshMoving()) d->findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
     if (overset_ && (stepMoveMeshOuter_ || stepMomentumPredictor_))
         io::refuse("overset",
@@ -2084,6 +2088,17 @@ void CompressibleInterSolver::prePredictorStage(label outer, bool final) {
         makeGh(false);
         correctPhiTopoChange();
         correctMixture();
+        profileMark("mesh motion");
+    } else if (dym_ && !fdym_ && topoChanged_ && outer == 1) {
+        // v2412 compressibleInterDyMFoam after a dynamicRefineFvMesh change
+        // (mesh.changing(), the mesh does not move): gh and ghf of the new
+        // mesh; with correctPhi (on by default for a dynamic mesh) phi = Sf
+        // & Uf (mapped), CorrectPhi with the mapped divU0, the mixture.
+        makeGh(false);
+        if (topoCorrectPhi_) {
+            correctPhiTopoChange();
+            correctMixture();
+        }
         profileMark("mesh motion");
     }
     storePrevIter();

@@ -2860,6 +2860,13 @@ script = "tests/multiphase/sphere_drop_v2412_validation.sh"
 estimate = 240
 
 [[gate]]
+name = "compressibleRefineV2412"
+title = "OpenFOAM v2412 compressibleInterDyMFoam with dynamicRefineFvMesh (flux corrected after each mesh change, mapped K in merged cells) against stored v2412 results"
+shard = "multiphase-b"
+script = "tests/multiphase/compressible_refine_v2412_validation.sh"
+estimate = 60
+
+[[gate]]
 name = "finiteArea"
 title = "Finite-area mesh tools and solvers (surfactantFoam, liquidFilmFoam) against OpenFOAM"
 shard = "solvers-2"
