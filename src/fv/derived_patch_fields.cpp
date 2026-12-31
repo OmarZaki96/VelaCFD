@@ -6051,7 +6051,7 @@ PatchFieldSpec<T> uniformGradientSpec(const FvContext& ctx, label patchi, PatchF
     // v1912 evaluates at construction (the gradient applied at once), and so
     // does v2412 without a `value` entry; with one, v2412 keeps it with a
     // zero gradient until the first update.
-    if (io::v2412Dialect() && d.found("value"))
+    if (io::esiSince(2306) && d.found("value"))
         s.gradient = {FieldTraits<T>::uniform(0)};
     else
         s.gradient = {Function1<T>::New("uniformGradient", d)->value(ctx.registry().time())};

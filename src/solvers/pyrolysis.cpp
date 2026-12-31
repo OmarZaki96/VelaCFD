@@ -126,10 +126,10 @@ double THs(const Mix& m, double h, double T0) {
     return T;
 }
 
-// v2412 (and v2606) hConst reads Tref (default Tstd) and Href (default 0);
-// v1912 neither.
+// hConst reads, since v2012, Tref (default Tstd) and Href (default 0);
+// v1912 and v2006 neither.
 void readSensibleReference(const io::Dictionary& td, Solid& s) {
-    if (!io::v2412Dialect()) return;
+    if (!io::esiSince(2012)) return;
     s.Tref = td.getOrDefault<double>("Tref", 298.15);
     s.Href = td.getOrDefault<double>("Href", 0.0);
 }
@@ -1150,8 +1150,8 @@ std::vector<label> Pyrolysis::Impl::moveMeshColumns(const std::vector<double>& d
                     moveMap[static_cast<std::size_t>(cells[i])] = 1;
                 }
             }
-            if (io::v2412Dialect()) {
-                // v2412 (and v2606) regionModel1D::moveMesh: the deltas add
+            if (io::esiSince(2012)) {
+                // v2012 and later: regionModel1D::moveMesh: the deltas add
                 // up from the coupled face, the back face moves first by
                 // their total, then each column face i by minus the sum over
                 // the cells before it (the coupled face stays), each unless
@@ -1254,10 +1254,10 @@ void Pyrolysis::Impl::solveContinuity(double deltaT) {
         if (moveMap[c] == 1) reacting[c] = 0;
 }
 
-// The gas each column releases leaves through its coupled face (v2412 and
-// v2606; v1912 never updates phiGas, so there it keeps the values it read).
+// The gas each column releases leaves through its coupled face (since
+// v2112; before, phiGas was never updated, so there it keeps the values it read).
 void Pyrolysis::Impl::updatePhiGas() {
-    if (!io::v2412Dialect()) return;
+    if (!io::esiSince(2112)) return;
     std::fill(phiGas.begin(), phiGas.end(), 0.0);
     for (const auto& rate : RRg) {
         std::size_t col = 0;

@@ -420,12 +420,30 @@ void MultiphaseInterSolver::correctMixture() {
     if (ctx_->nGhosts() > 0) nu_->updateGhosts();
 }
 
+fv::volScalarField MultiphaseInterSolver::normalAlpha(label k) const {
+    const fv::volScalarField& a = *phases_[static_cast<std::size_t>(k)].alpha;
+    fv::volScalarField f =
+        calculated(*ctx_, io::esiSince(2306) ? "clamp01(" + a.name() + ")" : "min(max(" + a.name() + ",0),1)");
+    f.internal() = a.internal().clone();
+    f.boundary() = a.boundary().clone();
+    scalar* c = f.internal().data();
+    scalar* b = f.boundary().data();
+    parallel_for(
+        ctx_->nCellsWithGhosts(),
+        VELA_LAMBDA(label i) { c[i] = c[i] < 0 ? scalar(0) : (c[i] > 1 ? scalar(1) : c[i]); });
+    parallel_for(
+        ctx_->nBoundaryFaces(), VELA_LAMBDA(label i) { b[i] = b[i] < 0 ? scalar(0) : (b[i] > 1 ? scalar(1) : b[i]); });
+    return f;
+}
+
 MultiphaseInterSolver::AlphaFaces MultiphaseInterSolver::alphaFaces() const {
     AlphaFaces faces;
     faces.gradf.reserve(phases_.size());
     faces.af.reserve(phases_.size());
-    for (const Phase& ph : phases_) {
-        const fv::volScalarField& a = *ph.alpha;
+    for (label k = 0; k < nPhases(); ++k) {
+        std::optional<fv::volScalarField> limited;
+        if (limitedNormals_) limited.emplace(normalAlpha(k));
+        const fv::volScalarField& a = limited ? *limited : *phases_[static_cast<std::size_t>(k)].alpha;
         faces.gradf.push_back(fv::fvc::interpolate(fv::fvc::grad(a, schemes_.grad("grad(" + a.name() + ")"))));
         faces.af.push_back(fv::fvc::interpolate(a));
     }
@@ -443,7 +461,13 @@ fv::surfaceScalarField MultiphaseInterSolver::nHatf(label i, label j, bool conta
     const fv::volScalarField& aj = *phases_[static_cast<std::size_t>(j)].alpha;
     std::optional<fv::surfaceVectorField> giLocal, gjLocal;
     std::optional<fv::surfaceScalarField> aiLocal, ajLocal;
-    if (!faces) {
+    if (!faces && limitedNormals_) {
+        const fv::volScalarField li = normalAlpha(i), lj = normalAlpha(j);
+        giLocal.emplace(fv::fvc::interpolate(fv::fvc::grad(li, schemes_.grad("grad(" + li.name() + ")"))));
+        gjLocal.emplace(fv::fvc::interpolate(fv::fvc::grad(lj, schemes_.grad("grad(" + lj.name() + ")"))));
+        aiLocal.emplace(fv::fvc::interpolate(li));
+        ajLocal.emplace(fv::fvc::interpolate(lj));
+    } else if (!faces) {
         giLocal.emplace(fv::fvc::interpolate(fv::fvc::grad(ai, schemes_.grad("grad(" + ai.name() + ")"))));
         gjLocal.emplace(fv::fvc::interpolate(fv::fvc::grad(aj, schemes_.grad("grad(" + aj.name() + ")"))));
         aiLocal.emplace(fv::fvc::interpolate(ai));
@@ -549,6 +573,11 @@ fv::surfaceScalarField MultiphaseInterSolver::pRghFaceForce() const {
     const label n = nPhases();
     // Every phase's face values, gradients and snGrad once for all pairs.
     const AlphaFaces faces = alphaFaces();
+    // The force itself takes the phase fractions as they are.
+    std::vector<fv::surfaceScalarField> rawFaces;
+    if (limitedNormals_)
+        for (const Phase& ph : phases_) rawFaces.push_back(fv::fvc::interpolate(*ph.alpha));
+    const std::vector<fv::surfaceScalarField>& alphaf = limitedNormals_ ? rawFaces : faces.af;
     std::vector<fv::surfaceScalarField> snGrads;
     snGrads.reserve(phases_.size());
     for (const Phase& ph : phases_) {
@@ -560,8 +589,8 @@ fv::surfaceScalarField MultiphaseInterSolver::pRghFaceForce() const {
         for (label j = i + 1; j < n; ++j) {
             const scalar s = sigma(i, j);
             const auto Kf = fv::fvc::interpolate(curvature(i, j, &faces));
-            const fv::surfaceScalarField& aif = faces.af[static_cast<std::size_t>(i)];
-            const fv::surfaceScalarField& ajf = faces.af[static_cast<std::size_t>(j)];
+            const fv::surfaceScalarField& aif = alphaf[static_cast<std::size_t>(i)];
+            const fv::surfaceScalarField& ajf = alphaf[static_cast<std::size_t>(j)];
             const fv::surfaceScalarField& sni = snGrads[static_cast<std::size_t>(i)];
             const fv::surfaceScalarField& snj = snGrads[static_cast<std::size_t>(j)];
             const scalar* k = Kf.values().data();

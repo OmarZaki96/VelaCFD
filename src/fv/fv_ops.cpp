@@ -2523,7 +2523,7 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
     const std::string name = "grad(" + vf.name() + ")";
     if (!reg.cached(name)) return gradUncached(vf, s);
     auto& cache = reg.gradCache();
-    const bool untilMotion = io::esiVersion() >= 2606 && !reg.gradCacheAcrossMotion();
+    const bool untilMotion = io::esiSince(2512) && !reg.gradCacheAcrossMotion();
     const std::uint64_t geometry = untilMotion ? ctx.mesh().geometryVersion() : 0;
     if (ctx.mesh().moving() && !untilMotion && !reg.gradCacheAcrossMotion()) {
         cache.erase(name);
@@ -2549,7 +2549,7 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
     // gradient. (cellMDLimited and the face limiters keep the iterations:
     // they fall back to the full evaluation.)
     GradScheme su = s;
-    if (it != cache.end() && io::esiVersion() >= 2606 && !s.cellLimited && !s.faceLimited) su.iterations = 0;
+    if (it != cache.end() && io::esiSince(2512) && !s.cellLimited && !s.faceLimited) su.iterations = 0;
     auto stored = std::make_shared<G>(gradUncached(vf, su));
     auto g = derivedField<GradType<T>>(ctx, stored->name());
     g.internal() = stored->internal().clone();

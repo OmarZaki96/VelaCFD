@@ -66,8 +66,8 @@ InterpScheme parseDesHybrid(const std::vector<std::string>& t, std::size_t i, co
     d->sigmaMin = toScalar(t[j + 4], entry);
     d->sigmaMax = toScalar(t[j + 5], entry);
     d->OmegaLim = toScalar(t[j + 6], entry);
-    // v2412 reads an optional nutLim (readScalarOrDefault); v1912 has none.
-    if (io::v2412Dialect() && j + 7 < t.size()) {
+    // v2212 and later read an optional nutLim (readScalarOrDefault).
+    if (io::esiSince(2212) && j + 7 < t.size()) {
         char* end = nullptr;
         const std::string& w = t[j + 7];
         std::strtod(w.c_str(), &end);
@@ -360,7 +360,7 @@ GradScheme parseGradScheme(const std::string& entry) {
     // OpenFOAM v2606's cellLimited computes its base gradient in place
     // (calcGrad(res, vsf)), which iterativeGauss does not override: the
     // iterations are skipped and the base is Gauss linear.
-    if (g.cellLimited && !g.multiDirectional && g.iterations > 0 && io::esiVersion() >= 2606) g.iterations = 0;
+    if (g.cellLimited && !g.multiDirectional && g.iterations > 0 && io::esiSince(2512)) g.iterations = 0;
     if (g.cellLimited || g.faceLimited) {
         if (i >= t.size()) bad("grad (a limited gradient needs a coefficient)", entry);
         g.limitCoeff = toScalar(t[i], entry);

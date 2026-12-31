@@ -154,6 +154,8 @@ IcoReactingMultiphaseInterSolver::IcoReactingMultiphaseInterSolver(const std::st
           return d;
       }()) {
     logContinuityErrors_ = false;
+    // multiphaseInterSystem::nHatfv limits the phase fractions to [0, 1].
+    limitedNormals_ = io::esiSince(2206);
     // pEqn.H: fvc::ddtCorr(U, phi), without Uf, on a moving mesh too.
     ddtCorrOldPhiOnMovingMesh_ = true;
     if (lts_)
@@ -190,7 +192,7 @@ IcoReactingMultiphaseInterSolver::IcoReactingMultiphaseInterSolver(const std::st
     createTurbulence();
     // v2412: interFoam's initCorrectPhi.H (the start-up flux correction)
     // and createUfIfPresent.H.
-    if (meshDynamic() || io::v2412Dialect()) setupCorrectPhiAndMotion();
+    if (meshDynamic() || io::esiSince(2106)) setupCorrectPhiAndMotion();
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();
@@ -303,10 +305,11 @@ void IcoReactingMultiphaseInterSolver::readPhaseSystem() {
         const std::string t = p.dict.get<std::string>("type");
         const bool v2412Model =
             t == "interfaceOxideRate" || t == "kineticGasEvaporation" || t == "diffusionGasEvaporation";
-        if (t != "Lee" && !(v2412Model && io::v2412Dialect()))
+        // (Their present forms are v2206's.)
+        if (t != "Lee" && !(v2412Model && io::esiSince(2206)))
             io::refuse("phaseProperties",
                        file + ": massTransferModel type " + t +
-                           " is not implemented yet (Lee is; OpenFOAM v2412 cases also have interfaceOxideRate, "
+                           " is not implemented yet (Lee is; cases of v2206 or later also have interfaceOxideRate, "
                            "kineticGasEvaporation and diffusionGasEvaporation)");
         const bool kinetic = t == "kineticGasEvaporation";
         const std::string variable = p.dict.getOrDefault<std::string>("variable", "temperature");
@@ -354,12 +357,12 @@ void IcoReactingMultiphaseInterSolver::readPhaseSystem() {
             m.antoineC = dimensionedEntry(sd, "C");
         }
         // interfaceCompositionModel: includeVolChange (default true); with
-        // any model false v2412 leaves volTransfer out of the p_rgh equation.
+        // any model false v2006 and later leave volTransfer out of the p_rgh equation.
         m.includeVolChange = p.dict.getOrDefault<bool>("includeVolChange", true);
-        if (!m.includeVolChange && !io::v2412Dialect())
+        if (!m.includeVolChange && !io::esiSince(2006))
             io::refuse("phaseProperties", file +
                                               ": massTransferModel includeVolChange false is only "
-                                              "implemented for OpenFOAM v2412 cases");
+                                              "implemented for cases of OpenFOAM v2006 or later");
         m.species = p.dict.getOrDefault<std::string>("species", "none");
         if (p.dict.found("Le")) m.Le = dimensionedEntry(p.dict, "Le");
         if (m.model == MassModel::diffusionGasEvaporation && m.species == "none")
@@ -470,8 +473,8 @@ void IcoReactingMultiphaseInterSolver::readThermos() {
             addDiffusion_.resize(k + 1, 0);
             Sct_.resize(k + 1, scalar(1));
         }
-        if (multi && io::v2412Dialect()) {
-            // v2412 MultiComponentPhaseModel: a turbulent diffusion step of
+        if (multi && io::esiSince(2206)) {
+            // MultiComponentPhaseModel since v2206: a turbulent diffusion step of
             // the species after their MULES solve.
             addDiffusion_[k] = ts.dict.getOrDefault<bool>("addDiffusion", false) ? 1 : 0;
             Sct_[k] = static_cast<scalar>(ts.dict.getOrDefault<double>("Sct", 1.0));
@@ -1029,8 +1032,8 @@ void IcoReactingMultiphaseInterSolver::calculateSuSp() {
     for (const auto& [i1, i2] : totalPairs_) {
         const label m12 = massTransferModel(i1, i2), m21 = massTransferModel(i2, i1);
         if (m12 < 0 && m21 < 0) {
-            // dmdtNet = 0: adds nothing (v2412: its ddtAlphaMax is 0).
-            if (io::v2412Dialect()) ddtAlphaMax_ = 0;
+            // dmdtNet = 0: adds nothing (since v2006: its ddtAlphaMax is 0).
+            if (io::esiSince(2006)) ddtAlphaMax_ = 0;
             continue;
         }
         PhaseState& s1 = states_[static_cast<std::size_t>(i1)];
@@ -1094,9 +1097,9 @@ void IcoReactingMultiphaseInterSolver::calculateSuSp() {
         const scalar m2 = parallel_max<scalar>(
             nc, VELA_LAMBDA(label c) { return (d12 ? d12[c] : scalar(0)) * (scalar(1) / r2[c]); },
             -std::numeric_limits<scalar>::max());
-        // v2412 assigns it per pair (the last pair's value stays).
+        // Since v2006 it is assigned per pair (the last pair's value stays).
         const scalar pairMax = parallel::max(std::max(m1, m2));
-        ddtAlphaMax_ = io::v2412Dialect() ? pairMax : std::max(ddtAlphaMax_, pairMax);
+        ddtAlphaMax_ = io::esiSince(2006) ? pairMax : std::max(ddtAlphaMax_, pairMax);
     }
 }
 
@@ -1108,11 +1111,11 @@ label IcoReactingMultiphaseInterSolver::massTransferModel(label i, label j) cons
 
 void IcoReactingMultiphaseInterSolver::solveFluid() {
     const scalar dt = static_cast<scalar>(time_->deltaT());
-    if (!io::v2412Dialect() || nAlphaSubCycles_ <= 1) {
+    if (!io::esiSince(2006) || nAlphaSubCycles_ <= 1) {
         solveAlphasPass(dt, nAlphaSubCycles_);
         return;
     }
-    // v2412 multiphaseSystem::solve: subCycle of the first phase around the
+    // multiphaseSystem::solve since v2006: subCycle of the first phase around the
     // whole solveAlphas, each sub-cycle of dt/n from the phase fractions at
     // its start (every phase's old time follows the sub-cycle's time
     // index); rhoPhi = sum (dt_sub/dt) rhoPhi_sub. After the sub-cycles the
@@ -1153,7 +1156,7 @@ void IcoReactingMultiphaseInterSolver::solveAlphasPass(scalar dt, label nSub) {
     const label nc = ctx.nCells(), nf = ctx.nFaces(), nb = ctx.nBoundaryFaces();
     const label n = nPhases();
     const scalar rDt = scalar(1) / dt;
-    const bool v2412 = io::v2412Dialect();
+    const bool since2006 = io::esiSince(2006);
     ddtAlphaMax_ = 0;
 
     // phic = |phi/|Sf||, zero on non-coupled boundary faces.
@@ -1172,7 +1175,7 @@ void IcoReactingMultiphaseInterSolver::solveAlphasPass(scalar dt, label nSub) {
         corrs.reserve(static_cast<std::size_t>(n));
         for (label i = 0; i < n; ++i) corrs.push_back(alphaCorrection(i, phic));
         // Su = div(phi) min(max(alpha, 0), 1), Sp = 0, then the mass transfer.
-        // v2412 (MassTransferPhaseSystem::alphaTransfer) adds the div(phi)
+        // Since v2006 MassTransferPhaseSystem::alphaTransfer adds the div(phi)
         // term once per total phase pair the phase is in.
         for (label i = 0; i < n; ++i) {
             PhaseState& s = states_[static_cast<std::size_t>(i)];
@@ -1183,7 +1186,7 @@ void IcoReactingMultiphaseInterSolver::solveAlphasPass(scalar dt, label nSub) {
             const scalar* du = divU.data();
             const scalar* a = phases_[static_cast<std::size_t>(i)].alpha->internal().data();
             label times = 1;
-            if (v2412) {
+            if (since2006) {
                 times = 0;
                 for (const auto& [i1, i2] : totalPairs_)
                     if (i1 == i || i2 == i) ++times;
@@ -1674,19 +1677,8 @@ std::vector<Vec3> IcoReactingMultiphaseInterSolver::nVolHatV2412(label a, label 
     // gradAlphaf = clamp(alpha_b) grad(clamp(alpha_a)) - clamp(alpha_a)
     // grad(clamp(alpha_b)); n = gradAlphaf/(|gradAlphaf| + 1e-8/cbrt(average V)).
     const fv::FvContext& ctx = *ctx_;
-    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
-    const auto clamped = [&](label k) {
-        const fv::volScalarField& al = *phases_[static_cast<std::size_t>(k)].alpha;
-        fv::volScalarField f = calculated(ctx, al.name());
-        std::vector<scalar> ci = al.internalToHost(), cb = al.boundaryToHost();
-        for (scalar& x : ci) x = clamp01(x);
-        for (scalar& x : cb) x = clamp01(x);
-        ci.resize(static_cast<std::size_t>(ctx.nCellsWithGhosts()), scalar(0));
-        f.internal() = Array<scalar>(ci);
-        f.boundary() = Array<scalar>(cb);
-        return f;
-    };
-    const fv::volScalarField A = clamped(a), B = clamped(b);
+    const label nc = ctx.nCells();
+    const fv::volScalarField A = normalAlpha(a), B = normalAlpha(b);
     const std::vector<Vec3> gA = fv::fvc::grad(A, schemes_.grad("grad(" + A.name() + ")")).internalToHost();
     const std::vector<Vec3> gB = fv::fvc::grad(B, schemes_.grad("grad(" + B.name() + ")")).internalToHost();
     const std::vector<scalar> av = A.internalToHost(), bv = B.internalToHost();
@@ -1694,7 +1686,6 @@ std::vector<Vec3> IcoReactingMultiphaseInterSolver::nVolHatV2412(label a, label 
     scalar sumV = 0;
     for (label c = 0; c < nc; ++c) sumV += V[static_cast<std::size_t>(c)];
     const scalar deltaN = scalar(1e-8) / std::cbrt(sumV / static_cast<scalar>(nc));
-    (void)nb;
     std::vector<Vec3> n(static_cast<std::size_t>(nc));
     for (std::size_t c = 0; c < n.size(); ++c) {
         const Vec3 g = bv[c] * gA[c] - av[c] * gB[c];
@@ -1874,6 +1865,9 @@ Array<scalar> IcoReactingMultiphaseInterSolver::heatTransferV2412(Array<scalar>&
         });
     const scalar* T = T_->internal().data();
     const label n = nPhases();
+    // v2006 to v2112 have other signs: the k to i model's latent heat, the i
+    // to k model's Sp and Su, and those of a condensing Lee model.
+    const bool since2206 = io::esiSince(2206), since2012 = io::esiSince(2012);
     for (label i = 0; i < n; ++i) {
         for (label k = i + 1; k < n; ++k) {
             const label ik = massTransferModel(i, k), ki = massTransferModel(k, i);
@@ -1905,6 +1899,7 @@ Array<scalar> IcoReactingMultiphaseInterSolver::heatTransferV2412(Array<scalar>&
                 }
                 const scalar Ta = m.Tactivate, C = m.C;
                 const bool positive = C > 0;
+                const scalar sign = !since2206 && mm == ik ? scalar(-1) : scalar(1);
                 if (m.kinetic) {
                     // KSp = htc A pos(T - Tact), KSu = -htc A Tact pos(T - Tact);
                     // C < 0: htc A pos(Tact - T), +htc A Tact pos(Tact - T).
@@ -1919,28 +1914,31 @@ Array<scalar> IcoReactingMultiphaseInterSolver::heatTransferV2412(Array<scalar>&
                     // Lee: coeff = C from rho_from pos(from - alphaMin);
                     // KSp = coeff/Tact pos(T - Tact), KSu = -coeff pos(T - Tact);
                     // C < 0: -coeff/Tact pos(Tact - T), -coeff pos(Tact - T)
-                    // (v2606: KSp +coeff/Tact pos(Tact - T)).
+                    // (+coeff/Tact before v2206 and in v2606, in v2006 +coeff too).
+                    const scalar condSp = since2206 && io::esiVersion() < 2606 ? scalar(-1) : scalar(1);
+                    const scalar condSu = since2012 ? scalar(-1) : scalar(1);
                     const scalar* a = phases_[static_cast<std::size_t>(m.from)].alpha->internal().data();
                     const scalar* r = states_[static_cast<std::size_t>(m.from)].rho->internal().data();
                     const scalar aMin = m.alphaMin;
-                    const scalar negSp = io::esiVersion() >= 2606 ? scalar(1) : scalar(-1);
                     parallel_for(
                         nc, VELA_LAMBDA(label c) {
                             const scalar from = clamp01(a[c]);
                             const scalar coeff = C * from * r[c] * posS(from - aMin);
                             if (positive) {
                                 const scalar on = posS(T[c] - Ta);
-                                pSp[c] += coeff / Ta * on;
-                                pSu[c] -= coeff * on;
+                                pSp[c] += sign * (coeff / Ta * on);
+                                pSu[c] -= sign * (coeff * on);
                             } else {
                                 const scalar on = posS(Ta - T[c]);
-                                pSp[c] += negSp * coeff / Ta * on;
-                                pSu[c] -= coeff * on;
+                                pSp[c] += sign * condSp * (coeff / Ta * on);
+                                pSu[c] += sign * condSu * (coeff * on);
                             }
                         });
                 }
             }
-            // calculateL: L = -neg(net) L_ik - pos(net) L_ki.
+            // calculateL: L = -neg(net) L_ik - pos(net) L_ki (before v2206
+            // + pos(net) L_ki).
+            const scalar kiSign = since2206 ? scalar(-1) : scalar(1);
             const scalar Lik = ik >= 0 ? massTransfer_[static_cast<std::size_t>(ik)].L : scalar(0);
             const scalar Lki = ki >= 0 ? massTransfer_[static_cast<std::size_t>(ki)].L : scalar(0);
             const bool hik = ik >= 0, hki = ki >= 0;
@@ -1948,7 +1946,7 @@ Array<scalar> IcoReactingMultiphaseInterSolver::heatTransferV2412(Array<scalar>&
                 nc, VELA_LAMBDA(label c) {
                     scalar L = 0;
                     if (hik) L -= negS(d[c]) * Lik;
-                    if (hki) L -= posS(d[c]) * Lki;
+                    if (hki) L += kiSign * posS(d[c]) * Lki;
                     D[c] += v.m.V[c] * pSp[c] * L;
                     S[c] += v.m.V[c] * pSu[c] * L;
                 });
@@ -2081,9 +2079,9 @@ void IcoReactingMultiphaseInterSolver::solveTemperature(bool finalIter) {
                 ob[b] = kbp[b] + cb[b] * mut / Prt;
             });
     }
-    // v2412: the implicit form of the mass-transfer heat (its diagonal).
+    // Since v2006: the implicit form of the mass-transfer heat (its diagonal).
     Array<scalar> htDiag;
-    const Array<scalar> ht = io::v2412Dialect() ? heatTransferV2412(htDiag) : heatTransfer();
+    const Array<scalar> ht = io::esiSince(2006) ? heatTransferV2412(htDiag) : heatTransfer();
 
     const fv::GradScheme gs = schemes_.grad("grad(T)");
     const auto divRhoCpPhi = fv::fvc::div(rhoCpPhi);
@@ -2351,7 +2349,7 @@ void IcoReactingMultiphaseInterSolver::step() {
     const bool turbFinalOnly = d->getOrDefault<bool>("turbOnFinalIterOnly", true);
     // v2412 (solutionControl frozenFlow): only the species and T equations
     // are solved; v1912's icoReactingMultiphaseInterFoam never asks.
-    const bool frozenFlow = io::v2412Dialect() && d->getOrDefault<bool>("frozenFlow", false);
+    const bool frozenFlow = io::esiSince(2406) && d->getOrDefault<bool>("frozenFlow", false);
     PressureCorrectorOptions o;
     o.transient = true;
     o.nNonOrthCorr = d->getOrDefault<label>("nNonOrthogonalCorrectors", 0);
@@ -2364,9 +2362,9 @@ void IcoReactingMultiphaseInterSolver::step() {
     const bool moveMeshOuter = meshMoving() && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
     if (meshMoving()) d->findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
 
-    // v2412: fluid.correctMassSources(T) first (every model's dmdt from
+    // Since v2006: fluid.correctMassSources(T) first (every model's dmdt from
     // the temperature at the start of the step).
-    if (io::v2412Dialect() && !massTransfer_.empty()) correctMassSourcesV2412();
+    if (io::esiSince(2006) && !massTransfer_.empty()) correctMassSourcesV2412();
     // The phase system is solved before the mesh moves (on the previous
     // step's mesh and relative flux).
     solveFluid();
@@ -2383,22 +2381,23 @@ void IcoReactingMultiphaseInterSolver::step() {
             profileMark("mesh motion");
         }
         storePrevIter();
-        // v2412: no continuity solve in the loop (rho stays fluid.rho() of
-        // the step start), and YEqns/TEqn come before UEqn, which sees the
-        // phase properties fluid.correct() updated from the new T.
-        const bool v2412 = io::v2412Dialect();
-        if (v2412) {
+        // Since v2006 there is no continuity solve in the loop (rho stays
+        // fluid.rho() of the step start). Since v2406 YEqns/TEqn come before
+        // UEqn, which sees the phase properties fluid.correct() updated from
+        // the new T.
+        const bool energyFirst = io::esiSince(2406);
+        if (energyFirst) {
             solveSpecies();
             solveTemperature(final);
             if (frozenFlow) continue;
-        } else {
+        } else if (!io::esiSince(2006)) {
             solveContinuity();
         }
         updateViscosity();
         auto UEqn = assembleUEqn(final);
         addInterfacePorosity(*UEqn);
         if (momentumPredictor) solveMomentumPRgh(*UEqn, final);
-        if (!v2412) {
+        if (!energyFirst) {
             solveSpecies();
             solveTemperature(final);
         }

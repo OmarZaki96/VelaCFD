@@ -2019,7 +2019,7 @@ void InterRegionHeatTransfer::correctHtc() {
         const std::vector<scalar> nut = nutF->internalToHost();
         const std::vector<scalar> p = th.p().internalToHost(), T = th.T().internalToHost();
         const std::vector<scalar> alpha = th.alpha().internalToHost(), alphat = f.alphat()->internalToHost();
-        const std::vector<scalar> mu = io::esiVersion() >= 2606 ? th.mu().internalToHost() : std::vector<scalar>();
+        const std::vector<scalar> mu = io::esiSince(2512) ? th.mu().internalToHost() : std::vector<scalar>();
         std::vector<scalar> rhoT;
         if (th.rhoField()) {
             rhoT = th.rhoField()->internalToHost();
@@ -6074,8 +6074,8 @@ int ChtMultiRegionSolver::run() {
                 // (its relative-velocity number is lost to a shadowed
                 // variable in v1912 and v2412, which also keep the last
                 // region's number; v2606 takes the largest of all).
-                mx = rp->euler->chtCourantNumber(io::esiVersion() >= 2606);
-                co = io::esiVersion() >= 2606 ? std::max(co, mx) : mx;
+                mx = rp->euler->chtCourantNumber(io::esiSince(2506));
+                co = io::esiSince(2506) ? std::max(co, mx) : mx;
                 twoPhase = true;
                 continue;
             }

@@ -91,6 +91,7 @@ struct PatchCoupling {
     // distributed form (each process's source faces walked against the
     // target faces near them). Empty: not gathered.
     std::vector<label> gatheredProcFaces;
+    std::string amiMethod;  // the AMIMethod entry, empty without one
     // The number of original faces, and srcSize/tgtSize as v2412 writes
     // them (the owner side's source and target sizes, 0 on the neighbour).
     label amiOriginalSize{0};

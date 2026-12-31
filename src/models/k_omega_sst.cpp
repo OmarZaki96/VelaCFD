@@ -396,7 +396,7 @@ void KOmegaSST::correctNut(const fv::volScalarField& S2, const fv::volScalarFiel
     updateNuEff();
 }
 
-scalar KOmegaSST::epsilonCoeff() const { return io::v2412Dialect() ? scalar(0.09) : betaStar_; }
+scalar KOmegaSST::epsilonCoeff() const { return io::esiSince(2112) ? scalar(0.09) : betaStar_; }
 
 void KOmegaSST::deriveEpsilon(scalar* k, scalar* epsilon) {
     const scalar bs = epsilonCoeff();

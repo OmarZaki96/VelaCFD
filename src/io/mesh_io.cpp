@@ -150,6 +150,7 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
     d.readIfPresent("referPatch", c.referPatch);
     if (label np = -1; d.readIfPresent("neighbProcNo", np)) c.neighbProcNo = static_cast<int>(np);
     d.readIfPresent("matchTolerance", c.matchTolerance);
+    d.readIfPresent("AMIMethod", c.amiMethod);
     label v = 0;
     if (d.readIfPresent("nTransforms", v)) c.nTransforms = static_cast<int>(v);
     if (d.readIfPresent("nSectors", v)) c.nSectors = static_cast<int>(v);

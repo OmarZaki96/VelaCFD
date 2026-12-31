@@ -33,6 +33,12 @@ CASES = {
     "symmetryPatches13": (1e-10, None),
     "marshakStart2412": (1e-9, None),
     "fixedGradient2412": (1e-9, None),
+    "particleForces2412": (1e-9, None),
+    "melting2212": (1e-8, "v2112"),
+    "melting2006": (1e-8, "v1912"),
+    "evaporation2412": (1e-10, None),
+    "coalDust2212": (1e-9, "v2006"),
+    "packing2212": (1e-9, "v2006"),
 }
 
 
