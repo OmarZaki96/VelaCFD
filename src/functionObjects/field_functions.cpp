@@ -571,6 +571,10 @@ std::vector<label> findCells(const Host& host, const std::vector<Vec3>& points) 
     // faces).
     const MeshGeometry geo = computeGeometry(mesh);
     const label nCells = mesh.nCells, nFaces = mesh.nFaces(), nInt = mesh.nInternalFaces();
+    // OpenFOAM 13/14 test each tet of the cell with a distance tolerance of
+    // small (1e-15) on the unit normal, so a point 3e-13 m past a face is
+    // already in the next cell; older releases are matched with 1e-12.
+    const scalar relTol = io::foundationDialect() ? scalar(1e-15) : scalar(1e-12);
     std::vector<char> outside(static_cast<std::size_t>(nCells));
     std::vector<label> cells(points.size(), -1);
     for (std::size_t k = 0; k < points.size(); ++k) {
@@ -578,7 +582,7 @@ std::vector<label> findCells(const Host& host, const std::vector<Vec3>& points) 
         std::fill(outside.begin(), outside.end(), 0);
         for (label f = 0; f < nFaces; ++f) {
             const Vec3 Sf = geo.faceAreas[static_cast<std::size_t>(f)];
-            const scalar tol = scalar(1e-12) * mag(Sf);
+            const scalar tol = relTol * mag(Sf);
             const scalar d = dot(x - geo.faceCentres[static_cast<std::size_t>(f)], Sf);
             if (d > tol) outside[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] = 1;
             if (f < nInt && -d > tol) {
