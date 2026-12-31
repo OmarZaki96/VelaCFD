@@ -97,6 +97,10 @@
 # off): the reacting solver's set-up and the parcel solver both make the
 # radiation model, and the parcel solver's must replace the first's qr in
 # the field registry (Vela crashed at the first time step before).
+# Case critical: n-heptane spray parcels at the fuel's critical temperature
+# (see criticalCase): OpenFOAM 13/14's small and rootVSmall (the machine
+# epsilon and sqrt of the smallest double) in the parcel integrators and
+# the liquid heat capacity.
 # Must-fail control: the drops case with the droplets' T0 350 -> 350.1.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
@@ -220,6 +224,8 @@ setUp() {  # dir T0 [kind: drops|patch]
     if [ "$kind" = rad ]; then kind=drops; rad=1; fi
     local lookup=0
     if [ "$kind" = lookup ]; then kind=patch; lookup=1; fi
+    local crit=0
+    if [ "$kind" = critical ]; then kind=spray; crit=1; fi
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     if [ "$kind" = patch ] || [ "$kind" = mass ]; then
     { header dictionary blockMeshDict
@@ -408,6 +414,7 @@ EOF
     [ "$lookup" = 1 ] && lookupCase "$c"
     [ "$condense" = 1 ] && condenseCase "$c"
     [ "$local" = 1 ] && localCase "$c"
+    [ "$crit" = 1 ] && criticalCase "$c"
     return 0
 }
 
@@ -430,6 +437,46 @@ condenseCase() {  # dir: humid gas over cool drops with `condensation yes`
     sed -i 's/^internalField uniform 0.01;/internalField uniform 0.2;/' "$c/0/H2O"
     sed -i 's/^internalField uniform 0.99;/internalField uniform 0.8;/' "$c/0/air"
     sed -i 's/^internalField uniform 473;/internalField uniform 330;/' "$c/0/T"
+}
+
+criticalCase() {  # dir (after setUp spray): C7H16 parcels at its critical temperature
+    # Case critical: the spray case with n-heptane parcels injected one ulp
+    # below its critical temperature (540.2 K) into 800 K gas at 50 bar, no
+    # phase change and the analytical temperature integration. There the
+    # liquid's heat capacity is a^2/(t + rootVSmall) with t = 2.2e-16 (and t
+    # = 0 once a parcel reaches TMax = Tc), so Beta dt of some parcels falls
+    # between OpenFOAM 13's small (the machine epsilon) and v1912-v2606's
+    # 1e-15: the exponential branch there (with 1e-15: dt) changes the gas
+    # temperature by 1e-6.
+    # The carrier gets a C7H16 specie (no initial mass; the JANAF data of
+    # n-heptane) since the liquid's specie must be a carrier specie.
+    python3 - "$1/constant/physicalProperties" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+s = s.replace("species (air H2O);", "species (air H2O C7H16);")
+s = s.replace("liquids { H2O; }", """C7H16
+{
+    specie { molWeight 100.20557; }
+    thermodynamics
+    {
+        Tlow 200; Thigh 6000; Tcommon 1000;
+        highCpCoeffs (20.4565203 0.0348575357 -1.09226846e-05 1.67201776e-09 -9.8102485e-14 -32555.6365 -80.4405017);
+        lowCpCoeffs (11.1532994 -0.00949419773 0.000195572075 -2.49753662e-07 9.84877715e-11 -26768.8904 -15.9096837);
+    }
+    transport { As 1.67212e-06; Ts 170.672; }
+}
+liquids { C7H16; }""")
+open(p, "w").write(s)
+PY
+    field "$1/0/C7H16" volScalarField '[0 0 0 0 0 0 0]' 0 'type zeroGradient;'
+    sed -i 's/phases (liquid { H2O 1; })/phases (liquid { C7H16 1; })/; s/phaseChangeModel liquidEvaporation;/phaseChangeModel none;/;
+        /liquidEvaporationCoeffs/d; s/T0 350;/T0 540.19999999999993;/; s/integrationSchemes { U Euler; T Euler; }/integrationSchemes { U Euler; T analytical; }/' \
+        "$1/constant/cloudProperties"
+    # 50 bar (as in aachenBomb): below the vapour pressure, so the parcels'
+    # TMax is the critical temperature, which they reach and keep.
+    sed -i 's/^internalField uniform 473;/internalField uniform 800;/' "$1/0/T"
+    sed -i 's/100000/5e+06/g' "$1/0/p"
 }
 
 lookupCase() {  # dir (after setUp patch): lookup-table injection and the patch/face cloud functions
@@ -607,7 +654,7 @@ decompDict() {  # dir processors n
     } > "$1/system/decomposeParDict"
 }
 # VELA_FCLOUD_CASES picks cases (MAKE_REFERENCE then rewrites only those).
-CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi steady steadyState two lookup condense local rad}
+CASES=${VELA_FCLOUD_CASES:-drops patch mass spray semi steady steadyState two lookup condense local rad critical}
 CLOUD_FIELDS="U,d,T,Cp,nParticle,age"
 cloudFields() {  # reference-cloud vela-cloud: CLOUD_FIELDS at CLOUD_TOL, Cp at CP_TOL
     python3 "$CLOUD" "$1" "$2" "$CLOUD_TOL" "${CLOUD_FIELDS/,Cp/}" && python3 "$CLOUD" "$1" "$2" "$CP_TOL" Cp

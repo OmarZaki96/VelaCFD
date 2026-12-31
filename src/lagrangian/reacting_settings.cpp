@@ -4,9 +4,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 
@@ -444,6 +446,7 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
 
     // Phase change (and the gas constant of the parcel models).
     s.phaseChange.RR = thermo::universalGasConstant();
+    if (io::foundationLibraries()) s.phaseChange.small = std::numeric_limits<double>::epsilon();
     const std::string pcm = sm.getOrDefault<std::string>("phaseChangeModel", "none");
     if (pcm == "liquidEvaporation" || pcm == "liquidEvaporationBoil") {
         PhaseChangeSettings& p = s.phaseChange;

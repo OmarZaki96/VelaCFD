@@ -579,7 +579,8 @@ VELA_HD inline scalar parcelRe(scalar rho, const Vec3& Up, const Vec3& Uc, scala
 VELA_HD inline VelocityUpdate calcVelocity(const Vec3& Up, const Vec3& Uc, scalar mass, scalar d, scalar rhoP,
                                            scalar rhoc, scalar muc, scalar Re, scalar dt, int dragModel, scalar ac,
                                            bool grav, const Vec3& g, int integ, bool iface = false, scalar ifaceC = 0,
-                                           const Vec3& gradAlpha = Vec3{}, scalar tomSigma = 0, int tomCont = 0) {
+                                           const Vec3& gradAlpha = Vec3{}, scalar tomSigma = 0, int tomCont = 0,
+                                           double small = 1e-15) {
     scalar Sp = 0;
     if (dragModel == 1) {
         Sp = Sp + mass * scalar(0.75) * muc * CdReSphere(Re) / (rhoP * (d * d));
@@ -628,7 +629,7 @@ VELA_HD inline VelocityUpdate calcVelocity(const Vec3& Up, const Vec3& Uc, scala
         dtEff = dt / (1 + bcp * dt);
     } else {
         const scalar bdt = bcp * dt;
-        dtEff = (bdt < 0 ? -bdt : bdt) > kTrackSmall ? (1 - std::exp(-bcp * dt)) / bcp : dt;
+        dtEff = (bdt < 0 ? -bdt : bdt) > scalar(small) ? (1 - std::exp(-bcp * dt)) / bcp : dt;
     }
     const Vec3 deltaU = ((acp + ancp) - bcp * Up) * dtEff;
     return VelocityUpdate{deltaU, ancp, Sp};
@@ -652,6 +653,9 @@ struct ReactingKernel {
     // updateMassFractions returns (the sum of the phases' new masses); the
     // ESI versions take mass0 less the losses.
     bool massFromPhases = false;
+    // OpenFOAM's small for the temperature integrator (OpenFOAM 13/14: the
+    // machine epsilon, v1912-v2606: 1e-15).
+    double small = 1e-15;
     const scalar *Tc = nullptr, *Cpc = nullptr, *kappac = nullptr, *pc = nullptr;
     CarrierCell gas;
     const thermo::LiquidMixtureView* liq = nullptr;
@@ -970,7 +974,7 @@ VELA_HD inline ReactingStepResult reactingStep(const ReactingKernel& K, label ce
     Res = parcelRe(scalar(sv.rhos), U0, Uc, d, scalar(sv.mus));
     const double htc = K.heatTransfer ? htcRanzMarshall(double(d), Res, sv.Pr, sv.kappas, NCpW, K.bird, K.rm) : 0.0;
     const HeatTransferResult ht = heatTransfer(T0, double(Cp), double(d), double(rhoP), Tc, dt, htc, Sh, K.TMin, K.TMax,
-                                               K.integT, K.heatTransfer);
+                                               K.integT, K.heatTransfer, false, 0, 0, 0, K.small);
     T = scalar(ht.T);
     if (multi) {
         // CpEff(pc, new T): the liquid phase only (gas and solid components
@@ -984,7 +988,7 @@ VELA_HD inline ReactingStepResult reactingStep(const ReactingKernel& K, label ce
         Cp = scalar(cp);
     }
     const VelocityUpdate vu = calcVelocity(Up, Uc, scalar(mass1), d, rhoP, scalar(rhoc), scalar(sv.mus), scalar(Res),
-                                           dt, dragModel, ac, grav, g, integ);
+                                           dt, dragModel, ac, grav, g, integ, false, 0, Vec3{}, 0, 0, K.small);
     Up = Up + vu.deltaU;
     // calcVelocity: constrainDirection of the new velocity (2-D meshes).
     if (geomD[3] < 3) {
@@ -1361,7 +1365,7 @@ VELA_HD inline ReactingStepResult multiphaseStep(const ReactingKernel& K, label 
     const double htc = K.heatTransfer ? htcRanzMarshall(double(d), Res, sv.Pr, sv.kappas, NCpW, K.bird, K.rm) : 0.0;
     const double Gc = K.radiation ? double(K.G[cell]) : 0.0;
     const HeatTransferResult ht = heatTransfer(T0, double(Cp), double(d), double(rhoP), Tc, dt, htc, Sh, K.TMin, K.TMax,
-                                               K.integT, K.heatTransfer, K.radiation, K.epsilon0, Gc, K.sigma);
+                                               K.integT, K.heatTransfer, K.radiation, K.epsilon0, Gc, K.sigma, K.small);
     T = scalar(ht.T);
     {
         // CpEff(pc, T): the phases' heat capacities.
@@ -1373,7 +1377,7 @@ VELA_HD inline ReactingStepResult multiphaseStep(const ReactingKernel& K, label 
         Cp = scalar((double(Y[K.idG]) * cg + double(Y[K.idL]) * cl) + double(Y[K.idS]) * csd);
     }
     const VelocityUpdate vu = calcVelocity(Up, Uc, scalar(mass1), d, rhoP, scalar(rhoc), scalar(sv.mus), scalar(Res),
-                                           dt, dragModel, ac, grav, g, integ);
+                                           dt, dragModel, ac, grav, g, integ, false, 0, Vec3{}, 0, 0, K.small);
     Up = Up + vu.deltaU;
     if (geomD[3] < 3) {
         if (geomD[0] == -1) Up.x = 0;
@@ -1532,7 +1536,7 @@ VELA_HD inline ReactingStepResult heterogeneousStep(const ReactingKernel& K, lab
     const double htc = K.heatTransfer ? htcRanzMarshall(double(d), Res, sv.Pr, sv.kappas, 0.0, K.bird, K.rm) : 0.0;
     const double Gc = K.radiation ? double(K.G[cell]) : 0.0;
     const HeatTransferResult ht = heatTransfer(T0, double(Cp), double(d), double(rhoP), Tc, dt, htc, Sh, K.TMin, K.TMax,
-                                               K.integT, K.heatTransfer, K.radiation, K.epsilon0, Gc, K.sigma);
+                                               K.integT, K.heatTransfer, K.radiation, K.epsilon0, Gc, K.sigma, K.small);
     T = scalar(ht.T);
     {
         double csd = 0;
@@ -1540,7 +1544,7 @@ VELA_HD inline ReactingStepResult heterogeneousStep(const ReactingKernel& K, lab
         Cp = scalar(csd);
     }
     const VelocityUpdate vu = calcVelocity(Up, Uc, scalar(mass1), d, rhoP, scalar(rhoc), scalar(sv.mus), scalar(Res),
-                                           dt, dragModel, ac, grav, g, integ);
+                                           dt, dragModel, ac, grav, g, integ, false, 0, Vec3{}, 0, 0, K.small);
     Up = Up + vu.deltaU;
     if (geomD[3] < 3) {
         if (geomD[0] == -1) Up.x = 0;
@@ -1604,8 +1608,9 @@ VELA_HD inline ReactingStepResult thermoStep(const ReactingKernel& K, label cell
     const double Re = parcelRe(scalar(sv.rhos), Up, Uc, d, scalar(sv.mus));
     const double htc = K.heatTransfer ? htcRanzMarshall(double(d), Re, sv.Pr, sv.kappas, 0.0, K.bird, K.rm) : 0.0;
     const double Gc = K.radiation ? double(K.G[cell]) : 0.0;
-    const HeatTransferResult ht = heatTransfer(T0, double(Cp), double(d), double(rhoP), Tc, dt, htc, 0.0, K.TMin,
-                                               K.TMax, K.integT, K.heatTransfer, K.radiation, K.epsilon0, Gc, K.sigma);
+    const HeatTransferResult ht =
+        heatTransfer(T0, double(Cp), double(d), double(rhoP), Tc, dt, htc, 0.0, K.TMin, K.TMax, K.integT,
+                     K.heatTransfer, K.radiation, K.epsilon0, Gc, K.sigma, K.small);
     T = scalar(ht.T);
     if (K.thermoCp13 >= 0) Cp = scalar(K.thermoCp13);
     if (K.thermoLiqN > 0) {
@@ -1616,7 +1621,7 @@ VELA_HD inline ReactingStepResult thermoStep(const ReactingKernel& K, label cell
         Cp = scalar(K.liq->Cp(pc, T0, X));
     }
     const VelocityUpdate vu = calcVelocity(Up, Uc, scalar(mass0), d, rhoP, rhoc, scalar(sv.mus), scalar(Re), dt,
-                                           dragModel, ac, grav, g, integ);
+                                           dragModel, ac, grav, g, integ, false, 0, Vec3{}, 0, 0, K.small);
     Up = Up + vu.deltaU;
     if (geomD[3] < 3) {
         if (geomD[0] == -1) Up.x = 0;
@@ -3641,6 +3646,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         for (std::size_t k = 0; k < r.thermoLiquidY13.size(); ++k) RK.thermoLiqY[k] = r.thermoLiquidY13[k];
         RK.cpEffAtT0 = foundation_ && r.kind == CloudKind::reactingMultiphase;
         RK.massFromPhases = foundation_;
+        RK.small = foundation_ || io::foundationLibraries() ? std::numeric_limits<double>::epsilon() : kThermoSmall;
         const bool multiLayout = r.kind == CloudKind::reactingMultiphase || r.kind == CloudKind::heterogeneous;
         if (multiLayout) {
             RK.offG = r.phaseOffset(r.idGas);
@@ -3874,6 +3880,9 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const int iR = interpRho_, iU = interpU_, iM = interpMu_, integ = integration_;
     const int dragModel = dragModel_;
     const scalar tomSigma = tomiyamaSigma_;
+    // OpenFOAM's small in the analytical integrator (OpenFOAM 13/14: the
+    // machine epsilon).
+    const double velSmall = foundation_ || io::foundationLibraries() ? std::numeric_limits<double>::epsilon() : 1e-15;
     const int tomCont = tomiyamaContamination_;
     const bool grav = gravity_;
     const bool iface = interface_;
@@ -4555,9 +4564,10 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                 gA = iGA == 0 ? gac[s.cell]
                                               : ((gac[s.cell] * y.a + gap[tri[0]] * y.b) + gap[tri[1]] * y.c) +
                                                     gap[tri[2]] * y.d;
-                            const VelocityUpdate vu = calcVelocity(
-                                Up, Uc, mass, d, rhoP, rhoc, muc, parcelRe(rhoc, Up, Uc, d, muc), dt, dragModel,
-                                alc ? alc[s.cell] : scalar(1), grav, g, integ, iface, ifaceC, gA, tomSigma, tomCont);
+                            const VelocityUpdate vu =
+                                calcVelocity(Up, Uc, mass, d, rhoP, rhoc, muc, parcelRe(rhoc, Up, Uc, d, muc), dt,
+                                             dragModel, alc ? alc[s.cell] : scalar(1), grav, g, integ, iface, ifaceC,
+                                             gA, tomSigma, tomCont, velSmall);
                             const Vec3 deltaU = vu.deltaU;
                             const Vec3 ancp = vu.ancp;
                             const scalar Sp = vu.Sp;

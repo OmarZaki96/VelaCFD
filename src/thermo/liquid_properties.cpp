@@ -3,9 +3,11 @@
 #include "vela/thermo/liquid_properties.hpp"
 
 #include <cmath>
+#include <limits>
 #include <map>
 #include <stdexcept>
 
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 
 namespace vela::thermo {
@@ -181,6 +183,13 @@ LiquidMixture readLiquidMixture(const io::Dictionary& liquidsDict) {
             m.liquids.push_back(makeLiquid(k, &d));
         }
     }
+    // OpenFOAM 13/14: rootVSmall = sqrt(DBL_MIN) (v1912-v2606: 1e-150). It
+    // sets the heat capacity at and above the critical temperature.
+    if (io::foundationLibraries())
+        for (LiquidProperties& l : m.liquids)
+            for (NsrdsFunc* f :
+                 {&l.rho, &l.pv, &l.hl, &l.Cp, &l.h, &l.Cpg, &l.B, &l.mu, &l.mug, &l.kappa, &l.kappag, &l.sigma})
+                if (f->form == 14) f->c[5] = std::sqrt(std::numeric_limits<double>::min());
     return m;
 }
 
