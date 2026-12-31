@@ -943,7 +943,7 @@ io::FieldData toOldTimeFieldData(const fv::VolField<T>& field, const io::FieldDa
 
 template <class T>
 io::FieldData toOldTimeFieldData(const fv::VolField<T>& field, const io::FieldData& written,
-                                 const Array<T>& oldInternal, const Array<T>& oldBoundary) {
+                                 const Array<T>& oldInternal, const Array<T>& oldBoundary, bool ghostsHeld) {
     const fv::FvContext& ctx = field.context();
     io::FieldData out = written;
     out.name = field.name() + "_0";
@@ -959,7 +959,7 @@ io::FieldData toOldTimeFieldData(const fv::VolField<T>& field, const io::FieldDa
     if (processor) {
         // Processor faces carry the neighbour's old value (writtenBoundary).
         // Held ones are those of the old level itself.
-        const bool held = field.oldGhostsHeld() && oldInternal.size() >= ctx.nCellsWithGhosts();
+        const bool held = (ghostsHeld || field.oldGhostsHeld()) && oldInternal.size() >= ctx.nCellsWithGhosts();
         if (held) {
             x = oldInternal.toHost();
         } else {
@@ -1069,7 +1069,9 @@ template void seedOldTime<Vec3>(fv::VolField<Vec3>&, const io::FieldData&);
 template io::FieldData toOldTimeFieldData<scalar>(const fv::VolField<scalar>&, const io::FieldData&);
 template io::FieldData toOldTimeFieldData<Vec3>(const fv::VolField<Vec3>&, const io::FieldData&);
 template io::FieldData toOldTimeFieldData<scalar>(const fv::VolField<scalar>&, const io::FieldData&,
-                                                  const Array<scalar>&, const Array<scalar>&);
+                                                  const Array<scalar>&, const Array<scalar>&, bool);
+template io::FieldData toOldTimeFieldData<Vec3>(const fv::VolField<Vec3>&, const io::FieldData&, const Array<Vec3>&,
+                                                const Array<Vec3>&, bool);
 template fv::VolField<Vec3> makeVolField<Vec3>(const fv::FvContext&, const io::FieldData&);
 template io::FieldData toFieldData<scalar>(const fv::VolField<scalar>&, const io::FieldData&);
 template io::FieldData toFieldData<Vec3>(const fv::VolField<Vec3>&, const io::FieldData&);

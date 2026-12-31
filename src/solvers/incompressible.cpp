@@ -1699,7 +1699,7 @@ void IncompressibleSolver::appendCrankNicolsonData(std::vector<io::FieldData>& d
         const label nInt = ctx_->nInternalFaces();
         for (std::size_t i = 0; i < ctx_->patches().size(); ++i) {
             const Patch& pt = ctx_->patches()[i];
-            if (pt.type != "processor") continue;
+            if (pt.type != "processor" && pt.type != "processorCyclic") continue;
             for (label k = 0; k < pt.size; ++k)
                 boundary[static_cast<std::size_t>(pt.start - nInt + k)] =
                     x[static_cast<std::size_t>(ctx_->nCells() + ghostStart[i] + k)];
@@ -1732,7 +1732,7 @@ void IncompressibleSolver::appendCrankNicolsonData(std::vector<io::FieldData>& d
             const label nInt = ctx_->nInternalFaces();
             for (std::size_t i = 0; i < ctx_->patches().size(); ++i) {
                 const Patch& pt = ctx_->patches()[i];
-                if (pt.type != "processor") continue;
+                if (pt.type != "processor" && pt.type != "processorCyclic") continue;
                 for (label k = 0; k < pt.size; ++k)
                     cb[static_cast<std::size_t>(pt.start - nInt + k)] =
                         g[static_cast<std::size_t>(ctx_->nCells() + ghostStart[i] + k)];
@@ -1785,13 +1785,15 @@ void IncompressibleSolver::readCrankNicolsonRestart() {
         // ESI, rebuilt after a refinement step: the processor faces keep the
         // mapped values (OpenFOAM never evaluates the DDt0 field's processor
         // patches: a merged cell across shows its children's values).
-        if (resuming_ && ctx_->nGhosts() > 0 && !io::foundationDialect()) {
+        // Read on a restart they are the written ones, except in v2412, which
+        // evaluates processor patches as it reads a field.
+        if (ctx_->nGhosts() > 0 && (!io::v2412Dialect() || resuming_)) {
             std::vector<Vec3> g = cnCorrU_.toHost();
             const auto& ghostStart = ctx_->mesh().couplings().patchGhostStart;
             const label nInt = ctx_->nInternalFaces();
             for (std::size_t i = 0; i < ctx_->patches().size(); ++i) {
                 const Patch& pt = ctx_->patches()[i];
-                if (pt.type != "processor") continue;
+                if (pt.type != "processor" && pt.type != "processorCyclic") continue;
                 for (label k = 0; k < pt.size; ++k)
                     g[static_cast<std::size_t>(ctx_->nCells() + ghostStart[i] + k)] =
                         b[static_cast<std::size_t>(pt.start - nInt + k)];

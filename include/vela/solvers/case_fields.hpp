@@ -50,7 +50,7 @@ io::FieldData toOldTimeFieldData(const fv::VolField<T>& field, const io::FieldDa
 // ... with the given old level (cells, then boundary faces).
 template <class T>
 io::FieldData toOldTimeFieldData(const fv::VolField<T>& field, const io::FieldData& written,
-                                 const Array<T>& oldInternal, const Array<T>& oldBoundary);
+                                 const Array<T>& oldInternal, const Array<T>& oldBoundary, bool ghostsHeld = false);
 
 // Crank-Nicolson restart state (OpenFOAM's DDt0Field "ddt0(...)" files): a
 // volume field with "calculated" patches from cell and boundary values (one

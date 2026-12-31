@@ -16,6 +16,9 @@
 # on two processors a turbulence field that bound() clips next to the
 # processor boundary. The -flame cases are a small opposed-jet hydrogen flame
 # with meanVelocityForce, limitMag and nonUnityLewisEddyDiffusivity's Sct.
+# meanVelocityForce changes U after its last evaluation, so the values on the
+# processor boundary are the ones from before it, in the old time levels of
+# backward and Crank-Nicolson and in the restart files too.
 #
 # The PaSR and heRhoThermo cases cover the heat release in the radiation
 # (EhrrCoeff), heated floors and `consistent` in the other buoyant solver, and

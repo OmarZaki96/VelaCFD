@@ -1098,10 +1098,9 @@ void scaledDifference(scalar f, const Array<scalar>& a, const Array<scalar>& b, 
 
 template <class T>
 io::FieldData oldLevelData(const fv::FvContext& ctx, const TimeLevels<T>& levels, const std::string& name,
-                           const io::FieldData& written) {
-    fv::VolField<T> f(ctx, name, T{}, "calculated");
-    f.setOldTime(levels.c0, levels.b0);
-    return toOldTimeFieldData(f, written);
+                           const io::FieldData& written, bool ghostsHeld = false) {
+    const fv::VolField<T> f(ctx, name, T{}, "calculated");
+    return toOldTimeFieldData(f, written, levels.c0, levels.b0, ghostsHeld);
 }
 }  // namespace
 
@@ -1303,8 +1302,34 @@ void CompressibleSolver::appendCrankNicolsonMaps(std::vector<io::FieldData>& dat
             put(cellFieldData<scalar>(*ctx_, key, cnDimensions(key, base), z.c.toHost(), z.b.toHost()));
         }
     }
-    for (const auto& [key, z] : cnVector_)
-        put(cellFieldData<Vec3>(*ctx_, key, cnDimensions(key, base), z.c.toHost(), z.b.toHost()));
+    for (const auto& [key, z] : cnVector_) {
+        std::vector<Vec3> b = z.b.toHost();
+        if (key == "ddtCorrDdt0(rho,U)" && dist::active()) {
+            // The flux correction interpolates it across processor faces:
+            // OpenFOAM reads these values back.
+            std::vector<Vec3> g;
+            if (cnUGhostSet_) {
+                g = cnUGhost_.toHost();
+            } else {
+                std::vector<Vec3> x = z.c.toHost();
+                x.resize(static_cast<std::size_t>(ctx_->nCellsWithGhosts()));
+                Array<Vec3> a(x);
+                ctx_->fillGhosts(a.data());
+                x = a.toHost();
+                g.assign(x.begin() + ctx_->nCells(), x.end());
+            }
+            b.resize(static_cast<std::size_t>(ctx_->nBoundaryFaces()));
+            const auto& patches = ctx_->patches();
+            for (std::size_t i = 0; i < patches.size(); ++i) {
+                if (patches[i].type != "processor" && patches[i].type != "processorCyclic") continue;
+                const label g0 = ctx_->mesh().couplings().patchGhostStart[i];
+                for (label f = 0; f < patches[i].size; ++f)
+                    b[static_cast<std::size_t>(patches[i].start - ctx_->nInternalFaces() + f)] =
+                        g[static_cast<std::size_t>(g0 + f)];
+            }
+        }
+        put(cellFieldData<Vec3>(*ctx_, key, cnDimensions(key, base), z.c.toHost(), b));
+    }
     // Moving mesh (fvcDdtUfCorr): ddtCorrDdt0(rhoUf), and rhoUf's old level
     // once it keeps an old-old one (OpenFOAM's rhoUf_0).
     if (meshDynamic() && cnRhoUf_.size() == ctx_->nFaces()) {
@@ -1360,9 +1385,23 @@ void CompressibleSolver::readCrankNicolsonMaps() {
         if (!case_.hasField(key, t)) continue;
         CnDdt0<Vec3>& z = cnVector_[key];
         std::vector<Vec3> c, b;
-        readCellFieldValues<Vec3>(*ctx_, case_.readField(key, t), c, b);
+        const io::FieldData data = case_.readField(key, t);
+        readCellFieldValues<Vec3>(*ctx_, data, c, b);
         z.c.assign(c);
         z.b = Array<Vec3>();
+        if (std::string(key) == "ddtCorrDdt0(rho,U)" && dist::active()) {
+            // Its written processor values (Vela up to 0.12 wrote zero there).
+            const fv::volVectorField f = makeOldTimeField<Vec3>(*ctx_, data);
+            const std::vector<Vec3> x = f.internal().toHost();
+            const std::vector<Vec3> g(x.begin() + ctx_->nCells(), x.end());
+            scalar seen = 0;
+            for (const Vec3& a : g) seen = std::max(seen, magSqr(a));
+            if (parallel::max(seen) > 0) {
+                cnUGhost_.assign(g);
+                cnUGhostSet_ = true;
+                cnUGhostStep_ = run;
+            }
+        }
         z.start = -2;
         z.index = run;
     }
@@ -1386,7 +1425,7 @@ void CompressibleSolver::appendOldTimeData(std::vector<io::FieldData>& data) con
         const std::string name = data[i].name;
         if (has(name + "_0")) continue;
         if (name == U_->name()) {
-            if (U0_.has00 && ddtBackward(name)) data.push_back(oldLevelData(*ctx_, U0_, name, data[i]));
+            if (U0_.has00 && ddtBackward(name)) data.push_back(oldLevelData(*ctx_, U0_, name, data[i], U0Held_));
         } else if (name == p_->name()) {
             if (p0_.has00 && ddtBackward(name)) data.push_back(oldLevelData(*ctx_, p0_, name, data[i]));
         } else if (name == thermo_->T().name()) {
@@ -1553,7 +1592,10 @@ void CompressibleSolver::storeOldTimesRho() {
     psi0_.advance(thermo_->psi().internal(), thermo_->psi().boundary());
     if (buoyant_) pt0_.advance(pt_->internal(), pt_->boundary());
     U0_.advance(U_->internal(), U_->boundary());
+    U00Held_ = U0Held_;
+    // The same on every process: the correction then exchanges ghosts.
     U0Held_ = U_->ghostsFrozen();
+    if (dist::active()) U0Held_ = parallel::max(U0Held_ ? scalar(1) : scalar(0)) > 0;
     if (meshDynamic()) {
         UfOldOld_ = std::move(UfOld_);
         UfOld_ = Uf_.clone();
@@ -3104,14 +3146,72 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
                 if (bw) xb[b] = a0 * a - a00 * (r00b[b] * u00b[b]);
             });
     }
-    if (U0Held_ && !bw) {
-        Array<scalar> r0g = rho0_.c0.clone();
+    // OpenFOAM's processor patches keep the U of before the constraint.
+    const label ng = ctx.nCellsWithGhosts() - nc;
+    if (U0Held_ || (bw && (U00Held_ || cnUGhostSet_))) {
+        Array<scalar> r0g = rho0_.c0.clone(), r00g;
         ctx.fillGhosts(r0g.data());
+        const bool old2 = rho0_.has00 && U0_.has00;
+        if (bw && old2) {
+            r00g = rho0_.c00.clone();
+            ctx.fillGhosts(r00g.data());
+        }
         const scalar* r0 = r0g.data();
+        const scalar* r00 = bw && old2 ? r00g.data() : r0;
         const Vec3* u0 = U0_.c0.data();
+        const Vec3* u00 = bw && old2 ? U0_.c00.data() : u0;
         Vec3* o = rhoU0.internal().data();
-        parallel_for(ctx.nCellsWithGhosts() - nc, VELA_LAMBDA(label g) { o[nc + g] = r0[nc + g] * u0[nc + g]; });
+        parallel_for(ng, VELA_LAMBDA(label g) { o[nc + g] = r0[nc + g] * u0[nc + g]; });
         rhoU0.holdProcessorGhostsAsComputed();
+        if (bw) {
+            Vec3* xc = rhoUc.internal().data();
+            const Vec3* dg = nullptr;
+            if (cn) {
+                if (!cnUGhostSet_) {
+                    cnUGhostSet_ = true;
+                    // Until now the ghosts were the neighbours' values.
+                    Array<Vec3> all(ctx.nCellsWithGhosts());
+                    Vec3* a = all.data();
+                    parallel_for(nc, VELA_LAMBDA(label c) { a[c] = cnU[c]; });
+                    ctx.fillGhosts(all.data());
+                    cnUGhost_ = Array<Vec3>(ng);
+                    Vec3* d = cnUGhost_.data();
+                    parallel_for(ng, VELA_LAMBDA(label g) { d[g] = a[nc + g]; });
+                    cnUGhostStep_ = time_->timeIndex();
+                    if (st.evaluate) {
+                        // This step's advance took the neighbours' U0.
+                        Array<Vec3> f = U0_.c0.clone(), f2 = U0_.c00.clone();
+                        ctx.fillGhosts(f.data());
+                        ctx.fillGhosts(f2.data());
+                        const Vec3* n0 = f.data();
+                        const Vec3* n00 = f2.data();
+                        const scalar a1 = st.rDtCoef0;
+                        parallel_for(
+                            ng, VELA_LAMBDA(label g) {
+                                const label c = nc + g;
+                                d[g] += a1 * (r0[c] * (u0[c] - n0[c]) - r00[c] * (u00[c] - n00[c]));
+                            });
+                    }
+                } else if (st.evaluate && cnUGhostStep_ != time_->timeIndex()) {
+                    Vec3* d = cnUGhost_.data();
+                    const scalar a1 = st.rDtCoef0, oc = st.oc;
+                    parallel_for(
+                        ng, VELA_LAMBDA(label g) {
+                            const label c = nc + g;
+                            d[g] = a1 * (r0[c] * u0[c] - r00[c] * u00[c]) - oc * d[g];
+                        });
+                    cnUGhostStep_ = time_->timeIndex();
+                }
+                dg = cnUGhost_.data();
+            }
+            parallel_for(
+                ng, VELA_LAMBDA(label g) {
+                    const label c = nc + g;
+                    const Vec3 a = a0 * (r0[c] * u0[c]);
+                    xc[c] = dg ? a + ocf * dg[g] : a - a00 * (r00[c] * u00[c]);
+                });
+            rhoUc.holdProcessorGhostsAsComputed();
+        }
     }
     const fv::surfaceVectorField rhoU0f = fv::fvc::interpolate(rhoU0);
     std::unique_ptr<fv::surfaceVectorField> Xf;

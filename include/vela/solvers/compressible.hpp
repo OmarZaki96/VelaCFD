@@ -623,6 +623,12 @@ protected:
     // The old velocity's processor values are not the neighbours' cells
     // (OpenFOAM 13/14: a constraint changed the cells without an update).
     bool U0Held_ = false;
+    // The same for the old-old level (backward, Crank-Nicolson).
+    bool U00Held_ = false;
+    // Crank-Nicolson's ddtCorrDdt0(rho,U) on the ghost cells, once U was held.
+    Array<Vec3> cnUGhost_;
+    long long cnUGhostStep_ = -1;
+    bool cnUGhostSet_ = false;
     Array<scalar> phi0_, phi00_;
     bool hasPhi0_ = false, hasPhi00_ = false;
     // Crank-Nicolson flux correction on a moving mesh: OpenFOAM's
