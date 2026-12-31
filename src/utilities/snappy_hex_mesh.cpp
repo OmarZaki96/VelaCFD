@@ -6148,13 +6148,17 @@ int runSnappyParallelSerial(const std::vector<std::string>& argv) {
         // ones) and its part of surfaceIndex.
         {
             const io::WriteOptions wo = io::readControlDict(root.string()).writeOptions();
-            const bool hasSurfaceIndex = fs::exists(meshSrc / "surfaceIndex");
+            // (compressed meshes: the files end in .gz)
+            auto existsGz = [](const fs::path& f) { return fs::exists(f) || fs::exists(f.string() + ".gz"); };
+            const bool hasSurfaceIndex = existsGz(meshSrc / "surfaceIndex");
             const std::vector<label> surfaceIndex =
                 hasSurfaceIndex ? io::readSetLabels((meshSrc / "surfaceIndex").string()) : std::vector<label>{};
             for (label p = 0; p < nProcs; ++p) {
                 const fs::path pm = sp / ("processor" + std::to_string(p)) / "constant" / "polyMesh";
                 for (const char* z : {"cellZones", "faceZones", "pointZones"})
-                    if (fs::exists(meshSrc / z) && !fs::exists(pm / z)) fs::copy_file(meshSrc / z, pm / z);
+                    for (const std::string ext : {"", ".gz"})
+                        if (fs::exists(meshSrc / (z + ext)) && !existsGz(pm / z))
+                            fs::copy_file(meshSrc / (z + ext), pm / (z + ext));
                 utilities::carryLevel0Edge(meshSrc.string(), pm.string());
                 if (hasSurfaceIndex) {
                     const std::vector<label> addr = io::readSetLabels((pm / "faceProcAddressing").string());
@@ -16451,8 +16455,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 tetBaseMesh->owner == mesh.owner && tetBaseMesh->neighbour == mesh.neighbour)
                 writeLabelList(outDir / "tetBasePtIs", "labelList", location0, "tetBasePtIs",
                                functionObjects::tetBasePointsOF13(mesh, *fvGeometryP(mesh)), wo);
+            // (a compressed mesh writes its zones as <name>.gz)
             for (const char* z : {"cellZones", "faceZones", "pointZones"})
-                if (!of13 && !fs::exists(outDir / z)) {
+                if (!of13 && !fs::exists(outDir / z) && !fs::exists(outDir / (std::string(z) + ".gz"))) {
                     const std::string key = std::string(z) == "cellZones"   ? "cellLabels"
                                             : std::string(z) == "faceZones" ? "faceLabels"
                                                                             : "pointLabels";
