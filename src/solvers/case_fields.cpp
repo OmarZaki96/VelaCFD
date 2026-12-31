@@ -610,9 +610,11 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
         }
         // filmPyrolysisRadiativeCoupledMixed writes its mixed coefficients
         // (mixedFvPatchField::write); a restart's first energy step reads
-        // its snGrad from them.
+        // its snGrad from them. The fvDOM ray conditions too: without
+        // refValue OpenFOAM restarts their wall intensities at zero.
         if constexpr (std::is_same_v<T, scalar>) {
-            if (pd.type == "filmPyrolysisRadiativeCoupledMixed") {
+            if (pd.type == "filmPyrolysisRadiativeCoupledMixed" || pd.type == "greyDiffusiveRadiation" ||
+                pd.type == "wideBandDiffusiveRadiation") {
                 if (const auto* m = dynamic_cast<const fv::MixedPatchField<scalar>*>(&pf)) {
                     io::Dictionary out;
                     if (const io::Entry* e = pd.dict.findEntry("type", false, false, false); e && e->isStream())
