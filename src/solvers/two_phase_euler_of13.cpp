@@ -3112,8 +3112,9 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
                 });
             assignBoundary(*pStatic_, tb);
             // The static pressure reference: p += pRefValue - p[pRefCell].
-            if (of13PRefCell_ >= 0) {
-                const scalar sh = of13PRefValue_ - pStatic_->internal().toHost()[static_cast<std::size_t>(of13PRefCell_)];
+            if (of13HasPRef_) {
+                // Every processor takes the reference processor's value.
+                const scalar sh = of13PRefValue_ - cellValue(*pStatic_, of13PRefCell_);
                 const SW q = {pStatic_->internal().data(), tb.data()};
                 cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { q(k, b) = q(k, b) + sh; });
                 assignBoundary(*pStatic_, tb);
@@ -3655,6 +3656,7 @@ void TwoPhaseEulerSolver::of13ReadControls() {
     // icoPolynomial, Boussinesq) and p_rgh needs a reference level.
     of13PRefCell_ = -1;
     of13PRefValue_ = 0;
+    of13HasPRef_ = false;
     {
         bool incompressible = true;
         for (const Phase& ph : phases_) {
@@ -3683,8 +3685,26 @@ void TwoPhaseEulerSolver::of13ReadControls() {
                                          ": p_rgh needs a reference level; set pRefCell or pRefPoint, and pRefValue");
             }
             of13PRefValue_ = static_cast<scalar>(d->get<double>("pRefValue"));
-            if (of13PRefCell_ < 0 || of13PRefCell_ >= ctx_->nCells())
-                throw std::runtime_error("fvSolution/" + algorithm_ + ": pRefCell out of range");
+            of13HasPRef_ = true;
+            if (d->found("pRefCell")) {
+                // Decomposed runs: the index is processor 0's cell, as in
+                // OpenFOAM (setRefCell); the other processors hold none.
+                if (parallel::master() && (of13PRefCell_ < 0 || of13PRefCell_ >= ctx_->nCells()))
+                    throw std::runtime_error("fvSolution/" + algorithm_ + ": pRefCell out of range");
+                if (!parallel::master()) of13PRefCell_ = -1;
+            } else if (parallel::active()) {
+                // pRefPoint: the processor with the nearest centre keeps its
+                // cell (the lowest rank on a tie).
+                const auto& C = mesh_->hostGeometry().cellCentres;
+                const Vec3 pt = d->get<Vec3>("pRefPoint");
+                scalar best = std::numeric_limits<scalar>::max();
+                for (const Vec3& c : C) best = std::min(best, magSqr(c - pt));
+                const scalar globalBest = parallel::min(best);
+                const long long mine = best == globalBest ? parallel::myRank() : parallel::nRanks();
+                long long owner = parallel::nRanks();
+                for (long long r : parallel::allGather(mine)) owner = std::min(owner, r);
+                if (owner != parallel::myRank()) of13PRefCell_ = -1;
+            }
         }
     }
     // OpenFOAM's calculated patches of the static pressure and the mixture

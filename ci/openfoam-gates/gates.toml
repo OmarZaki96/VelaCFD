@@ -1506,10 +1506,10 @@ estimate = 1
 
 [[gate]]
 name = "of13EulerDecomposed"
-title = "OpenFOAM 13 multiphaseEuler decomposed on 2 processors (Grossetete: samePatch mappedValue as decomposePar writes it, a mapped inlet sampling another processor, wallDamped lift keeping the undamped value on processor faces) against OpenFOAM 13's own decomposed run"
+title = "OpenFOAM 13 multiphaseEuler decomposed on 2 processors (Grossetete: samePatch mappedValue as decomposePar writes it, a mapped inlet sampling another processor, wallDamped lift keeping the undamped value on processor faces; mixerVessel2DMRF: one pressure reference cell for the whole domain) against OpenFOAM 13's own decomposed run"
 shard = "compressible-1"
 script = "tests/multiphase/of13_euler_decomposed_validation.sh"
-estimate = 1
+estimate = 2
 
 [[gate]]
 name = "of13EulerRestart"

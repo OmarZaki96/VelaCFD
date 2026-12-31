@@ -1569,6 +1569,8 @@ private:
     // OpenFOAM 13 pressureReference: when every phase is incompressible and
     // p_rgh has no fixed level (-1 otherwise).
     label of13PRefCell_ = -1;
+    // A reference level is set (held by one processor's cell when decomposed).
+    bool of13HasPRef_ = false;
     scalar of13PRefValue_ = 0;
     scalar of13MulesCorrRelax_ = scalar(0.5), of13VDotResidualAlpha_ = scalar(1e-4);
     fv::mules::Controls of13Mules_;
