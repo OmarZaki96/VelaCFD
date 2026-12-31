@@ -76,6 +76,12 @@ def cases():
         # mechanism reduction: records take up new species
         "reduced": dict(states=burning(120, 7, 4), steps=2, dt=1e-6, size=1000, reduction=1e-2,
                         table=dict(tolerance=5e-3, maxNumNewDim=3)),
+        # the other reduction methods, each with its own set of species per cell
+        **{f"reduced{m}": dict(states=burning(80, 11 + i, 4), steps=2, dt=1e-6, size=1000, reduction=tol, method=m,
+                               table=dict(tolerance=5e-3, maxNumNewDim=3))
+           for i, (m, tol) in enumerate((("DRG", 0.1), ("DRGEP", 0.05), ("PFA", 0.2), ("EFA", 0.05), ("automaticSIS", 0.05)))},
+        # a loose integrator, whose step control differs between OpenFOAM 13 and 14
+        "looseode": dict(states=burning(80, 5, 4), steps=2, dt=1e-6, size=1000, relTol=1e-2, table=dict(tolerance=1e-3)),
         # local time steps: records tilted towards deltaT
         "localstep": dict(states=tilted(150, 9), steps=1, dt=1, size=1, reduction=1e-4, lts=True,
                           table=dict(tolerance=3e-3, maxNumNewDim=10, maxGrowth=3),
@@ -152,11 +158,15 @@ defaultSpecie N2;
     if control:
         table["maxGrowth"] += 1
     entries = lambda e: " ".join(f"{k} {v};" for k, v in e.items())
-    ode = "{ solver seulex; absTol 1e-12; relTol 1e-5; }\n"
+    ode = f"{{ solver seulex; absTol 1e-12; relTol {c.get('relTol', 1e-5)}; }}\n"
     chem = "ode " + ode if of14 else "chemistryType { solver ode; }\nchemistry on;\nodeCoeffs " + ode
     chem += "initialChemicalTimeStep 1e-8;\n"
     if "reduction" in c:
-        chem += f"reduction {{ method DAC; tolerance {c['reduction']}; initialSet (H2 O2); automaticSIS off; }}\n"
+        method = c.get("method", "DAC")
+        start = "initialSet (H2 O2); automaticSIS off;"
+        if method == "automaticSIS":
+            method, start = "DAC", "initialSet (H2 O2); automaticSIS on; fuelSpecies ((CO 1) (H2 0.1));"
+        chem += f"reduction {{ method {method}; tolerance {c['reduction']}; {start} }}\n"
     chem += (f"tabulation\n{{\n    method ISAT; {entries(table)}\n"
              f"    scaleFactor {{ {entries({**SCALE, **c.get('scale', {})})} }}\n}}\n")
     write("constant/chemistryProperties", "dictionary", chem + '#include "reactions"\n')

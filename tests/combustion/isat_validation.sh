@@ -21,6 +21,8 @@
 #     adjustTimeStep), v1912 and v2412 return the last-listed specie of a
 #     retrieved record as stored, without the linear correction, which an
 #     inert N2 in that place hides.
+#   edc: the same with a fixed time step (Euler) and EDC, whose own reaction
+#     time per cell does not count as a changing time step.
 #   v2412: dlr on one processor as a v2412 case, against stored v2412
 #     results. v2412 floors the equilibrium constants of reverse reactions
 #     far lower than v1912, which HO2 and H2O2 show.
@@ -31,6 +33,12 @@
 # VELA_ISAT_STORED=1 runs only the v2412 case and its control, without
 # OpenFOAM (GPU machines): VelaCFD's utilities prepare it, and the tutorials
 # come from Ubuntu's openfoam-examples package when they are not installed.
+# GPU builds use another ordering in the preconditioners, and this case then
+# takes 2 decisions differently from step 6 on (3e-2 of H2O2), as a CPU run
+# with that ordering (VELA_NATURAL_DIC=0) does. OpenFOAM v2412 moves as much
+# itself: 1 decision and 7e-3 of HO2 with the diagonal preconditioner, 201
+# and 4e-1 with solver tolerances of 1e-16. This mode allows 5 decisions and
+# 0.1; its control is 4.5e-1 off.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/combustion/isat_validation.sh <build-dir> [work-dir]
 
@@ -48,6 +56,8 @@ export VELA_SOLVER_SELECTION=${VELA_SOLVER_SELECTION:-exact}
 CASE="$HERE/isat_case.py"
 STORED="$HERE/data/isat/dlr2412.json.gz"
 TOL=${VELA_ISAT_TOL:-1e-6}
+ALLOWED=0
+if [ "${VELA_ISAT_STORED:-0}" = 1 ]; then TOL=0.1; ALLOWED=5; fi
 
 TUT=""
 EXAMPLES=""
@@ -111,11 +121,11 @@ fi
 fail=0
 check() {  # title vela-case reference [first]
     echo "== $1"
-    python3 "$CASE" compare "$WORK/$2" "$3" "$TOL" ${4:+"$4"} || fail=1
+    python3 "$CASE" compare "$WORK/$2" "$3" "$TOL" "${4:-0}" "$ALLOWED" || fail=1
 }
 mustFail() {  # title vela-case reference
     local out
-    if out=$(python3 "$CASE" compare "$WORK/$2" "$3" "$TOL"); then
+    if out=$(python3 "$CASE" compare "$WORK/$2" "$3" "$TOL" 0 "$ALLOWED"); then
         echo "  must-fail control ($1): PASSED the check, so the gate cannot see the change"; fail=1
     elif grep -q "  FAILED$" <<< "$out"; then
         echo "  must-fail control ($1): detected (as required)"
@@ -177,6 +187,22 @@ copy last last_vela
 foam last
 vela last_vela
 check "DLR_A_LTS with OH as the last specie" last_vela "$WORK/last"
+
+# With EDC each cell has its own reaction time, but the time step is fixed:
+# the last specie is then treated like the others.
+copy last edc
+foamDictionary -entry ddtSchemes/default -set Euler "$WORK/edc/system/fvSchemes" > /dev/null
+foamDictionary -entry deltaT -set 1e-6 "$WORK/edc/system/controlDict" > /dev/null
+foamDictionary -entry endTime -set 5e-6 "$WORK/edc/system/controlDict" > /dev/null
+rm -rf "${WORK:?}"/edc/[1-9]*
+foamDictionary -entry combustionModel -set EDC "$WORK/edc/constant/combustionProperties" > /dev/null
+for k in maxDeltaT maxCo alphaTemp alphaY Yref rDeltaTSmoothingCoeff rDeltaTDampingCoeff; do
+    foamDictionary -entry PIMPLE/$k -remove "$WORK/edc/system/fvSolution" > /dev/null 2>&1 || true
+done
+copy edc edc_vela
+foam edc
+vela edc_vela
+check "DLR_A with EDC, a fixed time step and OH as the last specie" edc_vela "$WORK/edc"
 fi
 
 copy dlr2412 v1912
@@ -190,4 +216,8 @@ if [ "$fail" -ne 0 ]; then
     echo "isat validation: FAILED"
     exit 1
 fi
-echo "isat validation: VelaCFD's table takes OpenFOAM's decision in every cell"
+if [ "$STORED_ONLY" = 1 ]; then
+    echo "isat validation: the stored v2412 case is within its limits"
+else
+    echo "isat validation: VelaCFD's table takes OpenFOAM's decision in every cell"
+fi
